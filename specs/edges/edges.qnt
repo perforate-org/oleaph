@@ -18,6 +18,11 @@
 /// - Parts that add an edge never wait for each other. One that removes
 ///   an edge waits for every other part of an edge alike, and they for it
 ///   (`EdgeIntent::contends`).
+/// - An edge may be one that is to have no like (`EdgeIntent::alone`): what
+///   it carries tells it from the others, as a query that keeps the
+///   properties of an edge in its value needs. Its part is refused where
+///   there is an edge alike as it prepares, and it waits for every other
+///   that adds one, and they for it.
 /// - A vertex has room for only so many edges. A part that adds one is
 ///   refused unless there is room for it beside all those promised by
 ///   parts prepared before (`Partitions::check_room` in
@@ -42,17 +47,38 @@
 /// - A call of an app that reaches both shards runs apart from them, on what
 ///   it read of their graph (`Apart` in
 ///   `crates/disk/graph/src/partitions/apart.rs`). Its parts tell what each
-///   read found (`Sightings` in `crates/disk/graph/src/read/gathered.rs`). A
+///   read found (`Sightings` in `crates/disk/graph/src/change/seen.rs`). A
 ///   shard prepares one only if the read finds the same there then,
 ///   whatever came and went in between (`Partitions::bears_out`), and it
 ///   waits for every part that changes what was read, and they for it: it
 ///   stays as it is until the call is decided.
+/// - A call may change the labels and the properties of vertices too
+///   (`OwnChange` in `crates/disk/graph/src/change/own.rs`), which this spec
+///   leaves out: each lies on one shard whole, and is changed as "linkOnce"
+///   changes the edges there. The call read what was there before, the part
+///   is prepared only if that is there still, and parts that change or read
+///   the same wait for each other. What it takes for a call to add a vertex
+///   is in `specs/numbers`.
+/// - A query that changes the graph runs apart too, but reads all of it as
+///   of a moment that is past (`Basis` in
+///   `crates/access/client/src/direct/basis.rs`), so what it found may be
+///   old when it found it. Its parts are prepared as those of a call are,
+///   which is all that takes. Which moment it read does not matter for
+///   that: here it may even be another on each shard.
+/// - It may find which vertices there are, by a label or all of them
+///   (`Roster` in `crates/disk/graph/src/read.rs`), which this
+///   spec leaves out. A shard finds them again as it prepares the part, and
+///   the part waits for every other that adds or removes one of them or
+///   changes the label, and they for it. So does the addition of a vertex
+///   on that shard alone (`EdgeIntents::listed_before`), whose number no
+///   part can name before it is made.
 /// - Readers count the edges at each end as of a moment, on the closed
 ///   clock of `specs/snapshot`.
 ///
 /// The properties are that a removal always has an edge to take, at both
 /// ends and at every moment, that an edge always has room, that one told
-/// there is no edge was told the truth, that a reader sees as many edges
+/// there is no edge was told the truth, that an edge that is to have no like
+/// is added beside none, that a reader sees as many edges
 /// leave as arrive, that a vertex once removed gets no edge, that its
 /// removal leaves none on a shard it does not reach, and that a call read
 /// at both ends what the transactions committed before it left.
@@ -61,7 +87,8 @@ module edges {
   // Parameters
   // ------------------------------------------------------------------
 
-  /// What each transaction does: "link" or "unlink" one edge, or remove the
+  /// What each transaction does: "link" or "unlink" one edge, or link one
+  /// that is to have no like ("linkAlone"), or remove the
   /// vertex at A with its edges, by a part on each shard ("remove") or by one
   /// on A alone ("removeAlone"). A call reads how many edges there are at
   /// both ends, and does no more ("see") or adds one if there is none
@@ -84,7 +111,7 @@ module edges {
 
   pure def later(a: int, b: int): int = if (a > b) a else b
   pure def removes(t: str): bool = Acts.get(t) == "unlink"
-  pure def links(t: str): bool = Acts.get(t).in(Set("link", "linkOnce"))
+  pure def links(t: str): bool = Acts.get(t).in(Set("link", "linkAlone", "linkOnce"))
   /// Whether `t` reads how many edges there are.
   pure def sees(t: str): bool = Acts.get(t).in(Set("see", "linkOnce"))
   /// Whether `t` removes the vertex at A.
@@ -212,6 +239,17 @@ module edges {
     truthful' = truthful, readsAt' = readsAt, saw' = saw,
   }
 
+  /// The query `t` reads on `s` as of `at`, a moment that is past there.
+  action sightAsOf(t: str, s: str, at: int): bool = all {
+    fate.get(t) == "open",
+    sees(t),
+    heard.get((t, s)) == Never,
+    at <= closed(s),
+    found' = found.set((t, s), countAt(shards.get(s).applied, at)),
+    shards' = shards, heard' = heard, fate' = fate, commits' = commits,
+    truthful' = truthful, readsAt' = readsAt, saw' = saw,
+  }
+
   /// Whether `t` found on `s` what there is now, and does what it does having
   /// found that.
   def bearsOut(t: str, s: str): bool = and {
@@ -221,7 +259,7 @@ module edges {
 
   /// `s` prepares its part of `t`: nothing is in its way, the vertex is
   /// there if `s` is to hold it, and there is an edge to remove, or room for
-  /// the one it adds. A removal of the vertex on A alone needs that no edge
+  /// the one it adds, and none like it if it is to have no like. A removal of the vertex on A alone needs that no edge
   /// leads to B, and a call that it found what is there. A part in the way of another is refused, and the
   /// coordinator starts over with another transaction, so nothing changes.
   action prepare(t: str, s: str): bool = all {
@@ -232,6 +270,7 @@ module edges {
     not(gone(s)),
     removes(t) implies count(shards.get(s).applied) > 0,
     links(t) implies roomy(s),
+    Acts.get(t) == "linkAlone" implies count(shards.get(s).applied) == 0,
     sees(t) implies bearsOut(t, s),
     Acts.get(t) == "removeAlone" implies count(shards.get(s).applied) == 0,
     val at = shards.get(s).clock
@@ -327,6 +366,7 @@ module edges {
     any {
       tick(s),
       sight(t, s),
+      sightAsOf(t, s, at),
       prepare(t, s),
       answerAbsent(t, s),
       commit(t),
@@ -382,9 +422,14 @@ module edges {
     sees(commits[i].by) implies Shards.forall(s =>
       found.get((commits[i].by, s)) == count(commits.slice(0, i))))
 
+  /// An edge that is to have no like is added where the commits before its
+  /// own leave none.
+  val alone: bool = commits.indices().forall(i =>
+    Acts.get(commits[i].by) == "linkAlone" implies count(commits.slice(0, i)) == 0)
+
   val safety: bool = and {
     neverShort, neverFull, neverShortAsOf, truthful, bothEnds, neverBack, noneLeft,
-    foundAsCommitted,
+    foundAsCommitted, alone,
   }
 
   // Witnesses: a simulation finds a state where each is false.
@@ -411,6 +456,11 @@ module edges {
   /// No two calls that only read are on their way at once.
   val sawTogether: bool = not(Shards.exists(s =>
     shards.get(s).prepared.keys().filter(t => Acts.get(t) == "see").size() > 1))
+  /// No edge that is to have no like is added where there was one before.
+  val addedAnew: bool = not(commits.indices().exists(i => and {
+    Acts.get(commits[i].by) == "linkAlone",
+    i > 0,
+  }))
   /// No reader sees an edge at both ends that was removed since.
   val sawARemovedEdge: bool = not(Readers.exists(r => and {
     saw.get((r, "A")) == 1,
@@ -674,6 +724,36 @@ module calls {
       .then(prepare("S1", "A"))
       .fail()
 
+  /// A query that read a moment before a commit is refused after it.
+  run aQueryThatReadThePastIsRefusedTest =
+    init
+      .then(committing("L1"))
+      .then(tell("L1", "B"))
+      .then(sightAsOf("O1", "A", 1))
+      .then(all { assert(found.get(("O1", "A")) == 0), prepare("O1", "A") })
+      .fail()
+
+  /// One that read what is there still is as good as one that reads now.
+  run aQueryOfAMomentCommitsLaterTest =
+    init
+      .then(committing("L1"))
+      .then(tell("L1", "B"))
+      .then(tick("A"))
+      .then(tick("B"))
+      .then(sightAsOf("S1", "A", 2))
+      .then(sightAsOf("S1", "B", 2))
+      .then(tick("A"))
+      .then(committing("S1"))
+      .expect(found.get(("S1", "A")) == 1 and commits.length() == 2 and safety)
+
+  /// Nor can it read a moment that something may still commit at.
+  run aQueryReadsNoOpenMomentTest =
+    init
+      .then(prepare("L1", "A"))
+      .then(tick("A"))
+      .then(sightAsOf("S1", "A", 2))
+      .fail()
+
   /// An edge that came and went is none.
   run anEdgeThatCameAndWentIsNoneTest =
     init
@@ -684,4 +764,47 @@ module calls {
       .then(tell("U1", "A"))
       .then(committing("S1"))
       .expect(commits.length() == 3 and safety)
+}
+
+/// Two transactions that each add an edge that is to have no like, one that
+/// adds any, and one that removes one.
+module only {
+  import edges(
+    Acts = Map("N1" -> "linkAlone", "N2" -> "linkAlone", "L1" -> "link", "U1" -> "unlink"),
+    Primary = Map("N1" -> "A", "N2" -> "B", "L1" -> "B", "U1" -> "A"),
+    Readers = Set("R"),
+    Latest = 5,
+    Room = 2,
+  ).*
+
+  /// `t` prepares on both shards and commits; its other shard is not told.
+  action committing(t: str): bool =
+    prepare(t, "A").then(prepare(t, "B")).then(commit(t))
+
+  /// There is no second.
+  run anEdgeWithNoLikeIsRefusedBesideOneTest =
+    init
+      .then(committing("N1"))
+      .then(tell("N1", "B"))
+      .then(prepare("N2", "B"))
+      .fail()
+
+  /// Nor beside one on its way, though each comes first on one shard.
+  run anEdgeWithNoLikeWaitsForOthersTest =
+    init
+      .then(prepare("L1", "A"))
+      .then(prepare("N1", "B"))
+      .then(prepare("N1", "A"))
+      .fail()
+
+  /// Once the one before is gone, there may be another.
+  run anEdgeWithNoLikeComesAfterAnotherTest =
+    init
+      .then(committing("N1"))
+      .then(tell("N1", "B"))
+      .then(committing("U1"))
+      .then(tell("U1", "B"))
+      .then(committing("N2"))
+      .then(tell("N2", "A"))
+      .expect(Shards.forall(s => count(shards.get(s).applied) == 1) and not(addedAnew) and safety)
 }

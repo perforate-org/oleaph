@@ -1,0 +1,62 @@
+name: compiler cache
+
+# Fills the compiler cache that mutants.yml's shards read. A cache's key is
+# the hash of Cargo.lock and nothing replaces it, so the first to save one
+# decides what every run gets until Cargo.lock changes. When any shard could,
+# one that failed to reach the network before it compiled anything saved an
+# empty cache, and every pull request after it built the dependencies anew
+# in each of its shards.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/compiler-cache.yml"
+  schedule:
+    # Before the nightly mutants, in case the cache was evicted since.
+    - cron: "41 17 * * *" # 02:41 in Japan
+  workflow_dispatch:
+
+concurrency:
+  group: compiler-cache-${{ github.ref }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fill:
+    name: fill the mutants' compiler cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      # The version, the prefix and what is cached are mutants.yml's.
+      - uses: kunobi-ninja/kache-action@v1
+        with:
+          version: 2.4.0
+          cache-c-cpp: true
+          cache-key-prefix: kache-mutants-${{ hashFiles('rust-toolchain.toml') }}
+          pr-comment: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # The profile and the flags cargo-mutants builds with
+      # (`.cargo/mutants.toml`): a build with others shares nothing, nor does
+      # one with the same flags in RUSTFLAGS, as kache's keys name the
+      # variable that holds them.
+      - name: Build the workspace's tests
+        run: cargo nextest run --no-run --cargo-profile mutants --workspace --locked
+        env:
+          CARGO_ENCODED_RUSTFLAGS: --cap-lints=warn
+      # The action saves what there is after a failure too.
+      - name: Save no cache of a build that failed
+        if: failure()
+        run: rm -rf "$KACHE_CACHE_DIR"

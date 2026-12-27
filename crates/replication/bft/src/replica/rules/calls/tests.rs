@@ -4,14 +4,15 @@
 use oleaph_crypto::{Chain, Principal};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Abort, Ahead, Call, Caller, Claim, Command, Deadline, Delivery, Digest, Face, Fuel, Incoming,
-    Install, Interpreted, MessageId, Method, NamespaceId, Outcome, Primary, RequestHead, Scout,
-    Span, TxnId, Version,
+    Abort, Ahead, Barred, Bodies, Call, Caller, Claim, Command, Deadline, Delivery, Digest, Face,
+    Fuel, Incoming, Install, Interpreted, MessageId, Method, NamespaceId, Outcall, OutcallId,
+    Outcalled, Outcome, Primary, Recipient, RequestHead, Scout, Sent, Span, Stamp, TxnId, Version,
 };
 
-use super::super::fixture::{installed, shop};
-use super::HEIGHT_FUEL;
+use super::super::fixture::{called, installed, shop};
+use super::{Burned, HEIGHT_FUEL, REPLY_FUEL};
 use crate::fixture::{caller, client, tick, vouchers};
+use crate::order::Asked;
 use crate::replica::ledger::{Ledger, Settled};
 
 /// A call of the app that burns `fuel`.
@@ -36,7 +37,7 @@ fn settled(ledger: &mut Ledger, nonce: u8, commands: Vec<Command>) -> Vec<Settle
 /// What a call that `who` made, applied at `at`, came to.
 fn told(who: Caller, at: u64) -> Settled {
     Settled::Applied(Applied::Data(Outcome::Called {
-        at: Version::new(at),
+        at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Replied(format!("{who:?}").into_bytes()),
     }))
 }
@@ -59,7 +60,7 @@ fn a_call_is_its_sender_s_or_no_one_s_and_writes_as_the_app() {
 fn a_call_that_claims_what_its_sender_cannot_show_is_refused() {
     let mut ledger = installed();
     let other = Principal::from_bytes(b"other").unwrap();
-    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(u64::MAX));
+    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::MAX);
     let body = b"asks".to_vec();
     let by_digest = Call::procedure(
         Digest::component(&body),
@@ -97,7 +98,9 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
     let ticked = Settled::Applied(Applied::Data(Outcome::Committed(Version::new(4))));
     let anyone = Caller::Anonymous;
     assert_eq!(ended, [told(anyone, 2), told(anyone, 3), crowded, ticked]);
+    assert_eq!(ledger.burned(), HEIGHT_FUEL);
     let next = settled(&mut ledger, 9, vec![Command::Call(burning(0))]);
+    assert_eq!(ledger.burned(), 0);
     assert_eq!(next, [told(anyone, 5)], "the next height has its own");
 }
 
@@ -105,11 +108,11 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
 /// having read nothing.
 fn ahead(call: Call) -> Command {
     let made = (NamespaceId::DEFAULT, call);
-    let ran = (Digest::component(b"asks"), Deadline::new(1));
+    let ran = (Digest::component(b"asks"), Deadline::from_millis(1));
     let shards = vec![(Span::FULL.into(), Version::new(1))];
     let claim = Claim::new(made, ran, Scout::default(), shards).unwrap();
     let primary = Primary::new(NamespaceId::DEFAULT, "app/shop/n");
-    let txn = (TxnId::new(7), primary, Deadline::new(1_000));
+    let txn = (TxnId::new(7), primary, Deadline::from_millis(1_000));
     Command::Ahead(Box::new(Ahead::new(txn, claim, 0).unwrap()))
 }
 
@@ -128,6 +131,50 @@ fn a_call_across_shards_is_its_sender_s_or_no_one_s_too() {
         assert_eq!(prepared, taken, "{caller:?}: {ended:?}");
         assert_eq!(matches!(ended, Settled::Disallowed(_)), !taken);
     }
+    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::MAX);
+    let claims = ahead(burning(1).delivering(delivery));
+    let ended = settled(&mut installed(), 1, vec![claims]).remove(0);
+    assert!(matches!(ended, Settled::Disallowed(_)), "{ended:?}");
+}
+
+/// Only the shard's members hand an app what its outcall came to.
+#[test]
+fn no_writer_answers_an_outcall_by_a_call() {
+    let outcall = Outcall::to(Recipient::Later(Deadline::ZERO), b"tells");
+    let sent = Sent::new(shop(), outcall.with_prefixes(vec![Vec::new()]));
+    let fired = Outcalled::fired(OutcallId::new(Version::new(1), 0));
+    let answers = Call::answering(&fired, sent);
+    for command in [Command::Call(answers.clone()), ahead(answers)] {
+        let ended = settled(&mut installed(), 1, vec![command]).remove(0);
+        let Settled::Disallowed(why) = ended else {
+            panic!("{ended:?}");
+        };
+        assert!(why.to_string().contains("an answer"), "{why}");
+    }
+}
+
+/// Handed over by itself or as a call across shards, a request that its
+/// caller signed is taken once.
+#[test]
+fn a_signed_request_is_taken_once_across_shards_too() {
+    let mut ledger = installed().named("games");
+    let request = || requested(5, "POST", 1);
+    let prepared = settled(&mut ledger, 1, vec![ahead(request())]).remove(0);
+    assert!(
+        matches!(
+            prepared,
+            Settled::Applied(Applied::Data(Outcome::Prepared(_)))
+        ),
+        "{prepared:?}"
+    );
+    let waits = settled(&mut ledger, 2, vec![Command::Call(request())]).remove(0);
+    assert!(
+        matches!(
+            waits,
+            Settled::Applied(Applied::Data(Outcome::Aborted(Abort::Held { .. })))
+        ),
+        "{waits:?}"
+    );
 }
 
 #[test]
@@ -161,6 +208,55 @@ fn a_controller_lets_no_call_burn_more_than_a_height() {
     );
 }
 
+#[test]
+fn a_controller_lets_no_request_be_larger_than_an_order_holds() {
+    let mut ledger = installed();
+    let bodies = |request| Command::Install(Install::Bodies(Bodies::new(request, 32).unwrap()));
+    let ended = settled(&mut ledger, 1, vec![bodies(3), bodies(4)]);
+    assert!(
+        matches!(
+            ended.as_slice(),
+            [Settled::Applied(_), Settled::Disallowed(_)]
+        ),
+        "{ended:?}"
+    );
+}
+
+#[test]
+fn what_calls_reply_counts_as_burned_at_their_height() {
+    let mut ledger = installed();
+    let _ended = settled(&mut ledger, 1, vec![called("recite", "3")]);
+    assert_eq!(ledger.burned(), 3 * REPLY_FUEL);
+}
+
+#[test]
+fn no_controller_installs_a_version_whose_body_no_member_was_sent() {
+    let mut ledger = installed();
+    let version = Command::Install(Install::Version {
+        app: shop(),
+        digest: Digest::component(b"nowhere"),
+    });
+    let ended = settled(&mut ledger, 1, vec![version]);
+    assert!(
+        matches!(ended.as_slice(), [Settled::Disallowed(_)]),
+        "{ended:?}"
+    );
+}
+
+#[test]
+fn a_reply_burns_of_its_height_by_the_whole_kibibyte() {
+    let mut burned = Burned::new();
+    burned.reply(1023);
+    assert_eq!(burned.get(), 0, "a small one is free");
+    burned.reply(2047);
+    assert_eq!(burned.get(), REPLY_FUEL);
+    burned.reply(10 << 20);
+    assert!(
+        burned.holds_back(&Command::Call(burning(0))),
+        "ten MiB fill it"
+    );
+}
+
 /// The call that the client of `seed` signed a request of `method` for, to
 /// the app of the namespace `games`, telling the app to burn `fuel`.
 fn requested(seed: u64, method: &str, fuel: u64) -> Call {
@@ -168,12 +264,22 @@ fn requested(seed: u64, method: &str, fuel: u64) -> Call {
 }
 
 /// As [`requested`], of an app that meets the web as `face`.
-fn requested_of(face: Face, (seed, method, fuel): (u64, &str, u64)) -> Call {
+fn requested_of(face: Face, what: (u64, &str, u64)) -> Call {
+    requested_until(60_000, face, what)
+}
+
+/// As [`requested_of`], in a request that expires at `until`, in
+/// milliseconds.
+fn requested_until(until: u64, face: Face, (seed, method, fuel): (u64, &str, u64)) -> Call {
     let key = client(seed);
     let target = format!("/games/shop/tells?arg={fuel}");
-    let request = RequestHead::new((method, "node", &target), Vec::new(), Deadline::new(60_000))
-        .sign(b"", Chain::direct(key.verifying_key()), &key)
-        .unwrap();
+    let request = RequestHead::new(
+        (method, "node", &target),
+        Vec::new(),
+        Deadline::from_millis(until),
+    )
+    .sign(b"", Chain::direct(key.verifying_key()), &key)
+    .unwrap();
     oleaph_web::proven(request, b"", ("games", &shop()), face).unwrap()
 }
 
@@ -192,8 +298,8 @@ fn a_call_is_whose_signed_request_it_carries_whoever_hands_it_over() {
     let read = requested(5, "GET", 1);
     assert_eq!(
         ledger
-            .credence()
-            .vouches(ledger.kv(), &read, Deadline::new(0)),
+            .credence(&Asked::default())
+            .vouches(ledger.kv(), &read, Deadline::ZERO),
         Ok(())
     );
     let across = settled(&mut ledger, 3, vec![ahead(read)]).remove(0);
@@ -242,6 +348,25 @@ fn a_request_for_another_call_or_namespace_proves_nothing() {
     let whole = || vec![Command::Call(requested(5, "POST", 1))];
     refused(&mut installed().named("bank"), whole(), "another call");
     refused(&mut installed(), whole(), "no name");
+}
+
+#[test]
+fn a_request_out_of_its_time_is_told_so() {
+    let told = |name: &str, until| {
+        let call = requested_until(until, Face::Procedures, (5, "POST", 1));
+        let mut ledger = installed().named(name);
+        let ended = settled(&mut ledger, 1, vec![Command::Call(call)]).remove(0);
+        let Settled::Disallowed(why) = ended else {
+            panic!("{ended:?}");
+        };
+        why.outcome()
+    };
+    // An hour ahead is as good as past: a shard takes neither.
+    let untimely = told("games", 3_600_000);
+    assert_eq!(untimely, Outcome::Aborted(Abort::Expired));
+    let elsewhere = told("bank", 60_000);
+    let barred = Outcome::Aborted(Abort::Barred(Barred::Unallowed));
+    assert_eq!(elsewhere, barred);
 }
 
 #[test]

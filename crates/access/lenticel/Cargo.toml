@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-lenticel"
-description = "Keeps the Plot of a Lenticel worker in OleaphDB, so that a resident program goes on where another node's stopped"
+description = "Keeps the Plot of a daemon that Lenticel runs in Oleaph DB, so that a resident program goes on where another node's stopped"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -7,36 +7,46 @@
 //! applied.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
+use std::io;
 use std::ops::Bound;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use futures_channel::oneshot;
 use oleaph_consensus::{
-    Duty, Error, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
+    Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
-use oleaph_crypto::{Principal, Signature, SigningKey};
+use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
 use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, Split};
-use oleaph_storage::Sure as _;
 use oleaph_storage::{
-    Call, Command, Deadline, Destinations, Draft, Finished, KeyValue, Memory, MessageId, OutcallId,
-    Outcalled, Outcome, Request, Span, Version,
+    Call, Command, Deadline, Destinations, Draft, Fielded, Finished, KeyValue, MessageId,
+    OutcallId, Outcalled, Outcome, PagedError, Request, Span, Version, Window,
 };
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 
+use self::desk::Desk;
 use self::foresight::Foresight;
-use super::Track;
-use super::{Done, Member, Told};
+use self::intake::{Charge, Handed, Intake, Waiter};
+use self::listeners::Listeners;
+pub use self::listeners::Parting;
+use self::usher::Usher;
+use super::{Applying, Course, Done, Holding, Member, Told, Track};
 use crate::checkpoint::{Height, Succession};
 use crate::committee::{
-    Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Vouchers,
+    Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Tenure,
+    Vouchers,
 };
-use crate::dag::{Certificate, Given, Message, Round, Standing, Wait};
-use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
-use crate::rejection::Rejection;
+use crate::dag::{
+    Certificate, Given, Lane, Laned, Message, Picture, Presence, Round, Standing, Supply, Trailed,
+    Wait, Weight, Words,
+};
+use crate::order::{Docket, Gist, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
+use crate::rejection::{Fault, Rejection, Undone};
 use crate::replica::{
-    Amendment, AmendmentCertificate, Carried, Certified, Claim, Disallowed, Grounds, LIFETIME,
-    Ledger, Letter, Listed, Lookup, Parted, Posted, Receipt, Settled, Terms, Turn, Unlisted, given,
-    statement,
+    Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
+    Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Receipt, Settled, Terms, Turn,
+    Unbrought, Unlisted, given, moment as clocked, statement,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -65,13 +75,17 @@ pub trait Host: Send + Sync {
     /// [`Host::send`] reaches it there from now on.
     fn meet(&self, node: NodeId, peer: &Peer);
 
-    /// Learns of `parted`, a shard a split of this one made as a height
+    /// What learns of each shard a split of this one made as a height
     /// took a listing, for the node to start a replica of, if it sits
     /// in its committee. Every member learns of the same at the same
     /// height, and again of those the heights hold that it applies
     /// anew when it starts again; of one a state it took is past, the
     /// node learns by [`Replica::splits`].
-    fn part(&self, parted: &Parted);
+    ///
+    /// It learns of the shard before anyone sees by the replica that the
+    /// height ran. Whatever applies the height calls it, so it must not
+    /// keep the replica alive.
+    fn parting(&self) -> Parting;
 
     /// Takes `posted`, what an app of `namespace` published, to hand to
     /// those who listen: every member's node is given the same, in the
@@ -86,6 +100,26 @@ pub trait Host: Send + Sync {
     /// that the shard's writers may name.
     fn caller(&self) -> &SigningKey;
 
+    /// When the member is to apply the heights its consensus commits. One
+    /// that applies them apart is to be told of each
+    /// ([`Replica::collect`]).
+    fn applying(&self) -> Applying {
+        Applying::AtOnce
+    }
+
+    /// Does `work`, which may take long, where it holds up nothing else the
+    /// node does, if there is such a place.
+    ///
+    /// # Errors
+    ///
+    /// When the node shuts down first.
+    fn aside<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> impl Future<Output = Result<T>> + Send {
+        ready(Ok(work()))
+    }
+
     /// The time on the node's clock, by which the member dates the
     /// blocks it makes.
     fn now(&self) -> Time {
@@ -99,39 +133,36 @@ fn refused(rejection: Rejection) -> Error {
 }
 
 /// The failure an order that does not encode is.
-fn unwritten(error: std::io::Error) -> Error {
+fn unwritten(error: io::Error) -> Error {
     Error::Failed(error.into())
 }
 
 /// Whether a replica still runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Health {
     Running,
     /// Its journal failed to write: it might forget what it would send,
-    /// so it sends nothing until it is opened again.
-    Stopped,
+    /// so it sends nothing until it is opened again. Why it failed.
+    Stopped(Arc<str>),
 }
 
 #[derive(Debug)]
 struct Inner {
     member: Member,
-    /// The commands given here, by their bytes, with whoever waits for
-    /// each to run.
-    waiting: BTreeMap<Vec<u8>, Vec<oneshot::Sender<Settled>>>,
-    /// Whoever watches for an ingress given elsewhere to settle.
-    watching: Vec<Watcher>,
     /// Where it learned the members of the committees it followed
     /// are.
     peers: BTreeMap<NodeId, Peer>,
-    /// The highest ledger it knows a committee certified, the last
+    /// The highest ledgers it knows a committee certified, the last
     /// it learned of.
-    attested: Option<Certificate>,
+    attested: Words,
     /// The round whose leaders it waits for, or after which it waits
     /// briefly, with a timer of the host.
     timed: Option<Wait>,
     health: Health,
     /// Who waits for the ledger to move from where they saw it.
     moving: Vec<(Seen, oneshot::Sender<()>)>,
+    /// The last moment that someone waits for the shard's clock to pass.
+    awaited: Option<Deadline>,
 }
 
 /// Where a replica's ledger stands: the epoch it follows, what it
@@ -139,15 +170,15 @@ struct Inner {
 type Seen = (
     Epoch,
     crate::vertex::Applied,
-    Option<crate::vertex::Applied>,
+    [Option<crate::vertex::Applied>; 2],
 );
 
 impl Inner {
     /// Why it takes no command, if it takes none.
     fn check(&self) -> Result<()> {
-        if self.health == Health::Stopped {
+        if let Health::Stopped(why) = &self.health {
             return Err(Error::Failed(
-                "the replica stopped: its journal failed to write".into(),
+                format!("the replica stopped: its journal failed to write: {why}").into(),
             ));
         }
         if let Some(epoch) = self.member.retired() {
@@ -168,47 +199,21 @@ impl Inner {
         Ok(())
     }
 
-    /// Tells whoever waits for the commands that ran how they settled,
-    /// and nobody of the ones that will not run. A waiter that gave up
-    /// no longer listens.
-    fn tell(&mut self, done: &Done) {
-        let heights = done.settled().iter();
-        for ran in heights.flat_map(|(_, ran)| ran) {
-            for waiter in self.waiting.remove(ran.command()).unwrap_or_default() {
-                let _gone = waiter.send(ran.settled().clone());
-            }
-        }
-        // A state taken from the others does not say what ran on the
-        // way to it, and the blocks of an epoch that ended run no more.
-        let moved = done.leapt().is_some() || done.succeeded().is_some();
-        if moved {
-            self.waiting.clear();
-        }
-        // What became of an ingress changes only as the ledger moves: a
-        // step that applied nothing tells no watcher anything new.
-        if done.settled().is_empty() && !moved {
-            return;
-        }
-        // Each step that moved the ledger looks again for all who watch.
-        let member = &self.member;
-        self.watching.retain_mut(|watcher| watcher.waits(member));
-    }
-
-    /// Stops: whoever waits learns of it.
-    fn halt(&mut self) {
-        self.health = Health::Stopped;
-        self.waiting.clear();
-        self.watching.clear();
-        self.moving.clear();
-    }
-
     /// Where its ledger stands now.
     fn seen(&self) -> Seen {
         (
             self.member.epoch(),
             self.member.applied(),
-            self.attested.as_ref().map(Certificate::applied),
+            self.attested.applied(),
         )
+    }
+
+    /// Whether its next block is to move the shard's clock on, for whoever
+    /// waits for that, as it carries nothing else that would.
+    fn lags(&mut self) -> bool {
+        let closed = self.member.closed();
+        self.awaited = self.awaited.filter(|awaited| closed < *awaited);
+        self.awaited.is_some() && !self.member.loaded()
     }
 
     /// Tells whoever waits for the ledger to move, once it moved from
@@ -228,39 +233,6 @@ impl Inner {
     }
 }
 
-/// A client that watches for what became of an ingress, which this
-/// replica may never have been given.
-#[derive(Debug)]
-struct Watcher {
-    id: IngressId,
-    expiry: Time,
-    sender: Option<oneshot::Sender<Lookup>>,
-}
-
-impl Watcher {
-    /// Whether it still waits, once `member` applied more: it is told
-    /// what became of the ingress once that settled, and is let go once
-    /// it gave up.
-    fn waits(&mut self, member: &Member) -> bool {
-        let Some(sender) = self.sender.take() else {
-            return false;
-        };
-        if sender.is_canceled() {
-            return false;
-        }
-        match member.status(self.id, self.expiry) {
-            Lookup::Pending => {
-                self.sender = Some(sender);
-                true
-            }
-            lookup @ (Lookup::Settled(_) | Lookup::Expired | Lookup::Forgotten) => {
-                let _gone = sender.send(lookup);
-                false
-            }
-        }
-    }
-}
-
 /// A replica of one shard, replicated by the consensus of its
 /// committee's DAG.
 #[derive(Debug)]
@@ -268,6 +240,17 @@ pub struct Replica<H> {
     host: H,
     /// How long it waits for the leaders of a round the first time.
     pace: Pace,
+    /// The commands handed in that the member is yet to be given.
+    intake: Intake,
+    /// The commands the node issues that wait to be signed.
+    desk: Desk,
+    /// Which lane each command handed in waits in.
+    usher: Usher,
+    /// Whoever waits for what becomes of a command.
+    listeners: Arc<Listeners>,
+    /// What the member holds of the shard. Whoever only reads it waits for
+    /// no step of the consensus: `inner` is taken before it, if both are.
+    holding: Holding,
     inner: Mutex<Inner>,
 }
 
@@ -277,19 +260,29 @@ impl<H: Host> Replica<H> {
     /// round as long as `pace` says the first time, and up to eight
     /// times as long after waits that ran out.
     pub fn start(member: Member, peers: BTreeMap<NodeId, Peer>, pace: Pace, host: H) -> Self {
+        let listeners = Arc::new(Listeners::new(host.parting()));
+        let audience = Arc::<Listeners>::clone(&listeners);
+        let member = member.applying(host.applying(), audience);
+        let holding = member.holding().clone();
+        let intake = Intake::of(&member);
+        let usher = Usher::of(&holding);
         let inner = Inner {
             member,
             peers,
-            waiting: BTreeMap::new(),
-            watching: Vec::new(),
-            attested: None,
+            attested: Words::default(),
             timed: None,
             health: Health::Running,
             moving: Vec::new(),
+            awaited: None,
         };
         let replica = Self {
             host,
             pace,
+            intake,
+            desk: Desk::default(),
+            usher,
+            listeners,
+            holding,
             inner: Mutex::new(inner),
         };
         {
@@ -304,7 +297,9 @@ impl<H: Host> Replica<H> {
     /// the member with again.
     #[must_use]
     pub fn stop(self) -> Ledger {
-        self.inner.into_inner().member.stop()
+        let Self { holding, inner, .. } = self;
+        drop(holding);
+        inner.into_inner().member.stop()
     }
 
     /// Takes in `message`, which the transport authenticated as `from`'s.
@@ -331,13 +326,31 @@ impl<H: Host> Replica<H> {
                 Foresight::of(&inner.member)
             };
             let now = self.host.now();
+            let mut due = Vec::new();
             for (_, message) in &messages {
-                let _good = foresight.message(message, now, &mut checked);
+                foresight.gather(message, now, &mut checked, &mut due);
             }
+            let _good = foresight.check(due);
         }
         let inner = &mut self.inner.lock();
+        let mut brought = Vec::new();
         for (from, message) in messages {
-            self.handle(inner, Told::Heard(from, message));
+            match message.supply() {
+                Ok(load) => brought.push((from, load)),
+                Err(message) => {
+                    self.bring(inner, &mut brought);
+                    self.handle(inner, Told::Heard(from, message));
+                }
+            }
+        }
+        self.bring(inner, &mut brought);
+    }
+
+    /// Has the member take in all that was `brought` at once, if anything
+    /// was, and leaves none of it.
+    fn bring(&self, inner: &mut Inner, brought: &mut Vec<(NodeId, Supply)>) {
+        if !brought.is_empty() {
+            self.handle(inner, Told::Supplied(std::mem::take(brought)));
         }
     }
 
@@ -348,11 +361,25 @@ impl<H: Host> Replica<H> {
         self.handle(inner, Told::Expired(round));
     }
 
+    /// Learns what became of the heights its member applied apart from its
+    /// consensus since it last did ([`Host::applying`]).
+    pub fn collect(&self) {
+        drop(self.collected());
+    }
+
+    /// What it holds, once it learned of every height that whoever hears of
+    /// the heights has heard of.
+    fn collected(&self) -> MutexGuard<'_, Inner> {
+        let mut inner = self.inner.lock();
+        self.handle(&mut inner, Told::Applied);
+        inner
+    }
+
     /// Asks again for what did not come, and tells the others what the
     /// member holds, for them to send what it missed.
     pub fn beat(&self) {
         let inner = &mut self.inner.lock();
-        if inner.health == Health::Stopped {
+        if inner.health != Health::Running {
             return;
         }
         let done = inner.member.beat(self.host.now());
@@ -394,12 +421,30 @@ impl<H: Host> Replica<H> {
         self.inner.lock().member.leading()
     }
 
+    /// How the epoch the replica follows goes, by its node's clock.
+    #[must_use]
+    pub fn course(&self) -> Course {
+        let now = self.host.now();
+        self.inner.lock().member.course(now)
+    }
+
     /// How each epoch after `epoch` began, as far as the replica knows:
     /// for a client that believes the committee of `epoch` to learn who
-    /// decides now.
+    /// decides now. It tells `most` of them at the most.
+    ///
+    /// # Errors
+    ///
+    /// As [`Member::successions`].
+    pub fn successions(&self, epoch: Epoch, most: usize) -> io::Result<Vec<Succession>> {
+        self.inner.lock().member.successions(epoch, most)
+    }
+
+    /// The replica's word, by its node's clock, that it sits in the epoch
+    /// it follows, as [`Member::presence`] gives it.
     #[must_use]
-    pub fn successions(&self, epoch: Epoch) -> Vec<Succession> {
-        self.inner.lock().member.successions(epoch)
+    pub fn presence(&self) -> Option<Presence> {
+        let now = self.host.now();
+        self.inner.lock().member.presence(now)
     }
 
     /// Waits until its ledger moves from where it stands as this is
@@ -435,7 +480,7 @@ impl<H: Host> Replica<H> {
     /// The height its ledger is at.
     #[must_use]
     pub fn height(&self) -> Height {
-        self.inner.lock().member.height()
+        self.holding.height()
     }
 
     /// This replica's consent to `change`, which ends the epoch it
@@ -445,7 +490,7 @@ impl<H: Host> Replica<H> {
     ///
     /// As [`Consent::endorse`](crate::dag::Consent::endorse).
     pub fn endorse(&self, change: &Change) -> std::result::Result<Endorsement, Rejection> {
-        self.inner.lock().member.consent().endorse(change)
+        self.holding.consent(|consent| consent.endorse(change))
     }
 
     /// Whether the heights this replica applied in its epoch hold its
@@ -453,7 +498,7 @@ impl<H: Host> Replica<H> {
     /// latest.
     #[must_use]
     pub fn seconded(&self, change: &Change) -> bool {
-        self.inner.lock().member.consent().seconded(change)
+        self.holding.consent(|consent| consent.seconded(change))
     }
 
     /// Endorses `change` through the shard's blocks, and waits until a
@@ -471,12 +516,42 @@ impl<H: Host> Replica<H> {
         self.endorsed(&Order::Endorse(change, endorsement)).await
     }
 
+    /// Posts the key this replica votes with in `tenure` through the
+    /// shard's blocks, unless a height holds it, and waits until one does.
+    /// Every other member that sees it posts its own: the change that ends
+    /// the epoch ([`Replica::renewed`]), or the split
+    /// ([`Replica::division`]), is to name them.
+    ///
+    /// # Errors
+    ///
+    /// When the key cannot be drawn or kept, the committee does not hold
+    /// this replica, or as [`Replica::offer`].
+    pub async fn renew(&self, tenure: Tenure) -> Result<()> {
+        let renewal = {
+            let mut inner = self.inner.lock();
+            if self.holding.consent(|consent| consent.renewed_for(tenure)) {
+                return Ok(());
+            }
+            inner.member.renewal(tenure)
+        };
+        let order = renewal.map_err(|error| Error::Failed(error.into()))?;
+        self.endorsed(&order.map_err(refused)?).await
+    }
+
+    /// `change` with the members of the committee of now under the keys
+    /// they posted: what a replica is to endorse
+    /// ([`Consent::renewed`](crate::dag::Consent::renewed)).
+    #[must_use]
+    pub fn renewed(&self, change: &Change) -> Option<Change> {
+        self.holding.consent(|consent| consent.renewed(change))
+    }
+
     /// Whether the heights this replica applied in its epoch hold its
     /// own endorsement of `reshaping`, through [`Replica::reshape`], as
     /// its latest of a split, or of a handover, whichever it is.
     #[must_use]
     pub fn reshapes(&self, reshaping: &Reshaping) -> bool {
-        self.inner.lock().member.consent().reshapes(reshaping)
+        self.holding.consent(|consent| consent.reshapes(reshaping))
     }
 
     /// The split and the handover a quorum of the committee endorsed
@@ -485,22 +560,34 @@ impl<H: Host> Replica<H> {
     /// takes to record it.
     #[must_use]
     pub fn reshaped(&self) -> Vec<Consented> {
-        let member = &self.inner.lock().member;
-        member.consent().reshaped(&member.shard())
+        let shard = self.holding.ledger().shard().clone();
+        self.holding.consent(|consent| consent.reshaped(&shard))
+    }
+
+    /// Whether the shard, as this replica applied it, is to split: an
+    /// import's sender asked so, or its state is above `ceiling`.
+    #[must_use]
+    pub fn outgrows(&self, ceiling: Ceiling) -> bool {
+        let point = self.holding.split_point(ceiling);
+        matches!(point, Ok(Some(_)))
     }
 
     /// The split of the shard to endorse, as this replica applied it,
     /// if an import's sender asked one or its state is above `ceiling`:
     /// the one the most members endorse already, if any does, so that
     /// the members' endorsements gather into one, or else at the key
-    /// the sender asked, or else at the key that halves the state.
+    /// the sender asked, or else at the key that halves the state. `None`
+    /// also until enough members posted the keys they vote with in the new
+    /// shard ([`Replica::renew`]).
     #[must_use]
     pub fn division(&self, ceiling: Ceiling) -> Option<Division> {
-        let member = &self.inner.lock().member;
-        let at = member.split_point(ceiling)?;
-        let shard = member.shard();
-        let ours = || Division::new(shard.id(), shard.epoch(), at);
-        Some(member.consent().division(&shard).unwrap_or_else(ours))
+        let (at, shard) = self.holding.split_point(ceiling).ok()??;
+        self.holding.consent(|consent| consent.division(&shard, at))
+    }
+
+    /// The members that seem to have stopped, whose turns come last.
+    fn silent(&self) -> BTreeSet<NodeId> {
+        self.inner.lock().member.silent()
     }
 
     /// The first moment a height would do something the shard's apps asked
@@ -509,7 +596,7 @@ impl<H: Host> Replica<H> {
     /// nothing.
     #[must_use]
     pub fn errand(&self) -> Option<Deadline> {
-        self.inner.lock().member.errand()
+        self.holding.errand()
     }
 
     /// The requests to the web the shard's apps await answers to that this
@@ -517,35 +604,65 @@ impl<H: Host> Replica<H> {
     /// with [`Replica::answer`].
     #[must_use]
     pub fn requests(&self) -> Vec<(OutcallId, Request, Turn)> {
-        self.inner.lock().member.requests()
+        self.holding.requests(&self.silent())
     }
 
     /// The messages the shard's apps sent to keys of other shards, for
     /// this member to carry there with [`Replica::sent`], and when.
     #[must_use]
     pub fn letters(&self) -> Vec<Letter> {
-        self.inner.lock().member.letters()
+        self.holding.letters(&self.silent())
     }
 
-    /// The proof on which the shard of its keys takes the message sent as
-    /// `id` ([`Replica::carry`]), once this shard's committee vouches that an app
-    /// here sent it.
+    /// The handlers of the shard's apps whose keys lie on several shards,
+    /// for this member to run there, and when. The shard takes no other
+    /// call that hands an app an answer.
     #[must_use]
-    pub fn sent(&self, id: OutcallId) -> Option<Vec<u8>> {
-        let certified = self.certify(&Claim::Sent(id))?;
-        let shows = certified.claims_sent(id);
-        let carried = shows.then_some(Carried::Sent(id, certified))?;
-        carried.encode().ok()
+    pub fn handlers(&self) -> Vec<Handler> {
+        self.holding.handlers(&self.silent())
     }
 
-    /// Hands the app of the shard that sent message `id` the reply that
-    /// `certified`, from the shard that took it, shows.
+    /// The proof on which the shard of their keys takes the messages sent as
+    /// `among`, at most [`Letter::MOST`], with those it shows: the ones that this
+    /// shard's committee vouches an app here sent ([`Replica::carry`]), and
+    /// no more than go in a batch together. `None` when it vouches for none of
+    /// them yet.
+    #[must_use]
+    pub fn sent(&self, among: BTreeSet<OutcallId>) -> Option<(BTreeSet<OutcallId>, Vec<u8>)> {
+        let claim = Claim::Sent(among);
+        let certified = self.certify(&claim, Weight::Quorum)?;
+        let Claim::Sent(mut ids) = claim else {
+            return None;
+        };
+        ids.retain(|id| certified.claims_sent(*id));
+        if ids.is_empty() {
+            return None;
+        }
+        let proof = Carried::Sent(ids.clone(), certified).encode().ok()?;
+        let half = ids.len().div_ceil(2);
+        let fits = (..=SignedBatch::ROOM).contains(&proof.len());
+        if fits || half == ids.len() {
+            return Some((ids, proof));
+        }
+        self.sent(ids.into_iter().take(half).collect())
+    }
+
+    /// Which of the messages `ids`, sent to apps of the shard, came to
+    /// something here.
+    #[must_use]
+    pub fn took(&self, ids: &BTreeSet<MessageId>) -> BTreeSet<MessageId> {
+        self.holding.took(ids)
+    }
+
+    /// Hands the apps of the shard that sent messages `ids` the replies that
+    /// `certified`, from the shard that took them, shows.
     ///
     /// # Errors
     ///
     /// As [`Replica::carry`].
-    pub async fn hand(&self, id: MessageId, certified: Certified) -> Result<()> {
-        let carried = Carried::Taken(id, certified).encode();
+    pub async fn hand(&self, mut ids: BTreeSet<MessageId>, certified: Certified) -> Result<()> {
+        ids.retain(|id| certified.claims_taken(*id));
+        let carried = Carried::Taken(ids, certified).encode();
         let carried = carried.map_err(|error| Error::Failed(error.to_string().into()))?;
         self.carry(carried).await
     }
@@ -555,12 +672,16 @@ impl<H: Host> Replica<H> {
     ///
     /// # Errors
     ///
-    /// When it proves nothing the shard would take now, before any height
-    /// holds it or once one does, or as [`Replica::offer`].
+    /// [`Error::Misrouted`] when it brings a message for keys the shard does
+    /// not hold; when it proves nothing else the shard would take now, before
+    /// any height holds it or once one does, or as [`Replica::offer`].
     pub async fn carry(&self, carried: Vec<u8>) -> Result<()> {
         let refused = |why: Disallowed| Error::Failed(why.to_string().into());
         // Anyone may bring a proof: what is none goes in no block.
-        self.inner.lock().member.takes(&carried).map_err(refused)?;
+        self.holding.takes(&carried).map_err(|why| match why {
+            Unbrought::Astray => misrouted(self.shard()),
+            Unbrought::Disallowed(why) => refused(why),
+        })?;
         let settled = self.submit(&Order::Carry(carried)).await?;
         if settled == Settled::Carried {
             Ok(())
@@ -574,8 +695,7 @@ impl<H: Host> Replica<H> {
     /// The places the shard's apps may call.
     #[must_use]
     pub fn destinations(&self) -> Destinations {
-        let inner = self.inner.lock();
-        inner.member.read(|state| state.kv().destinations().clone())
+        self.holding.read(|state| state.kv().destinations().clone())
     }
 
     /// Gives the shard `outcalled`, what came back to this member for a
@@ -588,12 +708,7 @@ impl<H: Host> Replica<H> {
     /// as [`Replica::offer`].
     pub async fn answer(&self, outcalled: &Outcalled) -> Result<()> {
         let answer = given(outcalled);
-        let signed = self
-            .inner
-            .lock()
-            .member
-            .consent()
-            .countersign(|domain| statement(&answer, domain));
+        let signed = self.countersign(|domain| statement(&answer, domain));
         let (node, signature) = signed.map_err(refused)?;
         let by = Endorsement::new(node, signature);
         let settled = self.submit(&Order::Answer(answer, by)).await?;
@@ -614,7 +729,7 @@ impl<H: Host> Replica<H> {
     /// As [`Consent::reshape`](crate::dag::Consent::reshape), or
     /// [`Replica::offer`].
     pub async fn reshape(&self, reshaping: Reshaping) -> Result<()> {
-        let endorsed = self.inner.lock().member.consent().reshape(&reshaping);
+        let endorsed = self.holding.consent(|consent| consent.reshape(&reshaping));
         let endorsement = endorsed.map_err(refused)?;
         self.endorsed(&Order::Reshape(reshaping, endorsement)).await
     }
@@ -641,7 +756,7 @@ impl<H: Host> Replica<H> {
     /// When the committee cannot make the change, or committed another
     /// first, or as [`Replica::offer`].
     pub async fn change(&self, change: ChangeCertificate) -> Result<Epoch> {
-        let admitted = self.inner.lock().member.consent().admits(&change);
+        let admitted = self.holding.consent(|consent| consent.admits(&change));
         admitted.map_err(refused)?;
         let settled = self.submit(&Order::Change(change)).await?;
         if let Settled::Change(epoch) = settled {
@@ -655,57 +770,158 @@ impl<H: Host> Replica<H> {
         ))
     }
 
-    /// The highest ledger the replica knows more than `f` members of
-    /// a committee say they applied, with their word: of the committee
-    /// of its epoch, or of the one before until that one certifies.
+    /// The heights the replica applied after `after`, up to about `bytes`
+    /// of them and one at least, with the certificates of heights after
+    /// `shown` they reach, for its node to keep a record of: none when the
+    /// member holds no trail ([`Member::trailing`]). It lets go of those up
+    /// to `after` and `shown`, which the record has.
     #[must_use]
-    pub fn attested(&self) -> Option<Certificate> {
-        self.inner.lock().attested.clone()
+    pub fn trailed(&self, after: Height, shown: Height, bytes: u64) -> Option<Trailed> {
+        self.collected().member.trailed(after, shown, bytes)
+    }
+
+    /// How many bytes of the heights it applied the replica holds for its
+    /// node's record, which may not have them yet: none when the member
+    /// holds no trail ([`Member::trailing`]).
+    #[must_use]
+    pub fn unrecorded(&self) -> u64 {
+        self.collected().member.unrecorded()
+    }
+
+    /// The domain of the shard's first epoch, which no other shard has: what
+    /// a record of the shard goes by.
+    #[must_use]
+    pub fn founded(&self) -> Domain {
+        self.inner.lock().member.founded()
+    }
+
+    /// The state the replica kept last, if its trail goes on from there.
+    #[must_use]
+    pub fn picture(&self) -> Option<Picture> {
+        self.collected().member.picture()
+    }
+
+    /// Has the committee make a height, whatever else there is to decide,
+    /// so that it signs the time ([`Order::Tick`]).
+    ///
+    /// # Errors
+    ///
+    /// When the replica takes no command.
+    pub async fn tick(&self) -> Result<()> {
+        self.submit(&Order::Tick).await.map(drop)
+    }
+
+    /// How far its ledger's clock is past, if that is past `moment` or
+    /// there is no waiting for it to be. If not, the member hurries it.
+    fn closing(&self, moment: Deadline) -> Option<Deadline> {
+        let latest = clocked(self.host.now().after(DRIFT));
+        let inner = &mut self.inner.lock();
+        let closed = inner.member.closed();
+        if closed >= moment || latest < moment || inner.check().is_err() {
+            return Some(closed);
+        }
+        inner.awaited = inner.awaited.max(Some(moment));
+        self.press(inner);
+        None
+    }
+
+    /// Gives the member a tick of the shard's clock for its next block, if
+    /// it [lags](Inner::lags).
+    fn press(&self, inner: &mut Inner) {
+        if inner.check().is_err() || !inner.lags() {
+            return;
+        }
+        if let Ok(tick) = Given::new(Order::Tick.encode()) {
+            self.step(inner, Told::given(tick));
+        }
+    }
+
+    /// The highest ledger the replica knows as many members of a
+    /// committee as `weight` asks for say they applied, with their word: of
+    /// the committee of its epoch, or of the one before until that one
+    /// certifies.
+    #[must_use]
+    pub fn attested(&self, weight: Weight) -> Option<Certificate> {
+        self.inner.lock().attested.of(weight).cloned()
     }
 
     /// A proof of `claim` and the committee's certificate of the state
-    /// it shows, if more than `f` members say they applied the ledger
-    /// the replica is at.
+    /// it shows, if as many members as `weight` asks for say they applied
+    /// one of the last few ledgers of the replica. Another shard takes only
+    /// a quorum's.
     #[must_use]
-    pub fn certify(&self, claim: &Claim) -> Option<Certified> {
-        self.certify_each(std::slice::from_ref(claim))?.pop()
+    pub fn certify(&self, claim: &Claim, weight: Weight) -> Option<Certified> {
+        self.certify_each(std::slice::from_ref(claim), weight)?
+            .pop()
     }
 
-    /// Proofs of the keys in each of `spans`, all of one state the
+    /// The proof that [`Replica::certify`] gives, once it `shows` what is
+    /// asked of it: `None` when the replica stops before.
+    pub async fn certify_once(
+        &self,
+        claim: &Claim,
+        weight: Weight,
+        shows: impl Fn(&Certified) -> bool + Send,
+    ) -> Option<Certified> {
+        loop {
+            // The wait begins before the look, so that it misses no move.
+            let moved = self.moves();
+            if let Some(certified) = self.certify(claim, weight).filter(&shows) {
+                return Some(certified);
+            }
+            moved.await.ok()?;
+        }
+    }
+
+    /// Proofs of the keys each of `windows` asks for, all of one state the
     /// committee certified, for a shard that follows this one as its
-    /// registry: if more than `f` members say they applied the ledger
-    /// the replica is at, and there are at most 16 spans.
+    /// registry, or acts on what it holds: if a quorum says it applied one
+    /// of the last few ledgers of the replica, and there are at most 16
+    /// windows.
     #[must_use]
-    pub fn listed(&self, spans: &[Span]) -> Option<Listed> {
-        let claims: Vec<_> = spans.iter().cloned().map(Claim::Keys).collect();
-        Listed::new(self.certify_each(&claims)?)
+    pub fn listed(&self, windows: &[Window]) -> Option<Listed> {
+        let claims: Vec<_> = windows.iter().cloned().map(Claim::Keys).collect();
+        Listed::new(self.certify_each(&claims, Weight::Quorum)?)
     }
 
-    /// A proof of each of `claims`, all of the ledger the replica is
-    /// at, with the committee's certificate of it, if more than `f`
-    /// members say they applied it.
-    fn certify_each(&self, claims: &[Claim]) -> Option<Vec<Certified>> {
-        let inner = self.inner.lock();
-        // The ledger may have moved on since the certificate.
+    /// What [`Replica::listed`] gives, once a quorum says so at `moment` or
+    /// later. A shard that no one writes to rests, and says nothing: this
+    /// has it make a height, as [`Replicated::pledge`] does. `None` when the
+    /// replica stops before.
+    pub async fn listed_since(&self, windows: &[Window], moment: Deadline) -> Option<Listed> {
+        loop {
+            // The wait begins before the look, so that it misses no move.
+            let moved = self.moves();
+            let said = self.attested(Weight::Quorum);
+            if said.map_or(Deadline::ZERO, |said| clocked(said.time())) >= moment {
+                return self.listed(windows);
+            }
+            let _closed = self.closing(moment);
+            moved.await.ok()?;
+        }
+    }
+
+    /// A proof of each of `claims`, all of one ledger, with the
+    /// committee's certificate of it, if as many members as `weight` asks
+    /// for say they applied it.
+    fn certify_each(&self, claims: &[Claim], weight: Weight) -> Option<Vec<Certified>> {
+        let certificate = self.attested(weight)?;
         // The ledger may have moved on since the certificate: it proves
         // against the state of the certificate's height, which it keeps
         // for a few heights.
-        let certificate = inner.attested.as_ref()?;
         let height = certificate.applied().height();
         let certified = claims.iter().map(|claim| {
-            let proof = inner.member.prove(height, claim)?;
+            let proof = self.holding.prove(height, claim).ok()??;
             Some(Certified::new(proof, certificate.clone()))
         });
-        let certified = certified.collect::<Option<Vec<_>>>()?;
-        drop(inner);
-        Some(certified)
+        certified.collect()
     }
 
     /// The terms the shard decides its parts of transactions across
     /// shards on, as of the last height this replica applied.
     #[must_use]
     pub fn terms(&self) -> Terms {
-        self.inner.lock().member.terms()
+        self.holding.terms()
     }
 
     /// This replica's consent to `amendment`: one of the signatures an
@@ -733,7 +949,8 @@ impl<H: Host> Replica<H> {
         &self,
         statement: impl FnOnce(Domain) -> Vec<u8>,
     ) -> std::result::Result<(NodeId, Signature), Rejection> {
-        self.inner.lock().member.consent().countersign(statement)
+        self.holding
+            .consent(|consent| consent.countersign(statement))
     }
 
     /// Submits `certificate`, an amendment to the shard's terms, and
@@ -744,7 +961,7 @@ impl<H: Host> Replica<H> {
     /// When the committee did not sign it, or it amends other terms, or
     /// as [`Replica::offer`].
     pub async fn amend(&self, certificate: AmendmentCertificate) -> Result<u64> {
-        let signed = self.inner.lock().member.consent().amends(&certificate);
+        let signed = self.holding.consent(|consent| consent.amends(&certificate));
         signed.map_err(refused)?;
         let order = certificate.order().map_err(unwritten)?;
         let settled = self.submit(&order).await?;
@@ -767,7 +984,7 @@ impl<H: Host> Replica<H> {
     ///
     /// Why the ledger would not take it now.
     pub fn listing(&self, listed: &Listed) -> std::result::Result<u64, Unlisted> {
-        self.inner.lock().member.listing(listed)
+        self.holding.listing(listed)
     }
 
     /// The splits of the shard's span that `listed` proves its registry
@@ -778,7 +995,7 @@ impl<H: Host> Replica<H> {
     ///
     /// Why the proofs prove nothing of the registry.
     pub fn splits(&self, listed: &Listed) -> std::result::Result<Vec<Split>, Unlisted> {
-        self.inner.lock().member.splits(listed)
+        self.holding.splits(listed)
     }
 
     /// Submits `listed`, proofs of what the registry the shard's terms
@@ -807,7 +1024,7 @@ impl<H: Host> Replica<H> {
     /// the last height this replica applied.
     #[must_use]
     pub fn status(&self, id: IngressId, expiry: Time) -> Lookup {
-        self.inner.lock().member.status(id, expiry)
+        self.holding.status(id, expiry)
     }
 
     /// What became of the ingress `id`, which expires at `expiry`, once
@@ -815,35 +1032,57 @@ impl<H: Host> Replica<H> {
     /// only if the replica stops or takes its state from the others
     /// first. The caller bounds how long it waits.
     pub async fn watch(&self, id: IngressId, expiry: Time) -> Lookup {
-        let receiver = {
-            let mut inner = self.inner.lock();
-            let lookup = inner.member.status(id, expiry);
-            if lookup != Lookup::Pending || inner.health == Health::Stopped {
-                return lookup;
-            }
-            let (sender, receiver) = oneshot::channel();
-            inner.watching.push(Watcher {
-                id,
-                expiry,
-                sender: Some(sender),
-            });
-            receiver
+        let receiver = match self.listeners.watch(&self.holding, (id, expiry)) {
+            Ok(receiver) => receiver,
+            Err(lookup) => return lookup,
         };
         receiver.await.unwrap_or(Lookup::Pending)
     }
 
-    /// Signs `command` as an ingress of this node's caller, offers it as
+    /// Signs `command` as an ingress of this node's caller, together with
+    /// others that wait for the member's next block but one, offers it as
     /// [`Replica::offer`] does, and waits for what became of it.
     ///
     /// # Errors
     ///
     /// As [`Replica::offer`].
     pub async fn issue(&self, command: Vec<u8>) -> Result<Settled> {
-        self.offer(self.sign(command)).await
+        if command.len() > SignedBatch::ROOM {
+            return self.offer(self.sign(command)).await;
+        }
+        let ingress = self.draft(command);
+        // The ledger finds the request it may carry checked already.
+        let asked = self.intake.foresight().asked(&ingress, self.host.now());
+        let (sender, receiver) = oneshot::channel();
+        match self.desk.put((ingress, asked), sender) {
+            Charge::First => self.draw(&mut self.inner.lock()),
+            // They are signed with the first.
+            Charge::After => {}
+        }
+        self.hear(receiver).await
     }
 
-    /// Issues `command`, a decision on a transaction across shards, with
-    /// the `grounds` it needs, as [`Replica::issue`] does.
+    /// Signs the commands on the desk and gives them to the member, once
+    /// none it was given waits for its next block: until then they would
+    /// wait there too, and others may come to go under the same
+    /// signature. If the member takes none, whoever waits for them hears
+    /// no more.
+    fn draw(&self, inner: &mut Inner) {
+        // One that takes no command will make no block to wait for.
+        let good = inner.check().is_ok();
+        if good && inner.member.loaded() {
+            return;
+        }
+        // The first that comes to the desk from here on draws again.
+        let (shard, foresight) = (inner.member.shard(), Foresight::of(&inner.member));
+        let signed = self.desk.sign(self.host.caller(), &shard, &foresight);
+        if good && !signed.is_empty() {
+            self.give(inner, signed);
+        }
+    }
+
+    /// Issues `command`, a decision on a transaction across shards, or one
+    /// the shard's rules take on proofs, with the `grounds` it needs, as [`Replica::issue`] does.
     ///
     /// # Errors
     ///
@@ -856,12 +1095,16 @@ impl<H: Host> Replica<H> {
 
     /// `command` as an ingress of this node's caller.
     fn sign(&self, command: Vec<u8>) -> SignedIngress {
-        let expiry = self.host.now().after(LIFETIME);
-        let caller = self.host.caller();
-        let sender = Principal::of(&caller.verifying_key());
-        let ingress = Ingress::new(expiry, Nonce::fresh(), sender, command);
+        let ingress = self.draft(command);
         let shard = self.inner.lock().member.shard();
-        SignedIngress::sign(caller, &shard, ingress)
+        SignedIngress::sign(self.host.caller(), &shard, ingress)
+    }
+
+    /// `command` as an ingress of this node's caller, yet to be signed.
+    fn draft(&self, command: Vec<u8>) -> Ingress {
+        let expiry = self.host.now().after(LIFETIME);
+        let sender = Principal::of(&self.host.caller().verifying_key());
+        Ingress::new(expiry, Nonce::fresh(), sender, command)
     }
 
     /// Checks, by the replica's clock, that whoever `call` names as its
@@ -871,7 +1114,32 @@ impl<H: Host> Replica<H> {
     ///
     /// Why the shard does not take it as theirs.
     pub fn vouches(&self, call: &Call) -> std::result::Result<(), Disallowed> {
-        self.inner.lock().member.vouches(call, self.host.now())
+        self.holding.vouches(call, self.host.now())
+    }
+
+    /// Whether a guest of this node may read what the shard holds of each of
+    /// `spans`, as the shard's rules have it: someone its operator does not
+    /// know, who holds the last key of `chain`, if it showed whom it speaks
+    /// for. A guest asks a shard that takes none in vain, even for no spans.
+    ///
+    /// # Errors
+    ///
+    /// When it may not, or the state cannot be read.
+    pub fn shows(
+        &self,
+        chain: Option<&Chain>,
+        spans: &[Span],
+    ) -> std::result::Result<(), Undone<Disallowed>> {
+        self.holding.shows(chain, self.host.now(), spans)
+    }
+
+    /// Whether whoever `order`, the bytes of one that a client hands in, says
+    /// signed it did: what a node asks before it takes one of a guest.
+    #[must_use]
+    pub fn speaks(&self, order: &[u8]) -> bool {
+        let foresight = self.intake.foresight();
+        let gist = Order::decode(order).map(Gist::of);
+        gist.is_ok_and(|gist| foresight.good(&gist, self.host.now()))
     }
 
     /// Hands the committee `signed`, an ingress its sender signed, and
@@ -929,7 +1197,13 @@ impl<H: Host> Replica<H> {
     /// Submits `command`, an order as it encodes, and waits until a
     /// height ran it.
     async fn submit_bytes(&self, command: Vec<u8>) -> Result<Settled> {
-        let receiver = self.enqueue(command)?;
+        let (sender, receiver) = oneshot::channel();
+        self.enqueue(command, Waiter::One(sender))?;
+        self.hear(receiver).await
+    }
+
+    /// Waits for what `receiver` is told once a height ran its command.
+    async fn hear(&self, receiver: oneshot::Receiver<Settled>) -> Result<Settled> {
         receiver.await.map_err(|_closed| {
             self.inner.lock().check().err().unwrap_or_else(|| {
                 Error::Failed(
@@ -940,27 +1214,67 @@ impl<H: Host> Replica<H> {
         })
     }
 
-    /// Waits for `command` and gives it to the member.
-    fn enqueue(&self, command: Vec<u8>) -> Result<oneshot::Receiver<Settled>> {
-        let given = Given::new(command.clone());
-        let told = match given.map_err(|long| Error::Failed(long.to_string().into()))? {
-            Given::Short(short) => Told::Submitted(short),
-            Given::Long(parcel) => Told::Consigned(parcel),
-        };
-        let foresight = Foresight::of(&self.inner.lock().member);
-        let _good = foresight.order(&command, self.host.now());
-        let (sender, receiver) = oneshot::channel();
-        let mut inner = self.inner.lock();
-        inner.check()?;
-        inner.waiting.entry(command).or_default().push(sender);
-        self.handle(&mut inner, told);
-        drop(inner);
-        Ok(receiver)
+    /// The order of `bytes`, handed in at `now`, as a block is to carry it,
+    /// with the lane it waits in.
+    fn abridged(&self, bytes: Vec<u8>, now: Time) -> (Docket, Lane) {
+        let foresight = self.intake.foresight();
+        foresight.abridged(bytes, now, |gist| {
+            let good = || foresight.good(gist, now);
+            self.usher.lane(&self.holding, (gist, now), good)
+        })
+    }
+
+    /// Gives `command`, which `waiter` waits for, to the member, with
+    /// those that others give meanwhile: a step takes long, as it signs a
+    /// block and writes it down, and is the same work for one command as
+    /// for many.
+    fn enqueue(&self, command: Vec<u8>, waiter: Waiter) -> Result<()> {
+        let (docket, lane) = self.abridged(command, self.host.now());
+        let bytes = docket.as_bytes().to_vec();
+        let given = Given::of(docket);
+        let given = given.map_err(|long| Error::Failed(long.to_string().into()))?;
+        let given = Laned::new(lane, given);
+        match self.intake.put(Handed::new(bytes, given, waiter)) {
+            Charge::First => self.take_in(&mut self.inner.lock()),
+            // Who put the first is yet to take them all in.
+            Charge::After => {}
+        }
+        Ok(())
+    }
+
+    /// Gives the member every command handed in by now. Whoever waits for
+    /// one hears no more if it takes none.
+    fn take_in(&self, inner: &mut Inner) {
+        let handed = self.intake.take(&inner.member);
+        if inner.check().is_err() {
+            return;
+        }
+        self.give(inner, handed);
+        self.draw(inner);
+    }
+
+    /// Gives the member the commands `handed` in.
+    fn give(&self, inner: &mut Inner, handed: Vec<Handed>) {
+        let mut commands = Vec::with_capacity(handed.len());
+        for each in handed {
+            let (command, given, waiter) = each.into_parts();
+            self.listeners.wait(command, waiter);
+            commands.push(given);
+        }
+        self.step(inner, Told::Given(commands));
+    }
+
+    /// Tells the member of `told`, does what it is to, and gives it what
+    /// waits on the desk, if its next block has none to carry.
+    fn handle(&self, inner: &mut Inner, told: Told) {
+        self.step(inner, told);
+        self.draw(inner);
+        self.press(inner);
     }
 
     /// Tells the member of `told`, and does what it is to.
-    fn handle(&self, inner: &mut Inner, told: Told) {
-        if inner.health == Health::Stopped {
+    fn step(&self, inner: &mut Inner, told: Told) {
+        if inner.health != Health::Running {
             return;
         }
         let done = inner.member.handle(self.host.now(), told);
@@ -971,9 +1285,12 @@ impl<H: Host> Replica<H> {
     /// clients what ran; or stops and returns `None`, if the member
     /// could not write down what it did.
     fn act(&self, inner: &mut Inner, done: oleaph_wal::Result<Done>) -> Option<()> {
-        let Ok(done) = done else {
-            inner.halt();
-            return None;
+        let done = match done {
+            Ok(done) => done,
+            Err(error) => {
+                self.halt(inner, &error);
+                return None;
+            }
         };
         for (to, message) in done.sends() {
             self.host.send(*to, message);
@@ -990,32 +1307,34 @@ impl<H: Host> Replica<H> {
                 wait.lasts(first, first.saturating_mul(LONGEST_WAIT)),
             );
         }
-        if let Some(certificate) = done.certified() {
-            inner.attested = Some(certificate.clone());
-        }
+        inner.attested.learn(done.certified());
         if done.succeeded().is_some() {
             // The rounds of the next epoch count from the first again.
             inner.timed = done.timer();
             self.meet(inner);
         }
-        let heights = done.settled().iter();
-        let ran = heights.flat_map(|(_, ran)| ran);
-        for parted in ran.flat_map(|each| each.settled().parted()) {
-            self.host.part(parted);
-        }
         self.post(inner.member.shard().namespace(), &done);
-        inner.tell(&done);
+        if done.leapt().is_some() || done.succeeded().is_some() {
+            self.listeners.skip(&self.holding);
+        }
         inner.tell_moves();
         Some(())
+    }
+
+    /// Stops, as its journal failed with `error`: whoever waits learns of it.
+    fn halt(&self, inner: &mut Inner, error: &oleaph_wal::Error) {
+        inner.health = Health::Stopped(error.to_string().into());
+        inner.moving.clear();
+        self.listeners.close();
     }
 
     /// Gives the host what the apps of `namespace` published at the heights
     /// `done` tells of: but for those long past, as a member that catches
     /// up applies them, which are news to no one.
     fn post(&self, namespace: NamespaceId, done: &Done) {
-        for (time, posted) in done.posted() {
-            let is_news = is_news(*time, self.host.now());
-            for each in posted.iter().filter(|_| is_news) {
+        for settling in done.settled() {
+            let is_news = is_news(settling.time(), self.host.now());
+            for each in settling.posted().iter().filter(|_| is_news) {
                 self.host.post(namespace, each);
             }
         }
@@ -1037,8 +1356,12 @@ fn is_news(time: Time, now: Time) -> bool {
     now <= time.after(NEWS)
 }
 
+/// It takes no writes on the fast path: its blocks have a fast path of
+/// their own.
+impl<H: Host> FastPath for Replica<H> {}
+
 impl<H: Host> Replicated for Replica<H> {
-    type Medium = Memory;
+    type Medium = Fielded;
     type Txn<'replica>
         = Txn<'replica, H>
     where
@@ -1077,12 +1400,9 @@ impl<H: Host> Replicated for Replica<H> {
     }
 
     async fn begin(&self) -> Result<Txn<'_, H>> {
-        let inner = self.inner.lock();
-        let (shard, read_at) = (
-            inner.member.shard(),
-            inner.member.read(|state| state.kv().version()),
-        );
-        drop(inner);
+        let ledger = self.holding.ledger();
+        let (shard, read_at) = (ledger.shard().clone(), ledger.kv().version());
+        drop(ledger);
         Ok(Txn {
             replica: self,
             shard,
@@ -1090,8 +1410,40 @@ impl<H: Host> Replicated for Replica<H> {
         })
     }
 
-    async fn read<R: Send>(&self, read: impl FnOnce(Reading<'_, Memory>) -> R + Send) -> Result<R> {
-        Ok(self.inner.lock().member.read(read))
+    async fn read<R: Send>(
+        &self,
+        read: impl FnOnce(Reading<'_, Fielded>) -> R + Send,
+    ) -> Result<R> {
+        Ok(self.holding.read(read))
+    }
+
+    /// Runs `read` on a copy of the state, where the host has such work done.
+    async fn read_apart<R: Send + 'static>(
+        &self,
+        read: impl FnOnce(Reading<'_, Fielded>) -> R + Send + 'static,
+    ) -> Result<R> {
+        let copy = self.holding.copy();
+        self.host
+            .aside(move || read(Reading::from(&copy).copied()))
+            .await
+    }
+
+    /// Waits until the ledger's clock is past `moment`: every height to come
+    /// is later than the last. Meanwhile each block the member makes has the
+    /// committee make a height, whatever else there is to decide
+    /// ([`Order::Tick`]).
+    ///
+    /// The clock follows those of the members, so a moment further ahead of
+    /// this one's than [`DRIFT`] is not waited for.
+    async fn pledge(&self, moment: Deadline) -> Result<Deadline> {
+        loop {
+            // The wait begins before the look, so that it misses no move.
+            let moved = self.moves();
+            if let Some(closed) = self.closing(moment) {
+                return Ok(closed);
+            }
+            moved.await?;
+        }
     }
 
     async fn propose(&self, command: Command) -> Result<Outcome> {
@@ -1106,6 +1458,9 @@ impl<H: Host> Replicated for Replica<H> {
         | Settled::Repeated(Receipt::Misrouted(to)) = settled
         {
             return Err(misrouted(to));
+        }
+        if let Settled::Disallowed(why) = settled {
+            return Ok(why.outcome());
         }
         Err(Error::Failed(
             format!("the command settled as {settled:?}").into(),
@@ -1126,23 +1481,18 @@ impl<H: Host> Transaction for Txn<'_, H> {
         if !self.shard.keys().contains(key) {
             return Err(misrouted(self.shard.clone()));
         }
-        let inner = self.replica.inner.lock();
-        let value = inner
-            .member
+        let holding = &self.replica.holding;
+        let value = holding
             .read(|state| self.draft.get(state.kv(), key))
-            .sure();
-        drop(inner);
+            .map_err(unread)?;
         Ok(value.map_err(oleaph_storage::Error::from)?)
     }
 
     fn range(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Vec<KeyValue>> {
         let held = self.shard.keys();
-        let inner = self.replica.inner.lock();
-        let read = inner
-            .member
-            .read(|state| self.draft.range_in(held, state.kv(), start, end));
-        drop(inner);
-        Ok(read.sure().map_err(oleaph_storage::Error::from)?)
+        let holding = &self.replica.holding;
+        let read = holding.read(|state| self.draft.range_in(held, state.kv(), start, end));
+        Ok(read.map_err(unread)?.map_err(oleaph_storage::Error::from)?)
     }
 
     fn put(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
@@ -1157,10 +1507,11 @@ impl<H: Host> Transaction for Txn<'_, H> {
         let transaction = match self.draft.finish() {
             Finished::Writes(transaction) => transaction,
             Finished::Reads(read) => {
-                let inner = self.replica.inner.lock();
-                let confirmed = inner.member.read(|state| state.kv().confirm(&read)).sure();
-                drop(inner);
-                return Ok(confirmed.map_err(oleaph_storage::Error::from)?);
+                let holding = &self.replica.holding;
+                let confirmed = holding.read(|state| state.kv().confirm(&read));
+                return Ok(confirmed
+                    .map_err(unread)?
+                    .map_err(oleaph_storage::Error::from)?);
             }
         };
         let outcome = self.replica.propose(Command::Txn(transaction)).await?;
@@ -1176,6 +1527,11 @@ impl<H: Host> Transaction for Txn<'_, H> {
     }
 }
 
+/// The failure of a read of keys the replica could not read.
+fn unread(error: PagedError) -> Error {
+    Error::Failed(Fault::from(error).into())
+}
+
 /// The failure of a command given for keys of `shard`, another's.
 fn misrouted(shard: Shard) -> Error {
     Error::Misrouted {
@@ -1183,6 +1539,10 @@ fn misrouted(shard: Shard) -> Error {
     }
 }
 
+mod desk;
 mod foresight;
+mod intake;
+mod listeners;
 #[cfg(test)]
 mod tests;
+mod usher;

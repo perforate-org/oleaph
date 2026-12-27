@@ -1,0 +1,720 @@
+//! Carrying out a plan: its rows go through its steps, all of them through
+//! one before any goes through the next.
+//!
+//! The caller reads the graph itself, a read or more for each hop.
+//! It is the plainest way to a right answer, and so what a faster one is
+//! held against.
+
+mod branch;
+pub(crate) mod change;
+pub(crate) mod eval;
+pub(crate) mod facts;
+pub(crate) mod fault;
+pub(crate) mod function;
+pub(crate) mod graph;
+pub(crate) mod group;
+pub(crate) mod known;
+mod lookup;
+pub(crate) mod wanted;
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use futures_util::future::BoxFuture;
+use leaph_gql::Value;
+use leaph_gql::ast::SetOp;
+use oleaph_graph::GlobalVertexId;
+
+use self::branch::Marked;
+use self::facts::Facts;
+use self::facts::changed::Changes;
+use self::fault::Fault;
+use self::known::{Known, kept};
+use self::lookup::paged::Ahead;
+use self::lookup::{near, paged, walk};
+use self::wanted::{Wanted, last};
+use crate::catalog::Catalog;
+use crate::catalog::layout::Layouts;
+use crate::catalog::mark::Mark;
+use crate::catalog::system::Lore;
+use crate::plan::change::Merge;
+use crate::plan::expr::{Expr, Order};
+use crate::plan::{Aside, Branch, Fixpoint, Leading, Listed, Repeats, Slot, Step, Unnested};
+use crate::row::Row;
+use crate::row::element::Element;
+use crate::run::graph::Graph;
+use crate::run::group::{Alike, Groups, Seen};
+
+/// The most rows a query may have at once.
+const MOST_ROWS: usize = 1 << 20;
+
+/// Why a query could not be carried out.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Broken<E> {
+    /// Why the graph could not be read.
+    #[error(transparent)]
+    Unread(E),
+    /// Why the graph read nothing of a vertex.
+    #[error("the graph refused: {0}")]
+    Graph(#[from] oleaph_graph::Refusal),
+    /// What something was computed of does not have it.
+    #[error(transparent)]
+    Fault(#[from] Fault),
+    /// An edge with properties does not carry the number they go by.
+    #[error("an edge with properties has no number")]
+    Unnumbered,
+    /// What a node keeps beside it is no record.
+    #[error("a record does not decode: {0}")]
+    Record(#[from] oleaph_data::Malformed),
+    /// It came to more rows than one query may hold.
+    #[error("more than {MOST_ROWS} rows at once")]
+    TooMany,
+    /// What it read is still not known, so it would read it for good.
+    #[error("what was read of the graph was lost")]
+    Lost,
+}
+
+/// `rows`, or what is to become them, unless they are too many.
+pub(crate) fn within_bounds<T, E>(rows: Vec<T>) -> Result<Vec<T>, Broken<E>> {
+    if is_within_bounds(rows.len()) {
+        Ok(rows)
+    } else {
+        Err(Broken::TooMany)
+    }
+}
+
+/// Whether a query may have `rows` rows at once.
+pub(crate) const fn is_within_bounds(rows: usize) -> bool {
+    rows <= MOST_ROWS
+}
+
+/// How the lists of steps within a step are carried out.
+pub(crate) trait Within<G: Graph>: Sync {
+    /// What the rows `began` come to after `steps`, which are the list `nth`
+    /// within the step at hand.
+    fn steps<'a>(
+        &'a self,
+        run: &'a mut Run<'_, G>,
+        nth: u32,
+        steps: &'a [Step],
+        began: Vec<Row>,
+    ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>>;
+}
+
+/// As those around them: all of the graph is read from here.
+struct Here;
+
+impl<G: Graph> Within<G> for Here {
+    fn steps<'a>(
+        &'a self,
+        run: &'a mut Run<'_, G>,
+        _nth: u32,
+        steps: &'a [Step],
+        began: Vec<Row>,
+    ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
+        run.steps(steps, began)
+    }
+}
+
+/// One query as it runs.
+#[derive(Debug)]
+pub(crate) struct Run<'run, G> {
+    known: Known<'run, G>,
+}
+
+impl<'run, G: Graph> Run<'run, G> {
+    /// A query of `graph` that has read nothing. Edges have their properties
+    /// with them as `layouts` say.
+    pub(crate) fn new(graph: &'run G, layouts: Layouts) -> Self {
+        Self {
+            known: Known::new(graph, layouts),
+        }
+    }
+
+    /// A query of `graph`, which is the system's tables, of which `lore` can
+    /// tell more.
+    pub(crate) fn of_system(graph: &'run G, lore: Arc<dyn Lore>) -> Self {
+        Self {
+            known: Known::with(graph, Facts::of_system(lore)),
+        }
+    }
+
+    /// One of `part`, a part of the same graph, that has read nothing.
+    pub(crate) fn apart<'part, P: Graph>(&self, part: &'part P) -> Run<'part, P> {
+        Run {
+            known: Known::with(part, self.known.facts().apart()),
+        }
+    }
+
+    /// One that is to change `graph`, and to keep the entries of the indexes
+    /// in `catalog` and keep to its tables as it does.
+    pub(crate) fn changing(graph: &'run G, catalog: &Catalog) -> Self {
+        Self {
+            known: Known::with(graph, Facts::keeping(catalog)),
+        }
+    }
+
+    /// One of `graph` that goes on from `facts`.
+    pub(crate) const fn resumed(graph: &'run G, facts: Facts) -> Self {
+        Self {
+            known: Known::with(graph, facts),
+        }
+    }
+
+    /// What is known and was changed.
+    pub(crate) fn into_facts(self) -> Facts {
+        self.known.into_facts()
+    }
+
+    /// Nothing, unless what was changed since the last time does not keep to
+    /// the tables: edges go that are to go with an end that left its own, and
+    /// what names rows that changed follows.
+    pub(crate) async fn conform(&mut self) -> Result<(), Broken<G::Error>> {
+        self.known.facts_mut().move_on();
+        Box::pin(change::refer::follow(&mut self.known)).await
+    }
+
+    /// What it has changed, now that all is over.
+    pub(crate) async fn conclude(mut self) -> Result<Changes, Broken<G::Error>> {
+        change::refer::conclude(&mut self.known).await?;
+        Ok(self.known.facts().changes()?)
+    }
+
+    /// The graph that it reads.
+    pub(crate) const fn graph(&self) -> &'run G {
+        self.known.parts().0
+    }
+
+    /// The graph as it knows it.
+    pub(crate) const fn known(&mut self) -> &mut Known<'run, G> {
+        &mut self.known
+    }
+
+    /// The newest mark of the graph that it met, if any.
+    pub(crate) const fn mark(&self) -> Option<Mark> {
+        self.known.facts().mark()
+    }
+
+    /// Those of `vertices` that are there.
+    pub(crate) async fn there(
+        &mut self,
+        vertices: &BTreeSet<GlobalVertexId>,
+    ) -> Result<BTreeSet<GlobalVertexId>, Broken<G::Error>> {
+        let there = self.known.settle(|sight| {
+            let there = vertices.iter().filter(|vertex| sight.has(**vertex));
+            Ok(there.copied().collect())
+        });
+        there.await
+    }
+
+    /// What `rows` come to after `steps`.
+    pub(crate) fn steps<'a>(
+        &'a mut self,
+        steps: &'a [Step],
+        began: Vec<Row>,
+    ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
+        Box::pin(async move {
+            let mut rows = Cow::Borrowed(began.as_slice());
+            for step in steps {
+                rows = Cow::Owned(self.within(step, rows, &began).await?);
+            }
+            Ok(rows.into_owned())
+        })
+    }
+
+    /// What `rows` come to after `step`, which takes each by itself: the same
+    /// as alone, but for the order, as long as none of them fails.
+    pub(crate) async fn together(
+        &mut self,
+        step: &Step,
+        rows: &[Row],
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        self.within(step, Cow::Borrowed(rows), &[]).await
+    }
+
+    /// As [`Self::step`], all of the graph read from here, unless it is too
+    /// many rows.
+    async fn within(
+        &mut self,
+        step: &Step,
+        rows: Cow<'_, [Row]>,
+        began: &[Row],
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        within_bounds(self.step(step, rows, began, &Here).await?)
+    }
+
+    /// What `rows` come to after `step`, one of several that began with
+    /// the rows `began`, those inside it carried out by `within`.
+    pub(crate) async fn step(
+        &mut self,
+        step: &Step,
+        rows: Cow<'_, [Row]>,
+        began: &[Row],
+        within: &impl Within<G>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        match step {
+            Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
+            Step::Seek(slot, id) => self.seek(*slot, id, rows.into_owned()).await,
+            Step::Lookup(slot, label, lookup) => {
+                lookup::lookup(&mut self.known, (*slot, *label), lookup, &rows).await
+            }
+            Step::Along(hop, lookup) => {
+                let (mut found, others) =
+                    lookup::along(&mut self.known, hop, lookup, &rows).await?;
+                let others = self.scan(hop.from, Listed::Every, &others).await?;
+                found.extend(walk::hop(&mut self.known, hop, &others).await?);
+                Ok(found)
+            }
+            Step::Hop(hop) => walk::hop(&mut self.known, hop, &rows).await,
+            Step::Near(hop, lookup) => near::near(&mut self.known, hop, lookup, &rows).await,
+            Step::Page(hop, lookup, paging) => {
+                paged::paged(&mut self.known, hop, (lookup, paging), &rows).await
+            }
+            Step::Leading(leading) => self.leading(within, leading, rows.into_owned()).await,
+            Step::Filter(conditions) => self.known.filter(conditions, rows).await,
+            Step::Let(slot, value) => {
+                let values = self.each_value(value, &rows).await?;
+                let mut rows = rows.into_owned();
+                for (row, held) in rows.iter_mut().zip(values) {
+                    row.put(*slot, held);
+                }
+                Ok(rows)
+            }
+            Step::Unnest {
+                entry,
+                list,
+                number,
+                unnested,
+            } => {
+                let lists = self.each_value(list, &rows).await?;
+                unnest(*entry, *number, &left_behind(*unnested, rows), &lists)
+            }
+            Step::DistinctEdges(slots) => Ok(trails(rows, slots)),
+            Step::Optional(branch) => Ok(self
+                .branch(within, 0, branch, &rows)
+                .await?
+                .or_unmatched(rows.into_owned())),
+            Step::Pair { left, right, fills } => {
+                let left = self.branch(within, 0, left, &rows).await?;
+                let right = self.branch(within, 1, right, &rows).await?;
+                left.pair(&right, fills)
+            }
+            Step::Each {
+                steps,
+                fills,
+                unmatched,
+            } => {
+                let beside = |row, found: &[Row]| branch::beside(row, found, fills, *unmatched);
+                self.each(within, steps, rows.into_owned(), beside).await
+            }
+            Step::Fixpoint(fixpoint) => self.fixpoint(within, fixpoint, rows.into_owned()).await,
+            Step::Fold {
+                by,
+                sets,
+                folds,
+                times,
+            } => {
+                if !is_within_bounds(group::held((folds, sets), *times, &rows)?) {
+                    return Err(Broken::TooMany);
+                }
+                self.known
+                    .settle(|sight| group::fold(sight, (by, sets), folds, *times, &rows))
+                    .await
+            }
+            Step::Window(window) => group::window::window(&mut self.known, window, &rows).await,
+            Step::Alike { of, times } => Ok(Alike::all(of, *times, &rows)),
+            Step::Project(columns, repeats) => self.project(columns, *repeats, &rows).await,
+            Step::Sort(keys) => self.sort(keys, rows.into_owned()).await,
+            Step::Aside(aside) => self.aside(within, aside, rows.into_owned()).await,
+            Step::Current => {
+                self.known.facts_mut().catch_up();
+                Ok(rows.into_owned())
+            }
+            Step::Change(change) => {
+                self.known.facts_mut().catch_up();
+                change::change(&mut self.known, change, rows.into_owned()).await
+            }
+            Step::Merge(pattern, merge) => {
+                self.merge(within, (pattern, merge), rows.into_owned())
+                    .await
+            }
+            Step::Slice { skip, most } => self.slice([skip, most], rows.into_owned()).await,
+            Step::Combine { how, with, columns } => {
+                let others = within.steps(self, 0, with, began.to_vec()).await?;
+                Ok(combined(*how, columns, rows.into_owned(), &others))
+            }
+        }
+    }
+
+    /// The changes of `merge` for what its pattern finds for `rows`, and for
+    /// those of them that it finds nothing for.
+    async fn merge(
+        &mut self,
+        within: &impl Within<G>,
+        (pattern, merge): (&Branch, &Merge),
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        self.known.facts_mut().catch_up();
+        let found = self.branch(within, 0, pattern, &rows).await?;
+        let (matched, unmatched) = found.apart(rows);
+        change::merge(&mut self.known, merge, matched, unmatched).await
+    }
+
+    /// As many of `rows` as `most` says after as many as `skip` says.
+    async fn slice(
+        &mut self,
+        [skip, most]: [&Option<Expr>; 2],
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let skip = self.number(skip.as_ref()).await?.unwrap_or(0);
+        let most = self.number(most.as_ref()).await?.unwrap_or(usize::MAX);
+        Ok(rows.into_iter().skip(skip).take(most).collect())
+    }
+
+    /// What `branch`, the list `nth` within its step, finds for `rows`.
+    async fn branch(
+        &mut self,
+        within: &impl Within<G>,
+        nth: u32,
+        branch: &Branch,
+        rows: &[Row],
+    ) -> Result<Marked, Broken<G::Error>> {
+        let marked = branch::mark(branch.mark, rows);
+        let found = within.steps(self, nth, &branch.steps, marked).await?;
+        Ok(Marked::new(branch.mark, found))
+    }
+
+    /// What `beside` makes of each of `rows` and what `steps` finds for it
+    /// alone.
+    async fn each(
+        &mut self,
+        within: &impl Within<G>,
+        steps: &[Step],
+        rows: Vec<Row>,
+        beside: impl Fn(Row, &[Row]) -> Vec<Row> + Send + Sync,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let mut out = Vec::new();
+        for row in rows {
+            let found = within.steps(self, 0, steps, vec![row.clone()]).await?;
+            out.extend(beside(row, &found));
+            out = within_bounds(out)?;
+        }
+        Ok(out)
+    }
+
+    /// Each of `rows` with each row that `fixpoint` makes of it: of the ones
+    /// it found last, until it finds no more.
+    async fn fixpoint(
+        &mut self,
+        within: &impl Within<G>,
+        fixpoint: &Fixpoint,
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let slots: Vec<_> = fixpoint
+            .columns
+            .iter()
+            .map(|(_, [_, slot])| *slot)
+            .collect();
+        let mut out = Vec::new();
+        for row in rows {
+            out.extend(self.grown(within, fixpoint, (&slots, &row)).await?);
+            out = within_bounds(out)?;
+        }
+        Ok(out)
+    }
+
+    /// `rows`, each with what the change `aside` came to, which was made once
+    /// for it.
+    async fn aside(
+        &mut self,
+        within: &impl Within<G>,
+        aside: &Aside,
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            self.known.facts_mut().look_back();
+            let found = within.steps(self, 0, &aside.steps, vec![row.clone()]);
+            let found = found.await?;
+            let columns = aside.columns.iter().map(|(name, slot)| (name, *slot));
+            row.put(aside.rows, branch::listed(&columns, &found));
+            out.push(row);
+        }
+        self.known.facts_mut().look_back();
+        Ok(out)
+    }
+
+    /// `row` with each row that `fixpoint` makes of it, whose columns lie in
+    /// `slots`.
+    async fn grown(
+        &mut self,
+        within: &impl Within<G>,
+        fixpoint: &Fixpoint,
+        (slots, row): (&[Slot], &Row),
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let mut seen = Seen::default();
+        let mut kept = |found| match fixpoint.repeats {
+            Repeats::Kept => found,
+            Repeats::Dropped => seen.only_new(slots, found),
+        };
+        let first = within.steps(self, 0, &fixpoint.first, vec![row.clone()]);
+        let first = first.await?.into_iter().map(|found| {
+            let columns = fixpoint.columns.iter();
+            Row::of(columns.map(|(_, [from, to])| (*to, found.get(*from).clone())))
+        });
+        let mut newest = kept(first.collect());
+        let mut out = Vec::new();
+        loop {
+            if newest.is_empty() {
+                return Ok(out);
+            }
+            let columns = fixpoint.columns.iter();
+            let columns = columns.map(|(name, [_, slot])| (name, *slot));
+            let list = branch::listed(&columns, &newest);
+            out.extend(newest.iter().map(|found| branch::filled(row, slots, found)));
+            out = within_bounds(out)?;
+            let began = vec![row.with([(fixpoint.newest, list)])];
+            newest = kept(within.steps(self, 1, &fixpoint.step, began).await?);
+        }
+    }
+
+    /// The first few of what becomes of `rows` and those that come after them.
+    async fn leading(
+        &mut self,
+        within: &impl Within<G>,
+        leading: &Leading,
+        mut rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let Leading { by, most, rest, .. } = leading;
+        let mut first = Vec::new();
+        loop {
+            let ahead = Ahead::of(*rest, &mut rows);
+            first.extend(within.steps(self, 1, &leading.steps, rows).await?);
+            first = within_bounds(Wanted::First(*most, by).of(first))?;
+            let ahead = ahead.before(by, last(*most, by, &first).as_deref());
+            if ahead.is_empty() {
+                return Ok(first);
+            }
+            rows = within.steps(self, 0, &leading.more, ahead).await?;
+        }
+    }
+
+    /// What `expr` is for each of `rows`.
+    async fn each_value(
+        &mut self,
+        expr: &Expr,
+        rows: &[Row],
+    ) -> Result<Vec<Value>, Broken<G::Error>> {
+        self.known
+            .settle(|sight| rows.iter().map(|row| sight.eval(expr, row)).collect())
+            .await
+    }
+
+    /// A row for each vertex `listed`, for each of `rows`.
+    async fn scan(
+        &mut self,
+        slot: Slot,
+        listed: Listed,
+        rows: &[Row],
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let label = match listed {
+            Listed::Every => None,
+            Listed::With(label) => Some(label),
+            Listed::None => return Ok(Vec::new()),
+        };
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let vertices = lookup::vertices(&mut self.known, label).await?;
+        let mut found = Vec::new();
+        for row in rows {
+            let vertices = vertices.iter();
+            found.extend(
+                vertices.map(|vertex| row.with([(slot, Element::Node(*vertex).into_value())])),
+            );
+            found = within_bounds(found)?;
+        }
+        Ok(found)
+    }
+
+    /// Those of `rows` for which there is a vertex of the id `id`, with it.
+    async fn seek(
+        &mut self,
+        slot: Slot,
+        id: &Expr,
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let found = self
+            .known
+            .settle(|sight| {
+                rows.iter()
+                    .map(|row| sight.vertex(&sight.eval(id, row)?))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await?;
+        let rows = rows.into_iter().zip(found);
+        Ok(rows
+            .filter_map(|(row, vertex)| {
+                Some(row.with([(slot, Element::Node(vertex?).into_value())]))
+            })
+            .collect())
+    }
+
+    /// Rows of `columns` alone, for `rows`.
+    async fn project(
+        &mut self,
+        columns: &[(Slot, Expr)],
+        repeats: Repeats,
+        rows: &[Row],
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let projected = self
+            .known
+            .settle(|sight| {
+                let project = |row: &Row| {
+                    let columns = columns.iter();
+                    let values = columns.map(|(slot, value)| Ok((*slot, sight.eval(value, row)?)));
+                    Ok(Row::of(values.collect::<Result<Vec<_>, Fault>>()?))
+                };
+                rows.iter().map(project).collect::<Result<Vec<_>, Fault>>()
+            })
+            .await?;
+        Ok(match repeats {
+            Repeats::Kept => projected,
+            Repeats::Dropped => {
+                let slots: Vec<_> = columns.iter().map(|(slot, _)| *slot).collect();
+                Groups::of(&slots, projected).firsts()
+            }
+        })
+    }
+
+    /// `rows` in the order of `keys`, those alike as they were.
+    async fn sort(
+        &mut self,
+        keys: &[(Expr, Order)],
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let values = self
+            .known
+            .settle(|sight| {
+                let of = |row| -> Result<Vec<_>, Fault> {
+                    let keys = keys.iter().map(|(key, _)| sight.eval(key, row));
+                    let keys: Vec<_> = keys.collect::<Result<_, _>>()?;
+                    function::known(&keys)?;
+                    Ok(keys)
+                };
+                rows.iter().map(of).collect::<Result<Vec<_>, _>>()
+            })
+            .await?;
+        let orders: Vec<_> = keys.iter().map(|(_, order)| *order).collect();
+        let sorted = leaph_gql_eval::sort_order::try_sort_by(
+            values.into_iter().zip(rows).collect(),
+            |(left, _), (right, _)| {
+                leaph_gql_eval::sort_order::compare_sort_keys(left, right, &orders)
+            },
+        );
+        let sorted = sorted.map_err(Fault::from)?;
+        Ok(sorted.into_iter().map(|(_, row)| row).collect())
+    }
+
+    /// The number of rows that `expr` is, if it is there.
+    async fn number(&mut self, expr: Option<&Expr>) -> Result<Option<usize>, Broken<G::Error>> {
+        let Some(expr) = expr else {
+            return Ok(None);
+        };
+        let nothing = Row::default();
+        let value = self
+            .known
+            .settle(|sight| sight.eval(expr, &nothing))
+            .await?;
+        let number = value.as_i128().and_then(|rows| usize::try_from(rows).ok());
+        Ok(Some(number.ok_or(Fault::NotACount)?))
+    }
+}
+
+/// The entries of `value`, if it is a list.
+const fn entries(value: &Value) -> Option<&[Value]> {
+    if let Value::List(entries) = value {
+        Some(entries.as_slice())
+    } else {
+        None
+    }
+}
+
+/// `rows` and `others` as one set, where `columns` says in which places each
+/// has the same column.
+fn combined(how: SetOp, columns: &[(Slot, Slot)], rows: Vec<Row>, others: &[Row]) -> Vec<Row> {
+    let others = others.iter().map(|other| {
+        let columns = columns.iter();
+        Row::of(columns.map(|(here, there)| (*here, other.get(*there).clone())))
+    });
+    let slots: Vec<_> = columns.iter().map(|(here, _)| *here).collect();
+    group::combine(how, &slots, rows, others.collect())
+}
+
+/// `rows` without the lists that `unnested` has them leave.
+fn left_behind(unnested: Unnested, mut rows: Cow<'_, [Row]>) -> Cow<'_, [Row]> {
+    if let Unnested::Spent(slot) = unnested {
+        for row in rows.to_mut() {
+            row.put(slot, Value::Null);
+        }
+    }
+    rows
+}
+
+/// A row for each entry of the list of each of `rows`.
+fn unnest<E>(
+    entry: Slot,
+    number: Option<(Slot, i64)>,
+    rows: &[Row],
+    lists: &[Value],
+) -> Result<Vec<Row>, Broken<E>> {
+    let mut out = Vec::new();
+    for (row, list) in rows.iter().zip(lists) {
+        let entries = match entries(list) {
+            Some(entries) => entries,
+            None if *list == Value::Null => &[],
+            None => return Err(Fault::NotAList.into()),
+        };
+        for (at, value) in (0_i64..).zip(entries) {
+            let mut unnested = row.with([(entry, value.clone())]);
+            if let Some((slot, first)) = number {
+                unnested.put(slot, Value::Int64(at.saturating_add(first)));
+            }
+            out.push(unnested);
+        }
+    }
+    Ok(out)
+}
+
+/// Those of `rows` that have no edge twice in `slots`.
+fn trails(rows: Cow<'_, [Row]>, slots: &[Slot]) -> Vec<Row> {
+    let are_trails = rows.iter().map(|row| is_trail(row, slots)).collect();
+    kept(rows, are_trails)
+}
+
+/// Whether no edge comes twice among those that `row` has in `slots`.
+fn is_trail(row: &Row, slots: &[Slot]) -> bool {
+    let mut taken = BTreeSet::new();
+    let edges = slots.iter().flat_map(|slot| {
+        let held = row.get(*slot);
+        entries(held).unwrap_or_else(|| std::slice::from_ref(held))
+    });
+    edges.filter_map(Element::of).all(|edge| taken.insert(edge))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use super::{Broken, MOST_ROWS, within_bounds};
+
+    #[test]
+    fn a_query_holds_so_many_rows_and_no_more() {
+        let mut rows = within_bounds::<_, Infallible>(vec![(); MOST_ROWS]).unwrap();
+        rows.push(());
+        let bounded = within_bounds::<_, Infallible>(rows);
+        assert!(matches!(bounded, Err(Broken::TooMany)));
+    }
+}

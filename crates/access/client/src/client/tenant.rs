@@ -1,0 +1,933 @@
+//! Namespaces that share a shard, each to a client as if it had a shard of
+//! its own.
+//!
+//! A directory, a shard the client was given the charter of, says which
+//! shard holds a namespace, and under which number. The client gives each
+//! that it finds there a namespace and a shard of ids no other has, which
+//! it alone knows: whoever reads or writes through the client uses them as
+//! any other. A call on such a shard goes to the shard that many share,
+//! with the namespace's prefix put on the keys it names, and taken off those
+//! of the reply ([`Home`]). The committee, its proofs and what the client
+//! signs are the shared shard's.
+//!
+//! Such a namespace holds keys, which writes and scripts change on their
+//! own. Its shard takes no part in a transaction across shards, runs no app
+//! and keeps no graph: a call for one is refused here.
+//!
+//! A namespace moves from one shard to another. So whatever a client reads
+//! of the newest state of the shard it knows it on shows, in the same state,
+//! whether the namespace is there; when it is not, or the shard bars a
+//! write, the client looks in the directory again ([`Lodging::call`]).
+//!
+//! The client that opens a namespace brings its shard the errand to hold it
+//! ([`Lodging::open`]), so that it may be written to at once. The one that
+//! moves a namespace brings each shard its errand, and what the one gave to
+//! the other ([`Lodging::rehouse`]), so that it may not be written to for as
+//! short as may be. A member of the directory does the same for the moves that
+//! others ask for ([`Lodging::convey`]), and the nodes run any errand left.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+
+use oleaph_bft::{Credits, Deposit, Errand, Grounds, Residence, Tenancy, Tenant};
+use oleaph_consensus::NodeId;
+use oleaph_crypto::Principal;
+use oleaph_meta::NamespaceName;
+use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants};
+use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
+use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Span, Version, Window};
+
+use crate::remote::{Call, Reply};
+use crate::shards::Shards;
+use crate::shards::pauses::{Pauses, pauses};
+
+/// The most steps of errands a client brings a shard before the one that
+/// opens its own namespace: those of others may come first.
+const MOST_STEPS: usize = 256;
+
+/// Where a namespace that shares a shard is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Home {
+    tenant: Tenant,
+    /// The shard that holds it, with others.
+    shard: ShardId,
+}
+
+/// What the shard that is said to hold a namespace answered of it.
+#[derive(Debug)]
+enum Told {
+    /// This, and that the namespace is there.
+    Sure(Reply),
+    /// This, of a state in which the shard gave the namespace to another,
+    /// which may hold it by now, or not yet.
+    Given(Reply),
+    /// Nothing of worth: the namespace is not there, or not to be written to
+    /// there.
+    Astray(Reply),
+}
+
+impl Told {
+    /// What `reply` is worth of a shard that keeps `record` of the
+    /// namespace in the same state.
+    fn on(record: Option<&[u8]>, reply: Reply) -> Self {
+        match record.map(Residence::from_bytes) {
+            Some(Ok(Residence::Here { .. })) => Self::Sure(reply),
+            Some(Ok(Residence::Given(..))) => Self::Given(reply),
+            Some(Ok(_) | Err(_)) | None => Self::Astray(reply),
+        }
+    }
+}
+
+/// Where each namespace that shares a shard is, by the shard this client
+/// routes it by, which no one else knows.
+#[derive(Debug, Default)]
+pub(super) struct Homes(BTreeMap<ShardId, Home>);
+
+impl Homes {
+    /// Where the namespace is that this client routes by `own`; `None` when
+    /// `own` is no shard of only this client's.
+    pub(super) fn of(&self, own: ShardId) -> Option<Home> {
+        self.0.get(&own).copied()
+    }
+
+    /// The map this client routes the namespace that `home` holds by, next
+    /// to `maps`: of a shard of its own that only this client knows. It is
+    /// the map of `known`, the id its name was last known by, for as long as
+    /// that is the same namespace's. One that moved is routed by another
+    /// shard than before, so that what began on the one it left, at a
+    /// version of that, goes on there.
+    pub(super) fn house(
+        &mut self,
+        maps: &BTreeMap<NamespaceId, ShardMap>,
+        known: Option<NamespaceId>,
+        home: Home,
+    ) -> Option<ShardMap> {
+        let last = known.and_then(|id| maps.get(&id));
+        let last = last.and_then(|map| Some((map, self.of(map.iter().next()?.id())?)));
+        // The registries count up from zero, so the ids they give are far
+        // from these.
+        let housed = u32::try_from(self.0.len()).ok()?;
+        let id = match last {
+            Some((map, held)) if held == home => return Some(map.clone()),
+            Some((map, held)) if held.holds_the_same_as(home) => map.namespace(),
+            Some(_) | None => {
+                let id = NamespaceId::new(u32::MAX.checked_sub(housed)?);
+                (!maps.contains_key(&id)).then_some(id)?
+            }
+        };
+        let own = ShardId::new(u64::MAX.checked_sub(housed.into())?);
+        let map = ShardMap::from_shards(id, [Shard::whole(id, own)])?;
+        let _new = self.0.insert(own, home);
+        Some(map)
+    }
+}
+
+/// What a client is told of a call that such a namespace does not take.
+const KEYS_ALONE: &str = "a namespace that shares a shard holds keys alone: it takes no part in \
+                          a transaction across shards, runs no app and keeps no graph";
+
+/// Why a shard does not do what one who may not ask it asks.
+pub(super) const UNALLOWED: Abort = Abort::Barred(Barred::Unallowed);
+
+impl Home {
+    /// Where `tenant` is, on `shard`.
+    const fn new(tenant: Tenant, shard: ShardId) -> Self {
+        Self { tenant, shard }
+    }
+
+    /// Whether the namespace is the one that `other` holds, on the same
+    /// shard or on another.
+    fn holds_the_same_as(self, other: Self) -> bool {
+        self.tenant == other.tenant
+    }
+
+    /// The shard that holds the namespace, with others.
+    pub(super) const fn shard(self) -> ShardId {
+        self.shard
+    }
+
+    /// `call`, as the shard that holds the namespace takes it; `None` when a
+    /// namespace that shares a shard takes no such call.
+    fn ask(self, call: Call) -> Option<Call> {
+        placed(&self.tenant.prefix(), call)
+    }
+
+    /// `reply`, which that shard gave, as the namespace's own shard would.
+    fn tell(self, reply: Reply) -> Reply {
+        let prefix = self.tenant.prefix();
+        told(&prefix, reply).unwrap_or_else(|| {
+            Reply::Failed("the shard answered about keys not the namespace's".to_owned())
+        })
+    }
+
+    /// What `call` comes to on `own`, by which the client alone routes the
+    /// namespace, when `ask` asks the shard that is said to hold it.
+    ///
+    /// A read at a version needs no word of where the namespace is: whoever
+    /// asks for one was told the version by a call that did.
+    async fn call<F: Future<Output = Option<Reply>>>(
+        self,
+        own: Shard,
+        call: Call,
+        ask: impl Fn(Call) -> F,
+    ) -> Option<Told> {
+        if let Call::Scan { at, window } = call {
+            return self.scan((at, window), ask).await.map(Told::Sure);
+        }
+        if call == Call::Begin {
+            let begun = |at, _none| Reply::Begun { shard: own, at };
+            return self.newest(&[], ask, begun).await;
+        }
+        if let Call::Latest(keys) = call {
+            return self.newest(&keys, ask, Reply::Values).await;
+        }
+        let Some(asked) = self.ask(call) else {
+            return Some(Told::Sure(Reply::Failed(KEYS_ALONE.to_owned())));
+        };
+        let reply = self.tell(ask(asked).await?);
+        let is_barred =
+            matches!(&reply, Reply::Applied(Outcome::Aborted(why)) if *why == UNALLOWED);
+        Some(if is_barred {
+            Told::Astray(reply)
+        } else {
+            Told::Sure(reply)
+        })
+    }
+
+    /// What `tells` makes of the newest values of `keys`, and of the version
+    /// they are of, which `ask` asks the shard for with the record of the
+    /// namespace: one proof shows them all.
+    async fn newest<F: Future<Output = Option<Reply>>>(
+        self,
+        keys: &[Vec<u8>],
+        ask: impl Fn(Call) -> F,
+        tells: impl FnOnce(Version, Vec<Option<Vec<u8>>>) -> Reply,
+    ) -> Option<Told> {
+        // A shard answers a guest of its members each key once.
+        let once: BTreeSet<&Vec<u8>> = keys.iter().collect();
+        let owned = once.iter().map(|key| self.tenant.key(key));
+        let asked = owned.chain([self.tenant.record()]).collect();
+        let reply = ask(Call::Latest(asked)).await?;
+        let Reply::Values(at, mut values) = reply else {
+            // The shard shows a guest of its members nothing of a namespace
+            // it does not hold, no more than of one that is not the guest's.
+            return Some(if reply == Reply::Refused(UNALLOWED) {
+                Told::Astray(reply)
+            } else {
+                Told::Sure(reply)
+            });
+        };
+        let record = values.pop().flatten();
+        let values: BTreeMap<_, _> = once.into_iter().zip(values).collect();
+        let values = keys.iter().map(|key| values.get(key).cloned().flatten());
+        Some(Told::on(record.as_deref(), tells(at, values.collect())))
+    }
+
+    /// The entries of `window` as of the version `at`. The shard counts the
+    /// namespace's prefix in how long a key is, so where `window` ends at so
+    /// many bytes it may stop too soon: it is then asked for what is left.
+    async fn scan<F: Future<Output = Option<Reply>>>(
+        self,
+        (at, window): (Version, Window),
+        ask: impl Fn(Call) -> F,
+    ) -> Option<Reply> {
+        let prefix = self.tenant.prefix();
+        let mut found = Vec::new();
+        let mut rest = Some(window);
+        while let Some(asked) = rest.take() {
+            let placed = Window::new(prefix.span(asked.span())?, asked.order(), asked.limit());
+            let asking = Call::Scan {
+                at,
+                window: placed.clone(),
+            };
+            let reply = ask(asking).await?;
+            let is_cut = matches!(&reply, Reply::Entries(raw) if placed.full(raw).is_some());
+            let reply = self.tell(reply);
+            let Reply::Entries(page) = reply else {
+                return Some(reply);
+            };
+            let left = page
+                .iter()
+                .fold(asked.limit(), |left, (key, value)| left.after(key, value));
+            if is_cut && !left.is_reached() {
+                let span = page.last().and_then(|(last, _)| asked.past(last));
+                rest = span.map(|span| Window::new(span, asked.order(), left));
+            }
+            found.extend(page);
+        }
+        Some(Reply::Entries(found))
+    }
+}
+
+/// `call`, with `prefix` on the keys it names, or `None` when it is of more
+/// than keys.
+fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
+    Some(match call {
+        Call::Get { at, key } => Call::Get {
+            at,
+            key: prefix.key(&key),
+        },
+        Call::Parcel { at, span } => Call::Parcel {
+            at,
+            span: prefix.span(&span)?,
+        },
+        Call::Locked(spans) => Call::Locked(
+            spans
+                .iter()
+                .map(|span| prefix.span(span))
+                .collect::<Option<_>>()?,
+        ),
+        Call::Propose(command) => Call::Propose(prefix.command(command)?),
+        // The first reads the newest of a crash fault tolerant shard, and
+        // `Home::call` places the others.
+        Call::LatestRange(_)
+        | Call::Begin
+        | Call::Latest(_)
+        | Call::Scan { .. }
+        | Call::LatestRanking(_)
+        | Call::LatestIndexing(_)
+        | Call::LatestSlice(..)
+        | Call::LatestGraph(_)
+        | Call::AsOf(_)
+        | Call::Moving(_)
+        | Call::Fate(_)
+        | Call::Await { .. }
+        | Call::Submit(_)
+        | Call::Status { .. }
+        | Call::Watch { .. }
+        | Call::Certified(_)
+        | Call::Txn(..)
+        | Call::Deliver(..)
+        | Call::Grounded(..)
+        | Call::Listed(..)
+        | Call::Successions(_)
+        | Call::Reshaped
+        | Call::Search(_)
+        | Call::Route(_)
+        | Call::Procedures
+        | Call::Query(_)
+        | Call::Face(_)
+        | Call::Readiness(_)
+        | Call::Rehearse(_)
+        | Call::Share(_)
+        | Call::Digests(_)
+        | Call::Accept { .. }
+        | Call::Witness { .. }
+        | Call::Run(_) => return None,
+    })
+}
+
+/// `reply`, with `prefix` off the keys it names; `None` when it names a key
+/// without the prefix, or answers nothing that [`placed`] asks.
+fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
+    let entry = |(key, value): KeyValue| Some((prefix.strip(&key)?.to_vec(), value));
+    Some(match reply {
+        Reply::Entries(entries) => {
+            Reply::Entries(entries.into_iter().map(entry).collect::<Option<_>>()?)
+        }
+        Reply::Locked(locks) => {
+            let on = |(key, lock): (Vec<u8>, _)| Some((prefix.strip(&key)?.to_vec(), lock));
+            Reply::Locked(locks.into_iter().map(on).collect::<Option<_>>()?)
+        }
+        Reply::Parcel(Some(parcel)) => Reply::Parcel(Some(prefix.parcel(parcel)?)),
+        Reply::Applied(outcome) => Reply::Applied(prefix.outcome(outcome)?),
+        Reply::Refused(abort) => Reply::Refused(prefix.abort(abort)?),
+        same @ (Reply::Parcel(None)
+        | Reply::Value(_)
+        | Reply::NotLeader(_)
+        | Reply::Discarded(_)
+        | Reply::NoReplica
+        | Reply::Failed(_)
+        | Reply::Status(_)) => same,
+        Reply::Begun { .. }
+        | Reply::Values(..)
+        | Reply::Map { .. }
+        | Reply::Ranked(_)
+        | Reply::Indexed(_)
+        | Reply::Slice(_)
+        | Reply::Graph(_)
+        | Reply::AsOf(_)
+        | Reply::Unsettled(_)
+        | Reply::Beside(..)
+        | Reply::Fate(_)
+        | Reply::Moved(_)
+        | Reply::Misrouted(_)
+        | Reply::Statuses(_)
+        | Reply::Found(..)
+        | Reply::Judged(_)
+        | Reply::Routed(_)
+        | Reply::Procedures(_)
+        | Reply::Face(..)
+        | Reply::Readiness(_)
+        | Reply::Rehearsed(_)
+        | Reply::Held(_)
+        | Reply::Shares(_)
+        | Reply::Proof(_)
+        | Reply::Certified(_)
+        | Reply::Uncertified
+        | Reply::Listed(_)
+        | Reply::Successions(_)
+        | Reply::Reshaped(_)
+        | Reply::Digests(_)
+        | Reply::Appended { .. }
+        | Reply::Witnessed(_)
+        | Reply::Ran(_) => return None,
+    })
+}
+
+/// Why a namespace is not opened, not moved, or not erased.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unopened {
+    /// The client was given no directory, or not the charter of the shard
+    /// the directory places the namespace on.
+    #[error("no charter leads to where the namespace is")]
+    Unanchored,
+    /// The client signs nothing, so that the namespace would be no one's.
+    #[error("only a client that signs opens, moves or erases a namespace")]
+    Unsigned,
+    /// The members of the directory, or of the shard, did not answer.
+    #[error("too few members answered")]
+    Unanswered,
+    /// The name is another's.
+    #[error("the name is taken")]
+    Taken,
+    /// No namespace goes by the name.
+    #[error("no namespace goes by the name")]
+    Unnamed,
+    /// The directory did not do it.
+    #[error("the directory refused")]
+    Refused,
+    /// The shard of the namespace takes no word of this client on what was
+    /// paid: it is not whom its namespaces pay.
+    #[error("the shard's namespaces do not pay this client")]
+    Unentrusted,
+    /// The directory lists the namespace, but its shard has not run the
+    /// errands before it yet, or not taken it over: it will, without this
+    /// client.
+    #[error("the namespace is listed, and its shard is to hold it still")]
+    Pending,
+}
+
+/// Why a client resolves a namespace's name to none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unresolved {
+    /// Nothing the client asked names it.
+    #[error("no namespace goes by the name")]
+    Unnamed,
+    /// Only a region meta tells of it, a Byzantine fault tolerant one:
+    /// neither a charter nor the global meta shard vouches for its
+    /// committee.
+    #[error("no charter vouches for the namespace's committee")]
+    Unanchored,
+    /// The global meta shard's members, or the nodes of the region meta,
+    /// did not answer.
+    #[error("no registry that may name it answered")]
+    Unanswered,
+    /// Its shard keeps it from this client, a guest of the shard's members:
+    /// it is another's, or not there yet.
+    #[error("the namespace is kept from this client")]
+    Kept,
+}
+
+impl From<Unresolved> for Unopened {
+    fn from(unresolved: Unresolved) -> Self {
+        match unresolved {
+            Unresolved::Unanchored => Self::Unanchored,
+            Unresolved::Unnamed => Self::Unnamed,
+            Unresolved::Unanswered => Self::Unanswered,
+            Unresolved::Kept => Self::Taken,
+        }
+    }
+}
+
+/// The version `reply`, to a write, says it committed at.
+const fn committed(reply: &Reply) -> Option<Version> {
+    if let Reply::Applied(Outcome::Committed(at)) = reply {
+        Some(*at)
+    } else {
+        None
+    }
+}
+
+/// What a shard is read at: the committee that keeps it, and a version.
+pub(super) type At = (BTreeSet<NodeId>, Version);
+
+/// What finding, opening, moving and erasing namespaces that share shards asks of
+/// the client.
+pub(super) trait Lodges: Shards {
+    /// The directory it was given, if any.
+    fn directory(&self) -> Option<ShardId>;
+
+    /// Whom it signs as, if it signs.
+    fn writer(&self) -> Option<Principal>;
+
+    /// The committee that keeps `shard` now, and a version to read it at:
+    /// `at`, or else one that the committee reached.
+    fn begun(
+        &self,
+        shard: ShardId,
+        at: Option<Version>,
+    ) -> impl Future<Output = Result<At, Unresolved>> + Send;
+
+    /// What `shard` held at `at` under `key`.
+    ///
+    /// # Errors
+    ///
+    /// When its members do not answer, or do not let this client see.
+    fn value(
+        &self,
+        shard: ShardId,
+        at: &At,
+        key: Vec<u8>,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, Unresolved>> + Send;
+
+    /// What proves to other shards what `shard` holds of `window`, or `None`
+    /// when it holds nothing there, or no member of it proves it.
+    fn proof(&self, shard: ShardId, window: Window)
+    -> impl Future<Output = Option<Grounds>> + Send;
+
+    /// Has `shard`, which rules of its own govern, take the bytes of
+    /// `command`, on `grounds` if any: the reply once it settled.
+    fn submit(
+        &self,
+        shard: ShardId,
+        command: Vec<u8>,
+        grounds: Option<&Grounds>,
+    ) -> impl Future<Output = Option<Reply>> + Send;
+
+    /// Routes the namespace named `name` from now on to where `home` says:
+    /// its id here.
+    ///
+    /// # Errors
+    ///
+    /// When it believes no committee of the shard there.
+    fn house(&self, name: &NamespaceName, home: Home) -> Result<NamespaceId, Unresolved>;
+}
+
+/// A client that finds, opens and erases namespaces that share shards, in the
+/// directory it was given.
+pub(super) struct Lodging<'client, C> {
+    client: &'client C,
+}
+
+impl<'client, C: Lodges> Lodging<'client, C> {
+    /// What `client` finds and opens.
+    pub(super) const fn new(client: &'client C) -> Self {
+        Self { client }
+    }
+
+    /// The namespace named `name`, as the directory lists it at version
+    /// `at`, or as it does now; `None` when it lists none by the name, or
+    /// the client was given no directory.
+    async fn looked_up(
+        &self,
+        name: &NamespaceName,
+        at: Option<Version>,
+    ) -> Result<Option<(Tenant, Listed)>, Unresolved> {
+        let Some(directory) = self.client.directory() else {
+            return Ok(None);
+        };
+        let at = self.client.begun(directory, at).await?;
+        let number = Tenants::name_key(name);
+        let number = self.client.value(directory, &at, number).await;
+        let Some(number) = number? else {
+            return Ok(None);
+        };
+        let tenant = Tenants::number(&number).map_err(|_| Unresolved::Unanswered)?;
+        let listed = self.listed((directory, &at), tenant).await?;
+        Ok(Some((tenant, listed.ok_or(Unresolved::Unanswered)?)))
+    }
+
+    /// `tenant`, as `directory` lists it at `at`; `None` when it does not.
+    async fn listed(
+        &self,
+        (directory, at): (ShardId, &At),
+        tenant: Tenant,
+    ) -> Result<Option<Listed>, Unresolved> {
+        let entry = Tenants::entry_key(tenant);
+        let entry = self.client.value(directory, at, entry).await?;
+        let listed = entry.map(|entry| Listed::from_bytes(&entry)).transpose();
+        listed.map_err(|_| Unresolved::Unanswered)
+    }
+
+    /// What `call` comes to on `own`, by which the client alone routes the
+    /// namespace that `home` holds, when `ask` asks the shard there.
+    ///
+    /// A namespace that moved is routed anew, and `call`, which changed
+    /// nothing, told to be misrouted: whoever made it finds the namespace
+    /// where it is now. So is one the shard does not take yet, or no more,
+    /// until the namespace is where the directory says. While it moves, no
+    /// shard takes a write to it, and the one that gave it answers for it:
+    /// nobody the directory tells where it is wrote to the other.
+    pub(super) async fn call<F: Future<Output = Option<Reply>>>(
+        &self,
+        (own, home): (Shard, Home),
+        call: Call,
+        ask: impl Fn(Call) -> F,
+    ) -> Option<Reply> {
+        let told = home.call(own.clone(), call, ask).await?;
+        if let Told::Sure(reply) = told {
+            return Some(reply);
+        }
+        let directory = self.client.directory()?;
+        let at = self.client.begun(directory, None).await.ok()?;
+        let listed = self.listed((directory, &at), home.tenant).await.ok()?;
+        let Some(listed) = listed.filter(|listed| !matches!(listed.phase(), Phase::Erasing(_)))
+        else {
+            return Some(Reply::Failed("the namespace was erased".to_owned()));
+        };
+        let there = Home::new(home.tenant, listed.shard());
+        if there != home {
+            let _id = self.client.house(listed.name(), there).ok()?;
+            return Some(Reply::Misrouted(own));
+        }
+        Some(match (told, listed.phase()) {
+            (Told::Given(reply), _) => reply,
+            // It is there, and lets the sender not write.
+            (Told::Astray(barred @ Reply::Applied(_)), Phase::Open) => barred,
+            // Nor read. Its owner may, so the shard does not hold it yet.
+            (Told::Astray(barred @ Reply::Refused(_)), Phase::Open)
+                if self.client.writer() != Some(listed.owner()) =>
+            {
+                barred
+            }
+            _ => Reply::Misrouted(own),
+        })
+    }
+
+    /// Routes the namespace named `name` from now on to the shard it shares,
+    /// if the directory lists one that is not being erased: its id here.
+    pub(super) async fn lodged(
+        &self,
+        name: &NamespaceName,
+    ) -> Result<Option<NamespaceId>, Unresolved> {
+        match self.looked_up(name, None).await? {
+            Some((tenant, listed)) if !matches!(listed.phase(), Phase::Erasing(_)) => {
+                let home = Home::new(tenant, listed.shard());
+                self.client.house(name, home).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Opens the namespace named `name`, as the client's own `open` tells.
+    pub(super) async fn open(&self, name: &NamespaceName) -> Result<NamespaceId, Unopened> {
+        let (directory, owner) = self.owned()?;
+        let ask = Ask::Open(name.clone());
+        let home = self.opened(directory, (name, owner), &ask).await?;
+        Ok(self.client.house(name, home)?)
+    }
+
+    /// Opens the namespace named `name` for `owner`, as the client's own
+    /// `open_for` tells.
+    pub(super) async fn open_for(
+        &self,
+        name: &NamespaceName,
+        owner: Principal,
+    ) -> Result<(), Unopened> {
+        let (directory, _) = self.owned()?;
+        let ask = Ask::OpenFor(name.clone(), owner);
+        let _home = self.opened(directory, (name, owner), &ask).await?;
+        Ok(())
+    }
+
+    /// Where the namespace of `owner` named `name` is that `directory` opens
+    /// as it is `ask`ed, once its shard holds it.
+    async fn opened(
+        &self,
+        directory: ShardId,
+        (name, owner): (&NamespaceName, Principal),
+        ask: &Ask,
+    ) -> Result<Home, Unopened> {
+        let at = self.ask_directory(directory, ask).await?;
+        let listed = self.looked_up(name, at).await?;
+        let (tenant, listed) = listed.ok_or(Unopened::Refused)?;
+        if listed.owner() != owner || matches!(listed.phase(), Phase::Erasing(_)) {
+            return Err(Unopened::Taken);
+        }
+        self.errands(directory, (listed.shard(), listed.opened()))
+            .await?;
+        Ok(Home::new(tenant, listed.shard()))
+    }
+
+    /// Moves the namespace named `name` to the shard `to`, as the client's
+    /// own `rehouse` tells.
+    pub(super) async fn rehouse(&self, name: &NamespaceName, to: ShardId) -> Result<(), Unopened> {
+        let (directory, _) = self.owned()?;
+        let listed = self.looked_up(name, None).await?;
+        let (tenant, listed) = listed.ok_or(Unopened::Unnamed)?;
+        let at = match listed.phase() {
+            Phase::Open if listed.shard() == to => return Ok(()),
+            // Asked before, by whomever.
+            Phase::Moving(moving) if moving.to() == to => None,
+            Phase::Open | Phase::Moving(_) | Phase::Erasing(_) | _ => {
+                let asked = Ask::Move(tenant, to);
+                let asked = self.ask_directory(directory, &asked).await?;
+                Some(asked.ok_or(Unopened::Refused)?)
+            }
+        };
+        self.convey(directory, tenant, at).await
+    }
+
+    /// Brings `tenant` to where `directory` moves it, at version `at` or now,
+    /// as the client's own `convey` tells.
+    pub(super) async fn convey(
+        &self,
+        directory: ShardId,
+        tenant: Tenant,
+        at: Option<Version>,
+    ) -> Result<(), Unopened> {
+        let at = self.client.begun(directory, at).await?;
+        let now = self.listed((directory, &at), tenant).await?;
+        let now = now.ok_or(Unopened::Unanswered)?;
+        // Another may have brought it by now.
+        let Phase::Moving(moving) = now.phase() else {
+            return Ok(());
+        };
+        // Nobody writes to it once it is given: the last thing before it is
+        // brought.
+        let (giver, to) = (now.shard(), moving.to());
+        self.errands(directory, (to, moving.expected())).await?;
+        self.errands(directory, (giver, moving.given())).await?;
+        self.landed(tenant, [giver, to]).await?;
+        self.learnt(directory, (tenant, &now)).await
+    }
+
+    /// Erases the namespace named `name`, as the client's own `erase` tells.
+    pub(super) async fn erase(&self, name: &NamespaceName) -> Result<(), Unopened> {
+        let (directory, owner) = self.owned()?;
+        let listed = self.looked_up(name, None).await?;
+        let (tenant, listed) = listed.ok_or(Unopened::Unnamed)?;
+        if listed.owner() != owner {
+            return Err(Unopened::Taken);
+        }
+        if !matches!(listed.phase(), Phase::Erasing(_)) {
+            let erased = self.ask_directory(directory, &Ask::Erase(tenant)).await?;
+            let _at = erased.ok_or(Unopened::Refused)?;
+        }
+        Ok(())
+    }
+
+    /// Tells the shard of the namespace named `name` that `paid` was paid for
+    /// it in all, as the client's own `pay` tells.
+    pub(super) async fn pay(&self, name: &NamespaceName, paid: Credits) -> Result<(), Unopened> {
+        let _signs = self.client.writer().ok_or(Unopened::Unsigned)?;
+        for pause in pauses() {
+            let (tenant, listed) = self.placed(name).await?;
+            let shard = listed.shard();
+            let deposit = Deposit::new(tenant, paid).to_bytes();
+            let reply = self.client.submit(shard, deposit, None).await;
+            if reply.as_ref().and_then(committed).is_some() {
+                return Ok(());
+            }
+            // Told before, or the namespace is on its way to another shard.
+            match self.resides(shard, tenant, None).await {
+                Ok(Some(Residence::Here { tenancy, .. })) if tenancy.account().paid() >= paid => {
+                    return Ok(());
+                }
+                Ok(Some(Residence::Here { .. })) | Err(Unopened::Taken) if reply.is_some() => {
+                    return Err(Unopened::Unentrusted);
+                }
+                Err(why) => return Err(why),
+                _ => self.client.pause(pause).await,
+            }
+        }
+        Err(Unopened::Pending)
+    }
+
+    /// The shard of the namespace named `name`, and what that keeps of it, as
+    /// the client's own `tenancy` tells.
+    pub(super) async fn tenancy(
+        &self,
+        name: &NamespaceName,
+    ) -> Result<(ShardId, Tenancy), Unopened> {
+        for pause in pauses() {
+            let (tenant, listed) = self.placed(name).await?;
+            let shard = listed.shard();
+            match self.resides(shard, tenant, None).await {
+                Ok(Some(Residence::Here { tenancy, .. } | Residence::Given(_, tenancy))) => {
+                    return Ok((shard, tenancy));
+                }
+                // Its own may be on its way there still.
+                Err(why)
+                    if why != Unopened::Taken || self.client.writer() != Some(listed.owner()) =>
+                {
+                    return Err(why);
+                }
+                _ => self.client.pause(pause).await,
+            }
+        }
+        Err(Unopened::Pending)
+    }
+
+    /// The number of the namespace named `name`, and what the directory says
+    /// of it.
+    async fn placed(&self, name: &NamespaceName) -> Result<(Tenant, Listed), Unopened> {
+        let _directory = self.client.directory().ok_or(Unopened::Unanchored)?;
+        let listed = self.looked_up(name, None).await?;
+        listed.ok_or(Unopened::Unnamed)
+    }
+
+    /// The directory, and whose what this client opens there is.
+    fn owned(&self) -> Result<(ShardId, Principal), Unopened> {
+        let directory = self.client.directory().ok_or(Unopened::Unanchored)?;
+        let owner = self.client.writer().ok_or(Unopened::Unsigned)?;
+        Ok((directory, owner))
+    }
+
+    /// Asks `ask` of the directory: the version it did it at, or `None` when
+    /// it did not.
+    async fn ask_directory(
+        &self,
+        directory: ShardId,
+        ask: &Ask,
+    ) -> Result<Option<Version>, Unopened> {
+        let bytes = ask.to_bytes().map_err(|_| Unopened::Refused)?;
+        let reply = self.client.submit(directory, bytes, None).await;
+        Ok(committed(&reply.ok_or(Unopened::Unanswered)?))
+    }
+
+    /// Brings `shard` its errands, until it ran the one at `place`. Others
+    /// may bring the same meanwhile: one that is brought twice runs once.
+    async fn errands(
+        &self,
+        directory: ShardId,
+        (shard, place): (ShardId, u64),
+    ) -> Result<(), Unopened> {
+        let mut pauses = pauses();
+        let mut at = None;
+        for _ in 0..MOST_STEPS {
+            let ran = self.ran(shard, at).await?;
+            if ran.is_some_and(|ran| ran > place) {
+                return Ok(());
+            }
+            at = match ran {
+                Some(ran) => self.bring(directory, (shard, ran)).await,
+                None => None,
+            };
+            if at.is_none() {
+                self.waited(&mut pauses).await?;
+            }
+        }
+        Err(Unopened::Pending)
+    }
+
+    /// Brings `taker` what `giver` gave it of `tenant`, a chunk at a time,
+    /// until it holds the namespace.
+    async fn landed(&self, tenant: Tenant, [giver, taker]: [ShardId; 2]) -> Result<(), Unopened> {
+        let mut pauses = pauses();
+        let mut at = None;
+        for _ in 0..MOST_STEPS {
+            at = match self.resides(taker, tenant, at).await {
+                Ok(Some(Residence::Here { .. })) => return Ok(()),
+                Ok(Some(Residence::Awaited(awaited))) => {
+                    let chunk = awaited.chunk(tenant).ok_or(Unopened::Refused)?;
+                    let gave = self.client.proof(giver, chunk).await;
+                    self.show(taker, tenant.landing(), gave).await
+                }
+                // Kept from its owner too, a guest, until some of it came.
+                Err(why) if why != Unopened::Taken => return Err(why),
+                _ => None,
+            };
+            if at.is_none() {
+                self.waited(&mut pauses).await?;
+            }
+        }
+        Err(Unopened::Pending)
+    }
+
+    /// Where `tenant` is, as `shard` says at version `at` or now; `None` when
+    /// it has no record of it, or its members do not tell. It is taken when
+    /// they keep it from this client.
+    async fn resides(
+        &self,
+        shard: ShardId,
+        tenant: Tenant,
+        at: Option<Version>,
+    ) -> Result<Option<Residence>, Unopened> {
+        let at = match self.client.begun(shard, at).await {
+            Err(Unresolved::Unanswered) => return Ok(None),
+            begun => begun?,
+        };
+        let record = match self.client.value(shard, &at, tenant.record()).await {
+            Err(Unresolved::Unanswered) => return Ok(None),
+            record => record?,
+        };
+        Ok(record.and_then(|record| Residence::from_bytes(&record).ok()))
+    }
+
+    /// Has `directory` learn what it waits for of `tenant`, which it lists as
+    /// `listed`.
+    async fn learnt(
+        &self,
+        directory: ShardId,
+        (tenant, listed): (Tenant, &Listed),
+    ) -> Result<(), Unopened> {
+        let Some((shard, key)) = listed.awaits(tenant) else {
+            return Ok(());
+        };
+        let awaited = Window::from(Span::only(&key));
+        let learn = Ask::Learn(tenant);
+        let learn = learn.to_bytes().map_err(|_| Unopened::Refused)?;
+        for pause in pauses() {
+            let shown = self.client.proof(shard, awaited.clone()).await;
+            if self.show(directory, learn.clone(), shown).await.is_some() {
+                return Ok(());
+            }
+            // Another may have told it.
+            let at = self.client.begun(directory, None).await?;
+            let now = self.listed((directory, &at), tenant).await?;
+            if now.is_none_or(|now| now.phase() != listed.phase()) {
+                return Ok(());
+            }
+            self.client.pause(pause).await;
+        }
+        Err(Unopened::Pending)
+    }
+
+    /// Has `shard` take `command` on what is `shown`, if anything is: the
+    /// version it did at, or `None` when it did not.
+    async fn show(
+        &self,
+        shard: ShardId,
+        command: Vec<u8>,
+        shown: Option<Grounds>,
+    ) -> Option<Version> {
+        let shown = shown?;
+        let reply = self.client.submit(shard, command, Some(&shown));
+        committed(&reply.await?)
+    }
+
+    /// Waits as long as the next of `pauses` says: once there is none,
+    /// what it waits for is told pending.
+    async fn waited(&self, pauses: &mut Pauses) -> Result<(), Unopened> {
+        let pause = pauses.next().ok_or(Unopened::Pending)?;
+        self.client.pause(pause).await;
+        Ok(())
+    }
+
+    /// How many errands `shard` ran, at version `at` or now; `None` when its
+    /// members do not tell.
+    async fn ran(&self, shard: ShardId, at: Option<Version>) -> Result<Option<u64>, Unopened> {
+        let at = match self.client.begun(shard, at).await {
+            Err(Unresolved::Unanswered) => return Ok(None),
+            begun => begun?,
+        };
+        let count = self.client.value(shard, &at, Errand::COUNT.to_vec());
+        let count = count.await.ok();
+        Ok(count.and_then(|count| Errand::ran_by(count.as_deref())))
+    }
+
+    /// Has `shard` run a step of the errand at `place` that `directory` asks
+    /// of it: the version it did at, or `None` when it did not.
+    async fn bring(&self, directory: ShardId, (shard, place): (ShardId, u64)) -> Option<Version> {
+        let asked = Window::from(Span::only(&Errand::key(shard, place)));
+        let asked = self.client.proof(directory, asked).await;
+        self.show(shard, Vec::new(), asked).await
+    }
+}
+
+#[cfg(test)]
+mod tests;

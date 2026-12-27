@@ -176,8 +176,8 @@ impl<T: Transport> Post<T> {
 }
 
 impl<T: Transport> Link for Post<T> {
-    fn send(&mut self, to: NodeId, mail: &Mail) {
-        self.outbox(to).push(mail.clone());
+    fn send(&mut self, to: NodeId, mail: Mail) {
+        self.outbox(to).push(mail);
     }
 
     fn flush(&mut self) {}

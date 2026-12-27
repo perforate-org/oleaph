@@ -10,11 +10,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{
-    Call, Ended, Lock, Reply, Shards, Transacted, Witnesses, answer, resolve_expired,
+    Call, Ended, Reply, Request, Shards, Task, Transacted, Untold, Witnesses, answer, resolve,
+    resolve_expired,
 };
 use oleaph_consensus::{Duty, Members, Replicated as _, Route, Transaction as _};
 use oleaph_consensus::{FastId, GivenUp};
-use oleaph_crypto::NodeSecret;
+use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
 use oleaph_meta::{
     Assurance, Created, Durability, Keeping, MetaError, NamespaceName, Placement, Registry,
     Reported, allocate,
@@ -25,7 +26,8 @@ use oleaph_raft::{
 };
 use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_storage::{
-    AnyMedium, Command, Deadline, KvOp, KvStateOn, Restrata, Spans, TxnId, WriteBatch,
+    Allowance, AnyMedium, AppName, Command, Deadline, Digest, Install, KvOp, KvStateOn, Lock,
+    Restrata, Spans, TxnId, WriteBatch,
 };
 use oleaph_wal::disk::power_loss;
 use openraft_rt_sim::SimRuntime;
@@ -155,6 +157,8 @@ pub struct Cluster {
     maps: Mutex<BTreeMap<NamespaceId, ShardMap>>,
     /// How the client thinks each namespace is kept.
     assurances: Mutex<BTreeMap<NamespaceId, Assurance>>,
+    /// The version of each app the client installed, by its digest.
+    installed: Mutex<BTreeMap<AppName, Digest>>,
     /// The replicas of each shard whose namespace takes writes on the
     /// fast path, as the client thinks.
     fast: Mutex<BTreeMap<ShardId, BTreeSet<NodeId>>>,
@@ -165,6 +169,8 @@ pub struct Cluster {
     given_up: Mutex<BTreeSet<u64>>,
     /// The id of the last transaction across shards it coordinated.
     txns: Mutex<u128>,
+    /// The shards it has yet to tell of transactions it committed.
+    untold: Untold,
 }
 
 /// The most steps [`Cluster::restrata`] takes with one replica at a call.
@@ -211,10 +217,12 @@ impl Cluster {
             up: BTreeMap::new(),
             maps: Mutex::new(BTreeMap::from([(NamespaceId::DEFAULT, ShardMap::new())])),
             assurances: Mutex::new(BTreeMap::from([(NamespaceId::DEFAULT, Assurance::Cft)])),
+            installed: Mutex::default(),
             fast: Mutex::new(BTreeMap::new()),
             fast_writes: Mutex::new(0),
             given_up: Mutex::new(BTreeSet::new()),
             txns: Mutex::new(0),
+            untold: Untold::new(apart),
         };
         for id in cluster.ids() {
             cluster.restart(id)?;
@@ -617,6 +625,16 @@ impl Cluster {
             .ok()
     }
 
+    /// Installs the version `body` of `app` on the first shard, before it
+    /// splits: what that came to, as [`Cluster::propose_in`] tells. The
+    /// client knows of the version from then on.
+    pub async fn install(&self, app: AppName, body: Vec<u8>) -> Option<oleaph_storage::Outcome> {
+        let digest = Digest::component(&body);
+        let _was = self.installed.lock().insert(app.clone(), digest);
+        let install = Command::Install(Install::App { app, body });
+        self.propose_in(ShardId::FIRST, install).await
+    }
+
     /// Proposes `command` to the leader of `shard`, as a node's chores
     /// do, following leader hints: what it came to, or `None` when no
     /// leader answered in time.
@@ -676,7 +694,7 @@ impl Cluster {
         match SimRuntime::timeout(CLIENT_TIMEOUT, attempt).await {
             Ok(Ok(version)) => Transacted::Committed(version),
             Ok(Err(oleaph_consensus::Error::Storage(oleaph_storage::Error::Aborted(abort)))) => {
-                let _resolved: bool = resolve_expired(self, &replica.shard(), &abort).await;
+                let _resolved: bool = resolve_expired(self, replica.shard().id(), &abort).await;
                 Transacted::Aborted
             }
             Ok(Err(oleaph_consensus::Error::Discarded { .. })) | Err(_) => Transacted::Unknown,
@@ -935,7 +953,7 @@ impl Cluster {
             })
             .collect();
         for (shard, lock) in expired {
-            lock.resolve(self, &shard).await;
+            resolve(self, shard.id(), &lock).await;
         }
     }
 
@@ -1341,7 +1359,6 @@ impl Cluster {
         let Ok(Some(replica)) = store.replica(shard) else {
             return Err(Retry::To(self.next_up(id)));
         };
-        let splits = matches!(op, Op::Split { .. });
         let result = match op {
             Op::Write(_, batch) => replica.write(batch).await.map(drop),
             Op::Split { at, right } => match store.split(shard, &at, right).await {
@@ -1367,17 +1384,13 @@ impl Cluster {
             // A lock whose coordinator gave up is resolved, and the write
             // tried again.
             Err(Error::Storage(oleaph_storage::Error::Aborted(abort)))
-                if resolve_expired(self, &replica.shard(), &abort).await =>
+                if resolve_expired(self, replica.shard().id(), &abort).await =>
             {
                 Err(Retry::To(Some(id)))
             }
             // A write that conflicts with a transaction across shards, or
             // a split while one holds locks, is refused, not lost.
             Err(Error::NotCaughtUp { .. } | Error::Storage(_) | Error::Locked) => {
-                Ok(Outcome::Rejected)
-            }
-            Err(Error::Misrouted { .. }) if splits => {
-                self.learn().await;
                 Ok(Outcome::Rejected)
             }
             Err(Error::Misrouted { .. }) => Err(Retry::Reroute),
@@ -1409,9 +1422,26 @@ fn next(nodes: impl Iterator<Item = NodeId> + Clone, after: NodeId) -> Option<No
     nodes.clone().find(|id| *id > after).or_else(|| nodes.min())
 }
 
+/// The key of node `id` for `purpose`. It signs alike in every run, so
+/// that a seed replays its run.
+pub(crate) fn signing_key(id: NodeId, purpose: KeyPurpose) -> SigningKey {
+    secret(id).signing_key(purpose).repeatable()
+}
+
 /// The secret of node `id`, derived from its id.
 pub(crate) fn secret(id: NodeId) -> NodeSecret {
     NodeSecret::from_seed([u8::try_from(id.get()).unwrap_or(u8::MAX); 32])
+}
+
+/// The `nth` secret the node `id` draws to vote in a committee with: one no
+/// other node draws, in a run of any seed.
+pub(crate) fn drawn(id: NodeId, nth: u64) -> [u8; VoteSecret::LEN] {
+    let mut bytes = [0; VoteSecret::LEN];
+    let words = id.get().to_le_bytes().into_iter().chain(nth.to_le_bytes());
+    for (byte, drawn) in bytes.iter_mut().zip(words) {
+        *byte = drawn;
+    }
+    bytes
 }
 
 /// The member `id`, with its [`secret`].
@@ -1431,6 +1461,17 @@ fn addr(id: NodeId) -> SocketAddr {
     SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)
 }
 
+/// Runs `task` on the simulated runtime, for a client that does not wait
+/// for it.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a runtime that does not run it gives it back"
+)]
+fn apart(task: Task) -> Result<(), Task> {
+    drop(SimRuntime::spawn(task));
+    Ok(())
+}
+
 /// The client reaches each shard's leader directly, answering its calls
 /// as a node would.
 impl Shards for Cluster {
@@ -1439,9 +1480,20 @@ impl Shards for Cluster {
         Some(self.maps.lock().get(&namespace)?.locate(key).id())
     }
 
+    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        Some(self.maps.lock().get(&namespace)?.locate(key).clone())
+    }
+
     /// As the registry the client last read has it.
     fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
         self.assurances.lock().get(&namespace).copied()
+    }
+
+    /// As the client installed it: the shards' apps burn what they may by
+    /// default.
+    fn installed(&self, _namespace: NamespaceId, app: &AppName) -> Option<(Digest, Allowance)> {
+        let digest = *self.installed.lock().get(app)?;
+        Some((digest, Allowance::DEFAULT))
     }
 
     async fn refresh(&self) -> Vec<Shard> {
@@ -1456,6 +1508,10 @@ impl Shards for Cluster {
 
     fn now(&self) -> Deadline {
         now()
+    }
+
+    fn untold(&self) -> Option<&Untold> {
+        Some(&self.untold)
     }
 
     /// On the simulated clock, as a client on a wall clock waits.
@@ -1494,8 +1550,11 @@ impl Shards for Cluster {
         }
     }
 
-    /// Answers `call` on `node`'s replica of `shard`, if it is up.
-    async fn call_on(&self, shard: ShardId, node: NodeId, call: Call) -> Option<Reply> {
+    /// Answers a call on `node`'s replica of a shard, if it is up.
+    async fn ask_one(&self, node: NodeId, request: Request) -> Option<Reply> {
+        let Request::Shard(shard, call) = request else {
+            return None;
+        };
         let replica = self.up.get(&node)?.replica(shard).ok()??;
         self.network.hop().await;
         let reply = answer(&replica, call).await;

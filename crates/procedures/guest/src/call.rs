@@ -8,12 +8,15 @@ use oleaph_data::{Counter, Value};
 use crate::__bindings::oleaph::db::{channels, clock, outcalls};
 use crate::caller::Caller;
 use crate::error::{Error, Failed, Refusal};
+#[cfg(feature = "gql")]
+use crate::gql;
 use crate::graph::{Graph, GraphMut};
 use crate::outcall::{Message, Request, Timer};
-use crate::place::Placed;
+use crate::place::{Answered, Placed};
 use crate::said::Said;
 
-/// The entries a range of a map reads: its keys and values, in key order.
+/// The entries a range of a map reads: its keys and values, in the order
+/// they were read in.
 type Entries<M> = Vec<(<M as Placed>::Key, <M as Placed>::Value)>;
 
 /// A call of a procedure: its name, the prefixes it declares, and its
@@ -149,20 +152,95 @@ impl Query<'_> {
         let Some(range) = map.__map().range(bounds) else {
             return Ok(Vec::new());
         };
-        let entries = map
-            .__place()
-            .entries(range.start(), range.end(), limit)
-            .map_err(Refusal::from)?;
-        entries
-            .into_iter()
-            .map(|(key, value)| Ok((map.__map().read_key(&key)?, M::Value::from_bytes(value)?)))
-            .collect()
+        read(
+            map,
+            map.__place().entries(range.start(), range.end(), limit),
+        )
+    }
+
+    /// The last `limit` entries of `map` in `bounds`, the last one first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::range`].
+    pub fn range_back<M: Placed>(
+        &self,
+        map: &M,
+        bounds: &impl RangeBounds<M::Key>,
+        limit: u32,
+    ) -> Result<Entries<M>, Error> {
+        let Some(range) = map.__map().range(bounds) else {
+            return Ok(Vec::new());
+        };
+        read(
+            map,
+            map.__place()
+                .entries_back(range.start(), range.end(), limit),
+        )
     }
 
     /// The namespace's graph, to read: with what the call changed before.
     #[must_use]
     pub const fn graph(&self) -> Graph<'_> {
         Graph::__new()
+    }
+
+    /// The answer to the GQL query `text`, whose parameters `$name` are the
+    /// values of `parameters`: with what the call changed before.
+    ///
+    /// # Errors
+    ///
+    /// [`gql::Error`]: notably when it is a query that changes the graph, and
+    /// [`Refusal::Crowded`] when more than 65,536 nodes have a label it
+    /// looks for, or one it goes through has more edges.
+    #[cfg(feature = "gql")]
+    pub fn gql<K: Into<String>>(
+        &self,
+        text: &str,
+        parameters: impl IntoIterator<Item = (K, gql::Value)>,
+    ) -> Result<gql::Answer, gql::Error> {
+        self.ask(&gql::Statement::new(
+            gql::Text::gql(text),
+            gql::named(parameters),
+        ))
+    }
+
+    /// The same in SQL, whose parameters `$1`, `$2`, … are `parameters` in
+    /// order. Each label is a table: one of nodes has their properties as its
+    /// columns, and one of edges what they join too.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::gql`].
+    #[cfg(feature = "gql")]
+    pub fn sql(
+        &self,
+        text: &str,
+        parameters: impl IntoIterator<Item = gql::Value>,
+    ) -> Result<gql::Answer, gql::Error> {
+        self.ask(&gql::Statement::new(
+            gql::Text::sql(text),
+            gql::numbered(parameters),
+        ))
+    }
+
+    /// The answer to `statement`, as [`Query::gql`] gives it: what may be asked
+    /// of the graph without a word of GQL, by the names that queries use.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::gql`].
+    #[cfg(feature = "gql")]
+    pub fn ask(&self, statement: &gql::Statement) -> Result<gql::Answer, gql::Error> {
+        gql::read(statement)
+    }
+
+    /// The graph as whoever made the call may see it, by what `GRANT` gave
+    /// them: the app itself sees all that the namespace grants it.
+    #[cfg(feature = "gql")]
+    #[must_use]
+    pub const fn for_caller(&self) -> ForCaller<'_> {
+        ForCaller { _call: PhantomData }
     }
 
     /// The moment the call runs at, in milliseconds since the Unix epoch:
@@ -177,6 +255,63 @@ impl Query<'_> {
     #[must_use]
     pub fn caller(&self) -> Caller {
         Caller::current()
+    }
+}
+
+/// Queries of what whoever made the call may see of the graph.
+///
+/// They are answered as if there were nothing else: what is hidden is in no
+/// count and on no path, and its names are as names that nobody wrote. One who
+/// proved nothing sees what is granted to `PUBLIC`. All of the graph is seen
+/// where the namespace never granted anything.
+#[cfg(feature = "gql")]
+#[derive(Debug, Clone, Copy)]
+pub struct ForCaller<'call> {
+    _call: PhantomData<&'call Call>,
+}
+
+#[cfg(feature = "gql")]
+impl ForCaller<'_> {
+    /// The answer to the GQL query `text`, which only reads, as
+    /// [`Query::gql`] gives it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::gql`].
+    pub fn gql<K: Into<String>>(
+        &self,
+        text: &str,
+        parameters: impl IntoIterator<Item = (K, gql::Value)>,
+    ) -> Result<gql::Answer, gql::Error> {
+        self.ask(&gql::Statement::new(
+            gql::Text::gql(text),
+            gql::named(parameters),
+        ))
+    }
+
+    /// The same in SQL, as [`Query::sql`] has it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::gql`].
+    pub fn sql(
+        &self,
+        text: &str,
+        parameters: impl IntoIterator<Item = gql::Value>,
+    ) -> Result<gql::Answer, gql::Error> {
+        self.ask(&gql::Statement::new(
+            gql::Text::sql(text),
+            gql::numbered(parameters),
+        ))
+    }
+
+    /// The answer to `statement`, as [`Query::ask`] gives it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::gql`].
+    pub fn ask(&self, statement: &gql::Statement) -> Result<gql::Answer, gql::Error> {
+        gql::read_for_caller(statement)
     }
 }
 
@@ -244,6 +379,57 @@ impl Update<'_> {
             .map_err(Refusal::from)?)
     }
 
+    /// The answer to the GQL query `text`, as [`Query::gql`] gives it: one
+    /// that may change the graph. The next query sees what it changed, and it
+    /// applies with the call's other writes. One that fails changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`gql::Error`], as [`Query::gql`], notably with [`gql::Fault::Taken`]
+    /// when it gives a node or an edge a value that only one may have, and
+    /// another has.
+    #[cfg(feature = "gql")]
+    pub fn gql<K: Into<String>>(
+        &mut self,
+        text: &str,
+        parameters: impl IntoIterator<Item = (K, gql::Value)>,
+    ) -> Result<gql::Answer, gql::Error> {
+        self.ask(&gql::Statement::new(
+            gql::Text::gql(text),
+            gql::named(parameters),
+        ))
+    }
+
+    /// The same in SQL, as [`Query::sql`] has it: a statement that may change
+    /// the graph, as [`Update::gql`]'s may.
+    ///
+    /// # Errors
+    ///
+    /// As [`Update::gql`].
+    #[cfg(feature = "gql")]
+    pub fn sql(
+        &mut self,
+        text: &str,
+        parameters: impl IntoIterator<Item = gql::Value>,
+    ) -> Result<gql::Answer, gql::Error> {
+        self.ask(&gql::Statement::new(
+            gql::Text::sql(text),
+            gql::numbered(parameters),
+        ))
+    }
+
+    /// The answer to `statement`, as [`Update::gql`] gives it: what may be asked
+    /// of the graph without a word of GQL, by the names that queries use.
+    ///
+    /// # Errors
+    ///
+    /// As [`Update::gql`], and [`gql::Error::Missing`] when it was to change a node that is
+    /// not there.
+    #[cfg(feature = "gql")]
+    pub fn ask(&mut self, statement: &gql::Statement) -> Result<gql::Answer, gql::Error> {
+        gql::write(statement)
+    }
+
     /// The namespace's graph, to read and to change.
     pub const fn graph(&mut self) -> GraphMut<'_> {
         GraphMut::__new()
@@ -302,6 +488,18 @@ impl Update<'_> {
             .map_err(|_read_only| Refusal::ReadOnly)?;
         Ok(())
     }
+}
+
+/// What the host `answered` of the entries of `map`, typed.
+fn read<M: Placed>(
+    map: &M,
+    answered: Answered<Vec<(Vec<u8>, Vec<u8>)>>,
+) -> Result<Entries<M>, Error> {
+    let entries = answered.map_err(Refusal::from)?;
+    entries
+        .into_iter()
+        .map(|(key, value)| Ok((map.__map().read_key(&key)?, M::Value::from_bytes(value)?)))
+        .collect()
 }
 
 #[cfg(test)]

@@ -1,13 +1,21 @@
 //! What a store holds for a call, and the host side of the `oleaph:db`
 //! world.
 
-use oleaph_storage::{Caller, Deadline};
-use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
+mod edit;
+mod engine;
+mod graph;
+mod objects;
+mod reach;
+mod serve;
 
-use crate::limits::Limits;
+use oleaph_storage::{Caller, Deadline, Heap, Order};
+use wasmtime::ResourceLimiter;
+use wasmtime::component::Instance;
+
+use crate::heap::Held;
 use crate::mailbox::Mailbox;
-use crate::objects::Objects;
-use crate::serve::{self, Naming, Within};
+use objects::Objects;
+use serve::{Naming, Within};
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -28,25 +36,51 @@ pub(crate) struct Host {
     mailbox: Mailbox,
     now: Deadline,
     caller: Caller,
-    limits: StoreLimits,
+    held: Held,
+    /// The engine the call's app carries, once the call asked it.
+    engine: Option<Instance>,
+    /// How often an engine had something drawn.
+    draws: u64,
+}
+
+/// What a store holds while a component runs, whichever world it is of.
+pub(crate) trait Hosting: Send + 'static {
+    /// The host's part of it.
+    fn host(&mut self) -> &mut Host;
+}
+
+impl Hosting for Host {
+    fn host(&mut self) -> &mut Host {
+        self
+    }
 }
 
 impl Host {
     /// A call's store data: its mailbox, the moment it runs at and who
     /// made it, and how much memory it may hold.
-    pub(crate) fn new(
-        mailbox: Mailbox,
-        (now, caller): (Deadline, Caller),
-        limits: &Limits,
-    ) -> Self {
+    pub(crate) fn new(mailbox: Mailbox, (now, caller): (Deadline, Caller), heap: Heap) -> Self {
         Self {
             mailbox,
             now,
             caller,
-            limits: StoreLimitsBuilder::new()
-                .memory_size(limits.memory())
-                .build(),
+            held: Held::within(heap),
+            engine: None,
+            draws: 0,
         }
+    }
+
+    /// Counts one more thing that an engine has drawn: how many there were
+    /// before.
+    const fn drawn(&mut self) -> u64 {
+        let before = self.draws;
+        self.draws = before.saturating_add(1);
+        before
+    }
+
+    /// The instance of the engine the call's app carries, once the call asked
+    /// it: one instance answers all that a call asks.
+    pub(crate) const fn engine(&mut self) -> &mut Option<Instance> {
+        &mut self.engine
     }
 
     /// The moment the call runs at.
@@ -56,7 +90,7 @@ impl Host {
 
     /// What limits the store's memory.
     pub(crate) fn limits(&mut self) -> &mut dyn ResourceLimiter {
-        &mut self.limits
+        &mut self.held
     }
 
     /// Where its host calls leave what they ask of the session.
@@ -102,10 +136,11 @@ impl Host {
     async fn entries_as(
         &self,
         naming: Naming,
+        order: Order,
         within: Within,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
         self.mailbox
-            .ask(move |session, call| serve::entries(session, call, naming, &within))
+            .ask(move |session, call| serve::entries(session, call, naming, (order, &within)))
             .await
     }
 }
@@ -136,7 +171,18 @@ impl oleaph::db::keys::Host for Host {
         end: Option<Vec<u8>>,
         limit: u32,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
-        self.entries_as(Naming::Own, Within::new(start, end, limit))
+        let within = Within::new(start, end, limit);
+        self.entries_as(Naming::Own, Order::Ascending, within).await
+    }
+
+    async fn entries_back(
+        &mut self,
+        start: Vec<u8>,
+        end: Option<Vec<u8>>,
+        limit: u32,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
+        let within = Within::new(start, end, limit);
+        self.entries_as(Naming::Own, Order::Descending, within)
             .await
     }
 }
@@ -164,7 +210,19 @@ impl oleaph::db::shared::Host for Host {
         end: Option<Vec<u8>>,
         limit: u32,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
-        self.entries_as(Naming::Shared, Within::new(start, end, limit))
+        let within = Within::new(start, end, limit);
+        self.entries_as(Naming::Shared, Order::Ascending, within)
+            .await
+    }
+
+    async fn entries_back(
+        &mut self,
+        start: Vec<u8>,
+        end: Option<Vec<u8>>,
+        limit: u32,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
+        let within = Within::new(start, end, limit);
+        self.entries_as(Naming::Shared, Order::Descending, within)
             .await
     }
 }

@@ -5,7 +5,7 @@
 //! <backup>/<id>    oleaph_codec::Format "OLBK", version 1, around
 //!                  applied u64: the index of the last entry the replica
 //!                  applied, then the state in its chunks, as in
-//!                  crate::codec
+//!                  crate::snapshot::codec
 //! ```
 //!
 //! A backup is written to a temporary directory beside its target and
@@ -32,22 +32,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use oleaph_cft::{Index, Members};
 use oleaph_codec::{DecodeError, Format};
-use oleaph_shard::{ShardId, ShardState};
-use oleaph_storage::{Command, Decide, Decided, Decision, TxnId, Version};
+use oleaph_shard::{Applied, Shard, ShardId, ShardState, settle};
+use oleaph_storage::{Command, Outcome, Sure as _, Version, WriteBatch};
 use oleaph_wal::sync_dir;
+use tempfile::TempDir;
 
-use crate::codec::{cut, put_state, state};
 use crate::config::Config;
 use crate::error::{Error, Result, SnapshotDamage};
 use crate::layout::Layout;
 use crate::network::Transport;
 use crate::replica::cft::machine::Held as Seed;
 use crate::replica::cft::store::Store;
+use crate::snapshot::codec::{cut, put_state, state};
 use crate::types::{NodeId, Peer};
+
+pub(crate) mod archive;
+pub(crate) mod rewind;
 
 const FORMAT: Format = Format::new(*b"OLBK", 1);
 const TEMP_PREFIX: &str = ".backup-";
@@ -65,6 +69,47 @@ pub struct Backup {
 struct Held {
     state: ShardState,
     applied: u64,
+}
+
+/// A backup not yet where it goes: dropped, it is gone.
+#[derive(Debug)]
+pub struct Writing {
+    temp: TempDir,
+    to: PathBuf,
+}
+
+impl Writing {
+    /// The directory it is written to until it is finished. No file put
+    /// there may have a number for a name: those are the shards.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.temp.path()
+    }
+
+    /// Puts the backup, with all that lies beside its shards, where it goes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when it cannot be moved there.
+    pub fn finish(self) -> Result<()> {
+        let Self { temp, to } = self;
+        sync_dir(temp.path())?;
+        fs::rename(temp.path(), &to)?;
+        // Moved, so there is nothing left to remove.
+        let _moved = temp.keep();
+        if let Some(parent) = to.parent() {
+            sync_dir(parent)?;
+        }
+        Ok(())
+    }
+}
+
+impl Held {
+    /// Where the shard's new log starts: after every entry of the old one,
+    /// and after every version.
+    fn last(&self) -> Index {
+        Index::new(self.applied.max(self.state.kv().version().get()))
+    }
 }
 
 impl Backup {
@@ -106,12 +151,77 @@ impl Backup {
         self.shards.values().map(|held| &held.state)
     }
 
+    /// Every shard, with the index its new log starts after, by id.
+    pub fn planting(&self) -> impl Iterator<Item = (&Shard, u64)> {
+        self.shards
+            .values()
+            .map(|held| (held.state.shard(), held.last().get()))
+    }
+
+    /// Leaves `shard` out.
+    pub fn leave_out(&mut self, shard: ShardId) {
+        drop(self.shards.remove(&shard));
+    }
+
+    /// Applies `batch` to the state of `shard`, after the transactions that
+    /// were under way are settled.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoReplica`] when the backup does not hold the shard,
+    /// [`Error::Misrouted`] when it holds a key of the batch no more, and
+    /// [`Error::Locked`] when a transaction no shard decided holds one.
+    pub fn amend(&mut self, shard: ShardId, batch: WriteBatch) -> Result<()> {
+        self.settle();
+        let held = self
+            .shards
+            .get_mut(&shard)
+            .ok_or(Error::NoReplica { shard })?;
+        let state = &mut held.state;
+        match state
+            .apply_noting(
+                following(state),
+                state.kv().now(),
+                Command::Kv(batch),
+                |_| {},
+            )
+            .sure()
+        {
+            Applied::Data(Outcome::Committed(_)) => Ok(()),
+            Applied::Misrouted(now) => Err(Error::Misrouted {
+                shard: Box::new(now),
+            }),
+            Applied::Data(_) | Applied::Split(_) | Applied::Locked | _ => Err(Error::Locked),
+        }
+    }
+
+    /// Whether the node directory `root` holds a shard, or a seed of one,
+    /// so that nothing can be planted there.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when it cannot be read.
+    pub fn is_planted(root: &Path) -> Result<bool> {
+        Ok(!Layout::open(root)?.is_empty()?)
+    }
+
     /// Writes the backup to the directory `to`, which must not exist yet.
     ///
     /// # Errors
     ///
     /// [`Error::Io`] when `to` exists, or a file cannot be written.
     pub fn write(&self, to: &Path) -> Result<()> {
+        self.writing(to)?.finish()
+    }
+
+    /// Begins to write the backup to the directory `to`, which must not
+    /// exist yet: its shards are written, and more can go beside them until
+    /// [`Writing::finish`] has it there.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backup::write`].
+    pub fn writing(&self, to: &Path) -> Result<Writing> {
         if to.exists() {
             return Err(
                 io::Error::new(io::ErrorKind::AlreadyExists, to.display().to_string()).into(),
@@ -131,16 +241,13 @@ impl Backup {
         for (id, held) in &self.shards {
             let framed = FORMAT.write(Vec::new(), |out| {
                 out.write_all(&held.applied.to_le_bytes())?;
-                put_state(out, &cut(&held.state)?)
+                put_state(out, cut(&held.state)).map(drop)
             })?;
             let mut file = fs::File::create(temp.path().join(id.get().to_string()))?;
             file.write_all(&framed)?;
             file.sync_all()?;
         }
-        sync_dir(temp.path())?;
-        fs::rename(temp.keep(), &to)?;
-        sync_dir(parent)?;
-        Ok(())
+        Ok(Writing { temp, to })
     }
 
     /// Reads the backup in `from`. Entries that name no shard are left
@@ -196,9 +303,7 @@ impl Backup {
         let members = Members::new(BTreeSet::from([node]), BTreeSet::new());
         let peers = BTreeMap::from([(node, peer)]);
         for (id, held) in &self.shards {
-            // After every entry of the old log, and after every version.
-            let last = held.applied.max(held.state.kv().version().get());
-            let seed = Seed::founding(Index::new(last), members.clone(), peers.clone());
+            let seed = Seed::founding(held.last(), members.clone(), peers.clone());
             layout.sow_state(*id, &seed, &held.state)?;
         }
         Ok(())
@@ -208,54 +313,14 @@ impl Backup {
     /// remembers deciding, as that shard decided it, each decision at the
     /// version after the shard's last.
     fn settle(&mut self) {
-        let mut known = BTreeMap::<TxnId, Decision>::new();
-        for (id, decided) in self
-            .shards
-            .values()
-            .flat_map(|held| held.state.kv().decisions())
-        {
-            // Only a committed transaction commits anywhere, so a commit
-            // anywhere decides it.
-            match decided {
-                Decided::Committed(at) => {
-                    let _known = known.insert(id, Decision::Committed(at.moment()));
-                }
-                Decided::Aborted | _ => {
-                    let _seen: &mut Decision = known.entry(id).or_insert(Decision::Abort);
-                }
-            }
-        }
-        for Held { state, .. } in self.shards.values_mut() {
-            let settled: Vec<Decide> = state
-                .kv()
-                .pending()
-                .filter_map(|prepared| {
-                    let decision = known.get(&prepared.id())?;
-                    let primary = prepared.primary().clone();
-                    Some(Decide::new(
-                        prepared.id(),
-                        primary,
-                        prepared.deadline(),
-                        *decision,
-                    ))
-                })
-                .collect();
-            for decide in settled {
-                tell(state, decide);
-            }
-        }
+        let states = self.shards.values_mut().map(|held| &mut held.state);
+        settle(&mut states.collect::<Vec<_>>()).sure();
     }
 }
 
-/// Applies `decide` to `state`: a commit at its own moment, which the
-/// shard's clock, as old as its last command, may be far behind.
-fn tell(state: &mut ShardState, decide: Decide) {
-    let next = Version::new(state.kv().version().get().saturating_add(1));
-    let moment = match decide.decision() {
-        Decision::Committed(at) => at,
-        Decision::Commit(_) | Decision::Abort | _ => state.kv().now(),
-    };
-    let _applied = state.apply_noting(next, moment, Command::Decide(decide), |_| {});
+/// The version after the last `state` holds.
+const fn following(state: &ShardState) -> Version {
+    Version::new(state.kv().version().get().saturating_add(1))
 }
 
 fn decode(framed: &[u8]) -> Result<Held, DecodeError> {
@@ -310,14 +375,25 @@ mod tests {
         let mut draft = Draft::new(version);
         draft.put(key, "t");
         let part = draft.into_part(NamespaceId::DEFAULT);
-        let prepare = Prepare::alone(TxnId::new(id), primary(), Deadline::new(100), part).unwrap();
+        let prepare =
+            Prepare::alone(TxnId::new(id), primary(), Deadline::from_millis(100), part).unwrap();
         let next = Version::new(version.get().checked_add(1).unwrap());
         let _applied = state.apply(next, Command::Prepare(prepare));
     }
 
     fn decide(state: &mut ShardState, id: u128, decision: Decision) {
-        let decide = Decide::new(TxnId::new(id), primary(), Deadline::new(100), decision);
-        super::tell(state, decide);
+        let decide = Decide::new(
+            TxnId::new(id),
+            primary(),
+            Deadline::from_millis(100),
+            decision,
+        );
+        let moment = match decision {
+            Decision::Committed(at) => at,
+            Decision::Commit(_) | Decision::Abort | _ => state.kv().now(),
+        };
+        let next = super::following(state);
+        let _applied = state.apply_noting(next, moment, Command::Decide(decide), |_| {});
     }
 
     #[test]
@@ -378,7 +454,7 @@ mod tests {
         prepare(&mut left, 1, "b");
         prepare(&mut right, 1, "y");
         // Far past the right's clock.
-        let late = Deadline::new(1_000_000);
+        let late = Deadline::from_millis(1_000_000);
         decide(&mut left, 1, Decision::Committed(late));
         prepare(&mut left, 2, "c");
         prepare(&mut right, 2, "x");
@@ -414,8 +490,45 @@ mod tests {
     }
 
     #[test]
+    fn a_shard_of_a_backup_is_amended_and_left_out() {
+        let (mut left, right) = halves();
+        prepare(&mut left, 1, "b");
+        let mut backup = Backup::new([(left, 9), (right, 1)]);
+        let put = |key: &str| WriteBatch::new().put(key, "3");
+        backup.amend(ShardId::FIRST, put("c")).unwrap();
+        let kept = backup.shards().next().unwrap();
+        assert_eq!(kept.kv().get(b"c").sure().as_deref(), Some(b"3".as_slice()));
+        assert!(matches!(
+            backup.amend(ShardId::FIRST, put("b")),
+            Err(Error::Locked)
+        ));
+        assert!(matches!(
+            backup.amend(ShardId::FIRST, put("z")),
+            Err(Error::Misrouted { shard }) if shard.id() == ShardId::FIRST
+        ));
+        let planting = |held: &Backup| -> Vec<(ShardId, u64)> {
+            held.planting()
+                .map(|(shard, last)| (shard.id(), last))
+                .collect()
+        };
+        assert_eq!(
+            planting(&backup),
+            [(ShardId::FIRST, 9), (ShardId::new(2), 1)]
+        );
+        backup.leave_out(ShardId::FIRST);
+        assert_eq!(planting(&backup), [(ShardId::new(2), 1)]);
+        assert!(matches!(
+            backup.amend(ShardId::FIRST, put("c")),
+            Err(Error::NoReplica {
+                shard: ShardId::FIRST
+            })
+        ));
+    }
+
+    #[test]
     fn a_backup_is_planted_only_in_an_empty_node() {
         let root = tempfile::tempdir().unwrap();
+        assert!(!Backup::is_planted(root.path()).unwrap(), "empty");
         let (left, right) = halves();
         let shard = right.shard().clone();
         // The replica applied past the version: a membership change, say.
@@ -424,6 +537,7 @@ mod tests {
             .clone()
             .plant(root.path(), NodeId::new(5), peer(5))
             .unwrap();
+        assert!(Backup::is_planted(root.path()).unwrap(), "planted");
         let layout = Layout::open(root.path()).unwrap();
         let seeds = layout.seeds().unwrap();
         assert_eq!(seeds.len(), 2, "a seed a shard");

@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-sdk"
-description = "Typed data structures over OleaphDB: maps of typed keys and values, read and written in as few round trips as the operation allows"
+description = "Typed data structures over Oleaph DB: maps of typed keys and values, read and written in as few round trips as the operation allows"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,17 +15,25 @@ lara-graph.workspace = true
 oleaph-client.workspace = true
 oleaph-data.workspace = true
 oleaph-graph.workspace = true
+oleaph-query.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
+oleaph-join.workspace = true
 oleaph-meta.workspace = true
+oleaph-net.workspace = true
 oleaph-raft.workspace = true
 oleaph-sim.workspace = true
 openraft-rt-sim.workspace = true
 proptest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[[bench]]
+name = "graph"
+harness = false
 
 [lints]
 workspace = true

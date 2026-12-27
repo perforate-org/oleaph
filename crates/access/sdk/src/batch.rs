@@ -1,7 +1,7 @@
 //! Writes to maps, gathered to apply as one.
 
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{Bounds, Op, Script, When, WriteBatch};
+use oleaph_storage::{Answer, Bounds, Op, Script, When, WriteBatch};
 
 use crate::error::Error;
 use crate::map::Map;
@@ -192,6 +192,18 @@ impl Guarded {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.script.ops().is_empty()
+    }
+
+    /// What its adds came to, in order, when its operations answered
+    /// `answers`.
+    pub(crate) fn sums(script: &Script, answers: &[Answer]) -> Vec<i64> {
+        let answered = script.ops().iter().zip(answers);
+        answered
+            .filter_map(|(op, answer)| match (op, answer) {
+                (Op::Add { .. }, Answer::Integer(sum)) => Some(*sum),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Its namespace and script, `None` when it does nothing.

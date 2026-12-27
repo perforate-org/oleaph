@@ -1,5 +1,8 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # A slot of a sharing map is never packed, so none is unpacked, and an
+    # empty one is the default.
+    "replace <impl Pack for Slot<V>>::unpack -> Self with Default::default\\(\\)",
     # A client that does not say how a namespace is searchable is asked
     # only whether it is declared judged: not knowing and knowing it is
     # not searchable both mean a search not judged.
@@ -12,10 +15,23 @@ exclude_re = [
     # Wasm component has: natively they are unreachable stubs. The guest
     # of oleaph-wasm's tests runs them, built ahead into tests/guest.wasm,
     # so a mutant of their source never reaches it.
-    "procedures/guest/src/call.rs.*(Query|Update)<'_>::",
+    "procedures/guest/src/call.rs.*(Query|Update|ForCaller)<'_>::",
     # So too for its reads and changes of the graph.
     "procedures/guest/src/graph.rs.*Graph(Mut)?<'_>::",
-    # So too for a bucket's operations on objects.
+    # And for its queries, and the engine that an app carries: the tests of
+    # oleaph-query that ask both (`gql-guest`) run what is built ahead too.
+    "procedures/guest/src/gql.rs",
+    "procedures/engine/src/",
+    # Only Node and Python call what their clients show them, and what those
+    # ask of a cluster: npm test in crates/access/napi, and pytest in
+    # crates/access/python, run these against a node.
+    "access/(napi|python)/src/",
+    "access/driver/src/(cluster|link|namespace).rs",
+    # Built for Windows alone, where packages.yml runs the crate's tests, and
+    # what a daemon is refused by there.
+    "disk/wal/src/at/windows.rs",
+    "node/src/client/daemon.rs",
+    # A bucket's operations on objects are the host's imports as well.
     "procedures/guest/src/objects.rs.*Bucket::",
     # So too for a job's start, stop and firing, which read and write its
     # maps and set its timers; the web guest's job runs them
@@ -98,9 +114,6 @@ exclude_re = [
     # returning 1 is the same function. A second algorithm makes it
     # observable through the round-trip test.
     "replace Algorithm::id -> u8 with 1",
-    # RFC 8554 refuses a leaf past the last before it hashes; without the
-    # check, the root such a leaf leads to differs from the key's anyway.
-    "replace < with <= in Frame::leaf_node",
     # Kani harnesses and the checksum stand-in they use run under `cargo kani`.
     "proofs::",
     # Whether a sync reaches the disk is beyond what a test can see on a
@@ -112,10 +125,6 @@ exclude_re = [
     # Joining the commit thread on drop is not observable: writes are
     # synchronous, so none are queued when the handle drops.
     "<impl Drop for GroupCommit>::drop",
-    # A node's S3 entry point that is not aborted on drop goes on serving
-    # until the runtime ends, so a test that drops it waits on it: a
-    # timeout, not a failure.
-    "<impl Drop for Buckets>::drop",
     # The snapshot writer is flushed through `BufWriter`, which also flushes
     # on drop; only a failing disk could tell the difference.
     "Checksummed<W>>::flush",
@@ -157,10 +166,6 @@ exclude_re = [
     # yet, which waiting for every replica to apply the same entries does
     # too.
     "replace Cluster::mapped -> bool with true",
-    # No test writes through a map older than its last split, so no write
-    # is misrouted; one that were would be refused instead of rerouted,
-    # which a test under faults counts like any other refusal.
-    "replace match guard splits with true in Cluster::attempt",
     # The periodic sweep only adds a check that this node leads the meta
     # shard; it runs once a minute, longer than any test waits. The
     # collection it starts is tested through the console's `collect`.
@@ -277,15 +282,75 @@ exclude_re = [
     # A vouched object's store refuses to list or delete, and nothing a
     # voucher lets asks it to: the refusals guard code yet to come.
     "replace <impl Store for Acting<'_, S>>::(scan|delete) -> ",
-    # A worker's keys all lie in one shard, so a pipeline of its program runs
+    # A daemon's keys all lie in one shard, so a pipeline of its program runs
     # as one script whether it is that shard's group or everything at once.
     "replace <impl Keyspace for Space<S>>::shard -> ",
     # A client that waits without waiting tries again forever, and starves
     # the thread it shares with the others: a timeout, not a failure.
     "replace <impl Keyspace for Space<S>>::blocked -> Result<\\(\\), Error> with Ok",
-    # The thread that answers a worker's program ends as the sender in its
+    # A shard that ticks though it applied something, or whose replica does
+    # not lead, so that its tick is refused, holds the same keys.
+    "replace && with \\|\\| in Archiving::idle",
+    # A round of the archive that goes on past what had applied as it began
+    # sends only sooner what the next would.
+    "replace < with <= in Round<'_>::shard",
+    # A record that ends before the moment asked for ends so from whichever
+    # of its states it is played: trying the ones before only takes longer.
+    "replace match guard !matches!\\(error, Unfounded::Short\\(_\\)\\) with true in Chronicle::rewind",
+    # A round that is told of more heights to record when there are none asks
+    # for them forever: a timeout, not a failure.
+    "delete ! in Line::record",
+    "replace > with >= in Line::keep",
+    "replace Line::(write|keep) -> Result<bool, Broken> with Ok\\(true\\)",
+    # So does a trail that says it dropped a height and still holds it.
+    "replace Trail::drop_first -> bool with true",
+    # A page that ends at the height a replay starts from holds none after
+    # it, and the replay passes over those it has.
+    "replace > with >= in Chronicle::play",
+    # The thread that answers a daemon's program ends as the sender in its
     # handle drops; joining it only waits for that.
     "replace <impl Drop for Serving>::drop with ",
+    # A client that does not know which keys a shard holds asks it to run a
+    # call alone first, and learns that no shard does: the call comes to the
+    # same, a write later. The client's own tests count what it sends.
+    "replace <impl Shards for Cluster>::located -> Option<Shard> with None",
+    # A rewind to a moment past the record's end that tries every older state
+    # as well comes to the same answer, later.
+    "replace match guard !matches!\\(error, Unfounded::Short\\(_\\)\\) with true in Chronicle::rewind",
+    # Heights up to the one a state is at change nothing played on it.
+    "replace > with >= in Chronicle::play",
+    # A record that asks its replica for the same heights again never ends:
+    # a timeout, not a failure.
+    "delete ! in Line::record",
+    "replace > with >= in Line::keep",
+    "replace Line::(write|keep) -> Result<bool, Broken> with Ok\\(true\\)",
+    # So does a trail that says it dropped a height and still holds it.
+    "replace Trail::drop_first -> bool with true",
+    # Parts merged whose least term is never the last are merged forever: a
+    # timeout, not a failure.
+    "replace Merging<'a>::least -> Result<Option<Posted>, IndexError> with Ok\\(Some",
+    # A mark is its key alone: the value it packs is all zeros and nothing,
+    # as the default is, and there is but one mark to unpack.
+    "replace <impl Pack for Mark>::(pack|unpack) -> .* with .*Default::default\\(\\)",
+    # Nobody holds an `Infallible` to call these on.
+    "impl Shards for Infallible",
+    # A node that a replica's membership still lists is found without going
+    # through every member of every replica; going through them finds the
+    # same node, slower.
+    "replace match guard self.memberships.lists\\(id, key\\) with false in Roster::identify_again",
+    # Nothing is told of the columns of tables where only their keys are asked
+    # for: Vec::new() and vec![] are the same empty list.
+    "replace <impl PropertySchema for Keyed<'_>>::(node|edge)_property_types",
+    # A TCP stream holds nothing back to flush, and always takes several
+    # slices at once: what a client's connection passes on of the two is
+    # what these answer.
+    "replace <impl AsyncWrite for Guest>::poll_flush -> .* with Poll::from\\(Ok",
+    "replace <impl AsyncWrite for Guest>::is_write_vectored -> bool with true",
+    # What an outline writes names each vertex and edge it is of, so that the
+    # graph it is replayed over never lists any, nor reads pages of an index.
+    "edit\\.rs.*replace <impl Graph for Beside<.*>>::(vertices|paged)",
+    # Without keepers there is no layout: `Arc::default()` is the same one.
+    "replace Shards::layouts -> Arc<Layouts> with Arc::new\\(Default::default\\(\\)\\)",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

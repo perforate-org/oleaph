@@ -4,29 +4,44 @@
 //!
 //! ```text
 //! as-of     = u64(moment) count u32 look*
-//! look      = 1 graph-read | 2 roster | 3 bytes(key)
+//! look      = 1 graph-read | 2 roster | 3 bytes(key) | 4 bytes(fragment)
+//!           | 5 u16(vgp) | 6 walk | 7 common
+//!           | 8 sweep
 //! found     = count u32 sight*
-//! sight     = 1 finding | 2 page | 3 value
+//! walk      = count u32 step* count u32 vertex*
+//! common    = vertex vertex step
+//! sight     = 1 finding | 2 page | 3 value | 4 bytes(carried)
+//!           | 5 shard u64(version) | 6 walked
+//!           | 8 swept
+//! walked    = u32(taken) finding
+//! sweep     = window
+//! swept     = count u32 (bytes(key) bytes(value))* value(next)
 //! unsettled = 1 open u64(closed) | 2 forgotten
 //! ```
+//!
+//! `step` is as [`Step::encode`] writes it, and `finding` as
+//! [`found`](oleaph_graph::found) does.
 
-use std::borrow::Cow;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_consensus::Replicated;
-use oleaph_graph::{Finding, GlobalVertexId, GraphRead, Roster, roster};
-use oleaph_shard::Reading;
-use oleaph_storage::group::{holds_partition, holds_partitions};
-use oleaph_storage::{Command, Deadline, Keys, Spans, Unsettled};
-
-use super::{
-    AS_OF, MOST_LATEST, Reply, THEN, UNSETTLED, failed, put_bytes, put_count, put_value, read_value,
+use oleaph_graph::{
+    Ask as _, Finding, Found, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, found,
 };
+use oleaph_shard::Shard;
+use oleaph_storage::{Deadline, Unsettled, Version, Window};
+
+use super::places::Swept;
+use super::{AS_OF, MOST_LATEST, THEN, UNSETTLED, put_bytes, put_count, put_value, read_value};
 
 const VERTEX: u8 = 1;
 const VERTICES: u8 = 2;
 const VALUE: u8 = 3;
+const ROWS: u8 = 4;
+const START: u8 = 5;
+const WALK: u8 = 6;
+const COMMON: u8 = 7;
+const SWEEP: u8 = 8;
 
 const OPEN: u8 = 1;
 const FORGOTTEN: u8 = 2;
@@ -41,6 +56,153 @@ pub enum Look {
     Vertices(Roster),
     /// Of what a key holds: a [`Sight::Value`].
     Value(Vec<u8>),
+    /// Of how far the shard takes some rows of a query: a [`Sight::Rows`].
+    /// The bytes are of a [`Fragment`](oleaph_gql::Fragment) whose rows all
+    /// want partitions that the shard holds.
+    Rows(Vec<u8>),
+    /// Of where a transaction starts that read the shard, which holds this
+    /// key, as of the moment: a [`Sight::Start`].
+    Start(Vec<u8>),
+    /// Of how far some hops lead from vertices that the shard holds: a
+    /// [`Sight::Walked`].
+    Walk(Walk),
+    /// Of what one hop leads to from both of two vertices, which the shard
+    /// holds: a [`Sight::Vertex`] of [`Neighbors`](oleaph_graph::Neighbors).
+    Common(Common),
+    /// Of the entries of a span, the first of whose keys the shard holds: a
+    /// [`Sight::Swept`].
+    Sweep(Window),
+}
+
+/// Hops one after another, from some vertices on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Walk {
+    starts: Vec<GlobalVertexId>,
+    steps: Vec<Step>,
+}
+
+impl Walk {
+    /// Where `steps` lead from `starts`, at most [`MOST_LATEST`] of them.
+    #[must_use]
+    pub const fn new(starts: Vec<GlobalVertexId>, steps: Vec<Step>) -> Self {
+        Self { starts, steps }
+    }
+
+    /// Where it starts.
+    pub(crate) fn starts(&self) -> &[GlobalVertexId] {
+        &self.starts
+    }
+
+    /// The hops, in their order.
+    pub(crate) fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_count(out, self.steps.len())?;
+        for step in &self.steps {
+            step.encode(out);
+        }
+        found::encode_page(&self.starts, out).map_err(io::Error::other)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let steps = (0..reader.read::<u32>()?)
+            .map(|_| Step::decode(reader))
+            .collect::<Result<_, _>>()?;
+        let starts = found::decode_page(reader)?;
+        Ok(Self { starts, steps })
+    }
+}
+
+/// The vertices reached, or why the graph read none of one on the way.
+pub(crate) type Reached = Result<Vec<GlobalVertexId>, Refusal>;
+
+/// How far a [`Walk`] was taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Walked {
+    taken: u32,
+    found: Finding,
+}
+
+impl Walked {
+    /// The first `taken` hops, which lead to `reached`, each vertex once.
+    #[must_use]
+    pub fn new(taken: u32, reached: Result<Vec<GlobalVertexId>, Refusal>) -> Self {
+        let found = reached.map(Found::Neighbors);
+        Self { taken, found }
+    }
+
+    /// The vertices it came to, and those of `steps`, the walk's, that are
+    /// left to take. `None` when it is no answer to the walk: it took none
+    /// of them, or more than there are, or came to no vertices.
+    pub(crate) fn into_reached(self, steps: &[Step]) -> Option<(Reached, &[Step])> {
+        let taken = usize::try_from(self.taken).ok()?;
+        let left = steps.get(taken..).filter(|_| taken > 0)?;
+        let reached = match self.found {
+            Ok(found) => Ok(Neighbors::found(found)?),
+            Err(refusal) => Err(refusal),
+        };
+        Some((reached, left))
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.extend_from_slice(&self.taken.to_le_bytes());
+        found::encode(&self.found, out).map_err(io::Error::other)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            taken: reader.read()?,
+            found: found::decode(reader)?,
+        })
+    }
+}
+
+/// The vertices that one hop leads to from both of two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Common {
+    of: [GlobalVertexId; 2],
+    step: Step,
+}
+
+impl Common {
+    /// The vertices that `step` leads to from both of `of`.
+    #[must_use]
+    pub const fn new(of: [GlobalVertexId; 2], step: Step) -> Self {
+        Self { of, step }
+    }
+
+    /// What is read of each of the two.
+    pub(crate) fn reads(&self) -> [Neighbors; 2] {
+        self.of.map(|vertex| Neighbors::along(vertex, self.step))
+    }
+
+    /// What it finds, each vertex once, ascending, when its
+    /// [`Common::reads`] find `one` and `other`.
+    pub(crate) fn among(
+        mut one: Vec<GlobalVertexId>,
+        mut other: Vec<GlobalVertexId>,
+    ) -> Vec<GlobalVertexId> {
+        one.sort_unstable();
+        one.dedup();
+        other.sort_unstable();
+        one.retain(|vertex| other.binary_search(vertex).is_ok());
+        one
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        for vertex in self.of {
+            out.extend_from_slice(&vertex.to_bits().to_le_bytes());
+        }
+        self.step.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let one = GlobalVertexId::decode(reader)?;
+        let other = GlobalVertexId::decode(reader)?;
+        Ok(Self::new([one, other], Step::decode(reader)?))
+    }
 }
 
 /// What a [`Look`] finds.
@@ -53,35 +215,24 @@ pub enum Sight {
     Vertices(Vec<GlobalVertexId>),
     /// The value, if the key held one.
     Value(Option<Vec<u8>>),
+    /// Where the rows came to: the bytes of a
+    /// [`Carried`](oleaph_gql::Carried).
+    Rows(Vec<u8>),
+    /// The shard, and the last version of which all was read: what was
+    /// read stands if nothing past that wrote it.
+    Start {
+        /// The shard as it is now.
+        shard: Shard,
+        /// The version.
+        at: Version,
+    },
+    /// How far the shard took the hops, and where to.
+    Walked(Walked),
+    /// The entries, and where the rest is.
+    Swept(Swept),
 }
 
 impl Look {
-    /// Whether a shard of `held` holds all it reads.
-    fn is_held(&self, held: &Spans) -> bool {
-        match self {
-            Self::Vertex(read) => holds_partition(held, read.vgp()),
-            Self::Vertices(roster) => holds_partitions(held, &roster.partitions()),
-            Self::Value(key) => held.contains(key),
-        }
-    }
-
-    /// What it finds in `state` as of `moment`, or why `state` cannot
-    /// tell; the outer error is the medium's.
-    fn see<M: Keys>(
-        &self,
-        state: Reading<'_, M>,
-        moment: Deadline,
-    ) -> Result<Result<Sight, Unsettled>, M::Error> {
-        Ok(match self {
-            Self::Vertex(read) => state.graph_as_of(moment, read).map(Sight::Vertex),
-            Self::Vertices(roster) => state.vertices_as_of(moment, roster).map(Sight::Vertices),
-            Self::Value(key) => match state.kv().as_of(moment) {
-                Ok(view) => Ok(Sight::Value(view.get(key)?.map(Cow::into_owned))),
-                Err(unsettled) => Err(unsettled),
-            },
-        })
-    }
-
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Vertex(read) => {
@@ -96,6 +247,26 @@ impl Look {
                 out.push(VALUE);
                 put_bytes(out, key)?;
             }
+            Self::Rows(fragment) => {
+                out.push(ROWS);
+                put_bytes(out, fragment)?;
+            }
+            Self::Start(key) => {
+                out.push(START);
+                put_bytes(out, key)?;
+            }
+            Self::Walk(walk) => {
+                out.push(WALK);
+                walk.encode(out)?;
+            }
+            Self::Common(common) => {
+                out.push(COMMON);
+                common.encode(out);
+            }
+            Self::Sweep(window) => {
+                out.push(SWEEP);
+                window.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -105,6 +276,11 @@ impl Look {
             VERTEX => Ok(Self::Vertex(GraphRead::decode(reader)?)),
             VERTICES => Ok(Self::Vertices(Roster::decode(reader)?)),
             VALUE => Ok(Self::Value(reader.bytes()?.to_vec())),
+            ROWS => Ok(Self::Rows(reader.bytes()?.to_vec())),
+            START => Ok(Self::Start(reader.bytes()?.to_vec())),
+            WALK => Ok(Self::Walk(Walk::decode(reader)?)),
+            COMMON => Ok(Self::Common(Common::decode(reader)?)),
+            SWEEP => Ok(Self::Sweep(Window::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -115,24 +291,49 @@ impl Sight {
         match self {
             Self::Vertex(found) => {
                 out.push(VERTEX);
-                oleaph_graph::found::encode(found, out).map_err(io::Error::other)
+                found::encode(found, out).map_err(io::Error::other)
             }
             Self::Vertices(page) => {
                 out.push(VERTICES);
-                roster::encode_page(page, out).map_err(io::Error::other)
+                found::encode_page(page, out).map_err(io::Error::other)
             }
             Self::Value(value) => {
                 out.push(VALUE);
                 put_value(out, value.as_deref())
+            }
+            Self::Rows(carried) => {
+                out.push(ROWS);
+                put_bytes(out, carried)
+            }
+            Self::Start { shard, at } => {
+                out.push(START);
+                shard.encode(out)?;
+                out.extend_from_slice(&at.get().to_le_bytes());
+                Ok(())
+            }
+            Self::Walked(walked) => {
+                out.push(WALK);
+                walked.encode(out)
+            }
+            Self::Swept(swept) => {
+                out.push(SWEEP);
+                swept.encode(out)
             }
         }
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
-            VERTEX => Ok(Self::Vertex(oleaph_graph::found::decode(reader)?)),
-            VERTICES => Ok(Self::Vertices(roster::decode_page(reader)?)),
+            VERTEX => Ok(Self::Vertex(found::decode(reader)?)),
+            VERTICES => Ok(Self::Vertices(found::decode_page(reader)?)),
             VALUE => Ok(Self::Value(read_value(reader)?)),
+            ROWS => Ok(Self::Rows(reader.bytes()?.to_vec())),
+            START => Ok(Self::Start {
+                shard: Shard::decode(reader)?,
+                at: Version::new(reader.read()?),
+            }),
+            WALK => Ok(Self::Walked(Walked::decode(reader)?)),
+            SWEEP => Ok(Self::Swept(Swept::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -155,14 +356,14 @@ impl AsOf {
     /// Appends the reads, tagged.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(AS_OF);
-        out.extend_from_slice(&self.moment.millis().to_le_bytes());
+        out.extend_from_slice(&self.moment.nanos().to_le_bytes());
         put_count(out, self.looks.len())?;
         self.looks.iter().try_for_each(|look| look.encode(out))
     }
 
     /// Reads what [`AsOf::encode`] wrote past its tag.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let moment = Deadline::new(reader.read()?);
+        let moment = Deadline::from_nanos(reader.read()?);
         let count = reader.read::<u32>()?;
         if usize::try_from(count).map_or(true, |count| count > MOST_LATEST) {
             return Err(DecodeError::Invalid);
@@ -173,47 +374,16 @@ impl AsOf {
         Ok(Self { moment, looks })
     }
 
-    /// The answer of `replica`, which leads its shard: when only the
-    /// shard's clock is short of the moment, it moves it on with a
-    /// [`Command::Tick`] and reads again, so an idle shard is read in one call.
-    pub(super) async fn lead(&self, replica: &impl Replicated) -> Reply {
-        let reply = self.answer(replica).await;
-        if !matches!(reply, Reply::Unsettled(Unsettled::Open { .. })) {
-            return reply;
-        }
-        match replica.propose(Command::Tick).await {
-            Ok(_) => self.answer(replica).await,
-            Err(error) => failed(error),
-        }
+    /// The moment the shard is read as of.
+    #[must_use]
+    pub const fn moment(&self) -> Deadline {
+        self.moment
     }
 
-    /// The answer of `replica` as its state stands.
-    pub(crate) async fn answer<R: Replicated>(&self, replica: &R) -> Reply {
-        let found = replica
-            .read(|state| {
-                let shard = state.shard();
-                if !self.looks.iter().all(|look| look.is_held(shard.keys())) {
-                    return Ok(Reply::Misrouted(shard.clone()));
-                }
-                let looks = self.looks.iter();
-                let seen = looks
-                    .map(|look| look.see(state, self.moment))
-                    .collect::<Result<Result<_, _>, <R::Medium as Keys>::Error>>()?;
-                Ok(match seen {
-                    Ok(seen) => Reply::AsOf(seen),
-                    Err(Unsettled::Open { closed }) => state
-                        .kv()
-                        .held_before(self.moment)
-                        .map_or(Reply::Unsettled(Unsettled::Open { closed }), Reply::Refused),
-                    Err(unsettled) => Reply::Unsettled(unsettled),
-                })
-            })
-            .await;
-        found
-            .and_then(|found: Result<_, <R::Medium as Keys>::Error>| {
-                found.map_err(|error| oleaph_consensus::Error::Failed(Box::new(error)))
-            })
-            .unwrap_or_else(failed)
+    /// The reads, in their order.
+    #[must_use]
+    pub fn looks(&self) -> &[Look] {
+        &self.looks
     }
 }
 
@@ -239,7 +409,7 @@ pub(super) fn put_unsettled(out: &mut Vec<u8>, unsettled: Unsettled) {
     match unsettled {
         Unsettled::Open { closed } => {
             out.push(OPEN);
-            out.extend_from_slice(&closed.millis().to_le_bytes());
+            out.extend_from_slice(&closed.nanos().to_le_bytes());
         }
         Unsettled::Forgotten | _ => out.push(FORGOTTEN),
     }
@@ -249,7 +419,7 @@ pub(super) fn put_unsettled(out: &mut Vec<u8>, unsettled: Unsettled) {
 pub(super) fn read_unsettled(reader: &mut Reader<'_>) -> Result<Unsettled, DecodeError> {
     match reader.read::<u8>()? {
         OPEN => Ok(Unsettled::Open {
-            closed: Deadline::new(reader.read()?),
+            closed: Deadline::from_nanos(reader.read()?),
         }),
         FORGOTTEN => Ok(Unsettled::Forgotten),
         other => Err(DecodeError::Tag(other)),

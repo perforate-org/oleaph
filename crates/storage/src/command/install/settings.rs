@@ -2,38 +2,29 @@
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::{Destinations, Fuel, Install, Searchable, Writers};
+use super::{Allowance, Destinations, Install, Searchable, Writers};
 use crate::error::Result;
 
-/// Who may write a shard's keys, how far a call may run, where its apps
+/// Who may write a shard's keys, what a call may use, where its apps
 /// may call out to and whether its replicas index its values: each the
 /// last [`Install`] that set it says, or its default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
     writers: Writers,
-    fuel: Fuel,
+    allowance: Allowance,
     destinations: Destinations,
     searchable: Searchable,
 }
 
 impl Settings {
-    /// Anyone writes, calls run within the default fuel, apps call out
-    /// nowhere and nothing is indexed.
-    pub(crate) const DEFAULT: Self = Self {
-        writers: Writers::Anyone,
-        fuel: Fuel::DEFAULT,
-        destinations: Destinations::NONE,
-        searchable: Searchable::Not,
-    };
-
     /// Who may write the shard's keys.
     pub(crate) const fn writers(&self) -> Writers {
         self.writers
     }
 
-    /// How many instructions a call may run.
-    pub(crate) const fn fuel(&self) -> Fuel {
-        self.fuel
+    /// What a call may use.
+    pub(crate) const fn allowance(&self) -> Allowance {
+        self.allowance
     }
 
     /// Where the shard's apps may call out to.
@@ -51,7 +42,10 @@ impl Settings {
     pub(crate) fn set(&mut self, install: Install) {
         match install {
             Install::Writers(writers) => self.writers = writers,
-            Install::Fuel(fuel) => self.fuel = fuel,
+            Install::Fuel(fuel) => self.allowance = self.allowance.burning(fuel),
+            Install::ReadFuel(fuel) => self.allowance = self.allowance.reading(fuel),
+            Install::Heap(heap) => self.allowance = self.allowance.holding(heap),
+            Install::Bodies(bodies) => self.allowance = self.allowance.exchanging(bodies),
             Install::Destinations(destinations) => self.destinations = destinations,
             Install::Searchable(searchable) => self.searchable = searchable,
             Install::App { .. }
@@ -62,7 +56,8 @@ impl Settings {
             | Install::Sizes(_)
             | Install::Part(_)
             | Install::Assembly { .. }
-            | Install::Preparation(_) => {}
+            | Install::Preparation(_)
+            | Install::Version { .. } => {}
         }
     }
 
@@ -73,7 +68,7 @@ impl Settings {
     /// When the destinations are too many to count.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.writers.encode(out);
-        self.fuel.encode(out);
+        self.allowance.encode(out);
         self.destinations.encode(out)?;
         self.searchable.encode(out);
         Ok(())
@@ -83,7 +78,7 @@ impl Settings {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             writers: Writers::decode(reader)?,
-            fuel: Fuel::decode(reader)?,
+            allowance: Allowance::decode(reader)?,
             destinations: Destinations::decode(reader)?,
             searchable: Searchable::decode(reader)?,
         })

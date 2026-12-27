@@ -1,0 +1,399 @@
+//! How a client carries out a query that changes the graph.
+//!
+//! The query runs over the graph as of one moment and changes nothing: it
+//! says in the end what it would change. All that it read is noted, each
+//! vertex list and each key among it, and the change commits in two phases
+//! only if every shard still finds the same: as if the query had run at the
+//! moment it commits (`specs/edges/edges.qnt`). Otherwise it runs again, at
+//! a new moment.
+
+mod errand;
+mod noted;
+mod places;
+pub(super) mod placing;
+mod tries;
+
+use std::collections::BTreeMap;
+
+use lara_graph::NodeLabel;
+use oleaph_gql::{
+    Carrying, Changes, Graph, Listing, Newcomers, Numbers, Page, Paged, RecordOf, Settled, Stretch,
+};
+use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster};
+use oleaph_shard::{NamespaceId, Shard};
+use oleaph_storage::group::Slot;
+use oleaph_storage::{Abort, Settling, Span, Version};
+use parking_lot::Mutex;
+
+pub use self::errand::{Errand, Fate, Returned};
+use self::noted::{Noted, Read};
+use self::places::Placed;
+use self::placing::draw;
+pub use self::tries::{Tries, Unmade};
+use super::{Snapshot, answer_to, misrouted, outrun};
+use crate::across::{Across, Coordinator, Ending, Transacted, partition_start};
+use crate::shards::{Error, Shards};
+
+/// The graph of a namespace as of one moment, for a query to run over that
+/// may change it.
+///
+/// It is good for one run: what the query comes to depends on all that was
+/// read.
+#[derive(Debug)]
+pub struct Basis<'shards, S> {
+    shards: &'shards S,
+    namespace: NamespaceId,
+    graph: Snapshot<'shards, S>,
+    noted: Mutex<Noted>,
+    /// The vertices that have a number before they are added.
+    placed: Mutex<Placed>,
+}
+
+impl<'shards, S: Shards> Basis<'shards, S> {
+    /// The graph of `namespace` on `shards` as it is now.
+    #[must_use]
+    pub fn now(shards: &'shards S, namespace: NamespaceId) -> Self {
+        Self {
+            shards,
+            namespace,
+            graph: Snapshot::now(shards, namespace),
+            noted: Mutex::default(),
+            placed: Mutex::default(),
+        }
+    }
+
+    /// The namespace whose graph it is.
+    #[must_use]
+    pub const fn namespace(&self) -> NamespaceId {
+        self.namespace
+    }
+
+    /// What the namespace holds under `key`, which is no part of the graph.
+    /// Whoever goes by it to the end says so with [`Self::rely`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error`].
+    pub async fn value(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let mut values = self.graph.values(vec![key.to_vec()]).await?;
+        Ok(values.pop().flatten())
+    }
+
+    /// Has changes be made only while the namespace holds under `key` what it
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`].
+    pub fn rely(&self, key: &[u8]) -> Result<(), Error> {
+        self.noted.lock().key(key)
+    }
+
+    /// The number that each vertex `changes` adds is to get, by what it goes
+    /// by there: once somebody was told it, it gets no other.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`].
+    pub async fn number(
+        &self,
+        changes: &Changes,
+        tries: &Tries,
+    ) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Error> {
+        self.place(changes, (draw(self.shards), tries.settling()))
+            .await
+    }
+
+    /// Makes `changes`, which a query came to over this graph, in one
+    /// transaction across the shards they and all that was read lie on: the
+    /// number that each vertex it adds got, by what it goes by in
+    /// `changes`. It is the query's next one of `tries`.
+    ///
+    /// Changes that are none depend on nothing: what a query without any
+    /// found was so at its moment.
+    ///
+    /// # Errors
+    ///
+    /// [`Unmade`]. None of them is made then, unless it is
+    /// [`Unmade::Failed`] with [`Error::Uncertain`].
+    pub async fn commit(
+        &self,
+        changes: &Changes,
+        tries: &Tries,
+    ) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Unmade> {
+        if changes.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let numbers = self.number(changes, tries).await?;
+        let read = self.read_so_far()?;
+        self.make(changes, &numbers, &read).await?;
+        Ok(numbers)
+    }
+
+    /// Makes `changes` as [`Self::commit`] does, again and again while others
+    /// are in the way: for a query that is not to run anew.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::commit`]. What it read may be so no more then.
+    pub async fn insist(&self, changes: &Changes, mut tries: Tries) -> Result<(), Unmade> {
+        let numbers = self.number(changes, &tries).await?;
+        let read = self.read_so_far()?;
+        loop {
+            match self.make(changes, &numbers, &read).await {
+                Err(unmade @ Unmade::Outrun(_)) => tries.again(self.shards, unmade).await?,
+                made => return made,
+            }
+        }
+    }
+
+    /// Makes `changes`, which add vertices as `numbers`, if all that was `read`
+    /// stands, whatever their edges carry.
+    async fn make(&self, changes: &Changes, numbers: &Numbers, read: &Read) -> Result<(), Unmade> {
+        for carrying in [Carrying::Properties, Carrying::Number] {
+            let across = self.across((changes, carrying), numbers, read).await?;
+            match settled(across.settle().await) {
+                // The query comes to the same whatever its edges carry.
+                Err(Unmade::Alike) => {}
+                made => return made,
+            }
+        }
+        Err(Unmade::Outrun(Error::Contended))
+    }
+
+    /// Makes `changes` as [`Basis::commit`] does, in the one transaction that
+    /// `errand` may.
+    ///
+    /// # Errors
+    ///
+    /// As [`Basis::commit`].
+    pub async fn commit_as(
+        &self,
+        changes: &Changes,
+        errand: &Errand,
+    ) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Unmade> {
+        if changes.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let numbers = self
+            .place(changes, (errand.home(), errand.settling()))
+            .await?;
+        let read = self.read_so_far()?;
+        let changes = (changes, errand.carrying());
+        let across = self.across(changes, &numbers, &read).await?;
+        settled(across.settle_as(errand.lock()).await.map_err(unsent)?)?;
+        Ok(numbers)
+    }
+
+    /// All that was read, which is told once.
+    fn read_so_far(&self) -> Result<Read, Error> {
+        std::mem::take(&mut *self.noted.lock()).into_read()
+    }
+
+    /// A transaction that makes `changes`, the vertices they add numbered as
+    /// in `numbers` and the edges carrying what `carrying` says, and keeps the
+    /// indexes with them, if all that was `read` stands.
+    async fn across(
+        &self,
+        (changes, carrying): (&Changes, Carrying),
+        numbers: &Numbers,
+        Read { keys, spans, seen }: &Read,
+    ) -> Result<Across<'shards, S>, Unmade> {
+        let seed = self.shards.next_txn().get().to_le_bytes();
+        let settled = Settled::new(changes, (numbers, carrying), &seed);
+        let drawn = settled
+            .intents()
+            .ok_or_else(|| Error::Failed("a change to a vertex that goes".to_owned()))?;
+        let drawn = drawn.having_seen(seen.clone());
+        let writes = settled.records().into_iter();
+        let mut writes: Vec<Write> = writes
+            .map(|(record, bytes)| (record.key(), bytes))
+            .chain(changes.beside.iter().cloned())
+            .collect();
+        let indexed = settled.indexed();
+        let mut keys: Vec<_> = keys.iter().cloned().collect();
+        let doubted = indexed.doubted();
+        keys.extend_from_slice(&doubted);
+        let mut touched = drawn
+            .reached()
+            .map(|vgps| partition_start(*vgps.start()).map(|start| start.to_vec()))
+            .collect::<Result<Vec<_>, _>>()?;
+        touched.extend(writes.iter().map(|(key, _)| key.clone()));
+        touched.extend(keys.iter().cloned().chain(indexed.touched()));
+        touched.extend(spans.iter().map(|span| span.start().to_vec()));
+        let found = self.graph.starts(touched, doubted.iter().cloned()).await;
+        let (starts, held) = found.map_err(unsent)?;
+        writes.extend(indexed.writes(&doubted.into_iter().zip(held).collect())?);
+        let across = self.begun(starts, (keys, spans, writes), &drawn).await;
+        across.map_err(unsent)
+    }
+
+    /// A transaction from `starts` on that read `keys` and `spans`, makes
+    /// `writes` and changes the graph as `drawn`.
+    async fn begun(
+        &self,
+        starts: Vec<(Shard, Version)>,
+        (keys, spans, writes): (Vec<Vec<u8>>, &[Span], Vec<Write>),
+        drawn: &EdgeIntents,
+    ) -> Result<Across<'shards, S>, Error> {
+        let mut across = Coordinator::new(self.shards).begin(self.namespace);
+        for (shard, at) in starts {
+            across.start(shard, at)?;
+        }
+        for key in keys {
+            across.note_read(self.namespace, &key).await?;
+        }
+        for span in spans {
+            across.note_span(self.namespace, span).await?;
+        }
+        for (key, bytes) in writes {
+            match bytes {
+                Some(bytes) => across.put_in(self.namespace, &key, bytes).await?,
+                None => across.delete_in(self.namespace, &key).await?,
+            }
+        }
+        across.draw_in(self.namespace, drawn).await?;
+        Ok(across)
+    }
+
+    /// The numbers that the vertices `changes` adds are to get, those that
+    /// have one already as they are. Others without neighbors go to `drawn`.
+    async fn place(
+        &self,
+        changes: &Changes,
+        (drawn, settling): (Slot, Settling),
+    ) -> Result<Numbers, Error> {
+        let newcomers = Newcomers::of(changes);
+        let mut placed = self.placed.lock().clone();
+        loop {
+            let sites = (self.shards, self.namespace);
+            let unknown = match placed.with(&newcomers, sites, (drawn, settling))? {
+                Ok(all) => {
+                    let added = changes.added.iter().map(|added| added.vertex);
+                    let all = all.unbroken(added)?;
+                    let numbers = all.numbers().clone();
+                    *self.placed.lock() = all;
+                    return Ok(numbers);
+                }
+                Err(unknown) => unknown,
+            };
+            let reads = unknown.iter().copied().map(GraphRead::Room).collect();
+            let found = self.graph.find(reads).await?;
+            for (vgp, finding) in unknown.into_iter().zip(found) {
+                placed.rooms().note(vgp, &finding)?;
+            }
+        }
+    }
+}
+
+/// A key, and what it is to hold, if anything.
+type Write = (Vec<u8>, Option<Vec<u8>>);
+
+/// What a query is to make of `error`, before which no part of its
+/// transaction was sent: the shards may have split since it read them.
+fn unsent(error: Error) -> Unmade {
+    misrouted(error).map_or_else(Unmade::from, Unmade::Outrun)
+}
+
+/// What a query is to make of how its transaction ended.
+fn settled(ending: Ending) -> Result<(), Unmade> {
+    match ending {
+        Ending::Out(Transacted::Committed(_)) => Ok(()),
+        Ending::Out(Transacted::Aborted) => Err(Unmade::Outrun(Error::Contended)),
+        Ending::Out(Transacted::Rejected) => {
+            let why = "the transaction is too large".to_owned();
+            Err(Unmade::Failed(Error::Failed(why)))
+        }
+        Ending::Out(Transacted::Barred(why)) => Err(refused(why.into())),
+        Ending::Out(Transacted::Unknown) => Err(Unmade::Failed(Error::Uncertain)),
+        Ending::Refused(abort) => Err(refused(abort)),
+    }
+}
+
+/// What a query is to make of `abort`.
+fn refused(abort: Abort) -> Unmade {
+    if abort == Abort::Graph(Refusal::Present) {
+        Unmade::Alike
+    } else if matches!(abort, Abort::Graph(refusal) if is_overtaken(refusal)) {
+        Unmade::Outrun(Error::Contended)
+    } else {
+        outrun(abort).map_or_else(Unmade::Failed, Unmade::Outrun)
+    }
+}
+
+/// Whether `refusal` says that the graph is not what a query read, which
+/// changes nothing that is not there.
+const fn is_overtaken(refusal: Refusal) -> bool {
+    refusal.is_no_vertex() || matches!(refusal, Refusal::Absent | Refusal::Scattered(_))
+}
+
+impl<S: Shards> Graph for Basis<'_, S> {
+    type Error = Error;
+
+    async fn read<A: Ask + Send + Sync>(
+        &self,
+        asks: &[A],
+    ) -> Result<Vec<Result<A::Found, Refusal>>, Error> {
+        let reads: Vec<_> = asks.iter().map(|ask| ask.read()).collect();
+        let found = self.graph.find(reads.clone()).await?;
+        self.noted.lock().reads(reads, &found)?;
+        found.into_iter().map(answer_to::<A>).collect()
+    }
+
+    async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        self.noted.lock().records(records)?;
+        let keys: Vec<_> = records.iter().map(RecordOf::key).collect();
+        self.graph.values(keys).await
+    }
+
+    async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Error> {
+        let pages: Vec<(Roster, Vec<GlobalVertexId>)> = self.graph.pages(label).await?;
+        self.noted.lock().lists(&pages)?;
+        let mut listed: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
+        listed.sort_unstable();
+        Ok(listed)
+    }
+
+    async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Error> {
+        let entries = self.graph.indexed(stretches).await?;
+        self.noted.lock().entries(&entries)?;
+        entries.listing()
+    }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Error> {
+        let entries = self.graph.paged(pages).await?;
+        self.noted.lock().entries(&entries)?;
+        entries.paged(pages)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::NodeId;
+    use oleaph_graph::{Failure, GlobalVertexId, Refusal, Vgp};
+    use oleaph_storage::Abort;
+
+    use super::{Unmade, refused};
+    use crate::shards::Error;
+
+    #[test]
+    fn a_query_runs_again_when_the_graph_is_no_longer_what_it_read() {
+        let vgp = Vgp::new(3);
+        let vertex = GlobalVertexId::new(vgp, NodeId::new(4));
+        let failed = |failure| Refusal::Failed { vgp, failure };
+        for gone in [
+            Refusal::Unheld(vgp),
+            Refusal::Ghost(vertex),
+            Refusal::Absent,
+            failed(Failure::Missing),
+        ] {
+            let again = Unmade::Outrun(Error::Contended);
+            assert_eq!(refused(Abort::Graph(gone)), again, "{gone:?}");
+        }
+        assert_eq!(refused(Abort::Redrawn), Unmade::Outrun(Error::Contended));
+        assert_eq!(refused(Abort::Graph(Refusal::Present)), Unmade::Alike);
+        // No moment has room for more in a partition that is full.
+        let full = Abort::Graph(failed(Failure::Full));
+        assert_eq!(refused(full.clone()), Unmade::Failed(Error::Refused(full)));
+    }
+}

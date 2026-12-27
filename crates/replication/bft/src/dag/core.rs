@@ -24,29 +24,34 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Tolerance};
-use oleaph_crypto::{Signature, SigningKey};
+use oleaph_crypto::SigningKey;
 
 use self::blocks::Blocks;
+use self::firsts::Firsts;
 use self::freight::Freight;
 use self::laden::Laden;
 use self::rest::Drain;
 use self::spread::Spread;
 use self::waiting::Waiting;
 use self::witnesses::Witnesses;
+pub use self::witnesses::Words;
 use super::{
     Base, BlockId, Cited, Dag, Decider, Decision, Depth, Header, Ledger, Quota, Refusal, Rota,
-    Round, Scores, Slot, Subdag, Turns,
+    Round, Scope, Scores, Slot, Subdag, Turns,
 };
 use crate::checkpoint::Height;
-use crate::committee::{Change, Domain, Endorsement, Reshaping, Vouchers};
-use crate::dag::Certificate;
+use crate::committee::{Domain, Endorsement, Vouchers};
 use crate::dag::{
-    Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel, Payload,
-    Unsound, Vertex,
+    Attested, Batch, Block, BlockHeader, Carried, Claims, Origin, Parcel, Payload, Unsound, Vertex,
 };
+use crate::dag::{Certificate, Weight};
+use crate::order::Docket;
+use crate::vertex::{Given, Lane, Laned, Lanes, Load};
 use crate::view::{Epoch, Rank, Time};
 
 mod blocks;
+mod closing;
+mod firsts;
 mod freight;
 mod handover;
 mod journal;
@@ -57,6 +62,7 @@ mod spread;
 mod waiting;
 mod witnesses;
 
+pub use self::closing::{Closing, Onward, Presence};
 pub use self::handover::Handover;
 pub use self::journal::{Journal, Kept};
 pub use self::propose::Proposer;
@@ -65,7 +71,9 @@ pub use self::propose::Proposer;
 #[derive(Debug, Clone)]
 pub struct Config {
     node: NodeId,
-    key: SigningKey,
+    /// The key it votes with: none unless it is the one the committee
+    /// knows the member by.
+    key: Option<SigningKey>,
     vouchers: Vouchers,
     epoch: Epoch,
     rota: Rota,
@@ -157,6 +165,11 @@ const BEHIND: u64 = 4;
 /// hold what it is given.
 const LAGGING: u64 = 32;
 
+/// How many rounds behind the others a member's blocks are when it seems to
+/// have stopped: what one does alone is not to wait for it. One that is
+/// merely far away or slow for a moment is a few rounds behind.
+const SILENT: u64 = 8;
+
 /// Whether a member keeps up with the rounds the others make.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -167,6 +180,31 @@ pub enum Standing {
     /// is given now waits until it catches up.
     Behind,
 }
+
+/// Whether a member makes blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Making {
+    /// It does, of each round it may.
+    #[default]
+    Goes,
+    /// It makes one, and halts then.
+    ///
+    /// A member whose node has many heights to apply goes on so, one block
+    /// each time its node applied some: the committee goes no faster than
+    /// its nodes, and more commands go in a block. Were the member to make
+    /// none until its node is done, the others would go on without it, and
+    /// its node have the more to apply: whoever gave it commands would
+    /// wait for as long as the others have any.
+    Once,
+    /// It makes none. It takes in the others' blocks as before.
+    Halts,
+}
+
+/// How many times as long a member holds an empty block back while its node
+/// applies what committed. Were its node to apply that before the member
+/// went on, the block would wait as long.
+const APPLIES: u32 = 64;
 
 /// How many blocks a member makes in a step at most: with more to make
 /// it goes on in the next.
@@ -186,13 +224,31 @@ enum Rest {
 impl Config {
     /// Member `node`, which signs with `key`, of the committee of
     /// `vouchers` in `epoch`, whose members lead in turn, one a round.
-    /// It paces itself [`Cadence::STRICT`].
+    /// It paces itself [`Cadence::STRICT`]. If that is not the key the
+    /// committee knows it by, it is a [`Config::follower`].
     #[must_use]
     pub fn new(node: NodeId, key: SigningKey, vouchers: Vouchers, epoch: Epoch) -> Self {
+        Self::follower(node, vouchers, epoch).voting(Some(key))
+    }
+
+    /// The same member, which votes with `key`, if that is the key its
+    /// committee knows it by, and otherwise makes no block and signs
+    /// nothing.
+    #[must_use]
+    pub(crate) fn voting(mut self, key: Option<SigningKey>) -> Self {
+        let known = self.vouchers.committee().key(self.node);
+        self.key = key.filter(|key| known.is_some_and(|known| key.verifying_key() == *known));
+        self
+    }
+
+    /// Node `node`, which follows what the committee of `vouchers` decides
+    /// in `epoch` and has no key to vote with.
+    #[must_use]
+    pub fn follower(node: NodeId, vouchers: Vouchers, epoch: Epoch) -> Self {
         let rota = Rota::new(vouchers.committee().members(), Rank::TOP);
         Self {
             node,
-            key,
+            key: None,
             vouchers,
             epoch,
             rota,
@@ -203,6 +259,19 @@ impl Config {
             cadence: Cadence::STRICT,
             led: Scores::default(),
         }
+    }
+
+    /// Its word, at `now`, that it sits in its epoch, if it votes there.
+    #[must_use]
+    pub fn present(&self, now: Time) -> Option<Presence> {
+        let key = self.key.as_ref()?;
+        Some(Presence::sign(key, self.vouchers.domain(), now))
+    }
+
+    /// The key it votes with, if it is the one the committee knows it by.
+    #[must_use]
+    pub const fn key(&self) -> Option<&SigningKey> {
+        self.key.as_ref()
     }
 
     /// The same member, which keeps every block it took in.
@@ -274,25 +343,12 @@ impl Config {
         &self.vouchers
     }
 
-    /// The consent of `signer`, the member, to `change`, signed in its
-    /// committee's domain.
+    /// The member's signature on what `statement` makes of its committee's
+    /// domain, if it votes there: its consent to a change, among others.
     #[must_use]
-    pub fn endorse(&self, signer: NodeId, change: &Change) -> Endorsement {
-        Endorsement::sign(&self.key, self.vouchers.domain(), signer, change)
-    }
-
-    /// The consent of `signer`, the member, to `reshaping`, signed in
-    /// its committee's domain.
-    #[must_use]
-    pub fn reshape(&self, signer: NodeId, reshaping: &Reshaping) -> Endorsement {
-        Endorsement::new(signer, self.sign(|domain| reshaping.statement(domain)))
-    }
-
-    /// The member's signature on what `statement` makes of its
-    /// committee's domain.
-    #[must_use]
-    pub fn sign(&self, statement: impl FnOnce(Domain) -> Vec<u8>) -> Signature {
-        self.key.sign(&statement(self.vouchers.domain()))
+    pub fn sign(&self, statement: impl FnOnce(Domain) -> Vec<u8>) -> Option<Endorsement> {
+        let signature = self.key()?.sign(&statement(self.vouchers.domain()));
+        Some(Endorsement::new(self.node, signature))
     }
 
     /// The same member, which makes every block it may, with commands to
@@ -335,12 +391,12 @@ pub enum Event {
     Expired(Round),
     /// Its node has applied these ledgers: its next blocks say so.
     Applied(Attested),
-    /// A client gave it a command: its next block with room carries it.
-    Submitted(Command),
-    /// A client gave it commands too long to travel with a block: its
-    /// next block with room for them, after the commands it was given
-    /// before, names them.
-    Consigned(Parcel),
+    /// It is to go on making blocks, or to wait.
+    Makes(Making),
+    /// Clients gave it these commands, in this order: its next blocks with
+    /// room carry them, as their lanes' turns come, or name those too long
+    /// to travel with a block.
+    Given(Vec<Laned>),
     /// A parcel came, from this member.
     Delivered(NodeId, Parcel),
     /// Its node holds the state of this height for good, and starts
@@ -348,6 +404,14 @@ pub enum Event {
     /// (any but one of [`Config::keeping`]) starts again from the
     /// sub-DAG that committed the height ([`Step::base`]).
     Saved(Height),
+}
+
+impl Event {
+    /// Its node gave it `command`.
+    #[must_use]
+    pub fn given(command: impl Into<Given>) -> Self {
+        Self::Given(vec![Laned::new(Lane::Node, command)])
+    }
 }
 
 /// Why a member took no notice of a block.
@@ -444,7 +508,7 @@ pub struct Step {
     lacking: BTreeSet<(NodeId, Carried)>,
     decided: Vec<(Slot, Decision)>,
     committed: Vec<Subdag>,
-    certified: Option<Certificate>,
+    certified: Words,
     base: Option<Base>,
     timer: Option<Wait>,
     unfit: Option<Unfit>,
@@ -502,12 +566,12 @@ impl Step {
         &self.committed
     }
 
-    /// The highest ledger that more than `f` members' blocks newly say
-    /// they applied, with their headers: the shard's state at that
-    /// height, for whoever reads it.
+    /// The highest ledgers that more than `f` members' blocks newly say
+    /// they applied, and that a quorum's do, with their headers: the
+    /// shard's state at that height, for whoever reads it.
     #[must_use]
-    pub const fn certified(&self) -> Option<&Certificate> {
-        self.certified.as_ref()
+    pub const fn certified(&self) -> &Words {
+        &self.certified
     }
 
     /// Where the member starts again from now on, when this step moved
@@ -526,11 +590,20 @@ impl Step {
         self.timer
     }
 
-    /// Why it took no notice of the block it was sent.
+    /// Why it took no notice of a block it was sent: the last such.
     #[must_use]
     pub const fn unfit(&self) -> Option<Unfit> {
         self.unfit
     }
+}
+
+/// What a member knows of a block it takes in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    /// What it says of itself: that is to be checked.
+    Told,
+    /// That it is sound: the member checked it before it kept it.
+    Kept,
 }
 
 /// Whether a member need wait no more for a round's leaders.
@@ -562,9 +635,8 @@ pub struct Core {
     /// Of those, the ones that claim what it does not see: each with
     /// its author and the round whose blocks would show the claim.
     claims: BTreeMap<BlockId, (NodeId, Round)>,
-    /// Of the blocks an author made in one round, the one taken in first:
-    /// the one this member refers to.
-    first: BTreeMap<(Round, NodeId), BlockId>,
+    /// Of the blocks an author made in one round, the one taken in first.
+    first: Firsts,
     /// Its own last block.
     own: BlockId,
     /// The round of its last block that a commit took in.
@@ -599,15 +671,16 @@ pub struct Core {
     drain: Drain,
     /// Whether it has made a block since it last rested.
     wake: Wake,
-    /// The commands it was given that none of its blocks carries yet, in
-    /// the order they came.
-    pending: VecDeque<Command>,
+    /// The commands it was given that none of its blocks carries yet.
+    pending: Lanes,
     /// Its own blocks whose commands no leader block has taken in yet.
     laden: Laden,
-    /// The parcels it holds, was given and waits for.
+    /// The parcels it holds and waits for.
     freight: Freight,
     /// What its next blocks say it has applied.
     attested: Attested,
+    /// Whether it makes blocks.
+    making: Making,
     /// The latest time its node's clock told it.
     now: Time,
 }
@@ -638,7 +711,7 @@ impl Core {
             blocks: Blocks::default(),
             waiting: Waiting::default(),
             claims: BTreeMap::new(),
-            first: BTreeMap::new(),
+            first: Firsts::default(),
             expired: Round::FIRST,
             lapsed: BTreeSet::new(),
             brief: BTreeSet::new(),
@@ -652,10 +725,11 @@ impl Core {
             witnesses,
             drain,
             wake: Wake::Rested,
-            pending: VecDeque::new(),
+            pending: Lanes::default(),
             laden: Laden::default(),
             freight: Freight::default(),
             attested: Attested::NONE,
+            making: Making::default(),
             now: Time::ZERO,
         }
     }
@@ -727,9 +801,7 @@ impl Core {
         }
         // A block it took in because of a leader block it had committed
         // waits until it finds that one committed again.
-        for _ in 0..core.waiting.len() {
-            core.settled(&mut step);
-        }
+        core.settled(&mut step);
         let held = core.blocks.iter().map(|(id, _)| id);
         let done: Vec<BlockId> = held.filter(|id| core.ledger.holds(*id)).collect();
         core.drain.settled(&done);
@@ -739,6 +811,12 @@ impl Core {
     /// The members that lead its epoch's rounds in turn.
     pub fn leading(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.config.rota.members()
+    }
+
+    /// When its epoch began, as [`Ledger::since`] tells it.
+    #[must_use]
+    pub fn opened(&self) -> Option<Time> {
+        self.ledger.since()
     }
 
     /// Starts where `base` has the ledger: the slots up to its own are
@@ -765,6 +843,11 @@ impl Core {
 
     /// Takes `block` in again, which it kept: as one that came, or its
     /// own last as it is, if that is of a round it keeps no blocks of.
+    ///
+    /// It keeps none but those it took in or made, and its journal knows a
+    /// record that is not as it was written: none is checked again. A
+    /// member checks some 5,000 signatures a second, and one that starts
+    /// again has as many blocks as the committee made in minutes.
     fn retake(&mut self, block: Block, step: &mut Step) {
         let header = block.rules();
         let own = header.author() == self.config.node && !self.dag.keeps(header.round());
@@ -773,25 +856,35 @@ impl Core {
             self.dag.hold(id, header.clone());
             self.keep(id, block, &header);
         } else {
-            let _unfit = self.take(block, step);
+            let _unfit = self.receive(block, step, Known::Kept);
         }
     }
 
     /// Notes the last leader block the DAG commits, and takes in the
-    /// blocks that waited for that.
+    /// blocks that waited for that, until none does.
+    ///
+    /// It decides each slot once, and not from the first again for each
+    /// block that waits: a member that starts again has as many of both as
+    /// its node saved no state of.
     fn settled(&mut self, step: &mut Step) {
-        let (open, _) = self.open;
-        let led = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
-            .from(open)
-            .decided(self.round())
-            .into_iter()
-            .filter(|(_, decision)| matches!(decision, Decision::Commit(_)))
-            .map(|(slot, _)| slot.round())
-            .max();
-        if let Some(led) = led {
+        let (mut from, _) = self.open;
+        loop {
+            let decided = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
+                .from(from)
+                .decided(self.round());
+            let commits = decided
+                .iter()
+                .filter(|(_, decision)| matches!(decision, Decision::Commit(_)));
+            let Some(led) = commits.map(|(slot, _)| slot.round()).max() else {
+                return;
+            };
             self.dag.commit(led);
             let taken = self.pass();
+            if taken.is_empty() {
+                return;
+            }
             self.sweep(taken, step);
+            from = led;
         }
     }
 
@@ -814,6 +907,19 @@ impl Core {
         abreast.is_some_and(|round| round.get() >= own)
     }
 
+    /// Whether it takes in blocks of long ago: those that wait show that as
+    /// many members as include one honest one are [`BEHIND`] rounds or more
+    /// past those its DAG takes in ([`Dag::reach`]).
+    ///
+    /// The DAG reaches the rounds between one after another, and a block of
+    /// each would come too late for any leader: it costs a signature and a
+    /// write each, and holds up what it takes in.
+    fn catches_up(&self) -> bool {
+        let far = Round::new(self.dag.reach().get().saturating_add(BEHIND));
+        let honest = self.config.tolerance().one_honest();
+        self.waiting.authors_from(far).take(honest).count() == honest
+    }
+
     /// Whether it keeps up with the rounds the others make, when each
     /// of `said` is a member and the round to which it said it holds
     /// its own blocks. It is behind while its last block is 32 rounds
@@ -830,7 +936,7 @@ impl Core {
     #[must_use]
     pub fn standing(&self, said: impl IntoIterator<Item = (NodeId, Round)>) -> Standing {
         let far = Round::new(self.dag.reach().get().saturating_add(LAGGING));
-        let mut ahead = self.waiting.authors_from(far);
+        let mut ahead: BTreeSet<NodeId> = self.waiting.authors_from(far).collect();
         ahead.extend(
             said.into_iter()
                 .filter(|(_, round)| round.ge(&far))
@@ -900,14 +1006,52 @@ impl Core {
     /// for a sub-DAG it committed: one that lets old blocks go (any but
     /// one of [`Config::keeping`]) holds them until the event after the
     /// one that committed the sub-DAG, or [`Core::bare`].
-    pub fn commands(&self, subdag: &Subdag) -> impl Iterator<Item = &[u8]> {
+    pub fn commands(&self, subdag: &Subdag) -> impl Iterator<Item = Docket> {
         let blocks = subdag.blocks().iter().filter_map(|id| self.block(*id));
         blocks.flat_map(|block| {
             let apart = block.header().payload().apart();
             let parcel = apart.and_then(|named| self.parcel(named));
-            let own = block.batch().commands().iter().map(Command::as_bytes);
-            own.chain(parcel.map(Parcel::as_bytes))
+            let own = block.batch().commands().iter();
+            let own = own.map(|command| command.docket().clone());
+            own.chain(parcel.map(|parcel| Docket::new(parcel.bytes())))
         })
+    }
+
+    /// The leader blocks it holds of the slots not decided yet, up to the
+    /// first slot whose leader made none that is here, or two.
+    #[must_use]
+    pub fn leaders(&self) -> Vec<(Slot, BlockId)> {
+        let (open, given) = self.open;
+        let rounds = std::iter::successors(Some(open.max(Round::new(1))), |round| round.next());
+        let ranks = |round| {
+            let ranks = self.config.rota.ranks();
+            ranks.map(move |rank| Slot::new(round, rank))
+        };
+        let leaders = rounds.flat_map(ranks).skip(given).map_while(|slot| {
+            let made = self.dag.candidates(slot, &self.config.rota, Scope::All);
+            let [leader] = made.into_iter().collect::<Vec<_>>()[..] else {
+                return None;
+            };
+            Some((slot, leader))
+        });
+        leaders.collect()
+    }
+
+    /// The sub-DAGs it is likely to commit next, in order, before any slot of
+    /// theirs is decided: those of `leaders`, what [`Core::leaders`] gives.
+    /// It holds all that their blocks carry.
+    ///
+    /// While the members hear each other in time, every leader block
+    /// commits, and they are the ones it commits.
+    #[must_use]
+    pub fn foreseen(&self, leaders: &[(Slot, BlockId)]) -> Vec<Subdag> {
+        let leaders = leaders.iter().copied();
+        let mut ahead = self.ledger.foresee(&self.dag, &self.blocks, leaders);
+        // It took none in without the parcel the block names.
+        let whole = |subdag: &&Subdag| subdag.blocks().iter().all(|id| self.block(*id).is_some());
+        let held = ahead.iter().take_while(whole).count();
+        ahead.truncate(held);
+        ahead
     }
 
     /// The members that made the blocks of `subdag`, of those blocks
@@ -937,9 +1081,9 @@ impl Core {
     /// The other members it took in no block of in `round`.
     pub fn absent(&self, round: Round) -> impl Iterator<Item = NodeId> {
         let members = self.config.vouchers.committee().members();
-        members.into_iter().filter(move |member| {
-            member.ne(&self.config.node) && !self.first.contains_key(&(round, *member))
-        })
+        members
+            .into_iter()
+            .filter(move |member| member.ne(&self.config.node) && !self.first.holds(round, *member))
     }
 
     /// How far it holds each author's blocks: the round of the last it
@@ -947,22 +1091,31 @@ impl Core {
     /// its author's one before, so it holds the author's up to there.
     #[must_use]
     pub fn holds(&self) -> BTreeMap<NodeId, Round> {
-        let mut held = BTreeMap::new();
-        for (round, author) in self.first.keys().rev() {
-            let _last = held.entry(*author).or_insert(*round);
-        }
-        held
+        self.first.last().clone()
+    }
+
+    /// The first round it keeps blocks of: it takes none of an earlier one
+    /// in.
+    #[must_use]
+    pub const fn first_kept(&self) -> Round {
+        self.dag.first_kept()
+    }
+
+    /// The members that seem to have stopped: those whose last block it took
+    /// in is 8 rounds (`SILENT`) or more before the last of all.
+    #[must_use]
+    pub fn silent(&self) -> BTreeSet<NodeId> {
+        self.first.behind(SILENT, self.members()).collect()
     }
 
     /// The blocks of the rounds after `round` it took in, the earliest
     /// first: of those an author made in one round, the one that came
     /// first.
     pub fn since(&self, round: Round) -> impl Iterator<Item = (BlockId, &Vertex)> {
-        let after = round.next().map(|next| (next, NodeId::new(0)));
+        let after = round.next().into_iter();
         after
-            .into_iter()
-            .flat_map(|from| self.first.range(from..))
-            .filter_map(|(_, name)| Some((*name, self.blocks.vertex(*name)?)))
+            .flat_map(|from| self.first.since(from))
+            .filter_map(|name| Some((name, self.blocks.vertex(name)?)))
     }
 
     /// Learns that its node's clock reads `now`: it dates the blocks it
@@ -973,6 +1126,17 @@ impl Core {
 
     /// What the member does about `event`.
     pub fn handle(&mut self, event: Event) -> Step {
+        self.handle_all([event])
+    }
+
+    /// What the member does about `events`, which it learned of at once:
+    /// it takes all of them in, and only then commits what it can and
+    /// makes its next blocks.
+    ///
+    /// So a member that catches up makes no block of a round it already
+    /// holds the others' later ones of, and a block it makes refers to
+    /// all that came with the one that let it.
+    pub fn handle_all(&mut self, events: impl IntoIterator<Item = Event>) -> Step {
         // What the step before gave out, its node has read by now: the
         // commands of the sub-DAGs it committed, and the blocks of its
         // certificate.
@@ -980,38 +1144,13 @@ impl Core {
             self.shed();
         }
         let mut step = Step::default();
-        match event {
-            // What it kept may refer to blocks it did not keep.
-            Event::Start => {
-                let lacked: Vec<BlockId> = self
-                    .waiting
-                    .headers()
-                    .flat_map(|header| self.lacked(header))
-                    .collect();
-                step.wanted.extend(lacked);
-            }
-            Event::Received(block) => step.unfit = self.take(*block, &mut step).err(),
-            Event::Expired(round) => {
-                // A brief wait that ran out is no lapse of the leaders.
-                if self.brief.remove(&round) {
-                    self.hurried = self.hurried.max(round);
-                } else if self.expired.lt(&round) {
-                    self.expired = round;
-                    let _new = self.lapsed.insert(round);
-                }
-            }
-            Event::Applied(attested) => self.attested = attested,
-            Event::Submitted(command) => self.pending.push_back(command),
-            Event::Consigned(parcel) => self.freight.give(parcel, self.pending.len()),
-            // The blocks that waited for it are offered with the rest.
-            Event::Delivered(from, parcel) => {
-                if self.freight.came(from, parcel) {
-                    let taken = self.pass();
-                    self.sweep(taken, &mut step);
-                }
-            }
-            Event::Saved(height) => step.base = self.rebase(height),
+        for event in events {
+            self.learn(event, &mut step);
         }
+        // What one block lacked may have come with a later one.
+        let mut wanted = std::mem::take(&mut step.wanted);
+        wanted.retain(|id| !self.knows(*id));
+        step.wanted = wanted;
         // What it commits first it need not wait for: its next block
         // holds back only when nothing waits to commit.
         self.decide(&mut step);
@@ -1025,16 +1164,68 @@ impl Core {
         if let Some(wait) = &mut step.timer {
             wait.lapses = self.lapses();
         }
-        step.certified = self.witnesses.ripe().map(|(applied, blocks)| {
-            let blocks = blocks.iter().filter_map(|id| self.blocks.whole(*id));
-            Certificate::of(applied, blocks)
-        });
+        step.certified = Words::new(self.word(Weight::OneHonest), self.word(Weight::Quorum));
         step
     }
 
-    /// Takes `block` in, or keeps it until it holds what the block waits
-    /// for, and then the blocks that waited for it.
+    /// Learns of `event`, and adds what it took in and what it lacks to
+    /// `step`.
+    fn learn(&mut self, event: Event, step: &mut Step) {
+        match event {
+            // What it kept may refer to blocks it did not keep.
+            Event::Start => {
+                let lacked: Vec<BlockId> = self
+                    .waiting
+                    .headers()
+                    .flat_map(|header| self.lacked(header))
+                    .collect();
+                step.wanted.extend(lacked);
+            }
+            Event::Received(block) => step.unfit = self.take(*block, step).err().or(step.unfit),
+            Event::Expired(round) => {
+                // A brief wait that ran out is no lapse of the leaders.
+                if self.brief.remove(&round) {
+                    self.hurried = self.hurried.max(round);
+                } else if self.expired.lt(&round) {
+                    self.expired = round;
+                    let _new = self.lapsed.insert(round);
+                }
+            }
+            Event::Applied(attested) => self.attested = attested,
+            Event::Makes(making) => self.making = making,
+            Event::Given(commands) => {
+                for command in commands {
+                    self.pending.give(command);
+                }
+            }
+            // The blocks that waited for it are offered with the rest.
+            Event::Delivered(from, parcel) => {
+                if self.freight.came(from, parcel) {
+                    let taken = self.pass();
+                    self.sweep(taken, step);
+                }
+            }
+            Event::Saved(height) => step.base = self.rebase(height).or_else(|| step.base.take()),
+        }
+    }
+
+    /// The word of as many members as `weight` asks for, if their blocks
+    /// give it newly.
+    fn word(&mut self, weight: Weight) -> Option<Certificate> {
+        let (applied, blocks) = self.witnesses.ripe(weight)?;
+        let blocks = blocks.iter().filter_map(|id| self.blocks.whole(*id));
+        Some(Certificate::of(applied, blocks))
+    }
+
+    /// Takes `block`, which another member sent or this one made, in
+    /// ([`Core::receive`]).
     fn take(&mut self, block: Block, step: &mut Step) -> Result<(), Unfit> {
+        self.receive(block, step, Known::Told)
+    }
+
+    /// Takes `block`, `known` as it is, in, or keeps it until it holds what
+    /// the block waits for, and then the blocks that waited for it.
+    fn receive(&mut self, block: Block, step: &mut Step, known: Known) -> Result<(), Unfit> {
         let epoch = block.header().epoch();
         if epoch != self.config.epoch {
             return Err(Unfit::OtherEpoch(epoch));
@@ -1047,10 +1238,13 @@ impl Core {
         // One that waits was found sound when it first came: it is not
         // checked again, only asked what it still waits for.
         if !self.waiting.contains(id) {
-            let (sound, header) = block.verify(
-                self.config.vouchers.committee(),
-                self.config.vouchers.domain(),
-            )?;
+            let (sound, header) = match known {
+                Known::Kept => (id, block.rules()),
+                Known::Told => block.verify(
+                    self.config.vouchers.committee(),
+                    self.config.vouchers.domain(),
+                )?,
+            };
             self.waiting.insert(sound, block, header);
         }
         let fit = self.settle(id, step);
@@ -1177,11 +1371,10 @@ impl Core {
 
     /// Notes the block `id`, which the DAG took in.
     fn keep(&mut self, id: BlockId, block: Block, header: &Header) {
-        let slot = (header.round(), header.author());
-        if !self.first.contains_key(&slot) {
+        if !self.first.holds(header.round(), header.author()) {
             self.spread.came(header.round(), self.now);
         }
-        let _first = self.first.entry(slot).or_insert(id);
+        self.first.note(header.round(), header.author(), id);
         // Its own block, which it kept or which a member sent it back:
         // it makes no other of that round.
         if header.author() == self.config.node && header.round() > self.round() {
@@ -1213,7 +1406,7 @@ impl Core {
             .ranks()
             .filter_map(|rank| rota.leader(Slot::new(round, rank)));
         let (held, lacked): (Vec<NodeId>, Vec<NodeId>) =
-            leaders.partition(|leader| self.first.contains_key(&(round, *leader)));
+            leaders.partition(|leader| self.first.holds(round, *leader));
 
         if round == Round::FIRST
             || self.expired >= round
@@ -1244,31 +1437,40 @@ impl Core {
         [before, earlier]
             .into_iter()
             .flatten()
-            .any(|of| self.first.contains_key(&(of, leader)))
+            .any(|of| self.first.holds(of, leader))
+    }
+
+    /// Whether a command its node gave it waits for its next block.
+    #[must_use]
+    pub fn loaded(&self) -> bool {
+        self.pending.holds(Lane::Node)
     }
 
     /// Whether it holds no command, and no block it holds waits to
     /// commit any.
     fn unladen(&self) -> bool {
-        self.pending.is_empty() && self.freight.idle() && self.drain.unladen()
+        self.pending.is_empty() && self.drain.unladen()
     }
 
     /// What its last block says it has applied: nothing, its first.
     fn said(&self) -> Attested {
         self.blocks
             .vertex(self.own)
-            .map(Vertex::header)
-            .map_or(Attested::NONE, |own| {
-                Attested::new(own.latest_applied(), own.pinned_applied())
-            })
+            .map_or(Attested::NONE, |own| own.header().attested())
     }
 
     /// How long it holds back the block after `round`, which would carry
     /// nothing, for a command to go with it: not if it was at rest, as
     /// its first block after carries none anyway, nor if the block says
-    /// a ledger its last did not, which makes a certificate.
+    /// a ledger its last did not, which makes a certificate. It holds it
+    /// back longer while its node applies what committed, for the next
+    /// block to say so: those between would say nothing. Not once enough
+    /// others said it: whoever waited for that may have more to run.
     fn held_back(&self, round: Round) -> Option<Duration> {
-        let hold = self.config.cadence.hold;
+        let committed = self.ledger.height();
+        let applies = self.said().latest().height() < committed && !self.drain.vouched(committed);
+        let times = if applies { APPLIES } else { 1 };
+        let hold = self.config.cadence.hold.saturating_mul(times);
         let empty = self.wake == Wake::Awake && self.unladen() && self.said() == self.attested;
         (!hold.is_zero() && self.hurried < round && empty).then_some(hold)
     }
@@ -1305,26 +1507,29 @@ impl Core {
             && self.now >= rested
             && !self.ledger.opens()
             && self.pending.is_empty()
-            && self.freight.idle()
             && said == self.attested
             && ledger.height() == self.ledger.height()
             && self.drain.drained(ledger, self.round())
     }
 
     /// Makes its next blocks, as far as the blocks it holds let it, and
-    /// while it does not rest: no more than [`SPURT`] in a step.
+    /// while it does not rest: no more than [`SPURT`] in a step, and none
+    /// while its [`Making`] halts or it catches up.
     fn advance(&mut self, step: &mut Step) {
+        if self.making == Making::Halts || self.catches_up() {
+            return;
+        }
         let tolerance = self.config.tolerance();
         for _ in 0..SPURT {
             if self.idle() {
                 self.wake = Wake::Rested;
                 return;
             }
-            let first = &self.first;
+            let (first, dag) = (&self.first, &self.dag);
             let choose = |ids: &BTreeSet<BlockId>| {
                 let taken = ids
                     .iter()
-                    .find(|id| first.values().any(|first| first == *id));
+                    .find(|id| dag.cite(**id).is_some_and(|cited| first.is_first(cited)));
                 taken.or_else(|| ids.first()).copied()
             };
             let proposer = Proposer::new(&self.dag, &self.config.rota, tolerance);
@@ -1361,7 +1566,9 @@ impl Core {
                 return;
             }
             self.brief = self.brief.split_off(&rules.round());
-            let block = self.sign(&rules);
+            let Some(block) = self.sign(&rules) else {
+                return;
+            };
             let read = block.rules();
             let id = block.header().id();
             if self
@@ -1375,6 +1582,10 @@ impl Core {
             }
             self.keep(id, block.clone(), &read);
             step.made.push(block);
+            if self.making == Making::Once {
+                self.making = Making::Halts;
+                return;
+            }
             if self.own != id {
                 // The block it made is its last, or it makes no more.
                 return;
@@ -1402,7 +1613,8 @@ impl Core {
     /// It carries none while too many of its member's wait for a leader
     /// block that commits to reach them: the others would not take it
     /// in.
-    fn sign(&mut self, rules: &Header) -> Block {
+    fn sign(&mut self, rules: &Header) -> Option<Block> {
+        let _votes = self.config.key()?;
         // No earlier than its last: a member's blocks are dated in order.
         let last = self
             .blocks
@@ -1429,34 +1641,25 @@ impl Core {
             payload,
             self.attested,
         );
-        Block::sign(
-            &self.config.key,
-            self.config.vouchers.domain(),
-            header,
-            refs,
-        )
-        .carrying(batch)
+        let (key, domain) = (self.config.key()?, self.config.vouchers.domain());
+        Some(Block::sign(key, domain, header, refs).carrying(batch))
     }
 
     /// The commands that go with a block with room for `room` bytes, and
-    /// what its header says of them: the first parcel given, if its
-    /// turn has come and it is no longer than that, and else the
-    /// commands that wait, as many as a block carries, if there is room
-    /// for a whole batch, whatever they come to.
+    /// what its header says of them. It holds the parcel the block names,
+    /// if any, from then on.
     fn lade(&mut self, room: u64) -> (Batch, Payload) {
-        if let Some(named) = self.freight.next(room) {
-            return (Batch::EMPTY, Payload::External(named));
+        match self.pending.lade(room) {
+            Load::Along(batch) => {
+                let payload = batch.payload();
+                (batch, payload)
+            }
+            Load::Apart(parcel) => {
+                let payload = parcel.payload();
+                self.freight.keep(parcel);
+                (Batch::EMPTY, payload)
+            }
         }
-        if usize::try_from(room)
-            .unwrap_or(usize::MAX)
-            .lt(&Batch::LIMIT)
-        {
-            return (Batch::EMPTY, Payload::Empty);
-        }
-        let batch = Batch::fill(&mut self.pending);
-        self.freight.drained(batch.commands().len());
-        let payload = batch.payload();
-        (batch, payload)
     }
 
     /// Gives out the decisions of the slots it has not given yet, and
@@ -1469,8 +1672,7 @@ impl Core {
         // decision of a later slot looks back at them.
         // As far as the blocks it holds go: one that makes none, a node
         // the committee does not hold, decides what the others do.
-        let top = self.first.last_key_value();
-        let top = top.map_or(Round::FIRST, |((round, _), _)| *round);
+        let top = self.first.top().unwrap_or(Round::FIRST);
         let decided = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
             .from(open)
             .decided(top.max(self.round()));
@@ -1527,12 +1729,10 @@ impl Core {
         self.drain.sunk(depth, led);
         let sunk = self.laden.sunk(depth, led);
         for block in sunk.filter_map(|id| self.blocks.whole(id)) {
-            let commands = block.batch().commands();
-            for command in commands.iter().rev() {
-                self.pending.push_front(command.clone());
-            }
-            self.freight
-                .reload(commands.len(), block.header().payload().apart());
+            let named = block.header().payload().apart();
+            let parcel = named.and_then(|named| self.freight.get(named));
+            self.pending
+                .restore(block.batch().commands(), parcel.cloned());
         }
     }
 
@@ -1606,7 +1806,7 @@ impl Core {
             .filter_map(|(id, block)| {
                 let header = block.header();
                 let round = header.round();
-                let first = self.first.get(&(round, header.author())) == Some(&id);
+                let first = self.first.is_first(Cited::new(round, header.author(), id));
                 (kept(round) || id == self.own).then_some((round, usize::from(!first), block))
             })
             .collect();
@@ -1659,12 +1859,7 @@ impl Core {
         // The rounds it keeps are those from the first it keeps on: the
         // others are the earliest.
         let floor = self.config.depth.first_kept(from);
-        while let Some(entry) = self.first.first_entry() {
-            if entry.key().0 >= floor {
-                break;
-            }
-            let _first = entry.remove();
-        }
+        self.first.forget(floor);
     }
 }
 

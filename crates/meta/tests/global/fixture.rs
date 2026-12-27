@@ -18,12 +18,68 @@ use oleaph_bft::{
 use oleaph_consensus::{NodeId, Peer};
 
 use oleaph_crypto::{Algorithm, DualKey, DualSecret, DualSignature, Principal, SigningKey};
-use oleaph_meta::global::Listings;
+use oleaph_meta::global::{Listings, Mutation, Pledge, PledgeCertificate};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 
-/// The key of `node`, seeded by its id.
+/// The key of `node`, seeded by its id: the one it is enrolled under, and
+/// the first it votes with.
 pub(crate) fn key(node: u64) -> SigningKey {
-    SigningKey::from_seed(Algorithm::MlDsa65, [u8::try_from(node).unwrap(); 32])
+    numbered(node, 0)
+}
+
+/// The keys `node` votes with, one after another.
+pub(crate) fn keys(node: u64) -> impl Iterator<Item = SigningKey> {
+    (0..=u8::MAX).map(move |nth| numbered(node, nth))
+}
+
+/// The `nth` of the [`keys`] of `node`, from 0.
+pub(crate) fn numbered(node: u64, nth: u8) -> SigningKey {
+    let mut seed = [u8::try_from(node).unwrap(); 32];
+    seed[0] ^= nth;
+    SigningKey::from_seed(Algorithm::MlDsa65, seed).repeatable()
+}
+
+/// The members of `committee` under the keys they vote with after those:
+/// as they decide a shard split from theirs.
+pub(crate) fn heirs(committee: &Committee) -> Committee {
+    let members = committee.members().map(|member| {
+        let now = committee.key(member).unwrap();
+        let mut keys = keys(member.get()).map(|key| key.verifying_key());
+        assert!(keys.any(|key| key == *now), "a key of the member's");
+        (member, keys.next().unwrap())
+    });
+    Committee::new(members.collect()).unwrap()
+}
+
+/// The signatures of `signers`, members of `committee`, on `statement`,
+/// each with the key the committee knows it by.
+pub(crate) fn voted(committee: &Committee, signers: &[u64], statement: &[u8]) -> Signatures {
+    let signed = voting(committee, signers).into_iter();
+    Signatures::new(signed.map(|(member, key)| (member, key.sign(statement))))
+}
+
+/// The keys `committee` knows `members` of it by.
+pub(crate) fn voting(committee: &Committee, members: &[u64]) -> BTreeMap<NodeId, SigningKey> {
+    let key_of = |node: &u64| {
+        let member = NodeId::new(*node);
+        let now = committee.key(member).unwrap();
+        let key = keys(*node).find(|key| key.verifying_key() == *now);
+        (member, key.unwrap())
+    };
+    members.iter().map(key_of).collect()
+}
+
+/// The pledge of `node` to vote with `with` where it is seated next, signed
+/// by `signer` in `domain`.
+pub(crate) fn pledging(
+    node: u64,
+    with: &SigningKey,
+    signer: &SigningKey,
+    domain: Domain,
+) -> Mutation {
+    let pledge = Pledge::new(NodeId::new(node), with.verifying_key());
+    let signature = signer.sign(&pledge.statement(domain));
+    Mutation::Pledge(PledgeCertificate::new(pledge, signature))
 }
 
 /// An operator's keys, kept apart from its nodes.
@@ -33,8 +89,7 @@ pub(crate) struct Operator(DualSecret);
 /// Where the signature of the operator seeded by `seed` on `message` is
 /// kept once made. An SLH-DSA-SHA2-128s signature takes a fifth of a
 /// second, and the tests, each a process of its own, sign the same
-/// statements again and again; the signature is deterministic, so a kept
-/// one is the one signing makes.
+/// statements again and again; a kept one is as good as a new one.
 fn kept(seed: &[u8; 32], message: &[u8]) -> PathBuf {
     let name = blake3::Hasher::new()
         .update(seed)
@@ -139,26 +194,38 @@ pub(crate) fn settle(
     let ingress = Ingress::new(Time::new(5), nonce, sender, command);
     let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::META);
     let order = Order::Command(SignedIngress::sign(&client, &shard, ingress)).encode();
-    let mut settled = ledger.advance(Time::ZERO, [order.as_slice()], vouchers);
+    let mut settled = ledger
+        .advance(Time::ZERO, [order.as_slice()], vouchers)
+        .unwrap();
     assert_eq!(settled.len(), 1, "one command");
     settled.pop().unwrap()
 }
 
-/// The headers of `attesters`, each of a block that says in `domain`
-/// that its author applied `applied`.
-pub(crate) fn certificate(
+/// The headers of `attesters`, who vote with those keys, each of a block
+/// that says in `domain` that its author applied `applied`.
+pub(crate) fn attested(
     applied: Applied,
-    attesters: &[u64],
+    attesters: BTreeMap<NodeId, SigningKey>,
+    domain: Domain,
+) -> HeaderCertificate {
+    attested_at(Time::new(1), applied, attesters, domain)
+}
+
+/// The same, which they say at `time`.
+pub(crate) fn attested_at(
+    time: Time,
+    applied: Applied,
+    attesters: BTreeMap<NodeId, SigningKey>,
     domain: Domain,
 ) -> HeaderCertificate {
     let none = std::collections::BTreeSet::new();
     let blocks: Vec<Block> = attesters
-        .iter()
-        .map(|node| {
-            let origin = Origin::new(NodeId::new(*node), Epoch::FIRST, Round::FIRST, Time::new(1));
+        .into_iter()
+        .map(|(member, key)| {
+            let origin = Origin::new(member, Epoch::FIRST, Round::FIRST, time);
             let said = Attested::new(applied, applied);
             let header = BlockHeader::new(origin, &none, Claims::NONE, Payload::Empty, said);
-            Block::sign(&key(*node), domain, header, none.clone())
+            Block::sign(&key, domain, header, none.clone())
         })
         .collect();
     HeaderCertificate::of(applied, &blocks)
@@ -166,13 +233,18 @@ pub(crate) fn certificate(
 
 /// Proofs of what the meta shard's ledger `meta` lists for shard `here`,
 /// which `attesters` say they applied, in `domain`.
-pub(crate) fn listed(meta: &Ledger, here: ShardId, attesters: &[u64], domain: Domain) -> Listed {
+pub(crate) fn listing(
+    meta: &Ledger,
+    here: ShardId,
+    attesters: BTreeMap<NodeId, SigningKey>,
+    domain: Domain,
+) -> Listed {
     let applied = Applied::new(meta.height(), meta.attested());
-    let certificate = certificate(applied, attesters, domain);
+    let certificate = attested(applied, attesters, domain);
     let proofs = Listings::new()
         .spans(here)
         .iter()
-        .map(|span| Certified::new(meta.prove_keys(span), certificate.clone()))
+        .map(|span| Certified::new(meta.prove_keys(span).unwrap(), certificate.clone()))
         .collect();
     Listed::new(proofs).unwrap()
 }

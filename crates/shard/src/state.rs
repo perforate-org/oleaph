@@ -3,19 +3,23 @@
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::io;
-use std::ops::DerefMut;
+use std::iter;
+use std::num::NonZeroUsize;
+use std::ops::{ControlFlow, DerefMut};
+use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Answer, Change, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Finding,
-    GlobalVertexId, GraphRead, Keeping, Partitions, Past, Removal, Roster, StoredError, Vgp,
+    Answer, Change, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Keeping,
+    Partitions, Past, Removal, StoredError, Vgp,
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Cut, Deadline, Footprint, Freezing, Hand, Handing, Held,
-    Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint,
-    PagesError, Passage, Piece, Restrata, Span, Spans, Stratified, Sure as _, TreeError, TxnId,
-    Uncut, Unhanded, Unsettled, Version, View, Way, WriteBatch, Writers,
+    Abort, AnyMedium, Command, Cut, Deadline, Fielded, Footprint, Freezing, Gathered, Gathering,
+    Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Lanes, Layering, Medium, Memory,
+    Noted, Notes, Outcome, PagedCheckpoint, PagedError, PagesError, Passage, Piece, Restrata,
+    Shelf, Shelved, Shelving, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut,
+    Unhanded, Version, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -37,10 +41,13 @@ pub enum Admission {
 /// sends, a chunk at a time, while the state goes on.
 pub type ShardCheckpoint = ShardStateOn<PagedCheckpoint>;
 
+mod cursor;
+
+use self::cursor::{Cursor, PAGES, paged};
 use crate::manifest::Manifest;
+use crate::reading::Reading;
 use crate::shard::{Halves, Shard, Split};
-use crate::sketch::{Look, Sketch};
-use crate::weight::Weight;
+use crate::sketch::Sketch;
 
 /// What applying an entry to a shard did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,12 +77,28 @@ enum Work {
     Change(Change),
     /// What a part of a transaction across shards, decided now, holds.
     Edges(EdgeIntents),
-    /// The span such a part gives away or takes.
-    Hands(Handing),
+    /// What the graph keeps for a transaction that is all on the shard, and
+    /// what it changes then.
+    Whole(Box<Drafted>, EdgeIntents),
+    /// The span such a part gives away or takes, and the parts prepared
+    /// here that add vertices: the decisions that come along may drop one.
+    Hands(Handing, Vec<(TxnId, EdgeIntents)>),
     /// Pages of a partition on its way in.
     Stage(Vec<u8>),
     /// What a call made of the graph as it ran.
     Drafted(Box<Drafted>),
+}
+
+impl Work {
+    /// The work, with what the command made of the graph as it applied.
+    fn drafted(self, drafted: Drafted) -> Self {
+        let drafted = Box::new(drafted);
+        if let Self::Edges(edges) = self {
+            Self::Whole(drafted, edges)
+        } else {
+            Self::Drafted(drafted)
+        }
+    }
 }
 
 /// The partitions that go with the keys of `span`.
@@ -127,10 +150,6 @@ pub enum Mark {
     /// The last page of a chunk of the graph's pages.
     Pages(oleaph_graph::Mark),
 }
-
-/// What begins a chunk of the graph's pages: a count of keys no chunk of
-/// keys has.
-const PAGES: [u8; 8] = 0_u64.to_le_bytes();
 
 /// A state taken to be sent: see [`ShardStateOn::cut`].
 #[derive(Debug)]
@@ -206,150 +225,50 @@ impl<M: Eq> Eq for ShardStateOn<M> {}
 /// One shard's state in memory.
 pub type ShardState = ShardStateOn<Memory>;
 
-/// What a read sees of a shard's state: the shard, its keys and its graph,
-/// as they are while the read runs.
-#[derive(Debug)]
-pub struct Reading<'s, M> {
-    shard: &'s Shard,
-    kv: &'s KvStateOn<M>,
-    graph: &'s Partitions,
-    past: &'s Past,
-}
-
-impl<M> Clone for Reading<'_, M> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<M> Copy for Reading<'_, M> {}
+/// One shard's state whose keys are in fields on disk, but for those
+/// changed since, or in memory alone.
+pub type FieldedShard = ShardStateOn<Fielded>;
 
 impl<'s, M> From<&'s ShardStateOn<M>> for Reading<'s, M> {
     /// What a read sees of `state`.
     fn from(state: &'s ShardStateOn<M>) -> Self {
-        Self {
-            shard: &state.shard,
-            kv: &state.kv,
-            graph: &state.graph,
-            past: &state.past,
-        }
+        Self::new(&state.shard, &state.kv, (&state.graph, &state.past))
     }
 }
 
-impl<'s, M> Reading<'s, M> {
-    /// The shard, whose keys tell what of its state it answers for: a read
-    /// of any other may find what is left of a span the shard gave away,
-    /// or the first of one on its way in.
-    #[must_use]
-    pub const fn shard(self) -> &'s Shard {
-        self.shard
+impl<M: Housing> Housing for ShardStateOn<M> {
+    fn house(&mut self, dir: &Path) -> Result<(), PagedError> {
+        self.kv.house(dir)
     }
 
-    /// The shard's keys.
-    #[must_use]
-    pub const fn kv(self) -> &'s KvStateOn<M> {
-        self.kv
+    fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
+        self.kv.extent(first, last)
     }
 
-    /// The shard's graph.
-    #[must_use]
-    pub const fn graph(self) -> &'s Partitions {
-        self.graph
+    fn shelving(&mut self) -> Option<Shelving> {
+        self.kv.shelving()
     }
 
-    /// Its graph for a call that is tried on it as it is now, and whose
-    /// changes come to nothing.
-    #[must_use]
-    pub fn sketch(self) -> Sketch<'s>
-    where
-        M: Keys,
-    {
-        let graph = (self.shard.keys(), self.graph);
-        Sketch::new(graph, Vec::new(), self.kv.version())
+    fn shelved(&mut self, shelved: &Shelved) {
+        self.kv.shelved(shelved);
     }
 
-    /// Its graph as of version `at`, for a call that only reads.
-    #[must_use]
-    pub const fn look(self, at: Version) -> Look<'s> {
-        Look::new((self.shard.keys(), self.graph), self.past, at)
+    fn tidy(&mut self, kept: &[&Shelf]) -> Result<(), PagedError> {
+        self.kv.tidy(kept)
+    }
+}
+
+impl<M: Gathers> Gathers for ShardStateOn<M> {
+    fn changed(&self) -> Footprint {
+        self.kv.changed()
     }
 
-    /// The bytes the shard takes, its keys and its graph.
-    ///
-    /// # Errors
-    ///
-    /// When the medium of its keys fails.
-    pub fn footprint(self) -> Result<Footprint, M::Error>
-    where
-        M: Medium,
-    {
-        Weight::of(self.kv, self.graph).footprint()
+    fn gathering(&self) -> Option<Gathering> {
+        self.kv.gathering()
     }
 
-    /// The key to split the shard at so that what it holds, its keys and
-    /// its graph, is cut in two halves as nearly even as whole keys and
-    /// partitions allow, as [`KvStateOn::middle`] cuts its keys. A partition
-    /// stays with the keys of its slot. `None` when no split leaves both
-    /// sides something.
-    ///
-    /// # Errors
-    ///
-    /// When the medium of its keys fails.
-    pub fn middle(self) -> Result<Option<Vec<u8>>, M::Error>
-    where
-        M: Medium,
-    {
-        Weight::of(self.kv, self.graph).middle()
-    }
-
-    /// Runs `read` in the graph as of `moment`, as
-    /// [`KvStateOn::as_of`] reads the keys.
-    ///
-    /// # Errors
-    ///
-    /// The outer error as [`KvStateOn::as_of`] says, and
-    /// [`Unsettled::Forgotten`] when this replica has not held the graph
-    /// since `moment`: another may have. The inner one as
-    /// [`Past::read`] says.
-    pub fn graph_as_of(self, moment: Deadline, read: &GraphRead) -> Result<Finding, Unsettled>
-    where
-        M: Keys,
-    {
-        let view = self.graph_view(moment)?;
-        let sees = |version| view.sees(Version::new(version));
-        Ok(self.past.read(self.graph, read, sees))
-    }
-
-    /// The vertices `roster` finds in the graph as of `moment`, as
-    /// [`Self::graph_as_of`] reads it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::graph_as_of`]'s outer error.
-    pub fn vertices_as_of(
-        self,
-        moment: Deadline,
-        roster: &Roster,
-    ) -> Result<Vec<GlobalVertexId>, Unsettled>
-    where
-        M: Keys,
-    {
-        let view = self.graph_view(moment)?;
-        let sees = |version| view.sees(Version::new(version));
-        Ok(self.past.list(self.graph, roster, sees))
-    }
-
-    /// The keys as of `moment`, whose versions the graph's past reaches.
-    fn graph_view(self, moment: Deadline) -> Result<View<'s, M>, Unsettled>
-    where
-        M: Keys,
-    {
-        let view = self.kv.as_of(moment)?;
-        if self.past.reaches(view.at().get()) {
-            Ok(view)
-        } else {
-            Err(Unsettled::Forgotten)
-        }
+    fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError> {
+        self.kv.install(gathered)
     }
 }
 
@@ -362,7 +281,7 @@ impl ShardStateOn<AnyMedium> {
             shard: self.shard.clone(),
             kv: self.kv.share()?,
             graph: self.graph.clone(),
-            past: Past::since(self.kv.version().get()),
+            past: self.past.clone(),
         })
     }
 }
@@ -374,6 +293,47 @@ impl<M: Medium + Default> Default for ShardStateOn<M> {
 }
 
 impl<M: Keys> ShardStateOn<M> {
+    /// The same state on another medium, as [`KvStateOn::into_medium`]
+    /// says.
+    pub fn into_medium<N: From<M>>(self) -> ShardStateOn<N> {
+        ShardStateOn {
+            shard: self.shard,
+            kv: self.kv.into_medium(),
+            graph: self.graph,
+            past: self.past,
+        }
+    }
+
+    /// The state of `head`, as [`ShardStateOn::head`] wrote it, over `keys`,
+    /// which hold its keys, with the graph of `pages`, as
+    /// [`ShardStateOn::pages`] cut it.
+    ///
+    /// # Errors
+    ///
+    /// When the head or a chunk of the pages does not decode, or the pages
+    /// end early.
+    pub fn over<'c>(
+        keys: M,
+        head: &[u8],
+        pages: impl IntoIterator<Item = &'c [u8]>,
+    ) -> Result<Self, DecodeError> {
+        let mut state = Self::reopen(&mut Reader::new(head), keys)?;
+        for chunk in pages {
+            let framed = chunk.strip_prefix(PAGES.as_slice());
+            let _mark = state.take_pages(framed.ok_or(DecodeError::Invalid)?)?;
+        }
+        if state.graph.is_assembling() {
+            return Err(DecodeError::Truncated);
+        }
+        Ok(state)
+    }
+
+    /// The chunks of its graph's pages, those [`ShardState::chunks_after`]
+    /// cuts after the keys.
+    pub fn pages(&self) -> impl Iterator<Item = Vec<u8>> + '_ {
+        self.pages_after(None).map(|(chunk, _)| chunk)
+    }
+
     /// The shard `shard` holding `kv`, and no graph.
     #[must_use]
     pub fn new(shard: Shard, kv: KvStateOn<M>) -> Self {
@@ -383,6 +343,13 @@ impl<M: Keys> ShardStateOn<M> {
             kv,
             graph: Partitions::default(),
         }
+    }
+
+    /// The same state, as that of `shard`, which holds the same keys: of
+    /// another namespace, say, that starts from this one's.
+    #[must_use]
+    pub fn renamed(self, shard: Shard) -> Option<Self> {
+        (self.shard.keys() == shard.keys()).then_some(Self { shard, ..self })
     }
 
     /// A copy in memory, wherever this one keeps its keys, that shares the
@@ -446,6 +413,14 @@ impl<M: Keys> ShardStateOn<M> {
         self.apply_noting(version, self.kv.now(), command, |_| {})
     }
 
+    /// What `command`, which touches keys outside the shard's span, comes
+    /// to: a call may deliver a message the shard took before, across
+    /// shards or before it split.
+    fn misrouted(&self, command: &Command) -> Applied {
+        let recalled = self.kv.recalled(command).map(Applied::Data);
+        recalled.unwrap_or_else(|| Applied::Misrouted(self.shard.clone()))
+    }
+
     /// Applies `command` as [`ShardState::apply`] does, at `moment` on
     /// the clock the shard's commands carry, telling `noted` of every key
     /// whose versions it changes, as
@@ -464,8 +439,43 @@ impl<M: Keys> ShardStateOn<M> {
     where
         M: Medium,
     {
+        let applied = self.apply_owing((version, moment), command, &mut noted)?;
+        self.forget_owed(noted)?;
+        Ok(applied)
+    }
+
+    /// Forgets the versions of its keys that no read can see any more, as
+    /// [`oleaph_storage::KvState::forget_owed`] does.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, as [`KvStateOn::apply`] says.
+    pub fn forget_owed(&mut self, noted: impl FnMut(Noted<'_>)) -> Result<(), M::Error>
+    where
+        M: Medium,
+    {
+        self.kv.forget_owed(noted)
+    }
+
+    /// Applies `command` as [`ShardState::apply_noting`] does, but owes
+    /// what it is to forget of the keys the command does not write until
+    /// [`ShardState::forget_owed`].
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, as [`KvStateOn::apply`] says.
+    pub fn apply_owing(
+        &mut self,
+        stamp: (Version, Deadline),
+        command: Command,
+        mut noted: impl FnMut(Noted<'_>),
+    ) -> Result<Applied, M::Error>
+    where
+        M: Medium,
+    {
+        let version = stamp.0;
         if !command.fits(self.shard.namespace(), self.shard.keys()) {
-            return Ok(Applied::Misrouted(self.shard.clone()));
+            return Ok(self.misrouted(&command));
         }
         // A call of an app's HTTP handler reaches what its grants open here.
         let command = if let Command::Call(call) = &command
@@ -477,45 +487,31 @@ impl<M: Keys> ShardStateOn<M> {
         };
         if let Some(abort) = self.refuses(&command)? {
             // Nothing changes, but the clock moves on to the command's.
-            let _moved: Outcome = self
-                .kv
-                .apply_noting(version, moment, Command::Tick, noted)?;
+            let _moved: Outcome = self.kv.apply_owing(stamp, Command::Tick, noted)?;
             return Ok(Applied::Data(Outcome::Aborted(abort)));
         }
         let expected = self.expected();
-        // What the command changes in the graph, if it applies.
-        let work = if let Command::Graph(change) = &command {
-            Work::Change(change.clone())
-        } else if let Command::Decide(decide) = &command
-            && let Some(held) = self.kv.prepared(decide.id())
-        {
-            let part = held.part();
-            part.hands().map_or_else(
-                || Work::Edges(part.edges().clone()),
-                |handing| Work::Hands(handing.clone()),
-            )
-        } else if let Command::Hand(Hand::Stage(_, Piece::Pages(pages))) = &command {
-            Work::Stage(pages.clone())
-        } else {
-            Work::Nothing
-        };
+        let work = self.work(&command);
         // The keys move to the version, then the graph changes at it.
-        let stamp = (version, moment);
         let (work, outcome) = if matches!(
             command,
-            Command::Call(_) | Command::Outcalled(_) | Command::Prepare(_) | Command::Ahead(_)
+            Command::Call(_)
+                | Command::Outcalled(_)
+                | Command::Prepare(_)
+                | Command::Whole(_)
+                | Command::Ahead(_)
         ) {
             let promised = self.promised().copied().collect();
             let mut sketch = Sketch::new((self.shard.keys(), &self.graph), promised, version);
             let ran = self
                 .kv
-                .apply_beside(stamp, command, &mut sketch, &mut noted)?;
-            (Work::Drafted(Box::new(sketch.into_drafted())), ran)
+                .apply_owing_beside(stamp, command, &mut sketch, &mut noted)?;
+            (work.drafted(sketch.into_drafted()), ran)
         } else {
-            let outcome = self.kv.apply_noting(version, moment, command, &mut noted)?;
+            let outcome = self.kv.apply_owing(stamp, command, &mut noted)?;
             (work, outcome)
         };
-        if let (Work::Hands(handing), Outcome::Decided(at)) = (&work, &outcome) {
+        if let (Work::Hands(handing, _), Outcome::Decided(at)) = (&work, &outcome) {
             self.change_hands(at.version(), handing);
         } else if self.expected() != expected {
             // It was dropped, and what was staged with it.
@@ -535,15 +531,33 @@ impl<M: Keys> ShardStateOn<M> {
                 edges.vgps().for_each(touched);
                 Outcome::Decided(at)
             }
+            (Work::Whole(drafted, edges), Outcome::Decided(at)) => {
+                // The numbers of the vertices it adds, then all it changes.
+                let _numbered = drafted.adopt_into(&mut self.graph);
+                self.carry_out(at.version(), &edges);
+                edges.vgps().for_each(touched);
+                Outcome::Decided(at)
+            }
+            (Work::Edges(edges), outcome @ Outcome::Aborted(Abort::RolledBack(_))) => {
+                self.give_up(&edges, touched);
+                outcome
+            }
             (Work::Stage(pages), Outcome::Committed(at)) => {
                 // Checked as the command was let through.
                 let staged = self.graph.stage(&pages);
                 staged.into_iter().for_each(touched);
                 Outcome::Committed(at)
             }
-            (Work::Hands(handing), Outcome::Decided(at)) => {
-                partitions_in(handing.span()).for_each(touched);
+            (Work::Hands(handing, adding), Outcome::Decided(at)) => {
+                partitions_in(handing.span()).for_each(&mut touched);
+                self.give_up_dropped(&adding, touched);
                 Outcome::Decided(at)
+            }
+            (Work::Drafted(drafted), outcome @ Outcome::Prepared(_)) => {
+                // The numbers kept for the vertices its part adds.
+                drafted.vgps().for_each(touched);
+                let _unchanged = drafted.adopt_into(&mut self.graph);
+                outcome
             }
             (Work::Drafted(drafted), outcome) => {
                 // One that failed or aborted made nothing of it.
@@ -554,12 +568,129 @@ impl<M: Keys> ShardStateOn<M> {
                     && !drafted.is_empty()
                 {
                     drafted.vgps().for_each(touched);
-                    self.adopt(*at, *drafted);
+                    self.adopt(at.version(), *drafted);
                 }
                 outcome
             }
             (_, outcome) => outcome,
         }))
+    }
+
+    /// Applies `commands`, each at its version, which grow from above the
+    /// state's, and at `moment`, in up to `hands` threads, to the same end as
+    /// [`ShardState::apply_owing`] of each in turn: see
+    /// [`KvStateOn::apply_apart`].
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, as [`KvStateOn::apply`] says.
+    pub fn apply_apart<N: Notes>(
+        &mut self,
+        moment: Deadline,
+        commands: Vec<(Version, Command)>,
+        hands: NonZeroUsize,
+        notes: &mut N,
+    ) -> Result<Vec<Applied>, M::Error>
+    where
+        M: Lanes,
+    {
+        let mut applied = Vec::with_capacity(commands.len());
+        let mut left = commands.into_iter().peekable();
+        while let Some((version, command)) = left.next() {
+            if !command.is_of_keys() {
+                let stamp = (version, moment);
+                applied.push(self.apply_owing(stamp, command, |change| notes.note(change))?);
+                continue;
+            }
+            let mut some = vec![(version, command)];
+            some.extend(iter::from_fn(|| {
+                left.next_if(|(_, next)| next.is_of_keys())
+            }));
+            applied.append(&mut self.apply_keys_apart(moment, some, hands, notes)?);
+        }
+        Ok(applied)
+    }
+
+    /// Applies `commands` as [`ShardState::apply_apart`] does, all
+    /// [of keys](Command::is_of_keys).
+    fn apply_keys_apart<N: Notes>(
+        &mut self,
+        moment: Deadline,
+        commands: Vec<(Version, Command)>,
+        hands: NonZeroUsize,
+        notes: &mut N,
+    ) -> Result<Vec<Applied>, M::Error>
+    where
+        M: Lanes,
+    {
+        let mut applied = Vec::with_capacity(commands.len());
+        let mut own = Vec::with_capacity(commands.len());
+        for (version, command) in commands {
+            if command.fits(self.shard.namespace(), self.shard.keys()) {
+                applied.push(None);
+                own.push((version, command));
+            } else {
+                applied.push(Some(self.misrouted(&command)));
+            }
+        }
+        let outcomes = self.kv.apply_apart(moment, own, hands, notes)?;
+        let mut outcomes = outcomes.into_iter().map(Applied::Data);
+        let applied = applied.into_iter();
+        Ok(applied
+            .filter_map(|one| one.or_else(|| outcomes.next()))
+            .collect())
+    }
+
+    /// Forgets versions as [`ShardState::forget_owed`] does, in up to `hands`
+    /// threads.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, as [`KvStateOn::apply`] says.
+    pub fn forget_apart<N: Notes>(
+        &mut self,
+        hands: NonZeroUsize,
+        notes: &mut N,
+    ) -> Result<(), M::Error>
+    where
+        M: Lanes,
+    {
+        self.kv.forget_apart(hands, notes)
+    }
+
+    /// What `command` changes in the graph, if it applies.
+    fn work(&self, command: &Command) -> Work {
+        if let Command::Graph(change) = command {
+            Work::Change(change.clone())
+        } else if let Command::Decide(decide) = command
+            && let Some(held) = self.kv.prepared(decide.id())
+        {
+            let part = held.part();
+            part.hands().map_or_else(
+                || Work::Edges(part.edges().clone()),
+                |handing| Work::Hands(handing.clone(), self.adding()),
+            )
+        } else if let Command::Whole(whole) = command
+            && self.kv.is_new(whole.prepare())
+        {
+            Work::Edges(whole.prepare().part().edges().clone())
+        } else if let Command::Hand(Hand::Stage(_, Piece::Pages(pages))) = command {
+            Work::Stage(pages.clone())
+        } else {
+            Work::Nothing
+        }
+    }
+
+    /// What the clock of the shard's keys will show once `command` applies
+    /// at `moment` ([`KvStateOn::now_after`]): what it shows now when the
+    /// command is not the shard's.
+    #[must_use]
+    pub fn now_after(&self, moment: Deadline, command: &Command) -> Deadline {
+        if command.fits(self.shard.namespace(), self.shard.keys()) {
+            self.kv.now_after(moment, command)
+        } else {
+            self.kv.now()
+        }
     }
 
     /// The handover that brings the span on its way in, if one is.
@@ -650,12 +781,22 @@ impl<M: Keys> ShardStateOn<M> {
             .chain(beyond)
             .filter_map(|vgp| Slot::new(vgp.get()))
             .find_map(|slot| self.kv.shuts(&slot.start()));
-        shut.or_else(|| self.kv.blocks_vertex(change.vertex()?))
+        shut.or_else(|| self.kv.blocks_addition(change))
             .or_else(|| {
-                let edges = change.intent().map(EdgeIntents::from);
-                let edges = edges.or_else(|| removal.map(EdgeIntents::from))?;
-                self.kv.blocks_edges(&edges)
+                let changes = EdgeIntents::of(change);
+                let changes = changes.or_else(|| removal.map(EdgeIntents::from))?;
+                self.kv.blocks_edges(&changes)
             })
+    }
+
+    /// The parts prepared here that add vertices.
+    fn adding(&self) -> Vec<(TxnId, EdgeIntents)> {
+        let parts = self.kv.pending();
+        let parts = parts.map(|prepare| (prepare.id(), prepare.part().edges()));
+        parts
+            .filter(|(_, edges)| edges.additions().next().is_some())
+            .map(|(id, edges)| (id, edges.clone()))
+            .collect()
     }
 
     /// The changes to edges of the parts prepared here.
@@ -695,21 +836,64 @@ impl<M: Keys> ShardStateOn<M> {
 
     /// Carries out `edges`, of a part that committed, at `version`.
     fn carry_out(&mut self, version: Version, edges: &EdgeIntents) {
+        for vertex in edges.additions() {
+            // Its number was kept as the part was prepared.
+            if let Ok(effect) = self.graph.fill(vertex) {
+                let bare = Change::AddNode {
+                    vgp: vertex.vgp(),
+                    labels: Vec::new(),
+                };
+                self.past.note(version.get(), &bare, &effect);
+            }
+        }
         for removal in edges.removals() {
             // Checked as the part was prepared too.
             if let Ok(effect) = self.graph.remove(removal) {
                 self.past.note_removal(version.get(), &effect);
             }
         }
-        for edge in edges.iter() {
-            // Checked as the part was prepared, with room for it beside every
-            // edge promised, and nothing in its way since: only a graph that
-            // is damaged refuses it now.
-            if let Ok(effect) = self.graph.carry_out(edge) {
-                self.past.note_edge(version.get(), edge, &effect);
+        // Checked as the part was prepared, with room for each edge beside
+        // every one promised, and nothing in its way since: only a graph that
+        // is damaged refuses one now.
+        let past = &mut self.past;
+        self.graph.carry_out_edges(edges, |edge, effect| {
+            past.note_edge(version.get(), edge, effect);
+        });
+        for owned in edges.owned() {
+            // Checked as the part was prepared too.
+            if let Ok(effect) = self.graph.make(owned) {
+                self.past.note(version.get(), owned, &effect);
             }
         }
         self.past.forget(self.kv.horizon().get());
+    }
+
+    /// Gives up the numbers kept for the parts of `adding` not prepared here
+    /// any more, telling `touched` where.
+    fn give_up_dropped(&mut self, adding: &[(TxnId, EdgeIntents)], mut touched: impl FnMut(Vgp)) {
+        for (id, edges) in adding {
+            if self.kv.prepared(*id).is_none() {
+                self.give_up(edges, &mut touched);
+            }
+        }
+    }
+
+    /// Gives up the numbers kept for the vertices `edges`, of a part that
+    /// aborted, would have added, telling `touched` where.
+    fn give_up(&mut self, edges: &EdgeIntents, mut touched: impl FnMut(Vgp)) {
+        for vertex in edges.additions() {
+            touched(vertex.vgp());
+            // Only a graph that is damaged lost one.
+            self.graph.give_up(vertex).unwrap_or_default();
+        }
+    }
+
+    /// As [`KvStateOn::inherit`].
+    pub(crate) fn inherit(&mut self, giver: &Self)
+    where
+        M: Medium,
+    {
+        self.kv.inherit(&giver.kv);
     }
 
     /// Splits the shard as `split` asks: this state keeps the left half
@@ -787,7 +971,7 @@ impl<M: Keys> ShardStateOn<M> {
             Some(Mark::Pages(mark)) => (None, Some(*mark)),
         };
         // `last` is `None` once the keys are cut, or were before `after`.
-        let keys = std::iter::from_fn(move || {
+        let keys = iter::from_fn(move || {
             let from = last.as_ref()?;
             match self.kv.chunk_after(Cut::DEFAULT, from.as_deref()) {
                 Ok(Some((chunk, key))) => {
@@ -822,7 +1006,7 @@ impl<M: Keys> ShardStateOn<M> {
     ) -> impl Iterator<Item = (Vec<u8>, oleaph_graph::Mark)> + '_ {
         // No more than the graph holds, whatever the marks say.
         let most = usize::try_from(self.graph.chunk_count()).unwrap_or(usize::MAX);
-        std::iter::from_fn(move || {
+        iter::from_fn(move || {
             let (chunk, mark) = self.graph.chunk_after(after)?;
             after = Some(mark);
             Some((paged(&chunk), mark))
@@ -860,19 +1044,13 @@ impl<M: Keys> ShardStateOn<M> {
         G: DerefMut,
         G::Target: AsMut<Self>,
     {
-        'held: loop {
+        loop {
             let mut guard = lock();
             let (kept, meta) = taken(&guard);
-            // Its head, then a chunk a key at most, its pages, then the end.
-            let state = guard.as_mut();
-            let most = state
-                .kv
-                .most_chunks()
-                .saturating_add(state.graph.chunk_count())
-                .saturating_add(2);
+            let most = guard.as_mut().most_chunks();
             let start = guard.as_mut().start(meta)?;
             drop(guard);
-            let mut cursor = match start {
+            let cursor = match start {
                 Start::Frozen(freezing, head, graph) => {
                     let mut checkpoint = Self::checkpoint(&mut lock, freezing, &head)?;
                     checkpoint.graph = *graph;
@@ -881,16 +1059,98 @@ impl<M: Keys> ShardStateOn<M> {
                 Start::Held(cursor) => cursor,
             };
             let mut chunks = Vec::new();
-            for _ in 0..most {
-                match cursor.next_chunk(lock().as_mut()) {
-                    Ok(Some(chunk)) => chunks.push(chunk),
-                    Ok(None) => return Ok((kept, Taken::Chunks(chunks))),
-                    Err(Uncut::Moved) => continue 'held,
-                    Err(error) => return Err(io::Error::from(error).into()),
-                }
+            let keep = |chunk| {
+                chunks.push(chunk);
+                Ok(())
+            };
+            if Self::drain(cursor, &mut lock, most, keep)?.is_break() {
+                return Ok((kept, Taken::Chunks(chunks)));
             }
-            return Err(io::Error::other("the chunks of a state did not end").into());
         }
+    }
+
+    /// Gives the chunks [`ShardState::chunks_after`] cuts of the state as it
+    /// is to `put`, one at a time, while entries go on applying, wherever
+    /// its keys are kept: unlike [`ShardStateOn::cut`] it checkpoints no
+    /// pages, and holds one chunk in memory.
+    ///
+    /// `taken` runs under the lock as the state is held; `put` gets what it
+    /// gave with each chunk, outside the lock, and it comes back at the
+    /// end. When the shard splits or the state is replaced meanwhile, both
+    /// begin again.
+    ///
+    /// # Errors
+    ///
+    /// When a key, a value or a lock is too long for its prefix, the medium
+    /// fails, or `put` does.
+    pub fn copy<G, T>(
+        mut lock: impl FnMut() -> G,
+        mut taken: impl FnMut(&G::Target) -> T,
+        mut put: impl FnMut(&mut T, Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<T>
+    where
+        M: Medium,
+        G: DerefMut,
+        G::Target: AsMut<Self>,
+    {
+        loop {
+            let mut guard = lock();
+            let mut kept = taken(&guard);
+            let most = guard.as_mut().most_chunks();
+            let cursor = guard.as_mut().hold()?;
+            drop(guard);
+            let drained = Self::drain(cursor, &mut lock, most, |chunk| put(&mut kept, chunk))?;
+            if drained.is_break() {
+                return Ok(kept);
+            }
+        }
+    }
+
+    /// Cuts every chunk from `cursor` on, at most `most`, each under the
+    /// lock `lock` takes alone, and gives it to `put` outside:
+    /// [`ControlFlow::Break`] after the last, and
+    /// [`ControlFlow::Continue`] when the state must be held again first.
+    fn drain<G>(
+        mut cursor: Cursor,
+        lock: &mut impl FnMut() -> G,
+        most: u64,
+        mut put: impl FnMut(Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<ControlFlow<()>>
+    where
+        M: Medium,
+        G: DerefMut,
+        G::Target: AsMut<Self>,
+    {
+        for _ in 0..most {
+            let chunk = lock().as_mut().next_chunk(&mut cursor);
+            match chunk {
+                Ok(Some(chunk)) => put(chunk)?,
+                Ok(None) => return Ok(ControlFlow::Break(())),
+                Err(Uncut::Moved) => return Ok(ControlFlow::Continue(())),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(io::Error::other("the chunks of a state did not end"))
+    }
+
+    /// The chunk `cursor` is at: see [`Cursor::next_chunk`].
+    fn next_chunk(&mut self, cursor: &mut Cursor) -> Result<Option<Vec<u8>>, Uncut>
+    where
+        M: Medium,
+    {
+        cursor.next_chunk(&self.shard, &mut self.kv)
+    }
+
+    /// How many chunks the state is cut into at most: its head, one a key,
+    /// its graph's pages, and the end.
+    fn most_chunks(&self) -> u64
+    where
+        M: Medium,
+    {
+        self.kv
+            .most_chunks()
+            .saturating_add(self.graph.chunk_count())
+            .saturating_add(2)
     }
 
     /// Starts taking the state as it is: sets the pages of its keys
@@ -1045,13 +1305,7 @@ impl<M: Keys> ShardStateOn<M> {
         M: Medium,
     {
         let head = self.head()?;
-        Ok(Cursor {
-            shard: self.shard.clone(),
-            head: Some(head),
-            held: Some(self.kv.hold()),
-            graph: self.graph.clone(),
-            pages: None,
-        })
+        Ok(Cursor::hold(&self.shard, head, &mut self.kv, &self.graph))
     }
 
     /// Moves keys a step towards where `layering` says they go, as
@@ -1187,765 +1441,5 @@ enum Start {
     Held(Cursor),
 }
 
-/// Where cutting a held state a chunk at a time goes on: see
-/// [`ShardStateOn::hold`].
-#[derive(Debug)]
-struct Cursor {
-    shard: Shard,
-    /// The head, encoded when the state was held, until it is cut.
-    head: Option<Vec<u8>>,
-    /// The keys as held, until they are all cut.
-    held: Option<Held>,
-    /// The graph as held: a copy that shares its pages.
-    graph: Partitions,
-    /// The last page cut.
-    pages: Option<oleaph_graph::Mark>,
-}
-
-impl Cursor {
-    /// The next chunk of the held state, or `None` past the last.
-    ///
-    /// # Errors
-    ///
-    /// [`Uncut::Moved`] when the shard split, or its state was replaced or
-    /// held again, since: hold it again. [`Uncut::Io`] when a key or value
-    /// is too long for its prefix.
-    fn next_chunk<M: Medium>(
-        &mut self,
-        state: &mut ShardStateOn<M>,
-    ) -> Result<Option<Vec<u8>>, Uncut> {
-        if state.shard != self.shard {
-            return Err(Uncut::Moved);
-        }
-        if let Some(head) = self.head.take() {
-            return Ok(Some(head));
-        }
-        if let Some(held) = &mut self.held {
-            if let Some(chunk) = held.next_chunk(&mut state.kv, Cut::DEFAULT)? {
-                return Ok(Some(chunk));
-            }
-            self.held = None;
-        }
-        Ok(self.graph.chunk_after(self.pages).map(|(chunk, mark)| {
-            self.pages = Some(mark);
-            paged(&chunk)
-        }))
-    }
-}
-
-/// A chunk of the graph's pages as the state's chunks carry it.
-fn paged(chunk: &[u8]) -> Vec<u8> {
-    [PAGES.as_slice(), chunk].concat()
-}
-
 #[cfg(test)]
-mod tests {
-    use oleaph_codec::DecodeError;
-    use oleaph_storage::Sure as _;
-    use std::sync::Arc;
-
-    use oleaph_storage::{
-        Abort, AppName, Body, Call, Calling, Command, Deadline, Decide, Decision, Draft, End,
-        Incoming, Install, Interpret, Interpreted, KvState, Language, Library, Lives, Method,
-        Noted, Op, Outcome, Prepare, Primary, Response, Span, Stamp, TxnId, Unsettled, Version,
-        When, WriteBatch, Writers, interpret_with,
-    };
-
-    use lara_graph::{Direction, EdgeLabel};
-    use oleaph_graph::{
-        Answer, Applied as GraphApplied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors,
-        Vgp,
-    };
-
-    use super::{
-        Admission, Applied, Cursor, Mark, Reading, ShardState, ShardStateOn, Taken, Uncut, Unsplit,
-    };
-    use crate::id::{Epoch, NamespaceId, ShardId};
-    use crate::shard::{Shard, Split};
-
-    fn put(key: &str) -> Command {
-        Command::Kv(WriteBatch::new().put(key, "v"))
-    }
-
-    /// `state` cut into chunks, from its head.
-    fn chunks(state: &ShardState) -> Vec<Vec<u8>> {
-        state
-            .chunks_after(None)
-            .map(|chunk| chunk.unwrap().0)
-            .collect()
-    }
-
-    /// `state` cut into chunks and put back together.
-    fn reassembled(state: &ShardState) -> Result<ShardState, DecodeError> {
-        let chunks = chunks(state);
-        ShardState::assemble(chunks.iter().map(Vec::as_slice))
-    }
-
-    /// The chunks of the state `cursor` holds, cut one at a time.
-    /// Stops after the head and a chunk a key, so a cutter that never ends
-    /// does not fill memory.
-    fn cut_held(state: &mut ShardState, cursor: &mut Cursor) -> Result<Vec<Vec<u8>>, Uncut> {
-        let most = state.kv().keys().count().saturating_add(2);
-        std::iter::from_fn(|| cursor.next_chunk(state).transpose())
-            .take(most)
-            .collect()
-    }
-
-    /// What keeps a state, as a replica's machine does.
-    struct Machine(ShardState);
-
-    impl AsMut<ShardState> for Machine {
-        fn as_mut(&mut self) -> &mut ShardState {
-            &mut self.0
-        }
-    }
-
-    #[test]
-    fn a_shared_state_holds_the_shard_and_its_keys() {
-        let mut state = ShardState::default();
-        let _applied = state.apply(Version::new(1), put("apple")).sure();
-        let any = ShardStateOn::new(state.shard().clone(), state.kv().clone().into_medium());
-        let shared = any.share().unwrap();
-        assert_eq!(shared.shard(), state.shard());
-        assert_eq!(
-            shared.kv().get(b"apple").unwrap().as_deref(),
-            Some(&b"v"[..])
-        );
-    }
-
-    #[test]
-    fn a_held_state_is_cut_with_its_graph_as_it_was_held() {
-        let mut state = ShardState::default();
-        let _applied = state.apply(Version::new(1), put("apple")).sure();
-        let _vertex = vertex(&mut state, 2, 5);
-        let chunks = chunks(&state);
-        assert_eq!(chunks.len(), 3, "its head, its keys and its pages");
-        let mut cursor = state.hold().unwrap();
-        let mut cut = Vec::new();
-        cut.push(cursor.next_chunk(&mut state).unwrap().unwrap());
-        // The graph changes while the state is cut: the cut does not.
-        let _later = vertex(&mut state, 3, 7);
-        cut.extend(cut_held(&mut state, &mut cursor).unwrap());
-        assert_eq!(cut, chunks, "as it was when held");
-        assert_eq!(
-            ShardState::assemble(cut.iter().map(Vec::as_slice))
-                .unwrap()
-                .graph()
-                .held()
-                .collect::<Vec<_>>(),
-            [Vgp::new(5)]
-        );
-    }
-
-    #[test]
-    fn a_state_of_many_chunks_is_cut_into_them_all() {
-        let mut state = ShardState::default();
-        for (version, key) in (1..).zip(0..48_u8) {
-            let batch = WriteBatch::new().put(vec![key], vec![key; 64 << 10]);
-            let _applied = state
-                .apply(Version::new(version), Command::Kv(batch))
-                .sure();
-        }
-        let chunks = chunks(&state);
-        assert!(chunks.len() > 2, "its head and several: {}", chunks.len());
-        let machine = std::cell::RefCell::new(Machine(state));
-        let ((), taken) = ShardState::cut(|| machine.borrow_mut(), |_| ((), Vec::new())).unwrap();
-        assert!(
-            matches!(&taken, Taken::Chunks(cut) if *cut == chunks),
-            "cut as it cuts: {taken:?}"
-        );
-    }
-
-    #[test]
-    fn a_held_state_cuts_as_it_was_while_entries_apply() {
-        let mut state = ShardState::default();
-        for (version, key) in (1..).zip(["apple", "banana", "cherry"]) {
-            let _applied = state.apply(Version::new(version), put(key)).sure();
-        }
-        let then = state.clone();
-        let mut cursor = state.hold().unwrap();
-        let mut chunks = chunks(&then).into_iter();
-        assert_eq!(
-            cursor.next_chunk(&mut state).unwrap(),
-            chunks.next(),
-            "the head as it was"
-        );
-        for (version, key) in (4..).zip(["apple", "date"]) {
-            let _applied = state.apply(Version::new(version), put(key)).sure();
-        }
-        assert_eq!(
-            cut_held(&mut state, &mut cursor).unwrap(),
-            chunks.collect::<Vec<_>>(),
-            "the keys as they were"
-        );
-        assert_eq!(cursor.next_chunk(&mut state).unwrap(), None, "done");
-    }
-
-    #[test]
-    fn a_state_held_again_moves_the_first_hold_on() {
-        let mut state = ShardState::default();
-        let _applied = state.apply(Version::new(1), put("apple")).sure();
-        let mut first = state.hold().unwrap();
-        assert!(first.next_chunk(&mut state).unwrap().is_some(), "its head");
-        let _later = state.apply(Version::new(2), put("banana")).sure();
-        let mut second = state.hold().unwrap();
-        assert!(
-            matches!(first.next_chunk(&mut state), Err(Uncut::Moved)),
-            "the first"
-        );
-        assert_eq!(
-            cut_held(&mut state, &mut second).unwrap(),
-            chunks(&state),
-            "the second cuts"
-        );
-    }
-
-    #[test]
-    fn a_split_or_a_new_state_moves_a_held_state_on() {
-        let mut state = ShardState::default();
-        let _applied = state.apply(Version::new(1), put("apple")).sure();
-        let mut cursor = state.hold().unwrap();
-        assert!(cursor.next_chunk(&mut state).unwrap().is_some(), "its head");
-        let mut replaced = ShardState::default();
-        assert!(
-            matches!(cursor.next_chunk(&mut replaced), Err(Uncut::Moved)),
-            "replaced"
-        );
-        let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        let (_halves, _right) = state
-            .split(&split, oleaph_storage::Memory::default())
-            .sure()
-            .unwrap();
-        assert!(
-            matches!(cursor.next_chunk(&mut state), Err(Uncut::Moved)),
-            "split"
-        );
-    }
-
-    /// The key `change` noted.
-    fn change_key(change: Noted<'_>) -> Vec<u8> {
-        match change {
-            Noted::Key(key, _) => key.to_vec(),
-            other @ (Noted::Txn(_) | _) => panic!("a key: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn applying_notes_the_keys_it_writes_and_no_others() {
-        let mut state = ShardState::default();
-        let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        let (_halves, _right) = state
-            .split(&split, oleaph_storage::Memory::default())
-            .sure()
-            .unwrap();
-        let mut noted = Vec::new();
-        let applied = state
-            .apply_noting(Version::new(1), Deadline::new(0), put("apple"), |change| {
-                noted.push(change_key(change));
-            })
-            .sure();
-        assert_eq!(
-            applied,
-            Applied::Data(Outcome::Committed(Version::new(1))),
-            "applied"
-        );
-        assert_eq!(noted, [b"apple".to_vec()], "the key it wrote");
-        noted.clear();
-        let misrouted = state
-            .apply_noting(Version::new(2), Deadline::new(0), put("melon"), |change| {
-                noted.push(change_key(change));
-            })
-            .sure();
-        assert!(
-            matches!(misrouted, Applied::Misrouted(_)),
-            "outside the span"
-        );
-        assert!(noted.is_empty(), "nothing written, nothing noted");
-    }
-
-    #[test]
-    fn a_split_hands_the_right_half_over() {
-        let mut state = ShardState::default();
-        for (version, key) in (1..).zip(["apple", "melon", "zucchini"]) {
-            let applied = state.apply(Version::new(version), put(key)).sure();
-            assert_eq!(
-                applied,
-                Applied::Data(Outcome::Committed(Version::new(version))),
-                "{key}"
-            );
-        }
-        let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        let (halves, right) = state
-            .split(&split, oleaph_storage::Memory::default())
-            .sure()
-            .unwrap();
-        assert_eq!(state.shard(), halves.left(), "left");
-        assert_eq!(right.shard(), halves.right(), "right");
-        assert_eq!(state.kv().iter().count(), 1, "left keys");
-        assert_eq!(right.kv().iter().count(), 2, "right keys");
-        assert_eq!(right.kv().version(), Version::new(3), "same version");
-        assert_eq!(
-            state
-                .split(&split, oleaph_storage::Memory::default())
-                .sure(),
-            Err(Unsplit::Misfit(halves.left().clone())),
-            "a stale split"
-        );
-        assert_eq!(
-            state.apply(Version::new(4), put("melon")).sure(),
-            Applied::Misrouted(halves.left().clone()),
-            "a key it gave away"
-        );
-        assert_eq!(state.kv().version(), Version::new(3), "nothing applied");
-        assert_eq!(reassembled(&state), Ok(state.clone()), "left roundtrips");
-        assert_eq!(reassembled(&right), Ok(right), "right roundtrips");
-    }
-
-    /// A vertex added to `vgp` of `state` at `version`.
-    fn vertex(state: &mut ShardState, version: u64, vgp: u16) -> GlobalVertexId {
-        let applied = state
-            .apply(
-                Version::new(version),
-                Command::Graph(Change::AddNode {
-                    vgp: Vgp::new(vgp),
-                    labels: Vec::new(),
-                }),
-            )
-            .sure();
-        let Applied::Data(Outcome::Graphed {
-            answer: Answer::Applied(GraphApplied::Added(vertex)),
-            ..
-        }) = applied
-        else {
-            panic!("a vertex is added: {applied:?}");
-        };
-        vertex
-    }
-
-    #[test]
-    fn a_copy_in_memory_holds_the_graph_too() {
-        let mut state = ShardState::default();
-        let _applied = state.apply(Version::new(1), put("apple")).sure();
-        let _vertex = vertex(&mut state, 2, 1);
-        assert_eq!(state.to_memory().sure(), state);
-    }
-
-    #[test]
-    fn states_that_differ_in_one_part_are_not_the_same() {
-        let state = ShardState::default();
-        let mut graph = state.clone();
-        let _low = vertex(&mut graph, 1, 1);
-        let mut keys = state.clone();
-        let _applied = keys.apply(Version::new(1), put("apple")).sure();
-        // The graph's change moved its keys to a version too.
-        let moved = ShardState {
-            graph: oleaph_graph::Partitions::default(),
-            ..graph.clone()
-        };
-        assert_ne!(graph, moved, "another graph");
-        assert_ne!(keys, state, "other keys");
-        let mut shard = state.clone();
-        shard.shard = Shard::whole(NamespaceId::new(7), ShardId::new(3));
-        assert_ne!(shard, state, "another shard");
-        // What it remembers of its graph is no part of it.
-        let forgot = ShardState {
-            past: oleaph_graph::Past::since(1),
-            ..graph.clone()
-        };
-        assert_eq!(forgot, graph);
-    }
-
-    #[test]
-    fn a_graph_changes_at_its_version_and_its_partitions_split_by_slot() {
-        let mut state = ShardState::default();
-        let (low, high) = (vertex(&mut state, 1, 1), vertex(&mut state, 2, 9000));
-        let follows = EdgeLabel::new(0);
-        let edge = Command::Graph(Change::AddEdge(Ends::new(low, follows, high)));
-        assert_eq!(
-            state.apply(Version::new(3), edge).sure(),
-            Applied::Data(Outcome::Graphed {
-                at: Version::new(3),
-                answer: Answer::Applied(GraphApplied::Linked),
-            })
-        );
-        assert_eq!(state.kv().version(), Version::new(3), "the keys moved on");
-        let missing = GlobalVertexId::new(Vgp::new(1), lara_graph::NodeId::new(7));
-        let refused = Command::Graph(Change::AddEdge(Ends::new(low, follows, missing)));
-        assert!(
-            matches!(
-                state.apply(Version::new(4), refused).sure(),
-                Applied::Data(Outcome::Graphed {
-                    answer: Answer::Refused(_),
-                    ..
-                })
-            ),
-            "a refused change still takes its version"
-        );
-        assert_eq!(state.kv().version(), Version::new(4));
-
-        let slot = oleaph_storage::group::Slot::new(8192).unwrap();
-        let split = Split::new(slot.start().to_vec(), ShardId::new(2), Epoch::ZERO);
-        let (_halves, right) = state
-            .split(&split, oleaph_storage::Memory::default())
-            .sure()
-            .unwrap();
-        assert_eq!(state.graph().held().collect::<Vec<_>>(), [Vgp::new(1)]);
-        assert_eq!(right.graph().held().collect::<Vec<_>>(), [Vgp::new(9000)]);
-        assert_eq!(
-            state
-                .graph()
-                .neighbors(low, follows, Direction::Outgoing)
-                .unwrap(),
-            [high],
-            "the half that leaves stays on the left"
-        );
-        assert_eq!(
-            right
-                .graph()
-                .neighbors(high, follows, Direction::Incoming)
-                .unwrap(),
-            [low],
-            "the half that enters goes right"
-        );
-        let elsewhere = Command::Graph(Change::AddNode {
-            vgp: Vgp::new(9000),
-            labels: Vec::new(),
-        });
-        assert!(
-            matches!(
-                state.apply(Version::new(5), elsewhere).sure(),
-                Applied::Misrouted(_)
-            ),
-            "a partition it gave away"
-        );
-        let any = ShardStateOn::new(state.shard().clone(), state.kv().clone().into_medium());
-        let mut graphed = any.share().unwrap();
-        assert!(
-            graphed.graph().held().next().is_none(),
-            "a new state has no graph"
-        );
-        graphed.graph = state.graph().clone();
-        assert_eq!(
-            graphed.share().unwrap().graph(),
-            state.graph(),
-            "a copy shares the graph"
-        );
-    }
-
-    #[test]
-    fn a_graph_reads_as_of_a_moment_while_its_replica_held_it() {
-        let mut state = ShardState::default();
-        let (low, high) = (vertex(&mut state, 1, 1), vertex(&mut state, 2, 9000));
-        let follows = EdgeLabel::new(0);
-        let apply = |on: &mut ShardState, version, moment, command| {
-            let version = Version::new(version);
-            let applied = on.apply_noting(version, Deadline::new(moment), command, |_| {});
-            assert!(matches!(applied.sure(), Applied::Data(_)), "at {version}");
-        };
-        let ends = Ends::new(low, follows, high);
-        apply(&mut state, 3, 20, Command::Graph(Change::AddEdge(ends)));
-        apply(&mut state, 4, 30, Command::Graph(Change::RemoveEdge(ends)));
-        apply(&mut state, 5, 40, put("a"));
-        let as_of = |on: &ShardState, moment, read| {
-            Reading::from(on).graph_as_of(Deadline::new(moment), &GraphRead::Neighbors(read))
-        };
-        let found = |found| Ok(Ok(Found::Neighbors(found)));
-        let out = Neighbors::new(low, follows, Direction::Outgoing);
-        assert_eq!(as_of(&state, 19, out), found(vec![]), "before the edge");
-        assert_eq!(as_of(&state, 20, out), found(vec![high]), "with it");
-        assert_eq!(as_of(&state, 30, out), found(vec![]), "once removed");
-        let closed = Deadline::new(39);
-        assert_eq!(as_of(&state, 40, out), Err(Unsettled::Open { closed }));
-
-        let chunks = state.chunks_after(None).collect::<Result<Vec<_>, _>>();
-        let chunks = chunks.unwrap();
-        let restored =
-            ShardState::assemble(chunks.iter().map(|(chunk, _)| chunk.as_slice())).unwrap();
-        assert_eq!(restored, state, "the past is no part of the state");
-        let forgotten = Err(Unsettled::Forgotten);
-        assert_eq!(as_of(&restored, 20, out), forgotten, "before it began");
-        let mut restored = restored;
-        apply(&mut restored, 6, 50, put("a"));
-        assert_eq!(as_of(&restored, 40, out), found(vec![]), "since");
-
-        let slot = oleaph_storage::group::Slot::new(8192).unwrap();
-        let split = Split::new(slot.start().to_vec(), ShardId::new(2), Epoch::ZERO);
-        let halves = state.split(&split, oleaph_storage::Memory::default());
-        let (_halves, right) = halves.sure().unwrap();
-        assert_eq!(as_of(&state, 20, out), found(vec![high]), "the left half");
-        let into = Neighbors::new(high, follows, Direction::Incoming);
-        assert_eq!(as_of(&right, 20, into), found(vec![low]), "the right");
-    }
-
-    /// A handler that puts `1` at the key its request's body names, as
-    /// the key is.
-    struct Putting;
-
-    impl Interpret for Putting {
-        fn interpret(
-            &self,
-            _body: Body<'_>,
-            _call: &Call,
-            _session: &mut Calling<'_, '_>,
-        ) -> Interpreted {
-            Interpreted::Failed(b"a handler only".to_vec())
-        }
-
-        fn register(&self, _code: &[u8]) -> Result<Library, String> {
-            Err("no libraries".to_owned())
-        }
-
-        fn visit(
-            &self,
-            _body: Body<'_>,
-            _call: &Call,
-            incoming: Incoming,
-            session: &mut Calling<'_, '_>,
-        ) -> Result<Response, Vec<u8>> {
-            let (_, _, _, key) = incoming.into_parts();
-            let put = Op::Put {
-                key,
-                value: b"1".to_vec(),
-                when: When::Always,
-                lives: Lives::AsBefore,
-            };
-            match session.run(&put) {
-                Ok(Ok(_)) => Ok(Response::new(204, Vec::new(), Vec::new())),
-                Ok(Err(_)) | Err(_) => Err(b"refused".to_vec()),
-            }
-        }
-    }
-
-    /// A shard of `span` that installed a handler that puts what its
-    /// request names as the app `notes`, granted `grants`.
-    fn handling(span: Span, grants: &str) -> ShardState {
-        let _given = interpret_with(Language::Wasm, Arc::new(Putting));
-        let shard = Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO);
-        let mut state = ShardStateOn::new(shard, KvState::default().into_medium());
-        let notes: AppName = "notes".parse().unwrap();
-        let installs = [
-            Install::App {
-                app: notes.clone(),
-                body: b"putting".to_vec(),
-            },
-            Install::Grants {
-                app: notes,
-                grants: grants.parse().unwrap(),
-            },
-        ];
-        for (version, install) in (1..).zip(installs) {
-            let _installed = state
-                .apply(Version::new(version), Command::Install(install))
-                .sure();
-        }
-        state
-    }
-
-    /// The call of the handler of `notes` with a request to put `key`.
-    fn putting(key: &str) -> Command {
-        let incoming = Incoming::new(Method::Post, "/", Vec::new(), key.as_bytes().to_vec());
-        Command::Call(Call::web("notes".parse().unwrap(), &incoming).unwrap())
-    }
-
-    #[test]
-    fn a_handler_reaches_the_keys_its_grants_open_on_its_shard() {
-        let mut state = handling(Span::FULL, "write:objects/");
-        let applied = state.apply(Version::new(3), putting("objects/a")).sure();
-        assert!(
-            matches!(applied, Applied::Data(Outcome::Called { .. })),
-            "{applied:?}"
-        );
-        assert_eq!(
-            state.kv().get(b"objects/a").unwrap().as_deref(),
-            Some(&b"1"[..])
-        );
-        assert_eq!(
-            state.apply(Version::new(4), putting("users/a")).sure(),
-            Applied::Data(Outcome::Aborted(Abort::Undeclared(b"users/a".to_vec()))),
-            "no grant opens it"
-        );
-        let left = Span::new(Vec::new(), End::Before(b"objects/b".to_vec())).unwrap();
-        let mut split = handling(left, "write:objects/");
-        assert_eq!(
-            split.apply(Version::new(3), putting("objects/a")).sure(),
-            Applied::Data(Outcome::Aborted(Abort::Undeclared(b"objects/a".to_vec()))),
-            "the grant's keys lie partly on another shard"
-        );
-    }
-
-    #[test]
-    fn a_write_is_admitted_inside_the_span_and_clear_of_locks() {
-        let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
-        let mut state = ShardState::new(
-            Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO),
-            KvState::default(),
-        );
-        let write = |key: &str| WriteBatch::new().put(key, "v");
-        assert_eq!(state.admits(&write("apple")), Admission::Applies);
-        assert_eq!(state.admits(&write("zucchini")), Admission::Misrouted);
-        let mut draft = Draft::new(state.kv().version());
-        draft.put("apple", "v");
-        let prepare = Prepare::alone(
-            TxnId::new(1),
-            Primary::new(NamespaceId::DEFAULT, "apple"),
-            Deadline::new(0),
-            draft.into_part(NamespaceId::DEFAULT),
-        );
-        let _prepared = state
-            .apply(Version::new(1), Command::Prepare(prepare.unwrap()))
-            .sure();
-        assert_eq!(state.admits(&write("apple")), Admission::Locked);
-        assert_eq!(state.admits(&write("banana")), Admission::Applies);
-        assert_eq!(
-            state
-                .apply(Version::new(2), Command::Kv(write("apple")))
-                .sure(),
-            Applied::Data(Outcome::Aborted(
-                state.kv().blocks(&write("apple")).unwrap()
-            )),
-            "as it applies"
-        );
-    }
-
-    #[test]
-    fn a_write_is_not_admitted_where_only_apps_write() {
-        let mut state = ShardState::default();
-        let write = WriteBatch::new().put("apple", "v");
-        let _guarded = state
-            .apply(
-                Version::new(1),
-                Command::Install(Install::Writers(Writers::Apps)),
-            )
-            .sure();
-        assert_eq!(state.admits(&write), Admission::Guarded);
-        assert_eq!(
-            state.apply(Version::new(2), Command::Kv(write)).sure(),
-            Applied::Data(Outcome::Aborted(Abort::Guarded)),
-            "as it applies"
-        );
-    }
-
-    #[test]
-    fn a_split_waits_for_a_prepared_transaction() {
-        let mut state = ShardState::default();
-        let mut draft = Draft::new(state.kv().version());
-        draft.put("zucchini", "v");
-        let prepare = Prepare::alone(
-            TxnId::new(1),
-            Primary::new(NamespaceId::DEFAULT, "zucchini"),
-            Deadline::new(0),
-            draft.into_part(NamespaceId::DEFAULT),
-        );
-        let prepare = Command::Prepare(prepare.unwrap());
-        let prepared = state.apply(Version::new(1), prepare).sure();
-        assert_eq!(
-            prepared,
-            Applied::Data(Outcome::Prepared(Stamp::new(
-                Version::new(1),
-                Deadline::new(0)
-            ))),
-            "prepared"
-        );
-        let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        assert_eq!(
-            state
-                .split(&split, oleaph_storage::Memory::default())
-                .sure(),
-            Err(Unsplit::Locked),
-            "locked"
-        );
-        assert_eq!(state.shard(), &Shard::first(), "unchanged");
-        let decide = Command::Decide(Decide::new(
-            TxnId::new(1),
-            Primary::new(NamespaceId::DEFAULT, "zucchini"),
-            Deadline::new(0),
-            Decision::Commit(Deadline::new(0)),
-        ));
-        let _committed = state.apply(Version::new(2), decide).sure();
-        let (_halves, right) = state
-            .split(&split, oleaph_storage::Memory::default())
-            .sure()
-            .unwrap();
-        assert!(
-            right.kv().get(b"zucchini").sure().is_some(),
-            "split once decided"
-        );
-        assert_eq!(
-            Applied::from(Unsplit::Locked),
-            Applied::Locked,
-            "an entry that waits"
-        );
-    }
-
-    #[test]
-    fn a_state_with_a_key_outside_its_span_does_not_decode() {
-        let mut kv = KvState::default();
-        let _outcome = kv.apply(Version::new(1), put("z")).sure();
-        let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
-        let state = ShardState::new(
-            Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO),
-            kv,
-        );
-        assert_eq!(reassembled(&state), Err(DecodeError::Invalid), "outside");
-        let mut straddling = state.kv().clone();
-        let _inside = straddling.apply(Version::new(2), put("a")).sure();
-        let state = ShardState::new(state.shard().clone(), straddling);
-        assert_eq!(
-            reassembled(&state),
-            Err(DecodeError::Invalid),
-            "the first key inside, the last outside"
-        );
-    }
-
-    #[test]
-    fn a_state_put_back_together_from_its_chunks_is_the_same() {
-        let mut state = ShardState::default();
-        let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        let (_halves, _right) = state
-            .split(&split, oleaph_storage::Memory::default())
-            .sure()
-            .unwrap();
-        for (version, key) in (1..).zip(["apple", "banana", "cherry"]) {
-            let _applied = state.apply(Version::new(version), put(key)).sure();
-        }
-        assert_eq!(reassembled(&state), Ok(state), "the same");
-    }
-
-    /// Chunks cut again after a chunk's last key go on as they were cut
-    /// the first time, and end where they ended.
-    #[test]
-    fn chunks_cut_after_a_chunk_go_on_as_they_were() {
-        let mut state = ShardState::default();
-        let write = (0_u32..8000).fold(WriteBatch::new(), |batch, key| {
-            batch.put(key.to_be_bytes(), [5; 1024])
-        });
-        let _put = state.apply(Version::new(1), Command::Kv(write)).sure();
-        let (_, _) = (vertex(&mut state, 2, 5), vertex(&mut state, 3, 9));
-        let cut: Vec<(Vec<u8>, Option<Mark>)> =
-            state.chunks_after(None).map(Result::unwrap).collect();
-        assert!(
-            cut.len() > 5,
-            "the head, several chunks of keys, two of pages"
-        );
-        assert!(
-            matches!(cut.last(), Some((_, Some(Mark::Pages(_))))),
-            "the pages come last"
-        );
-        assert_eq!(reassembled(&state), Ok(state.clone()), "and come back");
-        assert_eq!(
-            cut.iter()
-                .map(|(chunk, _)| chunk.clone())
-                .collect::<Vec<_>>(),
-            chunks(&state),
-            "as chunks_after cuts them"
-        );
-        assert_eq!(cut.first().map(|(_, last)| last), Some(&None), "the head");
-        for (at, (_, last)) in cut.iter().enumerate().skip(1) {
-            let next: Vec<_> = state
-                .chunks_after(last.as_ref())
-                .map(Result::unwrap)
-                .collect();
-            assert_eq!(next, cut[at + 1..], "after chunk {at}");
-        }
-    }
-}
+mod tests;

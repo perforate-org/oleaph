@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-node"
-description = "An OleaphDB replica as a process: the signed-WAL Raft replica on the QUIC transport, driven from a console"
+description = "An Oleaph DB replica as a process: the signed-WAL Raft replica on the QUIC transport, driven from a console"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,19 +16,24 @@ name = "oleaph"
 path = "src/main.rs"
 
 [dependencies]
-getrandom = "0.4.3"
-lenticel-core.workspace = true
-lenticel-runner.workspace = true
+blake3.workspace = true
 # The binary's allocator: see `src/main.rs`.
 mimalloc = { version = "0.1", default-features = false }
+getrandom.workspace = true
+hickory-resolver.workspace = true
 oleaph-bft.workspace = true
+oleaph-charter.workspace = true
 oleaph-client = { workspace = true, features = ["bft"] }
 oleaph-codec.workspace = true
 oleaph-meta = { workspace = true, features = ["bft"] }
 oleaph-consensus.workspace = true
-# The `ic-root-key` line reads the Internet Computer's root key.
 oleaph-crypto = { workspace = true, features = ["ic"] }
+oleaph-join.workspace = true
+oleaph-doors.workspace = true
+oleaph-metrics.workspace = true
 oleaph-net = { workspace = true, features = ["bft"] }
+oleaph-filecoin.workspace = true
+oleaph-keeper.workspace = true
 oleaph-lenticel.workspace = true
 oleaph-lua = { workspace = true, optional = true }
 oleaph-wasm = { workspace = true, optional = true }
@@ -37,17 +42,26 @@ oleaph-raft.workspace = true
 oleaph-resp.workspace = true
 oleaph-http.workspace = true
 oleaph-objects.workspace = true
+oleaph-postgres.workspace = true
 oleaph-mcp.workspace = true
 oleaph-index.workspace = true
 oleaph-infer.workspace = true
 oleaph-judge.workspace = true
 oleaph-route.workspace = true
+oleaph-seal.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-vault.workspace = true
 oleaph-wal.workspace = true
 thiserror.workspace = true
+futures-util.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "io-util", "net", "signal"] }
 tracing-subscriber.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+lenticel-core.workspace = true
+lenticel-runner.workspace = true
 
 [features]
 default = ["lua", "wasm"]
@@ -60,8 +74,12 @@ wasm = ["dep:oleaph-wasm"]
 
 [dev-dependencies]
 hmac.workspace = true
+oleaph-objects = { workspace = true, features = ["memory"] }
+rcgen.workspace = true
+rustls.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

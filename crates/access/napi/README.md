@@ -1,0 +1,161 @@
+# @oleaph/client
+
+Oleaph DB's client for Node. It talks to the nodes themselves, over the same
+Rust client the `oleaph` commands use, so a read takes one round trip to the
+leader that holds the key, and what a Byzantine fault tolerant shard answers
+is checked against its committee before it is handed over.
+
+Programs to run and change are in [`examples`](https://github.com/perforate-org/oleaph/tree/main/examples).
+
+```ts
+import { Batch, connect, defineMap, t } from "@oleaph/client";
+
+type User = { name: string; visits: number };
+
+const users = defineMap("users", t.text, t.json<User>());
+const scores = defineMap("scores", t.tuple(t.text, t.u32), t.i64);
+
+const cluster = await connect({ keyDir: "client", peers: ["1=10.0.0.1:7000,<key>"] });
+const db = await cluster.namespace("default");
+
+await db.put(users, "alice", { name: "Alice", visits: 0 });
+await db.get(users, "alice"); // { name: "Alice", visits: 0 }, or undefined
+await db.insert(users, "alice", other); // fails: "already-exists"
+await db.delete(users, "bob");
+
+// Entries in key order.
+await db.range(scores, { prefix: ["alice"] });
+await db.range(scores, { gte: ["alice", 1], lt: ["alice", 10] });
+await db.range(scores, { prefix: ["alice"], reverse: true, limit: 10 }); // the last ten
+
+// The shard adds, and only if what is left is enough.
+await db.add(scores, ["alice", 1], 120n); // 120n
+await db.add(scores, ["alice", 1], -20n, { min: 0n }); // 100n
+
+// Read, decided here, and written unless another write came between: then again.
+await db.update(users, "alice", (user) => user && { ...user, visits: user.visits + 1 });
+
+// Several writes, all or none.
+await db.write(new Batch().delete(scores, ["alice", 1]).put(scores, ["alice", 2], 100n));
+
+cluster.close();
+```
+
+A namespace has a graph as well: nodes with labels and properties, and edges
+between them, each with a label and properties of its own.
+
+```ts
+const graph = db.graph;
+const alice = await graph.addNode({ labels: ["Person"], properties: { name: "Alice", age: 31 } });
+const bob = await graph.addNode({ labels: ["Person"], near: [alice] });
+await graph.setProperties(bob, { name: "Bob", nick: null }); // null takes one away
+await graph.addEdge(alice, bob, "FOLLOWS", { since: 2020 });
+
+await graph.getNode(alice); // { id: alice, labels: ["Person"], properties: { ... } }
+await graph.neighbors(alice, { label: "FOLLOWS" }); // [bob]
+await graph.edges(bob, { direction: "in" }); // [{ label: "FOLLOWS", from: alice, ... }]
+
+// Two hops from Alice.
+await graph.traverse([alice], [{ label: "FOLLOWS" }, { label: "FOLLOWS" }]);
+
+// Reads that agree with each other.
+const now = graph.snapshot();
+await Promise.all([now.getNode(alice), now.degree(alice)]);
+```
+
+A node's id is a plain number, so a `Set` of nodes works, and `t.nodeId` makes
+it the key of a map: what a program keeps about its nodes.
+
+Queries in GQL ask the same graph, by the same names:
+
+```ts
+const query = "MATCH (a:Person)-[:FOLLOWS]->(b) WHERE element_id(a) = $a RETURN b, count(b) AS n";
+const result = await db.gql(query, { a: alice });
+result.rows; // [{ b: { id: bob, ... }, n: 1n }]
+result.as({ b: t.node, n: t.number }); // [{ b: { id: bob, ... }, n: 1 }]
+```
+
+`result.rows` holds the values as they came: an integer of 64 bits is a
+bigint, so none is rounded. `result.as` checks each against the type it is
+given, and types the rows so. A UUID is a `Uuid`, and is given to a query as
+one: `Uuid.parse(text)`. A JSON document is what `JSON.parse` makes of it, which
+`t.json<T>()` types, and is given to a query as `new Json(value)`.
+
+Dates, times and durations are JavaScript's own `Temporal`, in queries and in
+their results. The package exports it, for Node before 26, which has none yet:
+
+```ts
+import { Temporal } from "@oleaph/client";
+
+const born = Temporal.PlainDate.from("2000-02-29");
+await db.gql("INSERT (:Person {name: $name, born: $born})", { name: "Dave", born });
+```
+
+| GQL | JavaScript | column |
+| --- | --- | --- |
+| `DATE` | `Temporal.PlainDate` | `t.plainDate` |
+| `LOCAL TIME` | `Temporal.PlainTime` | `t.plainTime` |
+| `LOCAL DATETIME` | `Temporal.PlainDateTime` | `t.plainDateTime` |
+| `DATETIME` | `Temporal.Instant` | `t.instant` |
+| `ZONED DATETIME` | `Temporal.ZonedDateTime` | `t.zonedDateTime` |
+| `DURATION` | `Temporal.Duration` | `t.duration` |
+| `TIME`, `ZONED TIME` | `ZonedTime` | `t.zonedTime` |
+
+- `ZonedTime` is this package's, as `Temporal` has no time of day with an
+  offset: `ZonedTime.from("09:30:00+09:00")`, or `Z` for a `TIME`.
+- A `ZONED DATETIME` keeps its offset from UTC, not the name of its zone.
+- A day of a duration is 24 hours, so one comes back in months and hours.
+- `Temporal` ends in the year 275760, and its durations have one sign. A value
+  it does not hold fails as a `DecodeError`: `CAST(... AS STRING)` in the query
+  reads its text.
+- A `Date` may be given for a `DATETIME`, and `t.date` reads one as a `Date`.
+
+JavaScript does not tell `5.0` from `5`, so a number without a fraction is an
+integer to a query. `new Float(5)` is a float.
+
+Queries change the graph too, each making all of its changes or none:
+
+```ts
+await db.gql("INSERT (:Person {name: $name})", { name: "Carol" });
+await db.gql("MATCH (a:Person) WHERE a.name = $name SET a.age = 30", { name: "Carol" });
+```
+
+The same graph answers SQL, in which each label is a table. The parameters are
+`$1`, `$2` and so on:
+
+```ts
+await db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", ["Dan", 41]);
+const older = await db.sql("SELECT name FROM person WHERE age > $1", [30]);
+```
+
+- `keyDir` keeps the client's secret key, made when there is none.
+  `clientKey(keyDir)` is the public key a node lets it in by
+  (`oleaph run --client <key>`).
+- `charters` names the charter files of Byzantine fault tolerant namespaces.
+- A call that fails rejects with an `OleaphError`, whose `code` says what kind
+  of failure it was.
+- `range` reads a whole range at once; `scan` reads it a page at a time.
+- A batch with an `insert` or an `add` must keep to one shard. Keys of a map
+  `inPlot` always share one.
+
+Maps and their types come from `@oleaph/data`, which lists them. It
+lays keys and values out as the Rust crate `oleaph-data` does: Rust and
+TypeScript programs read each other's.
+
+## Working on it
+
+Keys and values become bytes in TypeScript, and a call hands the native half
+one buffer and takes one back. `../data/js/src/frame.ts` and `driver/src/frame.rs` are the two
+sides of those bytes. What is asked of the graph lies as
+`../data/js/src/query/ask.ts` and `../gql/src/query/statement/frame.rs` say, and the
+values of queries as `leaph-gql` lays them out (`../data/js/src/query/value.ts`).
+
+```sh
+npm ci --prefix ../data/js && npm ci
+cargo build -p oleaph-node
+npm run build:debug   # or `npm run build`, for speed
+npm run check && npm test
+```
+
+The tests start a node of their own from `target/debug/oleaph`, or from
+`OLEAPH_BIN`.

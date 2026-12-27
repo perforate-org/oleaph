@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crate::bytes::len_u64;
 use crate::error::{Corruption, Error, InvalidFrame, Result};
-use crate::frame::{self, Decoded};
+use crate::frame::{self, Decoded, Payload};
 use crate::lsn::{Lsn, LsnRange};
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_metrics::Histogram;
@@ -637,13 +637,14 @@ impl Wal {
     ///
     /// # Errors
     ///
-    /// [`Error::PayloadTooLarge`] before anything is written, and
+    /// [`Error::PayloadTooLarge`] or [`Error::Unencodable`] before anything
+    /// is written, and
     /// [`Error::Io`] when the write fails, after which every call returns
     /// [`Error::Poisoned`].
     pub fn append_batch<I>(&mut self, payloads: I) -> Result<Option<LsnRange>>
     where
         I: IntoIterator,
-        I::Item: AsRef<[u8]>,
+        I::Item: Payload,
     {
         let written = self.write_batch(payloads)?;
         self.sync()?;
@@ -660,7 +661,7 @@ impl Wal {
     pub fn write_batch<I>(&mut self, payloads: I) -> Result<Option<LsnRange>>
     where
         I: IntoIterator,
-        I::Item: AsRef<[u8]>,
+        I::Item: Payload,
     {
         if matches!(self.health, Health::Poisoned) {
             return Err(Error::Poisoned);
@@ -670,19 +671,13 @@ impl Wal {
         let mut end = self.next;
         let mut payloads = payloads.into_iter().peekable();
         while let Some(payload) = payloads.next() {
-            let payload = payload.as_ref();
             let place = if payloads.peek().is_some() {
                 InBatch::Inside
             } else {
                 InBatch::Last
             };
-            let seal = chain.seal(end, payload, place);
-            frame::encode(
-                end,
-                payload,
-                seal.as_ref().map(Seal::as_bytes).unwrap_or_default(),
-                &mut self.buffer,
-            )?;
+            let seal = |bytes: &[u8]| chain.seal(end, bytes, place);
+            frame::encode(end, &payload, seal, &mut self.buffer)?;
             end = end.next();
         }
         let Some(range) = LsnRange::until(self.next, end) else {

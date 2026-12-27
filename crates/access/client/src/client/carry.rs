@@ -62,6 +62,7 @@ pub(crate) use self::land::Lands;
 use self::land::{Drafted, Frozen, Importer, Target, freeze, took};
 #[cfg(doc)]
 use super::Client;
+use crate::across::telling::caught_up_on;
 use crate::remote::{Call, Progress, Reply};
 use crate::shards::Shards;
 use crate::signed::Signer;
@@ -287,6 +288,8 @@ async fn carry_piece(
         return Err(Uncarried::Unmovable(carriage.from));
     }
     let targets = targets(client, carriage)?;
+    // The version read tells of all this client committed there.
+    caught_up_on(client, source.id(), |_| true).await;
     let Some(Reply::Begun { at: read_at, .. }) = client.call(source.id(), Call::Begin).await else {
         return Err(Uncarried::Unanswered);
     };
@@ -741,7 +744,7 @@ mod tests {
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(1)
+            Deadline::from_millis(1)
         }
 
         fn next_txn(&self) -> TxnId {
@@ -768,6 +771,32 @@ mod tests {
         let spans: Vec<_> = piece.into_iter().map(|lot| lot.span).collect();
         assert_eq!(spans, [span("a", "g"), span("g", "m")], "each shard once");
         assert_eq!(after, Some(span("m", "z")), "the rest in the next piece");
+    }
+
+    #[test]
+    fn a_piece_holds_a_parcel_at_least_and_ends_before_the_first_that_does_not_fit() {
+        let span = |start: &str| Span::new(start, End::Before(b"z".to_vec())).unwrap();
+        let into = NamespaceId::new(1);
+        let whole = Carriage::new(NamespaceId::DEFAULT, into, span("a"), Landing::Fresh);
+        let carriage = whole.in_pieces_of(1);
+        let from = (ShardId::new(9), Version::new(1));
+        let piece = |of: Span| {
+            let shard = Shard::new(into, ShardId::new(1), of.clone(), Epoch::ZERO);
+            let targets = vec![(Target::new(shard, BTreeSet::new()), of.clone())];
+            let cut = lots(&Holding, from, &carriage.of(of), targets).now_or_never();
+            let (piece, after) = cut.unwrap().unwrap();
+            let held: Vec<_> = piece
+                .into_iter()
+                .map(|lot| (lot.span, lot.parcels.len()))
+                .collect();
+            (held, after)
+        };
+        let first = Span::new("a", End::Before(b"h".to_vec())).unwrap();
+        let cut = piece(span("a"));
+        assert_eq!(cut, (vec![(first, 1)], Some(span("h"))), "one parcel");
+        let last = piece(span("i"));
+        assert_eq!(last, (vec![(span("i"), 1)], None), "what is left");
+        assert_eq!(carriage.of(span("i")).span, span("i"), "the rest alone");
     }
 
     #[test]

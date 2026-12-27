@@ -1,0 +1,227 @@
+//! The states of its ledger a member keeps at checkpoints, and the one it
+//! hands whoever lags.
+//!
+//! It settles on a state once a quorum's word shows that to others
+//! (`specs/settle/settle.qnt`): whoever lags takes the blocks after the one
+//! before until then.
+
+use std::io;
+
+use crate::checkpoint::{ChunkHash, Height};
+use crate::dag::Message;
+use crate::replica::{Depot, Ledger, Snapshot, Whole};
+
+/// What shows others the state kept at a height.
+pub(super) type Word = (Height, Message);
+
+/// The state a member settled on, for whoever lags to take.
+#[derive(Debug, Clone)]
+pub(super) struct Offered {
+    whole: Whole,
+    shown: Message,
+}
+
+impl Offered {
+    /// The state `depot` settled on, if it did, which `shown` shows to
+    /// others.
+    fn by(depot: &Depot, shown: Message) -> Option<Self> {
+        let whole = depot.settled()?.clone();
+        Some(Self { whole, shown })
+    }
+
+    /// The state.
+    pub(super) const fn whole(&self) -> &Whole {
+        &self.whole
+    }
+
+    /// What shows it to others.
+    pub(super) const fn shown(&self) -> &Message {
+        &self.shown
+    }
+}
+
+/// The states of its ledger a member keeps.
+#[derive(Debug)]
+pub(super) struct Archive {
+    depot: Depot,
+    /// The one of them the member settled on.
+    offered: Option<Offered>,
+    /// What shows one to others that it did not settle on yet.
+    word: Option<Word>,
+}
+
+impl Archive {
+    /// The states in `depot`, of which the member settled on the one that
+    /// `shown` shows to others, if on any.
+    pub(super) fn new(depot: Depot, shown: Option<Message>) -> Self {
+        let offered = shown.and_then(|shown| Offered::by(&depot, shown));
+        Self {
+            depot,
+            offered,
+            word: None,
+        }
+    }
+
+    /// Where they are.
+    #[cfg(test)]
+    pub(super) const fn depot(&mut self) -> &mut Depot {
+        &mut self.depot
+    }
+
+    /// The state the member settled on.
+    pub(super) const fn offered(&self) -> Option<&Offered> {
+        self.offered.as_ref()
+    }
+
+    /// The chunk of the name `hash`, if a state it keeps holds it.
+    pub(super) fn held(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
+        self.depot.held(hash)
+    }
+
+    /// Learns `word`, if any came, and settles on the state that shows, if
+    /// it is on disk ([`Archive::saved`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Archive::settle`].
+    pub(super) fn learn(
+        &mut self,
+        word: Option<Word>,
+        ledger: &mut Ledger,
+    ) -> io::Result<Option<Height>> {
+        self.word = word.or_else(|| self.word.take());
+        self.settle_shown(ledger)
+    }
+
+    /// Waits for the state that is being written, if one is, and settles on
+    /// the newest it has if it learned what shows that to others. Returns
+    /// the height that state was kept at.
+    ///
+    /// # Errors
+    ///
+    /// When the state cannot be written, or as [`Archive::settle`].
+    pub(super) fn saved(&mut self, ledger: &mut Ledger) -> io::Result<Option<Height>> {
+        if let Some(shelved) = self.depot.finish()? {
+            ledger.shelved(&shelved);
+            self.clear(ledger)?;
+        }
+        self.settle_shown(ledger)
+    }
+
+    fn settle_shown(&mut self, ledger: &mut Ledger) -> io::Result<Option<Height>> {
+        let Some(height) = self.depot.unsettled() else {
+            return Ok(None);
+        };
+        let Some((_, shown)) = self.word.take_if(|(of, _)| *of == height) else {
+            return Ok(None);
+        };
+        self.settle(shown, ledger)?;
+        Ok(Some(height))
+    }
+
+    /// Settles on the newest state it has, which `shown` shows to others.
+    ///
+    /// # Errors
+    ///
+    /// When `shown` cannot be written, or a state before not deleted.
+    pub(super) fn settle(&mut self, shown: Message, ledger: &mut Ledger) -> io::Result<()> {
+        self.depot.settle(&written(&shown)?)?;
+        self.offered = Offered::by(&self.depot, shown);
+        self.clear(ledger)
+    }
+
+    /// Keeps `snapshot`, the state of the ledger at a checkpoint, behind.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot start to be written.
+    pub(super) fn keep(&mut self, snapshot: Snapshot) -> io::Result<()> {
+        self.depot.keep(snapshot)
+    }
+
+    /// Keeps `snapshot`, the state `ledger` is at, on disk once it returns,
+    /// with what `shown` shows it to others by, if there is something.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be written.
+    pub(super) fn take(
+        &mut self,
+        snapshot: Snapshot,
+        shown: Option<&Message>,
+        ledger: &mut Ledger,
+    ) -> io::Result<()> {
+        let shown = shown.map(written).transpose()?;
+        let shelved = self.depot.take(snapshot, shown.as_deref())?;
+        ledger.shelved(&shelved);
+        self.clear(ledger)
+    }
+
+    /// Has `ledger` go by the files its keys were written into, once they
+    /// are, and more written if they are due.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written.
+    pub(super) fn gather(&mut self, ledger: &mut Ledger) -> io::Result<()> {
+        if let Some(gathered) = self.depot.gathered()? {
+            ledger.gathered(&gathered)?;
+        }
+        if !self.depot.is_gathering()
+            && let Some(gathering) = ledger.gathering()?
+        {
+            self.depot.gather(gathering)?;
+        }
+        Ok(())
+    }
+
+    /// Lets go of the files that neither `ledger` nor a state needs anymore.
+    fn clear(&self, ledger: &mut Ledger) -> io::Result<()> {
+        ledger.clear(&self.depot.shelves())
+    }
+}
+
+/// `shown` as bytes.
+fn written(shown: &Message) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    shown.encode(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_shard::ShardState;
+
+    use super::Archive;
+    use crate::checkpoint::ChunkHash;
+    use crate::dag::Message;
+    use crate::fixture::{Tick, vouchers};
+    use crate::replica::{Annals, Depot, Ledger};
+    use crate::view::Epoch;
+
+    #[test]
+    fn an_archive_hands_over_the_chunks_of_the_state_it_settled_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let depot = Depot::open(dir.path().join("states")).unwrap();
+        let mut ledger = Ledger::new(ShardState::default());
+        ledger = ledger.housed(&depot.keys()).unwrap();
+        let _settled = ledger.apply(&Tick::untimed(Vec::new()), &vouchers());
+        let mut archive = Archive::new(depot, None);
+        let snapshot = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
+        archive.take(snapshot, None, &mut ledger).unwrap();
+        assert!(archive.offered().is_none(), "nothing shows it");
+
+        let height = ledger.height();
+        let word = (height, Message::Sits(Epoch::FIRST));
+        let settled = archive.learn(Some(word), &mut ledger).unwrap();
+        assert_eq!(settled, Some(height));
+        let whole = archive.offered().unwrap().whole();
+        let manifest = whole.manifest(height).unwrap();
+        for hash in manifest.chunks() {
+            let chunk = archive.held(hash).unwrap();
+            assert_eq!(ChunkHash::of(&chunk), *hash);
+        }
+        assert!(!manifest.chunks().is_empty());
+        assert_eq!(archive.held(&ChunkHash::of(b"another")), None);
+    }
+}

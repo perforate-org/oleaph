@@ -2,8 +2,15 @@
 //! a script, and how it gives up.
 
 mod ahead;
+mod flushed;
 mod graph;
+mod held;
 mod installs;
+mod listing;
+mod queries;
+mod ranges;
+mod rows;
+mod walk;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
@@ -13,18 +20,18 @@ use oleaph_codec::{Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardMap, Split};
-use oleaph_storage::Stamp;
 use oleaph_storage::{
     Abort, Answer, Command, Deadline, Failure, Interpreted, Lifetime, Outcome, Parcel, Primary,
-    Script, Stored, TxnId, Unsettled, Version, Watch, WriteBatch,
+    Script, Stamp, Stored, TxnId, Unsettled, Version, Watch, WriteBatch,
 };
 use parking_lot::Mutex;
 
-use super::{Direct, MOST_PAUSE, Next, TRIES, Watched};
+use super::{Direct, Next, Watched};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, Order, Place,
-    Procedure, Quality, Ranked, Ranking, Reply, Routed, Search,
+    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Depth, Hit, Indexed, Indexing, Place,
+    Procedure, Quality, Ranked, Ranking, Reply, Request, Routed, Search, Slicing,
 };
+use crate::shards::pauses::{MOST_PAUSE, TRIES};
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
 /// One shard of the default namespace, whose leader answers each call
@@ -59,8 +66,12 @@ struct Scripted {
     /// How ready each member of a shard says it is at each look, the last
     /// for good, when this client knows the members.
     readiness: Option<BTreeMap<NodeId, Mutex<VecDeque<Reply>>>>,
+    /// What the replica beside this client applied, if there is one.
+    applied: Option<(Shard, Version)>,
+    /// How often this client looks before it knows who holds a shard.
+    unplaced: Mutex<usize>,
     /// The version of each app installed, and the fuel of a call.
-    installed: Option<(oleaph_storage::Digest, oleaph_storage::Fuel)>,
+    installed: Option<(oleaph_storage::Digest, oleaph_storage::Allowance)>,
 }
 
 impl Scripted {
@@ -83,11 +94,19 @@ impl Shards for Scripted {
         }
     }
 
+    fn located(&self, _namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        self.map.as_ref().map(|map| map.locate(key).clone())
+    }
+
     fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
         Some(self.assurance.unwrap_or(Assurance::Cft))
     }
 
     async fn refresh(&self) -> Vec<Shard> {
+        {
+            let mut unplaced = self.unplaced.lock();
+            *unplaced = unplaced.saturating_sub(1);
+        }
         self.looks.lock().pop_front().unwrap_or_default()
     }
 
@@ -98,7 +117,7 @@ impl Shards for Scripted {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(100)
+        Deadline::from_millis(100)
     }
 
     async fn pause(&self, length: Duration) {
@@ -115,10 +134,17 @@ impl Shards for Scripted {
     }
 
     fn holders(&self, _shard: ShardId) -> Option<BTreeSet<NodeId>> {
-        Some(self.readiness.as_ref()?.keys().copied().collect())
+        if *self.unplaced.lock() > 0 {
+            return None;
+        }
+        let replicas = self.readiness.as_ref()?.keys();
+        Some(replicas.copied().collect())
     }
 
-    async fn call_on(&self, _shard: ShardId, node: NodeId, call: Call) -> Option<Reply> {
+    async fn ask_one(&self, node: NodeId, request: Request) -> Option<Reply> {
+        let Request::Shard(_, call) = request else {
+            return None;
+        };
         if matches!(call, Call::Readiness(_)) {
             self.calls.lock().push(call);
             let mut says = self.readiness.as_ref()?.get(&node)?.lock();
@@ -129,6 +155,10 @@ impl Shards for Scripted {
             };
         }
         self.witnesses.as_ref()?.get(&node).cloned()
+    }
+
+    async fn applied(&self, _shard: ShardId) -> Option<(Shard, Version)> {
+        self.applied.clone()
     }
 
     fn finished(&self, _write: &Witnesses, end: Ended) {
@@ -143,7 +173,7 @@ impl Shards for Scripted {
         &self,
         _namespace: NamespaceId,
         _app: &oleaph_storage::AppName,
-    ) -> Option<(oleaph_storage::Digest, oleaph_storage::Fuel)> {
+    ) -> Option<(oleaph_storage::Digest, oleaph_storage::Allowance)> {
         self.installed
     }
 
@@ -162,6 +192,11 @@ fn begun() -> Reply {
         shard: shard(),
         at: Version::new(4),
     }
+}
+
+/// What the one key read held, at version 4.
+fn held(value: Option<&[u8]>) -> Reply {
+    Reply::Values(Version::new(4), vec![value.map(<[u8]>::to_vec)])
 }
 
 fn conflict() -> Reply {
@@ -283,7 +318,7 @@ fn run_call(shards: &Scripted) -> Result<Interpreted, Error> {
 #[test]
 fn a_call_is_one_command_and_gives_its_reply() {
     let shards = Scripted::new([Reply::Applied(Outcome::Called {
-        at: Version::new(5),
+        at: Stamp::new(Version::new(5), Deadline::ZERO),
         reply: Interpreted::Replied(b":1\r\n".to_vec()),
     })]);
     assert_eq!(
@@ -332,7 +367,7 @@ fn a_procedure_misrouted_to_a_shard_that_does_not_hold_it_is_tried_again() {
     let shards = Scripted::new([
         Reply::Misrouted(halves.right().clone()),
         Reply::Applied(Outcome::Called {
-            at: Version::new(5),
+            at: Stamp::new(Version::new(5), Deadline::ZERO),
             reply: Interpreted::Replied(b"ok".to_vec()),
         }),
     ]);
@@ -376,20 +411,20 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
     let prepared = || {
         Reply::Applied(Outcome::Prepared(Stamp::new(
             Version::new(5),
-            Deadline::new(0),
+            Deadline::ZERO,
         )))
     };
     let committed = || {
         Reply::Applied(Outcome::Decided(Stamp::new(
             Version::new(6),
-            Deadline::new(1),
+            Deadline::from_millis(1),
         )))
     };
     let shards = Scripted {
         second: Some(b"m"),
         installed: Some((
             oleaph_storage::Digest::component(b"shop 1"),
-            oleaph_storage::Fuel::DEFAULT,
+            oleaph_storage::Allowance::DEFAULT,
         )),
         ..Scripted::new([
             Reply::Misrouted(halves.left().clone()),
@@ -451,7 +486,7 @@ fn an_app_s_call_on_a_byzantine_namespace_waits_for_another_height() {
     };
     let crowded = || Reply::Applied(Outcome::Aborted(Abort::Crowded));
     let done = Reply::Applied(Outcome::Called {
-        at: Version::new(2),
+        at: Stamp::new(Version::new(2), Deadline::ZERO),
         reply: Interpreted::Replied(b"ok".to_vec()),
     });
     assert_eq!(
@@ -461,59 +496,6 @@ fn an_app_s_call_on_a_byzantine_namespace_waits_for_another_height() {
     assert_eq!(
         called(vec![crowded(); TRIES + 1]),
         (Err(Error::Refused(Abort::Crowded)), TRIES)
-    );
-}
-
-#[test]
-fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
-    use oleaph_storage::{Access, Caller};
-    let call = crate::fixture::call("get", &["a"]).with_access(Access::Read);
-    let asked = |made: &oleaph_storage::Call, reply: Reply| {
-        let begun = || Reply::Begun {
-            shard: shard(),
-            at: Version::new(7),
-        };
-        let shards = Scripted {
-            assurance: Some(Assurance::Bft),
-            ..Scripted::new([begun(), reply])
-        };
-        let ran = Direct::new(&shards)
-            .run_call(NamespaceId::DEFAULT, made)
-            .now_or_never()
-            .expect("ready");
-        let calls = shards.calls.lock().clone();
-        (ran, calls)
-    };
-    let done = || {
-        Reply::Applied(Outcome::Called {
-            at: Version::new(7),
-            reply: Interpreted::Replied(b"ok".to_vec()),
-        })
-    };
-    let query = crate::remote::Query::new(
-        Version::new(7),
-        Shards::now(&Scripted::default()),
-        call.clone(),
-    )
-    .unwrap();
-    assert_eq!(
-        asked(&call, done()),
-        (
-            Ok(Interpreted::Replied(b"ok".to_vec())),
-            vec![Call::Begin, Call::Query(Box::new(query))]
-        )
-    );
-    assert_eq!(
-        asked(&call, Reply::Applied(Outcome::Aborted(Abort::Uninstalled))).0,
-        Err(Error::Refused(Abort::Uninstalled))
-    );
-    let signed = call.by(Caller::Principal(oleaph_crypto::Principal::of(
-        &oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [1; 32])
-            .verifying_key(),
-    )));
-    assert!(
-        matches!(asked(&signed, done()).1.first(), Some(Call::Propose(_))),
-        "a caller has to sign for it"
     );
 }
 
@@ -530,7 +512,9 @@ fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
         assert_eq!(*shards.calls.lock(), vec![Call::Face(app.clone())]);
         face
     };
-    assert_eq!(faced(Reply::Face(Face::Handler)), Ok(Face::Handler));
+    let handler = crate::Faced::new(Face::Handler, oleaph_storage::Bodies::MOST);
+    let digest = oleaph_storage::Digest::component(b"handler");
+    assert_eq!(faced(Reply::Face(digest, handler)), Ok((digest, handler)));
     assert_eq!(
         faced(Reply::Refused(Abort::Uninstalled)),
         Err(Error::Refused(Abort::Uninstalled))
@@ -583,7 +567,7 @@ fn a_script_tries_again_past_a_lock_and_a_split() {
         key: b"k".to_vec(),
         by: TxnId::new(9),
         primary: Primary::new(NamespaceId::DEFAULT, "k"),
-        deadline: Deadline::new(1_000),
+        deadline: Deadline::from_millis(1_000),
     }));
     let answer = vec![Answer::Value(None)];
     let shards = Scripted::new([locked, begun(), misrouted(), ran(answer.clone())]);
@@ -632,7 +616,7 @@ fn an_empty_batch_is_refused() {
 
 #[test]
 fn a_change_gives_up_after_its_tries_with_doubling_pauses_up_to_the_most() {
-    let script = (0..TRIES).flat_map(|_| [begun(), Reply::Value(None), conflict()]);
+    let script = (0..TRIES).flat_map(|_| [held(None), conflict()]);
     let shards = Scripted::new(script);
     let changed = Direct::new(&shards)
         .change(NamespaceId::DEFAULT, b"k", |_| {
@@ -655,9 +639,9 @@ fn a_change_gives_up_after_its_tries_with_doubling_pauses_up_to_the_most() {
 #[test]
 fn a_change_tries_again_on_the_new_value() {
     let committed = Reply::Applied(Outcome::Committed(Version::new(6)));
-    let script = [begun(), Reply::Value(None), conflict()]
+    let script = [held(None), conflict()]
         .into_iter()
-        .chain([begun(), Reply::Value(Some(b"1".to_vec())), committed]);
+        .chain([held(Some(b"1")), committed]);
     let shards = Scripted::new(script);
     let mut seen = Vec::new();
     let changed = Direct::new(&shards)
@@ -743,6 +727,51 @@ fn a_page_holds_a_parcel_and_starts_the_next_past_its_last_key() {
         (entries, Some(b"b\0".to_vec())),
         "after b"
     );
+}
+
+#[test]
+fn a_page_is_read_where_its_keys_went_after_a_split() {
+    let end = oleaph_storage::End::Before(b"m".to_vec());
+    let left = Reply::Begun {
+        shard: stretch(1, b"", end),
+        at: Version::new(4),
+    };
+    let shards = Scripted {
+        looks: Mutex::new([vec![shard()], vec![shard()]].into()),
+        ..Scripted::new([left, begun(), Reply::Parcel(None)])
+    };
+    let page = Direct::new(&shards)
+        .page(NamespaceId::DEFAULT, b"n")
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(
+        page.expect("a page").into_parts(),
+        (Vec::new(), None),
+        "again after the split"
+    );
+    assert_eq!(shards.looks.lock().len(), 1, "it learned the shards once");
+    assert_eq!(shards.pauses.lock().len(), 1, "after one pause");
+}
+
+#[test]
+fn keys_that_went_in_a_split_have_the_shards_learned_afresh() {
+    let end = oleaph_storage::End::Before(b"m".to_vec());
+    let left = Reply::Begun {
+        shard: stretch(1, b"", end),
+        at: Version::new(4),
+    };
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        looks: Mutex::new([vec![shard()]].into()),
+        ..Scripted::new([left])
+    };
+    let read = Direct::new(&shards)
+        .versioned(NamespaceId::DEFAULT, &[b"a".to_vec(), b"n".to_vec()])
+        .now_or_never()
+        .expect("ready");
+    assert!(matches!(read, Err(Error::Misrouted(_))), "{read:?}");
+    assert!(shards.looks.lock().is_empty(), "learned");
+    assert_eq!(*shards.calls.lock(), [Call::Begin], "before any is read");
 }
 
 #[test]
@@ -861,6 +890,54 @@ fn keys_on_a_byzantine_shard_are_watched_at_the_version_begun() {
         .expect("ready");
     assert!(watched.is_ok(), "{watched:?}");
     assert_eq!(*shards.calls.lock(), [Call::Begin], "one call");
+}
+
+fn look(shards: &Scripted) -> Result<(Option<Vec<u8>>, Watched), Error> {
+    Direct::new(shards)
+        .look(NamespaceId::DEFAULT, b"k")
+        .now_or_never()
+        .expect("ready")
+}
+
+#[test]
+fn a_look_reads_a_key_and_watches_it_in_one_call() {
+    let shards = Scripted::new([misrouted(), held(Some(b"1"))]);
+    let watched = Watched::new(ShardId::FIRST, Version::new(4), [b"k".to_vec()]);
+    assert_eq!(
+        look(&shards),
+        Ok((Some(b"1".to_vec()), watched)),
+        "at the version read"
+    );
+    let latest = Call::Latest(vec![b"k".to_vec()]);
+    assert_eq!(
+        *shards.calls.lock(),
+        [latest.clone(), latest],
+        "one call, again once it learned the shard anew"
+    );
+    let empty = Scripted::new([Reply::Values(Version::new(4), Vec::new())]);
+    assert!(
+        matches!(look(&empty), Err(Error::Failed(_))),
+        "a value for the key"
+    );
+}
+
+#[test]
+fn a_look_at_a_byzantine_shard_reads_at_the_version_begun() {
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([begun(), Reply::Value(Some(b"1".to_vec()))])
+    };
+    let watched = Watched::new(ShardId::FIRST, Version::new(4), [b"k".to_vec()]);
+    assert_eq!(
+        look(&shards),
+        Ok((Some(b"1".to_vec()), watched)),
+        "its value"
+    );
+    let get = Call::Get {
+        at: Version::new(4),
+        key: b"k".to_vec(),
+    };
+    assert_eq!(*shards.calls.lock(), [Call::Begin, get], "two calls");
 }
 
 #[test]
@@ -1106,7 +1183,7 @@ fn a_write_no_leader_settles_is_uncertain_after_its_tries() {
 fn a_write_that_fails_otherwise_says_so() {
     let ran = Reply::Applied(Outcome::Prepared(Stamp::new(
         Version::new(5),
-        Deadline::new(0),
+        Deadline::ZERO,
     )));
     let shards = fast([Witnessed::Recorded(3); 2], [ran.clone()]);
     let batch = WriteBatch::new().put("a", "1");
@@ -1117,7 +1194,7 @@ fn a_write_that_fails_otherwise_says_so() {
 #[test]
 fn a_write_whose_values_expire_or_that_the_namespace_keeps_otherwise_goes_as_any() {
     let committed = || Reply::Applied(Outcome::Committed(Version::new(5)));
-    let expiring = WriteBatch::new().put_for("a", "1", Lifetime::Until(Deadline::new(9)));
+    let expiring = WriteBatch::new().put_for("a", "1", Lifetime::Until(Deadline::from_millis(9)));
     let shards = fast([Witnessed::Recorded(3); 2], [committed()]);
     assert_eq!(store(&shards, expiring.clone()), Ok(()));
     assert_eq!(*shards.calls.lock(), [Call::Propose(Command::Kv(expiring))]);
@@ -1144,7 +1221,7 @@ fn a_write_withheld_never_applies_and_says_so() {
 #[test]
 fn a_write_off_the_fast_path_follows_one_that_names_the_writes_given_up_on() {
     let committed = || Reply::Applied(Outcome::Committed(Version::new(5)));
-    let expiring = WriteBatch::new().put_for("a", "1", Lifetime::Until(Deadline::new(9)));
+    let expiring = WriteBatch::new().put_for("a", "1", Lifetime::Until(Deadline::from_millis(9)));
     let shards = Scripted {
         given_up: std::iter::once(4).collect::<GivenUp>(),
         ..fast([Witnessed::Recorded(3); 2], [committed(), committed()])
@@ -1170,44 +1247,6 @@ fn a_write_off_the_fast_path_follows_one_that_names_the_writes_given_up_on() {
     assert_eq!(*unsure.finished.lock(), [Ended::GaveUp]);
 }
 
-fn members() -> oleaph_storage::Span {
-    oleaph_storage::Span::new("f:", oleaph_storage::End::Before(b"f;".to_vec())).unwrap()
-}
-
-fn range(shards: &Scripted) -> Result<Vec<oleaph_storage::KeyValue>, Error> {
-    Direct::new(shards)
-        .range(NamespaceId::DEFAULT, &members())
-        .now_or_never()
-        .expect("ready")
-}
-
-#[test]
-fn a_range_on_a_cft_shard_is_one_call() {
-    let entries = vec![(b"f:a".to_vec(), b"1".to_vec())];
-    let shards = Scripted::new([Reply::Entries(entries.clone())]);
-    assert_eq!(range(&shards), Ok(entries));
-    assert_eq!(*shards.calls.lock(), [Call::LatestRange(members())]);
-}
-
-#[test]
-fn a_range_on_a_byzantine_shard_is_read_at_the_version_begun() {
-    let shards = Scripted {
-        assurance: Some(Assurance::Bft),
-        ..Scripted::new([begun(), Reply::Entries(Vec::new())])
-    };
-    assert_eq!(range(&shards), Ok(Vec::new()));
-    assert_eq!(
-        *shards.calls.lock(),
-        [
-            Call::Begin,
-            Call::Scan {
-                at: Version::new(4),
-                span: members(),
-            }
-        ]
-    );
-}
-
 fn board() -> Ranking {
     Ranking::new(
         oleaph_storage::Scores::new("z"),
@@ -1216,7 +1255,7 @@ fn board() -> Ranking {
             high: std::ops::Bound::Unbounded,
             first: Place::Ahead(0),
             last: Place::Behind(0),
-            order: Order::Falling,
+            order: oleaph_storage::Order::Descending,
         },
     )
 }
@@ -1279,7 +1318,9 @@ fn a_ranking_on_a_byzantine_shard_counts_the_set_read_whole() {
             Call::Begin,
             Call::Scan {
                 at: Version::new(4),
-                span: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end)).unwrap(),
+                window: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end))
+                    .unwrap()
+                    .into(),
             }
         ]
     );
@@ -1324,6 +1365,32 @@ fn an_indexing_on_a_cft_shard_is_one_call() {
 }
 
 #[test]
+fn a_slice_is_one_call_to_a_cft_shard() {
+    let (span, slicing) = (oleaph_storage::Span::FULL, Slicing::new(Place::Ahead(0), 1));
+    let slice = |shards: &Scripted| {
+        let slice = Direct::new(shards).slice(NamespaceId::DEFAULT, &span, &slicing);
+        slice.now_or_never().expect("ready")
+    };
+    let Ok(found) = slicing.read(
+        &span,
+        &mut BTreeMap::from([(b"k".to_vec(), (b"v".to_vec(), Lifetime::Lasting))]),
+    );
+    let shards = Scripted::new([misrouted(), Reply::Slice(found.clone())]);
+    assert_eq!(slice(&shards), Ok(found), "after a split");
+    assert_eq!(shards.calls.lock().len(), 2);
+    let failing = Scripted::new([Reply::Failed("no".to_owned())]);
+    assert!(slice(&failing).is_err());
+    let splitting = Scripted::new(std::iter::repeat_n(misrouted(), TRIES + 1));
+    assert!(slice(&splitting).is_err(), "gives up");
+    let byzantine = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([])
+    };
+    assert!(slice(&byzantine).is_err(), "one member cannot vouch");
+    assert!(byzantine.calls.lock().is_empty());
+}
+
+#[test]
 fn an_indexing_on_a_byzantine_shard_counts_the_list_read_whole() {
     let list = oleaph_storage::Members::new("l");
     let keys = [
@@ -1349,7 +1416,9 @@ fn an_indexing_on_a_byzantine_shard_counts_the_list_read_whole() {
             Call::Begin,
             Call::Scan {
                 at: Version::new(4),
-                span: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end)).unwrap(),
+                window: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end))
+                    .unwrap()
+                    .into(),
             }
         ]
     );
@@ -1358,21 +1427,6 @@ fn an_indexing_on_a_byzantine_shard_counts_the_list_read_whole() {
         ..Scripted::new([begun(), Reply::Failed("no".to_owned())])
     };
     assert!(index(&refused).is_err(), "a failed scan fails it");
-}
-
-#[test]
-fn a_range_moves_on_from_a_split_and_stops_at_other_failures() {
-    let shards = Scripted::new([misrouted(), Reply::Entries(Vec::new())]);
-    assert_eq!(range(&shards), Ok(Vec::new()), "again after the split");
-    assert_eq!(shards.pauses.lock().len(), 1, "after one pause");
-    let failing = Scripted::new([Reply::Failed("no".to_owned())]);
-    assert!(range(&failing).is_err());
-    assert_eq!(failing.calls.lock().len(), 1, "not tried again");
-    let splitting = Scripted::new(std::iter::repeat_n(misrouted(), TRIES + 1));
-    assert!(
-        matches!(range(&splitting), Err(Error::Misrouted(_))),
-        "gives up"
-    );
 }
 
 /// Shard `id` of the default namespace, from `start` to `end`.
@@ -1539,7 +1593,7 @@ fn a_question_a_procedure_answers_is_answered_with_its_reply() {
     let shards = Scripted::new([
         Reply::Routed(Routed::Call(about_tea())),
         Reply::Applied(Outcome::Called {
-            at: Version::new(5),
+            at: Stamp::new(Version::new(5), Deadline::ZERO),
             reply: Interpreted::Replied(b"green".to_vec()),
         }),
     ]);
@@ -1714,6 +1768,40 @@ fn a_search_is_ranked_as_its_namespace_declares_unless_asked() {
 }
 
 #[test]
+fn a_reranked_search_has_each_shard_rank_deeper() {
+    let deep = Search::new("tea", 1).at(Depth::Reranked);
+    let cases = [
+        (Quality::Reranked, oleaph_storage::Searchable::Text, &deep),
+        (
+            Quality::Declared,
+            oleaph_storage::Searchable::Reranked,
+            &deep,
+        ),
+        (
+            Quality::Fast,
+            oleaph_storage::Searchable::Reranked,
+            &Search::new("tea", 1),
+        ),
+    ];
+    for (quality, declared, asked) in cases {
+        let mut shards = found_on_two();
+        shards.searchable = Some(declared);
+        let found = Direct::new(&shards)
+            .search(NamespaceId::DEFAULT, &Search::new("tea", 1), quality)
+            .now_or_never()
+            .unwrap();
+        assert_eq!(found.unwrap()[0].key(), b"apple", "the best of all");
+        let call = Call::Search(asked.clone());
+        assert_eq!(
+            *shards.calls.lock(),
+            vec![call.clone(), call],
+            "{quality:?}"
+        );
+        assert!(shards.judged.lock().is_empty(), "no judge");
+    }
+}
+
+#[test]
 fn a_judged_search_with_no_judge_fails_and_with_nothing_found_asks_none() {
     let shards = found_on_two();
     let unjudged = Direct::new(&shards)
@@ -1810,7 +1898,7 @@ fn a_procedure_is_invoked_with_its_arguments_by_name() {
     let shards = Scripted::new([
         Reply::Procedures(vec![notes_about()]),
         Reply::Applied(Outcome::Called {
-            at: Version::new(5),
+            at: Stamp::new(Version::new(5), Deadline::ZERO),
             reply: Interpreted::Replied(b"green".to_vec()),
         }),
     ]);
@@ -1887,31 +1975,8 @@ fn a_procedure_the_namespace_lacks_is_not_invoked() {
 }
 
 #[test]
-fn a_message_whose_keys_lie_on_two_shards_is_not_run_across_them() {
-    let delivery =
-        oleaph_storage::Delivery::new(oleaph_storage::MessageId::new([1; 20]), Deadline::new(9));
-    let call = oleaph_storage::Call::app(
-        "shop".parse().unwrap(),
-        b"p".to_vec(),
-        Vec::new(),
-        Vec::new(),
-    )
-    .with_shared(vec![b"z".to_vec()])
-    .delivering(delivery);
-    let halves = shard()
-        .split(&Split::new(b"m".to_vec(), ShardId::new(2), shard().epoch()))
-        .expect("splits");
-    let shards = Scripted {
-        installed: Some((
-            oleaph_storage::Digest::component(b"shop 1"),
-            oleaph_storage::Fuel::DEFAULT,
-        )),
-        ..Scripted::new([Reply::Misrouted(halves.left().clone())])
-    };
-    let ran = Direct::new(&shards)
-        .run_call(NamespaceId::DEFAULT, &call)
-        .now_or_never()
-        .expect("ready");
-    assert!(matches!(ran, Err(Error::Failed(_))), "{ran:?}");
-    assert_eq!(shards.calls.lock().len(), 1, "no transaction begun");
+fn shards_that_do_not_say_know_no_keepers() {
+    let shards = Scripted::default();
+    assert_eq!(shards.nodes(), BTreeSet::new());
+    assert_eq!(shards.layouts().now(), None);
 }

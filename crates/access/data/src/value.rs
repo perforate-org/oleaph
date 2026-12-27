@@ -59,27 +59,24 @@ impl Value for bool {
     }
 }
 
-impl Value for i64 {
-    fn to_bytes(&self) -> Vec<u8> {
-        self.to_string().into_bytes()
-    }
+/// Integers: in decimal.
+macro_rules! integers {
+    ($($ty:ty),*) => {$(
+        impl Value for $ty {
+            fn to_bytes(&self) -> Vec<u8> {
+                self.to_string().into_bytes()
+            }
 
-    fn from_bytes(bytes: Vec<u8>) -> Result<Self, Malformed> {
-        decimal(&bytes)
-    }
+            fn from_bytes(bytes: Vec<u8>) -> Result<Self, Malformed> {
+                decimal(&bytes)
+            }
+        }
+    )*};
 }
+
+integers!(u8, u16, u32, u64, u128, i8, i16, i32, i64, i128);
 
 impl Counter for i64 {}
-
-impl Value for u64 {
-    fn to_bytes(&self) -> Vec<u8> {
-        self.to_string().into_bytes()
-    }
-
-    fn from_bytes(bytes: Vec<u8>) -> Result<Self, Malformed> {
-        decimal(&bytes)
-    }
-}
 
 /// The integer `bytes` write in decimal as `to_string` does: no plus
 /// sign, no leading zeros, no `-0`, as Redis reads an integer.

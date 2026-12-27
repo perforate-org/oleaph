@@ -1,17 +1,67 @@
-//! The text of a stored value.
+//! What a search reads in a stored value.
 
 use serde_json::Value;
 
-/// The text search reads in `value`: the strings of a JSON object or array,
+use crate::facts::Facts;
+
+/// The fields of a JSON object that name it, whatever their case.
+const TITLES: [&str; 4] = ["title", "name", "headline", "subject"];
+
+/// What a search reads in a value.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Contents {
+    /// To cut into passages.
+    text: String,
+    /// What the value is called: words in it tell more than others.
+    title: String,
+    /// For filters.
+    facts: Facts,
+}
+
+impl Contents {
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub(crate) fn into_facts(self) -> Facts {
+        self.facts
+    }
+}
+
+/// What a search reads in `value`, if it has any text. The title is the
+/// strings in the fields of a JSON object that [name](TITLES) it, which its
+/// text has too. The text is the strings of a JSON object or array,
 /// one paragraph each (an object's in the order of their keys), a JSON string, or the value itself when it is UTF-8
 /// and not JSON. Other JSON (numbers, booleans, null) and bytes that are not
 /// UTF-8 hold no text.
-pub(crate) fn text_of(value: &[u8]) -> Option<String> {
-    let text = match serde_json::from_slice::<Value>(value) {
-        Ok(json) => strings(json).join("\n\n"),
-        Err(_) => std::str::from_utf8(value).ok()?.to_owned(),
+pub(crate) fn contents_of(value: &[u8]) -> Option<Contents> {
+    let (text, title, facts) = match serde_json::from_slice::<Value>(value) {
+        Ok(json) => {
+            let facts = Facts::of(&json);
+            let title = title_of(&json);
+            (strings(json).join("\n\n"), title, facts)
+        }
+        Err(_) => (
+            std::str::from_utf8(value).ok()?.to_owned(),
+            String::new(),
+            Facts::default(),
+        ),
     };
-    (!text.trim().is_empty()).then_some(text)
+    (!text.trim().is_empty()).then_some(Contents { text, title, facts })
+}
+
+/// The strings in the fields that name `json`.
+fn title_of(json: &Value) -> String {
+    let fields = json.as_object().into_iter().flatten();
+    let named = fields.filter(|(field, _)| TITLES.iter().any(|t| field.eq_ignore_ascii_case(t)));
+    named
+        .flat_map(|(_, value)| strings(value.clone()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The strings in `json`: an array's in order, an object's by key.
@@ -31,7 +81,11 @@ fn strings(json: Value) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::text_of;
+    use super::contents_of;
+
+    fn text_of(value: &[u8]) -> Option<String> {
+        contents_of(value).map(|contents| contents.text)
+    }
 
     #[test]
     fn plain_text_is_its_own_text() {
@@ -45,6 +99,16 @@ mod tests {
     fn json_strings_are_paragraphs_by_key() {
         let value = br#"{"title": "Tea", "tags": ["green", 3], "body": {"text": "Steep it."}}"#;
         assert_eq!(text_of(value).as_deref(), Some("Steep it.\n\ngreen\n\nTea"));
+    }
+
+    #[test]
+    fn the_fields_that_name_a_value_are_its_title() {
+        let title = |value: &[u8]| contents_of(value).unwrap().title;
+        let value = br#"{"Title": "Tea", "name": {"en": "Sencha", "n": 1}, "body": "Steep"}"#;
+        assert_eq!(title(value), "Tea\nSencha");
+        assert_eq!(title(br#"{"body": {"title": "Tea"}}"#), "", "only its own");
+        assert_eq!(title(br#"["title"]"#), "");
+        assert_eq!(title(b"title"), "");
     }
 
     #[test]

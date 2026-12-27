@@ -33,6 +33,9 @@ pub struct Format {
 }
 
 impl Format {
+    /// How many bytes come before the body.
+    pub const HEADER_LEN: usize = 8;
+
     /// The format called `magic`, at `version`.
     #[must_use]
     pub const fn new(magic: [u8; 4], version: u16) -> Self {
@@ -68,20 +71,19 @@ impl Format {
     ///
     /// # Errors
     ///
-    /// [`DecodeError::Checksum`] when the checksum does not match,
-    /// [`DecodeError::Magic`] when it is another format, and
+    /// [`DecodeError::Magic`] when it is another format,
+    /// [`DecodeError::Checksum`] when the checksum does not match, and
     /// [`DecodeError::Version`] when it is a version or has flags this
     /// build does not read.
     pub fn read<'a>(&self, framed: &'a [u8]) -> Result<Reader<'a>, DecodeError> {
-        let (covered, crc) = framed
-            .split_last_chunk::<4>()
-            .ok_or(DecodeError::Checksum)?;
-        if crc32c::crc32c(covered) != u32::from_le_bytes(*crc) {
-            return Err(DecodeError::Checksum);
-        }
+        let (covered, crc) = split(framed).ok_or(DecodeError::Checksum)?;
+        // First: another format may keep its checksum elsewhere, or none.
         let mut reader = Reader::new(covered);
         if reader.read::<[u8; 4]>()? != self.magic {
             return Err(DecodeError::Magic);
+        }
+        if crc32c::crc32c(covered) != crc {
+            return Err(DecodeError::Checksum);
         }
         let version: u16 = reader.read()?;
         if version != self.version || reader.read::<u16>()? != FLAGS {
@@ -90,6 +92,18 @@ impl Format {
         }
         Ok(reader)
     }
+
+    /// Whether the checksum of `framed` matches, whatever its format.
+    #[must_use]
+    pub fn is_whole(framed: &[u8]) -> bool {
+        split(framed).is_some_and(|(covered, crc)| crc32c::crc32c(covered) == crc)
+    }
+}
+
+/// What the checksum of `framed` covers, and the checksum.
+fn split(framed: &[u8]) -> Option<(&[u8], u32)> {
+    let (covered, crc) = framed.split_last_chunk::<4>()?;
+    Some((covered, u32::from_le_bytes(*crc)))
 }
 
 /// A writer that keeps a CRC-32C of everything written through it.
@@ -126,6 +140,7 @@ mod tests {
     fn frames_roundtrip() {
         let bytes = framed(b"body");
         assert_eq!(bytes.len(), 4 + 2 + 2 + 4 + 4, "header, body, checksum");
+        assert_eq!(bytes.get(Format::HEADER_LEN..12), Some(&b"body"[..]));
         let mut reader = FORMAT.read(&bytes).unwrap();
         assert_eq!(reader.read::<[u8; 4]>(), Ok(*b"body"), "body");
         assert_eq!(reader.finish(), Ok(()), "nothing else");
@@ -134,7 +149,9 @@ mod tests {
     #[test]
     fn damage_and_foreign_formats_are_told_apart() {
         let mut flipped = framed(b"body");
+        assert!(Format::is_whole(&flipped));
         flipped[9] ^= 1;
+        assert!(!Format::is_whole(&flipped) && !Format::is_whole(b"abc"));
         assert_eq!(
             FORMAT.read(&flipped).err(),
             Some(DecodeError::Checksum),
@@ -144,6 +161,11 @@ mod tests {
             FORMAT.read(&[1, 2]).err(),
             Some(DecodeError::Checksum),
             "too short"
+        );
+        assert_eq!(
+            FORMAT.read(b"ELSE, and no checksum").err(),
+            Some(DecodeError::Magic),
+            "no format of ours"
         );
         let other = Format::new(*b"ELSE", 3)
             .write(Vec::new(), |_| Ok(()))

@@ -1,4 +1,4 @@
-//! Typed data structures over OleaphDB.
+//! Typed data structures over Oleaph DB.
 //!
 //! A [`Map`] names a part of a namespace and the types of its keys and
 //! values: `Map<UserId, Profile>` in place of bytes under a prefix. [`Db`]
@@ -17,6 +17,8 @@
 //! - [`Db::change`] reads a value, lets the caller decide, and writes
 //!   back: two round trips, and again when another write came between.
 //!   What only needs the shard to decide belongs in a [`Guarded`] batch.
+//!   [`Db::look`] and [`Db::run_while`] are its two halves, for a caller
+//!   that takes its time between them.
 //! - [`Db::search`] finds the passages of a searchable namespace that
 //!   best match a query, in words or in meaning: one round trip to each
 //!   shard, whose leader answers from the index its node keeps.
@@ -26,7 +28,8 @@
 //! A [`Graph`] is a namespace's graph, which [`Db::graph`] opens. Its
 //! methods are named as those of `lara-graph`, the graph each partition
 //! of a namespace is, and take its labels: [`Graph::add_node`],
-//! [`Graph::add_edge`], [`Graph::neighbors_directed`]. A [`Snapshot`]
+//! [`Graph::add_edge`], [`Graph::neighbors_directed`].
+//! [`Graph::extend_with_edges`] adds many edges at once. A [`Snapshot`]
 //! reads many nodes, whichever shards hold them, as of one moment. An
 //! edge can carry a value ([`Graph::add_edge_with_value`]) and a node have
 //! some under a [`Property`] ([`Graph::set_property`]), each a [`GraphValue`],
@@ -57,9 +60,9 @@ mod map;
 
 pub use batch::{Batch, Guarded};
 pub use db::{Change, Db};
-pub use error::Error;
+pub use error::{Error, Unfinished};
 pub use graph::{Graph, Snapshot};
 pub use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value as GraphValue};
 pub use map::Map;
-pub use oleaph_client::{Answered, Hit, Quality, Step};
+pub use oleaph_client::{Answered, Hit, Quality, Step, Watched};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, NodeId, Raw, Value};

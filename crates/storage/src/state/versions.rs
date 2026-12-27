@@ -18,7 +18,7 @@ use crate::version::Version;
 verus! {
 
 /// A version and what it wrote: a value, or none for a removal.
-type Entry = (Version, Option<Box<[u8]>>);
+pub(super) type Entry = (Version, Option<Box<[u8]>>);
 
 /// The versions of one key's value that are still readable, oldest
 /// first, each a value or a removal, each newer than the one before.
@@ -158,6 +158,20 @@ impl Versions {
         self.0.len()
     }
 
+    /// The entries written at or before `at`, oldest first.
+    #[verifier::external]
+    pub(super) fn until(&self, at: Version) -> &[Entry] {
+        let count = self.written(at);
+        self.0.get(..count).unwrap_or_default()
+    }
+
+    /// The entries [`Versions::forget`] drops at `horizon`, oldest first.
+    #[verifier::external]
+    pub(super) fn behind(&self, horizon: Version) -> &[Entry] {
+        let seen = self.until(horizon).split_last();
+        seen.map_or(&[], |(_, dropped)| dropped)
+    }
+
     /// The only version and its value, if it is one.
     #[verifier::external]
     pub(super) fn lone(&self) -> Option<(Version, &[u8])> {
@@ -205,7 +219,8 @@ impl Versions {
     }
 
     /// Records `value` at `version`, the newest. A batch that writes a
-    /// key twice keeps the last write.
+    /// key twice keeps the last write. Every read before `version` sees
+    /// what it saw before.
     #[expect(
         clippy::arithmetic_side_effects,
         clippy::indexing_slicing,
@@ -219,11 +234,30 @@ impl Versions {
             final(self).ordered(),
             final(self).entries().len() > 0,
             final(self).entries().last() == (version, value),
+            forall|at: int| at < version.raw() ==> #[trigger] final(self).visible(at) == old(self).visible(at),
     {
+        let ghost before = self.0@;
         let len = self.0.len();
         if len > 0 && self.0[len - 1].0.get() == version.get() {
             let rewritten = self.0.pop();
             lighten(&mut self.1, rewritten.as_ref());
+        }
+        let ghost after = self.0@.push((version, value));
+        proof {
+            assert forall|at: int| at < version.raw() implies #[trigger] seen(after, at) == seen(before, at)
+                && 0 <= seen(before, at) && (seen(before, at) > 0 ==> after[seen(before, at) - 1] == before[seen(before, at) - 1]) by {
+                let k = seen(before, at);
+                seen_partitions(before, at);
+                assert forall|i: int| 0 <= i < k implies #[trigger] after[i].0.raw() <= at by {
+                    assert(after[i] == before[i]);
+                }
+                assert forall|i: int| k <= i < after.len() implies #[trigger] after[i].0.raw() > at by {
+                    if i < after.len() - 1 {
+                        assert(after[i] == before[i]);
+                    }
+                }
+                seen_is_counted(after, at, k);
+            }
         }
         append(&mut self.0, (version, value), &mut self.1);
     }
@@ -232,6 +266,7 @@ impl Versions {
     /// the newest at or before it. Says whether it dropped any. Every read
     /// at `horizon` or later sees what it saw before, the version that
     /// wrote the key last stays, and a history that was not empty stays so.
+    /// Nothing more than that is kept.
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "Verus proves it cannot underflow"
@@ -244,6 +279,10 @@ impl Versions {
             forall|at: int| at >= horizon.raw() ==> #[trigger] final(self).visible(at) == old(self).visible(at),
             final(self).entries().len() == 0 <==> old(self).entries().len() == 0,
             old(self).entries().len() > 0 ==> final(self).entries().last() == old(self).entries().last(),
+            forall|i: int| 0 < i < final(self).entries().len()
+                ==> (#[trigger] final(self).entries()[i]).0.raw() > horizon.raw(),
+            forgot is Nothing <==> final(self).entries().len() == old(self).entries().len(),
+            forgot is Nothing ==> final(self).entries() == old(self).entries(),
     {
         let ghost before = self.0@;
         let kept = self.written(horizon);
@@ -264,6 +303,12 @@ impl Versions {
                     assert(after[i] == before[i + dropped]);
                 }
                 seen_is_counted(after, at, k - dropped);
+            }
+            assert forall|i: int| 0 < i < after.len() implies (#[trigger] after[i]).0.raw() > horizon.raw() by {
+                assert(after[i] == before[i + dropped]);
+            }
+            if dropped == 0 {
+                assert(after =~= before);
             }
         }
         if dropped == 0 {
@@ -298,6 +343,8 @@ impl Versions {
             self.ordered(),
         ensures
             gone ==> forall|at: int| at >= horizon.raw() ==> #[trigger] self.visible(at) matches Some((_, None)),
+            gone <==> self.entries().len() == 1 && self.entries()[0].1 is None
+                && self.entries()[0].0.raw() <= horizon.raw(),
     {
         if self.0.len() != 1 {
             return false;
@@ -346,26 +393,54 @@ impl Versions {
     /// none, out of order or newer than `newest`.
     #[verifier::external]
     pub fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
-        let count = reader.read::<u32>()?;
-        let mut versions: Vec<Entry> = Vec::new();
-        for _ in 0..count {
-            let version = Version::new(reader.read()?);
-            let value = match reader.read::<u8>()? {
-                0 => None,
-                1 => Some(reader.bytes()?.into()),
-                other => return Err(DecodeError::Tag(other)),
-            };
-            let ordered = versions.last().is_none_or(|(last, _)| *last < version);
-            if !ordered || version > newest {
-                return Err(DecodeError::Invalid);
-            }
-            versions.push((version, value));
-        }
-        if versions.is_empty() {
+        let versions = Self::read(reader, |version, value| (version, value.map(Box::from)))?;
+        if versions.last().is_some_and(|(last, _): &Entry| *last > newest) {
             return Err(DecodeError::Invalid);
         }
         Ok(Self::holding(versions))
     }
+
+    /// Reads the versions [`Versions::encode`] wrote, oldest first, each as
+    /// `row` makes it of the version and what it wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the input ends early, a tag is unknown, or the versions are none
+    /// or out of order.
+    #[verifier::external]
+    pub(super) fn read<'a, T>(
+        reader: &mut Reader<'a>,
+        row: impl Fn(Version, Option<&'a [u8]>) -> T,
+    ) -> Result<Vec<T>, DecodeError> {
+        let mut rows = Vec::new();
+        let mut last = None;
+        for _ in 0..reader.read::<u32>()? {
+            let version = Version::new(reader.read()?);
+            let value = match reader.read::<u8>()? {
+                0 => None,
+                1 => Some(reader.bytes()?),
+                other => return Err(DecodeError::Tag(other)),
+            };
+            if last.is_some_and(|last| last >= version) {
+                return Err(DecodeError::Invalid);
+            }
+            last = Some(version);
+            rows.push(row(version, value));
+        }
+        if rows.is_empty() {
+            return Err(DecodeError::Invalid);
+        }
+        Ok(rows)
+    }
+}
+
+/// A version of a key and what it wrote: a value, or none for a removal.
+pub(super) type Row<'a> = (Version, Option<&'a [u8]>);
+
+/// `entry` as a row.
+#[verifier::external]
+pub(super) fn row((version, value): &Entry) -> Row<'_> {
+    (*version, value.as_deref())
 }
 
 /// `seen` counts the entries at or before `at` when they come first.

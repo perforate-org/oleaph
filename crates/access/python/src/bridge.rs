@@ -1,0 +1,181 @@
+//! What Python sees: a cluster joined, its namespaces, and what a key held as
+//! it was looked at. `oleaph/` wraps each; programs use those.
+//!
+//! A call copies what it was handed, starts the work on Tokio's threads, and
+//! returns the future of its answer.
+#![expect(
+    clippy::missing_errors_doc,
+    reason = "every call fails as the module says, or when Python has no memory left"
+)]
+
+use std::path::PathBuf;
+
+use pyo3::exceptions::PyOSError;
+use pyo3::prelude::*;
+use pyo3::{IntoPyObjectExt as _, intern};
+
+use crate::answers::{Answers, raised};
+
+/// A future of the event loop.
+type Future<'py> = PyResult<Bound<'py, PyAny>>;
+
+/// Joins a cluster, whose calls are awaited on the event loop that runs now.
+///
+/// It is joined as the client whose secret is in `key_dir`, asking `peers`, each
+/// `<id>=<addr>,<key>`, first, and believing the charters in the files
+/// `charters`.
+#[pyfunction]
+pub fn connect(
+    py: Python<'_>,
+    key_dir: PathBuf,
+    peers: Vec<String>,
+    charters: Vec<PathBuf>,
+) -> Future<'_> {
+    let asyncio = py.import(intern!(py, "asyncio"))?;
+    let event_loop = asyncio.call_method0(intern!(py, "get_running_loop"))?;
+    let answers = Answers::on(event_loop.unbind()).map_err(PyOSError::new_err)?;
+    let work = oleaph_driver::Cluster::join(key_dir, peers, charters);
+    answers.clone().answer(py, work, |py, joined| {
+        answers.hold(py)?;
+        Cluster { joined, answers }.into_py_any(py)
+    })
+}
+
+/// The public key a node lets the client whose secret is in `key_dir` in by.
+#[pyfunction]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "PyO3 hands a path over by value"
+)]
+pub fn client_key(py: Python<'_>, key_dir: PathBuf) -> PyResult<String> {
+    oleaph_driver::client_key(&key_dir).map_err(|failure| raised(py, &failure))
+}
+
+/// A cluster joined.
+#[pyclass(frozen, module = "oleaph._native")]
+#[derive(Debug)]
+pub struct Cluster {
+    joined: oleaph_driver::Cluster,
+    answers: Answers,
+}
+
+#[pymethods]
+impl Cluster {
+    /// The namespace named `name`.
+    pub fn namespace<'py>(&self, py: Python<'py>, name: String) -> Future<'py> {
+        let answers = self.answers.clone();
+        let work = self.joined.namespace(name);
+        self.answers.answer(py, work, |py, here| {
+            Namespace { here, answers }.into_py_any(py)
+        })
+    }
+
+    /// Leaves the cluster once what is under way is done.
+    pub fn close(&self, py: Python<'_>) -> PyResult<()> {
+        if self.joined.leave() {
+            self.answers.release(py, 1)?;
+        }
+        Ok(())
+    }
+}
+
+/// A namespace of a cluster joined, whose keys and values are bytes: each
+/// call is as `oleaph_driver::Namespace` says.
+#[pyclass(frozen, module = "oleaph._native")]
+#[derive(Debug)]
+pub struct Namespace {
+    here: oleaph_driver::Namespace,
+    answers: Answers,
+}
+
+#[pymethods]
+impl Namespace {
+    /// The value `key` holds, or nothing.
+    pub fn get<'py>(&self, py: Python<'py>, key: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.here.get(key))
+    }
+
+    /// The values the keys of the frame `keys` hold, as a frame.
+    pub fn get_many<'py>(&self, py: Python<'py>, keys: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.here.get_many(keys))
+    }
+
+    /// The entries the window of the frame `asked` asks for.
+    pub fn range<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.here.range(asked))
+    }
+
+    /// The first of the entries [`Namespace::range`] reads, and the frame
+    /// to ask for the next page with.
+    pub fn page<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.here.page(asked))
+    }
+
+    /// Applies the writes of the frame `writes`, all or none: what its adds
+    /// came to, as a frame.
+    pub fn write<'py>(&self, py: Python<'py>, writes: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.here.write(writes))
+    }
+
+    /// What the statement of the frame `asked` comes to.
+    pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.here.query(asked))
+    }
+
+    /// The graph as it is now, for reads that agree with each other.
+    pub fn snapshot(&self, py: Python<'_>) -> PyResult<Snapshot> {
+        let then = self
+            .here
+            .snapshot()
+            .map_err(|failure| raised(py, &failure))?;
+        let answers = self.answers.clone();
+        Ok(Snapshot { then, answers })
+    }
+
+    /// What `key` holds, to write to it while it still does.
+    pub fn look<'py>(&self, py: Python<'py>, key: &[u8]) -> Future<'py> {
+        let answers = self.answers.clone();
+        self.answers.answer(py, self.here.look(key), |py, seen| {
+            Look { seen, answers }.into_py_any(py)
+        })
+    }
+}
+
+/// The graph of a namespace as of one moment.
+#[pyclass(frozen, module = "oleaph._native")]
+#[derive(Debug)]
+pub struct Snapshot {
+    then: oleaph_driver::Snapshot,
+    answers: Answers,
+}
+
+#[pymethods]
+impl Snapshot {
+    /// What the statement of the frame `asked` finds.
+    pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.then.query(asked))
+    }
+}
+
+/// What a key held as it was looked at.
+#[pyclass(frozen, module = "oleaph._native")]
+#[derive(Debug)]
+pub struct Look {
+    seen: oleaph_driver::Look,
+    answers: Answers,
+}
+
+#[pymethods]
+impl Look {
+    /// The value it held, or nothing.
+    #[must_use]
+    pub fn held(&self) -> Option<&[u8]> {
+        self.seen.held()
+    }
+
+    /// Applies the writes of the frame `writes` if the key was
+    /// not written since.
+    pub fn write<'py>(&self, py: Python<'py>, writes: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.seen.write(writes))
+    }
+}

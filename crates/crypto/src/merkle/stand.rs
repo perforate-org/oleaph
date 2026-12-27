@@ -116,9 +116,13 @@ impl<'a> Stand<'a> {
     pub fn over(parts: impl IntoIterator<Item = Self>) -> Option<Self> {
         let parts: Vec<Self> = parts.into_iter().collect();
         let (first, last) = (parts.first()?.first, parts.last()?.last);
-        let mut pairs = parts.iter().zip(parts.iter().skip(1));
-        if !pairs.all(|(before, after)| before.is_beside(after)) {
-            return None;
+        let mut before: Option<(&[u8], Option<Position>)> = None;
+        for part in &parts {
+            let top = part.top();
+            if before.is_some_and(|before| !is_beside(before, (part.first, top))) {
+                return None;
+            }
+            before = Some((part.last, top));
         }
         let leaves = parts.iter().map(|part| part.leaves).sum();
         let hashes = parts
@@ -138,14 +142,6 @@ impl<'a> Stand<'a> {
     #[must_use]
     pub fn takes(&self, key: &[u8]) -> bool {
         self.reach().takes(key)
-    }
-
-    /// Whether it and `after`, whose keys all come after its own, are two
-    /// subtrees of one tree.
-    fn is_beside(&self, after: &Self) -> bool {
-        let ordered =
-            split(self.last, after.first).is_some_and(|at| side(after.first, at) == Side::Right);
-        ordered && !self.takes(after.first) && !after.takes(self.last)
     }
 
     /// The bit the branch at its top splits, unless it is one leaf.
@@ -176,6 +172,22 @@ impl<'a> Stand<'a> {
     pub const fn leaves(&self) -> usize {
         self.leaves
     }
+}
+
+/// Whether two subtrees are of one tree, all keys of the one before those
+/// of the other: the one has the largest key `last`, the other the smallest
+/// `first`, each with the bit the branch at its top splits, if it has one.
+///
+/// That is when a branch above both parts them. It splits a bit before
+/// theirs, or a key of the one would belong in the other.
+fn is_beside(
+    (last, top): (&[u8], Option<Position>),
+    (first, other): (&[u8], Option<Position>),
+) -> bool {
+    split(last, first).is_some_and(|at| {
+        let is_above = |of: Option<Position>| of.is_none_or(|of| at.cmp(&of).is_lt());
+        side(first, at) == Side::Right && is_above(top) && is_above(other)
+    })
 }
 
 /// How many of `leaves`, in the order of the keys that `key` gives them,

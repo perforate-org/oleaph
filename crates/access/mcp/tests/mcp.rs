@@ -9,8 +9,8 @@ use oleaph_client::{Call, Hit, Procedure, Reply, Routed, Shards};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Access, Card, Command, Deadline, Interpreted, Kind, KvOp, Need, Outcome, Parameter, TxnId,
-    Version,
+    Access, Card, Command, Deadline, Interpreted, Kind, KvOp, Need, Outcome, Parameter, Stamp,
+    TxnId, Version,
 };
 use serde_json::{Value, json};
 
@@ -89,7 +89,7 @@ impl Shards for Held {
             Call::Procedures => Some(Reply::Procedures(vec![notes_about()])),
             // A procedure answers with its arguments, joined.
             Call::Propose(Command::Call(called)) => Some(Reply::Applied(Outcome::Called {
-                at: Version::new(5),
+                at: Stamp::new(Version::new(5), Deadline::ZERO),
                 reply: Interpreted::Replied(called.args().join(&b'+')),
             })),
             _ => None,
@@ -97,7 +97,7 @@ impl Shards for Held {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(0)
+        Deadline::ZERO
     }
 
     fn next_txn(&self) -> TxnId {
@@ -212,7 +212,7 @@ async fn a_modern_client_discovers_the_server_and_its_tools() {
     for tool in [0, 5] {
         assert_eq!(
             listed["result"]["tools"][tool]["inputSchema"]["properties"]["quality"]["enum"],
-            json!(["fast", "judged"]),
+            json!(["fast", "reranked", "judged"]),
             "ask and search take how to rank"
         );
     }

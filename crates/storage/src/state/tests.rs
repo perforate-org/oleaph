@@ -11,7 +11,7 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use proptest::prelude::*;
 
 use super::{
-    AnyMedium, Cut, Entry, Keeping, KvState, KvStateOn, Medium, Memory, Noted, Paged,
+    AnyMedium, Cut, Entry, HistoryLimit, Keeping, KvState, KvStateOn, Medium, Memory, Noted, Paged,
     PagedCheckpoint, PagedState, Sure, Versions, View,
 };
 use super::{History, Record};
@@ -51,6 +51,12 @@ fn a_script_reads_a_view_as_the_keys_of_its_version() {
             assert_eq!(nth.as_ref(), Some(key), "at {at}, {index}");
         }
         assert_eq!(view.nth_between(all.0, all.1, count).sure(), None);
+        for skip in 0..=count {
+            let some = view.some_between(all.0, all.1, skip, 2).sure();
+            let skip = usize::try_from(skip).unwrap();
+            let expected: Vec<_> = keys.iter().skip(skip).take(2).cloned().collect();
+            assert_eq!(some, expected, "at {at}, after {skip}");
+        }
     }
 }
 
@@ -387,6 +393,41 @@ fn untouched_keys_are_swept_once_the_horizon_passes_them() {
     assert!(swept(&state), "swept once the horizon reached the removal");
 }
 
+/// What several commands owe is forgotten at once, and comes to what
+/// forgetting after each of them would have.
+#[test]
+fn what_is_owed_is_forgotten_once_for_several_commands() {
+    let mut each = KvState::new(retention(3));
+    let mut owing = each.clone();
+    let mut owed = Vec::new();
+    for version in 1..=5 {
+        let writes = match version {
+            1 => WriteBatch::new().put("k", "1"),
+            2 => WriteBatch::new().delete("k"),
+            _ => WriteBatch::new().put("other", "x"),
+        };
+        let command = Command::Kv(writes);
+        let stamp = (Version::new(version), Deadline::ZERO);
+        let expected = each.apply(stamp.0, command.clone()).sure();
+        let outcome = owing.apply_owing(stamp, command, |_| {}).sure();
+        assert_eq!(outcome, expected, "version {version}");
+    }
+    assert!(owing.versions(b"k").sure().is_some(), "still owed");
+    owing
+        .forget_owed(|noted| owed.push(format!("{noted:?}")))
+        .sure();
+    let put = [&[0], &b"1"[..]].concat();
+    let went = [
+        Noted::Forgot(b"k", Version::new(1), Some(&put)),
+        Noted::Forgot(b"k", Version::new(2), None),
+        Noted::Key(b"k", None),
+    ];
+    let went = went.map(|noted| format!("{noted:?}"));
+    assert_eq!(owed, went, "told of its versions, and that it went");
+    assert!(owing.versions(b"k").sure().is_none(), "forgotten");
+    assert_eq!(owing, each);
+}
+
 /// A key written at every version stays in the list of keys due a bounded
 /// number of times: reaching a stale entry does not add another one, so
 /// the work each write does stays flat however often the key is written.
@@ -405,8 +446,8 @@ fn a_key_written_over_and_over_stays_due_a_bounded_number_of_times() {
         panic!("the list is known once the horizon passed a key");
     };
     let entries = due
-        .values()
-        .flatten()
+        .iter()
+        .flat_map(|(_, keys)| keys)
         .filter(|key| key.as_slice() == b"hot")
         .count();
     assert!(entries <= 8, "{entries} entries for one key");
@@ -439,8 +480,8 @@ fn sweeping_the_keys_due_matches_sweeping_every_key() {
             };
             every.due = super::medium::Due::Unknown;
             let (mut by_due, mut by_every) = (Vec::new(), Vec::new());
-            let expected = every.apply_noting(Version::new(version), Deadline::new(0), command.clone(), |noted| by_every.push(format!("{noted:?}"))).sure();
-            let outcome = due.apply_noting(Version::new(version), Deadline::new(0), command, |noted| by_due.push(format!("{noted:?}"))).sure();
+            let expected = every.apply_noting(Version::new(version), Deadline::ZERO, command.clone(), |noted| by_every.push(format!("{noted:?}"))).sure();
+            let outcome = due.apply_noting(Version::new(version), Deadline::ZERO, command, |noted| by_due.push(format!("{noted:?}"))).sure();
             prop_assert_eq!(outcome, expected, "decision at {}", version);
             by_due.sort();
             by_due.dedup();
@@ -472,10 +513,11 @@ fn encoding_roundtrips() {
 fn malformed_states_are_rejected() {
     let encode = |retention: u64, version: u64, keys: &[(&[u8], Written<'_>)]| {
         let mut out = Vec::new();
-        out.extend_from_slice(&retention.to_le_bytes());
         out.extend_from_slice(&version.to_le_bytes());
-        // A clock at its start, without marks or late versions.
-        out.extend_from_slice(&[0; 16]);
+        out.extend_from_slice(&retention.to_le_bytes());
+        // No limit on what is written over, and a clock at its start, without
+        // marks or late versions.
+        out.extend_from_slice(&[0; 36]);
         out.extend_from_slice(&u64::try_from(keys.len()).unwrap().to_le_bytes());
         for (key, versions) in keys {
             oleaph_codec::put_bytes(&mut out, key).unwrap();
@@ -487,9 +529,15 @@ fn malformed_states_are_rejected() {
         }
         // No transactions across shards: no fence, none forgotten, none
         // prepared, none decided, no span held
-        // still; no procedures, no apps, anyone writes, and a call burns at most a hundred million fuel.
+        // still; no procedures, no apps, anyone writes, and a
+        // call burns at most a billion fuel, or five where it only reads,
+        // and holds 128 MiB.
         out.extend_from_slice(&[0; 34]);
-        out.extend_from_slice(&100_000_000_u64.to_le_bytes());
+        out.extend_from_slice(&1_000_000_000_u64.to_le_bytes());
+        out.extend_from_slice(&5_000_000_000_u64.to_le_bytes());
+        out.extend_from_slice(&128_u16.to_le_bytes());
+        // Requests hold 2 MiB, responses 4.
+        out.extend_from_slice(&[2, 0, 4, 0]);
         // No destinations an app may call, not searchable, no outcalls
         // awaited, no grants, no messages taken, nothing spent, and no app
         // curbed.
@@ -615,6 +663,16 @@ impl Model {
     }
 }
 
+/// A state that keeps `kept` versions, within `limit` bytes written over
+/// if there is one.
+fn keeping(kept: u64, limit: Option<u64>) -> KvState {
+    let state = KvState::new(retention(kept));
+    match limit.and_then(NonZeroU64::new) {
+        Some(bytes) => state.limited(HistoryLimit::new(bytes)),
+        None => state,
+    }
+}
+
 proptest! {
     #[test]
     fn decoding_arbitrary_bytes_never_panics(buf in proptest::collection::vec(any::<u8>(), 0..64)) {
@@ -642,8 +700,8 @@ proptest! {
     /// their read version to what they read, and every readable version
     /// reads as the model says.
     #[test]
-    fn the_state_matches_a_model(kept in 1..5_u64, gaps in proptest::collection::vec(1..3_u64, 24), steps in proptest::collection::vec(step(), 24)) {
-        let mut state = KvState::new(retention(kept));
+    fn the_state_matches_a_model(kept in 1..5_u64, limit in proptest::option::of(1..8_u64), gaps in proptest::collection::vec(1..3_u64, 24), steps in proptest::collection::vec(step(), 24)) {
+        let mut state = keeping(kept, limit);
         let mut model = Model::default();
         let mut version = 0_u64;
         for (gap, step) in gaps.into_iter().zip(steps) {
@@ -655,7 +713,7 @@ proptest! {
                     let read_at = newest.saturating_sub(behind);
                     let range = scan.map(|(start, end)| KeyRange::new(Included(&[start]), Excluded(&[end])));
                     let scanned = |key: u8| scan.is_some_and(|(start, end)| start <= key && key < end);
-                    let readable = read_at >= newest.saturating_sub(kept);
+                    let readable = read_at >= state.horizon().get();
                     let commits = readable && !model.written_after(read_at, |key| reads.contains(&key) || scanned(key));
                     let read_set = ReadSet::new(reads.iter().map(|key| vec![*key]).collect(), range.into_iter().collect());
                     (transaction(read_at, read_set, batch(&writes)), writes, commits)
@@ -663,7 +721,7 @@ proptest! {
             };
             let before: Vec<Option<Versions>> = (0..5_u8).map(|key| state.versions(&[key]).sure().map(History::into_owned)).collect();
             let mut noted = BTreeMap::new();
-            let outcome = state.apply_noting(Version::new(version), Deadline::new(0), command, |change| {
+            let outcome = state.apply_noting(Version::new(version), Deadline::ZERO, command, |change| {
                 if let Noted::Key(key, versions) = change {
                     let _before = noted.insert(key.to_vec(), versions.cloned());
                 }
@@ -712,16 +770,40 @@ proptest! {
     }
 }
 
+#[test]
+fn a_limit_forgets_large_values_before_the_retention_does() {
+    let mut state = keeping(4096, Some(1 << 20));
+    let value = vec![7; 64 << 10];
+    for version in 1..=200_u64 {
+        let key = [u8::try_from(version % 4).unwrap()];
+        let batch = WriteBatch::new().put(key, value.clone());
+        let _outcome = state
+            .apply(Version::new(version), Command::Kv(batch))
+            .sure();
+    }
+    assert_eq!(state.horizon(), Version::new(185), "15 values written over");
+    let bytes = state.footprint().sure().bytes();
+    assert!(bytes < 21 * (64 << 10), "4 live, 16 or so older: {bytes}");
+    assert_eq!(roundtrip(&state), Some(state.clone()), "roundtrip");
+    let mut twin = roundtrip(&state).unwrap();
+    for state in [&mut state, &mut twin] {
+        let batch = WriteBatch::new().put([9], value.clone()).delete([1]);
+        let _outcome = state.apply(Version::new(201), Command::Kv(batch)).sure();
+    }
+    assert_eq!(twin, state, "a replica restored goes on alike");
+}
+
 proptest! {
     /// Splitting a state leaves each half reading, at every readable
     /// version, what the whole read for the keys on its side.
     #[test]
     fn splitting_keeps_every_readable_version(
         kept in 1..5_u64,
+        limit in proptest::option::of(1..8_u64),
         batches in proptest::collection::vec(writes(), 1..12),
         at in any::<u8>(),
     ) {
-        let mut whole = KvState::new(retention(kept));
+        let mut whole = keeping(kept, limit);
         for (version, writes) in (1_u64..).zip(&batches) {
             let _outcome = whole.apply(Version::new(version), Command::Kv(batch(writes))).sure();
         }
@@ -829,7 +911,7 @@ fn a_script_runs_on_the_newest_values_and_answers() {
     let outcome = state
         .apply_noting(
             Version::new(3),
-            Deadline::new(0),
+            Deadline::ZERO,
             Command::Script(script),
             |noted| {
                 if let Noted::Key(key, _) = noted {
@@ -882,7 +964,7 @@ fn a_pick_draws_the_same_members_from_a_state_as_from_a_map() {
         })
     });
     let mut map: BTreeMap<Vec<u8>, (Vec<u8>, Lifetime)> = BTreeMap::new();
-    let Ok(ran) = adds.run(Deadline::new(0), &mut map);
+    let Ok(ran) = adds.run(Deadline::ZERO, &mut map);
     let (batch, _) = ran.unwrap();
     for op in batch.into_ops() {
         if let crate::command::txn::KvOp::Put {
@@ -902,7 +984,7 @@ fn a_pick_draws_the_same_members_from_a_state_as_from_a_map() {
             seed,
             count: 3,
         });
-        let Ok(ran) = pick.run(Deadline::new(0), &mut map.clone());
+        let Ok(ran) = pick.run(Deadline::ZERO, &mut map.clone());
         let (_, expected) = ran.unwrap();
         assert_eq!(
             state.apply(Version::new(4), Command::Script(pick)).sure(),
@@ -953,7 +1035,7 @@ fn a_list_pushes_and_pops_on_a_state_as_on_a_map() {
     let mut map: BTreeMap<Vec<u8>, (Vec<u8>, Lifetime)> = BTreeMap::new();
     for (at, ops) in (3_u64..).zip(scripts) {
         let script = ops.into_iter().fold(Script::new(), Script::then);
-        let Ok(ran) = script.run(Deadline::new(0), &mut map.clone());
+        let Ok(ran) = script.run(Deadline::ZERO, &mut map.clone());
         let (batch, expected) = ran.unwrap();
         for op in batch.into_ops() {
             match op {
@@ -1032,6 +1114,26 @@ fn a_script_runs_only_while_what_it_watched_stands() {
         },
         "another key was written: the watch stands"
     );
+    let look = |at: u64| {
+        let watch = Watch::new(Version::new(at), [b"gems".to_vec()]);
+        Command::Script(Script::new().watching(watch))
+    };
+    assert_eq!(
+        state.clone().apply(Version::new(4), look(3)).sure(),
+        Outcome::Ran {
+            at: Version::new(4),
+            answers: Vec::new(),
+        },
+        "one that only watches: it stands"
+    );
+    assert_eq!(
+        state.clone().apply(Version::new(4), look(2)).sure(),
+        Outcome::Aborted(Abort::Watched(Stale::Written {
+            key: b"gems".to_vec(),
+            version: Version::new(3),
+        })),
+        "one that only watches: written since"
+    );
     assert_eq!(
         state
             .apply(Version::new(4), Command::Script(spend(2)))
@@ -1109,14 +1211,16 @@ fn a_script_waits_for_a_prepared_transaction_on_its_keys() {
     );
     let part = Part::new(NamespaceId::DEFAULT, writes_c);
     let primary = Primary::new(NamespaceId::DEFAULT, "c");
-    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(100), part).unwrap();
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(100), part).unwrap();
+    assert!(state.is_new(&prepare), "not seen yet");
     assert_eq!(
         state
-            .apply(Version::new(3), Command::Prepare(prepare))
+            .apply(Version::new(3), Command::Prepare(prepare.clone()))
             .sure(),
-        Outcome::Prepared(Stamp::new(Version::new(3), Deadline::new(0))),
+        Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO)),
         "prepared"
     );
+    assert!(!state.is_new(&prepare), "held");
     for (version, script) in [
         (4, Script::new().get("c")),
         (5, Script::new().append("c", "!").add("c", 1)),
@@ -1208,8 +1312,8 @@ proptest! {
                 }
             };
             let (mut in_memory, mut on_pages) = (Vec::new(), Vec::new());
-            let expected = memory.apply_noting(Version::new(version), Deadline::new(0), command.clone(), |noted| in_memory.push(format!("{noted:?}"))).sure();
-            let outcome = pages.apply_noting(Version::new(version), Deadline::new(0), command, |noted| on_pages.push(format!("{noted:?}"))).unwrap();
+            let expected = memory.apply_noting(Version::new(version), Deadline::ZERO, command.clone(), |noted| in_memory.push(format!("{noted:?}"))).sure();
+            let outcome = pages.apply_noting(Version::new(version), Deadline::ZERO, command, |noted| on_pages.push(format!("{noted:?}"))).unwrap();
             prop_assert_eq!(outcome, expected, "decision at {}", version);
             prop_assert_eq!(on_pages, in_memory, "noted at {}", version);
             prop_assert_eq!(everything(&pages), everything(&memory), "state at {}", version);
@@ -1300,7 +1404,7 @@ fn a_state_fits_a_span_only_with_every_key_in_it() {
 fn a_batch_lasts_unless_a_value_it_sets_expires() {
     let lasting = WriteBatch::new().put("a", "1").delete("b");
     assert!(lasting.lasts(), "sets and removes");
-    let expiring = lasting.put_for("c", "1", crate::Lifetime::Until(Deadline::new(9)));
+    let expiring = lasting.put_for("c", "1", crate::Lifetime::Until(Deadline::from_millis(9)));
     assert!(!expiring.lasts(), "a value that expires");
 }
 
@@ -1583,6 +1687,8 @@ fn a_checkpoint_cuts_the_chunks_the_state_cut_then() {
 
 mod expiry;
 mod fielded;
+mod handover;
+mod lanes;
 mod usage;
 
 #[test]
@@ -1636,6 +1742,31 @@ fn a_clear_removes_what_the_state_holds_of_its_members() {
 }
 
 #[test]
+fn a_vertex_waits_for_a_prepared_part_that_read_a_list_it_joins() {
+    use crate::across::{Primary, TxnId};
+    use crate::command::two_phase::{Part, Prepare};
+    use oleaph_graph::{Change, EdgeIntents, Roster, Sightings, Vgp};
+    let mut state = KvState::default();
+    let adding = |vgp| Change::AddNode {
+        vgp: Vgp::new(vgp),
+        labels: Vec::new(),
+    };
+    assert_eq!(state.blocks_addition(&adding(2)), None);
+    let all = Roster::new(None, Vgp::new(1)..=Vgp::new(3), Roster::MOST);
+    let seen = Sightings::default().listing(all, &[]);
+    let nothing = Transaction::new(Version::ZERO, ReadSet::default(), WriteBatch::new());
+    let part =
+        Part::new(NamespaceId::DEFAULT, nothing).changing(EdgeIntents::default().having_seen(seen));
+    let primary = Primary::new(NamespaceId::DEFAULT, "p");
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(9), part).unwrap();
+    let listed = prepare.listed().unwrap();
+    // As the shard's graph, which this state lacks, would let it.
+    state.locks.lock(prepare, listed, Deadline::from_millis(1));
+    assert!(state.blocks_addition(&adding(2)).is_some());
+    assert_eq!(state.blocks_addition(&adding(4)), None, "not in the list");
+}
+
+#[test]
 fn a_clear_waits_for_a_prepared_transaction_on_a_member() {
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::script::{Members, Op};
@@ -1649,7 +1780,7 @@ fn a_clear_waits_for_a_prepared_transaction_on_a_member() {
     );
     let part = Part::new(NamespaceId::DEFAULT, writes);
     let primary = Primary::new(NamespaceId::DEFAULT, "h\0new");
-    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(100), part).unwrap();
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(100), part).unwrap();
     let _prepared = state
         .apply(Version::new(1), Command::Prepare(prepare))
         .sure();

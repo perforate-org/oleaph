@@ -8,27 +8,29 @@
 //! which ledger they applied: the headers of more than `f` of them are
 //! the committee's word for the ledger, and so for the state it kept.
 //!
-//! A root names the state in chunks: a head, all that is not a key, then
-//! the shard's keys as [`oleaph_storage::KvState::chunks`] cuts them, by
-//! what the keys are, so that a write changes the chunk that holds it and
-//! no other far from it. Every replica holding the same state cuts it
-//! byte for byte alike. Each chunk is named by its hash, and the state by
-//! the root over its chunks' hashes, its [`Manifest`], so that a replica
-//! catching up can take each chunk from anyone and check it. A chunk the
-//! blocks since the last checkpoint did not write is the one that
-//! checkpoint named: a replica cuts and keeps only the chunks they wrote,
-//! and one catching up takes only those its own states lack.
+//! A root names the state by its [`Manifest`]: the hash of each chunk of
+//! all that is not a key, and the root of the tree over the shard's keys,
+//! which the shard's attested root covers too, so that a replica has it
+//! as it applies. It says nothing of how a replica keeps its keys, which
+//! each does its own way.
+//!
+//! A replica catching up can take each chunk from anyone and check it, and
+//! the keys a subtree at a time: the hash of a subtree checks its leaves,
+//! or those of the subtrees it is made of, whatever parts the one that
+//! hands it over cut it into. It takes only what its own states lack.
 
+use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::Range;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_shard::ShardState;
+use oleaph_crypto::SigningKey;
+use oleaph_crypto::merkle::{Digest, Path};
+use oleaph_shard::FieldedShard;
 
-use crate::attest::Certificate;
-use crate::committee::{ChangeCertificate, Committee, Domain, Vouchers};
+use crate::committee::{Change, Committee, Domain, Signatures, Vouchers};
 use crate::rejection::Rejection;
 use crate::view::Epoch;
 pub use crate::view::Height;
@@ -42,11 +44,8 @@ impl Interval {
     /// Two thousand blocks.
     ///
     /// A checkpoint stops a replica while it cuts and hashes the chunks
-    /// the blocks since the last one wrote, a millisecond or so a chunk;
-    /// writing them goes on behind. Writes spread over the whole state
-    /// make every chunk new: about 190 ms for a shard at the 128 MiB split
-    /// ceiling, which spread over two thousand blocks is about 2% of a
-    /// committee in one region deciding a block every 5 ms. The
+    /// of all but the keys; what the blocks since the last one wrote to
+    /// the keys is written behind, once each however often. The
     /// blocks since the last certified checkpoint are what a replica that
     /// fell behind can take one by one, at tens of microseconds each,
     /// rather than the whole state, which costs it seconds to rebuild;
@@ -147,31 +146,79 @@ impl Milestone {
     }
 }
 
-/// How an epoch succeeded the one before.
+/// How an epoch succeeded the one before, on the word of that epoch's
+/// committee: the change that ended it, and the closings of its members.
 ///
-/// It holds the change that epoch's committee made, and what shows the
-/// change is the one that ended it, since a committee may consent to
-/// more than one: headers that more than `f` members of the committee
-/// the change starts signed in the domain it leads to. A member signs
-/// there only once the change ended the epoch before, and a committee a
-/// quorum consented to has no more than `f` that lie.
+/// A committee may consent to more changes than the one it makes, so its
+/// consent shows nobody which epoch follows. A member signs its closing
+/// only once it applied the change, and nothing in that epoch after it.
+/// Those of a quorum therefore show that the epoch ended with this change,
+/// and that its committee decides nothing more
+/// (`specs/tenure/tenure.qnt`).
+///
+/// They name the state the epoch ended with too: members of the next
+/// committee may hold none, and could speak for it no sooner than they took
+/// it (`specs/settle/settle.qnt`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Succession {
-    change: ChangeCertificate,
-    domain: Domain,
-    entered: Certificate,
+    change: Change,
+    state: Milestone,
+    closings: Signatures,
 }
 
 impl Succession {
-    /// The epoch `change` starts, decided in `domain`, which the
-    /// headers of `entered` show its committee went on to.
+    /// `change`, which ended the epoch before with the shard at `state`, on
+    /// the word of `closings`: [`Succession::verify`] checks that they are
+    /// enough.
     #[must_use]
-    pub const fn new(change: ChangeCertificate, domain: Domain, entered: Certificate) -> Self {
+    pub const fn new(change: Change, state: Milestone, closings: Signatures) -> Self {
         Self {
             change,
-            domain,
-            entered,
+            state,
+            closings,
         }
+    }
+
+    /// `change`, which ended an epoch with the shard at `state`, with the
+    /// closing of each of `signers`, members of the committee of that
+    /// epoch, which decided in `domain`.
+    #[must_use]
+    pub fn sign<'a>(
+        change: Change,
+        state: Milestone,
+        domain: Domain,
+        signers: impl IntoIterator<Item = (NodeId, &'a SigningKey)>,
+    ) -> Self {
+        let statement = closed(&change, state, domain);
+        let signed = |(signer, key): (NodeId, &SigningKey)| (signer, key.sign(&statement));
+        let closings = Signatures::new(signers.into_iter().map(signed));
+        Self::new(change, state, closings)
+    }
+
+    /// Takes in the closings that `other` has of members of the committee
+    /// of `before` and this lacks, if both are of one change and state.
+    pub(crate) fn gather(&mut self, other: &Self, before: &Vouchers) {
+        if (&self.change, self.state) == (&other.change, other.state) {
+            let statement = closed(&self.change, self.state, before.domain());
+            self.closings
+                .gather(&other.closings, before.committee(), &statement);
+        }
+    }
+
+    /// Whether it has the closing of every member `other` has one of.
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        self.closings.covers(&other.closings)
+    }
+
+    /// The members it has the closings of: each held the state the epoch
+    /// ended with whole when it made that.
+    pub(crate) fn closers(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.closings.signers()
+    }
+
+    /// Whether it has fewer closings than `other`.
+    pub(crate) fn fewer(&self, other: &Self) -> bool {
+        self.closings.fewer(&other.closings)
     }
 
     /// The epoch it starts.
@@ -180,55 +227,48 @@ impl Succession {
         self.change.epoch()
     }
 
-    /// The change.
+    /// The state the epoch before ended with: where this one starts.
     #[must_use]
-    pub const fn change(&self) -> &ChangeCertificate {
-        &self.change
-    }
-
-    /// The committee it starts.
-    #[must_use]
-    pub const fn committee(&self) -> &Committee {
-        self.change.committee()
+    pub const fn state(&self) -> Milestone {
+        self.state
     }
 
     /// Where the members of the committee it starts listen.
     pub fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
-        self.change.peers()
+        let peers = self.change.peers().iter();
+        peers.map(|(node, peer)| (*node, peer.clone()))
     }
 
-    /// The domain the epoch decides in.
-    #[must_use]
-    pub const fn domain(&self) -> Domain {
-        self.domain
-    }
-
-    /// Who decides the epoch: the committee it starts, in its domain.
-    #[must_use]
-    pub fn vouchers(&self) -> Vouchers {
-        Vouchers::new(self.change.committee().clone(), self.domain)
-    }
-
-    /// Checks that the epoch before, `epoch` decided by `committee` in
-    /// `domain`, made the change, that the change leads to the domain it
-    /// names, and that its headers are the next committee's in it.
+    /// Checks that a quorum of `committee`, which decided `epoch` in
+    /// `domain`, closed it with the change, and that the change starts
+    /// the epoch after.
     ///
     /// # Errors
     ///
-    /// When the change is not that committee's, or leads to another
-    /// domain, or the headers are not those of more than `f` members of
-    /// the committee it starts.
+    /// When it starts another epoch, a signer is not a member, a closing
+    /// is not its signer's, or they are fewer than a quorum.
     pub fn verify(
         &self,
         committee: &Committee,
         domain: Domain,
         epoch: Epoch,
     ) -> Result<(), Rejection> {
-        self.change.verify(committee, domain, epoch)?;
-        if domain.next(&self.change) != self.domain {
-            return Err(Rejection::Unended(self.epoch()));
+        if epoch.next() != Some(self.epoch()) {
+            return Err(Rejection::OtherEpoch(self.epoch(), epoch));
         }
-        self.entered.verify(self.change.committee(), self.domain)
+        self.closings
+            .verify(committee, &closed(&self.change, self.state, domain))
+    }
+
+    /// Who decides the epoch it starts, on the word of `before`, who
+    /// decided `epoch`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Succession::verify`].
+    pub fn follow(&self, before: &Vouchers, epoch: Epoch) -> Result<Vouchers, Rejection> {
+        self.verify(before.committee(), before.domain(), epoch)?;
+        Ok(before.after(&self.change))
     }
 
     /// Who decides after `successions`, and the epoch they decide, from
@@ -249,22 +289,21 @@ impl Succession {
             if succession.epoch() <= at {
                 continue;
             }
-            succession.verify(deciding.committee(), deciding.domain(), at)?;
-            (at, deciding) = (succession.epoch(), succession.vouchers());
+            deciding = succession.follow(&deciding, at)?;
+            at = succession.epoch();
         }
         Ok((at, deciding))
     }
 
-    /// Writes the change, the domain it leads to and the headers signed
-    /// in it.
+    /// Writes the change, then the state, then the closings.
     ///
     /// # Errors
     ///
     /// When a part is too long for its prefix, or `out` fails.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.change.encode(out)?;
-        out.write_all(self.domain.as_bytes())?;
-        self.entered.encode(out)
+        self.state.encode(out)?;
+        self.closings.encode(out)
     }
 
     /// Reads what [`Succession::encode`] wrote.
@@ -273,11 +312,27 @@ impl Succession {
     ///
     /// When the bytes end early or do not parse.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let change = ChangeCertificate::decode(reader)?;
-        let domain = Domain::new(reader.read()?);
-        let entered = Certificate::decode(reader)?;
-        Ok(Self::new(change, domain, entered))
+        Ok(Self {
+            change: Change::decode(reader)?,
+            state: Milestone::decode(reader)?,
+            closings: Signatures::decode(reader)?,
+        })
     }
+}
+
+/// What a signature that a change ended an epoch is over, after the
+/// domain.
+const CLOSING: &[u8] = b"oleaph-bft closing";
+
+/// What a member of the committee that decided in `domain` signs once it
+/// made `change`, which ended its epoch with the shard at `state`.
+fn closed(change: &Change, state: Milestone, domain: Domain) -> Vec<u8> {
+    let mut bytes = [domain.as_bytes().as_slice(), CLOSING].concat();
+    // Writing to a vector does not fail, and a committee holds fewer
+    // members than a `u32` counts.
+    let _state = state.encode(&mut bytes);
+    let _change = change.encode(&mut bytes);
+    bytes
 }
 
 /// The key derivation context of chunk hashes. Fixed forever.
@@ -288,13 +343,15 @@ const ROOT_CONTEXT: &str = "oleaph 2026-12 bft state root";
 
 /// A part of the state at a checkpoint, as a replica catching up asks for
 /// it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Part {
     /// Its manifest.
     Manifest,
     /// Its chunk of this index, from 0.
     Chunk(u32),
+    /// The subtree this leads to in the tree over its keys.
+    Keys(Path),
 }
 
 /// Names one chunk of a state: a hash of its bytes.
@@ -302,6 +359,12 @@ pub enum Part {
 pub struct ChunkHash([u8; 32]);
 
 impl ChunkHash {
+    /// The hash `hash`.
+    #[must_use]
+    pub const fn new(hash: [u8; 32]) -> Self {
+        Self(hash)
+    }
+
     /// The hash of `chunk`.
     #[must_use]
     pub fn of(chunk: &[u8]) -> Self {
@@ -320,26 +383,31 @@ impl ChunkHash {
     }
 }
 
-/// A state at a checkpoint in chunks, framed as one run of bytes:
+/// Shows the hash in hex.
+impl fmt::Display for ChunkHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+/// All of a state at a checkpoint but its keys, in chunks, framed as one
+/// run of bytes:
 ///
 /// ```text
 /// chunks u32 | (length u64)* | chunk*
 /// ```
 ///
-/// Chunk 0 is the head, all that is not a key; the others are the shard's
-/// keys as [`oleaph_storage::KvState::chunks`] cuts them.
+/// Chunk 0 is the head.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Framed<'a> {
     lengths: &'a [u8],
     body: &'a [u8],
 }
 
-/// The chunks of `state`, from its head, as
-/// [`ShardState::chunks_after`] cuts them, each cut as it is taken.
-pub(crate) fn cut(state: &ShardState) -> impl Iterator<Item = io::Result<Vec<u8>>> + '_ {
-    state
-        .chunks_after(None)
-        .map(|chunk| chunk.map(|(bytes, _)| bytes))
+/// The chunks of `state`: its head, then its graph's pages, each cut as it
+/// is taken.
+pub(crate) fn cut(state: &FieldedShard) -> impl Iterator<Item = io::Result<Vec<u8>>> + '_ {
+    std::iter::once_with(|| state.head()).chain(state.pages().map(Ok))
 }
 
 impl<'a> Framed<'a> {
@@ -410,43 +478,31 @@ impl<'a> Framed<'a> {
     }
 }
 
-/// The hash of each chunk of a shard's state at a checkpoint.
+/// What names a shard's state at a checkpoint: the hash of each chunk of
+/// all but its keys, and the root of the tree over those.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     chunks: Vec<ChunkHash>,
+    keys: Digest,
 }
 
 impl Manifest {
-    /// The manifest of `state` alone, in its chunks as
-    /// [`ShardState::chunks_after`] cuts them from its head,
-    /// each hashed as it is cut.
-    ///
-    /// # Errors
-    ///
-    /// When a key or value is too long for its length prefix, which a
-    /// state that took it in never holds.
-    pub fn of(state: &ShardState) -> io::Result<Self> {
-        cut(state)
-            .map(|chunk| chunk.map(|bytes| ChunkHash::of(&bytes)))
-            .collect::<io::Result<_>>()
-            .map(Self::named)
+    /// The manifest of `chunks`, in order, and of keys whose tree has the
+    /// root `keys`.
+    pub(crate) fn over<'a>(chunks: impl IntoIterator<Item = &'a [u8]>, keys: Digest) -> Self {
+        Self::named(chunks.into_iter().map(ChunkHash::of).collect(), keys)
     }
 
-    /// The manifest of `chunks`, in order.
-    #[cfg(test)]
-    pub(crate) fn over<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> Self {
-        Self::named(chunks.into_iter().map(ChunkHash::of).collect())
+    /// The manifest of the chunks `chunks` name, in order, and of keys
+    /// whose tree has the root `keys`.
+    pub(crate) const fn named(chunks: Vec<ChunkHash>, keys: Digest) -> Self {
+        Self { chunks, keys }
     }
 
-    /// The manifest of the chunks `chunks` name, in order.
-    pub(crate) const fn named(chunks: Vec<ChunkHash>) -> Self {
-        Self { chunks }
-    }
-
-    /// The manifest of the framed state `framed`.
-    #[cfg(test)]
-    pub(crate) fn of_framed(framed: &[u8]) -> Result<Self, DecodeError> {
-        Ok(Self::over(Framed::read(framed)?.chunks()))
+    /// The root of the tree over the keys alone.
+    #[must_use]
+    pub const fn keys(&self) -> Digest {
+        self.keys
     }
 
     /// The hash of each chunk, in order.
@@ -455,7 +511,7 @@ impl Manifest {
         &self.chunks
     }
 
-    /// How many chunks the state takes.
+    /// How many chunks the state takes besides its keys.
     #[must_use]
     pub const fn count(&self) -> usize {
         self.chunks.len()
@@ -474,7 +530,8 @@ impl Manifest {
         put_count(out, self.chunks.len())?;
         self.chunks
             .iter()
-            .try_for_each(|hash| out.write_all(hash.as_bytes()))
+            .try_for_each(|hash| out.write_all(hash.as_bytes()))?;
+        out.write_all(self.keys.as_bytes())
     }
 
     /// Reads a manifest, which names at least the head.
@@ -483,17 +540,19 @@ impl Manifest {
         if count == 0 {
             return Err(DecodeError::Invalid);
         }
-        // Each hash takes 32 bytes: a count past what is left is a lie.
+        // Each hash takes 32 bytes, the keys' last: a count past what is left
+        // is a lie.
         let bytes = usize::try_from(count)
             .ok()
-            .and_then(|count| count.checked_mul(32));
+            .and_then(|count| count.checked_add(1)?.checked_mul(32));
         if bytes.is_none_or(|bytes| bytes > reader.remaining()) {
             return Err(DecodeError::Truncated);
         }
         let chunks = (0..count)
             .map(|_| reader.read().map(ChunkHash))
             .collect::<Result<_, _>>()?;
-        Ok(Self { chunks })
+        let keys = Digest::new(reader.read()?);
+        Ok(Self { chunks, keys })
     }
 
     /// The root that names the state.
@@ -505,98 +564,85 @@ impl Manifest {
         for chunk in &self.chunks {
             let _chunk = hasher.update(chunk.as_bytes());
         }
+        let _keys = hasher.update(self.keys.as_bytes());
         StateRoot::new(*hasher.finalize().as_bytes())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::num::NonZeroU64;
 
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
     use oleaph_crypto::merkle::Digest;
-    use oleaph_shard::ShardState;
+    use oleaph_shard::FieldedShard;
     use oleaph_storage::{Version, WriteBatch};
 
-    use super::{Framed, Height, Interval, Manifest, Succession};
-    use crate::attest::Certificate;
-    use crate::committee::{Domain, Vouchers};
-    use crate::fixture::{DOMAIN, change_in, change_to, committee, key, vouchers};
-    use crate::header::Round;
+    use super::{Framed, Height, Interval, Manifest, Milestone, Succession, cut};
+    use crate::committee::{Domain, Endorsement, Signatures, Vouchers};
+    use crate::fixture::{DOMAIN, change_to, closed_in, closed_to, committee, key, vouchers};
     use crate::rejection::Rejection;
-    use crate::vertex::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload};
-    use crate::view::{Epoch, Time};
+    use crate::view::Epoch;
+
+    /// The root of the tree over some keys.
+    const KEYS: Digest = Digest::new([4; 32]);
 
     fn every(blocks: u64) -> Interval {
         Interval::new(NonZeroU64::new(blocks).unwrap())
     }
 
-    /// Headers the members `authors` signed in `domain`, each saying it
-    /// applied the same ledger.
-    fn headers(domain: Domain, authors: &[u64]) -> Certificate {
-        let applied = Applied::new(Height::new(4), Digest::new([7; 32]));
-        let refs = BTreeSet::new();
-        let blocks: Vec<Block> = authors
-            .iter()
-            .map(|author| {
-                let origin = Origin::new(
-                    NodeId::new(*author),
-                    Epoch::new(1),
-                    Round::new(2),
-                    Time::new(5),
-                );
-                let said = Attested::new(applied, applied);
-                let header = BlockHeader::new(origin, &refs, Claims::NONE, Payload::Empty, said);
-                Block::sign(&key(*author), domain, header, refs.clone())
-            })
-            .collect();
-        Certificate::of(applied, &blocks)
-    }
-
-    /// The epoch `change_in(domain, epoch, members)` starts, which the
-    /// first two of `members` show they went on to.
+    /// The epoch that `change_in(domain, epoch, members)` starts, which
+    /// nodes 1 to 3 closed the one before with.
     fn succession_in(domain: Domain, epoch: u64, members: &[u64]) -> Succession {
-        let change = change_in(domain, epoch, members);
-        let next = domain.next(&change);
-        Succession::new(change, next, headers(next, &members[..2]))
+        closed_in(domain, epoch, members, &[1, 2, 3])
     }
 
     #[test]
-    fn a_succession_is_the_word_of_the_committee_it_starts() {
-        let change = change_to(1, &[1, 2, 3, 4]);
-        let next = DOMAIN.next(&change);
-        let succession = Succession::new(change.clone(), next, headers(next, &[2, 3]));
-        assert_eq!(succession.domain(), next, "where the change leads");
+    fn a_succession_is_the_word_of_a_quorum_of_the_committee_it_ends() {
+        let succession = closed_to(1, &[1, 2, 3, 4]);
         assert_eq!(
             succession.verify(&committee(), DOMAIN, Epoch::FIRST),
             Ok(()),
-            "two of the four it starts signed there"
+            "three of the four closed their epoch"
         );
         assert_eq!(
             Succession::chain(&vouchers(), Epoch::FIRST, [&succession]),
-            Ok((Epoch::new(1), succession.vouchers())),
+            Ok((Epoch::new(1), vouchers().after(&succession.change))),
             "it leads on"
         );
-        let alone = Succession::new(change.clone(), next, headers(next, &[2]));
+        let verified = |signers: &[u64]| {
+            let closed = closed_in(DOMAIN, 1, &[1, 2, 3, 4], signers);
+            closed.verify(&committee(), DOMAIN, Epoch::FIRST)
+        };
         assert_eq!(
-            alone.verify(&committee(), DOMAIN, Epoch::FIRST),
-            Err(Rejection::Short { have: 1, need: 2 }),
-            "one member's word"
+            verified(&[2, 3]),
+            Err(Rejection::Short { have: 2, need: 3 }),
+            "more than may be faulty, and no quorum"
         );
-        let before = Succession::new(change.clone(), next, headers(DOMAIN, &[2, 3]));
         assert_eq!(
-            before.verify(&committee(), DOMAIN, Epoch::FIRST),
-            Err(Rejection::Forged(NodeId::new(2))),
-            "headers of the epoch before show nothing"
+            verified(&[1, 2, 9]),
+            Err(Rejection::Stranger(NodeId::new(9))),
+            "one of no seat"
         );
-        let other = Domain::new([3; 32]);
-        let elsewhere = Succession::new(change, other, headers(other, &[2, 3]));
+        let elsewhere = closed_in(Domain::new([3; 32]), 1, &[1, 2, 3, 4], &[1, 2, 3]);
         assert_eq!(
             elsewhere.verify(&committee(), DOMAIN, Epoch::FIRST),
-            Err(Rejection::Unended(Epoch::new(1))),
-            "a domain the change does not lead to"
+            Err(Rejection::Forged(NodeId::new(1))),
+            "closings in another domain"
+        );
+        // What the committee consented to, it may not have made.
+        let change = change_to(1, &[1, 2, 3, 4]).change().clone();
+        let consents = (1..=3).map(|node| {
+            let by = Endorsement::sign(&key(node), DOMAIN, NodeId::new(node), &change);
+            (by.signer(), by.signature().clone())
+        });
+        let consents = Signatures::new(consents);
+        let consented = Succession::new(change, Milestone::NONE, consents);
+        assert_eq!(
+            consented.verify(&committee(), DOMAIN, Epoch::FIRST),
+            Err(Rejection::Forged(NodeId::new(1))),
+            "consent alone"
         );
 
         let mut bytes = Vec::new();
@@ -617,17 +663,28 @@ mod tests {
     }
 
     #[test]
+    fn a_succession_covers_one_whose_every_closing_it_has() {
+        let of = |signers: &[u64]| closed_in(DOMAIN, 1, &[1, 2, 3, 4], signers);
+        let three = of(&[1, 2, 3]);
+        assert!(three.covers(&three), "itself");
+        assert!(three.covers(&of(&[1, 3])), "one with fewer");
+        assert!(!three.covers(&of(&[4])), "fewer, but another's");
+        assert!(!three.covers(&of(&[1, 2, 3, 4])), "one with more");
+    }
+
+    #[test]
     fn a_chain_of_successions_leads_from_a_committee_to_who_decides_now() {
         let first = succession_in(DOMAIN, 1, &[1, 2, 3]);
-        let second = succession_in(first.domain(), 2, &[1, 2, 3, 4]);
-        let now = (Epoch::new(2), second.vouchers());
+        let one = vouchers().after(&first.change);
+        let second = succession_in(one.domain(), 2, &[1, 2, 3, 4]);
+        let now = (Epoch::new(2), one.after(&second.change));
         assert_eq!(
             Succession::chain(&vouchers(), Epoch::FIRST, [&first, &second]),
             Ok(now.clone()),
             "each from the one before"
         );
         assert_eq!(
-            Succession::chain(&first.vouchers(), Epoch::new(1), [&first, &second]),
+            Succession::chain(&one, Epoch::new(1), [&first, &second]),
             Ok(now),
             "those it knows are passed over"
         );
@@ -664,42 +721,46 @@ mod tests {
 
     #[test]
     fn the_root_names_the_state() {
-        let empty = Manifest::of(&ShardState::default()).unwrap();
-        assert_eq!(
-            empty,
-            Manifest::of(&ShardState::default()).unwrap(),
-            "fixed"
-        );
-        assert_eq!(empty.chunks().len(), 1, "the head alone");
-        let mut state = ShardState::default();
+        let of = |state: &FieldedShard, keys| {
+            let chunks: Vec<_> = cut(state).map(Result::unwrap).collect();
+            Manifest::over(chunks.iter().map(Vec::as_slice), keys)
+        };
+        let (no_keys, a_key) = (Digest::new([0; 32]), Digest::new([1; 32]));
+        let empty = of(&FieldedShard::default(), no_keys);
+        assert_eq!(empty, of(&FieldedShard::default(), no_keys), "fixed");
+        assert_eq!(empty.count(), 1, "the head alone");
+        assert_eq!(empty.keys(), no_keys, "and the keys");
+        let other = of(&FieldedShard::default(), a_key);
+        assert_ne!(other.root(), empty.root(), "other keys");
+        let mut state = FieldedShard::default();
         let _applied = state.apply(
             Version::new(1),
             oleaph_storage::Command::Kv(WriteBatch::new().put("a", "1")),
         );
-        let written = Manifest::of(&state).unwrap();
-        assert_eq!(written.count(), 2, "the head and a chunk of keys");
-        assert_ne!(written.root(), empty.root(), "another state");
+        let written = of(&state, no_keys);
+        assert_eq!(written.count(), 1, "no chunk of keys");
+        assert_ne!(written.root(), empty.root(), "another version");
     }
 
     #[test]
     fn the_root_names_each_chunk_in_order() {
         let chunks: [&[u8]; 3] = [b"head", b"keys", b"keys"];
-        let manifest = Manifest::over(chunks);
+        let manifest = Manifest::over(chunks, KEYS);
         assert_eq!(manifest.count(), 3, "three");
         assert_eq!(manifest.chunks()[1], manifest.chunks()[2], "same bytes");
         assert_ne!(manifest.chunks()[0], manifest.chunks()[1], "other bytes");
         assert!(manifest.holds(0, b"head"), "holds the head");
         assert!(!manifest.holds(0, b"keys"), "not at that index");
         assert!(!manifest.holds(3, b"keys"), "past the end");
-        let shorter = Manifest::over(chunks.into_iter().take(2));
+        let shorter = Manifest::over(chunks.into_iter().take(2), KEYS);
         assert_ne!(shorter.root(), manifest.root(), "the count counts");
-        let reordered = Manifest::over(chunks.into_iter().rev());
+        let reordered = Manifest::over(chunks.into_iter().rev(), KEYS);
         assert_ne!(reordered.root(), manifest.root(), "the order counts");
     }
 
     #[test]
     fn a_manifest_names_its_head_at_least() {
-        let manifest = Manifest::over([b"head".as_slice(), b"keys"]);
+        let manifest = Manifest::over([b"head".as_slice(), b"keys"], KEYS);
         let mut encoded = Vec::new();
         manifest.encode(&mut encoded).unwrap();
         let mut reader = Reader::new(&encoded);
@@ -733,11 +794,6 @@ mod tests {
         let framed = Framed::frame(&chunks).unwrap();
         let read: Vec<&[u8]> = Framed::read(&framed).unwrap().chunks().collect();
         assert_eq!(read, [b"head".as_slice(), b"", b"keys"], "the chunks");
-        assert_eq!(
-            Manifest::of_framed(&framed),
-            Ok(Manifest::over(chunks.iter().map(Vec::as_slice))),
-            "its manifest"
-        );
         let mut long = framed.clone();
         long.push(0);
         assert_eq!(

@@ -1,4 +1,4 @@
-//! Raft replication for OleaphDB, on `oleaph-cft`, its own Raft core.
+//! Raft replication for Oleaph DB, on `oleaph-cft`, its own Raft core.
 //!
 //! A cluster is one shard replicated on a few [`Replica`]s, usually three.
 //! Each replica keeps:
@@ -50,7 +50,6 @@
 //! a simulated network in tests. Both speak the same binary encoding.
 
 mod backup;
-mod codec;
 mod config;
 mod error;
 mod keys;
@@ -61,15 +60,22 @@ mod replica;
 mod snapshot;
 mod types;
 
-pub use backup::Backup;
+pub use backup::archive::audit::{Audit, Check, Checkup, Verdict};
+pub use backup::archive::held::Held;
+pub use backup::archive::last::Last;
+pub use backup::archive::trim::{Trim, Trimmed};
+pub use backup::archive::{Archive, Broken, Sent};
+pub use backup::rewind::{Played, Rewind, Unplayable};
+pub use backup::{Backup, Writing};
 pub use config::{BadSettings, Clock, Config, Drive, Settings, wall};
 pub use error::{BoxedError, Error, Result, SnapshotDamage};
-pub use network::rpc::{Card, Message, Refusal, Request, Response};
+pub use network::rpc::{Card, Message, Refusal, Request, Response, Said};
 pub use network::{Connection, Failure, Transport};
 pub use oleaph_cft::{Compaction, Waiting};
 pub use oleaph_consensus::Role;
 pub use oleaph_shard::Applied;
 pub use oleaph_storage::Deadline;
+pub use oleaph_vault::Vault;
 pub use oleaph_wal::Protection;
 /// The async runtime abstraction a [`Config`] names.
 pub use openraft_rt as rt;

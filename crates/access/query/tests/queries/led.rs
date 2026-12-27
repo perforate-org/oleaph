@@ -1,0 +1,427 @@
+//! Changes that a leader's node runs for whoever asks for them.
+
+use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use futures_util::future::join_all;
+use oleaph_client::{Call, Error, Reply, Shards, Snapshot};
+use oleaph_graph::Vgp;
+use oleaph_meta::Assurance;
+use oleaph_query::{Answer, Broken, Queries, Statement, Text, Transaction, Unanswered, Value};
+use oleaph_raft::rt::AsyncRuntime as _;
+use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_sim::Cluster;
+use oleaph_storage::{Deadline, TxnId};
+use openraft_rt_sim::SimRuntime;
+
+use crate::graph::{HERE, cluster};
+use crate::statements::crowd;
+
+/// What becomes of a query on its way to a leader's node and back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// It is run, and the answer comes back.
+    Clear,
+    /// It is run, and the answer is lost.
+    Lost,
+    /// It is run, and the node cannot tell what it did.
+    Dropped,
+    /// It is run, and something else comes back.
+    Garbled,
+    /// It is run, and fewer answers come back than there are.
+    Short,
+    /// It is on its way for longer than anyone waits.
+    Long,
+    /// Nobody runs queries there.
+    Closed,
+}
+
+impl Way {
+    /// Whether a query is run, and its answer does not come back.
+    const fn is_run_unheard(self) -> bool {
+        matches!(
+            self,
+            Self::Lost | Self::Dropped | Self::Garbled | Self::Short
+        )
+    }
+}
+
+/// A cluster whose nodes run the queries sent to them, as its clients reach
+/// it.
+struct Led<'cluster> {
+    cluster: &'cluster Cluster,
+    way: Way,
+    /// How many calls the clients made.
+    calls: AtomicUsize,
+    /// The queries that were on their way for too long.
+    late: Mutex<Vec<Vec<u8>>>,
+}
+
+impl<'cluster> Led<'cluster> {
+    const fn new(cluster: &'cluster Cluster, way: Way) -> Self {
+        Self {
+            cluster,
+            way,
+            calls: AtomicUsize::new(0),
+            late: Mutex::new(Vec::new()),
+        }
+    }
+
+    async fn gql(&self, text: &str) -> Result<Answer, Unanswered> {
+        Queries::new(self).gql(HERE, text, &BTreeMap::new()).await
+    }
+
+    /// How many calls it takes to ask `text`, by one who knows its names.
+    async fn calls_of(&self, text: &str) -> usize {
+        let queries = Queries::new(self);
+        let none = BTreeMap::new();
+        let _answer = queries.gql(HERE, text, &none).await.unwrap();
+        let before = self.calls.load(Ordering::Relaxed);
+        drop(queries.gql(HERE, text, &none).await.unwrap());
+        self.calls.load(Ordering::Relaxed) - before
+    }
+
+    async fn ran(&self, queries: &[u8]) -> Vec<u8> {
+        Queries::new(self.cluster).run_sent(queries).await
+    }
+}
+
+impl Shards for Led<'_> {
+    fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+        self.cluster.locate(namespace, key)
+    }
+
+    fn partitions(&self, namespace: NamespaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
+        self.cluster.partitions(namespace)
+    }
+
+    fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
+        self.cluster.assurance(namespace)
+    }
+
+    async fn refresh(&self) -> Vec<Shard> {
+        self.cluster.refresh().await
+    }
+
+    async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
+        let _before = self.calls.fetch_add(1, Ordering::Relaxed);
+        let Call::Run(queries) = call else {
+            return self.cluster.call(shard, call).await;
+        };
+        match self.way {
+            Way::Clear => Some(Reply::Ran(self.ran(&queries).await)),
+            Way::Lost => {
+                let _lost = self.ran(&queries).await;
+                None
+            }
+            Way::Dropped => {
+                let _lost = self.ran(&queries).await;
+                Some(Reply::Discarded(None))
+            }
+            Way::Garbled => {
+                let _lost = self.ran(&queries).await;
+                Some(Reply::Ran(vec![1, 0, 0]))
+            }
+            Way::Short => {
+                let _lost = self.ran(&queries).await;
+                Some(Reply::Ran(vec![1, 0, 0, 0, 0]))
+            }
+            Way::Long => {
+                self.late.lock().unwrap().push(queries);
+                None
+            }
+            Way::Closed => self.cluster.call(shard, Call::Run(queries)).await,
+        }
+    }
+
+    fn now(&self) -> Deadline {
+        self.cluster.now()
+    }
+
+    async fn pause(&self, length: Duration) {
+        self.cluster.pause(length).await;
+    }
+
+    fn next_txn(&self) -> TxnId {
+        self.cluster.next_txn()
+    }
+}
+
+/// How many nodes the graph has.
+async fn count(cluster: &Cluster) -> i64 {
+    let text = "MATCH (n) RETURN count(*) AS n";
+    let queries = Queries::new(cluster);
+    let answer = queries.gql(HERE, text, &BTreeMap::new()).await.unwrap();
+    let Value::Int64(count) = answer.rows()[0][0] else {
+        panic!("{answer:?}")
+    };
+    count
+}
+
+const ALL: [Way; 7] = [
+    Way::Clear,
+    Way::Lost,
+    Way::Dropped,
+    Way::Garbled,
+    Way::Short,
+    Way::Long,
+    Way::Closed,
+];
+
+#[test]
+fn a_change_is_made_once_whatever_becomes_of_the_answer() {
+    SimRuntime::with_seed(71).block_on(async {
+        let cluster = cluster(71).await;
+        for (made, way) in (0..).step_by(2).zip(ALL) {
+            let led = Led::new(&cluster, way);
+            let answer = led.gql("INSERT (:Person {name: 'Ann'})").await.unwrap();
+            assert_eq!(answer, Answer::default(), "{way:?}");
+            assert_eq!(count(&cluster).await, made + 1, "{way:?}");
+
+            let returned = led.gql("INSERT (n:Person) RETURN n").await;
+            assert_eq!(count(&cluster).await, made + 2, "{way:?}");
+            if way.is_run_unheard() {
+                assert!(matches!(returned, Err(Unanswered::Unheard)), "{way:?}");
+            } else {
+                let new = "MATCH (n:Person) RETURN n";
+                let all = led.gql(new).await.unwrap();
+                assert!(all.rows().contains(&returned.unwrap().rows()[0]));
+            }
+            // They come after all, and find that they were given up on.
+            for queries in led.late.into_inner().unwrap() {
+                let _report = Queries::new(&cluster).run_sent(&queries).await;
+            }
+            assert_eq!(count(&cluster).await, made + 2, "{way:?}");
+        }
+    });
+}
+
+/// What a node with too many edges loses first is lost, whether anyone hears
+/// of it or not.
+#[test]
+fn a_node_with_too_many_edges_goes_unheard_too() {
+    SimRuntime::with_seed(86).block_on(async {
+        let cluster = cluster(86).await;
+        let [hub, _other] = crowd(&cluster).await;
+        let led = Led::new(&cluster, Way::Lost);
+        let queries = Queries::new(&led);
+        let removed = queries.answer(HERE, &Statement::remove_node(hub)).await;
+        assert!(
+            matches!(removed, Err(Unanswered::Unheard)),
+            "how many nodes went: {removed:?}"
+        );
+        assert_eq!(count(&cluster).await, 1, "the other one");
+    });
+}
+
+#[test]
+fn a_change_takes_one_call() {
+    SimRuntime::with_seed(72).block_on(async {
+        let cluster = cluster(72).await;
+        let led = Led::new(&cluster, Way::Clear);
+        for text in [
+            "INSERT (:Person {name: 'Ann'})-[:KNOWS]->(:Person {name: 'Bob'})",
+            "MATCH (a:Person)-[:KNOWS]->(b) SET b.name = a.name || '!' RETURN b.name",
+            "MATCH (a) WHERE a.name = 'Nobody' DELETE a",
+        ] {
+            assert_eq!(led.calls_of(text).await, 1, "{text}");
+        }
+    });
+}
+
+#[test]
+fn an_edge_like_one_that_is_there_takes_one_call_more() {
+    SimRuntime::with_seed(80).block_on(async {
+        let cluster = cluster(80).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let queries = Queries::new(&led);
+        let none = BTreeMap::new();
+        for text in [
+            "CREATE TABLE person (no INTEGER PRIMARY KEY)",
+            "CREATE EDGE TABLE rated (FROM person TO person, stars SMALLINT STORAGE INLINE)",
+        ] {
+            let _done = queries.ask(HERE, Text::sql(text), &none).await.unwrap();
+        }
+        let rated = "INSERT (a:person {no: 1})-[:rated {stars: 1}]->(a)";
+        let _first = queries.gql(HERE, rated, &none).await.unwrap();
+        for (stars, calls) in [(2, 1), (2, 2), (3, 1)] {
+            let text = format!("MATCH (a:person) INSERT (a)-[:rated {{stars: {stars}}}]->(a)");
+            let before = led.calls.load(Ordering::Relaxed);
+            let _done = queries.gql(HERE, &text, &none).await.unwrap();
+            let made = led.calls.load(Ordering::Relaxed) - before;
+            assert_eq!(made, calls, "{stars}");
+        }
+        let all = "MATCH ()-[r:rated]->() RETURN sum(r.stars) AS n";
+        let all = queries.gql(HERE, all, &none).await.unwrap();
+        assert_eq!(all.rows(), [vec![Value::Int16(8)]]);
+    });
+}
+
+#[test]
+fn who_knows_the_indexes_does_not_read_of_them_again() {
+    SimRuntime::with_seed(78).block_on(async {
+        let cluster = cluster(78).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let _made = led.gql("INSERT (:Person {name: 'Ann'})").await.unwrap();
+        let index = "CREATE INDEX i FOR (a:Person) ON (a.age)";
+        drop(led.gql(index).await.unwrap());
+        // One call finds out that nobody is, with the mark of the indexes.
+        let nobody = "MATCH (a:Person {age: 5}) RETURN a.name";
+        assert_eq!(led.calls_of(nobody).await, 1);
+    });
+}
+
+#[test]
+fn who_made_a_table_in_a_transaction_does_not_read_of_it_again() {
+    SimRuntime::with_seed(79).block_on(async {
+        let cluster = cluster(79).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let queries = Queries::new(&led);
+        let none = BTreeMap::new();
+        let mut making = Transaction::new(&queries, HERE);
+        let make = Text::sql("CREATE TABLE note (no INTEGER)");
+        drop(making.ask(make, &none).await.unwrap());
+        making.commit().await.unwrap();
+        let mut calls = Vec::new();
+        for _ in 0..2 {
+            let before = led.calls.load(Ordering::Relaxed);
+            let insert = "INSERT INTO note VALUES (1)";
+            drop(queries.sql(HERE, insert, &[]).await.unwrap());
+            calls.push(led.calls.load(Ordering::Relaxed) - before);
+        }
+        assert_eq!(calls[0], calls[1]);
+    });
+}
+
+#[test]
+fn what_only_the_system_tells_reads_the_names_once() {
+    SimRuntime::with_seed(82).block_on(async {
+        let cluster = cluster(82).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let queries = Queries::new(&led);
+        let then = Snapshot::now(&cluster, HERE).moment();
+        let text = Text::sql("SELECT nspname FROM pg_namespace WHERE nspname = 'public'");
+        let answer = queries.read_at((HERE, then), text, &BTreeMap::new()).await;
+        assert_eq!(answer.unwrap().rows(), [[Value::Text("public".to_owned())]]);
+        assert_eq!(led.calls.load(Ordering::Relaxed), 1);
+    });
+}
+
+#[test]
+fn a_query_that_fails_for_good_is_asked_once() {
+    SimRuntime::with_seed(81).block_on(async {
+        let cluster = cluster(81).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let queries = Queries::new(&led);
+        let none = BTreeMap::new();
+        let made = "INSERT (:Person {name: 'Ann', age: 0})";
+        let _made = queries.gql(HERE, made, &none).await.unwrap();
+        let read = async |text: &str| {
+            let before = led.calls.load(Ordering::Relaxed);
+            let answered = queries.read(HERE, Text::gql(text), &none).await;
+            let calls = led.calls.load(Ordering::Relaxed) - before;
+            (answered.is_ok(), calls)
+        };
+        let _known = read("MATCH (p:Person) RETURN p.age").await;
+        let (is_fine, calls) = read("MATCH (p:Person) RETURN 1 / (p.age + 1)").await;
+        assert!(is_fine);
+        // What a shard fails at is looked at once more here, where it says why:
+        // at the record and, at the same time, whether columns came since. The
+        // names, which are not what is wrong with it, are not read again.
+        let failed = read("MATCH (p:Person) RETURN 1 / p.age").await;
+        assert_eq!(failed, (false, calls + 2));
+    });
+}
+
+#[test]
+fn a_node_is_found_and_shown_in_one_call() {
+    SimRuntime::with_seed(79).block_on(async {
+        let cluster = cluster(79).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let added = led.gql("INSERT (n:Person {name: 'Ann'}) RETURN ELEMENT_ID(n)");
+        let Value::Uint64(id) = added.await.unwrap().rows()[0][0] else {
+            panic!("a node has an id")
+        };
+        let found = format!("MATCH (n) WHERE ELEMENT_ID(n) = {id}");
+        for (rest, calls) in [
+            ("RETURN n", 1),
+            // Whether a name is new is asked besides.
+            ("RETURN {one: n} AS pair NEXT RETURN pair.one AS n", 2),
+        ] {
+            let text = format!("{found} {rest}");
+            assert_eq!(led.calls_of(&text).await, calls, "{text}");
+        }
+    });
+}
+
+#[test]
+fn a_query_that_cannot_be_carried_out_says_why() {
+    SimRuntime::with_seed(73).block_on(async {
+        let cluster = cluster(73).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let _made = led.gql("INSERT (:Person)-[:KNOWS]->(:Person)").await;
+        for text in ["INSERT (:Person {age: 1 / 0})", "MATCH (a:Person) DELETE a"] {
+            let failed = led.gql(text).await;
+            assert!(
+                matches!(failed, Err(Unanswered::Broken(Broken::Fault(_)))),
+                "{text}: {failed:?}"
+            );
+        }
+        assert_eq!(count(&cluster).await, 2);
+        let garbled = Queries::new(&cluster).run_sent(b"no query").await;
+        assert_eq!(garbled, [3], "it is declined");
+    });
+}
+
+#[test]
+fn changes_at_once_come_out_as_one_after_another() {
+    for (seed, way) in [(74, Way::Clear), (75, Way::Lost), (76, Way::Long)] {
+        SimRuntime::with_seed(seed).block_on(async {
+            let cluster = cluster(seed).await;
+            let led = Led::new(&cluster, way);
+            let _made = led.gql("INSERT (:Count {n: 0})").await.unwrap();
+            let up = "MATCH (c:Count) SET c.n = c.n + 1";
+            let all = join_all((0..4).map(|_| led.gql(up))).await;
+            let is_made = |ended: &Result<Answer, Unanswered>| match ended {
+                Ok(_) => true,
+                Err(Unanswered::Broken(Broken::Unread(Error::Contended))) => false,
+                Err(error) => panic!("{way:?}: {error}"),
+            };
+            let made = all.iter().filter(|ended| is_made(ended)).count();
+            let answer = led.gql("MATCH (c:Count) RETURN c.n").await.unwrap();
+            let made = i64::try_from(made).unwrap();
+            assert_eq!(answer.rows(), [vec![Value::Int64(made)]], "{way:?}");
+        });
+    }
+}
+
+#[test]
+fn new_nodes_go_where_they_are_run() {
+    SimRuntime::with_seed(77).block_on(async {
+        let cluster = cluster(77).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let id = |answer: &Answer| {
+            let Value::Record(node) = &answer.rows()[0][0] else {
+                panic!("a node: {answer:?}")
+            };
+            node[0].1.clone()
+        };
+        let vgp = |answer: &Answer| {
+            let Value::Uint64(bits) = id(answer) else {
+                panic!("an id: {answer:?}")
+            };
+            bits >> 32
+        };
+        let queries = Queries::new(&led);
+        for _ in 0..4 {
+            let first = led.gql("INSERT (a:Person) RETURN a").await.unwrap();
+            let known = BTreeMap::from([("id".to_owned(), id(&first))]);
+            let beside = "MATCH (a) WHERE ELEMENT_ID(a) = $id INSERT (b:Person) RETURN b";
+            let second = queries.gql(HERE, beside, &known).await.unwrap();
+            assert_eq!(vgp(&second), vgp(&first), "without an edge between them");
+        }
+    });
+}

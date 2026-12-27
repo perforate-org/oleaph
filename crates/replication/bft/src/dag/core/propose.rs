@@ -115,15 +115,13 @@ impl<'a> Proposer<'a> {
         choose: &impl Fn(&BTreeSet<BlockId>) -> Option<BlockId>,
     ) -> Vec<Cited> {
         let mut last: BTreeMap<NodeId, &BTreeSet<BlockId>> = BTreeMap::new();
-        // The rounds in order, so that a later block replaces an earlier.
-        for (member, ids) in self.dag.earlier(round) {
+        for (member, ids) in self.dag.under(round) {
             if member != author {
-                let _earlier = last.insert(member, ids);
+                let _last = last.entry(member).or_insert(ids);
             }
         }
         last.into_values()
             .filter_map(|ids| self.dag.cite(choose(ids)?))
-            .filter(|cited| self.dag.depth().reaches(round, cited.round()))
             .collect()
     }
 }

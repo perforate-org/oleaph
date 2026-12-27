@@ -7,8 +7,7 @@
 
 use oleaph_storage::Sure;
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::fs;
 use std::path::Path;
 use std::thread;
 
@@ -48,13 +47,18 @@ fn newest_segment(dir: &Path) -> std::path::PathBuf {
     segments.pop().unwrap()
 }
 
+/// Has the newest segment end in `garbage` where its records end, which
+/// its end mark tells: zeros may follow it.
 fn tear_tail(dir: &Path, garbage: &[u8]) {
-    OpenOptions::new()
-        .append(true)
-        .open(newest_segment(dir))
-        .unwrap()
-        .write_all(garbage)
-        .unwrap();
+    let path = newest_segment(dir);
+    let mut bytes = fs::read(&path).unwrap();
+    let mark = b"OLWL end mark";
+    // A segment without a record has no mark yet.
+    if let Some(end) = bytes.windows(mark.len()).position(|part| part == mark) {
+        bytes.truncate(end);
+    }
+    bytes.extend_from_slice(garbage);
+    fs::write(path, bytes).unwrap();
 }
 
 fn contents(db: &Db) -> BTreeMap<Vec<u8>, Vec<u8>> {

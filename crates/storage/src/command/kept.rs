@@ -13,6 +13,7 @@
 //! keep every app.
 
 pub(crate) mod charge;
+pub(crate) mod leaving;
 pub(crate) mod modules;
 mod received;
 pub(crate) mod usage;
@@ -24,20 +25,25 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_cow::Sharing;
 use oleaph_graph::{EdgeIntents, Touched};
 
 use self::charge::Charge;
+use self::leaving::Leaving;
 use self::received::Received;
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
 use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Kept};
 use crate::command::install::{
-    AppName, Curb, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
+    Allowance, AppName, Curb, Destinations, Grants, Install, Searchable, Settings, Writers,
 };
-use crate::command::outcall::{Outcall, OutcallId, Sent};
+use crate::command::outcall::cause::Once;
+use crate::command::outcall::message::Delivery;
+use crate::command::outcall::{OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
 use crate::command::txn::{KvOp, WriteBatch};
+use crate::group;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{End, Span, Spans};
 use crate::version::Version;
@@ -47,12 +53,16 @@ const FINGERPRINT: &str = "oleaph 2026-12 apps of a shard";
 
 /// The bodies a shard keeps, its apps and who may write it: see the
 /// module docs.
+///
+/// By default none is kept, there are no apps, anyone may write, and calls run
+/// within the default fuel.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Procedures {
     bodies: BTreeMap<Digest, Arc<[u8]>>,
     apps: BTreeMap<AppName, Digest>,
     settings: Settings,
-    outbox: BTreeMap<OutcallId, Sent>,
+    /// The outcalls that await answers: a copy of the shard shares them.
+    outbox: Sharing<OutcallId, Sent>,
     /// What each app may reach outside its space, for the apps granted
     /// any.
     grants: BTreeMap<AppName, Grants>,
@@ -67,19 +77,6 @@ pub(crate) struct Procedures {
 }
 
 impl Procedures {
-    /// None kept, no apps, anyone may write, and calls run within the
-    /// default fuel.
-    pub(crate) const EMPTY: Self = Self {
-        bodies: BTreeMap::new(),
-        apps: BTreeMap::new(),
-        settings: Settings::DEFAULT,
-        outbox: BTreeMap::new(),
-        grants: BTreeMap::new(),
-        received: Received::EMPTY,
-        usage: Usage::EMPTY,
-        curbs: BTreeMap::new(),
-    };
-
     /// `call` as it runs here, with the body it runs if the shard keeps
     /// it: a call of an app runs the version installed, and carries no
     /// body of its own.
@@ -95,7 +92,7 @@ impl Procedures {
         let digest = call.installed(|app| self.apps.get(app).copied())?;
         let Some(app) = call.app_name() else {
             let carried = self.bodies.get(&digest).cloned();
-            let kept = Kept::installed(carried, self.fuel(), digest);
+            let kept = Kept::installed(carried, self.allowance(), digest);
             // It is granted nothing, and names keys as they are: so the
             // graph.
             return Ok(kept.reaching(Some(Access::Write)));
@@ -111,7 +108,7 @@ impl Procedures {
         {
             return Err(Abort::Ungranted);
         }
-        let kept = Kept::installed(modules::body(digest), self.fuel(), digest);
+        let kept = Kept::installed(modules::body(digest), self.allowance(), digest);
         Ok(kept.reaching(grants.graph()))
     }
 
@@ -139,7 +136,7 @@ impl Procedures {
     /// Takes in what `call`, which ran at `at`, replied `reply` and
     /// `touched` the graph, asks of the shard besides its writes, `writes`: the outcalls among
     /// `asked`, the body it carried, which the shard keeps beside its keys
-    /// from now on, and the message it took, if it delivers one. Returns the
+    /// from now on, and that it ran, if it is to run once. Returns the
     /// messages it publishes, which the shard does not keep.
     ///
     /// # Errors
@@ -178,14 +175,16 @@ impl Procedures {
         }
         let (outcalls, published) = asked.into_parts();
         if let Some(app) = by_app {
-            self.send((at, now), (app, &call.home()), outcalls);
+            let home = call.home();
+            let sent = outcalls.into_iter();
+            let sent = sent.map(|outcall| (home.clone(), Sent::new(app.clone(), outcall)));
+            self.send((at, now), sent);
         }
         if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {
             self.keep(digest, body);
         }
-        if let Some(delivery) = call.delivery() {
-            self.received
-                .took(delivery, (call.home(), at), reply.clone());
+        if let Some(ran) = call.once(reply) {
+            self.note(ran, (at, now));
         }
         Ok(published)
     }
@@ -198,12 +197,15 @@ impl Procedures {
     }
 
     /// Whether `writes` holds a key outside the space of `app` that its
-    /// grants do not open, or a value that charges another app.
+    /// grants do not open, by the key or as one beside the graph, or a value
+    /// that charges another app.
     fn steps_out(&self, app: &AppName, writes: &WriteBatch) -> bool {
         let (space, grants) = (app.space(), self.granted(app));
         writes.ops().iter().any(|op| {
             let key = op.key();
-            let outside = !key.starts_with(&space) && !grants.admits(key, Access::Write);
+            let of_graph = grants.graph() == Some(Access::Write) && group::is_beside_graph(key);
+            let outside =
+                !key.starts_with(&space) && !grants.admits(key, Access::Write) && !of_graph;
             let charges_another = match op {
                 KvOp::Put { value, .. } => {
                     Charge::of(key, value).is_some_and(|charge| charge.app() != app)
@@ -277,9 +279,9 @@ impl Procedures {
         self.curbs.iter().map(|(app, curb)| (app, *curb))
     }
 
-    /// How many instructions a call may run.
-    pub(crate) const fn fuel(&self) -> Fuel {
-        self.settings.fuel()
+    /// What a call may use.
+    pub(crate) const fn allowance(&self) -> Allowance {
+        self.settings.allowance()
     }
 
     /// Where the shard's apps may call out to.
@@ -337,6 +339,10 @@ impl Procedures {
                 modules::keep(digest, Arc::from(body));
                 let _was = self.apps.insert(app, digest);
             }
+            Install::Version { app, digest } => {
+                modules::expect([digest]);
+                let _was = self.apps.insert(app, digest);
+            }
             Install::Removal(app) => {
                 let _was = self.apps.remove(&app);
                 let _granted = self.grants.remove(&app);
@@ -368,52 +374,66 @@ impl Procedures {
             | Install::Preparation(_) => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
+            | Install::ReadFuel(_)
+            | Install::Heap(_)
+            | Install::Bodies(_)
             | Install::Destinations(_)
             | Install::Searchable(_)) => self.settings.set(setting),
         }
     }
 
-    /// Keeps `outcalls`, which a call of `app` whose first key is `home`
-    /// applied at `at` on the shard's clock `now` asked for, until they
-    /// are answered, each message stamped for its delivery.
+    /// Keeps what was `sent`, the outcalls that a call applied at `at` on
+    /// the shard's clock `now` asked for, until they are answered, each
+    /// message stamped for its delivery with the key beside it: one the
+    /// shard holds.
     fn send(
         &mut self,
         (at, now): (Version, Deadline),
-        (app, home): (&AppName, &[u8]),
-        outcalls: Vec<Outcall>,
+        sent: impl IntoIterator<Item = (Vec<u8>, Sent)>,
     ) {
-        for (index, outcall) in (0_u32..).zip(outcalls) {
-            let stamped = outcall.stamped(home, (at, index), now);
-            let _new = self
-                .outbox
-                .insert(OutcallId::new(at, index), Sent::new(app.clone(), stamped));
+        for (index, (home, outcall)) in (0_u32..).zip(sent) {
+            let stamped = outcall.stamped(&home, (at, index), now);
+            let _new = self.outbox.insert(&OutcallId::new(at, index), stamped);
         }
     }
 
-    /// Takes the outcall `id` out of the outbox at `now`: what it was.
+    /// Notes that a call which is to run once did, applied at `at` on the
+    /// shard's clock `now`.
+    fn note(&mut self, ran: Once, at: (Version, Deadline)) {
+        match ran {
+            Once::Message(took) => self.received.took(took, at),
+            Once::Answer(id) => self.forget(id),
+        }
+    }
+
+    /// Awaits no answer to the outcall `id` any more.
+    pub(crate) fn forget(&mut self, id: OutcallId) {
+        let _awaited = self.outbox.remove(&id);
+    }
+
+    /// The outcall `id`, which awaits an answer that may come at `now`.
     ///
     /// # Errors
     ///
     /// [`Abort::Unawaited`] when the outbox does not hold it, and
     /// [`Abort::Early`] when it is a timer not due by `now`, which the
     /// outbox keeps.
-    pub(crate) fn answered(&mut self, id: OutcallId, now: Deadline) -> Result<Sent, Abort> {
+    pub(crate) fn awaiting(&self, id: OutcallId, now: Deadline) -> Result<&Sent, Abort> {
         let sent = self.outbox.get(&id).ok_or(Abort::Unawaited)?;
         if sent.outcall().due().is_some_and(|due| now < due) {
             return Err(Abort::Early);
         }
-        self.outbox.remove(&id).ok_or(Abort::Unawaited)
-    }
-
-    /// Puts `sent`, the outcall `id` taken out, back in the outbox: its
-    /// handler could not run yet.
-    pub(crate) fn unanswered(&mut self, id: OutcallId, sent: Sent) {
-        let _none = self.outbox.insert(id, sent);
+        Ok(sent)
     }
 
     /// The outcalls awaiting answers, in the order they were asked for.
     pub(crate) fn outbox(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
-        self.outbox.iter().map(|(id, sent)| (*id, sent))
+        self.outbox.iter()
+    }
+
+    /// The outcall `id`, if it awaits an answer.
+    pub(crate) fn awaited(&self, id: OutcallId) -> Option<&Sent> {
+        self.outbox.get(&id)
     }
 
     /// What the half of a split from `at` on keeps: every body and app,
@@ -421,24 +441,36 @@ impl Procedures {
     /// then no longer awaits, and the bytes `held` its keys hold, which
     /// this half then no longer counts.
     pub(crate) fn split_off(&mut self, at: &[u8], held: Usage) -> Self {
-        let (kept, moved): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.outbox)
-            .into_iter()
-            .partition(|(_, sent)| Call::handling(sent).home().as_slice() < at);
-        self.outbox = kept;
+        let leaves = |_, sent: &Sent| Call::handling(sent).home().as_slice() >= at;
+        let moved = self.outbox.take(leaves);
         Self {
-            outbox: moved,
+            outbox: moved.into_iter().collect(),
             received: self.received.split_off(at),
             usage: self.usage.split_off(held),
             ..self.clone()
         }
     }
 
+    /// Takes over what `other`, of a shard whose keys came here at `at`,
+    /// keeps for the same apps: the bodies, the outcalls it awaits, in the
+    /// order they were asked for, the messages it took and the fuel burned.
+    /// The apps installed, and what they may do, stay as they are here.
+    pub(crate) fn join(&mut self, other: Self, at: Version) {
+        self.bodies.extend(other.bodies);
+        // No call ran at `at`, so no outcall here has one of these ids.
+        let sent = (0_u32..).zip(other.outbox.iter());
+        self.outbox
+            .extend(sent.map(|(index, (_, sent))| (OutcallId::new(at, index), sent.clone())));
+        self.received.join(&other.received);
+        self.usage.join(&other.usage);
+    }
+
     /// Whether an app awaits an answer, or remembers at `now` a message it
     /// took, by a handler whose first key is in `span`: nothing carries either to
     /// another shard.
     pub(crate) fn is_at_work_in(&self, span: &Span, now: Deadline) -> bool {
-        let mut awaited = self.outbox.values();
-        awaited.any(|sent| span.contains(Call::handling(sent).home().as_slice()))
+        let mut awaited = self.outbox.iter();
+        awaited.any(|(_, sent)| span.contains(Call::handling(sent).home().as_slice()))
             || self.received.is_from(span, now)
     }
 
@@ -482,15 +514,36 @@ impl Procedures {
         self.usage.iter()
     }
 
-    /// Whether to run `call` at `now`, if it delivers a message: see
+    /// Whether a call may take the message of `delivery` at `now`: see
     /// [`Received::admit`].
     pub(crate) fn admit(
-        &mut self,
-        call: &Call,
+        &self,
+        delivery: Delivery,
         now: Deadline,
     ) -> Result<Option<(Version, Interpreted)>, Abort> {
-        call.delivery()
-            .map_or(Ok(None), |delivery| self.received.admit(delivery, now))
+        self.received.admit(delivery, now)
+    }
+
+    /// The version and reply of the call that took the message of
+    /// `delivery`, if one did and the shard remembers it.
+    pub(crate) fn recall(&self, delivery: Delivery) -> Option<(Version, Interpreted)> {
+        self.received.recall(delivery)
+    }
+
+    /// Keeps what a call across shards that committed at `at`, on the
+    /// shard's clock `now`, leaves here, as [`Procedures::ran`] does for one
+    /// on this shard alone. Returns the messages it publishes.
+    pub(crate) fn leave(
+        &mut self,
+        left: Leaving,
+        (at, now): (Version, Deadline),
+    ) -> Vec<Published> {
+        let (ran, published, sent) = left.into_parts();
+        if let Some(ran) = ran {
+            self.note(ran, (at, now));
+        }
+        self.send((at, now), sent);
+        published
     }
 
     /// The body of `digest`, if a call that ran here carried it or this
@@ -537,7 +590,7 @@ impl Procedures {
             .map_err(io::Error::other)?;
         let outbox = u32::try_from(self.outbox.len()).map_err(io::Error::other)?;
         buffer.extend_from_slice(&outbox.to_le_bytes());
-        for (id, sent) in &self.outbox {
+        for (id, sent) in self.outbox.iter() {
             id.encode(&mut buffer);
             sent.encode(&mut buffer).map_err(io::Error::other)?;
         }
@@ -598,16 +651,14 @@ impl Procedures {
         // process may lack: fetch them ahead of their first calls.
         modules::expect(apps.values().copied());
         let settings = Settings::decode(reader)?;
-        let mut outbox: BTreeMap<OutcallId, Sent> = BTreeMap::new();
+        let mut outbox = Sharing::default();
+        let mut newest: Option<OutcallId> = None;
         for _ in 0..reader.read::<u32>()? {
             let id = OutcallId::decode(reader)?;
-            if outbox
-                .last_key_value()
-                .is_some_and(|(before, _)| *before >= id)
-            {
+            if newest.replace(id).is_some_and(|before| before >= id) {
                 return Err(DecodeError::Invalid);
             }
-            let _new = outbox.insert(id, Sent::decode(reader)?);
+            let _new = outbox.insert(&id, Sent::decode(reader)?);
         }
         let mut grants: BTreeMap<AppName, Grants> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {

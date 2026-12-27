@@ -1,3 +1,4 @@
+use oleaph_shard::FieldedShard;
 use std::collections::BTreeSet;
 
 use oleaph_codec::{DecodeError, Reader};
@@ -147,7 +148,7 @@ fn parts_and_bodies_are_bounded() {
     let mut bodies = Bodies::new();
     refused(&mut bodies, part(b""), "1 to");
     refused(&mut bodies, part(&vec![0; PART + 1]), "1 to");
-    let parts: Vec<Vec<u8>> = (0..64).map(|n| vec![n; PART]).collect();
+    let parts: Vec<Vec<u8>> = (0..128).map(|n| vec![n; PART]).collect();
     for bytes in &parts {
         assert_eq!(bodies.read(part(bytes), NOW), Ok(Command::Tick));
     }
@@ -157,12 +158,12 @@ fn parts_and_bodies_are_bounded() {
         Ok(Command::Tick),
         "one it has takes no more"
     );
-    // 32 MiB of body, and no more.
-    let most: Vec<&[u8]> = vec![&parts[0]; 32];
-    let over: Vec<&[u8]> = vec![&parts[0]; 33];
+    // 64 MiB of body, and no more.
+    let most: Vec<&[u8]> = vec![&parts[0]; 64];
+    let over: Vec<&[u8]> = vec![&parts[0]; 65];
     refused(&mut bodies, assembly(&over), "body");
     assert!(bodies.read(assembly(&most), NOW).is_ok());
-    refused(&mut bodies, whole(&vec![0; 32 * PART + 1]), "body");
+    refused(&mut bodies, whole(&vec![0; 64 * PART + 1]), "body");
 }
 
 #[test]
@@ -245,6 +246,9 @@ fn a_checkpoint_hands_each_piece_over_once() {
     let mut right = bodies.split_off();
     assert!(right.loose.is_empty(), "no part goes with a split");
     assert_eq!(right.kept, bodies.kept, "every body does");
+    let mut joined = Bodies::new();
+    joined.join(bodies.split_off());
+    assert_eq!(joined.kept.keys().len(), 1, "and comes back with the shard");
     let pieces = right.cut(&mut Vec::new()).unwrap();
     assert_eq!(pieces, [Piece::fresh(b"body".to_vec())], "to a new store");
 }
@@ -287,12 +291,13 @@ fn a_controller_installs_an_app_in_parts_and_a_state_taken_brings_its_body() {
     let _removed = fresh.apply(&tick(9, vec![removal]), &vouchers());
     let bodies: BTreeSet<_> = fresh.apps().bodies.kept.keys().collect();
     assert!(bodies.is_empty(), "gone with the app");
-    let parted = Parted::new(ShardState::default(), Terms::first()).with(ledger.apps().split_off());
+    let parted =
+        Parted::new(FieldedShard::default(), Terms::first()).with(ledger.apps().split_off());
     let mut bytes = Vec::new();
     parted.encode(&mut bytes).unwrap();
     assert_eq!(Parted::decode(&bytes), Ok(parted.clone()));
     assert_eq!(
-        Ledger::born(parted).apps().bodies.kept,
+        Ledger::born(parted).unwrap().apps().bodies.kept,
         ledger.apps().bodies.kept,
         "a split hands the body on"
     );

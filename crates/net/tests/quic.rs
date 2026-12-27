@@ -13,14 +13,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{
-    Call as ClientCall, Chunk, ChunkName, Client, Collected, Collector, Coordinator, Direct,
-    Error as ClientError, Hit, Reach as _, Reply, Request as ClientRequest, Search, Transacted,
+    Audited, Call as ClientCall, Chunk, ChunkName, Client, Collected, Collector, Coordinator,
+    Direct, Error as ClientError, Hit, Part, Reach as _, Reply, Request as ClientRequest, Search,
+    Shards as _, Share, Sharing, Transacted,
 };
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
-use oleaph_meta::{Answer, Ask as _, Call, Meta, MetaError, Placement, Registry, Reported};
+use oleaph_meta::{
+    Answer, Ask as _, Call, Meta, MetaError, NamespaceName, Placement, Registry, Reported,
+};
 use oleaph_net::{
-    Endpoint, Holding as _, Leading, Quic, Replica, Server, Steer, Steered, Store, Unsearched, Wall,
+    Endpoint, Holding as _, Leading, Offer, Quic, Replica, Server, Steer, Steered, Store,
+    Unsearched, Wall,
 };
 use oleaph_raft::{
     Card, Compaction, Connection as _, Failure, Member, Message, NodeId, Peer, Progress, Refusal,
@@ -564,7 +568,7 @@ async fn mapped(client: &Quic, (id, node): (NodeId, &Node)) -> (Registry, BTreeM
             .await
             .unwrap();
         if let Reply::Map { registry, peers } = reply {
-            return (registry, peers);
+            return (*registry, peers);
         }
         change.await.unwrap();
     }
@@ -717,31 +721,146 @@ async fn beside_the_shards(
     nodes: &BTreeMap<u64, Node>,
 ) {
     a_node_searches_with_what_it_was_given(client, nodes).await;
+    a_leader_runs_the_queries_sent_to_it(client, nodes).await;
     nodes_keep_chunks_once_given_a_place(routed, nodes).await;
 }
 
-/// Chunks kept in memory, by namespace and name.
-#[derive(Debug, Default)]
-struct Kept(std::sync::Mutex<BTreeMap<(NamespaceId, ChunkName), Chunk>>);
+/// Says a query backwards, or falls over one of nothing.
+#[derive(Debug)]
+struct Backwards;
+
+impl oleaph_net::Running for Backwards {
+    fn run(
+        self: Arc<Self>,
+        mut queries: Vec<u8>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Vec<u8>> + Send>> {
+        Box::pin(async move {
+            assert!(!queries.is_empty(), "nothing to run");
+            queries.reverse();
+            queries
+        })
+    }
+}
+
+/// The leader of a shard runs the queries sent to it with what it was given,
+/// for as long as that is kept, and the others name the leader. When the
+/// run falls over, nobody can tell what it did.
+async fn a_leader_runs_the_queries_sent_to_it(client: &Quic, nodes: &BTreeMap<u64, Node>) {
+    let peers: BTreeMap<_, _> = nodes
+        .iter()
+        .map(|(id, node)| (NodeId::new(*id), node.peer.clone()))
+        .collect();
+    let ask = |queries: &[u8]| ClientCall::Run(queries.to_vec());
+    let first = NodeId::new(1);
+    let none = Reply::Failed("this node runs no queries".to_owned());
+    let asked = on_leader((client, nodes), &peers, first, &ask(b"abc")).await;
+    assert_eq!(asked, none, "nothing runs them yet");
+    let running: Arc<dyn oleaph_net::Running> = Arc::new(Backwards);
+    for node in nodes.values() {
+        node.server.run_with(Arc::downgrade(&running));
+    }
+    for id in peers.keys() {
+        let ran = on_leader((client, nodes), &peers, *id, &ask(b"abc")).await;
+        assert_eq!(ran, Reply::Ran(b"cba".to_vec()), "asked of {id:?} first");
+    }
+    let leader = elected(nodes).await.id();
+    let fell = ClientRequest::Shard(ShardId::FIRST, ask(b""));
+    let fell = client.reach(leader, &peers[&leader], &fell).await.unwrap();
+    assert_eq!(fell, Reply::Discarded(None), "it may have run");
+    let nowhere = ClientRequest::Shard(ShardId::new(99), ask(b"abc"));
+    let nowhere = client.reach(first, &peers[&first], &nowhere).await;
+    assert_eq!(nowhere.unwrap(), Reply::NoReplica, "no replica");
+    drop(running);
+    let after = on_leader((client, nodes), &peers, first, &ask(b"abc")).await;
+    assert_eq!(after, none, "nothing runs them any more");
+}
+
+/// Parts of chunks kept in memory, by namespace and chunk.
+#[derive(Debug)]
+struct Kept {
+    kept: std::sync::Mutex<BTreeMap<(NamespaceId, ChunkName), Share>>,
+    offer: Offer,
+}
+
+impl Kept {
+    const fn new(offer: Offer) -> Self {
+        Self {
+            kept: std::sync::Mutex::new(BTreeMap::new()),
+            offer,
+        }
+    }
+}
 
 impl oleaph_net::Holding for Kept {
-    fn hold(&self, namespace: NamespaceId, chunk: &Chunk) -> std::io::Result<()> {
+    fn offer(&self) -> Offer {
+        self.offer
+    }
+
+    fn hold(&self, namespace: NamespaceId, share: &Share) -> std::io::Result<()> {
         let mut kept = self
-            .0
+            .kept
             .lock()
             .map_err(|_| std::io::Error::other("poisoned"))?;
-        drop(kept.insert((namespace, chunk.name()), chunk.clone()));
+        drop(kept.insert((namespace, share.chunk()), share.clone()));
         drop(kept);
         Ok(())
     }
 
-    fn chunk(&self, namespace: NamespaceId, name: ChunkName) -> std::io::Result<Option<Chunk>> {
+    fn give(
+        &self,
+        namespace: NamespaceId,
+        name: ChunkName,
+        part: Part,
+    ) -> std::io::Result<Option<Share>> {
+        let shares = self.shares(namespace, name)?;
+        Ok(shares.into_iter().find(|share| share.part() == part))
+    }
+
+    fn shares(&self, namespace: NamespaceId, name: ChunkName) -> std::io::Result<Vec<Share>> {
         let kept = self
-            .0
+            .kept
             .lock()
             .map_err(|_| std::io::Error::other("poisoned"))?;
-        Ok(kept.get(&(namespace, name)).cloned())
+        Ok(kept.get(&(namespace, name)).cloned().into_iter().collect())
     }
+
+    fn affirm(
+        &self,
+        namespace: NamespaceId,
+        name: ChunkName,
+        part: Part,
+    ) -> std::io::Result<Option<ChunkName>> {
+        let given = self.give(namespace, name, part)?;
+        Ok(given.map(|share| share.chunk()))
+    }
+}
+
+/// A client asks the meta shard who controls a namespace, but nothing a
+/// node asks it, and takes no part in replication.
+async fn a_client_makes_no_call_of_a_node(client: &Quic, nodes: &BTreeMap<u64, Node>) {
+    let (first, peer) = (NodeId::new(1), &nodes[&1].peer);
+    let controls = Call::Controllers(NamespaceName::default_name());
+    let told = client.ask(first, peer, &controls).await.unwrap();
+    assert!(
+        matches!(told, Answer::Controlling(_) | Answer::NotLeader(_)),
+        "who controls it: {told:?}"
+    );
+    let barred = client.ask(first, peer, &Call::Allocate).await;
+    assert!(
+        !matches!(barred, Ok(Answer::Allocated(_) | Answer::NotLeader(_))),
+        "a node's call: {barred:?}"
+    );
+
+    // A client may not take part in replication.
+    let mut link = client.connect(first, peer);
+    let refused = link
+        .call(mail_from(7), Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(
+        matches!(refused, Response::Refused(Refusal::Forged)),
+        "a client's vote: {refused:?}"
+    );
 }
 
 /// A client hands a chunk to the replicas of the shard that holds a key,
@@ -767,7 +886,7 @@ async fn nodes_keep_chunks_once_given_a_place(
         Err(ClientError::Unheld { held: 0, needed: 2 }),
         "no node keeps chunks yet"
     );
-    let first = Arc::new(Kept::default());
+    let first = Arc::new(Kept::new(Offer::NoRoom));
     let keeps = Arc::clone(&first);
     nodes[&1].server.hold_with(keeps);
     assert_eq!(
@@ -775,27 +894,35 @@ async fn nodes_keep_chunks_once_given_a_place(
         Err(ClientError::Unheld { held: 1, needed: 2 }),
         "one of three"
     );
-    nodes[&2].server.hold_with(Arc::new(Kept::default()));
+    let second = Arc::new(Kept::new(Offer::NoRoom));
+    let also = Arc::clone(&second);
+    nodes[&2].server.hold_with(also);
     assert_eq!(
         direct.hold(NamespaceId::DEFAULT, b"k", &chunk).await,
         Ok(chunk.name()),
         "two of three"
     );
     assert_eq!(
-        direct.chunk(NamespaceId::DEFAULT, b"k", chunk.name()).await,
+        direct
+            .chunk(NamespaceId::DEFAULT, Some(b"k"), chunk.name())
+            .await,
         Ok(Some(chunk.clone())),
         "fetched back"
     );
     assert_eq!(
         direct
-            .chunk(NamespaceId::DEFAULT, b"k", ChunkName::of(b"never held"))
+            .chunk(
+                NamespaceId::DEFAULT,
+                Some(b"k"),
+                ChunkName::of(b"never held")
+            )
             .await,
         Ok(None),
         "one never held"
     );
     assert!(
         first
-            .0
+            .kept
             .lock()
             .unwrap()
             .contains_key(&(NamespaceId::DEFAULT, chunk.name())),
@@ -803,18 +930,17 @@ async fn nodes_keep_chunks_once_given_a_place(
     );
     // A replica that lost what it held is handed it again once a read
     // finds it lacking.
-    first.0.lock().unwrap().clear();
+    first.kept.lock().unwrap().clear();
     assert_eq!(
-        direct.chunk(NamespaceId::DEFAULT, b"k", chunk.name()).await,
+        direct
+            .chunk(NamespaceId::DEFAULT, Some(b"k"), chunk.name())
+            .await,
         Ok(Some(chunk.clone())),
         "fetched from another"
     );
     assert_eq!(
-        first
-            .chunk(NamespaceId::DEFAULT, chunk.name())
-            .ok()
-            .flatten(),
-        Some(chunk.clone()),
+        first.shares(NamespaceId::DEFAULT, chunk.name()).unwrap(),
+        [Share::Whole(chunk.clone())],
         "held again"
     );
     // One that answers other bytes under the name is passed over, and
@@ -822,24 +948,77 @@ async fn nodes_keep_chunks_once_given_a_place(
     let other = Chunk::new(vec![9; 10]).unwrap();
     drop(
         first
-            .0
+            .kept
             .lock()
             .unwrap()
-            .insert((NamespaceId::DEFAULT, chunk.name()), other),
+            .insert((NamespaceId::DEFAULT, chunk.name()), Share::Whole(other)),
     );
     assert_eq!(
-        direct.chunk(NamespaceId::DEFAULT, b"k", chunk.name()).await,
+        direct
+            .chunk(NamespaceId::DEFAULT, Some(b"k"), chunk.name())
+            .await,
         Ok(Some(chunk.clone())),
         "the bytes of the name"
     );
     assert_eq!(
-        first
-            .chunk(NamespaceId::DEFAULT, chunk.name())
-            .ok()
-            .flatten(),
-        Some(chunk),
+        first.shares(NamespaceId::DEFAULT, chunk.name()).unwrap(),
+        [Share::Whole(chunk.clone())],
         "set right"
     );
+    replicas_say_whether_they_have_a_chunk(routed, nodes, (&second, &chunk)).await;
+}
+
+/// Asked whether they have a chunk whole, the replicas that have none say
+/// so, and are handed it, which they can show then; one whose node keeps no chunks at all, as the
+/// third until now, does not say. `second` keeps those of node 2.
+async fn replicas_say_whether_they_have_a_chunk(
+    routed: &Client<Quic, Wall>,
+    nodes: &BTreeMap<u64, Node>,
+    (second, chunk): (&Kept, &Chunk),
+) {
+    second.kept.lock().unwrap().clear();
+    let name = chunk.name();
+    let direct = Direct::new(routed);
+    let affirm = |whole| {
+        direct.affirm(
+            NamespaceId::DEFAULT,
+            (b"k", name),
+            std::future::ready(whole),
+        )
+    };
+    let unsaid = affirm(Some(chunk.clone())).await;
+    assert_eq!(unsaid, Err(ClientError::Unanswered), "the third");
+    nodes[&3].server.hold_with(Arc::new(Kept::new(Offer::Room)));
+    assert_eq!(affirm(Some(chunk.clone())).await, Ok(()), "handed");
+    assert_eq!(affirm(None).await, Ok(()), "none lacks it");
+    let own = [Share::Whole(chunk.clone())];
+    let seats = direct
+        .seats(NamespaceId::DEFAULT, Some(b"k"), name)
+        .unwrap();
+    let audit = |id, draw| direct.audit(&seats, &own, (NodeId::new(id), draw));
+    assert_eq!(audit(2, 1).await, Some(Audited::Kept), "it shows a leaf");
+    second.kept.lock().unwrap().clear();
+    assert_eq!(audit(2, 1).await, Some(Audited::Lacking), "it has none");
+    // Any node gives a chunk of a namespace it holds no shard of, which is
+    // that namespace's alone, and takes one only if it offers room.
+    let (left, whole) = (NamespaceId::new(9), Share::Whole(chunk.clone()));
+    second.hold(left, &whole).unwrap();
+    let ask = |id, namespace, sharing| {
+        routed.ask_one(
+            NodeId::new(id),
+            oleaph_client::Request::Share(namespace, sharing),
+        )
+    };
+    let kept = Some(Reply::Shares(vec![whole.clone()]));
+    assert_eq!(ask(2, left, Sharing::Any(name)).await, kept, "kept still");
+    let give = Sharing::Give(name, Part::Whole);
+    assert_eq!(ask(2, left, give).await, kept, "by its part");
+    let nowhere = ask(2, NamespaceId::new(10), Sharing::Any(name)).await;
+    assert_eq!(nowhere, Some(Reply::Shares(Vec::new())), "another's");
+    let hold = Sharing::Hold(whole);
+    let refused = ask(2, left, hold.clone()).await;
+    assert_eq!(refused, Some(Reply::NoReplica), "no room");
+    assert_eq!(ask(3, left, hold).await, Some(Reply::Held(name)), "room");
 }
 
 async fn client_requests() {
@@ -931,16 +1110,7 @@ async fn client_requests() {
     a_kept_connection_serves_one_peer(&client, &nodes).await;
     a_node_reaches_itself_without_the_network(&nodes).await;
 
-    // A client may not take part in replication.
-    let mut link = client.connect(first, &nodes[&1].peer);
-    let refused = link
-        .call(mail_from(7), Duration::from_secs(5))
-        .await
-        .unwrap();
-    assert!(
-        matches!(refused, Response::Refused(Refusal::Forged)),
-        "a client's vote: {refused:?}"
-    );
+    a_client_makes_no_call_of_a_node(&client, &nodes).await;
 
     // A key no node serves gets no answer.
     let stranger = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(8), BTreeMap::new())
@@ -964,33 +1134,98 @@ async fn a_node_tells_how_busy_its_leaders_are_and_hands_one_over() {
 }
 
 async fn steering() {
-    let nodes = three_nodes().await;
-    write(&nodes, "k").await;
-    let leading = leader(&nodes).unwrap().id().get();
+    for _ in 0..ATTEMPTS {
+        let nodes = three_nodes().await;
+        write(&nodes, "k").await;
+        if steered(&nodes).await == Lead::Steered {
+            return;
+        }
+    }
+    panic!("no lead stayed where it was steered");
+}
+
+/// Whether the lead of a shard went only where it was steered.
+#[derive(Debug, PartialEq, Eq)]
+enum Lead {
+    Steered,
+    /// The nodes stood still for so long that their leader stepped down or
+    /// they elected another, and what the steers came to tells nothing.
+    Lost,
+}
+
+impl Lead {
+    /// Whether a node leads in `term` still, and if so, checks that a steer
+    /// `came` to what was `due`.
+    fn after(
+        (term, nodes): (u64, &BTreeMap<u64, Node>),
+        came: &Steered,
+        due: impl Fn(&Steered) -> bool,
+    ) -> Self {
+        if leader(nodes).is_none_or(|leader| leader.status().term() != term)
+            || term_of(nodes) != term
+        {
+            return Self::Lost;
+        }
+        assert!(due(came), "{came:?}");
+        Self::Steered
+    }
+}
+
+/// The newest term of the first shard that a node of `nodes` knows.
+fn term_of(nodes: &BTreeMap<u64, Node>) -> u64 {
+    let replicas = nodes.values().filter_map(Node::first);
+    replicas
+        .map(|replica| replica.status().term())
+        .max()
+        .unwrap()
+}
+
+/// Steers the lead of the first shard of `nodes` to another node, and has
+/// that split the shard.
+async fn steered(nodes: &BTreeMap<u64, Node>) -> Lead {
+    let leader = elected(nodes).await;
+    let (leading, term) = (leader.id().get(), leader.status().term());
     let other = if leading == 1 { 2 } else { 1 };
     let asker = &nodes[&other].quic;
     let at = |id: u64| (NodeId::new(id), &nodes[&id].peer);
     let (node, peer) = at(leading);
     let busy = asker.steer(node, peer, &Steer::Busy).await.unwrap();
-    let Steered::Leading(led) = busy else {
-        panic!("{busy:?}");
+    // The shard it leads.
+    let leads = |came: &Steered| {
+        matches!(came, Steered::Leading(led)
+            if led.iter().map(Leading::shard).eq([ShardId::FIRST]))
     };
-    let shards: Vec<ShardId> = led.iter().map(Leading::shard).collect();
-    assert_eq!(shards, vec![ShardId::FIRST], "the shard it leads");
+    if Lead::after((term, nodes), &busy, leads) == Lead::Lost {
+        return Lead::Lost;
+    }
     let (follower, follower_peer) = at(other);
     let quiet = asker
         .steer(follower, follower_peer, &Steer::Busy)
         .await
         .unwrap();
-    assert_eq!(quiet, Steered::Leading(Vec::new()), "it leads nothing");
+    let leads_nothing = |came: &Steered| *came == Steered::Leading(Vec::new());
+    if Lead::after((term, nodes), &quiet, leads_nothing) == Lead::Lost {
+        return Lead::Lost;
+    }
     let unheld = Steer::Lead(ShardId::new(99), NodeId::new(other));
-    let refused = asker.steer(node, peer, &unheld).await.unwrap();
-    assert!(matches!(refused, Steered::Failed(_)), "{refused:?}");
+    let unhanded = asker.steer(node, peer, &unheld).await.unwrap();
+    assert!(matches!(unhanded, Steered::Failed(_)), "{unhanded:?}");
     let hand = Steer::Lead(ShardId::FIRST, NodeId::new(other));
     let handed = asker.steer(node, peer, &hand).await.unwrap();
-    assert_eq!(handed, Steered::Led, "the other node leads");
-    let taking = nodes[&other].replica();
-    until(&taking, || taking.status().role() == Role::Leader).await;
+    // The node it is handed to is elected as well, in the next term.
+    let term = match handed {
+        Steered::Led => {
+            let taking = nodes[&other].replica();
+            let next = term.saturating_add(1);
+            let has_lead = || taking.status().role() == Role::Leader;
+            until(&taking, || has_lead() || taking.status().term() > next).await;
+            next
+        }
+        Steered::Leading(_) | Steered::Halved | Steered::Failed(_) | _ => term,
+    };
+    if Lead::after((term, nodes), &handed, |came| *came == Steered::Led) == Lead::Lost {
+        return Lead::Lost;
+    }
     // The node that leads now splits the shard when asked; the one that
     // handed its lead over cannot.
     let third = (1..=3).find(|id| *id != leading && *id != other).unwrap();
@@ -998,9 +1233,14 @@ async fn steering() {
     let right = ShardId::new(50);
     let split = Steer::Split(ShardId::FIRST, b"m".to_vec(), right);
     let unled = third.steer(node, peer, &split).await.unwrap();
-    assert!(matches!(unled, Steered::Failed(_)), "{unled:?}");
+    let refused = |came: &Steered| matches!(came, Steered::Failed(_));
+    if Lead::after((term, nodes), &unled, refused) == Lead::Lost {
+        return Lead::Lost;
+    }
     let halved = third.steer(follower, follower_peer, &split).await.unwrap();
-    assert_eq!(halved, Steered::Halved, "the shard split");
+    if Lead::after((term, nodes), &halved, |came| *came == Steered::Halved) == Lead::Lost {
+        return Lead::Lost;
+    }
     let elsewhere = Steer::Split(ShardId::new(99), b"m".to_vec(), ShardId::new(51));
     let unsplit = third
         .steer(follower, follower_peer, &elsewhere)
@@ -1008,4 +1248,5 @@ async fn steering() {
         .unwrap();
     assert!(matches!(unsplit, Steered::Failed(_)), "{unsplit:?}");
     let _opened = nodes[&other].store.opened(right).await;
+    Lead::Steered
 }

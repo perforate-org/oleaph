@@ -93,6 +93,17 @@ pub enum Imaged<I> {
     Overtaken,
 }
 
+impl<I> Imaged<I> {
+    /// The same, with its image as `with` makes it.
+    #[must_use]
+    pub fn map<J>(self, with: impl FnOnce(I) -> J) -> Imaged<J> {
+        match self {
+            Self::At(at, image) => Imaged::At(at, with(image)),
+            Self::Overtaken => Imaged::Overtaken,
+        }
+    }
+}
+
 /// An image taken already, under the replica's lock: the [`Imaging`] of
 /// a machine whose images are cheap.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -10,9 +10,9 @@
 //! A [`Field`] is a file of the plots of a range of keys, written once and
 //! never again. To read a key, one opens the [`Page`] of its plot. To
 //! change some, one asks the page what the plot [becomes](Page::becomes)
-//! with the digests of what they hold now, and keeps what they hold
-//! elsewhere, until a new field takes the place of the old one with all
-//! the changes to it since.
+//! with the digests of what they hold now, which the plot notes, and keeps
+//! what they hold elsewhere, until a new field takes the place of the old
+//! one with all the changes to it since.
 //!
 //! [`Fields`] are those of a whole state, side by side. Taking changes in
 //! [merges](Fields::merging) some of them at a time, away from the thread
@@ -23,12 +23,13 @@
 //!
 //! ```
 //! use oleaph_crypto::merkle::{Digest, Stand, Tree};
-//! use oleaph_field::{Bounds, Field, FieldId};
+//! use oleaph_field::{Bounds, Field, FieldId, Naming};
 //!
 //! let dir = tempfile::tempdir()?;
 //! let leaves = [("apple", "red"), ("grape", "blue"), ("lemon", "yellow")];
 //! let path = dir.path().join("0");
-//! let (field, plots) = Field::write(&path, FieldId::new(0), &Bounds::ALL, &leaves)?;
+//! let id = FieldId::new(0);
+//! let (field, plots) = Field::write(&path, id, &Bounds::ALL, &leaves, Naming::WHOLE)?;
 //!
 //! // The tree over the field is the tree over its leaves.
 //! let mut tree = Tree::new();
@@ -42,12 +43,11 @@
 //! assert_eq!(tree.root(), whole.root());
 //!
 //! // A read opens the plot of its key.
-//! let place = tree.plot(b"grape").unwrap().place();
-//! let page = field.read(place)?;
-//! assert_eq!(field.content(page.get(b"grape").unwrap())?.as_ref(), b"blue");
+//! assert_eq!(field.get(b"grape")?.as_deref(), Some(&b"blue"[..]));
 //!
 //! // So does a write, for the hash of the plot after it.
 //! let green = Digest::of(b"green");
+//! let page = field.read(tree.plot(b"apple").unwrap().place())?;
 //! let becomes = page.becomes(&[(b"apple", Some(green))]).unwrap();
 //! whole.insert(b"apple", green);
 //! assert_eq!(becomes.hash(), whole.root());
@@ -63,8 +63,11 @@ mod fields;
 mod leaves;
 mod len;
 mod merge;
+mod naming;
 mod nursery;
+mod over;
 mod page;
+mod since;
 mod tending;
 
 pub use bounds::Bounds;
@@ -73,5 +76,7 @@ pub use field::{Field, FieldId, Leaf};
 pub use fields::Fields;
 pub use leaves::Leaves;
 pub use merge::{Merged, Merging};
+pub use naming::Naming;
+pub use oleaph_crypto::merkle::Written;
 pub use page::{Held, Long, Page};
-pub use tending::{Changes, leaves, replant, tend};
+pub use tending::{leaves, plant, replant, tend};

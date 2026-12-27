@@ -70,7 +70,7 @@ fn members(term: ItfTerm<'_>) -> Result<Members> {
 fn entry(term: ItfTerm<'_>) -> Result<Entry> {
     let (tag, body) = term.field("payload")?.variant()?;
     let payload = match tag {
-        "Command" => Payload::Command(body.text()?.as_bytes().to_vec()),
+        "Command" => Payload::Command(body.text()?.as_bytes().into()),
         "Change" => Payload::Change(members(body)?),
         _ => Payload::Blank,
     };
@@ -545,21 +545,23 @@ fn roles(core: &Core, model: &Model, pace: Pace, found: &mut Vec<String>) {
         }
         Role::Leader { peers, .. } => {
             check("role", "Leader".to_owned(), model.role.clone());
-            for (peer, progress) in peers {
-                let theirs = model.matched.get(peer).copied().unwrap_or_default();
+            // Every replica of the model, so that it knows no more than
+            // the code of one that is no member.
+            for (peer, theirs) in &model.matched {
+                let progress = peers.get(peer);
                 check(
                     &format!("matched {peer}"),
-                    progress.matched.get().to_string(),
+                    progress.map_or(0, |known| known.matched.get()).to_string(),
                     theirs.to_string(),
                 );
                 check(
                     &format!("incarnation of {peer}"),
-                    format!("{:?}", progress.incarnation),
+                    format!("{:?}", progress.and_then(|known| known.incarnation)),
                     format!("{:?}", model.incarnations.get(peer).copied().flatten()),
                 );
                 check(
                     &format!("stamp of {peer}"),
-                    format!("{:?}", progress.stamp),
+                    format!("{:?}", progress.and_then(|known| known.stamp)),
                     format!("{:?}", model.stamps.get(peer).copied().flatten()),
                 );
             }

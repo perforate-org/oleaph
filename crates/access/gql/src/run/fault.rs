@@ -1,0 +1,156 @@
+//! Why a value could not be computed.
+
+use leaph_gql::value::ValueBinaryError;
+use leaph_gql_eval::aggregate::AggregateError;
+use leaph_gql_eval::scalar::ExprEvaluationError;
+use leaph_gql_eval::sort_order::Incomparable;
+use leaph_gql_eval::window::WindowError;
+
+use crate::catalog::index::entry::Unordered;
+use crate::catalog::system::Untold;
+use crate::catalog::table::rules::Breach;
+
+/// Why something could not be computed.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Fault {
+    /// An operator or a function of values.
+    #[error("{0}")]
+    Value(ExprEvaluationError),
+    /// An aggregate.
+    #[error("{0}")]
+    Aggregate(AggregateError),
+    /// What was to be made of the rows around one.
+    #[error("{0}")]
+    Window(WindowError),
+    /// Values that an order was asked of and have none.
+    #[error("{0}")]
+    Incomparable(Incomparable),
+    /// What a vertex keeps under a property is no value.
+    #[error("a property does not decode: {0}")]
+    Malformed(ValueBinaryError),
+    /// A property of something that has none.
+    #[error("only a node or a record has properties")]
+    NoProperties,
+    /// A property for an edge that has a label a program numbered, whose
+    /// edges carry what the program says.
+    #[error("an edge whose label a program numbered keeps no properties")]
+    EdgeProperties,
+    /// Labels of something that has none.
+    #[error("only a node or an edge has labels")]
+    NoLabels,
+    /// Entries of what is no list.
+    #[error("only a list has entries")]
+    NotAList,
+    /// A number of rows that is none.
+    #[error("LIMIT and OFFSET want a number of rows")]
+    NotACount,
+    /// Something of a vertex or an edge that the query deleted.
+    #[error("it was deleted")]
+    Gone,
+    /// The id of a vertex that the query itself adds.
+    #[error("a new node has no id before its query is over")]
+    NoId,
+    /// Two values for one property.
+    #[error("a property is set to two values at once")]
+    Clash,
+    /// Two rows for one vertex that is there, or would be.
+    #[error("ON CONFLICT DO UPDATE comes to one node twice")]
+    Twice,
+    /// A pattern to match or make that has a property which is NULL.
+    #[error("MERGE of a property that is NULL would match nothing")]
+    NoMatch,
+    /// A label for an edge, or one off it.
+    #[error("an edge keeps the label it has")]
+    EdgeLabels,
+    /// An edge from or to what is no vertex.
+    #[error("an edge wants a node at each end")]
+    NoEnd,
+    /// The id of a row for a table, by which no vertex is there, or one that
+    /// is in the table already.
+    #[error("no node outside the table has this id")]
+    NoRow,
+    /// A vertex that would leave its edges behind.
+    #[error("a node that has edges is only deleted by DETACH DELETE")]
+    HasEdges,
+    /// What is neither a vertex nor an edge.
+    #[error("only a node or an edge can be deleted")]
+    NotDeleted,
+    /// A property that is a part of the graph, or too large.
+    #[error("a property cannot keep this value")]
+    NotKept,
+    /// A value for a property with an index, which has no place in it.
+    #[error("the property has an index, which cannot order this value")]
+    Unordered,
+    /// A value that another vertex or edge has, where only one may.
+    #[error("another has this value, and only one may")]
+    Taken,
+    /// An edge that carries its properties in a way that is newer than the
+    /// catalog the query goes by.
+    #[error("an edge has its properties with it in a way that the catalog does not say")]
+    Unlaid,
+    /// What the system has nothing to tell of.
+    #[error("{0}")]
+    Untold(Untold),
+    /// Something that does not keep to what is declared of its label.
+    #[error("{0}")]
+    Breach(Breach),
+    /// A label or a property by a number that is to have a name first.
+    #[error("no name goes by the number of a label or a property")]
+    Unnamed,
+}
+
+impl From<ExprEvaluationError> for Fault {
+    fn from(error: ExprEvaluationError) -> Self {
+        Self::Value(error)
+    }
+}
+
+impl From<AggregateError> for Fault {
+    fn from(error: AggregateError) -> Self {
+        Self::Aggregate(error)
+    }
+}
+
+impl From<WindowError> for Fault {
+    fn from(error: WindowError) -> Self {
+        if let WindowError::Incomparable(error) = error {
+            Self::Incomparable(error)
+        } else {
+            Self::Window(error)
+        }
+    }
+}
+
+impl From<Incomparable> for Fault {
+    fn from(error: Incomparable) -> Self {
+        Self::Incomparable(error)
+    }
+}
+
+impl From<ValueBinaryError> for Fault {
+    fn from(error: ValueBinaryError) -> Self {
+        Self::Malformed(error)
+    }
+}
+
+impl From<Untold> for Fault {
+    fn from(untold: Untold) -> Self {
+        match untold {
+            Untold::Value(error) => Self::Value(error),
+            other @ (Untold::Missing(..) | Untold::Elsewhere) => Self::Untold(other),
+        }
+    }
+}
+
+impl From<Breach> for Fault {
+    fn from(breach: Breach) -> Self {
+        Self::Breach(breach)
+    }
+}
+
+impl From<Unordered> for Fault {
+    fn from(Unordered: Unordered) -> Self {
+        Self::Unordered
+    }
+}

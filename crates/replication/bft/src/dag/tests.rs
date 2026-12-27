@@ -1218,9 +1218,9 @@ fn a_base_holds_the_votes_counted_up_to_its_height() {
     let mut bytes = Vec::new();
     base.encode(&mut bytes).unwrap();
     // The last member's votes, before the epoch, the votes of the
-    // epoch before, of which there are none, and the height the epoch
-    // began at.
-    let tail = bytes.len() - 36;
+    // epoch before, of which there are none, and the height and the time
+    // the epoch began at.
+    let tail = bytes.len() - 44;
     let mut none = bytes.clone();
     none[tail + 8..tail + 16].fill(0);
     assert!(Base::decode(&mut Reader::new(&none)).is_err(), "no vote");
@@ -1379,7 +1379,20 @@ fn a_base_says_its_epoch_and_the_votes_that_epochs_leaders_are_picked_by() {
     let mut written = Vec::new();
     within.encode(&mut written).unwrap();
     let began = opening.height().get().to_le_bytes();
-    assert_eq!(written[written.len() - 8..], began);
+    assert_eq!(written[written.len() - 16..written.len() - 8], began);
+    // It began when the epoch before ended, whatever it went on to since.
+    let mut before = Vec::new();
+    base.encode(&mut before).unwrap();
+    let ended = Time::new(u64::from_le_bytes(before[17..25].try_into().unwrap()));
+    assert_eq!(next.since(), Some(ended));
+    assert_eq!(of(fourth).resumed(&within).since(), Some(ended));
+    // The first begins with the first height.
+    let mut newborn = of(Epoch::FIRST);
+    assert_eq!(newborn.since(), None, "nothing made");
+    let firsts = newborn.commit(&member.dag, &laden, &decided);
+    let earliest = firsts.iter().find_map(Subdag::time);
+    assert!(earliest.is_some());
+    assert_eq!(newborn.since(), earliest);
     assert!(!of(third).resumed(&base).opens());
     assert!(!of(Epoch::FIRST).opens());
 }

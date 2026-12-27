@@ -16,9 +16,16 @@ pub enum FieldError {
     /// of the field's bounds, or fields that do not lie side by side.
     #[error("leaves or fields out of the order of their keys")]
     Order,
+    /// A content to write that the field's [`Naming`](crate::Naming) has no
+    /// digest for.
+    #[error("a leaf holds what is no content")]
+    Unnamed,
     /// The fields a merge was of are no longer all there.
     #[error("the fields merged are no longer there")]
     Stale,
+    /// What a plot notes is not what [`tend`](crate::tend) wrote.
+    #[error("the note of a plot does not read")]
+    Note,
     /// The file, or a part of it, is not what was written.
     #[error("{path} is damaged: {error}")]
     Damaged {

@@ -1,93 +1,20 @@
-use std::collections::BTreeMap;
 use std::num::NonZeroU16;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_client::{Chunk, ChunkName, MOST_CHUNK};
-use oleaph_storage::AppName;
+use oleaph_client::{Chunk, ChunkName, MOST_CHUNK, Share};
 use proptest::prelude::*;
 
 use crate::entry::{Bucket, Entry, Moment, Upload};
-use crate::{Access, Holder, LEAST_SECRET, NotASecret, Secret, Voucher, VoucherId, Vouchers};
+use crate::store::memory::chunk_key;
 use crate::{
-    Body, BucketName, Catalog, ETag, Failed, GRACE, LEAST_PART, Listing, MOST_BODY, MOST_INLINE,
-    MOST_METADATA, MOST_PARTS, Marking, Marks, ObjectKey, Parts, Put, Refused, Store, UploadId,
-    Uploads, When,
+    Access, Claimant, Failed, Found, Holder, LEAST_SECRET, NotASecret, Put, Secret, Store, Voucher,
+    VoucherId, Vouchers,
 };
-
-/// Keys in memory, as a namespace would hold them.
-#[derive(Debug, Default, Clone)]
-struct Memory(Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>, Option<AppName>);
-
-impl Memory {
-    /// The same keys, as the calls of the app `name` reach them.
-    fn of_app(&self, name: &str) -> Self {
-        Self(Arc::clone(&self.0), Some(name.parse().unwrap()))
-    }
-
-    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<Vec<u8>, Vec<u8>>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-impl Store for Memory {
-    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
-        Ok(self.held().get(key).cloned())
-    }
-
-    async fn scan(&self, start: &[u8], end: &[u8], most: usize) -> Result<crate::Found, Failed> {
-        Ok(self
-            .held()
-            .range(start.to_vec()..end.to_vec())
-            .take(most)
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect())
-    }
-
-    async fn put(&self, key: Vec<u8>, value: Vec<u8>, when: When) -> Result<Put, Failed> {
-        let mut held = self.held();
-        let put = if when == When::Absent && held.contains_key(&key) {
-            Put::Present
-        } else {
-            let _earlier = held.insert(key, value);
-            Put::Stored
-        };
-        drop(held);
-        Ok(put)
-    }
-
-    async fn delete(&self, key: Vec<u8>) -> Result<(), Failed> {
-        let _earlier = self.held().remove(&key);
-        Ok(())
-    }
-
-    /// Kept beside the keys, past every key of the catalog, by name.
-    async fn hold(&self, _key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
-        let _earlier = self
-            .held()
-            .insert(chunk_key(chunk.name()), chunk.as_bytes().to_vec());
-        Ok(())
-    }
-
-    async fn chunk(&self, _key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
-        Ok(self
-            .held()
-            .get(&chunk_key(name))
-            .cloned()
-            .and_then(Chunk::new))
-    }
-
-    fn app(&self) -> Option<&AppName> {
-        self.1.as_ref()
-    }
-}
-
-/// Where [`Memory`] keeps the chunk named `name`.
-fn chunk_key(name: ChunkName) -> Vec<u8> {
-    [b"\xffchunks/".as_slice(), name.as_bytes()].concat()
-}
+use crate::{
+    Body, BucketName, Catalog, Contents, Copied, Copying, ETag, GRACE, LEAST_PART, Listing,
+    MOST_BODY, MOST_INLINE, MOST_METADATA, MOST_PARTS, Marking, Marks, Memory, ObjectKey, Parts,
+    PlaceName, Refused, Standing, UploadId, Uploads, When, standings,
+};
 
 const NOW: u64 = 1_800_000_000_000;
 
@@ -993,8 +920,87 @@ async fn marking_names_the_chunks_objects_and_going_uploads_lie_in() {
     );
     assert_eq!(parts(), 2, "the parts nothing reads are deleted");
     assert_eq!(marks.len(), 3, "{marks:?}");
+    let at = |bytes: &[u8]| {
+        let name = ChunkName::of(bytes.chunks(MOST_CHUNK).next().unwrap());
+        let found = marks.iter().find(|(marked, _)| *marked == name);
+        found.map(|(_, at)| String::from_utf8(at.to_vec()).unwrap())
+    };
+    for (bytes, key) in [(long, "long"), (body(1), "made"), (body(2), "going")] {
+        assert_eq!(at(&bytes), Some(format!("objects/notes/k/{key}")));
+    }
     assert!(!marks.is_empty());
     assert!(Marks::default().is_empty(), "no chunk named");
+}
+
+#[tokio::test]
+async fn a_chunk_is_marked_with_every_object_it_is_of() {
+    let catalog = catalog_with(&["notes"]).await;
+    // Its first two chunks are the same.
+    let long = vec![7; MOST_CHUNK * 2 + 1];
+    for key in ["a", "b"] {
+        let _entry = put(&catalog, ("notes", key), &long).await;
+    }
+    let marks = Marking::of(&catalog).mark(moment(NOW)).await.unwrap();
+    assert_eq!(marks.len(), 2);
+    let keys: Vec<&[u8]> = marks.keys(ChunkName::of(&long[..MOST_CHUNK])).collect();
+    assert_eq!(keys, [b"objects/notes/k/a", b"objects/notes/k/b"]);
+    assert_eq!(marks.keys(ChunkName::of(b"none")).count(), 0);
+}
+
+#[tokio::test]
+async fn a_part_that_could_not_be_deleted_still_names_its_chunks() {
+    let memory = Memory::default();
+    let catalog = Catalog::new(memory.clone());
+    let notes = bucket("notes");
+    catalog.create(&notes, moment(NOW)).await.unwrap();
+    let upload = Uploads::of(&catalog)
+        .begin((&notes, &key("over")), Upload::of(Vec::new()), moment(NOW))
+        .await
+        .unwrap();
+    let body = vec![4; MOST_INLINE * 2];
+    let _tag = put_part(&catalog, ("over", upload), 1, &body)
+        .await
+        .unwrap();
+    // The upload ended, and left its part.
+    memory
+        .held()
+        .retain(|held, _| !held.starts_with(b"objects/notes/u/") || held.len() > 50);
+    let later = moment(NOW) + GRACE + Duration::from_secs(1);
+    let stuck = Catalog::new(Stuck(memory.clone()));
+    let marks = Marking::of(&stuck).mark(later).await.unwrap();
+    assert!(marks.names(ChunkName::of(&body)), "it is there");
+    let after = Marking::of(&catalog).mark(later).await.unwrap();
+    assert!(after.is_empty(), "deleted");
+}
+
+/// Keys that nothing is deleted from.
+#[derive(Debug)]
+struct Stuck(Memory);
+
+impl Store for Stuck {
+    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
+        self.0.get(key).await
+    }
+
+    async fn scan(&self, start: &[u8], end: &[u8], most: usize) -> Result<Found, Failed> {
+        self.0.scan(start, end, most).await
+    }
+
+    async fn put(&self, key: Vec<u8>, value: Vec<u8>, when: When) -> Result<Put, Failed> {
+        self.0.put(key, value, when).await
+    }
+
+    async fn delete(&self, _key: Vec<u8>) -> Result<(), Failed> {
+        Err(Failed::new("no leader answered".to_owned()))
+    }
+
+    async fn hold(&self, key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
+        self.0.hold(key, chunk).await
+    }
+
+    async fn chunk(&self, key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
+        self.0.chunk(key, name).await
+    }
 }
 
 #[tokio::test]
@@ -1013,7 +1019,7 @@ async fn a_sweep_after_marking_removes_the_chunks_of_what_was_deleted() {
     let notes = oleaph_shard::NamespaceId::new(3);
     for body in [&kept, &gone] {
         depot
-            .hold(notes, &Chunk::new(body.clone()).unwrap())
+            .hold(notes, &Share::Whole(Chunk::new(body.clone()).unwrap()))
             .unwrap();
     }
 
@@ -1027,8 +1033,8 @@ async fn a_sweep_after_marking_removes_the_chunks_of_what_was_deleted() {
 #[tokio::test]
 async fn a_bucket_an_app_made_opens_to_that_app_alone() {
     let memory = Memory::default();
-    let mine = Catalog::new(memory.of_app("notes"));
-    let theirs = Catalog::new(memory.of_app("other"));
+    let mine = Catalog::new(memory.of_app("notes".parse().unwrap()));
+    let theirs = Catalog::new(memory.of_app("other".parse().unwrap()));
     let outside = Catalog::new(memory.clone());
     let (attached, open) = (bucket("attached"), bucket("open"));
     mine.create(&attached, moment(NOW)).await.unwrap();
@@ -1183,7 +1189,7 @@ fn a_secret_is_16_to_64_bytes_of_url_safe_base64() {
 /// app, `notes`, and of everyone outside the apps.
 async fn vouching() -> (Catalog<Memory>, Catalog<Memory>) {
     let memory = Memory::default();
-    let mine = Catalog::new(memory.of_app("notes"));
+    let mine = Catalog::new(memory.of_app("notes".parse().unwrap()));
     let outside = Catalog::new(memory);
     mine.create(&bucket("attached"), moment(NOW)).await.unwrap();
     let _put = put(&mine, ("attached", "a/x.png"), b"png").await;
@@ -1200,7 +1206,12 @@ async fn redeems(
 ) -> Result<(), Refused> {
     let at = (&bucket("attached"), &self::key(key));
     Vouchers::of(outside)
-        .redeem(at, &secret, asked, (signer.as_ref(), moment(now)))
+        .redeem(
+            at,
+            asked,
+            Claimant::Holder(&secret, signer.as_ref()),
+            moment(now),
+        )
         .await
         .map(drop)
 }
@@ -1224,9 +1235,9 @@ async fn a_voucher_to_read_reads_the_object_it_was_redeemed_for() {
     let reach = Vouchers::of(&outside)
         .redeem(
             at,
-            &secret(1),
             Access::Read,
-            (Some(&principal(1)), moment(NOW)),
+            Claimant::Holder(&secret(1), Some(&principal(1))),
+            moment(NOW),
         )
         .await
         .unwrap();
@@ -1252,9 +1263,43 @@ async fn a_voucher_to_read_reads_the_object_it_was_redeemed_for() {
 /// at `now`, if it is open.
 async fn read_opened(outside: &Catalog<Memory>, key: &str, now: u64) -> Result<Vec<u8>, Refused> {
     let at = (&bucket("attached"), &self::key(key));
-    let reach = Vouchers::of(outside).redeem_opened(at, moment(now)).await?;
+    let reach = Vouchers::of(outside)
+        .redeem(at, Access::Read, Claimant::Anyone, moment(now))
+        .await?;
     let entry = reach.get().await?;
     reach.read(&entry, 0..entry.size()).await
+}
+
+#[tokio::test]
+async fn an_app_reads_through_the_server_what_it_reads_itself() {
+    let (_mine, outside) = vouching().await;
+    let open = bucket("open");
+    outside.create(&open, moment(NOW)).await.unwrap();
+    let _shared = put(&outside, ("open", "a/x.png"), b"shared").await;
+    let read = |bucket: &'static str, app: &'static str| {
+        let vouchers = Vouchers::of(&outside);
+        async move {
+            let at = (&self::bucket(bucket), &key("a/x.png"));
+            let app = app.parse().unwrap();
+            let claimant = Claimant::App(&app);
+            let reach = vouchers
+                .redeem(at, Access::Read, claimant, moment(NOW))
+                .await?;
+            let entry = reach.get().await?;
+            reach.read(&entry, 0..entry.size()).await
+        }
+    };
+    assert_eq!(read("attached", "notes").await, Ok(b"png".to_vec()));
+    assert_eq!(read("open", "notes").await, Ok(b"shared".to_vec()));
+    assert_eq!(read("attached", "other").await, Err(Refused::Owned));
+    let at = (&open, &key("a/x.png"));
+    let app = "notes".parse().unwrap();
+    let reach = Vouchers::of(&outside)
+        .redeem(at, Access::Read, Claimant::App(&app), moment(NOW))
+        .await
+        .unwrap();
+    let written = reach.put(Upload::of(b"over".to_vec()), When::Always, moment(NOW));
+    assert_eq!(written.await.map(drop), Err(Refused::Unvouched));
 }
 
 #[tokio::test]
@@ -1286,7 +1331,10 @@ async fn an_object_opened_to_anyone_is_read_by_name_alone_until_it_closes() {
         "until it expires"
     );
     let at = (&attached, &key("a/x.png"));
-    let reach = opened.redeem_opened(at, moment(NOW)).await.unwrap();
+    let reach = opened
+        .redeem(at, Access::Read, Claimant::Anyone, moment(NOW))
+        .await
+        .unwrap();
     assert_eq!(
         reach
             .put(Upload::of(b"over".to_vec()), When::Always, moment(NOW))
@@ -1410,7 +1458,12 @@ async fn a_voucher_to_write_puts_the_object_charged_to_the_bucket_owner() {
     vouch(&mine, &secret(3), &voucher).await;
     let at = (&attached, &key("b"));
     let reach = Vouchers::of(&outside)
-        .redeem(at, &secret(3), Access::Write, (None, moment(NOW)))
+        .redeem(
+            at,
+            Access::Write,
+            Claimant::Holder(&secret(3), None),
+            moment(NOW),
+        )
         .await
         .unwrap();
     let entry = reach
@@ -1450,7 +1503,7 @@ async fn a_voucher_to_write_puts_the_object_charged_to_the_bucket_owner() {
         Err(Refused::Unvouched),
         "a body for another key"
     );
-    let theirs = Catalog::new(Memory::default().of_app("other"));
+    let theirs = Catalog::new(Memory::default().of_app("other".parse().unwrap()));
     assert_eq!(
         Vouchers::of(&theirs)
             .vouch(&attached, secret(4).id(), &voucher)
@@ -1477,7 +1530,12 @@ async fn a_voucher_lets_nothing_in_a_bucket_made_again_by_its_name() {
     mine.remove(&attached).await.unwrap();
     let at = (&attached, &key("a/x.png"));
     let gone = Vouchers::of(&outside)
-        .redeem(at, &secret(5), Access::Read, (None, moment(NOW)))
+        .redeem(
+            at,
+            Access::Read,
+            Claimant::Holder(&secret(5), None),
+            moment(NOW),
+        )
         .await
         .map(drop);
     assert_eq!(gone, Err(Refused::Unvouched), "no bucket");
@@ -1485,8 +1543,171 @@ async fn a_voucher_lets_nothing_in_a_bucket_made_again_by_its_name() {
         .await
         .unwrap();
     let again = Vouchers::of(&outside)
-        .redeem(at, &secret(5), Access::Read, (None, moment(NOW)))
+        .redeem(
+            at,
+            Access::Read,
+            Claimant::Holder(&secret(5), None),
+            moment(NOW),
+        )
         .await
         .map(drop);
     assert_eq!(again, Err(Refused::Unvouched), "made again");
+}
+
+fn places(names: &[&str]) -> std::collections::BTreeSet<PlaceName> {
+    names.iter().map(|name| name.parse().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn a_bucket_is_copied_to_the_places_named_last() {
+    let catalog = catalog_with(&["notes", "notes-2"]).await;
+    let copying = Copying::of(&catalog);
+    let notes = bucket("notes");
+    assert_eq!(copying.places(&notes).await, Ok(places(&[])));
+    for named in [places(&["b2", "fil-one"]), places(&["b2", "home"])] {
+        copying.keep(&notes, &named).await.unwrap();
+        assert_eq!(copying.places(&notes).await, Ok(named));
+    }
+    assert_eq!(copying.places(&bucket("notes-2")).await, Ok(places(&[])));
+    let absent = copying.keep(&bucket("absent"), &places(&["b2"])).await;
+    assert_eq!(absent, Err(Refused::NoSuchBucket));
+    for bad in ["", "B2", "b/2", "b_2", &"a".repeat(64)] {
+        assert!(bad.parse::<PlaceName>().is_err(), "{bad}");
+    }
+    assert_eq!("b2".parse::<PlaceName>().unwrap().to_string(), "b2");
+}
+
+#[tokio::test]
+async fn what_a_copy_holds_is_forgotten_with_the_bucket() {
+    let catalog = catalog_with(&["notes"]).await;
+    let copying = Copying::of(&catalog);
+    let (notes, b2) = (bucket("notes"), "b2".parse().unwrap());
+    let made = catalog.bucket(&notes).await.unwrap().created();
+    copying.keep(&notes, &places(&["b2"])).await.unwrap();
+    assert_eq!(copying.copied(&notes, &b2).await, Ok(None));
+    let mut copied = Copied::new(made, Moment::from_millis(NOW + 5), "page".to_owned());
+    copied.objects = 3;
+    copied.bytes = 4;
+    copied.lacking = 1;
+    copying.note((&notes, &b2), &copied).await.unwrap();
+    assert_eq!(copying.copied(&notes, &b2).await, Ok(Some(copied.clone())));
+    let home = "home".parse().unwrap();
+    assert_eq!(copying.copied(&notes, &home).await, Ok(None), "there alone");
+    copying.keep(&notes, &places(&[])).await.unwrap();
+    assert_eq!(
+        copying.copied(&notes, &b2).await,
+        Ok(None),
+        "with the place"
+    );
+
+    copying.keep(&notes, &places(&["b2"])).await.unwrap();
+    copying.note((&notes, &b2), &copied).await.unwrap();
+    catalog.remove(&notes).await.unwrap();
+    catalog.create(&notes, moment(NOW)).await.unwrap();
+    assert_eq!(copying.places(&notes).await, Ok(places(&[])));
+    assert_eq!(copying.copied(&notes, &b2).await, Ok(None));
+    // As a copy that was under way notes it late.
+    copying.note((&notes, &b2), &copied).await.unwrap();
+    catalog.remove(&notes).await.unwrap();
+    catalog.create(&notes, moment(NOW + 1)).await.unwrap();
+    copying.note((&notes, &b2), &copied).await.unwrap();
+    assert_eq!(copying.copied(&notes, &b2).await, Ok(None), "of another");
+}
+
+#[tokio::test]
+async fn a_copy_reads_a_bucket_an_app_owns() {
+    let memory = Memory::default();
+    let theirs = Catalog::new(memory.of_app("mail".parse().unwrap()));
+    theirs.create(&bucket("notes"), moment(NOW)).await.unwrap();
+    let long = vec![5; MOST_INLINE + 1];
+    let _a = put(&theirs, ("notes", "a"), b"short").await;
+    let b = put(&theirs, ("notes", "b"), &long).await;
+    let outside = Catalog::new(memory.clone());
+    let (notes, contents) = (bucket("notes"), Contents::of(&outside));
+    assert_eq!(outside.bucket(&notes).await, Err(Refused::Owned));
+    let all = contents.objects(&notes, None).await.unwrap();
+    let keys: Vec<_> = all.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(keys, ["a", "b"]);
+    let rest = contents.objects(&notes, Some(&key("a"))).await.unwrap();
+    assert_eq!(rest, [(key("b"), b.clone())]);
+    assert_eq!(contents.objects(&notes, Some(&key("b"))).await, Ok(vec![]));
+    assert_eq!(
+        contents.object(&notes, &key("b")).await,
+        Ok(Some(b.clone()))
+    );
+    assert_eq!(contents.object(&notes, &key("c")).await, Ok(None));
+    let name = ChunkName::of(&long);
+    let lies = vec![(None, Body::Chunks(vec![name]))];
+    assert_eq!(contents.bodies(&notes, &b).await, Ok(lies));
+    let at = (&notes, &key("b"));
+    let chunk = contents.chunk(at, name).await.unwrap().unwrap();
+    assert_eq!(chunk.as_bytes(), long);
+    memory.lose(name);
+    assert_eq!(contents.chunk(at, name).await, Ok(None));
+}
+
+#[tokio::test]
+async fn a_shard_tells_how_far_the_copies_are_from_a_few_keys() {
+    let catalog = catalog_with(&["empty", "notes", "notes-2"]).await;
+    let copying = Copying::of(&catalog);
+    let (notes, b2) = (bucket("notes"), "b2".parse::<PlaceName>().unwrap());
+    let made = catalog.bucket(&notes).await.unwrap().created();
+    for named in 0..50 {
+        let to = key(&format!("a{named}"));
+        for bucket in [&notes, &bucket("empty")] {
+            let upload = Upload::of(b"body".to_vec());
+            let put = catalog.put((bucket, &to), upload, When::Always, moment(NOW));
+            let _entry = put.await.unwrap();
+        }
+    }
+    copying
+        .keep(&notes, &places(&["b2", "home"]))
+        .await
+        .unwrap();
+    let copied = Copied::new(made, Moment::from_millis(NOW + 5), "page".to_owned());
+    copying.note((&notes, &b2), &copied).await.unwrap();
+    let other = bucket("notes-2");
+    copying.keep(&other, &places(&["b2"])).await.unwrap();
+
+    let found = catalog.store().scan(b"", b"\xff", 1000).await.unwrap();
+    let mut keys: std::collections::BTreeMap<_, _> = found.into_iter().collect();
+    let asks = std::cell::Cell::new(0);
+    let told = |held: &std::collections::BTreeMap<Vec<u8>, Vec<u8>>| {
+        asks.set(0);
+        standings(|from| {
+            asks.set(asks.get() + 1);
+            assert!(asks.get() < 20, "more than a few keys are read");
+            let first = held.range(from.to_vec()..).next();
+            Ok::<_, ()>(first.map(|(key, value)| (key.clone(), value.clone())))
+        })
+        .unwrap()
+    };
+    let asked = |bucket: &BucketName, place: &str| {
+        let place = place.parse::<PlaceName>().unwrap();
+        (bucket.clone(), place, Standing::Asked)
+    };
+    let of_then = Standing::Copied(copied.through);
+    let all = [
+        asked(&other, "b2"),
+        asked(&notes, "b2"),
+        asked(&notes, "home"),
+        (notes.clone(), b2, of_then),
+    ];
+    assert_eq!(told(&keys), all);
+
+    // What another wrote there is passed over, and ends where the catalog does.
+    for (stray, value) in [
+        ("objects/notes/a", ""),
+        ("objects/notes/c/NOT A PLACE", ""),
+        ("objects/notes/r/home", "no record"),
+        ("objects/notes/z", ""),
+        ("objects/stray", ""),
+        ("objects/NO/c/b2", ""),
+        ("objectz/notes/c/b3", ""),
+    ] {
+        let _before = keys.insert(stray.into(), value.into());
+    }
+    assert_eq!(told(&keys), all);
+    let none = standings(|_| Err::<Option<(Vec<u8>, Vec<u8>)>, _>("unread"));
+    assert_eq!(none, Err("unread"));
 }

@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-bft"
-description = "Byzantine fault tolerant consensus for OleaphDB's shards: a committee that orders commands on an uncertified DAG, as a deterministic state machine"
+description = "Byzantine fault tolerant consensus for Oleaph DB's shards: a committee that orders commands on an uncertified DAG, as a deterministic state machine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,11 +13,16 @@ categories.workspace = true
 [dependencies]
 blake3.workspace = true
 futures-channel.workspace = true
+lz4_flex.workspace = true
+memchr.workspace = true
 oleaph-codec.workspace = true
+oleaph-cow.workspace = true
+oleaph-hands.workspace = true
 oleaph-consensus.workspace = true
 # Callers who sign in with Internet Identity need its canister signatures.
+oleaph-field.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
-oleaph-graph.workspace = true
+oleaph-graph = { workspace = true, features = ["replica"] }
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-wal.workspace = true
@@ -25,6 +30,7 @@ oleaph-web.workspace = true
 parking_lot.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 lara-graph.workspace = true
@@ -32,6 +38,7 @@ oleaph-graph = { workspace = true, features = ["testing"] }
 criterion.workspace = true
 futures-util.workspace = true
 oleaph-itf.workspace = true
+oleaph-wal = { workspace = true, features = ["power-loss"] }
 proptest.workspace = true
 
 [[bench]]

@@ -7,18 +7,20 @@
 //! read, and one more: it comes to an end within as many runs as it makes
 //! reads.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_graph::{Finding, Gathered, GraphRead};
+use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
+use oleaph_graph::{Finding, Gathered, GlobalVertexId, GraphRead, Roster};
 
 use crate::command::script::Holding;
 use crate::command::txn::{KeyRange, ReadSet};
 use crate::error::{Error, Result};
-use crate::group::holds_partition;
+use crate::group::{holds_partition, holds_partitions};
 use crate::lifetime::Lifetime;
-use crate::span::{End, Span, Spans};
+use crate::outcome::Abort;
+use crate::span::{End, Limit, Span, Spans, Window};
 
 /// What a call stopped at: what it reached before it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,12 +29,18 @@ use crate::span::{End, Span, Spans};
     reason = "a call reads a key, a span or the graph; whoever runs it reads each"
 )]
 pub enum Missing {
-    /// The value of a key.
-    Key(Vec<u8>),
-    /// The keys of a span.
-    Span(Span),
-    /// What a read of the graph finds.
-    Graph(GraphRead),
+    /// The values of keys, one at least: all the call could name before it
+    /// went on ([`Holding::beside`]).
+    Keys(Vec<Vec<u8>>),
+    /// The entries that windows ask for, one at least: all the call could name
+    /// before it went on ([`Holding::windows`]).
+    Windows(Vec<Window>),
+    /// What reads of the graph find, one at least: all the call could name
+    /// before it went on ([`Graphing::read_each`](crate::Graphing::read_each)).
+    Graph(Vec<GraphRead>),
+    /// What a roster finds: of some of its partitions at least, the first
+    /// among them.
+    Listed(Roster),
 }
 
 /// A key and the value it holds.
@@ -40,6 +48,39 @@ type Entry = (Vec<u8>, Vec<u8>);
 
 /// The keys of a whole span that hold a value, in order, with it.
 type Entries = Vec<Entry>;
+
+/// Which partitions the vertices a call adds go to for the sake of their
+/// neighbors.
+///
+/// The numbers of a partition are given in turn, so of the calls that add to
+/// one at the same moment one goes on, and the others run again. Next to a
+/// vertex of many neighbors they would meet again and again; so one refused
+/// leaves the partition for one close to it, which stays on its shard nearly
+/// always.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a call ran before and was refused, or it was not"
+)]
+pub enum Settling {
+    /// The one that holds most of them, while there is room.
+    #[default]
+    Beside,
+    /// One drawn among those close to that.
+    Around,
+}
+
+impl Settling {
+    /// Where they go when the call runs again, as `abort` refused it.
+    #[must_use]
+    pub const fn after(self, abort: &Abort) -> Self {
+        if matches!(abort, Abort::Redrawn) {
+            Self::Around
+        } else {
+            self
+        }
+    }
+}
 
 /// What was read for a call: the values of keys, every key of whole spans,
 /// and what reads of the graph found.
@@ -51,9 +92,34 @@ pub struct Scout {
     spans: BTreeMap<Vec<u8>, (End, Entries)>,
     /// Of the graph, before the call changed anything.
     gathered: Gathered,
+    settling: Settling,
 }
 
 impl Scout {
+    /// Nothing read, for a call whose vertices go where `settling` says.
+    #[must_use]
+    pub fn new(settling: Settling) -> Self {
+        Self {
+            settling,
+            ..Self::default()
+        }
+    }
+
+    /// Where the vertices the call adds go.
+    pub(in crate::command) const fn settling(&self) -> Settling {
+        self.settling
+    }
+
+    /// Whether what `key` holds, or that it holds nothing, was read.
+    #[must_use]
+    pub fn has_read(&self, key: &[u8]) -> bool {
+        let before = self
+            .spans
+            .range::<[u8], _>((Bound::Unbounded, Bound::Included(key)))
+            .next_back();
+        self.values.contains_key(key) || before.is_some_and(|(_, (end, _))| end.is_after(key))
+    }
+
     /// Notes that `key` holds `value`, or nothing.
     pub fn read(&mut self, key: Vec<u8>, value: Option<Vec<u8>>) {
         if self.spanning(&key).is_none() {
@@ -61,7 +127,7 @@ impl Scout {
         }
     }
 
-    /// Notes that `entries`, in order, are every key of `span` that holds a
+    /// Notes that `entries`, in any order, are every key of `span` that holds a
     /// value.
     pub fn scanned(&mut self, span: &Span, entries: Entries) {
         let mut from = span.start().to_vec();
@@ -89,6 +155,17 @@ impl Scout {
     /// Notes that `read` of the graph found `finding`.
     pub fn looked(&mut self, read: GraphRead, finding: Finding) {
         self.gathered.note(read, finding);
+    }
+
+    /// Notes that `roster` of the graph found `listed`.
+    pub fn listed(&mut self, roster: Roster, listed: Vec<GlobalVertexId>) {
+        self.gathered.note_listed(roster, listed);
+    }
+
+    /// Whether it knows what `roster` finds.
+    #[must_use]
+    pub fn has_listed(&self, roster: &Roster) -> bool {
+        self.gathered.has_listed(roster)
     }
 
     /// What was read of the graph, which it no longer holds, for the call to
@@ -130,6 +207,77 @@ impl Scout {
         Span::new(start, end)
     }
 
+    /// The keys of `asked` in no span read whole.
+    fn gaps(&self, asked: &Span) -> Spans {
+        let mut gaps = Spans::default();
+        let mut rest = Some(asked.clone());
+        while let Some(gap) = rest.and_then(|rest| self.gap(&rest)) {
+            gaps.insert(&gap);
+            rest = gap.beyond(asked, Order::Ascending);
+        }
+        gaps
+    }
+
+    /// The part of `window`'s span that was read, from its first end on, with
+    /// its entries in key order.
+    fn leading(&self, window: &Window) -> Option<(Span, &[Entry])> {
+        let span = window.span();
+        let (start, (end, entries)) = match window.order() {
+            Order::Ascending => {
+                let upto = (Bound::Unbounded, Bound::Included(span.start()));
+                self.spans.range::<[u8], _>(upto).next_back()?
+            }
+            Order::Descending => {
+                let before = (Bound::Unbounded, span.end().bound());
+                self.spans.range::<[u8], _>(before).next_back()?
+            }
+        };
+        let read = Spans::from(&Span::new(start.clone(), end.clone())?);
+        let lead = read.leading(span, window.order())?;
+        let entries = between(entries, &lead);
+        Some((lead, entries))
+    }
+
+    /// What to read next for `rest`, none of whose first keys were read: all
+    /// it lacks, or what comes first of it when that may be enough.
+    fn lacking(&self, rest: &Window) -> Vec<Window> {
+        let gaps = self.gaps(rest.span());
+        let mut gaps = gaps
+            .iter()
+            .map(|gap| Window::new(gap, rest.order(), rest.limit()));
+        if rest.limit() == Limit::NONE {
+            return gaps.collect();
+        }
+        let first = match rest.order() {
+            Order::Ascending => gaps.next(),
+            Order::Descending => gaps.last(),
+        };
+        first.into_iter().collect()
+    }
+
+    /// The entries `window` asks for, in its order; what to read next, when
+    /// they were not all read.
+    fn through(&self, window: &Window) -> Result<Entries, Vec<Window>> {
+        let Some((lead, held)) = self.leading(window) else {
+            return Err(self.lacking(window));
+        };
+        let mut entries = held.to_vec();
+        if window.order() == Order::Descending {
+            entries.reverse();
+        }
+        if let Some(full) = window.full(&entries) {
+            entries.truncate(full);
+            return Ok(entries);
+        }
+        let limit = entries
+            .iter()
+            .fold(window.limit(), |left, (key, value)| left.after(key, value));
+        lead.beyond(window.span(), window.order())
+            .map_or(Ok(entries), |rest| {
+                Err(self.lacking(&Window::new(rest, window.order(), limit)))
+            })
+    }
+
     /// The entries between `start` and `end`, unless some of them were not
     /// read.
     fn entries(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<&[Entry], Missing> {
@@ -137,8 +285,9 @@ impl Scout {
         let Some(asked) = Span::between(start, end) else {
             return Ok(&[]);
         };
-        if let Some(gap) = self.gap(&asked) {
-            return Err(Missing::Span(gap));
+        let gaps = self.gaps(&asked);
+        if !gaps.is_empty() {
+            return Err(Missing::Windows(gaps.iter().map(Window::from).collect()));
         }
         let held = self.spanning(asked.start());
         Ok(held.map_or(&[], |(_, entries)| between(entries, &asked)))
@@ -159,11 +308,19 @@ impl Scout {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
             spans,
-            gathered: self.gathered.within(|vgp| holds_partition(held, vgp)),
+            gathered: self.gathered.within(|vgps| holds_partitions(held, &vgps)),
+            settling: self.settling,
         }
     }
 
-    /// Whether everything it read lies in `held`.
+    /// Whether each roster it read lies in one of the shards that hold
+    /// `held`: none could vouch for one that runs on into the next.
+    pub(crate) fn lists_in_one(&self, held: &[&Spans]) -> bool {
+        let mut listed = self.gathered.listed();
+        listed.all(|of| held.iter().any(|keys| holds_partitions(keys, &of)))
+    }
+
+    /// Whether everything but rosters that it read lies in `held`.
     pub(crate) fn lies_in(&self, held: &Spans) -> bool {
         let whole = |read: &Span| held.holds(Bound::Included(read.start()), read.end().bound());
         self.values.keys().all(|key| held.contains(key))
@@ -197,7 +354,7 @@ impl Scout {
         ReadSet::new(self.values.keys().cloned().collect(), ranges.collect())
     }
 
-    /// Appends `count u32 | (key | 0, or 1 | value)* | count u32 | (span |
+    /// Appends `settling u8 (0 beside | 1 around) | count u32 | (key | 0, or 1 | value)* | count u32 | (span |
     /// count u32 | (key | value)*)* | gathered`, the keys in order, each key
     /// and value length prefixed, each span as [`Span::encode`] writes it and
     /// what was read of the graph as [`Gathered::encode`] does.
@@ -206,6 +363,10 @@ impl Scout {
     ///
     /// When it is too large to encode.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        out.push(match self.settling {
+            Settling::Beside => BESIDE,
+            Settling::Around => AROUND,
+        });
         put_len(out, self.values.len())?;
         for (key, value) in &self.values {
             put_bytes(out, key).map_err(Error::too_large)?;
@@ -237,7 +398,11 @@ impl Scout {
     ///
     /// When it is anything else.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut scout = Self::default();
+        let mut scout = Self::new(match reader.read::<u8>()? {
+            BESIDE => Settling::Beside,
+            AROUND => Settling::Around,
+            other => return Err(DecodeError::Tag(other)),
+        });
         for _ in 0..reader.read::<u32>()? {
             let key = reader.bytes()?.to_vec();
             let value = match reader.read::<u8>()? {
@@ -275,6 +440,10 @@ impl Scout {
     }
 }
 
+/// The tag of [`Settling::Beside`].
+const BESIDE: u8 = 0;
+/// The tag of [`Settling::Around`].
+const AROUND: u8 = 1;
 /// The tag of a key that held nothing.
 const NOTHING: u8 = 0;
 /// The tag of a key that held a value.
@@ -336,9 +505,52 @@ impl Holding for Scout {
             let entry = found.ok().and_then(|at| entries.get(at));
             entry.map(|(_, value)| value)
         } else {
-            return Err(Missing::Key(key.to_vec()));
+            return Err(Missing::Keys(vec![key.to_vec()]));
         };
         Ok(value.map(|value| (value.clone(), Lifetime::Lasting)))
+    }
+
+    /// Goes on past a key it lacks, to name the others too.
+    fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<(Vec<u8>, Lifetime)>>, Missing> {
+        let mut found = Vec::with_capacity(keys.len());
+        let mut lacks = Vec::new();
+        for key in keys {
+            match self.held(key) {
+                Ok(held) => found.push(held),
+                Err(_missing) if lacks.contains(key) => {}
+                Err(_missing) => lacks.push(key.clone()),
+            }
+        }
+        if lacks.is_empty() {
+            Ok(found)
+        } else {
+            Err(Missing::Keys(lacks))
+        }
+    }
+
+    /// Goes on past a window it lacks, likewise.
+    fn windows(
+        &mut self,
+        windows: &[Window],
+        most: usize,
+    ) -> Result<Option<Vec<Entries>>, Missing> {
+        let mut found = Vec::with_capacity(windows.len());
+        let mut lacks = Vec::new();
+        for window in windows {
+            match self.through(window) {
+                Ok(entries) => found.push(entries),
+                Err(rest) => {
+                    let new = rest.into_iter().filter(|rest| !lacks.contains(rest));
+                    let new: Vec<_> = new.collect();
+                    lacks.extend(new);
+                }
+            }
+        }
+        if !lacks.is_empty() {
+            return Err(Missing::Windows(lacks));
+        }
+        let count = found.iter().map(Vec::len).fold(0, usize::saturating_add);
+        Ok((count <= most).then_some(found))
     }
 
     fn keys_between(
@@ -367,17 +579,35 @@ impl Holding for Scout {
     }
 }
 
+/// Whether `held`, the entries of a span in order, are those `said` holds:
+/// looks no further than the first that is not.
+pub(crate) fn holds_just<'state, E>(
+    held: impl Iterator<Item = Result<(Cow<'state, [u8]>, Cow<'state, [u8]>), E>>,
+    said: &[(Vec<u8>, Vec<u8>)],
+) -> Result<bool, E> {
+    let mut said = said.iter();
+    for entry in held {
+        let (key, value) = entry?;
+        let alike = said.next().is_some_and(|(k, v)| *k == *key && *v == *value);
+        if !alike {
+            return Ok(false);
+        }
+    }
+    Ok(said.next().is_none())
+}
+
 #[cfg(test)]
 mod tests {
     use std::ops::Bound::{Excluded, Included, Unbounded};
 
-    use oleaph_codec::{DecodeError, Reader};
+    use oleaph_codec::{DecodeError, Order, Reader};
     use proptest::prelude::*;
 
-    use super::{Missing, Scout};
+    use super::{BESIDE, Missing, Scout, Settling};
     use crate::command::script::Holding as _;
     use crate::lifetime::Lifetime;
-    use crate::span::{End, Span, Spans};
+    use crate::outcome::Abort;
+    use crate::span::{End, Limit, Span, Spans, Window};
 
     fn span(start: &str, end: Option<&str>) -> Span {
         let end = end.map_or(End::Unbounded, |end| End::Before(end.into()));
@@ -388,6 +618,10 @@ mod tests {
         let mut held = Spans::default();
         spans.into_iter().for_each(|span| held.insert(&span));
         held
+    }
+
+    fn lacks(spans: impl IntoIterator<Item = Span>) -> Missing {
+        Missing::Windows(spans.into_iter().map(Window::from).collect())
     }
 
     fn entries(keys: &[&str]) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -404,9 +638,25 @@ mod tests {
     }
 
     #[test]
+    fn it_tells_which_keys_it_read() {
+        let mut scout = Scout::default();
+        scout.read(b"a".to_vec(), None);
+        scout.scanned(&span("c", Some("e")), entries(&["d"]));
+        for (key, was_read) in [
+            ("a", true),
+            ("b", false),
+            ("c", true),
+            ("cc", true),
+            ("e", false),
+        ] {
+            assert_eq!(scout.has_read(key.as_bytes()), was_read, "{key}");
+        }
+    }
+
+    #[test]
     fn a_key_not_read_stops_the_call_and_one_read_answers() {
         let mut scout = Scout::default();
-        assert_eq!(scout.held(b"k"), Err(Missing::Key(b"k".to_vec())));
+        assert_eq!(scout.held(b"k"), Err(Missing::Keys(vec![b"k".to_vec()])));
         scout.read(b"k".to_vec(), Some(b"v".to_vec()));
         scout.read(b"none".to_vec(), None);
         assert_eq!(
@@ -421,7 +671,7 @@ mod tests {
         let mut scout = Scout::default();
         assert_eq!(
             scout.keys_between(Included(b"b"), Excluded(b"d")),
-            Err(Missing::Span(span("b", Some("d"))))
+            Err(lacks([span("b", Some("d"))]))
         );
         scout.scanned(&span("b", Some("e")), entries(&["b", "c"]));
         scout.read(b"d".to_vec(), None);
@@ -448,20 +698,20 @@ mod tests {
         assert_eq!(scout.nth_between(whole.0, whole.1, 2), Ok(None));
         assert_eq!(
             scout.keys_between(Included(b"b"), Included(b"e")),
-            Err(Missing::Span(span("e", Some("e\x00")))),
+            Err(lacks([span("e", Some("e\x00"))])),
             "one key past it"
         );
         assert_eq!(
             scout.keys_between(Included(b"a"), Excluded(b"c")),
-            Err(Missing::Span(span("a", Some("b")))),
+            Err(lacks([span("a", Some("b"))])),
             "from before it"
         );
         assert_eq!(
             scout.keys_between(Included(b"c"), Unbounded),
-            Err(Missing::Span(span("e", None))),
+            Err(lacks([span("e", None)])),
             "to no end"
         );
-        assert_eq!(scout.held(b"e"), Err(Missing::Key(b"e".to_vec())));
+        assert_eq!(scout.held(b"e"), Err(Missing::Keys(vec![b"e".to_vec()])));
         assert_eq!(
             scout.keys_between(Included(b"d"), Excluded(b"c")),
             Ok(Vec::new()),
@@ -553,13 +803,13 @@ mod tests {
 
     #[test]
     fn what_was_read_of_the_graph_goes_with_its_partitions() {
-        use oleaph_graph::{Found, GlobalVertexId, GraphRead, Vgp};
+        use oleaph_graph::{Found, GlobalVertexId, GraphRead, Roster, Vgp};
         let looking = |vgp| {
             let vertex = GlobalVertexId::new(Vgp::new(vgp), 1.into());
             GraphRead::Labels(vertex)
         };
         let scouting = |vgps: &[u16]| {
-            let mut scout = Scout::default();
+            let mut scout = Scout::new(Settling::Around);
             for vgp in vgps {
                 scout.looked(looking(*vgp), Ok(Found::Labels(Vec::new())));
             }
@@ -573,9 +823,109 @@ mod tests {
         assert_eq!(both.within(&right), scouting(&[9000]));
         assert!(!both.lies_in(&left) && !both.lies_in(&right));
         assert!(scouting(&[1]).lies_in(&left));
+        let listing = |pages: &[(u16, u16)]| {
+            let mut scout = Scout::default();
+            for (first, last) in pages {
+                let page = Roster::new(None, Vgp::new(*first)..=Vgp::new(*last), 9);
+                scout.listed(page, Vec::new());
+            }
+            scout
+        };
+        let apart = listing(&[(0, 8191), (8192, 9000)]);
+        assert_eq!(apart.within(&left), listing(&[(0, 8191)]));
+        assert_eq!(apart.within(&right), listing(&[(8192, 9000)]));
+        let page = |first, last| Roster::new(None, Vgp::new(first)..=Vgp::new(last), 9);
+        assert!(apart.has_listed(&page(0, 8191)));
+        assert!(!apart.has_listed(&page(9001, 9001)), "none listed that");
+        let shards = [&left, &right];
+        assert!(apart.lists_in_one(&shards));
+        assert!(!apart.lists_in_one(&[&left]), "one of neither");
+        assert!(!listing(&[(0, 9000)]).lists_in_one(&shards));
         let mut out = Vec::new();
         both.encode(&mut out).unwrap();
         assert_eq!(decoded(&out), Ok(both));
+    }
+
+    #[test]
+    fn keys_beside_the_graph_that_were_not_read_are_all_named() {
+        let mut scout = Scout::default();
+        scout.read(b"b".to_vec(), Some(b"1".to_vec()));
+        let keys =
+            |keys: &[&str]| -> Vec<Vec<u8>> { keys.iter().map(|key| (*key).into()).collect() };
+        let lacks = scout.beside(&keys(&["c", "b", "a", "c"]));
+        assert_eq!(lacks, Err(Missing::Keys(keys(&["c", "a"]))), "each once");
+        scout.read(b"a".to_vec(), None);
+        let found = scout.beside(&keys(&["a", "b"]));
+        let one = (b"1".to_vec(), Lifetime::Lasting);
+        assert_eq!(found, Ok(vec![None, Some(one)]));
+    }
+
+    #[test]
+    fn spans_beside_the_graph_that_were_not_read_are_all_named() {
+        let mut scout = Scout::default();
+        scout.scanned(&span("c", Some("e")), entries(&["c", "d"]));
+        scout.scanned(&span("g", Some("h")), entries(&["g"]));
+        let spans = [span("b", Some("i")), span("k", Some("l"))];
+        let asked = spans.each_ref().map(|span| Window::from(span.clone()));
+        let gaps = [("b", "c"), ("e", "g"), ("h", "i"), ("k", "l")];
+        let gaps = gaps.map(|(from, to)| span(from, Some(to)));
+        assert_eq!(
+            scout.windows(&asked, 0),
+            Err(lacks(gaps.clone())),
+            "whatever is held in between"
+        );
+        for gap in &gaps {
+            scout.scanned(gap, entries(&[]));
+        }
+        scout.scanned(&spans[1], entries(&["k"]));
+        let found = vec![entries(&["c", "d", "g"]), entries(&["k"])];
+        assert_eq!(scout.windows(&asked, 4), Ok(Some(found)));
+        assert_eq!(scout.windows(&asked, 3), Ok(None), "one too many");
+    }
+
+    #[test]
+    fn a_window_asks_only_for_what_comes_next_of_it() {
+        let asked = |order, most| Window::new(span("b", Some("i")), order, Limit::entries(most));
+        let next = |from: &str, to: &str, order, most| {
+            let limit = Limit::entries(most);
+            Err(Missing::Windows(vec![Window::new(
+                span(from, Some(to)),
+                order,
+                limit,
+            )]))
+        };
+        let read = |scout: &mut Scout, order, most| {
+            let window = asked(order, most);
+            scout.windows(&[window.clone(), window], 9)
+        };
+        let twice = |keys: &[&str]| Ok(Some(vec![entries(keys); 2]));
+        let (up, down) = (Order::Ascending, Order::Descending);
+        let mut scout = Scout::default();
+        assert_eq!(read(&mut scout, up, 2), next("b", "i", up, 2));
+        scout.scanned(&span("a", Some("d")), entries(&["a", "c"]));
+        scout.scanned(&span("e", Some("f")), entries(&["e"]));
+        scout.scanned(&span("g", Some("z")), entries(&["g", "h", "i"]));
+        assert_eq!(read(&mut scout, up, 1), twice(&["c"]));
+        assert_eq!(read(&mut scout, down, 1), twice(&["h"]));
+        assert_eq!(read(&mut scout, down, 2), twice(&["h", "g"]));
+        assert_eq!(read(&mut scout, up, 3), next("d", "e", up, 2));
+        assert_eq!(read(&mut scout, down, 3), next("f", "g", down, 1));
+        scout.scanned(&span("d", Some("e")), entries(&["d"]));
+        scout.scanned(&span("f", Some("g")), entries(&[]));
+        assert_eq!(read(&mut scout, down, 4), twice(&["h", "g", "e", "d"]));
+        assert_eq!(read(&mut scout, up, 9), Ok(None), "ten between them");
+        scout.scanned(&span("m", None), entries(&[]));
+        let last = Window::new(span("k", None), down, Limit::entries(1));
+        assert_eq!(scout.windows(&[last], 9), Ok(Some(vec![entries(&[])])));
+    }
+
+    #[test]
+    fn a_call_another_came_before_settles_around() {
+        let first = Settling::default();
+        assert_eq!(first.after(&Abort::Reinstalled), Settling::Beside);
+        let again = first.after(&Abort::Redrawn);
+        assert_eq!(again, Settling::Around);
+        assert_eq!(again.after(&Abort::Reinstalled), again, "from then on");
     }
 
     #[test]
@@ -595,7 +945,11 @@ mod tests {
             }
             out
         };
+        // No keys or spans, or nothing of the graph.
         let none = || count(0);
+        let ungraphed = || [none(), none()].concat();
+        assert_eq!(decoded(&[2]), Err(DecodeError::Tag(2)), "nowhere");
+        let decoded = |past: &[u8]| decoded(&[&[BESIDE], past].concat());
         let twice = [count(2), key("a"), vec![0], key("a"), vec![0], none()];
         assert_eq!(decoded(&twice.concat()), Err(DecodeError::Invalid));
         let tagged = [count(1), key("a"), vec![2], none()];
@@ -615,17 +969,18 @@ mod tests {
             vec![0],
             count(1),
             spanned("a", "c", &[]),
-            none(),
+            ungraphed(),
         ];
         assert!(decoded(&beside.concat()).is_ok());
-        let one =
-            |held: &[&str]| decoded(&[none(), count(1), spanned("a", "c", held), none()].concat());
+        let one = |held: &[&str]| {
+            decoded(&[none(), count(1), spanned("a", "c", held), ungraphed()].concat())
+        };
         assert!(one(&["a", "b"]).is_ok());
         assert_eq!(one(&["b", "b"]), Err(DecodeError::Invalid), "twice");
         assert_eq!(one(&["c"]), Err(DecodeError::Invalid), "outside");
         let two = |start: &str| {
             let spans = [spanned("a", "c", &[]), spanned(start, "f", &[])].concat();
-            decoded(&[none(), count(2), spans, none()].concat())
+            decoded(&[none(), count(2), spans, ungraphed()].concat())
         };
         assert!(two("d").is_ok());
         assert_eq!(two("c"), Err(DecodeError::Invalid), "they touch");
@@ -651,16 +1006,21 @@ mod tests {
             for (start, end) in &reads {
                 if let Some(end) = end {
                     let (from, to) = (Included(start.as_slice()), Excluded(end.as_slice()));
-                    while let Err(Missing::Span(asked)) = scout.keys_between(from, to) {
-                        let within = held.iter().filter(|(key, _)| asked.contains(key));
-                        let entries = within.map(|(key, value)| (key.clone(), value.clone()));
-                        scout.scanned(&asked, entries.collect());
+                    if let Err(Missing::Windows(lacks)) = scout.keys_between(from, to) {
+                        for asked in lacks {
+                            let asked = asked.span();
+                            let within = held.iter().filter(|(key, _)| asked.contains(key));
+                            let entries = within.map(|(key, value)| (key.clone(), value.clone()));
+                            scout.scanned(asked, entries.collect());
+                        }
                     }
                     prop_assert_eq!(scout.keys_between(from, to).unwrap(), truth.keys_between(from, to).unwrap());
                 } else {
-                    if let Err(Missing::Key(asked)) = scout.held(start) {
-                        let value = held.get(&asked).cloned();
-                        scout.read(asked, value);
+                    if let Err(Missing::Keys(asked)) = scout.held(start) {
+                        for key in asked {
+                            let value = held.get(&key).cloned();
+                            scout.read(key, value);
+                        }
                     }
                     prop_assert_eq!(scout.held(start).unwrap(), truth.held(start).unwrap());
                 }

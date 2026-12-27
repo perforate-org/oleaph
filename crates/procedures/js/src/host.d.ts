@@ -12,6 +12,11 @@ declare module "oleaph:db/keys@0.1.0" {
     end: Uint8Array | undefined,
     limit: number,
   ): Array<[Uint8Array, Uint8Array]>;
+  export function entriesBack(
+    start: Uint8Array,
+    end: Uint8Array | undefined,
+    limit: number,
+  ): Array<[Uint8Array, Uint8Array]>;
 }
 
 declare module "oleaph:db/shared@0.1.0" {
@@ -24,11 +29,64 @@ declare module "oleaph:db/shared@0.1.0" {
     end: Uint8Array | undefined,
     limit: number,
   ): Array<[Uint8Array, Uint8Array]>;
+  export function entriesBack(
+    start: Uint8Array,
+    end: Uint8Array | undefined,
+    limit: number,
+  ): Array<[Uint8Array, Uint8Array]>;
 }
 
 declare module "oleaph:db/channels@0.1.0" {
   export type Message = { tag: "text"; val: string } | { tag: "binary"; val: Uint8Array };
   export function publish(channel: string, message: Message): void;
+}
+
+declare module "oleaph:db/objects@0.1.0" {
+  export type Fault =
+    | "undeclared"
+    | "read-only"
+    | "misnamed"
+    | "no-such-bucket"
+    | "bucket-exists"
+    | "owned"
+    | "no-such-key"
+    | "exists"
+    | "too-large"
+    | "metadata-too-large"
+    | "corrupt"
+    | "unvouchable";
+  export type When = "always" | "absent";
+  export type Access = "read" | "write";
+  export type Holder = { tag: "bearer" } | { tag: "principal"; val: Uint8Array };
+  export interface Object {
+    size: bigint;
+    contentType: string;
+    etag: string;
+    metadata: Array<[string, string]>;
+    created: bigint;
+  }
+  export interface Upload {
+    body: Uint8Array;
+    contentType: string;
+    metadata: Array<[string, string]>;
+  }
+  export interface Voucher {
+    prefix: string;
+    access: Access;
+    until: bigint;
+    holder: Holder;
+  }
+  export function create(bucket: string): void;
+  export function head(bucket: string, key: string): Object;
+  export function read(bucket: string, key: string): Uint8Array;
+  export function put(bucket: string, key: string, upload: Upload, when: When): Object;
+  function remove(bucket: string, key: string): void;
+  export { remove as delete };
+  export function list(bucket: string, prefix: string, after: string, limit: number): Array<[string, Object]>;
+  export function vouch(bucket: string, id: Uint8Array, voucher: Voucher): void;
+  export function revoke(bucket: string, id: Uint8Array): void;
+  export function open(bucket: string, key: string, until: bigint): void;
+  export function close(bucket: string, key: string): void;
 }
 
 declare module "oleaph:db/clock@0.1.0" {
@@ -41,6 +99,25 @@ declare module "oleaph:db/caller@0.1.0" {
     | { tag: "principal"; val: Uint8Array }
     | { tag: "shard" };
   export function get(): Caller;
+}
+
+declare module "oleaph:db/gql@0.1.0" {
+  export type Code =
+    | "invalid-argument"
+    | "already-exists"
+    | "node-not-found"
+    | "type-mismatch"
+    | "constraint-violation"
+    | "limit-exceeded"
+    | "query-failed"
+    | "rejected"
+    | "internal";
+  export interface Failure {
+    code: Code;
+    message: string;
+  }
+  export type Eyes = "app" | "caller";
+  export function query(asked: Uint8Array, eyes: Eyes): Uint8Array;
 }
 
 declare module "oleaph:db/outcalls@0.1.0" {

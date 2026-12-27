@@ -1,0 +1,1147 @@
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::args::archival::{Archival, Place};
+use crate::args::installation::Installation;
+use crate::args::platform::Platform;
+use crate::args::seating::Seating;
+use oleaph_bft::Credits;
+use oleaph_crypto::{KeyPurpose, NodeSecret};
+use oleaph_meta::NamespaceName;
+use oleaph_raft::{NodeId, Waiting};
+
+use std::num::NonZeroU64;
+
+use oleaph_raft::Rate;
+use oleaph_shard::{Ceiling, Reading, ShardId, ShardState};
+
+use oleaph_storage::{Command, Keeping, Sure as _, Version, WriteBatch};
+use oleaph_storage::{End, Span};
+
+use super::{
+    Ceilings, Gateway, Heat, Invocation, Lodges, Numbered, Op, Redis, S3, Start, UsageError, key,
+    parse, span,
+};
+
+fn ceiling(bytes: u64) -> Ceiling {
+    Ceiling::new(NonZeroU64::new(bytes).unwrap())
+}
+
+fn args(line: &str) -> Vec<String> {
+    line.split_whitespace().map(str::to_owned).collect()
+}
+
+#[test]
+fn a_shard_is_busy_enough_to_split_by_writes_or_by_reads() {
+    let heat = Heat::new(NonZeroU64::new(32).unwrap(), NonZeroU64::new(1000).unwrap());
+    assert!(heat.reached(Rate::new(0, 32, 0)), "writes");
+    assert!(!heat.reached(Rate::new(999, 31, 0)), "not busy enough");
+    assert!(heat.reached(Rate::new(1000, 0, 0)), "reads");
+    assert_eq!(
+        Heat::default(),
+        Heat::new(
+            NonZeroU64::new(5000).unwrap(),
+            NonZeroU64::new(20_000).unwrap()
+        )
+    );
+}
+
+#[test]
+fn spans_run_from_a_start_to_an_end_or_the_last_key() {
+    assert_eq!(
+        span("a..m"),
+        Span::new("a", End::Before(b"m".to_vec())),
+        "bounded"
+    );
+    assert_eq!(
+        span("..m"),
+        Span::new("", End::Before(b"m".to_vec())),
+        "from the first"
+    );
+    assert_eq!(span("a.."), Span::new("a", End::Unbounded), "to the last");
+    assert_eq!(span("m..a"), None, "empty");
+    assert_eq!(span("a"), None, "no dots");
+}
+
+#[test]
+fn keys_read_back_as_they_print() {
+    let public = NodeSecret::from_seed([3; 32]).public_key(KeyPurpose::Transport);
+    assert_eq!(key(&public.to_string()), Some(public.clone()), "roundtrip");
+    let text = public.to_string();
+    let short: String = text.chars().take(62).collect();
+    assert_eq!(key(&short), None, "short");
+    assert_eq!(key(&format!("{text}0")), None, "long");
+    assert_eq!(key(&format!("{short}zz")), None, "not hex");
+    assert_eq!(
+        key(&format!("02{}", "0".repeat(62))),
+        None,
+        "not a curve point"
+    );
+}
+
+#[test]
+fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
+    let Ok(Invocation::Run(settings)) = parse(args(
+        "run --id 4 --dir d --listen [::1]:1 --redis-cluster 127.0.0.1:7000",
+    )) else {
+        panic!("parses");
+    };
+    let redis = settings.redis().unwrap();
+    assert_eq!(redis, &Redis::Cluster("127.0.0.1:7000".parse().unwrap()));
+    assert_eq!(redis.addr().port(), 7000);
+    assert!(matches!(
+        parse(args("run --id 4 --dir d --listen [::1]:1 --redis-cluster")),
+        Err(UsageError::Missing("--redis-cluster"))
+    ));
+}
+
+#[test]
+fn a_node_answers_s3_requests_with_the_keys_of_a_file() {
+    let Ok(Invocation::Run(settings)) = parse(args(
+        "run --id 4 --dir d --listen [::1]:1 --s3 127.0.0.1:9000 --s3-keys keys",
+    )) else {
+        panic!("parses");
+    };
+    let s3 = settings.s3();
+    assert_eq!(s3.map(S3::addr), Some("127.0.0.1:9000".parse().unwrap()));
+    assert_eq!(s3.map(S3::keys), Some(Path::new("keys")));
+    let Ok(Invocation::Run(without)) = parse(args("run --id 4 --dir d --listen [::1]:1")) else {
+        panic!("parses");
+    };
+    assert_eq!(without.s3(), None, "none unless asked");
+    assert_eq!(
+        parse(args(
+            "run --id 4 --dir d --listen [::1]:1 --s3 127.0.0.1:9000"
+        )),
+        Err(UsageError::Without("--s3", "--s3-keys"))
+    );
+    assert_eq!(
+        parse(args("run --id 4 --dir d --listen [::1]:1 --s3-keys keys")),
+        Err(UsageError::Without("--s3-keys", "--s3"))
+    );
+}
+
+#[test]
+fn a_node_embeds_with_the_model_its_digest_names() {
+    let digest = "cc27f9e8d85cdf83bc01aa443c348ab1d15278e8e0a2d1b2e765dc9f027844c5";
+    let Ok(Invocation::Run(settings)) = parse(args(&format!(
+        "run --id 4 --dir d --listen [::1]:1 --embedder {digest}=models/tiny.glevemb1"
+    ))) else {
+        panic!("parses");
+    };
+    let model = settings.embedder().unwrap();
+    assert_eq!(model.path(), Path::new("models/tiny.glevemb1"));
+    assert_eq!(model.digest().to_string(), digest);
+    let Ok(Invocation::Run(without)) = parse(args("run --id 4 --dir d --listen [::1]:1")) else {
+        panic!("parses");
+    };
+    assert_eq!(without.embedder(), None, "none unless asked");
+    for wrong in ["models/tiny.glevemb1", "abc=models/tiny.glevemb1"] {
+        assert!(matches!(
+            parse(args(&format!(
+                "run --id 4 --dir d --listen [::1]:1 --embedder {wrong}"
+            ))),
+            Err(UsageError::Value { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_node_reranks_with_the_model_its_digest_names() {
+    let digest = "cc27f9e8d85cdf83bc01aa443c348ab1d15278e8e0a2d1b2e765dc9f027844c5";
+    let run = "run --id 4 --dir d --listen [::1]:1";
+    let Ok(Invocation::Run(settings)) = parse(args(&format!(
+        "{run} --reranker {digest}=models/rank.glevemb1"
+    ))) else {
+        panic!("parses");
+    };
+    let model = oleaph_infer::ModelFile::new("models/rank.glevemb1", digest.parse().unwrap());
+    assert_eq!(settings.reranker(), Some(&model));
+    assert_eq!(settings.embedder(), None, "another model");
+    let Ok(Invocation::Run(without)) = parse(args(run)) else {
+        panic!("parses");
+    };
+    assert_eq!(without.reranker(), None, "none unless asked");
+}
+
+#[test]
+fn a_node_keeps_pieces_when_it_offers_room() {
+    let run = "run --id 4 --dir d --listen [::1]:1";
+    let keeper = |rest: &str| match parse(args(&format!("{run} {rest}"))) {
+        Ok(Invocation::Run(settings)) => Ok(settings.keeper().map(|keeper| {
+            let place = keeper.place().map(ToString::to_string);
+            (keeper.node().get(), keeper.room().gib(), place)
+        })),
+        Ok(_) => panic!("runs"),
+        Err(error) => Err(error),
+    };
+    assert_eq!(keeper(""), Ok(None), "none unless asked");
+    assert_eq!(keeper("--room 500"), Ok(Some((4, 500, None))));
+    let placed = Some((4, 500, Some("tokyo/tokyo-1".to_owned())));
+    assert_eq!(keeper("--place tokyo/tokyo-1 --room 500"), Ok(placed));
+    let nowhere = Err(UsageError::Without("--place", "--room"));
+    assert_eq!(keeper("--place tokyo/tokyo-1"), nowhere);
+    assert!(matches!(keeper("--room 0"), Err(UsageError::Value { .. })));
+    assert!(matches!(
+        keeper("--room 5 --place tokyo"),
+        Err(UsageError::Value { .. })
+    ));
+}
+
+#[test]
+fn a_node_judges_with_the_model_its_digest_names() {
+    let digest = "cc27f9e8d85cdf83bc01aa443c348ab1d15278e8e0a2d1b2e765dc9f027844c5";
+    let model = || oleaph_infer::ModelFile::new("models/clef.gguf", digest.parse().unwrap());
+    let run = "run --id 4 --dir d --listen [::1]:1";
+    let Ok(Invocation::Run(settings)) =
+        parse(args(&format!("{run} --judge {digest}=models/clef.gguf")))
+    else {
+        panic!("parses");
+    };
+    assert_eq!(
+        settings.judge(),
+        Some(&oleaph_judge::Launch::new("llama-server", model())),
+        "llama.cpp's server unless named"
+    );
+    let Ok(Invocation::Run(named)) = parse(args(&format!(
+        "{run} --judge-server /opt/llama/server --judge {digest}=models/clef.gguf"
+    ))) else {
+        panic!("parses");
+    };
+    assert_eq!(
+        named.judge(),
+        Some(&oleaph_judge::Launch::new("/opt/llama/server", model()))
+    );
+    let Ok(Invocation::Run(without)) = parse(args(run)) else {
+        panic!("parses");
+    };
+    assert_eq!(without.judge(), None, "none unless asked");
+    assert_eq!(
+        parse(args(&format!("{run} --judge-server llama-server"))),
+        Err(UsageError::Without("--judge-server", "--judge")),
+        "a server for no model"
+    );
+    assert!(matches!(
+        parse(args(&format!("{run} --judge models/clef.gguf"))),
+        Err(UsageError::Value { .. })
+    ));
+}
+
+#[test]
+fn a_node_serves_namespaces_as_numbered_databases() {
+    let whole = "run --id 4 --dir d --listen [::1]:1 --redis-db 3=cache --redis 127.0.0.1:7000 --redis-db 1=games";
+    let Ok(Invocation::Run(settings)) = parse(args(whole)) else {
+        panic!("parses");
+    };
+    let Some(Redis::Alone(at, numbered)) = settings.redis() else {
+        panic!("alone");
+    };
+    assert_eq!(at.port(), 7000);
+    let numbered: Vec<_> = numbered
+        .iter()
+        .map(|(number, name)| (number.get(), name.as_str()))
+        .collect();
+    assert_eq!(numbered, [(1, "games"), (3, "cache")]);
+    let refused = [
+        ("--redis 127.0.0.1:1 --redis-db 0=cache", "0=cache"),
+        ("--redis 127.0.0.1:1 --redis-db cache", "cache"),
+        ("--redis 127.0.0.1:1 --redis-db 1=a --redis-db 1=b", "1=b"),
+    ];
+    for (options, value) in refused {
+        let line = format!("run --id 4 --dir d --listen [::1]:1 {options}");
+        assert!(
+            matches!(
+                parse(args(&line)),
+                Err(UsageError::Value { option: "--redis-db", value: given }) if given == value
+            ),
+            "{options}"
+        );
+    }
+    for options in [
+        "--redis-db 1=a",
+        "--redis-cluster 127.0.0.1:1 --redis-db 1=a",
+    ] {
+        let line = format!("run --id 4 --dir d --listen [::1]:1 {options}");
+        assert!(
+            matches!(
+                parse(args(&line)),
+                Err(UsageError::Without("--redis-db", "--redis"))
+            ),
+            "{options}"
+        );
+    }
+}
+
+#[test]
+fn a_run_line_parses() {
+    let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
+    let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
+    let line = format!(
+        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --awake 100 --found"
+    );
+    let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
+        panic!("parses");
+    };
+    assert_eq!(settings.id(), NodeId::new(1), "id");
+    assert_eq!(settings.dir().to_str(), Some("n1"), "dir");
+    assert_eq!(settings.listen().port(), 7001, "listen");
+    assert_eq!(settings.start(), &Start::Found, "found");
+    let [(id, peer)] = settings.peers() else {
+        panic!("one peer");
+    };
+    assert_eq!(*id, NodeId::new(2), "peer id");
+    assert_eq!(peer.addr().port(), 7002, "peer addr");
+    assert_eq!(peer.key(), &peer_key, "peer key");
+    assert_eq!(settings.clients(), [client_key], "client");
+    assert_eq!(settings.guests().map(NonZeroU32::get), Some(100), "guests");
+    assert_eq!(
+        settings.charters(),
+        [PathBuf::from("s40"), PathBuf::from("s41")],
+        "charters"
+    );
+    assert_eq!(settings.trusted(), [PathBuf::from("s50")], "trusted");
+    let heat = Heat::new(NonZeroU64::new(10).unwrap(), NonZeroU64::new(20).unwrap());
+    assert_eq!(
+        settings.ceilings(),
+        Ceilings::new(ceiling(4096), ceiling(8192)).heated(heat),
+        "ceilings"
+    );
+    assert_eq!(settings.ceilings().heat(), heat, "how busy");
+    assert_eq!(
+        settings.metrics().map(|addr| addr.port()),
+        Some(9100),
+        "metrics"
+    );
+    assert_eq!(
+        settings.redis(),
+        Some(&Redis::Alone(
+            "127.0.0.1:6379".parse().unwrap(),
+            Numbered::default()
+        )),
+        "redis"
+    );
+    assert_eq!(
+        settings.waiting(),
+        Waiting::Awake(Duration::from_micros(100)),
+        "awake"
+    );
+    let Ok(Invocation::Run(waiting)) = parse(args("run --id 4 --dir d --listen [::1]:1")) else {
+        panic!("parses");
+    };
+    assert_eq!(waiting.start(), &Start::Wait, "waits by default");
+    assert_eq!(waiting.waiting(), Waiting::Asleep, "sleeps by default");
+    let Ok(Invocation::Run(restoring)) =
+        parse(args("run --id 4 --dir d --listen [::1]:1 --restore b"))
+    else {
+        panic!("parses");
+    };
+    assert_eq!(
+        restoring.start(),
+        &Start::Restore("b".into()),
+        "restores a backup"
+    );
+    let rewind = "run --id 4 --dir d --listen [::1]:1 --at 1970-01-01T00:00Z --restore b --archive c --archive-days 30";
+    let Ok(Invocation::Run(rewinding)) = parse(args(rewind)) else {
+        panic!("parses");
+    };
+    let epoch = "1970-01-01T00:00Z".parse().unwrap();
+    assert_eq!(
+        rewinding.start(),
+        &Start::Rewind(Place::Directory("b".into()), epoch)
+    );
+    let archive = rewinding.archive().unwrap();
+    assert_eq!(archive.place(), &Place::Directory("c".into()));
+    assert_eq!(archive.kept(), Duration::from_hours(30 * 24));
+    assert_eq!(waiting.archive(), None, "keeps none by default");
+    assert!(waiting.peers().is_empty(), "no peers");
+    assert!(waiting.clients().is_empty(), "no clients");
+    assert_eq!(waiting.guests(), None, "nor guests");
+    assert!(waiting.charters().is_empty(), "no BFT shards");
+    assert_eq!(
+        waiting.ceilings(),
+        Ceilings::DEFAULT,
+        "the default ceilings"
+    );
+    assert_eq!(waiting.metrics(), None, "no metrics");
+    assert_eq!(waiting.redis(), None, "no Redis clients");
+}
+
+#[test]
+fn a_client_with_a_charter_needs_no_peer() {
+    let line = "client --dir c --charter r --charter s get a";
+    let Ok(Invocation::Client(found)) = parse(args(line)) else {
+        panic!("parses");
+    };
+    assert_eq!(
+        (
+            found.joining().entry().peers().len(),
+            found.joining().entry().charters()
+        ),
+        (0, [PathBuf::from("r"), PathBuf::from("s")].as_slice()),
+        "charters and no peer"
+    );
+}
+
+#[test]
+fn a_client_line_parses() {
+    let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
+    let line = format!("client --dir c --peer 2=127.0.0.1:7002,{peer_key} get a put b 1 del c");
+    let Ok(Invocation::Client(session)) = parse(args(&line)) else {
+        panic!("parses");
+    };
+    assert_eq!(session.joining().entry().dir().to_str(), Some("c"), "dir");
+    assert_eq!(session.joining().entry().peers().len(), 1, "peer");
+    let default = NamespaceName::default_name();
+    let ops = [
+        Op::Get(b"a".to_vec()),
+        Op::Put(b"b".to_vec(), b"1".to_vec()),
+        Op::Delete(b"c".to_vec()),
+    ];
+    assert!(
+        session.ops().eq(ops.iter().map(|op| (&default, op))),
+        "ops in order"
+    );
+    assert_eq!(
+        session.joining().namespace(),
+        &default,
+        "the default namespace"
+    );
+    let named =
+        format!("client --dir c --peer 2=127.0.0.1:7002,{peer_key} --namespace payments get a");
+    let Ok(Invocation::Client(named)) = parse(args(&named)) else {
+        panic!("parses");
+    };
+    assert_eq!(
+        named.joining().namespace().as_str(),
+        "payments",
+        "a namespace"
+    );
+    let within = format!(
+        "client --dir c --peer 2=127.0.0.1:7002,{peer_key} --namespace payments get a in ledger put b 1"
+    );
+    let Ok(Invocation::Client(within)) = parse(args(&within)) else {
+        panic!("parses");
+    };
+    let routed: Vec<_> = within
+        .ops()
+        .map(|(namespace, op)| (namespace.as_str(), op))
+        .collect();
+    let get = Op::Get(b"a".to_vec());
+    let put = Op::Put(b"b".to_vec(), b"1".to_vec());
+    assert_eq!(
+        routed,
+        [("ledger", &get), ("payments", &put)],
+        "its own, then the session's"
+    );
+    let peer = format!("--peer 2=127.0.0.1:7002,{peer_key}");
+    for (bad, error) in [
+        (format!("client --dir c {peer}"), UsageError::Nothing),
+        (
+            "client --dir c get a".to_owned(),
+            UsageError::Missing("--peer"),
+        ),
+        (format!("client {peer} get a"), UsageError::Missing("--dir")),
+        (
+            format!("client --dir c {peer} put a"),
+            UsageError::Missing("put"),
+        ),
+        (
+            format!("client --dir c {peer} get"),
+            UsageError::Missing("get"),
+        ),
+        (
+            format!("client --dir c {peer} del"),
+            UsageError::Missing("del"),
+        ),
+        (
+            format!("client --dir c {peer} scan"),
+            UsageError::Option("scan".to_owned()),
+        ),
+        (
+            format!("client --dir c {peer} --namespace Payments get a"),
+            UsageError::Value {
+                option: "--namespace",
+                value: "Payments".to_owned(),
+            },
+        ),
+        (
+            format!("client --dir c {peer} get a in"),
+            UsageError::Missing("in"),
+        ),
+        (
+            "client --dir c get a --charter".to_owned(),
+            UsageError::Missing("--charter"),
+        ),
+        (
+            format!("client --dir c {peer} get a in Ledger"),
+            UsageError::Value {
+                option: "in",
+                value: "Ledger".to_owned(),
+            },
+        ),
+    ] {
+        assert_eq!(parse(args(&bad)), Err(error), "{bad:?}");
+    }
+}
+
+#[test]
+fn an_mcp_line_parses() {
+    let Ok(Invocation::Mcp(joining)) = parse(args("mcp --dir c --charter r --namespace memory"))
+    else {
+        panic!("parses");
+    };
+    assert_eq!(joining.namespace().as_str(), "memory", "namespace");
+    assert_eq!(
+        parse(args("mcp --dir c --charter r --listen x")),
+        Err(UsageError::Option("--listen".to_owned())),
+        "nothing but how to join"
+    );
+    assert_eq!(
+        parse(args("mcp --charter r")),
+        Err(UsageError::Missing("--dir"))
+    );
+}
+
+#[test]
+fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
+    let there = Lodges::Move(ShardId::new(92));
+    for (verb, to, lodges) in [
+        ("open", "", Lodges::Open),
+        (
+            "open-for",
+            " 2vxsx-fae",
+            Lodges::OpenFor("2vxsx-fae".parse().unwrap()),
+        ),
+        ("move", " 92", there),
+        ("pay", " 70", Lodges::Pay(Credits::new(70))),
+        ("balance", "", Lodges::Balance),
+        ("erase", "", Lodges::Erase),
+    ] {
+        let line = format!("namespace --dir c --charter d {verb} shop{to} --charter s");
+        let Ok(Invocation::Namespace(lodger)) = parse(args(&line)) else {
+            panic!("parses");
+        };
+        assert_eq!(lodger.lodges(), lodges, "{verb}");
+        assert_eq!(lodger.joining().namespace().as_str(), "shop", "{verb}");
+        assert_eq!(lodger.joining().entry().charters().len(), 2, "{verb}");
+    }
+    let extra = |line: &str| UsageError::Option(line.to_owned());
+    for (bad, error) in [
+        (
+            "",
+            UsageError::Missing("namespace (open | open-for | move | pay | balance | erase)"),
+        ),
+        ("open", UsageError::Missing("open")),
+        ("erase", UsageError::Missing("erase")),
+        ("balance", UsageError::Missing("balance")),
+        ("open-for", UsageError::Missing("open-for")),
+        ("open-for shop", UsageError::Missing("open-for <name>")),
+        (
+            "open-for shop ann",
+            UsageError::Value {
+                option: "open-for",
+                value: "ann".to_owned(),
+            },
+        ),
+        ("pay shop", UsageError::Missing("pay <name>")),
+        ("move shop", UsageError::Missing("move <name>")),
+        (
+            "move shop west",
+            UsageError::Value {
+                option: "move",
+                value: "west".to_owned(),
+            },
+        ),
+        ("close shop", extra("close")),
+        ("open shop open game", extra("open game")),
+        ("--namespace shop erase shop", extra("erase shop")),
+        (
+            "open Shop",
+            UsageError::Value {
+                option: "open",
+                value: "Shop".to_owned(),
+            },
+        ),
+    ] {
+        let line = format!("namespace --dir c --charter d {bad}");
+        assert_eq!(parse(args(&line)), Err(error), "{bad}");
+    }
+}
+
+#[test]
+fn a_line_changes_the_apps_of_a_namespace() {
+    let line = "apps --dir c --charter r --namespace ledger install shop shop.wasm";
+    let Ok(Invocation::Apps(installing)) = parse(args(line)) else {
+        panic!("parses");
+    };
+    let (joining, installation) = installing.into_parts();
+    assert_eq!(joining.namespace().as_str(), "ledger", "namespace");
+    assert_eq!(
+        installation,
+        Installation::App("shop".parse().unwrap(), "shop.wasm".into())
+    );
+    for (bad, error) in [
+        (
+            "apps --dir c --charter r",
+            UsageError::Missing("apps <change>"),
+        ),
+        ("apps --dir c uninstall shop", UsageError::Missing("--peer")),
+        (
+            "apps --dir c --charter r install shop",
+            UsageError::Option("install shop".to_owned()),
+        ),
+    ] {
+        assert_eq!(parse(args(bad)), Err(error), "{bad}");
+    }
+}
+
+#[test]
+fn a_daemon_line_parses() {
+    let line = "daemon bot --dir c --charter r --namespace bots --discord-token t";
+    let run = format!("{line} --discord ws://g,http://a --redis 127.0.0.1:0 -- node --dir bot.js");
+    let Ok(Invocation::Daemon(resident)) = parse(args(&run)) else {
+        panic!("parses");
+    };
+    assert_eq!(resident.daemon().to_string(), "bot", "daemon");
+    assert_eq!(resident.joining().namespace().as_str(), "bots", "namespace");
+    let redis = Some("127.0.0.1:0".parse().unwrap());
+    assert_eq!(resident.redis(), redis, "redis");
+    let Platform::Discord(discord) = resident.platform() else {
+        panic!("a Discord bot");
+    };
+    assert_eq!(discord.token(), Path::new("t"), "token");
+    assert_eq!(discord.at(), Some(("ws://g", "http://a")), "another one");
+    let rest = args("--dir bot.js");
+    assert_eq!(resident.program(), ("node", rest.as_slice()), "its own");
+    let Ok(Invocation::Daemon(plain)) = parse(args(&format!("{line} -- node"))) else {
+        panic!("parses");
+    };
+    assert!(
+        matches!(plain.platform(), Platform::Discord(bot) if bot.at().is_none()),
+        "the real Discord"
+    );
+    assert_eq!(plain.redis(), None, "none");
+    for (bad, error) in [
+        ("daemon".to_owned(), UsageError::Missing("daemon")),
+        (
+            "daemon a}b".to_owned(),
+            UsageError::Value {
+                option: "daemon",
+                value: "a}b".to_owned(),
+            },
+        ),
+        (line.to_owned(), UsageError::Missing("--")),
+        (
+            format!("{line} node"),
+            UsageError::Option("node".to_owned()),
+        ),
+        (
+            "daemon bot --dir c --charter r -- node".to_owned(),
+            UsageError::Missing(
+                "--discord-token, --slack-tokens, --telegram-token or --twitch-credentials",
+            ),
+        ),
+        (
+            format!("{line} --discord ws://g -- node"),
+            UsageError::Value {
+                option: "--discord",
+                value: "ws://g".to_owned(),
+            },
+        ),
+    ] {
+        assert_eq!(parse(args(&bad)), Err(error), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_daemon_line_for_slack_parses() {
+    let line = "daemon bot --dir c --charter r --slack-tokens t";
+    for (more, at) in [("", None), ("--slack http://s", Some("http://s"))] {
+        let Ok(Invocation::Daemon(resident)) = parse(args(&format!("{line} {more} -- node")))
+        else {
+            panic!("parses");
+        };
+        let Platform::Slack(slack) = resident.platform() else {
+            panic!("a Slack app");
+        };
+        assert_eq!(slack.tokens(), Path::new("t"), "tokens");
+        assert_eq!(slack.at(), at, "where");
+    }
+    for (more, error) in [
+        (
+            "--discord-token d",
+            UsageError::Both("--discord-token", "--slack-tokens"),
+        ),
+        (
+            "--discord ws://g,http://a",
+            UsageError::Without("--discord", "--discord-token"),
+        ),
+    ] {
+        assert_eq!(
+            parse(args(&format!("{line} {more} -- node"))),
+            Err(error),
+            "{more}"
+        );
+    }
+    let mixed = "daemon bot --dir c --charter r --discord-token t --slack http://s -- node";
+    let error = UsageError::Without("--slack", "--slack-tokens");
+    assert_eq!(parse(args(mixed)), Err(error), "Discord with a Slack");
+}
+
+#[test]
+fn a_daemon_line_for_telegram_parses() {
+    let line = "daemon bot --dir c --charter r --telegram-token t";
+    for (more, at) in [("", None), ("--telegram http://t", Some("http://t"))] {
+        let Ok(Invocation::Daemon(resident)) = parse(args(&format!("{line} {more} -- node")))
+        else {
+            panic!("parses");
+        };
+        let Platform::Telegram(telegram) = resident.platform() else {
+            panic!("a bot on Telegram");
+        };
+        assert_eq!(telegram.token(), Path::new("t"), "token");
+        assert_eq!(telegram.at(), at, "where");
+    }
+    let both = UsageError::Both("--slack-tokens", "--telegram-token");
+    let mixed = format!("{line} --slack-tokens s -- node");
+    assert_eq!(parse(args(&mixed)), Err(both), "a bot of both");
+    let alone = "daemon bot --dir c --charter r --slack-tokens s --telegram http://t -- node";
+    let without = UsageError::Without("--telegram", "--telegram-token");
+    assert_eq!(parse(args(alone)), Err(without), "Slack with a Telegram");
+}
+
+#[test]
+fn a_daemon_line_for_twitch_parses() {
+    let line = "daemon bot --dir c --charter r --twitch-credentials t";
+    for (more, at) in [("", None), ("--twitch http://t", Some("http://t"))] {
+        let Ok(Invocation::Daemon(resident)) = parse(args(&format!("{line} {more} -- node")))
+        else {
+            panic!("parses");
+        };
+        let Platform::Twitch(twitch) = resident.platform() else {
+            panic!("a bot on Twitch");
+        };
+        assert_eq!(twitch.credentials(), Path::new("t"), "credentials");
+        assert_eq!(twitch.at(), at, "where");
+    }
+}
+
+#[test]
+fn a_redis_line_parses() {
+    let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
+    let line = format!(
+        "redis --dir c --peer 2=127.0.0.1:7002,{peer_key} --namespace cache --listen 127.0.0.1:6380"
+    );
+    let Ok(Invocation::Redis(gateway)) = parse(args(&line)) else {
+        panic!("parses");
+    };
+    assert_eq!(gateway.joining().namespace().as_str(), "cache", "namespace");
+    assert_eq!(gateway.joining().entry().peers().len(), 1, "peer");
+    assert_eq!(
+        gateway.listen(),
+        "127.0.0.1:6380".parse().unwrap(),
+        "listen"
+    );
+    let Ok(Invocation::Redis(plain)) = parse(args("redis --dir c --charter r")) else {
+        panic!("parses");
+    };
+    assert_eq!(plain.listen(), Gateway::DEFAULT_LISTEN, "the default port");
+    assert_eq!(
+        plain.joining().namespace(),
+        &NamespaceName::default_name(),
+        "the default namespace"
+    );
+    for (bad, error) in [
+        ("redis --dir c", UsageError::Missing("--peer")),
+        ("redis --charter r", UsageError::Missing("--dir")),
+        (
+            "redis --dir c --charter r --listen",
+            UsageError::Missing("--listen"),
+        ),
+        (
+            "redis --dir c --charter r --listen x",
+            UsageError::Value {
+                option: "--listen",
+                value: "x".to_owned(),
+            },
+        ),
+        (
+            "redis --dir c --charter r get",
+            UsageError::Option("get".to_owned()),
+        ),
+    ] {
+        assert_eq!(parse(args(bad)), Err(error), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_bft_shard_is_rewound_against_its_charter() {
+    let line = "rewind a --charter c --at 1970-01-01T00:00Z --to d";
+    let Ok(Invocation::Rewind(rewinding)) = parse(args(line)) else {
+        panic!("parses");
+    };
+    assert_eq!(rewinding.from(), [Place::Directory("a".into())]);
+    assert_eq!(
+        (rewinding.charter(), rewinding.to()),
+        (Path::new("c"), Path::new("d"))
+    );
+    assert_eq!(rewinding.at(), "1970-01-01T00:00Z".parse().unwrap());
+    let bucket = "rewind https://h/b/c --archive-keys k --charter c --at 1970-01-01T00:00Z --to d";
+    let Ok(Invocation::Rewind(keyed)) = parse(args(bucket)) else {
+        panic!("parses");
+    };
+    let place = Place::Bucket("https://h/b/c".parse().unwrap(), "k".into());
+    assert_eq!(keyed.from(), [place]);
+    let several = "rewind a --charter c b --at 1970-01-01T00:00Z --to d";
+    let Ok(Invocation::Rewind(several)) = parse(args(several)) else {
+        panic!("parses");
+    };
+    let places = ["a", "b"].map(|name| Place::Directory(name.into()));
+    assert_eq!(several.from(), places);
+    let at = "--at 1970-01-01T00:00Z";
+    for (bad, error) in [
+        ("rewind".to_owned(), UsageError::Missing("archive")),
+        (
+            format!("rewind a {at} --to d"),
+            UsageError::Missing("--charter"),
+        ),
+        (
+            "rewind a --charter c --to d".to_owned(),
+            UsageError::Missing("--at"),
+        ),
+        (
+            format!("rewind a --charter c {at}"),
+            UsageError::Missing("--to"),
+        ),
+        (
+            format!("rewind a --charter c {at} --to"),
+            UsageError::Missing("--to"),
+        ),
+        (
+            "rewind a --found".to_owned(),
+            UsageError::Option("--found".to_owned()),
+        ),
+    ] {
+        assert_eq!(parse(args(&bad)), Err(error), "{bad:?}");
+    }
+}
+
+#[test]
+fn an_archive_may_be_sealed() {
+    let sealed = |place| Place::Sealed(Box::new(place), "s".into());
+    let directory = sealed(Place::Directory("a".into()));
+    let bucket = Place::Bucket("https://h/b/c".parse().unwrap(), "k".into());
+    let bucket = sealed(bucket);
+    assert_eq!(
+        parse(args("archive a --archive-seal s")),
+        Ok(Invocation::Archive(directory.clone()))
+    );
+    for keys in [
+        "--archive-seal s --archive-keys k",
+        "--archive-keys k --archive-seal s",
+    ] {
+        let line = format!("reseal https://h/b/c {keys}");
+        assert_eq!(parse(args(&line)), Ok(Invocation::Reseal(bucket.clone())));
+    }
+    assert_eq!(parse(args("seal s")), Ok(Invocation::Seal("s".into())));
+    let rewind = "rewind a --archive-seal s --charter c --at 1970-01-01T00:00Z --to d";
+    let Ok(Invocation::Rewind(rewinding)) = parse(args(rewind)) else {
+        panic!("parses");
+    };
+    assert_eq!(rewinding.from(), std::slice::from_ref(&directory));
+    let run = "run --id 4 --dir d --listen [::1]:1";
+    let line = format!("{run} --archive https://h/b/c --archive-keys k --archive-seal s");
+    let Ok(Invocation::Run(sending)) = parse(args(&line)) else {
+        panic!("parses");
+    };
+    assert_eq!(sending.archive().map(Archival::place), Some(&bucket));
+    let restore = format!("{run} --restore a --at 1970-01-01T00:00Z --archive-seal s");
+    let Ok(Invocation::Run(restoring)) = parse(args(&restore)) else {
+        panic!("parses");
+    };
+    let epoch = "1970-01-01T00:00Z".parse().unwrap();
+    assert_eq!(restoring.start(), &Start::Rewind(directory, epoch));
+    for (bad, error) in [
+        ("reseal a", UsageError::Without("reseal", "--archive-seal")),
+        ("reseal", UsageError::Missing("reseal")),
+        ("seal", UsageError::Missing("seal")),
+        ("seal s t", UsageError::Option("t".to_owned())),
+        (
+            "archive a --archive-seal",
+            UsageError::Missing("--archive-seal"),
+        ),
+        (
+            "run --id 4 --dir d --listen [::1]:1 --archive-seal s",
+            UsageError::Without("--archive-seal", "--archive"),
+        ),
+    ] {
+        assert_eq!(parse(args(bad)), Err(error), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_recovery_key_is_made_and_used() {
+    for good in [
+        "recovery r --archive-seal s",
+        "recovery r --split 2/3 --archive-seal s",
+    ] {
+        let parsed = parse(args(good));
+        assert!(matches!(parsed, Ok(Invocation::Recovery(_))), "{good}");
+    }
+    for good in [
+        "recover a --recovery r.1 --recovery r.3 --to s",
+        "recover https://h/b/c --archive-keys k --recovery r --to s",
+    ] {
+        let parsed = parse(args(good));
+        assert!(matches!(parsed, Ok(Invocation::Recover(_))), "{good}");
+    }
+    let misread = UsageError::Value {
+        option: "--split",
+        value: "1/3".to_owned(),
+    };
+    for (bad, error) in [
+        ("recovery", UsageError::Missing("recovery")),
+        (
+            "recovery r",
+            UsageError::Without("recovery", "--archive-seal"),
+        ),
+        ("recovery r --archive-seal s --split 1/3", misread),
+        ("recovery r x", UsageError::Option("x".to_owned())),
+        ("recover", UsageError::Missing("recover")),
+        ("recover a --to s", UsageError::Missing("--recovery")),
+        ("recover a --recovery r", UsageError::Missing("--to")),
+        ("recover a x", UsageError::Option("x".to_owned())),
+    ] {
+        assert_eq!(parse(args(bad)), Err(error), "{bad:?}");
+    }
+}
+
+#[test]
+fn an_archive_is_looked_at_alone() {
+    assert_eq!(
+        parse(args("archive a")),
+        Ok(Invocation::Archive(Place::Directory("a".into())))
+    );
+    let line = "run --id 4 --dir d --listen [::1]:1 --archive a";
+    let Ok(Invocation::Run(archiving)) = parse(args(line)) else {
+        panic!("parses");
+    };
+    let week = Duration::from_hours(7 * 24);
+    assert_eq!(archiving.archive().map(Archival::kept), Some(week));
+    let bucket = Place::Bucket("https://h/b/c".parse().unwrap(), "k".into());
+    assert_eq!(
+        parse(args("archive https://h/b/c --archive-keys k")),
+        Ok(Invocation::Archive(bucket.clone()))
+    );
+    let rewind = "run --id 4 --dir d --listen [::1]:1 --archive-keys k --archive a --restore https://h/b/c/ --at 1970-01-01T00:00Z";
+    let Ok(Invocation::Run(rewinding)) = parse(args(rewind)) else {
+        panic!("parses");
+    };
+    let epoch = "1970-01-01T00:00Z".parse().unwrap();
+    assert_eq!(rewinding.start(), &Start::Rewind(bucket.clone(), epoch));
+    let send = "run --id 4 --dir d --listen [::1]:1 --archive https://h/b/c --archive-keys k";
+    let Ok(Invocation::Run(sending)) = parse(args(send)) else {
+        panic!("parses");
+    };
+    assert_eq!(sending.archive().map(Archival::place), Some(&bucket));
+    for (bad, error) in [
+        (
+            "archive https://h/b",
+            UsageError::Without("archive", "--archive-keys"),
+        ),
+        (
+            "run --id 4 --dir d --listen [::1]:1 --archive https://h/b",
+            UsageError::Without("--archive", "--archive-keys"),
+        ),
+        (
+            "run --id 4 --dir d --listen [::1]:1 --archive a --archive-keys k",
+            UsageError::Without("--archive-keys", "--archive"),
+        ),
+        (
+            "archive s3://b --archive-keys k",
+            UsageError::Value {
+                option: "archive",
+                value: "s3://b".to_owned(),
+            },
+        ),
+        (
+            "archive a --archive-keys",
+            UsageError::Missing("--archive-keys"),
+        ),
+        (
+            "archive a --archive-keys k b",
+            UsageError::Option("b".to_owned()),
+        ),
+        (
+            "run --id 4 --dir d --listen [::1]:1 --archive-days 3",
+            UsageError::Without("--archive-days", "--archive"),
+        ),
+        ("archive", UsageError::Missing("archive")),
+        ("archive a b", UsageError::Option("b".to_owned())),
+        (
+            "run --id 4 --dir d --listen [::1]:1 --at 1970-01-01T00:00Z",
+            UsageError::Without("--at", "--restore"),
+        ),
+    ] {
+        assert_eq!(parse(args(bad)), Err(error), "{bad}");
+    }
+}
+
+#[test]
+fn bad_lines_say_what_is_wrong() {
+    for (line, error) in [
+        ("", UsageError::Command),
+        ("serve", UsageError::Command),
+        ("key", UsageError::Missing("key")),
+        ("key a b", UsageError::Option("b".to_owned())),
+        (
+            "run --dir d --listen 127.0.0.1:1",
+            UsageError::Missing("--id"),
+        ),
+        (
+            "run --id 1 --listen 127.0.0.1:1",
+            UsageError::Missing("--dir"),
+        ),
+        ("run --id 1 --dir d", UsageError::Missing("--listen")),
+        ("run --restore", UsageError::Missing("--restore")),
+        ("run --id", UsageError::Missing("--id")),
+        (
+            "run --id 1 --verbose",
+            UsageError::Option("--verbose".to_owned()),
+        ),
+        (
+            "run --id one",
+            UsageError::Value {
+                option: "--id",
+                value: "one".to_owned(),
+            },
+        ),
+        (
+            "run --peer 2=127.0.0.1:1",
+            UsageError::Value {
+                option: "--peer",
+                value: "2=127.0.0.1:1".to_owned(),
+            },
+        ),
+        (
+            "run --split-busier 5000",
+            UsageError::Value {
+                option: "--split-busier",
+                value: "5000".to_owned(),
+            },
+        ),
+        (
+            "run --split-busier 0,1",
+            UsageError::Value {
+                option: "--split-busier",
+                value: "0,1".to_owned(),
+            },
+        ),
+        (
+            "run --split-above 0",
+            UsageError::Value {
+                option: "--split-above",
+                value: "0".to_owned(),
+            },
+        ),
+        (
+            "run --client ed25519:00",
+            UsageError::Value {
+                option: "--client",
+                value: "ed25519:00".to_owned(),
+            },
+        ),
+    ] {
+        assert_eq!(parse(args(line)), Err(error), "{line:?}");
+    }
+}
+
+#[test]
+fn a_line_names_the_key_to_show() {
+    assert_eq!(
+        parse(args("key n1")),
+        Ok(Invocation::Key("n1".into(), KeyPurpose::Transport)),
+        "key"
+    );
+    assert_eq!(
+        parse(args("key n1 --enrolment")),
+        Ok(Invocation::Key("n1".into(), KeyPurpose::Enrolment)),
+        "enrolment key"
+    );
+    assert_eq!(
+        parse(args("key n1 --vote 40")),
+        Ok(Invocation::Vote(
+            "n1".into(),
+            Seating::Charter(ShardId::new(40))
+        )),
+        "vote key"
+    );
+    assert_eq!(
+        parse(args("key n1 --vote")),
+        Err(UsageError::Missing("--vote")),
+        "no seat"
+    );
+    assert_eq!(
+        parse(args("key n1 --caller")),
+        Ok(Invocation::Caller("n1".into())),
+        "caller"
+    );
+    assert_eq!(
+        parse(args("key n1 --caller-key")),
+        Ok(Invocation::Key("n1".into(), KeyPurpose::Caller)),
+        "the caller's key, an operator's"
+    );
+    assert_eq!(
+        parse(args("key n1 --wal")),
+        Err(UsageError::Option("--wal".to_owned())),
+        "no other key"
+    );
+    assert_eq!(
+        parse(args("key n1 --enrolment more")),
+        Err(UsageError::Option("more".to_owned())),
+        "nothing after"
+    );
+}
+
+#[test]
+fn a_shard_splits_above_the_ceiling_of_where_it_keeps_its_keys() {
+    let mut state = ShardState::default();
+    let batch = WriteBatch::new()
+        .put("a", "1")
+        .put("b", "2")
+        .put("c", "3")
+        .put("d", "4");
+    let _put = state.apply(Version::new(1), Command::Kv(batch)).sure();
+    let four = Reading::from(&state);
+    let footprint = four.footprint().sure().bytes();
+    let low = Ceilings::new(ceiling(footprint - 1), ceiling(footprint));
+    assert_eq!(
+        low.split_point(four).sure(),
+        Some(b"c".to_vec()),
+        "in memory"
+    );
+    let high = Ceilings::new(ceiling(footprint), ceiling(footprint - 1));
+    assert_eq!(
+        high.split_point(four).sure(),
+        None,
+        "not by the pages' ceiling"
+    );
+    assert_eq!(
+        high.of(Keeping::InPages),
+        ceiling(footprint - 1),
+        "in pages"
+    );
+    assert_eq!(Ceilings::default(), Ceilings::DEFAULT, "default");
+    assert_eq!(
+        Ceilings::DEFAULT.of(Keeping::InPages),
+        Ceiling::PAGED,
+        "8 GiB"
+    );
+    assert_eq!(
+        Ceilings::DEFAULT.of(Keeping::InMemory),
+        Ceiling::DEFAULT,
+        "128 MiB"
+    );
+    assert_eq!(Ceiling::PAGED.bytes().get(), 8 << 30, "8 GiB it is");
+}

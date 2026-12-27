@@ -133,6 +133,12 @@ impl WriteBatch {
         self.ops.is_empty()
     }
 
+    /// Whether it sets no value.
+    pub(crate) fn only_removes(&self) -> bool {
+        let mut ops = self.ops.iter();
+        ops.all(|op| matches!(op, KvOp::Delete { .. }))
+    }
+
     /// Whether every value it sets lasts until it is overwritten or
     /// removed: none expires.
     #[must_use]
@@ -242,6 +248,25 @@ impl Transaction {
     #[must_use]
     pub const fn writes(&self) -> &WriteBatch {
         &self.writes
+    }
+
+    /// Whether it does nothing: it neither writes nor checks a read.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.writes.is_empty() && self.reads.is_empty()
+    }
+
+    /// The first key it writes, or else one it reads or a range it scans
+    /// starts at; `None` when it touches nothing, or only scans from the
+    /// first key there is.
+    #[must_use]
+    pub fn first_key(&self) -> Option<&[u8]> {
+        let written = self.writes.ops().first().map(KvOp::key);
+        let read = || self.reads.keys.first().map(Vec::as_slice);
+        let scanned = || match self.reads.ranges.first()?.start() {
+            Bound::Included(start) | Bound::Excluded(start) => Some(start),
+            Bound::Unbounded => None,
+        };
+        written.or_else(read).or_else(scanned)
     }
 
     /// Whether every key it reads or writes, and every range it scans, is
@@ -364,6 +389,9 @@ pub(crate) struct ReadSet {
 }
 
 impl ReadSet {
+    /// Nothing.
+    pub(crate) const NONE: Self = Self::new(BTreeSet::new(), Vec::new());
+
     pub(crate) const fn new(keys: BTreeSet<Vec<u8>>, ranges: Vec<KeyRange>) -> Self {
         Self { keys, ranges }
     }
@@ -387,6 +415,12 @@ impl ReadSet {
 
     pub(crate) fn add_range(&mut self, range: KeyRange) {
         self.ranges.push(range);
+    }
+
+    /// Adds what `other` read.
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.keys.extend(other.keys.iter().cloned());
+        self.ranges.extend_from_slice(&other.ranges);
     }
 }
 

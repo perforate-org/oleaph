@@ -1,0 +1,15 @@
+[tool.ruff]
+extend = "../../crates/access/python/pyproject.toml"
+
+[tool.ruff.lint]
+extend-ignore = [
+    "D101",    # what a row is, its fields say
+    "D103",
+    "FBT003",  # a map's value may be a bool
+    "INP001",
+    "T201",    # they show what they do
+]
+
+[tool.pyright]
+include = ["."]
+typeCheckingMode = "strict"

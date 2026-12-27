@@ -4,7 +4,7 @@
 //! listings and imports the ledger runs by. The DAG member
 //! ([`crate::dag::Member`]) drives it.
 
-pub use self::receipts::{KEPT, LIFETIME, Lookup, Receipt, SLOT, WINDOW};
+pub use self::receipts::{DRIFT, KEPT, LIFETIME, Lookup, Receipt, SLOT, WINDOW};
 pub(crate) use self::receipts::{Page, Receipts};
 
 pub use self::annals::Annals;
@@ -14,17 +14,25 @@ pub(crate) use self::imports::moment;
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
-pub use self::ledger::{Admit, Ledger, Settled, Writers};
+pub(crate) use self::ledger::Course;
+pub use self::ledger::{KeysIn, Ledger, Settled, Slack, Unwhole, reunite};
+pub(crate) use self::ledger::{Rehearsed, Rehearsing};
 pub use self::listing::{Directory, Entries, Listed, Listing, Parted, Unlisted};
-pub(crate) use self::rules::apps::Carried;
-pub use self::rules::apps::{Letter, Posted, Turn};
-pub(crate) use self::rules::apps::{given, statement};
+pub(crate) use self::pieces::{FAN, Helping, Larder};
+pub(crate) use self::rules::apps::{Carried, Unbrought};
+pub use self::rules::apps::{Due, Handler, Letter, Posted, Turn};
+pub(crate) use self::rules::apps::{Sitting, given, statement};
 #[cfg(test)]
 pub(crate) use self::rules::fixture;
 pub use self::rules::grounds::{Grounds, Ungrounded};
-pub use self::rules::{Disallowed, Rules};
+pub use self::rules::shared::{
+    Account, Awaited, Burden, Credits, Deposit, Errand, Meter, Move, Overdue, Prices, Quota,
+    Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Usage, second_of,
+};
+pub use self::rules::writers::{Admit, Writers};
+pub use self::rules::{Disallowed, Proofs, Reaps, Rules, Sight};
 pub(crate) use self::states::Snapshot;
-pub(crate) use self::states::{Depot, annals, start};
+pub(crate) use self::states::{Depot, Haul, States, Whole, annals, start};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod annals;
@@ -38,6 +46,3 @@ mod receipts;
 mod rules;
 mod states;
 mod terms;
-
-#[cfg(test)]
-mod tests;

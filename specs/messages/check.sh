@@ -15,15 +15,18 @@ if runs mutants; then
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a message delivered twice, one delivered
   # late, one that ran delivered again after its moment, one forgotten,
-  # and one stamped by a sending shard whose clock is ahead.
+  # one stamped by a sending shard whose clock is ahead, and one
+  # taken by a receiving shard whose clock is.
   step "scenarios of m2"
   quint test "${backend[@]}" --main m2 "$spec"
 
   mutants=(
-    "forgetting a message at its moment|s/not\(receiving > taken.get\(id\) \+ Memory\)/not(receiving > taken.get(id))/"
+    "forgetting a message at its moment|s/not\(now > taken.get\(id\) \+ Memory\)/not(now > taken.get(id))/"
     "no record of the messages taken|s/if \(remembered.keys\(\).contains\(delivery.id\)\) all/if (false) all/"
-    "taking a message after its moment|s/\} else if \(receiving > delivery.until\) all/} else if (false) all/"
+    "taking a message after its moment|s/\} else if \(now > delivery.until\) all/} else if (false) all/"
     "telling a forgotten message late|s/\| Forgotten => Unknown/| Forgotten => Late/"
+    "a delivery sooner than the message|s/if \(sentBy > receiving\) sentBy else receiving/receiving/"
+    "an answer sooner than what it answers|s/if \(seen > sending\) seen else sending/sending/"
   )
   check_mutants "$spec" m2
 fi

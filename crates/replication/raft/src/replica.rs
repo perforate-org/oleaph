@@ -77,7 +77,6 @@ pub struct Status {
     last_log: Option<u64>,
     applied: Option<u64>,
     snapshot: Option<u64>,
-    purged: Option<u64>,
 }
 
 impl Status {
@@ -111,16 +110,11 @@ impl Status {
         self.applied
     }
 
-    /// The index of the last entry the stored snapshot holds.
+    /// The index of the last entry the stored snapshot holds, in whose
+    /// place the log no longer has it.
     #[must_use]
     pub const fn snapshot(&self) -> Option<u64> {
         self.snapshot
-    }
-
-    /// The index of the last entry purged from the log.
-    #[must_use]
-    pub const fn purged(&self) -> Option<u64> {
-        self.purged
     }
 }
 

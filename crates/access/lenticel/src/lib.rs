@@ -1,8 +1,10 @@
-//! Keeps the Plot of a [Lenticel](https://github.com/wiyota/lenticel) worker
-//! in `OleaphDB`.
+//! Keeps the Plot of a daemon, a program of Oleaph Daemons, in Oleaph DB.
 //!
-//! Lenticel runs a resident program that knows nothing of crashes, such as a
-//! Discord bot, and keeps in a [`PlotStore`] what another run of it needs to go
+//! [Lenticel](https://github.com/wiyota/lenticel) runs it, and calls it a
+//! worker.
+//!
+//! It is a resident program that knows nothing of crashes, such as a
+//! Discord bot. Lenticel keeps in a [`PlotStore`] what another run of it needs to go
 //! on: the events not handled yet, the requests the open turn sent, and what
 //! the program stored. [`OleaphPlot`] is such a store. With it the program
 //! outlives its node: a runner on any node that reaches the cluster claims
@@ -10,7 +12,7 @@
 //!
 //! # The fence
 //!
-//! Two runners may believe that they run the same worker, one of them cut off
+//! Two runners may believe that they run the same daemon, one of them cut off
 //! or paused for a while. Each claim raises the Plot's generation, and every
 //! write is a script that first checks the generation, on the shard, as it
 //! applies. So once a claim is in the shard's log, nothing an earlier owner
@@ -20,12 +22,20 @@
 //! # The lease
 //!
 //! [`OleaphLease`] tells runners on several nodes which one of them runs the
-//! worker, and when it probably died. It only chooses: a runner that lost the
-//! lease without noticing is stopped by the fence.
+//! daemon, and when it probably died. It only chooses: a runner that lost the
+//! lease without noticing is stopped by the fence. With
+//! [`OleaphPlot::claimed_with`] such a runner cannot claim the Plot either: a
+//! claim applies only while the shard says that its runner holds the lease.
+//!
+//! # The board
+//!
+//! A service such as Twitch sends an event once. So every runner listens to it,
+//! and those that do not own the Plot leave what it misses on the
+//! [`OleaphBoard`], where the owner finds it.
 //!
 //! # The keys
 //!
-//! All keys of a worker named `w` lie in one slot, which no shard splits, so
+//! All keys of a daemon named `w` lie in one slot, which no shard splits, so
 //! each change of a Plot is one command on one shard. The names are Redis
 //! keys with the hash tag `{w}`:
 //!
@@ -39,7 +49,10 @@
 //! | `{w}:__lenticel:sess` | `s` | the session the events arrive in |
 //! | `{w}:__lenticel:lease` | `s` | the number of the runner that holds the lease, in decimal |
 //! | `{w}:__lenticel:inbox` | place, 8 bytes | an event that waits |
+//! | `{w}:__lenticel:known` | digest of its name | until when an event may come again |
 //! | `{w}:__lenticel:fx` | hash of the request | a request of the open turn |
+//! | `{w}:__board:offer` | digest of its name | an event that the Plot may not have |
+//! | `{w}:__board:notice` | `s` | what the runners listen to |
 //! | `{w}:kv:<key>` | as for any Redis key | what the program stored under `key` |
 //! | `{w}:kv<n>:<key>` | the same | the same in database `n` of its Redis server |
 //!
@@ -51,6 +64,7 @@
 //!
 //! [`PlotStore`]: lenticel_core::PlotStore
 
+mod board;
 mod guard;
 mod lease;
 mod names;
@@ -60,6 +74,7 @@ mod reached;
 mod redis;
 mod space;
 
+pub use board::OleaphBoard;
 pub use lease::OleaphLease;
-pub use names::{InvalidName, WorkerName};
+pub use names::{DaemonName, InvalidName};
 pub use plot::OleaphPlot;

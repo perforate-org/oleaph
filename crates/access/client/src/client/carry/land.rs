@@ -404,8 +404,7 @@ pub(super) async fn freeze<'p>(
         }
         Leaving::Kept => {}
     }
-    let lifetime = u64::try_from(FREEZE_LIFETIME.as_millis()).unwrap_or(u64::MAX);
-    let deadline = Deadline::new(client.now().millis().saturating_add(lifetime));
+    let deadline = client.now().after(FREEZE_LIFETIME);
     let id = client.next_txn();
     let part = draft.into_part(carriage.from);
     let prepare =
@@ -460,7 +459,7 @@ pub(super) fn took(step: &ImportStep, reply: Option<Reply>) -> Result<Option<Too
 
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{ImportId, ImportStep, Joining, Unimported};
+    use oleaph_bft::{ImportId, ImportStep, Joining, Landing, Unimported};
     use oleaph_shard::NamespaceId;
     use oleaph_storage::{
         Abort, Deadline, Decision, Outcome, Outline, PartDigest, Primary, Stamp, TxnId, Version,
@@ -469,10 +468,11 @@ mod tests {
     use futures_util::FutureExt as _;
     use oleaph_bft::{Claim, Grounds};
     use oleaph_meta::Assurance;
-    use oleaph_shard::{Shard, ShardId};
+    use oleaph_shard::{Epoch, Shard, ShardId};
     use oleaph_storage::{End, Span};
 
-    use super::{Took, Uncarried, grounds, took};
+    use super::{Took, Uncarried, freeze, grounds, took};
+    use crate::client::carry::Carriage;
     use crate::proved::fixture::{ATTESTED, certified, encoded, ledger};
     use crate::remote::{Call, Progress, Reply, Status};
     use crate::shards::Shards;
@@ -499,7 +499,7 @@ mod tests {
                 (1, Call::Txn(..)) => {
                     let span = Span::new("a", End::Before(b"a\0".to_vec())).unwrap();
                     let kept = ledger(Shard::first());
-                    let proof = certified(&kept, &Claim::Keys(span), ATTESTED);
+                    let proof = certified(&kept, &Claim::Keys(span.into()), ATTESTED);
                     Some(Reply::Certified(encoded(&proof)))
                 }
                 (2, Call::Txn(..)) => Some(Reply::Certified(vec![7])),
@@ -508,7 +508,7 @@ mod tests {
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(1)
+            Deadline::from_millis(1)
         }
 
         fn next_txn(&self) -> TxnId {
@@ -533,11 +533,82 @@ mod tests {
         );
     }
 
+    /// Shards that answer whatever they are asked with one reply.
+    struct Answering(Option<Reply>);
+
+    impl Shards for Answering {
+        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+            None
+        }
+
+        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+            None
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            Vec::new()
+        }
+
+        async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
+            self.0.clone()
+        }
+
+        fn now(&self) -> Deadline {
+            Deadline::from_millis(1)
+        }
+
+        fn next_txn(&self) -> TxnId {
+            TxnId::new(1)
+        }
+    }
+
+    #[test]
+    fn a_span_is_frozen_and_decided_as_its_shard_answers() {
+        let span = Span::new("a", End::Unbounded).unwrap();
+        let into = NamespaceId::new(1);
+        let from = NamespaceId::DEFAULT;
+        let shard = Shard::new(from, ShardId::new(9), span.clone(), Epoch::ZERO);
+        let carriage = Carriage::new(from, into, span, Landing::Fresh);
+        let frozen = |reply: Option<Reply>| {
+            let source = (&shard, Version::new(4));
+            let decided = (&carriage, Primary::new(into, "a"));
+            let answered = Answering(reply);
+            freeze(&answered, source, decided, [])
+                .now_or_never()
+                .unwrap()
+        };
+        let stamp = Stamp::new(Version::new(5), Deadline::from_millis(8));
+        let prepared = frozen(Some(Reply::Applied(Outcome::Prepared(stamp)))).unwrap();
+        assert_eq!(
+            prepared.at(),
+            Deadline::from_millis(8),
+            "when it was prepared"
+        );
+        let abort = Abort::RolledBack(TxnId::new(2));
+        for refused in [
+            Reply::Applied(Outcome::Aborted(abort.clone())),
+            Reply::Refused(abort.clone()),
+        ] {
+            let why = frozen(Some(refused)).err();
+            assert_eq!(why, Some(Uncarried::Unfrozen(abort.clone())), "not locked");
+        }
+        assert_eq!(frozen(None).err(), Some(Uncarried::Unanswered), "no answer");
+
+        let decided = |reply: Option<Reply>| {
+            let commit = Decision::Commit(Deadline::from_millis(8));
+            let answered = Answering(reply);
+            prepared.decide(&answered, commit).now_or_never().unwrap()
+        };
+        let written = Some(Reply::Applied(Outcome::Decided(stamp)));
+        assert_eq!(decided(written), Some(Version::new(5)), "when it committed");
+        assert_eq!(decided(None), None, "the client was not told");
+    }
+
     fn joining() -> Joining {
         Joining::new(
             TxnId::new(3),
             Primary::new(NamespaceId::DEFAULT, "a"),
-            Deadline::new(9),
+            Deadline::from_millis(9),
             Outline::of([PartDigest::new([1; 32])]).unwrap(),
         )
     }
@@ -551,7 +622,7 @@ mod tests {
         let seal = ImportStep::Seal(id);
         let abandon = ImportStep::Abandon(id);
         let wrote = Ok(Some(Took::At(at)));
-        let stamp = Stamp::new(at, Deadline::new(8));
+        let stamp = Stamp::new(at, Deadline::from_millis(8));
         let did = Ok(Some(Took::Did(stamp)));
         assert_eq!(took(&seal, committed.clone()), wrote, "sealed");
         assert_eq!(
@@ -592,7 +663,7 @@ mod tests {
             )))),
             "a seal that only prepared"
         );
-        let settle = ImportStep::Settle(id, Decision::Commit(Deadline::new(8)));
+        let settle = ImportStep::Settle(id, Decision::Commit(Deadline::from_millis(8)));
         let written = Some(Reply::Applied(Outcome::Decided(stamp)));
         assert_eq!(took(&settle, written.clone()), did, "settled");
         assert_eq!(

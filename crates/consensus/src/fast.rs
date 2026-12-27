@@ -4,9 +4,12 @@
 //! among them, recorded it in the leader's term.
 
 use std::collections::BTreeSet;
+use std::future::Future;
+use std::sync::Arc;
 
-use oleaph_storage::Outcome;
+use oleaph_storage::{Outcome, WriteBatch};
 
+use crate::error::Result;
 use crate::node::NodeId;
 
 /// Which write on the fast path: the gateway that sent it and the
@@ -119,13 +122,114 @@ pub enum Witnessed {
     Declined,
 }
 
+/// What a replica does with writes on the fast path: it takes none unless
+/// it says otherwise.
+pub trait FastPath {
+    /// As the leader, appends `batch`, the write `id` on the fast path
+    /// (see [`FastId`]) sent once its gateway had `given_up` on others,
+    /// and records it as a witness: it answers as `wait`
+    /// says once its disk holds both, or once it applied it if its state
+    /// does not tell yet that the batch applies as it is, or a change of
+    /// members is under way. A replica that takes no writes on the fast
+    /// path refuses it.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::Replicated::propose`], and [`Error::Failed`](crate::Error::Failed)
+    /// when the replica takes no writes on the fast path.
+    fn accept(
+        &self,
+        _id: FastId,
+        _given_up: GivenUp,
+        _batch: WriteBatch,
+        _wait: Wait,
+    ) -> impl Future<Output = Result<Accepted>> + Send {
+        async { Err(no_fast_path()) }
+    }
+
+    /// As a voter that does not lead, records `batch`, the write `id` on
+    /// the fast path, unless it holds another write of one of its keys,
+    /// and answers once its disk holds the record.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Failed`](crate::Error::Failed) when the replica stopped.
+    fn witness(
+        &self,
+        _id: FastId,
+        _batch: WriteBatch,
+    ) -> impl Future<Output = Result<Witnessed>> + Send {
+        async { Ok(Witnessed::Declined) }
+    }
+}
+
+/// The error of a replica that takes no writes on the fast path.
+fn no_fast_path() -> crate::Error {
+    crate::Error::Failed("this replica takes no writes on the fast path".into())
+}
+
+/// A shared replica takes what the replica takes.
+impl<T: FastPath + ?Sized> FastPath for Arc<T> {
+    fn accept(
+        &self,
+        id: FastId,
+        given_up: GivenUp,
+        batch: WriteBatch,
+        wait: Wait,
+    ) -> impl Future<Output = Result<Accepted>> + Send {
+        T::accept(self, id, given_up, batch, wait)
+    }
+
+    fn witness(
+        &self,
+        id: FastId,
+        batch: WriteBatch,
+    ) -> impl Future<Output = Result<Witnessed>> + Send {
+        T::witness(self, id, batch)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::FastId;
+    use std::sync::Arc;
+
+    use futures_util::FutureExt as _;
+    use oleaph_storage::WriteBatch;
+
+    use super::{FastId, FastPath, GivenUp, Wait, Witnessed};
+    use crate::error::Error;
 
     #[test]
     fn an_id_names_its_gateway_and_number() {
         let id = FastId::new(3, 4);
         assert_eq!((id.gate(), id.seq()), (3, 4));
+    }
+
+    /// A replica that says nothing of the fast path.
+    struct Plain;
+
+    impl FastPath for Plain {}
+
+    #[test]
+    fn a_replica_takes_no_writes_on_the_fast_path_unless_it_says_so() {
+        let shared = Arc::new(Plain);
+        let batch = || WriteBatch::new().put("a", "1");
+        let accepted = shared
+            .accept(
+                FastId::new(1, 1),
+                GivenUp::default(),
+                batch(),
+                Wait::Appended,
+            )
+            .now_or_never();
+        assert!(
+            matches!(accepted, Some(Err(Error::Failed(_)))),
+            "{accepted:?}"
+        );
+        let witnessed = shared.witness(FastId::new(1, 1), batch()).now_or_never();
+        assert!(
+            matches!(witnessed, Some(Ok(Witnessed::Declined))),
+            "{witnessed:?}"
+        );
     }
 }

@@ -8,11 +8,15 @@ use crate::command::ahead::{Ahead, Claim};
 use crate::command::body::Digest;
 use crate::command::call::{Call, Kept};
 use crate::command::install::Install;
+use crate::command::kept::leaving::Leaving;
+use crate::command::outcall::cause::Cause;
 use crate::command::outcall::message::{Delivery, MessageId};
+use crate::command::outcall::{OutcallId, Outcalled};
+use crate::command::script::asked::{Asked, Published, Said};
 use crate::command::script::scout::{Missing, Scout};
-use crate::command::two_phase::{Decide, Decision, Prepare};
-use crate::command::txn::WriteBatch;
-use crate::outcome::{Abort, Outcome};
+use crate::command::two_phase::{Decide, Decision, Part, Prepare, Whole};
+use crate::command::txn::{ReadSet, Transaction, WriteBatch};
+use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{End, NamespaceId, Span, Spans};
 use crate::state::{KvState, Noted};
 use crate::version::Version;
@@ -25,7 +29,7 @@ const ID: TxnId = TxnId::new(9);
 
 fn txn() -> (TxnId, Primary, Deadline) {
     let primary = Primary::new(NamespaceId::DEFAULT, "app/shop/b");
-    (ID, primary, Deadline::new(100))
+    (ID, primary, Deadline::from_millis(100))
 }
 
 /// The keys of the two shards.
@@ -58,8 +62,8 @@ fn write(state: &mut KvState, key: &str, value: &str) {
     let sums = Digest::component(SUMS.as_bytes());
     assert_eq!(prepare(state, 3, batch, Some(sums)), prepared());
     let primary = Primary::new(NamespaceId::DEFAULT, key);
-    let commit = Decision::Commit(Deadline::new(0));
-    let decide = Decide::new(TxnId::new(3), primary, Deadline::new(100), commit);
+    let commit = Decision::Commit(Deadline::ZERO);
+    let decide = Decide::new(TxnId::new(3), primary, Deadline::from_millis(100), commit);
     let decided = command(state, 4, Command::Decide(decide));
     assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
 }
@@ -68,33 +72,44 @@ fn call() -> Call {
     Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new())
 }
 
+/// The keys of `span` on `states`, with what they hold.
+fn within(states: &[KvState; 2], span: &Span) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let (start, end) = (std::ops::Bound::Included(span.start()), span.end().bound());
+    let states = states.iter();
+    let held = states.flat_map(|state| state.range(start, end).map(Result::unwrap));
+    held.map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect()
+}
+
 /// Everything the app of `body` reads on `states`, as a coordinator finds
 /// it.
 fn read(states: &[KvState; 2], body: &str) -> Scout {
     let digest = Digest::component(body.as_bytes());
-    let kept = Kept::installed(states[0].procedure(digest), states[0].fuel(), digest);
+    let kept = Kept::installed(states[0].procedure(digest), states[0].allowance(), digest);
     let mut scout = Scout::default();
     // Each run reads one key or span more than the one before.
     for _ in 0..64 {
-        match call().run(Deadline::new(0), &mut scout, &kept) {
+        match call().run(Deadline::ZERO, &mut scout, &kept) {
             Ok(ran) => {
                 assert!(ran.is_ok());
                 return scout;
             }
-            Err(Missing::Key(key)) => {
-                let holder = states.iter().zip(spans()).find(|(_, s)| s.contains(&key));
-                let value = holder.unwrap().0.get(&key).unwrap().map(Into::into);
-                scout.read(key, value);
+            Err(Missing::Keys(keys)) => {
+                for key in keys {
+                    let holder = states.iter().zip(spans()).find(|(_, s)| s.contains(&key));
+                    let value = holder.unwrap().0.get(&key).unwrap().map(Into::into);
+                    scout.read(key, value);
+                }
             }
-            Err(Missing::Span(span)) => {
-                let start = std::ops::Bound::Included(span.start());
-                let entries = states.iter().flat_map(|state| {
-                    let held = state.range(start, span.end().bound()).map(Result::unwrap);
-                    held.map(|(key, value)| (key.into_owned(), value.into_owned()))
-                });
-                scout.scanned(&span, entries.collect());
+            Err(Missing::Windows(windows)) => {
+                for window in windows {
+                    let span = window.span();
+                    scout.scanned(span, within(states, span));
+                }
             }
-            Err(Missing::Graph(read)) => panic!("{read:?}: it reads no graph"),
+            Err(missing @ (Missing::Graph(_) | Missing::Listed(_))) => {
+                panic!("{missing:?}: it reads no graph")
+            }
         }
     }
     panic!("a run reads what the one before read");
@@ -102,17 +117,17 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
 
 /// The claim that the app of `body` read `read` on the two shards.
 fn claim(body: &str, read: Scout) -> Claim {
+    claim_of(call(), body, read)
+}
+
+/// [`claim`], as `call` ran.
+fn claim_of(call: Call, body: &str, read: Scout) -> Claim {
     let at = Version::new(2);
     let digest = Digest::component(body.as_bytes());
     let shards = spans().map(|span| (span, at)).to_vec();
     let namespace = NamespaceId::DEFAULT;
-    Claim::new(
-        (namespace, call()),
-        (digest, Deadline::new(0)),
-        read,
-        shards,
-    )
-    .unwrap()
+    let ran = (digest, Deadline::ZERO);
+    Claim::new((namespace, call), ran, read, shards).unwrap()
 }
 
 /// How the shard at `place` takes `claim` at version 3.
@@ -121,8 +136,9 @@ fn send(state: &mut KvState, claim: &Claim, place: usize) -> Outcome {
     command(state, 3, Command::Ahead(Box::new(ahead)))
 }
 
+/// What a part told that it prepared comes to: it makes no version.
 fn prepared() -> Outcome {
-    Outcome::Prepared(Stamp::new(Version::new(3), Deadline::new(0)))
+    Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO))
 }
 
 /// The part the shard holds prepared.
@@ -160,7 +176,12 @@ fn each_shard_finds_its_own_part_of_what_the_call_wrote() {
         ));
     }
     let (id, primary, deadline) = txn();
-    let commit = Decide::new(id, primary, deadline, Decision::Commit(Deadline::new(1)));
+    let commit = Decide::new(
+        id,
+        primary,
+        deadline,
+        Decision::Commit(Deadline::from_millis(1)),
+    );
     let _decided = command(&mut held, 5, Command::Decide(commit));
     let written = held.get(b"app/shop/b").unwrap();
     assert_eq!(written.as_deref(), Some(b"1".as_slice()));
@@ -174,7 +195,7 @@ fn a_shard_counts_the_fuel_the_call_burned_on_it() {
     let (mut burned, mut named) = (Vec::new(), Vec::new());
     let outcome = states[0].apply_noting(
         Version::new(3),
-        Deadline::new(0),
+        Deadline::ZERO,
         Command::Ahead(ahead),
         |noted| match noted {
             Noted::Burned(fuel) => burned.push(fuel),
@@ -288,7 +309,7 @@ fn a_claim_of_keys_on_no_shard_it_names_is_refused() {
     let told = |spans: &[&Spans]| {
         let shards = spans.iter().map(|span| ((*span).clone(), Version::new(2)));
         let made = (NamespaceId::DEFAULT, call());
-        let ran = (digest, Deadline::new(0));
+        let ran = (digest, Deadline::ZERO);
         let claim = Claim::new(made, ran, read.clone(), shards.collect()).unwrap();
         send(&mut states[0].clone(), &claim, 0)
     };
@@ -312,7 +333,7 @@ fn a_call_that_writes_on_no_shard_it_names_is_refused() {
     let states = shards(body);
     let [left, _right] = spans();
     let made = (NamespaceId::DEFAULT, call());
-    let ran = (Digest::component(body.as_bytes()), Deadline::new(0));
+    let ran = (Digest::component(body.as_bytes()), Deadline::ZERO);
     let shards = vec![(left, Version::new(2))];
     let claim = Claim::new(made, ran, read(&states, body), shards).unwrap();
     assert_eq!(
@@ -322,14 +343,7 @@ fn a_call_that_writes_on_no_shard_it_names_is_refused() {
 }
 
 #[test]
-fn a_call_across_shards_asks_for_nothing_and_strays_nowhere() {
-    let asks = "read app/shop/a\nlater";
-    let mut states = shards(asks);
-    let asking = claim(asks, read(&states, asks));
-    assert_eq!(
-        send(&mut states[0], &asking, 0),
-        Outcome::Aborted(Abort::Unanswerable)
-    );
+fn a_call_across_shards_strays_nowhere() {
     let strays = "put elsewhere 1";
     let mut others = shards(strays);
     let straying = claim(strays, read(&others, strays));
@@ -345,7 +359,10 @@ fn a_shard_runs_the_version_it_installed_near_its_clock() {
     let read = read(&states, SUMS);
     let claimed = claim(SUMS, read.clone());
     let made = (NamespaceId::DEFAULT, call());
-    let late = (Digest::component(SUMS.as_bytes()), Deadline::new(60_001));
+    let late = (
+        Digest::component(SUMS.as_bytes()),
+        Deadline::from_millis(60_001),
+    );
     let shards = spans().map(|span| (span, Version::new(2))).to_vec();
     let late = Claim::new(made, late, read, shards).unwrap();
     assert_eq!(
@@ -360,7 +377,7 @@ fn a_shard_runs_the_version_it_installed_near_its_clock() {
         Outcome::Aborted(Abort::Reinstalled)
     );
     let mut burned = Vec::new();
-    let again = states[0].apply_noting(Version::new(5), Deadline::new(0), ahead(), |noted| {
+    let again = states[0].apply_noting(Version::new(5), Deadline::ZERO, ahead(), |noted| {
         if let Noted::Burned(fuel) = noted {
             burned.push(fuel);
         }
@@ -381,7 +398,7 @@ fn a_claim_is_of_an_app_s_call_on_shards_apart() {
     let digest = Digest::component(SUMS.as_bytes());
     let made = |call: Call, shards: &[&Spans]| {
         let shards = shards.iter().map(|span| ((*span).clone(), at)).collect();
-        let ran = (digest, Deadline::new(0));
+        let ran = (digest, Deadline::ZERO);
         Claim::new((NamespaceId::DEFAULT, call), ran, Scout::default(), shards)
     };
     assert!(made(call(), &[&left, &right]).is_some());
@@ -398,8 +415,7 @@ fn a_claim_is_of_an_app_s_call_on_shards_apart() {
     let by_digest = Call::procedure(digest, b"p".to_vec(), Vec::new(), Vec::new());
     assert!(made(by_digest, &[&left]).is_none(), "no app's");
     assert!(made(call().with_body(b"x".to_vec()), &[&left]).is_none());
-    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(1));
-    assert!(made(call().delivering(delivery), &[&left]).is_none());
+    assert!(made(call().delivering(delivery()), &[&left]).is_some());
     let whole = made(call(), &[&left, &right]).unwrap();
     assert!(Ahead::new(txn(), whole.clone(), 1).is_some());
     assert!(Ahead::new(txn(), whole, 2).is_none(), "no third shard");
@@ -430,7 +446,7 @@ fn it_round_trips_as_a_command_and_within_a_part() {
     let claim = claim(SUMS, read(&states, SUMS));
     let ahead = Ahead::new(txn(), claim.clone(), 1).unwrap();
     assert_eq!(ahead.id(), ID);
-    assert_eq!(ahead.deadline(), Deadline::new(100));
+    assert_eq!(ahead.deadline(), Deadline::from_millis(100));
     let asked = Command::Ahead(Box::new(ahead));
     assert!(asked.is_repeatable());
     assert_eq!(asked.reach(), None);
@@ -440,4 +456,459 @@ fn it_round_trips_as_a_command_and_within_a_part() {
     let held = Command::Prepare(part(&states[0]).clone());
     let written = held.clone().encode().unwrap();
     assert_eq!(Command::decode(written.payload()), Ok(held));
+}
+
+/// Writes on each shard, and touches nothing else.
+const PUTS: &str = "put app/shop/b 1\nput app/shop/y 1\necho";
+
+/// How a message that may be delivered until 50 is.
+const fn delivery() -> Delivery {
+    Delivery::new(MessageId::new([1; 20]), Deadline::from_millis(50))
+}
+
+/// The call that delivers it, whose first key is on the first shard.
+fn delivered() -> Call {
+    call().delivering(delivery())
+}
+
+/// How the shard takes the command that decides the transaction as
+/// `decision`, at `version`.
+fn decide(state: &mut KvState, version: u64, decision: Decision) -> Outcome {
+    let (id, primary, deadline) = txn();
+    let decide = Decide::new(id, primary, deadline, decision);
+    command(state, version, Command::Decide(decide))
+}
+
+/// A part of another transaction that notes that `call` ran, and touches no
+/// key besides, on the first shard.
+fn taking(call: &Call) -> Command {
+    let transaction = Transaction::new(Version::new(2), ReadSet::default(), WriteBatch::new());
+    let part = Part::new(NamespaceId::DEFAULT, transaction)
+        .by(shop(), Digest::component(PUTS.as_bytes()))
+        .leaving(Leaving::of(
+            call,
+            &Interpreted::Replied(Vec::new()),
+            Asked::default(),
+        ));
+    let (_, primary, deadline) = txn();
+    Command::Prepare(Prepare::alone(TxnId::new(8), primary, deadline, part).unwrap())
+}
+
+#[test]
+fn a_part_that_takes_a_message_follows_its_sender() {
+    let sent = Some(delivery().sent());
+    let taking = taking(&delivered());
+    assert_eq!(taking.follows(), sent);
+    let Command::Prepare(prepare) = &taking else {
+        panic!("a part: {taking:?}");
+    };
+    let (_, primary, deadline) = txn();
+    let whole = Whole::new(prepare.id(), primary, deadline, prepare.part().clone());
+    let whole = Command::Whole(whole.unwrap().unwrap());
+    assert_eq!(whole.follows(), sent, "and on one shard alone");
+    assert_eq!(Command::Call(delivered()).follows(), sent, "as a call does");
+    let [mut left, right] = shards(PUTS);
+    let claim = claim_of(call(), PUTS, read(&[left.clone(), right], PUTS));
+    assert_eq!(send(&mut left, &claim, 0), prepared());
+    let other = Command::Prepare(part(&left).clone());
+    assert_eq!(other.follows(), None, "it takes none");
+}
+
+/// The shards, sent the parts of the call that delivers the message.
+fn delivering() -> [KvState; 2] {
+    let mut states = shards(PUTS);
+    let claim = claim_of(delivered(), PUTS, read(&states, PUTS));
+    for (place, state) in states.iter_mut().enumerate() {
+        assert_eq!(send(state, &claim, place), prepared(), "shard {place}");
+    }
+    states
+}
+
+#[test]
+fn a_call_across_shards_takes_its_message_as_it_commits() {
+    let [mut left, mut right] = delivering();
+    let again = Command::Call(delivered());
+    assert_eq!(left.recalled(&again), None, "not yet");
+    for command_of in [again.clone(), taking(&delivered())] {
+        assert!(
+            matches!(
+                command(&mut left, 4, command_of),
+                Outcome::Aborted(Abort::Held { by: ID, .. })
+            ),
+            "whether it takes it is not decided"
+        );
+    }
+    let commit = Decision::Commit(Deadline::from_millis(1));
+    for state in [&mut left, &mut right] {
+        assert!(matches!(decide(state, 6, commit), Outcome::Decided(_)));
+    }
+    let Some(Outcome::Called { at, reply }) = left.recalled(&again) else {
+        panic!("it took it");
+    };
+    assert_eq!(at.version(), Version::new(6));
+    assert!(matches!(reply, Interpreted::Replied(_)), "{reply:?}");
+    let told = Outcome::Called { at, reply };
+    assert_eq!(command(&mut left, 7, again.clone()), told, "runs nothing");
+    assert_eq!(left.recalled(&Command::Call(call())), None, "no message");
+    assert_eq!(right.recalled(&again), None, "the first key's shard alone");
+    let twice = Outcome::Aborted(Abort::Delivered);
+    assert_eq!(command(&mut left, 8, taking(&delivered())), twice);
+}
+
+#[test]
+fn a_call_across_shards_that_aborts_takes_no_message() {
+    let [mut left, _] = delivering();
+    let _aborted = decide(&mut left, 4, Decision::Abort);
+    assert_eq!(left.recalled(&Command::Call(delivered())), None);
+    let taken = command(&mut left, 5, taking(&delivered()));
+    assert!(matches!(taken, Outcome::Prepared(_)), "{taken:?}");
+}
+
+#[test]
+fn a_call_across_shards_takes_no_message_past_its_moment() {
+    let mut left = shards(PUTS)[0].clone();
+    let late = left.apply_noting(
+        Version::new(3),
+        Deadline::from_millis(51),
+        taking(&delivered()),
+        |_| {},
+    );
+    assert_eq!(late, Ok(Outcome::Aborted(Abort::Expired)));
+}
+
+/// One prepared in time may commit after the message's moment: whoever
+/// delivers it again then is not told that it came too late.
+#[test]
+fn a_message_a_part_takes_is_not_late_before_the_part_is_decided() {
+    let late = Deadline::from_millis(51);
+    for (decision, runs) in [
+        (Decision::Commit(Deadline::from_millis(51)), true),
+        (Decision::Abort, false),
+    ] {
+        let [mut left, _] = delivering();
+        let mut at = |version, command| {
+            let taken = left.apply_noting(Version::new(version), late, command, |_| {});
+            (taken.unwrap(), left.became(delivery(), late))
+        };
+        let (again, became) = at(4, Command::Call(delivered()));
+        assert!(
+            matches!(again, Outcome::Aborted(Abort::Held { by: ID, .. })),
+            "{again:?}"
+        );
+        assert_eq!(became, None, "not known yet");
+        let (id, primary, deadline) = txn();
+        let decide = Decide::new(id, primary, deadline, decision);
+        let (_, settled) = at(5, Command::Decide(decide));
+        let (told, _) = at(6, Command::Call(delivered()));
+        assert_eq!(settled.as_ref(), Some(&told), "as it is told");
+        let ran = matches!(told, Outcome::Called { .. });
+        assert_eq!(ran, runs, "{told:?}");
+        assert!(ran || told == Outcome::Aborted(Abort::Expired));
+    }
+}
+
+#[test]
+fn what_a_message_became_is_open_until_its_moment_and_forgotten_an_hour_after() {
+    let left = shards(PUTS)[0].clone();
+    assert_eq!(left.became(delivery(), Deadline::from_millis(50)), None);
+    let hour = 3_600_000_u64;
+    let forgotten = hour.checked_add(51).unwrap();
+    for (now, why) in [(51, Abort::Expired), (forgotten, Abort::Unrecalled)] {
+        let became = left.became(delivery(), Deadline::from_millis(now));
+        assert_eq!(became, Some(Outcome::Aborted(why)), "at {now}");
+    }
+}
+
+/// The part that takes a message is of its call's first key, whatever else
+/// it touches.
+#[test]
+fn a_part_that_takes_a_message_lies_where_its_call_begins() {
+    let states = delivering();
+    let [left, right] = states.each_ref().map(part);
+    assert!(left.part().cause().is_some());
+    assert_eq!(right.part().cause(), None);
+    let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
+    let begins = span("app/shop/", "app/shop/a");
+    assert!(left.touches(&begins), "though it writes nothing there");
+    assert!(!right.touches(&begins));
+    let fits = |held: Span| left.fits(NamespaceId::DEFAULT, &held.into());
+    assert!(fits(span("app/shop/", "app/shop/c")));
+    assert!(!fits(span("app/shop/a", "app/shop/c")));
+    for whole in [left, right] {
+        let sent = Command::Prepare(whole.clone());
+        let payload = sent.clone().encode().unwrap();
+        assert_eq!(Command::decode(payload.payload()), Ok(sent));
+    }
+}
+
+/// What the call leaves besides its writes: a message on the room, a timer
+/// whose handler's keys are on the second shard, and a message whose reply
+/// goes to a handler on each.
+const ASKS: &str = "read app/shop/a\nsay hi\nafter y\ntell b\nsay bye\ntell z";
+
+/// The shards, with their parts of [`ASKS`] prepared.
+fn asking() -> [KvState; 2] {
+    let mut states = shards(ASKS);
+    let claim = claim(ASKS, read(&states, ASKS));
+    for (place, state) in states.iter_mut().enumerate() {
+        assert_eq!(send(state, &claim, place), prepared(), "shard {place}");
+    }
+    states
+}
+
+/// What `state` publishes as it decides its part at `version`, as
+/// `decision` says.
+fn told(state: &mut KvState, version: u64, decision: Decision) -> Vec<Published> {
+    let (id, primary, deadline) = txn();
+    let decide = Command::Decide(Decide::new(id, primary, deadline, decision));
+    let mut published = Vec::new();
+    let _decided = state.apply_noting(
+        Version::new(version),
+        Deadline::from_millis(20),
+        decide,
+        |noted| {
+            if let Noted::Published(app, message) = noted {
+                assert_eq!(app, &shop());
+                published.push(message.clone());
+            }
+        },
+    );
+    published
+}
+
+/// The first key of the handler of each outcall `state` awaits, with its
+/// place among them and the message it sends, if it does.
+fn awaited(state: &KvState) -> Vec<(OutcallId, Vec<u8>, Option<Delivery>)> {
+    let sent = state.outbox().map(|(id, sent)| {
+        let delivery = Call::delivered(sent).and_then(|call| call.delivery());
+        (id, Call::handling(sent).home(), delivery)
+    });
+    sent.collect()
+}
+
+#[test]
+fn a_call_across_shards_asks_as_it_commits() {
+    let [mut left, mut right] = asking();
+    for state in [&left, &right] {
+        assert_eq!(awaited(state), [], "not yet");
+    }
+    let commit = Decision::Commit(Deadline::from_millis(20));
+    let say = |text: &str| Published::new("room", Said::Text(text.into()));
+    let told_left = told(&mut left, 6, commit);
+    assert_eq!(told_left, [say("hi"), say("bye")], "in order");
+    assert_eq!(
+        told(&mut right, 6, commit),
+        [],
+        "the first key's shard alone"
+    );
+    assert_eq!(told(&mut left, 7, commit), [], "told once");
+    let id = |index| OutcallId::new(Version::new(6), index);
+    let [mine, theirs] = [&left, &right].map(awaited);
+    let [(first, near, Some(one))] = mine.as_slice() else {
+        panic!("{mine:?}");
+    };
+    assert_eq!((*first, near.as_slice()), (id(0), &b"app/shop/b"[..]));
+    let [(timer, after, None), (second, far, Some(other))] = theirs.as_slice() else {
+        panic!("{theirs:?}");
+    };
+    assert_eq!((*timer, after.as_slice()), (id(0), &b"app/shop/y"[..]));
+    assert_eq!((*second, far.as_slice()), (id(1), &b"app/shop/z"[..]));
+    assert_ne!(one.id(), other.id(), "two messages");
+}
+
+#[test]
+fn a_call_across_shards_that_aborts_asks_for_nothing() {
+    for mut state in asking() {
+        assert_eq!(told(&mut state, 6, Decision::Abort), []);
+        assert_eq!(awaited(&state), []);
+    }
+}
+
+/// A part names what it leaves: two shards that would not leave the same
+/// commit neither, and a part is written down whole.
+#[test]
+fn what_a_call_leaves_is_of_its_part() {
+    let states = asking();
+    let [left, right] = states.each_ref().map(part);
+    let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
+    for (part, at) in [
+        (left, "app/shop/b"),
+        (right, "app/shop/y"),
+        (right, "app/shop/z"),
+    ] {
+        let here = span(at, &format!("{at}~"));
+        assert!(part.touches(&here), "{at}, though it writes nothing there");
+        let beside = Spans::from(span("app/shop/c", "app/shop/d"));
+        assert!(!part.fits(NamespaceId::DEFAULT, &beside));
+    }
+    assert!(!left.touches(&span("app/shop/y", "app/shop/zz")));
+    for whole in [left, right] {
+        let sent = Command::Prepare(whole.clone());
+        let payload = sent.clone().encode().unwrap();
+        assert_eq!(Command::decode(payload.payload()), Ok(sent));
+    }
+    let bare = left.part().clone().leaving(Leaving::default());
+    assert_ne!(bare.digest().ok(), left.part().digest().ok());
+}
+
+#[test]
+fn a_call_that_only_publishes_leaves_it_with_its_first_key() {
+    let said = |text| Published::new("room", Said::Bytes([text].into()));
+    let mut asked = Asked::default();
+    asked.publish(said(1));
+    let replied = Interpreted::Replied(Vec::new());
+    let left = Leaving::of(&call(), &replied, asked);
+    assert_ne!(left, Leaving::default());
+    assert_eq!(left.homes().collect::<Vec<_>>(), [b"app/shop/"]);
+    let [here, there] = spans().map(|held| left.within(&held));
+    assert_eq!(here, left);
+    assert_eq!(there, Leaving::default());
+    assert_eq!(there, Leaving::default());
+    let mut encoded = Vec::new();
+    left.encode(&mut encoded).unwrap();
+    let mut reader = oleaph_codec::Reader::new(&encoded);
+    assert_eq!(Leaving::decode(&mut reader), Ok(left));
+    let nothing = Leaving::of(&call(), &replied, Asked::default());
+    assert_eq!(nothing, Leaving::default());
+    assert_eq!(nothing.homes().count(), 0);
+}
+
+/// No shard would remember that it took the message.
+#[test]
+fn a_claim_without_the_shard_of_its_call_s_first_key_is_refused() {
+    let body = "put app/shop/y 1";
+    let states = shards(body);
+    let found = read(&states, body);
+    let [_, right] = states;
+    let [_, held] = spans();
+    let told = |call: Call| {
+        let ran = (Digest::component(body.as_bytes()), Deadline::ZERO);
+        let shards = vec![(held.clone(), Version::new(2))];
+        let made = (NamespaceId::DEFAULT, call);
+        let claim = Claim::new(made, ran, found.clone(), shards).unwrap();
+        send(&mut right.clone(), &claim, 0)
+    };
+    assert_eq!(told(call()), prepared());
+    let refused = Outcome::Aborted(Abort::Unfounded(ID));
+    assert_eq!(told(delivered()), refused);
+}
+
+/// Sets a timer when it is given nothing; as its handler, writes on each
+/// shard.
+const RINGS: &str = "later\nput app/shop/b 1\nput app/shop/y 1";
+
+/// The timer the first shard sets as [`RINGS`] runs there, at version 3.
+const TIMER: OutcallId = OutcallId::new(Version::new(3), 0);
+
+/// The shards, the first of which awaits [`TIMER`], and the call of its
+/// handler once it fired.
+fn ringing() -> ([KvState; 2], Call) {
+    let mut states = shards(RINGS);
+    let asked = command(&mut states[0], 3, Command::Call(call()));
+    assert!(matches!(asked, Outcome::Called { .. }), "{asked:?}");
+    let sent = states[0].outbox().map(|(_, sent)| sent.clone());
+    let sent = sent.collect::<Vec<_>>().remove(0);
+    (states, Call::answering(&Outcalled::fired(TIMER), sent))
+}
+
+/// The claim that `handler` found neither key it writes.
+fn handing(handler: &Call) -> Claim {
+    let mut read = Scout::default();
+    for key in ["app/shop/b", "app/shop/y"] {
+        read.read(key.into(), None);
+    }
+    claim_of(handler.clone(), RINGS, read)
+}
+
+/// The part of `handler` on the shard at `place`, sent at version 4.
+fn hand(state: &mut KvState, handler: &Call, place: usize) -> Outcome {
+    let claim = handing(handler);
+    let ahead = Ahead::new(txn(), claim, place).unwrap();
+    command(state, 4, Command::Ahead(Box::new(ahead)))
+}
+
+#[test]
+fn a_handler_across_shards_is_handed_its_answer_once() {
+    let ([mut left, mut right], handler) = ringing();
+    for (place, state) in [&mut left, &mut right].into_iter().enumerate() {
+        let sent = hand(state, &handler, place);
+        assert!(matches!(sent, Outcome::Prepared(_)), "{place}: {sent:?}");
+    }
+    assert_eq!(part(&right).part().cause(), None, "the first key's alone");
+    let fired = Command::Outcalled(Outcalled::fired(TIMER));
+    for (version, again) in [(5, Command::Call(handler.clone())), (6, fired.clone())] {
+        let held = command(&mut left, version, again);
+        assert!(
+            matches!(held, Outcome::Aborted(Abort::Held { by: ID, .. })),
+            "{held:?}"
+        );
+        assert_eq!(left.outbox().count(), 1, "awaited until it is decided");
+    }
+    let commit = Decision::Commit(Deadline::from_millis(1));
+    for (state, wrote) in [(&mut left, "app/shop/b"), (&mut right, "app/shop/y")] {
+        assert!(matches!(decide(state, 7, commit), Outcome::Decided(_)));
+        assert_eq!(
+            state.get(wrote.as_bytes()).unwrap().as_deref(),
+            Some(&b"1"[..])
+        );
+    }
+    assert_eq!(left.outbox().count(), 0, "as the handler's writes apply");
+    let unawaited = Outcome::Aborted(Abort::Unawaited);
+    for (version, again) in [(8, Command::Call(handler.clone())), (9, fired)] {
+        assert_eq!(command(&mut left, version, again), unawaited);
+    }
+    let again = command(&mut left, 10, taking(&handler));
+    assert_eq!(again, unawaited);
+}
+
+#[test]
+fn a_handler_across_shards_that_aborts_is_awaited_still() {
+    let ([mut left, _], handler) = ringing();
+    assert!(matches!(hand(&mut left, &handler, 0), Outcome::Prepared(_)));
+    let _aborted = decide(&mut left, 5, Decision::Abort);
+    assert_eq!(left.outbox().count(), 1);
+    // Whose shard's keys hold both runs it alone, once.
+    let ran = command(&mut left, 6, Command::Call(handler.clone()));
+    assert!(matches!(ran, Outcome::Called { .. }), "{ran:?}");
+    assert_eq!(left.outbox().count(), 0);
+}
+
+#[test]
+fn a_call_that_hands_an_answer_on_round_trips() {
+    let ([mut left, _], handler) = ringing();
+    assert_eq!(handler.cause(), Some(Cause::Answer(TIMER)));
+    assert_eq!(handler.delivery(), None, "no message");
+    let sent = hand(&mut left, &handler, 0);
+    assert!(matches!(sent, Outcome::Prepared(_)), "{sent:?}");
+    let whole = Command::Prepare(part(&left).clone());
+    assert_eq!(whole.follows(), None, "from no other shard's clock");
+    for command in [Command::Call(handler), whole] {
+        let payload = command.clone().encode().unwrap();
+        assert_eq!(Command::decode(payload.payload()), Ok(command));
+    }
+}
+
+/// Of calls the same brought, one runs: a message by its id, whenever it
+/// may be delivered until.
+#[test]
+fn causes_are_the_same_by_what_brought_them() {
+    let message = |id, until| {
+        let id = MessageId::new([id; 20]);
+        Cause::Message(Delivery::new(id, Deadline::from_millis(until)))
+    };
+    let answer = |index| Cause::Answer(OutcallId::new(Version::new(3), index));
+    assert!(message(1, 5).is_of(message(1, 6)));
+    assert!(!message(1, 5).is_of(message(2, 5)));
+    assert!(answer(0).is_of(answer(0)));
+    assert!(!answer(0).is_of(answer(1)));
+    assert!(!answer(0).is_of(message(1, 5)) && !message(1, 5).is_of(answer(0)));
+}
+
+#[test]
+fn a_call_draws_the_same_at_the_moment_it_runs_at() {
+    let draws = |call: Call, now| call.draws(Deadline::from_millis(now)).unwrap();
+    assert_eq!(draws(call(), 1), draws(call(), 1));
+    assert_ne!(draws(call(), 1), draws(call(), 2), "another moment");
+    let other = Call::app(shop(), b"q".to_vec(), Vec::new(), Vec::new());
+    assert_ne!(draws(call(), 1), draws(other, 1), "another call");
 }

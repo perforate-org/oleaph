@@ -22,7 +22,7 @@
 //! durability <name> sync   have the namespace's replicas sync each write before they acknowledge it (the default)
 //! durability <name> interval <ms>
 //!                          have a cft namespace's replicas sync acknowledged writes at most <ms> after:
-//!                          a power loss of a quorum within it loses them
+//!                          a crash or a power loss of a quorum within it loses them
 //! durability <name> leader <ms>
 //!                          as interval, and the leader answers a write once its own log holds it
 //! durability <name> fast   as sync, and a write that only sets or removes keys, none for a while,
@@ -31,10 +31,20 @@
 //!                          install in a cft namespace the app <app> as the Wasm component <file> holds, or its new version;
 //!                          each shard switches at one place in its log
 //! uninstall <name> <app>   remove the app from the namespace
+//! controllers <name> [<key>…|none]
+//!                          let the clients of these keys, and no others, install a cft namespace's apps from afar with
+//!                          `oleaph apps`, remove them, and say their grants and who writes the namespace; `none` for no one
+//!                          (the default). A bft namespace's are those its charter names. Without a key, who they are
 //! writers <name> apps|anyone
 //!                          have only the namespace's apps write its keys, or anyone (the default)
-//! fuel <name> <n>          let each call of a script or an app in the namespace run at most <n> instructions
-//!                          (a hundred million by default); a call that runs out fails and writes nothing
+//! fuel <name> <n>          let each call of a script or an app in the namespace that may write run at most <n> instructions
+//!                          (a billion by default, ten at most); a call that runs out fails and writes nothing
+//! read-fuel <name> <n>     let each that only reads run at most <n> instructions (five billion by default, ten at most)
+//! memory <name> <n>MiB     let each call of an app in the namespace hold at most <n> MiB of memory, 1 to 512
+//!                          (128 by default); a call that asks for more is refused it, and most then fail
+//! http <name> <n>MiB <m>MiB
+//!                          let the body of an HTTP request to an app in the namespace hold at most <n> MiB (2 by default),
+//!                          and that of its response at most <m> (4 by default), each 1 to 32
 //! outcalls <name> <place>… let the namespace's apps call out to these places: host, host:port or [address]:port;
 //!                          an address inside a private network only when named as an address. `none` for nowhere (the default)
 //! grant <name> <app> <grant>…
@@ -51,11 +61,14 @@
 //!                          let an app's version in the namespace hold at most <bytes> in all, and each module it holds
 //!                          at most <bytes> of code, <n> functions and <n> globals, up to
 //!                          body 104857600 code 104857600 functions 1000000 globals 20000. `sizes <name> default`
-//!                          for body 33554432 code 12582912 functions 50000 globals 1000 (the default)
-//! searchable <name> text|judged|none
-//!                          have the namespace's replicas index the text of its values for search, or not (the default)
+//!                          for body 67108864 code 12582912 functions 50000 globals 1000 (the default)
+//! searchable <name> text|reranked|judged|none
+//!                          have the namespace's replicas index the text of its values for search, or not (the default);
+//!                          `reranked` and `judged` also say how a search ranks unless it says so itself
 //! search <name> <query…>  the passages of the namespace that best match the query, as this node indexed them
-//! apps                     every namespace with who writes it, the fuel of a call, where its apps call out to,
+//! gql <name> <statement…>  what the namespace's graph answers to the statement, in JSON: this is how an operator makes the
+//!                          indexes of an app's queries, as with `CREATE INDEX ages FOR (n:Person) ON (n.age)`
+//! apps                     every namespace with who writes it, the fuel and the memory of a call, the bodies of its requests and responses, where its apps call out to,
 //!                          what its replicas index, and its apps with the digests of their versions, their grants,
 //!                          the fuel they burned and the bytes their spaces store, as the shards' leaders last reported,
 //!                          their limits and what curbs them: `full` or `exhausted`
@@ -73,6 +86,10 @@
 //! flush <serial>           run a round of a flush now
 //! stop <serial>            stop a flush, or a move only ordered
 //! moves                    the region's operator, and every move with how far it got
+//! rooms                    the nodes that keep pieces of large objects: how much room each offers, where it stands
+//!                          and how many of the seats it has, after the code and how many layouts there have been
+//! dismiss <id>             have a keeper that is gone for good keep nothing any more, so that others take its seats;
+//!                          one that still runs is one again once it starts again with `--room`
 //! load                     reads, writes and bytes a second, and where each shard would split evenly
 //! status                   role, term, leader and log positions, by shard
 //! members                  voters and learners with their peers, by shard
@@ -80,6 +97,8 @@
 //! promote <id>             make a learner that caught up a voter in every shard
 //! remove <id>              take a node out of every shard
 //! committees               the epoch and committee of each BFT shard this node holds a replica of
+//! renew <id>               have the members of BFT shard <id> post the keys they vote with in the epoch after;
+//!                          prints a proposal under those posted so far, to put the operators in
 //! endorse <proposal>       sign the committee change the file proposes; prints a line to add to it
 //! change <proposal>        submit the change with the endorsements the file holds
 //! terms                    the terms each BFT shard this node holds decides transactions across shards on
@@ -100,15 +119,25 @@
 //! carry <name> <id>        carry the handover the registry holds open for BFT shard <id> of a namespace, as this
 //!                          node's caller
 //! registry <id>            every shard the registry that shard <id> keeps records, with its epoch, domain and members, each with where it listens
+//! tenants <id>             the namespaces that share shards, as the directory shard <id> keeps lists them, each with its
+//!                          number, name, shard, stage and owner
+//! tenant <id> share <id>   have that directory place namespaces on the second shard from now on; a steward's to ask
+//! tenant <id> open <name> [<principal>]
+//!                          open a namespace there, which is then this node's caller's, or that principal's
+//! tenant <id> move <n> <id>
+//!                          move the namespace of that number to the second shard, where it is written to again once all
+//!                          of it came; a steward's to ask
+//! tenant <id> erase <n>    erase the namespace of that number for good; its owner's to ask
 //! collect                  forget the decisions on transactions across shards long past their deadline
 //! reap                     remove the expired values among the first keys of each shard this node leads
-//! backup <dir>             write every shard this node holds to <dir>, which must not exist; see `run --restore`
+//! backup <dir>             write every CFT shard this node holds, and its large objects, to <dir>, which must not
+//!                          exist; see `run --restore`
 //! quit
 //! ```
 //!
 //! See [`crate::namespace`] for how the operator moves keys, [`crate::charter::proposal`] for how a BFT shard's committee
 //! changes, [`crate::charter::amendment`] for how its terms do, and
-//! [`crate::registration`] for how the global registry learns of both.
+//! [`crate::charter::registration`] for how the global registry learns of both.
 //!
 //! The node that leads the meta shard also collects on its own, every
 //! [`sweep::EVERY`](crate::chores::sweep::EVERY), and every node splits the shards
@@ -121,35 +150,44 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_bft::dag::Track;
-use oleaph_bft::{Committee, Settled};
+use oleaph_bft::{Committee, Settled, Tenure};
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
 use oleaph_meta::global::{Found, Refusal, Registry};
 use oleaph_meta::{
-    Assurance, Day, Durability, Installing, Keeping, Meta, Mix, Mixing, Namespace, NamespaceName,
-    Protecting, Protection,
+    Announcement, Assurance, Controllers, Controlling, Day, Durability, Keeping, Meta, MetaError,
+    Mix, Mixing, Namespace, NamespaceName, Protecting, Protection, Reported,
 };
 use oleaph_net::{BftReplica, Quic, Replica, Store};
+use oleaph_objects::Depot;
 use oleaph_raft::Backup;
 use oleaph_raft::Busy;
 use oleaph_shard::Applied;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{AppName, Curb, Grants, KvState, Limits, Outcome, Spent, WriteBatch};
+use oleaph_storage::{AppName, Curb, FieldedState, Grants, Limits, Outcome, Spent, WriteBatch};
 
+use crate::Net;
 use crate::args::installation::Installation;
-use crate::args::{addr, key, node_id};
-use crate::charter::Charter;
+use crate::args::{addr, key};
+use crate::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
-use crate::charter::anchors::Anchors;
-use crate::charter::proposal::Proposal;
+use crate::charter::directory::Asking;
+use crate::charter::proposal::{self, Proposal};
+use crate::charter::registration::Registration;
+use crate::charter::votes::Credentials;
 use crate::chores::Chore;
-use crate::chores::convey::Wanted;
+use crate::chores::committees::convey::Wanted;
+use crate::chores::committees::follow;
 use crate::chores::index::{self, Indexes};
-use crate::chores::{follow, report};
+use crate::chores::install::told;
+use crate::chores::report;
+use crate::client::gql;
 use crate::namespace::{self, Region};
-use crate::registration::Registration;
+use crate::restore::Unrestored;
+use oleaph_charter::Charter;
+use oleaph_join::Anchors;
 
 pub use crate::charter::Committees;
 
@@ -208,6 +246,10 @@ pub enum Command {
     /// Lists where each node serves Redis clients, as the meta shard
     /// records it.
     Gateways,
+    /// List the keepers of chunks, and what each keeps.
+    Rooms,
+    /// Have a node keep no pieces of chunks any more.
+    Dismiss(NodeId),
     /// Lets one transaction span two namespaces of different assurances.
     Mix(NamespaceName, NamespaceName),
     /// Has a namespace's replicas keep its writes as durably as this.
@@ -217,10 +259,16 @@ pub enum Command {
     /// Installs an app in a namespace, removes one, or says who may write
     /// the namespace.
     Install(NamespaceName, Installation),
+    /// Has these control a namespace.
+    Control(NamespaceName, Controllers),
+    /// Shows who controls a namespace.
+    Controllers(NamespaceName),
     /// Lists the apps of each namespace, and who may write it.
     Apps,
     /// Searches the passages this node indexed in a namespace.
     Search(NamespaceName, String),
+    /// Asks a statement in GQL of a namespace's graph.
+    Gql(NamespaceName, String),
     /// Hands the region over, moves a span of its keys, or shows its
     /// moves, signed by this node's caller as the region's operator.
     Region(Region),
@@ -261,6 +309,9 @@ pub enum Command {
     /// Carries the keys of the handover a registry holds open for a BFT
     /// shard of the namespace of a name.
     Carry(NamespaceName, ShardId),
+    /// Has the members of a BFT shard's committee post the keys they vote
+    /// with in the epoch after, and shows a proposal under them.
+    Renew(ShardId),
     /// Endorses the committee change a proposal file names.
     Endorse(PathBuf),
     /// Submits the committee change a proposal file names, with its
@@ -284,6 +335,8 @@ pub enum Command {
     Register(PathBuf),
     /// Shows every shard a registry records.
     Registry(ShardId),
+    /// Asks a directory of the namespaces that share shards.
+    Tenants(Asking),
     /// Finds where the namespace of a name lives, in the registry a
     /// charter file charters, as a client does.
     Find(PathBuf, NamespaceName),
@@ -314,21 +367,22 @@ pub enum Reply {
 }
 
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] | split slot <n> \
-                    | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
+                    | shards | namespace <name> cft | namespaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | uninstall <name> <app> | controllers <name> [<key>…|none] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
-                    | searchable <name> text|judged|none | search <name> <query…> | apps \
+                    | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
-                    | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | convey <id> <id> <start>..[<end>]|slots <n>..<n> until|within <ms> | carry <name> <id> | endorse <proposal> | change <proposal> \
+                    | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | convey <id> <id> <start>..[<end>]|slots <n>..<n> until|within <ms> | carry <name> <id> | renew <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
-                    | find <charter> <name> \
+                    | find <charter> <name> | tenants <id> \
+                    | tenant <id> share <id>|open <name>|move <n> <id>|erase <n> \
                     | collect | reap | backup <dir> \
-                    | after beat|keep|reap|sweep|check|follow|endorse|index|record|send | quit";
+                    | after beat|keep|reap|sweep|check|follow|endorse|errand|index|record|send|archive | quit";
 
 impl Command {
     /// Reads one line; `None` when it is not a command.
@@ -350,6 +404,8 @@ impl Command {
             }
             ["namespaces"] => Self::Namespaces,
             ["gateways"] => Self::Gateways,
+            ["rooms"] => Self::Rooms,
+            ["dismiss", id] => Self::Dismiss(id.parse().ok()?),
             ["mix", one, other] => Self::Mix(one.parse().ok()?, other.parse().ok()?),
             ["durability", name, rest @ ..] => {
                 Self::Durability(name.parse().ok()?, rest.join(" ").parse().ok()?)
@@ -361,16 +417,19 @@ impl Command {
             ["search", name, query @ ..] if !query.is_empty() => {
                 Self::Search(name.parse().ok()?, query.join(" "))
             }
+            ["gql", name, ..] => Self::Gql(name.parse().ok()?, gql::statement(line)?),
             ["operator" | "move" | "flush" | "stop" | "moves", ..] => {
                 Self::Region(Region::parse(&words)?)
             }
             ["load"] => Self::Load,
             ["status"] => Self::Status,
             ["members"] => Self::Members,
-            ["add", id, at, public] => Self::Add(node_id(id)?, Peer::new(addr(at)?, key(public)?)),
-            ["promote", id] => Self::Promote(node_id(id)?),
-            ["lead", shard, id] => Self::Lead(ShardId::new(shard.parse().ok()?), node_id(id)?),
-            ["remove", id] => Self::Remove(node_id(id)?),
+            ["add", id, at, public] => {
+                Self::Add(id.parse().ok()?, Peer::new(addr(at)?, key(public)?))
+            }
+            ["promote", id] => Self::Promote(id.parse().ok()?),
+            ["lead", shard, id] => Self::Lead(ShardId::new(shard.parse().ok()?), id.parse().ok()?),
+            ["remove", id] => Self::Remove(id.parse().ok()?),
             ["committees"] => Self::Committees,
             ["turns"] => Self::Turns,
             ["replacements", id] => Self::Replacements(ShardId::new(id.parse().ok()?)),
@@ -378,6 +437,7 @@ impl Command {
             ["divide", id] => Self::Divide(ShardId::new(id.parse().ok()?)),
             ["convey", words @ ..] => Self::Convey(Wanted::read(words)?),
             ["carry", name, id] => Self::Carry(name.parse().ok()?, ShardId::new(id.parse().ok()?)),
+            ["renew", id] => Self::Renew(ShardId::new(id.parse().ok()?)),
             ["endorse", file] => Self::Endorse(PathBuf::from(file)),
             ["change", file] => Self::Change(PathBuf::from(file)),
             ["terms"] => Self::Terms,
@@ -388,12 +448,19 @@ impl Command {
             ["vouch", file] => Self::Vouch(PathBuf::from(file)),
             ["register", file] => Self::Register(PathBuf::from(file)),
             ["registry", id] => Self::Registry(ShardId::new(id.parse().ok()?)),
+            [verb @ ("tenants" | "tenant"), words @ ..] => {
+                Self::Tenants(Asking::read(verb, words)?)
+            }
             ["find", file, name] => Self::Find(PathBuf::from(file), name.parse().ok()?),
             ["collect"] => Self::Collect,
             ["reap"] => Self::Reap,
             ["backup", dir] => Self::Backup(PathBuf::from(dir)),
             ["after", chore] => Self::After(chore.parse().ok()?),
             ["quit"] => Self::Quit,
+            ["controllers", name] => Self::Controllers(name.parse().ok()?),
+            ["controllers", name, keys @ ..] => {
+                Self::Control(name.parse().ok()?, keys.join(" ").parse().ok()?)
+            }
             [verb, name, words @ ..] => {
                 Self::Install(name.parse().ok()?, Installation::parse(verb, words)?)
             }
@@ -404,17 +471,20 @@ impl Command {
 }
 
 /// Runs one line against `store` and `committees`, asking other nodes
-/// through `ask`, as clients that start from `anchors`.
+/// through `ask`, as clients that start from `anchors`, for the node of
+/// `credentials`.
 pub async fn execute(
     (store, indexes): (&Store, &Indexes),
     committees: &Committees,
     (ask, anchors): (&Quic, &Anchors),
-    caller: &SigningKey,
+    credentials: &Credentials,
     line: &str,
 ) -> Reply {
     let Some(command) = Command::parse(line) else {
         return Reply::Show(HELP.to_owned());
     };
+    let net = (store, ask, anchors);
+    let caller = credentials.caller();
     let shown = match command {
         Command::Put { key, value } => match holder(store, ask, &key).await {
             Ok(replica) => logged(replica.write(WriteBatch::new().put(key.key, value)).await),
@@ -440,76 +510,89 @@ pub async fn execute(
         }
         Command::Namespaces => namespaces(store, ask).await,
         Command::Gateways => gateways(store, ask).await,
+        Command::Rooms => keepers(store, ask).await,
+        Command::Dismiss(id) => dismiss(store, ask, id).await,
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
         Command::Protection(name, protection) => protect(store, ask, name, protection).await,
         Command::Install(name, installation) => install(store, ask, name, installation).await,
+        Command::Control(name, controllers) => control(store, ask, name, controllers).await,
+        Command::Controllers(name) => controllers(store, ask, name).await,
         Command::Apps => apps(store, ask).await,
         Command::Search(name, query) => search(store, ask, indexes, &name, &query).await,
+        Command::Gql(name, statement) => Box::pin(gql::ask(net, &name, &statement)).await,
         Command::Region(region) => match meta(store).await {
-            Some(meta) => {
-                Box::pin(region.run(&Meta::new(&meta, ask), caller, (store, ask, anchors))).await
-            }
+            Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller, net)).await,
             None => no_meta(),
         },
         Command::Load => by_shard(store, |replica| busy(&replica.busy())),
         Command::Status => by_shard(store, |replica| format!(": {:?}", replica.status())),
         Command::Members => by_shard(store, |replica| members(&replica.members())),
         Command::Add(id, peer) => add(store, id, &peer).await,
-        Command::Promote(id) => {
-            let mut outcomes = Vec::new();
-            for replica in held(store) {
-                outcomes.push((replica.shard_id(), replica.promote(id).await));
-            }
-            everywhere(outcomes)
-        }
+        Command::Promote(id) => promote(store, id).await,
         Command::Lead(shard, to) => lead(store, shard, to).await,
-        Command::Remove(id) => {
-            let mut outcomes = Vec::new();
-            for replica in held(store) {
-                outcomes.push((replica.shard_id(), replica.remove(id).await));
-            }
-            everywhere(outcomes)
-        }
+        Command::Remove(id) => remove(store, id).await,
         Command::Committees => each_committee(committees, |shard, replica| {
             format!("{shard} {}{}", replica.epoch(), members(&replica.members()))
         }),
         Command::Turns => turns(committees),
         Command::Replacements(registry) => replacements(committees, registry).await,
-        Command::Replace(shard) => replace(store, committees, ask, shard).await,
-        Command::Divide(shard) => divide(store, committees, ask, shard).await,
-        Command::Convey(wanted) => convey(store, committees, ask, &wanted).await,
-        Command::Carry(name, shard) => {
-            carry((store, committees), (ask, anchors, caller), (&name, shard)).await
-        }
+        Command::Replace(shard) => replace(net, committees, shard).await,
+        Command::Divide(shard) => divide(net, committees, shard).await,
+        Command::Convey(wanted) => convey(net, committees, &wanted).await,
+        Command::Carry(name, shard) => carry((net, committees), caller, (&name, shard)).await,
+        Command::Renew(shard) => renew(committees, shard).await,
         Command::Endorse(file) => endorse(committees, &file),
         Command::Change(file) => change(committees, &file).await,
         Command::Terms => each_committee(committees, |shard, replica| {
             format!("{shard} terms {}", replica.terms())
         }),
         Command::Vouchers => each_committee(committees, |shard, replica| {
-            peer_lines(shard, &replica.vouchers())
+            peer_lines((shard, replica.shard().namespace()), &replica.vouchers())
         }),
         Command::Consent(file) => consent(committees, &file),
         Command::Amend(file) => amend(committees, &file).await,
-        Command::List(shard) => list(store, committees, ask, shard).await,
-        Command::Vouch(file) => vouch(committees, &file),
+        Command::List(shard) => list(net, committees, shard).await,
+        Command::Vouch(file) => vouch(committees, credentials, &file),
         Command::Register(file) => register(committees, &file).await,
         Command::Registry(shard) => registry(committees, shard).await,
-        Command::Find(file, name) => find(store, ask, &file, &name).await,
+        Command::Tenants(asking) => asking.run(committees).await,
+        Command::Find(file, name) => find(net, &file, &name).await,
         Command::Collect => match crate::chores::sweep::collect(store, ask, anchors).await {
             Collected::Forgotten => "ok: forgotten".to_owned(),
             Collected::Unfinished | _ => "error: a shard did not answer; try again".to_owned(),
         },
-        Command::Reap => format!(
-            "ok: reaped {}",
-            crate::chores::reap::Reaping::default().next(store).await
-        ),
-        Command::Backup(dir) => back_up(store, &dir),
+        Command::Reap => reap(store).await,
+        Command::Backup(dir) => back_up(store, committees, (ask, anchors), &dir).await,
         Command::After(chore) => return Reply::After(chore),
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
+}
+
+/// Makes `id` a voter of every shard this node holds.
+async fn promote(store: &Store, id: NodeId) -> String {
+    let mut outcomes = Vec::new();
+    for replica in held(store) {
+        outcomes.push((replica.shard_id(), replica.promote(id).await));
+    }
+    everywhere(outcomes)
+}
+
+/// Removes `id` from every shard this node holds.
+async fn remove(store: &Store, id: NodeId) -> String {
+    let mut outcomes = Vec::new();
+    for replica in held(store) {
+        outcomes.push((replica.shard_id(), replica.remove(id).await));
+    }
+    everywhere(outcomes)
+}
+
+/// Removes the expired values among the first keys of each shard this node
+/// leads.
+async fn reap(store: &Store) -> String {
+    let reaped = crate::chores::reap::Reaping::default().next(store).await;
+    format!("ok: reaped {reaped}")
 }
 
 /// Adds `id`, reached as `peer`, as a learner of every shard this node
@@ -525,15 +608,46 @@ async fn add(store: &Store, id: NodeId, peer: &Peer) -> String {
     everywhere(outcomes)
 }
 
-/// Writes every shard the node holds to `dir`.
-fn back_up(store: &Store, dir: &Path) -> String {
-    let written = Backup::of(store).and_then(|backup| {
-        let shards = backup.shards().count();
-        backup.write(dir).map(|()| shards)
-    });
-    match written {
-        Ok(shards) => format!("ok: {shards} shards in {}", dir.display()),
+/// Writes every CFT shard the node holds to `dir`, with the large objects
+/// they name.
+async fn back_up(
+    store: &Store,
+    committees: &Committees,
+    (quic, anchors): (&Quic, &Anchors),
+    dir: &Path,
+) -> String {
+    let source = Asked::through(crate::client((store, quic, anchors)));
+    match Box::pin(written(store, &source, dir)).await {
+        Ok(written) => format!("ok: {written}{}", unwritten(committees)),
         Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Writes every CFT shard of `store` to `dir`, and beside them the chunks that
+/// the objects they name lie in, from `source`: what it wrote, in words.
+async fn written(
+    store: &Store,
+    source: &(impl Source + Sync),
+    dir: &Path,
+) -> Result<String, Unrestored> {
+    let backup = Backup::of(store)?;
+    let writing = backup.writing(dir)?;
+    let depot = Depot::open(writing.path().join(CHUNKS))?;
+    let gathered = bodies::gathered(&backup, source, &depot).await;
+    let lost = gathered.map_err(|(namespace, error)| Unrestored::Bodies(namespace, error))?;
+    writing.finish()?;
+    let written = format!("{} shards in {}", backup.shards().count(), dir.display());
+    Ok(match lost {
+        0 => written,
+        lost => format!("{written}, but for {lost} chunks of large objects, which no node keeps"),
+    })
+}
+
+/// What a backup does not hold of `committees`, in words.
+fn unwritten(committees: &Committees) -> String {
+    match committees.len() {
+        0 => String::new(),
+        shards => format!("; its {shards} BFT shards are not in it, but `--archive` records them"),
     }
 }
 
@@ -547,6 +661,19 @@ fn proposed(committees: &Committees, file: &Path) -> Result<(Proposal, Arc<BftRe
         .get(&proposal.shard())
         .ok_or_else(|| format!("error: no replica of {} here", proposal.shard()))?;
     Ok((proposal, Arc::clone(replica)))
+}
+
+/// Has the members of `shard` post the keys they vote with in the epoch
+/// after, this node first, and the proposal that hands the shard on to the
+/// same members under those posted so far.
+async fn renew(committees: &Committees, shard: ShardId) -> String {
+    let Some(replica) = committees.get(&shard) else {
+        return format!("error: no replica of {shard} here");
+    };
+    if let Err(error) = replica.renew(Tenure::Next).await {
+        return format!("error: {error}");
+    }
+    proposal::renewing(replica).unwrap_or_else(|| "error: two members share a key".to_owned())
 }
 
 /// This node's endorsement of the change proposed in `file`, as the line
@@ -625,7 +752,7 @@ fn registration(file: &Path) -> Result<Registration, String> {
 
 /// The lines this node signs of the registration in `file`: as a member
 /// of the shard's committee, and of the registry's.
-fn vouch(committees: &Committees, file: &Path) -> String {
+fn vouch(committees: &Committees, credentials: &Credentials, file: &Path) -> String {
     let registration = match registration(file) {
         Ok(registration) => registration,
         Err(error) => return error,
@@ -633,14 +760,13 @@ fn vouch(committees: &Committees, file: &Path) -> String {
     let endorsed = registration
         .shard()
         .and_then(|shard| committees.get(&shard))
-        .and_then(|replica| registration.endorse(replica));
+        .and_then(|replica| registration.endorse(replica, credentials))
+        .map(|signed| signed.unwrap_or_else(|error| format!("error: {error}")));
     let registry = committees.get(&registration.registry());
     let vouched = registry.and_then(|replica| registration.vouch(replica));
-    let mut lines: Vec<String> = [endorsed, vouched]
-        .into_iter()
-        .flatten()
-        .map(|signed| signed.unwrap_or_else(|rejection| format!("error: {rejection}")))
-        .collect();
+    let vouched =
+        vouched.map(|signed| signed.unwrap_or_else(|rejection| format!("error: {rejection}")));
+    let mut lines: Vec<String> = [endorsed, vouched].into_iter().flatten().collect();
     let domain = |shard| {
         committees
             .get(&shard)
@@ -775,7 +901,7 @@ async fn replacements(committees: &Committees, registry: ShardId) -> String {
 /// turns, as the registry in `kv` judges them, each with how it lapsed
 /// and the standby node to seat in its place.
 fn replacing(
-    kv: &KvState,
+    kv: &FieldedState,
     tracks: &BTreeMap<NodeId, Track>,
     committee: &Committee,
 ) -> Result<Vec<String>, Refusal> {
@@ -815,13 +941,13 @@ fn listening(peers: &BTreeMap<NodeId, Peer>) -> String {
 
 /// Where the namespace `name` lives, as a client that starts from the
 /// registry the charter in `file` charters finds it, asking through
-/// `quic` the nodes `store` knows of and the registry's members.
-async fn find(store: &Store, quic: &Quic, file: &Path, name: &NamespaceName) -> String {
+/// `net` the nodes it knows of and the registry's members.
+async fn find(net: Net<'_>, file: &Path, name: &NamespaceName) -> String {
     let charter = match Charter::read(file) {
         Ok(charter) => charter,
         Err(error) => return format!("error: {error}"),
     };
-    let client = crate::client(store, quic).finding(charter.shard(), charter.standing());
+    let client = crate::client(net).finding(charter.shard(), charter.standing());
     match client.find(name).await {
         None => format!("error: no member of {} answered", charter.shard()),
         Some(Found::Unnamed) => format!("no namespace is named {name}"),
@@ -867,8 +993,8 @@ async fn find(store: &Store, quic: &Quic, file: &Path, name: &NamespaceName) -> 
 /// Has this node endorse, through `shard`'s blocks, the replacement of a
 /// member that clearly stopped, reading the registry its terms follow
 /// from this node's replica of it or else from its members.
-async fn replace(store: &Store, committees: &Committees, quic: &Quic, shard: ShardId) -> String {
-    match crate::chores::endorse::replace(store, committees, quic, shard).await {
+async fn replace(net: Net<'_>, committees: &Committees, shard: ShardId) -> String {
+    match crate::chores::committees::endorse::replace(net, committees, shard).await {
         Ok(None) => "none to replace".to_owned(),
         Ok(Some(change)) => format!(
             "ok: endorsed {shard} going on in {} with members {}",
@@ -881,8 +1007,8 @@ async fn replace(store: &Store, committees: &Committees, quic: &Quic, shard: Sha
 
 /// Has this node endorse, through `shard`'s blocks, a split of the shard
 /// if it grew past the ceiling the registry its terms follow sets.
-async fn divide(store: &Store, committees: &Committees, quic: &Quic, shard: ShardId) -> String {
-    match crate::chores::endorse::divide(store, committees, quic, shard).await {
+async fn divide(net: Net<'_>, committees: &Committees, shard: ShardId) -> String {
+    match crate::chores::committees::endorse::divide(net, committees, shard).await {
         Ok(None) => "none to split".to_owned(),
         Ok(Some(division)) => format!(
             "ok: endorsed splitting {shard} at {}",
@@ -894,8 +1020,8 @@ async fn divide(store: &Store, committees: &Committees, quic: &Quic, shard: Shar
 
 /// Has this node consent to the handover `wanted` through the blocks of
 /// each of its shards that this node is a member of.
-async fn convey(store: &Store, committees: &Committees, quic: &Quic, wanted: &Wanted) -> String {
-    match crate::chores::convey::consent(store, committees, quic, wanted).await {
+async fn convey(net: Net<'_>, committees: &Committees, wanted: &Wanted) -> String {
+    match crate::chores::committees::convey::consent(net, committees, wanted).await {
         Ok((shards, _)) if shards.is_empty() => "none to consent to".to_owned(),
         Ok((shards, until)) => {
             let shards: Vec<String> = shards.iter().map(ToString::to_string).collect();
@@ -911,11 +1037,11 @@ async fn convey(store: &Store, committees: &Committees, quic: &Quic, wanted: &Wa
 
 /// Has this node carry the handover a registry holds open for a shard.
 async fn carry(
-    held: (&Store, &Committees),
-    (quic, anchors, caller): (&Quic, &Anchors, &SigningKey),
+    held: (Net<'_>, &Committees),
+    caller: &SigningKey,
     of: (&NamespaceName, ShardId),
 ) -> String {
-    let carried = crate::chores::convey::carry(held, quic, (anchors, caller), of);
+    let carried = crate::chores::committees::convey::carry(held, caller, of);
     match Box::pin(carried).await {
         Ok((conveyance, at)) => format!("ok: handed over {conveyance} at {at}"),
         Err(error) => format!("error: {error}"),
@@ -925,8 +1051,8 @@ async fn carry(
 /// Offers `shard` proofs of what the registry its terms follow lists for
 /// it, from this node's replica of the registry or else from the
 /// registry's members, and waits until the committee takes them.
-async fn list(store: &Store, committees: &Committees, quic: &Quic, shard: ShardId) -> String {
-    match follow::follow(store, committees, quic, shard).await {
+async fn list(net: Net<'_>, committees: &Committees, shard: ShardId) -> String {
+    match follow::follow(net, committees, shard).await {
         Ok((registry, version)) => format!("ok: {shard} follows {registry} at version {version}"),
         Err(error) => format!("error: {error}"),
     }
@@ -1120,6 +1246,39 @@ async fn gateways(store: &Store, ask: &Quic) -> String {
     }
 }
 
+/// Lists the keepers of chunks as the meta shard records them, one a line,
+/// after the code of the layout there is.
+async fn keepers(store: &Store, ask: &Quic) -> String {
+    let Some(meta) = meta(store).await else {
+        return no_meta();
+    };
+    match Meta::new(&meta, ask).registry().await {
+        Ok(registry) => {
+            let mut lines = vec![registry.coding().to_string()];
+            lines.extend(registry.seated().map(|(keeper, seats)| {
+                let place = keeper.place().map(|place| format!(" in {place}"));
+                let place = place.unwrap_or_default();
+                format!("{} {}{place}: {seats} seats", keeper.node(), keeper.room())
+            }));
+            lines.join("\n")
+        }
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Has the node `id` keep no pieces of chunks any more.
+async fn dismiss(store: &Store, ask: &Quic, id: NodeId) -> String {
+    let Some(meta) = meta(store).await else {
+        return no_meta();
+    };
+    let gone = Announcement::NoKeeper(id);
+    match Meta::new(&meta, ask).announce(gone).await {
+        Ok(Reported::Recorded) => format!("ok: {id} keeps nothing any more"),
+        Ok(_) => format!("error: {id} is no keeper"),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
 /// Lists the namespaces the meta shard records, one a line.
 async fn namespaces(store: &Store, ask: &Quic) -> String {
     let Some(meta) = meta(store).await else {
@@ -1154,24 +1313,52 @@ async fn install(
         Err(error) => return format!("error: {error}"),
     };
     match Box::pin(Meta::new(&meta, ask).install(name.clone(), install)).await {
-        Ok(Installing::Installed(_)) => format!(
-            "ok: {name}'s shards install it within {}s",
-            namespace::KEPT_EVERY.as_secs()
-        ),
-        Ok(Installing::Uninstalled(_)) => {
-            format!("error: {name}'s apps are its controllers' to install, with `oleaph apps`")
+        Ok(installing) => match told(&name, installing) {
+            Ok(installed) => installed,
+            Err(uninstalled) => format!("error: {uninstalled}"),
+        },
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Has `controllers`, and no one else, control the namespace `name`.
+async fn control(
+    store: &Store,
+    ask: &Quic,
+    name: NamespaceName,
+    controllers: Controllers,
+) -> String {
+    let Some(meta) = meta(store).await else {
+        return no_meta();
+    };
+    controlling(Box::pin(Meta::new(&meta, ask).control(name, controllers)).await)
+}
+
+/// Who controls the namespace `name`.
+async fn controllers(store: &Store, ask: &Quic, name: NamespaceName) -> String {
+    let Some(meta) = meta(store).await else {
+        return no_meta();
+    };
+    controlling(Box::pin(Meta::new(&meta, ask).controllers(name)).await)
+}
+
+/// Who controls a namespace, as the meta shard found, on one line.
+fn controlling(found: Result<Controlling, MetaError>) -> String {
+    match found {
+        Ok(Controlling::Controlled(namespace, controllers)) => {
+            format!("ok: {namespace}'s controllers are {controllers}")
         }
-        Ok(Installing::Unknown(name)) => format!("error: there is no namespace {name}"),
-        Ok(Installing::Unadmitted(_, unadmitted)) => {
-            format!("error: {name} takes no such app: {unadmitted}")
+        Ok(Controlling::Chartered(namespace)) => {
+            format!("error: {namespace}'s controllers are those its charter names")
         }
+        Ok(Controlling::Unknown(name)) => format!("error: there is no namespace {name}"),
         Ok(other) => format!("error: unexpected {other:?}"),
         Err(error) => format!("error: {error}"),
     }
 }
 
 /// Every namespace's apps, each with the digest of its version, who may
-/// write the namespace, the fuel a call in it may burn, and where its
+/// write the namespace, what a call in it may use, and where its
 /// apps may call out to.
 /// The passages of the namespace `name` this node indexed that best match
 /// `query`, one a line: the document's key, the passage's number and its
@@ -1237,10 +1424,14 @@ async fn apps(store: &Store, ask: &Quic) -> String {
                         )
                     })
                     .collect();
+                let may = registry.allowance(id);
                 std::iter::once(format!(
-                    "{name} {} writes {} fuel calls {} searches {}",
+                    "{name} {} writes {} fuel {} read-fuel {} memory {} http calls {} searches {}",
                     registry.writers(id),
-                    registry.fuel(id),
+                    may.fuel(),
+                    may.read_fuel(),
+                    may.heap(),
+                    may.bodies(),
                     registry.destinations(id),
                     registry.searchable(id)
                 ))
@@ -1426,7 +1617,7 @@ mod tests {
     fn a_member_that_stopped_is_shown_with_its_replacement() {
         let keys = (1..=4)
             .map(|id| {
-                let key = NodeSecret::from_seed([id; 32]).public_key(KeyPurpose::Consensus);
+                let key = NodeSecret::from_seed([id; 32]).public_key(KeyPurpose::Enrolment);
                 (NodeId::new(u64::from(id)), key)
             })
             .collect();
@@ -1434,7 +1625,7 @@ mod tests {
         let kept = oleaph_bft::dag::Track::new(20, 0).unwrap();
         let mut tracks: BTreeMap<NodeId, oleaph_bft::dag::Track> =
             (1..=3).map(|id| (NodeId::new(id), kept)).collect();
-        let kv = oleaph_storage::KvState::default();
+        let kv = oleaph_storage::FieldedState::default();
         assert_eq!(replacing(&kv, &tracks, &committee), Ok(Vec::new()), "none");
         let _stopped = tracks.insert(
             NodeId::new(4),
@@ -1572,6 +1763,13 @@ mod tests {
         );
         assert_eq!(Command::parse("fuel games lots"), None);
         assert_eq!(
+            Command::parse("read-fuel games 1000"),
+            Some(Command::Install(
+                name(),
+                Installation::ReadFuel("1000".parse().unwrap())
+            ))
+        );
+        assert_eq!(
             Command::parse("outcalls games api.example.com:443 [::1]:8080"),
             Some(Command::Install(
                 name(),
@@ -1643,6 +1841,9 @@ mod tests {
     fn a_line_asks_where_nodes_serve_redis_clients() {
         assert_eq!(Command::parse("gateways"), Some(Command::Gateways));
         assert_eq!(Command::parse("gateways 1"), None);
+        assert_eq!(Command::parse("rooms"), Some(Command::Rooms));
+        let dismiss = Command::Dismiss(NodeId::new(3));
+        assert_eq!(Command::parse("dismiss 3"), Some(dismiss));
         assert_eq!(Command::parse("load"), Some(Command::Load));
         assert_eq!(Command::parse("load 1"), None);
     }
@@ -1734,7 +1935,30 @@ mod tests {
             ),
             ("promote 4", Some(Command::Promote(NodeId::new(4)))),
             ("remove 2", Some(Command::Remove(NodeId::new(2)))),
+            ("moves", Some(Command::Region(Region::Moves))),
+            ("flush 3", Some(Command::Region(Region::Flush(3)))),
+            ("stop 3", Some(Command::Region(Region::Stop(3)))),
+            ("quit", Some(Command::Quit)),
+            ("backup b", Some(Command::Backup("b".into()))),
+            ("backup", None),
+            ("put k", None),
+            ("promote four", None),
+            ("add 4 nowhere key", None),
+            ("", None),
+        ] {
+            assert_eq!(Command::parse(line), command, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn lines_on_committees_parse_into_commands() {
+        for (line, command) in [
             ("committees", Some(Command::Committees)),
+            (
+                "renew 40",
+                Some(Command::Renew(oleaph_shard::ShardId::new(40))),
+            ),
+            ("renew", None),
             ("endorse p", Some(Command::Endorse("p".into()))),
             ("change p", Some(Command::Change("p".into()))),
             ("endorse", None),
@@ -1749,16 +1973,6 @@ mod tests {
                 Some(Command::List(oleaph_shard::ShardId::new(40))),
             ),
             ("list x", None),
-            ("moves", Some(Command::Region(Region::Moves))),
-            ("flush 3", Some(Command::Region(Region::Flush(3)))),
-            ("stop 3", Some(Command::Region(Region::Stop(3)))),
-            ("quit", Some(Command::Quit)),
-            ("backup b", Some(Command::Backup("b".into()))),
-            ("backup", None),
-            ("put k", None),
-            ("promote four", None),
-            ("add 4 nowhere key", None),
-            ("", None),
         ] {
             assert_eq!(Command::parse(line), command, "{line:?}");
         }

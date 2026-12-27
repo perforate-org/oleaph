@@ -1,4 +1,4 @@
-//! QUIC transport for OleaphDB nodes.
+//! QUIC transport for Oleaph DB nodes.
 //!
 //! Each node runs one [`Endpoint`] that both listens and connects, for
 //! every replica of its [`Store`].
@@ -30,7 +30,11 @@
 //!   of its replicas' memberships, and before it has one, the peers it was started
 //!   with, and the client keys it was given
 //!   ([`Endpoint::with_clients`]). A client may use the client channel
-//!   only.
+//!   only, but for a controller of a namespace, which has the meta shard
+//!   install the namespace's apps ([`oleaph_meta::answer_client`]). It may
+//!   take guests too, whose keys it does not know (`Endpoint::with_guests`):
+//!   they read what the rules of its BFT shards show them, by whom they
+//!   show they speak for, and what they take of the node is bounded.
 //! - **No impersonation.** A request names its sender in its vote; the
 //!   server refuses a request whose sender is not the node that
 //!   authenticated the connection, and drops a connection whose node left
@@ -60,11 +64,10 @@ mod bft;
 mod connection;
 mod endpoint;
 mod frame;
-mod hold;
+mod given;
 mod publish;
 mod roster;
-mod route;
-mod search;
+mod socket;
 mod steer;
 mod tls;
 mod wall;
@@ -76,10 +79,9 @@ pub use bft::{
 };
 pub use connection::{Quic, QuicLink};
 pub use endpoint::{Endpoint, Near, NetError, Server};
-pub use hold::Holding;
+pub use given::{Holding, Judges, Offer, Routing, Running, Searching, Unsearched};
 pub use publish::{Hearing, Plane, Publisher};
-pub use route::Routing;
-pub use search::{Judges, Searching, Unsearched};
+pub use socket::Cramped;
 pub use steer::{Leading, Steer, Steered, leading};
 pub use wall::Wall;
 

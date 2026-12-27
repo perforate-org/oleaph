@@ -2,15 +2,13 @@
 //! asks: each chore runs on its own interval, and one that fails runs
 //! again on the next.
 
+pub mod archive;
 pub mod balance;
-pub mod convey;
-pub mod endorse;
-pub mod follow;
+pub mod committees;
 pub mod index;
 pub mod install;
 pub mod outcall;
 pub mod reap;
-pub mod record;
 pub mod report;
 pub mod split;
 pub mod sweep;
@@ -31,12 +29,16 @@ pub enum Chore {
     Reap,
     /// Forgets the versions no reader needs any more.
     Sweep,
-    /// Splits the shards that grew too large or busy, and moves leads.
+    /// Splits the shards that grew too large or busy, moves leads, and
+    /// seats the keepers of chunks.
     Check,
     /// Has each BFT shard follow its registry.
     Follow,
     /// Has each BFT committee endorse what it should.
     Endorse,
+    /// Brings the shards many namespaces share what their directory asks of
+    /// them, and it what they did.
+    Errand,
     /// Indexes what changed in the namespaces that are searchable.
     Index,
     /// Records the namespaces of the node's charters in the meta shard.
@@ -44,11 +46,13 @@ pub enum Chore {
     /// Sends the requests the apps of the shards the node leads asked for,
     /// and wakes the BFT shards whose apps asked for something due.
     Send,
+    /// Sends what the shards the node leads applied to the archive.
+    Archive,
 }
 
 impl Chore {
     /// Every chore, as the console names them.
-    const NAMED: [(&str, Self); 10] = [
+    const NAMED: [(&str, Self); 12] = [
         ("beat", Self::Beat),
         ("keep", Self::Keep),
         ("reap", Self::Reap),
@@ -56,9 +60,11 @@ impl Chore {
         ("check", Self::Check),
         ("follow", Self::Follow),
         ("endorse", Self::Endorse),
+        ("errand", Self::Errand),
         ("index", Self::Index),
         ("record", Self::Record),
         ("send", Self::Send),
+        ("archive", Self::Archive),
     ];
 }
 

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_bft::ChangeCertificate;
+use oleaph_bft::Succession;
 use oleaph_bft::dag::{Applied, Command, Decision, Slot, Subdag};
 use oleaph_crypto::merkle::Digest;
 
@@ -53,8 +53,8 @@ pub(super) struct Record {
     /// By how many epochs after the first each is.
     eras: BTreeMap<usize, Era>,
     /// The command that ends an epoch at the height that runs it, and
-    /// the committee's consent to the next.
-    ending: Option<(Command, ChangeCertificate)>,
+    /// the committee's word that it ended so.
+    ending: Option<(Command, Succession)>,
 }
 
 impl Record {
@@ -107,17 +107,18 @@ impl Record {
         &mut self.era(era).ordered
     }
 
-    /// From now on `command` ends the epoch `change` is the consent to
-    /// leave, at the height that runs it.
-    pub(super) fn ends(&mut self, command: Command, change: ChangeCertificate) {
-        self.ending = Some((command, change));
+    /// From now on `command` ends the epoch before the one `succession`
+    /// starts, at the height that runs it.
+    pub(super) fn ends(&mut self, command: Command, succession: Succession) {
+        self.ending = Some((command, succession));
     }
 
-    /// The command that ends an epoch, and the consent to the next.
-    pub(super) fn ending(&self) -> Option<(&Command, &ChangeCertificate)> {
+    /// The command that ends an epoch, and how the next succeeds
+    /// it.
+    pub(super) fn ending(&self) -> Option<(&Command, &Succession)> {
         self.ending
             .as_ref()
-            .map(|(command, change)| (command, change))
+            .map(|(command, succession)| (command, succession))
     }
 }
 

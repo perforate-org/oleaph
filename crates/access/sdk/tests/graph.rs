@@ -7,9 +7,12 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use std::collections::BTreeMap;
+
 use oleaph_client::Shards as _;
 use oleaph_data::{Beside, Record};
 use oleaph_graph::{Failure, Refusal};
+use oleaph_query::{Queries, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sdk::{
     Batch, Db, Direction, EdgeLabel, Error, Graph, Map, NodeId, NodeLabel, Property, Snapshot, Step,
@@ -321,6 +324,74 @@ async fn records(db: Db<'_, Cluster>, nodes: [NodeId; 3]) {
     );
 }
 
+/// Many edges at once, within a shard and between the two: all of them, or
+/// those before the first that cannot be.
+async fn many(graph: Graph<'_, Cluster>, [alice, bob, carol]: [NodeId; 3]) {
+    let (likes, weighs) = (EdgeLabel::new(20), EdgeLabel::<u32>::new(21));
+    let round = [(alice, bob), (bob, carol), (carol, alice)];
+    let edges = |count| round.into_iter().cycle().take(count);
+    let all = edges(300).map(|(a, b)| (a, b, likes));
+    graph.extend_with_edges(all).await.unwrap();
+    let valued = edges(30).zip(0..).map(|((a, b), at)| (a, b, weighs, at));
+    graph.extend_with_valued_edges(valued).await.unwrap();
+    for (a, b) in round {
+        assert_eq!(
+            graph.neighbors(a, likes).await.unwrap(),
+            [b; 100],
+            "a third"
+        );
+        let into = Direction::Incoming;
+        assert_eq!(
+            graph.degree(b, likes, into).await.unwrap(),
+            100,
+            "at the other end"
+        );
+        assert_eq!(
+            graph.degree(a, weighs, into).await.unwrap(),
+            10,
+            "those that carry a value"
+        );
+    }
+    let mut weighed = graph
+        .edges_directed(bob, weighs, Direction::Outgoing)
+        .await
+        .unwrap();
+    weighed.sort_unstable();
+    let expected: Vec<_> = (1..30).step_by(3).map(|at| (carol, at)).collect();
+    assert_eq!(weighed, expected, "each with its value");
+
+    let nobody = NodeId::new(alice.partition(), u32::MAX - 1);
+    let before = edges(7).map(|(a, b)| (a, b, likes));
+    let after = edges(9).map(|(a, b)| (a, b, likes));
+    let list = before.chain([(carol, nobody, likes)]).chain(after);
+    let unfinished = graph.extend_with_edges(list).await.unwrap_err();
+    assert_eq!(unfinished.edges(), &(7..8), "the one to nobody");
+    assert!(unfinished.to_string().contains("7 to 8"), "{unfinished}");
+    let is_missing = |error: &Error| {
+        matches!(
+            error,
+            Error::Refused(Refusal::Failed {
+                failure: Failure::Missing,
+                ..
+            })
+        )
+    };
+    assert!(is_missing(unfinished.error()), "{unfinished}");
+    assert!(is_missing(&unfinished.into_error()), "the same");
+    let out = Direction::Outgoing;
+    let added = [
+        graph.degree(alice, likes, out).await.unwrap(),
+        graph.degree(bob, likes, out).await.unwrap(),
+        graph.degree(carol, likes, out).await.unwrap(),
+    ];
+    assert_eq!(added, [103, 102, 102], "those before it, and no others");
+
+    let none = [(alice, bob, EdgeLabel::new(22), ())];
+    let unkept = graph.extend_with_valued_edges(none).await.unwrap_err();
+    assert!(matches!(unkept.error(), Error::Unkept(_)), "{unkept}");
+    assert_eq!(unkept.edges(), &(0..1), "the first");
+}
+
 /// Whether `outcome` is a refusal for a node that is not there.
 fn missing<T>(outcome: &Result<T, Error>) -> bool {
     refused(outcome, Failure::Missing)
@@ -366,6 +437,7 @@ fn a_graph_reads_and_changes_across_a_split() {
 
         contents(graph, nodes).await;
         values(graph, nodes).await;
+        many(graph, nodes).await;
         removals(graph, nodes).await;
         records(db, nodes).await;
 
@@ -382,6 +454,87 @@ fn a_graph_reads_and_changes_across_a_split() {
             missing(&graph.snapshot().neighbors(nobody, FOLLOWS).await),
             "no such node"
         );
+        cluster.shutdown().unwrap();
+    });
+}
+
+/// The numbers from here on go by names.
+const NAMED: u16 = 1 << 15;
+
+/// Whether `told` is that a label or a property goes by a name.
+fn reserved<T>(told: &Result<T, Error>) -> bool {
+    let reserved = [Refusal::ReservedLabel, Refusal::ReservedProperty];
+    matches!(told, Err(Error::Refused(refusal)) if reserved.contains(refusal))
+}
+
+/// Everything that a program may not do to `node` by a number of a name.
+async fn meddling(graph: Graph<'_, Cluster>, node: NodeId) {
+    let (label, edge) = (NodeLabel::new(NAMED), EdgeLabel::new(NAMED));
+    let valued: EdgeLabel<i32> = EdgeLabel::new(NAMED);
+    let property: Property<u32> = Property::new(NAMED);
+    let refused = [
+        reserved(&graph.add_node_with_labels(&[label]).await),
+        reserved(&graph.add_node_label(node, label).await),
+        reserved(&graph.remove_node_label(node, label).await),
+        reserved(&graph.add_edge(node, node, edge).await),
+        reserved(&graph.add_edge_with_value(node, node, valued, 1).await),
+        reserved(&graph.remove_edge(node, node, edge).await),
+        reserved(&graph.set_property(node, property, 1).await),
+        reserved(&graph.remove_property(node, property).await),
+    ];
+    assert_eq!(refused, [true; 8], "each in turn");
+
+    let list = [MET, MET, edge, MET].map(|met| (node, node, met));
+    let unfinished = graph.extend_with_edges(list).await.unwrap_err();
+    assert_eq!(unfinished.edges(), &(2..3), "the one by a name");
+    let error: Result<(), _> = Err(unfinished.into_error());
+    assert!(reserved(&error), "as alone");
+    let met = graph.degree(node, MET, Direction::Outgoing).await.unwrap();
+    assert_eq!(met, 2, "those before it");
+}
+
+#[test]
+fn a_node_removed_by_its_number_takes_what_goes_by_names_with_it() {
+    SimRuntime::with_seed(8).block_on(async {
+        let mut cluster = Cluster::start(8, 3, Faults::default()).unwrap();
+        cluster.settle().await.unwrap();
+        let graph = Db::new(&cluster).graph(NamespaceId::DEFAULT);
+        let queries = Queries::new(&cluster);
+        let gql = async |text: &str| {
+            let nothing = BTreeMap::new();
+            let answer = queries.gql(NamespaceId::DEFAULT, text, &nothing).await;
+            answer.unwrap().rows().to_vec()
+        };
+        let plain = graph.add_node().await.unwrap();
+        graph.remove_node(plain).await.unwrap();
+
+        let _made = gql("CREATE CONSTRAINT models FOR (r:Robot) REQUIRE r.model IS UNIQUE").await;
+        let _added = gql("INSERT (:Robot {model: 7})").await;
+        let robot = graph.add_node().await.unwrap();
+        let part = graph.add_node_near(&[robot], &[]).await.unwrap();
+        let [robot_id, part_id] =
+            [robot, part].map(|node| (u64::from(node.partition()) << 32) | u64::from(node.index()));
+        let _given = gql(&format!(
+            "MATCH (r), (p) WHERE ELEMENT_ID(r) = {robot_id} AND ELEMENT_ID(p) = {part_id} \
+             SET r:Robot, r.model = 8 INSERT (r)-[:MADE {{at: 9}}]->(p)"
+        ))
+        .await;
+        let record = Beside::<Record>::records().key(robot);
+        let kept = async || {
+            let direct = oleaph_client::Direct::new(&cluster);
+            direct.get(NamespaceId::DEFAULT, &record).await.unwrap()
+        };
+        assert!(kept().await.is_some(), "what a query gave it");
+        meddling(graph, robot).await;
+
+        let crowd = std::iter::repeat_n((robot, part, MET), 1 << 14);
+        graph.extend_with_edges(crowd).await.unwrap();
+        graph.remove_node(robot).await.unwrap();
+        assert_eq!(kept().await, None, "gone with it");
+        assert!(missing(&graph.remove_node(robot).await), "once");
+        let made = gql("MATCH ()-[e:MADE]->() RETURN COUNT(*)").await;
+        assert_eq!(made, [[Value::Int64(0)]]);
+        let _again = gql("INSERT (:Robot {model: 8})").await;
         cluster.shutdown().unwrap();
     });
 }

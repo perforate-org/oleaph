@@ -51,7 +51,7 @@ async fn answer(
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let bytes = request.into_body().collect().await.unwrap().to_bytes();
     let raw = String::from_utf8(bytes.to_vec()).unwrap();
-    let (status, answer) = answering(&serde_json::from_str(&raw).unwrap());
+    let (status, answer) = answering(&serde_json::from_str(&raw).unwrap_or(Value::Null));
     kept.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(raw);
@@ -221,6 +221,17 @@ async fn an_answer_that_is_not_one_fails() {
         judge_flat(&judge, "tea?", &passages(&texts)).await,
         Err(Misjudged::Malformed(_))
     ));
+}
+
+#[tokio::test]
+async fn a_judge_is_healthy_once_its_health_check_succeeds() {
+    for (status, healthy) in [
+        (StatusCode::OK, true),
+        (StatusCode::SERVICE_UNAVAILABLE, false),
+    ] {
+        let (judge, _sent) = fake(Arc::new(move |_| (status, String::new()))).await;
+        assert_eq!(judge.healthy().await, healthy, "{status}");
+    }
 }
 
 #[tokio::test]

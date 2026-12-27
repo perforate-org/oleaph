@@ -16,6 +16,17 @@ use super::Disallowed;
 /// second.
 const HEIGHT_FUEL: u64 = 1_000_000_000;
 
+/// The largest body of a request a controller may let the shard's apps
+/// take, 3 MiB: the request travels in one order, which holds 4 MiB with
+/// all that is signed with it.
+const MOST_REQUEST: usize = 3 << 20;
+
+/// The fuel each whole KiB that a call replies counts for at its height. Every
+/// member keeps the reply in its receipt for minutes, so a height that
+/// burned little may not hold any number of large ones: it takes some ten
+/// MiB of them.
+const REPLY_FUEL: u64 = 100_000;
+
 /// The fuel the calls of a height burned so far.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Burned(u64);
@@ -29,6 +40,17 @@ impl Burned {
     /// Counts `fuel` more.
     pub(super) const fn burn(&mut self, fuel: u64) {
         self.0 = self.0.saturating_add(fuel);
+    }
+
+    /// Counts a reply of `bytes` bytes.
+    pub(super) fn reply(&mut self, bytes: usize) {
+        let whole = u64::try_from(bytes >> 10).unwrap_or(u64::MAX);
+        self.burn(whole.saturating_mul(REPLY_FUEL));
+    }
+
+    /// How much it is.
+    pub(super) const fn get(self) -> u64 {
+        self.0
     }
 
     /// Whether what apps asked for burned its share of the height, half:
@@ -52,6 +74,16 @@ pub(super) fn install(install: Install) -> Result<Command, Disallowed> {
             "a call may burn {HEIGHT_FUEL} at most"
         )));
     }
+    if matches!(install, Install::Bodies(bodies) if bodies.request() > MOST_REQUEST) {
+        return Err(Disallowed::new(format_args!(
+            "the body of a request may hold {} MiB at most",
+            MOST_REQUEST >> 20
+        )));
+    }
+    if matches!(install, Install::Version { .. }) {
+        // No record that every member trusts holds the body.
+        return Err(Disallowed::new("a version of an app comes with its body"));
+    }
     Ok(Command::Install(install))
 }
 
@@ -61,7 +93,8 @@ pub(super) fn install(install: Install) -> Result<Command, Disallowed> {
 /// a body it brings. It is made by its sender, or by no one, or by whoever
 /// signed the request it carries, as `vouched` checks: the app is told of
 /// no other caller, whom the sender would only name. A message is not one
-/// writer's to deliver; a signed request says itself how it is. Of a
+/// writer's to deliver, nor an answer, but for one `vouched` knows the shard
+/// owes its handler; a signed request says itself how it is. Of a
 /// WebSocket that has an owner, an app's handler is told by the owner alone.
 pub(super) fn call(
     call: Call,
@@ -72,10 +105,8 @@ pub(super) fn call(
         "a call runs an app the shard has installed"
     } else if !call.is_its_to_tell() {
         NOT_OWNED
-    } else if call.proof().is_some() {
+    } else if call.proof().is_some() || call.cause().is_some() {
         return vouched(&call).map(|()| Command::Call(call));
-    } else if call.delivery().is_some() {
-        "a writer may not deliver a message"
     } else if !is_made_by(&call, sender) {
         ANOTHER_S
     } else {
@@ -86,7 +117,8 @@ pub(super) fn call(
 
 /// The first phase of a call across shards, if `sender` may ask it of the
 /// shard: a call it may ask of one shard alone, as [`call`] says. What it
-/// writes the shard finds itself.
+/// writes, and that it takes the message it delivers or the answer it hands
+/// on, the shard finds itself.
 pub(super) fn ahead(
     ahead: Box<Ahead>,
     sender: Principal,
@@ -94,7 +126,7 @@ pub(super) fn ahead(
 ) -> Result<Command, Disallowed> {
     if !ahead.call().is_its_to_tell() {
         Err(Disallowed::new(NOT_OWNED))
-    } else if ahead.call().proof().is_some() {
+    } else if ahead.call().proof().is_some() || ahead.call().cause().is_some() {
         vouched(ahead.call()).map(|()| Command::Ahead(ahead))
     } else if is_made_by(ahead.call(), sender) {
         Ok(Command::Ahead(ahead))

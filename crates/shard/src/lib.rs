@@ -1,4 +1,4 @@
-//! Shards for OleaphDB: the keys split into spans, each held by its own
+//! Shards for Oleaph DB: the keys split into spans, each held by its own
 //! Raft group, in the manner of `TiKV`'s regions.
 //!
 //! A [`Shard`] is the [`NamespaceId`] of the key space it belongs to, an
@@ -38,8 +38,11 @@
 
 mod ceiling;
 mod id;
+mod joined;
 mod manifest;
 mod map;
+mod pass;
+mod reading;
 mod shard;
 mod sketch;
 mod state;
@@ -48,12 +51,15 @@ mod weight;
 pub use ceiling::{BadCeiling, Ceiling};
 
 pub use id::{Epoch, NamespaceId, ShardId};
+pub use joined::{Unjoined, settle};
 pub use manifest::{Cutting, Manifest, Missing};
 pub use map::{ShardMap, Stale};
 pub use oleaph_storage::Uncut;
+pub use pass::{LookOn, ReapPass, Reapable};
+pub use reading::{Reading, Source};
 pub use shard::{Halves, Handover, Shard, Split};
 pub use sketch::{Look, Sketch};
 pub use state::{
-    Admission, Applied, Mark, Opened, Reading, ShardCheckpoint, ShardState, ShardStateOn, Taken,
-    Unheld, Unopened, Unsplit,
+    Admission, Applied, FieldedShard, Mark, Opened, ShardCheckpoint, ShardState, ShardStateOn,
+    Taken, Unheld, Unopened, Unsplit,
 };

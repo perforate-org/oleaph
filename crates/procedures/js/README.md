@@ -7,10 +7,10 @@ its procedures, built into a Wasm component with
 
 ```ts
 import { Hono } from "hono";
-import { Map, db, fired, keys, procedures, values } from "@oleaph/app";
+import { db, defineMap, fired, procedures, t } from "@oleaph/app";
 import { serve } from "@oleaph/app/hono";
 
-const counts = Map.named("counts", keys.text, values.i64);
+const counts = defineMap("counts", t.text, t.i64);
 
 const app = new Hono();
 app.get("/count", (c) => c.text(String(db.get(counts, "count") ?? 0n)));
@@ -35,14 +35,21 @@ export const { call, catalog } = procedures({
 npx oleaph-js build app.ts app.wasm
 ```
 
-- Keys and values lie as `oleaph-data` lays them out
+- Keys and values are `@oleaph/data`, which lays them out as `oleaph-data` does
   (`crates/access/data/tests/layout.json` holds the bytes both check), so
-  a JS app, a Rust app and a client read each other's maps.
+  a JS app, a Rust app and a client read each other's maps. `t` holds the
+  types of keys and values, such as `t.json()` for objects.
 - The app runs on every replica alike: `Date.now()` reads the call's
   moment and stands still, `Math.random()` and `crypto` are seeded from
   the call, `fetch` is refused (send an outcall with `db.callOut`), and a
   timer waits forever (set one with `db.schedule`).
+- While the app is built there is no call and no host to ask:
+  `Math.random()` draws from a fixed sequence, `performance.now()` stands at
+  0, and `crypto`, timers and `db` throw. Make secrets and ids in a call.
+  `fs` reads the files the app was built with.
 - A `GET` or `HEAD` is a query: a write refuses.
+- A response may be a stream: it is read to its end within the call, and
+  answered whole.
 - `every(name, period, job)` declares a job run every `period`
   milliseconds once `start`ed (from an update), until `stop`ped: what
   `setInterval` or node-cron do on one server. Each run is a call of its
@@ -50,8 +57,175 @@ npx oleaph-js build app.ts app.wasm
   a period skips to the next moment due.
 - `sockets(handlers)` answers the events of WebSockets opened to the
   handler (see below).
+- `db.gql` asks the namespace's graph in GQL, `db.sql` in SQL, and `db.graph` reads and
+  changes it without (see below).
 - The component holds a JS engine, about 12 MB. Apps built with the same
   SDK share its compiled code on a node.
+
+## Languages: `Intl`
+
+The engine has no `Intl`, so the build adds one to an app that uses it, or
+says a number or a date with `toLocaleString`. It formats in the languages
+the build names, each about 100 kB, as the Node that builds the app does:
+
+```sh
+oleaph-js build app.ts app.wasm --locales ja,en
+```
+
+The first is the one for a language that none of them is, and for no language
+named; English unless given. The app has:
+
+- `NumberFormat`: decimals, percents, currencies (by symbol or code) and
+  `notation: "compact"`, with the options for digits, signs and grouping.
+- `DateTimeFormat`: `dateStyle` and `timeStyle`, or the fields one by one, of
+  the Gregorian calendar in UTC or at an offset such as
+  `timeZone: "+09:00"`. Without `timeZone` it is in UTC.
+- `PluralRules`.
+
+What it has not (units, names of currencies, time zones by name, eras, other
+calendars, `Collator` and the rest) it does not guess: an option throws a
+`RangeError` that names it, and a class is not there.
+
+`String.prototype.normalize` is added likewise, about 140 kB, to an app that
+calls it.
+
+## The graph, in GQL and SQL
+
+`db.gql` asks the graph the namespace keeps, as `@oleaph/client` does, and
+answers within the call: the rows, each an object by the names of its
+columns.
+
+```ts
+const query = `MATCH (me:Person {name: $name})-[:FOLLOWS]->(m:Market)
+  RETURN m.name AS name ORDER BY m.opened DESC LIMIT 20`;
+
+app.get("/following/:name", (c) => {
+  const { rows } = db.gql(query, { name: c.req.param("name") });
+  return c.json(rows);
+});
+```
+
+- The namespace grants the app its graph with `read-graph`, and with
+  `write-graph` if it changes it.
+- Give what comes from outside as a parameter (`$name`), never as a part of
+  the query.
+- A query reads, whichever shards hold what it reads, and finds what it can
+  by the namespace's indexes. In a handler that writes it may change the
+  graph too (`INSERT`, `SET`, `DELETE`, `MERGE`): the next query sees the
+  change, and all of it applies with the call's other writes or not at all.
+- A query that has no answer throws a `GraphError`, whose `code` says how it
+  failed, as `@oleaph/client`'s errors do, and leaves the graph as it was.
+  `CREATE INDEX` and `CREATE CONSTRAINT` are for clients, and so is
+  `CREATE TABLE`: what a query leaves keeps to it, or the query has no answer.
+- An integer is a `bigint`, which `JSON.stringify` refuses.
+  `result.as({ name: t.text, age: t.number })` checks the columns, types
+  them, and reads integers as numbers.
+- `db.sql` asks the same graph in SQL, in which each label is a table. The
+  parameters are `$1`, `$2`, … in order, and all of the above holds for it too:
+
+  ```ts
+  db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", ["Dan", 41]);
+  const { rows } = db.sql("SELECT name FROM person WHERE age > $1", [30]);
+  ```
+
+- `db.forCaller.gql` and `db.forCaller.sql` read the same graph as whoever made
+  the call may see it, by what `GRANT` gave them. They are answered as if there
+  were nothing else, so an app need not ask who may see what:
+
+  ```ts
+  const { rows } = db.forCaller.gql("MATCH (p:Post) RETURN p.title AS title");
+  ```
+
+  One who proved nothing sees what is granted to `PUBLIC`, and so does a page
+  that is `cached`: it is drawn for nobody, and a `REVOKE` does not have it drawn
+  again until its tags are invalidated. All of the graph is seen while the
+  namespace never granted anything, and `db.gql` sees all of it for the app.
+
+- `db.graph` does one thing at a time without a query, to the same graph by the
+  same names, with the methods that `@oleaph/client`'s graph has:
+
+  ```ts
+  const market = db.graph.addNode({ labels: ["Market"], properties: { name: "Moss" } });
+  db.graph.addEdge(me, market, "FOLLOWS", { since: 2026n });
+  db.graph.neighbors(me, { label: "FOLLOWS" }); // [market]
+  ```
+
+- Dates, times and durations are JavaScript's own `Temporal`, as
+  `@oleaph/client` has them. The engine an app runs in has none, so the build
+  adds one to an app that uses it, `db.gql` or `db.sql`, about 60 kB. An app's clock is
+  in UTC and it knows no time zone by name: give an offset, as `+09:00`.
+- The app carries the engine that answers it, 3 MB, only if it uses
+  `db.gql`, `db.sql` or `db.graph`. So every replica runs the same one, and what it does counts
+  against the call's fuel.
+
+## Objects
+
+`db.bucket` names a bucket of the namespace's objects (Oleaph Storage),
+where pictures and other files lie. The namespace grants an app its
+objects with `write:objects/`, and a bucket the app makes is its own.
+
+```ts
+const pictures = db.bucket("pictures");
+pictures.create(); // once
+pictures.put("hello.txt", new TextEncoder().encode("hello"), { contentType: "text/plain" });
+```
+
+An app holds no body longer than 16 KiB. A page puts a longer one itself, by a
+voucher, whose secret it makes (`newVoucher` of `@oleaph/signer`) and whose id
+the app records:
+
+```ts
+// The app says who may put what, and until when.
+const { id, key } = await c.req.json();
+const caller = db.caller();
+if (caller.kind !== "principal" || !mayPut(caller.principal, key)) return c.text("no", 403);
+const until = db.now() + 600_000n;
+pictures.vouch(Uint8Array.from(id), { prefix: key, access: "write", until, holder: caller.principal });
+
+// The page puts it.
+const { id, secret } = newVoucher();
+await signer.fetch("/pictures", { method: "POST", body: JSON.stringify({ id: [...id], key }) });
+await signer.fetch(`/_objects/pictures/${key}?voucher=${secret}`, { method: "PUT", body: file });
+```
+
+- `pictures.open(key, until)` lets anyone read an object at
+  `/_objects/pictures/<key>`, until then or until `close`.
+- `head` and `get` answer nothing for an object that is not there; what else
+  the namespace refuses is thrown as a `Refused`, whose `refusal` names it.
+- A holder of a voucher to write may put any type and size its node takes, and
+  put again while it lasts. Look at `head` before showing an object to others.
+
+## Pages kept until they change
+
+A node keeps a page and serves it again to all who ask for it, without
+running the app, until what it shows changes (ISR). Name what it shows by
+tags with `cached`, and `invalidate` them in the call that changes it:
+
+```ts
+import { cached, invalidate } from "@oleaph/app/cache";
+
+app.get("/items/:id", (c) => {
+  const id = c.req.param("id");
+  return c.html(page(db.get(items, id)), 200, cached({ tags: [`item:${id}`] }));
+});
+app.put("/items/:id", async (c) => {
+  const id = c.req.param("id");
+  db.put(items, id, await c.req.text());
+  invalidate([`item:${id}`]);
+  return c.text("changed");
+});
+```
+
+- Whoever asks after a change was answered gets a page that shows it, on
+  every node: the change and its tags apply in one commit, and a node looks
+  at the tags before it serves a page.
+- `maxAge` and `swr`, in seconds, also bound how long a page is served, and
+  for how long after that it is served as another is drawn.
+- A page is drawn to be kept from a request with none of the visitor's
+  cookies and headers. One that sets a cookie is not kept.
+- A new version of the app has every page drawn again.
+- A procedure called with key prefixes of its own must declare
+  `oleaph.tags` too, to `invalidate`.
 
 ## WebSockets
 
@@ -65,9 +239,9 @@ listens, on every node.
 
 ```ts
 import { Hono } from "hono";
-import { Map, db, keys, sockets, values } from "@oleaph/app";
+import { db, defineMap, sockets, t } from "@oleaph/app";
 
-const counts = Map.named("counts", keys.text, values.i64);
+const counts = defineMap("counts", t.text, t.i64);
 const room = sockets({
   open(socket) {
     socket.subscribe("room");
@@ -115,8 +289,9 @@ no other node takes one node's word for what an app said. Messages are
 kept nowhere: one can be lost as a shard changes its leader, so a client
 that connects again reads what it shows afresh.
 
-A client that signs each message it sends (the subprotocol
-`oleaph.signed`, which `oleaph-http`'s documentation gives the form of) is
+A client that signs each message it sends, as a web page does with
+`@oleaph/signer` (`crates/access/http/js`; the subprotocol is
+`oleaph.signed`, which `oleaph-http`'s documentation gives the form of), is
 who `db.caller()` names in `open`, `message` and `close`, and `socket.id`
 begins with their principal: on a Byzantine fault tolerant namespace too,
 where the shard's members check each signature themselves. `close` runs
@@ -208,4 +383,5 @@ are, so a call that only reads (a `GET`, a query) fails to write with
 `EROFS`. Each call reads and writes these records through `oleaph:db`;
 a file is one value, read whole. `fs` answers in callback, promise and
 `Sync` forms; there are no descriptors (`open`, `read`), links or `cp`.
-A response is at most 1 MiB, and so is a file served whole.
+A response is at most 4 MiB unless the namespace says otherwise, and so is a
+file served whole.

@@ -1,0 +1,188 @@
+//! A query on its way from its text to its answer.
+
+pub(crate) mod answer;
+pub(crate) mod cause;
+pub(crate) mod edit;
+pub mod frame;
+mod heading;
+#[cfg(feature = "json")]
+pub mod json;
+pub(crate) mod statement;
+pub(crate) mod system;
+
+use std::collections::BTreeMap;
+
+use leaph_gql::Value;
+
+use self::answer::{Answered, Unplaced};
+use crate::catalog::Catalog;
+use crate::catalog::mark::Mark;
+use crate::parsed::{Parsed, Unfit};
+use crate::plan::Plan;
+use crate::plan::column::ResultColumn;
+use crate::plan::lower::{Ending, Lowered, Purpose};
+use crate::row::Row;
+use crate::run::graph::Graph;
+use crate::run::{Broken, Run};
+use crate::spread::asked::Asked;
+use crate::spread::list::Place;
+use crate::spread::{Parted, Spread};
+
+/// A query that can run.
+#[derive(Debug)]
+pub struct Query {
+    asked: Asked,
+    lowered: Lowered,
+    columns: Vec<ResultColumn>,
+}
+
+impl Query {
+    /// The query `parsed` by the names in `catalog`, its parameters `$name`
+    /// the values of `parameters`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit::Refused`].
+    pub fn new(
+        parsed: &Parsed,
+        catalog: &Catalog,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Self, Unfit> {
+        let (lowered, columns) = parsed.answered(Purpose::Read, catalog, parameters)?;
+        let asked = Asked::new(parsed.text(), parameters, catalog, &lowered);
+        Ok(Self {
+            asked,
+            lowered,
+            columns,
+        })
+    }
+
+    /// The names in it that the catalog has no number for. Nothing goes by
+    /// them, unless the catalog is an old one.
+    #[must_use]
+    pub fn unknown(&self) -> &[String] {
+        &self.lowered.unknown
+    }
+
+    /// Whether the edges that it names go by the same numbers in `newer`, a
+    /// newer catalog than the one that it went by.
+    #[must_use]
+    pub fn holds_by(&self, newer: &Catalog) -> bool {
+        self.lowered.holds_by(newer)
+    }
+
+    /// What it finds in `graph`, each of whose parts takes the rows as far
+    /// as it can.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`].
+    pub async fn spread<'q, G: Parted>(
+        &'q self,
+        graph: &'q G,
+    ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
+        let plan = &self.lowered.plan;
+        let mut run = Run::new(graph, self.lowered.layouts.clone());
+        let rows = Spread::new(graph, &self.asked)
+            .steps(
+                &mut run,
+                Place::default(),
+                &plan.steps,
+                vec![Row::default()],
+            )
+            .await?;
+        Ok(Found {
+            run,
+            columns: &self.columns,
+            plan,
+            rows,
+        })
+    }
+
+    /// What it finds in `graph`, all of which is read from here.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`].
+    pub async fn run<'q, G: Graph>(
+        &'q self,
+        graph: &'q G,
+    ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
+        let Lowered { plan, layouts, .. } = &self.lowered;
+        Found::of(plan, &self.columns, Run::new(graph, layouts.clone())).await
+    }
+}
+
+/// What a query found: rows that still hold vertices and edges.
+#[derive(Debug)]
+pub struct Found<'q, 'run, G> {
+    run: Run<'run, G>,
+    columns: &'q [ResultColumn],
+    plan: &'q Plan,
+    rows: Vec<Row>,
+}
+
+impl<'q, 'run, G: Graph> Found<'q, 'run, G> {
+    /// What `plan`, which returns `columns`, finds in the graph as `run`
+    /// knows it, all of which is read from here.
+    pub(crate) async fn of(
+        plan: &'q Plan,
+        columns: &'q [ResultColumn],
+        mut run: Run<'run, G>,
+    ) -> Result<Self, Broken<G::Error>> {
+        let rows = run.steps(&plan.steps, vec![Row::default()]).await?;
+        Ok(Self {
+            run,
+            columns,
+            plan,
+            rows,
+        })
+    }
+
+    /// The mark that the graph had for whoever queries it, if any was read:
+    /// a newer one than that of the catalog that the query goes by tells
+    /// that there are other indexes since.
+    #[must_use]
+    pub const fn mark(&self) -> Option<Mark> {
+        self.run.mark()
+    }
+
+    /// As [`Run::conform`].
+    pub(crate) async fn conform(&mut self) -> Result<(), Broken<G::Error>> {
+        self.run.conform().await
+    }
+
+    /// The graph as it is known now.
+    pub(crate) fn into_run(self) -> Run<'run, G> {
+        self.run
+    }
+
+    /// It as an answer, the graph shown by the names in `catalog`, but for
+    /// the ids of new vertices.
+    pub(crate) async fn unplaced(
+        &mut self,
+        catalog: &Catalog,
+    ) -> Result<Answered<Unplaced>, Broken<G::Error>> {
+        let rows = self.rows.as_slice();
+        match self.plan.ending {
+            Ending::Result => {
+                let places = &self.plan.columns;
+                answer::answer(self.run.known(), self.columns, places, rows, catalog).await
+            }
+            Ending::Counted => Ok(Answered::Named(Unplaced::counting(rows.len()))),
+            Ending::Silent => Ok(Answered::Named(Unplaced::counting(0))),
+        }
+    }
+
+    /// It as an answer, the graph shown by the names in `catalog`.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`].
+    pub async fn answer(&mut self, catalog: &Catalog) -> Result<Answered, Broken<G::Error>> {
+        Ok(match self.unplaced(catalog).await? {
+            Answered::Named(answer) => Answered::Named(answer.whole()),
+            Answered::Numbered(answer) => Answered::Numbered(answer.whole()),
+        })
+    }
+}

@@ -1,25 +1,28 @@
 //! The states a replica held at its checkpoints, so that it can forget the
 //! blocks that made them.
 //!
-//! A state is kept in chunks, each in a file of its own under `chunks/`,
-//! named by its hash in hex, and a state at a height is file
-//! `<height as 20 digits>.state`, which holds its [`Manifest`] and nothing
-//! else. A chunk that two states share is written once: a checkpoint
+//! All of a state but its keys is kept in chunks, each in a file of its
+//! own under `chunks/`, named by its hash in hex. The keys are kept as
+//! their medium keeps them, in files under `keys/` ([`Shelf`]). A state at
+//! a height is file `<height as 20 digits>.state`: its [`Manifest`], then
+//! the twigs its keys are handed over by, their count first, then its
+//! shelf. Beside it, in `<height as 20 digits>.shown`, is what shows that
+//! state to others, once the member has it. A chunk that two states share is written once: a checkpoint
 //! writes only the chunks the store lacks, which are those its blocks
-//! changed. A chunk no kept state names is removed once the states that
-//! named it are forgotten.
+//! changed, and of the keys only those its blocks wrote. A chunk no kept
+//! state names is removed once the states that named it are forgotten.
 //!
 //! The first chunk of a state holds the record of the leaders' last turns,
 //! then the clock and which chunks hold the receipts of its recent
 //! ingress, then the open imports, then the shard's terms; the chunks of
 //! the receipts follow, then one of each parcel the imports staged, in
-//! the order they list them, and the other chunks hold the shard's
-//! state as [`ShardState::chunks_after`] cuts it. The root of a certified
-//! checkpoint names the chunks, so loading checks them against the
-//! certificate.
+//! the order they list them, then what is kept for the apps, then the
+//! chains of its callers, then the head
+//! of the shard's state and its graph's pages ([`crate::checkpoint::cut`]).
+//! The root of a certified checkpoint names the chunks and the keys.
 //!
 //! Every file is written to a temporary file, synced and renamed into
-//! place; a state's chunks are durable before its manifest is, and
+//! place; a state's chunks and keys are durable before its manifest is, and
 //! leftover temporary files are removed on open.
 
 use std::collections::BTreeSet;
@@ -30,71 +33,101 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_shard::ShardState;
+use oleaph_crypto::merkle::{Digest, Path as Way, Twig};
+use oleaph_shard::FieldedShard;
+use oleaph_storage::{
+    Fielded, Gathered, Gathering, Mend, Shelf, Shelved, Shelving, Stock, Version,
+};
 use oleaph_wal::{disk, sync_dir};
 
 use super::imports::Imports;
-use super::pieces::Piece;
+use super::pieces::{Helping, Larder, Piece};
 use super::receipts::Receipts;
 use super::rules::apps::Apps;
 use super::terms::Terms;
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone};
+use crate::order::callers::Callers;
 use crate::replica::Annals;
+use crate::wire::{put_count, read_count};
 
 const SUFFIX: &str = ".state";
 const TEMP_PREFIX: &str = ".state-";
 
+/// The suffix of the file of what shows a state to others.
+const SHOWN: &str = ".shown";
+
 /// The directory of the chunks, in the directory of the states.
 const CHUNKS: &str = "chunks";
 
+/// The directory of the keys, in the directory of the states.
+const KEYS: &str = "keys";
+
 /// What a replica keeps of its state at a checkpoint: the shard's state,
 /// the receipts of its recent ingress, its open imports, what it
-/// keeps for its apps, its terms and the turns of its leaders on record.
+/// keeps for its apps, its terms, the turns of its leaders on record and
+/// its callers' chains.
 #[cfg(test)]
 pub(crate) type Parts<'kept> = (
-    &'kept ShardState,
+    &'kept FieldedShard,
     &'kept Receipts,
     &'kept Imports,
     &'kept Apps,
     &'kept Terms,
     &'kept Annals,
+    &'kept Callers,
 );
 
 /// What a replica keeps of its state at a checkpoint, as [`decode`]
 /// reads it back: the shard's state, the receipts of its recent ingress,
 /// its open imports, what it keeps for its apps, its terms and the turns of
 /// its leaders on record.
-pub(crate) type Kept = (ShardState, Receipts, Imports, Apps, Terms, Annals);
+pub(crate) type Kept = (
+    FieldedShard,
+    Receipts,
+    Imports,
+    Apps,
+    Terms,
+    Annals,
+    Callers,
+);
+
+/// The keys of a state at a checkpoint, as they are to be kept.
+#[derive(Debug, Default)]
+pub(crate) struct Keeps {
+    /// Subtrees of the tree over them, side by side, all of it together.
+    twigs: Vec<Twig>,
+    /// How they are written: not at all, for a ledger that keeps none.
+    shelving: Option<Shelving>,
+}
+
+impl Keeps {
+    /// Those whose tree `twigs` make, written by `shelving`.
+    pub(crate) const fn new(twigs: Vec<Twig>, shelving: Option<Shelving>) -> Self {
+        Self { twigs, shelving }
+    }
+}
 
 /// A replica's state at one of its checkpoints, named by its manifest,
-/// with the chunks it cut afresh, which the store may lack.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// with the chunks it cut afresh, which the store may lack, and its keys.
+#[derive(Debug)]
 pub(crate) struct Snapshot {
     milestone: Milestone,
     manifest: Manifest,
     fresh: Vec<(ChunkHash, Vec<u8>)>,
+    keys: Keeps,
 }
 
 impl Snapshot {
-    /// The state of `parts` at `height`, every chunk cut afresh.
+    /// The state in `pieces`, in order, and `keys`, at `height`.
     ///
     /// # Errors
     ///
-    /// When the state does not encode, as [`Manifest::of`].
-    #[cfg(test)]
-    pub(crate) fn take(height: Height, parts: Parts<'_>) -> io::Result<Self> {
-        let (state, receipts, imports, apps, terms, annals) = parts;
-        let (mut receipts, mut apps) = (receipts.clone(), apps.clone());
-        let own = (&mut receipts, imports, &mut apps, terms, annals);
-        let mut pieces = leading(own, &[], Milestone::NONE)?;
-        for chunk in crate::checkpoint::cut(state) {
-            pieces.push(Piece::fresh(chunk?));
-        }
-        Ok(Self::of(height, pieces))
-    }
-
-    /// The state in `pieces`, in order, at `height`.
-    pub(crate) fn of(height: Height, pieces: impl IntoIterator<Item = Piece>) -> Self {
+    /// When the twigs of the keys make no tree.
+    pub(crate) fn of(
+        height: Height,
+        pieces: impl IntoIterator<Item = Piece>,
+        keys: Keeps,
+    ) -> io::Result<Self> {
         let mut hashes = Vec::new();
         let mut fresh = Vec::new();
         for piece in pieces {
@@ -103,26 +136,15 @@ impl Snapshot {
                 fresh.push((hash, bytes));
             }
         }
-        let manifest = Manifest::named(hashes);
-        Self {
+        let root = Twig::root(&keys.twigs);
+        let root = root.ok_or_else(|| io::Error::other("subtrees of no tree"))?;
+        let manifest = Manifest::named(hashes, root);
+        Ok(Self {
             milestone: Milestone::new(height, manifest.root()),
             manifest,
             fresh,
-        }
-    }
-
-    /// The state framed as `encoded`, at `height`: a state taken from
-    /// the others whole.
-    ///
-    /// # Errors
-    ///
-    /// When `encoded` is not a frame.
-    pub(crate) fn framed(height: Height, encoded: &[u8]) -> Result<Self, DecodeError> {
-        let chunks = Framed::read(encoded)?.chunks();
-        Ok(Self::of(
-            height,
-            chunks.map(|chunk| Piece::fresh(chunk.to_vec())),
-        ))
+            keys,
+        })
     }
 
     /// The state it is, as a later ledger says it was kept.
@@ -137,9 +159,108 @@ impl Snapshot {
     }
 }
 
+/// A state taken from the others: what its manifest names, of which it
+/// has only the keys that the one that takes it does not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Haul {
+    /// All but the keys, framed.
+    framed: Vec<u8>,
+    /// The root of the tree over the keys.
+    keys: Digest,
+    /// The keys, in their order.
+    parts: Vec<Mend>,
+}
+
+impl Haul {
+    /// The state of the chunks `framed` holds, and of `parts`, the keys
+    /// whose tree has the root `keys`.
+    pub(crate) const fn new(framed: Vec<u8>, keys: Digest, parts: Vec<Mend>) -> Self {
+        Self {
+            framed,
+            keys,
+            parts,
+        }
+    }
+
+    /// All but the keys, framed.
+    pub(crate) fn framed(&self) -> &[u8] {
+        &self.framed
+    }
+
+    /// The root of the tree over the keys.
+    pub(crate) const fn keys(&self) -> Digest {
+        self.keys
+    }
+
+    /// The keys, in their order.
+    pub(crate) fn parts(&self) -> &[Mend] {
+        &self.parts
+    }
+
+    /// Its manifest.
+    ///
+    /// # Errors
+    ///
+    /// When the chunks are not framed.
+    pub(crate) fn manifest(&self) -> Result<Manifest, DecodeError> {
+        let chunks = Framed::read(&self.framed)?.chunks();
+        Ok(Manifest::over(chunks, self.keys))
+    }
+
+    /// The state as one that kept it at `height` finds it: all of its keys
+    /// are at hand.
+    #[cfg(test)]
+    pub(crate) fn stored(self, height: Height) -> Stored {
+        let mut keys = Fielded::default();
+        let _keys = keys.mend(&self.parts, Version::new(u64::MAX)).unwrap();
+        let none = Milestone::NONE.root();
+        let root = self.manifest().map_or(none, |manifest| manifest.root());
+        Stored {
+            milestone: Milestone::new(height, root),
+            framed: self.framed,
+            keys,
+        }
+    }
+}
+
+/// A state a replica kept, as it finds it when it starts again.
+#[derive(Debug)]
+pub(crate) struct Stored {
+    milestone: Milestone,
+    /// All but the keys, framed.
+    framed: Vec<u8>,
+    /// The keys, where they are kept from now on too.
+    keys: Fielded,
+}
+
+impl Stored {
+    /// The state it is.
+    #[cfg(test)]
+    pub(crate) const fn milestone(&self) -> Milestone {
+        self.milestone
+    }
+
+    /// All but the keys, framed.
+    pub(crate) fn framed(&self) -> &[u8] {
+        &self.framed
+    }
+
+    /// What it holds, all of it, with the state kept before it, and the
+    /// state it is.
+    ///
+    /// # Errors
+    ///
+    /// When it holds none.
+    pub(crate) fn decode(self) -> Result<(Kept, Milestone, Milestone), DecodeError> {
+        let (kept, before) = decode(&self.framed, self.keys)?;
+        Ok((kept, before, self.milestone))
+    }
+}
+
 /// The chunks of a state at a checkpoint before the shard's: the
 /// replica's own, then those of its receipts, then the parcels its
-/// imports staged, then what it keeps for its apps. `start` is where
+/// imports staged, then what it keeps for its apps, then its callers'
+/// chains. `start` is where
 /// the committee's consensus starts again at that height, as it writes
 /// it: none for a consensus that starts from the last block alone.
 ///
@@ -147,7 +268,14 @@ impl Snapshot {
 ///
 /// When a part does not encode.
 pub(crate) fn leading(
-    (receipts, imports, apps, terms, annals): (&mut Receipts, &Imports, &mut Apps, &Terms, &Annals),
+    (receipts, imports, apps, terms, annals, callers): (
+        &mut Receipts,
+        &Imports,
+        &mut Apps,
+        &Terms,
+        &Annals,
+        &Callers,
+    ),
     start: &[u8],
     kept: Milestone,
 ) -> io::Result<Vec<Piece>> {
@@ -157,27 +285,29 @@ pub(crate) fn leading(
     let rolls = receipts.cut(&mut own)?;
     let parcels = imports.encode(&mut own)?;
     let apps = apps.cut(&mut own)?;
+    let chains = callers.encode(&mut own)?;
     terms.encode(&mut own)?;
     kept.encode(&mut own)?;
     let mut pieces = vec![Piece::fresh(own)];
     pieces.extend(rolls);
     pieces.extend(parcels.into_iter().map(Piece::fresh));
     pieces.extend(apps);
+    pieces.extend(chains.into_iter().map(Piece::fresh));
     Ok(pieces)
 }
 
-/// `parts` framed, with where the consensus starts again, `start`, and
-/// the state last kept before, `kept`, as a state taken from the others
-/// arrives.
+/// `parts` without the keys, framed, with where the consensus starts
+/// again, `start`, and the state last kept before, `kept`, as they arrive
+/// from the others.
 ///
 /// # Errors
 ///
 /// When a part does not encode.
 #[cfg(test)]
 pub(crate) fn encode(parts: Parts<'_>, start: &[u8], kept: Milestone) -> io::Result<Vec<u8>> {
-    let (state, receipts, imports, apps, terms, annals) = parts;
+    let (state, receipts, imports, apps, terms, annals, callers) = parts;
     let (mut receipts, mut apps) = (receipts.clone(), apps.clone());
-    let own = (&mut receipts, imports, &mut apps, terms, annals);
+    let own = (&mut receipts, imports, &mut apps, terms, annals, callers);
     let mut chunks: Vec<Vec<u8>> = leading(own, start, kept)?
         .into_iter()
         .map(|piece| match piece {
@@ -191,24 +321,41 @@ pub(crate) fn encode(parts: Parts<'_>, start: &[u8], kept: Milestone) -> io::Res
     Framed::frame(&chunks)
 }
 
-/// What `encoded`, a state framed, holds, all of it.
+/// The leaves of the tree over the keys of `state`.
+#[cfg(test)]
+pub(crate) fn leaves(state: &FieldedShard) -> oleaph_storage::StateLeaves {
+    let all = state.kv().all_versions().map(|record| {
+        let (key, versions) = record.unwrap();
+        let mut content = Vec::new();
+        versions.encode(&mut content).unwrap();
+        (Fielded::label(&key), content)
+    });
+    all.collect()
+}
+
+/// What `framed`, all of a state but its keys, and `keys` hold.
 ///
 /// # Errors
 ///
 /// When it holds none.
-pub(crate) fn decode(encoded: &[u8]) -> Result<(Kept, Milestone), DecodeError> {
-    let mut chunks = Framed::read(encoded)?.chunks();
+pub(crate) fn decode(framed: &[u8], keys: Fielded) -> Result<(Kept, Milestone), DecodeError> {
+    let mut chunks = Framed::read(framed)?.chunks();
     let mut own = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
     let annals = Annals::decode(&mut own)?;
     let _start = own.bytes()?;
     let receipts = Receipts::decode(&mut own, &mut chunks)?;
     let imports = Imports::decode(&mut own, &mut chunks)?;
     let apps = Apps::decode(&mut own, &mut chunks)?;
+    let callers = Callers::decode(&mut own, &mut chunks)?;
     let terms = Terms::decode(&mut own)?;
     let kept = Milestone::decode(&mut own)?;
     own.finish()?;
-    let state = ShardState::assemble(chunks)?;
-    Ok(((state, receipts, imports, apps, terms, annals), kept))
+    let head = chunks.next().ok_or(DecodeError::Truncated)?;
+    let state = FieldedShard::over(keys, head, chunks)?;
+    Ok((
+        (state, receipts, imports, apps, terms, annals, callers),
+        kept,
+    ))
 }
 
 /// The annals that `encoded`, a state framed, holds: they come first, so
@@ -242,8 +389,13 @@ pub(crate) fn start(encoded: &[u8]) -> Result<&[u8], DecodeError> {
     own.bytes()
 }
 
+/// `error`, as that of reading a state that does not decode.
+pub(super) fn undecodable(error: DecodeError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
 /// The directory of a replica's states.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct States {
     dir: PathBuf,
 }
@@ -260,17 +412,17 @@ impl States {
         let states = Self { dir };
         clear(&states.dir)?;
         clear(&states.chunks())?;
+        clear(&states.keys())?;
         states.sweep()?;
         Ok(states)
     }
 
-    /// Writes `snapshot` durably, and returns the milestone that names
-    /// it.
+    /// Writes `snapshot` durably.
     ///
     /// # Errors
     ///
     /// When it cannot be written, or the store lacks a chunk it kept.
-    pub(crate) fn keep(&self, snapshot: &Snapshot) -> io::Result<Milestone> {
+    fn keep(&self, snapshot: Snapshot) -> io::Result<Written> {
         write(&self.dir, snapshot)
     }
 
@@ -280,36 +432,104 @@ impl States {
     /// # Errors
     ///
     /// When the thread cannot be started.
-    pub(crate) fn keep_behind(&self, snapshot: Snapshot) -> io::Result<Writing> {
+    fn keep_behind(&self, snapshot: Snapshot) -> io::Result<Writing<Written>> {
         let dir = self.dir.clone();
-        let thread = thread::Builder::new()
-            .name(format!(
-                "oleaph-bft-state-{}",
-                snapshot.milestone.height().get()
-            ))
-            .spawn(move || write(&dir, &snapshot))?;
-        Ok(Writing {
-            thread: Some(thread),
-            joined: None,
-        })
+        let height = snapshot.milestone.height().get();
+        let name = format!("oleaph-bft-state-{height}");
+        Writing::start(name, move || write(&dir, snapshot))
     }
 
-    /// The newest state kept, framed, with its height: none when none
+    /// The newest state kept, and its keys to hand over: none when none
     /// was kept.
     ///
     /// # Errors
     ///
-    /// When it cannot be read, or the store lacks a chunk of it.
-    pub(crate) fn newest(&self) -> io::Result<Option<(Height, Vec<u8>)>> {
+    /// When it cannot be read, or the store lacks a part of it.
+    fn newest(&self) -> io::Result<Option<(Stored, Whole)>> {
+        let Some((height, entry, framed)) = self.last()? else {
+            return Ok(None);
+        };
+        let beside = self.kept()?.into_iter().map(|(_, path)| Entry::read(&path));
+        let beside = beside.collect::<io::Result<Vec<Entry>>>()?;
+        let beside: Vec<&Shelf> = beside.iter().map(|other| &other.shelf).collect();
+        let dir = self.keys();
+        let newest = Version::new(u64::MAX);
+        let keys = Fielded::open(&dir, &entry.shelf, &beside, newest);
+        let keys = keys.map_err(io::Error::other)?;
+        let stored = Stored {
+            milestone: Milestone::new(height, entry.manifest.root()),
+            framed,
+            keys,
+        };
+        Ok(Some((stored, self.whole(height, entry)?)))
+    }
+
+    /// The state of `entry`, kept at `height`.
+    fn whole(&self, height: Height, entry: Entry) -> io::Result<Whole> {
+        let stock = Stock::open(&self.keys(), &entry.shelf).map_err(io::Error::other)?;
+        Ok(Whole {
+            height,
+            states: self.clone(),
+            larder: Larder::new(entry.twigs, stock),
+            shelf: entry.shelf,
+        })
+    }
+
+    /// The newest state kept that something shows to others.
+    fn exhibit(&self) -> io::Result<Option<(Whole, Exhibit)>> {
+        let kept = self.kept()?.into_iter().map(|(height, _)| height);
+        let Some(height) = kept.filter(|height| self.shows(*height).exists()).max() else {
+            return Ok(None);
+        };
+        let path = self.path(height);
+        let entry = Entry::read(&path)?;
+        let exhibit = Exhibit {
+            framed: self.framed(&path, &entry.manifest)?,
+            shown: fs::read(self.shows(height))?,
+        };
+        Ok(Some((self.whole(height, entry)?, exhibit)))
+    }
+
+    /// Writes `shown`, what shows the state at `height` to others, durably.
+    fn show(&self, height: Height, shown: &[u8]) -> io::Result<()> {
+        let path = self.shows(height);
+        disk::replace(&self.dir, &path, TEMP_PREFIX, |file| file.write_all(shown))
+    }
+
+    /// Where what shows the state at `height` is.
+    fn shows(&self, height: Height) -> PathBuf {
+        self.path(height)
+            .with_extension(SHOWN.trim_start_matches('.'))
+    }
+
+    /// Deletes the states that `fits` has not, by all of each but its keys,
+    /// framed, and what shows it.
+    fn drop_unfit(&self, fits: impl Fn(&[u8], Option<&[u8]>) -> bool) -> io::Result<()> {
+        let mut fit = BTreeSet::new();
+        for (height, path) in self.kept()? {
+            let entry = Entry::read(&path)?;
+            let beside = self.shows(height);
+            let shown = beside.exists().then(|| fs::read(&beside)).transpose()?;
+            if fits(&self.framed(&path, &entry.manifest)?, shown.as_deref()) {
+                let _new = fit.insert(height);
+            }
+        }
+        self.retain(&fit)
+    }
+
+    /// The height of the newest state kept, what its file holds, and its
+    /// chunks, framed.
+    fn last(&self) -> io::Result<Option<(Height, Entry, Vec<u8>)>> {
         let kept = self.kept()?;
         let Some((height, path)) = kept.into_iter().max_by_key(|(height, _)| *height) else {
             return Ok(None);
         };
-        let state = self.framed(&path, &read_manifest(&path)?)?;
-        Ok(Some((height, state)))
+        let entry = Entry::read(&path)?;
+        let framed = self.framed(&path, &entry.manifest)?;
+        Ok(Some((height, entry, framed)))
     }
 
-    /// The chunks `manifest`, the state file at `path`, names, framed.
+    /// The chunks `manifest`, of the state file at `path`, names, framed.
     fn framed(&self, path: &Path, manifest: &Manifest) -> io::Result<Vec<u8>> {
         let chunks = manifest
             .chunks()
@@ -332,7 +552,7 @@ impl States {
     ///
     /// When none was kept, or it does not decode.
     pub(crate) fn manifest(&self, height: Height) -> io::Result<Manifest> {
-        read_manifest(&self.path(height))
+        Ok(Entry::read(&self.path(height))?.manifest)
     }
 
     /// The chunk of hash `hash`, if the store holds it.
@@ -356,19 +576,21 @@ impl States {
         Ok(Some(bytes))
     }
 
-    /// Deletes the states below `height`. Their chunks stay until
-    /// [`States::sweep`].
+    /// Deletes the states but those at `heights`, what shows them, and the
+    /// chunks no state names then. No state may be being written.
     ///
     /// # Errors
     ///
     /// When one cannot be deleted.
-    pub(crate) fn forget_below(&self, height: Height) -> io::Result<()> {
-        for (kept, path) in self.kept()? {
-            if kept < height {
+    fn retain(&self, heights: &BTreeSet<Height>) -> io::Result<()> {
+        for suffix in [SUFFIX, SHOWN] {
+            let files = self.files(suffix)?.into_iter();
+            for (_, path) in files.filter(|(kept, _)| !heights.contains(kept)) {
                 disk::remove_file(&path)?;
             }
         }
-        sync_dir(&self.dir)
+        sync_dir(&self.dir)?;
+        self.sweep()
     }
 
     /// Removes the chunks no kept state names. No state may be being
@@ -380,7 +602,7 @@ impl States {
     pub(crate) fn sweep(&self) -> io::Result<()> {
         let mut named = BTreeSet::new();
         for (_, path) in self.kept()? {
-            named.extend(read_manifest(&path)?.chunks().iter().map(name));
+            named.extend(Entry::read(&path)?.manifest.chunks().iter().map(name));
         }
         let chunks = self.chunks();
         let mut removed = false;
@@ -403,10 +625,19 @@ impl States {
 
     /// The states kept, by height, with their paths.
     fn kept(&self) -> io::Result<Vec<(Height, PathBuf)>> {
+        self.files(SUFFIX)
+    }
+
+    /// The files of states that end in `suffix`, by height.
+    fn files(&self, suffix: &str) -> io::Result<Vec<(Height, PathBuf)>> {
         let mut kept = Vec::new();
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
-            if let Some(height) = entry.file_name().to_str().and_then(parse) {
+            let height = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| parse(name, suffix));
+            if let Some(height) = height {
                 kept.push((height, entry.path()));
             }
         }
@@ -415,6 +646,11 @@ impl States {
 
     fn chunks(&self) -> PathBuf {
         self.dir.join(CHUNKS)
+    }
+
+    /// Where the keys are kept.
+    pub(crate) fn keys(&self) -> PathBuf {
+        self.dir.join(KEYS)
     }
 
     fn path(&self, height: Height) -> PathBuf {
@@ -442,23 +678,124 @@ fn is_temporary(file: &std::ffi::OsStr) -> bool {
         .is_some_and(|file| file.starts_with(TEMP_PREFIX))
 }
 
-/// The manifest a state file at `path` holds.
-fn read_manifest(path: &Path) -> io::Result<Manifest> {
-    let bytes = fs::read(path)?;
-    let mut reader = Reader::new(&bytes);
-    Manifest::decode(&mut reader)
-        .and_then(|manifest| reader.finish().map(|()| manifest))
-        .map_err(|error| {
+/// What a state file holds.
+#[derive(Debug)]
+struct Entry {
+    manifest: Manifest,
+    twigs: Vec<Twig>,
+    shelf: Shelf,
+}
+
+impl Entry {
+    /// That of the file at `path`.
+    fn read(path: &Path) -> io::Result<Self> {
+        let bytes = fs::read(path)?;
+        Self::decode(&bytes).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("{}: {error}", path.display()),
             )
         })
+    }
+
+    fn encode(&self) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.manifest.encode(&mut bytes)?;
+        put_count(&mut bytes, self.twigs.len())?;
+        for twig in &self.twigs {
+            twig.encode(&mut bytes)?;
+        }
+        self.shelf.encode(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let manifest = Manifest::decode(&mut reader)?;
+        let twigs = (0..read_count(&mut reader)?).map(|_| Twig::decode(&mut reader));
+        let twigs = twigs.collect::<Result<_, _>>()?;
+        let shelf = Shelf::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(Self {
+            manifest,
+            twigs,
+            shelf,
+        })
+    }
 }
 
-/// Writes `snapshot` durably into `dir`, the chunks the store lacks first,
-/// and returns the milestone that names it.
-fn write(dir: &Path, snapshot: &Snapshot) -> io::Result<Milestone> {
+/// A state written.
+#[derive(Debug)]
+struct Written {
+    height: Height,
+    twigs: Vec<Twig>,
+    shelved: Shelved,
+}
+
+impl Written {
+    /// The state, which `states` keeps.
+    fn whole(&self, states: &States) -> Whole {
+        Whole {
+            height: self.height,
+            states: states.clone(),
+            larder: Larder::new(self.twigs.clone(), Stock::of(&self.shelved)),
+            shelf: self.shelved.shelf().clone(),
+        }
+    }
+}
+
+/// A state that is whole on disk, to show others while the member goes on:
+/// once the depot lets it go, what is asked of it is no longer there.
+#[derive(Debug, Clone)]
+pub(crate) struct Whole {
+    height: Height,
+    states: States,
+    /// Its keys, to hand over.
+    larder: Larder,
+    /// The files its keys are in.
+    shelf: Shelf,
+}
+
+impl Whole {
+    /// The height it was kept at.
+    pub(crate) const fn height(&self) -> Height {
+        self.height
+    }
+
+    /// What the subtree `way` leads to is made of, in the tree over its
+    /// keys, if it is the state kept at `height`.
+    pub(crate) fn help(&self, height: Height, way: &Way) -> Option<Helping> {
+        let helping = (self.height == height).then(|| self.larder.help(way))?;
+        helping.ok().flatten()
+    }
+
+    /// Its manifest, if it is the state kept at `height`.
+    pub(crate) fn manifest(&self, height: Height) -> Option<Manifest> {
+        let own = self.height == height;
+        own.then(|| self.states.manifest(height).ok()).flatten()
+    }
+
+    /// Its chunk of `index`, if it is the state kept at `height`.
+    pub(crate) fn chunk(&self, height: Height, index: u32) -> Option<Vec<u8>> {
+        let manifest = self.manifest(height)?;
+        let hash = manifest.chunks().get(usize::try_from(index).ok()?)?;
+        self.held(hash)
+    }
+
+    /// The chunk of the name `hash`, if a state the depot keeps holds it.
+    pub(crate) fn held(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
+        self.states.held(hash).ok().flatten()
+    }
+
+    /// All of it: its manifest, where its chunks are, and its keys.
+    pub(crate) fn parts(self) -> Option<(Manifest, States, Larder)> {
+        Some((self.manifest(self.height)?, self.states, self.larder))
+    }
+}
+
+/// Writes `snapshot` durably into `dir`, its keys and the chunks the store
+/// lacks first.
+fn write(dir: &Path, snapshot: Snapshot) -> io::Result<Written> {
     let chunks = dir.join(CHUNKS);
     let mut placed = false;
     for (hash, bytes) in &snapshot.fresh {
@@ -479,11 +816,23 @@ fn write(dir: &Path, snapshot: &Snapshot) -> io::Result<Milestone> {
     if placed {
         sync_dir(&chunks)?;
     }
-    let mut manifest = Vec::new();
-    snapshot.manifest.encode(&mut manifest)?;
-    let path = path(dir, snapshot.milestone.height());
-    disk::replace(dir, &path, TEMP_PREFIX, |file| file.write_all(&manifest))?;
-    Ok(snapshot.milestone)
+    let Keeps { twigs, shelving } = snapshot.keys;
+    let shelving = shelving.ok_or_else(|| io::Error::other("keys kept in memory alone"))?;
+    let shelved = shelving.write().map_err(io::Error::other)?;
+    let entry = Entry {
+        manifest: snapshot.manifest,
+        twigs,
+        shelf: shelved.shelf().clone(),
+    };
+    let bytes = entry.encode()?;
+    let height = snapshot.milestone.height();
+    let path = path(dir, height);
+    disk::replace(dir, &path, TEMP_PREFIX, |file| file.write_all(&bytes))?;
+    Ok(Written {
+        height,
+        twigs: entry.twigs,
+        shelved,
+    })
 }
 
 /// The name of the file of the chunk of hash `hash`: the hash in hex.
@@ -502,29 +851,50 @@ fn path(dir: &Path, height: Height) -> PathBuf {
     dir.join(format!("{:020}{SUFFIX}", height.get()))
 }
 
-/// A state being written on a thread of its own: see
+/// Something being written on a thread of its own, which ends as a `T`: see
 /// [`States::keep_behind`]. Dropping it waits for the thread.
 #[derive(Debug)]
-pub(crate) struct Writing {
+pub(crate) struct Writing<T> {
     /// `None` once joined.
-    thread: Option<JoinHandle<io::Result<Milestone>>>,
+    thread: Option<JoinHandle<io::Result<T>>>,
     /// What the thread ended with, once joined before it was asked for.
-    joined: Option<io::Result<Milestone>>,
+    joined: Option<io::Result<T>>,
 }
 
-impl Writing {
-    /// Waits for the state to be written, and returns the milestone that
-    /// names it.
+impl<T: Send + 'static> Writing<T> {
+    /// Has `write` run on a thread called `name`.
+    ///
+    /// # Errors
+    ///
+    /// When the thread cannot be started.
+    fn start(
+        name: String,
+        write: impl FnOnce() -> io::Result<T> + Send + 'static,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            thread: Some(thread::Builder::new().name(name).spawn(write)?),
+            joined: None,
+        })
+    }
+}
+
+impl<T> Writing<T> {
+    /// Waits for it to be written, and returns it.
     ///
     /// # Errors
     ///
     /// When it could not be written, or the thread panicked.
-    pub(crate) fn finish(mut self) -> io::Result<Milestone> {
+    pub(crate) fn finish(mut self) -> io::Result<T> {
         self.joined.take().unwrap_or_else(|| self.join())
     }
 
-    /// Waits for the state to be written, keeping what that ended with
-    /// for [`Writing::finish`].
+    /// Whether it is written, or failed to be.
+    fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// Waits for it to be written, keeping what that ended with for
+    /// [`Writing::finish`].
     #[cfg(test)]
     fn wait(&mut self) {
         if self.thread.is_some() {
@@ -532,18 +902,18 @@ impl Writing {
         }
     }
 
-    fn join(&mut self) -> io::Result<Milestone> {
+    fn join(&mut self) -> io::Result<T> {
         let thread = self
             .thread
             .take()
-            .ok_or_else(|| io::Error::other("the state was written already"))?;
+            .ok_or_else(|| io::Error::other("it was written already"))?;
         thread
             .join()
-            .map_err(|_| io::Error::other("the thread writing the state panicked"))?
+            .map_err(|_| io::Error::other("the thread writing it panicked"))?
     }
 }
 
-impl Drop for Writing {
+impl<T> Drop for Writing<T> {
     fn drop(&mut self) {
         if self.thread.is_some() {
             let _written = self.join();
@@ -551,9 +921,9 @@ impl Drop for Writing {
     }
 }
 
-/// The height a state file is named after.
-fn parse(name: &str) -> Option<Height> {
-    let digits = name.strip_suffix(SUFFIX)?;
+/// The height a state file that ends in `suffix` is named after.
+fn parse(name: &str, suffix: &str) -> Option<Height> {
+    let digits = name.strip_suffix(suffix)?;
     if digits.len() != 20 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
@@ -561,17 +931,53 @@ fn parse(name: &str) -> Option<Height> {
 }
 
 /// Where a member keeps the state of its ledger at each checkpoint, to
-/// start again from the last and to hand it to a member that lacks it.
+/// start again from the last and to hand one to a member that lacks it.
 ///
-/// A state is written behind, while the member goes on: the one before
-/// it is forgotten once the next checkpoint finds it written.
+/// A state is written behind, while the member goes on. Two are kept
+/// (`specs/settle/settle.qnt`): the newest, and the one the member settled
+/// on. That is the last it has something for that shows it to whoever lags,
+/// and it hands out no other.
 #[derive(Debug)]
 pub(crate) struct Depot {
     states: States,
     /// The state being written.
-    writing: Option<Writing>,
-    /// The height of the newest state it knows written.
-    written: Option<Height>,
+    writing: Option<Writing<Written>>,
+    /// The keys being written into files.
+    gathering: Option<Writing<Gathered>>,
+    /// The newest state it knows written, if it is after the one settled on.
+    newest: Option<Whole>,
+    settled: Option<Whole>,
+}
+
+/// The states a depot holds as it opens.
+#[derive(Debug)]
+pub(crate) struct Found {
+    newest: Stored,
+    /// The one settled on.
+    exhibit: Option<Exhibit>,
+}
+
+/// A state that something shows to others.
+#[derive(Debug)]
+struct Exhibit {
+    /// All of it but its keys, framed.
+    framed: Vec<u8>,
+    /// What shows it.
+    shown: Vec<u8>,
+}
+
+impl Found {
+    /// The newest: what the ledger starts again from.
+    pub(crate) fn newest(self) -> Stored {
+        self.newest
+    }
+
+    /// All of the one settled on but its keys, framed, and what shows it, if
+    /// the depot settled on one.
+    pub(crate) fn settled(&self) -> Option<(&[u8], &[u8])> {
+        let exhibit = self.exhibit.as_ref()?;
+        Some((&exhibit.framed, &exhibit.shown))
+    }
 }
 
 impl Depot {
@@ -585,41 +991,133 @@ impl Depot {
         Ok(Self {
             states,
             writing: None,
-            written: None,
+            gathering: None,
+            newest: None,
+            settled: None,
         })
     }
 
-    /// The newest state kept, framed, with its height, if one was: what
-    /// the ledger starts again from.
-    ///
-    /// # Errors
-    ///
-    /// When the state cannot be read.
-    pub(crate) fn newest(&mut self) -> io::Result<Option<(Height, Vec<u8>)>> {
-        let newest = self.states.newest()?;
-        self.written = newest.as_ref().map(|(height, _)| *height);
-        Ok(newest)
+    /// Where a ledger that starts without a state is to keep its keys.
+    pub(crate) fn keys(&self) -> PathBuf {
+        self.states.keys()
     }
 
-    /// Keeps `snapshot`, the state at a checkpoint, and returns the
-    /// height of the state before it, once that one is written: the
-    /// ledger starts again there at the earliest.
+    /// The states kept, if some were. One goes that `fits` has not, by all
+    /// of it but its keys, framed, and what shows it: the member stopped
+    /// before it went on to it.
     ///
     /// # Errors
     ///
-    /// When the state before it could not be written.
-    pub(crate) fn keep(&mut self, snapshot: Snapshot) -> io::Result<Option<Height>> {
-        let mut finished = None;
-        if let Some(writing) = self.writing.take() {
-            finished = Some(writing.finish()?.height());
-            self.written = finished;
-        }
-        if let Some(written) = self.written {
-            self.states.forget_below(written)?;
-            self.states.sweep()?;
-        }
+    /// When a state cannot be read.
+    pub(crate) fn find(
+        &mut self,
+        fits: impl Fn(&[u8], Option<&[u8]>) -> bool,
+    ) -> io::Result<Option<Found>> {
+        self.states.drop_unfit(fits)?;
+        let Some((stored, newest)) = self.states.newest()? else {
+            return Ok(None);
+        };
+        let (settled, exhibit) = self.states.exhibit()?.unzip();
+        let later = settled.as_ref().map(|settled| settled.height) < Some(newest.height);
+        self.newest = later.then_some(newest);
+        self.settled = settled;
+        self.tidy()?;
+        Ok(Some(Found {
+            newest: stored,
+            exhibit,
+        }))
+    }
+
+    /// Waits for the state being written, if one is, and returns its keys, as
+    /// they were kept: the ledger starts again there from now on.
+    ///
+    /// # Errors
+    ///
+    /// When it could not be written.
+    pub(crate) fn finish(&mut self) -> io::Result<Option<Shelved>> {
+        let Some(writing) = self.writing.take() else {
+            return Ok(None);
+        };
+        let written = writing.finish()?;
+        self.newest = Some(written.whole(&self.states));
+        self.tidy()?;
+        Ok(Some(written.shelved))
+    }
+
+    /// The height of the newest state it knows written, unless it settled on
+    /// that.
+    pub(crate) fn unsettled(&self) -> Option<Height> {
+        self.newest.as_ref().map(|newest| newest.height)
+    }
+
+    /// Settles on the newest state, which `shown` shows to others: those
+    /// before go.
+    ///
+    /// # Errors
+    ///
+    /// When `shown` cannot be written, or a state cannot be deleted.
+    pub(crate) fn settle(&mut self, shown: &[u8]) -> io::Result<()> {
+        let Some(newest) = self.newest.take() else {
+            return Ok(());
+        };
+        self.states.show(newest.height, shown)?;
+        self.settled = Some(newest);
+        self.tidy()
+    }
+
+    /// Lets the states go but the newest and the one settled on.
+    fn tidy(&self) -> io::Result<()> {
+        let heights = self.wholes().map(|whole| whole.height).collect();
+        self.states.retain(&heights)
+    }
+
+    /// The states it keeps.
+    fn wholes(&self) -> impl Iterator<Item = &Whole> {
+        self.settled.iter().chain(&self.newest)
+    }
+
+    /// The files the keys of the states it keeps are in.
+    pub(crate) fn shelves(&self) -> Vec<&Shelf> {
+        self.wholes().map(|whole| &whole.shelf).collect()
+    }
+
+    /// Keeps `snapshot`, the state at a checkpoint, behind: the one before
+    /// it is [written](Depot::finish).
+    ///
+    /// # Errors
+    ///
+    /// When it cannot start to be.
+    pub(crate) fn keep(&mut self, snapshot: Snapshot) -> io::Result<()> {
         self.writing = Some(self.states.keep_behind(snapshot)?);
-        Ok(finished)
+        Ok(())
+    }
+
+    /// Whether keys are being written into files, or are and were not
+    /// [taken](Depot::gathered) yet.
+    pub(crate) const fn is_gathering(&self) -> bool {
+        self.gathering.is_some()
+    }
+
+    /// Writes keys of the ledger into files, as `gathering` says, behind.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot start to.
+    pub(crate) fn gather(&mut self, gathering: Gathering) -> io::Result<()> {
+        let write = || gathering.write().map_err(io::Error::other);
+        let name = "oleaph-bft-keys".to_owned();
+        self.gathering = Some(Writing::start(name, write)?);
+        Ok(())
+    }
+
+    /// The files keys were written into, once they are.
+    ///
+    /// # Errors
+    ///
+    /// When they could not be written.
+    pub(crate) fn gathered(&mut self) -> io::Result<Option<Gathered>> {
+        let written = self.gathering.take_if(|writing| writing.is_finished());
+        written.map(Writing::finish).transpose()
     }
 
     /// Waits for the state being written to be on disk, without taking
@@ -630,26 +1128,9 @@ impl Depot {
         if let Some(writing) = self.writing.as_mut() {
             writing.wait();
         }
-    }
-
-    /// The height of the last state it holds whole.
-    pub(crate) const fn written(&self) -> Option<Height> {
-        self.written
-    }
-
-    /// The manifest of the state kept at `height`, if that is the last
-    /// it holds whole.
-    pub(crate) fn manifest(&self, height: Height) -> Option<Manifest> {
-        let whole = self.written == Some(height);
-        whole.then(|| self.states.manifest(height).ok()).flatten()
-    }
-
-    /// The chunk of `index` of the state kept at `height`, if that is
-    /// the last it holds whole.
-    pub(crate) fn chunk(&self, height: Height, index: u32) -> Option<Vec<u8>> {
-        let manifest = self.manifest(height)?;
-        let hash = manifest.chunks().get(usize::try_from(index).ok()?)?;
-        self.held(hash)
+        if let Some(gathering) = self.gathering.as_mut() {
+            gathering.wait();
+        }
     }
 
     /// The chunk of the name `hash`, if a state it keeps holds it.
@@ -657,33 +1138,38 @@ impl Depot {
         self.states.held(hash).ok().flatten()
     }
 
-    /// Keeps `snapshot`, a state the ledger took from the others, as
-    /// the last it holds whole.
+    /// The state it settled on.
+    pub(crate) const fn settled(&self) -> Option<&Whole> {
+        self.settled.as_ref()
+    }
+
+    /// Keeps `snapshot` as the newest state, and returns its keys, as they
+    /// were kept, once it is written: the one before it is [written](Depot::finish). If `shown`
+    /// shows it to others, that is there as soon as the state is: one that
+    /// opens the depot next settled on it.
     ///
     /// # Errors
     ///
     /// When the state cannot be written.
-    pub(crate) fn take(&mut self, snapshot: &Snapshot) -> io::Result<()> {
-        // One written behind is of an earlier height: it need not end
-        // well.
-        drop(self.writing.take());
-        let height = self.states.keep(snapshot)?.height();
-        self.written = Some(height);
-        self.states.forget_below(height)?;
-        self.states.sweep()
+    pub(crate) fn take(&mut self, snapshot: Snapshot, shown: Option<&[u8]>) -> io::Result<Shelved> {
+        if let Some(shown) = shown {
+            self.states.show(snapshot.milestone.height(), shown)?;
+        }
+        let written = self.states.keep(snapshot)?;
+        self.newest = Some(written.whole(&self.states));
+        self.tidy()?;
+        Ok(written.shelved)
     }
 
     /// Where the consensus starts again at the newest state kept, as
     /// the state holds it, once the state is written.
     #[cfg(test)]
     pub(crate) fn start(&mut self) -> io::Result<Option<Vec<u8>>> {
-        if let Some(writing) = self.writing.take() {
-            self.written = Some(writing.finish()?.height());
-        }
-        let Some((_, state)) = self.states.newest()? else {
+        self.wait();
+        let Some((_, _, framed)) = self.states.last()? else {
             return Ok(None);
         };
-        let start = start(&state).map_err(|_| io::ErrorKind::InvalidData)?;
+        let start = start(&framed).map_err(|_| io::ErrorKind::InvalidData)?;
         Ok(Some(start.to_vec()))
     }
 }
@@ -691,79 +1177,219 @@ impl Depot {
 #[cfg(test)]
 mod tests {
 
-    use oleaph_shard::ShardState;
-    use oleaph_storage::{Command, Version, WriteBatch};
+    use oleaph_crypto::merkle::{Path as Way, Twig};
+    use oleaph_shard::{FieldedShard, ShardState};
+    use oleaph_storage::{Command, Fielded, Gathers as _, Housing as _, Version, WriteBatch};
 
     use super::super::imports::Imports;
+    use super::super::pieces::{GRAIN, Helping};
     use super::super::receipts::Receipts;
     use super::super::rules::apps::Apps;
-    use super::{Depot, Height, Piece, Snapshot, States, decode, name, parse};
-    use crate::checkpoint::ChunkHash;
-    use crate::replica::Annals;
+    use super::{
+        BTreeSet, Depot, Height, Keeps, Piece, SUFFIX, Snapshot, States, Whole, Writing, leading,
+        leaves, name, parse,
+    };
+    use crate::checkpoint::{ChunkHash, Milestone, cut};
+    use crate::order::callers::Callers;
     use crate::replica::terms::Terms;
+    use crate::replica::{Annals, Ledger};
 
-    /// `state`, with no receipts or imports, on the first terms, at
-    /// `height`.
-    fn snapshot(height: u64, state: &ShardState) -> Snapshot {
-        let parts = (
-            state,
-            &Receipts::default(),
-            &Imports::default(),
-            &Apps::default(),
-            &Terms::first(),
-            &Annals::default(),
-        );
-        Snapshot::take(Height::new(height), parts).unwrap()
+    /// The member goes on with what it has while a thread still writes.
+    #[test]
+    fn what_a_thread_writes_is_finished_once_it_is_written() {
+        let (written, waits) = std::sync::mpsc::channel();
+        let write = move || waits.recv().map_err(std::io::Error::other);
+        let mut writing = Writing::start("writes".to_owned(), write).unwrap();
+        let was_finished = writing.is_finished();
+        written.send(7).unwrap();
+        assert!(!was_finished);
+        writing.wait();
+        assert!(writing.is_finished());
+        assert_eq!(writing.finish().unwrap(), 7);
     }
 
-    /// A state of `keys` keys of 64 bytes each, all written at version 1.
-    fn state(keys: u32) -> ShardState {
-        let mut state = ShardState::default();
-        let batch = (0..keys).fold(WriteBatch::new(), |batch, key| {
+    /// `state`, with no receipts or imports, on the first terms, at
+    /// `height`: all of it fresh.
+    fn snapshot(height: u64, state: &mut FieldedShard) -> Snapshot {
+        let (mut receipts, mut apps) = (Receipts::default(), Apps::default());
+        let (imports, terms) = (Imports::default(), Terms::first());
+        let own = (
+            &mut receipts,
+            &imports,
+            &mut apps,
+            &terms,
+            &Annals::default(),
+            &Callers::default(),
+        );
+        let mut pieces = leading(own, &[], Milestone::NONE).unwrap();
+        pieces.extend(cut(state).map(|chunk| Piece::fresh(chunk.unwrap())));
+        let twigs = Twig::over(&leaves(state), Fielded::named)
+            .into_iter()
+            .collect();
+        let shelving = state.shelving();
+        Snapshot::of(Height::new(height), pieces, Keeps::new(twigs, shelving)).unwrap()
+    }
+
+    /// Writes of `keys` keys of 64 bytes each.
+    fn first(keys: u32) -> WriteBatch {
+        (0..keys).fold(WriteBatch::new(), |batch, key| {
             batch.put(key.to_be_bytes(), [7; 64])
-        });
-        let _applied = state.apply(Version::new(1), Command::Kv(batch));
+        })
+    }
+
+    /// A state of `keys` keys of 64 bytes each, all written at version 1,
+    /// which `depot` is to keep.
+    fn state(keys: u32, depot: &std::path::Path) -> FieldedShard {
+        let mut state = FieldedShard::default();
+        let _applied = state.apply(Version::new(1), Command::Kv(first(keys)));
+        state.house(depot).unwrap();
         state
+    }
+
+    /// Writes `value` to the first key of `state`, as version `version`.
+    fn write(state: &mut FieldedShard, version: u64, value: &str) {
+        let batch = WriteBatch::new().put(0_u32.to_be_bytes(), value);
+        let _applied = state.apply(Version::new(version), Command::Kv(batch));
+    }
+
+    /// The tree of a large state is cut, so that one behind takes a part.
+    #[test]
+    fn a_large_state_is_kept_with_its_tree_in_parts() {
+        let sizes = |keys: u32| -> Vec<u64> {
+            let mut held = ShardState::default();
+            let _applied = held.apply(Version::new(1), Command::Kv(first(keys)));
+            let mut ledger = Ledger::new(held);
+            let kept = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
+            let twigs = kept.keys.twigs.iter();
+            let sizes = twigs.map(|twig| ledger.state().extent(twig.first(), twig.last()));
+            sizes.collect()
+        };
+        assert_eq!(sizes(100).len(), 1, "a small one is whole");
+        let sizes = sizes(20_000);
+        assert!(sizes.iter().all(|size| *size <= GRAIN), "{sizes:?}");
+        assert!(sizes.len() >= 8 && sizes.len() <= 32, "{sizes:?}");
+    }
+
+    /// Keys are written into files one gathering at a time.
+    #[test]
+    fn a_depot_gathers_until_what_it_wrote_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut depot = Depot::open(dir.path().join("states")).unwrap();
+        assert!(!depot.is_gathering());
+        let held = state(10, &depot.keys());
+        depot.gather(held.gathering().unwrap()).unwrap();
+        assert!(depot.is_gathering(), "written or not");
+    }
+
+    /// The height of the state `depot` settled on.
+    fn settled(depot: &Depot) -> Option<Height> {
+        depot.settled().map(Whole::height)
     }
 
     #[test]
     fn a_depot_gives_the_parts_of_the_last_state_it_holds_whole() {
         let dir = tempfile::tempdir().unwrap();
         let mut depot = Depot::open(dir.path().join("states")).unwrap();
-        assert_eq!(depot.newest().unwrap(), None);
-        assert_eq!(depot.written(), None);
-        let two = Height::new(2);
-        let four = Height::new(4);
-        let first = depot.keep(snapshot(2, &state(10))).unwrap();
-        let second = depot.keep(snapshot(4, &state(20))).unwrap();
-        assert_eq!((first, second), (None, Some(two)));
-        assert_eq!(depot.written(), Some(two));
+        assert!(depot.find(|_, _| true).unwrap().is_none());
+        assert_eq!(settled(&depot), None);
+        let [two, four, six] = [2, 4, 6].map(Height::new);
+        let mut held = state(10, &depot.keys());
+        assert!(depot.finish().unwrap().is_none(), "none on its way");
+        depot.keep(snapshot(2, &mut held)).unwrap();
+        assert_eq!(settled(&depot), None, "it may not be whole yet");
+        let first = depot.finish().unwrap().unwrap();
+        assert_eq!((depot.unsettled(), settled(&depot)), (Some(two), None));
+        depot.settle(b"two").unwrap();
+        assert_eq!((depot.unsettled(), settled(&depot)), (None, Some(two)));
+        held.shelved(&first);
+        held.tidy(&depot.shelves()).unwrap();
+        let before = Helping::Leaves(leaves(&held));
+        write(&mut held, 2, "new");
+        depot.keep(snapshot(4, &mut held)).unwrap();
         // That at four may not be whole yet: it gives no part of it.
-        assert_eq!(depot.manifest(four), None);
-        assert_eq!(depot.chunk(four, 0), None);
-        let manifest = depot.manifest(two).unwrap();
+        let whole = depot.settled().unwrap();
+        assert_eq!(whole.manifest(four), None);
+        assert_eq!(whole.chunk(four, 0), None);
+        assert_eq!(whole.help(four, &Way::TOP), None);
+        assert_eq!(whole.help(two, &Way::TOP), Some(before), "as it was");
+        let manifest = whole.manifest(two).unwrap();
         for index in 0..u32::try_from(manifest.count()).unwrap() {
-            let chunk = depot.chunk(two, index).unwrap();
+            let chunk = whole.chunk(two, index).unwrap();
             assert!(manifest.holds(index, &chunk), "{index}");
-            assert_eq!(depot.held(&ChunkHash::of(&chunk)), Some(chunk));
+            assert_eq!(whole.held(&ChunkHash::of(&chunk)), Some(chunk));
         }
-        assert_eq!(depot.chunk(two, u32::MAX), None, "no such chunk");
-        assert_eq!(depot.held(&ChunkHash::of(b"none")), None);
+        assert_eq!(whole.chunk(two, u32::MAX), None, "no such chunk");
+        assert_eq!(whole.held(&ChunkHash::of(b"none")), None);
+        let second = depot.finish().unwrap().unwrap();
+        held.shelved(&second);
+        held.tidy(&depot.shelves()).unwrap();
+        // It hands out the one it settled on until it has something that
+        // shows the next, also once it opens again.
+        assert_eq!(
+            (depot.unsettled(), settled(&depot)),
+            (Some(four), Some(two))
+        );
+        let offered = depot.settled().unwrap();
+        assert_eq!(offered.manifest(four), None);
+        assert!(offered.manifest(two).is_some() && offered.help(two, &Way::TOP).is_some());
+        drop(depot);
+        depot = Depot::open(dir.path().join("states")).unwrap();
+        let found = depot.find(|_, _| true).unwrap().unwrap();
+        assert_eq!(found.settled().unwrap().1, b"two");
+        assert_eq!(found.newest().milestone().height(), four);
+        assert_eq!(
+            (depot.unsettled(), settled(&depot)),
+            (Some(four), Some(two))
+        );
+        assert!(depot.settled().unwrap().help(two, &Way::TOP).is_some());
         // A state taken from the others is the last it holds whole.
-        let taken = snapshot(6, &state(30));
-        depot.take(&taken).unwrap();
-        let six = Height::new(6);
-        assert_eq!(depot.written(), Some(six));
+        write(&mut held, 3, "newer");
+        let taken = snapshot(6, &mut held);
         let root = taken.milestone().root();
-        assert_eq!(depot.manifest(six).unwrap().root(), root);
-        assert_eq!(depot.manifest(two), None, "let go");
+        let _written = depot.take(taken, Some(b"six")).unwrap();
+        assert_eq!((depot.unsettled(), settled(&depot)), (Some(six), Some(two)));
+        depot.settle(b"six").unwrap();
+        assert_eq!(settled(&depot), Some(six));
+        let later = depot.settled().unwrap();
+        assert_eq!(later.manifest(six).unwrap().root(), root);
+        assert_eq!(later.manifest(two), None, "let go");
         assert_eq!(depot.start().unwrap(), Some(Vec::new()));
         // One that opens again finds it.
         drop(depot);
         let mut again = Depot::open(dir.path().join("states")).unwrap();
-        let newest = again.newest().unwrap().map(|(height, _)| height);
-        assert_eq!(newest, Some(six));
-        assert_eq!(again.written(), Some(six));
+        let newest = again.find(|_, _| true).unwrap().unwrap().newest();
+        assert_eq!(newest.milestone(), Milestone::new(six, root));
+        assert_eq!(settled(&again), Some(six));
+        let ((loaded, ..), _, _) = newest.decode().unwrap();
+        assert_eq!(leaves(&loaded), leaves(&held), "with its keys");
+        let now = Helping::Leaves(leaves(&held));
+        assert_eq!(
+            again.settled().unwrap().help(six, &Way::TOP),
+            Some(now),
+            "to hand over"
+        );
+    }
+
+    /// A member that stopped before it went on to a state it took starts
+    /// again with those before.
+    #[test]
+    fn a_depot_lets_the_states_go_its_member_did_not_go_on_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut depot = Depot::open(dir.path().join("states")).unwrap();
+        let [two, four] = [2, 4].map(Height::new);
+        let mut held = state(10, &depot.keys());
+        let own = depot.take(snapshot(2, &mut held), Some(b"own")).unwrap();
+        depot.settle(b"own").unwrap();
+        held.shelved(&own);
+        write(&mut held, 2, "new");
+        let _next = depot.take(snapshot(4, &mut held), Some(b"next")).unwrap();
+        drop(depot);
+        let mut again = Depot::open(dir.path().join("states")).unwrap();
+        let found = again.find(|_, shown| shown == Some(b"own")).unwrap();
+        assert_eq!(found.unwrap().newest().milestone().height(), two);
+        assert_eq!((again.unsettled(), settled(&again)), (None, Some(two)));
+        assert!(again.states.manifest(four).is_err(), "gone");
+        assert!(!again.states.shows(four).exists(), "and what shows it");
     }
 
     /// How many chunks the store holds.
@@ -777,16 +1403,13 @@ mod tests {
     fn a_kept_state_is_served_by_its_manifest_and_chunks() {
         let dir = tempfile::tempdir().unwrap();
         let states = States::open(dir.path().join("states")).unwrap();
-        let state = state(1);
-        let snapshot = snapshot(3, &state);
-        let checkpoint = states.keep(&snapshot).unwrap();
+        let mut state = state(1, &states.keys());
+        let snapshot = snapshot(3, &mut state);
+        let milestone = snapshot.milestone();
+        let _written = states.keep(snapshot).unwrap();
         let manifest = states.manifest(Height::new(3)).unwrap();
-        assert_eq!(manifest.root(), checkpoint.root(), "its manifest");
-        assert_eq!(
-            manifest.count(),
-            3,
-            "its own, the shard's head, one of keys"
-        );
+        assert_eq!(manifest.root(), milestone.root(), "its manifest");
+        assert_eq!(manifest.count(), 2, "its own, the shard's head");
         for (index, hash) in (0..).zip(manifest.chunks()) {
             let bytes = states.held(hash).unwrap().unwrap();
             assert!(manifest.holds(index, &bytes), "chunk {index}");
@@ -797,37 +1420,37 @@ mod tests {
             "not held"
         );
         assert!(states.manifest(Height::new(4)).is_err(), "not kept");
-        let (height, framed) = states.newest().unwrap().unwrap();
-        let ((loaded, ..), _) = decode(&framed).unwrap();
-        assert_eq!((height, loaded), (Height::new(3), state), "loads whole");
+        let (stored, _) = states.newest().unwrap().unwrap();
+        let ((loaded, ..), _, kept) = stored.decode().unwrap();
+        assert_eq!((kept, loaded), (milestone, state), "loads whole");
     }
 
     #[test]
     fn a_chunk_is_written_once_and_goes_once_no_state_names_it() {
         let dir = tempfile::tempdir().unwrap();
         let states = States::open(dir.path().join("states")).unwrap();
-        let mut held = state(40_000);
-        let first = snapshot(10, &held);
-        let _first = states.keep(&first).unwrap();
-        let count = chunks(dir.path());
-        assert!(count > 3, "several chunks of keys");
-        let _applied = held.apply(
-            Version::new(2),
-            Command::Kv(WriteBatch::new().put(0_u32.to_be_bytes(), "new")),
-        );
-        let _second = states.keep(&snapshot(20, &held)).unwrap();
-        assert_eq!(
-            chunks(dir.path()),
-            count + 2,
-            "a new head and the chunk written"
-        );
-        states.forget_below(Height::new(20)).unwrap();
+        let mut held = state(1000, &states.keys());
+        let _first = states.keep(snapshot(10, &mut held)).unwrap();
+        assert_eq!(chunks(dir.path()), 2, "its own and the head");
+        write(&mut held, 2, "new");
+        let _second = states.keep(snapshot(20, &mut held)).unwrap();
+        assert_eq!(chunks(dir.path()), 3, "and a new head");
+        states.retain(&BTreeSet::from([Height::new(20)])).unwrap();
         states.sweep().unwrap();
-        assert_eq!(chunks(dir.path()), count, "the old head and chunk go");
+        assert_eq!(chunks(dir.path()), 2, "the old head goes");
         assert!(states.manifest(Height::new(10)).is_err(), "forgotten");
         let reopened = States::open(dir.path().join("states")).unwrap();
-        assert_eq!(chunks(dir.path()), count, "all named");
+        assert_eq!(chunks(dir.path()), 2, "all named");
         assert!(reopened.manifest(Height::new(20)).is_ok(), "kept");
+    }
+
+    #[test]
+    fn keys_kept_in_memory_alone_are_no_state_to_keep() {
+        let dir = tempfile::tempdir().unwrap();
+        let states = States::open(dir.path().join("states")).unwrap();
+        let unkept = snapshot(3, &mut FieldedShard::default());
+        assert!(states.keep(unkept).is_err(), "refused");
+        assert!(states.manifest(Height::new(3)).is_err(), "not kept");
     }
 
     #[test]
@@ -855,8 +1478,10 @@ mod tests {
                 Piece::fresh(b"head".to_vec()),
                 Piece::Kept(ChunkHash::of(b"gone")),
             ],
+            Keeps::default(),
         );
-        assert!(states.keep(&lacking).is_err(), "refused");
+        let refused = states.keep(lacking.unwrap()).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::NotFound, "{refused}");
         assert!(states.manifest(Height::new(2)).is_err(), "not kept");
     }
 
@@ -864,10 +1489,10 @@ mod tests {
     fn a_damaged_chunk_is_not_held() {
         let dir = tempfile::tempdir().unwrap();
         let states = States::open(dir.path().join("states")).unwrap();
-        let snapshot = snapshot(3, &state(1));
-        let _kept = states.keep(&snapshot).unwrap();
+        let snapshot = snapshot(3, &mut state(1, &states.keys()));
+        let _kept = states.keep(snapshot).unwrap();
         let manifest = states.manifest(Height::new(3)).unwrap();
-        let hash = manifest.chunks()[2];
+        let hash = manifest.chunks()[1];
         let path = dir.path().join("states/chunks").join(name(&hash));
         std::fs::write(&path, b"damaged").unwrap();
         assert!(states.held(&hash).is_err(), "damaged");
@@ -877,7 +1502,7 @@ mod tests {
     fn dropping_a_state_written_behind_waits_for_it() {
         let dir = tempfile::tempdir().unwrap();
         let states = States::open(dir.path().join("states")).unwrap();
-        let taken = snapshot(5, &state(100_000));
+        let taken = snapshot(5, &mut state(100_000, &states.keys()));
         let root = taken.milestone().root();
         let writing = states.keep_behind(taken).unwrap();
         drop(writing);
@@ -888,7 +1513,7 @@ mod tests {
     #[test]
     fn only_state_files_name_a_height() {
         assert_eq!(
-            parse("00000000000000000042.state"),
+            parse("00000000000000000042.state", SUFFIX),
             Some(Height::new(42)),
             "a state"
         );
@@ -900,7 +1525,7 @@ mod tests {
             ".state-tmp",
         ];
         for name in others {
-            assert_eq!(parse(name), None, "{name}");
+            assert_eq!(parse(name, SUFFIX), None, "{name}");
         }
     }
 

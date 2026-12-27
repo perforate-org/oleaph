@@ -1,0 +1,102 @@
+/**
+ * GQL and SQL over the namespace's graph, asked of the engine the app carries:
+ * `oleaph-js build` puts it into an app that imports this.
+ */
+
+import { type Code, type Eyes, type Failure, query as queryHost } from "oleaph:db/gql@0.1.0";
+
+import type { QueryParameter, QueryResult } from "@oleaph/data";
+import { type Ask, asks, Reader } from "@oleaph/data/wire";
+import { hosted } from "./build.ts";
+
+// Pure, for an app that never asks not to carry the engine.
+const host = /* @__PURE__ */ hosted({ query: queryHost });
+
+/**
+ * What left the graph's answer undone: `code` says how, by the names that the
+ * errors of `@oleaph/client` have, and `message` why.
+ */
+export class GraphError extends Error {
+  readonly code: Code;
+
+  constructor(code: Code, message: string) {
+    super(message);
+    this.name = "GraphError";
+    this.code = code;
+  }
+}
+
+function isFailure(payload: unknown): payload is Failure {
+  return typeof payload === "object" && payload !== null && "code" in payload && "message" in payload;
+}
+
+/** What the namespace's graph answers to an ask, as `eyes` see it, its failure thrown as a `GraphError`. */
+export function answered<T>({ frame, read }: Ask<T>, eyes: Eyes = "app"): T {
+  let answer: Uint8Array;
+  try {
+    answer = host.query(frame, eyes);
+  } catch (error) {
+    const payload = typeof error === "object" && error !== null && "payload" in error ? error.payload : error;
+    if (isFailure(payload)) {
+      throw new GraphError(payload.code, payload.message);
+    }
+    throw error;
+  }
+  return read(new Reader(answer));
+}
+
+/**
+ * What the namespace's graph answers `query`, in GQL (ISO/IEC 39075), whose
+ * parameters `$name` are the values of `parameters`:
+ *
+ * ```ts
+ * const query = "MATCH (p:Person) WHERE p.age > $age RETURN p.name AS name";
+ * const { rows } = db.gql(query, { age: 30 }); // [{ name: "Alice" }, ...]
+ * ```
+ *
+ * In an update the query may change the graph too: later queries see that, and
+ * it applies with the call's other writes. The namespace grants the app its
+ * graph (`read-graph`, `write-graph`). Give what comes from outside as a
+ * parameter, never as a part of `query`. A query that has no answer throws
+ * `GraphError`, and leaves the graph as it was.
+ */
+export function gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): QueryResult {
+  return answered(asks.gql(query, parameters));
+}
+
+/**
+ * The same in SQL, whose parameters `$1`, `$2`, … are `parameters` in order:
+ *
+ * ```ts
+ * const { rows } = db.sql("SELECT name FROM person WHERE age > $1", [30]);
+ * ```
+ *
+ * Each label is a table: one of nodes has their properties as its columns, and
+ * one of edges has `id`, `src` and `dst` too. It answers, changes the graph and
+ * fails as `db.gql` does.
+ */
+export function sql(query: string, parameters: readonly QueryParameter[] = []): QueryResult {
+  return answered(asks.sql(query, parameters));
+}
+
+/**
+ * Queries of the graph as whoever made the call may see it, by what `GRANT`
+ * gave them: `db.gql` and `db.sql` see all that the namespace grants the app.
+ *
+ * ```ts
+ * const { rows } = db.forCaller.gql("MATCH (p:Post) RETURN p.title AS title");
+ * ```
+ *
+ * They only read, and are answered as if there were nothing else: what is
+ * hidden is in no count and on no path, and its names are as names that nobody
+ * wrote. One who proved nothing sees what is granted to `PUBLIC`. All of the
+ * graph is seen where the namespace never granted anything.
+ */
+export const forCaller = {
+  gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): QueryResult {
+    return answered(asks.gql(query, parameters), "caller");
+  },
+  sql(query: string, parameters: readonly QueryParameter[] = []): QueryResult {
+    return answered(asks.sql(query, parameters), "caller");
+  },
+} as const;

@@ -24,11 +24,25 @@
 /// - A read at a moment is answered by a shard whose closed clock reached
 ///   it, with what was committed at or before it. It never waits for a
 ///   lock and never fails later.
+/// - A shard's leader also answers past its clock, up to its ceiling, a
+///   moment that its log holds: it remembers the last moment it answered
+///   at, and has every command after apply past that. What it remembers is
+///   lost with it, so the next leader takes the ceiling for it. Only one
+///   leader answers at a time, by its lease (`specs/raft`).
+/// - A Byzantine fault tolerant shard has no such leader: its members wait
+///   for the shard's clock, which the time of each height they decide moves
+///   on (`tick`), and make heights for it while a reader waits.
+///
+/// - A cluster restored to a moment holds, of each shard, what it applied
+///   until its clock went past that moment, with the parts it held prepared
+///   then settled as any shard's decision by then says (`Rewind` in
+///   `crates/replication/raft/src/backup/rewind.rs`).
 ///
 /// The properties are that the order of the commits' moments is a serial
 /// order of the transactions, and that what a reader saw, on whichever
 /// shards and however far apart in time it asked them, is the state of
-/// that order at its moment, for ever after.
+/// that order at its moment, for ever after; and that so is what a cluster
+/// restored to a moment holds.
 module snapshot {
   // ------------------------------------------------------------------
   // Parameters
@@ -65,11 +79,17 @@ module snapshot {
   // Types
   // ------------------------------------------------------------------
 
-  /// A transaction's writes on a shard, as of moment `at`.
-  type Applied = { by: str, at: int }
+  /// A transaction's writes on a shard, as of moment `at`, and what the
+  /// shard's clock showed once it applied them (a ghost: its log tells).
+  type Applied = { by: str, at: int, then: int }
 
   type Shard = {
     clock: int,
+    // How far past its clock a leader may answer: in its log.
+    ceiling: int,
+    // The last moment its leader may have answered at: in the leader's
+    // memory.
+    answered: int,
     // The parts it holds prepared, each with the moment it prepared at.
     prepared: str -> int,
     // What it applied, in the order it did.
@@ -117,6 +137,18 @@ module snapshot {
       if (held.prepared.get(t) < least) held.prepared.get(t) else least)
   }
 
+  /// The moment a command applies at on a shard: its clock's, or the first
+  /// that its leader did not answer at.
+  pure def present(held: Shard): int = later(held.clock, held.answered + 1)
+
+  /// The last moment the leader of `s` answers a read at.
+  def answerable(s: str): int = {
+    val held = shards.get(s)
+    val ahead = held.prepared.keys().fold(held.ceiling, (least, t) =>
+      if (held.prepared.get(t) < least) held.prepared.get(t) else least)
+    later(closed(s), ahead)
+  }
+
   /// Whether a part prepared on `s` holds a key `t` touches in its way.
   def locked(s: str, t: str): bool =
     shards.get(s).prepared.keys().exists(u => or {
@@ -133,7 +165,7 @@ module snapshot {
   // ------------------------------------------------------------------
 
   action init = all {
-    shards' = Shards.mapBy(_ => { clock: 1, prepared: Map(), applied: List() }),
+    shards' = Shards.mapBy(_ => { clock: 1, ceiling: 0, answered: 0, prepared: Map(), applied: List() }),
     heard' = tuples(Txns, Shards).mapBy(_ => Never),
     seen' = tuples(Txns, Keys).mapBy(_ => Unread),
     commits' = List(),
@@ -148,6 +180,19 @@ module snapshot {
     heard' = heard, seen' = seen, commits' = commits, readsAt' = readsAt, saw' = saw,
   }
 
+  /// The leader of `s` has its log hold a ceiling of `at`.
+  action raise(s: str, at: int): bool = all {
+    shards.get(s).ceiling < at,
+    shards' = shards.setBy(s, held => { ...held, ceiling: at }),
+    heard' = heard, seen' = seen, commits' = commits, readsAt' = readsAt, saw' = saw,
+  }
+
+  /// Another replica leads `s`, which knows of the log alone.
+  action lead(s: str): bool = all {
+    shards' = shards.setBy(s, held => { ...held, answered: held.ceiling }),
+    heard' = heard, seen' = seen, commits' = commits, readsAt' = readsAt, saw' = saw,
+  }
+
   /// What `t` has read once it reads its keys on `s` as they are.
   def reading(t: str, s: str): (str, str) -> str =
     seen.keys().mapBy(tk =>
@@ -159,9 +204,10 @@ module snapshot {
     shardsOf(t).contains(s),
     heard.get((t, s)) == Never,
     not(locked(s, t)),
-    val at = shards.get(s).clock
+    val at = present(shards.get(s))
     all {
-      shards' = shards.setBy(s, held => { ...held, prepared: held.prepared.put(t, at) }),
+      shards' = shards.setBy(s, held =>
+        { ...held, clock: at, prepared: held.prepared.put(t, at) }),
       heard' = heard.set((t, s), at),
     },
     seen' = reading(t, s),
@@ -170,16 +216,17 @@ module snapshot {
 
   /// `held` once it applies `t`, committed at `at`.
   pure def applying(held: Shard, t: str, at: int): Shard = {
-    clock: later(held.clock, at),
+    ...held,
+    clock: later(present(held), at),
     prepared: held.prepared.keys().exclude(Set(t)).mapBy(u => held.prepared.get(u)),
-    applied: held.applied.append({ by: t, at: at }),
+    applied: held.applied.append({ by: t, at: at, then: later(present(held), at) }),
   }
 
   /// The primary commits `t`, every part of it prepared.
   action commit(t: str): bool = {
     val p = Primary.get(t)
     val past = shardsOf(t).fold(0, (at, s) => later(at, heard.get((t, s)) + 1))
-    val at = later(shards.get(p).clock, past)
+    val at = later(present(shards.get(p)), past)
     all {
       shardsOf(t).size() > 1,
       not(isCommitted(t)),
@@ -201,7 +248,7 @@ module snapshot {
   /// `t`, on one shard, commits as the shard applies it.
   action commitOne(t: str): bool = {
     val s = Primary.get(t)
-    val at = shards.get(s).clock
+    val at = present(shards.get(s))
     all {
       shardsOf(t).size() == 1,
       not(isCommitted(t)),
@@ -221,13 +268,16 @@ module snapshot {
     shards' = shards, heard' = heard, seen' = seen, commits' = commits, saw' = saw,
   }
 
-  /// `r` reads `k` at its moment, from a shard that closed it.
+  /// `r` reads `k` at its moment, from a shard that closed it or whose
+  /// leader answers past its clock.
   action look(r: str, k: str): bool = all {
     readsAt.get(r) != Never,
     saw.get((r, k)) == Unread,
-    readsAt.get(r) <= closed(ShardOf.get(k)),
+    readsAt.get(r) <= answerable(ShardOf.get(k)),
     saw' = saw.set((r, k), valueAt(k, readsAt.get(r))),
-    shards' = shards, heard' = heard, seen' = seen, commits' = commits, readsAt' = readsAt,
+    shards' = shards.setBy(ShardOf.get(k), held =>
+      { ...held, answered: later(held.answered, readsAt.get(r)) }),
+    heard' = heard, seen' = seen, commits' = commits, readsAt' = readsAt,
   }
 
   action step = {
@@ -238,6 +288,8 @@ module snapshot {
     nondet at = 1.to(Latest).oneOf()
     any {
       tick(s),
+      raise(s, at),
+      lead(s),
       prepare(t, s),
       commit(t),
       tell(t, s),
@@ -275,7 +327,44 @@ module snapshot {
     saw.get(rk) != Unread implies
       saw.get(rk) == ordered(rk._2, (_, c) => c.at <= readsAt.get(rk._1)))
 
-  val safety: bool = serialByMoment and snapshots
+  /// What `s` applied until its clock went past `asked`.
+  def cut(s: str, asked: int): List[Applied] =
+    shards.get(s).applied.select(a => a.then <= asked)
+
+  /// The transactions some shard decided to commit until its clock went
+  /// past `asked`.
+  def known(asked: int): Set[str] =
+    Shards.map(s => cut(s, asked).foldl(Set(), (ts, a) => ts.union(Set(a.by)))).flatten()
+
+  /// What `k` holds in a cluster restored to `asked`, where the shards know
+  /// that `committed` did: what its shard applied by then, and then the part
+  /// it held prepared, if it is one of them. Its lock let nothing else write
+  /// `k` since it prepared.
+  def restoredWith(k: str, asked: int, committed: Set[str]): str = {
+    val s = ShardOf.get(k)
+    val end = cut(s, asked).foldl({ by: Initial, every: Set() }, (last, a) => {
+      by: if (Writes.get(a.by).contains(k)) a.by else last.by,
+      every: last.every.union(Set(a.by)),
+    })
+    val settled = committed.exclude(end.every).filter(t =>
+      Writes.get(t).contains(k) and heard.get((t, s)) <= asked)
+    settled.fold(end.by, (_, t) => t)
+  }
+  def restored(k: str, asked: int): str = restoredWith(k, asked, known(asked))
+
+  /// The moments every shard's clock went past.
+  val passed: Set[int] =
+    0.to(Latest).filter(at => Shards.forall(s => shards.get(s).clock > at))
+
+  /// A cluster restored to a moment every shard's clock went past holds
+  /// the state of that order at the moment.
+  val restores: bool = passed.forall(asked => {
+    val committed = known(asked)
+    Keys.forall(k =>
+      restoredWith(k, asked, committed) == ordered(k, (_, c) => c.at <= asked))
+  })
+
+  val safety: bool = serialByMoment and snapshots and restores
 
   // Witnesses: a simulation finds a state where each is false.
 
@@ -289,6 +378,12 @@ module snapshot {
       Keys.exists(k => ShardOf.get(k) == Primary.get(by) and saw.get((rk._1, k)) == by),
     }
   }))
+  /// No restored cluster settles a part its shard was not told of yet.
+  val settledAPart: bool = not(passed.exists(asked =>
+    Keys.exists(k => restored(k, asked) != restoredWith(k, asked, Set()))))
+  /// No leader answers at a moment its shard's clock is short of.
+  val answeredAhead: bool = not(Shards.exists(s =>
+    shards.get(s).answered >= shards.get(s).clock and shards.get(s).answered < shards.get(s).ceiling))
   /// No reader sees a past state: a key written since.
   val sawThePast: bool = not(tuples(Readers, Keys).exists(rk =>
     saw.get(rk) != Unread and saw.get(rk) != value(rk._2)))
@@ -369,6 +464,47 @@ module two {
       .then(tell("T1", "B"))
       .then(commitOne("V"))
       .expect(momentOf("T1") == 4 and momentOf("V") == 4 and safety)
+
+  /// B is told of T1 past the moment asked for: a cluster restored to it
+  /// holds both its writes, or neither.
+  run aRestoredClusterSettlesAPartTest =
+    init
+      .then(prepare("T1", "A"))
+      .then(prepare("T1", "B"))
+      .then(commit("T1"))
+      .then(tick("A"))
+      .then(tick("B"))
+      .then(tick("B"))
+      .then(tell("T1", "B"))
+      .expect(and {
+        momentOf("T1") == 2,
+        restored("x", 2) == "T1" and restored("y", 2) == "T1",
+        restored("x", 1) == "init" and restored("y", 1) == "init",
+        safety,
+      })
+
+  /// A leader answers at its clock's moment, and what applies after is past
+  /// it, on the next leader too.
+  run aLeaderAnswersUpToItsCeilingTest =
+    init
+      .then(commitOne("W"))
+      .then(raise("A", 2))
+      .then(pick("R", 1))
+      .then(look("R", "x"))
+      .then(all { assert(saw.get(("R", "x")) == "W"), lead("A") })
+      .then(prepare("T1", "A"))
+      .then(prepare("T1", "B"))
+      .then(commit("T1"))
+      .expect(heard.get(("T1", "A")) == 3 and momentOf("T1") == 4 and safety)
+
+  /// A part it holds prepared holds a leader's answers back too.
+  run aPreparedPartHoldsALeaderBackTest =
+    init
+      .then(raise("A", 4))
+      .then(prepare("T1", "A"))
+      .then(pick("R", 2))
+      .then(look("R", "x"))
+      .fail()
 
   /// Commands may still apply at the clock's moment, so it is not closed.
   run theClocksMomentIsOpenTest =

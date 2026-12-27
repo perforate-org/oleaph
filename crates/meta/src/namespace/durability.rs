@@ -29,14 +29,14 @@ pub enum Durability {
     #[default]
     Sync,
     /// Each replica syncs the writes it acknowledged at most this long
-    /// after: a power loss of a quorum within it loses them. Only a crash
+    /// after: a crash or a power loss of a quorum within it loses them, as
+    /// a replica may hold them in its process until then. Only a crash
     /// fault tolerant namespace may be kept so.
     Interval(Period),
     /// As [`Durability::Interval`], and the leader answers a write as soon
     /// as its own log holds it, before the others do, when the shard as
-    /// it applied it tells already that the write applies: a power loss
-    /// of the leader within the period, or a crash before the others
-    /// hold the write, loses it. A read waits for the writes the leader
+    /// it applied it tells already that the write applies: a crash of the
+    /// leader before the others hold the write loses it too. A read waits for the writes the leader
     /// answered so to commit. Only a crash fault tolerant namespace may
     /// be kept so.
     Leader(Period),

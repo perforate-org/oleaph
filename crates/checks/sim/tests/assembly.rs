@@ -14,8 +14,8 @@
 
 use std::collections::BTreeSet;
 
-use oleaph_bft::Epoch;
 use oleaph_bft::dag::{Batch, Command, Decision, Depth, Parcel, Quota, Round, Scores, Subdag};
+use oleaph_bft::{Epoch, Height};
 use oleaph_consensus::NodeId;
 use oleaph_sim::{Assembly, Rng, Weather, each_seed};
 
@@ -26,6 +26,8 @@ const PHASE: u64 = 40;
 const PHASES: u64 = 12;
 /// How long a whole network is given to commit again.
 const CALM: u64 = 400;
+/// No committee here has more members.
+const MOST_MEMBERS: u64 = 7;
 
 fn seeds() -> Vec<u64> {
     oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap()
@@ -68,6 +70,19 @@ fn run_until(assembly: &mut Assembly, done: impl Fn(&Assembly) -> bool) {
 /// Runs `assembly` until `count` commands have run.
 fn run_all(assembly: &mut Assembly, count: usize) {
     run_until(assembly, |so_far| so_far.commands().len().ge(&count));
+}
+
+/// The last height `assembly` committed.
+fn top(assembly: &Assembly) -> Option<Height> {
+    let committed = assembly.committed();
+    committed.iter().filter_map(Subdag::height).max()
+}
+
+/// Checks that a member gets a certificate of the last height `assembly`
+/// committed: it may have only just now.
+fn certifies(assembly: &mut Assembly, seed: u64) {
+    run_until(assembly, |so_far| so_far.certified() == top(so_far));
+    assert_eq!(assembly.certified(), top(assembly), "seed {seed}");
 }
 
 /// Runs `assembly` and checks that it commits more than it had.
@@ -130,7 +145,9 @@ fn ledger(assembly: &Assembly, seed: u64) -> Vec<Command> {
         "seed {seed}"
     );
     let mut commands = assembly.commands();
-    let later = (1..)
+    // Counted to an end, so that a member there is not is told of as a
+    // failure and not looked past for good.
+    let later = (1..=MOST_MEMBERS)
         .map_while(|member| assembly.epoch(NodeId::new(member)))
         .max()
         .map_or(0, |epoch| usize::try_from(epoch.get()).unwrap());
@@ -205,7 +222,7 @@ mod dag {
             // Each a few bytes longer than a block carries, to a member
             // of the seed's choice, with a command before it.
             let given: Vec<Parcel> = (1..=4_u8)
-                .map(|tag| Parcel::new(vec![tag; Batch::LIMIT + usize::from(tag)]).unwrap())
+                .map(|tag| Parcel::new(&vec![tag; Batch::LIMIT + usize::from(tag)]).unwrap())
                 .collect();
             for (count, parcel) in (0..).zip(&given) {
                 let member = NodeId::new(rng.between(1, members));
@@ -218,7 +235,7 @@ mod dag {
             });
             // Each once.
             let mut ran = assembly.parcels();
-            ran.sort_by_key(|parcel| parcel.as_bytes().len());
+            ran.sort_by_key(|parcel| parcel.bytes().len());
             assert_eq!(ran, given, "seed {seed}");
             let mut commands = assembly.commands();
             commands.sort();
@@ -234,7 +251,7 @@ mod dag {
         let mut assembly = Assembly::new(0, 4, Weather::default()).unwrap();
         assembly.run(10).unwrap();
         assembly.isolate(away);
-        let parcel = Parcel::new(vec![7; Batch::LIMIT + 1]).unwrap();
+        let parcel = Parcel::new(&vec![7; Batch::LIMIT + 1]).unwrap();
         assembly.consign(NodeId::new(1), parcel.clone()).unwrap();
         assembly.run(40).unwrap();
         assert_eq!(assembly.parcels(), [parcel]);
@@ -276,9 +293,8 @@ mod dag {
             assert_eq!(ledger(&assembly, seed), given, "seed {seed}");
             // The members say what they applied, and on a whole network
             // their word certifies the ledger up to its last height.
-            let last = assembly.committed().iter().filter_map(Subdag::height).max();
-            assert!(last.is_some(), "seed {seed}");
-            assert_eq!(assembly.certified(), last, "seed {seed}");
+            certifies(&mut assembly, seed);
+            assert!(assembly.certified().is_some(), "seed {seed}");
             assert!(
                 assembly
                     .committed()
@@ -463,12 +479,16 @@ mod dag {
             assembly.run(2 * CALM).unwrap();
             let run = ledger(&assembly, seed);
             assert!(run.contains(&command(4 * PHASES)), "seed {seed}");
-            let last = assembly.round(late).unwrap();
-            let top = assembly.round(other).unwrap();
-            assert!(
-                last.get() + 4 > top.get(),
-                "seed {seed}: {last:?} of {top:?}"
-            );
+            // It keeps up. In bad weather any member trails by a few rounds
+            // for an instant, so one look does not tell.
+            let rounds =
+                |now: &Assembly| [late, other].map(|member| now.round(member).unwrap().get());
+            let keeps_up = |now: &Assembly| {
+                let [last, top] = rounds(now);
+                last + 4 > top
+            };
+            run_until(&mut assembly, keeps_up);
+            assert!(keeps_up(&assembly), "seed {seed}: {:?}", rounds(&assembly));
         })
         .unwrap();
     }
@@ -552,6 +572,27 @@ mod dag {
     }
 
     #[test]
+    fn a_member_far_behind_asks_for_the_next_burst_once_it_took_one_in() {
+        // Members say how far they hold blocks every 84 ticks here, and a
+        // message takes 21 at most.
+        let mut assembly = Assembly::new(0, 4, Weather::new(0, 20)).unwrap();
+        let (away, other) = (NodeId::new(4), NodeId::new(1));
+        assembly.isolate(away);
+        while assembly.round(other).unwrap() < Round::new(700) {
+            assembly.run(100).unwrap();
+        }
+        assembly.heal();
+        let mut ticks = 0_u64;
+        while assembly.round(away).unwrap().get() + 8 < assembly.round(other).unwrap().get() {
+            assembly.run(1).unwrap();
+            ticks += 1;
+        }
+        // Eleven bursts of 64 rounds, each asked for as soon as the last
+        // came: one each time it says what it holds takes over 1600.
+        assert!(ticks < 700, "{ticks} ticks");
+    }
+
+    #[test]
     fn the_second_silent_leader_in_a_row_is_waited_for_twice_as_long() {
         let ticks = |silent: [u64; 2]| {
             let mut assembly = Assembly::new(0, 7, Weather::default()).unwrap();
@@ -593,16 +634,23 @@ mod dag {
         let before = assembly.carried();
         assembly.heal();
         assembly.run(CALM).unwrap();
-        assert_eq!(assembly.round(NodeId::new(1)), Some(there));
         assert!(assembly.given(away).unwrap() >= done);
-        // Each of the three sent it every block the three made, in a
-        // few messages, and none of them twice over: what the members
-        // say all the while they rest carries no block.
+        // It may make a block before all it missed came, and the three
+        // answer it with a round or two: then all rest again.
+        let rested = assembly.round(NodeId::new(1)).unwrap();
+        assert!(rested <= Round::new(there.get() + 2), "{rested:?}");
         let came = assembly.carried() - before;
-        let each = there.get() * 9;
+        assembly.run(CALM).unwrap();
+        assert_eq!(assembly.round(NodeId::new(1)), Some(rested));
+        assert_eq!(assembly.carried() - before, came);
+        // Each of the three sent it the blocks it made, and at most once
+        // more those it asked for by name while they were on their way:
+        // what the members say all the while they rest carries no block.
+        let made = there.get() * 3;
+        let news = (rested.get() - there.get() + 1) * 4 * 3;
         assert!(
-            (each..=each * 2).contains(&came),
-            "{came} blocks to round {there:?}"
+            (made..=made * 2 + news).contains(&came),
+            "{came} blocks to round {there:?} and {rested:?}"
         );
     }
 
@@ -644,9 +692,8 @@ mod dag {
                     ledger(&assembly, seed).len(),
                     usize::try_from(last).unwrap()
                 );
-                let top = assembly.committed().iter().filter_map(Subdag::height).max();
-                assert_eq!(top.map(oleaph_bft::Height::get), Some(last), "seed {seed}");
-                assert_eq!(assembly.certified(), top, "seed {seed}");
+                assert_eq!(top(&assembly), Some(Height::new(last)), "seed {seed}");
+                assert_eq!(assembly.certified(), top(&assembly), "seed {seed}");
                 // Then they rest again.
                 let before = rounds(&assembly, members);
                 assembly.run(CALM).unwrap();
@@ -680,8 +727,7 @@ mod dag {
             assembly.run(CALM).unwrap();
             let run = ledger(&assembly, seed);
             assert!(run.contains(&command(PHASES)), "seed {seed}");
-            let top = assembly.committed().iter().filter_map(Subdag::height).max();
-            assert_eq!(assembly.certified(), top, "seed {seed}");
+            certifies(&mut assembly, seed);
         })
         .unwrap();
     }
@@ -708,8 +754,7 @@ mod dag {
             assembly.run(CALM).unwrap();
             let run = ledger(&assembly, seed);
             assert!(run.contains(&command(PHASES)), "seed {seed}");
-            let top = assembly.committed().iter().filter_map(Subdag::height).max();
-            assert_eq!(assembly.certified(), top, "seed {seed}");
+            certifies(&mut assembly, seed);
         })
         .unwrap();
     }

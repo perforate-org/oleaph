@@ -178,6 +178,23 @@ impl Procedures for Guest {
                         .collect())
                 })())
             }
+            // Lists the last two keys under the prefix, once it wrote each of its
+            // arguments there.
+            "entries-back" => {
+                let wrote = call.args().to_vec();
+                let mut update = call.update();
+                replied((|| {
+                    for rest in &wrote {
+                        update.put(&raw(), &at(rest), rest)?;
+                    }
+                    let listed = update.range_back(&raw(), &(Bound::Included(at(b"")), past(&prefix)), 2)?;
+                    Ok(listed
+                        .into_iter()
+                        .flat_map(|(key, value)| [key.into_bytes(), value])
+                        .flatten()
+                        .collect())
+                })())
+            }
             // Writes, then fails: none of its writes apply.
             "write-then-fail" => {
                 call.update().put(&raw(), &at(b""), &b"lost".to_vec())?;
@@ -186,8 +203,8 @@ impl Procedures for Guest {
             // Reads a key under no prefix it declares.
             "stray" => replied(call.query().get(&raw(), &Raw::new("elsewhere")).map(|_| Vec::new())),
             // Moves users/1 to users/2, outside the app's space, counts
-            // users/n up by 2, and answers what it moved and every value
-            // under users/.
+            // users/n up by 2, and answers what it moved, every value under
+            // users/, and the last of them.
             "share" => {
                 let (users, tallies) = (raw(), counters());
                 let (shared, tallied) = (Shared::of(&users), Shared::of(&tallies));
@@ -198,7 +215,9 @@ impl Procedures for Guest {
                     let moved = update.remove(&shared, &Raw::new("users/1"))?.unwrap_or_default();
                     update.add(&tallied, &Raw::new("users/n"), 2)?;
                     let listed = update.range(&shared, &(Raw::new("users/")..Raw::new("users0")), 8)?;
-                    Ok(moved.into_iter().chain(listed.into_iter().flat_map(|(_, value)| value)).collect())
+                    let last = update.range_back(&shared, &(Raw::new("users/")..Raw::new("users0")), 1)?;
+                    let found = listed.into_iter().chain(last).flat_map(|(_, value)| value);
+                    Ok(moved.into_iter().chain(found).collect())
                 })())
             }
             // Makes the bucket the first argument names.
@@ -350,13 +369,17 @@ impl Procedures for Guest {
                 let mut update = call.update();
                 replied(update.schedule(timer).map(|()| b"set".to_vec()))
             }
-            // Takes a timer's firing: writes its context to the prefix's
+            // Takes a timer's firing: writes its context to each prefix's
             // key.
             "rang" => {
                 let fired = Fired::of(call.args())?;
                 let said = [fired.context, b" rang"].concat();
+                let prefixes = call.prefixes().to_vec();
                 let mut update = call.update();
-                replied(update.put(&raw(), &at(b""), &said).map(|_| said.clone()))
+                let put = prefixes
+                    .into_iter()
+                    .try_for_each(|prefix| update.put(&raw(), &Raw::new(prefix), &said).map(|_| ()));
+                replied(put.map(|()| said.clone()))
             }
             // Takes an answer: writes the status and the body, or why there
             // was none, to the prefix's key.
@@ -432,6 +455,41 @@ impl Procedures for Guest {
                 let listed = query.graph().neighbors(player, FRIEND);
                 let listed = listed.map_or_else(said, |friends| friends.len().to_string().into_bytes());
                 Ok([counted.to_string().into_bytes(), listed].join(&b' '))
+            }
+            // How many friends each player the arguments name has, asked of
+            // all of them at once.
+            "friends-each" => {
+                let players: Vec<NodeId> = (0..call.args().len()).map(|at| node(&call, at)).collect::<Result<_, _>>()?;
+                let listed = call.query().graph().neighbors_each(&players, FRIEND, Direction::Outgoing);
+                replied(listed.map(|each| {
+                    let counts: Vec<usize> = each.iter().map(Vec::len).collect();
+                    format!("{counts:?}").into_bytes()
+                }))
+            }
+            // Removes the player the first argument names.
+            "retire" => {
+                let player = node(&call, 0)?;
+                replied(call.update().graph().remove_node(player).map(|()| b"gone".to_vec()))
+            }
+            // What the graph refuses to do to the player the first argument
+            // names with labels and a property that go by names, one refusal
+            // a line.
+            "meddle" => {
+                const NAMED: u16 = 1 << 15;
+                let player = node(&call, 0)?;
+                let mut update = call.update();
+                let mut graph = update.graph();
+                let refused = [
+                    graph.add_node_with_labels(&[NodeLabel::new(NAMED)]).err(),
+                    graph.add_node_label(player, NodeLabel::new(NAMED)).err(),
+                    graph.remove_node_label(player, NodeLabel::new(NAMED)).err(),
+                    graph.add_edge(player, player, EdgeLabel::new(NAMED)).err(),
+                    graph.remove_edge(player, player, EdgeLabel::<()>::new(NAMED)).err(),
+                    graph.set_property(player, Property::<u32>::new(NAMED), 1).err(),
+                    graph.remove_property(player, Property::<u32>::new(NAMED)).err(),
+                ];
+                let lines = refused.map(|error| error.map_or_else(|| b"fine".to_vec(), said));
+                Ok(lines.join(&b"\n"[..]))
             }
             // Adds a player and a key, then fails.
             "befriend-then-fail" => {

@@ -2,7 +2,7 @@
 //! from its replica of a shard.
 //!
 //! ```text
-//! request = 1 map | 2 shard u64 call
+//! request = 1 map | 2 shard u64 call | 4 share namespace u32 sharing
 //! call    = 1 begin | 2 get version bytes(key) | 3 scan version span
 //!         | 4 propose bytes(command) | 5 submit bytes(order)
 //!         | 6 status id[32] u64(expiry) | 7 certified call
@@ -10,6 +10,8 @@
 //!         | 11 listed count u32 span* | 12 successions u64(epoch) | 13 reshaped
 //!         | 14 parcel version span | 15 digests span
 //!         | 30 graph as-of (as `remote/as_of.rs` writes them)
+//!         | 27 share sharing (as `remote/chunk/share.rs` writes it)
+//!         | 38 run bytes(queries)
 //! reply   = 1 map registry count u32 (node u64 peer)*
 //!         | 2 begun shard version | 3 value option(bytes)
 //!         | 4 entries count u32 (bytes bytes)* | 5 applied outcome
@@ -20,7 +22,9 @@
 //!         | 16 listed bytes | 17 successions bytes
 //!         | 18 reshaped bytes | 19 parcel option(parcel)
 //!         | 20 digests count u32 digest[32]*
-//!         | 34 graph found | 35 unsettled
+//!         | 31 held name[32] | 32 shares
+//!         | 34 graph found | 35 unsettled | 41 ran bytes(report)
+//!         | 45 proof (as `remote/chunk/sample.rs` writes it)
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
 //!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten | 7 ungrounded
 //! option(x) = 0 | 1 x
@@ -48,44 +52,52 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
-use oleaph_shard::{Shard, ShardId};
+use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, AppName, Command, Digest, End, Face, KeyValue, MAX_PARTS, MessageId, Outcome, Parcel,
-    ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version, WriteBatch,
+    Abort, Access, AppName, Command, Deadline, Digest, End, Fate, KeyValue, Lock, MAX_PARTS,
+    MessageId, Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version,
+    Window, WriteBatch,
 };
 
 mod answering;
 mod as_of;
 mod chunk;
-mod indexing;
 #[cfg(feature = "json")]
 pub mod json;
+mod locked;
 mod moving;
+mod places;
 mod procedure;
-mod ranking;
-mod route;
 mod search;
 
 pub use self::answering::answer;
 use self::answering::query;
-pub use self::answering::query::Query;
 pub(crate) use self::answering::query::is_told;
+pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
-pub use self::as_of::{AsOf, Look, Sight};
+pub(crate) use self::as_of::Reached;
+pub use self::as_of::{AsOf, Common, Look, Sight, Walk, Walked};
+pub use self::chunk::sample::{Leaf, Proof};
+pub(crate) use self::chunk::share::Gathered;
+pub use self::chunk::share::{NotAPart, Part, Piece, Share, Sharing};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
-pub use self::indexing::{Indexed, Indexing};
 pub use self::moving::{Moved, Moving};
-pub use self::procedure::{MOST_PROCEDURES, Procedure};
-pub use self::ranking::{Ask, MOST_RANKED, Order, Place, Ranked, Ranking, Sorted, Standing};
-pub use self::route::{Asking, Chosen, Routed};
+use self::places::Body;
+pub use self::places::Swept;
+pub use self::places::{
+    Ask, Indexed, Indexing, Known, MOST_RANKED, Place, Ranked, Ranking, Slice, Sliced, Slicing,
+    Sorted, Standing,
+};
+pub use self::procedure::{Asking, Chosen, MOST_PROCEDURES, Procedure, Routed};
 pub use self::search::{
-    ASKED_PASSAGES, Answered, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
+    ASKED_PASSAGES, Answered, Depth, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
     Quality, Search, UnknownQuality,
 };
 
 const MAP: u8 = 1;
 const SHARD: u8 = 2;
 const JUDGE: u8 = 3;
+const SHARE: u8 = 4;
 
 const BEGIN: u8 = 1;
 const GET: u8 = 2;
@@ -112,8 +124,7 @@ const SEARCH: u8 = 23;
 const WATCH: u8 = 24;
 const ROUTE: u8 = 25;
 const CARDS: u8 = 26;
-const HOLD: u8 = 27;
-const CHUNK: u8 = 28;
+const SHARED: u8 = 27;
 const LATEST_GRAPH: u8 = 29;
 const AS_OF: u8 = 30;
 const MOVING: u8 = 31;
@@ -122,6 +133,10 @@ const FACE: u8 = 33;
 const REHEARSE: u8 = 34;
 const DELIVER: u8 = 35;
 const READINESS: u8 = 36;
+const LATEST_SLICE: u8 = 37;
+const RUN: u8 = 38;
+const FATE: u8 = 39;
+pub(in crate::remote) const LOCKED: u8 = 40;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -153,7 +168,7 @@ const ROUTED: u8 = 28;
 const PROCEDURES: u8 = 29;
 const JUDGED: u8 = 30;
 const HELD: u8 = 31;
-const CHUNKED: u8 = 32;
+const SHARES: u8 = 32;
 const GRAPH: u8 = 33;
 const THEN: u8 = 34;
 const UNSETTLED: u8 = 35;
@@ -161,6 +176,12 @@ const MOVED: u8 = 36;
 const FACED: u8 = 37;
 const REHEARSED: u8 = 38;
 const READIED: u8 = 39;
+const SLICE: u8 = 40;
+const RAN: u8 = 41;
+const BESIDE: u8 = 42;
+const FATED: u8 = 43;
+pub(in crate::remote) const LOCKS: u8 = 44;
+const PROOF: u8 = 45;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -174,25 +195,30 @@ const MOST_VOTERS: usize = 1 << 8;
 /// the window below the write, as a client names no more.
 const MOST_GIVEN_UP: u64 = FastId::WINDOW;
 
-/// The most spans one [`Call::Listed`] names: as many proofs as a
+/// The most windows one [`Call::Listed`] names: as many proofs as a
 /// listing holds.
-const MAX_SPANS: usize = 16;
+const MAX_WINDOWS: usize = 16;
 
 /// The most ingresses one [`Call::Watch`] watches: as many as one signed
 /// batch carries.
-pub(crate) const MOST_WATCHED: usize = 64;
+pub(crate) const MOST_WATCHED: usize = 256;
+
+#[cfg(feature = "bft")]
+const _: () = assert!(
+    MOST_WATCHED == oleaph_bft::SignedBatch::MAX,
+    "a client watches for each ingress of a batch it signed"
+);
 
 /// The most keys a [`Call::Latest`] reads.
 pub const MOST_LATEST: usize = 1 << 10;
 
+/// The most bytes of entries that one shard answers a call's [`Look::Sweep`]
+/// with, but for the entry that comes to more.
+pub(crate) const MOST_SWEPT: u64 = 1 << 18;
+
 /// The most digests a [`Reply::Digests`] lists: a shard that holds more
 /// parcels of a span lists the first.
 const MAX_DIGESTS: usize = 1024;
-
-/// The most successions one [`Reply::Successions`] holds: a client that
-/// gets as many asks again, from the last.
-#[cfg(feature = "bft")]
-pub(crate) const MAX_SUCCESSIONS: usize = 64;
 
 const SETTLED_APPLIED: u8 = 0;
 const SETTLED_MISROUTED: u8 = 1;
@@ -224,6 +250,20 @@ pub enum Request {
     /// The passages of a judged search, for this node's judge to order: a
     /// [`Reply::Judged`].
     Judge(Judging),
+    /// What to do about a chunk of the namespace, whether or not the node
+    /// holds a replica of any shard of it: a keeper holds none, and one whose
+    /// replica left may be the only one that has the chunk still. A node that
+    /// keeps no chunks answers [`Reply::NoReplica`].
+    Share(NamespaceId, Sharing),
+}
+
+/// How long a call takes where it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Takes {
+    /// As long as a read of a few keys, or a write.
+    Moments,
+    /// As long as an app runs that only reads: until its fuel is burned.
+    Long,
 }
 
 /// A call on a replica of one shard, which its leader answers.
@@ -247,20 +287,25 @@ pub enum Call {
     /// may each have applied another version, so a client reads such a
     /// shard with the other two.
     Latest(Vec<Vec<u8>>),
-    /// The entries in a span as of the newest version the replica
-    /// applied, in key order: [`Call::Scan`] at the version
+    /// The entries a window asks for as of the newest version the replica
+    /// applied, in its order: [`Call::Scan`] at the version
     /// [`Call::Begin`] gives, in one round, as [`Call::Latest`] reads
     /// keys. A [`Reply::Entries`]. A crash fault tolerant shard's leader
     /// answers it.
-    LatestRange(Span),
+    LatestRange(Window),
     /// A read of a sorted set as of the newest version the replica
-    /// applied, as [`Call::LatestRange`] reads a span. A
+    /// applied, as [`Call::LatestRange`] reads a window. A
     /// [`Reply::Ranked`]. A crash fault tolerant shard's leader answers it.
     LatestRanking(Ranking),
     /// A read of a list as of the newest version the replica applied, as
     /// [`Call::LatestRanking`] reads a sorted set. A [`Reply::Indexed`].
     /// A crash fault tolerant shard's leader answers it.
     LatestIndexing(Indexing),
+    /// A read of the keys of a span by their places as of the newest
+    /// version the replica applied, as [`Call::LatestRange`] reads
+    /// them. A [`Reply::Slice`]. A crash fault tolerant shard's leader
+    /// answers it.
+    LatestSlice(Span, Slicing),
     /// A read of a vertex in the shard's graph as of the
     /// newest command the replica applied. A [`Reply::Graph`]. A crash
     /// fault tolerant shard's leader answers it.
@@ -272,6 +317,16 @@ pub enum Call {
     /// What the replica has of a span on its way from one crash fault
     /// tolerant shard to another: a [`Reply::Moved`].
     Moving(Moving),
+    /// What became of the transaction across shards that holds a lock on
+    /// another shard, which this shard is the primary of: a
+    /// [`Reply::Fate`]. It changes nothing. A crash fault tolerant shard's
+    /// leader answers it; one of a committee proves as much
+    /// ([`Call::Txn`]).
+    Fate(Lock),
+    /// The keys in these spans that transactions across shards prepared
+    /// here are to change: a [`Reply::Locked`]. Any replica answers it, and
+    /// proves nothing.
+    Locked(Vec<Span>),
     /// What [`Call::Latest`] reads of `keys`, once one of them holds a
     /// value, or once `within` passed: a [`Reply::Values`]. The leader
     /// keeps the caller waiting outside the shard's history, so a new
@@ -283,12 +338,12 @@ pub enum Call {
         /// How long the leader waits, at most.
         within: Duration,
     },
-    /// The entries in a span at a version, in key order.
+    /// The entries a window asks for at a version, in its order.
     Scan {
         /// The version to read.
         at: Version,
-        /// The keys to read.
-        span: Span,
+        /// The entries to read.
+        window: Window,
     },
     /// Replicate and apply a command.
     Propose(Command),
@@ -324,22 +379,24 @@ pub enum Call {
     /// [`Reply::Certified`] of it. The member waits until its committee
     /// vouches for a state that shows the transaction this far.
     Txn(TxnId, Progress),
-    /// Has the shard take a message an app of another Byzantine fault
-    /// tolerant shard sent, on the proof that shard gives of it, which only
-    /// a member answers, with a proof of what the message came to: a
-    /// [`Reply::Certified`], or [`Reply::Uncertified`] when it is to be
-    /// brought again.
-    Deliver(MessageId, Vec<u8>),
+    /// Has the shard take the messages apps of another Byzantine fault
+    /// tolerant shard sent, on the proof that shard gives of them, which
+    /// only a member answers, with a proof of what they came to: a
+    /// [`Reply::Certified`], which may show some of them alone, or
+    /// [`Reply::Uncertified`] when they are to be brought again.
+    Deliver(BTreeSet<MessageId>, Vec<u8>),
     /// [`Call::Propose`], with the proofs from other shards that a
     /// Byzantine fault tolerant shard needs to decide a transaction
     /// across shards: each a [`Reply::Certified`]'s bytes. A crash fault
     /// tolerant shard takes the coordinator's word, and the command alone.
     Grounded(Box<Command>, Vec<Vec<u8>>),
-    /// Proofs of the keys in each span, all of one state its committee
-    /// certified, which a member of a Byzantine fault tolerant registry
-    /// gives the shards that follow it: a [`Reply::Listed`]. At most 16
-    /// spans.
-    Listed(Vec<Span>),
+    /// Proofs of the keys each window asks for, all of one state its
+    /// committee certified, which a member of a Byzantine fault tolerant
+    /// shard gives the shards that act on what it holds, as a registry's
+    /// those that follow it: a [`Reply::Listed`]. At most 16 windows.
+    /// The committee is to have said so at this moment or later: a member
+    /// of one that rests, as no one writes to its shard, has it say so anew.
+    Listed(Vec<Window>, Deadline),
     /// How each epoch after the one named succeeded the one before, as a
     /// member of a Byzantine fault tolerant shard knows: a
     /// [`Reply::Successions`]. A client that believes the committee of
@@ -381,7 +438,7 @@ pub enum Call {
     /// A call of an app that only reads: [`Reply::Applied`] with the
     /// outcome a command's would be, or a refusal of the version.
     Query(Box<Query>),
-    /// How an app, as the shard installed it, meets the web: a
+    /// Which version of an app the shard installed, and how it meets the web: a
     /// [`Reply::Face`].
     Face(AppName),
     /// How ready the node is to run the app's body of a digest, which a
@@ -389,20 +446,19 @@ pub enum Call {
     /// before it switches the app to it: a [`Reply::Readiness`]. Any
     /// replica answers, outside the shard's history.
     Readiness(Digest),
+    /// Runs a query that changes the shard's namespace, once, inside the
+    /// node of the shard's leader, near what it reads: a [`Reply::Ran`].
+    /// The query, as `oleaph-query` writes it, is run outside the shard's
+    /// history, which takes no more than the transaction it comes to. A
+    /// node that runs none answers [`Reply::Failed`].
+    Run(Vec<u8>),
     /// Runs a call of an app ahead, writing nothing: a
     /// [`Reply::Rehearsed`], or a refusal of the version.
     Rehearse(Box<Rehearse>),
-    /// Has the node keep `chunk` of the shard's namespace beside its
-    /// replica of the shard, outside the shard's history: a
-    /// [`Reply::Held`] once it holds it durably. A node that keeps no
-    /// chunks, or holds no replica of the shard, answers
-    /// [`Reply::NoReplica`].
-    Hold(Chunk),
-    /// The chunk of the shard's namespace named so, if the node keeps it
-    /// beside its replica of the shard: a [`Reply::Chunk`]. A node that
-    /// keeps no chunks, or holds no replica of the shard, answers
-    /// [`Reply::NoReplica`].
-    Chunk(ChunkName),
+    /// What to do about a chunk of the shard's namespace that the node is to
+    /// keep beside its replica of the shard. A node that keeps no chunks, or
+    /// holds no replica of the shard, answers [`Reply::NoReplica`].
+    Share(Sharing),
     /// The digests of the parcels a shard holds of a span now, in key
     /// order, cut by [`Cut::DEFAULT`](oleaph_storage::Cut::DEFAULT) as [`Call::Parcel`] cuts them: a
     /// [`Reply::Digests`]. A client that imports the span again need not
@@ -475,7 +531,7 @@ pub enum Reply {
     /// The answer to [`Request::Map`].
     Map {
         /// The shards and their replicas.
-        registry: Registry,
+        registry: Box<Registry>,
         /// How to reach each node.
         peers: BTreeMap<NodeId, Peer>,
     },
@@ -496,6 +552,8 @@ pub enum Reply {
     Ranked(Ranked),
     /// What an [`Indexing`] found.
     Indexed(Indexed),
+    /// What a [`Slicing`] found.
+    Slice(Slice),
     /// What a [`GraphRead`] found.
     Graph(Finding),
     /// The answer to [`Call::AsOf`]: what each read found, in
@@ -505,6 +563,15 @@ pub enum Reply {
     /// not any more. A transaction in the way is a [`Reply::Refused`]
     /// for [`Abort::Held`] instead.
     Unsettled(Unsettled),
+    /// What a read of the newest values found on a crash fault tolerant
+    /// shard, with the locks of the transactions prepared there that change
+    /// it: it is what the shard holds unless one of them committed before
+    /// it was read, which their primaries tell.
+    Beside(Box<Self>, Vec<Lock>),
+    /// The answer to [`Call::Fate`].
+    Fate(Fate),
+    /// The answer to [`Call::Locked`]: each key, with the lock on it.
+    Locked(Vec<(Vec<u8>, Lock)>),
     /// The answer to [`Call::Moving`].
     Moved(Box<Moved>),
     /// What [`Call::Propose`] did, an abort among them.
@@ -539,18 +606,25 @@ pub enum Reply {
     Routed(Routed),
     /// The answer to [`Call::Procedures`].
     Procedures(Vec<Procedure>),
-    /// The answer to [`Call::Face`].
-    Face(Face),
+    /// The answer to [`Call::Face`]: the digest of the app's body, too.
+    Face(Digest, Faced),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
+    /// The answer to [`Call::Run`]: what became of the query, as
+    /// `oleaph-query` writes it.
+    Ran(Vec<u8>),
     /// The answer to [`Call::Rehearse`].
     Rehearsed(Box<Rehearsed>),
-    /// The answer to [`Call::Hold`]: the node holds the chunk so named.
+    /// The node holds what [`Sharing::Hold`] or [`Sharing::Affirm`] asked
+    /// it for, of the chunk so named.
     Held(ChunkName),
-    /// The answer to [`Call::Chunk`]: the chunk, or `None` when the node
-    /// does not keep it.
-    Chunk(Option<Chunk>),
+    /// What the node has of what a [`Sharing`] asked it for: nothing, when
+    /// it has none of it.
+    Shares(Vec<Share>),
+    /// What shows that the node has the part it was to show it has:
+    /// [`Sharing::Prove`].
+    Proof(Proof),
     /// The answer to [`Call::Certified`]: a proof, and its certificate.
     Certified(Vec<u8>),
     /// The member cannot prove its state yet: not enough members attested
@@ -558,8 +632,9 @@ pub enum Reply {
     Uncertified,
     /// The answer to [`Call::Listed`]: the proofs, as a listing's bytes.
     Listed(Vec<u8>),
-    /// The answer to [`Call::Successions`]: their count, `u32`, then each
-    /// succession's bytes.
+    /// The answer to [`Call::Successions`]: their count, `u32`, each
+    /// succession's bytes, then, unless there are more, the member's
+    /// signed word that it sits in the epoch they lead to, if it does.
     Successions(Vec<u8>),
     /// The answer to [`Call::Reshaped`]: how many there are, `u32`, then
     /// each split or handover and the signatures.
@@ -609,6 +684,11 @@ impl Request {
                 out.push(JUDGE);
                 judging.encode(&mut out)?;
             }
+            Self::Share(namespace, sharing) => {
+                out.push(SHARE);
+                out.extend_from_slice(&namespace.get().to_le_bytes());
+                sharing.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -624,6 +704,10 @@ impl Request {
             MAP => Self::Map,
             SHARD => Self::Shard(ShardId::new(reader.read()?), Call::decode(&mut reader)?),
             JUDGE => Self::Judge(Judging::decode(&mut reader)?),
+            SHARE => Self::Share(
+                NamespaceId::new(reader.read()?),
+                Sharing::decode(&mut reader)?,
+            ),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -675,6 +759,13 @@ impl Progress {
 }
 
 impl Call {
+    /// Whether the node asked runs an app to answer it, which takes it far
+    /// longer than to look something up: milliseconds, for one in JS.
+    #[must_use]
+    pub const fn runs_an_app(&self) -> bool {
+        matches!(self, Self::Query(_) | Self::Rehearse(_))
+    }
+
     /// The keys it reads, from the first to the last, if it reads keys of
     /// the shard as its leader: where it falls among them. A span with no
     /// end reaches from its start only.
@@ -685,19 +776,16 @@ impl Call {
             Self::Latest(keys) | Self::Await { keys, .. } => {
                 oleaph_storage::Reach::of(keys.iter().map(Vec::as_slice))
             }
-            Self::LatestRange(span) | Self::Scan { span, .. } => {
-                let end = match span.end() {
-                    End::Before(end) => Some(end.as_slice()),
-                    End::Unbounded | _ => None,
-                };
-                oleaph_storage::Reach::of(std::iter::once(span.start()).chain(end))
-            }
+            Self::LatestRange(window) | Self::Scan { window, .. } => spanned(window.span()),
+            Self::LatestSlice(span, _) => spanned(span),
             Self::LatestRanking(ranking) => oleaph_storage::Reach::of([ranking.key()]),
             Self::LatestIndexing(indexing) => oleaph_storage::Reach::of([indexing.key()]),
             // A graph's partitions are not keys.
             Self::LatestGraph(_)
             | Self::AsOf(_)
             | Self::Moving(_)
+            | Self::Fate(_)
+            | Self::Locked(_)
             | Self::Begin
             | Self::Propose(_)
             | Self::Submit(_)
@@ -707,7 +795,7 @@ impl Call {
             | Self::Txn(..)
             | Self::Deliver(..)
             | Self::Grounded(..)
-            | Self::Listed(_)
+            | Self::Listed(..)
             | Self::Successions(_)
             | Self::Reshaped { .. }
             | Self::Parcel { .. }
@@ -718,9 +806,9 @@ impl Call {
             | Self::Query(_)
             | Self::Face(_)
             | Self::Readiness(_)
+            | Self::Run(_)
             | Self::Rehearse(_)
-            | Self::Hold(_)
-            | Self::Chunk(_)
+            | Self::Share(_)
             | Self::Accept { .. }
             | Self::Witness { .. } => None,
         }
@@ -729,10 +817,27 @@ impl Call {
     /// Whether asking again, when it is not known whether the first was
     /// answered, does nothing more than asking once: see
     /// [`Command::is_repeatable`]. A committee knows an order it is given
-    /// again, and the fast path a write.
+    /// again, and the fast path a write; a query that ran would say again
+    /// what it did not do.
     #[must_use]
     pub const fn is_repeatable(&self) -> bool {
-        !matches!(self, Self::Propose(command) if !command.is_repeatable())
+        if let Self::Propose(command) = self {
+            command.is_repeatable()
+        } else {
+            !matches!(self, Self::Run(_))
+        }
+    }
+
+    /// How long the call may take where it runs.
+    pub(crate) fn takes(&self) -> Takes {
+        let reads = |command: &Command| matches!(command, Command::Call(call) if call.access() == Access::Read);
+        if matches!(self, Self::Query(_))
+            || matches!(self, Self::Propose(command) if reads(command))
+        {
+            Takes::Long
+        } else {
+            Takes::Moments
+        }
     }
 
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
@@ -748,21 +853,21 @@ impl Call {
                 put_keys(out, AWAIT, keys)?;
                 out.extend_from_slice(&millis(*within).to_le_bytes());
             }
-            Self::LatestRange(span) => {
+            Self::LatestRange(window) => {
                 out.push(LATEST_RANGE);
-                span.encode(out)?;
+                window.encode(out)?;
             }
-            Self::LatestRanking(ranking) => {
-                out.push(LATEST_RANKING);
-                ranking.encode(out)?;
+            Self::LatestRanking(ranking) => put_body(out, LATEST_RANKING, ranking)?,
+            Self::LatestSlice(span, slicing) => {
+                put_span(out, LATEST_SLICE, span)?;
+                slicing.encode(out)?;
             }
-            Self::LatestIndexing(indexing) => {
-                out.push(LATEST_INDEXING);
-                indexing.encode(out)?;
-            }
+            Self::LatestIndexing(indexing) => put_body(out, LATEST_INDEXING, indexing)?,
             Self::LatestGraph(read) => put_read(out, read),
             Self::AsOf(asked) => asked.encode(out)?,
             Self::Moving(asked) => asked.encode(out)?,
+            Self::Fate(lock) => put_lock(out, lock)?,
+            Self::Locked(spans) => locked::put_spans(out, spans)?,
             Self::Search(search) => search.encode(out)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Procedures => out.push(CARDS),
@@ -770,9 +875,16 @@ impl Call {
             Self::Rehearse(asked) => asked.encode(out)?,
             Self::Face(app) => put_tagged(out, FACE, app.as_str().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
-            Self::Hold(chunk) => chunk::put_chunk(out, HOLD, chunk)?,
-            Self::Chunk(name) => chunk::put_name(out, CHUNK, *name),
-            Self::Scan { at, span } => put_span_at(out, SCAN, *at, span)?,
+            Self::Run(asked) => put_tagged(out, RUN, asked)?,
+            Self::Share(sharing) => {
+                out.push(SHARED);
+                sharing.encode(out)?;
+            }
+            Self::Scan { at, window } => {
+                out.push(SCAN);
+                out.extend_from_slice(&at.get().to_le_bytes());
+                window.encode(out)?;
+            }
             Self::Propose(command) => {
                 let encoded = command.clone().encode().map_err(io::Error::other)?;
                 put_tagged(out, PROPOSE, encoded.payload())?;
@@ -789,33 +901,23 @@ impl Call {
                 out.extend_from_slice(&id.get().to_le_bytes());
                 out.push(progress.tag());
             }
-            Self::Deliver(id, proof) => {
+            Self::Deliver(ids, proof) => {
                 out.push(DELIVER);
-                out.extend_from_slice(id.bytes());
+                put_count(out, ids.len())?;
+                for id in ids {
+                    out.extend_from_slice(id.bytes());
+                }
                 put_bytes(out, proof)?;
             }
-            Self::Grounded(command, proofs) => {
-                out.push(GROUNDED);
-                let encoded = command.clone().encode().map_err(io::Error::other)?;
-                put_bytes(out, encoded.payload())?;
-                put_count(out, proofs.len())?;
-                proofs.iter().try_for_each(|proof| put_bytes(out, proof))?;
-            }
-            Self::Listed(spans) => {
-                out.push(LIST);
-                put_count(out, spans.len())?;
-                spans.iter().try_for_each(|span| span.encode(out))?;
-            }
+            Self::Grounded(command, proofs) => put_grounded(out, command, proofs)?,
+            Self::Listed(windows, since) => put_listed(out, windows, *since)?,
             Self::Successions(epoch) => {
                 out.push(SUCCEED);
                 out.extend_from_slice(&epoch.to_le_bytes());
             }
             Self::Reshaped => out.push(RESHAPE),
             Self::Parcel { at, span } => put_span_at(out, PARCEL, *at, span)?,
-            Self::Digests(span) => {
-                out.push(DIGESTS);
-                span.encode(out)?;
-            }
+            Self::Digests(span) => put_span(out, DIGESTS, span)?,
             Self::Accept {
                 id,
                 given_up,
@@ -853,16 +955,19 @@ impl Call {
             Self::LatestRange(_)
             | Self::LatestRanking(_)
             | Self::LatestIndexing(_)
+            | Self::LatestSlice(..)
             | Self::LatestGraph(_)
             | Self::AsOf(_)
             | Self::Moving(_)
+            | Self::Fate(_)
+            | Self::Locked(_)
             | Self::Await { .. }
             | Self::Propose(_)
             | Self::Submit(_)
             | Self::Watch { .. }
             | Self::Certified(_)
             | Self::Grounded(..)
-            | Self::Listed(_)
+            | Self::Listed(..)
             | Self::Successions(_)
             | Self::Reshaped
             | Self::Parcel { .. }
@@ -872,9 +977,9 @@ impl Call {
             | Self::Query(_)
             | Self::Face(_)
             | Self::Readiness(_)
+            | Self::Run(_)
             | Self::Rehearse(_)
-            | Self::Hold(_)
-            | Self::Chunk(_)
+            | Self::Share(_)
             | Self::Digests(_)
             | Self::Accept { .. }
             | Self::Witness { .. } => false,
@@ -893,24 +998,27 @@ impl Call {
                 keys: read_keys(reader)?,
                 within: Duration::from_millis(reader.read()?),
             }),
-            LATEST_RANGE => Ok(Self::LatestRange(Span::decode(reader)?)),
+            LATEST_RANGE => Ok(Self::LatestRange(Window::decode(reader)?)),
             LATEST_RANKING => Ok(Self::LatestRanking(Ranking::decode(reader)?)),
+            LATEST_SLICE => read_latest_slice(reader),
             LATEST_INDEXING => Ok(Self::LatestIndexing(Indexing::decode(reader)?)),
             LATEST_GRAPH => Ok(Self::LatestGraph(GraphRead::decode(reader)?)),
             AS_OF => Ok(Self::AsOf(AsOf::decode(reader)?)),
             MOVING => Ok(Self::Moving(Moving::decode(reader)?)),
+            FATE => Ok(Self::Fate(Lock::decode(reader)?)),
+            LOCKED => Ok(Self::Locked(locked::read_spans(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
-            ROUTE => Ok(Self::Route(route::read_route(reader)?)),
+            ROUTE => Ok(Self::Route(procedure::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
             FACE => query::read_app(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
-            HOLD => Ok(Self::Hold(Chunk::decode(reader)?)),
-            CHUNK => Ok(Self::Chunk(ChunkName::decode(reader)?)),
+            RUN => Ok(Self::Run(reader.bytes()?.to_vec())),
+            SHARED => Ok(Self::Share(Sharing::decode(reader)?)),
             SCAN => Ok(Self::Scan {
                 at: Version::new(reader.read()?),
-                span: Span::decode(reader)?,
+                window: Window::decode(reader)?,
             }),
             PROPOSE => Ok(Self::Propose(Command::decode(reader.bytes()?)?)),
             SUBMIT => Ok(Self::Submit(reader.bytes()?.to_vec())),
@@ -930,21 +1038,12 @@ impl Call {
             }
             TXN => read_txn(reader),
             DELIVER => {
-                let id = MessageId::new(reader.read()?);
-                Ok(Self::Deliver(id, reader.bytes()?.to_vec()))
+                let count: u32 = reader.read()?;
+                let ids = (0..count).map(|_| Ok(MessageId::new(reader.read()?)));
+                let ids = ids.collect::<Result<_, DecodeError>>()?;
+                Ok(Self::Deliver(ids, reader.bytes()?.to_vec()))
             }
-            GROUNDED => {
-                let command = Command::decode(reader.bytes()?)?;
-                let count = reader.read::<u32>()?;
-                if usize::try_from(count).map_or(true, |count| count > MAX_PARTS) {
-                    return Err(DecodeError::Invalid);
-                }
-                let mut proofs = Vec::new();
-                for _ in 0..count {
-                    proofs.push(reader.bytes()?.to_vec());
-                }
-                Ok(Self::Grounded(Box::new(command), proofs))
-            }
+            GROUNDED => read_grounded(reader),
             LIST => read_listed(reader),
             SUCCEED => Ok(Self::Successions(reader.read()?)),
             PARCEL => Ok(Self::Parcel {
@@ -1001,9 +1100,13 @@ impl Reply {
             | Self::Entries(_)
             | Self::Ranked(_)
             | Self::Indexed(_)
+            | Self::Slice(_)
             | Self::Graph(_)
             | Self::AsOf(_)
             | Self::Moved(_)
+            | Self::Beside(..)
+            | Self::Fate(_)
+            | Self::Locked(_)
             | Self::Unsettled(_)
             | Self::Parcel(_)
             | Self::Digests(_)
@@ -1017,11 +1120,13 @@ impl Reply {
             | Self::Judged(_)
             | Self::Routed(_)
             | Self::Procedures(_)
-            | Self::Face(_)
+            | Self::Face(..)
             | Self::Readiness(_)
+            | Self::Ran(_)
             | Self::Rehearsed(_)
             | Self::Held(_)
-            | Self::Chunk(_)
+            | Self::Shares(_)
+            | Self::Proof(_)
             | Self::Certified(_)
             | Self::Uncertified
             | Self::Listed(_)
@@ -1029,6 +1134,29 @@ impl Reply {
             | Self::Reshaped(_)
             | Self::Appended { .. }
             | Self::Witnessed(_) => None,
+        }
+    }
+
+    /// What it found, whatever else is prepared beside it: the reply
+    /// itself, unless it is a [`Reply::Beside`].
+    #[must_use]
+    pub fn found(&self) -> &Self {
+        if let Self::Beside(found, _) = self {
+            found
+        } else {
+            self
+        }
+    }
+
+    /// [`Reply::found`]: what a Byzantine fault tolerant shard's member
+    /// answers, whose reads may be a little behind for all but the client
+    /// that wrote.
+    #[cfg(feature = "bft")]
+    pub(crate) fn into_found(self) -> Self {
+        if let Self::Beside(found, _) = self {
+            *found
+        } else {
+            self
         }
     }
 
@@ -1066,26 +1194,23 @@ impl Reply {
                     .iter()
                     .try_for_each(|value| put_value(&mut out, value.as_deref()))?;
             }
-            Self::Entries(entries) => {
-                out.push(ENTRIES);
-                put_count(&mut out, entries.len())?;
-                for (key, value) in entries {
-                    put_bytes(&mut out, key)?;
-                    put_bytes(&mut out, value)?;
-                }
-            }
+            Self::Entries(entries) => put_entries(&mut out, entries)?,
             Self::Applied(outcome) => {
                 out.push(APPLIED);
                 outcome.encode(&mut out).map_err(io::Error::other)?;
             }
-            Self::Ranked(ranked) => put_ranked(&mut out, ranked)?,
-            Self::Indexed(indexed) => put_indexed(&mut out, indexed)?,
+            Self::Ranked(ranked) => put_body(&mut out, RANKED, ranked)?,
+            Self::Indexed(indexed) => put_body(&mut out, INDEXED, indexed)?,
+            Self::Slice(slice) => put_body(&mut out, SLICE, slice)?,
             Self::Graph(found) => {
                 out.push(GRAPH);
                 oleaph_graph::found::encode(found, &mut out).map_err(io::Error::other)?;
             }
             Self::AsOf(found) => as_of::put_found(&mut out, found)?,
             Self::Moved(moved) => moved.encode(&mut out)?,
+            Self::Beside(found, locks) => put_beside(&mut out, found, locks)?,
+            Self::Fate(fate) => put_fate(&mut out, *fate),
+            Self::Locked(keys) => locked::put_locked(&mut out, keys)?,
             Self::Unsettled(unsettled) => as_of::put_unsettled(&mut out, *unsettled),
             Self::NotLeader(leader) => put_node(&mut out, NOT_LEADER, *leader),
             Self::Discarded(leader) => put_node(&mut out, DISCARDED, *leader),
@@ -1108,13 +1233,18 @@ impl Reply {
             Self::Judged(placed) => search::put_judged(&mut out, placed)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
-            Self::Face(face) => query::put_face(&mut out, *face),
+            Self::Face(digest, face) => query::put_face(&mut out, *digest, *face),
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
+            Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
-            Self::Chunk(found) => {
-                out.push(CHUNKED);
-                chunk::put_found(&mut out, found.as_ref())?;
+            Self::Proof(proof) => {
+                out.push(PROOF);
+                proof.encode(&mut out)?;
+            }
+            Self::Shares(shares) => {
+                out.push(SHARES);
+                put_shares(&mut out, shares)?;
             }
             Self::Certified(certified) => put_tagged(&mut out, CERTIFIED, certified)?,
             Self::Uncertified => out.push(UNCERTIFIED),
@@ -1122,13 +1252,7 @@ impl Reply {
             Self::Successions(successions) => put_tagged(&mut out, SUCCEEDED, successions)?,
             Self::Reshaped(reshaped) => put_tagged(&mut out, RESHAPED, reshaped)?,
             Self::Parcel(parcel) => put_parcel(&mut out, parcel.as_ref())?,
-            Self::Digests(digests) => {
-                out.push(DIGESTED);
-                put_count(&mut out, digests.len())?;
-                for digest in digests {
-                    out.extend_from_slice(digest.as_bytes());
-                }
-            }
+            Self::Digests(digests) => put_digests(&mut out, digests)?,
             Self::Appended {
                 term,
                 index,
@@ -1149,7 +1273,7 @@ impl Reply {
         let mut reader = Reader::new(bytes);
         let reply = match reader.read::<u8>()? {
             MAPPED => Self::Map {
-                registry: Registry::decode(&mut reader)?,
+                registry: Box::new(Registry::decode(&mut reader)?),
                 peers: read_peers(&mut reader)?,
             },
             BEGUN => Self::Begun {
@@ -1165,19 +1289,17 @@ impl Reply {
                 }
                 Self::Values(at, values)
             }
-            ENTRIES => {
-                let mut entries = Vec::new();
-                for _ in 0..reader.read::<u32>()? {
-                    entries.push((reader.bytes()?.to_vec(), reader.bytes()?.to_vec()));
-                }
-                Self::Entries(entries)
-            }
+            ENTRIES => Self::Entries(read_pairs(&mut reader)?),
             APPLIED => Self::Applied(Outcome::decode(&mut reader)?),
             RANKED => Self::Ranked(Ranked::decode(&mut reader)?),
+            SLICE => Self::Slice(Slice::decode(&mut reader)?),
             INDEXED => Self::Indexed(Indexed::decode(&mut reader)?),
             GRAPH => Self::Graph(oleaph_graph::found::decode(&mut reader)?),
             THEN => Self::AsOf(as_of::read_found(&mut reader)?),
             MOVED => Self::Moved(Box::new(Moved::decode(&mut reader)?)),
+            BESIDE => read_beside(&mut reader)?,
+            FATED => Self::Fate(Fate::decode(&mut reader)?),
+            LOCKS => Self::Locked(locked::read_locked(&mut reader)?),
             UNSETTLED => Self::Unsettled(as_of::read_unsettled(&mut reader)?),
             NOT_LEADER => Self::NotLeader(read_node(&mut reader)?),
             DISCARDED => Self::Discarded(read_node(&mut reader)?),
@@ -1202,11 +1324,16 @@ impl Reply {
             JUDGED => Self::Judged(search::read_judged(&mut reader)?),
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
             REHEARSED => Self::Rehearsed(Box::new(Rehearsed::decode(&mut reader)?)),
-            FACED => Self::Face(query::read_face(&mut reader)?),
+            FACED => {
+                let (digest, face) = query::read_face(&mut reader)?;
+                Self::Face(digest, face)
+            }
             READIED => Self::Readiness(query::read_readiness(&mut reader)?),
+            RAN => Self::Ran(reader.bytes()?.to_vec()),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),
-            CHUNKED => Self::Chunk(chunk::read_found(&mut reader)?),
+            PROOF => Self::Proof(Proof::decode(&mut reader)?),
+            SHARES => Self::Shares(read_shares(&mut reader)?),
             CERTIFIED => Self::Certified(reader.bytes()?.to_vec()),
             UNCERTIFIED => Self::Uncertified,
             LISTED => Self::Listed(reader.bytes()?.to_vec()),
@@ -1231,12 +1358,101 @@ impl Reply {
     }
 }
 
-/// Appends [`Reply::Statuses`] with `statuses`.
+/// Appends [`Call::Fate`] of `lock`.
+fn put_lock(out: &mut Vec<u8>, lock: &Lock) -> io::Result<()> {
+    out.push(FATE);
+    lock.encode(out)
+}
+
+/// Writes `shares`, of which there are no more than a node has of a chunk.
+fn put_shares(out: &mut Vec<u8>, shares: &[Share]) -> io::Result<()> {
+    out.push(u8::try_from(shares.len()).map_err(io::Error::other)?);
+    shares.iter().try_for_each(|share| share.encode(out))
+}
+
+/// Reads what [`put_shares`] wrote.
+fn read_shares(reader: &mut Reader<'_>) -> Result<Vec<Share>, DecodeError> {
+    let count: u8 = reader.read()?;
+    (0..count).map(|_| Share::decode(reader)).collect()
+}
+
+/// Appends [`Call::Listed`] of `windows`, as of `since` or later.
+fn put_listed(out: &mut Vec<u8>, windows: &[Window], since: Deadline) -> io::Result<()> {
+    out.push(LIST);
+    out.extend_from_slice(&since.nanos().to_le_bytes());
+    put_count(out, windows.len())?;
+    windows.iter().try_for_each(|window| window.encode(out))
+}
+
+/// Appends [`Call::Grounded`] of `command` and `proofs`.
+fn put_grounded(out: &mut Vec<u8>, command: &Command, proofs: &[Vec<u8>]) -> io::Result<()> {
+    out.push(GROUNDED);
+    let encoded = command.clone().encode().map_err(io::Error::other)?;
+    put_bytes(out, encoded.payload())?;
+    put_count(out, proofs.len())?;
+    proofs.iter().try_for_each(|proof| put_bytes(out, proof))
+}
+
+/// Appends [`Reply::Fate`] of `fate`.
+fn put_fate(out: &mut Vec<u8>, fate: Fate) {
+    out.push(FATED);
+    fate.encode(out);
+}
+
+/// Appends [`Reply::Beside`] with `found` and `locks`.
+fn put_beside(out: &mut Vec<u8>, found: &Reply, locks: &[Lock]) -> io::Result<()> {
+    put_tagged(out, BESIDE, &found.encode()?)?;
+    put_count(out, locks.len())?;
+    locks.iter().try_for_each(|lock| lock.encode(out))
+}
+
+/// Reads what [`put_beside`] wrote past its tag. What was found is never
+/// another such reply, so that no bytes nest without end.
+fn read_beside(reader: &mut Reader<'_>) -> Result<Reply, DecodeError> {
+    let found = reader.bytes()?;
+    if found.first() == Some(&BESIDE) {
+        return Err(DecodeError::Invalid);
+    }
+    let found = Reply::decode(found)?;
+    let locks = (0..reader.read::<u32>()?)
+        .map(|_| Lock::decode(reader))
+        .collect::<Result<_, _>>()?;
+    Ok(Reply::Beside(Box::new(found), locks))
+}
+
 /// The call tagged `tag` that names `span` at the version `at`.
 fn put_span_at(out: &mut Vec<u8>, tag: u8, at: Version, span: &Span) -> io::Result<()> {
     out.push(tag);
     out.extend_from_slice(&at.get().to_le_bytes());
     span.encode(out)
+}
+
+/// A [`Reply::Digests`].
+fn put_digests(out: &mut Vec<u8>, digests: &[ParcelDigest]) -> io::Result<()> {
+    out.push(DIGESTED);
+    put_count(out, digests.len())?;
+    for digest in digests {
+        out.extend_from_slice(digest.as_bytes());
+    }
+    Ok(())
+}
+
+/// A [`Call::Grounded`], after its tag.
+fn read_grounded(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
+    let command = Command::decode(reader.bytes()?)?;
+    let count = reader.read::<u32>()?;
+    if usize::try_from(count).map_or(true, |count| count > MAX_PARTS) {
+        return Err(DecodeError::Invalid);
+    }
+    let proofs = (0..count).map(|_| Ok(reader.bytes()?.to_vec()));
+    let proofs = proofs.collect::<Result<_, DecodeError>>()?;
+    Ok(Call::Grounded(Box::new(command), proofs))
+}
+
+/// A [`Call::LatestSlice`], after its tag.
+fn read_latest_slice(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
+    let span = Span::decode(reader)?;
+    Ok(Call::LatestSlice(span, Slicing::decode(reader)?))
 }
 
 /// A [`Call::Txn`], after its tag.
@@ -1247,15 +1463,16 @@ fn read_txn(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
 
 /// A [`Call::Listed`], after its tag.
 fn read_listed(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
+    let since = Deadline::from_nanos(reader.read()?);
     let count = reader.read::<u32>()?;
-    if usize::try_from(count).map_or(true, |count| count > MAX_SPANS) {
+    if usize::try_from(count).map_or(true, |count| count > MAX_WINDOWS) {
         return Err(DecodeError::Invalid);
     }
-    let mut spans = Vec::new();
+    let mut windows = Vec::new();
     for _ in 0..count {
-        spans.push(Span::decode(reader)?);
+        windows.push(Window::decode(reader)?);
     }
-    Ok(Call::Listed(spans))
+    Ok(Call::Listed(windows, since))
 }
 
 /// Writes a [`Call::Watch`] of `ingresses`, tagged.
@@ -1300,6 +1517,7 @@ fn millis(length: Duration) -> u64 {
     u64::try_from(length.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Appends [`Reply::Statuses`] with `statuses`.
 fn put_statuses(out: &mut Vec<u8>, statuses: &[Status]) -> io::Result<()> {
     out.push(STATUSES);
     put_count(out, statuses.len())?;
@@ -1582,16 +1800,49 @@ fn put_read(out: &mut Vec<u8>, read: &GraphRead) {
     read.encode(out);
 }
 
-/// Appends `ranked`, tagged.
-fn put_ranked(out: &mut Vec<u8>, ranked: &Ranked) -> io::Result<()> {
-    out.push(RANKED);
-    ranked.encode(out)
+/// Appends `body`, tagged.
+fn put_body(out: &mut Vec<u8>, tag: u8, body: &impl Body) -> io::Result<()> {
+    out.push(tag);
+    body.encode(out)
 }
 
-/// Appends `indexed`, tagged.
-fn put_indexed(out: &mut Vec<u8>, indexed: &Indexed) -> io::Result<()> {
-    out.push(INDEXED);
-    indexed.encode(out)
+/// Appends `span`, tagged.
+fn put_span(out: &mut Vec<u8>, tag: u8, span: &Span) -> io::Result<()> {
+    out.push(tag);
+    span.encode(out)
+}
+
+/// Appends `entries`, tagged.
+fn put_entries(out: &mut Vec<u8>, entries: &[KeyValue]) -> io::Result<()> {
+    out.push(ENTRIES);
+    put_pairs(out, entries)
+}
+
+/// Appends `entries` as [`read_pairs`] reads them.
+fn put_pairs(out: &mut Vec<u8>, entries: &[KeyValue]) -> io::Result<()> {
+    put_count(out, entries.len())?;
+    entries.iter().try_for_each(|(key, value)| {
+        put_bytes(out, key)?;
+        put_bytes(out, value)
+    })
+}
+
+/// Reads entries: `count u32 (bytes(key) bytes(value))*`.
+fn read_pairs(reader: &mut Reader<'_>) -> Result<Vec<KeyValue>, DecodeError> {
+    let mut entries = Vec::new();
+    for _ in 0..reader.read::<u32>()? {
+        entries.push((reader.bytes()?.to_vec(), reader.bytes()?.to_vec()));
+    }
+    Ok(entries)
+}
+
+/// The keys at the ends of `span`.
+fn spanned(span: &Span) -> Option<oleaph_storage::Reach<'_>> {
+    let end = match span.end() {
+        End::Before(end) => Some(end.as_slice()),
+        End::Unbounded | _ => None,
+    };
+    oleaph_storage::Reach::of(std::iter::once(span.start()).chain(end))
 }
 
 /// The keys of `span` as range bounds.

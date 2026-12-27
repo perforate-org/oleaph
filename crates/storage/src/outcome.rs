@@ -5,7 +5,7 @@
 //! ```text
 //! outcome = 1 committed version | 2 prepared stamp | 3 aborted abort
 //!         | 4 ran version u32(count) answer*
-//!         | 5 called version (1 bytes(reply) | 2 bytes(failure))
+//!         | 5 called stamp (1 bytes(reply) | 2 bytes(failure))
 //!         | 6 graphed version graph-answer | 7 decided stamp
 //! answer  = 1 value (0 | 1 bytes) | 2 integer i64 | 3 lifetime lifetime u64(now)
 //! abort   = 1 conflict bytes(key) version
@@ -18,6 +18,7 @@
 //!         | 13 undeclared bytes(key) | 14 uninterpreted | 27 skewed txn
 //!         | 28 graph graph-refusal
 //!         | 29 unhanded unhanded | 30 crowded | 32 ungraphed
+//!         | 35 barred barred
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
@@ -27,7 +28,8 @@
 //!
 //! `graph-answer` is as [`oleaph_graph::Answer::encode`] writes it,
 //! `graph-refusal` as [`oleaph_graph::Refusal::encode`] does, and
-//! `unhanded` is a byte, as [`Unhanded`] counts from 1.
+//! `unhanded` and `barred` are a byte each, as [`Unhanded`] and
+//! [`Barred`] count from 1.
 
 use std::io;
 
@@ -36,6 +38,7 @@ use oleaph_graph::{Answer as GraphAnswer, Refusal as GraphRefusal};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::lifetime::Lifetime;
+use crate::span::NamespaceId;
 use crate::version::{Unreadable, Version};
 
 const COMMITTED: u8 = 1;
@@ -96,6 +99,12 @@ const UNFOUNDED: u8 = 31;
 const UNGRAPHED: u8 = 32;
 /// The tag of [`Abort::Redrawn`].
 const REDRAWN: u8 = 33;
+/// The tag of [`Abort::Delivered`].
+const DELIVERED: u8 = 34;
+/// The tag of [`Abort::Barred`].
+const BARRED: u8 = 35;
+/// The tag of [`Abort::Unheard`].
+const UNHEARD: u8 = 36;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -116,9 +125,9 @@ pub enum Outcome {
     /// Its writes applied at this version.
     Committed(Version),
     /// The shard prepared its part of a transaction across shards, and
-    /// holds its writes back until it is decided: the version this
-    /// applied at, and the moment the part was first prepared at, which
-    /// the transaction commits past.
+    /// holds its writes back until it is decided: the newest version the
+    /// shard then had, and the moment the part was first prepared at,
+    /// which the transaction commits past.
     Prepared(Stamp),
     /// A transaction across shards committed here: the version its writes
     /// applied at, and the moment it committed at, the same on every
@@ -140,8 +149,10 @@ pub enum Outcome {
     ///
     /// [`Command::Call`]: crate::Command::Call
     Called {
-        /// The version its writes applied at.
-        at: Version,
+        /// The version its writes applied at, or the newest the shard had
+        /// when it wrote none, and what the shard's clock showed as it
+        /// answered.
+        at: Stamp,
         /// Whether it ended well, and what it replied, in the form its
         /// interpreter writes.
         reply: Interpreted,
@@ -159,6 +170,23 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    /// The same outcome, of a command that left the shard at `newest`. One
+    /// that wrote nothing made no version, so it names the newest there is
+    /// instead of its own: a client that reads no older a state than it was
+    /// told of would else wait for one that may never come.
+    pub(crate) fn within(mut self, newest: Version) -> Self {
+        match &mut self {
+            Self::Committed(at) | Self::Ran { at, .. } | Self::Graphed { at, .. } => {
+                *at = newest.min(*at);
+            }
+            Self::Prepared(at) | Self::Decided(at) | Self::Called { at, .. } => {
+                *at = Stamp::new(newest.min(at.version()), at.moment());
+            }
+            Self::Aborted(_) => {}
+        }
+        self
+    }
+
     /// Appends the encoding in the module docs.
     ///
     /// # Errors
@@ -187,7 +215,8 @@ impl Outcome {
                 }
             }
             Self::Called { at, reply } => {
-                put_version(out, CALLED, *at);
+                out.push(CALLED);
+                at.encode(out);
                 reply.encode(out)?;
             }
             Self::Graphed { at, answer } => {
@@ -217,7 +246,7 @@ impl Outcome {
                 Ok(Self::Ran { at, answers })
             }
             CALLED => Ok(Self::Called {
-                at: read_version(reader)?,
+                at: Stamp::decode(reader)?,
                 reply: Interpreted::decode(reader)?,
             }),
             GRAPHED => Ok(Self::Graphed {
@@ -238,9 +267,8 @@ impl Outcome {
         match self {
             Self::Committed(version)
             | Self::Ran { at: version, .. }
-            | Self::Called { at: version, .. }
             | Self::Graphed { at: version, .. } => Ok(version),
-            Self::Prepared(at) | Self::Decided(at) => Ok(at.version()),
+            Self::Prepared(at) | Self::Decided(at) | Self::Called { at, .. } => Ok(at.version()),
             Self::Aborted(abort) => Err(abort),
         }
     }
@@ -441,11 +469,10 @@ pub enum Abort {
     #[error("the app is not granted those keys outside its space, or the graph")]
     Ungranted,
     /// A call reached for a part of the graph not held where it runs, on
-    /// another shard: a call of an app may run again across them. One across
-    /// shards tried to change more of the graph than edges and whether a
-    /// vertex is there: to add a vertex, or to change what one has. It wrote
+    /// another shard, or asked for something whose answer another shard is
+    /// to handle: a call of an app may run again across them. It wrote
     /// nothing.
-    #[error("the call reached for a part of the graph it may not from where it runs")]
+    #[error("the call reached for what lies on another shard than it runs on")]
     Ungraphed,
     /// What a transaction across shards read of the graph is not what the
     /// shard finds there now: its part locked nothing. Running it again
@@ -482,6 +509,18 @@ pub enum Abort {
     /// ran nothing, and the message ran once or never.
     #[error("the shard no longer remembers whether it took the message")]
     Unrecalled,
+    /// A part of a transaction across shards takes a message that a call
+    /// took before it: it locked nothing. Making the call on the shard
+    /// again answers with what that one replied.
+    #[error("the shard took the message before")]
+    Delivered,
+    /// The transaction across shards is decided in this namespace, of
+    /// which the shard believes no proof, so it could never tell how the
+    /// transaction ended: it locked nothing. Running it again fails the
+    /// same way until the shard's committee believes a shard of the
+    /// namespace.
+    #[error("the shard believes no proof from {0}, where the transaction would be decided")]
+    Unheard(NamespaceId),
     /// A transaction across shards commits at a moment too far past the
     /// shard's clock to move it there: the shard keeps the part prepared.
     /// Deciding it again once the clock is closer may succeed.
@@ -502,6 +541,10 @@ pub enum Abort {
     /// shards hold now.
     #[error(transparent)]
     Unhanded(#[from] Unhanded),
+    /// A Byzantine fault tolerant shard's rules let the sender's command
+    /// change nothing.
+    #[error(transparent)]
+    Barred(#[from] Barred),
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -622,6 +665,15 @@ impl Abort {
             Self::Full => out.push(FULL),
             Self::Exhausted => out.push(EXHAUSTED),
             Self::Unrecalled => out.push(UNRECALLED),
+            Self::Delivered => out.push(DELIVERED),
+            Self::Barred(why) => {
+                out.push(BARRED);
+                why.encode(out);
+            }
+            Self::Unheard(namespace) => {
+                out.push(UNHEARD);
+                out.extend_from_slice(&namespace.get().to_le_bytes());
+            }
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
                 put_bytes(out, key)?;
@@ -686,6 +738,9 @@ impl Abort {
             FULL => Self::Full,
             EXHAUSTED => Self::Exhausted,
             UNRECALLED => Self::Unrecalled,
+            DELIVERED => Self::Delivered,
+            BARRED => Self::Barred(Barred::decode(reader)?),
+            UNHEARD => Self::Unheard(NamespaceId::new(reader.read()?)),
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -886,6 +941,56 @@ impl Interpreted {
     }
 }
 
+/// Why a Byzantine fault tolerant shard let a sender's command change
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Barred {
+    /// The sender may not write there, or not so. Sending it again fails
+    /// the same way while the shard's terms and rules stay as they are.
+    #[error("the shard does not let the sender do this")]
+    Unallowed,
+    /// Its namespace used its share of the shard for the second, and what
+    /// is left for all is used too. Sending it again a second later may
+    /// succeed.
+    #[error("the namespace used its share of the shard for this second")]
+    Spent,
+    /// Its namespace holds as much as the shard lets it, which is less where
+    /// the shard is about to be full. Sending it again fails the same way until
+    /// the namespace removes some of that, which it still may, or the shard has
+    /// more room.
+    #[error("the namespace holds as much as the shard lets it")]
+    Full,
+    /// Too little is left of what was paid for its namespace: it only
+    /// reads and removes until more is paid. Sending it again then may
+    /// succeed.
+    #[error("too little is left of what was paid for the namespace")]
+    Unpaid,
+}
+
+impl Barred {
+    /// Appends 1, 2, 3 or 4, in the order above.
+    fn encode(self, out: &mut Vec<u8>) {
+        out.push(match self {
+            Self::Unallowed => 1,
+            Self::Spent => 2,
+            Self::Full => 3,
+            Self::Unpaid => 4,
+        });
+    }
+
+    /// Reads one written by [`Barred::encode`].
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            1 => Ok(Self::Unallowed),
+            2 => Ok(Self::Spent),
+            3 => Ok(Self::Full),
+            4 => Ok(Self::Unpaid),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
 /// Why a shard did not take a step of a handover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -934,7 +1039,7 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use proptest::prelude::*;
 
-    use super::{Abort, Answer, Failure, Interpreted, Outcome, Stale, Unhanded};
+    use super::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, Unhanded};
     use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::lifetime::Lifetime;
     use crate::span::NamespaceId;
@@ -945,7 +1050,7 @@ mod tests {
         let key = proptest::collection::vec(any::<u8>(), 0..8);
         let version = any::<u64>().prop_map(Version::new);
         let txn = any::<u128>().prop_map(TxnId::new);
-        let deadline = any::<u64>().prop_map(Deadline::new);
+        let deadline = any::<u64>().prop_map(Deadline::from_millis);
         let primary = (any::<u32>(), key.clone())
             .prop_map(|(namespace, key)| Primary::new(NamespaceId::new(namespace), key));
         prop_oneof![
@@ -1016,12 +1121,18 @@ mod tests {
             Just(Abort::Exhausted),
             Just(Abort::Crowded),
             Just(Abort::Unrecalled),
+            Just(Abort::Delivered),
+            Just(Abort::Barred(Barred::Unallowed)),
+            Just(Abort::Barred(Barred::Spent)),
+            Just(Abort::Barred(Barred::Full)),
+            Just(Abort::Barred(Barred::Unpaid)),
+            any::<u32>().prop_map(|id| Abort::Unheard(NamespaceId::new(id))),
         ]
     }
 
     fn stamp() -> impl Strategy<Value = Stamp> {
         (any::<u64>(), any::<u64>())
-            .prop_map(|(version, at)| Stamp::new(Version::new(version), Deadline::new(at)))
+            .prop_map(|(version, at)| Stamp::new(Version::new(version), Deadline::from_millis(at)))
     }
 
     fn outcome() -> impl Strategy<Value = Outcome> {
@@ -1042,7 +1153,7 @@ mod tests {
                 proptest::collection::vec(any::<u8>(), 0..8)
             )
                 .prop_map(|(at, ended, reply)| Outcome::Called {
-                    at: Version::new(at),
+                    at: Stamp::new(Version::new(at), Deadline::ZERO),
                     reply: if ended {
                         Interpreted::Replied(reply)
                     } else {
@@ -1070,9 +1181,11 @@ mod tests {
             )
                 .prop_map(|(lifetime, now)| Answer::Lifetime {
                     lifetime: lifetime.map(|deadline| {
-                        deadline.map_or(Lifetime::Lasting, |at| Lifetime::Until(Deadline::new(at)))
+                        deadline.map_or(Lifetime::Lasting, |at| {
+                            Lifetime::Until(Deadline::from_millis(at))
+                        })
                     }),
-                    now: Deadline::new(now),
+                    now: Deadline::from_millis(now),
                 }),
             proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..8), 0..4)
                 .prop_map(Answer::Values),
@@ -1132,14 +1245,14 @@ mod tests {
         ] {
             out.clear();
             Outcome::Called {
-                at: Version::new(1),
+                at: Stamp::new(Version::new(1), Deadline::ZERO),
                 reply,
             }
             .encode(&mut out)
             .unwrap();
-            assert_eq!(out.get(9), Some(&tag), "{tag}");
+            assert_eq!(out.get(17), Some(&tag), "{tag}");
         }
-        if let Some(tag) = out.get_mut(9) {
+        if let Some(tag) = out.get_mut(17) {
             *tag = 3;
         }
         assert_eq!(
@@ -1165,6 +1278,17 @@ mod tests {
             let mut reader = Reader::new(&out);
             prop_assert_eq!(Outcome::decode(&mut reader), Ok(outcome));
             prop_assert_eq!(reader.finish(), Ok(()));
+        }
+
+        #[test]
+        fn an_outcome_names_no_version_there_is_not(outcome in outcome(), newest in any::<u64>()) {
+            let newest = Version::new(newest);
+            let named = outcome.clone().into_result();
+            let within = outcome.clone().within(newest);
+            prop_assert_eq!(within.clone().into_result(), named.clone().map(|at| at.min(newest)));
+            // Nothing else of it changes.
+            let stays = named.is_ok_and(|at| at > newest) || within == outcome;
+            prop_assert!(stays, "{:?}", within);
         }
 
         #[test]

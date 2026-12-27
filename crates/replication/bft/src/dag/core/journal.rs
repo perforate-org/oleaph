@@ -24,15 +24,22 @@
 //!
 //! # Record format
 //!
-//! Each record is a `oleaph_codec` frame, magic `ODJL`, version 1:
+//! Each record is a `oleaph_codec` frame, magic `ODJL`, version 1. It
+//! holds a tag, and what the tag says as one LZ4 block after its length,
+//! `u32`. The commands of a block name the same keys again and again, and
+//! many of its batches carry the same client's key: it takes about two
+//! thirds of the bytes a message takes. Each record is packed alone, for
+//! [`Journal::block`] reads one without those before it.
 //!
 //! ```text
 //! 1 block:  a block as messages encode it
-//! 2 parcel: its bytes
+//! 2 parcel: its bytes as its author packed them
 //! 3 base:   the position of the first record that goes with it, `u64`,
 //!           and the base as it encodes itself
 //! 4 epoch:  as a base, with the epoch the member sits in, as
 //!           [`Handover`] encodes itself, before the base
+//! 5 closing: the end of that epoch, as [`Closing`] encodes itself: the
+//!           member makes no block of it from there on
 //! ```
 //!
 //! A parcel comes before the block that names it. Of what comes before
@@ -44,10 +51,11 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use oleaph_codec::{DecodeError, Format};
+use lz4_flex::block::{compress_prepend_size, decompress_size_prepended};
+use oleaph_codec::{DecodeError, Format, Reader};
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
-use super::{Config, Core, Handover, Step};
+use super::{Closing, Config, Core, Handover, Step};
 use crate::dag::ledger::Base;
 use crate::dag::{Block, BlockId, Parcel, Round};
 
@@ -57,6 +65,7 @@ const BLOCK: u8 = 1;
 const PARCEL: u8 = 2;
 const BASE: u8 = 3;
 const EPOCH: u8 = 4;
+const CLOSING: u8 = 5;
 
 /// Things read back, in the order they were written, each with the
 /// position of its record.
@@ -96,19 +105,17 @@ impl<T> Written<T> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Kept {
     handover: Option<Handover>,
+    closing: Option<Closing>,
     base: Option<Base>,
     blocks: Written<Block>,
     parcels: Written<Parcel>,
 }
 
 impl Kept {
-    /// The member of `config`, started again with what it kept.
+    /// The member of `config`, which is of the epoch it sits in
+    /// ([`Kept::handover`]), started again with what it kept.
     #[must_use]
     pub fn recover(self, config: Config) -> Core {
-        let config = match &self.handover {
-            Some(handover) => handover.seat(config),
-            None => config,
-        };
         match self.base {
             Some(base) => Core::resume(config, base, self.blocks.held, self.parcels.held),
             None => Core::recover(config, self.blocks.held, self.parcels.held),
@@ -122,10 +129,28 @@ impl Kept {
         self.handover.as_ref()
     }
 
+    /// How the epoch the member sits in ended, if it closed that and
+    /// went on to no other.
+    #[must_use]
+    pub const fn closing(&self) -> Option<&Closing> {
+        self.closing.as_ref()
+    }
+
     /// Where the member starts again, if not where the committee did.
     #[must_use]
     pub const fn base(&self) -> Option<&Base> {
         self.base.as_ref()
+    }
+
+    /// The same, of a member that starts again at `base`, where it has the
+    /// state its shard kept, if that is after where it would: it stopped
+    /// before it wrote that down.
+    #[must_use]
+    pub fn reaching(mut self, base: Base) -> Self {
+        let own = self.base.take();
+        let own = own.filter(|own| own.height() >= base.height());
+        self.base = Some(own.unwrap_or(base));
+        self
     }
 
     /// The blocks, in the order the member took them in.
@@ -136,12 +161,12 @@ impl Kept {
 
     /// Notes the record `bytes`, at `at`.
     fn note(&mut self, at: Lsn, bytes: &[u8]) -> Result<(), DecodeError> {
-        let mut reader = FORMAT.read(bytes)?;
-        match reader.read::<u8>()? {
+        let (tag, held) = unpack(bytes)?;
+        let mut reader = Reader::new(&held);
+        match tag {
             BLOCK => self.blocks.push(at, Block::decode(&mut reader)?),
             PARCEL => {
-                let parcel = Parcel::new(reader.rest().to_vec());
-                let parcel = parcel.map_err(|_| DecodeError::Invalid)?;
+                let parcel = Parcel::unpack(reader.rest().to_vec())?;
                 self.parcels.push(at, parcel);
             }
             tag @ (BASE | EPOCH) => {
@@ -154,10 +179,12 @@ impl Kept {
                 };
                 let base = Some(Base::decode(&mut reader)?);
                 self.handover = handover;
+                self.closing = None;
                 self.base = base;
                 self.blocks.since(from);
                 self.parcels.since(from);
             }
+            CLOSING => self.closing = Some(Closing::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         }
         reader.finish()
@@ -278,7 +305,7 @@ impl Journal {
             let from = next;
             let named = block.header().payload().apart();
             if let Some(parcel) = named.and_then(|named| core.parcel(named)) {
-                records.push(record(PARCEL, |out| out.write_all(parcel.as_bytes()))?);
+                records.push(record(PARCEL, |out| out.write_all(parcel.packed()))?);
                 next = next.next();
             }
             records.push(record(BLOCK, |out| block.encode(out))?);
@@ -305,6 +332,18 @@ impl Journal {
     /// As [`Journal::keep`].
     pub fn rebase(&mut self, core: &Core, base: &Base) -> oleaph_wal::Result<()> {
         self.turn(core, base)
+    }
+
+    /// Writes down that the member closed its epoch, and syncs: call it
+    /// before anyone is shown `closing`, for the member makes no block of
+    /// that epoch after it, also once it starts again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Wal::append_batch`].
+    pub fn close(&mut self, closing: &Closing) -> oleaph_wal::Result<()> {
+        let closing = record(CLOSING, |out| closing.encode(out))?;
+        self.wal.append_batch(vec![closing]).map(drop)
     }
 
     /// Writes down that `core`'s member sits in the epoch of
@@ -361,22 +400,32 @@ impl Journal {
 
 /// The block that the record `bytes` holds.
 fn block(bytes: &[u8]) -> Result<Block, DecodeError> {
-    let mut reader = FORMAT.read(bytes)?;
-    match reader.read::<u8>()? {
-        BLOCK => {}
-        other => return Err(DecodeError::Tag(other)),
+    let (tag, held) = unpack(bytes)?;
+    if tag != BLOCK {
+        return Err(DecodeError::Tag(tag));
     }
+    let mut reader = Reader::new(&held);
     let block = Block::decode(&mut reader)?;
     reader.finish()?;
     Ok(block)
 }
 
-/// The record of `tag` with what `body` writes.
+/// The record of `tag` with what `body` writes, packed.
 fn record(tag: u8, body: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<Vec<u8>> {
+    let mut held = Vec::new();
+    body(&mut held)?;
     FORMAT.write(Vec::new(), |out| {
         out.write_all(&[tag])?;
-        body(out)
+        out.write_all(&compress_prepend_size(&held))
     })
+}
+
+/// The tag of the record `bytes`, and what was packed under it.
+fn unpack(bytes: &[u8]) -> Result<(u8, Vec<u8>), DecodeError> {
+    let mut reader = FORMAT.read(bytes)?;
+    let tag = reader.read()?;
+    let held = decompress_size_prepended(reader.rest()).map_err(|_| DecodeError::Invalid)?;
+    Ok((tag, held))
 }
 
 #[cfg(test)]

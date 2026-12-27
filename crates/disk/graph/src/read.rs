@@ -1,27 +1,28 @@
-//! What is read of a vertex and its edges, as it travels.
+//! What is read of a graph, as it travels: something of a vertex and its
+//! edges, or which vertices there are, a page at a time.
 //!
 //! ```text
-//! neighbors = vertex u64 | label u16 | direction (1 out | 2 in | 3 undirected)
+//! neighbors = vertex u64 | step
 //! read = 1 neighbors                 the vertices at the other ends
 //!      | 2 neighbors                 those, with what each edge carries
 //!      | 3 neighbors                 how many edges there are
 //!      | 4 from u64 | label u16 | to u64   what each edge between carries
 //!      | 5 vertex u64 | property u16 | 6 vertex u64   its value; its labels
 //!      | 7 vertex u64 | most u32   its edges of every label
+//!      | 8 vgp u16                 what room a partition has
+//!      | 9 vertex u64              its value of each property it has one of
+//! roster = labeled u8 (0 any | 1 label u16) | from u64 | through u16 | most u32
 //! ```
+//!
+//! `step` is as [`Step::encode`] writes it.
 
-use lara_graph::{Direction, EdgeLabel};
+use std::ops::RangeInclusive;
+
+use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
 
-pub mod found;
-pub(crate) mod gathered;
-
-use crate::id::{Ends, GlobalVertexId, Vgp};
+use crate::id::{Ends, GlobalVertexId, Step, Vgp};
 use crate::value::AnyProperty;
-
-const OUTGOING: u8 = 1;
-const INCOMING: u8 = 2;
-const UNDIRECTED: u8 = 3;
 
 const NEIGHBORS: u8 = 1;
 const EDGES: u8 = 2;
@@ -30,8 +31,14 @@ const BETWEEN: u8 = 4;
 const PROPERTY: u8 = 5;
 const LABELS: u8 = 6;
 const INCIDENT: u8 = 7;
+const ROOM: u8 = 8;
+const PROPERTIES: u8 = 9;
 
-/// A read of one vertex, which one partition answers, whatever it asks for.
+const ANY: u8 = 0;
+const LABELED: u8 = 1;
+
+/// A read of one vertex, or of a partition, which one partition answers,
+/// whatever it asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GraphRead {
@@ -45,27 +52,84 @@ pub enum GraphRead {
     Between(Ends),
     /// What it has under a property: [`PropertyOf`](crate::PropertyOf).
     Property(GlobalVertexId, AnyProperty),
+    /// What it has under each property:
+    /// [`PropertiesOf`](crate::PropertiesOf).
+    Properties(GlobalVertexId),
     /// Its labels: [`NodeLabels`](crate::NodeLabels).
     Labels(GlobalVertexId),
     /// Its edges of every label, no more than so many:
     /// [`Incident`](crate::Incident).
     Incident(GlobalVertexId, u32),
+    /// The number the next vertex of a partition gets, and how large the
+    /// partition is: where a call that runs away from it may add one.
+    Room(Vgp),
 }
 
 impl GraphRead {
-    /// The vertex it reads.
-    pub(crate) const fn vertex(&self) -> GlobalVertexId {
+    /// The vertex it reads, if it reads one.
+    #[must_use]
+    pub const fn vertex(&self) -> Option<GlobalVertexId> {
         match self {
-            Self::Neighbors(of) | Self::Edges(of) | Self::Degree(of) => of.vertex,
-            Self::Between(ends) => ends.from(),
-            Self::Property(vertex, _) | Self::Labels(vertex) | Self::Incident(vertex, _) => *vertex,
+            Self::Neighbors(of) | Self::Edges(of) | Self::Degree(of) => Some(of.vertex),
+            Self::Between(ends) => Some(ends.from()),
+            Self::Property(vertex, _)
+            | Self::Properties(vertex)
+            | Self::Labels(vertex)
+            | Self::Incident(vertex, _) => Some(*vertex),
+            Self::Room(_) => None,
         }
     }
 
-    /// The partition that holds the vertex: where the read goes.
+    /// The read of how many edges it finds, if it finds all of a kind that a
+    /// vertex has.
+    #[must_use]
+    pub const fn degree(&self) -> Option<Self> {
+        match self {
+            Self::Neighbors(of) | Self::Edges(of) => Some(Self::Degree(*of)),
+            Self::Degree(_)
+            | Self::Between(_)
+            | Self::Property(..)
+            | Self::Properties(_)
+            | Self::Labels(_)
+            | Self::Incident(..)
+            | Self::Room(_) => None,
+        }
+    }
+
+    /// The partition, or the one that holds the vertex: where the read goes.
     #[must_use]
     pub const fn vgp(&self) -> Vgp {
-        self.vertex().vgp()
+        match self {
+            Self::Neighbors(of) | Self::Edges(of) | Self::Degree(of) => of.vertex.vgp(),
+            Self::Between(ends) => ends.from().vgp(),
+            Self::Property(vertex, _)
+            | Self::Properties(vertex)
+            | Self::Labels(vertex)
+            | Self::Incident(vertex, _) => vertex.vgp(),
+            Self::Room(vgp) => *vgp,
+        }
+    }
+
+    /// Whether it reads what a vertex has of its own, whatever its edges are.
+    pub(crate) const fn is_of_its_own(&self) -> bool {
+        matches!(
+            self,
+            Self::Property(..) | Self::Properties(_) | Self::Labels(_)
+        )
+    }
+
+    /// Whether it and `next` read the neighbors of vertices of one partition
+    /// along one step, or both the edges, or both all their properties, which
+    /// are found faster together.
+    pub(crate) fn goes_with(&self, next: &Self) -> bool {
+        match (self, next) {
+            (Self::Neighbors(one), Self::Neighbors(other))
+            | (Self::Edges(one), Self::Edges(other)) => {
+                one.vertex.vgp() == other.vertex.vgp() && one.step == other.step
+            }
+            (Self::Properties(one), Self::Properties(other)) => one.vgp() == other.vgp(),
+            _ => false,
+        }
     }
 
     /// The bytes it travels as, which name it among others.
@@ -90,6 +154,10 @@ impl GraphRead {
                 out.extend_from_slice(&vertex.to_bits().to_le_bytes());
                 out.extend_from_slice(&property.id().to_le_bytes());
             }
+            Self::Properties(vertex) => {
+                out.push(PROPERTIES);
+                out.extend_from_slice(&vertex.to_bits().to_le_bytes());
+            }
             Self::Labels(vertex) => {
                 out.push(LABELS);
                 out.extend_from_slice(&vertex.to_bits().to_le_bytes());
@@ -98,6 +166,10 @@ impl GraphRead {
                 out.push(INCIDENT);
                 out.extend_from_slice(&vertex.to_bits().to_le_bytes());
                 out.extend_from_slice(&most.to_le_bytes());
+            }
+            Self::Room(vgp) => {
+                out.push(ROOM);
+                out.extend_from_slice(&vgp.get().to_le_bytes());
             }
         }
     }
@@ -119,11 +191,13 @@ impl GraphRead {
                 let vertex = GlobalVertexId::decode(reader)?;
                 Self::Property(vertex, AnyProperty::new(reader.read::<u16>()?))
             }
+            PROPERTIES => Self::Properties(GlobalVertexId::decode(reader)?),
             LABELS => Self::Labels(GlobalVertexId::decode(reader)?),
             INCIDENT => {
                 let vertex = GlobalVertexId::decode(reader)?;
                 Self::Incident(vertex, reader.read::<u32>()?)
             }
+            ROOM => Self::Room(Vgp::new(reader.read::<u16>()?)),
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -134,8 +208,7 @@ impl GraphRead {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Neighbors {
     vertex: GlobalVertexId,
-    label: EdgeLabel,
-    direction: Direction,
+    step: Step,
 }
 
 impl Neighbors {
@@ -143,57 +216,225 @@ impl Neighbors {
     /// `direction`.
     #[must_use]
     pub const fn new(vertex: GlobalVertexId, label: EdgeLabel, direction: Direction) -> Self {
-        Self {
-            vertex,
-            label,
-            direction,
-        }
+        Self::along(vertex, Step::new(label, direction))
+    }
+
+    /// The vertices that `step` leads to from `vertex`.
+    #[must_use]
+    pub const fn along(vertex: GlobalVertexId, step: Step) -> Self {
+        Self { vertex, step }
     }
 
     /// The vertex whose neighbors it reads.
-    pub(crate) const fn vertex(&self) -> GlobalVertexId {
+    #[must_use]
+    pub const fn vertex(&self) -> GlobalVertexId {
         self.vertex
     }
 
     /// The label of the edges it follows.
-    pub(crate) const fn label(&self) -> EdgeLabel {
-        self.label
+    #[must_use]
+    pub const fn label(&self) -> EdgeLabel {
+        self.step.label()
     }
 
     /// The direction it follows them in.
-    pub(crate) const fn direction(&self) -> Direction {
-        self.direction
+    #[must_use]
+    pub const fn direction(&self) -> Direction {
+        self.step.direction()
     }
 
     /// Appends `tag`, then these as the module docs write them.
     fn encode(&self, tag: u8, out: &mut Vec<u8>) {
         out.push(tag);
         out.extend_from_slice(&self.vertex.to_bits().to_le_bytes());
-        out.extend_from_slice(&self.label.id().to_le_bytes());
-        out.push(match self.direction {
-            Direction::Outgoing => OUTGOING,
-            Direction::Incoming => INCOMING,
-            Direction::Undirected => UNDIRECTED,
-        });
+        self.step.encode(out);
     }
 
     /// Takes them off the front of `reader`.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let vertex = GlobalVertexId::decode(reader)?;
-        let label = EdgeLabel::new(reader.read::<u16>()?);
-        let direction = match reader.read::<u8>()? {
-            OUTGOING => Direction::Outgoing,
-            INCOMING => Direction::Incoming,
-            UNDIRECTED => Direction::Undirected,
+        let step = Step::decode(reader)?;
+        Ok(Self { vertex, step })
+    }
+}
+
+/// The vertices of the partitions from one to another, or those of them
+/// that carry a label, ascending, no more than so many.
+///
+/// Unlike a [`GraphRead`](crate::GraphRead) it names no vertex, so one
+/// shard answers it for as many partitions in a row as it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Roster {
+    label: Option<NodeLabel>,
+    from: GlobalVertexId,
+    through: Vgp,
+    most: u32,
+}
+
+impl Roster {
+    /// The most vertices one finds.
+    pub const MOST: u32 = 1 << 14;
+
+    /// The vertices of `partitions` that carry `label`, or all of them with
+    /// none: the first `most`, or [`Self::MOST`] when that is fewer.
+    #[must_use]
+    pub const fn new(label: Option<NodeLabel>, partitions: RangeInclusive<Vgp>, most: u32) -> Self {
+        Self {
+            label,
+            from: partitions.start().first(),
+            through: *partitions.end(),
+            most: if most < Self::MOST { most } else { Self::MOST },
+        }
+    }
+
+    /// The label the vertices carry, if it asks for one.
+    #[must_use]
+    pub const fn label(&self) -> Option<NodeLabel> {
+        self.label
+    }
+
+    /// The partitions it reads: whoever answers it holds them all.
+    #[must_use]
+    pub const fn partitions(&self) -> RangeInclusive<Vgp> {
+        self.from.vgp()..=self.through
+    }
+
+    /// As much of it as reads `partitions`: `None` when that is nothing.
+    #[must_use]
+    pub fn within(&self, partitions: &RangeInclusive<Vgp>) -> Option<Self> {
+        let cut = Self {
+            from: self.from.max(partitions.start().first()),
+            through: self.through.min(*partitions.end()),
+            ..*self
+        };
+        (cut.from.vgp() <= cut.through).then_some(cut)
+    }
+
+    /// What is left to read once it found `page`: `None` when that was all.
+    #[must_use]
+    pub fn rest(&self, page: &[GlobalVertexId]) -> Option<Self> {
+        let full = u32::try_from(page.len()).is_ok_and(|found| found >= self.most);
+        let from = page.last().filter(|_| full)?.next()?;
+        (from.vgp() <= self.through).then_some(Self { from, ..*self })
+    }
+
+    /// All that it finds and what it leaves for more of its kind, as `page`
+    /// finds each: `None` when that is more than `limit`.
+    ///
+    /// # Errors
+    ///
+    /// Why a page was not found.
+    pub fn whole<E>(
+        self,
+        limit: usize,
+        mut page: impl FnMut(&Self) -> Result<Vec<GlobalVertexId>, E>,
+    ) -> Result<Option<Vec<GlobalVertexId>>, E> {
+        let mut listed = Vec::new();
+        let mut next = Some(self);
+        while let Some(roster) = next {
+            let found = page(&roster)?;
+            next = roster.rest(&found);
+            listed.extend(found);
+            if listed.len() > limit {
+                return Ok(None);
+            }
+        }
+        Ok(Some(listed))
+    }
+
+    /// The label and the vertex it starts with, which tell it from others of
+    /// its kind.
+    pub(crate) fn start(&self) -> (Option<u16>, GlobalVertexId) {
+        (self.label.map(NodeLabel::id), self.from)
+    }
+
+    /// What is left to read once `page`, which starts where it does and may
+    /// end before it, found `listed`: `None` when that was all.
+    pub(crate) fn after(&self, page: &Self, listed: &[GlobalVertexId]) -> Option<Self> {
+        if let Some(rest) = page.rest(listed) {
+            return Some(Self {
+                from: rest.from,
+                ..*self
+            });
+        }
+        let from = Vgp::new(page.through.get().checked_add(1)?).first();
+        (from.vgp() <= self.through).then_some(Self { from, ..*self })
+    }
+
+    /// The vertices it may find.
+    pub(crate) fn vertices(&self) -> RangeInclusive<GlobalVertexId> {
+        self.from..=GlobalVertexId::new(self.through, NodeId::new(u32::MAX))
+    }
+
+    /// Whether it may find `vertex`, of the labels `carries` says.
+    pub(crate) fn may_find(
+        &self,
+        vertex: GlobalVertexId,
+        carries: impl Fn(NodeLabel) -> bool,
+    ) -> bool {
+        self.vertices().contains(&vertex) && self.label.is_none_or(carries)
+    }
+
+    /// Whether it may find a vertex yet to be added to one of `vgps` with
+    /// `labels`.
+    pub(crate) fn may_gain(
+        &self,
+        mut vgps: impl Iterator<Item = Vgp>,
+        labels: &[NodeLabel],
+    ) -> bool {
+        self.label.is_none_or(|label| labels.contains(&label))
+            && vgps.any(|vgp| self.partitions().contains(&vgp))
+    }
+
+    /// How many it finds at most.
+    pub(crate) fn most(&self) -> usize {
+        usize::try_from(self.most).unwrap_or(usize::MAX)
+    }
+
+    /// Appends it as the module docs write it.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        if let Some(label) = self.label {
+            out.push(LABELED);
+            out.extend_from_slice(&label.id().to_le_bytes());
+        } else {
+            out.push(ANY);
+        }
+        out.extend_from_slice(&self.from.to_bits().to_le_bytes());
+        out.extend_from_slice(&self.through.get().to_le_bytes());
+        out.extend_from_slice(&self.most.to_le_bytes());
+    }
+
+    /// Takes one off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Tag`] when it says neither that it asks for a label nor
+    /// that it does not, [`DecodeError::Invalid`] for a vertex with a reserved
+    /// bit set or more than [`Self::MOST`] vertices, and
+    /// [`DecodeError::Truncated`] when the input ends inside it.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let label = match reader.read::<u8>()? {
+            ANY => None,
+            LABELED => Some(NodeLabel::new(reader.read::<u16>()?)),
             other => return Err(DecodeError::Tag(other)),
         };
-        Ok(Self::new(vertex, label, direction))
+        let from = GlobalVertexId::decode(reader)?;
+        let through = Vgp::new(reader.read::<u16>()?);
+        let most = reader.read::<u32>()?;
+        if most > Self::MOST {
+            return Err(DecodeError::Invalid);
+        }
+        Ok(Self {
+            label,
+            from,
+            through,
+            most,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use lara_graph::NodeId;
     use proptest::prelude::*;
 
     use super::*;
@@ -223,8 +464,10 @@ mod tests {
             ends.prop_map(GraphRead::Between),
             (vertices(), any::<u16>())
                 .prop_map(|(vertex, id)| GraphRead::Property(vertex, AnyProperty::new(id))),
+            vertices().prop_map(GraphRead::Properties),
             vertices().prop_map(GraphRead::Labels),
             (vertices(), any::<u32>()).prop_map(|(vertex, most)| GraphRead::Incident(vertex, most)),
+            any::<u16>().prop_map(|vgp| GraphRead::Room(Vgp::new(vgp))),
         ]
     }
 
@@ -245,13 +488,177 @@ mod tests {
     }
 
     #[test]
+    fn a_read_of_all_edges_of_a_kind_has_a_degree() {
+        let of = Neighbors::new(vertex(1, 2), EdgeLabel::new(3), Direction::Outgoing);
+        for whole in [GraphRead::Neighbors(of), GraphRead::Edges(of)] {
+            assert_eq!(whole.degree(), Some(GraphRead::Degree(of)), "{whole:?}");
+        }
+        for other in [GraphRead::Degree(of), GraphRead::Labels(vertex(1, 2))] {
+            assert_eq!(other.degree(), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn reads_of_a_kind_of_one_partition_along_one_step_go_together() {
+        let step =
+            |vertex, label, direction| Neighbors::new(vertex, EdgeLabel::new(label), direction);
+        let of = step(vertex(1, 2), 3, Direction::Outgoing);
+        let near = step(vertex(1, 9), 3, Direction::Outgoing);
+        let kinds = [GraphRead::Neighbors, GraphRead::Edges];
+        for (kind, another) in kinds.into_iter().zip(kinds.into_iter().rev()) {
+            let one = kind(of);
+            assert!(one.goes_with(&kind(near)), "{one:?}");
+            for other in [
+                kind(step(vertex(2, 2), 3, Direction::Outgoing)),
+                kind(step(vertex(1, 2), 4, Direction::Outgoing)),
+                kind(step(vertex(1, 2), 3, Direction::Incoming)),
+                another(near),
+                GraphRead::Labels(vertex(1, 2)),
+            ] {
+                assert!(!one.goes_with(&other), "{other:?}");
+                assert!(!other.goes_with(&one), "{other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn reads_of_all_properties_in_one_partition_go_together() {
+        let one = GraphRead::Properties(vertex(1, 2));
+        assert!(one.goes_with(&GraphRead::Properties(vertex(1, 9))));
+        for other in [
+            GraphRead::Properties(vertex(2, 2)),
+            GraphRead::Labels(vertex(1, 2)),
+        ] {
+            assert!(!one.goes_with(&other), "{other:?}");
+        }
+    }
+
+    #[test]
     fn unknown_tags_are_refused() {
         let decode = |bytes: &[u8]| GraphRead::decode(&mut Reader::new(bytes));
-        assert_eq!(decode(&[9]), Err(DecodeError::Tag(9)), "of a read");
+        assert_eq!(decode(&[10]), Err(DecodeError::Tag(10)), "of a read");
         let mut out = vec![NEIGHBORS];
         out.extend_from_slice(&0_u64.to_le_bytes());
         out.extend_from_slice(&0_u16.to_le_bytes());
         out.push(9);
         assert_eq!(decode(&out), Err(DecodeError::Tag(9)), "of a direction");
+    }
+
+    const LAST: u32 = u32::MAX;
+
+    fn vertex(vgp: u16, node: u32) -> GlobalVertexId {
+        GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node))
+    }
+
+    fn partitions(first: u16, last: u16) -> RangeInclusive<Vgp> {
+        Vgp::new(first)..=Vgp::new(last)
+    }
+
+    proptest! {
+        #[test]
+        fn a_roster_comes_back_as_it_went(
+            label in proptest::option::of(any::<u16>()),
+            (first, last) in any::<(u16, u16)>(),
+            most in any::<u32>(),
+        ) {
+            let roster = Roster::new(label.map(NodeLabel::new), partitions(first, last), most);
+            let mut out = Vec::new();
+            roster.encode(&mut out);
+            let mut reader = Reader::new(&out);
+            prop_assert_eq!(Roster::decode(&mut reader), Ok(roster));
+            prop_assert!(reader.finish().is_ok(), "read whole");
+        }
+
+        #[test]
+        fn any_bytes_are_a_roster_or_none(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
+            let _roster = Roster::decode(&mut Reader::new(&bytes));
+        }
+    }
+
+    #[test]
+    fn what_is_left_begins_past_a_full_page() {
+        let two = Roster::new(None, partitions(3, 4), 2);
+        assert_eq!(two.vertices(), vertex(3, 0)..=vertex(4, LAST));
+        assert_eq!(two.rest(&[vertex(3, 1)]), None, "a page that is not full");
+        let rest = two.rest(&[vertex(3, 1), vertex(3, 7)]).unwrap_or(two);
+        assert_eq!(rest.vertices(), vertex(3, 8)..=vertex(4, LAST));
+        assert_eq!(rest.partitions(), partitions(3, 4));
+        let next = two.rest(&[vertex(3, 1), vertex(3, LAST)]).unwrap_or(two);
+        assert_eq!(next.partitions(), partitions(4, 4), "in the next partition");
+        assert_eq!(two.rest(&[vertex(3, 1), vertex(4, LAST)]), None, "the last");
+        let end = Roster::new(None, partitions(3, u16::MAX), 1);
+        assert_eq!(end.rest(&[vertex(u16::MAX, LAST)]), None, "none past it");
+        assert_eq!(Roster::new(None, partitions(3, 4), 0).rest(&[]), None);
+    }
+
+    #[test]
+    fn a_whole_roster_is_found_a_page_at_a_time() {
+        let all = [(3, 0), (3, 4), (4, 1), (4, 2), (4, 7)].map(|(vgp, node)| vertex(vgp, node));
+        let two = Roster::new(None, partitions(3, 4), 2);
+        let mut pages = 0_usize;
+        let mut whole = |limit| {
+            pages = 0;
+            two.whole(limit, |page| {
+                pages = pages.saturating_add(1);
+                let found = all.iter().filter(|of| page.vertices().contains(of));
+                Ok::<_, ()>(found.take(2).copied().collect())
+            })
+        };
+        assert_eq!(whole(5), Ok(Some(all.to_vec())), "as many as it may");
+        assert_eq!(whole(4), Ok(None), "one more");
+        assert_eq!(whole(1), Ok(None));
+        assert_eq!(pages, 1, "no more is read then");
+        assert_eq!(two.whole(5, |_| Err("no")), Err("no"));
+    }
+
+    #[test]
+    fn what_is_left_past_a_page_begins_where_that_ended() {
+        let two = Roster::new(None, partitions(3, 9), 2);
+        let page = Roster::new(None, partitions(3, 4), 2);
+        let full = two.after(&page, &[vertex(3, 1), vertex(3, 7)]);
+        let past = full.map(|rest| rest.vertices());
+        assert_eq!(past, Some(vertex(3, 8)..=vertex(9, LAST)));
+        let next = two.after(&page, &[vertex(3, 1)]);
+        assert_eq!(next, Some(Roster::new(None, partitions(5, 9), 2)));
+        assert_eq!(two.after(&two, &[vertex(3, 1)]), None, "the last page");
+        let end = Roster::new(None, partitions(3, u16::MAX), 2);
+        assert_eq!(end.after(&end, &[]), None, "none past it");
+    }
+
+    #[test]
+    fn one_is_cut_to_the_partitions_it_shares() {
+        let label = Some(NodeLabel::new(5));
+        let roster = |first, last| Roster::new(label, partitions(first, last), 2);
+        let all = roster(3, 9);
+        assert_eq!(all.within(&partitions(0, 5)), Some(roster(3, 5)));
+        assert_eq!(all.within(&partitions(9, 12)), Some(roster(9, 9)));
+        assert_eq!(all.within(&partitions(10, 12)), None, "past it");
+        assert_eq!(all.within(&partitions(0, 2)), None, "before it");
+        let rest = all.rest(&[vertex(3, 1), vertex(4, 7)]).unwrap_or(all);
+        let cut = rest.within(&partitions(0, 4)).unwrap_or(all);
+        assert_eq!(
+            cut.vertices(),
+            vertex(4, 8)..=vertex(4, LAST),
+            "from where it stood"
+        );
+    }
+
+    #[test]
+    fn one_asks_for_no_more_than_the_most() {
+        let all = Roster::new(None, partitions(0, 1), u32::MAX);
+        assert_eq!(all, Roster::new(None, partitions(0, 1), Roster::MOST));
+        let mut out = Vec::new();
+        all.encode(&mut out);
+        let most = out.len().saturating_sub(4);
+        out.truncate(most);
+        out.extend_from_slice(&Roster::MOST.saturating_add(1).to_le_bytes());
+        assert_eq!(
+            Roster::decode(&mut Reader::new(&out)),
+            Err(DecodeError::Invalid)
+        );
+        assert_eq!(
+            Roster::decode(&mut Reader::new(&[2])),
+            Err(DecodeError::Tag(2))
+        );
     }
 }

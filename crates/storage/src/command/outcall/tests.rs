@@ -55,7 +55,7 @@ fn messages() -> impl Strategy<Value = Recipient> {
             Recipient::App(match stamp {
                 None => message,
                 Some((home, at, index, now)) => {
-                    message.stamped(&home, (Version::new(at), index), Deadline::new(now))
+                    message.stamped(&home, (Version::new(at), index), Deadline::from_millis(now))
                 }
             })
         })
@@ -66,7 +66,7 @@ fn outcalls() -> impl Strategy<Value = Outcall> {
         prop_oneof![
             requests(),
             messages(),
-            any::<u64>().prop_map(|due| Recipient::Later(Deadline::new(due))),
+            any::<u64>().prop_map(|due| Recipient::Later(Deadline::from_millis(due))),
         ],
         "[a-z]{1,8}",
         prop::collection::vec(bytes(), 0..3),
@@ -199,7 +199,7 @@ fn a_message_is_stamped_with_an_id_of_its_own_and_its_moment() {
     assert_eq!(message().delivering(), None, "not yet kept");
     let stamp = |home: &[u8], at: u64, index: u32| {
         message()
-            .stamped(home, (Version::new(at), index), Deadline::new(5))
+            .stamped(home, (Version::new(at), index), Deadline::from_millis(5))
             .delivering()
             .unwrap()
             .0
@@ -210,7 +210,11 @@ fn a_message_is_stamped_with_an_id_of_its_own_and_its_moment() {
         // Stamped at one moment, they differ by their ids alone.
         assert_ne!(other, first);
     }
-    assert_eq!(first.until(), Deadline::new(5 + 3_600_000), "an hour on");
+    assert_eq!(
+        first.until(),
+        Deadline::from_millis(5 + 3_600_000),
+        "an hour on"
+    );
 }
 
 #[test]
@@ -245,20 +249,20 @@ fn a_reply_reaches_its_handler_as_arguments() {
 
 #[test]
 fn a_timer_reaches_its_handler_with_its_context() {
-    let outcall =
-        Outcall::to(Recipient::Later(Deadline::new(9)), b"rang").with_context(b"ctx".to_vec());
-    assert_eq!(outcall.due(), Some(Deadline::new(9)));
-    assert_eq!(outcall.sending(Deadline::new(8)), None, "not yet");
+    let outcall = Outcall::to(Recipient::Later(Deadline::from_millis(9)), b"rang")
+        .with_context(b"ctx".to_vec());
+    assert_eq!(outcall.due(), Some(Deadline::from_millis(9)));
+    assert_eq!(outcall.sending(Deadline::from_millis(8)), None, "not yet");
     assert_eq!(
-        outcall.sending(Deadline::new(9)),
-        Some(Recipient::Later(Deadline::new(9)))
+        outcall.sending(Deadline::from_millis(9)),
+        Some(Recipient::Later(Deadline::from_millis(9)))
     );
     let web = Outcall::to(
         Recipient::Web(Request::new(Method::Get, "https://x", 1)),
         b"h",
     );
     assert!(
-        matches!(web.sending(Deadline::new(0)), Some(Recipient::Web(_))),
+        matches!(web.sending(Deadline::ZERO), Some(Recipient::Web(_))),
         "a request goes whenever"
     );
     let id = OutcallId::new(Version::new(4), 1);

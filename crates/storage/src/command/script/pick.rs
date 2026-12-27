@@ -70,6 +70,9 @@ impl Draw {
 
 /// Runs [`Op::Pick`](super::Op::Pick) at `now`: takes the members at
 /// the places `draw` picks among those the head counts.
+///
+/// A write may leave any count in the head: no more places are drawn than
+/// there are members, or one command would have a shard fill its memory.
 pub(super) fn ran<H: Holding + ?Sized>(
     members: &Members,
     draw: Draw,
@@ -84,7 +87,9 @@ pub(super) fn ran<H: Holding + ?Sized>(
     let Head::Alive(counted, _) = head else {
         return Ok(Ok(Answer::Values(Vec::new())));
     };
-    let found = keys.nths(&members.range(), draw.places(counted, count))?;
+    let range = members.range();
+    let present = counted.min(keys.count(&range)?);
+    let found = keys.nths(&range, draw.places(present, count))?;
     let mut names = Vec::with_capacity(found.len());
     for key in found {
         let Some(name) = key.strip_prefix(members.prefix()) else {

@@ -1,0 +1,492 @@
+//! The statements that declare tables, change them and drop them.
+
+mod column;
+mod conditions;
+mod keys;
+mod references;
+
+use std::collections::BTreeMap;
+
+use leaph_sql::schema::{
+    AlterTable, ColumnChange, Dependents as Needing, Mode, OnDelete, OnExisting, OnMissing, Rule,
+    SchemaChange, Shape, Table as Declared, TableChange as Altered,
+};
+use leaph_sql::{Lowered, SqlError, Verb};
+
+use self::conditions::Requiring;
+use self::keys::Keys;
+use self::references::Referring;
+use super::indexing::{Dependents, IndexChange, Otherwise};
+use super::tables::Named as Schema;
+use crate::catalog::layout::{Layout, Unlaid};
+use crate::catalog::name::Name;
+use crate::catalog::table::alteration::Alteration;
+use crate::catalog::table::condition::Condition;
+use crate::catalog::table::key::Key;
+use crate::catalog::table::reference::Reference;
+use crate::catalog::table::{Column, More, Openness, Orphan, Rows, Storage, Table, Undeclared};
+use crate::catalog::{Catalog, Named};
+use crate::plan::lower::{self, Refused};
+
+/// A statement that parsed, which declares something.
+#[derive(Debug)]
+pub struct Defining(Box<leaph_sql::Parsed>);
+
+/// What a statement declares, by names: what it means is for a catalog to
+/// say that has all of [`Self::names`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Definition(SchemaChange);
+
+/// One of the changes that a statement declares, each of what the ones before
+/// it come to.
+#[derive(Debug, Clone, Copy)]
+pub struct Piece<'a> {
+    whole: &'a SchemaChange,
+    /// Which change of a table it is, if it is one.
+    place: usize,
+}
+
+/// How a statement is carried out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum Pace {
+    /// Step by step, while everyone reads and writes on.
+    Staged,
+    /// All at one moment: in between nobody could make sense of it.
+    AtOnce,
+}
+
+/// What is to become of a table, by the numbers of a catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "a table comes, changes or goes")]
+pub enum TableChange {
+    /// There is to be one.
+    Make(Rows, Table, Otherwise),
+    /// It is to have one more column, and more of it.
+    Widen(Rows, Column, More, Otherwise),
+    /// It is to have a column less.
+    Narrow(Rows, Column, Dependents, Otherwise),
+    /// One of its columns is to be another.
+    Alter(Rows, Box<Alteration>),
+    /// It is to have one more key.
+    Bind(Rows, Key),
+    /// Its rows are to name others by this as well.
+    Refer(Rows, Reference),
+    /// Its rows are to meet this as well.
+    Require(Rows, Condition),
+    /// It is to be without the key, the reference or the condition of this name.
+    Unbind(Rows, Name, Dependents, Otherwise),
+    /// There is to be none any more.
+    Drop(Rows, Dependents, Otherwise),
+    /// It is an index that comes or goes, of a table or not.
+    Index(IndexChange),
+    /// It is of something that is not there.
+    Astray(Undeclared, Otherwise),
+}
+
+/// Why a statement comes to no change.
+enum Unmade {
+    /// It is not done here.
+    Refused(Refused),
+    /// It is of something that is not there.
+    Astray(Undeclared),
+}
+
+impl From<Refused> for Unmade {
+    fn from(refused: Refused) -> Self {
+        Self::Refused(refused)
+    }
+}
+
+impl From<Undeclared> for Unmade {
+    fn from(undeclared: Undeclared) -> Self {
+        Self::Astray(undeclared)
+    }
+}
+
+impl TableChange {
+    /// What becomes of the references that need what is to go.
+    #[must_use]
+    pub const fn dependents(&self) -> Dependents {
+        match self {
+            Self::Narrow(_, _, dependents, _)
+            | Self::Unbind(_, _, dependents, _)
+            | Self::Drop(_, dependents, _) => *dependents,
+            Self::Make(..)
+            | Self::Widen(..)
+            | Self::Alter(..)
+            | Self::Bind(..)
+            | Self::Refer(..)
+            | Self::Require(..)
+            | Self::Index(_)
+            | Self::Astray(..) => Dependents::Hold,
+        }
+    }
+}
+
+impl Defining {
+    /// `sql`, if it declares anything.
+    pub(super) const fn new(sql: Box<leaph_sql::Parsed>) -> Self {
+        Self(sql)
+    }
+
+    /// What kind of statement it is.
+    #[must_use]
+    pub fn verb(&self) -> Verb {
+        self.0.verb()
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "leaph may come to say more than this knows"
+)]
+impl Definition {
+    /// What `defining` declares, where the names there are be those in
+    /// `catalog`.
+    ///
+    /// # Errors
+    ///
+    /// [`SqlError`].
+    pub fn of(defining: &Defining, catalog: &Catalog) -> Result<Self, SqlError> {
+        if let Lowered::Schema(change) = defining.0.lower(&Schema::new(catalog))? {
+            Ok(Self(change))
+        } else {
+            Err(SqlError::SchemaStatement)
+        }
+    }
+
+    /// The names that are to have numbers first.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] for one that is too long.
+    pub fn names(&self) -> Result<Vec<Named>, Refused> {
+        let mut names = Vec::new();
+        match &self.0 {
+            SchemaChange::CreateTable(table) => {
+                let name = name(table.name())?;
+                if let Shape::Edge(edge) = table.shape() {
+                    let pairs = edge.connections().iter();
+                    let ends = pairs.flat_map(|pair| [pair.from(), pair.to()]);
+                    let ends = ends.map(|end| Ok(Named::NodeLabel(self::name(end)?)));
+                    names = ends.collect::<Result<_, Refused>>()?;
+                    names.push(Named::EdgeLabel(name));
+                } else {
+                    names.push(Named::NodeLabel(name));
+                }
+                for column in table.columns() {
+                    names.push(Named::Property(self::name(column.name())?));
+                }
+            }
+            SchemaChange::AlterTable(alter) => {
+                let added = alter.changes().iter().filter_map(|change| match change {
+                    Altered::AddColumn(add) => Some(add.column().name()),
+                    _ => None,
+                });
+                let added = added.map(|added| Ok(Named::Property(name(added)?)));
+                names = added.collect::<Result<_, Refused>>()?;
+            }
+            _ => {}
+        }
+        Ok(names)
+    }
+
+    /// How it is carried out.
+    #[must_use]
+    pub fn pace(&self) -> Pace {
+        let SchemaChange::AlterTable(alter) = &self.0 else {
+            return Pace::Staged;
+        };
+        let retypes = |change: &Altered| {
+            let Altered::AlterColumn(column) = change else {
+                return false;
+            };
+            matches!(column.said(), ColumnChange::Type(_))
+        };
+        match alter.changes() {
+            [change] if !retypes(change) => Pace::Staged,
+            _ => Pace::AtOnce,
+        }
+    }
+
+    /// Its changes, in the order they are made.
+    pub fn pieces(&self) -> impl Iterator<Item = Piece<'_>> {
+        let count = match &self.0 {
+            SchemaChange::AlterTable(alter) => alter.changes().len(),
+            _ => 1,
+        };
+        let whole = &self.0;
+        (0..count).map(move |place| Piece { whole, place })
+    }
+}
+
+impl Piece<'_> {
+    /// The change, by the numbers of `catalog`, which has all names.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`].
+    pub fn change(&self, catalog: &Catalog) -> Result<TableChange, Refused> {
+        match self.made(catalog) {
+            Ok(change) => Ok(change),
+            Err(Unmade::Astray(why)) => Ok(TableChange::Astray(why, Otherwise::Fails)),
+            Err(Unmade::Refused(refused)) => Err(refused),
+        }
+    }
+
+    /// As [`Self::change`].
+    fn made(&self, catalog: &Catalog) -> Result<TableChange, Unmade> {
+        match self.whole {
+            SchemaChange::CreateTable(table) => {
+                let (rows, declared) = declared(table, catalog)?;
+                let otherwise = existing(table.existing());
+                Ok(TableChange::Make(rows, declared, otherwise))
+            }
+            SchemaChange::AlterTable(alter) => {
+                let change = alter.changes().get(self.place);
+                let change = change.ok_or_else(|| refused("a change of nothing"))?;
+                altered((alter, change), catalog)
+            }
+            SchemaChange::DropTable(drop) => {
+                let table = name(drop.table())?;
+                let otherwise = missing(drop.missing());
+                let rows = rows(catalog, &table);
+                Ok(rows.map_or_else(
+                    || TableChange::Astray(Undeclared::Missing(table), otherwise),
+                    |rows| TableChange::Drop(rows, dependents(drop.dependents()), otherwise),
+                ))
+            }
+            SchemaChange::CreateIndex(create) => {
+                let table = name(create.table())?;
+                let of = rows(catalog, &table);
+                let Some((rows, of)) = of.and_then(|rows| Some((rows, catalog.table(rows)?)))
+                else {
+                    let missing = Undeclared::Missing(table);
+                    return Ok(TableChange::Astray(missing, Otherwise::Fails));
+                };
+                let index = keys::index(create, (rows, of.columns()), catalog)?;
+                Ok(TableChange::Index(index?))
+            }
+            SchemaChange::DropIndex(drop) => Ok(TableChange::Index(IndexChange::Drop {
+                name: name(drop.name())?,
+                sharing: None,
+                otherwise: missing(drop.missing()),
+            })),
+            _ => Err(refused("this change of a table").into()),
+        }
+    }
+}
+
+/// What `change`, one that `alter` makes, makes of its table, by the numbers of
+/// `catalog`.
+fn altered(
+    (alter, change): (&AlterTable, &Altered),
+    catalog: &Catalog,
+) -> Result<TableChange, Unmade> {
+    let of = name(alter.table())?;
+    let held = rows(catalog, &of);
+    let Some((rows, table)) = held.and_then(|rows| Some((rows, catalog.table(rows)?))) else {
+        return Ok(TableChange::Astray(
+            Undeclared::Missing(of),
+            Otherwise::Fails,
+        ));
+    };
+    match change {
+        Altered::AddColumn(add) => {
+            let column = column::declared(add.column(), catalog)?;
+            // The rows that there are would each get their own.
+            let is_timeless = |preset| lower::preset(preset, catalog, &BTreeMap::new()).is_ok();
+            if !column.preset().is_none_or(is_timeless) {
+                return Err(refused("a new column whose default is the time").into());
+            }
+            is_placed(rows, &column)?;
+            let columns = std::slice::from_ref(&column);
+            let keys = Keys::new(catalog, rows, (columns, table.keys())).all(add.constraints())?;
+            let named = Referring::new(catalog, rows, (columns, &keys), Some(table));
+            let references = named.all(add.constraints())?;
+            let mut more = More {
+                keys,
+                references,
+                conditions: Vec::new(),
+            };
+            let required = Requiring::new(catalog, rows, &more, Some(table));
+            more.conditions = required.all(add.constraints())?;
+            let otherwise = existing(add.existing());
+            Ok(TableChange::Widen(rows, column, more, otherwise))
+        }
+        Altered::DropColumn(drop) => {
+            let name = name(drop.column())?;
+            let otherwise = missing(drop.missing());
+            let property = catalog.property(&name);
+            let column = property.and_then(|property| table.column(property));
+            Ok(column.map_or_else(
+                || TableChange::Astray(Undeclared::NoColumn(name), otherwise),
+                |column| {
+                    let dependents = dependents(drop.dependents());
+                    TableChange::Narrow(rows, column.clone(), dependents, otherwise)
+                },
+            ))
+        }
+        Altered::AddConstraint(constraint) if matches!(constraint.rule(), Rule::References(_)) => {
+            let named = Referring::new(catalog, rows, (table.columns(), &[]), Some(table));
+            let mut references = named.all(std::slice::from_ref(constraint))?;
+            let reference = references.pop();
+            let reference = reference.ok_or_else(|| refused("this constraint"))?;
+            Ok(TableChange::Refer(rows, reference))
+        }
+        Altered::AddConstraint(constraint) if matches!(constraint.rule(), Rule::Check(_)) => {
+            let required = Requiring::new(catalog, rows, &More::default(), Some(table));
+            let mut conditions = required.all(std::slice::from_ref(constraint))?;
+            let condition = conditions.pop();
+            let condition = condition.ok_or_else(|| refused("this constraint"))?;
+            Ok(TableChange::Require(rows, condition))
+        }
+        Altered::AddConstraint(constraint) => {
+            let keys = Keys::new(catalog, rows, (table.columns(), table.keys()));
+            Ok(TableChange::Bind(rows, keys.key(constraint)?))
+        }
+        Altered::DropConstraint(drop) => {
+            let otherwise = missing(drop.missing());
+            let dependents = dependents(drop.dependents());
+            let name = name(drop.name())?;
+            Ok(TableChange::Unbind(rows, name, dependents, otherwise))
+        }
+        Altered::AlterColumn(change) => {
+            let name = name(change.column())?;
+            let property = catalog.property(&name);
+            let Some(was) = property.and_then(|property| table.column(property)) else {
+                return Ok(TableChange::Astray(
+                    Undeclared::NoColumn(name),
+                    Otherwise::Fails,
+                ));
+            };
+            let now = column::altered(was, change.said(), catalog)?;
+            let is_keyed = catalog.is_indexed(rows, now.property());
+            if is_keyed && column::has_documents(now.kind()) {
+                return Err(refused("an index of a column of this type").into());
+            }
+            let alteration = Alteration::new([was.clone(), now]);
+            let alteration = conditions::retyped(alteration, (rows, table), catalog)?;
+            Ok(TableChange::Alter(rows, Box::new(alteration)))
+        }
+        _ => Err(refused("this change of a table").into()),
+    }
+}
+
+fn refused(what: &str) -> Refused {
+    Refused::Unsupported(what.to_owned())
+}
+
+fn name(name: &str) -> Result<Name, Refused> {
+    Name::new(name).map_err(|error| refused(&error.to_string()))
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "leaph may come to say more than this knows"
+)]
+const fn dependents(dependents: Needing) -> Dependents {
+    match dependents {
+        Needing::Drop => Dependents::Go,
+        _ => Dependents::Hold,
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "leaph may come to say more than this knows"
+)]
+const fn missing(missing: OnMissing) -> Otherwise {
+    match missing {
+        OnMissing::Ignore => Otherwise::Holds,
+        _ => Otherwise::Fails,
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "leaph may come to say more than this knows"
+)]
+const fn existing(existing: OnExisting) -> Otherwise {
+    match existing {
+        OnExisting::Keep => Otherwise::Holds,
+        _ => Otherwise::Fails,
+    }
+}
+
+/// The rows of the declared table that `catalog` calls `name`.
+fn rows(catalog: &Catalog, name: &Name) -> Option<Rows> {
+    let nodes = catalog.node_label(name).map(Rows::Nodes);
+    let edges = catalog.edge_label(name).map(Rows::Edges);
+    let mut declared = nodes.into_iter().chain(edges);
+    declared.find(|rows| catalog.table(*rows).is_some())
+}
+
+/// The table that `table` declares, and what its rows are.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "leaph may come to say more than this knows"
+)]
+fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Unmade> {
+    let unnamed = || refused("a table whose name has no number");
+    let label = name(table.name())?;
+    let node = |text| catalog.node_label(&name(text)?).ok_or_else(unnamed);
+    let columns = table
+        .columns()
+        .iter()
+        .map(|written| column::declared(written, catalog));
+    let columns = columns.collect::<Result<Vec<_>, _>>()?;
+    let having = |rows| -> Result<_, Unmade> {
+        let keys = Keys::new(catalog, rows, (&columns, &[]));
+        let keys = keys.all(table.constraints())?;
+        let referring = Referring::new(catalog, rows, (&columns, &keys), None);
+        let mut more = More {
+            references: referring.all(table.constraints())?,
+            keys,
+            conditions: Vec::new(),
+        };
+        let required = Requiring::new(catalog, rows, &more, None);
+        more.conditions = required.all(table.constraints())?;
+        Ok(more)
+    };
+    let openness = match table.mode() {
+        Mode::Strict => Openness::Strict,
+        _ => Openness::Open,
+    };
+    let Shape::Edge(edge) = table.shape() else {
+        let rows = Rows::Nodes(catalog.node_label(&label).ok_or_else(unnamed)?);
+        for column in &columns {
+            is_placed(rows, column)?;
+        }
+        let more = having(rows)?;
+        let declared = Table::new(columns, more.keys).referring(more.references);
+        let declared = declared.requiring(more.conditions);
+        return Ok((rows, declared.opened(openness)));
+    };
+    let pairs = edge.connections().iter();
+    let pairs = pairs.map(|pair| Ok((node(pair.from())?, node(pair.to())?)));
+    let orphan = match edge.on_delete() {
+        OnDelete::Cascade => Orphan::Goes,
+        _ => Orphan::Holds,
+    };
+    let rows = catalog.edge_label(&label).map(Rows::Edges);
+    let rows = rows.ok_or_else(unnamed)?;
+    let more = having(rows)?;
+    let declared = Table::new(columns, more.keys).opened(openness);
+    let declared = declared.requiring(more.conditions);
+    let _layout = declared.layout().map_err(|why| refused(&why.to_string()))?;
+    let pairs = pairs.collect::<Result<_, Refused>>()?;
+    Ok((rows, declared.between(pairs, orphan)))
+}
+
+/// Nothing, if rows such as `rows` can have the values of `column` where it is
+/// to keep them.
+fn is_placed(rows: Rows, column: &Column) -> Result<(), Refused> {
+    let placed = match (column.storage(), rows) {
+        (Storage::Record, _) => Ok(()),
+        (Storage::Inline, Rows::Nodes(_)) => column.lies().map(|_| ()).ok_or(Unlaid::Loose),
+        (Storage::Inline, Rows::Edges(_)) => Layout::of([column.lies()]).map(|_| ()),
+    };
+    placed.map_err(|why| refused(&why.to_string()))
+}

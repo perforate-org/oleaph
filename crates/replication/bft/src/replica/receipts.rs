@@ -37,9 +37,11 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_cow::{Id, Sharing};
 use oleaph_crypto::merkle::{Content, Digest};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{Outcome, PartDigest};
@@ -57,6 +59,10 @@ pub const WINDOW: Duration = Duration::from_secs(90);
 /// minute short of [`WINDOW`], so that a ledger whose clock is a little
 /// behind still takes it.
 pub const LIFETIME: Duration = Duration::from_secs(60);
+
+/// How far the clocks of honest members differ, at most: the time of a
+/// height lies between two of theirs.
+pub const DRIFT: Duration = Duration::from_secs(2);
 
 /// How long past the last expiry in its slot a receipt is kept, so that
 /// a client that asks a little after its ingress expired still learns
@@ -141,6 +147,20 @@ impl Page {
 const fn prefix(id: IngressId) -> [u8; 2] {
     let [first, second, ..] = *id.as_bytes();
     [first, second & 0xf0]
+}
+
+/// What the ids on a page start with, as its receipts are kept by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Prefix([u8; 2]);
+
+impl Id for Prefix {
+    fn key(&self) -> impl AsRef<[u8]> {
+        self.0
+    }
+
+    fn of(key: &[u8]) -> Option<Self> {
+        Some(Self(key.try_into().ok()?))
+    }
 }
 
 /// How many bytes of an id its page does not say.
@@ -366,7 +386,7 @@ impl Leaf {
 #[derive(Debug, Clone, Default)]
 struct Filed {
     /// The pages that hold any, by what the ids on each start with.
-    leaves: BTreeMap<[u8; 2], Leaf>,
+    leaves: Sharing<Prefix, Leaf>,
     /// The receipts in the order they came.
     roll: Roll,
     /// How many it could not keep.
@@ -389,16 +409,17 @@ impl Filed {
     fn file(&mut self, id: IngressId, receipt: &Receipt) -> io::Result<()> {
         let mut encoded = Vec::new();
         receipt.encode(&mut encoded)?;
-        let leaf = self.leaves.entry(prefix(id)).or_default();
-        let put = leaf.put(id, &encoded);
-        put.ok_or_else(|| io::Error::other("a second receipt"))?;
+        let leaf = Prefix(prefix(id));
+        let put = self.leaves.update(&leaf, |leaf| leaf.put(id, &encoded));
+        put.flatten()
+            .ok_or_else(|| io::Error::other("a second receipt"))?;
         self.roll.push(&[id.as_bytes(), &encoded]);
         Ok(())
     }
 
     /// The receipt of the ingress `id`, if it holds one.
     fn get(&self, id: IngressId) -> Option<Receipt> {
-        self.leaves.get(&prefix(id))?.get(id)
+        self.leaves.get(&Prefix(prefix(id)))?.get(id)
     }
 
     /// Its chunks, for a checkpoint.
@@ -439,8 +460,9 @@ impl Eq for Filed {}
 pub(crate) struct Receipts {
     /// The latest time of a decided block.
     now: Time,
-    /// The receipts of each slot kept.
-    slots: BTreeMap<Slot, Filed>,
+    /// The receipts of each slot kept: a copy shares those that do not
+    /// change.
+    slots: BTreeMap<Slot, Arc<Filed>>,
 }
 
 impl Receipts {
@@ -462,8 +484,9 @@ impl Receipts {
             if slot.kept_at(self.now) {
                 break;
             }
-            let leaves = entry.remove().leaves;
-            let pages = leaves.into_keys().map(|prefix| Page { slot, prefix });
+            let filed = entry.remove();
+            let leaves = filed.leaves.iter();
+            let pages = leaves.map(|(Prefix(prefix), _leaf)| Page { slot, prefix });
             pages.for_each(&mut forgot);
         }
     }
@@ -489,18 +512,16 @@ impl Receipts {
     }
 
     fn leaf(&self, page: Page) -> Option<&Leaf> {
-        self.slots.get(&page.slot)?.leaves.get(&page.prefix)
+        let filed = self.slots.get(&page.slot)?;
+        filed.leaves.get(&Prefix(page.prefix))
     }
 
     /// Every page that holds a receipt, in order.
     pub(crate) fn pages(&self) -> impl Iterator<Item = Page> {
         self.slots.iter().flat_map(|(slot, filed)| {
             let slot = *slot;
-            let prefixes = filed.leaves.keys();
-            prefixes.map(move |prefix| Page {
-                slot,
-                prefix: *prefix,
-            })
+            let leaves = filed.leaves.iter();
+            leaves.map(move |(Prefix(prefix), _leaf)| Page { slot, prefix })
         })
     }
 
@@ -526,7 +547,7 @@ impl Receipts {
     /// and applied: on the page it names.
     pub(crate) fn keep(&mut self, id: IngressId, expiry: Time, receipt: &Receipt) -> Page {
         let slot = self.slots.entry(Slot::of(expiry)).or_default();
-        slot.keep(id, receipt);
+        Arc::make_mut(slot).keep(id, receipt);
         Page::of(id, expiry)
     }
 
@@ -550,7 +571,7 @@ impl Receipts {
         put_count(out, self.slots.len())?;
         let mut pieces = Vec::new();
         for (slot, kept) in &mut self.slots {
-            let chunks = kept.cut()?;
+            let chunks = Arc::make_mut(kept).cut()?;
             out.extend_from_slice(&slot.get().to_le_bytes());
             put_count(out, chunks.len())?;
             pieces.extend(chunks);
@@ -575,7 +596,7 @@ impl Receipts {
             for _ in 0..reader.read::<u32>()? {
                 kept.read(chunks.next().ok_or(DecodeError::Truncated)?)?;
             }
-            if receipts.slots.insert(slot, kept).is_some() {
+            if receipts.slots.insert(slot, Arc::new(kept)).is_some() {
                 return Err(DecodeError::Invalid);
             }
         }

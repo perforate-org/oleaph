@@ -137,13 +137,16 @@ impl Queue {
                     .try_recv()
                     .map_err(|_| RecvTimeoutError::Disconnected);
             }
-            std::thread::park_timeout(wait.saturating_sub(since.elapsed()));
+            let left = wait.saturating_sub(since.elapsed());
+            std::thread::park_timeout(left);
             match self.jobs.try_recv() {
                 Ok(job) => return Ok(job),
                 Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
-                // Parking may end for no reason.
-                Err(TryRecvError::Empty) if since.elapsed() < wait => {}
-                Err(TryRecvError::Empty) => return Err(RecvTimeoutError::Timeout),
+                Err(TryRecvError::Empty) if left.is_zero() => {
+                    return Err(RecvTimeoutError::Timeout);
+                }
+                // Parking may end for no reason, or before `wait` is up.
+                Err(TryRecvError::Empty) => {}
             }
         }
     }

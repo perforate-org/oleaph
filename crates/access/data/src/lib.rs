@@ -1,4 +1,4 @@
-//! How typed keys and values lie in OleaphDB.
+//! How typed keys and values lie in Oleaph DB.
 //!
 //! A [`Map`] names the keys under one prefix and the types of their keys
 //! and values. Keys are encoded so that their byte order is their order
@@ -32,7 +32,9 @@ mod node;
 mod record;
 mod value;
 
-pub use beside::Beside;
+pub use beside::{
+    Beside, edge_index_partition, edge_index_prefix, edge_record_key, index_mark_key,
+};
 pub use error::{Malformed, TooLarge};
 pub use key::{Key, KeyPart, KeyReader, Raw};
 pub use map::{Map, Range};

@@ -39,7 +39,7 @@ const ALWAYS: [(&str, [i64; 2]); 2] = [
 ];
 
 /// Hands partition `vgp` from the shard that holds it to the other.
-async fn hand_over(cluster: &Cluster, vgp: u16) {
+pub(crate) async fn hand_over(cluster: &Cluster, vgp: u16) {
     let span = Span::new(slot(vgp), End::Before(slot(vgp + 1))).unwrap();
     let shards = cluster.refresh().await;
     let mut others = shards
@@ -96,7 +96,7 @@ async fn ask(cluster: &Cluster, seed: u64) -> usize {
                     assert_eq!(answer.rows(), [wanted], "seed {seed}: {text}");
                     answered += 1;
                 }
-                Err(Unanswered::Broken(Broken::Client(_))) => {}
+                Err(Unanswered::Broken(Broken::Unread(_))) => {}
                 Err(error) => panic!("seed {seed}: {text}: {error}"),
             }
         }

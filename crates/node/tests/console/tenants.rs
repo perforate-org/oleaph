@@ -1,0 +1,583 @@
+//! Namespaces that share a shard, opened and erased from the console.
+
+use std::path::Path;
+use std::sync::mpsc::{self, TryRecvError};
+use std::thread;
+
+use super::{
+    Console, SLOW_ROUNDS, alone, apart, awaited, client, key_of, once, principal_of, redis, talk,
+};
+
+/// The arguments `args` of a client with the keys in `who`, which is given
+/// `charters`.
+fn joins(who: &Path, charters: &[String], args: &[&str]) -> Vec<String> {
+    let dir = who.to_str().unwrap();
+    let given = charters.iter().flat_map(|charter| ["--charter", charter]);
+    let joins = ["--dir", dir].into_iter().chain(given);
+    joins
+        .chain(args.iter().copied())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What `oleaph namespace` tells whoever has the keys in `who` of `args`.
+fn lodge(who: &Path, charters: &[String], args: &[&str]) -> (bool, String) {
+    let args = joins(who, charters, args);
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    once("namespace", &args)
+}
+
+/// What whoever has the keys in `who` is shown of `ops` on the namespace
+/// `name`.
+fn ask(who: &Path, charters: &[String], (name, ops): (&str, &[&str])) -> (bool, String) {
+    let args = joins(who, charters, &[&["--namespace", name], ops].concat());
+    client(&args.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// Has s`shard`, whose terms were amended `serial` times, believe the
+/// committee of its peer, whose lines are `peer`.
+fn believe(console: &mut Console, dir: &Path, (shard, serial): (u64, u64), peer: &str) {
+    let file = dir.join("amendment");
+    let file = file.to_str().unwrap();
+    let amendment = format!("shard {shard}\nserial {serial}\n{peer}\n");
+    std::fs::write(file, &amendment).unwrap();
+    let endorsement = console.ask(&format!("consent {file}"), 1);
+    std::fs::write(file, format!("{amendment}{endorsement}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("amend {file}"), 1),
+        format!("ok: s{shard} is on terms {}", serial.saturating_add(1)),
+        "believes its peer"
+    );
+}
+
+/// A node with the keys in `dir`, which lets the clients of the transport
+/// keys `clients` in, or takes everyone as a guest when there are none. It
+/// keeps a directory of namespaces, shard 90, of which its own caller and
+/// `agent`, if any, are stewards, and shards 91 and 92, which they share, each
+/// believing the others' committees: each may use 100 units of one in a
+/// second, and none is spare. The charters of the three come with it.
+fn landlord(dir: &Path, clients: &[String], agent: Option<&str>) -> (Console, [String; 3]) {
+    letting(dir, clients, (agent, "100 0"))
+}
+
+/// The same, where each namespace may use, and all of them past that, what
+/// `quota` says, with the lines after it: `OWN` is the node's caller.
+fn letting(
+    dir: &Path,
+    clients: &[String],
+    (agent, quota): (Option<&str>, &str),
+) -> (Console, [String; 3]) {
+    let stewards = std::iter::once("OWN").chain(agent);
+    let stewards: Vec<_> = stewards.map(|who| format!("steward {who}")).collect();
+    chartering(dir, clients, (&stewards.join("\n"), quota))
+}
+
+/// The same, where the directory's charter has the lines `rules`.
+fn chartering(
+    dir: &Path,
+    clients: &[String],
+    (rules, quota): (&str, &str),
+) -> (Console, [String; 3]) {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let listen = socket.local_addr().unwrap().to_string();
+    let charter = |name: &str, shard: u64, lines: &str| {
+        let file = dir.join(name);
+        let member = alone(dir, shard, &listen);
+        std::fs::write(&file, format!("shard {shard}\n{lines}\n{member}")).unwrap();
+        file.to_str().unwrap().to_owned()
+    };
+    let own = principal_of(dir);
+    let directory = charter("directory", 90, &rules.replace("OWN", &own));
+    let shared = format!("shared 90 {}", quota.replace("OWN", &own));
+    let [east, west] =
+        [("east", 91), ("west", 92)].map(|(name, shard)| charter(name, shard, &shared));
+    let mut args = vec!["--id", "1", "--listen", &listen];
+    args.extend(["--bft", &directory, "--bft", &east, "--bft", &west]);
+    args.extend(clients.iter().flat_map(|key| ["--client", key]));
+    if clients.is_empty() {
+        args.extend(["--guests", "100"]);
+    }
+    // Held until now, so that no test beside this one takes the port.
+    drop(socket);
+    let mut console = Console::start(&args, dir);
+    // Each shard's lines: its peer line, and its one voter's.
+    let vouchers = console.ask("vouchers", 6);
+    let lines: Vec<_> = vouchers.lines().collect();
+    let shards: Vec<_> = (90..).zip(lines.chunks(2)).collect();
+    for (shard, _) in &shards {
+        let peers = shards.iter().filter(|(peer, _)| peer != shard);
+        for (serial, (_, peer)) in (0..).zip(peers) {
+            believe(&mut console, dir, (*shard, serial), &peer.join("\n"));
+        }
+    }
+    (console, [directory, east, west])
+}
+
+#[test]
+fn whoever_opens_a_namespace_reads_and_writes_it_alone() {
+    let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let keys = [&ann, &bob].map(|dir| key_of(dir.path()));
+    let (mut console, charters) = landlord(node.path(), &keys, None);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+
+    let lodge = |who: &tempfile::TempDir, verb, name| lodge(who.path(), &charters, &[verb, name]);
+    let ask =
+        |who: &tempfile::TempDir, name: &str, ops: &[&str]| ask(who.path(), &charters, (name, ops));
+    let opened = |name| (true, format!("ok: {name} is open"));
+    assert_eq!(lodge(&ann, "open", "shop"), opened("shop"));
+    assert_eq!(lodge(&bob, "open", "game"), opened("game"));
+    let taken = (false, "oleaph: the name is taken".to_owned());
+    assert_eq!(lodge(&bob, "open", "shop"), taken);
+
+    let starts = |(who, name, ops): (_, _, &[&str]), with: &str| {
+        let (_, shown) = ask(who, name, ops);
+        assert!(shown.starts_with(with), "{name} {ops:?}: {shown}");
+    };
+    let hers = ["put", "a", "apple", "put", "b", "box"];
+    starts((&ann, "shop", &hers), "committed at");
+    starts((&bob, "game", &["put", "a", "axe"]), "committed at");
+    let both = ["get", "a", "get", "b"];
+    starts((&ann, "shop", &both), "a = apple\nb = box\n");
+    starts((&bob, "game", &both), "a = axe\nb = (none)\n");
+
+    // Not his to write to, nor to erase.
+    let stolen = "refused: the shard does not let the sender do this";
+    starts((&bob, "shop", &["put", "a", "stolen"]), stolen);
+    // Nor may she write more than her share, and all that is spare.
+    let long = "x".repeat(110 << 10);
+    let much = "refused: the namespace used its share of the shard for this second";
+    starts((&ann, "shop", &["put", "a", &long]), much);
+    assert_eq!(lodge(&bob, "erase", "shop"), taken);
+    starts((&ann, "shop", &both), "a = apple\nb = box\n");
+
+    let erased = (true, "ok: shop is erased".to_owned());
+    assert_eq!(lodge(&ann, "erase", "shop"), erased);
+    let (found, why) = ask(&ann, "shop", &both);
+    assert!(!found, "gone: {why}");
+    starts((&bob, "game", &both), "a = axe\nb = (none)\n");
+}
+
+#[test]
+fn where_openers_are_named_only_they_open_namespaces() {
+    let [node, ann, cashier] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let keys = [&ann, &cashier].map(|dir| key_of(dir.path()));
+    let [hers, theirs] = [&ann, &cashier].map(|dir| principal_of(dir.path()));
+    let rules = format!("steward OWN\nopener {theirs}");
+    let paid = format!("100 0\nprepaid {theirs} 1 0 1");
+    let (mut console, charters) = chartering(node.path(), &keys, (&rules, &paid));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+
+    let lodge = |who: &tempfile::TempDir, args: &[&str]| lodge(who.path(), &charters, args);
+    let refused = (false, "oleaph: the directory refused".to_owned());
+    assert_eq!(lodge(&ann, &["open", "shop"]), refused);
+    assert_eq!(lodge(&ann, &["open-for", "shop", &hers]), refused);
+    let own = console.ask("tenant 90 open shop", 1);
+    assert!(own.contains("may not open namespaces here"), "{own}");
+
+    let opened = (true, format!("ok: shop is open for {hers}"));
+    assert_eq!(lodge(&cashier, &["open-for", "shop", &hers]), opened);
+    let told = (true, "ok: 500 credits were paid for shop in all".to_owned());
+    assert_eq!(lodge(&cashier, &["pay", "shop", "500"]), told);
+    let put = |who: &tempfile::TempDir| {
+        let (_, shown) = ask(who.path(), &charters, ("shop", &["put", "a", "apple"]));
+        shown
+    };
+    let wrote = put(&ann);
+    assert!(wrote.starts_with("committed at"), "{wrote}");
+    let stolen = put(&cashier);
+    assert!(stolen.starts_with("refused: "), "{stolen}");
+}
+
+#[test]
+fn a_guest_reads_and_writes_what_is_its_own_alone() {
+    let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let (mut console, charters) = landlord(node.path(), &[], None);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let lodge = |who: &tempfile::TempDir, verb, name| lodge(who.path(), &charters, &[verb, name]);
+    let ask =
+        |who: &tempfile::TempDir, name: &str, ops: &[&str]| ask(who.path(), &charters, (name, ops));
+    for (who, name) in [(&ann, "shop"), (&bob, "game")] {
+        let opened = (true, format!("ok: {name} is open"));
+        assert_eq!(lodge(who, "open", name), opened);
+        let held = format!("a = {name}\na = {name}\n");
+        let asked: [(&[&str], &str); 2] = [
+            (&["put", "a", name], "committed at"),
+            (&["get", "a", "get", "a"], &held),
+        ];
+        for (ops, with) in asked {
+            let (_, shown) = ask(who, name, ops);
+            assert!(shown.starts_with(with), "{ops:?}: {shown}");
+        }
+        assert!(lodge(who, "balance", name).0, "{name} is its own");
+    }
+    let unallowed = "oleaph: refused: the shard does not let the sender do this";
+    for ops in [&["get", "a"][..], &["put", "a", "b"]] {
+        let (done, shown) = ask(&bob, "shop", ops);
+        assert!(!done && shown.starts_with(unallowed), "{ops:?}: {shown}");
+    }
+    let taken = (false, "oleaph: the name is taken".to_owned());
+    assert_eq!(lodge(&bob, "balance", "shop"), taken);
+    // What the node's operator does not share is nobody's.
+    let (_, shown) = ask(&bob, "default", &["get", "a"]);
+    assert!(!shown.contains("a = "), "{shown}");
+}
+
+#[test]
+fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
+    let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    // Twenty credits a command, and one for each GiB held for a second: five
+    // hold a namespace of a few bytes, which counts as 2 KiB, for 30 days.
+    // Holding it costs a whole one whenever it is billed in a later second,
+    // so what is paid leaves some for a machine that takes its time.
+    let quota = "100 0\nprepaid OWN 20 1 30";
+    let (mut console, charters) = letting(node.path(), &[key_of(ann.path())], (None, quota));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let lodge = |who: &Path, args: &[&str]| lodge(who, &charters, args);
+    assert!(lodge(ann.path(), &["open", "shop"]).0, "opened");
+    let ask = |ops: &[&str]| ask(ann.path(), &charters, ("shop", ops)).1;
+    let unpaid = "refused: too little is left of what was paid for the namespace";
+    let refused = ask(&["put", "a", "apple"]);
+    assert!(refused.starts_with(unpaid), "{refused}");
+    let broke = "0 credits left of 0 paid, 5 of them kept to hold it and its 0 bytes: \
+                 takes no writes until more is paid";
+    assert_eq!(
+        lodge(ann.path(), &["balance", "shop"]),
+        (true, broke.to_owned())
+    );
+
+    let hers = lodge(ann.path(), &["pay", "shop", "41"]);
+    assert_eq!(
+        hers,
+        (
+            false,
+            "oleaph: the shard's namespaces do not pay this client".to_owned()
+        )
+    );
+    let paid = lodge(node.path(), &["pay", "shop", "40"]);
+    assert_eq!(
+        paid,
+        (true, "ok: 40 credits were paid for shop in all".to_owned())
+    );
+    let written = ask(&["put", "a", "apple"]);
+    assert!(written.starts_with("committed at"), "{written}");
+    let again = ask(&["put", "a", "pear"]);
+    assert!(again.starts_with(unpaid), "{again}");
+    assert_eq!(ask(&["get", "a"]).lines().next(), Some("a = apple"));
+    // What another shard's charter says is not what this one costs.
+    let west = std::fs::read_to_string(&charters[2]).unwrap();
+    let free = west.lines().filter(|line| !line.starts_with("prepaid"));
+    let free: Vec<_> = free.collect();
+    std::fs::write(&charters[2], free.join("\n")).unwrap();
+    let (told, balance) = lodge(ann.path(), &["balance", "shop"]);
+    assert!(told && balance.contains("left of 40 paid"), "{balance}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// A credit lasts a byte for a second, the namespace itself is 2,048 of them,
+/// and nobody is given time to pay.
+#[test]
+fn a_node_erases_a_namespace_that_nobody_pays_for_by_itself() {
+    let node = tempfile::tempdir().unwrap();
+    let quota = "100 0\nprepaid OWN 1 1073741824 0 0";
+    let (mut console, charters) = letting(node.path(), &[], (None, quota));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let lodge = |args: &[&str]| lodge(node.path(), &charters, args);
+    assert!(lodge(&["open", "shop"]).0, "opened");
+    assert!(lodge(&["pay", "shop", "40000"]).0, "paid");
+    let put = ask(node.path(), &charters, ("shop", &["put", "a", "apple"])).1;
+    assert!(put.starts_with("committed at"), "{put}");
+    let left = awaited(&mut console, "errand", ("tenants 90", 1), |shown| {
+        shown == "no namespace"
+    });
+    assert_eq!(left, "no namespace", "erased");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// Nobody reads it again: its member finds it.
+#[test]
+fn a_value_that_expired_costs_its_namespace_nothing_more() {
+    let node = tempfile::tempdir().unwrap();
+    let quota = "100 1000\nprepaid OWN 1 1073741824 30";
+    let (mut console, charters) = letting(node.path(), &[], (None, quota));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let lodge = |args: &[&str]| lodge(node.path(), &charters, args);
+    assert!(lodge(&["open", "shop"]).0, "opened");
+    assert!(lodge(&["pay", "shop", "1000000000000"]).0, "paid");
+    let args = joins(node.path(), &charters, &[]);
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let (mut gateway, addr) = redis(&args, "shop");
+    talk(&addr, "SET lasts v\r\n", "+OK\r\n");
+    let held = || {
+        let (told, balance) = lodge(&["balance", "shop"]);
+        assert!(told, "{balance}");
+        let bytes = balance.split("to hold it and its ").nth(1);
+        bytes
+            .and_then(|bytes| bytes.split(' ').next())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let lasting = held();
+    talk(&addr, "SET ends v\r\n", "+OK\r\n");
+    assert_ne!(held(), lasting, "it counts");
+    talk(&addr, "PEXPIRE ends 1\r\n", ":1\r\n");
+    let gone = console.rounds_until("reap", |_| held() == lasting);
+    assert!(gone, "{}, not {lasting}", held());
+    gateway.kill().unwrap();
+    let _status = gateway.wait().unwrap();
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn the_nodes_carry_what_opens_and_erases_a_namespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let steward = principal_of(dir);
+    let (mut console, _charters) = landlord(dir, &[], None);
+
+    assert_eq!(
+        console.ask("tenant 90 open shop", 1),
+        "error: no shard takes namespaces",
+        "no shard named"
+    );
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert_eq!(console.ask("tenant 90 open shop", 1), "ok", "opens");
+    assert_eq!(
+        console.ask("tenants 90", 1),
+        format!("t1 shop s91 open {steward}"),
+        "opened"
+    );
+    assert_eq!(console.ask("tenant 90 erase 1", 1), "ok", "erases");
+    assert_eq!(
+        console.ask("tenants 90", 1),
+        format!("t1 shop s91 erasing {steward}"),
+        "being erased"
+    );
+    // The shard runs both errands, and the directory hears of it.
+    let left = awaited(&mut console, "errand", ("tenants 90", 1), |shown| {
+        shown == "no namespace"
+    });
+    assert_eq!(left, "no namespace", "erased");
+    assert_eq!(console.ask("tenant 90 open shop", 1), "ok", "opens");
+    assert_eq!(
+        console.ask("tenants 90", 1),
+        format!("t2 shop s91 open {steward}"),
+        "the name is free again"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn nodes_that_share_no_shard_carry_errands_between_theirs() {
+    let [one, two] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let steward = format!("steward {}", principal_of(one.path()));
+    let [mut directory, mut shard] =
+        apart((one.path(), 90, &steward), (two.path(), 91, "shared 90"));
+    let (ours, theirs) = (directory.ask("vouchers", 2), shard.ask("vouchers", 2));
+    believe(&mut directory, one.path(), (90, 0), &theirs);
+    believe(&mut shard, two.path(), (91, 0), &ours);
+    assert_eq!(directory.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert_eq!(directory.ask("tenant 90 open shop", 1), "ok", "opens");
+    assert_eq!(directory.ask("tenant 90 erase 1", 1), "ok", "erases");
+    let left = awaited(&mut directory, "errand", ("tenants 90", 1), |shown| {
+        shown == "no namespace"
+    });
+    assert_eq!(left, "no namespace", "erased");
+    for console in [directory, shard] {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
+}
+
+#[test]
+fn a_steward_moves_a_namespace_and_its_owner_finds_it() {
+    let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let (mut console, charters) = landlord(node.path(), &[key_of(ann.path())], None);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert!(lodge(ann.path(), &charters, &["open", "shop"]).0, "opened");
+    let ask = |ops: &[&str]| ask(ann.path(), &charters, ("shop", ops)).1;
+    let put = ask(&["put", "a", "apple"]);
+    assert!(put.starts_with("committed at"), "{put}");
+
+    let owner = principal_of(ann.path());
+    assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
+    // The next errands are ten seconds away.
+    drop(console.ask("after errand", 1));
+    assert_eq!(console.ask("tenant 90 move 1 92", 1), "ok", "asked");
+    let mut shown = String::new();
+    let is_moved = console.rounds_within("reap", BRINGS, |asked| {
+        shown = asked.ask("tenants 90", 1);
+        shown.contains("s92 open")
+    });
+    assert!(is_moved, "at once: {shown}");
+    assert_eq!(shown, format!("t1 shop s92 open {owner}"), "moved");
+    assert_eq!(ask(&["get", "a"]).lines().next(), Some("a = apple"));
+    let changed = ask(&["put", "a", "pear"]);
+    assert!(changed.starts_with("committed at"), "{changed}");
+    assert_eq!(ask(&["get", "a"]).lines().next(), Some("a = pear"));
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_steward_who_moves_a_namespace_brings_it_there_at_once() {
+    let [node, ann, agent] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let keys = [&ann, &agent].map(|dir| key_of(dir.path()));
+    let steward = principal_of(agent.path());
+    let (mut console, charters) = landlord(node.path(), &keys, Some(&steward));
+    for shard in [91, 92] {
+        let shared = console.ask(&format!("tenant 90 share {shard}"), 1);
+        assert_eq!(shared, "ok", "{shard}");
+    }
+    assert!(lodge(ann.path(), &charters, &["open", "shop"]).0, "opened");
+    let ask = |ops: &[&str]| ask(ann.path(), &charters, ("shop", ops)).1;
+    let put = ask(&["put", "a", "apple"]);
+    assert!(put.starts_with("committed at"), "{put}");
+
+    let home = console.ask("tenants 90", 1);
+    let to = if home.contains("s91") { "92" } else { "91" };
+    let moved = |by: &tempfile::TempDir| lodge(by.path(), &charters, &["move", "shop", to]);
+    let refused = (false, "oleaph: the directory refused".to_owned());
+    assert_eq!(moved(&ann), refused, "no steward");
+    assert_eq!(moved(&agent), (true, format!("ok: shop is on s{to}")));
+    let shown = console.ask("tenants 90", 1);
+    assert!(shown.contains(&format!("shop s{to} open")), "{shown}");
+    let changed = ask(&["put", "b", "pear"]);
+    assert!(changed.starts_with("committed at"), "{changed}");
+    let both = ask(&["get", "a", "get", "b"]);
+    assert!(both.starts_with("a = apple\nb = pear\n"), "{both}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// How many of a node's shortest rounds, of a second, it may take to bring a
+/// namespace to where it goes: less than there is between two rounds of
+/// errands.
+const BRINGS: usize = 8;
+
+/// How many rounds of errands, of ten seconds, a node may take to see that a
+/// shard is busy, which it counts a minute at a time: one that never does fails
+/// the test well before a mutation test's clock runs out.
+const SEES_BUSY: usize = 30;
+
+#[test]
+fn a_node_moves_a_namespace_off_a_busy_shard_by_itself() {
+    let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let (mut console, charters) = letting(node.path(), &[key_of(ann.path())], (None, "0 2"));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let names = ["shop", "game"];
+    for name in names {
+        assert!(lodge(ann.path(), &charters, &["open", name]).0, "{name}");
+    }
+    assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
+
+    // Both write as much as the shard lets them, and more.
+    let busy = |shown: &str| shown.matches("s91 open").count() == names.len();
+    let (stop, stopped) = mpsc::channel::<()>();
+    let (who, told) = (ann.path(), &charters);
+    let write = move || {
+        while stopped.try_recv() == Err(TryRecvError::Empty) {
+            for name in names {
+                let _busy = ask(who, told, (name, &["put", "a", "apple"]));
+            }
+        }
+    };
+    let relieved = |asked: &mut Console| !busy(&asked.ask("tenants 90", names.len()));
+    let is_relieved = thread::scope(|writers| {
+        let _writer = writers.spawn(write);
+        // Dropped once it is, or fails, which stops the writer.
+        let _stop = stop;
+        console.rounds_within("errand", SEES_BUSY, relieved)
+    });
+    assert!(is_relieved, "nobody moves either");
+    let mut moved = String::new();
+    let is_moved = console.rounds_within("reap", BRINGS, |asked| {
+        moved = asked.ask("tenants 90", names.len());
+        moved.contains("s92 open")
+    });
+    assert!(is_moved, "at once: {moved}");
+    assert_eq!(moved.matches("s91 open").count(), 1, "{moved}");
+    for name in names {
+        let shown = ask(ann.path(), &charters, (name, &["get", "a"])).1;
+        assert_eq!(shown.lines().next(), Some("a = apple"), "{name}");
+    }
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// The directory places a namespace where the fewest are, but on no shard that
+/// is nearly full, as its member finds.
+#[test]
+fn a_node_opens_no_namespace_on_a_shard_that_is_nearly_full() {
+    let node = tempfile::tempdir().unwrap();
+    let (mut console, charters) = letting(node.path(), &[], (None, "100 0 32MiB 1KiB"));
+    for shard in [91, 92] {
+        let shared = console.ask(&format!("tenant 90 share {shard}"), 1);
+        assert_eq!(shared, "ok", "{shard}");
+    }
+    let mut opened = 0..;
+    let mut open = || {
+        lodge(
+            node.path(),
+            &charters,
+            &["open", &format!("n{}", opened.next().unwrap())],
+        )
+        .0
+    };
+    assert!(open(), "opened");
+    let apples = "apple".repeat(200);
+    let put = ask(node.path(), &charters, ("n0", &["put", "a", &apples])).1;
+    assert!(put.starts_with("committed at"), "{put}");
+
+    // One more a round: as many on each, until the first is known to be full.
+    let mut shown = String::new();
+    let mut count = 1;
+    let is_avoided = console.rounds_within("errand", SLOW_ROUNDS, |asked| {
+        assert!(open(), "opened");
+        count += 1;
+        shown = asked.ask("tenants 90", count);
+        let [east, west] = ["s91", "s92"].map(|shard| shown.matches(shard).count());
+        west > east + 1
+    });
+    assert!(is_avoided, "{shown}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_node_moves_a_namespace_off_a_shard_that_is_about_to_be_full() {
+    let node = tempfile::tempdir().unwrap();
+    let (mut console, charters) = letting(node.path(), &[], (None, "100 0 32MiB 1KiB"));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let names = [("shop", 400), ("game", 580)];
+    for (name, _) in names {
+        assert!(lodge(node.path(), &charters, &["open", name]).0, "{name}");
+    }
+    assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
+    for (name, bytes) in names {
+        let put = ask(
+            node.path(),
+            &charters,
+            (name, &["put", "a", &"v".repeat(bytes)]),
+        )
+        .1;
+        assert!(put.starts_with("committed at"), "{put}");
+    }
+
+    let mut shown = String::new();
+    let is_moved = console.rounds_within("errand", 2 * SLOW_ROUNDS, |asked| {
+        shown = asked.ask("tenants 90", names.len());
+        shown.contains("shop s92 open")
+    });
+    assert!(is_moved, "the least that makes room: {shown}");
+    assert!(shown.contains("game s91 open"), "{shown}");
+    let held = ask(node.path(), &charters, ("shop", &["get", "a"])).1;
+    assert!(held.starts_with("a = vvv"), "{held}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_node_with_no_shared_shard_and_no_charter_has_no_errands_nor_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];
+    let mut console = Console::start(&args, dir.path());
+    let answer = console.ask("after errand", 1);
+    assert_eq!(answer, "ok: nothing to errand", "no round to wait for");
+    let recorded = console.ask("after record", 1);
+    assert_eq!(recorded, "ok: nothing to record", "it has no charter");
+    assert!(console.quit().is_empty(), "nothing more");
+}

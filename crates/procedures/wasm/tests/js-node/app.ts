@@ -5,17 +5,23 @@
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import express from "express";
 import native from "./native.cjs";
-import { Map, db, keys, procedures, values } from "@oleaph/app";
+import { db, defineMap, procedures, t } from "@oleaph/app";
 import { warm } from "@oleaph/app/node";
 
 /** The count, under the key `count` of the app's space. */
-const counts = Map.named("counts", keys.text, values.i64);
+const counts = defineMap("counts", t.text, t.i64);
+
+/** What a file says while the app is built, whose space no call is there to read. */
+const built = readFileSync("public/hello.txt", "utf8");
 
 const app = express();
 app.use(express.json());
 app.use("/static", express.static("public"));
 app.get("/files", (req, res) => {
   res.type("text").send(readFileSync("public/hello.txt", "utf8"));
+});
+app.get("/built", (req, res) => {
+  res.type("text").send(built);
 });
 app.get("/", (req, res) => {
   res.send("hello from express");

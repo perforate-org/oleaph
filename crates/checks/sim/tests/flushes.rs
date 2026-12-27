@@ -42,7 +42,7 @@ fn entries(entries: &[(&str, &str)]) -> Vec<KeyValue> {
 fn in_a_minute() -> Lifetime {
     let elapsed = SimInstant::now().elapsed_since_start().as_millis();
     let now = u64::try_from(elapsed).expect("millis");
-    Lifetime::Until(Deadline::new(now.saturating_add(60_000)))
+    Lifetime::Until(Deadline::from_millis(now.saturating_add(60_000)))
 }
 
 /// Writes `batch` into the default namespace.

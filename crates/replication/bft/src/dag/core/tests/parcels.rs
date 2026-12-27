@@ -6,7 +6,7 @@ use super::*;
 fn a_parcel_is_let_go_with_the_last_block_that_names_it() {
     let load = parcel(9, 1);
     let mut network = Network::of(CALM, &[], shedding);
-    network.act(0, Event::Consigned(load.clone()));
+    network.act(0, Event::given(load.clone()));
     network.run(5);
     for seat in &network.seats {
         assert_eq!(seat.core.parcel(load.named()), Some(&load), "held");
@@ -23,13 +23,13 @@ fn a_parcel_is_held_while_a_block_that_waits_names_it() {
     let load = parcel(9, 1);
     let mut other = Network::of(CALM, &[], shedding);
     other.run(18);
-    other.act(3, Event::Consigned(load.clone()));
+    other.act(3, Event::given(load.clone()));
     other.run(22);
     let mut theirs = other.seats[3].kept.iter();
     let stray = theirs.find(|block| block.header().payload() == load.payload());
     let stray = stray.unwrap().clone();
     let mut network = Network::of(CALM, &[4], shedding);
-    network.act(0, Event::Consigned(load.clone()));
+    network.act(0, Event::given(load.clone()));
     network.run(5);
     let named = network.seats[0]
         .core

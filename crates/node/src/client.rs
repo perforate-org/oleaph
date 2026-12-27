@@ -1,31 +1,44 @@
 //! The node binary as a client of a cluster.
 //!
-//! It joins with [`join`], then runs a session, one transaction across
+//! It joins as an [`Entry`](oleaph_join::Entry) says, then runs a session, one transaction across
 //! every shard its operations touch, from the command line ([`session`]),
 //! or serves one namespace to Redis clients, answering RESP over TCP
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
+pub mod chunks;
+pub mod copies;
+pub mod daemon;
+mod faces;
+pub(crate) mod gql;
+pub mod keeping;
+mod names;
+mod sql;
+pub mod tending;
+
+pub use sql::Sql;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use lenticel_core::AmbiguousPolicy;
-use lenticel_runner::{DiscordWorker, Hooks, Program, Stopped, keep};
-use oleaph_bft::Posted;
+use futures_util::future::join_all;
+use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
+use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
-    Across, Client, Controller, Coordinator, Direct, Reach, Shards as _, Signer, Transacted,
-    Unresolved,
+    Across, Client, Controller, Coordinator, Direct, Faced, Shards as _, Time as _, Transacted,
 };
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::KeyPurpose;
-use oleaph_http::Channels;
-use oleaph_lenticel::{OleaphLease, OleaphPlot};
+use oleaph_crypto::Principal;
+use oleaph_http::{Channels, Door};
+use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
-use oleaph_meta::{Assurance, NamespaceName};
+use oleaph_meta::{Assurance, NamespaceName, Outside};
 use oleaph_net::{
-    Endpoint, Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Verdict, Vouching, Wall,
+    Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Running, Verdict, Vouching, Wall,
 };
 use oleaph_objects::Keys;
 use oleaph_objects::s3::{Access, Gate, Keyring};
@@ -35,23 +48,17 @@ use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
-    AppName, Body, Digest, Face, Install, Language, Published, Sizes, Unadmitted,
+    Allowance, AppName, Bodies, Body, Deadline, Digest, Face, Install, Language, Published,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::runtime::Handle;
-use tokio::signal::ctrl_c;
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
-use tracing_subscriber::filter::LevelFilter;
 
+use self::faces::{Faces, Named};
+use self::names::Names;
 use crate::NodeError;
-use crate::args::{Gateway, Installing, Joining, Numbered, Op, Session, Working};
-use crate::charter::anchors::Anchors;
-use crate::secret;
-
-/// How long after a worker's last sign of life another may take its place.
-const LEASE: Duration = Duration::from_secs(6);
+use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
+use crate::chores::install::told;
 
 /// Runs `session` as one transaction and says what it read and how it
 /// came out.
@@ -62,11 +69,11 @@ const LEASE: Duration = Duration::from_secs(6);
 /// tells where the shards are, or an operation fails.
 pub async fn session(session: &Session) -> Result<String, NodeError> {
     let joining = session.joining();
-    let (_endpoint, client) = join(joining).await?;
-    let mut txn = Coordinator::new(&client).begin(id(&client, joining.namespace()).await?);
+    let (_endpoint, client) = joining.entry().join().await?;
+    let mut txn = Coordinator::new(&client).begin(resolve(&client, joining.namespace()).await?);
     let mut steps = Vec::new();
     for (namespace, op) in session.ops() {
-        steps.push((id(&client, namespace).await?, op));
+        steps.push((resolve(&client, namespace).await?, op));
     }
     // Leave the registry gives to mix the namespaces the steps name.
     let named: BTreeSet<NamespaceId> = steps.iter().map(|(namespace, _)| *namespace).collect();
@@ -78,9 +85,10 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
         }
     }
     let mut shown = apply(&client, &mut txn, &steps).await?;
-    let outcome = match txn.commit().await {
+    let outcome = match txn.try_commit().await? {
         Transacted::Committed(version) => format!("committed at {version}"),
         Transacted::Aborted => "aborted: try again".to_owned(),
+        Transacted::Barred(why) => format!("refused: {why}"),
         Transacted::Rejected => "rejected".to_owned(),
         Transacted::Unknown | _ => "unknown: it may or may not have taken effect".to_owned(),
     };
@@ -88,59 +96,140 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
     Ok(shown)
 }
 
-/// Joins the cluster as `joining` says: the endpoint the client reaches
-/// it through, which must outlive it, and the client, which knows where
-/// the shards are.
-///
-/// # Errors
-///
-/// When the secret cannot be read or the endpoint cannot start, a
-/// charter cannot be read, or no node tells where the shards are.
-pub async fn join(joining: &Joining) -> Result<(Endpoint, Client<Quic, Wall>), NodeError> {
-    let (secret, _) = secret::load_or_create(joining.dir())?;
-    let first = joining.peers().first().map(|(_, peer)| peer.addr());
-    let endpoint = Endpoint::bind(local(first), &secret, BTreeMap::new())?;
-    let entry = joining.peers().iter().cloned().collect();
-    // Writes to a Byzantine fault tolerant shard are signed with the
-    // caller key, so that no node can change them or write as this
-    // client.
-    let caller = Signer::key(secret.signing_key(KeyPurpose::Caller));
-    let anchors = Anchors::read(joining.dir(), joining.charters())?;
-    let client = Client::new(endpoint.transport(), Wall::default(), entry, origin()?);
-    let client = anchors.give(client.signing(caller));
-    // A client that starts from a charter needs no node to map the shards.
-    if !client.learn().await && anchors.is_empty() {
-        return Err(NodeError::Unreached);
-    }
-    anchors.follow(&client).await?;
-    Ok((endpoint, client))
-}
-
-/// Has a BFT namespace install what `installing` names, as one of its
-/// controllers, and says so.
+/// Has a namespace install what `installing` names, as one of its
+/// controllers, and says so: each shard of a BFT one is told, and the meta
+/// shard of a CFT one records it.
 ///
 /// # Errors
 ///
 /// When it cannot join the cluster, the cluster has no such namespace,
 /// the file of an app cannot be read or holds none, or a shard refuses
-/// it, as one does whose terms name this client no controller.
+/// it, as one does whose terms name this client no controller, or the
+/// meta shard records it not.
 pub async fn install(installing: Installing) -> Result<String, NodeError> {
     let (joining, installation) = installing.into_parts();
     let install = installation.read()?;
     if let Install::App { body, .. } = &install {
-        crate::speak_wasm(joining.dir())?;
-        match oleaph_storage::admit(Language::Wasm, body, &Sizes::DEFAULT) {
-            // Built without Wasm, it measures only the body.
-            Ok(()) | Err(Unadmitted::Uninterpreted) => {}
-            Err(unadmitted) => return Err(unadmitted.into()),
-        }
+        // Its members compile it, and say whether it runs.
+        crate::weigh_app(body)?;
     }
-    let (_endpoint, client) = join(&joining).await?;
-    let namespace = id(&client, joining.namespace()).await?;
+    let (endpoint, client) = joining.entry().join().await?;
+    let namespace = resolve(&client, joining.namespace()).await?;
+    if client.assurance(namespace) == Some(Assurance::Cft) {
+        let name = joining.namespace();
+        let (nodes, ask) = (client.peers(), endpoint.transport());
+        let recorded = Outside::new(&nodes, &ask)
+            .install(name.clone(), install)
+            .await?;
+        return Ok(told(name, recorded)?);
+    }
     Controller::new(&client)
         .install(namespace, &install)
         .await?;
     Ok(format!("ok: {}'s shards installed it", joining.namespace()))
+}
+
+/// Opens, moves, pays for or erases the namespace `lodger` names, which shares
+/// its shard with others, and says so; or tells what is left of what was paid.
+///
+/// # Errors
+///
+/// When it cannot join the cluster, or the namespace is not opened, not
+/// moved or not erased, as one whose name is another's.
+pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
+    let joining = lodger.joining();
+    let (_endpoint, client) = joining.entry().join().await?;
+    let name = joining.namespace();
+    match lodger.lodges() {
+        Lodges::Open => {
+            let _id: NamespaceId = client.open(name).await?;
+            Ok(format!("ok: {name} is open"))
+        }
+        Lodges::OpenFor(owner) => {
+            client.open_for(name, owner).await?;
+            Ok(format!("ok: {name} is open for {owner}"))
+        }
+        Lodges::Move(to) => {
+            client.rehouse(name, to).await?;
+            Ok(format!("ok: {name} is on {to}"))
+        }
+        Lodges::Pay(paid) => {
+            client.pay(name, paid).await?;
+            Ok(format!("ok: {paid} credits were paid for {name} in all"))
+        }
+        Lodges::Balance => {
+            let (shard, tenancy) = client.tenancy(name).await?;
+            let till = till(joining.entry().charters(), shard)?;
+            let second = second_of(Deadline::of(SystemTime::now()));
+            Ok(balance(till, &tenancy, second))
+        }
+        Lodges::Erase => {
+            client.erase(name).await?;
+            Ok(format!("ok: {name} is erased"))
+        }
+    }
+}
+
+/// The seconds of a day.
+const DAY: u64 = 24 * 60 * 60;
+
+/// Where the namespaces of `shard` pay for it, as the one of `charters` that
+/// charters it says; `None` when it says nothing.
+fn till(charters: &[PathBuf], shard: ShardId) -> Result<Option<Till>, NodeError> {
+    for path in charters {
+        let charter = Charter::read(path)?;
+        if let Keeps::Shared(shared) = charter.keeps()
+            && charter.shard() == shard
+        {
+            return Ok(shared.till());
+        }
+    }
+    Ok(None)
+}
+
+/// What a namespace of `tenancy` has left in `second`, where it pays at
+/// `till`, and for how long it may write, or until when it is kept; or that it
+/// pays nothing.
+fn balance(till: Option<Till>, tenancy: &Tenancy, second: u64) -> String {
+    let bytes = tenancy.usage().stored().bytes();
+    let Some(till) = till else {
+        return format!("holds {bytes} bytes, for free");
+    };
+    let prices = till.prices();
+    let paid = tenancy.account().paid();
+    let (left, kept) = (tenancy.left(prices, second), prices.reserve(bytes));
+    let writes = writes((left, kept), tenancy.lasts(prices, second));
+    let outlook = outlook(writes, (tenancy.standing(), till), second);
+    format!(
+        "{left} credits left of {paid} paid, {kept} of them kept to hold it and its {bytes} bytes: {outlook}"
+    )
+}
+
+/// What `writes` says of a namespace, or that it was erased or will be, as it
+/// stands so in `second` and pays at `till`.
+fn outlook(writes: String, (standing, till): (Standing, Till), second: u64) -> String {
+    let over = match (standing, till.grace()) {
+        (Standing::Ended, _) => return "was not paid for, and is being erased".to_owned(),
+        (Standing::Owing(since), Some(grace)) => since.saturating_add(grace),
+        _ => return writes,
+    };
+    let days = over.saturating_sub(second).div_euclid(DAY);
+    format!("{writes}, and is erased in {days} days if it still owes then")
+}
+
+/// Whether a namespace takes writes that has so many credits `left` and keeps
+/// so many, and for how long if it makes none: that `lasts`.
+fn writes((left, kept): (Credits, Credits), lasts: Option<Duration>) -> String {
+    if left <= kept {
+        return "takes no writes until more is paid".to_owned();
+    }
+    lasts.map_or_else(
+        || "takes writes until it used the rest".to_owned(),
+        |lasts| {
+            let days = lasts.as_secs().div_euclid(DAY);
+            format!("takes writes for {days} days if it makes none")
+        },
+    )
 }
 
 /// Serves `joining`'s namespace to an AI as an MCP server, over standard
@@ -151,74 +240,12 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
 /// When it cannot join the cluster, the cluster has no such namespace,
 /// or standard input or output fails.
 pub async fn mcp(joining: &Joining) -> Result<(), NodeError> {
-    let (_endpoint, client) = join(joining).await?;
-    let namespace = id(&client, joining.namespace()).await?;
+    let (_endpoint, client) = joining.entry().join().await?;
+    let namespace = resolve(&client, joining.namespace()).await?;
     let input = tokio::io::BufReader::new(tokio::io::stdin());
     let served = oleaph_mcp::Served::new(Direct::new(&client), namespace);
     oleaph_mcp::serve(served, input, tokio::io::stdout()).await?;
     Ok(())
-}
-
-/// Runs a resident program whenever no other process runs it, until a
-/// signal asks this one to end.
-///
-/// # Errors
-///
-/// When it cannot join the cluster, the cluster has no such CFT
-/// namespace, the token cannot be read, or the program cannot go on
-/// without its operator.
-pub async fn worker(working: &Working) -> Result<(), NodeError> {
-    tracing_subscriber::fmt()
-        .with_max_level(LevelFilter::INFO)
-        .with_writer(std::io::stderr)
-        .init();
-    let joining = working.joining();
-    let hooks = Hooks::unpack(&joining.dir().join("lenticel"))?;
-    let (command, args) = working.program();
-    let mut program = args.iter().fold(Program::new(command), Program::arg);
-    let redis = working
-        .redis()
-        .map(std::net::TcpListener::bind)
-        .transpose()?;
-    if let Some(listener) = &redis {
-        // Its scripts run here, on what the open turn wrote.
-        crate::speak_lua();
-        program = program.env("REDIS_URL", format!("redis://{}", listener.local_addr()?));
-    }
-    let token = std::fs::read_to_string(working.token())?;
-    let mut bot = DiscordWorker::new(program.hooked(&hooks)?, token.trim())
-        // Discord knows a second message by its nonce, and its other
-        // requests change nothing the second time.
-        .on_ambiguity(AmbiguousPolicy::RetrySend);
-    if let Some(discord) = working.discord() {
-        bot = bot.at(discord.gateway(), discord.api());
-    }
-
-    let (_endpoint, client) = join(joining).await?;
-    let namespace = id(&client, joining.namespace()).await?;
-    if client.assurance(namespace) != Some(Assurance::Cft) {
-        return Err(NodeError::Untrusting(joining.namespace().clone()));
-    }
-    let (shards, runtime) = (Arc::new(client), Handle::current());
-    let name = working.worker();
-    let mut plot = OleaphPlot::new(Arc::clone(&shards), namespace, name, runtime.clone());
-    if let Some(listener) = redis {
-        plot = plot.with_redis(listener);
-    }
-    let lease = OleaphLease::new(shards, namespace, name, runtime);
-    let mut ended = signal(SignalKind::terminate())?;
-    let asked = async {
-        tokio::select! {
-            _ = ended.recv() => {}
-            _ = ctrl_c() => {}
-        }
-    };
-    let stopped = keep(&mut plot, &bot, lease, LEASE, asked).await;
-    if stopped == Stopped::Asked {
-        Ok(())
-    } else {
-        Err(stopped.into())
-    }
 }
 
 /// Serves `gateway`'s namespace to Redis clients until the process ends.
@@ -231,8 +258,8 @@ pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     // It reads the libraries `FUNCTION LOAD` loads.
     crate::speak_lua();
     let joining = gateway.joining();
-    let (_endpoint, client) = join(joining).await?;
-    let namespace = id(&client, joining.namespace()).await?;
+    let (_endpoint, client) = joining.entry().join().await?;
+    let namespace = resolve(&client, joining.namespace()).await?;
     let listener = TcpListener::bind(gateway.listen()).await?;
     let ready = format!(
         "serving {} to Redis clients at {}\n",
@@ -336,6 +363,7 @@ impl Web {
             tokio::select! {
                 () = broadcasting.serve(listener, apps) => {}
                 () = look(&looks.client, |_| {}) => {}
+                () = looks.keep_faces() => {}
                 () = broadcasting.believing(&looks.client) => {}
             }
         });
@@ -376,6 +404,7 @@ impl Buckets {
         keyring: Keyring,
     ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
+        let client = Arc::new(client);
         let gate = Arc::new(Keyholder { client, keyring });
         let looks = Arc::clone(&gate);
         let task = tokio::spawn(async move {
@@ -400,100 +429,15 @@ impl Drop for Buckets {
     }
 }
 
-/// The chunks a node keeps beside its replicas, in its directory.
-#[derive(Debug)]
-pub struct Chunks(oleaph_objects::Depot);
-
-impl Chunks {
-    /// The chunks kept under `dir`.
-    ///
-    /// # Errors
-    ///
-    /// When it cannot make `dir`.
-    pub fn open(dir: &std::path::Path) -> std::io::Result<Self> {
-        oleaph_objects::Depot::open(dir).map(Self)
-    }
-
-    /// Starts sweeping, every [`TIDY_EVERY`], the chunks that no catalog
-    /// of their namespace names any more, reading the catalogs through
-    /// `client`. It stops when dropped.
-    #[must_use]
-    pub fn tidy(self: Arc<Self>, client: Client<Near, Wall>) -> Tidying {
-        let task = tokio::spawn(async move {
-            let mut every = tokio::time::interval(TIDY_EVERY);
-            loop {
-                let _at = every.tick().await;
-                self.tidy_once(&client).await;
-            }
-        });
-        Tidying { task }
-    }
-
-    /// Sweeps once the chunks of each namespace it keeps that the
-    /// namespace's catalog does not name. A namespace whose catalog was
-    /// not read whole keeps its chunks until the next round.
-    async fn tidy_once(self: &Arc<Self>, client: &Client<Near, Wall>) {
-        let Ok(namespaces) = self.0.namespaces() else {
-            return;
-        };
-        for namespace in namespaces {
-            let now = std::time::SystemTime::now();
-            let catalog = oleaph_objects::Catalog::new(Keys::of(client, namespace));
-            let Ok(marks) = oleaph_objects::Marking::of(&catalog).mark(now).await else {
-                continue;
-            };
-            let before = now
-                .checked_sub(oleaph_objects::GRACE)
-                .unwrap_or(std::time::UNIX_EPOCH);
-            let chunks = Arc::clone(self);
-            // A sweep that failed is made again on the next round.
-            drop(
-                tokio::task::spawn_blocking(move || chunks.0.sweep(namespace, &marks, before))
-                    .await,
-            );
-        }
-    }
-}
-
-/// How often a node sweeps the chunks no catalog names any more.
-pub const TIDY_EVERY: Duration = Duration::from_secs(3600);
-
-/// Sweeps the chunks a node keeps that no catalog names, now and then,
-/// as [`Chunks::tidy`] says. It stops when dropped.
-#[derive(Debug)]
-pub struct Tidying {
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for Tidying {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-impl oleaph_net::Holding for Chunks {
-    fn hold(&self, namespace: NamespaceId, chunk: &oleaph_client::Chunk) -> std::io::Result<()> {
-        self.0.hold(namespace, chunk)
-    }
-
-    fn chunk(
-        &self,
-        namespace: NamespaceId,
-        name: oleaph_client::ChunkName,
-    ) -> std::io::Result<Option<oleaph_client::Chunk>> {
-        self.0.chunk(namespace, name)
-    }
-}
-
 /// The namespaces a node's client reaches, opened by the access keys of
 /// a keyring.
 struct Keyholder {
-    client: Client<Near, Wall>,
+    client: Arc<Client<Near, Wall>>,
     keyring: Keyring,
 }
 
 impl Gate for Keyholder {
-    type Store<'gate> = Keys<'gate, Client<Near, Wall>>;
+    type Store<'gate> = Keys<'gate, Arc<Client<Near, Wall>>>;
 
     async fn access(&self, id: &str) -> Option<Access> {
         let keyed = self.keyring.get(id)?;
@@ -514,31 +458,38 @@ pub struct Serving {
     trust: oleaph_crypto::Trust,
     /// Where each app has an origin of its own, if anywhere.
     hosting: Option<oleaph_http::Hosting>,
-    /// The namespaces that anyone who reaches it may query.
-    open: BTreeSet<NamespaceName>,
+    /// What tells which app a domain is of, if it serves any.
+    names: Option<Names>,
+    /// The namespaces that anyone who reaches it may read, and how.
+    open: BTreeSet<(Door, NamespaceName)>,
 }
 
 impl Serving {
     /// It checks the chains of callers with `trust`, serves apps at their
-    /// own origins under `hosting` if given, and answers the queries of
-    /// anyone over the namespaces `open`.
-    #[must_use]
-    pub const fn new(
+    /// own origins under `hosting` if given, and at the domains that the name
+    /// server at `domains` says are theirs, if given, and lets anyone read the
+    /// namespaces `open` as it says.
+    ///
+    /// # Errors
+    ///
+    /// When what asks the name server cannot be made.
+    pub fn new(
         trust: oleaph_crypto::Trust,
-        hosting: Option<oleaph_http::Hosting>,
-        open: BTreeSet<NamespaceName>,
-    ) -> Self {
-        Self {
+        (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
+        open: BTreeSet<(Door, NamespaceName)>,
+    ) -> std::io::Result<Self> {
+        Ok(Self {
             trust,
             hosting,
+            names: domains.map(Names::told_by).transpose()?,
             open,
-        }
+        })
     }
 }
 
 /// The apps a node's client reaches, by the names of their namespaces.
 struct Apps {
-    client: Client<Near, Wall>,
+    client: Arc<Client<Near, Wall>>,
     /// How it serves those who ask.
     serving: Serving,
     /// The catalogs its queries have read.
@@ -546,16 +497,101 @@ struct Apps {
     /// How the body of each digest meets the web, once read: a body never
     /// changes, so neither does its face.
     faces: Mutex<BTreeMap<Digest, Face>>,
+    /// How the apps meet the web whose digests the registry does not tell.
+    told: Faces,
+}
+
+/// Runs the queries that clients send this node, near the shards it leads.
+#[derive(Debug)]
+pub(crate) struct Runs {
+    client: Client<Near, Wall>,
+    /// The catalogs they have read.
+    known: Arc<Known>,
+}
+
+impl Runs {
+    /// Runs those sent to `server` as `client`, for as long as it is kept.
+    pub(crate) fn on(server: &oleaph_net::Server, client: Client<Near, Wall>) -> Arc<Self> {
+        let known = Arc::new(Known::nothing());
+        let runs = Arc::new(Self { client, known });
+        server.run_with(Arc::<Self>::downgrade(&runs));
+        runs
+    }
+}
+
+impl Running for Runs {
+    fn run(self: Arc<Self>, queries: Vec<u8>) -> Pin<Box<dyn Future<Output = Vec<u8>> + Send>> {
+        Box::pin(async move {
+            Queries::knowing(&self.client, Arc::clone(&self.known))
+                .run_sent(&queries)
+                .await
+        })
+    }
 }
 
 impl Apps {
     /// The apps `client` reaches, served as `serving` says.
     fn new(client: Client<Near, Wall>, serving: Serving) -> Self {
         Self {
-            client,
+            client: Arc::new(client),
             serving,
-            known: Arc::default(),
+            known: Arc::new(Known::nothing()),
             faces: Mutex::new(BTreeMap::new()),
+            told: Faces::default(),
+        }
+    }
+
+    /// How `app` meets the web, which its shards tell of.
+    async fn ask_face(&self, app: Named) -> Option<Faced> {
+        let now = Wall::default().now();
+        let told = Direct::new(&self.client).face(app.0, &app.1).await;
+        let (_digest, faced) = told.ok()?;
+        self.told.tell(app, faced, now);
+        Some(faced)
+    }
+
+    /// How the body of `digest` meets the web, read with `allowance`: by its
+    /// procedures while the body is not to be had.
+    async fn read_face(&self, digest: Digest, allowance: Allowance) -> Face {
+        let known = self
+            .faces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&digest)
+            .copied();
+        if let Some(face) = known {
+            return face;
+        }
+        // Fetching the body, and compiling it, may take a while.
+        let read = tokio::task::spawn_blocking(move || {
+            let body = oleaph_storage::module(digest)?;
+            Some(oleaph_storage::face(
+                Language::Wasm,
+                Body::new(digest, &body, allowance),
+            ))
+        })
+        .await;
+        // A body not to be had yet is read again by the next request.
+        let Ok(Some(face)) = read else {
+            return Face::Procedures;
+        };
+        let _first = self
+            .faces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(digest, face);
+        face
+    }
+
+    /// Asks the shards of the apps requests come for how they meet the web
+    /// again, every [`LOOK_EVERY`], for good.
+    async fn keep_faces(&self) {
+        let mut every = tokio::time::interval(LOOK_EVERY);
+        loop {
+            let _at = every.tick().await;
+            let wanted = self.told.wanted(Wall::default().now()).into_iter();
+            // What was told of one whose shards do not answer lapses.
+            let _faces = join_all(wanted.map(|app| self.ask_face(app))).await;
         }
     }
 }
@@ -576,20 +612,14 @@ async fn look(client: &Client<Near, Wall>, learned: impl Fn(&Client<Near, Wall>)
 /// none, as one made since it last looked.
 async fn named(client: &Client<Near, Wall>, name: &str) -> Option<NamespaceId> {
     let name: NamespaceName = name.parse().ok()?;
-    let believed = || {
-        client
-            .namespace(&name)
-            .filter(|_| !client.unanchored(&name))
-    };
-    if let Some(id) = believed() {
+    if let Some(id) = client.usable(&name) {
         return Some(id);
     }
-    let _learned = client.learn().await;
     client.resolve(&name).await.ok()
 }
 
 impl oleaph_http::Apps for Apps {
-    type Objects<'apps> = Keys<'apps, Client<Near, Wall>>;
+    type Objects<'apps> = Keys<'apps, Arc<Client<Near, Wall>>>;
 
     fn trust(&self) -> &oleaph_crypto::Trust {
         &self.serving.trust
@@ -607,43 +637,26 @@ impl oleaph_http::Apps for Apps {
         named(&self.client, name).await
     }
 
-    async fn face(&self, namespace: NamespaceId, app: &AppName) -> Face {
-        let Some((digest, fuel)) = self.client.installed(namespace, app) else {
+    async fn texts(&self, name: &str) -> Result<Vec<String>, oleaph_http::Untold> {
+        match &self.serving.names {
+            Some(names) => names.texts(name).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    async fn face(&self, namespace: NamespaceId, app: &AppName) -> Faced {
+        let Some((digest, allowance)) = self.client.installed(namespace, app) else {
             // The registry tells of the apps of crash fault tolerant
             // namespaces: the shards of others tell of theirs.
-            return Direct::new(&self.client)
-                .face(namespace, app)
-                .await
-                .unwrap_or(Face::Procedures);
+            let app = (namespace, app.clone());
+            if let Some(faced) = self.told.get(&app, Wall::default().now()) {
+                return faced;
+            }
+            let unknown = Faced::new(Face::Procedures, Bodies::DEFAULT);
+            return self.ask_face(app).await.unwrap_or(unknown);
         };
-        let known = self
-            .faces
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&digest)
-            .copied();
-        if let Some(face) = known {
-            return face;
-        }
-        // Fetching the body, and compiling it, may take a while.
-        let read = tokio::task::spawn_blocking(move || {
-            let body = oleaph_storage::module(digest)?;
-            Some(oleaph_storage::face(
-                Language::Wasm,
-                Body::new(digest, &body, fuel),
-            ))
-        })
-        .await;
-        // A body not to be had yet is read again by the next request.
-        let Ok(Some(face)) = read else {
-            return Face::Procedures;
-        };
-        let _first = self
-            .faces
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(digest, face);
-        face
+        let face = self.read_face(digest, allowance).await;
+        Faced::new(face, allowance.bodies())
     }
 
     fn witness(&self, namespace: NamespaceId) -> oleaph_http::Witness {
@@ -652,6 +665,19 @@ impl oleaph_http::Apps for Apps {
         } else {
             oleaph_http::Witness::Caller
         }
+    }
+
+    async fn standing(
+        &self,
+        namespace: NamespaceId,
+        app: &AppName,
+        keys: Vec<Vec<u8>>,
+    ) -> Result<oleaph_http::Standing, oleaph_client::Error> {
+        let direct = Direct::new(&self.client);
+        let installed = direct.face(namespace, app);
+        let ((digest, _face), values) =
+            futures_util::try_join!(installed, direct.get_all(namespace, &keys))?;
+        Ok(oleaph_http::Standing::new(digest, values))
     }
 
     async fn call(
@@ -684,18 +710,19 @@ impl oleaph_http::Apps for Apps {
             .await
     }
 
-    fn is_open(&self, namespace: NamespaceId) -> bool {
+    fn is_open(&self, namespace: NamespaceId, door: Door) -> bool {
         let mut open = self.serving.open.iter();
-        open.any(|name| self.client.namespace(name) == Some(namespace))
+        open.any(|(opened, name)| *opened == door && self.client.namespace(name) == Some(namespace))
     }
 
-    async fn gql(
+    async fn query(
         &self,
         namespace: NamespaceId,
+        caller: Option<&Principal>,
         query: oleaph_query::json::Request,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
         Queries::knowing(&self.client, Arc::clone(&self.known))
-            .gql(namespace, query.query(), &query.parameters())
+            .read_as(namespace, caller, query.text().clone(), query.parameters())
             .await
     }
 }
@@ -791,7 +818,9 @@ async fn inside(
         .chain(numbered.iter().map(|(_, name)| name))
         .collect();
     let mut found = found(&client, &names).await?.into_iter();
-    let namespace = found.next().ok_or(NodeError::NoNamespace(first.clone()))?;
+    let namespace = found
+        .next()
+        .ok_or(oleaph_join::Error::NoNamespace(first.clone()))?;
     publishing.aim(&client);
     let server = publishing.server();
     let topology = clustering
@@ -835,7 +864,7 @@ async fn found(
     client: &Client<Near, Wall>,
     names: &[&NamespaceName],
 ) -> Result<Vec<NamespaceId>, NodeError> {
-    let mut missed = NodeError::Unreached;
+    let mut missed = NodeError::from(oleaph_join::Error::Unreached);
     for _ in 0..FINDS {
         if client.learn().await {
             match ids(client, names).await {
@@ -855,26 +884,9 @@ async fn ids(
 ) -> Result<Vec<NamespaceId>, NodeError> {
     let mut ids = Vec::new();
     for name in names {
-        ids.push(id(client, name).await?);
+        ids.push(resolve(client, name).await?);
     }
     Ok(ids)
-}
-
-/// The namespace named `name`, as [`Client::resolve`] finds it.
-///
-/// # Errors
-///
-/// When the cluster has no namespace of that name, or `client` has no
-/// charter of a BFT one.
-pub async fn id(
-    client: &Client<impl Reach, Wall>,
-    name: &NamespaceName,
-) -> Result<NamespaceId, NodeError> {
-    client.resolve(name).await.map_err(|error| match error {
-        Unresolved::Unanchored => NodeError::Unanchored(name.clone()),
-        Unresolved::Unanswered => NodeError::Unreached,
-        Unresolved::Unnamed | _ => NodeError::NoNamespace(name.clone()),
-    })
 }
 
 /// Applies `steps`, each an operation on a key of a namespace, to `txn`,
@@ -915,23 +927,6 @@ async fn apply(
 
 /// How many passages a client's `search` shows.
 const SEARCHED: u16 = 10;
-
-/// Where a client binds to reach `peer`: any port, on any address of the
-/// peer's family.
-fn local(peer: Option<SocketAddr>) -> SocketAddr {
-    let any = match peer {
-        Some(SocketAddr::V6(_)) => Ipv6Addr::UNSPECIFIED.into(),
-        Some(SocketAddr::V4(_)) | None => Ipv4Addr::UNSPECIFIED.into(),
-    };
-    SocketAddr::new(any, 0)
-}
-
-/// A number no other client of the cluster picks, but by chance.
-pub(crate) fn origin() -> Result<u64, NodeError> {
-    let mut bytes = [0_u8; 8];
-    getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
-    Ok(u64::from_le_bytes(bytes))
-}
 
 // Spreading what Redis clients publish at a node to the other nodes that
 // serve Redis clients, so that a client hears a message whichever node it
@@ -1233,6 +1228,7 @@ async fn publish(mut publisher: Publisher, mut receiver: mpsc::Receiver<Spreadin
 mod tests {
     use std::net::SocketAddr;
 
+    use oleaph_bft::Prices;
     use oleaph_consensus::NodeId;
     use oleaph_meta::Gateway;
     use oleaph_resp::Cluster;
@@ -1241,9 +1237,44 @@ mod tests {
     use oleaph_storage::{End, Span};
 
     use super::{
-        Aiming, Broadcasting, Buckets, Channels, Duration, Hearers, Inside, Notice, Plane,
-        Published, Spread, Tidying, Web, local, mpsc, origin, seen, stays,
+        Aiming, Broadcasting, Buckets, Channels, Credits, Duration, Hearers, Inside, Notice, Plane,
+        Published, Spread, Standing, Till, Web, mpsc, outlook, seen, stays, writes,
     };
+
+    #[test]
+    fn a_balance_says_for_how_long_it_lasts() {
+        let says = |left, lasts: Option<u64>| {
+            let credits = (Credits::new(left), Credits::new(5));
+            writes(credits, lasts.map(Duration::from_secs))
+        };
+        let none = "takes no writes until more is paid";
+        for left in [4, 5] {
+            assert_eq!(says(left, Some(0)), none, "{left}");
+        }
+        assert_eq!(says(6, None), "takes writes until it used the rest");
+        for (seconds, days) in [(172_799, 1), (172_800, 2)] {
+            let wanted = format!("takes writes for {days} days if it makes none");
+            assert_eq!(says(6, Some(seconds)), wanted);
+        }
+    }
+
+    #[test]
+    fn a_balance_says_when_what_nobody_pays_for_is_erased() {
+        let cashier = oleaph_crypto::Principal::from_bytes(b"cat").unwrap();
+        let till = Till::new(cashier, Prices::new(1, 1, 1));
+        let erases = till.erasing_after(3);
+        let says = |stands, second| outlook("waits".to_owned(), stands, second);
+        let day = 86_400;
+        let owing = Standing::Owing(day);
+        for (second, days) in [(day, 3), (day + 1, 2), (4 * day, 0), (9 * day, 0)] {
+            let wanted = format!("waits, and is erased in {days} days if it still owes then");
+            assert_eq!(says((owing, erases), second), wanted, "{second}");
+        }
+        assert_eq!(says((Standing::Good, erases), day), "waits");
+        assert_eq!(says((owing, till), day), "waits", "it is kept");
+        let ended = says((Standing::Ended, till), day);
+        assert_eq!(ended, "was not paid for, and is being erased");
+    }
 
     #[test]
     fn a_queue_stays_while_its_node_is_reached_the_same_way() {
@@ -1387,15 +1418,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_client_binds_in_the_family_of_its_peer() {
-        let v6: SocketAddr = "[::1]:7000".parse().unwrap();
-        let v4: SocketAddr = "127.0.0.1:7000".parse().unwrap();
-        assert_eq!(local(Some(v6)), "[::]:0".parse().unwrap(), "v6");
-        assert_eq!(local(Some(v4)), "0.0.0.0:0".parse().unwrap(), "v4");
-        assert_eq!(local(None), "0.0.0.0:0".parse().unwrap(), "none");
-    }
-
     /// A task that holds `listener`, as serving does, until it is
     /// stopped, and what hears once it let go of it.
     fn holding(
@@ -1418,8 +1440,8 @@ mod tests {
     /// its listener let go of it, as `let_go` hears.
     async fn refused_once(addr: SocketAddr, let_go: tokio::sync::oneshot::Receiver<()>) -> bool {
         // Nothing is ever sent: the channel closes as the task ends.
-        let _closed = let_go.await;
-        tokio::net::TcpStream::connect(addr).await.is_err()
+        let closed = tokio::time::timeout(Duration::from_secs(10), let_go).await;
+        closed.is_ok() && tokio::net::TcpStream::connect(addr).await.is_err()
     }
 
     #[tokio::test]
@@ -1460,22 +1482,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tidying_stops_once_dropped() {
-        let (held, let_go) = tokio::sync::oneshot::channel::<()>();
-        let task = tokio::spawn(async move {
-            let _held = held;
-            std::future::pending::<()>().await;
-        });
-        drop(Tidying { task });
-        assert!(
-            tokio::time::timeout(Duration::from_secs(10), let_go)
-                .await
-                .is_ok_and(|ended| ended.is_err()),
-            "stopped"
-        );
-    }
-
-    #[tokio::test]
     async fn aiming_stops_once_dropped() {
         let (held, let_go) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async move {
@@ -1489,10 +1495,5 @@ mod tests {
                 .is_ok_and(|ended| ended.is_err()),
             "stopped"
         );
-    }
-
-    #[test]
-    fn origins_differ() {
-        assert_ne!(origin().unwrap(), origin().unwrap(), "random");
     }
 }

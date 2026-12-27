@@ -4,12 +4,14 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use oleaph_cft::{Image as _, Index, Machine as _, Members, Position, Stage as _, Term};
+use oleaph_cft::{
+    Image as _, Imaged, Imaging as _, Index, Machine as _, Members, Position, Stage as _, Term,
+};
 use oleaph_shard::{Applied, Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{Abort, Command, Deadline, End, Outcome, Span, Spans, WriteBatch};
 
 use super::herald::testing::{Heard, install, say};
-use super::{Ground, Held, Heralds, Nursery, ShardMachine};
+use super::{Ground, Held, Heralds, Nursery, ShardImage, ShardMachine};
 use crate::layout::{Layout, Seed};
 use crate::proposal::Proposal;
 use crate::replica::cft::order::Order;
@@ -72,7 +74,7 @@ fn put(key: &[u8]) -> Vec<u8> {
 }
 
 fn order(command: Command) -> Vec<u8> {
-    Order::Command(Proposal::new(command, Deadline::new(1)).unwrap())
+    Order::Command(Proposal::new(command, Deadline::from_millis(1)).unwrap())
         .encode()
         .unwrap()
 }
@@ -195,15 +197,19 @@ fn the_right_half_opens_as_the_split_left_it() {
     };
     let seed = &replica.layout.seed_snapshot(*sown_id).unwrap();
     let (held, sown) = seed.decode::<Held>().unwrap();
-    // Its home holds no snapshot: what it opens on is what the split kept.
+    // Mail may open it before its seed is planted: it holds nothing then,
+    // and what the split kept waits.
+    let early = replica.open_shard(ShardId::new(9));
+    assert_eq!(early.applied(), Index::ZERO, "before any entry");
+    let _planted = replica.layout.plant_snapshot(ShardId::new(9)).unwrap();
     let right = replica.open_shard(ShardId::new(9));
     assert_eq!(right.applied(), held.applied);
     assert_eq!(right.peers(), held.peers);
     assert_eq!(keys(&right), sown, "the state the seed holds");
     assert!(replica.nursery.take(ShardId::new(9)).is_none(), "taken");
-    // Opened again, it has only its home to open on: nothing yet.
+    // Opened again, it has only its home to open on: the seed, planted.
     let again = replica.open_shard(ShardId::new(9));
-    assert_eq!(keys(&again).kv().len(), Ok(0));
+    assert_eq!(keys(&again), sown);
 }
 
 #[test]
@@ -218,6 +224,37 @@ fn a_forgotten_right_half_opens_on_its_home_alone() {
     replica.nursery.forget(ShardId::new(9));
     let right = replica.open_shard(ShardId::new(9));
     assert_eq!(keys(&right).kv().len(), Ok(0), "its home holds no snapshot");
+}
+
+#[test]
+fn a_right_half_in_memory_is_kept_until_it_is_taken() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 4);
+    assert!(
+        machine
+            .apply(Index::new(7), &split(9).encode().unwrap())
+            .is_ok()
+    );
+    let right = ShardId::new(9);
+    let (held, state) = replica.nursery.take(right).expect("kept");
+    assert_eq!(held.applied, Index::new(7));
+    assert!(state.kv().len().unwrap() > 0, "what the split gave it");
+    assert!(replica.nursery.take(right).is_none(), "taken");
+}
+
+#[test]
+fn a_right_half_whose_home_is_in_pages_does_not_open_on_the_one_in_memory() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 4);
+    assert!(
+        machine
+            .apply(Index::new(7), &split(9).encode().unwrap())
+            .is_ok()
+    );
+    let right = ShardId::new(9);
+    replica.layout.keep_in_pages(right).unwrap();
+    let _early = replica.open_shard(right);
+    assert!(replica.nursery.take(right).is_none(), "forgotten");
 }
 
 #[test]
@@ -300,6 +337,44 @@ fn an_image_is_durable_once_taken() {
     }
 }
 
+/// Every chunk of `image`, in order.
+fn chunks(image: &ShardImage) -> Vec<Vec<u8>> {
+    (0..image.count())
+        .map(|index| image.chunk(index).unwrap().unwrap())
+        .collect()
+}
+
+#[test]
+fn an_image_still_reads_once_a_newer_one_took_its_file() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 3);
+    let at = machine.applied();
+    let older = machine.image(at).unwrap();
+    let before = chunks(&older);
+    assert!(before.len() > 1, "its meta and its state's chunks");
+    let at = Index::new(at.get() + 1);
+    assert!(machine.apply(at, &put(b"later")).is_ok());
+    let newer = machine.image(at).unwrap();
+    assert_eq!(chunks(&older), before, "a follower may still fetch it");
+    assert_ne!(chunks(&newer), before);
+}
+
+#[test]
+fn an_image_taken_late_does_not_replace_a_newer_one() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 3);
+    let at = machine.applied();
+    let late = machine.hold(at).unwrap();
+    let at = Index::new(at.get() + 1);
+    assert!(machine.apply(at, &put(b"later")).is_ok());
+    let _newer = machine.image(at).unwrap();
+    assert!(matches!(late.take().unwrap(), Imaged::Overtaken));
+    let dir = replica.layout.home(SHARD).snapshot();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no draft left");
+    let stored = SnapshotDir::open(&dir).unwrap().load().unwrap().unwrap();
+    assert_eq!(stored.decode::<Held>().unwrap().0.applied, at);
+}
+
 #[test]
 fn an_image_is_only_of_where_the_machine_is() {
     let replica = Replica::new(Keys::InMemory);
@@ -352,21 +427,22 @@ fn held_reads_back_as_written() {
     let peers = [(NodeId::new(1), peer(1)), (NodeId::new(3), peer(3))];
     let mut gates = super::Gates::default();
     let _new = gates.admit(oleaph_cft::FastId::new(2, 7));
+    let mut pledge = super::Pledge::new();
+    pledge.raise(Deadline::from_millis(8));
     let unfounded = Held {
         applied: Index::new(9),
         peers: peers.clone().into(),
         founding: None,
         gates,
+        pledge,
     };
     let founded = Held::founding(Index::new(4), members(), peers.into());
     for held in [unfounded, founded] {
         let mut out = Vec::new();
-        crate::codec::Meta::put(&held, &mut out);
-        let bytes = SnapshotBytes::of_chunks(&held, &[]).unwrap();
-        assert_eq!(bytes.chunks::<Held>().unwrap().0, held);
+        crate::snapshot::codec::Meta::put(&held, &mut out);
         let mut reader = oleaph_codec::Reader::new(&out);
         assert_eq!(
-            <Held as crate::codec::Meta>::read(&mut reader).unwrap(),
+            <Held as crate::snapshot::codec::Meta>::read(&mut reader).unwrap(),
             held
         );
     }
@@ -375,14 +451,14 @@ fn held_reads_back_as_written() {
 #[test]
 fn held_with_a_founding_mark_no_writer_writes_is_refused() {
     let mut out = Vec::new();
-    crate::codec::Meta::put(&Held::default(), &mut out);
-    // The mark comes before the gates, which are a count of none, when no
-    // base follows.
-    let mark = out.len() - 5;
+    crate::snapshot::codec::Meta::put(&Held::default(), &mut out);
+    // The mark comes before the gates, which are a count of none, and the
+    // pledge, three numbers, when no base follows.
+    let mark = out.len() - 5 - 24;
     out[mark] = 7;
     let mut reader = oleaph_codec::Reader::new(&out);
     assert_eq!(
-        <Held as crate::codec::Meta>::read(&mut reader),
+        <Held as crate::snapshot::codec::Meta>::read(&mut reader),
         Err(oleaph_codec::DecodeError::Tag(7))
     );
 }
@@ -394,10 +470,7 @@ fn a_replica_that_holds_nothing_opens_as_its_whole_shard_empty() {
     assert_eq!(machine.applied(), Index::ZERO);
     assert_eq!(
         keys(&machine),
-        ShardState::new(
-            Shard::whole(NamespaceId::DEFAULT, SHARD),
-            oleaph_storage::KvState::default()
-        )
+        crate::keys::founded(Shard::whole(NamespaceId::DEFAULT, SHARD))
     );
 }
 
@@ -558,6 +631,7 @@ fn a_split_on_threads_writes_its_seed_aside_and_plants_it_once_written() {
     let seed = &replica.layout.seed_snapshot(*sown_id).unwrap();
     let (held, sown) = seed.decode::<Held>().unwrap();
     assert_eq!(held.applied, Index::new(7), "as of the split");
+    let _planted = replica.layout.plant_snapshot(ShardId::new(9)).unwrap();
     let right = replica.open_shard(ShardId::new(9));
     assert_eq!(keys(&right), sown, "the state the seed holds");
 }
@@ -568,7 +642,7 @@ fn vertex(vgp: u16) -> Vec<u8> {
         vgp: oleaph_graph::Vgp::new(vgp),
         labels: Vec::new(),
     };
-    Order::Command(Proposal::new(Command::Graph(change), Deadline::new(1)).unwrap())
+    Order::Command(Proposal::new(Command::Graph(change), Deadline::from_millis(1)).unwrap())
         .encode()
         .unwrap()
 }

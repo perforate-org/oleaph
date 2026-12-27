@@ -1,0 +1,177 @@
+//! The server: it takes clients over TCP and answers each on its own task.
+//!
+//! A client may send many messages before it reads a reply. They are done
+//! once it waits, as it says itself, and all that is said of them goes out
+//! together: a statement and the values of its parameters are one trip
+//! between the client and here.
+
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use oleaph_client::Shards;
+use oleaph_query::Known;
+use oleaph_shard::NamespaceId;
+use tokio::net::TcpListener;
+
+use crate::cancel::Running;
+use crate::connection::{After, Connection};
+use crate::frame::{First, Key, Malformed};
+use crate::guard::{Guard, no_database};
+use crate::line::{Came, Duplex, Line};
+use crate::refusal::{Refusal, State};
+use crate::reply::Replies;
+use crate::startup::Startup;
+use crate::tls::Privacy;
+
+/// How long a client has to begin and show who it is, as in `PostgreSQL`:
+/// those who are not let in yet would take the room of others.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// The namespaces that a server's clients reach, each a database to them.
+pub trait Databases: Send + Sync + 'static {
+    /// What holds them.
+    type Shards: Shards + Send + 'static;
+
+    /// The shards that hold them.
+    fn shards(&self) -> &Self::Shards;
+
+    /// The catalogs that their queries have read.
+    fn known(&self) -> &Arc<Known>;
+
+    /// The namespace that is called `name`, if there is one.
+    fn namespace(&self, name: &str) -> impl Future<Output = Option<NamespaceId>> + Send;
+}
+
+/// Answers each client that connects to `listener` and that `guard` lets in
+/// with what `databases` hold, until the task that runs it is dropped.
+pub async fn serve<D: Databases>(listener: TcpListener, databases: Arc<D>, guard: Guard) {
+    let running = Arc::default();
+    let guard = Arc::new(guard);
+    loop {
+        let stream = oleaph_doors::next(&listener).await;
+        let databases = Arc::clone(&databases);
+        let running = Arc::clone(&running);
+        let guard = Arc::clone(&guard);
+        drop(tokio::spawn(async move {
+            let privacy = if stream.is_local() {
+                Privacy::Private
+            } else {
+                Privacy::Open
+            };
+            let meets = Meets {
+                databases: &*databases,
+                guard: &guard,
+                running: &running,
+            };
+            // A client that goes away is no fault of the server's.
+            let begun = tokio::time::timeout(PATIENCE, meets.begin(stream, privacy)).await;
+            if let Ok(Ok(Some((line, connection)))) = begun {
+                let _gone = answer(line, connection).await;
+            }
+        }));
+    }
+}
+
+/// What a client meets that connects.
+#[derive(Debug)]
+struct Meets<'a, D> {
+    databases: &'a D,
+    guard: &'a Guard,
+    running: &'a Arc<Running>,
+}
+
+impl<'a, D: Databases> Meets<'a, D> {
+    /// The connection of the client on `stream`, of such `privacy`, once it
+    /// has begun; `None` when it is over by then.
+    async fn begin(
+        &self,
+        stream: impl Duplex + 'static,
+        mut privacy: Privacy,
+    ) -> io::Result<Option<(Line, Connection<'a, D::Shards>)>> {
+        let mut line = Line::new(stream);
+        let mut replies = Replies::default();
+        let mut tls = self.guard.tls();
+        let (minor, startup) = loop {
+            if let Some(certified) = tls
+                && line.is_encrypting().await?
+            {
+                line = line.encrypting(certified).await?;
+                (tls, privacy) = (None, Privacy::Private);
+            }
+            match (line.first().await?, tls) {
+                (None, _) => return Ok(None),
+                (Some(Ok(First::Encrypt)), Some(certified)) => {
+                    line = line.encrypted(certified).await?;
+                    (tls, privacy) = (None, Privacy::Private);
+                }
+                (Some(Ok(First::Encrypt | First::Kerberos)), _) => line.stay_plain().await?,
+                (Some(Ok(First::Cancel(key))), _) => {
+                    self.running.stop(key);
+                    return Ok(None);
+                }
+                (Some(Ok(First::Start { minor, settings })), _) => {
+                    break (minor, Startup::of(settings));
+                }
+                (Some(Err(Malformed)), _) => {
+                    let said = "version 3 of the protocol is spoken here";
+                    return turned_away(line, Refusal::new(State::Protocol, said)).await;
+                }
+            }
+        };
+        if minor > 0 || !startup.unknown.is_empty() {
+            replies.negotiate(0, &startup.unknown);
+            line.send(&mut replies).await?;
+        }
+        let shards = self.databases.shards();
+        let met = (&mut line, privacy);
+        let rights = match self.guard.admit(met, &startup, shards.now()).await? {
+            None => return Ok(None),
+            Some(Err(refusal)) => return turned_away(line, refusal).await,
+            Some(Ok(rights)) => rights,
+        };
+        let Some(namespace) = self.databases.namespace(&startup.database).await else {
+            return turned_away(line, no_database(&startup)).await;
+        };
+        let asked = (shards, Arc::clone(self.databases.known()));
+        let entry = self.running.enter(Key {
+            process: getrandom::u32().map_err(io::Error::other)?,
+            secret: getrandom::u32().map_err(io::Error::other)?,
+        });
+        let mut connection = Connection::new(asked, (namespace, &startup, rights), entry);
+        connection.welcome(startup.set, &mut replies);
+        line.send(&mut replies).await?;
+        Ok(Some((line, connection)))
+    }
+}
+
+/// Tells the client on `line` why it is not let in, and leaves it.
+async fn turned_away<T>(mut line: Line, why: Refusal) -> io::Result<Option<T>> {
+    let mut replies = Replies::default();
+    replies.refused(&why.fatal());
+    line.send(&mut replies).await?;
+    Ok(None)
+}
+
+/// Answers the client on `line` of `connection` until it leaves.
+async fn answer<S: Shards>(mut line: Line, mut connection: Connection<'_, S>) -> io::Result<()> {
+    let mut replies = Replies::default();
+    loop {
+        let Came {
+            messages,
+            malformed,
+        } = line.messages().await?;
+        match (connection.heed(messages, &mut replies).await, malformed) {
+            (After::Open, None) => line.send(&mut replies).await?,
+            (After::Open, Some(Malformed)) => {
+                let said = "the message is malformed";
+                replies.refused(&Refusal::new(State::Protocol, said).fatal());
+                return line.send(&mut replies).await;
+            }
+            (After::Close, _) => return line.send(&mut replies).await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

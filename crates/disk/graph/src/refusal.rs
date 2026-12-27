@@ -4,7 +4,7 @@
 //! refusal = 1 unheld u16(vgp) | 2 held u16(vgp) | 3 reserved-label
 //!         | 4 ghost u64(vertex) | 5 failed u16(vgp) failure | 6 absent
 //!         | 7 reserved-property | 8 scattered u64(vertex)
-//!         | 9 crowded u64(vertex)
+//!         | 9 crowded u64(vertex) | 10 present
 //! failure = 1 full | 2 missing | 3 damaged | 4 refused | 5 mistyped
 //! ```
 
@@ -21,6 +21,7 @@ const NO_EDGE: u8 = 6;
 const RESERVED_PROPERTY: u8 = 7;
 const SCATTERED: u8 = 8;
 const CROWDED: u8 = 9;
+const ONE_EDGE: u8 = 10;
 
 const FULL: u8 = 1;
 const MISSING: u8 = 2;
@@ -40,10 +41,10 @@ pub enum Refusal {
     #[error("{0} is already held here")]
     Held(Vgp),
     /// See [`Error::ReservedLabel`](crate::Error::ReservedLabel).
-    #[error("the ghost label is reserved")]
+    #[error("the label is kept for the database")]
     ReservedLabel,
     /// See [`Error::ReservedProperty`](crate::Error::ReservedProperty).
-    #[error("the ghosts' property is reserved")]
+    #[error("the property is kept for the database")]
     ReservedProperty,
     /// See [`Error::Ghost`](crate::Error::Ghost).
     #[error("{0} is a ghost, not a vertex")]
@@ -59,6 +60,9 @@ pub enum Refusal {
     /// See [`Error::Absent`](crate::Error::Absent).
     #[error("there is no such edge")]
     Absent,
+    /// See [`Error::Present`](crate::Error::Present).
+    #[error("there is such an edge already")]
+    Present,
     /// See [`Error::Scattered`](crate::Error::Scattered).
     #[error("{0} has edges beyond the partitions it would be removed from")]
     Scattered(GlobalVertexId),
@@ -111,6 +115,21 @@ impl From<lara_graph::Error> for Failure {
 }
 
 impl Refusal {
+    /// Whether it says that there is no such vertex as a read named, whose
+    /// partition would be held here.
+    #[must_use]
+    pub const fn is_no_vertex(self) -> bool {
+        matches!(
+            self,
+            Self::Unheld(_)
+                | Self::Ghost(_)
+                | Self::Failed {
+                    failure: Failure::Missing,
+                    ..
+                }
+        )
+    }
+
     /// Appends the refusal as the module docs write it.
     pub fn encode(self, out: &mut Vec<u8>) {
         match self {
@@ -119,6 +138,7 @@ impl Refusal {
             Self::ReservedLabel => out.push(RESERVED_LABEL),
             Self::ReservedProperty => out.push(RESERVED_PROPERTY),
             Self::Absent => out.push(NO_EDGE),
+            Self::Present => out.push(ONE_EDGE),
             Self::Ghost(vertex) => put_vertex(out, GHOST, vertex),
             Self::Scattered(vertex) => put_vertex(out, SCATTERED, vertex),
             Self::Crowded(vertex) => put_vertex(out, CROWDED, vertex),
@@ -147,6 +167,7 @@ impl Refusal {
             RESERVED_LABEL => Self::ReservedLabel,
             RESERVED_PROPERTY => Self::ReservedProperty,
             NO_EDGE => Self::Absent,
+            ONE_EDGE => Self::Present,
             GHOST => Self::Ghost(GlobalVertexId::decode(reader)?),
             SCATTERED => Self::Scattered(GlobalVertexId::decode(reader)?),
             CROWDED => Self::Crowded(GlobalVertexId::decode(reader)?),

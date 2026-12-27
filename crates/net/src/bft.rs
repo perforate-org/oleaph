@@ -17,6 +17,10 @@
 //! the replica's journal. A timer that expires runs on a blocking thread,
 //! and so does the replica's beat: a task has it ask again, now and then,
 //! for what did not come, for as long as it lives.
+//!
+//! A replica applies the heights it commits on a thread of its own, so that
+//! its consensus goes on meanwhile, and learns what became of them on a
+//! blocking thread.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -24,11 +28,11 @@ use std::io;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_bft::dag::{Host, Member, Message, Round, Standing};
+use oleaph_bft::dag::{Applying, Host, Member, Message, Parting, Round, Standing};
 use oleaph_bft::{Pace, Parted, Posted};
-use oleaph_client::{Call, Reply};
-use oleaph_consensus::{NodeId, Peer, Replicated as _};
-use oleaph_crypto::{SigningKey, VerifyingKey};
+use oleaph_client::{Admitted, Call, Reply};
+use oleaph_consensus::{Error, NodeId, Peer, Replicated as _};
+use oleaph_crypto::{Chain, SigningKey, VerifyingKey};
 use oleaph_raft::Transport as _;
 use oleaph_shard::{NamespaceId, ShardId};
 use parking_lot::{Mutex, RwLock};
@@ -42,7 +46,9 @@ pub(crate) use self::share::Share;
 pub use self::vouching::{Believed, Notice, Verdict, Vouching};
 use crate::connection::{Quic, QuicLink};
 use crate::roster::Members;
+use crate::wall::Wall;
 
+pub(crate) mod guests;
 mod inlet;
 mod share;
 mod vouching;
@@ -282,6 +288,15 @@ impl Host for Wire {
         drop(self.queues.lock().insert(node, outlet));
     }
 
+    async fn aside<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, Error> {
+        oleaph_aside::aside(work)
+            .await
+            .map_err(|stopped| Error::Failed(stopped.into()))
+    }
+
     fn wake(&self, round: Round, after: Duration) {
         let replica = Weak::clone(&self.replica);
         let timer = self.runtime.spawn(async move {
@@ -301,11 +316,25 @@ impl Host for Wire {
         &self.caller
     }
 
-    fn part(&self, parted: &Parted) {
-        // A node that stopped listening starts no replica of it now, and
-        // learns of it again as the journal replays.
-        let birth = Birth::new(self.shard, parted.clone());
-        let _sent = self.tidings.births.send(birth);
+    /// Apart from its consensus. Heights that ran before the replica was
+    /// there to be told, as it started, it learns of at its next step, at
+    /// the latest its next beat.
+    fn applying(&self) -> Applying {
+        let (replica, runtime) = (Weak::clone(&self.replica), self.runtime.clone());
+        Applying::Apart(Box::new(move || {
+            let replica = Weak::clone(&replica);
+            // One that panicked learns of nothing more.
+            drop(runtime.spawn_blocking(move || collect(&replica)));
+        }))
+    }
+
+    fn parting(&self) -> Parting {
+        let (shard, births) = (self.shard, self.tidings.births.clone());
+        Parting::new(move |parted| {
+            // A node that stopped listening starts no replica of it now, and
+            // learns of it again as the journal replays.
+            let _sent = births.send(Birth::new(shard, parted.clone()));
+        })
     }
 
     fn post(&self, namespace: NamespaceId, posted: &Posted) {
@@ -314,6 +343,14 @@ impl Host for Wire {
             let notice = Notice::new(self.shard, (height.get(), place));
             posts.post(notice, namespace, posted);
         }
+    }
+}
+
+/// Has `replica` learn what became of the heights it applied apart, unless
+/// it was dropped.
+fn collect(replica: &Weak<BftReplica>) {
+    if let Some(replica) = replica.upgrade() {
+        replica.collect();
     }
 }
 
@@ -426,19 +463,28 @@ impl Replicas {
         if replica.standing() == Standing::Behind {
             return Ok(Reply::NoReplica);
         }
-        let Some((within, late)) = oleaph_client::patience(&call) else {
-            return Ok(oleaph_client::answer_bft(&replica, call).await);
-        };
-        let answer = oleaph_client::answer_bft(&replica, call);
-        Ok(tokio::time::timeout(within.min(MOST_WATCH), answer)
-            .await
-            .unwrap_or(late))
+        Ok(oleaph_client::answer_bft(&replica, call, &Wall).await)
+    }
+
+    /// `call`, if the replica of `shard` answers it for a guest that holds
+    /// the last key of `chain`, and that replica.
+    ///
+    /// # Errors
+    ///
+    /// What the guest is told instead.
+    pub(crate) fn admit(
+        &self,
+        shard: ShardId,
+        chain: Option<&Chain>,
+        call: Call,
+    ) -> Result<(Arc<BftReplica>, Admitted), Reply> {
+        let replica = self.get(shard);
+        let replica = replica.filter(|replica| replica.standing() != Standing::Behind);
+        let replica = replica.ok_or(Reply::NoReplica)?;
+        let admitted = oleaph_client::admit_guest(&replica, chain, call)?;
+        Ok((replica, admitted))
     }
 }
-
-/// The longest a node keeps a caller waiting, as one of [`Call::Watch`]: one
-/// that waits longer asks again.
-const MOST_WATCH: Duration = Duration::from_secs(1);
 
 /// Whether [`Replicas::insert`] took a replica.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

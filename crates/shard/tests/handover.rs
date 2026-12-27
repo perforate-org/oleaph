@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use blake3 as _;
-use lara_graph::{Direction, EdgeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeId};
 use oleaph_codec::Reader;
 use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId,
@@ -27,14 +27,15 @@ use oleaph_storage::{
     Span, Sure, TxnId, Unhanded, Unreadable, Version, Way, WriteBatch,
 };
 use proptest::prelude::*;
+use tempfile as _;
 use thiserror as _;
 
 const SPACE: NamespaceId = NamespaceId::DEFAULT;
 const FOLLOWS: EdgeLabel = EdgeLabel::new(3);
 /// The deadline of every handover.
-const EXPIRES: Deadline = Deadline::new(1_000);
+const EXPIRES: Deadline = Deadline::from_millis(1_000);
 /// One before any other transaction expires.
-const NEVER: Deadline = Deadline::new(1_000_000);
+const NEVER: Deadline = Deadline::from_millis(1_000_000);
 
 /// Key `rest` of slot `slot`.
 fn key(slot: u16, rest: &[u8]) -> Vec<u8> {
@@ -70,7 +71,7 @@ impl Side {
         let logged = Command::decode(encoded.payload()).unwrap();
         assert_eq!(&logged, encoded.command(), "as the log has it");
         let version = Version::new(self.state.kv().version().get() + 1);
-        let moment = Deadline::new(self.clock);
+        let moment = Deadline::from_millis(self.clock);
         let applied = self.state.apply_noting(version, moment, logged, |_| {});
         let chunks: Vec<Vec<u8>> = self
             .state
@@ -394,7 +395,7 @@ fn a_span_that_changes_hands_is_told_of() {
         let mut handed = Vec::new();
         let applied = side.state.apply_noting(
             version,
-            Deadline::new(side.clock),
+            Deadline::from_millis(side.clock),
             Command::Decide(decide),
             |noted| {
                 if let Noted::Handed(span) = noted {
@@ -558,14 +559,14 @@ fn a_part_that_hands_keys_over_does_nothing_else() {
 fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
     let (mut giver, mut taker) = shards();
     let primary = Primary::new(SPACE, key(2, b"p"));
-    let txn = |id, at: Vec<u8>| {
+    let txn = |id, at: Vec<u8>, edges| {
         let mut draft = Draft::new(Version::new(1));
         draft.put(at, "t");
         Prepare::alone(
             TxnId::new(id),
             primary.clone(),
             NEVER,
-            draft.into_part(SPACE),
+            draft.into_part(SPACE).changing(edges),
         )
         .unwrap()
     };
@@ -577,14 +578,23 @@ fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
             decision,
         ))
     };
-    let _ready = prepared(&giver.apply(Command::Prepare(txn(7, key(2, b"p")))));
-    let _there = prepared(&taker.apply(Command::Prepare(txn(7, key(9000, b"q")))));
-    let _late = prepared(&taker.apply(Command::Prepare(txn(8, key(9000, b"r")))));
+    let of = Vgp::new(9000);
+    let adding = EdgeIntents::NONE.adding(GlobalVertexId::new(of, NodeId::new(0)));
+    let nodes = |side: &Side| {
+        let graph = side.state.graph().graph(of).unwrap();
+        (graph.node_count(), graph.live_node_count())
+    };
+    let none = EdgeIntents::NONE;
+    let _ready = prepared(&giver.apply(Command::Prepare(txn(7, key(2, b"p"), none.clone()))));
+    let _there = prepared(&taker.apply(Command::Prepare(txn(7, key(9000, b"q"), none))));
+    let _late = prepared(&taker.apply(Command::Prepare(txn(8, key(9000, b"r"), adding))));
+    assert_eq!(nodes(&taker), (1, 1), "kept");
     let _open = taker.apply(Command::Hand(Hand::Open(passage(1))));
     let before = giver.manifest().contents();
     let locked = giver.prepare(1, Way::Give, before);
     assert!(matches!(locked, Outcome::Aborted(Abort::Held { by, .. }) if by == TxnId::new(7)));
-    let Outcome::Decided(at) = giver.apply(decide(7, Decision::Commit(Deadline::new(3)))) else {
+    let Outcome::Decided(at) = giver.apply(decide(7, Decision::Commit(Deadline::from_millis(3))))
+    else {
         panic!("7 commits");
     };
     let _dropped = giver.apply(decide(8, Decision::Abort));
@@ -611,7 +621,8 @@ fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
     assert!(matches!(decided(7), Some(Decided::Committed(_))));
     assert_eq!(decided(8), Some(Decided::Aborted));
     assert!(!taker.state.kv().is_locked(), "the part of 8 is dropped");
-    let told = taker.apply(decide(8, Decision::Commit(Deadline::new(3))));
+    assert_eq!(nodes(&taker), (1, 0), "and the number it kept given up");
+    let told = taker.apply(decide(8, Decision::Commit(Deadline::from_millis(3))));
     assert_eq!(told, Outcome::Aborted(Abort::RolledBack(TxnId::new(8))));
 }
 
@@ -757,7 +768,7 @@ proptest! {
                     if let [Some(give), Some(take)] = ready
                         && give.outline() == take.outline()
                     {
-                        let commit = giver.decide(1, Decision::Commit(Deadline::new(2)));
+                        let commit = giver.decide(1, Decision::Commit(Deadline::from_millis(2)));
                         let Outcome::Decided(at) = commit else {
                             panic!("{commit:?}");
                         };

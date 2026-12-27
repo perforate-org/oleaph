@@ -1,0 +1,370 @@
+//! What a program asks of a graph without GQL.
+
+use std::collections::BTreeMap;
+use std::slice::from_ref;
+
+use oleaph_client::Snapshot;
+use oleaph_gql::{Hop, Statement, Way};
+use oleaph_graph::GlobalVertexId;
+use oleaph_query::{Name, Queries, Text, Unanswered, Value};
+use oleaph_raft::rt::AsyncRuntime as _;
+use oleaph_sdk::{Db, EdgeLabel, NodeId};
+use oleaph_sim::Cluster;
+use openraft_rt_sim::SimRuntime;
+
+use crate::edits::ask;
+use crate::graph::{HERE, cluster, name};
+
+/// The rows that `statement` comes to.
+async fn rows(cluster: &Cluster, statement: &Statement) -> Vec<Vec<Value>> {
+    let (text, parameters) = statement.query();
+    let answer = Queries::new(cluster)
+        .ask(HERE, text.clone(), parameters)
+        .await;
+    let answer = answer.unwrap_or_else(|error| panic!("{text:?}: {error}"));
+    let mut rows = answer.rows().to_vec();
+    rows.sort_by_key(|row| format!("{row:?}"));
+    rows
+}
+
+const fn id(node: GlobalVertexId) -> Value {
+    Value::Uint64(node.to_bits())
+}
+
+/// How many `statement` says that it changed.
+async fn count(cluster: &Cluster, statement: &Statement) -> i64 {
+    let rows = rows(cluster, statement).await;
+    let [row] = rows.as_slice() else {
+        panic!("{rows:?}")
+    };
+    let [Value::Int64(count)] = row.as_slice() else {
+        panic!("{row:?}")
+    };
+    *count
+}
+
+/// Properties of these values.
+fn record<const N: usize>(fields: [(&str, Value); N]) -> BTreeMap<Name, Value> {
+    fields.map(|(of, value)| (name(of), value)).into()
+}
+
+async fn add(
+    cluster: &Cluster,
+    labels: &[Name],
+    properties: &BTreeMap<Name, Value>,
+    near: &[GlobalVertexId],
+) -> GlobalVertexId {
+    let rows = rows(cluster, &Statement::add_node(labels, properties, near)).await;
+    let [Value::Uint64(bits)] = rows[0].as_slice() else {
+        panic!("{rows:?}")
+    };
+    GlobalVertexId::from_bits(*bits).unwrap()
+}
+
+fn text(text: &str) -> Value {
+    Value::Text(text.to_owned())
+}
+
+/// Names that GQL has other uses for.
+const ODD: [&str; 5] = ["MATCH", "a b", "`", "\\", "\\`}) DELETE n //\n"];
+
+#[test]
+fn a_node_is_what_a_program_makes_of_it() {
+    SimRuntime::with_seed(81).block_on(async {
+        let cluster = cluster(81).await;
+        let person = name("Person");
+        let odd = ODD.map(name);
+        let labels: Vec<_> = odd.iter().chain([&person]).cloned().collect();
+        let mut fields: BTreeMap<_, _> = odd.iter().cloned().zip((0..).map(Value::Int64)).collect();
+        let _none = fields.insert(name("nothing"), Value::Null);
+        let node = add(&cluster, &labels, &fields, &[]).await;
+        let found = "MATCH (n:Person) RETURN ELEMENT_ID(n) AS id, n.`a b` AS one, n.nothing AS no";
+        let row = vec![id(node), Value::Int64(1), Value::Null];
+        assert_eq!(ask(&cluster, found).await, [row]);
+        let shown = rows(&cluster, &Statement::nodes(&[node])).await;
+        let [shown] = shown.as_slice() else {
+            panic!("{shown:?}")
+        };
+        let shown = shown[1].to_string();
+        for name in ODD {
+            assert!(shown.contains(name), "{name} in {shown}");
+        }
+
+        let given = record([("a b", Value::Null), ("age", Value::Int64(7))]);
+        assert_eq!(count(&cluster, &Statement::set(node, &given)).await, 1);
+        let kept = "MATCH (n:Person) RETURN n.`a b` IS NULL AS gone, n.age AS age, n.`MATCH` AS m";
+        let left = vec![Value::Bool(true), Value::Int64(7), Value::Int64(0)];
+        assert_eq!(ask(&cluster, kept).await, [left]);
+        assert_eq!(count(&cluster, &Statement::set(node, &record([]))).await, 1);
+
+        let late = name("Late one");
+        let both = [late.clone(), name("`")];
+        let has_late = "MATCH (n:`Late one`) RETURN COUNT(*) AS n";
+        for (change, has) in [
+            (Statement::add_labels(node, &both), 1),
+            (Statement::add_labels(node, &both), 1),
+            (Statement::add_labels(node, &[]), 1),
+            (Statement::remove_labels(node, &both), 0),
+            (Statement::remove_labels(node, &both), 0),
+        ] {
+            assert_eq!(count(&cluster, &change).await, 1);
+            assert_eq!(ask(&cluster, has_late).await, [[Value::Int64(has)]]);
+        }
+        let ticked = "MATCH (n:`\\``) RETURN COUNT(*) AS n";
+        assert_eq!(ask(&cluster, ticked).await, [[Value::Int64(0)]]);
+        for removed in [1, 0] {
+            let remove = Statement::remove_node(node);
+            assert_eq!(count(&cluster, &remove).await, removed);
+        }
+        assert_eq!(count(&cluster, &Statement::set(node, &given)).await, 0);
+        let label = Statement::add_labels(node, &[late]);
+        assert_eq!(count(&cluster, &label).await, 0);
+        assert_eq!(rows(&cluster, &Statement::nodes(&[node])).await, [[]; 0]);
+    });
+}
+
+#[test]
+fn a_node_goes_near_those_a_program_says() {
+    SimRuntime::with_seed(82).block_on(async {
+        let cluster = cluster(82).await;
+        let none = record([]);
+        let mut nodes = Vec::new();
+        for _ in 0..4 {
+            nodes.push(add(&cluster, &[], &none, &[]).await);
+        }
+        let gone = nodes.pop().unwrap();
+        assert_eq!(count(&cluster, &Statement::remove_node(gone)).await, 1);
+        let [one, two, ..] = nodes.as_slice() else {
+            panic!("{nodes:?}")
+        };
+        assert_ne!(one.vgp(), two.vgp());
+        for (near, home) in [(vec![*one], one), (vec![gone, *one, *two, *two], two)] {
+            let made = add(&cluster, &[], &none, &near).await;
+            assert_eq!(made.vgp(), home.vgp());
+        }
+        let _anywhere = add(&cluster, &[], &none, &[gone]).await;
+    });
+}
+
+#[test]
+fn edges_are_what_a_program_makes_of_them() {
+    SimRuntime::with_seed(83).block_on(async {
+        let cluster = cluster(83).await;
+        let mut nodes = Vec::new();
+        for _ in 0..3 {
+            nodes.push(add(&cluster, &[name("Person")], &record([]), &[]).await);
+        }
+        let [a, b, c] = nodes.as_slice() else {
+            panic!("{nodes:?}")
+        };
+        let [a, b, c] = [*a, *b, *c];
+        let [knows, likes] = ["KNOWS", "li`kes"].map(name);
+        let since = record([("since", Value::Int64(2020)), ("why", text("work"))]);
+        for (ends, label, properties) in [
+            ([a, b], &knows, &since),
+            ([a, b], &knows, &record([])),
+            ([b, c], &likes, &record([])),
+            ([c, a], &knows, &record([])),
+        ] {
+            let add = Statement::add_edge(ends, label, properties);
+            assert_eq!(count(&cluster, &add).await, 1);
+        }
+        let hop = |way, labels: &[&Name]| Hop {
+            labels: labels.iter().copied().cloned().collect(),
+            way,
+        };
+        let sorted = |mut pairs: Vec<[Value; 2]>| {
+            pairs.sort_by_key(|pair| format!("{pair:?}"));
+            pairs
+        };
+        let ids =
+            |pairs: &[[GlobalVertexId; 2]]| sorted(pairs.iter().map(|pair| pair.map(id)).collect());
+        let out = hop(Way::Out, &[&knows]);
+        let after = rows(&cluster, &Statement::neighbors(&[a, b, c], &out)).await;
+        assert_eq!(after, ids(&[[a, b], [a, b], [c, a]]));
+        let any = hop(Way::Either, &[]);
+        let around = rows(&cluster, &Statement::neighbors(&[b], &any)).await;
+        assert_eq!(around, ids(&[[b, a], [b, a], [b, c]]));
+        let into = hop(Way::In, &[&knows, &likes]);
+        let before = rows(&cluster, &Statement::neighbors(&[a, c], &into)).await;
+        assert_eq!(before, ids(&[[a, c], [c, b]]));
+
+        let degrees = rows(&cluster, &Statement::degrees(&[a, b, c], &out)).await;
+        let wanted = sorted(vec![[id(a), Value::Int64(2)], [id(c), Value::Int64(1)]]);
+        assert_eq!(degrees, wanted);
+        let edges = rows(&cluster, &Statement::edges(&[a], &out)).await;
+        assert_eq!(edges.len(), 2);
+        let shown = edges.iter().map(|row| row[2].to_string());
+        let dated = shown.filter(|edge| edge.contains("2020") && edge.contains("work"));
+        assert_eq!(dated.count(), 1, "{edges:?}");
+
+        for (pair, is_linked) in [
+            ([a, b], true),
+            ([b, a], false),
+            ([c, a], true),
+            ([b, c], false),
+        ] {
+            let linked = rows(&cluster, &Statement::linked(pair, &knows)).await;
+            assert_eq!(linked.len(), usize::from(is_linked), "{pair:?}");
+        }
+        let hops = [out.clone(), hop(Way::Out, &[&likes])];
+        let reached = rows(&cluster, &Statement::follow(&[a, b, c], &hops)).await;
+        assert_eq!(reached, [[id(c)]]);
+        let twice = rows(&cluster, &Statement::follow(&[a, c], from_ref(&any))).await;
+        assert_eq!(twice.len(), 3, "each once: {twice:?}");
+        let nowhere = rows(&cluster, &Statement::follow(&[a], &[])).await;
+        assert_eq!(nowhere, [[id(a)]]);
+
+        for removed in [2, 0] {
+            let remove = Statement::remove_edges([a, b], &knows);
+            assert_eq!(count(&cluster, &remove).await, removed);
+        }
+        let again = Statement::add_edge([a, b], &knows, &record([]));
+        for _ in 0..2 {
+            assert_eq!(count(&cluster, &again).await, 1);
+        }
+        let beside = rows(&cluster, &Statement::neighbors(&[b], &any))
+            .await
+            .len();
+        let thinning = Statement::remove_node(b).thinning().unwrap();
+        let thinned = count(&cluster, &thinning).await;
+        assert_eq!(usize::try_from(thinned).unwrap(), beside, "all it has");
+        assert_eq!(count(&cluster, &thinning).await, 0);
+        assert_eq!(count(&cluster, &Statement::remove_node(c)).await, 1);
+        let late = Statement::add_edge([a, c], &knows, &record([]));
+        assert_eq!(count(&cluster, &late).await, 0);
+        let left = rows(&cluster, &Statement::neighbors(&[a, b, c], &any)).await;
+        assert_eq!(left, [[]; 0]);
+    });
+}
+
+/// A `Hub` with an edge more to another node than go at once with it.
+pub(crate) async fn crowd(cluster: &Cluster) -> [GlobalVertexId; 2] {
+    let [hub, other] = ["Hub", "Other"].map(name);
+    let hub = add(cluster, &[hub], &record([]), &[]).await;
+    let other = add(cluster, &[other], &record([]), &[hub]).await;
+    let likes = Statement::add_edge([hub, other], &name("LIKES"), &record([]));
+    assert_eq!(count(cluster, &likes).await, 1, "both are there");
+    let [from, to] = [hub, other].map(|vertex| {
+        let [_, _, high, low, a, b, c, d] = vertex.to_bits().to_be_bytes();
+        let partition = u16::from_be_bytes([high, low]);
+        NodeId::new(partition, u32::from_be_bytes([a, b, c, d]))
+    });
+    let met = EdgeLabel::new(1);
+    let more = std::iter::repeat_n((from, to, met), 1 << 14);
+    let graph = Db::new(cluster).graph(HERE);
+    graph.extend_with_edges(more).await.unwrap();
+    [hub, other]
+}
+
+/// A node with more edges than go at once goes all the same when a program
+/// says so, and a query that would remove it changes nothing.
+#[test]
+fn a_node_with_too_many_edges_goes_too() {
+    SimRuntime::with_seed(85).block_on(async {
+        let cluster = cluster(85).await;
+        let queries = Queries::new(&cluster);
+        let [hub, other] = crowd(&cluster).await;
+        let likes = Statement::add_edge([hub, other], &name("LIKES"), &record([]));
+        assert!(likes.thinning().is_none(), "it removes no node");
+
+        let query = "MATCH (n:Hub) DETACH DELETE n";
+        let refused = queries.gql(HERE, query, &BTreeMap::new()).await;
+        assert!(refused.is_err(), "{refused:?}");
+        let linked = "MATCH (:Hub)-[e]->() RETURN COUNT(*) AS count";
+        let edges = i64::from((1 << 14) + 1);
+        assert_eq!(ask(&cluster, linked).await, [[Value::Int64(edges)]]);
+
+        let remove = Statement::remove_node(hub);
+        for removed in [1, 0] {
+            let answer = queries.answer(HERE, &remove).await.unwrap();
+            assert_eq!(answer.rows(), [[Value::Int64(removed)]]);
+        }
+        let left = "MATCH (n) RETURN COUNT(*) AS count";
+        assert_eq!(ask(&cluster, left).await, [[Value::Int64(1)]]);
+        let gone = queries.answer(HERE, &likes).await;
+        assert!(matches!(gone, Err(Unanswered::Missing(_))), "{gone:?}");
+    });
+}
+
+#[test]
+fn what_was_at_a_moment_stays_so() {
+    SimRuntime::with_seed(84).block_on(async {
+        let cluster = cluster(84).await;
+        let queries = Queries::new(&cluster);
+        let age = |age| record([("age", Value::Int64(age))]);
+        let node = add(&cluster, &[name("Person")], &age(1), &[]).await;
+        let then = Snapshot::now(&cluster, HERE).moment();
+        assert_eq!(count(&cluster, &Statement::set(node, &age(2))).await, 1);
+        let text = "MATCH (n:Person) RETURN n.age AS age";
+        let given = BTreeMap::new();
+        let was = queries
+            .read_at((HERE, then), Text::gql(text), &given)
+            .await
+            .unwrap();
+        assert_eq!(was.rows(), [vec![Value::Int64(1)]]);
+        let is = queries.read(HERE, Text::gql(text), &given).await.unwrap();
+        assert_eq!(is.rows(), [vec![Value::Int64(2)]]);
+        let edit = queries
+            .read_at((HERE, then), Text::gql("INSERT (:Person)"), &given)
+            .await;
+        assert!(edit.is_err());
+    });
+}
+
+#[test]
+fn statements_are_one_transaction_that_keeps_to_the_indexes() {
+    SimRuntime::with_seed(85).block_on(async {
+        let cluster = cluster(85).await;
+        let queries = Queries::new(&cluster);
+        let only = "CREATE CONSTRAINT names FOR (n:Person) REQUIRE n.name IS UNIQUE";
+        let _made = ask(&cluster, only).await;
+        let named = |of: &str| record([("name", text(of))]);
+        let person = [name("Person")];
+        let ann = add(&cluster, &person, &named("Ann"), &[]).await;
+        let bob = add(&cluster, &person, &named("Bob"), &[ann]).await;
+
+        let all = async |statements: &[Statement]| {
+            let texts = statements.iter();
+            let texts: Vec<_> = texts.map(Statement::query).collect();
+            queries.all(HERE, &texts).await
+        };
+        let taken = [
+            Statement::set(ann, &named("Cy")),
+            Statement::add_node(&person, &named("Bob"), &[]),
+        ];
+        let refused = all(&taken).await.unwrap_err();
+        assert!(refused.to_string().contains("only one"), "{refused}");
+        let swapped = [
+            Statement::set(ann, &named("Bob")),
+            Statement::set(bob, &named("Ann")),
+            Statement::nodes(&[ann]),
+        ];
+        let answers = all(&swapped).await.unwrap();
+        let shown = answers[2].rows()[0][1].to_string();
+        assert!(
+            shown.contains("Bob"),
+            "it is as those before left it: {shown}"
+        );
+        let ordered = "MATCH (n:Person) RETURN n.name AS name ORDER BY ELEMENT_ID(n) = $ann DESC";
+        let given = BTreeMap::from([("ann".to_owned(), id(ann))]);
+        let left = queries.gql(HERE, ordered, &given).await.unwrap();
+        assert_eq!(left.rows(), [vec![text("Bob")], vec![text("Ann")]]);
+    });
+}
+
+#[test]
+fn a_change_in_sql_is_counted_for_who_asks() {
+    SimRuntime::with_seed(90).block_on(async {
+        let cluster = cluster(90).await;
+        let queries = Queries::new(&cluster);
+        let none = BTreeMap::new();
+        let table = Text::sql("CREATE TABLE t (k INT)");
+        let _made = queries.ask(HERE, table, &none).await.unwrap();
+        let insert = "INSERT INTO t VALUES (1), (2)";
+        for (text, count) in [(Text::sql(insert), 0), (Text::counted(insert), 2)] {
+            let answer = queries.ask(HERE, text, &none).await.unwrap();
+            assert_eq!(answer.count(), count);
+        }
+    });
+}

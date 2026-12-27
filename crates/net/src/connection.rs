@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use oleaph_client::{Reach, Reply, Request};
 use oleaph_meta::{Answer, Ask, Call};
-use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Transport};
+use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Said, Transport};
 use parking_lot::Mutex;
 use quinn::crypto::rustls::QuicClientConfig;
 use tokio::time::{Instant, timeout};
@@ -40,6 +40,10 @@ pub(crate) enum Channel {
     Meta,
     /// A client's [`Request`], answered by a [`Reply`].
     Client,
+    /// The same, after the client's introduction, which says whom it speaks
+    /// for: for as long as the client does not know that the node read one on
+    /// the connection.
+    Introduced,
     /// A message of a shard's BFT consensus, framed with the shard's id,
     /// answered by nothing once the replica took it in.
     Bft,
@@ -57,6 +61,7 @@ impl Channel {
     const BFT: u8 = 4;
     const STEER: u8 = 5;
     const PUBLISH: u8 = 6;
+    const INTRODUCED: u8 = 7;
 
     const fn tag(self) -> u8 {
         match self {
@@ -66,6 +71,7 @@ impl Channel {
             Self::Bft => Self::BFT,
             Self::Steer => Self::STEER,
             Self::Publish => Self::PUBLISH,
+            Self::Introduced => Self::INTRODUCED,
         }
     }
 
@@ -79,6 +85,7 @@ impl Channel {
             Self::BFT => Self::Bft,
             Self::STEER => Self::Steer,
             Self::PUBLISH => Self::Publish,
+            Self::INTRODUCED => Self::Introduced,
             _ => return None,
         };
         Some((channel, rest))
@@ -89,18 +96,55 @@ impl Channel {
 /// included.
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How many microseconds each byte of a request is given to travel: an app
+/// a controller installs from afar holds tens of megabytes.
+const TRAVELS: u64 = 8;
+
+/// How long a request of `length` bytes may travel before it is answered.
+fn travel(length: usize) -> Duration {
+    Duration::from_micros(
+        u64::try_from(length)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(TRAVELS),
+    )
+}
+
+/// How long a client's request waits for a connection to a node before the
+/// client asks another, however slowly a machine that answers shakes hands.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// The server name sent in the handshake. Peers are known by key, not
 /// name, so it is the same for all.
 const SERVER_NAME: &str = "oleaph";
 
 /// How long a link that failed to post waits before it shakes hands with
-/// its peer again.
+/// its peer again, unless it heard nothing from the peer: that took its
+/// time already.
 const REDIAL: Duration = Duration::from_secs(1);
 
 /// Whether a link whose post failed `since` ago still waits before it
 /// dials again.
 fn resting(since: Option<Duration>) -> bool {
     since.is_some_and(|since| since < REDIAL)
+}
+
+/// `error` of a connection, as what a link failed with: of the kind
+/// [`io::ErrorKind::TimedOut`] if nothing came from the peer for as long as
+/// a connection waits, as from one that is down.
+fn lost(error: quinn::ConnectionError) -> io::Error {
+    if error == quinn::ConnectionError::TimedOut {
+        return io::Error::from(error);
+    }
+    io::Error::other(error)
+}
+
+/// `error` of a stream a link posts on, as what the link failed with
+/// ([`lost`]).
+fn cut(error: quinn::WriteError) -> io::Error {
+    if let quinn::WriteError::ConnectionLost(error) = error {
+        return lost(error);
+    }
+    io::Error::other(error)
 }
 
 /// Opens [`QuicLink`]s from one endpoint.
@@ -111,7 +155,26 @@ pub struct Quic {
     transport: Arc<quinn::TransportConfig>,
     /// The connection a client's requests to each node go over, with the
     /// peer it reached: shared by every clone.
-    reached: Arc<Mutex<BTreeMap<NodeId, (Peer, quinn::Connection)>>>,
+    reached: Arc<Mutex<BTreeMap<NodeId, Reached>>>,
+    /// Whom a client's requests say it speaks for, as it encodes: nothing
+    /// when they say none.
+    introduction: Arc<[u8]>,
+}
+
+/// A connection kept to a node.
+#[derive(Debug)]
+struct Reached {
+    peer: Peer,
+    connection: quinn::Connection,
+    met: Met,
+}
+
+/// Whether a node answered a client on a connection, and so read whom it
+/// speaks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Met {
+    NotYet,
+    Before,
 }
 
 impl Quic {
@@ -142,6 +205,26 @@ impl Quic {
             identity,
             transport,
             reached: Arc::default(),
+            introduction: Arc::default(),
+        }
+    }
+
+    /// The same, over connections of its own, for a client that writes as
+    /// `signer`: it shows the nodes that it speaks for whom that does, with
+    /// the first request on each connection. A node that does not know the
+    /// client lets it read what is theirs.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn introduced(self, signer: &oleaph_client::Signer) -> Self {
+        let introduction = self.identity.key().and_then(|key| {
+            let mut bytes = Vec::new();
+            let introduction = oleaph_client::Introduction::new(signer, &key);
+            introduction.encode(&mut bytes).ok().map(|()| bytes)
+        });
+        Self {
+            introduction: introduction.unwrap_or_default().into(),
+            reached: Arc::default(),
+            ..self
         }
     }
 
@@ -156,13 +239,53 @@ impl Quic {
     /// a client's requests to it, if one is kept and still open.
     fn reaching(&self, node: NodeId, peer: &Peer) -> QuicLink {
         let mut link = self.connect(node, peer);
-        link.connection = self
-            .reached
-            .lock()
+        let reached = self.reached.lock();
+        let open = reached
             .get(&node)
-            .filter(|(reached, open)| reached == peer && open.close_reason().is_none())
-            .map(|(_, open)| open.clone());
+            .filter(|reached| reached.peer == *peer && reached.connection.close_reason().is_none());
+        if let Some(open) = open {
+            link.connection = Some(open.connection.clone());
+            link.met = open.met;
+        }
+        drop(reached);
         link
+    }
+
+    /// A link to `node`, reached as `peer`, whose connection is open: the
+    /// one kept, or a new one, which is kept as soon as it opens. It goes
+    /// on opening though the request that asked for it is given up
+    /// meanwhile, and forgets the one kept if it does not open, so that a node that nothing waits for, asked once in a
+    /// while whether it is back, is connected to by the next time.
+    async fn opened(&self, node: NodeId, peer: &Peer) -> io::Result<QuicLink> {
+        let mut link = self.reaching(node, peer);
+        if link.connection.is_some() {
+            return Ok(link);
+        }
+        let reached = Arc::clone(&self.reached);
+        let peer = peer.clone();
+        let opening = tokio::spawn(async move {
+            let opened = timeout(DIAL_TIMEOUT, link.connection()).await;
+            let opened = opened.map_err(io::Error::from).flatten();
+            let mut reached = reached.lock();
+            let _replaced = match &opened {
+                Ok(open) => {
+                    let connection = open.clone();
+                    let met = Met::NotYet;
+                    reached.insert(
+                        node,
+                        Reached {
+                            peer,
+                            connection,
+                            met,
+                        },
+                    )
+                }
+                Err(_) => reached.remove(&node),
+            };
+            drop(reached);
+            opened.map(|_| link)
+        });
+        opening.await.map_err(io::Error::other)?
     }
 
     /// Keeps `link`'s connection for the next request to `node`, reached
@@ -171,7 +294,12 @@ impl Quic {
         let mut reached = self.reached.lock();
         match (outcome, link.connection) {
             (Outcome::Answered, Some(open)) => {
-                let _replaced = reached.insert(node, (peer.clone(), open));
+                let answered = Reached {
+                    peer: peer.clone(),
+                    connection: open,
+                    met: Met::Before,
+                };
+                let _replaced = reached.insert(node, answered);
             }
             (Outcome::Answered, None) | (Outcome::Failed, _) => {
                 let _forgotten = reached.remove(&node);
@@ -199,6 +327,7 @@ impl Transport for Quic {
             connection: None,
             posting: None,
             broke: None,
+            met: Met::NotYet,
         }
     }
 }
@@ -214,11 +343,47 @@ pub struct QuicLink {
     /// configuration for one only when it opens a connection.
     peer: Peer,
     connection: Option<quinn::Connection>,
-    /// The stream it posts Raft messages on, in order, over `connection`.
-    posting: Option<quinn::SendStream>,
-    /// When a post last failed on it other than by running out of time:
-    /// the peer went away, or turned the stream down.
+    /// The stream it posts on, in order, over `connection`.
+    posting: Option<Posting>,
+    /// When a post last failed on it other than by running out of time, or
+    /// as nothing came from the peer: that turned the stream down.
     broke: Option<Instant>,
+    /// Whether the peer answered a client on `connection` before.
+    met: Met,
+}
+
+/// A stream a link posts on.
+#[derive(Debug)]
+struct Posting {
+    stream: quinn::SendStream,
+    /// What the Raft messages on it said before, and the next leave out.
+    said: Said,
+}
+
+/// Something to post, on the channel it goes out on.
+#[derive(Debug, Clone, Copy)]
+enum Post<'a> {
+    /// A Raft message.
+    Mail(&'a Message),
+    /// The bytes of a message of another channel.
+    Bytes(Channel, &'a [u8]),
+}
+
+impl Post<'_> {
+    const fn channel(self) -> Channel {
+        match self {
+            Self::Mail(_) => Channel::Raft,
+            Self::Bytes(channel, _) => channel,
+        }
+    }
+
+    /// It as the next frame on a stream that said `said` before.
+    fn framed(self, said: &mut Said) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Mail(message) => frame::framing(|out| message.encode_after(said, out)),
+            Self::Bytes(_, bytes) => frame::framed(bytes),
+        }
+    }
 }
 
 impl QuicLink {
@@ -235,8 +400,9 @@ impl QuicLink {
             .endpoint
             .connect_with(config, self.peer.addr(), SERVER_NAME)
             .map_err(io::Error::other)?;
-        let connection = connecting.await.map_err(io::Error::other)?;
+        let connection = connecting.await.map_err(lost)?;
         self.connection = Some(connection.clone());
+        self.met = Met::NotYet;
         Ok(connection)
     }
 
@@ -254,51 +420,63 @@ impl QuicLink {
             .map_err(io::Error::other)
     }
 
-    /// Writes `message` to the stream it posts on, opening one on
-    /// `channel` first.
-    async fn write_posted(&mut self, channel: Channel, message: &[u8]) -> io::Result<()> {
-        let frame = frame::framed(message)?;
+    /// Sends a client's `request` and reads the answer, saying whom the
+    /// client speaks for if the peer may not have read that yet.
+    async fn requested(&mut self, request: &[u8]) -> io::Result<Vec<u8>> {
+        let _open = self.connection().await?;
+        let introduction = Arc::clone(&self.quic.introduction);
+        if self.met == Met::Before || introduction.is_empty() {
+            return self.exchange(Channel::Client, request).await;
+        }
+        let introduced = [&introduction, request].concat();
+        self.exchange(Channel::Introduced, &introduced).await
+    }
+
+    /// Writes `post` to the stream it posts on, opening one on its
+    /// channel first.
+    async fn write_posted(&mut self, post: Post<'_>) -> io::Result<()> {
         if self.posting.is_none() {
             let connection = self.connection().await?;
-            let mut opened = connection.open_uni().await.map_err(io::Error::other)?;
+            let mut opened = connection.open_uni().await.map_err(lost)?;
             opened
-                .write_all(&[channel.tag()])
+                .write_all(&[post.channel().tag()])
                 .await
-                .map_err(io::Error::other)?;
-            self.posting = Some(opened);
+                .map_err(cut)?;
+            self.posting = Some(Posting {
+                stream: opened,
+                said: Said::default(),
+            });
         }
         let posting = self
             .posting
             .as_mut()
             .ok_or_else(|| io::Error::other("no stream to post on"))?;
-        posting.write_all(&frame).await.map_err(io::Error::other)
+        let frame = post.framed(&mut posting.said)?;
+        posting.stream.write_chunk(frame.into()).await.map_err(cut)
     }
 
-    /// Writes `message` after those posted on `channel` before it, within
-    /// `deadline`. One it could not write in time breaks the stream, and
-    /// the connection with it: the next opens new ones, as a peer may have
-    /// gone away or come back. One that failed otherwise does too, but
-    /// those posted within [`REDIAL`] after it are lost, as the network
-    /// may lose them. A link posts on one channel only.
-    async fn posted(
-        &mut self,
-        channel: Channel,
-        message: &[u8],
-        deadline: Duration,
-    ) -> io::Result<()> {
+    /// Writes `post` after those posted before it, within `deadline`. One
+    /// it could not write in time breaks the stream, and the connection
+    /// with it: the next opens new ones, as a peer may have gone away or
+    /// come back. One that failed otherwise does too, but those posted
+    /// within [`REDIAL`] after it are lost, as the network may lose them:
+    /// not after one that failed as nothing came from the peer, which may
+    /// be back any moment. A link posts on one channel only.
+    async fn posted(&mut self, post: Post<'_>, deadline: Duration) -> io::Result<()> {
         // A peer that turned the last stream down, as one that does not
         // know this node yet does, would turn the next down too: the link
         // does not shake hands again for every message, only once a while.
         if self.posting.is_none() && resting(self.broke.map(|broke| broke.elapsed())) {
             return Err(io::Error::from(io::ErrorKind::NotConnected));
         }
-        let written = timeout(deadline, self.write_posted(channel, message)).await;
+        let written = timeout(deadline, self.write_posted(post)).await;
         match written {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => {
                 self.posting = None;
                 self.connection = None;
-                self.broke = Some(Instant::now());
+                let silent = error.kind() == io::ErrorKind::TimedOut;
+                self.broke = (!silent).then(Instant::now);
                 Err(error)
             }
             Err(_) => {
@@ -315,13 +493,15 @@ impl QuicLink {
         published: &[u8],
         deadline: Duration,
     ) -> io::Result<()> {
-        self.posted(Channel::Publish, published, deadline).await
+        self.posted(Post::Bytes(Channel::Publish, published), deadline)
+            .await
     }
 
     /// Writes a BFT frame after those before it, within `deadline`.
     #[cfg(feature = "bft")]
     pub(crate) async fn post_bft(&mut self, frame: &[u8], deadline: Duration) -> io::Result<()> {
-        self.posted(Channel::Bft, frame, deadline).await
+        self.posted(Post::Bytes(Channel::Bft, frame), deadline)
+            .await
     }
 
     /// Sends `request` on `channel` and reads the answer within
@@ -360,10 +540,7 @@ impl Connection for QuicLink {
     /// breaks the stream, and the connection with it: the next opens new
     /// ones, as a peer may have gone away or come back.
     async fn post(&mut self, message: Message, deadline: Duration) {
-        let Ok(bytes) = message.encode() else {
-            return;
-        };
-        let _broken = self.posted(Channel::Raft, &bytes, deadline).await;
+        let _broken = self.posted(Post::Mail(&message), deadline).await;
     }
 }
 
@@ -373,7 +550,8 @@ impl Ask for Quic {
     async fn ask(&self, node: NodeId, peer: &Peer, call: &Call) -> io::Result<Answer> {
         let request = call.encode()?;
         let mut link = self.connect(node, peer);
-        let reply = timeout(ASK_TIMEOUT, link.exchange(Channel::Meta, &request))
+        let patience = ASK_TIMEOUT.saturating_add(travel(request.len()));
+        let reply = timeout(patience, link.exchange(Channel::Meta, &request))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         Answer::decode(&reply).map_err(io::Error::other)
@@ -398,15 +576,14 @@ impl Reach for Quic {
             Request::Map | Request::Shard(..) | _ => ASK_TIMEOUT,
         };
         let request = request.encode()?;
-        let mut link = self.reaching(node, peer);
-        let reply = match timeout(patience, link.connection()).await {
-            Ok(Ok(_)) => timeout(patience, link.exchange(Channel::Client, &request))
-                .await
-                .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
-                .and_then(|reply| reply),
-            Ok(Err(error)) => Err(io::Error::new(io::ErrorKind::NotConnected, error)),
-            Err(late) => Err(io::Error::new(io::ErrorKind::NotConnected, late)),
-        };
+        let mut link = self
+            .opened(node, peer)
+            .await
+            .map_err(|error| io::Error::new(io::ErrorKind::NotConnected, error))?;
+        let reply = timeout(patience, link.requested(&request))
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
+            .and_then(|reply| reply);
         let outcome = if reply.is_ok() {
             Outcome::Answered
         } else {

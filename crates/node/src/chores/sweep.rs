@@ -11,7 +11,7 @@ use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_net::{Quic, Store, Wall};
 use oleaph_shard::ShardId;
 
-use crate::charter::anchors::Anchors;
+use oleaph_join::Anchors;
 
 /// How often the node checks whether to collect.
 pub const EVERY: Duration = Duration::from_secs(60);
@@ -28,7 +28,7 @@ pub const GRACE: Duration = Duration::from_secs(600);
 /// Every node first follows the shards `anchors` charter on, so that its
 /// clients find their committees of today.
 pub async fn sweep(store: &Store, quic: &Quic, anchors: &Anchors) -> Option<Collected> {
-    let client = anchors.give(crate::client(store, quic));
+    let client = crate::client((store, quic, anchors));
     // Where a shard got to that is not kept is followed to again next time.
     drop(anchors.follow(&client).await);
     let meta = store.inbox().replica(ShardId::META)?;

@@ -313,11 +313,11 @@ mod tests {
 
     #[test]
     fn a_head_counts_what_its_members_hold() {
-        let now = Deadline::new(5);
+        let now = Deadline::from_millis(5);
         let held = |value: &str, ends: u64| {
             (
                 value.as_bytes().to_vec(),
-                Lifetime::Until(Deadline::new(ends)),
+                Lifetime::Until(Deadline::from_millis(ends)),
             )
         };
         assert_eq!(Head::of(b"h", None, now), Ok(Head::Gone));
@@ -327,7 +327,10 @@ mod tests {
             "expired"
         );
         let alive = Head::of(b"h", Some(&held("2", 6)), now).unwrap();
-        assert_eq!(alive, Head::Alive(2, Lifetime::Until(Deadline::new(6))));
+        assert_eq!(
+            alive,
+            Head::Alive(2, Lifetime::Until(Deadline::from_millis(6)))
+        );
         assert_eq!(
             Head::of(b"h", Some(&held("-1", 6)), now),
             Err(Failure::NotInteger(b"h".to_vec()))

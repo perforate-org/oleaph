@@ -2,6 +2,7 @@
 
 use std::net::TcpListener;
 use std::sync::Arc;
+use std::time::Duration;
 
 use lenticel_core::{
     Arrival, CursorAdvance, EffectRecord, EffectSlot, FencedCommand, FencedReply, Generation,
@@ -15,7 +16,8 @@ use oleaph_storage::{Abort, Answer, Bounds, Deadline, Ends, Failure, Lives, Op, 
 use tokio::runtime::Handle;
 
 use crate::guard::{Fence, failed, unexpected};
-use crate::names::{Names, Single, WorkerName};
+use crate::lease::{OleaphLease, Tenant};
+use crate::names::{DaemonName, Names, Single};
 use crate::owned::Owned;
 use crate::reached::Reached;
 use crate::redis::Redis;
@@ -28,7 +30,7 @@ const FORMAT: &[u8] = b"1";
 /// died to elect another.
 const CLAIMS: usize = 5;
 
-/// Plot of one worker in a namespace.
+/// Plot of one daemon in a namespace.
 ///
 /// When a write may or may not have applied, as when no leader answered in
 /// time, what the shard holds is unknown: every call until the next claim
@@ -40,12 +42,14 @@ pub struct OleaphPlot<S> {
     fence: Fence<S>,
     names: Names,
     owned: Option<Owned>,
+    /// This runner, if only the holder of a lease may claim.
+    tenant: Option<Tenant>,
     /// Where the program finds a Redis server, if it is to have one.
     redis: Option<Redis<S>>,
 }
 
 impl<S: Shards + Send + 'static> OleaphPlot<S> {
-    /// The Plot of `worker` in `namespace`, which `shards` reach through
+    /// The Plot of `daemon` in `namespace`, which `shards` reach through
     /// tasks on `runtime`.
     ///
     /// Each call blocks its thread until the shard answered. The thread may
@@ -55,16 +59,17 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
     pub fn new(
         shards: Arc<S>,
         namespace: NamespaceId,
-        worker: &WorkerName,
+        daemon: &DaemonName,
         runtime: Handle,
     ) -> Self {
-        let names = Names::of(worker);
+        let names = Names::of(daemon);
         let reached = Reached::new(shards, namespace, runtime);
         Self {
             fence: Fence::new(reached.clone(), names.single(Single::Generation)),
             reached,
             names,
             owned: None,
+            tenant: None,
             redis: None,
         }
     }
@@ -78,7 +83,7 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
     /// a key that expired since is still there if the turn had read it before
     /// it sent a request. Between turns each command is
     /// a change of its own. Other clients of the cluster may read the data,
-    /// as Redis keys named `{<worker>}:kv:<key>`, but if they write it, the
+    /// as Redis keys named `{<daemon>}:kv:<key>`, but if they write it, the
     /// program may overwrite what they wrote.
     ///
     /// Whoever can connect to `listener` acts as the program.
@@ -88,9 +93,27 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
         self
     }
 
+    /// Lets this runner claim the Plot only while it holds `lease`, as the
+    /// shard sees it when the claim applies.
+    ///
+    /// Without this a claim sent before the runner was cut off may apply long
+    /// after, and stop the runner that has the lease by then.
+    #[must_use]
+    pub fn claimed_with(mut self, lease: &OleaphLease<S>) -> Self {
+        self.tenant = Some(lease.tenant().clone());
+        self
+    }
+
     /// Raises the generation, and checks that this version can read the Plot.
     fn raise(&self) -> Result<Generation, PlotError> {
-        let script = Script::new()
+        let guards = match &self.tenant {
+            Some(tenant) => vec![tenant.has_lease().ok_or_else(without_lease)?],
+            None => Vec::new(),
+        };
+        let guarded = guards.len();
+        let script = guards
+            .into_iter()
+            .fold(Script::new(), Script::then)
             .then(Op::Add {
                 key: self.names.single(Single::Generation),
                 by: 1,
@@ -103,13 +126,16 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
                 lives: Lives::Ending(Ends::Never),
             });
         let answers = self.sent_again(&script).map_err(|error| {
-            if matches!(error, Error::Refused(Abort::Failed(Failure::Overflow(_)))) {
+            if let Error::Refused(Abort::Failed(Failure::Overflow(_))) = error {
                 PlotError::GenerationOverflow
+            } else if let Error::Refused(Abort::Failed(Failure::OutOfBounds(_))) = error {
+                // Only the guard has bounds.
+                without_lease()
             } else {
                 failed(&error)
             }
         })?;
-        let [Answer::Integer(raised), Answer::Value(format)] = answers.as_slice() else {
+        let Some([Answer::Integer(raised), Answer::Value(format)]) = answers.get(guarded..) else {
             return Err(unexpected(&answers));
         };
         if let Some(format) = format.as_deref().filter(|format| *format != FORMAT) {
@@ -253,13 +279,18 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
         })
     }
 
-    fn receive(&mut self, generation: Generation, arrival: &Arrival) -> Result<(), PlotError> {
+    fn receive(
+        &mut self,
+        generation: Generation,
+        arrival: &Arrival,
+    ) -> Result<Reception, PlotError> {
         self.change(generation, |owned| {
-            let ops = match owned.state().receive(generation, arrival)? {
-                Reception::New => owned.arrived(arrival)?,
+            let receipt = owned.state().receive(generation, arrival)?;
+            let ops = match receipt.reception() {
+                Reception::New => owned.arrived(arrival, receipt.forgotten())?,
                 Reception::Known | _ => Vec::new(),
             };
-            Ok(((), ops))
+            Ok((receipt.reception(), ops))
         })
     }
 
@@ -410,10 +441,14 @@ fn lives(expiry: KeyExpiry) -> Result<Lives, PlotError> {
     Ok(match expiry {
         KeyExpiry::Persistent => Lives::Ending(Ends::Never),
         KeyExpiry::PreserveExisting => Lives::AsBefore,
-        KeyExpiry::AfterMs(millis) => Lives::Ending(Ends::After(millis)),
-        KeyExpiry::AtUnixMs(at) => Lives::Ending(Ends::At(Deadline::new(at))),
+        KeyExpiry::AfterMs(millis) => Lives::Ending(Ends::After(Duration::from_millis(millis))),
+        KeyExpiry::AtUnixMs(at) => Lives::Ending(Ends::At(Deadline::from_millis(at))),
         _ => return Err(unexpected(&expiry)),
     })
+}
+
+fn without_lease() -> PlotError {
+    PlotError::Backend("this runner does not hold the lease".to_owned())
 }
 
 fn not_owned() -> PlotError {

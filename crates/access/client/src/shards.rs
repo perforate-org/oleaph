@@ -1,7 +1,12 @@
 //! What the coordinator of a transaction needs of the shards: where a key
 //! is, and a way to the leader of each.
 
+pub(crate) mod pauses;
+pub(crate) mod time;
+pub(crate) mod untold;
+
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::future::Future;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -9,12 +14,17 @@ use std::time::Duration;
 
 use oleaph_consensus::{FastId, GivenUp, NodeId};
 use oleaph_graph::Vgp;
+use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{Abort, AppName, Deadline, Digest, Fuel, Searchable, TxnId, Unsettled};
+use oleaph_storage::{
+    Abort, Allowance, AppName, Deadline, Digest, Outcome, Searchable, Span, TxnId, Unsettled,
+    Version,
+};
 
-use crate::remote::{Call, Judging, Placed, Reply};
+use self::untold::Untold;
+use crate::remote::{Call, Judging, Placed, Reply, Request};
 
 /// The shards, as a client reaches them. [`Client`](crate::Client)
 /// reaches them over the network; a simulation reaches its replicas
@@ -41,6 +51,30 @@ pub trait Shards: Sync {
         runs
     }
 
+    /// The shard [`Shards::locate`] names, with the keys it holds, as far
+    /// as this client knows: `None` when it does not know them.
+    fn located(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<Shard> {
+        None
+    }
+
+    /// The parts of `span` that shards of `namespace` hold, ascending, each
+    /// with its shard, as [`Shards::located`] finds them: what comes after a
+    /// shard whose keys this client does not know counts as that shard's.
+    fn parts(&self, namespace: NamespaceId, span: &Span) -> Vec<(Span, ShardId)> {
+        let mut parts = Vec::new();
+        let mut rest = Some(span.clone());
+        while let Some(left) = rest.take()
+            && let Some(shard) = self.locate(namespace, left.start())
+        {
+            let held = self.located(namespace, left.start());
+            let head = held.and_then(|held| held.keys().head(&left));
+            let (part, after) = head.unwrap_or((left, None));
+            parts.push((part, shard));
+            rest = after;
+        }
+        parts
+    }
+
     /// How `namespace` is kept, as far as this client knows, or `None`
     /// when it knows no such namespace.
     fn assurance(&self, namespace: NamespaceId) -> Option<Assurance>;
@@ -55,13 +89,6 @@ pub trait Shards: Sync {
 
     /// Now, on the clock that coordinators share.
     fn now(&self) -> Deadline;
-
-    /// The moment `length` from [`Shards::now`]: when a coordinator that
-    /// starts now means to have decided, if it takes `length`.
-    fn within(&self, length: Duration) -> Deadline {
-        let length = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
-        Deadline::new(self.now().millis().saturating_add(length))
-    }
 
     /// Waits `length`, as a coordinator does before it asks again. Not at
     /// all, unless the shards keep a clock that runs.
@@ -85,15 +112,34 @@ pub trait Shards: Sync {
         None
     }
 
-    /// Makes `call` on the replica of `shard` on `node` alone, following
-    /// no leader it names: its reply, or `None` when it did not answer in
-    /// time.
-    fn call_on(
+    /// Makes `request` on `node` alone, following no leader it names: its
+    /// reply, or `None` when it did not answer in time, or keeps no replica
+    /// of the shard asked, as far as this client knows. A call on a shard is
+    /// for its replica there, and what concerns a chunk of a namespace is
+    /// for any node.
+    fn ask_one(
         &self,
-        _shard: ShardId,
         _node: NodeId,
-        _call: Call,
+        _request: Request,
     ) -> impl Future<Output = Option<Reply>> + Send {
+        async { None }
+    }
+
+    /// Who is to keep which piece of the chunks of crash fault tolerant
+    /// namespaces, as far as this client knows: no one, unless it learned
+    /// that there are keepers.
+    fn layouts(&self) -> Arc<Layouts> {
+        Arc::default()
+    }
+
+    /// Every node this client knows.
+    fn nodes(&self) -> BTreeSet<NodeId> {
+        BTreeSet::new()
+    }
+
+    /// The shard `shard` and the newest version of it that the replica beside
+    /// this client applied, as it says: `None` when there is none beside it.
+    fn applied(&self, _shard: ShardId) -> impl Future<Output = Option<(Shard, Version)>> + Send {
         async { None }
     }
 
@@ -110,10 +156,22 @@ pub trait Shards: Sync {
     }
 
     /// The digest of the version of `app` installed in `namespace`, and
-    /// the fuel a call may burn there, as far as this client knows: `None`
+    /// what a call may use there, as far as this client knows: `None`
     /// when it knows of no such app.
-    fn installed(&self, _namespace: NamespaceId, _app: &AppName) -> Option<(Digest, Fuel)> {
+    fn installed(&self, _namespace: NamespaceId, _app: &AppName) -> Option<(Digest, Allowance)> {
         None
+    }
+
+    /// The shards this client has yet to tell of the transactions it
+    /// committed: `None` when it tells them before it goes on.
+    fn untold(&self) -> Option<&Untold> {
+        None
+    }
+
+    /// The shards as what runs apart from the caller, and may outlive it,
+    /// reaches them: `None` unless they are shared (an [`Arc`]).
+    fn shared(&self) -> Option<impl Shards + Send + 'static> {
+        None::<Infallible>
     }
 
     /// Has a node that runs a judge order `judging`'s passages: as the
@@ -126,13 +184,17 @@ pub trait Shards: Sync {
 
 /// Shards shared, as when several namespaces are reached through one
 /// client.
-impl<S: Shards + Send> Shards for Arc<S> {
+impl<S: Shards + Send + 'static> Shards for Arc<S> {
     fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
         S::locate(self, namespace, key)
     }
 
     fn partitions(&self, namespace: NamespaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
         S::partitions(self, namespace)
+    }
+
+    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        S::located(self, namespace, key)
     }
 
     fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
@@ -167,13 +229,24 @@ impl<S: Shards + Send> Shards for Arc<S> {
         S::holders(self, shard)
     }
 
-    fn call_on(
+    fn ask_one(
         &self,
-        shard: ShardId,
         node: NodeId,
-        call: Call,
+        request: Request,
     ) -> impl Future<Output = Option<Reply>> + Send {
-        S::call_on(self, shard, node, call)
+        S::ask_one(self, node, request)
+    }
+
+    fn layouts(&self) -> Arc<Layouts> {
+        S::layouts(self)
+    }
+
+    fn nodes(&self) -> BTreeSet<NodeId> {
+        S::nodes(self)
+    }
+
+    fn applied(&self, shard: ShardId) -> impl Future<Output = Option<(Shard, Version)>> + Send {
+        S::applied(self, shard)
     }
 
     fn finished(&self, write: &Witnesses, end: Ended) {
@@ -184,12 +257,51 @@ impl<S: Shards + Send> Shards for Arc<S> {
         S::searchable(self, namespace)
     }
 
-    fn installed(&self, namespace: NamespaceId, app: &AppName) -> Option<(Digest, Fuel)> {
+    fn installed(&self, namespace: NamespaceId, app: &AppName) -> Option<(Digest, Allowance)> {
         S::installed(self, namespace, app)
     }
 
     fn judge(&self, judging: &Judging) -> impl Future<Output = Option<Vec<Placed>>> + Send {
         S::judge(self, judging)
+    }
+
+    fn untold(&self) -> Option<&Untold> {
+        S::untold(self)
+    }
+
+    fn shared(&self) -> Option<impl Shards + Send + 'static> {
+        Some(Self::clone(self))
+    }
+}
+
+/// No shards at all: those of a client that shares none.
+#[expect(
+    clippy::uninhabited_references,
+    reason = "there is no such client to call these on"
+)]
+impl Shards for Infallible {
+    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        match *self {}
+    }
+
+    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        match *self {}
+    }
+
+    async fn refresh(&self) -> Vec<Shard> {
+        match *self {}
+    }
+
+    async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
+        match *self {}
+    }
+
+    fn now(&self) -> Deadline {
+        match *self {}
+    }
+
+    fn next_txn(&self) -> TxnId {
+        match *self {}
     }
 }
 
@@ -290,6 +402,10 @@ pub enum Error {
     /// tried.
     #[error("other writes came first")]
     Contended,
+    /// A query that changes the graph read more than the shards check
+    /// again as they commit it.
+    #[error("the query reads more than a change may depend on")]
+    Overread,
     /// The shard failed, or answered what the call does not expect.
     #[error("failed: {0}")]
     Failed(String),
@@ -323,7 +439,7 @@ impl Error {
     pub(crate) fn of(reply: Reply) -> Self {
         match reply {
             Reply::Misrouted(shard) => Self::Misrouted(Box::new(shard)),
-            Reply::Refused(abort) => Self::Refused(abort),
+            Reply::Refused(abort) | Reply::Applied(Outcome::Aborted(abort)) => Self::Refused(abort),
             Reply::Unsettled(unsettled) => Self::Unsettled(unsettled),
             Reply::Failed(failed) => Self::Failed(failed),
             other @ (Reply::Map { .. }
@@ -333,18 +449,24 @@ impl Error {
             | Reply::Entries(_)
             | Reply::Ranked(_)
             | Reply::Indexed(_)
+            | Reply::Slice(_)
             | Reply::Graph(_)
             | Reply::AsOf(_)
             | Reply::Moved(_)
+            | Reply::Beside(..)
+            | Reply::Fate(_)
+            | Reply::Locked(_)
             | Reply::Found(..)
             | Reply::Judged(_)
             | Reply::Routed(_)
             | Reply::Procedures(_)
-            | Reply::Face(_)
+            | Reply::Face(..)
             | Reply::Readiness(_)
+            | Reply::Ran(_)
             | Reply::Rehearsed(_)
             | Reply::Held(_)
-            | Reply::Chunk(_)
+            | Reply::Shares(_)
+            | Reply::Proof(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)
             | Reply::Applied(_)
@@ -375,12 +497,14 @@ mod tests {
     use oleaph_consensus::{FastId, NodeId};
     use oleaph_graph::Vgp;
     use oleaph_meta::Assurance;
+    use oleaph_meta::keepers::Layouts;
     use oleaph_shard::{NamespaceId, Shard, ShardId};
     use oleaph_storage::{Abort, Deadline, Stale, TxnId, Version};
     use parking_lot::Mutex;
 
+    use super::untold::Untold;
     use super::{Ended, Error, Shards, Witnesses};
-    use crate::remote::{Call, Reply};
+    use crate::remote::{Call, Reply, Request};
 
     #[test]
     fn only_what_a_watch_says_changed_is_outdated() {
@@ -399,8 +523,8 @@ mod tests {
 
     /// Shards that note each method called on them, and answer with
     /// what no default would.
-    #[derive(Debug, Default)]
-    struct Noted(Mutex<Vec<&'static str>>);
+    #[derive(Debug)]
+    struct Noted(Mutex<Vec<&'static str>>, Untold);
 
     impl Noted {
         fn note(&self, method: &'static str) {
@@ -423,6 +547,11 @@ mod tests {
             vec![(Vgp::new(1)..=Vgp::new(2), ShardId::new(3))]
         }
 
+        fn located(&self, namespace: NamespaceId, _key: &[u8]) -> Option<Shard> {
+            self.note("located");
+            Some(Shard::whole(namespace, ShardId::new(3)))
+        }
+
         fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
             self.note("assurance");
             Some(Assurance::Cft)
@@ -440,7 +569,7 @@ mod tests {
 
         fn now(&self) -> Deadline {
             self.note("now");
-            Deadline::new(100)
+            Deadline::from_millis(100)
         }
 
         async fn pause(&self, _length: Duration) {
@@ -462,30 +591,47 @@ mod tests {
             Some(BTreeSet::from([NodeId::new(2)]))
         }
 
-        async fn call_on(&self, _shard: ShardId, _node: NodeId, _call: Call) -> Option<Reply> {
-            self.note("call_on");
+        async fn ask_one(&self, _node: NodeId, _request: Request) -> Option<Reply> {
+            self.note("ask_one");
             Some(Reply::NoReplica)
+        }
+
+        fn layouts(&self) -> Arc<Layouts> {
+            self.note("layouts");
+            Arc::default()
+        }
+
+        fn nodes(&self) -> BTreeSet<NodeId> {
+            self.note("nodes");
+            BTreeSet::from([NodeId::new(4)])
         }
 
         fn finished(&self, _write: &Witnesses, _end: Ended) {
             self.note("finished");
         }
+
+        fn untold(&self) -> Option<&Untold> {
+            self.note("untold");
+            Some(&self.1)
+        }
     }
 
     #[test]
     fn shared_shards_are_the_shards_they_share() {
-        let noted = Arc::new(Noted::default());
+        let noted = Arc::new(Noted(Mutex::default(), Untold::new(Err)));
         let (namespace, shard) = (NamespaceId::DEFAULT, ShardId::FIRST);
         let call = || Call::Latest(Vec::new());
         assert_eq!(noted.locate(namespace, b"k"), Some(ShardId::new(3)));
         assert_eq!(noted.partitions(namespace).len(), 1);
+        let located = noted.located(namespace, b"k").map(|held| held.id());
+        assert_eq!(located, Some(ShardId::new(3)));
         assert_eq!(noted.assurance(namespace), Some(Assurance::Cft));
         assert_eq!(noted.refresh().now_or_never().map(|all| all.len()), Some(1));
         assert_eq!(
             noted.call(shard, call()).now_or_never(),
             Some(Some(Reply::NoReplica))
         );
-        assert_eq!(noted.now(), Deadline::new(100));
+        assert_eq!(noted.now(), Deadline::from_millis(100));
         assert_eq!(noted.pause(Duration::ZERO).now_or_never(), Some(()));
         assert_eq!(noted.next_txn(), TxnId::new(5));
         assert_eq!(
@@ -493,14 +639,21 @@ mod tests {
             Some(witnesses().id())
         );
         assert_eq!(noted.holders(shard).map(|nodes| nodes.len()), Some(1));
-        let on = noted.call_on(shard, NodeId::new(2), call()).now_or_never();
-        assert_eq!(on, Some(Some(Reply::NoReplica)));
+        assert_eq!(*noted.layouts(), Layouts::default());
+        assert_eq!(noted.nodes(), BTreeSet::from([NodeId::new(4)]));
+        let on = Request::Shard(shard, call());
+        let said = noted.ask_one(NodeId::new(2), on).now_or_never();
+        assert_eq!(said, Some(Some(Reply::NoReplica)));
         noted.finished(&witnesses(), Ended::Applied);
+        assert!(noted.untold().is_some());
+        let told = noted.shared().map(|shards| shards.now());
+        assert_eq!(told, Some(Deadline::from_millis(100)));
         assert_eq!(
             *noted.0.lock(),
             [
                 "locate",
                 "partitions",
+                "located",
                 "assurance",
                 "refresh",
                 "call",
@@ -509,8 +662,12 @@ mod tests {
                 "next_txn",
                 "fast",
                 "holders",
-                "call_on",
+                "layouts",
+                "nodes",
+                "ask_one",
                 "finished",
+                "untold",
+                "now",
             ]
         );
     }

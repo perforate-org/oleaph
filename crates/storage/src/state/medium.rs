@@ -5,25 +5,36 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 use std::ops::Bound;
 
+use oleaph_codec::Order;
+use oleaph_cow::{CowMap, HEAD, Keep, Lent, Pack, Parts, Weigh, Weight};
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
 pub(in crate::state) use self::checkpoints::split;
 pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
-use self::cow::{CowMap, HEAD, Keep, Lent, Pack, Parts, Weigh, Weight};
-pub(super) use self::due::{Due, Forgetting, Reached};
-pub use self::fielded::{Fielded, FieldedRange, Gathered, Gathering};
+pub(super) use self::due::{Due, Forgetting};
+pub use self::earlier::Earlier;
+pub use self::fielded::{
+    Fielded, FieldedRange, Gathered, Gathering, Gathers, Housing, Mend, Shelf, Shelved, Shelving,
+    StateLeaves, Stock,
+};
 pub use self::history::History;
+pub use self::leaf::{Forgotten, KeyLeaf, Older, Past, Unshown};
 pub(super) use self::paged::Shift;
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
+pub use self::strata::{
+    AnyMedium, AnyRange, Budget, Layering, Restrata, Strata, StrataRange, Stratified,
+};
 use super::{Footprint, Version, Versions};
 
 mod checkpoints;
-mod cow;
 mod due;
+mod earlier;
 mod fielded;
 mod history;
+mod leaf;
 mod paged;
+mod strata;
 mod sweeping;
 
 /// A key and its versions, as a [`Medium`] reads them.
@@ -46,7 +57,7 @@ pub trait Keys: Sync {
     /// Why it could not read or keep a key.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Its keys between two bounds, in key order.
+    /// Its keys between two bounds, in an order.
     type Range<'a>: Iterator<Item = Result<Record<'a>, Self::Error>>
     where
         Self: 'a;
@@ -65,6 +76,16 @@ pub trait Keys: Sync {
         &'a self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
+        newest: Version,
+    ) -> Self::Range<'a> {
+        self.walk(Order::Ascending, (start, end), newest)
+    }
+
+    /// Its keys as [`Keys::range`] gives them, in `order`.
+    fn walk<'a>(
+        &'a self,
+        order: Order,
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
         newest: Version,
     ) -> Self::Range<'a>;
 
@@ -100,18 +121,7 @@ pub trait Keys: Sync {
         index: u64,
         newest: Version,
     ) -> Result<Option<Cow<'_, [u8]>>, Self::Error> {
-        let mut left = index;
-        for record in self.range(start, Bound::Unbounded, newest) {
-            let (key, versions) = record?;
-            if versions.at(newest).is_none() {
-                continue;
-            }
-            match left.checked_sub(1) {
-                Some(fewer) => left = fewer,
-                None => return Ok(Some(key)),
-            }
-        }
-        Ok(None)
+        nth_holding_of_all(self, start, index, newest)
     }
 
     /// Where it keeps its keys.
@@ -154,6 +164,32 @@ fn holding_of_all<K: Keys + ?Sized>(
         count = count.saturating_add(u64::from(versions.at(newest).is_some()));
     }
     Ok(count)
+}
+
+/// The key at `index` among those of `keys` from `start` on that hold a
+/// value at `newest`, as [`Keys::nth_holding`] says, found by walking them.
+///
+/// # Errors
+///
+/// When a key cannot be read.
+fn nth_holding_of_all<'k, K: Keys + ?Sized>(
+    keys: &'k K,
+    start: Bound<&[u8]>,
+    index: u64,
+    newest: Version,
+) -> Result<Option<Cow<'k, [u8]>>, K::Error> {
+    let mut left = index;
+    for record in keys.range(start, Bound::Unbounded, newest) {
+        let (key, versions) = record?;
+        if versions.at(newest).is_none() {
+            continue;
+        }
+        match left.checked_sub(1) {
+            Some(fewer) => left = fewer,
+            None => return Ok(Some(key)),
+        }
+    }
+    Ok(None)
 }
 
 /// The key at which `keys` reach `bytes`, as [`Keys::reaching`] says, found
@@ -356,6 +392,24 @@ pub trait Medium: Keys {
     }
 }
 
+/// A [`Medium`] that parts its keys into lanes, spans side by side, to be
+/// changed each in a thread of its own and made one again.
+pub trait Lanes: Medium + Send {
+    /// Moves its keys into lanes, parted before each of `cuts`, in order:
+    /// one more than there are cuts. Until they [unite](Self::unite) again
+    /// it is of no use, and each is to be read and changed only at the keys
+    /// of its own.
+    fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self>
+    where
+        Self: Sized;
+
+    /// Takes the keys of `lanes` back, all it was last
+    /// [parted](Self::part) into.
+    fn unite(&mut self, lanes: Vec<Self>)
+    where
+        Self: Sized;
+}
+
 /// What sweeping did to a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -383,10 +437,15 @@ impl Keys for Memory {
         Ok(self.0.get(key).map(History::from))
     }
 
-    fn range<'a>(&'a self, start: Bound<&[u8]>, end: Bound<&[u8]>, _: Version) -> MemoryRange<'a> {
+    fn walk<'a>(
+        &'a self,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        _: Version,
+    ) -> MemoryRange<'a> {
         MemoryRange(
             is_ordered(start, end)
-                .then(|| self.0.range(start, end))
+                .then(|| self.0.walk(order, start, end))
                 .into_iter()
                 .flatten(),
         )
@@ -499,9 +558,23 @@ impl Medium for Memory {
     }
 }
 
+impl Lanes for Memory {
+    fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
+        self.0.part(cuts).into_iter().map(Self).collect()
+    }
+
+    fn unite(&mut self, lanes: Vec<Self>) {
+        for lane in lanes {
+            self.0.join(lane.0);
+        }
+    }
+}
+
 /// The keys of [`Memory`] between two bounds.
 #[derive(Debug)]
-pub struct MemoryRange<'a>(std::iter::Flatten<std::option::IntoIter<cow::Range<'a, Versions>>>);
+pub struct MemoryRange<'a>(
+    std::iter::Flatten<std::option::IntoIter<oleaph_cow::Range<'a, Versions>>>,
+);
 
 impl<'a> Iterator for MemoryRange<'a> {
     type Item = Result<Record<'a>, Infallible>;

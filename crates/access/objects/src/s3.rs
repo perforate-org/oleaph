@@ -19,10 +19,13 @@
 //! `aws-chunked` chunks with trailing checksums, as the AWS SDKs send it
 //! by default. A request whose signature does not check out, or that is
 //! dated more than 15 minutes from now, answers `403`.
+//!
+//! [`Remote`] is the other side: a bucket at an S3 server elsewhere.
 
 mod fault;
 mod keyring;
 mod opening;
+mod remote;
 mod reply;
 mod request;
 mod sigv4;
@@ -32,7 +35,7 @@ mod uploading;
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use http_body_util::BodyExt as _;
 use hyper::body::{Body, Bytes, Incoming};
@@ -42,23 +45,22 @@ use hyper_util::rt::TokioIo;
 use oleaph_shard::NamespaceId;
 use tokio::net::TcpListener;
 
-use crate::catalog::{Catalog, Filling, Store};
-use crate::multipart::Uploads;
+use crate::catalog::{Catalog, Filling};
 use crate::s3::fault::Fault;
 pub use crate::s3::keyring::{Keyed, Keyring, LEAST_SECRET, Unreadable};
 use crate::s3::opening::Opening;
+pub use crate::s3::remote::{Address, Credentials, Illegible, Listing, NotAnAddress, Remote};
 use crate::s3::reply::{Carried, Reply};
 use crate::s3::request::{Asked, At, Read};
 use crate::s3::sigv4::Signed;
 use crate::s3::uploading::{MOST_COMPLETION, Uploading, completion};
+use crate::store::Store;
+use crate::view::multipart::Uploads;
 
 /// The most bytes the body of a request that puts no object may hold as
 /// it is sent; an object's body is taken as it comes, up to
 /// [`MOST_BODY`](crate::MOST_BODY).
 const MOST_ASIDE: usize = 64 << 10;
-
-/// How long the entry point pauses after it fails to accept a connection.
-const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
 /// What an access key opens: the namespace whose buckets it reaches,
 /// and the secret it signs with.
@@ -99,10 +101,7 @@ pub trait Gate: Send + Sync + 'static {
 /// `gate`, until the task that runs it is dropped.
 pub async fn serve<G: Gate>(listener: TcpListener, gate: Arc<G>) {
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            tokio::time::sleep(ACCEPT_PAUSE).await;
-            continue;
-        };
+        let stream = oleaph_doors::next(&listener).await;
         let gate = Arc::clone(&gate);
         let service = service_fn(move |request| {
             let gate = Arc::clone(&gate);

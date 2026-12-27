@@ -2,6 +2,7 @@
 //! [`declare_config!`](crate::declare_config) binds it to.
 
 use std::fmt::Debug;
+use std::num::NonZeroU64;
 use std::ops::Range;
 use std::time::{Duration, SystemTime};
 
@@ -64,20 +65,31 @@ pub struct Settings {
     election: (Duration, Duration),
     compaction: Compaction,
     waiting: Waiting,
+    trailing: Option<NonZeroU64>,
 }
+
+/// The most bytes of commands a replica applies past its last snapshot,
+/// however few they are: 5000 commands of a megabyte would take 5 GB of
+/// memory and of disk. An image is far smaller, so taking one this often
+/// costs little (3 nodes on one machine, values of 1 MiB: a fifth more
+/// bytes written, a fifth of the memory).
+const LONGEST_LOG: u64 = 512 << 20;
 
 /// Heartbeats every 50 ms, elections after 150 to 300 ms without one, and
 /// a snapshot once 5000 entries are applied past the last one and their
 /// commands take as many bytes as its image, or as a memory shard's
-/// largest state ([`Ceiling::DEFAULT`]); a task that awaits an answer
+/// largest state ([`Ceiling::DEFAULT`]), or once they take 512 MiB,
+/// however few they are; a task that awaits an answer
 /// sleeps until it comes ([`Waiting::Asleep`]).
 impl Default for Settings {
     fn default() -> Self {
         Self {
             heartbeat: Duration::from_millis(50),
             election: (Duration::from_millis(150), Duration::from_millis(300)),
-            compaction: Compaction::with_state(5000, Ceiling::DEFAULT.bytes().get()),
+            compaction: Compaction::with_state(5000, Ceiling::DEFAULT.bytes().get())
+                .within(LONGEST_LOG),
             waiting: Waiting::Asleep,
+            trailing: None,
         }
     }
 }
@@ -132,6 +144,20 @@ impl Settings {
     pub const fn awaiting(mut self, waiting: Waiting) -> Self {
         self.waiting = waiting;
         self
+    }
+
+    /// The same, each replica keeping what it applied lately, up to `bytes`
+    /// bytes, for an [`Archive`](crate::Archive) to take.
+    #[must_use]
+    pub const fn trailing(mut self, bytes: NonZeroU64) -> Self {
+        self.trailing = Some(bytes);
+        self
+    }
+
+    /// How many bytes of what it applied a replica keeps, if it does.
+    #[must_use]
+    pub const fn trail(&self) -> Option<NonZeroU64> {
+        self.trailing
     }
 
     /// How a task that awaits an answer waits.
@@ -228,6 +254,15 @@ mod tests {
         assert!(
             default.heartbeat() < default.election().start,
             "{default:?}"
+        );
+    }
+
+    #[test]
+    fn a_log_grows_to_512_mib_at_most() {
+        let entries = Compaction::with_state(5000, 134_217_728);
+        assert_eq!(
+            Settings::default().compaction(),
+            entries.within(536_870_912)
         );
     }
 

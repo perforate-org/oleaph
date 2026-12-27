@@ -1,12 +1,12 @@
 //! Apps a namespace installs, called over HTTP from inside a node.
 
+use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 
 use oleaph_node::chores::outcall::{EVERY, PATIENCE};
 
 use super::{
-    ANSWER_TIMEOUT, Console, ask_for, consensus_key_of, enrol, enter, key_of, once, principal_of,
-    split_ledger,
+    ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, key_of, once, principal_of, split_ledger,
 };
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
@@ -186,6 +186,46 @@ fn an_app_that_stores_too_much_writes_no_more(console: &mut Console, addr: &str)
     ));
 }
 
+/// A call runs within the fuel and the memory its namespace gives it.
+fn an_app_runs_within_what_its_namespace_gives(console: &mut Console, addr: &str) {
+    // A namespace that gives each read little fuel fails the reads that
+    // burn more, on every shard once it switched, until it gives more.
+    drop(ask_for(console, "read-fuel default 100", 1, "ok"));
+    let starving = console.ask("apps", 1);
+    assert!(
+        starving.starts_with(
+            "default apps writes 1000000000 fuel 100 read-fuel 128MiB memory 2MiB 4MiB http calls none searches none shop "
+        ),
+        "{starving}"
+    );
+    let starved = http_until(
+        console,
+        (addr, "GET", "/default/shop/echo?arg=a"),
+        "HTTP/1.1 422 ",
+    );
+    assert!(starved.contains("ran out of fuel"), "{starved}");
+    drop(ask_for(console, "read-fuel default 5000000000", 1, "ok"));
+    // And one that gives each call little memory fails the calls that ask
+    // for more.
+    drop(ask_for(console, "memory default 32MiB", 1, "ok"));
+    console.after("keep");
+    console.after("keep");
+    let cramped = console.ask("apps", 1);
+    assert!(
+        cramped
+            .starts_with("default apps writes 1000000000 fuel 5000000000 read-fuel 32MiB memory 2MiB 4MiB http calls "),
+        "{cramped}"
+    );
+    let grown = http(addr, "GET", "/default/shop/grow", "");
+    assert!(grown.contains("the procedure trapped"), "{grown}");
+    drop(ask_for(console, "memory default 128MiB", 1, "ok"));
+    // One that takes bodies of other sizes says so.
+    drop(ask_for(console, "http default 1MiB 3MiB", 1, "ok"));
+    let sized = console.ask("apps", 1);
+    assert!(sized.contains(" 1MiB 3MiB http calls "), "{sized}");
+    drop(ask_for(console, "http default 2MiB 4MiB", 1, "ok"));
+}
+
 #[test]
 fn an_app_the_operator_installs_answers_http_requests() {
     let dir = tempfile::tempdir().unwrap();
@@ -197,6 +237,8 @@ fn an_app_the_operator_installs_answers_http_requests() {
             "127.0.0.1:0",
             "--http",
             "127.0.0.1:0",
+            "--http-search",
+            "default",
             "--found",
         ],
         dir.path(),
@@ -233,7 +275,9 @@ fn an_app_the_operator_installs_answers_http_requests() {
     a_question_goes_to_the_procedure_that_answers_it(addr);
     let apps = console.ask("apps", 1);
     assert!(
-        apps.starts_with("default anyone writes 100000000 fuel calls none searches none shop "),
+        apps.starts_with(
+            "default anyone writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls none searches none shop "
+        ),
         "{apps}"
     );
     the_leader_reports_what_the_app_spent(&mut console);
@@ -242,7 +286,9 @@ fn an_app_the_operator_installs_answers_http_requests() {
     drop(ask_for(&mut console, "searchable default text", 1, "ok"));
     let indexed = console.ask("apps", 1);
     assert!(
-        indexed.starts_with("default anyone writes 100000000 fuel calls none searches text shop "),
+        indexed.starts_with(
+            "default anyone writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls none searches text shop "
+        ),
         "{indexed}"
     );
     drop(ask_for(&mut console, "searchable default none", 1, "ok"));
@@ -252,7 +298,9 @@ fn an_app_the_operator_installs_answers_http_requests() {
     drop(ask_for(&mut console, "writers default apps", 1, "ok"));
     let guarding = console.ask("apps", 1);
     assert!(
-        guarding.starts_with("default apps writes 100000000 fuel calls none searches none shop "),
+        guarding.starts_with(
+            "default apps writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls none searches none shop "
+        ),
         "{guarding}"
     );
     console.after("keep");
@@ -261,21 +309,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
         guarded.ends_with("\r\n\r\nx"),
         "apps still write: {guarded}"
     );
-    // A namespace that gives each call little fuel fails the calls that
-    // burn more, on every shard once it switched, until it gives more.
-    drop(ask_for(&mut console, "fuel default 100", 1, "ok"));
-    let starving = console.ask("apps", 1);
-    assert!(
-        starving.starts_with("default apps writes 100 fuel calls none searches none shop "),
-        "{starving}"
-    );
-    let starved = http_until(
-        &mut console,
-        (addr, "GET", "/default/shop/echo?arg=a"),
-        "HTTP/1.1 422 ",
-    );
-    assert!(starved.contains("ran out of fuel"), "{starved}");
-    drop(ask_for(&mut console, "fuel default 100000000", 1, "ok"));
+    an_app_runs_within_what_its_namespace_gives(&mut console, addr);
     drop(http_until(
         &mut console,
         (addr, "GET", "/default/shop/echo?arg=a"),
@@ -288,6 +322,79 @@ fn an_app_the_operator_installs_answers_http_requests() {
         (addr, "GET", "/default/shop/echo"),
         "HTTP/1.1 404 ",
     ));
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_controller_installs_the_apps_of_a_cft_namespace_from_afar() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (node_key, client_key) = (key_of(dir.path()), key_of(afar.path()));
+    let args = [
+        "--id",
+        "1",
+        "--listen",
+        "127.0.0.1:0",
+        "--http",
+        "127.0.0.1:0",
+    ];
+    let args = [args.as_slice(), &["--client", &client_key, "--found"]].concat();
+    let mut console = Console::start(&args, dir.path());
+    let calling = console.read(1);
+    let web = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"));
+    // The meta shard elects its leader a moment after the node starts.
+    drop(ask_for(
+        &mut console,
+        "controllers default",
+        1,
+        "ok: ns0 cft's controllers are none",
+    ));
+    let members = console.ask("members", 4);
+    let addr = members
+        .lines()
+        .nth(1)
+        .and_then(|voter| voter.split_whitespace().nth(2))
+        .unwrap_or_else(|| panic!("an address: {members}"));
+    let peer = format!("1={addr},{node_key}");
+    let afar = afar.path().to_str().unwrap();
+    let installs = |change: &[&str]| {
+        once(
+            "apps",
+            &[["--dir", afar, "--peer", &peer].as_slice(), change].concat(),
+        )
+    };
+    let install = ["install", "shop", GUEST];
+    let (early, stranger) = installs(&install);
+    assert!(!early, "no controller yet: {stranger}");
+    assert!(stranger.contains("no controller of default"), "{stranger}");
+    drop(ask_for(
+        &mut console,
+        &format!("controllers default {client_key}"),
+        1,
+        &format!("ok: ns0 cft's controllers are {client_key}"),
+    ));
+    let (installed, shown) = installs(&install);
+    assert!(installed, "{shown}");
+    assert!(
+        shown.starts_with("ok: default's shards install it"),
+        "{shown}"
+    );
+    let echoed = http_until(
+        &mut console,
+        (web, "GET", "/default/shop/echo?arg=a"),
+        "HTTP/1.1 200 ",
+    );
+    assert!(echoed.ends_with("\r\n\r\na"), "{echoed}");
+    let (told, reserved) = installs(&["fuel", "1"]);
+    assert!(!told, "the operator's to say: {reserved}");
+    assert!(
+        reserved.contains("only default's operator says that"),
+        "{reserved}"
+    );
+    drop(ask_for(&mut console, "controllers default none", 1, "ok"));
+    let (removed, past) = installs(&["uninstall", "shop"]);
+    assert!(!removed, "a controller no more: {past}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -355,7 +462,7 @@ fn an_app_calls_out_where_its_namespace_lets_it_and_takes_the_answer() {
     let apps = console.ask("apps", 1);
     assert!(
         apps.starts_with(&format!(
-            "default anyone writes 100000000 fuel calls 127.0.0.1:{port} searches none shop "
+            "default anyone writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls 127.0.0.1:{port} searches none shop "
         )),
         "{apps}"
     );
@@ -488,6 +595,18 @@ fn an_app_sets_a_timer_and_its_handler_runs_once_it_is_due() {
         }),
         "{taken}"
     );
+    // One whose handler writes on two shards runs across them.
+    drop(ask_for(&mut console, "split app/shop/m", 1, "ok"));
+    let both = http(addr, "POST", "/default/shop/ring?key=a&key=z&arg=1", "");
+    assert!(both.ends_with("\r\n\r\nset"), "{both}");
+    for key in ["a", "z"] {
+        let take = format!("/default/shop/take?key={key}");
+        let took = console.rounds_within("send", 50, |_| {
+            taken = http(addr, "POST", &take, "");
+            taken.ends_with("\r\n\r\nctx rang")
+        });
+        assert!(took, "{key}: {taken}");
+    }
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -565,6 +684,60 @@ fn an_app_with_a_handler_answers_every_request_under_its_path() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// The handler, with a custom section of `more` bytes after it, which
+/// changes nothing it does.
+fn padded(more: usize) -> Vec<u8> {
+    let named = [b"\x06images".as_slice(), &vec![7; more]].concat();
+    let mut left = u32::try_from(named.len()).unwrap();
+    let mut length = Vec::new();
+    while left >= 0x80 {
+        length.push(u8::try_from(left & 0x7f).unwrap() | 0x80);
+        left >>= 7;
+    }
+    length.push(u8::try_from(left).unwrap());
+    let handler = std::fs::read(WEB_GUEST).unwrap();
+    [handler, vec![0], length, named].concat()
+}
+
+#[test]
+fn an_app_larger_than_a_command_of_the_log_installs() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = [
+        "--id",
+        "1",
+        "--listen",
+        "127.0.0.1:0",
+        "--http",
+        "127.0.0.1:0",
+        "--found",
+    ];
+    let mut console = Console::start(&args, dir.path());
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    let large = dir.path().join("large.wasm");
+    std::fs::write(&large, padded(65 << 20)).unwrap();
+    let install = format!("install default site {}", large.display());
+    let refused = ask_for(&mut console, &install, 1, "error: ");
+    assert!(refused.ends_with("more than 67108864"), "{refused}");
+    drop(ask_for(
+        &mut console,
+        "sizes default body 104857600 code 12582912 functions 50000 globals 1000",
+        1,
+        "ok: ",
+    ));
+    drop(ask_for(&mut console, &install, 1, "ok: "));
+    let hello = http_until(
+        &mut console,
+        (addr.as_str(), "GET", "/default/site/"),
+        "HTTP/1.1 200 ",
+    );
+    assert!(hello.ends_with("\r\n\r\nhello"), "{hello}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -620,9 +793,74 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// Answers, until the test ends, whoever asks for a `TXT` record at the
+/// address it returns: that `_oleaph.site.example` says `site.default`, and
+/// that there is no other name.
+fn name_server() -> std::net::SocketAddr {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    drop(std::thread::spawn(move || {
+        let mut asked = [0; 512];
+        while let Ok((_, from)) = socket.recv_from(&mut asked) {
+            let (id, rest) = asked.split_first_chunk::<2>().unwrap();
+            // Past the counts, the name asked for ends with the root's label.
+            let (_, rest) = rest.split_first_chunk::<10>().unwrap();
+            let name = rest.split(|byte| *byte == 0).next().unwrap();
+            let is_known = name.eq_ignore_ascii_case(b"\x07_oleaph\x04site\x07example");
+            let mut answer = id.to_vec();
+            // An answer to a recursive question, of one record or `NXDOMAIN`.
+            answer.extend([0x81, if is_known { 0x80 } else { 0x83 }]);
+            answer.extend([0, 1, 0, u8::from(is_known), 0, 0, 0, 0]);
+            answer.extend([name, b"\0\0\x10\0\x01"].concat());
+            if is_known {
+                answer.extend(b"\xc0\x0c\0\x10\0\x01\0\0\0\x3c\0\x0d\x0csite.default");
+            }
+            let _sent = socket.send_to(&answer, from).unwrap();
+        }
+    }));
+    addr
+}
+
+#[test]
+fn an_app_answers_at_a_domain_that_names_it_and_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = name_server().to_string();
+    let mut args = vec!["--id", "1", "--listen", "127.0.0.1:0", "--found"];
+    args.extend(["--http", "127.0.0.1:0", "--http-apps", "http://apps.test"]);
+    args.extend(["--http-domains", &names]);
+    let mut console = Console::start(&args, dir.path());
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    drop(ask_for(
+        &mut console,
+        &format!("install default site {WEB_GUEST}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    let mut origin = String::new();
+    assert!(
+        console.rounds_until("keep", |_| {
+            origin = http_to(addr, "site.default.apps.test", ("GET", "/domain"), "");
+            origin.ends_with("\r\n\r\nnone")
+        }),
+        "{origin}"
+    );
+    let own = http_to(addr, "Site.example", ("GET", "/domain"), "");
+    assert!(own.ends_with("\r\n\r\nsite.example"), "{own}");
+    let served = http(addr, "GET", "/_domains?domain=site.example", "");
+    assert!(served.starts_with("HTTP/1.1 200 "), "{served}");
+    let unserved = http(addr, "GET", "/_domains?domain=else.example", "");
+    assert!(unserved.starts_with("HTTP/1.1 404 "), "{unserved}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
-    let asked = |flags: &[&str], wanted: &str| {
+    let asked = |flags: &[&str], (path, query): (&str, &str), wanted: &str| {
         let dir = tempfile::tempdir().unwrap();
         let mut args = vec!["--id", "1", "--listen", "127.0.0.1:0"];
         args.extend(["--http", "127.0.0.1:0", "--found"]);
@@ -633,11 +871,10 @@ fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
             .strip_prefix("calling apps over HTTP at http://")
             .unwrap_or_else(|| panic!("calling: {calling:?}"))
             .to_owned();
-        let query = r#"{"query": "MATCH (n) RETURN count(*) + $x AS n", "parameters": {"x": 1}}"#;
         let mut answer = String::new();
         assert!(
             console.rounds_until("keep", |_| {
-                answer = http(&addr, "POST", "/default/_gql", query);
+                answer = http(&addr, "POST", path, query);
                 answer.starts_with(wanted)
             }),
             "{answer}"
@@ -645,12 +882,23 @@ fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
         drop(console.quit());
         answer
     };
-    let answer = asked(&["--http-gql", "default"], "HTTP/1.1 200 ");
+    let open = ["--http-gql", "default"];
+    let gql = "/default/_gql";
+    let query = r#"{"query": "MATCH (n) RETURN count(*) + $x AS n", "parameters": {"x": 1}}"#;
+    let answer = asked(&open, (gql, query), "HTTP/1.1 200 ");
     assert!(
         answer.ends_with(r#"{"columns":["n"],"rows":[[1]]}"#),
         "{answer}"
     );
-    let _closed = asked(&[], "HTTP/1.1 403 ");
+    let sql = r#"{"query": "SELECT count(*) + $1 AS n FROM person", "parameters": [1]}"#;
+    let same = asked(&open, ("/default/_sql", sql), "HTTP/1.1 200 ");
+    assert!(
+        same.ends_with(r#"{"columns":["n"],"rows":[[1]]}"#),
+        "{same}"
+    );
+    let _closed = asked(&[], (gql, query), "HTTP/1.1 403 ");
+    let change = r#"{"query": "INSERT (:Person)"}"#;
+    let _refused = asked(&open, (gql, change), "HTTP/1.1 400 ");
 }
 
 /// Opens a `WebSocket` to `target` at `addr`: the connection, once the
@@ -751,7 +999,6 @@ fn committee_of_one(
     dir: &std::path::Path,
     clients: (&std::path::Path, &std::path::Path),
 ) -> (Console, String, String) {
-    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
     let listen = std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -762,8 +1009,8 @@ fn committee_of_one(
     std::fs::write(
         &charter,
         format!(
-            "shard 40\nnamespace 7 ledger\ncontroller {controller}\n\
-             member 1 {listen} {transport} {consensus} alice\n"
+            "shard 40\nnamespace 7 ledger\ncontroller {controller}\n{}",
+            alone(dir, 40, &listen)
         ),
     )
     .unwrap();
@@ -795,7 +1042,7 @@ fn committee_of_one(
 
 /// Runs `oleaph` once with `command`, joining as the client of `joins`,
 /// on the namespace `ledger` of `charter`.
-fn on_ledger(
+pub(super) fn on_ledger(
     (command, joins, charter): (&str, &std::path::Path, &str),
     rest: &[&str],
 ) -> (bool, String) {
@@ -969,9 +1216,23 @@ fn a_controller_installs_on_a_bft_namespace() {
     assert!(twice, "a second apart");
     drop(http(&addr, "DELETE", "/ledger/web/every", ""));
     refused("apps", ours, &["install", "shop", charter], "no such app");
+    let module = dir.path().join("module.wasm");
+    std::fs::write(&module, b"\0asm\x01\0\0\0").unwrap();
+    let module = module.to_str().unwrap();
+    refused(
+        "apps",
+        ours,
+        &["install", "shop", module],
+        "not a component",
+    );
     // Of no controller's.
     let stranger = stranger_dir.path();
-    refused("apps", stranger, &["writers", "apps"], "did not apply");
+    refused(
+        "apps",
+        stranger,
+        &["writers", "apps"],
+        "does not let the sender",
+    );
     let (wrote, shown) = ledger("client", ours, &["put", "a", "1"]);
     assert!(wrote, "nothing changed: {shown}");
     assert_eq!(ledger("apps", ours, &["writers", "apps"]), installed);
@@ -994,19 +1255,27 @@ fn a_controller_installs_on_a_bft_namespace() {
 fn registered_committee(
     keeps: (&std::path::Path, &std::path::Path),
 ) -> (Console, String, [String; 2]) {
+    registered_committee_with(keeps, &[])
+}
+
+/// As [`registered_committee`] does, of a node that runs with `more` too.
+pub(super) fn registered_committee_with(
+    keeps: (&std::path::Path, &std::path::Path),
+    more: &[&str],
+) -> (Console, String, [String; 2]) {
     let (dir, client_dir) = keeps;
-    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
     let listen = std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .to_string();
-    let member = format!("member 1 {listen} {transport} {consensus} alice\n");
+    let member = alone(dir, 40, &listen);
+    let seat = alone(dir, 90, &listen);
     let controller = principal_of(client_dir);
     let charter = format!("shard 40\nnamespace 7 ledger\n{member}");
     let [registry, ledger, file] = ["registry", "ledger", "registration"]
         .map(|name| dir.join(name).to_str().unwrap().to_owned());
-    std::fs::write(&registry, format!("shard 90\nregistry\n{member}")).unwrap();
+    std::fs::write(&registry, format!("shard 90\nregistry\n{seat}")).unwrap();
     std::fs::write(&ledger, format!("{charter}controller {controller}\n")).unwrap();
     let client_key = key_of(client_dir);
     let args = [
@@ -1025,13 +1294,13 @@ fn registered_committee(
         "--http",
         "127.0.0.1:0",
     ];
-    let mut console = Console::start(&args, dir);
+    let mut console = Console::start(&[&args[..], more].concat(), dir);
     let calling = console.read(1);
     let addr = calling
         .strip_prefix("calling apps over HTTP at http://")
         .unwrap_or_else(|| panic!("calling: {calling:?}"))
         .to_owned();
-    enrol(&mut console, dir, &file, &consensus);
+    enrol(&mut console, dir, &file);
     enter(&mut console, &file, &charter);
     (console, addr, [registry, file])
 }
@@ -1068,19 +1337,39 @@ fn an_app_on_a_bft_namespace_runs_across_the_shards_a_split_made() {
     assert!(read && moved.starts_with("users/2 = one"), "{moved}");
     let (_, left) = ours("client", &["get", "users/1"]);
     assert!(left.starts_with("users/1 = (none)"), "{left}");
+
+    // A request its caller signed does so too, once however often it is
+    // sent: sent again, it is answered as it was at first.
+    let put = ours("client", &["put", "users/1", "two"]);
+    assert!(put.1.starts_with("committed at"), "{put:?}");
+    let share = ("POST", "/ledger/shop/share?shared=users%2F");
+    let (request, _) = signed_request(share, 1);
+    let first = respond(&addr, &request);
+    let shown = String::from_utf8_lossy(&first).into_owned();
+    assert!(shown.starts_with("HTTP/1.1 200 "), "{shown}");
+    assert!(shown.contains("two"), "{shown}");
+    let (_, since) = ours("client", &["put", "users/1", "three"]);
+    assert!(since.starts_with("committed at"), "{since}");
+    let body = |response: &[u8]| {
+        let text = String::from_utf8_lossy(response).into_owned();
+        text.split_once("\r\n\r\n").unwrap().1.to_owned()
+    };
+    assert_eq!(body(&respond(&addr, &request)), body(&first));
+    let (_, kept) = ours("client", &["get", "users/1"]);
+    assert!(kept.starts_with("users/1 = three"), "it ran once: {kept}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
 /// The keys of the two apps lie on two shards, so the message goes from one
 /// to the other, and its reply back, each on the proof its shard gives.
 #[test]
-fn an_app_on_a_bft_namespace_sends_a_message_to_the_shard_a_split_made() {
+fn an_app_on_a_bft_namespace_hands_messages_and_answers_on_after_a_split() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let keeps = (dir.path(), client_dir.path());
     let (mut console, addr, [registry, file]) = registered_committee(keeps);
     let installed = (true, "ok: ledger's shards installed it".to_owned());
+    let ours = ("apps", client_dir.path(), registry.as_str());
     for app in ["cart", "shop"] {
-        let ours = ("apps", client_dir.path(), registry.as_str());
         assert_eq!(on_ledger(ours, &["install", app, GUEST]), installed);
         let target = format!("/ledger/{app}/set-get?key=k&arg=v");
         let set = http(&addr, "POST", &target, "");
@@ -1088,19 +1377,38 @@ fn an_app_on_a_bft_namespace_sends_a_message_to_the_shard_a_split_made() {
     }
     split_ledger(&mut console, dir.path(), (&file, "app/shop/k"));
 
-    let mut told = |from: &str, to: &str| {
-        let target = format!("/ledger/{from}/tell?key=k&arg={to}&arg=echo&arg=hi");
+    assert_eq!(on_ledger(ours, &["install", "till", GUEST]), installed);
+
+    let mut told = |from: &str, to: &str, keys: &str| {
+        let target = format!("/ledger/{from}/tell?{keys}&arg={to}&arg=echo&arg=hi");
         let sent = http(&addr, "POST", &target, "");
         assert!(sent.ends_with("\r\n\r\nsent"), "{sent}");
         let mut taken = String::new();
         let took = console.rounds_within("send", 100, |_| {
-            taken = http(&addr, "POST", &format!("/ledger/{from}/take?key=k"), "");
+            taken = http(&addr, "POST", &format!("/ledger/{from}/take?{keys}"), "");
             taken.ends_with("\r\n\r\nctx ok hi")
         });
         assert!(took, "{from} to {to}: {taken}");
     };
-    told("shop", "cart");
-    told("cart", "shop");
+    told("shop", "cart", "key=k");
+    told("cart", "shop", "key=k");
+    // One for keys on both shards runs across them, whether the shard of the
+    // first of them sent it or the other did.
+    told("cart", "shop", "key=a&key=z");
+    told("till", "shop", "key=a&key=z");
+    // A timer's handler that writes on both shards of an app runs across
+    // them, though only one knows that it fired.
+    let both = http(&addr, "POST", "/ledger/shop/ring?key=a&key=z&arg=1", "");
+    assert!(both.ends_with("\r\n\r\nset"), "{both}");
+    for key in ["a", "z"] {
+        let take = format!("/ledger/shop/take?key={key}");
+        let mut taken = String::new();
+        let took = console.rounds_within("send", 100, |_| {
+            taken = http(&addr, "POST", &take, "");
+            taken.ends_with("\r\n\r\nctx rang")
+        });
+        assert!(took, "{key}: {taken}");
+    }
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -1121,36 +1429,41 @@ fn signer_of(
     (
         oleaph_http::Signer::new(Chain::direct(public.clone()), key),
         Principal::of(&public),
-        oleaph_storage::Deadline::new(now.millis().checked_add(60_000).unwrap()),
+        oleaph_storage::Deadline::from_millis(now.millis().checked_add(60_000).unwrap()),
     )
 }
 
 /// Sends `method` to `target` at `addr`, signed by the key of `seed` for a
 /// minute: the whole response, and the principal it is signed as.
-fn http_signed(
-    addr: &str,
-    (method, target): (&str, &str),
-    seed: u8,
-) -> (Vec<u8>, oleaph_crypto::Principal) {
+fn http_signed(addr: &str, asked: (&str, &str), seed: u8) -> (Vec<u8>, oleaph_crypto::Principal) {
+    let (request, principal) = signed_request(asked, seed);
+    (respond(addr, &request), principal)
+}
+
+/// The request [`http_signed`] sends, to send as often as one likes.
+fn signed_request((method, target): (&str, &str), seed: u8) -> (Vec<u8>, oleaph_crypto::Principal) {
     let (signer, principal, expiry) = signer_of(seed);
     let named = method.parse().unwrap();
     let headers = signer
         .headers((&named, "oleaph", target), b"", expiry)
         .unwrap();
+    let mut request =
+        format!("{method} {target} HTTP/1.1\r\nhost: oleaph\r\nconnection: close\r\n");
+    for (name, value) in &headers {
+        write!(request, "{name}: {}\r\n", value.to_str().unwrap()).unwrap();
+    }
+    request.push_str("content-length: 0\r\n\r\n");
+    (request.into_bytes(), principal)
+}
+
+/// The whole response to `request` at `addr`.
+fn respond(addr: &str, request: &[u8]) -> Vec<u8> {
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
-    write!(
-        stream,
-        "{method} {target} HTTP/1.1\r\nhost: oleaph\r\nconnection: close\r\n"
-    )
-    .unwrap();
-    for (name, value) in &headers {
-        write!(stream, "{name}: {}\r\n", value.to_str().unwrap()).unwrap();
-    }
-    write!(stream, "content-length: 0\r\n\r\n").unwrap();
+    stream.write_all(request).unwrap();
     let mut response = Vec::new();
     let _read = stream.read_to_end(&mut response).unwrap();
-    (response, principal)
+    response
 }
 
 /// Sends `content` on `stream` as a client's whole binary message.

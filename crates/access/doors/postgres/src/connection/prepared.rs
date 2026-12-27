@@ -1,0 +1,293 @@
+//! Statements that a connection keeps, and what they take and give.
+
+use std::collections::BTreeMap;
+
+use leaph_gql_eval::postgres::SessionZone;
+use leaph_sql::{Session, Set, SetTo, Verb};
+use oleaph_client::Shards;
+use oleaph_gql::{Parsed, Shape, Unfit};
+use oleaph_query::{Text, Transaction, Unanswered, Value};
+use oleaph_shard::NamespaceId;
+
+use super::block::Client;
+use crate::frame::{Format, Formats};
+use crate::kind::{Kind, precision};
+use crate::refusal::{Refusal, State};
+use crate::reply::{Column, Replies};
+use crate::value;
+
+/// A statement, before it has the values of its parameters.
+#[derive(Debug)]
+pub(super) struct Prepared {
+    statement: Statement,
+    parameters: Vec<Parameter>,
+    columns: Vec<Known>,
+}
+
+/// What is known of a column before a statement runs.
+#[derive(Debug)]
+struct Known {
+    name: String,
+    kind: Option<Kind>,
+    precision: i32,
+}
+
+/// What a statement is.
+#[derive(Debug, Clone, PartialEq)]
+enum Statement {
+    /// There is none in the text.
+    Nothing,
+    /// It is about the connection.
+    Session(Session),
+    /// It asks for data, changes data or declares it.
+    Data(Data),
+}
+
+/// A statement about data.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Data {
+    verb: Verb,
+    text: Text,
+    sets: Vec<Set>,
+}
+
+/// What a statement asks for, with the values of its parameters by their
+/// names.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Asked<'a> {
+    /// Something of the connection.
+    Session(&'a Session),
+    /// To do this with the data.
+    Data(&'a Data, &'a BTreeMap<String, Value>),
+}
+
+/// What a parameter is written as, and what it is used as, if that is known.
+#[derive(Debug, Clone, Copy)]
+struct Parameter {
+    told: Kind,
+    wanted: Option<Kind>,
+}
+
+impl Data {
+    /// What it does.
+    pub(super) const fn verb(&self) -> Verb {
+        self.verb
+    }
+
+    /// It, as it is written.
+    pub(super) const fn text(&self) -> &Text {
+        &self.text
+    }
+
+    /// The settings that it changes once it is done, with their new values,
+    /// or none for what they are at first.
+    pub(super) fn sets(
+        &self,
+        parameters: &BTreeMap<String, Value>,
+    ) -> impl Iterator<Item = (&str, Option<String>)> {
+        self.sets.iter().map(|set| {
+            let value = match &set.to {
+                SetTo::Text(text) => Some(text.clone()),
+                SetTo::Parameter(name) => match parameters.get(name) {
+                    Some(Value::Text(text)) => Some(text.clone()),
+                    _ => None,
+                },
+                SetTo::First | _ => None,
+            };
+            (set.name.as_str(), value)
+        })
+    }
+}
+
+/// What says which tables there are.
+#[derive(Debug)]
+pub(super) enum Tables<'b, 'a, S> {
+    /// A namespace, as far as the client sees it.
+    Of(&'b Client<'a, S>, NamespaceId),
+    /// A transaction, which may have declared some itself.
+    Within(&'b Transaction<'a, S>),
+}
+
+impl<S: Shards> Tables<'_, '_, S> {
+    /// What `parsed` takes and gives over them.
+    async fn shape(self, parsed: &Parsed) -> Result<Shape, Unanswered> {
+        match self {
+            Self::Of(client, namespace) => client.shape(namespace, parsed).await,
+            Self::Within(transaction) => transaction.shape(parsed).await,
+        }
+    }
+}
+
+impl Prepared {
+    /// The one statement in `text`, whose parameters are of the types
+    /// numbered `told`, as far as the client says, over `tables`.
+    ///
+    /// # Errors
+    ///
+    /// When there are more, or it means nothing.
+    pub(super) async fn of<S: Shards>(
+        tables: Tables<'_, '_, S>,
+        text: &str,
+        told: &[u32],
+    ) -> Result<Self, Refusal> {
+        let text = match leaph_sql::split(text)?.as_slice() {
+            [] => return Ok(Self::bare(Statement::Nothing)),
+            [text] => (*text).to_owned(),
+            _ => {
+                let said = "cannot insert multiple commands into a prepared statement";
+                return Err(Refusal::new(State::Syntax, said));
+            }
+        };
+        if let Some(session) = Session::of(&text)? {
+            let columns = if let Session::Show(name) = &session {
+                vec![Known {
+                    name: name.clone(),
+                    kind: Some(Kind::TEXT),
+                    precision: -1,
+                }]
+            } else {
+                Vec::new()
+            };
+            return Ok(Self {
+                columns,
+                ..Self::bare(Statement::Session(session))
+            });
+        }
+        let text = Text::counted(text);
+        let parsed = match Parsed::of(text.clone()) {
+            Err(Unfit::Defining(defining)) => {
+                return Ok(Self::bare(Statement::Data(Data {
+                    verb: defining.verb(),
+                    text,
+                    sets: Vec::new(),
+                })));
+            }
+            parsed => parsed?,
+        };
+        let shape = tables.shape(&parsed).await?;
+        // They have numbers, and one that is left out is of no known type.
+        let numbers = shape.parameters.keys();
+        let numbers = numbers.map(|name| name.parse::<u16>().ok().filter(|number| *number > 0));
+        let numbers: Option<Vec<_>> = numbers.collect();
+        let most = numbers.map(|numbers| numbers.into_iter().max().unwrap_or(0));
+        let most = most.ok_or_else(|| {
+            Refusal::new(
+                State::Syntax,
+                "parameters are $1, $2 and so on, up to $65535",
+            )
+        })?;
+        let most = usize::from(most).max(told.len());
+        let parameters = (1..=most).map(|number| {
+            let wanted = shape.parameters.get(&number.to_string());
+            let wanted = wanted.and_then(Kind::of_type);
+            let told = number.checked_sub(1).and_then(|place| told.get(place));
+            let told = told.and_then(|oid| Kind::of_oid(*oid));
+            Parameter {
+                told: told.or(wanted).unwrap_or(Kind::TEXT),
+                wanted,
+            }
+        });
+        let columns = shape.columns.iter();
+        let columns = columns.map(|column| Known {
+            name: column.name.clone(),
+            kind: Kind::of_column(column),
+            precision: precision(&column.value_type),
+        });
+        Ok(Self {
+            statement: Statement::Data(Data {
+                verb: parsed.verb().unwrap_or(Verb::Select),
+                text,
+                sets: parsed.sets().to_vec(),
+            }),
+            parameters: parameters.collect(),
+            columns: columns.collect(),
+        })
+    }
+
+    /// `statement`, which takes and gives nothing.
+    const fn bare(statement: Statement) -> Self {
+        Self {
+            statement,
+            parameters: Vec::new(),
+            columns: Vec::new(),
+        }
+    }
+
+    /// What it asks for with `parameters`, if there is a statement at all.
+    pub(super) const fn asked<'a>(
+        &'a self,
+        parameters: &'a BTreeMap<String, Value>,
+    ) -> Option<Asked<'a>> {
+        match &self.statement {
+            Statement::Nothing => None,
+            Statement::Session(session) => Some(Asked::Session(session)),
+            Statement::Data(data) => Some(Asked::Data(data, parameters)),
+        }
+    }
+
+    /// Its columns. One whose type cannot be told before it runs is of text:
+    /// a table that is not declared may keep anything.
+    pub(super) fn columns(&self) -> Vec<Column> {
+        self.columns_of(|_| Kind::TEXT)
+    }
+
+    /// Its columns, where `kind` says the type of the one at a place that
+    /// cannot be told otherwise.
+    pub(super) fn columns_of(&self, kind: impl Fn(usize) -> Kind) -> Vec<Column> {
+        let columns = self.columns.iter().enumerate();
+        let columns = columns.map(|(place, known)| Column {
+            name: known.name.clone(),
+            kind: known.kind.unwrap_or_else(|| kind(place)),
+            precision: known.precision,
+        });
+        columns.collect()
+    }
+
+    /// Whether it has to run before the types of its columns can be told,
+    /// and may do so whether or not its rows are asked for then.
+    pub(super) fn is_vague(&self) -> bool {
+        let is_query =
+            matches!(&self.statement, Statement::Data(data) if data.verb == Verb::Select);
+        is_query && self.columns.iter().any(|known| known.kind.is_none())
+    }
+
+    /// Tells `replies` what it takes and gives.
+    pub(super) fn describe(&self, replies: &mut Replies) {
+        let parameters: Vec<_> = self.parameters.iter().map(|one| one.told).collect();
+        replies.parameters(&parameters);
+        let columns = self.columns();
+        if columns.is_empty() {
+            replies.no_columns();
+        } else {
+            replies.columns(&columns, |_| Format::Text);
+        }
+    }
+
+    /// The values of its parameters, which a client whose clocks are set to
+    /// `zone` wrote in `formats`.
+    ///
+    /// # Errors
+    ///
+    /// When there are too few or too many, or one is none of its type.
+    pub(super) fn read(
+        &self,
+        written: &[Option<Vec<u8>>],
+        formats: &Formats,
+        zone: Option<&SessionZone>,
+    ) -> Result<Vec<Value>, Refusal> {
+        let (count, wanted) = (written.len(), self.parameters.len());
+        if count != wanted {
+            let said = format!("the statement takes {wanted} parameters, and there are {count}");
+            return Err(Refusal::new(State::Protocol, said));
+        }
+        let each = written.iter().zip(&self.parameters).enumerate();
+        let values = each.map(|(place, (bytes, parameter))| {
+            let read = |given: &Vec<u8>| {
+                let format = formats.at(place);
+                value::read((parameter.told, parameter.wanted), format, given, zone)
+            };
+            bytes.as_ref().map_or(Ok(Value::Null), read)
+        });
+        values.collect()
+    }
+}

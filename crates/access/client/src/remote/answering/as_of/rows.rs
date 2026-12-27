@@ -1,0 +1,129 @@
+//! Rows of a query, taken as far as a shard leads.
+
+use futures_util::FutureExt as _;
+use lara_graph::NodeLabel;
+use oleaph_gql::{
+    Apart, Distance, Fragment, Going, Graph, Listing, Mark, Page, Paged, RecordOf, Stage, Stretch,
+};
+use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
+use oleaph_storage::Keys;
+
+use super::part::{Part, Unread};
+use super::{Blind, MOST_AT_ONCE, TURNS};
+use crate::remote::MOST_LATEST;
+
+impl<M: Keys> Part<'_, M> {
+    /// Why nothing is read when the shard does not hold `vgp`.
+    fn apart(&self, vgp: Vgp) -> Result<(), Apart<Unread<M::Error>>> {
+        if self.holds(vgp) {
+            Ok(())
+        } else {
+            Err(Apart::Elsewhere(vgp))
+        }
+    }
+}
+
+impl<M: Keys> Graph for Part<'_, M> {
+    type Error = Apart<Unread<M::Error>>;
+
+    const DISTANCE: Distance = Distance::Near;
+
+    fn has(&self, vgp: Vgp) -> bool {
+        self.holds(vgp)
+    }
+
+    async fn read<A: Ask + Send + Sync>(
+        &self,
+        asks: &[A],
+    ) -> Result<Vec<Result<A::Found, Refusal>>, Self::Error> {
+        for ask in asks {
+            self.apart(ask.read().vgp())?;
+        }
+        Ok(self.answers(asks)?)
+    }
+
+    async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {
+        let mut held = Vec::with_capacity(records.len());
+        for record in records {
+            self.apart(record.vgp())?;
+            held.push(self.value(&record.key())?);
+        }
+        Ok(held)
+    }
+
+    async fn vertices(
+        &self,
+        _label: Option<NodeLabel>,
+    ) -> Result<Vec<GlobalVertexId>, Self::Error> {
+        Err(Apart::Everywhere)
+    }
+
+    async fn listing(&self, _stretches: &[Stretch]) -> Result<Listing, Self::Error> {
+        Err(Apart::Everywhere)
+    }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Self::Error> {
+        let mut found = Vec::with_capacity(pages.len());
+        for page in pages {
+            self.apart(page.partition)?;
+            let mark = self.value(&Mark::key(page.partition))?;
+            found.push(Paged {
+                mark: Mark::decode(mark.as_deref()).map_err(|_| Unread::Unlike)?,
+                entries: self.entries(page)?,
+            });
+        }
+        Ok(found)
+    }
+}
+
+/// Rows of a query on their way through a shard, some at a time.
+#[derive(Debug)]
+pub(super) struct Rows {
+    going: Going,
+    /// How often they may go on yet.
+    turns: u32,
+}
+
+impl Rows {
+    /// The rows of the fragment that `bytes` are, all of which want
+    /// partitions in `part`.
+    pub(super) fn begin<M: Keys>(
+        part: &Part<'_, M>,
+        bytes: &[u8],
+    ) -> Result<Self, Blind<M::Error>> {
+        let fragment = Fragment::decode(bytes).map_err(|error| unfit(&error))?;
+        let mut rows = 0_usize;
+        for vgp in fragment.partitions() {
+            rows = rows.saturating_add(1);
+            if !part.holds(vgp) {
+                return Err(Blind::Elsewhere);
+            }
+        }
+        if rows > MOST_LATEST {
+            return Err(Blind::Unfit(format!("{rows} rows in a call")));
+        }
+        Ok(Self {
+            going: Going::begin(fragment).map_err(|error| unfit(&error))?,
+            turns: TURNS,
+        })
+    }
+
+    /// Takes them on in `part`, for a turn.
+    pub(super) fn go<M: Keys>(&mut self, part: &Part<'_, M>) -> Result<Stage, Blind<M::Error>> {
+        // The part is at hand, so nothing here waits.
+        let gone = self.going.go(part, MOST_AT_ONCE).now_or_never();
+        let stage = gone.ok_or_else(|| unfit(&"the rows wait for something"))??;
+        self.turns = self.turns.saturating_sub(1);
+        Ok(if self.turns == 0 { Stage::Over } else { stage })
+    }
+
+    /// Where they came to: the bytes of a [`Carried`](oleaph_gql::Carried).
+    pub(super) fn finish<E>(self) -> Result<Vec<u8>, Blind<E>> {
+        self.going.finish().encode().map_err(|error| unfit(&error))
+    }
+}
+
+/// It is no look at all, for `why`.
+fn unfit<E>(why: &impl ToString) -> Blind<E> {
+    Blind::Unfit(why.to_string())
+}

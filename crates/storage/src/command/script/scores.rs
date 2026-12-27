@@ -153,7 +153,8 @@ impl Scored {
     }
 
     /// The members it is one of.
-    pub(super) const fn members(&self) -> &Members {
+    #[must_use]
+    pub const fn members(&self) -> &Members {
         self.member.members()
     }
 

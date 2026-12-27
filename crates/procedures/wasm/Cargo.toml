@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-wasm"
-description = "Wasm procedures for OleaphDB: components of the oleaph:db world, run as a shard applies a call, alike on every replica"
+description = "Wasm procedures for Oleaph DB: components of the oleaph:db world, run as a shard applies a call, alike on every replica"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,12 +12,16 @@ categories.workspace = true
 
 [dependencies]
 blake3.workspace = true
+futures-util.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 lara-graph.workspace = true
 oleaph-client.workspace = true
+oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
+oleaph-gql.workspace = true
+oleaph-grants.workspace = true
 oleaph-graph.workspace = true
 oleaph-objects.workspace = true
 oleaph-storage.workspace = true
@@ -37,8 +41,10 @@ wasmtime-wasi-http.workspace = true
 js-guest = []
 
 [dev-dependencies]
+base64.workspace = true
 tempfile.workspace = true
 oleaph-shard.workspace = true
+serde_json.workspace = true
 oleaph-data.workspace = true
 criterion.workspace = true
 

@@ -22,10 +22,10 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufWriter, Read as _, Seek as _, SeekFrom, Write};
-use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format, Reader};
+use oleaph_wal::At as _;
 
 use crate::page::{Bytes, PAGE, ZEROS, checksum};
 use crate::{PageId, PagesError};

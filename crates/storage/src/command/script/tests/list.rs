@@ -43,7 +43,7 @@ fn script(ops: impl IntoIterator<Item = Op>) -> Script {
 }
 
 /// `held` with `batch` written over it.
-fn written(held: &Living, batch: WriteBatch) -> Living {
+pub(super) fn written(held: &Living, batch: WriteBatch) -> Living {
     let mut held = held.clone();
     for op in batch.into_ops() {
         match op {
@@ -205,14 +205,14 @@ fn a_list_left_behind_is_cleared_as_it_comes_back() {
             list().head().to_vec(),
             (
                 b"1".to_vec(),
-                Lifetime::Until(crate::across::Deadline::new(1)),
+                Lifetime::Until(crate::across::Deadline::from_millis(1)),
             ),
         ),
         (
             at(MIDDLE),
             (
                 b"old".to_vec(),
-                Lifetime::Until(crate::across::Deadline::new(1)),
+                Lifetime::Until(crate::across::Deadline::from_millis(1)),
             ),
         ),
     ]

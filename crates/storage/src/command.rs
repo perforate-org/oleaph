@@ -16,13 +16,15 @@ pub(crate) mod txn;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::Change;
 
+use crate::across::Deadline;
 use crate::command::ahead::Ahead;
 use crate::command::call::Call;
 use crate::command::hand::Hand;
 use crate::command::install::Install;
 use crate::command::outcall::Outcalled;
-use crate::command::script::Script;
-use crate::command::two_phase::{Collect, Decide, Prepare};
+use crate::command::outcall::message::Delivery;
+use crate::command::script::{Op, Script};
+use crate::command::two_phase::{Collect, Decide, Prepare, Whole};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
@@ -42,6 +44,9 @@ pub enum Command {
     Txn(Transaction),
     /// The first phase of a transaction across shards, on this shard.
     Prepare(Prepare),
+    /// A transaction as one across shards, of one part: both its phases,
+    /// on the only shard it is on.
+    Whole(Whole),
     /// The first phase of a call of an app across shards, on this shard,
     /// which finds its part itself.
     Ahead(Box<Ahead>),
@@ -117,6 +122,14 @@ impl Encoded {
 }
 
 const VERSION: u8 = 1;
+/// A command [of keys alone](Command::is_of_keys).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OfKeys<'c> {
+    Writes(&'c WriteBatch),
+    Txn(&'c Transaction),
+    Script(&'c Script),
+}
+
 const KIND_KV: u8 = 1;
 const KIND_TXN: u8 = 2;
 const KIND_PREPARE: u8 = 3;
@@ -130,8 +143,97 @@ const KIND_GRAPH: u8 = 10;
 const KIND_TICK: u8 = 11;
 const KIND_HAND: u8 = 12;
 const KIND_AHEAD: u8 = 13;
+const KIND_WHOLE: u8 = 14;
 
 impl Command {
+    /// The command, or, for a [transaction whole](Whole), one that does the
+    /// same and has the shard keep no decision of it; `None` when an app
+    /// wrote that transaction, or it does more than read and write keys.
+    pub(crate) fn undecided(self) -> Option<Self> {
+        match self {
+            Self::Whole(whole) => whole.into_transaction().map(Self::Txn),
+            Self::Kv(_)
+            | Self::Txn(_)
+            | Self::Prepare(_)
+            | Self::Ahead(_)
+            | Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Script(_)
+            | Self::Call(_)
+            | Self::Install(_)
+            | Self::Outcalled(_)
+            | Self::Graph(_)
+            | Self::Hand(_)
+            | Self::Tick => Some(self),
+        }
+    }
+
+    /// Whether it reads and changes keys alone, and what it does shows in
+    /// itself: neither the graph, nor what is installed, prepared or awaited.
+    #[must_use]
+    pub const fn is_of_keys(&self) -> bool {
+        self.of_keys().is_some()
+    }
+
+    /// Whether it is [of keys alone](Self::is_of_keys) and gives none of them
+    /// a value or a lifetime: it reads, removes, or both, so that what the
+    /// keys take only shrinks.
+    #[must_use]
+    pub fn only_removes(&self) -> bool {
+        match self.of_keys() {
+            Some(OfKeys::Writes(batch)) => batch.only_removes(),
+            Some(OfKeys::Txn(transaction)) => transaction.writes().only_removes(),
+            Some(OfKeys::Script(script)) => script.ops().iter().all(Op::only_removes),
+            None => false,
+        }
+    }
+
+    /// What it reads and changes, if that is [keys alone](Self::is_of_keys).
+    pub(crate) const fn of_keys(&self) -> Option<OfKeys<'_>> {
+        match self {
+            Self::Kv(batch) => Some(OfKeys::Writes(batch)),
+            Self::Txn(transaction) => Some(OfKeys::Txn(transaction)),
+            Self::Script(script) => Some(OfKeys::Script(script)),
+            Self::Prepare(_)
+            | Self::Whole(_)
+            | Self::Ahead(_)
+            | Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Call(_)
+            | Self::Install(_)
+            | Self::Outcalled(_)
+            | Self::Graph(_)
+            | Self::Hand(_)
+            | Self::Tick => None,
+        }
+    }
+
+    /// The namespace whose shard decides the transaction that it prepares a
+    /// part of on the shard of `namespace` that holds the keys in `held`:
+    /// `None` if it prepares none, or this shard decides it itself.
+    #[must_use]
+    pub fn decided_elsewhere(&self, namespace: NamespaceId, held: &Spans) -> Option<NamespaceId> {
+        if let Self::Prepare(prepare) = self {
+            prepare.primary().elsewhere(namespace, held)
+        } else if let Self::Ahead(ahead) = self {
+            ahead.decided_elsewhere(namespace, held)
+        } else {
+            None
+        }
+    }
+
+    /// The call of an app it makes, on this shard alone or across several.
+    #[must_use]
+    pub fn call(&self) -> Option<&Call> {
+        if let Self::Call(call) = self {
+            Some(call)
+        } else if let Self::Ahead(ahead) = self {
+            Some(ahead.call())
+        } else {
+            None
+        }
+    }
+
     /// Whether proposing the command again, when it is not known whether
     /// it applied, changes nothing more: a step of a protocol that names
     /// the transaction or the passage it is of finds itself taken. Any
@@ -140,6 +242,7 @@ impl Command {
     pub const fn is_repeatable(&self) -> bool {
         match self {
             Self::Prepare(_)
+            | Self::Whole(_)
             | Self::Ahead(_)
             | Self::Decide(_)
             | Self::Collect(_)
@@ -166,6 +269,7 @@ impl Command {
             Self::Kv(batch) => batch.fits(held),
             Self::Txn(transaction) => transaction.fits(held),
             Self::Prepare(prepare) => prepare.fits(namespace, held),
+            Self::Whole(whole) => whole.fits(namespace, held),
             Self::Ahead(ahead) => ahead.fits(namespace, held),
             Self::Script(script) => script.fits(held),
             Self::Call(call) => call.fits(held),
@@ -184,6 +288,30 @@ impl Command {
         }
     }
 
+    /// The moment on another shard's clock of what led to it, when it
+    /// tells: a leader stamps it to follow that ([`Deadline::following`]).
+    #[must_use]
+    pub fn follows(&self) -> Option<Deadline> {
+        let delivery = match self {
+            Self::Call(call) => call.delivery(),
+            // It commits after it was prepared, on every shard.
+            Self::Prepare(prepare) => prepare.part().delivers(),
+            Self::Whole(whole) => whole.prepare().part().delivers(),
+            Self::Kv(_)
+            | Self::Txn(_)
+            | Self::Ahead(_)
+            | Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Script(_)
+            | Self::Install(_)
+            | Self::Outcalled(_)
+            | Self::Graph(_)
+            | Self::Hand(_)
+            | Self::Tick => None,
+        };
+        delivery.map(Delivery::sent)
+    }
+
     /// The keys it acts on, from the first to the last, where they say
     /// where it falls among the shard's keys: those of a write batch or a
     /// script. A transaction or a step of one across shards tells none.
@@ -195,6 +323,7 @@ impl Command {
             Self::Call(call) => call.reach(),
             Self::Txn(_)
             | Self::Prepare(_)
+            | Self::Whole(_)
             | Self::Ahead(_)
             | Self::Decide(_)
             | Self::Collect(_)
@@ -212,14 +341,15 @@ impl Command {
     /// [`Decide`], kind 5 a step of [`Collect`], kind 6 a [`Script`],
     /// kind 7 a [`Call`], kind 8 an [`Install`], kind 9 an
     /// [`Outcalled`], kind 10 a graph [`Change`], kind 11, with no body, a
-    /// [`Command::Tick`], kind 12 a step of a handover, a [`Hand`], and
-    /// kind 13 an [`Ahead`].
+    /// [`Command::Tick`], kind 12 a step of a handover, a [`Hand`],
+    /// kind 13 an [`Ahead`], and kind 14 a [`Whole`].
     ///
     /// # Errors
     ///
-    /// [`Error::EmptyBatch`] when a write batch or a transaction writes
-    /// nothing or a script does nothing, and [`Error::BatchTooLarge`] when the payload does not fit
-    /// one record, as a vertex given more labels than a `u32` counts.
+    /// [`Error::EmptyBatch`] when a write batch writes nothing, or a
+    /// transaction or a script does nothing, and [`Error::BatchTooLarge`]
+    /// when the payload does not fit one record, as a vertex given more
+    /// labels than a `u32` counts.
     pub fn encode(self) -> Result<Encoded> {
         Self::encoding(self, Written::Something)
     }
@@ -249,12 +379,18 @@ impl Command {
             }
             Self::Txn(transaction) => {
                 payload.push(KIND_TXN);
-                let _writes: &WriteBatch = written(transaction.writes())?;
+                if transaction.is_empty() {
+                    return Err(Error::EmptyBatch);
+                }
                 transaction.encode(&mut payload)?;
             }
             Self::Prepare(prepare) => {
                 payload.push(KIND_PREPARE);
                 prepare.encode(&mut payload)?;
+            }
+            Self::Whole(whole) => {
+                payload.push(KIND_WHOLE);
+                whole.encode(&mut payload)?;
             }
             Self::Ahead(ahead) => {
                 payload.push(KIND_AHEAD);
@@ -333,6 +469,7 @@ impl Command {
             KIND_GRAPH => Self::Graph(Change::decode(&mut reader)?),
             KIND_TICK => Self::Tick,
             KIND_AHEAD => Self::Ahead(Box::new(Ahead::decode(&mut reader)?)),
+            KIND_WHOLE => Self::Whole(Whole::decode(&mut reader)?),
             KIND_HAND => Self::Hand(Hand::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
@@ -368,13 +505,40 @@ mod tests {
     use super::{Command, Encoded};
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::script::{Script, Watch};
-    use crate::command::two_phase::{Collect, Decide, Decision, Part, Prepare};
+    use crate::command::two_phase::{Collect, Decide, Decision, Part, Prepare, Whole};
     use crate::command::txn::{KeyRange, KvOp, ReadSet, Transaction, WriteBatch};
     use crate::error::Error;
     use crate::lifetime::Lifetime;
     use crate::span::NamespaceId;
     use crate::version::Version;
     use oleaph_codec::DecodeError;
+
+    #[test]
+    fn a_command_of_keys_changes_nothing_else() {
+        assert!(Command::Kv(WriteBatch::new()).is_of_keys());
+        assert!(Command::Script(Script::new()).is_of_keys());
+        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let decide = Decide::new(
+            TxnId::new(1),
+            primary,
+            Deadline::from_millis(1),
+            Decision::Abort,
+        );
+        assert!(!Command::Decide(decide).is_of_keys());
+    }
+
+    #[test]
+    fn only_removes_what_sets_no_key() {
+        let removes = WriteBatch::new().delete("a");
+        let sets = removes.clone().put("b", "v");
+        for (batch, wanted) in [(removes, true), (sets, false)] {
+            let reads = ReadSet::new(BTreeSet::from([b"c".to_vec()]), vec![]);
+            let transaction = Transaction::new(Version::new(1), reads, batch.clone());
+            assert_eq!(Command::Kv(batch).only_removes(), wanted);
+            assert_eq!(Command::Txn(transaction).only_removes(), wanted);
+        }
+        assert!(!Command::Tick.only_removes(), "of no key");
+    }
 
     #[test]
     fn only_a_command_that_finds_itself_taken_is_repeated() {
@@ -395,7 +559,7 @@ mod tests {
     }
 
     fn decision() -> impl Strategy<Value = Decision> {
-        let moment = || any::<u64>().prop_map(Deadline::new);
+        let moment = || any::<u64>().prop_map(Deadline::from_millis);
         prop_oneof![
             moment().prop_map(Decision::Commit),
             moment().prop_map(Decision::Committed),
@@ -443,8 +607,9 @@ mod tests {
                 |(key, value, deadline)| KvOp::Put {
                     key,
                     value,
-                    lifetime: deadline
-                        .map_or(Lifetime::Lasting, |at| Lifetime::Until(Deadline::new(at))),
+                    lifetime: deadline.map_or(Lifetime::Lasting, |at| Lifetime::Until(
+                        Deadline::from_millis(at)
+                    )),
                 }
             ),
             bytes().prop_map(|key| KvOp::Delete { key }),
@@ -468,11 +633,16 @@ mod tests {
             ),
             "empty"
         );
-        let reads_only = Transaction::new(Version::ZERO, ReadSet::default(), WriteBatch::new());
+        let nothing = Transaction::new(Version::ZERO, ReadSet::default(), WriteBatch::new());
         assert!(
-            matches!(Command::Txn(reads_only).encode(), Err(Error::EmptyBatch)),
-            "a transaction that writes nothing"
+            matches!(Command::Txn(nothing).encode(), Err(Error::EmptyBatch)),
+            "a transaction that does nothing"
         );
+        let reads = ReadSet::new(BTreeSet::from([b"k".to_vec()]), Vec::new());
+        let checks = Command::Txn(Transaction::new(Version::ZERO, reads, WriteBatch::new()));
+        let encoded = checks.clone().encode().unwrap();
+        let decoded = Encoded::decode(encoded.payload().to_vec()).unwrap();
+        assert_eq!(decoded.command(), &checks, "one that only checks a read");
         assert!(
             matches!(
                 Command::Script(Script::new()).encode(),
@@ -480,6 +650,12 @@ mod tests {
             ),
             "a script that does nothing"
         );
+        let watch = Watch::new(Version::new(1), [b"gems".to_vec()]);
+        let watches = Command::Script(Script::new().watching(watch))
+            .encode()
+            .unwrap();
+        let reread = Encoded::decode(watches.payload().to_vec()).unwrap();
+        assert_eq!(reread, watches, "a script that only watches");
     }
 
     #[test]
@@ -649,10 +825,11 @@ mod tests {
         ) {
             let primary = Primary::new(NamespaceId::new(namespace), key.clone());
             for command in [
-                Command::Prepare(Prepare::alone(TxnId::new(id), primary.clone(), Deadline::new(deadline), Part::new(NamespaceId::new(namespace), transaction)).unwrap()),
-                Command::Decide(Decide::new(TxnId::new(id), primary, Deadline::new(deadline), decision)),
-                Command::Collect(Collect::Fence(Deadline::new(deadline))),
-                Command::Collect(Collect::Forget(Deadline::new(deadline))),
+                Command::Prepare(Prepare::alone(TxnId::new(id), primary.clone(), Deadline::from_millis(deadline), Part::new(NamespaceId::new(namespace), transaction.clone())).unwrap()),
+                Command::Whole(Whole::new(TxnId::new(id), primary.clone(), Deadline::from_millis(deadline), Part::new(NamespaceId::new(namespace), transaction)).unwrap().unwrap()),
+                Command::Decide(Decide::new(TxnId::new(id), primary, Deadline::from_millis(deadline), decision)),
+                Command::Collect(Collect::Fence(Deadline::from_millis(deadline))),
+                Command::Collect(Collect::Forget(Deadline::from_millis(deadline))),
                 Command::Script(Script::new().get(key.clone()).add(key.clone(), 1)),
                 Command::Script(
                     Script::new()

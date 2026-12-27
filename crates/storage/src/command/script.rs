@@ -20,23 +20,26 @@
 //! it has to read again.
 
 pub(crate) mod asked;
+mod beside;
 pub(crate) mod graphing;
 mod holding;
 pub(crate) mod library;
 mod list;
 mod members;
 mod pick;
+pub(crate) mod prefix;
 mod scores;
 pub(crate) mod scout;
 mod session;
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-pub use self::graphing::Graphing;
-pub(crate) use self::holding::Held;
+pub use self::graphing::{Graphing, MOST_LISTED};
 use self::holding::Overlay;
+pub(crate) use self::holding::{Entries, Held};
 pub use self::holding::{Holding, Unread};
 pub use self::list::{Edit, Side};
 pub use self::members::{Act, Member, Members};
@@ -164,34 +167,35 @@ pub enum Ends {
     Never,
     /// At this moment.
     At(Deadline),
-    /// This many milliseconds after the moment the script runs at.
-    After(u64),
+    /// So long after the moment the script runs at.
+    After(Duration),
 }
 
 impl Ends {
     /// The lifetime it gives a value written at `now`.
     #[must_use]
-    pub const fn from(self, now: Deadline) -> Lifetime {
+    pub fn from(self, now: Deadline) -> Lifetime {
         match self {
             Self::Never => Lifetime::Lasting,
             Self::At(deadline) => Lifetime::Until(deadline),
-            Self::After(millis) => {
-                Lifetime::Until(Deadline::new(now.millis().saturating_add(millis)))
-            }
+            Self::After(length) => Lifetime::Until(now.after(length)),
         }
     }
 
-    /// Appends `0` for never, `1 | deadline u64` for at, `2 | millis u64`
+    /// Appends `0` for never, `1 | deadline u64` for at, `2 | nanos u64`
     /// for after.
     fn encode(self, out: &mut Vec<u8>) {
-        let (tag, millis) = match self {
+        let (tag, nanos) = match self {
             Self::Never => (ENDS_NEVER, None),
-            Self::At(deadline) => (ENDS_AT, Some(deadline.millis())),
-            Self::After(millis) => (ENDS_AFTER, Some(millis)),
+            Self::At(deadline) => (ENDS_AT, Some(deadline.nanos())),
+            Self::After(length) => {
+                let nanos = u64::try_from(length.as_nanos()).unwrap_or(u64::MAX);
+                (ENDS_AFTER, Some(nanos))
+            }
         };
         out.push(tag);
-        if let Some(millis) = millis {
-            out.extend_from_slice(&millis.to_le_bytes());
+        if let Some(nanos) = nanos {
+            out.extend_from_slice(&nanos.to_le_bytes());
         }
     }
 
@@ -199,8 +203,8 @@ impl Ends {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             ENDS_NEVER => Ok(Self::Never),
-            ENDS_AT => Ok(Self::At(Deadline::new(reader.read()?))),
-            ENDS_AFTER => Ok(Self::After(reader.read()?)),
+            ENDS_AT => Ok(Self::At(Deadline::from_nanos(reader.read()?))),
+            ENDS_AFTER => Ok(Self::After(Duration::from_nanos(reader.read()?))),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -266,7 +270,7 @@ impl Renew {
         let length = |lifetime: Lifetime| {
             lifetime
                 .deadline()
-                .map_or(u128::MAX, |at| u128::from(at.millis()))
+                .map_or(u128::MAX, |at| u128::from(at.nanos()))
         };
         match self {
             Self::Always => true,
@@ -445,6 +449,27 @@ impl Op {
         }
     }
 
+    /// Whether it gives no key or member a value or a lifetime.
+    pub(crate) const fn only_removes(&self) -> bool {
+        match self {
+            Self::Get { .. }
+            | Self::Take { .. }
+            | Self::Lifetime { .. }
+            | Self::Reap { .. }
+            | Self::Clear { .. }
+            | Self::Refuse { .. }
+            | Self::Pick { .. } => true,
+            Self::Member { act, .. } => matches!(act, Act::Get | Act::Take),
+            Self::Score { mark, .. } => matches!(mark, Mark::Get | Mark::Take),
+            Self::List { edit, .. } => edit.only_removes(),
+            Self::Put { .. }
+            | Self::Add { .. }
+            | Self::Append { .. }
+            | Self::Expire { .. }
+            | Self::ExpireMembers { .. } => false,
+        }
+    }
+
     /// The keys it acts on beside [`Op::key`]: the head of each of its
     /// members, and where they begin.
     fn others(&self) -> impl Iterator<Item = &[u8]> {
@@ -453,7 +478,7 @@ impl Op {
     }
 
     /// The members whose keys it may read or remove all of.
-    fn clears(&self) -> impl Iterator<Item = &Members> {
+    pub(crate) fn clears(&self) -> impl Iterator<Item = &Members> {
         let (one, other) = match self {
             Self::Member { member, .. } => (Some(member.members()), None),
             Self::Score { scored, .. } => (Some(scored.members()), None),
@@ -562,6 +587,14 @@ impl Script {
             .chain(watched.map(Vec::as_slice))
     }
 
+    /// Whether it does nothing but [`Op::Reap`], and that at least once,
+    /// whatever else the shard holds.
+    #[must_use]
+    pub fn only_reaps(&self) -> bool {
+        let reaps = |op: &Op| matches!(op, Op::Reap { .. });
+        self.watch.is_none() && !self.ops.is_empty() && self.ops.iter().all(reaps)
+    }
+
     /// Adds `op`.
     #[must_use]
     pub fn then(mut self, op: Op) -> Self {
@@ -624,10 +657,11 @@ impl Script {
         &self.ops
     }
 
-    /// Whether it does nothing.
+    /// Whether it neither does nor watches anything: one that only watches
+    /// still answers whether its keys stand.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.ops.is_empty()
+        self.ops.is_empty() && self.watch.is_none()
     }
 
     /// Whether every key it acts on or watches is in `held`, and every

@@ -16,6 +16,7 @@
 //! them, and a member that lacks them asks the block's author.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -23,17 +24,15 @@ use oleaph_bft::dag::{
     Base, Block, BlockId, Cadence, Command, Config, Decision, Depth, Event, Message, Parcel, Quota,
     Round, Scores, Slot, Subdag,
 };
-use oleaph_bft::{
-    Change, ChangeCertificate, Committee, Domain, Endorsement, Epoch, Height, Vouchers,
-};
+use oleaph_bft::{Change, Committee, Domain, Epoch, Height, Milestone, Succession, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::KeyPurpose;
+use oleaph_crypto::{KeyPurpose, SigningKey, VoteSecret};
 use oleaph_shard::ShardId;
 
 use self::record::Record;
 use self::seat::Seat;
 use crate::Rng;
-use crate::cluster::secret;
+use crate::cluster::{drawn, secret};
 
 mod record;
 mod seat;
@@ -112,6 +111,15 @@ pub enum Discord {
     /// No committee has this many members.
     #[error("no committee of {0} members")]
     NoCommittee(u64),
+}
+
+/// The key member `id` votes with in `epoch`. It signs alike in every run.
+fn vote(id: NodeId, epoch: Epoch) -> SigningKey {
+    let Ok(secret) = VoteSecret::draw(|bytes| {
+        *bytes = drawn(id, epoch.get());
+        Ok::<_, Infallible>(())
+    });
+    secret.signing_key().repeatable()
 }
 
 /// A committee of the DAG consensus on a seeded network.
@@ -240,14 +248,14 @@ impl Assembly {
         let ids: BTreeSet<NodeId> = (1..=members).map(NodeId::new).collect();
         let keys = ids
             .iter()
-            .map(|id| (*id, secret(*id).public_key(KeyPurpose::Consensus)))
+            .map(|id| (*id, vote(*id, Epoch::FIRST).verifying_key()))
             .collect();
         let committee = Committee::new(keys).map_err(|_unfit| Discord::NoCommittee(members))?;
         let vouchers = Vouchers::new(committee.clone(), Domain::of(SHARD, &committee));
         let seats: Vec<Seat> = ids
             .iter()
             .map(|id| {
-                let key = secret(*id).signing_key(KeyPurpose::Consensus);
+                let key = vote(*id, Epoch::FIRST);
                 let config = conduct(Config::new(*id, key, vouchers.clone(), Epoch::FIRST));
                 let mut others = ids.clone();
                 let _own = others.remove(id);
@@ -328,40 +336,50 @@ impl Assembly {
     pub fn submit(&mut self, member: NodeId, command: Command) -> Result<(), Discord> {
         self.seated(member)
             .first()
-            .map_or(Ok(()), |seat| self.act(*seat, Event::Submitted(command)))
+            .map_or(Ok(()), |seat| self.act(*seat, Event::given(command)))
     }
 
-    /// The committee consents to go on as it is in the next epoch, and
+    /// The committee is to go on in the next epoch, under new keys, and
     /// a client gives `member` the command that ends this one,
     /// `command`: the height that runs it is the epoch's last, and what
     /// the committee commits after it is no height. The members then
     /// start in the next epoch, led by those that voted most in this
-    /// one. A member with two faces stays behind.
+    /// one. A member with two faces stays behind. Whoever ends the epoch
+    /// has the whole committee's word for it at once: the wait for a
+    /// quorum's is the node's, and `Member`'s tests have it.
     ///
     /// # Errors
     ///
     /// When a member that follows the rules breaks one.
     pub fn end_epoch(&mut self, member: NodeId, command: Command) -> Result<(), Discord> {
         let members: Vec<NodeId> = self.vouchers.committee().members().collect();
-        let key = |id: &NodeId| secret(*id).signing_key(KeyPurpose::Consensus);
         let listens = |id: &NodeId| {
             let port = u16::try_from(id.get()).unwrap_or(u16::MAX);
             let addr = SocketAddr::from(([127, 0, 0, 1], port));
-            (*id, Peer::new(addr, key(id).verifying_key()))
+            (
+                *id,
+                Peer::new(addr, secret(*id).public_key(KeyPurpose::Transport)),
+            )
         };
         let peers = members.iter().map(listens).collect();
-        let next = Epoch::new(u64::try_from(self.record.newest()).unwrap_or(u64::MAX));
-        let next = next.next().unwrap_or(next);
-        let committee = self.vouchers.committee().clone();
+        let now = Epoch::new(u64::try_from(self.record.newest()).unwrap_or(u64::MAX));
+        let next = now.next().unwrap_or(now);
+        let renewed = members
+            .iter()
+            .map(|id| (*id, vote(*id, next).verifying_key()));
+        let Ok(committee) = Committee::new(renewed.collect()) else {
+            return Ok(());
+        };
         let Some(change) = Change::new(next, committee, peers) else {
             return Ok(());
         };
-        let domain = self.vouchers.domain();
-        let consent = |id: &NodeId| Endorsement::sign(&key(id), domain, *id, &change);
-        let endorsements: Vec<Endorsement> = members.iter().map(consent).collect();
-        let change = ChangeCertificate::new(change, endorsements);
-        self.vouchers = self.vouchers.after(&change);
-        self.record.ends(command.clone(), change);
+        let keys: Vec<SigningKey> = members.iter().map(|id| vote(*id, now)).collect();
+        let signers = members.iter().copied().zip(&keys);
+        let succession = Succession::sign(change, Milestone::NONE, self.vouchers.domain(), signers);
+        if let Ok(vouchers) = succession.follow(&self.vouchers, now) {
+            self.vouchers = vouchers;
+        }
+        self.record.ends(command.clone(), succession);
         self.submit(member, command)
     }
 
@@ -385,7 +403,7 @@ impl Assembly {
     pub fn consign(&mut self, member: NodeId, parcel: Parcel) -> Result<(), Discord> {
         self.seated(member)
             .first()
-            .map_or(Ok(()), |seat| self.act(*seat, Event::Consigned(parcel)))
+            .map_or(Ok(()), |seat| self.act(*seat, Event::given(parcel)))
     }
 
     /// The sub-DAGs the members that follow the rules committed, in
@@ -526,11 +544,15 @@ impl Assembly {
             .collect()
     }
 
-    /// One tick: the messages due arrive, the timers due run out, the
+    /// One tick: the nodes say what they applied since the last, the
+    /// messages due arrive, the timers due run out, the
     /// members ask for the blocks that should have come, and now and
     /// then for what they still lack, and say how far they hold blocks.
     fn tick(&mut self) -> Result<(), Discord> {
         self.clock = self.clock.saturating_add(1);
+        for seat in 0..self.seats.len() {
+            self.catch_up(seat)?;
+        }
         // What is sent in this tick arrives in a later one, so the
         // messages due are those on their way now.
         let later = self.flights.split_off(&(self.clock.saturating_add(1), 0));
@@ -653,7 +675,7 @@ impl Assembly {
             }
             // One that says so from the epoch before takes the state
             // too, and goes on to this one.
-            if matches!(message, Message::Holds(_)) {
+            if matches!(message, Message::Holds(..)) {
                 self.cross(from, seat)?;
             }
             let found = self.seats.get_mut(seat);
@@ -682,7 +704,7 @@ impl Assembly {
     /// sits in, by the ledger as of the state that one's node holds, if
     /// `member` sits in the epoch before.
     fn cross(&mut self, member: NodeId, ahead: usize) -> Result<(), Discord> {
-        let Some(change) = self.record.ending().map(|(_, change)| change.clone()) else {
+        let Some(succession) = self.record.ending().map(|(_, ending)| ending.clone()) else {
             return Ok(());
         };
         let base = self.seats.get(ahead).and_then(Seat::succession);
@@ -691,7 +713,7 @@ impl Assembly {
         };
         for seat in self.seated(member) {
             let found = self.seats.get_mut(seat);
-            if found.is_some_and(|found| found.crosses(&change, &base, &self.record)) {
+            if found.is_some_and(|found| found.crosses(&succession, &base, &self.record)) {
                 self.leaps = self.leaps.saturating_add(1);
                 self.act(seat, Event::Start)?;
             }
@@ -708,9 +730,20 @@ impl Assembly {
         let Message::Blocks(blocks) = message else {
             return Ok(());
         };
+        if let Some(found) = self.seats.get_mut(seat) {
+            found.burst(from, blocks);
+        }
         blocks
             .iter()
-            .try_for_each(|block| self.hand(seat, from, block))
+            .try_for_each(|block| self.hand(seat, from, block))?;
+        let Some(found) = self.seats.get_mut(seat) else {
+            return Ok(());
+        };
+        let own = found.node();
+        for (peer, more) in found.onward() {
+            self.send(own, &[peer], &more);
+        }
+        Ok(())
     }
 
     /// Tells the member in `seat` of `event`, which `from` brought it.
@@ -735,6 +768,19 @@ impl Assembly {
         Ok(())
     }
 
+    /// Tells the member in `seat` what its node applied, if it did anything
+    /// since the last event: else nothing happens, and chance is not asked.
+    fn catch_up(&mut self, seat: usize) -> Result<(), Discord> {
+        let Some(found) = self.seats.get_mut(seat) else {
+            return Ok(());
+        };
+        let did = found.caught_up(self.clock, self.weather.patience, &mut self.record)?;
+        if let Some(did) = did {
+            self.carry(seat, None, did);
+        }
+        Ok(())
+    }
+
     /// Tells the member in `seat` of `event`.
     fn act(&mut self, seat: usize, event: Event) -> Result<(), Discord> {
         let Some(found) = self.seats.get_mut(seat) else {
@@ -749,12 +795,7 @@ impl Assembly {
     /// at once for the blocks it lacks, the member `from` whose block
     /// named them if one did: again with the gossip, while the answer is
     /// lost.
-    fn carry(
-        &mut self,
-        seat: usize,
-        from: Option<NodeId>,
-        (made, asked): (Vec<Block>, Vec<BlockId>),
-    ) {
+    fn carry(&mut self, seat: usize, from: Option<NodeId>, (made, asked): seat::Did) {
         let Some(found) = self.seats.get_mut(seat) else {
             return;
         };

@@ -2,22 +2,27 @@
 //! from the answers to those before it, as a script written in another
 //! language does, and the writes count only once it ends well.
 
+use std::collections::BTreeMap;
 use std::ops::Bound;
 
+use lara_graph::NodeLabel;
 use oleaph_graph::{Answer as GraphAnswer, Change, Finding, GlobalVertexId, GraphRead, Place};
 
 use super::asked::{Asked, Published};
+use super::beside::Beside;
 use super::graphing::{Bounded, Graphing};
-use super::holding::{Holding, Overlay, Unread};
+use super::holding::{Entries, Holding, Overlay, Unread};
 use super::{Left, Op, ran};
 use crate::across::Deadline;
 use crate::command::body::Access;
 use crate::command::outcall::Outcall;
 use crate::command::txn::{KeyRange, KvOp, WriteBatch};
 use crate::outcome::{Abort, Answer, Failure};
+use crate::span::Window;
 
-/// Keys with their values, in key order.
-type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+/// What a session leaves: what it wrote, what else it asked for, what it did
+/// beside the graph, and why it cannot go on, if it cannot.
+type Ended = (WriteBatch, Asked, Beside, Option<Abort>);
 
 /// Operations run at one moment on the keys a [`Holding`] holds.
 ///
@@ -31,6 +36,7 @@ pub struct Session<'held, H: ?Sized> {
     burned: u64,
     /// The graph beside the keys, if there is one.
     graph: Option<Bounded<'held>>,
+    beside: Beside,
 }
 
 impl<H: ?Sized> std::fmt::Debug for Session<'_, H> {
@@ -51,6 +57,7 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
             asked: Asked::nothing(),
             burned: 0,
             graph: None,
+            beside: Beside::NONE,
         }
     }
 
@@ -75,6 +82,45 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.graphed()?.read(read)
     }
 
+    /// Runs each of `reads` as [`Session::read_graph`] does: what each finds,
+    /// in their order. One call of this for many reads costs a call across
+    /// shards one wait, and not one for each.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_graph`].
+    pub fn read_graph_each(&mut self, reads: &[GraphRead]) -> Result<Vec<Finding>, Unread> {
+        self.graphed()?.read_each(reads)
+    }
+
+    /// Runs each of `reads` as [`Session::read_graph_each`] does: `None`
+    /// when they find more than `most` edges between them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_graph`].
+    pub fn read_graph_within(
+        &mut self,
+        reads: &[GraphRead],
+        most: usize,
+    ) -> Result<Option<Vec<Finding>>, Unread> {
+        self.graphed()?.read_within(reads, most)
+    }
+
+    /// The vertices after the changes made so far, ascending: those that
+    /// carry `label`, or all of them without one. `None` when they are more
+    /// than one reads, [`MOST_LISTED`](super::graphing::MOST_LISTED).
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_graph`].
+    pub fn list_graph(
+        &mut self,
+        label: Option<NodeLabel>,
+    ) -> Result<Option<Vec<GlobalVertexId>>, Unread> {
+        self.graphed()?.list(label)
+    }
+
     /// Makes `change` to the graph after those made so far: what the graph
     /// answers. It applies with the session's writes.
     ///
@@ -92,6 +138,80 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     /// As [`Session::read_graph`].
     pub fn place(&mut self, near: &[GlobalVertexId]) -> Result<Place, Unread> {
         self.graphed()?.place(near)
+    }
+
+    /// What each of `keys` holds, in their order, after
+    /// [`Session::write_beside`]: keys that the namespace keeps beside its
+    /// graph, whom the call may read as far as it may read the graph. They
+    /// cost a call across shards one wait, as those of
+    /// [`Session::read_graph_each`] do.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_graph`], and when the keys cannot be read.
+    pub fn read_beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<Vec<u8>>>, H::Error>
+    where
+        H::Error: From<Unread>,
+    {
+        self.graphed()?.beside(keys)?;
+        let held = self.keys.beside(&self.beside.unwritten(keys))?;
+        let held = held.into_iter();
+        let held = held.map(|held| held.map(|(value, _lasting)| value));
+        Ok(self.beside.over(keys, held))
+    }
+
+    /// The entries that each of `windows` asks for, in its order: keys as
+    /// those of [`Session::read_beside`], read as they are. `None` when it
+    /// takes more than `most` that there were before the session.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_beside`].
+    pub fn windows_beside(
+        &mut self,
+        windows: &[Window],
+        most: usize,
+    ) -> Result<Option<Vec<Entries>>, H::Error>
+    where
+        H::Error: From<Unread>,
+    {
+        self.graphed()?.windows(windows)?;
+        let asked: Vec<_> = windows.iter().map(|of| self.beside.widened(of)).collect();
+        let Some(held) = self.keys.windows(&asked, most)? else {
+            return Ok(None);
+        };
+        let each = windows.iter().zip(&asked).zip(held);
+        let over = each
+            .map(|((window, widened), before)| self.beside.over_window(window, widened, before));
+        Ok(Some(over.collect()))
+    }
+
+    /// Has each key of `writes` hold its value, or nothing: keys that the
+    /// namespace keeps beside its graph, whom the call may write as far as
+    /// it may change the graph. They apply with the session's writes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_graph`].
+    pub fn write_beside(
+        &mut self,
+        writes: impl IntoIterator<Item = (Vec<u8>, Option<Vec<u8>>)>,
+    ) -> Result<(), Unread> {
+        let writes: BTreeMap<_, _> = writes.into_iter().collect();
+        let keys: Vec<_> = writes.keys().cloned().collect();
+        self.graphed()?.beside_changed(&keys)?;
+        self.beside.write(writes);
+        Ok(())
+    }
+
+    /// Has the call come to nothing, for `why`: what it did to the graph so
+    /// far is a part of what it was to do. Whoever interprets it hands the
+    /// error on.
+    pub fn stop(&mut self, why: Abort) -> Unread {
+        match self.graphed() {
+            Ok(graph) => graph.stop(why),
+            Err(unread) => unread,
+        }
     }
 
     fn graphed(&mut self) -> Result<&mut Bounded<'held>, Unread> {
@@ -185,23 +305,8 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.keys.count(&KeyRange::new(start, end))
     }
 
-    /// The key at `index`, from zero, among those between `start` and
-    /// `end` that hold a value now, counted as [`Session::count`] counts.
-    ///
-    /// # Errors
-    ///
-    /// When the keys cannot be read.
-    pub fn nth(
-        &mut self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
-        index: u64,
-    ) -> Result<Option<Vec<u8>>, H::Error> {
-        Ok(self.keys.nths(&KeyRange::new(start, end), [index])?.pop())
-    }
-
-    /// The first `take` keys between `start` and `end` that hold a value
-    /// now, in order, as [`Session::count`] counts them.
+    /// The `take` keys after the first `skip` between `start` and `end` that
+    /// hold a value now, in order, as [`Session::count`] counts them.
     ///
     /// # Errors
     ///
@@ -210,11 +315,10 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         &mut self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
+        skip: u64,
         take: u64,
     ) -> Result<Vec<Vec<u8>>, H::Error> {
-        let mut keys = self.keys.keys_between(&KeyRange::new(start, end))?;
-        keys.truncate(usize::try_from(take).unwrap_or(usize::MAX));
-        Ok(keys)
+        self.keys.some(&KeyRange::new(start, end), skip, take)
     }
 
     /// The keys between `start` and `end` that live now, in order, with
@@ -281,11 +385,11 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.burned
     }
 
-    /// What the operations run so far wrote, what else was asked for, and
-    /// why the call cannot go on, if it reached for a graph it may not.
+    /// What the operations run so far leave: the call cannot go on if it
+    /// reached for a graph it may not.
     #[must_use]
-    pub(crate) fn into_parts(self) -> (WriteBatch, Asked, Option<Abort>) {
+    pub(crate) fn into_parts(self) -> Ended {
         let stopped = self.graph.and_then(Bounded::into_stopped);
-        (self.keys.into_batch(), self.asked, stopped)
+        (self.keys.into_batch(), self.asked, self.beside, stopped)
     }
 }

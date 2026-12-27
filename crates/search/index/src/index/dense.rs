@@ -19,7 +19,7 @@ pub enum Encoder {
 
 /// A passage's embedding, as little-endian `f32`s, and its
 /// late-interaction vectors when the model makes them.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Dense {
     row: Vec<u8>,
     late: Option<LateVectors>,
@@ -37,8 +37,14 @@ impl Dense {
         }
     }
 
-    pub(super) fn row(&self) -> &[u8] {
-        &self.row
+    /// The embedding `row` and the vectors `late`, made before.
+    pub(super) const fn new(row: Vec<u8>, late: Option<LateVectors>) -> Self {
+        Self { row, late }
+    }
+
+    /// The embedding and the late-interaction vectors.
+    pub(super) fn into_parts(self) -> (Vec<u8>, Option<LateVectors>) {
+        (self.row, self.late)
     }
 }
 
@@ -62,6 +68,14 @@ impl Probe {
 }
 
 impl Encoder {
+    /// What tells the vectors it makes from those of another.
+    pub(super) fn made(&self) -> Vec<u8> {
+        match self {
+            Self::Lexical => Vec::new(),
+            Self::Embedded(embedder) => embedder.digest().to_bytes().to_vec(),
+        }
+    }
+
     /// The embedding of each of `texts`, in order; `None` each when the
     /// index does not embed.
     pub(super) fn encode(&self, texts: &[&str]) -> Result<Vec<Option<Dense>>, EmbedError> {
@@ -104,16 +118,37 @@ impl Encoder {
     pub(super) fn rerank(
         &self,
         probe: &Probe,
-        passage: Option<&Dense>,
+        passage: Option<&LateVectors>,
     ) -> Result<Option<f32>, EmbedError> {
         let (Self::Embedded(embedder), Probe::Late(query)) = (self, probe) else {
             return Ok(None);
         };
-        passage
-            .and_then(|dense| dense.late.as_ref())
-            .map(|late| embedder.rerank(query, late))
-            .transpose()
+        passage.map(|late| embedder.rerank(query, late)).transpose()
     }
+}
+
+/// How far a query's embedding moves [`toward`] others: they count so much
+/// for each 1 that it counts. 1 did as well on products, and took 0.007
+/// nDCG@10 from questions to an encyclopedia.
+const TOWARD: f32 = 0.5;
+
+/// The embedding `query` moved toward the mean of `rows`, embeddings as
+/// little-endian `f32`s (Rocchio's relevance feedback).
+#[expect(
+    clippy::float_arithmetic,
+    reason = "embeddings are vectors of floats, and this adds some"
+)]
+pub(super) fn toward(query: &[f32], rows: &[impl AsRef<[u8]>]) -> Vec<f32> {
+    let count = u16::try_from(rows.len()).unwrap_or(u16::MAX);
+    let share = TOWARD / f32::from(count.max(1));
+    let mut moved = query.to_vec();
+    for row in rows {
+        let (values, _) = row.as_ref().as_chunks();
+        for (sum, value) in moved.iter_mut().zip(values) {
+            *sum = share.mul_add(f32::from_le_bytes(*value), *sum);
+        }
+    }
+    moved
 }
 
 fn embed_all(embedder: &Embedder, texts: &[&str]) -> Result<Vec<Option<Dense>>, EmbedError> {
@@ -132,14 +167,14 @@ fn embed_all(embedder: &Embedder, texts: &[&str]) -> Result<Vec<Option<Dense>>, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::error::Error;
     use std::fs;
     use std::sync::Arc;
 
     use oleaph_infer::{Digest, Embedder, ModelFile};
 
-    use super::Encoder;
+    use super::{Encoder, toward};
 
     /// The tiny random model `oleaph-infer`'s tests use.
     const TINY: &[u8] = include_bytes!("../../../infer/tests/tiny.glevemb1");
@@ -147,7 +182,7 @@ mod tests {
     /// The same model without its late-interaction head.
     const PLAIN: &[u8] = include_bytes!("../../../infer/tests/plain.glevemb1");
 
-    fn tiny() -> Result<Arc<Embedder>, Box<dyn Error>> {
+    pub(in crate::index) fn tiny() -> Result<Arc<Embedder>, Box<dyn Error>> {
         open(TINY)
     }
 
@@ -162,6 +197,16 @@ mod tests {
     }
 
     #[test]
+    fn a_query_moves_by_half_the_mean_of_others() {
+        let row = |values: [f32; 2]| values.map(f32::to_le_bytes).concat();
+        let query = [1.0, 0.0];
+        let rows = [row([1.0, 4.0]), row([3.0, 0.0])];
+        assert_eq!(toward(&query, &rows), [2.0, 1.0]);
+        assert_eq!(toward(&query, &rows[..1]), [1.5, 2.0], "one alone");
+        assert_eq!(toward(&query, &rows[..0]), query, "toward none");
+    }
+
+    #[test]
     fn a_model_without_a_late_interaction_head_embeds_and_does_not_rerank() {
         let model = open(PLAIN).unwrap();
         let encoder = Encoder::Embedded(Arc::clone(&model));
@@ -173,7 +218,9 @@ mod tests {
         let dense = passages.first().and_then(Option::as_ref);
         assert!(dense.is_some(), "embedded");
         assert_eq!(
-            encoder.rerank(&probe, dense).unwrap(),
+            encoder
+                .rerank(&probe, dense.and_then(|dense| dense.late.as_ref()))
+                .unwrap(),
             None,
             "nothing to rerank by"
         );
@@ -196,7 +243,7 @@ mod tests {
             .encode(&texts)
             .unwrap()
             .iter()
-            .map(|dense| dense.as_ref().map(|d| d.row().to_vec()))
+            .map(|dense| dense.as_ref().map(|d| d.row.clone()))
             .collect();
         let bytes: Vec<u8> = expected
             .iter()
@@ -208,7 +255,10 @@ mod tests {
         let passages = encoder.encode(&[text, "which nerve signal"]).unwrap();
         let scores: Vec<Option<f32>> = passages
             .iter()
-            .map(|dense| encoder.rerank(&probe, dense.as_ref()).unwrap())
+            .map(|dense| {
+                let late = dense.as_ref().and_then(|dense| dense.late.as_ref());
+                encoder.rerank(&probe, late).unwrap()
+            })
             .collect();
         let late = model.passage(text).unwrap().1;
         let query = model.query(text).unwrap();

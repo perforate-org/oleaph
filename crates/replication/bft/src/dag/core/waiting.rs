@@ -22,11 +22,6 @@ pub(super) struct Waiting {
 }
 
 impl Waiting {
-    /// How many wait.
-    pub(super) fn len(&self) -> usize {
-        self.by_id.len()
-    }
-
     /// Whether the block `id` waits.
     pub(super) fn contains(&self, id: BlockId) -> bool {
         self.by_id.contains_key(&id)
@@ -50,12 +45,13 @@ impl Waiting {
         Some(removed)
     }
 
-    /// The members that made blocks that wait of round `from` or later.
-    pub(super) fn authors_from(&self, from: Round) -> BTreeSet<NodeId> {
-        let made = self.by_round.range((from, BlockId::new([0; 32]))..);
-        let authors =
-            made.filter_map(|(_, id)| self.by_id.get(id).map(|(_, header)| header.author()));
-        authors.collect()
+    /// The members that made blocks that wait of round `from` or later, each
+    /// once: those of the last rounds first.
+    pub(super) fn authors_from(&self, from: Round) -> impl Iterator<Item = NodeId> {
+        let made = self.by_round.range((from, BlockId::new([0; 32]))..).rev();
+        let mut named = BTreeSet::new();
+        made.filter_map(|(_, id)| self.by_id.get(id).map(|(_, header)| header.author()))
+            .filter(move |author| named.insert(*author))
     }
 
     /// Those that wait.

@@ -15,18 +15,19 @@
 //! committee for `f + 1` alike instead.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::time::Duration;
 
+use oleaph_bft::dag::Weight;
 use oleaph_bft::{
-    Certified, Consented, IngressId, Keys, Lookup, Reshaping, Signatures, Succession, Time,
-    Vouched, Vouchers,
+    Certified, Consented, IngressId, Keys, Lookup, Reshaping, Signatures, Time, Vouched, Vouchers,
 };
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Abort, Outcome, Unreadable, Version};
 
-use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status};
+use crate::remote::{Call, Reply, Status};
 use crate::terms::{one, status};
 
 /// How long ago a state may have been attested for a client to begin a
@@ -44,7 +45,7 @@ pub(crate) fn answer(
     now: Time,
     floor: Version,
 ) -> Option<Reply> {
-    let fresh = vouched.time().after(FRESHNESS) >= now;
+    let fresh = is_fresh(vouched, now);
     match call {
         Call::Begin => {
             let summary = vouched.state().ok()?;
@@ -53,22 +54,21 @@ pub(crate) fn answer(
                 at: summary.version(),
             })
         }
-        Call::Get { at, key } => read(vouched.keys(*at, &one(key)?).ok()?, |entries| {
+        Call::Get { at, key } => read(vouched.keys(*at, &one(key)?.into()).ok()?, |entries| {
             Reply::Value(entries.into_iter().next().map(|(_, value)| value))
         }),
-        Call::Scan { at, span } => read(vouched.keys(*at, span).ok()?, Reply::Entries),
+        Call::Scan { at, window } => read(vouched.keys(*at, window).ok()?, Reply::Entries),
         Call::Latest(keys) => {
             // The newest the client may read: as fresh as a transaction
             // begins at, and after its own writes.
-            let [key] = keys.as_slice() else {
-                return None;
-            };
             let at = vouched.state().ok()?.version();
             if !fresh || at < floor {
                 return None;
             }
-            read(vouched.keys(at, &one(key)?).ok()?, |entries| {
-                Reply::Values(at, vec![entries.into_iter().next().map(|(_, value)| value)])
+            let asked = keys.iter().cloned().collect();
+            read(vouched.newest(&asked).ok()?, |entries| {
+                let held: BTreeMap<_, _> = entries.into_iter().collect();
+                Reply::Values(at, keys.iter().map(|key| held.get(key).cloned()).collect())
             })
         }
         Call::LatestGraph(read) => {
@@ -92,24 +92,27 @@ pub(crate) fn answer(
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
+        | Call::LatestSlice(..)
         | Call::AsOf(_)
         | Call::Moving(_)
+        | Call::Fate(_)
+        | Call::Locked(_)
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures
         | Call::Query(_)
         | Call::Face(_)
         | Call::Readiness(_)
+        | Call::Run(_)
         | Call::Rehearse(_)
-        | Call::Hold(_)
-        | Call::Chunk(_)
+        | Call::Share(_)
         | Call::Await { .. }
         | Call::Watch { .. }
         | Call::Propose(_)
         | Call::Grounded(..)
         | Call::Submit(_)
         | Call::Certified(_)
-        | Call::Listed(_)
+        | Call::Listed(..)
         | Call::Successions(_)
         | Call::Reshaped
         | Call::Parcel { .. }
@@ -117,6 +120,22 @@ pub(crate) fn answer(
         | Call::Accept { .. }
         | Call::Witness { .. } => None,
     }
+}
+
+/// Of how many members the word is to be that proves the answer to `call`:
+/// of a quorum where another shard's ledger is to act on the proof, as it
+/// cannot tell whether the committee sits still.
+pub(crate) const fn weight(call: &Call) -> Weight {
+    if matches!(call, Call::Txn(..) | Call::Deliver(..)) {
+        Weight::Quorum
+    } else {
+        Weight::OneHonest
+    }
+}
+
+/// Whether the committee attested the state of `vouched` lately, at `now`.
+pub(crate) fn is_fresh(vouched: &Vouched<'_>, now: Time) -> bool {
+    vouched.time().after(FRESHNESS) >= now
 }
 
 /// The reply to a read that came out as `keys`, with `entries` making the
@@ -132,27 +151,21 @@ fn read(keys: Keys, entries: impl FnOnce(Vec<(Vec<u8>, Vec<u8>)>) -> Reply) -> O
     }
 }
 
+/// The proof `reply` holds, if it is one.
+pub(crate) fn shown(reply: Reply) -> Option<Certified> {
+    if let Reply::Certified(bytes) = reply {
+        decode(&bytes)
+    } else {
+        None
+    }
+}
+
 /// What `bytes`, a [`Reply::Certified`], hold.
 pub(crate) fn decode(bytes: &[u8]) -> Option<Certified> {
     let mut reader = Reader::new(bytes);
     let certified = Certified::decode(&mut reader).ok()?;
     reader.finish().ok()?;
     Some(certified)
-}
-
-/// What `bytes`, a [`Reply::Successions`], hold: no more than
-/// [`MAX_SUCCESSIONS`].
-pub(crate) fn successions(bytes: &[u8]) -> Option<Vec<Succession>> {
-    let mut reader = Reader::new(bytes);
-    let count = usize::try_from(reader.read::<u32>().ok()?).ok()?;
-    if count > MAX_SUCCESSIONS {
-        return None;
-    }
-    let successions = (0..count)
-        .map(|_| Succession::decode(&mut reader).ok())
-        .collect::<Option<Vec<_>>>()?;
-    reader.finish().ok()?;
-    Some(successions)
 }
 
 /// The most a member says its shard's committee consents to at once: a
@@ -180,32 +193,38 @@ pub(crate) fn reshaped(
     Some(reshaped)
 }
 
-/// What a client keeps to ask for proofs: which member to ask, and how far each shard got with this
-/// client's writes.
+/// What a client keeps to ask for proofs: which member to ask, and how far it saw each shard get.
 #[derive(Debug, Default)]
 pub(crate) struct Provers {
     /// The member to ask next for a proof of each shard's state.
     next: BTreeMap<ShardId, NodeId>,
-    /// The newest version each shard applied a write of this client at.
+    /// The newest version of each shard this client saw: one that a write
+    /// of its own applied at, or that it read.
     floors: BTreeMap<ShardId, Version>,
 }
 
 impl Provers {
-    /// The member of `committee` to ask for a proof of `shard`.
-    pub(crate) fn member(&self, shard: ShardId, committee: &BTreeSet<NodeId>) -> Option<NodeId> {
-        self.next
-            .get(&shard)
-            .filter(|id| committee.contains(id))
-            .or_else(|| committee.first())
-            .copied()
+    /// The member of `committee` to ask for a proof of `shard`: `first`, if
+    /// it sits there, unless one before proved nothing.
+    pub(crate) fn member(
+        &self,
+        shard: ShardId,
+        committee: &BTreeSet<NodeId>,
+        first: Option<NodeId>,
+    ) -> Option<NodeId> {
+        let next = self.next.get(&shard).copied();
+        let sits = |id: &NodeId| committee.contains(id);
+        next.filter(sits)
+            .or_else(|| first.filter(sits))
+            .or_else(|| committee.first().copied())
     }
 
     /// Asks the member after `id` in `committee` next: `id` proved
     /// nothing.
     pub(crate) fn pass(&mut self, shard: ShardId, committee: &BTreeSet<NodeId>, id: NodeId) {
         let after = committee
-            .range(id..)
-            .nth(1)
+            .range((Bound::Excluded(id), Bound::Unbounded))
+            .next()
             .or_else(|| committee.first())
             .copied();
         if let Some(after) = after {
@@ -213,26 +232,37 @@ impl Provers {
         }
     }
 
-    /// The oldest version a transaction on `shard` may begin at: the
-    /// newest this client's writes applied at.
+    /// The oldest version a transaction on `shard` may begin at, or a read
+    /// of its newest values be of: the newest this client saw. Members are
+    /// not equally far, so without it one asked after another could show
+    /// an older state than the other did. A caller that watches a key and
+    /// then reads it would take a value from before the watch, which a
+    /// write in between does not break.
     pub(crate) fn floor(&self, shard: ShardId) -> Version {
         self.floors.get(&shard).copied().unwrap_or(Version::ZERO)
     }
 
     /// Notes that `shard` replied `reply`: a write that applied raises the
-    /// floor.
-    pub(crate) fn wrote(&mut self, shard: ShardId, reply: &Reply) {
+    /// floor, and so does the version a read was of.
+    pub(crate) fn saw(&mut self, shard: ShardId, reply: &Reply) {
+        if let Reply::Begun { at, .. } | Reply::Values(at, _) = reply {
+            self.reach(shard, *at);
+        }
         let (Reply::Applied(outcome) | Reply::Status(Status::Applied(outcome))) = reply else {
             return;
         };
         let at = match outcome {
-            Outcome::Committed(at)
-            | Outcome::Ran { at, .. }
-            | Outcome::Called { at, .. }
-            | Outcome::Graphed { at, .. } => *at,
-            Outcome::Prepared(at) | Outcome::Decided(at) => at.version(),
+            Outcome::Committed(at) | Outcome::Ran { at, .. } | Outcome::Graphed { at, .. } => *at,
+            Outcome::Prepared(at) | Outcome::Decided(at) | Outcome::Called { at, .. } => {
+                at.version()
+            }
             Outcome::Aborted(_) | _ => return,
         };
+        self.reach(shard, at);
+    }
+
+    /// Notes that `shard` got to `at`.
+    fn reach(&mut self, shard: ShardId, at: Version) {
         let floor = self.floors.entry(shard).or_insert(at);
         *floor = (*floor).max(at);
     }
@@ -323,11 +353,18 @@ pub(crate) mod fixture {
     }
 
     /// A proof of `claim` from `ledger`, with the certificate that members
-    /// 1 and 2 said they applied its state at `time`.
+    /// 1 and 2 said they applied its state at `time`, and member 3 for a
+    /// claim other shards act on.
     pub(crate) fn certified(ledger: &Ledger, claim: &Claim, time: Time) -> Certified {
-        let signers = [1, 2].map(|member| (NodeId::new(u64::from(member)), key(member)));
+        let settles = matches!(claim, Claim::Txn(_) | Claim::Taken(_));
+        certified_by(if settles { 3 } else { 2 }, ledger, claim, time)
+    }
+
+    /// The same, on the word of the first `many` members.
+    pub(crate) fn certified_by(many: u8, ledger: &Ledger, claim: &Claim, time: Time) -> Certified {
+        let signers = (1..=many).map(|member| (NodeId::new(u64::from(member)), key(member)));
         let certificate = certificate(ledger, signers, DOMAIN, time);
-        Certified::new(ledger.prove(claim), certificate)
+        Certified::new(ledger.prove(claim).unwrap(), certificate)
     }
 
     /// `certified`, as a member sends it.
@@ -343,6 +380,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::time::Duration;
 
+    use oleaph_bft::dag::Weight;
     use oleaph_bft::{Claim, Domain, Time, Vouchers};
     use oleaph_consensus::NodeId;
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
@@ -375,7 +413,7 @@ mod tests {
     fn scan(at: u64, start: &str, end: End) -> Call {
         Call::Scan {
             at: Version::new(at),
-            span: Span::new(start, end).unwrap(),
+            window: Span::new(start, end).unwrap().into(),
         }
     }
 
@@ -399,7 +437,7 @@ mod tests {
     fn proved(call: &Call, now: Time, floor: u64) -> Option<Reply> {
         let ledger = ledger(left());
         let certified = certified(&ledger, &claim(call)?, ATTESTED);
-        let vouched = certified.open(&vouchers()).unwrap();
+        let vouched = certified.open(&vouchers(), Weight::OneHonest).unwrap();
         answer(call, &vouched, now, Version::new(floor))
     }
 
@@ -474,7 +512,14 @@ mod tests {
         assert_eq!(proved(&latest("a"), after(fresh + 1), 0), None, "stale");
         assert_eq!(proved(&latest("a"), after(0), 4), None, "behind its writes");
         let two = Call::Latest(vec![b"a".to_vec(), b"b".to_vec()]);
-        assert_eq!(claim(&two), None, "two keys take no one proof");
+        assert_eq!(
+            proved(&two, after(0), 0),
+            Some(Reply::Values(
+                Version::new(3),
+                vec![Some(b"3".to_vec()), Some(b"2".to_vec())]
+            )),
+            "both of one state"
+        );
     }
 
     #[test]
@@ -510,7 +555,7 @@ mod tests {
     fn calls_no_proof_answers_get_none() {
         let ledger = ledger(left());
         let certified = certified(&ledger, &Claim::State, ATTESTED);
-        let vouched = certified.open(&vouchers()).unwrap();
+        let vouched = certified.open(&vouchers(), Weight::OneHonest).unwrap();
         let write = Call::Propose(Command::Kv(WriteBatch::new()));
         for call in [
             write,
@@ -534,7 +579,10 @@ mod tests {
         assert_eq!(decode(&[bytes.clone(), vec![0]].concat()), None, "trailing");
         assert_eq!(decode(&bytes[..bytes.len() - 1]), None, "cut short");
         let others = Vouchers::new(vouchers().committee().clone(), Domain::new([4; 32]));
-        assert!(certified.open(&others).is_err(), "another domain");
+        assert!(
+            certified.open(&others, Weight::OneHonest).is_err(),
+            "another domain"
+        );
     }
 
     fn members(ids: &[u64]) -> BTreeSet<NodeId> {
@@ -547,75 +595,102 @@ mod tests {
         let committee = members(&[1, 2, 3]);
         let mut provers = Provers::default();
         assert_eq!(
-            provers.member(shard, &committee),
+            provers.member(shard, &committee, None),
             Some(NodeId::new(1)),
             "first"
         );
         provers.pass(shard, &committee, NodeId::new(1));
         assert_eq!(
-            provers.member(shard, &committee),
+            provers.member(shard, &committee, None),
             Some(NodeId::new(2)),
             "next"
         );
         assert_eq!(
-            provers.member(ShardId::new(6), &committee),
+            provers.member(ShardId::new(6), &committee, None),
             Some(NodeId::new(1)),
             "each shard its own"
         );
         provers.pass(shard, &committee, NodeId::new(3));
         assert_eq!(
-            provers.member(shard, &committee),
+            provers.member(shard, &committee, None),
             Some(NodeId::new(1)),
             "round"
         );
         provers.pass(shard, &committee, NodeId::new(1));
         assert_eq!(
-            provers.member(shard, &members(&[1, 3])),
+            provers.member(shard, &members(&[1, 3]), None),
             Some(NodeId::new(1)),
             "one no longer a member"
         );
-        assert_eq!(provers.member(shard, &members(&[])), None, "no one");
+        assert_eq!(provers.member(shard, &members(&[]), None), None, "no one");
         provers.pass(shard, &members(&[]), NodeId::new(1));
         assert_eq!(
-            provers.member(shard, &committee),
+            provers.member(shard, &committee, None),
             Some(NodeId::new(2)),
             "kept"
         );
     }
 
     #[test]
-    fn writes_that_applied_raise_the_floor() {
+    fn the_node_the_client_runs_in_is_asked_first_if_it_sits_there() {
+        let shard = ShardId::new(5);
+        let committee = members(&[1, 2, 3]);
+        let mut provers = Provers::default();
+        let asked =
+            |asking: &Provers, first| asking.member(shard, &committee, Some(NodeId::new(first)));
+        assert_eq!(asked(&provers, 2), Some(NodeId::new(2)));
+        assert_eq!(asked(&provers, 9), Some(NodeId::new(1)), "not a member");
+        provers.pass(shard, &committee, NodeId::new(2));
+        assert_eq!(
+            asked(&provers, 2),
+            Some(NodeId::new(3)),
+            "it proved nothing"
+        );
+    }
+
+    #[test]
+    fn writes_that_applied_and_reads_raise_the_floor() {
         let shard = ShardId::new(5);
         let mut provers = Provers::default();
         assert_eq!(provers.floor(shard), Version::ZERO, "none yet");
         let committed = |at| Reply::Applied(Outcome::Committed(Version::new(at)));
-        provers.wrote(shard, &committed(5));
+        provers.saw(shard, &committed(5));
         assert_eq!(provers.floor(shard), Version::new(5), "committed");
-        provers.wrote(shard, &committed(3));
+        provers.saw(shard, &committed(3));
         assert_eq!(provers.floor(shard), Version::new(5), "never lower");
-        let stamp = |at| Stamp::new(Version::new(at), Deadline::new(0));
-        provers.wrote(shard, &Reply::Applied(Outcome::Prepared(stamp(6))));
+        let stamp = |at| Stamp::new(Version::new(at), Deadline::ZERO);
+        provers.saw(shard, &Reply::Applied(Outcome::Prepared(stamp(6))));
         assert_eq!(provers.floor(shard), Version::new(6), "prepared");
-        provers.wrote(shard, &Reply::Applied(Outcome::Decided(stamp(7))));
+        provers.saw(shard, &Reply::Applied(Outcome::Decided(stamp(7))));
         assert_eq!(provers.floor(shard), Version::new(7), "decided");
         let told = Reply::Status(Status::Applied(Outcome::Committed(Version::new(8))));
-        provers.wrote(shard, &told);
+        provers.saw(shard, &told);
         assert_eq!(provers.floor(shard), Version::new(8), "told");
         let graphed = Outcome::Graphed {
             at: Version::new(9),
             answer: oleaph_graph::Answer::Applied(oleaph_graph::Applied::Linked),
         };
-        provers.wrote(shard, &Reply::Applied(graphed));
+        provers.saw(shard, &Reply::Applied(graphed));
         assert_eq!(provers.floor(shard), Version::new(9), "a graph changed");
-        provers.wrote(shard, &Reply::Value(None));
-        provers.wrote(shard, &Reply::Status(Status::Pending));
-        assert_eq!(provers.floor(shard), Version::new(9), "not a write");
+        provers.saw(shard, &Reply::Value(None));
+        provers.saw(shard, &Reply::Status(Status::Pending));
+        assert_eq!(provers.floor(shard), Version::new(9), "of no version");
+        provers.saw(shard, &Reply::Values(Version::new(10), vec![None]));
+        assert_eq!(provers.floor(shard), Version::new(10), "read");
+        let begun = Reply::Begun {
+            shard: Shard::first(),
+            at: Version::new(11),
+        };
+        provers.saw(shard, &begun);
+        assert_eq!(provers.floor(shard), Version::new(11), "begun");
         assert_eq!(provers.floor(ShardId::new(6)), Version::ZERO, "its shard's");
     }
 
     #[test]
     fn a_split_holds_when_a_quorum_of_the_committee_signs_it() {
-        let division = Reshaping::Split(Division::new(ShardId::new(40), Epoch::ZERO, "m"));
+        let heirs = vouchers().committee().clone();
+        let division = Division::new(ShardId::new(40), Epoch::ZERO, "m", heirs);
+        let division = Reshaping::Split(division);
         let signed = |members: &[u8]| {
             let statement = division.statement(DOMAIN);
             Signatures::new(members.iter().map(|member| {

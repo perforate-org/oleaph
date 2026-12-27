@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use oleaph_bft::{Conveyance, Entries};
 use oleaph_codec::DecodeError;
 
-use super::whole;
+use crate::whole;
 use oleaph_crypto::Principal;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{Deadline, End, Span};

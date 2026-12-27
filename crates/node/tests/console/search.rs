@@ -1,5 +1,9 @@
 //! Namespaces the operator declares searchable, searched from the console.
 
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use super::{Console, ask_for};
 
 /// What `console` answers to `search`, once an index round found what
@@ -80,6 +84,60 @@ fn a_searchable_namespace_finds_what_it_holds_and_forgets_what_it_lost() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// The files in `dir` and the directories in it.
+fn files(dir: &Path) -> BTreeSet<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return BTreeSet::new();
+    };
+    entries
+        .map(|entry| entry.unwrap().path())
+        .flat_map(|path| {
+            if path.is_dir() {
+                files(&path)
+            } else {
+                [path].into()
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_node_that_starts_again_opens_the_indexes_it_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = dir.path().join("index");
+    let first = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];
+    let started = |args: &[&str]| Console::start(args, dir.path());
+    let mut console = started(&first);
+    drop(ask_for(&mut console, "namespace notes cft", 1, "ok"));
+    drop(ask_for(&mut console, "searchable notes text", 1, "ok"));
+    drop(ask_for(
+        &mut console,
+        "put tea 緑茶の淹れ方 in notes",
+        1,
+        "ok",
+    ));
+    drop(indexed(&mut console, "search notes 緑茶", "tea #0"));
+    assert!(console.quit().is_empty(), "nothing more");
+    let parts = files(&saved);
+    assert_eq!(parts.len(), 2, "a part and the list of parts: {parts:?}");
+
+    let again = &first[..4];
+    let mut opened = started(again);
+    drop(indexed(&mut opened, "search notes 緑茶", "tea #0"));
+    assert!(opened.quit().is_empty(), "nothing more");
+    assert_eq!(files(&saved), parts, "nothing was indexed again");
+
+    let mut last = started(again);
+    drop(indexed(&mut last, "search notes 緑茶", "tea #0"));
+    drop(ask_for(&mut last, "searchable notes none", 1, "ok"));
+    assert!(
+        last.rounds_until("index", |_| files(&saved).is_empty()),
+        "what is not searchable is not kept: {:?}",
+        files(&saved)
+    );
+    assert!(last.quit().is_empty(), "nothing more");
+}
+
 /// The small model with random weights `oleaph-infer` tests with.
 const TINY: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -115,13 +173,10 @@ fn a_node_with_an_embedder_searches_with_it() {
     ));
     let found = indexed(&mut console, "search notes 緑茶", "tea #0");
     assert_eq!(found, "tea #0 緑茶の淹れ方", "{found}");
-    // Words alone would find nothing for this: the model finds the
-    // nearest passage anyway.
-    assert_eq!(
-        console.ask("search notes coffee", 1),
-        "tea #0 緑茶の淹れ方",
-        "the model's nearest"
-    );
+    // Words alone would find nothing for this: the model finds the nearest
+    // passage anyway, once it embedded it.
+    let nearest = indexed(&mut console, "search notes coffee", "tea #0");
+    assert_eq!(nearest, "tea #0 緑茶の淹れ方", "{nearest}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -188,6 +243,8 @@ fn a_node_answers_searches_over_http() {
             "127.0.0.1:0",
             "--http",
             "127.0.0.1:0",
+            "--http-search",
+            "notes",
             "--found",
         ],
         dir.path(),
@@ -222,10 +279,82 @@ fn a_node_answers_searches_over_http() {
         answered.contains(r#"{"answer":"passages","passages":[{"key":"tea""#),
         "{answered}"
     );
+    let closed = super::apps::http(&addr, "GET", "/default/_search?q=green", "");
+    assert!(
+        closed.ends_with("default is not open to searches here"),
+        "{closed}"
+    );
     let missing = super::apps::http(&addr, "GET", "/diary/_search?q=green", "");
     assert!(missing.contains("no namespace diary"), "{missing}");
     let unjudged = super::apps::http(&addr, "GET", "/notes/_search?q=green&quality=judged", "");
     assert!(unjudged.contains("no judge answered"), "{unjudged}");
+    let unread = super::apps::http(&addr, "GET", "/notes/_search?q=green&quality=reranked", "");
+    assert!(unread.contains("this node has no reranker"), "{unread}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_node_with_a_reranker_reads_what_a_reranked_search_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../search/infer/tests/ranker.glevemb1"
+    );
+    let digest = oleaph_infer::Digest::of(&fs::read(model).unwrap());
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--http",
+            "127.0.0.1:0",
+            "--http-search",
+            "notes",
+            "--reranker",
+            &format!("{digest}={model}"),
+            "--found",
+        ],
+        dir.path(),
+    );
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    drop(ask_for(&mut console, "namespace notes cft", 1, "ok"));
+    drop(ask_for(&mut console, "searchable notes text", 1, "ok"));
+    drop(ask_for(
+        &mut console,
+        "put tea {\"title\":\"green\"} in notes",
+        1,
+        "ok",
+    ));
+    // The best by words alone scores 1, a fixed-point 2^24; read, less.
+    let best = r#""score":16777216"#;
+    let mut fast = String::new();
+    assert!(
+        console.rounds_until("index", |_| {
+            fast = super::apps::http(&addr, "GET", "/notes/_search?q=green", "");
+            fast.contains(best)
+        }),
+        "never found: {fast}"
+    );
+    let asked = "/notes/_search?q=green&quality=reranked";
+    let reranked = super::apps::http(&addr, "GET", asked, "");
+    assert!(reranked.contains(r#""key":"tea""#), "{reranked}");
+    assert!(!reranked.contains(best), "{reranked}");
+    // Once the namespace is searchable as reranked, so is a search that does
+    // not say how to rank.
+    drop(ask_for(&mut console, "searchable notes reranked", 1, "ok"));
+    let mut declared = String::new();
+    assert!(
+        console.rounds_until("index", |_| {
+            declared = super::apps::http(&addr, "GET", "/notes/_search?q=green", "");
+            declared.contains(r#""key":"tea""#) && !declared.contains(best)
+        }),
+        "never reranked as declared: {declared}"
+    );
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -263,10 +392,10 @@ fn a_node_with_a_judge_orders_what_a_judged_search_found() {
 
     let dir = tempfile::tempdir().unwrap();
     let server = dir.path().join("judge-server");
-    std::fs::write(&server, JUDGE).unwrap();
-    std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(&server, JUDGE).unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
     let model = dir.path().join("judge.gguf");
-    std::fs::write(&model, b"weights").unwrap();
+    fs::write(&model, b"weights").unwrap();
     let judge = format!(
         "{}={}",
         oleaph_infer::Digest::of(b"weights"),
@@ -280,6 +409,8 @@ fn a_node_with_a_judge_orders_what_a_judged_search_found() {
             "127.0.0.1:0",
             "--http",
             "127.0.0.1:0",
+            "--http-search",
+            "notes",
             "--judge",
             &judge,
             "--judge-server",

@@ -1,20 +1,23 @@
 //! How a node answers a [`Call`] from its replica of a shard.
 
+use std::ops::Bound;
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use oleaph_consensus::{Accepted, Replicated};
 use oleaph_graph::GraphRead;
-use oleaph_shard::{Reading, Sketch};
+use oleaph_shard::{Reading, Source};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
-    Abort, Command, Cut, Deadline, Export, Graphing as _, Interpreted, Keys, KvStateOn, Medium,
-    Outcome, ParcelDigest, Script, Span, Spans, Unreadable, Version,
+    Abort, Access, Command, Cut, Deadline, Export, Graphing as _, Interpreted, Kept, Keys,
+    KvStateOn, Lock, Medium, Outcome, ParcelDigest, Script, Sought, Span, Spans, Stamp, Unreadable,
+    Version, Window,
 };
 
 use self::writers::Writers;
-use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, bounds, failed};
+use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed, locked};
 
+pub(super) mod as_of;
 pub(super) mod query;
 pub(super) mod rehearse;
 mod writers;
@@ -41,16 +44,19 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         // Here the leader looks once; a node that serves clients keeps
         // the caller waiting, and looks again as the shard is written.
         Call::Latest(keys) | Call::Await { keys, .. } => latest(replica, &keys).await,
-        Call::LatestRange(span) => latest_range(replica, &span).await,
+        Call::LatestRange(window) => latest_range(replica, &window).await,
         Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
+        Call::LatestSlice(span, slicing) => latest_slice(replica, &span, &slicing).await,
         Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,
         Call::LatestGraph(read) => latest_graph(replica, &read).await,
         // Boxed as a proposal is: it may move the shard's clock on.
-        Call::AsOf(asked) => Box::pin(asked.lead(replica)).await,
+        Call::AsOf(asked) => Box::pin(as_of::lead(replica, &asked)).await,
         Call::Moving(asked) => Box::pin(asked.answer(replica)).await,
+        Call::Fate(lock) => fate(replica, &lock).await,
+        Call::Locked(spans) => locked::answer(replica, &spans).await,
         // A replica keeps no index of its own, nor chunks: the node
         // beside it does.
-        Call::Search(_) | Call::Hold(_) | Call::Chunk(_) => Reply::NoReplica,
+        Call::Search(_) | Call::Share(_) => Reply::NoReplica,
         // Nor routes: the node beside it does, as it reads its apps.
         Call::Route(_) => Reply::Routed(Routed::Abstained),
         Call::Procedures => Reply::Procedures(Vec::new()),
@@ -61,8 +67,10 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
             Box::pin(asked.answer(replica, Deadline::of(SystemTime::now()))).await
         }
         Call::Face(app) => query::face(replica, &app).await,
+        // Nor runs queries: the node beside it does, as a client.
+        Call::Run(_) => Reply::Failed("no queries run here".to_owned()),
         Call::Readiness(digest) => Reply::Readiness(oleaph_storage::readiness(digest)),
-        Call::Scan { at, span } => scan(replica, at, &span).await,
+        Call::Scan { at, window } => scan(replica, at, &window).await,
         Call::Parcel { at, span } => parcel(replica, at, &span).await,
         Call::Digests(span) => digested(replica, &span).await,
         // Boxed: its read and its proposal would make every call's
@@ -103,7 +111,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Certified(_)
         | Call::Txn(..)
         | Call::Deliver(..)
-        | Call::Listed(_)
+        | Call::Listed(..)
         | Call::Successions(_)
         | Call::Reshaped => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())
@@ -127,9 +135,9 @@ async fn get(replica: &impl Replicated, at: Version, key: &[u8]) -> Reply {
     .await
 }
 
-/// The answer to [`Call::Scan`]: the entries in `span` at `at`.
-async fn scan(replica: &impl Replicated, at: Version, span: &Span) -> Reply {
-    let (start, end) = bounds(span);
+/// The answer to [`Call::Scan`]: the entries `window` asks for at `at`.
+async fn scan(replica: &impl Replicated, at: Version, window: &Window) -> Reply {
+    let (start, end) = bounds(window.span());
     held(
         replica,
         |held| held.holds(start, end),
@@ -137,7 +145,7 @@ async fn scan(replica: &impl Replicated, at: Version, span: &Span) -> Reply {
         |state| {
             Ok(match state.kv().view(at) {
                 Ok(view) => Ok(view
-                    .range(start, end)
+                    .window(window)
                     .map(|entry| entry.map(|(key, value)| (key.to_vec(), value.to_vec())))
                     .collect::<Result<_, _>>()?),
                 Err(unreadable) => Err(unreadable),
@@ -240,55 +248,71 @@ fn unwritten<M: Medium>(
 /// call that carries its body writes it, so goes through the log; one
 /// whose body the shard lacks is answered so at once, and its gateway
 /// sends the body. A call of a script that wrote when last tried goes
-/// through the log without a try, for a while ([`Writers`]).
+/// through the log without a try, for a while ([`Writers`]); so does one
+/// that runs once, as one that delivers a message: what it would come to
+/// now is not what it came to when it ran.
 async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply {
-    if !WRITERS.tries(&call) {
+    if call.cause().is_some() || !WRITERS.tries(&call) {
         return propose(replica, Command::Call(call)).await;
     }
     let moment = Deadline::of(SystemTime::now());
     let read = replica
-        .read(|state| {
-            let (kv, held) = (state.kv(), state.shard().keys());
+        .read_apart(move |state| {
+            let held = state.shard().keys();
             let fits = call.fits(held);
-            unwritten_call((kv, state.sketch()), &kv.opened(&call, held), moment)
-                .map(|tried| (tried, fits))
+            unwritten_call(state, &state.kv().opened(&call, held), moment)
+                .map(|tried| (tried, fits, call))
         })
         .await;
     match read {
-        Ok(Ok((Some(outcome), true))) => Reply::Applied(outcome),
-        Ok(Ok((None, _))) => {
+        Ok(Ok((Some(outcome), true, _))) => Reply::Applied(outcome),
+        Ok(Ok((None, _, tried))) => {
             // A call that carries its body writes the body, whatever the
             // script does.
-            if call.body().is_none() {
-                WRITERS.wrote(&call);
+            if tried.body().is_none() {
+                WRITERS.wrote(&tried);
             }
-            propose(replica, Command::Call(call)).await
+            propose(replica, Command::Call(tried)).await
         }
-        Ok(Ok((Some(_), _))) => propose(replica, Command::Call(call)).await,
+        Ok(Ok((Some(_), _, tried))) => propose(replica, Command::Call(tried)).await,
         Ok(Err(error)) => failed(oleaph_consensus::Error::Failed(Box::new(error))),
         Err(error) => failed(error),
     }
 }
 
-/// What `call` comes to on `kv`'s newest values, judged at `moment` or
-/// later, if it writes nothing there: `None` when it would write, or
-/// `kv` holds a prepared transaction.
-fn unwritten_call<M: Medium>(
-    (kv, mut sketch): (&KvStateOn<M>, Sketch<'_>),
+/// What a call that `state` answers runs with, of what it keeps for `call`: a
+/// call that only reads may burn more than one that writes, but not where the
+/// shard's writes wait for it.
+fn answering<M>(state: Reading<'_, M>, kept: Kept, call: &oleaph_storage::Call) -> Kept {
+    match state.source() {
+        Source::Copy => kept.answering(call.access()),
+        Source::State | _ => kept,
+    }
+}
+
+/// What `call` comes to on the newest values of `state`, judged at `moment` or
+/// later, if it writes nothing there: `None` when it would write, or may and
+/// a transaction is prepared there.
+pub(super) fn unwritten_call<M: Medium>(
+    state: Reading<'_, M>,
     call: &oleaph_storage::Call,
     moment: Deadline,
 ) -> Result<Option<Outcome>, M::Error> {
-    if kv.is_locked() {
+    let (kv, mut sketch) = (state.kv(), state.sketch());
+    if kv.is_locked() && call.access() == Access::Write {
         return Ok(None);
     }
     let kept = match kv.resolve(call) {
-        Ok(resolved) => resolved,
+        Ok(resolved) => answering(state, resolved, call),
         Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
     };
     let mut holding = kv;
     Ok(
         match call.run_beside(moment.max(kv.now()), (&mut holding, &mut sketch), &kept)? {
             Ok(ran) => {
+                if let Some(abort) = kv.contends(call, &ran, sketch.touched()) {
+                    return Ok(Some(Outcome::Aborted(abort)));
+                }
                 let keeps = ran.keeps().is_some();
                 match ran.into_parts() {
                     (_, _, _, Some(abort)) => Some(Outcome::Aborted(abort)),
@@ -304,7 +328,7 @@ fn unwritten_call<M: Medium>(
                                 || matches!(reply, Interpreted::Failed(_))) =>
                     {
                         Some(Outcome::Called {
-                            at: kv.version(),
+                            at: Stamp::new(kv.version(), kv.now()),
                             reply,
                         })
                     }
@@ -320,9 +344,9 @@ fn unwritten_call<M: Medium>(
 /// replica applied, and what each key holds at it.
 async fn latest(replica: &impl Replicated, keys: &[Vec<u8>]) -> Reply {
     let holds = |held: &Spans| keys.iter().all(|key| held.contains(key));
-    held(
+    glanced(
         replica,
-        holds,
+        (holds, Sought::Keys(keys)),
         |(at, values)| Reply::Values(at, values),
         |state| {
             let kv = state.kv();
@@ -339,20 +363,23 @@ async fn latest(replica: &impl Replicated, keys: &[Vec<u8>]) -> Reply {
     .await
 }
 
-/// The answer to [`Call::LatestRange`] of `span`: the entries in it as
-/// of the newest version the replica applied.
-async fn latest_range(replica: &impl Replicated, span: &Span) -> Reply {
-    let (start, end) = bounds(span);
-    held(
+/// The answer to [`Call::LatestRange`] of `window`: the entries it asks
+/// for as of the newest version the replica applied.
+async fn latest_range(replica: &impl Replicated, window: &Window) -> Reply {
+    let (start, end) = bounds(window.span());
+    glanced(
         replica,
-        |held| held.holds(start, end),
+        (
+            |held: &Spans| held.holds(start, end),
+            Sought::Range(start, end),
+        ),
         Reply::Entries,
         |state| {
             let kv = state.kv();
             // The leader's clock, as for `Call::Latest`.
             let latest = kv.latest_by(Deadline::of(SystemTime::now()));
             let entries = latest
-                .range(start, end)
+                .window(window)
                 .map(|entry| entry.map(|(key, value)| (key.to_vec(), value.to_vec())))
                 .collect::<Result<_, _>>()?;
             Ok(Ok::<_, Unreadable>(entries))
@@ -365,9 +392,11 @@ async fn latest_range(replica: &impl Replicated, span: &Span) -> Reply {
 /// newest version the replica applied.
 async fn latest_ranking(replica: &impl Replicated, ranking: &Ranking) -> Reply {
     let key = ranking.key();
-    held(
+    let (start, end) = ranking.span();
+    let sought = Sought::Range(Bound::Included(&start), Bound::Excluded(&end));
+    glanced(
         replica,
-        |span| span.contains(key),
+        (|held: &Spans| held.contains(key), sought),
         Reply::Ranked,
         |state| {
             let kv = state.kv();
@@ -383,9 +412,11 @@ async fn latest_ranking(replica: &impl Replicated, ranking: &Ranking) -> Reply {
 /// the newest version the replica applied.
 async fn latest_indexing(replica: &impl Replicated, indexing: &Indexing) -> Reply {
     let key = indexing.key();
-    held(
+    let (start, end) = indexing.span();
+    let sought = Sought::Range(Bound::Included(&start), Bound::Excluded(&end));
+    glanced(
         replica,
-        |span| span.contains(key),
+        (|held: &Spans| held.contains(key), sought),
         Reply::Indexed,
         |state| {
             let kv = state.kv();
@@ -397,18 +428,82 @@ async fn latest_indexing(replica: &impl Replicated, indexing: &Indexing) -> Repl
     .await
 }
 
+/// The answer to [`Call::LatestSlice`]: what `slicing` finds in
+/// `span` as of the newest version the replica applied.
+async fn latest_slice(replica: &impl Replicated, span: &Span, slicing: &Slicing) -> Reply {
+    let (start, end) = bounds(span);
+    held(
+        replica,
+        |held| held.holds(start, end),
+        Reply::Slice,
+        // What it counts does not depend on the moment.
+        |state| {
+            Ok(Ok::<_, Unreadable>(
+                slicing.read(span, &mut state.kv().latest())?,
+            ))
+        },
+    )
+    .await
+}
+
 /// The answer to [`Call::LatestGraph`]: what `read` finds in
 /// the graph as of the newest command the replica applied, if the shard
 /// holds the vertex's partition.
 async fn latest_graph(replica: &impl Replicated, read: &GraphRead) -> Reply {
     let vgp = read.vgp();
-    held(
+    glanced(
         replica,
-        |held| holds_partition(held, vgp),
+        (
+            |held: &Spans| holds_partition(held, vgp),
+            Sought::Graph(read),
+        ),
         Reply::Graph,
         |state| Ok(Ok(state.graph().read(read))),
     )
     .await
+}
+
+/// As [`held`], of a read of the newest values of what is `sought`: a
+/// [`Reply::Beside`] when transactions across shards prepared there change
+/// it.
+async fn glanced<R: Replicated, T: Send>(
+    replica: &R,
+    (holds, sought): (impl FnOnce(&Spans) -> bool + Send, Sought<'_>),
+    reply: impl FnOnce(T) -> Reply + Send,
+    read: impl FnOnce(Reading<'_, R::Medium>) -> Unread<T, R> + Send,
+) -> Reply {
+    held(
+        replica,
+        holds,
+        |(value, locks): (T, Vec<Lock>)| {
+            let found = reply(value);
+            if locks.is_empty() {
+                found
+            } else {
+                Reply::Beside(Box::new(found), locks)
+            }
+        },
+        |state| {
+            let locks = state.kv().beside(sought).collect();
+            Ok(read(state)?.map(|value| (value, locks)))
+        },
+    )
+    .await
+}
+
+/// The answer to [`Call::Fate`] of `lock`.
+async fn fate(replica: &impl Replicated, lock: &Lock) -> Reply {
+    let told = replica
+        .read(|state| {
+            let shard = state.shard();
+            if !shard.keys().contains(lock.primary().key()) {
+                return Reply::Misrouted(shard.clone());
+            }
+            let fate = state.kv().fate(lock);
+            fate.map_or_else(Reply::Refused, Reply::Fate)
+        })
+        .await;
+    told.unwrap_or_else(failed)
 }
 
 /// The reply to what `read` reads of `replica`, if the shard `holds` it
@@ -419,22 +514,46 @@ async fn held<R: Replicated, T: Send>(
     reply: impl FnOnce(T) -> Reply + Send,
     read: impl FnOnce(Reading<'_, R::Medium>) -> Unread<T, R> + Send,
 ) -> Reply {
+    let read = replica.read(|state| found(state, holds, reply, read)).await;
+    told(read)
+}
+
+/// As [`held`], of a read that may take long ([`Replicated::read_apart`]).
+async fn held_apart<R: Replicated, T: Send>(
+    replica: &R,
+    holds: impl FnOnce(&Spans) -> bool + Send + 'static,
+    reply: impl FnOnce(T) -> Reply + Send + 'static,
+    read: impl FnOnce(Reading<'_, R::Medium>) -> Unread<T, R> + Send + 'static,
+) -> Reply {
     let read = replica
-        .read(|state| {
-            let shard = state.shard();
-            if !holds(shard.keys()) {
-                return Ok(Reply::Misrouted(shard.clone()));
-            }
-            Ok(match read(state)? {
-                Ok(value) => reply(value),
-                Err(unreadable) => Reply::Refused(Abort::Unreadable(unreadable)),
-            })
-        })
+        .read_apart(|state| found(state, holds, reply, read))
         .await;
-    read.and_then(|read: Result<_, <R::Medium as Keys>::Error>| {
-        read.map_err(|error| oleaph_consensus::Error::Failed(Box::new(error)))
+    told(read)
+}
+
+/// The reply to what `read` reads of `state`, if its shard `holds` it there.
+fn found<M: Medium, T>(
+    state: Reading<'_, M>,
+    holds: impl FnOnce(&Spans) -> bool,
+    reply: impl FnOnce(T) -> Reply,
+    read: impl FnOnce(Reading<'_, M>) -> Result<Result<T, Unreadable>, M::Error>,
+) -> Result<Reply, M::Error> {
+    let shard = state.shard();
+    if !holds(shard.keys()) {
+        return Ok(Reply::Misrouted(shard.clone()));
+    }
+    Ok(match read(state)? {
+        Ok(value) => reply(value),
+        Err(unreadable) => Reply::Refused(Abort::Unreadable(unreadable)),
     })
-    .unwrap_or_else(failed)
+}
+
+/// The reply a read of a replica came to, or why there is none.
+fn told<E: std::error::Error + Send + Sync + 'static>(
+    read: oleaph_consensus::Result<Result<Reply, E>>,
+) -> Reply {
+    read.and_then(|read| read.map_err(|error| oleaph_consensus::Error::Failed(Box::new(error))))
+        .unwrap_or_else(failed)
 }
 
 /// What a read of a replica's state comes to: `T`, unless the state

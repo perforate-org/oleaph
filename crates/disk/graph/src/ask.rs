@@ -3,9 +3,10 @@
 
 use lara_graph::NodeLabel;
 
+use crate::found::Found;
 use crate::id::{Ends, GlobalVertexId};
-use crate::read::found::Found;
 use crate::read::{GraphRead, Neighbors};
+use crate::removal::MOST_EDGES;
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
 /// A read whose caller knows what it finds.
@@ -63,6 +64,11 @@ asks!(
     Property(Option<PropertyValue>)
 );
 asks!(
+    PropertiesOf,
+    |self| GraphRead::Properties(self.0),
+    Properties(Vec<(AnyProperty, PropertyValue)>)
+);
+asks!(
     NodeLabels,
     |self| GraphRead::Labels(self.0),
     Labels(Vec<NodeLabel>)
@@ -73,6 +79,31 @@ asks!(
     |self| GraphRead::Incident(self.0, self.1),
     Incident(Vec<Ends>)
 );
+
+/// A read whose caller learns what it asks for only as it runs, and tells
+/// what was found by its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnyRead(GraphRead);
+
+impl AnyRead {
+    /// The read `read`, whatever it is of.
+    #[must_use]
+    pub const fn new(read: GraphRead) -> Self {
+        Self(read)
+    }
+}
+
+impl Ask for AnyRead {
+    type Found = Found;
+
+    fn read(self) -> GraphRead {
+        self.0
+    }
+
+    fn found(found: Found) -> Option<Found> {
+        Some(found)
+    }
+}
 
 /// The vertices [`Neighbors`] finds, each with what its edge carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +154,19 @@ impl PropertyOf {
     }
 }
 
+/// What a vertex has under each property that it has something under, by the
+/// numbers of the properties, ascending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PropertiesOf(GlobalVertexId);
+
+impl PropertiesOf {
+    /// All that `vertex` has.
+    #[must_use]
+    pub const fn new(vertex: GlobalVertexId) -> Self {
+        Self(vertex)
+    }
+}
+
 /// A vertex's labels, ascending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NodeLabels(GlobalVertexId);
@@ -145,5 +189,27 @@ impl Incident {
     #[must_use]
     pub const fn new(vertex: GlobalVertexId, most: u32) -> Self {
         Self(vertex, most)
+    }
+
+    /// Those that go with `vertex` when it is removed, and one more than may.
+    #[must_use]
+    pub const fn removing(vertex: GlobalVertexId) -> Self {
+        Self::new(vertex, MOST_EDGES.saturating_add(1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AnyRead, Ask as _, Degree};
+    use crate::found::Found;
+    use crate::id::GlobalVertexId;
+    use crate::read::GraphRead;
+
+    #[test]
+    fn any_read_takes_whatever_was_found() {
+        let read = GraphRead::Labels(GlobalVertexId::from_bits(7).unwrap());
+        assert_eq!(AnyRead::new(read).read(), read);
+        assert_eq!(AnyRead::found(Found::Degree(2)), Some(Found::Degree(2)));
+        assert_eq!(Degree::found(Found::Property(None)), None);
     }
 }

@@ -5,10 +5,12 @@ use std::ops::Bound;
 
 use super::{Fork, Place, Sealed};
 use crate::merkle::Leaves;
-use crate::merkle::arena::{Arena, At};
-use crate::merkle::bits::Side;
-use crate::merkle::bunch::{Bunch, cut_down, furthest};
+use crate::merkle::arena::{Arena, At, Nodes as _};
+use crate::merkle::bits::{Side, side};
+use crate::merkle::bunch::{cut_down, furthest};
 use crate::merkle::plot::{Bed, Plot};
+use crate::merkle::stand::Stand;
+use crate::merkle::twig::Twig;
 use crate::merkle::witness::{Item, Span, Witness};
 
 /// The leaves of a plot could not be read.
@@ -97,35 +99,70 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
         Ok(Witness::new(items))
     }
 
-    /// The keys it holds from `start` on to before `end`, if there is one,
-    /// and for each plot there its smallest key alone.
-    pub(super) fn names(&self, start: &[u8], end: Option<&[u8]>) -> Vec<Vec<u8>> {
-        let is_within = |key: &[u8]| key >= start && end.is_none_or(|end| key < end);
-        let mut names = Vec::new();
-        let mut pending: Vec<_> = self.sealed.root.into_iter().collect();
-        while let Some(place) = pending.pop() {
-            // One before or after them all holds none of them.
-            let ends = self.ends(place);
-            let ends = ends.filter(|(_, last)| *last >= start);
-            if ends.is_none_or(|(first, _)| end.is_some_and(|end| first >= end)) {
-                continue;
+    /// The smallest and the largest key that starts with `prefix`.
+    pub(super) fn under(&self, prefix: &[u8]) -> Option<(&'tree [u8], &'tree [u8])> {
+        let mut place = self.sealed.root?;
+        loop {
+            let (first, last) = self.ends(place)?;
+            if first.starts_with(prefix) && last.starts_with(prefix) {
+                return Some((first, last));
             }
             match place {
-                Place::Fork(at) => pending.extend(
-                    self.fork(at)
-                        .into_iter()
-                        .flat_map(|fork| [fork.right.node.place(), fork.left.node.place()]),
-                ),
+                Place::Fork(at) => {
+                    let fork = self.fork(at)?;
+                    place = fork.child(side(prefix, fork.at)).node.place();
+                }
                 Place::Bed(at) => {
-                    let bed = self.beds.get(at);
-                    let bunch = bed.and_then(Bed::bunch).into_iter().flat_map(Bunch::names);
-                    let plot = bed.and_then(Bed::plot).map(|plot| plot.stand().first());
-                    let held = bunch.chain(plot).filter(|key| is_within(key));
-                    names.extend(held.map(<[u8]>::to_vec));
+                    let names = self.beds.get(at)?.bunch()?.names();
+                    let mut names = names.filter(|key| key.starts_with(prefix));
+                    let one = names.next()?;
+                    return Some((one, names.next_back().unwrap_or(one)));
                 }
             }
         }
-        names
+    }
+
+    /// The subtree from the key `first` to `last`, cut as [`Tree::twigs`]
+    /// says.
+    ///
+    /// [`Tree::twigs`]: super::Tree::twigs
+    pub(super) fn twigs(
+        &self,
+        (first, last): (&[u8], &[u8]),
+        mut cut: impl FnMut(&[u8], &[u8]) -> bool,
+    ) -> Option<Vec<Twig>> {
+        let mut top = (self.sealed.root?, self.sealed.hash);
+        while self.ends(top.0)? != (first, last) {
+            let fork = match top.0 {
+                Place::Fork(at) => self.fork(at)?,
+                Place::Bed(at) => return self.within(at, (first, last)).map(|twig| vec![twig]),
+            };
+            let child = fork.child(side(first, fork.at));
+            top = (child.node.place(), child.hash);
+        }
+        let mut twigs = Vec::new();
+        let mut pending = vec![top];
+        while let Some((place, hash)) = pending.pop() {
+            let ends = self.ends(place)?;
+            match place {
+                Place::Fork(at) if cut(ends.0, ends.1) => {
+                    let Fork { left, right, .. } = self.fork(at)?;
+                    pending.push((right.node.place(), right.hash));
+                    pending.push((left.node.place(), left.hash));
+                }
+                Place::Fork(_) | Place::Bed(_) => twigs.push(Twig::new(ends, hash)),
+            }
+        }
+        Some(twigs)
+    }
+
+    /// The subtree from the key `first` to `last` inside of the bunch at
+    /// `at`.
+    fn within(&self, at: At, (first, last): (&[u8], &[u8])) -> Option<Twig> {
+        let leaves = self.beds.get(at)?.bunch()?.leaves();
+        let leaves = leaves.filter(|(key, _)| (first..=last).contains(key));
+        let stand = Stand::over(leaves.map(|(key, digest)| Stand::leaf(key, digest)))?;
+        ((stand.first(), stand.last()) == (first, last)).then(|| Twig::from(&stand))
     }
 
     /// The part of a witness that shows what is `shown` of the bed at `at`.

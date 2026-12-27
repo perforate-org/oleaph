@@ -1,0 +1,312 @@
+//! A statement as a program in another language asks for it.
+//!
+//! ```text
+//! frame  = 0 text record                  a query in GQL and its parameters
+//!        | 1 names ids record             add a node: labels, near, properties
+//!        | 2 id                           remove a node
+//!        | 3 id id text record            add an edge: from, to, label, properties
+//!        | 4 id id text                   remove edges: from, to, label
+//!        | 5 id record                    set properties
+//!        | 6 id names | 7 id names        add labels, remove labels
+//!        | 8 ids                          nodes
+//!        | 9 ids hop | 10 ids hop | 11 ids hop  neighbors, edges, degrees
+//!        | 12 id id text                  whether there is an edge
+//!        | 13 ids count u32 hop*          follow
+//!        | 14 text list                  a query in SQL and its parameters
+//! text   = len u32 UTF-8
+//! names  = count u32 text*
+//! ids    = count u32 id*
+//! id     = u64
+//! hop    = 0 out | 1 in | 2 either, then names
+//! record = a record as `Value::to_binary_bytes` has it, to the end
+//! list   = a list as that has it, to the end
+//! ```
+//!
+//! `crates/access/data/js/src/query/ask.ts` and
+//! `crates/access/python/oleaph/_ask.py` lay them out.
+
+use std::collections::BTreeMap;
+
+use leaph_gql::Value;
+use oleaph_codec::{DecodeError, Reader};
+use oleaph_graph::GlobalVertexId;
+
+use super::{Hop, Statement, Way};
+use crate::catalog::name::{BadName, Name};
+use crate::parsed::text::{Text, numbered};
+
+/// Why a frame says no statement.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Misread {
+    /// It is none.
+    #[error(transparent)]
+    Frame(#[from] DecodeError),
+    /// What is to be the name of a label or a property is none.
+    #[error(transparent)]
+    Name(#[from] BadName),
+}
+
+const GQL: u8 = 0;
+const ADD_NODE: u8 = 1;
+const REMOVE_NODE: u8 = 2;
+const ADD_EDGE: u8 = 3;
+const REMOVE_EDGES: u8 = 4;
+const SET: u8 = 5;
+const ADD_LABELS: u8 = 6;
+const REMOVE_LABELS: u8 = 7;
+const NODES: u8 = 8;
+const NEIGHBORS: u8 = 9;
+const EDGES: u8 = 10;
+const DEGREES: u8 = 11;
+const LINKED: u8 = 12;
+const FOLLOW: u8 = 13;
+const SQL: u8 = 14;
+
+/// The statement that `frame` asks for.
+pub(super) fn decode(frame: &[u8]) -> Result<Statement, Misread> {
+    let mut reader = Reader::new(frame);
+    let statement = match reader.read::<u8>()? {
+        GQL => Statement::new(Text::gql(text(&mut reader)?), record(&mut reader)?),
+        SQL => Statement::new(Text::sql(text(&mut reader)?), list(&mut reader)?),
+        ADD_NODE => {
+            let labels = many(&mut reader, name)?;
+            let near = many(&mut reader, id)?;
+            Statement::add_node(&labels, &properties(&mut reader)?, &near)
+        }
+        REMOVE_NODE => Statement::remove_node(id(&mut reader)?),
+        ADD_EDGE => {
+            let ends = pair(&mut reader)?;
+            let label = name(&mut reader)?;
+            Statement::add_edge(ends, &label, &properties(&mut reader)?)
+        }
+        REMOVE_EDGES => Statement::remove_edges(pair(&mut reader)?, &name(&mut reader)?),
+        SET => Statement::set(id(&mut reader)?, &properties(&mut reader)?),
+        ADD_LABELS => Statement::add_labels(id(&mut reader)?, &many(&mut reader, name)?),
+        REMOVE_LABELS => Statement::remove_labels(id(&mut reader)?, &many(&mut reader, name)?),
+        NODES => Statement::nodes(&many(&mut reader, id)?),
+        NEIGHBORS => Statement::neighbors(&many(&mut reader, id)?, &hop(&mut reader)?),
+        EDGES => Statement::edges(&many(&mut reader, id)?, &hop(&mut reader)?),
+        DEGREES => Statement::degrees(&many(&mut reader, id)?, &hop(&mut reader)?),
+        LINKED => Statement::linked(pair(&mut reader)?, &name(&mut reader)?),
+        FOLLOW => Statement::follow(&many(&mut reader, id)?, &many(&mut reader, hop)?),
+        other => return Err(DecodeError::Tag(other).into()),
+    };
+    reader.finish()?;
+    Ok(statement)
+}
+
+fn text<'frame>(reader: &mut Reader<'frame>) -> Result<&'frame str, DecodeError> {
+    str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)
+}
+
+fn name(reader: &mut Reader<'_>) -> Result<Name, Misread> {
+    Ok(Name::new(text(reader)?)?)
+}
+
+fn id(reader: &mut Reader<'_>) -> Result<GlobalVertexId, Misread> {
+    Ok(GlobalVertexId::decode(reader)?)
+}
+
+fn pair(reader: &mut Reader<'_>) -> Result<[GlobalVertexId; 2], Misread> {
+    Ok([id(reader)?, id(reader)?])
+}
+
+/// As many as `reader` says, each as `one` reads it.
+fn many<T>(
+    reader: &mut Reader<'_>,
+    mut one: impl FnMut(&mut Reader<'_>) -> Result<T, Misread>,
+) -> Result<Vec<T>, Misread> {
+    (0..reader.read::<u32>()?).map(|_| one(reader)).collect()
+}
+
+fn hop(reader: &mut Reader<'_>) -> Result<Hop, Misread> {
+    let way = match reader.read::<u8>()? {
+        0 => Way::Out,
+        1 => Way::In,
+        2 => Way::Either,
+        other => return Err(DecodeError::Tag(other).into()),
+    };
+    let labels = many(reader, name)?;
+    Ok(Hop { labels, way })
+}
+
+/// The fields of the record that is the rest of `reader`.
+fn record(reader: &mut Reader<'_>) -> Result<BTreeMap<String, Value>, DecodeError> {
+    match Value::from_binary_bytes(reader.rest()) {
+        Ok(Value::Record(fields)) => Ok(fields.into_iter().collect()),
+        _ => Err(DecodeError::Invalid),
+    }
+}
+
+/// The parameters in the list that is the rest of `reader`.
+fn list(reader: &mut Reader<'_>) -> Result<BTreeMap<String, Value>, DecodeError> {
+    match Value::from_binary_bytes(reader.rest()) {
+        Ok(Value::List(values)) => Ok(numbered(values)),
+        _ => Err(DecodeError::Invalid),
+    }
+}
+
+fn properties(reader: &mut Reader<'_>) -> Result<BTreeMap<Name, Value>, Misread> {
+    let fields = record(reader)?.into_iter();
+    let fields = fields.map(|(name, value)| Ok((Name::new(&name)?, value)));
+    fields.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::slice;
+
+    use leaph_gql::Value;
+    use oleaph_codec::{DecodeError, put_bytes};
+    use oleaph_graph::GlobalVertexId;
+    use proptest::collection::vec;
+    use proptest::prelude::{any, proptest};
+
+    use super::{BadName, Hop, Misread, Name, Statement, Text, Way};
+
+    fn text(text: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        put_bytes(&mut out, text.as_bytes()).unwrap();
+        out
+    }
+
+    fn node(bits: u64) -> GlobalVertexId {
+        GlobalVertexId::from_bits(bits).unwrap()
+    }
+
+    fn one() -> Vec<u8> {
+        1_u32.to_le_bytes().to_vec()
+    }
+
+    #[test]
+    fn a_frame_asks_for_the_statement_of_its_tag() {
+        let id = |bits: u64| bits.to_le_bytes().to_vec();
+        let ids = |bits: u64| [one(), id(bits)].concat();
+        let names = |name: &str| [one(), text(name)].concat();
+        let hop = |way: u8, name: &str| [vec![way], names(name)].concat();
+        let ages = Value::Record(vec![("age".to_owned(), Value::Int64(1))]);
+        let ages = || ages.to_binary_bytes().unwrap();
+        let name = |name| Name::new(name).unwrap();
+        let along = |way, label| Hop {
+            labels: vec![name(label)],
+            way,
+        };
+        let age = BTreeMap::from([(name("age"), Value::Int64(1))]);
+        let given = BTreeMap::from([("age".to_owned(), Value::Int64(1))]);
+        let [knows, likes] = ["KNOWS", "LIKES"].map(name);
+        let one_seven = Value::List(vec![Value::Int64(7)]);
+        let one_seven = one_seven.to_binary_bytes().unwrap();
+        for (tag, rest, statement) in [
+            (
+                0,
+                vec![text("RETURN $age"), ages()],
+                Statement::new(Text::gql("RETURN $age"), given),
+            ),
+            (
+                1,
+                vec![names("KNOWS"), ids(7), ages()],
+                Statement::add_node(slice::from_ref(&knows), &age, &[node(7)]),
+            ),
+            (2, vec![id(7)], Statement::remove_node(node(7))),
+            (
+                3,
+                vec![id(7), id(8), text("KNOWS"), ages()],
+                Statement::add_edge([node(7), node(8)], &knows, &age),
+            ),
+            (
+                4,
+                vec![id(7), id(8), text("KNOWS")],
+                Statement::remove_edges([node(7), node(8)], &knows),
+            ),
+            (5, vec![id(7), ages()], Statement::set(node(7), &age)),
+            (
+                6,
+                vec![id(7), names("LIKES")],
+                Statement::add_labels(node(7), slice::from_ref(&likes)),
+            ),
+            (
+                7,
+                vec![id(7), names("LIKES")],
+                Statement::remove_labels(node(7), &[likes]),
+            ),
+            (8, vec![ids(7)], Statement::nodes(&[node(7)])),
+            (
+                9,
+                vec![ids(7), hop(0, "KNOWS")],
+                Statement::neighbors(&[node(7)], &along(Way::Out, "KNOWS")),
+            ),
+            (
+                10,
+                vec![ids(7), hop(1, "KNOWS")],
+                Statement::edges(&[node(7)], &along(Way::In, "KNOWS")),
+            ),
+            (
+                11,
+                vec![ids(7), hop(2, "KNOWS")],
+                Statement::degrees(&[node(7)], &along(Way::Either, "KNOWS")),
+            ),
+            (
+                12,
+                vec![id(7), id(8), text("KNOWS")],
+                Statement::linked([node(7), node(8)], &knows),
+            ),
+            (
+                13,
+                vec![ids(7), one(), hop(0, "KNOWS")],
+                Statement::follow(&[node(7)], &[along(Way::Out, "KNOWS")]),
+            ),
+            (
+                14,
+                vec![text("SELECT $1"), one_seven],
+                Statement::new(
+                    Text::sql("SELECT $1"),
+                    BTreeMap::from([("1".to_owned(), Value::Int64(7))]),
+                ),
+            ),
+        ] {
+            let mut frame = vec![tag];
+            frame.extend(rest.concat());
+            assert_eq!(Statement::decode(&frame), Ok(statement), "{tag}");
+            frame.push(0);
+            assert!(Statement::decode(&frame).is_err(), "{tag} and more");
+        }
+    }
+
+    #[test]
+    fn what_asks_for_nothing_says_why() {
+        let null = Value::Null.to_binary_bytes().unwrap();
+        for (frame, why) in [
+            (vec![], DecodeError::Truncated.into()),
+            (vec![15], DecodeError::Tag(15).into()),
+            (vec![2, 0], DecodeError::Truncated.into()),
+            (
+                [vec![0], text("RETURN 1"), null.clone()].concat(),
+                DecodeError::Invalid.into(),
+            ),
+            (
+                [vec![14], text("SELECT 1"), null].concat(),
+                DecodeError::Invalid.into(),
+            ),
+            (vec![0, 1, 0, 0, 0, 0xff], DecodeError::Invalid.into()),
+            (
+                [vec![9], one(), vec![0; 8], vec![3]].concat(),
+                DecodeError::Tag(3).into(),
+            ),
+            (
+                [vec![4], vec![0; 16], text("")].concat(),
+                Misread::Name(BadName),
+            ),
+        ] {
+            assert_eq!(Statement::decode(&frame), Err(why), "{frame:?}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_frame_of_anything_reads_or_is_refused(frame in vec(any::<u8>(), 0..64)) {
+            let _read = Statement::decode(&frame);
+        }
+    }
+}

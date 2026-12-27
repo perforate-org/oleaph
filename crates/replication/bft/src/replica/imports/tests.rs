@@ -1,4 +1,3 @@
-use oleaph_storage::Sure as _;
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
@@ -35,12 +34,12 @@ pub(crate) fn parcels(pairs: &[(&str, &str)], target: u64) -> Vec<Parcel> {
     let batch = pairs.iter().fold(WriteBatch::new(), |batch, (key, value)| {
         batch.put(*key, *value)
     });
-    let _outcome = kv.apply(Version::new(1), Command::Kv(batch)).sure();
+    let _outcome = kv.apply(Version::new(1), Command::Kv(batch)).unwrap();
     let cut = Cut::new(NonZeroU64::new(target).unwrap(), NonZeroU64::MAX);
     let mut export = Export::new(Span::FULL, Version::new(1), cut);
     // Each parcel holds a pair at least: a cutter that does not move on
     // stops here instead of filling memory.
-    std::iter::from_fn(|| export.next_parcel(&kv).sure().unwrap())
+    std::iter::from_fn(|| export.next_parcel(&kv).unwrap().unwrap())
         .take(pairs.len())
         .collect()
 }
@@ -144,7 +143,7 @@ fn an_import_lands_whole_at_one_version() {
             .all(|settled| *settled == Settled::Imported(id)),
         "{settled:?}"
     );
-    assert_eq!(ledger.kv().get(b"a").sure(), None, "not before the seal");
+    assert_eq!(ledger.kv().get(b"a").unwrap(), None, "not before the seal");
     assert_eq!(ledger.attested(), ledger.afresh(), "staged in the tree");
     assert_eq!(
         steps(&mut ledger, 2, 0, &[ImportStep::Seal(id)]),
@@ -155,12 +154,12 @@ fn an_import_lands_whole_at_one_version() {
     );
     for (key, value) in PAIRS {
         assert_eq!(
-            ledger.kv().get(key.as_bytes()).sure().as_deref(),
+            ledger.kv().get(key.as_bytes()).unwrap().as_deref(),
             Some(value.as_bytes())
         );
     }
     assert_eq!(
-        ledger.kv().get(b"x").sure().as_deref(),
+        ledger.kv().get(b"x").unwrap().as_deref(),
         Some(b"kept".as_slice()),
         "outside"
     );
@@ -223,18 +222,18 @@ fn a_replacing_import_removes_what_it_does_not_hold() {
         "{settled:?}"
     );
     assert_eq!(
-        ledger.kv().get(b"a").sure().as_deref(),
+        ledger.kv().get(b"a").unwrap().as_deref(),
         Some(b"1".as_slice()),
         "replaced"
     );
     assert_eq!(
-        ledger.kv().get(b"b").sure().as_deref(),
+        ledger.kv().get(b"b").unwrap().as_deref(),
         Some(b"2".as_slice()),
         "added"
     );
-    assert_eq!(ledger.kv().get(b"c").sure(), None, "removed");
+    assert_eq!(ledger.kv().get(b"c").unwrap(), None, "removed");
     assert_eq!(
-        ledger.kv().get(b"x").sure().as_deref(),
+        ledger.kv().get(b"x").unwrap().as_deref(),
         Some(b"kept".as_slice()),
         "outside"
     );
@@ -409,11 +408,11 @@ fn a_ruled_shard_takes_no_import() {
     impl crate::replica::Rules for Nothing {
         fn read(
             &self,
-            _kv: &KvState,
-            _sender: Principal,
+            _kv: &oleaph_storage::FieldedState,
+            _signed: (Principal, Deadline),
             _command: &[u8],
-        ) -> Result<Command, crate::replica::Disallowed> {
-            Err(crate::replica::Disallowed::new("nothing"))
+        ) -> Result<Command, crate::Undone<crate::replica::Disallowed>> {
+            Err(crate::replica::Disallowed::new("nothing").into())
         }
     }
     let mut ledger = Ledger::new(ShardState::default()).ruled(std::sync::Arc::new(Nothing));
@@ -442,7 +441,7 @@ fn a_seal_waits_for_a_prepared_transaction() {
     let prepare = Prepare::alone(
         TxnId::new(1),
         Primary::new(NamespaceId::DEFAULT, "b"),
-        Deadline::new(0),
+        Deadline::ZERO,
         draft.into_part(NamespaceId::DEFAULT),
     );
     let _prepared = state.apply(Version::new(1), Command::Prepare(prepare.unwrap()));
@@ -488,7 +487,7 @@ fn joining(txn: u128, namespace: NamespaceId, part: PartDigest) -> Joining {
     Joining::new(
         TxnId::new(txn),
         Primary::new(namespace, "a"),
-        Deadline::new(DECIDED_BY),
+        Deadline::from_millis(DECIDED_BY),
         Outline::of([part]).unwrap(),
     )
 }
@@ -545,7 +544,7 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
         ),
         "prepared"
     );
-    assert_eq!(ledger.kv().get(b"a").sure(), None, "held back");
+    assert_eq!(ledger.kv().get(b"a").unwrap(), None, "held back");
     assert!(ledger.kv().prepared(TxnId::new(5)).is_some());
     assert_eq!(ledger.attested(), ledger.afresh(), "joined in the tree");
     let part = PartDigest::new([0; 32]);
@@ -586,7 +585,7 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
     // Its own deadline passed, the other one is dropped; this one is
     // not, before the transaction's.
     let _dropped = steps(&mut ledger, 5, DEADLINE.get() + 1, &[]);
-    let commit = settle(id, Decision::Commit(Deadline::new(0)));
+    let commit = settle(id, Decision::Commit(Deadline::ZERO));
     let shard = ledger.shard().clone();
     let foreign = signed(&shard, 3, 200, &commit);
     let block = Tick::at(Time::new(DEADLINE.get() + 1), vec![foreign]);
@@ -609,13 +608,13 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
         "{settled:?}"
     );
     assert_eq!(
-        ledger.kv().get(b"a").sure().as_deref(),
+        ledger.kv().get(b"a").unwrap().as_deref(),
         Some(b"1".as_slice()),
         "landed"
     );
-    assert_eq!(ledger.kv().get(b"c").sure(), None, "replaced");
+    assert_eq!(ledger.kv().get(b"c").unwrap(), None, "replaced");
     assert_eq!(
-        ledger.kv().get(b"x").sure().as_deref(),
+        ledger.kv().get(b"x").unwrap().as_deref(),
         Some(b"kept".as_slice())
     );
     assert_eq!(
@@ -633,7 +632,7 @@ fn a_ready_import_settled_as_aborted_lands_nothing() {
     let id = ImportId::new(1);
     let unjoined = [
         ImportStep::Open(opening(1, span("a", "m"), Landing::Replace, &parcels)),
-        settle(id, Decision::Commit(Deadline::new(0))),
+        settle(id, Decision::Commit(Deadline::ZERO)),
         ImportStep::Ready(
             id,
             joining(5, NamespaceId::DEFAULT, PartDigest::new([0; 32])),
@@ -657,9 +656,9 @@ fn a_ready_import_settled_as_aborted_lands_nothing() {
         ),
         "{settled:?}"
     );
-    assert_eq!(ledger.kv().get(b"a").sure(), None, "nothing landed");
+    assert_eq!(ledger.kv().get(b"a").unwrap(), None, "nothing landed");
     assert_eq!(
-        ledger.kv().get(b"c").sure().as_deref(),
+        ledger.kv().get(b"c").unwrap().as_deref(),
         Some(b"old".as_slice()),
         "nothing left"
     );
@@ -687,7 +686,7 @@ fn the_primary_aborts_what_it_holds_ready_past_the_deadline() {
         &mut ledger,
         4,
         LATE,
-        &[settle(id, Decision::Commit(Deadline::new(0)))],
+        &[settle(id, Decision::Commit(Deadline::ZERO))],
     );
     assert_eq!(
         settled,
@@ -695,9 +694,9 @@ fn the_primary_aborts_what_it_holds_ready_past_the_deadline() {
         "aborted as the block began"
     );
     assert_eq!(ledger.kv().decided(TxnId::new(5)), Some(Decided::Aborted));
-    assert_eq!(ledger.kv().get(b"a").sure(), None, "nothing landed");
+    assert_eq!(ledger.kv().get(b"a").unwrap(), None, "nothing landed");
     assert_eq!(
-        ledger.kv().get(b"c").sure().as_deref(),
+        ledger.kv().get(b"c").unwrap().as_deref(),
         Some(b"old".as_slice())
     );
     assert_eq!(ledger.attested(), ledger.afresh(), "closed in the tree");
@@ -721,7 +720,7 @@ fn a_ready_import_decided_elsewhere_waits_for_it_past_the_deadline() {
         &mut ledger,
         4,
         LATE,
-        &[settle(id, Decision::Committed(Deadline::new(1)))],
+        &[settle(id, Decision::Committed(Deadline::from_millis(1)))],
     );
     assert!(
         matches!(
@@ -731,7 +730,7 @@ fn a_ready_import_decided_elsewhere_waits_for_it_past_the_deadline() {
         "as the primary decided: {settled:?}"
     );
     assert_eq!(
-        ledger.kv().get(b"a").sure().as_deref(),
+        ledger.kv().get(b"a").unwrap().as_deref(),
         Some(b"1".as_slice()),
         "landed"
     );
@@ -755,7 +754,7 @@ fn decision(txn: u128, decision: Decision) -> Command {
     let decide = Decide::new(
         TxnId::new(txn),
         primary,
-        Deadline::new(DECIDED_BY),
+        Deadline::from_millis(DECIDED_BY),
         decision,
     );
     Command::Decide(decide)
@@ -780,7 +779,7 @@ fn a_ready_import_decided_another_way_closes() {
     let abort = Decide::new(
         TxnId::new(5),
         primary,
-        Deadline::new(DECIDED_BY),
+        Deadline::from_millis(DECIDED_BY),
         Decision::Abort,
     );
     let shard = ledger.shard().clone();
@@ -798,12 +797,12 @@ fn a_ready_import_decided_another_way_closes() {
             &mut ledger,
             4,
             0,
-            &[settle(id, Decision::Commit(Deadline::new(0)))]
+            &[settle(id, Decision::Commit(Deadline::ZERO))]
         ),
         [Settled::Unimported(Unimported::Unknown)],
         "closed as the next block began"
     );
-    assert_eq!(ledger.kv().get(b"a").sure(), None, "nothing landed");
+    assert_eq!(ledger.kv().get(b"a").unwrap(), None, "nothing landed");
     assert_eq!(ledger.attested(), ledger.afresh(), "closed in the tree");
 }
 
@@ -815,7 +814,12 @@ fn prepared_at(txn: u128, key: &str, primary: NamespaceId) -> Command {
     draft.put(key.as_bytes().to_vec(), b"new".to_vec());
     let part = draft.into_part(NamespaceId::DEFAULT);
     let primary = Primary::new(primary, "a");
-    let prepare = Prepare::alone(TxnId::new(txn), primary, Deadline::new(DECIDED_BY), part);
+    let prepare = Prepare::alone(
+        TxnId::new(txn),
+        primary,
+        Deadline::from_millis(DECIDED_BY),
+        part,
+    );
     Command::Prepare(prepare.unwrap())
 }
 
@@ -862,17 +866,12 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
         ),
         "not before the deadline"
     );
-    let commit = command_by(
-        &shard,
-        3,
-        2,
-        &decision(7, Decision::Commit(Deadline::new(0))),
-    );
+    let commit = command_by(&shard, 3, 2, &decision(7, Decision::Commit(Deadline::ZERO)));
     let late = command_by(&shard, 3, 3, &abort);
     let decide = Decide::new(
         TxnId::new(8),
         Primary::new(NamespaceId::new(9), "a"),
-        Deadline::new(DECIDED_BY),
+        Deadline::from_millis(DECIDED_BY),
         Decision::Abort,
     );
     let not_here = command_by(&shard, 3, 5, &Command::Decide(decide));
@@ -918,7 +917,7 @@ fn staged_parcels_survive_a_checkpoint() {
     assert_eq!(fresh, ledger, "as staged");
     assert_eq!(fresh.attested(), ledger.attested(), "the same root");
     let resumed = fed(ShardState::default())
-        .resume(ledger.height(), &ledger.encoded())
+        .resume(ledger.encoded().stored(ledger.height()))
         .unwrap();
     assert_eq!(resumed, ledger, "started again from the kept state");
     let last = [
@@ -934,7 +933,7 @@ fn staged_parcels_survive_a_checkpoint() {
         "{settled:?}"
     );
     assert_eq!(
-        fresh.kv().get(b"d").sure().as_deref(),
+        fresh.kv().get(b"d").unwrap().as_deref(),
         Some(b"4".as_slice())
     );
 }
@@ -1025,9 +1024,9 @@ fn exported(pairs: &[(&str, &[u8])]) -> Vec<Parcel> {
     let batch = pairs.iter().fold(WriteBatch::new(), |batch, (key, value)| {
         batch.put(*key, *value)
     });
-    let _outcome = kv.apply(Version::new(1), Command::Kv(batch)).sure();
+    let _outcome = kv.apply(Version::new(1), Command::Kv(batch)).unwrap();
     let mut export = Export::new(Span::FULL, Version::new(1), Cut::DEFAULT);
-    std::iter::from_fn(|| export.next_parcel(&kv).sure().unwrap())
+    std::iter::from_fn(|| export.next_parcel(&kv).unwrap().unwrap())
         .take(pairs.len())
         .collect()
 }
@@ -1087,25 +1086,25 @@ fn a_patch_stages_only_the_parcels_the_shard_does_not_hold() {
         "staged, it seals"
     );
     assert_eq!(
-        ledger.kv().get(b"a").sure().as_deref(),
+        ledger.kv().get(b"a").unwrap().as_deref(),
         Some(one.as_slice()),
         "held"
     );
     assert_eq!(
-        ledger.kv().get(b"b").sure().as_deref(),
+        ledger.kv().get(b"b").unwrap().as_deref(),
         Some(changed.as_slice()),
         "staged"
     );
-    assert_eq!(ledger.kv().get(b"c").sure(), None, "no longer listed");
+    assert_eq!(ledger.kv().get(b"c").unwrap(), None, "no longer listed");
     assert_eq!(
-        ledger.kv().get(b"z").sure().as_deref(),
+        ledger.kv().get(b"z").unwrap().as_deref(),
         Some(b"outside".as_slice())
     );
     assert_eq!(
         ledger
             .kv()
             .versions(b"a")
-            .sure()
+            .unwrap()
             .map(|versions| versions.newest()),
         Some(Version::new(2)),
         "what it held is not written again"
@@ -1222,8 +1221,8 @@ proptest! {
             2 => ImportStep::Seal(ImportId::new(id)),
             3 => ImportStep::Abandon(ImportId::new(id)),
             4 => ImportStep::Ready(ImportId::new(id), joined),
-            5 => settle(ImportId::new(id), Decision::Commit(Deadline::new(u64::from(which)))),
-            8 => settle(ImportId::new(id), Decision::Committed(Deadline::new(u64::from(which)))),
+            5 => settle(ImportId::new(id), Decision::Commit(Deadline::from_millis(u64::from(which)))),
+            8 => settle(ImportId::new(id), Decision::Committed(Deadline::from_millis(u64::from(which)))),
             6 => settle(ImportId::new(id), Decision::Abort),
             7 => ImportStep::Draft(ImportId::new(id)),
             _ => ImportStep::Divide(Asking::new(span("a", "m"), pairs[0].0.clone())),
@@ -1294,7 +1293,7 @@ fn a_ready_names_at_most_max_parts_parts() {
     let most = u16::try_from(MAX_PARTS).unwrap();
     let outline = Outline::of((0..most).map(digest)).unwrap();
     let primary = Primary::new(NamespaceId::DEFAULT, "a");
-    let joining = Joining::new(TxnId::new(1), primary, Deadline::new(9), outline);
+    let joining = Joining::new(TxnId::new(1), primary, Deadline::from_millis(9), outline);
     let ready = ImportStep::Ready(ImportId::new(1), joining);
     let mut bytes = ready.encode().unwrap();
     assert_eq!(

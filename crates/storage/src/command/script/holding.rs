@@ -5,9 +5,12 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::ops::Bound;
 
+use oleaph_codec::Order;
+
 use super::Left;
 use crate::command::txn::{KeyRange, WriteBatch};
 use crate::lifetime::Lifetime;
+use crate::span::Window;
 
 /// Why a script could not read a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -24,6 +27,9 @@ pub enum Unread {
     Ungraphed,
 }
 
+/// Keys with their values, in key order.
+pub(crate) type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// A value a key holds, with its lifetime.
 pub(crate) type Held = (Vec<u8>, Lifetime);
 
@@ -39,6 +45,59 @@ pub trait Holding {
     ///
     /// When the keys cannot be read.
     fn held(&mut self, key: &[u8]) -> Result<Option<Held>, Self::Error>;
+
+    /// What each of `keys` holds, in their order: keys that a namespace
+    /// keeps beside its graph, which no call declares. Whoever reads them
+    /// from other shards reads all of them at once.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<Held>>, Self::Error> {
+        keys.iter().map(|key| self.held(key)).collect()
+    }
+
+    /// The entries that each of `windows` asks for, in its order: keys as
+    /// those of [`Holding::beside`], and read at once as they are. `None` when
+    /// they are more than `most` between them.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    fn windows(
+        &mut self,
+        windows: &[Window],
+        most: usize,
+    ) -> Result<Option<Vec<Entries>>, Self::Error> {
+        let mut left = most;
+        let mut found = Vec::with_capacity(windows.len());
+        for window in windows {
+            let span = window.span();
+            let (start, end) = (Bound::Included(span.start()), span.end().bound());
+            let room = u64::try_from(left).unwrap_or(u64::MAX).saturating_add(1);
+            let take = window.limit().most().min(room);
+            let skip = match window.order() {
+                Order::Ascending => 0,
+                Order::Descending => self.count_between(start, end)?.saturating_sub(take),
+            };
+            let mut keys = self.some_between(start, end, skip, take)?;
+            if window.order() == Order::Descending {
+                keys.reverse();
+            }
+            let mut entries = Entries::with_capacity(keys.len());
+            for key in keys {
+                let held = self.held(&key)?;
+                entries.extend(held.map(|(value, _lasting)| (key, value)));
+            }
+            entries.truncate(window.full(&entries).unwrap_or(entries.len()));
+            let Some(rest) = left.checked_sub(entries.len()) else {
+                return Ok(None);
+            };
+            left = rest;
+            found.push(entries);
+        }
+        Ok(Some(found))
+    }
 
     /// The keys between `start` and `end` that hold a value, in order.
     ///
@@ -81,6 +140,30 @@ pub trait Holding {
         let count = self.keys_between(start, end)?.len();
         Ok(u64::try_from(count).unwrap_or(u64::MAX))
     }
+
+    /// The `take` keys after the first `skip` of those that
+    /// [`Holding::keys_between`] finds between `start` and `end`.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    fn some_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, Self::Error> {
+        let keys = self.keys_between(start, end)?;
+        Ok(some(keys, skip, take))
+    }
+}
+
+/// The `take` of `keys` after the first `skip`.
+fn some(keys: impl IntoIterator<Item = Vec<u8>>, skip: u64, take: u64) -> Vec<Vec<u8>> {
+    let skip = usize::try_from(skip).unwrap_or(usize::MAX);
+    let take = usize::try_from(take).unwrap_or(usize::MAX);
+    keys.into_iter().skip(skip).take(take).collect()
 }
 
 /// Keys in a map, as tests and models hold them.
@@ -134,6 +217,21 @@ impl<'held, H: Holding + ?Sized> Overlay<'held, H> {
             Some(written) => Ok(written.clone()),
             None => self.holding.held(key),
         }
+    }
+
+    /// What each of `keys`, which lie beside the graph, holds.
+    pub(super) fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<Held>>, H::Error> {
+        self.holding.beside(keys)
+    }
+
+    /// The entries that each of `windows`, which lie beside the graph, asks
+    /// for, if they are not more than `most`.
+    pub(super) fn windows(
+        &mut self,
+        windows: &[Window],
+        most: usize,
+    ) -> Result<Option<Vec<Entries>>, H::Error> {
+        self.holding.windows(windows, most)
     }
 
     /// Leaves `key` as `left` says.
@@ -216,6 +314,22 @@ impl<'held, H: Holding + ?Sized> Overlay<'held, H> {
             }
         }
         Ok(keys.into_iter().collect())
+    }
+
+    /// The `take` keys after the first `skip` in `range` that hold a value
+    /// now, in order: found down the keys as they were unless the script
+    /// wrote one in `range`.
+    pub(super) fn some(
+        &mut self,
+        range: &KeyRange,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, H::Error> {
+        if self.written.keys().any(|key| range.contains(key)) {
+            return Ok(some(self.keys_between(range)?, skip, take));
+        }
+        self.holding
+            .some_between(range.start(), range.end(), skip, take)
     }
 
     /// The keys in `range` that hold a value now at each of `indices`,

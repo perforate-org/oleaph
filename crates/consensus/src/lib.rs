@@ -1,4 +1,4 @@
-//! The boundary between OleaphDB's replicated shards and the consensus
+//! The boundary between Oleaph DB's replicated shards and the consensus
 //! protocol that replicates them.
 //!
 //! Each shard is replicated on a few nodes by a consensus protocol: Raft
@@ -15,7 +15,8 @@
 //! - transactions ([`Replicated::begin`]) and reads
 //!   ([`Replicated::read`]) on the shard's state, which see what
 //!   [`Reads`] says and fail with an [`Error`] that names the leader to
-//!   ask instead.
+//!   ask instead;
+//! - writes in one round trip, where the protocol has them ([`FastPath`]).
 //!
 //! How many members of a Byzantine fault tolerant committee must agree is
 //! the [`Tolerance`] of its size, proved with Verus for every size.
@@ -30,7 +31,7 @@ mod replicated;
 mod tolerance;
 
 pub use error::{BoxedError, Error, Result};
-pub use fast::{Accepted, FastId, GivenUp, Wait, Witnessed};
+pub use fast::{Accepted, FastId, FastPath, GivenUp, Wait, Witnessed};
 pub use node::{NodeId, Peer};
 pub use replicated::{Duty, Members, Reads, Replicated, Role, Route, Transaction};
 pub use tolerance::Tolerance;

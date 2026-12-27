@@ -1,4 +1,4 @@
-//! Crash fault tolerant consensus for OleaphDB's shards.
+//! Crash fault tolerant consensus for Oleaph DB's shards.
 //!
 //! A shard whose replicas one operator runs needs to survive crashes, not
 //! lies, and should answer as fast as the hardware lets it. This is Raft,
@@ -66,6 +66,6 @@ pub use crate::members::{Edit, Members, Part, superquorum};
 pub use crate::message::{Answer, Append, Message, Plea, Verdict};
 pub use crate::node::{
     Clock, Compaction, Handle, Link, Machine, Mail, Node, Outcome, Pace, Start, Status, Stopped,
-    Syncs, Ticket, Waiting, Wall,
+    Syncs, Ticket, Trail, Trailed, Waiting, Wall,
 };
 pub use crate::position::{Incarnation, Index, Position, Term};

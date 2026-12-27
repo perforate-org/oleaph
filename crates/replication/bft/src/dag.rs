@@ -30,6 +30,8 @@ mod core;
 mod decide;
 mod ledger;
 mod member;
+mod past;
+mod picture;
 mod quota;
 mod rota;
 mod sync;
@@ -40,21 +42,27 @@ use std::ops::Bound;
 use oleaph_consensus::{NodeId, Tolerance};
 
 pub use self::core::{
-    Cadence, Config, Core, Event, Handover, Journal, Kept, Patience, Proposer, Standing, Step,
-    Unfit, Wait,
+    Cadence, Closing, Config, Core, Event, Handover, Journal, Kept, Making, Onward, Patience,
+    Presence, Proposer, Standing, Step, Unfit, Wait, Words,
 };
 pub use self::decide::{Decider, Decision};
 pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};
-pub use self::member::{Consent, Done, Host, Member, OWN_TURNS, Ran, Replica, Told, Track, Txn};
+pub use self::member::{
+    Applying, Attesting, Consent, Course, Done, Holding, Host, Keyring, Member, OWN_TURNS, Parting,
+    Ran, Replica, Settling, Told, Track, Txn, Voter,
+};
+pub use self::past::{Lineage, Passed, Replay, Rewind, Stretch, Trailed, Unfounded};
+pub use self::picture::{Inventory, Picture};
 pub use self::quota::Quota;
 use self::quota::{Load, Tally};
 pub use self::rota::Rota;
-pub use self::sync::{AUTHORS, BURST, Message, Reach, Reply, Stated, Waits, answer, asks};
-pub use crate::attest::Certificate;
+pub use self::sync::{AUTHORS, BURST, Message, Reach, Reply, Stated, Supply, Waits, answer, asks};
+pub use crate::committee::Weight;
 pub use crate::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
+pub use crate::vertex::attest::Certificate;
 pub use crate::vertex::{
     Applied, Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Given, HEADER_LEN,
-    NoParcel, Origin, Parcel, Payload, TooLong, Unsound, Vertex,
+    Lane, Laned, NoParcel, Origin, Parcel, Payload, TooLong, Unsound, Vertex,
 };
 use crate::view::Rank;
 
@@ -474,7 +482,7 @@ impl Dag {
         let mut tally = last.after(own);
         // A block under the floor waits no more: no leader block will
         // commit it, and its author puts its commands in a later one.
-        if let Some((round, made)) = self.sunk(header, own) {
+        if let Some((round, made)) = self.sunk(header, own, tally.free()) {
             tally.sweep(round, made);
         }
         let swept = header
@@ -501,10 +509,17 @@ impl Dag {
     /// from `own` down, each after its author's one before, that is
     /// under the block's floor or of a round the DAG keeps no blocks
     /// of: its round, and the commands of its author's blocks up to it.
-    fn sunk(&self, header: &Header, own: BlockId) -> Option<(Round, Load)> {
+    ///
+    /// None is looked for before the round `free`, up to which they were
+    /// swept up already: there are as many rounds to the floor as a
+    /// leader block's reach, and few that wait to commit.
+    fn sunk(&self, header: &Header, own: BlockId, free: Round) -> Option<(Round, Load)> {
         let mut at = own;
         loop {
             let round = self.blocks.get(&at)?.round();
+            if round.lt(&free) {
+                return None;
+            }
             let tally = self.tallies.get(&at)?;
             if !(self.depth.reaches(header.round(), round) && self.keeps(round)) {
                 return Some((round, tally.made()));
@@ -563,11 +578,13 @@ impl Dag {
             .map(|(author, ids)| (*author, ids))
     }
 
-    /// The blocks of the rounds before `round`, by their authors, in the
-    /// order of the rounds.
-    fn earlier(&self, round: Round) -> impl Iterator<Item = (NodeId, &BTreeSet<BlockId>)> {
+    /// The blocks of the rounds before `round` that are above the floor of
+    /// a block of it, by their authors, the last round's first.
+    fn under(&self, round: Round) -> impl Iterator<Item = (NodeId, &BTreeSet<BlockId>)> {
         self.rounds
             .range(..round)
+            .rev()
+            .take_while(move |(under, _)| self.depth.reaches(round, **under))
             .flat_map(|(_, of)| of)
             .map(|(author, ids)| (*author, ids))
     }

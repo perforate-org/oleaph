@@ -1,4 +1,4 @@
-//! The keys of a worker.
+//! The keys of a daemon.
 
 use std::fmt;
 use std::str::FromStr;
@@ -9,27 +9,27 @@ use oleaph_storage::{End, Span};
 /// What the rest of a key that holds one value is, as for a Redis string.
 const VALUE: &[u8] = b"s";
 
-/// The name of a worker, which tells its Plot from others in a namespace.
+/// The name of a daemon, which tells its Plot from others in a namespace.
 ///
 /// ```
-/// use oleaph_lenticel::WorkerName;
+/// use oleaph_lenticel::DaemonName;
 ///
-/// assert!("support-bot".parse::<WorkerName>().is_ok());
-/// assert!("a}b".parse::<WorkerName>().is_err(), "a hash tag ends there");
+/// assert!("support-bot".parse::<DaemonName>().is_ok());
+/// assert!("a}b".parse::<DaemonName>().is_err(), "a hash tag ends there");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkerName(String);
+pub struct DaemonName(String);
 
 /// A name that is not 1 to 100 letters, digits, `-`, `_` or `.`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("a worker's name is 1 to 100 letters, digits, '-', '_' or '.', unlike {0:?}")]
+#[error("a daemon's name is 1 to 100 letters, digits, '-', '_' or '.', unlike {0:?}")]
 pub struct InvalidName(String);
 
-impl WorkerName {
+impl DaemonName {
     const LONGEST: usize = 100;
 }
 
-impl FromStr for WorkerName {
+impl FromStr for DaemonName {
     type Err = InvalidName;
 
     fn from_str(name: &str) -> Result<Self, InvalidName> {
@@ -42,7 +42,7 @@ impl FromStr for WorkerName {
     }
 }
 
-impl fmt::Display for WorkerName {
+impl fmt::Display for DaemonName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
@@ -91,6 +91,7 @@ impl Single {
 const INBOX: &str = "inbox";
 const EFFECTS: &str = "fx";
 const SEEN: &str = "seen";
+const KNOWN: &str = "known";
 
 /// What a key of a Plot holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,24 +102,29 @@ pub(crate) enum Part {
     Effect,
     /// What the open turn read of a key that expires soon.
     Seen,
+    /// Until when an event with this digest of its name may come again.
+    Known([u8; 32]),
 }
 
-/// Names the keys of one worker.
+/// Names the keys of one daemon.
 #[derive(Debug, Clone)]
 pub(crate) struct Names {
-    worker: WorkerName,
+    daemon: DaemonName,
     /// What the names of the Plot's own keys start with.
     plot: String,
+    /// What the names of the keys next to the Plot start with.
+    board: String,
     /// What the names of the program's keys start with.
     data: Vec<u8>,
 }
 
 impl Names {
-    pub(crate) fn of(worker: &WorkerName) -> Self {
+    pub(crate) fn of(daemon: &DaemonName) -> Self {
         Self {
-            worker: worker.clone(),
-            plot: format!("{{{worker}}}:__lenticel:"),
-            data: format!("{{{worker}}}:kv:").into_bytes(),
+            daemon: daemon.clone(),
+            plot: format!("{{{daemon}}}:__lenticel:"),
+            board: format!("{{{daemon}}}:__board:"),
+            data: format!("{{{daemon}}}:kv:").into_bytes(),
         }
     }
 
@@ -140,6 +146,33 @@ impl Names {
         self.key(SEEN, blake3::hash(key).as_bytes())
     }
 
+    /// Where it is kept until when the event with this digest of its name
+    /// may come again.
+    pub(crate) fn known(&self, digest: &[u8; 32]) -> Vec<u8> {
+        self.key(KNOWN, digest)
+    }
+
+    /// Where an event with this digest of its name waits for the owner.
+    pub(crate) fn offer(&self, digest: &[u8; 32]) -> Vec<u8> {
+        group::key(self.offered().as_bytes(), digest)
+    }
+
+    /// Every event that waits for the owner.
+    pub(crate) fn offers(&self) -> Option<Span> {
+        let start = group::key(self.offered().as_bytes(), b"");
+        let end = End::past_prefix(&start);
+        Span::new(start, end)
+    }
+
+    /// What the runners listen to.
+    pub(crate) fn notice(&self) -> Vec<u8> {
+        group::key(format!("{}notice", self.board).as_bytes(), VALUE)
+    }
+
+    fn offered(&self) -> String {
+        format!("{}offer", self.board)
+    }
+
     /// The key of what the program stored under `key`.
     pub(crate) fn data(&self, key: &[u8]) -> Vec<u8> {
         group::key(&[self.data.as_slice(), key].concat(), VALUE)
@@ -150,7 +183,7 @@ impl Names {
     pub(crate) fn database(&self, number: u32) -> Vec<u8> {
         match number {
             0 => self.data.clone(),
-            _ => format!("{{{}}}:kv{number}:", self.worker).into_bytes(),
+            _ => format!("{{{}}}:kv{number}:", self.daemon).into_bytes(),
         }
     }
 
@@ -175,6 +208,9 @@ impl Names {
         if label == SEEN.as_bytes() {
             return Some(Part::Seen);
         }
+        if label == KNOWN.as_bytes() {
+            return Some(Part::Known(rest.try_into().ok()?));
+        }
         Single::ALL
             .into_iter()
             .find(|part| part.label().as_bytes() == label && rest == VALUE)
@@ -190,26 +226,26 @@ impl Names {
 mod tests {
     use oleaph_storage::group;
 
-    use super::{Names, Part, Single, WorkerName};
+    use super::{DaemonName, Names, Part, Single};
 
-    fn names(worker: &str) -> Names {
-        Names::of(&worker.parse::<WorkerName>().unwrap())
+    fn names(daemon: &str) -> Names {
+        Names::of(&daemon.parse::<DaemonName>().unwrap())
     }
 
     #[test]
     fn a_name_cannot_leave_its_hash_tag() {
         let longest = "w".repeat(100);
         for good in ["a", "support-bot_2.eu", &longest] {
-            assert_eq!(good.parse::<WorkerName>().unwrap().to_string(), good);
+            assert_eq!(good.parse::<DaemonName>().unwrap().to_string(), good);
         }
         let longer = "w".repeat(101);
         for bad in ["", "a}b", "a{b", "a b", "a\0b", "ボット", &longer] {
-            assert!(bad.parse::<WorkerName>().is_err(), "{bad:?}");
+            assert!(bad.parse::<DaemonName>().is_err(), "{bad:?}");
         }
     }
 
     #[test]
-    fn every_key_of_a_worker_lies_in_one_slot() {
+    fn every_key_of_a_daemon_lies_in_one_slot() {
         let names = names("bot");
         let slot = group::slot(&names.single(Single::Generation));
         assert!(slot.is_some(), "grouped");
@@ -217,6 +253,9 @@ mod tests {
             names.event(1),
             names.effect(b"x"),
             names.seen(b"x"),
+            names.known(&[7; 32]),
+            names.offer(&[7; 32]),
+            names.notice(),
             names.data(b"any\0{key}"),
         ] {
             assert_eq!(group::slot(&key), slot, "{key:?}");
@@ -238,11 +277,22 @@ mod tests {
         assert_eq!(names.part(&names.effect(b"x")), Some(Part::Effect));
         assert!(span.contains(&names.seen(b"x")), "read");
         assert_eq!(names.part(&names.seen(b"x")), Some(Part::Seen));
+        assert!(span.contains(&names.known(&[7; 32])), "known");
+        assert_eq!(
+            names.part(&names.known(&[7; 32])),
+            Some(Part::Known([7; 32]))
+        );
 
+        let offers = names.offers().unwrap();
+        assert!(offers.contains(&names.offer(&[7; 32])), "offered");
+        assert!(!offers.contains(&names.notice()), "no offer");
+        for beside in [names.offer(&[7; 32]), names.notice()] {
+            assert!(!span.contains(&beside), "not the Plot's");
+        }
         assert!(!span.contains(&names.data(b"k")), "the program's");
         assert_eq!(names.part(&names.data(b"k")), None);
         let other = self::names("bot2").single(Single::Generation);
-        assert!(!span.contains(&other), "another worker's");
+        assert!(!span.contains(&other), "another daemon's");
         assert_eq!(names.part(&other), None);
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-crypto"
-description = "OleaphDB's signature keys, each tagged with its algorithm so a node can move to another one, such as a post-quantum scheme"
+description = "Oleaph DB's signature keys, each tagged with its algorithm so a node can move to another one, such as a post-quantum scheme"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,22 +16,24 @@ categories.workspace = true
 ic = ["dep:bls12_381", "dep:sha2-bls"]
 # For Verus only (verus/check.sh): the library its proofs use. An ordinary
 # build erases the proofs and needs only `verus_builtin_macros`.
-verify = ["dep:vstd"]
+verify = ["dep:vstd", "oleaph-codec/verify"]
 
 [dependencies]
 # BLS12-381 with hashing to the curve, which is behind `experimental`.
 bls12_381 = { workspace = true, optional = true }
 base64.workspace = true
 blake3.workspace = true
+data-encoding.workspace = true
 ed25519-dalek.workspace = true
+getrandom.workspace = true
 oleaph-codec.workspace = true
+oleaph-hands.workspace = true
 k256.workspace = true
 libcrux-ml-dsa.workspace = true
 ml-dsa.workspace = true
 p256.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-shake.workspace = true
 slh-dsa.workspace = true
 # The hash `bls12_381` expands messages with, through `digest` 0.10.
 sha2-bls = { workspace = true, optional = true }
@@ -45,12 +47,15 @@ zeroize.workspace = true
 # signatures and encodings.
 aws-lc-rs.workspace = true
 criterion.workspace = true
+libcrux-ml-dsa-published.workspace = true
 # Their PKCS #8 and SPKI parsers check the encodings this crate writes.
 k256 = { workspace = true, features = ["pkcs8"] }
 ml-dsa = { workspace = true, features = ["pkcs8"] }
 p256 = { workspace = true, features = ["pkcs8"] }
 pkcs8 = { workspace = true, features = ["alloc"] }
 proptest.workspace = true
+shake.workspace = true
+wycheproof.workspace = true
 
 [[bench]]
 name = "merkle"

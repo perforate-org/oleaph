@@ -38,6 +38,8 @@ interface keys {
   /// with their values, in order. The range lies within one declared
   /// prefix's keys.
   entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
+  /// The last `limit` keys of those `entries` lists, the last one first.
+  entries-back: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
 }
 
 /// The keys outside an app's space a call of it declares, named as they
@@ -67,6 +69,8 @@ interface shared {
   /// with their values, in order. The range lies within one declared
   /// prefix's keys.
   entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
+  /// The last `limit` keys of those `entries` lists, the last one first.
+  entries-back: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
 }
 
 /// The namespace's graph: nodes, and labeled edges between them, under the
@@ -78,10 +82,9 @@ interface shared {
 /// all.
 ///
 /// One that reaches for a node of another shard than it runs on runs again
-/// across both: there it reads all, adds and removes edges, and removes
-/// nodes. A call across shards that adds a node, or sets a property or a
-/// label, writes nothing, and nor does one that a timer, a message or an
-/// outcall's answer started and that reaches for a node of another shard.
+/// across both, and does the same there. A call that a timer, a message or an
+/// outcall's answer started writes nothing once it reaches for a node of
+/// another shard.
 interface graph {
   /// A node: two zero bytes, its partition as a `u16` and its number there
   /// as a `u32`, from the highest: the key a client's map keeps it under,
@@ -131,11 +134,15 @@ interface graph {
     mistyped,
     /// The value is of a width that no property, or no edge, keeps.
     unkept,
-    /// The label or the property is kept for the database.
+    /// The label or the property is kept for the database: a program numbers
+    /// its own below 32768, and those from there on go by names, which GQL
+    /// changes.
     reserved,
-    /// The node has more edges than one operation reads, 65536, or removes,
+    /// The nodes have more edges than one operation reads, 65536, or removes,
     /// 16384.
     crowded,
+    /// Another node or edge has a value that only one may have.
+    taken,
     /// The graph refused for another reason.
     declined,
   }
@@ -144,7 +151,8 @@ interface graph {
   /// `neighbors`, the nodes its edges will lead to or from: the node. It
   /// adds no edge.
   add-node: func(labels: list<u16>, neighbors: list<node>) -> result<node, refusal>;
-  /// Removes `node` with its labels, its properties and every edge at it.
+  /// Removes `node` with its labels, its properties and every edge at it, and
+  /// what GQL keeps of them.
   remove-node: func(node: node) -> result<_, refusal>;
   /// Adds an edge from `a` to `b`, which carries `value` if any, alongside
   /// any there is already.
@@ -165,7 +173,12 @@ interface graph {
   /// The nodes at the other end of `a`'s edges of `label` in `direction`,
   /// once for each edge, in no set order.
   neighbors-directed: func(a: node, label: u16, direction: direction) -> result<list<node>, refusal>;
-  /// The same, each with what its edge carries, if anything.
+  /// What `neighbors-directed` finds of each of `nodes`, in their order:
+  /// `crowded` when they have more edges than one operation reads between
+  /// them. What lies on other shards is read at once, and not node by node.
+  neighbors-each: func(nodes: list<node>, label: u16, direction: direction) -> result<list<list<node>>, refusal>;
+  /// What `neighbors-directed` finds, each with what its edge carries, if
+  /// anything.
   edges-directed: func(a: node, label: u16, direction: direction) -> result<list<tuple<node, option<value>>>, refusal>;
   /// What each edge from `a` to `b` carries, if anything, the least first.
   edges-between: func(a: node, b: node, label: u16) -> result<list<option<value>>, refusal>;
@@ -175,6 +188,162 @@ interface graph {
   property: func(node: node, property: u16) -> result<option<value>, refusal>;
   /// `node`'s labels, ascending.
   node-labels: func(node: node) -> result<list<u16>, refusal>;
+}
+
+/// The same graph as an engine of a query language reads it: the names the
+/// namespace gave its labels and properties, and the records that it keeps
+/// beside its nodes, by which a node or an edge has properties of any
+/// type.
+///
+/// An app goes through an engine, as `oleaph-procedure` has one for GQL, and
+/// not through these: how reads, findings, names and records are written is
+/// the database's own, and an engine is built from the same crates. An app
+/// reads and changes them as far as it is granted the graph. A read sees what
+/// the call changed before.
+interface engine {
+  use graph.{node, refusal};
+
+  /// The names of the graph, as a `Catalog` of `oleaph-gql` lies; nothing
+  /// when it has none.
+  catalog: func() -> result<option<list<u8>>, refusal>;
+  /// The moment the call runs at, in nanoseconds since the Unix epoch.
+  now: func() -> u64;
+  /// What whoever made the call may see of the graph, an `Allowed` of
+  /// `oleaph-gql`; nothing when that is all of it. One who proved nothing sees
+  /// what everyone does. The app itself reads all of the graph that it is
+  /// granted: it is for an engine to show no more, where it answers for the
+  /// caller.
+  allowed: func() -> result<option<list<u8>>, refusal>;
+  /// What each of `reads` finds, in their order. The reads lie one after
+  /// another, each a `GraphRead` of `oleaph-graph`, and so do the findings:
+  /// `crowded` when they are more than 65536 or tell of more edges between
+  /// them. What lies on other shards is read at once.
+  read: func(reads: list<u8>) -> result<list<u8>, refusal>;
+  /// The record of each node, or of the edge that leaves it and carries a
+  /// number, in their order: `crowded` when they are more than 65536.
+  records: func(of: list<tuple<node, option<u64>>>) -> result<list<option<list<u8>>>, refusal>;
+  /// The nodes that have `label`, or all of them, ascending: `crowded` when
+  /// they are more than 65536.
+  nodes: func(label: option<u16>) -> result<list<node>, refusal>;
+
+  /// What the graph has of its indexes.
+  record listing {
+    /// Which indexes there are to go by, a `Mark` of `oleaph-gql`; nothing
+    /// when there are none yet.
+    mark: option<list<u8>>,
+    /// The entries of each stretch, their keys and what they keep, in key
+    /// order.
+    entries: list<list<tuple<list<u8>, list<u8>>>>,
+  }
+  /// The entries of indexes in each of `stretches`, from its first key up to
+  /// the other, each a `Stretch` of `oleaph-gql`: `crowded` when they are more
+  /// than 65536. What lies on other shards is read at once.
+  entries: func(stretches: list<tuple<list<u8>, list<u8>>>) -> result<listing, refusal>;
+
+  /// From which end on entries are told.
+  enum order {
+    /// From the first key on.
+    ascending,
+    /// From the last.
+    descending,
+  }
+  /// Some of the entries that an index has beside the nodes of a partition: a
+  /// `Page` of `oleaph-gql`.
+  record page {
+    /// The partition.
+    partition: u16,
+    /// The first key, among those of the partition's indexes.
+    start: list<u8>,
+    /// The first key after them.
+    end: list<u8>,
+    order: order,
+    /// How many there are at most. Of none, `start` and `end` may be anything,
+    /// and the mark is all that is read.
+    most: u32,
+  }
+  /// What the graph has where a `page` is.
+  record paged {
+    /// Which indexes the partition has to go by, as in a `listing`.
+    mark: option<list<u8>>,
+    /// The entries, their keys and what they keep, in the order asked for:
+    /// fewer than asked for are all there are.
+    entries: list<tuple<list<u8>, list<u8>>>,
+  }
+  /// What there is of each of `pages`: `crowded` when it is more than 65536
+  /// entries. What lies on other shards is read at once, and no more than
+  /// asked for.
+  pages: func(pages: list<page>) -> result<list<paged>, refusal>;
+
+  /// A label of nodes or of edges, or a property, by its name.
+  variant named {
+    node-label(string),
+    edge-label(string),
+    property(string),
+  }
+  /// Gives each of `names` a number that has none: `catalog` tells which.
+  learn: func(names: list<named>) -> result<_, refusal>;
+  /// The first of the next `count` numbers of `sequence`, the name of a
+  /// `Sequence` of `oleaph-gql` that the catalog has: the others follow it,
+  /// and nobody else gets them.
+  numbers: func(sequence: list<u8>, count: u32) -> result<s64, refusal>;
+  /// 32 bytes that no other call draws and this one draws once. Whoever knows
+  /// the call and its moment can tell them.
+  draw: func() -> result<list<u8>, refusal>;
+  /// Changes the graph, its records and its indexes as `outline` says, an
+  /// `Outline` of `oleaph-gql`: the nodes it adds, in its order. The database
+  /// reads what is there now and keeps the indexes itself. A refusal changes
+  /// nothing: `missing` when a node or an edge is not there, `taken`, and
+  /// `crowded` when it says more than 65536 changes or takes that many reads.
+  /// Where the graph has no room for a part of it, the call comes to nothing.
+  change: func(outline: list<u8>) -> result<list<node>, refusal>;
+}
+
+/// GQL over the namespace's graph, as a language that links no engine into
+/// its apps asks it. The app carries the engine, a component of the world
+/// `querying` in its custom section `oleaph:gql`, and it runs within the
+/// app's call and on its fuel. An app that carries none is told so.
+interface gql {
+  /// What kind of failure left a query without an answer, as the drivers'
+  /// errors name them.
+  enum code {
+    /// It is not valid, or not supported.
+    invalid-argument,
+    /// Another node or edge has a value that only one may have.
+    already-exists,
+    /// A node is not there.
+    node-not-found,
+    /// What the graph keeps there is of another type.
+    type-mismatch,
+    /// It would leave what does not keep to what is declared of the graph.
+    constraint-violation,
+    /// The graph, or a part of it, holds no more.
+    limit-exceeded,
+    /// It failed over the values it found, or came to too much.
+    query-failed,
+    /// The app may not, or not in this call.
+    rejected,
+    /// The graph is not as it should be, or the app carries no engine.
+    internal,
+  }
+  /// Why a query has no answer.
+  record failure {
+    code: code,
+    /// What explains it to a person.
+    message: string,
+  }
+
+  /// Whose eyes a query sees the graph with.
+  enum eyes {
+    /// The app's: all that the namespace grants it.
+    app,
+    /// Those of whoever made the call: what they may see, as if there were
+    /// nothing else. Such a query only reads.
+    caller,
+  }
+
+  /// What the query of the frame `asked`, a `Statement` of `oleaph-gql`,
+  /// answers to `eyes`, as a frame that the `frame` there lays out.
+  query: func(asked: list<u8>, eyes: eyes) -> result<list<u8>, failure>;
 }
 
 /// The buckets and objects of the namespace (Oleaph Storage), as a call
@@ -507,6 +676,7 @@ world procedures {
   import keys;
   import shared;
   import graph;
+  import engine;
   import objects;
   import clock;
   import caller;
@@ -539,9 +709,16 @@ world handler {
   import keys;
   import shared;
   import graph;
+  import engine;
   import objects;
   import clock;
   import caller;
   import outcalls;
   import channels;
+}
+
+/// An engine that answers GQL in the calls of the app that carries it.
+world querying {
+  import engine;
+  export gql;
 }

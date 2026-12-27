@@ -6,7 +6,13 @@ use std::io::{self, Write};
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
+#[cfg(not(feature = "verify"))]
+use verus_builtin_macros::verus;
+#[cfg(feature = "verify")]
+use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use crate::key::attests;
 use crate::{
     Algorithm, InvalidKey, InvalidSignature, Principal, Resistance, Signature, SigningKey,
     VerifyingKey,
@@ -167,9 +173,12 @@ impl fmt::Debug for DualSecret {
     }
 }
 
+verus! {
+
 /// The public half of a [`DualSecret`]: an ML-DSA-87 key and an
 /// SLH-DSA-SHA2-128s key. Its text form is theirs, joined by a comma.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[verifier::external_derive]
 pub struct DualKey {
     lattice: VerifyingKey,
     hashed: VerifyingKey,
@@ -179,15 +188,25 @@ impl DualKey {
     /// The pair of `lattice` and `hashed`, if they are of ML-DSA-87 and
     /// SLH-DSA-SHA2-128s.
     #[must_use]
+    #[verifier::external]
     pub fn new(lattice: VerifyingKey, hashed: VerifyingKey) -> Option<Self> {
         let right = (lattice.algorithm(), hashed.algorithm())
             == (Algorithm::MlDsa87, Algorithm::SlhDsaSha2_128s);
         right.then_some(Self { lattice, hashed })
     }
 
+    /// Whether `signature` is both keys' signature of `message`, in proofs.
+    pub closed spec fn attests(self, message: Seq<u8>, signature: DualSignature) -> bool {
+        &&& attests(self.lattice, message, signature.lattice)
+        &&& attests(self.hashed, message, signature.hashed)
+    }
+
     /// Whether `signature` is both keys' signature of `message`.
     #[must_use]
-    pub fn verify(&self, message: &[u8], signature: &DualSignature) -> bool {
+    pub fn verify(&self, message: &[u8], signature: &DualSignature) -> (valid: bool)
+        ensures
+            valid == self.attests(message@, *signature),
+    {
         self.lattice.verify(message, &signature.lattice)
             && self.hashed.verify(message, &signature.hashed)
     }
@@ -196,6 +215,7 @@ impl DualKey {
     /// of both keys' DER, the lattice key's first, so that neither key
     /// alone is it.
     #[must_use]
+    #[verifier::external]
     pub fn principal(&self) -> Principal {
         Principal::self_authenticating(&[self.lattice.to_spki(), self.hashed.to_spki()].concat())
     }
@@ -205,6 +225,7 @@ impl DualKey {
     /// # Errors
     ///
     /// When `out` fails.
+    #[verifier::external]
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.lattice.encode(out)?;
         self.hashed.encode(out)
@@ -215,12 +236,24 @@ impl DualKey {
     /// # Errors
     ///
     /// When it does not decode, or its keys are of other algorithms.
+    #[verifier::external]
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let lattice = VerifyingKey::decode(reader)?;
         let hashed = VerifyingKey::decode(reader)?;
         Self::new(lattice, hashed).ok_or(DecodeError::Invalid)
     }
 }
+
+/// Both signatures of a [`DualSecret`]. Its text form is theirs, joined
+/// by a comma.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verifier::external_derive]
+pub struct DualSignature {
+    lattice: Signature,
+    hashed: Signature,
+}
+
+} // verus!
 
 impl fmt::Display for DualKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -239,14 +272,6 @@ impl FromStr for DualKey {
         let algorithm = lattice.algorithm();
         Self::new(lattice, hashed).ok_or(InvalidKey::Key(algorithm))
     }
-}
-
-/// Both signatures of a [`DualSecret`]. Its text form is theirs, joined
-/// by a comma.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DualSignature {
-    lattice: Signature,
-    hashed: Signature,
 }
 
 impl DualSignature {

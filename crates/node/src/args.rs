@@ -1,12 +1,29 @@
 //! The command line.
 //!
 //! ```text
-//! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>] [--http-gql <namespace>]...] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--found | --restore <backup>]
+//! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
+//! oleaph pass <dir> <database> [--for <time>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
+//! oleaph seal <file>
+//! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
+//! oleaph recover <archive> --recovery <file>... --to <file> [--archive-keys <file>]
+//! oleaph reseal <archive> --archive-seal <file> [--archive-keys <file>]
+//! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
+//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
-//! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] --discord-token <file> [--discord <gateway>,<api>] [--redis <addr>] -- <program> [<argument>]...
+//! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
+//! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
+//! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --archive <archive> --as <name> [--archive-keys <file>] [--archive-seal <file>]
+//! oleaph kept <places> --seal <file> [--at <moment>]
+//! oleaph bring <copy> from <places> --seal <file> [--at <moment>] to <bucket> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
+//! oleaph bring <copy> from <places> --seal <file> [--at <moment>] --archive <archive> [--archive-keys <file>] [--archive-seal <file>]
+//! oleaph carry <places> from <place> to <place>
+//! oleaph check <places> [at <place>]... [--mend]
+//! oleaph prune <places> --seal <file> [at <place>]... [--days <n>]
+//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -20,12 +37,24 @@
 //! `<key> #<passage> <text>`, as each shard's leader finds them in the
 //! index its node keeps.
 //!
-//! `oleaph apps` changes what a BFT namespace installs, `--namespace` or
-//! else `default`, as one of the controllers its
-//! [charter](crate::charter) names: it signs with its caller key. The
-//! change is a line of the [console](crate::console)'s without the
-//! namespace, such as `install <app> <file>`, `uninstall <app>` or
-//! `writers apps`. A CFT namespace's are told at the console instead.
+//! `oleaph apps` changes what a namespace installs, `--namespace` or else
+//! `default`, as one of its controllers. The change is a line of the
+//! [console](crate::console)'s without the namespace, such as
+//! `install <app> <file>`, `uninstall <app>` or `writers apps`. A BFT
+//! namespace's controllers are those its [charter](oleaph_charter) names:
+//! one signs with its caller key. A CFT namespace's are the clients its
+//! operator names with the console's `controllers`, by the keys they join
+//! with; they change its apps, their grants and who writes it, and the
+//! console the rest.
+//!
+//! `oleaph namespace` opens a namespace that shares its shard with others,
+//! or erases one with all it holds, as whoever owns it: it signs with its
+//! caller key, and only the same key reads and writes the namespace. It
+//! takes the charters of the directory that lists such namespaces and of
+//! the shards they are on, as does whoever uses one after. `open-for` opens
+//! it for someone else, by the principal that `oleaph key <dir> --caller`
+//! prints there: where the directory's charter has `opener` lines, only those
+//! it names open any.
 //!
 //! `oleaph redis` joins the cluster as a client does, and serves the keys
 //! of `--namespace`, or else of `default`, to Redis clients at
@@ -33,26 +62,72 @@
 //! writes to Byzantine fault tolerant shards as its own client, signing
 //! with its caller key, so it is run by whoever owns the writes.
 //!
-//! `oleaph worker` runs a resident program, an unmodified Discord bot in
-//! Node.js or Python, whose state a CFT namespace keeps under the name
-//! `<worker>`: see [`oleaph_lenticel`]. Run it beside every node that may
-//! run the program. One of them starts it; when that one dies, another
+//! `oleaph keep` has a bucket copied to the places it names, outside the
+//! cluster, or `nowhere`, and says where it is copied and what the copies
+//! hold. `oleaph keeper` makes the copies, every hour unless told: it knows
+//! the places by the file `<places>`, a place on each line,
+//! `<name> <directory>` or `<name> <url> <access key file>`, the URL being
+//! that of a bucket of an S3 server and what its keys start with there. It
+//! joins as a client does, so whoever owns the buckets runs it: only they
+//! need the access keys and the file that `--seal` names, whose first key
+//! seals what is copied (`oleaph seal` makes one). The access key needs no
+//! leave to delete. `oleaph kept` lists the copies at the places, and
+//! `oleaph bring` puts the objects of one, as of `--at` or as last copied,
+//! into a bucket: neither needs the cluster they came from. See
+//! [`oleaph_keeper`].
+//!
+//! With `--archive` they do the same for an archive that nodes send to with
+//! that option, whose moments go back a week: a copy has what of it gives its
+//! last moment back, with all that the cluster holds then, and stays until it
+//! is pruned. The keeper copies it every day unless told, and needs to reach
+//! the archive alone, not the cluster. `--as` tells it from other clusters', or
+//! other members' where each sends to its own. `oleaph bring` puts the files of
+//! a copy in an archive of its own, `--archive`, and says which moment `oleaph
+//! run --restore`, or `oleaph rewind` for a BFT shard, gives back from there.
+//!
+//! The keeper reads a little of each copy back with every round, and puts
+//! again what the place lost: all of a small one is read in a month. `oleaph
+//! check` reads all that lies at the places, or at those it names, and with
+//! `--mend` puts what is damaged there again, as another of them has it. What
+//! is gone altogether it does not miss: `oleaph carry` puts at a place what
+//! another has and it has not, with every moment the copies go back to. So
+//! does a bucket move to another provider: `carry`, then `oleaph keep` with
+//! the new place, then a round of the keeper, then `carry` once more for what
+//! the old place got meanwhile, if its moments matter. Neither opens what it
+//! reads, so neither needs `--seal`.
+//!
+//! `oleaph prune` removes from the places what is needed for no moment of the
+//! last 90 days, or as many as `--days` says; what the bucket held last stays,
+//! however long ago. It takes an access key that may delete, so its `<places>`
+//! is another file than the keeper's, best kept elsewhere. Where there is
+//! something to remove it first waits for four hours, during which and until
+//! it ends the keeper leaves that copy alone, one place after the other.
+//!
+//! `oleaph daemon` runs a resident program, an unmodified Discord bot,
+//! Slack app, Telegram or Twitch bot in Node.js, Bun or Python, whose state a CFT namespace keeps under
+//! the name `<daemon>`: see [`oleaph_lenticel`]. Run it beside every node
+//! that may run the program. One of them starts it; when that one dies, another
 //! goes on within seconds, and each message is still handled. The bot's
-//! token is in the file `--discord-token` names; the program itself never
-//! sees it. `--discord` names another Discord, such as a simulated one.
+//! token is in the file `--discord-token` or `--telegram-token` names, or those
+//! of a Slack app that uses Socket Mode in the file `--slack-tokens` names: the
+//! app's, which starts with `xapp-`, then the bot's. For Twitch the file
+//! `--twitch-credentials` has the app's id, its secret and a refresh token of
+//! the bot's user. The program itself never sees them. `--discord`, `--slack`,
+//! `--telegram` and `--twitch` name another of these services, such as a
+//! simulated one.
 //! `--redis` keeps the program's data in the cluster too: the program finds
 //! a Redis server at `<addr>`, port 0 standing for any free one, and its URL
 //! in `REDIS_URL`. What it writes as it handles an event is stored once,
 //! however often it starts over.
 //!
-//! `--charter` names the [charter](crate::charter) of a BFT namespace, or
+//! `--charter` names the [charter](oleaph_charter) of a BFT namespace, or
 //! of the global registry. A client believes a BFT namespace's committee
 //! only as its charter names it and as each committee since handed on, or
 //! as the registry's committee proves it: what a `--peer` says of one is
 //! only that it exists. With the registry's charter, a client also finds
 //! namespaces by their names there: a BFT namespace at its shard's
 //! committee, a CFT one at its operator's region meta. With a charter it
-//! needs no `--peer`. See [`crate::charter::anchors::Anchors`].
+//! needs no `--peer`. See [`oleaph_join::Anchors`].
 //!
 //! A node splits a shard it leads once the shard's state takes more than
 //! `--split-above` bytes, [`Ceiling::DEFAULT`] unless given, or, for a
@@ -63,18 +138,28 @@
 //! its requests would fall on both sides, once another node could take
 //! half of it.
 //!
-//! `oleaph key` prints the node's transport key, or with `--consensus`
-//! the key it signs BFT votes with, or with `--caller` the principal it
-//! signs BFT ingress as, for a charter's `writer` lines, or with
+//! `oleaph key` prints the node's transport key, or with `--enrolment`
+//! the key the registry of BFT shards records it under, or with `--vote
+//! <shard>` the one it votes with as a member of a new shard's first
+//! committee, for its charter, or with `--vote standby` the one it votes
+//! with where it is seated next (see [`crate::charter::votes`]), or with
+//! `--caller` the principal it signs BFT ingress as, for a charter's `writer` lines, or with
 //! `--caller-key` the key behind that principal, which names the node's
-//! operator in the global registry (see [`crate::registration`]).
+//! operator in the global registry (see [`crate::charter::registration`]).
 //!
 //! `--bft` runs the node's replica of the BFT shard a
-//! [charter](crate::charter) names. A node that serves clients from
+//! [charter](oleaph_charter) names. A node that serves clients from
 //! inside starts from the same charters; `--charter` gives it those of
 //! BFT namespaces it keeps no replica of.
 //!
-//! `--metrics` serves the node's metrics over HTTP, at `/metrics`.
+//! `--client` names a client the node serves by its key: one that reads all
+//! the node holds. With `--guests`, it also takes so many connections of
+//! those whose keys it does not know, and each reads and writes what the
+//! rules of a BFT shard let whoever it shows it speaks for: on a shard that
+//! many namespaces share, its own. No other shard shows a guest anything.
+//!
+//! `--metrics` serves the node's metrics over HTTP, at `/metrics`: also how far
+//! the copies of the buckets are whose shards it leads.
 //!
 //! `--redis` serves the default namespace to Redis clients from inside
 //! the node, as `oleaph redis` does from outside: what the node leads it
@@ -91,23 +176,68 @@
 //! names its caller checks out only when every key of the caller's chain
 //! stands against a quantum computer, unless `--http-callers classical`
 //! lets classical keys sign too, as the P-256 keys of most passkeys do.
+//! With it, `--http-ic-root-key` trusts the Internet Computer whose root
+//! key it names (`mainnet`, or a local network's DER in hex), so that
+//! users who sign in with Internet Identity call apps. The members of a
+//! BFT namespace check callers by its charter instead, which has the same
+//! two lines ([`oleaph_charter`]).
 //! `--http-apps <origin>` serves each app's handler at an origin of its
 //! own, `<app>.<namespace>.<base>` below the origin
 //! `<scheme>://<base>[:<port>]` ([`oleaph_http::Hosting`]), as
 //! `http://localhost:8080` does with no DNS, and sends a browser that asks
-//! for one at `/<namespace>/<app>/` there. `--http-gql <namespace>`, once
+//! for one at `/<namespace>/<app>/` there. `--http-domains <addr>` serves
+//! apps at domains of their owners' own too, which the name server at
+//! `<addr>`, such as the machine's own `127.0.0.53:53`, tells the apps of:
+//! the domain names its app and the app its domain ([`oleaph_http::LISTED`]).
+//! Whoever answers in that server's place could have a domain show another
+//! app, so it is best one on the same machine. `--http-gql <namespace>`, once
 //! for each, answers queries over a namespace's graph at
-//! `/<namespace>/_gql` too, whoever asks: a query can read all of it.
+//! `/<namespace>/_gql` and `/<namespace>/_sql` too, whoever asks: a
+//! query can read what `GRANT` let its signer see, or all of it where nobody
+//! ever granted anything, and change nothing. `--http-search <namespace>`,
+//! once for each, answers searches of a namespace's passages at
+//! `/<namespace>/_search` and questions at `/<namespace>/_ask`, whoever asks:
+//! they can show any passage it holds, whatever was granted.
+//!
+//! `--postgres` answers the clients of `PostgreSQL`, from inside the node,
+//! in SQL over the graphs of namespaces, each a database by its name: see
+//! [`oleaph_postgres`]. A client shows who it is with a pass, which it gives
+//! as its password and `oleaph pass` signs with the caller key of `<dir>`, for
+//! an hour unless `--for` says otherwise, up to `7d`. It connects as the user
+//! that is the key's principal, or as `public` and shows nothing. Those whom
+//! a `--postgres-writer` names read and change every namespace. Others read
+//! the namespaces that a `--postgres-open` names, of each what `GRANT` let
+//! them see, or all of it where nobody ever granted anything, and change
+//! nothing. With `--postgres-anyone` instead, whoever connects, by any name,
+//! reads and changes everything, for a network that only those reach who
+//! may. Passes are taken over TLS, for which `--postgres-cert` names the file
+//! of a certificate and those that vouch for it, and `--postgres-key` that of
+//! its key, both in PEM, or from the same machine. The files are looked at
+//! every ten seconds, so a renewed certificate needs no restart.
 //!
 //! `--s3` answers S3 requests for the buckets of namespaces, from inside
 //! the node: see [`oleaph_objects::s3`]. `--s3-keys` names the file of the
 //! access keys it takes, a key on each line, `<id> <namespace> <secret>`
 //! ([`oleaph_objects::s3::Keyring`]), read when the node starts.
 //!
+//! `--room` offers that many GiB of the node's disk for pieces of large
+//! objects, whichever shards they are of ([`oleaph_meta::keepers`]). With
+//! three nodes that do, or more, each piece of an object lies on another
+//! one; with fewer, the replicas of its shard keep it whole. `--place` says
+//! where the node stands, so that no more pieces lie in one region, or data
+//! center, than may be lost.
+//!
 //! `--embedder` embeds the passages of searchable namespaces, and the
 //! queries that search them, with the model at `<path>`, once its bytes
 //! hash to `<sha256>`, as `sha256sum` prints it. Unless given, search
 //! matches words alone.
+//!
+//! `--reranker` reads the best of what a search that asks to be reranked
+//! ([`oleaph_client::Quality::Reranked`]) finds in this node's indexes, with
+//! the cross-encoder at `<path>` (such as hs-rerank-1), once its bytes hash
+//! to `<sha256>`: on the node's CPU, all of it, for a fraction of a second.
+//! Every node that leads a searchable shard needs it. Unless given, the node
+//! fails such searches.
 //!
 //! `--judge` runs a judge beside the node, for searches that ask to be
 //! judged ([`oleaph_client::Quality::Judged`]): llama.cpp's
@@ -125,6 +255,43 @@
 //! `--restore` founds a new cluster from a backup the console's `backup`
 //! wrote: the node holds every shard of it, as their only voter, and
 //! other nodes join it as learners.
+//!
+//! `--archive` has the node send what the CFT shards it leads apply, and
+//! images of them, to `<archive>`, which every node of the cluster names
+//! and reaches ([`oleaph_raft::Archive`]): a directory, or a bucket of an
+//! S3 server, `https://<host>/<bucket>[/<prefix>]`, that is there. The file
+//! `--archive-keys` names holds the access key to a bucket: `<id> <secret>
+//! [<region>]` ([`oleaph_objects::s3::Credentials`]). `--restore` with `--at` founds a new
+//! cluster from such an archive, every shard as it was at `<moment>`, such
+//! as `2026-12-23T15:00:00+09:00`; it archives, if at all, to another one.
+//! `oleaph archive` shows which moments an archive gives back: at least
+//! those of the last seven days, or as many as `--archive-days` says, which
+//! is no more than any charter's `archive` line lets the node keep.
+//!
+//! `--archive-seal` names a file of keys that every file of the archive is
+//! sealed with before it is sent ([`oleaph_seal`]): whoever keeps the
+//! archive can then neither read it nor change it unseen, and whoever loses
+//! the keys has lost it. An archive is sealed from its first file on, or
+//! not at all. `oleaph seal` makes such a file, or adds a new key to it.
+//! The first key seals and each opens, so a new one takes over once every
+//! node has it and it is moved to the front; `oleaph reseal` then seals
+//! with it what the others had sealed.
+//!
+//! `oleaph recovery` makes a key to keep offline, whole or, with `--split
+//! 2/3`, in three files of which any two will do. It adds that key's closing
+//! half to the file of `--archive-seal`, whose nodes then leave copies of
+//! the sealing keys in the archive that the recovery key alone opens:
+//! `oleaph recover` writes them to a new such file. The recovery key stays
+//! the same as the sealing keys change.
+//!
+//! A member of a BFT shard's committee archives what the committee decided
+//! too, for itself: no other member need archive, or be believed.
+//! `oleaph rewind` checks such an archive against the shard's `--charter`,
+//! writes the shard's state at the moment into the directory `--to` names,
+//! and prints the `restored` line that has a new charter start from it
+//! ([`charter`](crate::charter)). When the namespace lay in several shards by
+//! then, the state is that of them all; those whose committees no one member
+//! was in all of take the archives of several.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -132,82 +299,162 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
+use oleaph_bft::Credits;
+use oleaph_crypto::{KeyPurpose, Principal, VerifyingKey, from_hex};
+use oleaph_http::Door;
 use oleaph_infer::ModelFile;
+use oleaph_join::{Entry, peer};
 use oleaph_judge::Launch;
-use oleaph_lenticel::WorkerName;
+use oleaph_lenticel::DaemonName;
 use oleaph_meta::NamespaceName;
+use oleaph_meta::keepers::Keeper;
 use oleaph_raft::Rate;
 use oleaph_raft::{NodeId, Peer, Waiting};
-use oleaph_shard::{Ceiling, Reading};
+use oleaph_shard::{Ceiling, Reading, ShardId};
 use oleaph_storage::{End, Keeping, Medium, Span};
 
+use crate::args::archival::recovery::{Making, Recovering};
+use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Installation;
+use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
+use crate::args::moment::Moment;
+use crate::args::platform::Platform;
+use crate::args::seating::Seating;
+use crate::args::tending::{Carrying, Checking, Pruning};
 
+pub mod archival;
 mod http;
 pub mod installation;
+pub mod keeping;
+pub mod moment;
+mod offer;
+mod passing;
+pub mod platform;
+mod postgres;
+pub mod seating;
+pub mod tending;
 
 pub use http::Http;
+use offer::Offer;
+pub use passing::Passing;
+pub(crate) use postgres::Held;
+pub use postgres::{Certificate, Postgres};
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Invocation {
     /// Create the node secret in a directory, if there is none, and print
-    /// the public key of one purpose: the transport's or consensus's.
+    /// the public key of one purpose: the transport's, the caller's or the
+    /// one it is enrolled under.
     Key(PathBuf, KeyPurpose),
+    /// Print the public key the node of a directory votes with in a seat
+    /// it is to take, drawn if there is none yet.
+    Vote(PathBuf, Seating),
     /// Create the node secret in a directory, if there is none, and print
     /// the principal the node signs BFT ingress as.
     Caller(PathBuf),
+    /// Sign a pass that lets a client of `PostgreSQL` in as the principal of
+    /// a directory, whose secret is created if there is none.
+    Pass(Passing),
     /// Create an operator's secret in a file, if there is none, and print
     /// the pair of keys it signs registrations with.
     Operator(PathBuf),
     /// Sign a registration's statement, in hex as a node's console prints
     /// it, with the operator's secret in a file.
     OperatorSign(PathBuf, Vec<u8>),
+    /// Show the moments the archive at a place gives back.
+    Archive(Place),
+    /// Add a new key to the file of those that seal an archive.
+    Seal(PathBuf),
+    /// Make a recovery key for the keys that seal an archive.
+    Recovery(Making),
+    /// Bring back the keys that seal an archive.
+    Recover(Recovering),
+    /// Seal the archive at a place with the first of its keys alone.
+    Reseal(Place),
+    /// Write a BFT shard's state at a moment, from what a member archived,
+    /// for a new charter to start from.
+    Rewind(Rewinding),
     /// Run a replica.
     Run(Box<Settings>),
     /// Run operations on a cluster as a client.
     Client(Session),
-    /// Change what a BFT namespace installs, as one of its controllers.
+    /// Change what a namespace installs, as one of its controllers.
     Apps(Installing),
+    /// Open or erase a namespace that shares its shard with others.
+    Namespace(Lodger),
     /// Serve a namespace of a cluster to Redis clients.
     Redis(Gateway),
     /// Serve a namespace of a cluster to an AI as an MCP server, over
     /// standard input and output.
     Mcp(Joining),
+    /// Say where a bucket is copied to.
+    Keep(Assigning),
+    /// Copy the buckets of a namespace to where they are to be copied.
+    Keeper(Rounds),
+    /// Show the copies at some places.
+    Kept(Showing),
+    /// Bring a bucket back from its copies.
+    Bring(Bringing),
+    /// Have a place hold the copies that another holds.
+    Carry(Carrying),
+    /// Read the copies at some places back, all of them.
+    Check(Checking),
+    /// Remove what is too old from the copies at some places.
+    Prune(Pruning),
     /// Run a resident program whose state a namespace of a cluster keeps.
-    Worker(Working),
+    Daemon(Resident),
+}
+
+/// How a BFT shard is taken back to a moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rewinding {
+    from: Vec<Place>,
+    charter: PathBuf,
+    at: Moment,
+    to: PathBuf,
+}
+
+impl Rewinding {
+    /// The archives: one at least.
+    #[must_use]
+    pub fn from(&self) -> &[Place] {
+        &self.from
+    }
+
+    /// The charter of the shard.
+    #[must_use]
+    pub fn charter(&self) -> &Path {
+        &self.charter
+    }
+
+    /// The moment.
+    #[must_use]
+    pub const fn at(&self) -> Moment {
+        self.at
+    }
+
+    /// The directory the state goes to.
+    #[must_use]
+    pub fn to(&self) -> &Path {
+        &self.to
+    }
 }
 
 /// How a client joins a cluster: who it is, where it first asks, and the
 /// namespace it works in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Joining {
-    dir: PathBuf,
-    peers: Vec<(NodeId, Peer)>,
-    charters: Vec<PathBuf>,
+    entry: Entry,
     namespace: NamespaceName,
 }
 
 impl Joining {
-    /// Where the client keeps its secret.
+    /// Who the client is, whom it first asks and whom it believes.
     #[must_use]
-    pub const fn dir(&self) -> &PathBuf {
-        &self.dir
-    }
-
-    /// The nodes it asks first where the shards are.
-    #[must_use]
-    pub fn peers(&self) -> &[(NodeId, Peer)] {
-        &self.peers
-    }
-
-    /// The charters it starts from: of BFT namespaces, or of the global
-    /// registry it finds namespaces in by name.
-    #[must_use]
-    pub fn charters(&self) -> &[PathBuf] {
-        &self.charters
+    pub const fn entry(&self) -> &Entry {
+        &self.entry
     }
 
     /// The namespace it works in, unless told another.
@@ -227,7 +474,7 @@ struct Joins {
     namespace: Option<NamespaceName>,
 }
 
-/// Whether an argument was one of [`Joins`]'s options.
+/// Whether an argument was one of the options that were asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Taken {
     Taken,
@@ -235,6 +482,17 @@ enum Taken {
 }
 
 impl Joins {
+    /// Has it name the namespace that `verb` is given: one at a time, which
+    /// only this names.
+    fn name(&mut self, verb: &'static str, given: Option<String>) -> Result<(), UsageError> {
+        let name = given.ok_or(UsageError::Missing(verb))?;
+        let named = self.namespace.replace(namespace(verb, &name)?);
+        if named.is_some() {
+            return Err(UsageError::Option(format!("{verb} {name}")));
+        }
+        Ok(())
+    }
+
     /// Takes `arg`, with its value from `args`, if it is one of the
     /// options.
     fn take(
@@ -255,6 +513,19 @@ impl Joins {
         Ok(Taken::Taken)
     }
 
+    /// An option that was given, if any was.
+    fn named(&self) -> Option<&'static str> {
+        [
+            self.dir.as_ref().map(|_| "--dir"),
+            self.peers.first().map(|_| "--peer"),
+            self.charters.first().map(|_| "--charter"),
+            self.namespace.as_ref().map(|_| "--namespace"),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+    }
+
     /// The joining the options describe: a directory, and a peer or a
     /// charter.
     fn joining(self) -> Result<Joining, UsageError> {
@@ -262,9 +533,11 @@ impl Joins {
             return Err(UsageError::Missing("--peer"));
         }
         Ok(Joining {
-            dir: self.dir.ok_or(UsageError::Missing("--dir"))?,
-            peers: self.peers,
-            charters: self.charters,
+            entry: Entry::new(
+                self.dir.ok_or(UsageError::Missing("--dir"))?,
+                self.peers,
+                self.charters,
+            ),
             namespace: self.namespace.unwrap_or_else(NamespaceName::default_name),
         })
     }
@@ -310,6 +583,47 @@ impl Installing {
     }
 }
 
+/// Who opens, moves, pays for or erases a namespace that shares its shard with
+/// others: how it joins the cluster, to work in that namespace, and which of
+/// these.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lodger {
+    joining: Joining,
+    lodges: Lodges,
+}
+
+impl Lodger {
+    /// How it joins its cluster, and the namespace it is about.
+    #[must_use]
+    pub const fn joining(&self) -> &Joining {
+        &self.joining
+    }
+
+    /// What it does with the namespace.
+    #[must_use]
+    pub const fn lodges(&self) -> Lodges {
+        self.lodges
+    }
+}
+
+/// What becomes of a namespace that shares its shard with others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Lodges {
+    /// It is opened.
+    Open,
+    /// It is opened for this principal, whose it then is.
+    OpenFor(Principal),
+    /// It is moved to this shard, which others share too.
+    Move(ShardId),
+    /// Its shard is told that so much was paid for it in all.
+    Pay(Credits),
+    /// What is left of that is shown.
+    Balance,
+    /// It is erased, with all it holds.
+    Erase,
+}
+
 /// A gateway that serves one namespace of a cluster to Redis clients:
 /// how it joins the cluster, and where it listens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,20 +651,19 @@ impl Gateway {
     }
 }
 
-/// A resident program, a Discord bot, and how it joins the cluster that
-/// keeps its state.
+/// A resident program, a Discord or Telegram bot or Slack app, and how it joins the
+/// cluster that keeps its state.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Working {
+pub struct Resident {
     joining: Joining,
-    worker: WorkerName,
-    token: PathBuf,
-    discord: Option<Discord>,
+    daemon: DaemonName,
+    platform: Platform,
     redis: Option<SocketAddr>,
     program: String,
     args: Vec<String>,
 }
 
-impl Working {
+impl Resident {
     /// How it joins its cluster, and the namespace that keeps its state.
     #[must_use]
     pub const fn joining(&self) -> &Joining {
@@ -359,20 +672,14 @@ impl Working {
 
     /// The name its state is under.
     #[must_use]
-    pub const fn worker(&self) -> &WorkerName {
-        &self.worker
+    pub const fn daemon(&self) -> &DaemonName {
+        &self.daemon
     }
 
-    /// The file of the bot's token.
+    /// The service whose events the program handles.
     #[must_use]
-    pub fn token(&self) -> &Path {
-        &self.token
-    }
-
-    /// The Discord it talks to, unless the real one.
-    #[must_use]
-    pub const fn discord(&self) -> Option<&Discord> {
-        self.discord.as_ref()
+    pub const fn platform(&self) -> &Platform {
+        &self.platform
     }
 
     /// Where the program finds a Redis server that keeps its data in the
@@ -386,36 +693,6 @@ impl Working {
     #[must_use]
     pub fn program(&self) -> (&str, &[String]) {
         (&self.program, &self.args)
-    }
-}
-
-/// Where a Discord listens.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Discord {
-    gateway: String,
-    api: String,
-}
-
-impl Discord {
-    /// Reads `<gateway>,<api>`.
-    fn read(text: &str) -> Option<Self> {
-        let (gateway, api) = text.split_once(',')?;
-        Some(Self {
-            gateway: gateway.to_owned(),
-            api: api.to_owned(),
-        })
-    }
-
-    /// The URL of its Gateway.
-    #[must_use]
-    pub fn gateway(&self) -> &str {
-        &self.gateway
-    }
-
-    /// The URL of its HTTP API.
-    #[must_use]
-    pub fn api(&self) -> &str {
-        &self.api
     }
 }
 
@@ -440,17 +717,21 @@ pub struct Settings {
     dir: PathBuf,
     listen: SocketAddr,
     peers: Vec<(NodeId, Peer)>,
-    clients: Vec<VerifyingKey>,
+    callers: Callers,
     charters: Vec<PathBuf>,
     trusted: Vec<PathBuf>,
     ceilings: Ceilings,
     metrics: Option<SocketAddr>,
     redis: Option<Redis>,
     http: Option<Http>,
+    postgres: Option<Postgres>,
     s3: Option<S3>,
+    keeper: Option<Keeper>,
     embedder: Option<ModelFile>,
+    reranker: Option<ModelFile>,
     judge: Option<Launch>,
     waiting: Waiting,
+    archive: Option<Archival>,
     start: Start,
 }
 
@@ -484,6 +765,37 @@ impl S3 {
             (Some(_), None) => Err(UsageError::Without("--s3", "--s3-keys")),
             (None, Some(_)) => Err(UsageError::Without("--s3-keys", "--s3")),
         }
+    }
+}
+
+/// Whom a node serves besides other nodes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Callers {
+    /// Those it knows, by their keys.
+    clients: Vec<VerifyingKey>,
+    /// How many connections it takes of those it does not, if any.
+    guests: Option<NonZeroU32>,
+}
+
+impl Callers {
+    /// Notes the `value` of `option`, `--client` or `--guests`.
+    fn note(
+        &mut self,
+        option: &str,
+        value: impl FnOnce(&'static str) -> Result<String, UsageError>,
+    ) -> Result<(), UsageError> {
+        match option {
+            "--client" => {
+                self.clients
+                    .push(read("--client", &value("--client")?, key)?);
+            }
+            "--guests" => {
+                let most = read("--guests", &value("--guests")?, |text| text.parse().ok())?;
+                self.guests = Some(most);
+            }
+            other => return Err(UsageError::Option(other.to_owned())),
+        }
+        Ok(())
     }
 }
 
@@ -544,6 +856,9 @@ pub enum Start {
     /// Found the cluster from the backup in this directory, with this node
     /// as the only voter.
     Restore(PathBuf),
+    /// Found the cluster from the archive in this directory, as it was at
+    /// this moment, with this node as the only voter.
+    Rewind(Place, Moment),
 }
 
 impl Settings {
@@ -557,6 +872,12 @@ impl Settings {
     #[must_use]
     pub const fn dir(&self) -> &PathBuf {
         &self.dir
+    }
+
+    /// Where the cluster's archive is, if it keeps one.
+    #[must_use]
+    pub const fn archive(&self) -> Option<&Archival> {
+        self.archive.as_ref()
     }
 
     /// Where it listens.
@@ -574,7 +895,14 @@ impl Settings {
     /// The keys of the clients it serves.
     #[must_use]
     pub fn clients(&self) -> &[VerifyingKey] {
-        &self.clients
+        &self.callers.clients
+    }
+
+    /// How many connections it takes of guests, whose keys it does not know,
+    /// if it takes any.
+    #[must_use]
+    pub const fn guests(&self) -> Option<NonZeroU32> {
+        self.callers.guests
     }
 
     /// The charters of the BFT namespaces, or of the global registry, its
@@ -614,6 +942,12 @@ impl Settings {
         self.http.as_ref()
     }
 
+    /// How it answers the clients of `PostgreSQL`, if it does.
+    #[must_use]
+    pub const fn postgres(&self) -> Option<&Postgres> {
+        self.postgres.as_ref()
+    }
+
     /// Where it answers S3 requests, and with which keys, if it does.
     #[must_use]
     pub const fn s3(&self) -> Option<&S3> {
@@ -624,6 +958,18 @@ impl Settings {
     #[must_use]
     pub const fn embedder(&self) -> Option<&ModelFile> {
         self.embedder.as_ref()
+    }
+
+    /// The model that reads what a reranked search finds, if any.
+    #[must_use]
+    pub const fn reranker(&self) -> Option<&ModelFile> {
+        self.reranker.as_ref()
+    }
+
+    /// What the node offers to keep of large objects, if anything.
+    #[must_use]
+    pub const fn keeper(&self) -> Option<&Keeper> {
+        self.keeper.as_ref()
     }
 
     /// How the node runs its judge, if it does.
@@ -651,7 +997,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `redis --dir <dir> --peer ... [--listen <addr>]` or `worker <worker> --dir <dir> --peer ... --discord-token <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -666,6 +1012,9 @@ pub enum UsageError {
     /// An option without the other it goes with.
     #[error("{0} goes only with {1}")]
     Without(&'static str, &'static str),
+    /// Two options of which only one goes.
+    #[error("{0} and {1} do not go together")]
+    Both(&'static str, &'static str),
     /// A value that does not parse.
     #[error("{option}: cannot read {value:?}")]
     Value {
@@ -688,7 +1037,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
             let dir = args.next().ok_or(UsageError::Missing("key"))?;
             let invocation = match args.next().as_deref() {
                 None => Invocation::Key(dir.into(), KeyPurpose::Transport),
-                Some("--consensus") => Invocation::Key(dir.into(), KeyPurpose::Consensus),
+                Some("--enrolment") => Invocation::Key(dir.into(), KeyPurpose::Enrolment),
+                Some("--vote") => {
+                    let seating = args.next().ok_or(UsageError::Missing("--vote"))?;
+                    Invocation::Vote(dir.into(), read("--vote", &seating, |s| s.parse().ok())?)
+                }
                 Some("--caller") => Invocation::Caller(dir.into()),
                 Some("--caller-key") => Invocation::Key(dir.into(), KeyPurpose::Caller),
                 Some(other) => return Err(UsageError::Option(other.to_owned())),
@@ -696,6 +1049,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
             args.next()
                 .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
         }
+        Some("pass") => Passing::parse(args).map(Invocation::Pass),
         Some("operator") => {
             let invocation = match (args.next().as_deref(), args.next(), args.next()) {
                 (Some("key"), Some(path), None) => Invocation::Operator(path.into()),
@@ -712,12 +1066,36 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
             args.next()
                 .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
         }
+        Some("archive") => alone("archive", args).map(Invocation::Archive),
+        Some("seal") => {
+            let path = args.next().ok_or(UsageError::Missing("seal"))?;
+            let invocation = Invocation::Seal(path.into());
+            args.next()
+                .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
+        }
+        Some("recovery") => Making::parse(args).map(Invocation::Recovery),
+        Some("recover") => Recovering::parse(args).map(Invocation::Recover),
+        Some("reseal") => match alone("reseal", args)? {
+            place @ Place::Sealed(..) => Ok(Invocation::Reseal(place)),
+            Place::Directory(_) | Place::Bucket(..) => {
+                Err(UsageError::Without("reseal", "--archive-seal"))
+            }
+        },
+        Some("rewind") => rewind(args).map(Invocation::Rewind),
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
+        Some("namespace") => lodger(args).map(Invocation::Namespace),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),
-        Some("worker") => worker(args).map(Invocation::Worker),
+        Some("keep") => Assigning::parse(args).map(Invocation::Keep),
+        Some("keeper") => Rounds::parse(args).map(Invocation::Keeper),
+        Some("kept") => Showing::parse(args).map(Invocation::Kept),
+        Some("bring") => Bringing::parse(args).map(Invocation::Bring),
+        Some("carry") => Carrying::parse(args).map(Invocation::Carry),
+        Some("check") => Checking::parse(args).map(Invocation::Check),
+        Some("prune") => Pruning::parse(args).map(Invocation::Prune),
+        Some("daemon") => daemon(args).map(Invocation::Daemon),
         Some(_) | None => Err(UsageError::Command),
     }
 }
@@ -727,38 +1105,36 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut dir = None;
     let mut listen = None;
     let mut peers = Vec::new();
-    let mut clients = Vec::new();
+    let mut callers = Callers::default();
     let mut charters = Vec::new();
     let mut trusted = Vec::new();
-    let (mut memory, mut pages) = (Ceiling::DEFAULT, Ceiling::PAGED);
-    let mut heat = Heat::DEFAULT;
+    let mut ceilings = Ceilings::DEFAULT;
     let mut metrics = None;
     let mut redis = None;
     let mut http = http::Asked::default();
+    let mut postgres = postgres::Asked::default();
     let (mut s3, mut s3_keys) = (None, None);
-    let mut embedder = None;
+    let mut offer = Offer::default();
+    let (mut embedder, mut reranker) = (None, None);
     let (mut judge, mut judge_server) = (None, None);
     let mut numbered = Numbered::default();
     let mut waiting = Waiting::Asleep;
+    let mut archive = Told::default();
+    let mut moment = None;
     let mut start = Start::Wait;
     while let Some(arg) = args.next() {
         let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
         match arg.as_str() {
-            "--id" => id = Some(read("--id", &value("--id")?, node_id)?),
+            "--id" => id = Some(read("--id", &value("--id")?, |text| text.parse().ok())?),
             "--dir" => dir = Some(PathBuf::from(value("--dir")?)),
             "--listen" => listen = Some(read("--listen", &value("--listen")?, addr)?),
             "--peer" => peers.push(read("--peer", &value("--peer")?, peer)?),
-            "--client" => clients.push(read("--client", &value("--client")?, key)?),
+            "--client" | "--guests" => callers.note(&arg, value)?,
             "--bft" => charters.push(PathBuf::from(value("--bft")?)),
             "--charter" => trusted.push(PathBuf::from(value("--charter")?)),
-            "--split-above" => {
-                memory = read("--split-above", &value("--split-above")?, bytes)?;
+            "--split-above" | "--split-above-in-pages" | "--split-busier" => {
+                ceilings.note(&arg, value)?;
             }
-            "--split-above-in-pages" => {
-                let option = "--split-above-in-pages";
-                pages = read(option, &value(option)?, bytes)?;
-            }
-            "--split-busier" => heat = read("--split-busier", &value("--split-busier")?, busier)?,
             "--metrics" => metrics = Some(read("--metrics", &value("--metrics")?, addr)?),
             "--redis" => {
                 let at = read("--redis", &value("--redis")?, addr)?;
@@ -774,42 +1150,133 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             }
             "--http" => http.at(&value("--http")?)?,
             "--http-callers" => http.callers(&value("--http-callers")?)?,
+            "--http-ic-root-key" => http.root_key(&value("--http-ic-root-key")?)?,
             "--http-apps" => http.apps(&value("--http-apps")?)?,
-            "--http-gql" => http.gql(&value("--http-gql")?)?,
+            "--http-domains" => http.domains(&value("--http-domains")?)?,
+            "--http-gql" => http.open(Door::Queries, &value("--http-gql")?)?,
+            "--http-search" => http.open(Door::Searches, &value("--http-search")?)?,
+            option if option.starts_with("--postgres") => postgres.note(option, value)?,
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
             "--s3-keys" => s3_keys = Some(PathBuf::from(value("--s3-keys")?)),
+            "--room" => offer.room(&value("--room")?)?,
+            "--place" => offer.stand(&value("--place")?)?,
             "--embedder" => embedder = Some(read("--embedder", &value("--embedder")?, model)?),
+            "--reranker" => reranker = Some(read("--reranker", &value("--reranker")?, model)?),
             "--judge" => judge = Some(read("--judge", &value("--judge")?, model)?),
             "--judge-server" => judge_server = Some(PathBuf::from(value("--judge-server")?)),
             "--awake" => waiting = read("--awake", &value("--awake")?, awake)?,
+            "--archive" => archive.at(value("--archive")?),
+            "--archive-keys" | "--archive-seal" => archive.opening().note(&arg, value)?,
+            "--archive-days" => {
+                let option = "--archive-days";
+                archive.keeping(read(option, &value(option)?, |text| text.parse().ok())?);
+            }
+            "--at" => moment = Some(read("--at", &value("--at")?, |text| text.parse().ok())?),
             "--found" => start = Start::Found,
             "--restore" => start = Start::Restore(PathBuf::from(value("--restore")?)),
             _ => return Err(UsageError::Option(arg)),
         }
     }
-    let redis = match redis {
-        Some(Redis::Alone(at, _)) => Some(Redis::Alone(at, numbered)),
-        other if numbered == Numbered::default() => other,
-        Some(Redis::Cluster(_)) | None => return Err(UsageError::Without("--redis-db", "--redis")),
-    };
+    let start = started(start, moment, archive.opening())?;
+    let id = id.ok_or(UsageError::Missing("--id"))?;
     Ok(Settings {
-        id: id.ok_or(UsageError::Missing("--id"))?,
+        id,
         dir: dir.ok_or(UsageError::Missing("--dir"))?,
         listen: listen.ok_or(UsageError::Missing("--listen"))?,
         peers,
-        clients,
+        callers,
         charters,
         trusted,
-        ceilings: Ceilings::new(memory, pages).heated(heat),
+        ceilings,
         metrics,
-        redis,
+        redis: databases(redis, numbered)?,
         http: http.settled()?,
+        postgres: postgres.settled()?,
         s3: S3::of(s3, s3_keys)?,
+        keeper: offer.of(id)?,
         embedder,
+        reranker,
         judge: judged(judge, judge_server)?,
         waiting,
+        archive: archive.archival(rewound(&start))?,
         start,
     })
+}
+
+/// `redis` with the databases of `numbered`, which only a server that
+/// stands alone takes.
+fn databases(redis: Option<Redis>, numbered: Numbered) -> Result<Option<Redis>, UsageError> {
+    match redis {
+        Some(Redis::Alone(at, _)) => Ok(Some(Redis::Alone(at, numbered))),
+        other if numbered == Numbered::default() => Ok(other),
+        Some(Redis::Cluster(_)) | None => Err(UsageError::Without("--redis-db", "--redis")),
+    }
+}
+
+/// The archive that `command` is about, and nothing else.
+fn alone(
+    command: &'static str,
+    mut args: impl Iterator<Item = String>,
+) -> Result<Place, UsageError> {
+    let place = args.next().ok_or(UsageError::Missing(command))?;
+    let mut opening = Opening::default();
+    while let Some(option) = args.next() {
+        opening.note(&option, |of| args.next().ok_or(UsageError::Missing(of)))?;
+    }
+    Place::of(command, place, &opening)
+}
+
+/// What `oleaph rewind` is to do.
+fn rewind(mut args: impl Iterator<Item = String>) -> Result<Rewinding, UsageError> {
+    let mut from = Vec::new();
+    let mut opening = Opening::default();
+    let (mut charter, mut at, mut to) = (None, None, None);
+    while let Some(option) = args.next() {
+        let mut value = |of| args.next().ok_or(UsageError::Missing(of));
+        match option.as_str() {
+            "--archive-keys" | "--archive-seal" => opening.note(&option, value)?,
+            "--charter" => charter = Some(value("--charter")?.into()),
+            "--at" => at = Some(read("--at", &value("--at")?, |text| text.parse().ok())?),
+            "--to" => to = Some(value("--to")?.into()),
+            _ if !option.starts_with("--") => from.push(option),
+            _ => return Err(UsageError::Option(option)),
+        }
+    }
+    if from.is_empty() {
+        return Err(UsageError::Missing("archive"));
+    }
+    let place = |name| Place::of("archive", name, &opening);
+    Ok(Rewinding {
+        from: from.into_iter().map(place).collect::<Result<_, _>>()?,
+        charter: charter.ok_or(UsageError::Missing("--charter"))?,
+        at: at.ok_or(UsageError::Missing("--at"))?,
+        to: to.ok_or(UsageError::Missing("--to"))?,
+    })
+}
+
+/// The archive a node starts from as `start` says, if any.
+const fn rewound(start: &Start) -> Option<&Place> {
+    match start {
+        Start::Rewind(from, _) => Some(from),
+        Start::Wait | Start::Found | Start::Restore(_) => None,
+    }
+}
+
+/// How a node comes into its cluster as `start` says, as of `moment`,
+/// which only a restored one takes, from an archive that the files of
+/// `opening` open.
+fn started(start: Start, moment: Option<Moment>, opening: &Opening) -> Result<Start, UsageError> {
+    match (start, moment) {
+        (Start::Restore(from), Some(moment)) => {
+            let from = from.to_string_lossy().into_owned();
+            Ok(Start::Rewind(
+                Place::of("--restore", from, opening)?,
+                moment,
+            ))
+        }
+        (_, Some(_)) => Err(UsageError::Without("--at", "--restore")),
+        (start, None) => Ok(start),
+    }
 }
 
 /// How the node launches the judge of `model` with `server`, the default
@@ -883,6 +1350,52 @@ fn apps(mut args: impl Iterator<Item = String>) -> Result<Installing, UsageError
     Err(UsageError::Missing("apps <change>"))
 }
 
+fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> {
+    let mut joins = Joins::default();
+    let mut told = None;
+    while let Some(arg) = args.next() {
+        if joins.take(&arg, &mut args)? == Taken::Taken {
+            continue;
+        }
+        told = Some(match arg.as_str() {
+            "open" => {
+                joins.name("open", args.next())?;
+                Lodges::Open
+            }
+            "open-for" => {
+                joins.name("open-for", args.next())?;
+                let owner = args.next().ok_or(UsageError::Missing("open-for <name>"))?;
+                Lodges::OpenFor(read("open-for", &owner, |owner| owner.parse().ok())?)
+            }
+            "move" => {
+                joins.name("move", args.next())?;
+                let to = args.next().ok_or(UsageError::Missing("move <name>"))?;
+                Lodges::Move(read("move", &to, |to| to.parse().ok().map(ShardId::new))?)
+            }
+            "pay" => {
+                joins.name("pay", args.next())?;
+                let paid = args.next().ok_or(UsageError::Missing("pay <name>"))?;
+                Lodges::Pay(read("pay", &paid, |paid| paid.parse().ok())?)
+            }
+            "balance" => {
+                joins.name("balance", args.next())?;
+                Lodges::Balance
+            }
+            "erase" => {
+                joins.name("erase", args.next())?;
+                Lodges::Erase
+            }
+            _ => return Err(UsageError::Option(arg)),
+        });
+    }
+    Ok(Lodger {
+        lodges: told.ok_or(UsageError::Missing(
+            "namespace (open | open-for | move | pay | balance | erase)",
+        ))?,
+        joining: joins.joining()?,
+    })
+}
+
 fn redis(mut args: impl Iterator<Item = String>) -> Result<Gateway, UsageError> {
     let mut joins = Joins::default();
     let mut listen = Gateway::DEFAULT_LISTEN;
@@ -914,21 +1427,20 @@ fn mcp(mut args: impl Iterator<Item = String>) -> Result<Joining, UsageError> {
     joins.joining()
 }
 
-fn worker(mut args: impl Iterator<Item = String>) -> Result<Working, UsageError> {
-    let name = args.next().ok_or(UsageError::Missing("worker"))?;
-    let worker = read("worker", &name, |name| name.parse().ok())?;
+fn daemon(mut args: impl Iterator<Item = String>) -> Result<Resident, UsageError> {
+    let name = args.next().ok_or(UsageError::Missing("daemon"))?;
+    let daemon = read("daemon", &name, |name| name.parse().ok())?;
     let mut joins = Joins::default();
-    let (mut token, mut discord, mut redis) = (None, None, None);
+    let mut given = platform::Given::default();
+    let mut redis = None;
     while let Some(arg) = args.next() {
-        if joins.take(&arg, &mut args)? == Taken::Taken {
+        if joins.take(&arg, &mut args)? == Taken::Taken
+            || given.take(&arg, &mut args)? == Taken::Taken
+        {
             continue;
         }
         let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
         match arg.as_str() {
-            "--discord-token" => token = Some(PathBuf::from(value("--discord-token")?)),
-            "--discord" => {
-                discord = Some(read("--discord", &value("--discord")?, Discord::read)?);
-            }
             "--redis" => {
                 let addr = value("--redis")?;
                 redis = Some(read("--redis", &addr, |addr| addr.parse().ok())?);
@@ -937,11 +1449,10 @@ fn worker(mut args: impl Iterator<Item = String>) -> Result<Working, UsageError>
             _ => return Err(UsageError::Option(arg)),
         }
     }
-    Ok(Working {
+    Ok(Resident {
         joining: joins.joining()?,
-        worker,
-        token: token.ok_or(UsageError::Missing("--discord-token"))?,
-        discord,
+        daemon,
+        platform: given.platform()?,
         redis,
         program: args.next().ok_or(UsageError::Missing("--"))?,
         args: args.collect(),
@@ -962,11 +1473,6 @@ fn read<T>(
         option,
         value: value.to_owned(),
     })
-}
-
-/// A node id: a positive integer.
-pub(crate) fn node_id(text: &str) -> Option<NodeId> {
-    text.parse().ok().map(NodeId::new)
 }
 
 pub(crate) fn addr(text: &str) -> Option<SocketAddr> {
@@ -995,13 +1501,6 @@ fn bytes(text: &str) -> Option<Ceiling> {
 fn model(text: &str) -> Option<ModelFile> {
     let (digest, path) = text.split_once('=')?;
     Some(ModelFile::new(path, digest.parse().ok()?))
-}
-
-/// `<id>=<addr>,<key>`.
-fn peer(text: &str) -> Option<(NodeId, Peer)> {
-    let (id, rest) = text.split_once('=')?;
-    let (addr_text, key_text) = rest.split_once(',')?;
-    Some((node_id(id)?, Peer::new(addr(addr_text)?, key(key_text)?)))
 }
 
 /// The span `start..end` or `start..` spells.
@@ -1096,6 +1595,29 @@ impl Ceilings {
         Self { heat, ..self }
     }
 
+    /// Notes the `value` of `option`, `--split-above`,
+    /// `--split-above-in-pages` or `--split-busier`.
+    fn note(
+        &mut self,
+        option: &str,
+        value: impl FnOnce(&'static str) -> Result<String, UsageError>,
+    ) -> Result<(), UsageError> {
+        match option {
+            "--split-above" => {
+                self.memory = read("--split-above", &value("--split-above")?, bytes)?;
+            }
+            "--split-above-in-pages" => {
+                let paged = "--split-above-in-pages";
+                self.pages = read(paged, &value(paged)?, bytes)?;
+            }
+            "--split-busier" => {
+                self.heat = read("--split-busier", &value("--split-busier")?, busier)?;
+            }
+            other => return Err(UsageError::Option(other.to_owned())),
+        }
+        Ok(())
+    }
+
     /// How busy a shard gets before it may split, once another node could
     /// take half of it.
     #[must_use]
@@ -1134,718 +1656,4 @@ impl Default for Ceilings {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
-
-    use crate::args::installation::Installation;
-    use oleaph_crypto::{KeyPurpose, NodeSecret};
-    use oleaph_meta::NamespaceName;
-    use oleaph_raft::{NodeId, Waiting};
-
-    use std::num::NonZeroU64;
-
-    use oleaph_raft::Rate;
-    use oleaph_shard::{Ceiling, Reading, ShardState};
-
-    use oleaph_storage::{Command, Keeping, Sure as _, Version, WriteBatch};
-    use oleaph_storage::{End, Span};
-
-    use super::{
-        Ceilings, Gateway, Heat, Invocation, Numbered, Op, Redis, S3, Start, UsageError, key,
-        parse, span,
-    };
-
-    fn ceiling(bytes: u64) -> Ceiling {
-        Ceiling::new(NonZeroU64::new(bytes).unwrap())
-    }
-
-    fn args(line: &str) -> Vec<String> {
-        line.split_whitespace().map(str::to_owned).collect()
-    }
-
-    #[test]
-    fn a_shard_is_busy_enough_to_split_by_writes_or_by_reads() {
-        let heat = Heat::new(NonZeroU64::new(32).unwrap(), NonZeroU64::new(1000).unwrap());
-        assert!(heat.reached(Rate::new(0, 32, 0)), "writes");
-        assert!(!heat.reached(Rate::new(999, 31, 0)), "not busy enough");
-        assert!(heat.reached(Rate::new(1000, 0, 0)), "reads");
-        assert_eq!(
-            Heat::default(),
-            Heat::new(
-                NonZeroU64::new(5000).unwrap(),
-                NonZeroU64::new(20_000).unwrap()
-            )
-        );
-    }
-
-    #[test]
-    fn spans_run_from_a_start_to_an_end_or_the_last_key() {
-        assert_eq!(
-            span("a..m"),
-            Span::new("a", End::Before(b"m".to_vec())),
-            "bounded"
-        );
-        assert_eq!(
-            span("..m"),
-            Span::new("", End::Before(b"m".to_vec())),
-            "from the first"
-        );
-        assert_eq!(span("a.."), Span::new("a", End::Unbounded), "to the last");
-        assert_eq!(span("m..a"), None, "empty");
-        assert_eq!(span("a"), None, "no dots");
-    }
-
-    #[test]
-    fn keys_read_back_as_they_print() {
-        let public = NodeSecret::from_seed([3; 32]).public_key(KeyPurpose::Transport);
-        assert_eq!(key(&public.to_string()), Some(public.clone()), "roundtrip");
-        let text = public.to_string();
-        let short: String = text.chars().take(62).collect();
-        assert_eq!(key(&short), None, "short");
-        assert_eq!(key(&format!("{text}0")), None, "long");
-        assert_eq!(key(&format!("{short}zz")), None, "not hex");
-        assert_eq!(
-            key(&format!("02{}", "0".repeat(62))),
-            None,
-            "not a curve point"
-        );
-    }
-
-    #[test]
-    fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
-        let Ok(Invocation::Run(settings)) = parse(args(
-            "run --id 4 --dir d --listen [::1]:1 --redis-cluster 127.0.0.1:7000",
-        )) else {
-            panic!("parses");
-        };
-        let redis = settings.redis().unwrap();
-        assert_eq!(redis, &Redis::Cluster("127.0.0.1:7000".parse().unwrap()));
-        assert_eq!(redis.addr().port(), 7000);
-        assert!(matches!(
-            parse(args("run --id 4 --dir d --listen [::1]:1 --redis-cluster")),
-            Err(UsageError::Missing("--redis-cluster"))
-        ));
-    }
-
-    #[test]
-    fn a_node_answers_s3_requests_with_the_keys_of_a_file() {
-        let Ok(Invocation::Run(settings)) = parse(args(
-            "run --id 4 --dir d --listen [::1]:1 --s3 127.0.0.1:9000 --s3-keys keys",
-        )) else {
-            panic!("parses");
-        };
-        let s3 = settings.s3();
-        assert_eq!(s3.map(S3::addr), Some("127.0.0.1:9000".parse().unwrap()));
-        assert_eq!(s3.map(S3::keys), Some(Path::new("keys")));
-        let Ok(Invocation::Run(without)) = parse(args("run --id 4 --dir d --listen [::1]:1"))
-        else {
-            panic!("parses");
-        };
-        assert_eq!(without.s3(), None, "none unless asked");
-        assert_eq!(
-            parse(args(
-                "run --id 4 --dir d --listen [::1]:1 --s3 127.0.0.1:9000"
-            )),
-            Err(UsageError::Without("--s3", "--s3-keys"))
-        );
-        assert_eq!(
-            parse(args("run --id 4 --dir d --listen [::1]:1 --s3-keys keys")),
-            Err(UsageError::Without("--s3-keys", "--s3"))
-        );
-    }
-
-    #[test]
-    fn a_node_embeds_with_the_model_its_digest_names() {
-        let digest = "cc27f9e8d85cdf83bc01aa443c348ab1d15278e8e0a2d1b2e765dc9f027844c5";
-        let Ok(Invocation::Run(settings)) = parse(args(&format!(
-            "run --id 4 --dir d --listen [::1]:1 --embedder {digest}=models/tiny.glevemb1"
-        ))) else {
-            panic!("parses");
-        };
-        let model = settings.embedder().unwrap();
-        assert_eq!(model.path(), Path::new("models/tiny.glevemb1"));
-        assert_eq!(model.digest().to_string(), digest);
-        let Ok(Invocation::Run(without)) = parse(args("run --id 4 --dir d --listen [::1]:1"))
-        else {
-            panic!("parses");
-        };
-        assert_eq!(without.embedder(), None, "none unless asked");
-        for wrong in ["models/tiny.glevemb1", "abc=models/tiny.glevemb1"] {
-            assert!(matches!(
-                parse(args(&format!(
-                    "run --id 4 --dir d --listen [::1]:1 --embedder {wrong}"
-                ))),
-                Err(UsageError::Value { .. })
-            ));
-        }
-    }
-
-    #[test]
-    fn a_node_judges_with_the_model_its_digest_names() {
-        let digest = "cc27f9e8d85cdf83bc01aa443c348ab1d15278e8e0a2d1b2e765dc9f027844c5";
-        let model = || oleaph_infer::ModelFile::new("models/clef.gguf", digest.parse().unwrap());
-        let run = "run --id 4 --dir d --listen [::1]:1";
-        let Ok(Invocation::Run(settings)) =
-            parse(args(&format!("{run} --judge {digest}=models/clef.gguf")))
-        else {
-            panic!("parses");
-        };
-        assert_eq!(
-            settings.judge(),
-            Some(&oleaph_judge::Launch::new("llama-server", model())),
-            "llama.cpp's server unless named"
-        );
-        let Ok(Invocation::Run(named)) = parse(args(&format!(
-            "{run} --judge-server /opt/llama/server --judge {digest}=models/clef.gguf"
-        ))) else {
-            panic!("parses");
-        };
-        assert_eq!(
-            named.judge(),
-            Some(&oleaph_judge::Launch::new("/opt/llama/server", model()))
-        );
-        let Ok(Invocation::Run(without)) = parse(args(run)) else {
-            panic!("parses");
-        };
-        assert_eq!(without.judge(), None, "none unless asked");
-        assert_eq!(
-            parse(args(&format!("{run} --judge-server llama-server"))),
-            Err(UsageError::Without("--judge-server", "--judge")),
-            "a server for no model"
-        );
-        assert!(matches!(
-            parse(args(&format!("{run} --judge models/clef.gguf"))),
-            Err(UsageError::Value { .. })
-        ));
-    }
-
-    #[test]
-    fn a_node_serves_namespaces_as_numbered_databases() {
-        let whole = "run --id 4 --dir d --listen [::1]:1 --redis-db 3=cache --redis 127.0.0.1:7000 --redis-db 1=games";
-        let Ok(Invocation::Run(settings)) = parse(args(whole)) else {
-            panic!("parses");
-        };
-        let Some(Redis::Alone(at, numbered)) = settings.redis() else {
-            panic!("alone");
-        };
-        assert_eq!(at.port(), 7000);
-        let numbered: Vec<_> = numbered
-            .iter()
-            .map(|(number, name)| (number.get(), name.as_str()))
-            .collect();
-        assert_eq!(numbered, [(1, "games"), (3, "cache")]);
-        let refused = [
-            ("--redis 127.0.0.1:1 --redis-db 0=cache", "0=cache"),
-            ("--redis 127.0.0.1:1 --redis-db cache", "cache"),
-            ("--redis 127.0.0.1:1 --redis-db 1=a --redis-db 1=b", "1=b"),
-        ];
-        for (options, value) in refused {
-            let line = format!("run --id 4 --dir d --listen [::1]:1 {options}");
-            assert!(
-                matches!(
-                    parse(args(&line)),
-                    Err(UsageError::Value { option: "--redis-db", value: given }) if given == value
-                ),
-                "{options}"
-            );
-        }
-        for options in [
-            "--redis-db 1=a",
-            "--redis-cluster 127.0.0.1:1 --redis-db 1=a",
-        ] {
-            let line = format!("run --id 4 --dir d --listen [::1]:1 {options}");
-            assert!(
-                matches!(
-                    parse(args(&line)),
-                    Err(UsageError::Without("--redis-db", "--redis"))
-                ),
-                "{options}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_run_line_parses() {
-        let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
-        let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
-        let line = format!(
-            "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --awake 100 --found"
-        );
-        let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
-            panic!("parses");
-        };
-        assert_eq!(settings.id(), NodeId::new(1), "id");
-        assert_eq!(settings.dir().to_str(), Some("n1"), "dir");
-        assert_eq!(settings.listen().port(), 7001, "listen");
-        assert_eq!(settings.start(), &Start::Found, "found");
-        let [(id, peer)] = settings.peers() else {
-            panic!("one peer");
-        };
-        assert_eq!(*id, NodeId::new(2), "peer id");
-        assert_eq!(peer.addr().port(), 7002, "peer addr");
-        assert_eq!(peer.key(), &peer_key, "peer key");
-        assert_eq!(settings.clients(), [client_key], "client");
-        assert_eq!(
-            settings.charters(),
-            [PathBuf::from("s40"), PathBuf::from("s41")],
-            "charters"
-        );
-        assert_eq!(settings.trusted(), [PathBuf::from("s50")], "trusted");
-        assert_eq!(
-            settings.ceilings(),
-            Ceilings::new(ceiling(4096), ceiling(8192)).heated(Heat::new(
-                NonZeroU64::new(10).unwrap(),
-                NonZeroU64::new(20).unwrap()
-            )),
-            "ceilings"
-        );
-        assert_eq!(
-            settings.metrics().map(|addr| addr.port()),
-            Some(9100),
-            "metrics"
-        );
-        assert_eq!(
-            settings.redis(),
-            Some(&Redis::Alone(
-                "127.0.0.1:6379".parse().unwrap(),
-                Numbered::default()
-            )),
-            "redis"
-        );
-        assert_eq!(
-            settings.waiting(),
-            Waiting::Awake(Duration::from_micros(100)),
-            "awake"
-        );
-        let Ok(Invocation::Run(waiting)) = parse(args("run --id 4 --dir d --listen [::1]:1"))
-        else {
-            panic!("parses");
-        };
-        assert_eq!(waiting.start(), &Start::Wait, "waits by default");
-        assert_eq!(waiting.waiting(), Waiting::Asleep, "sleeps by default");
-        let Ok(Invocation::Run(restoring)) =
-            parse(args("run --id 4 --dir d --listen [::1]:1 --restore b"))
-        else {
-            panic!("parses");
-        };
-        assert_eq!(
-            restoring.start(),
-            &Start::Restore("b".into()),
-            "restores a backup"
-        );
-        assert!(waiting.peers().is_empty(), "no peers");
-        assert!(waiting.clients().is_empty(), "no clients");
-        assert!(waiting.charters().is_empty(), "no BFT shards");
-        assert_eq!(
-            waiting.ceilings(),
-            Ceilings::DEFAULT,
-            "the default ceilings"
-        );
-        assert_eq!(waiting.metrics(), None, "no metrics");
-        assert_eq!(waiting.redis(), None, "no Redis clients");
-    }
-
-    #[test]
-    fn a_client_with_a_charter_needs_no_peer() {
-        let line = "client --dir c --charter r --charter s get a";
-        let Ok(Invocation::Client(found)) = parse(args(line)) else {
-            panic!("parses");
-        };
-        assert_eq!(
-            (found.joining().peers().len(), found.joining().charters()),
-            (0, [PathBuf::from("r"), PathBuf::from("s")].as_slice()),
-            "charters and no peer"
-        );
-    }
-
-    #[test]
-    fn a_client_line_parses() {
-        let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
-        let line = format!("client --dir c --peer 2=127.0.0.1:7002,{peer_key} get a put b 1 del c");
-        let Ok(Invocation::Client(session)) = parse(args(&line)) else {
-            panic!("parses");
-        };
-        assert_eq!(session.joining().dir().to_str(), Some("c"), "dir");
-        assert_eq!(session.joining().peers().len(), 1, "peer");
-        let default = NamespaceName::default_name();
-        let ops = [
-            Op::Get(b"a".to_vec()),
-            Op::Put(b"b".to_vec(), b"1".to_vec()),
-            Op::Delete(b"c".to_vec()),
-        ];
-        assert!(
-            session.ops().eq(ops.iter().map(|op| (&default, op))),
-            "ops in order"
-        );
-        assert_eq!(
-            session.joining().namespace(),
-            &default,
-            "the default namespace"
-        );
-        let named =
-            format!("client --dir c --peer 2=127.0.0.1:7002,{peer_key} --namespace payments get a");
-        let Ok(Invocation::Client(named)) = parse(args(&named)) else {
-            panic!("parses");
-        };
-        assert_eq!(
-            named.joining().namespace().as_str(),
-            "payments",
-            "a namespace"
-        );
-        let within = format!(
-            "client --dir c --peer 2=127.0.0.1:7002,{peer_key} --namespace payments get a in ledger put b 1"
-        );
-        let Ok(Invocation::Client(within)) = parse(args(&within)) else {
-            panic!("parses");
-        };
-        let routed: Vec<_> = within
-            .ops()
-            .map(|(namespace, op)| (namespace.as_str(), op))
-            .collect();
-        let get = Op::Get(b"a".to_vec());
-        let put = Op::Put(b"b".to_vec(), b"1".to_vec());
-        assert_eq!(
-            routed,
-            [("ledger", &get), ("payments", &put)],
-            "its own, then the session's"
-        );
-        let peer = format!("--peer 2=127.0.0.1:7002,{peer_key}");
-        for (bad, error) in [
-            (format!("client --dir c {peer}"), UsageError::Nothing),
-            (
-                "client --dir c get a".to_owned(),
-                UsageError::Missing("--peer"),
-            ),
-            (format!("client {peer} get a"), UsageError::Missing("--dir")),
-            (
-                format!("client --dir c {peer} put a"),
-                UsageError::Missing("put"),
-            ),
-            (
-                format!("client --dir c {peer} get"),
-                UsageError::Missing("get"),
-            ),
-            (
-                format!("client --dir c {peer} del"),
-                UsageError::Missing("del"),
-            ),
-            (
-                format!("client --dir c {peer} scan"),
-                UsageError::Option("scan".to_owned()),
-            ),
-            (
-                format!("client --dir c {peer} --namespace Payments get a"),
-                UsageError::Value {
-                    option: "--namespace",
-                    value: "Payments".to_owned(),
-                },
-            ),
-            (
-                format!("client --dir c {peer} get a in"),
-                UsageError::Missing("in"),
-            ),
-            (
-                "client --dir c get a --charter".to_owned(),
-                UsageError::Missing("--charter"),
-            ),
-            (
-                format!("client --dir c {peer} get a in Ledger"),
-                UsageError::Value {
-                    option: "in",
-                    value: "Ledger".to_owned(),
-                },
-            ),
-        ] {
-            assert_eq!(parse(args(&bad)), Err(error), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn an_mcp_line_parses() {
-        let Ok(Invocation::Mcp(joining)) =
-            parse(args("mcp --dir c --charter r --namespace memory"))
-        else {
-            panic!("parses");
-        };
-        assert_eq!(joining.namespace().as_str(), "memory", "namespace");
-        assert_eq!(
-            parse(args("mcp --dir c --charter r --listen x")),
-            Err(UsageError::Option("--listen".to_owned())),
-            "nothing but how to join"
-        );
-        assert_eq!(
-            parse(args("mcp --charter r")),
-            Err(UsageError::Missing("--dir"))
-        );
-    }
-
-    #[test]
-    fn a_line_changes_the_apps_of_a_namespace() {
-        let line = "apps --dir c --charter r --namespace ledger install shop shop.wasm";
-        let Ok(Invocation::Apps(installing)) = parse(args(line)) else {
-            panic!("parses");
-        };
-        let (joining, installation) = installing.into_parts();
-        assert_eq!(joining.namespace().as_str(), "ledger", "namespace");
-        assert_eq!(
-            installation,
-            Installation::App("shop".parse().unwrap(), "shop.wasm".into())
-        );
-        for (bad, error) in [
-            (
-                "apps --dir c --charter r",
-                UsageError::Missing("apps <change>"),
-            ),
-            ("apps --dir c uninstall shop", UsageError::Missing("--peer")),
-            (
-                "apps --dir c --charter r install shop",
-                UsageError::Option("install shop".to_owned()),
-            ),
-        ] {
-            assert_eq!(parse(args(bad)), Err(error), "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_worker_line_parses() {
-        let line = "worker bot --dir c --charter r --namespace bots --discord-token t";
-        let run =
-            format!("{line} --discord ws://g,http://a --redis 127.0.0.1:0 -- node --dir bot.js");
-        let Ok(Invocation::Worker(working)) = parse(args(&run)) else {
-            panic!("parses");
-        };
-        assert_eq!(working.worker().to_string(), "bot", "worker");
-        assert_eq!(working.joining().namespace().as_str(), "bots", "namespace");
-        assert_eq!(working.token(), Path::new("t"), "token");
-        let redis = Some("127.0.0.1:0".parse().unwrap());
-        assert_eq!(working.redis(), redis, "redis");
-        let discord = working.discord().unwrap();
-        let urls = (discord.gateway(), discord.api());
-        assert_eq!(urls, ("ws://g", "http://a"), "another Discord");
-        let rest = args("--dir bot.js");
-        assert_eq!(working.program(), ("node", rest.as_slice()), "its own");
-        let Ok(Invocation::Worker(plain)) = parse(args(&format!("{line} -- node"))) else {
-            panic!("parses");
-        };
-        assert_eq!(plain.discord(), None, "the real Discord");
-        assert_eq!(plain.redis(), None, "none");
-        for (bad, error) in [
-            ("worker".to_owned(), UsageError::Missing("worker")),
-            (
-                "worker a}b".to_owned(),
-                UsageError::Value {
-                    option: "worker",
-                    value: "a}b".to_owned(),
-                },
-            ),
-            (line.to_owned(), UsageError::Missing("--")),
-            (
-                format!("{line} node"),
-                UsageError::Option("node".to_owned()),
-            ),
-            (
-                "worker bot --dir c --charter r -- node".to_owned(),
-                UsageError::Missing("--discord-token"),
-            ),
-            (
-                format!("{line} --discord ws://g -- node"),
-                UsageError::Value {
-                    option: "--discord",
-                    value: "ws://g".to_owned(),
-                },
-            ),
-        ] {
-            assert_eq!(parse(args(&bad)), Err(error), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn a_redis_line_parses() {
-        let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
-        let line = format!(
-            "redis --dir c --peer 2=127.0.0.1:7002,{peer_key} --namespace cache --listen 127.0.0.1:6380"
-        );
-        let Ok(Invocation::Redis(gateway)) = parse(args(&line)) else {
-            panic!("parses");
-        };
-        assert_eq!(gateway.joining().namespace().as_str(), "cache", "namespace");
-        assert_eq!(gateway.joining().peers().len(), 1, "peer");
-        assert_eq!(
-            gateway.listen(),
-            "127.0.0.1:6380".parse().unwrap(),
-            "listen"
-        );
-        let Ok(Invocation::Redis(plain)) = parse(args("redis --dir c --charter r")) else {
-            panic!("parses");
-        };
-        assert_eq!(plain.listen(), Gateway::DEFAULT_LISTEN, "the default port");
-        assert_eq!(
-            plain.joining().namespace(),
-            &NamespaceName::default_name(),
-            "the default namespace"
-        );
-        for (bad, error) in [
-            ("redis --dir c", UsageError::Missing("--peer")),
-            ("redis --charter r", UsageError::Missing("--dir")),
-            (
-                "redis --dir c --charter r --listen",
-                UsageError::Missing("--listen"),
-            ),
-            (
-                "redis --dir c --charter r --listen x",
-                UsageError::Value {
-                    option: "--listen",
-                    value: "x".to_owned(),
-                },
-            ),
-            (
-                "redis --dir c --charter r get",
-                UsageError::Option("get".to_owned()),
-            ),
-        ] {
-            assert_eq!(parse(args(bad)), Err(error), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn bad_lines_say_what_is_wrong() {
-        for (line, error) in [
-            ("", UsageError::Command),
-            ("serve", UsageError::Command),
-            ("key", UsageError::Missing("key")),
-            ("key a b", UsageError::Option("b".to_owned())),
-            (
-                "run --dir d --listen 127.0.0.1:1",
-                UsageError::Missing("--id"),
-            ),
-            (
-                "run --id 1 --listen 127.0.0.1:1",
-                UsageError::Missing("--dir"),
-            ),
-            ("run --id 1 --dir d", UsageError::Missing("--listen")),
-            ("run --restore", UsageError::Missing("--restore")),
-            ("run --id", UsageError::Missing("--id")),
-            (
-                "run --id 1 --verbose",
-                UsageError::Option("--verbose".to_owned()),
-            ),
-            (
-                "run --id one",
-                UsageError::Value {
-                    option: "--id",
-                    value: "one".to_owned(),
-                },
-            ),
-            (
-                "run --peer 2=127.0.0.1:1",
-                UsageError::Value {
-                    option: "--peer",
-                    value: "2=127.0.0.1:1".to_owned(),
-                },
-            ),
-            (
-                "run --split-busier 5000",
-                UsageError::Value {
-                    option: "--split-busier",
-                    value: "5000".to_owned(),
-                },
-            ),
-            (
-                "run --split-busier 0,1",
-                UsageError::Value {
-                    option: "--split-busier",
-                    value: "0,1".to_owned(),
-                },
-            ),
-            (
-                "run --split-above 0",
-                UsageError::Value {
-                    option: "--split-above",
-                    value: "0".to_owned(),
-                },
-            ),
-            (
-                "run --client ed25519:00",
-                UsageError::Value {
-                    option: "--client",
-                    value: "ed25519:00".to_owned(),
-                },
-            ),
-        ] {
-            assert_eq!(parse(args(line)), Err(error), "{line:?}");
-        }
-        assert_eq!(
-            parse(args("key n1")),
-            Ok(Invocation::Key("n1".into(), KeyPurpose::Transport)),
-            "key"
-        );
-        assert_eq!(
-            parse(args("key n1 --consensus")),
-            Ok(Invocation::Key("n1".into(), KeyPurpose::Consensus)),
-            "consensus key"
-        );
-        assert_eq!(
-            parse(args("key n1 --caller")),
-            Ok(Invocation::Caller("n1".into())),
-            "caller"
-        );
-        assert_eq!(
-            parse(args("key n1 --caller-key")),
-            Ok(Invocation::Key("n1".into(), KeyPurpose::Caller)),
-            "the caller's key, an operator's"
-        );
-        assert_eq!(
-            parse(args("key n1 --wal")),
-            Err(UsageError::Option("--wal".to_owned())),
-            "no other key"
-        );
-        assert_eq!(
-            parse(args("key n1 --consensus more")),
-            Err(UsageError::Option("more".to_owned())),
-            "nothing after"
-        );
-    }
-
-    #[test]
-    fn a_shard_splits_above_the_ceiling_of_where_it_keeps_its_keys() {
-        let mut state = ShardState::default();
-        let batch = WriteBatch::new()
-            .put("a", "1")
-            .put("b", "2")
-            .put("c", "3")
-            .put("d", "4");
-        let _put = state.apply(Version::new(1), Command::Kv(batch)).sure();
-        let four = Reading::from(&state);
-        let footprint = four.footprint().sure().bytes();
-        let low = Ceilings::new(ceiling(footprint - 1), ceiling(footprint));
-        assert_eq!(
-            low.split_point(four).sure(),
-            Some(b"c".to_vec()),
-            "in memory"
-        );
-        let high = Ceilings::new(ceiling(footprint), ceiling(footprint - 1));
-        assert_eq!(
-            high.split_point(four).sure(),
-            None,
-            "not by the pages' ceiling"
-        );
-        assert_eq!(
-            high.of(Keeping::InPages),
-            ceiling(footprint - 1),
-            "in pages"
-        );
-        assert_eq!(Ceilings::default(), Ceilings::DEFAULT, "default");
-        assert_eq!(
-            Ceilings::DEFAULT.of(Keeping::InPages),
-            Ceiling::PAGED,
-            "8 GiB"
-        );
-        assert_eq!(
-            Ceilings::DEFAULT.of(Keeping::InMemory),
-            Ceiling::DEFAULT,
-            "128 MiB"
-        );
-        assert_eq!(Ceiling::PAGED.bytes().get(), 8 << 30, "8 GiB it is");
-    }
-}
+mod tests;

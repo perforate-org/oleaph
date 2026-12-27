@@ -1,0 +1,661 @@
+//! What a query does, step by step, with every name in it resolved: labels
+//! and properties to their numbers, variables to their places in a row.
+//!
+//! A plan holds only steps this crate carries out, so one that exists can
+//! be run. It borrows nothing and may cross threads.
+
+mod access;
+pub(crate) mod change;
+pub(crate) mod column;
+mod early;
+pub(crate) mod expr;
+pub(crate) mod given;
+pub(crate) mod lower;
+mod narrow;
+pub(crate) mod ranked;
+pub(crate) mod returned;
+mod seek;
+mod start;
+pub(crate) mod window;
+
+use std::collections::BTreeSet;
+
+use lara_graph::{EdgeLabel, NodeLabel};
+use leaph_gql::ast::{CmpOp, SetOp};
+
+use self::change::{Change, Merge};
+use self::column::ResultColumn;
+use self::expr::{Expr, Fold, Labels, Order};
+use self::lower::Ending;
+use self::window::Window;
+use crate::catalog::index::readable::Readable;
+
+/// The place of a variable in the rows of one query. No two variables of
+/// the same rows share one, not even those of one name in two scopes; a
+/// [`Step::Project`] makes new rows, which use the places again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Slot(usize);
+
+impl Slot {
+    /// The first.
+    pub(crate) const FIRST: Self = Self(0);
+
+    /// The place, from zero.
+    pub(crate) const fn get(self) -> usize {
+        self.0
+    }
+
+    /// The one after.
+    pub(crate) const fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+}
+
+/// A whole query.
+#[derive(Debug, Clone)]
+pub(crate) struct Plan {
+    /// What it does, in order, from one row of nothing.
+    pub steps: Vec<Step>,
+    /// What its rows come out as: each column's name and place.
+    pub columns: Vec<(String, Slot)>,
+    /// What its rows are for.
+    pub ending: Ending,
+}
+
+/// A query of the system's tables, which can run once someone knows what is in
+/// them. It reads no graph.
+#[derive(Debug)]
+pub struct SystemQuery {
+    plan: Plan,
+    columns: Vec<ResultColumn>,
+}
+
+impl SystemQuery {
+    /// The one that `plan` is, by the names of the system, whose answer has
+    /// `columns`.
+    pub(crate) const fn new(plan: Plan, columns: Vec<ResultColumn>) -> Self {
+        Self { plan, columns }
+    }
+
+    /// What it does.
+    pub(crate) const fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    /// The columns of its answer.
+    pub(crate) fn columns(&self) -> &[ResultColumn] {
+        &self.columns
+    }
+}
+
+impl Plan {
+    /// It, where every vertex that gets a label is to be there, as one that
+    /// becomes a row of a table is in SQL.
+    pub(crate) fn enlisting(mut self) -> Self {
+        enlist(&mut self.steps);
+        self
+    }
+}
+
+/// Has each change among `steps`, and beside them, see to it that the vertices
+/// that get a label are there.
+fn enlist(steps: &mut [Step]) {
+    for step in steps {
+        if let Step::Aside(aside) = step {
+            enlist(&mut aside.steps);
+        } else if let Step::Change(change) = step {
+            change.enlist();
+        }
+    }
+}
+
+/// Which vertices a scan lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Listed {
+    /// Every one.
+    Every,
+    /// Those with a label.
+    With(NodeLabel),
+    /// None: the graph has no such label.
+    None,
+}
+
+/// What a step does with the place of a variable it finds a value for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Landing {
+    /// Fills it: the variable is new.
+    Fill(Slot),
+    /// Keeps the rows that hold the value there already.
+    Meet(Slot),
+}
+
+impl Landing {
+    /// The place, if it is new.
+    pub(crate) const fn filled(self) -> Option<Slot> {
+        match self {
+            Self::Fill(slot) => Some(slot),
+            Self::Meet(_) => None,
+        }
+    }
+}
+
+/// Which way a hop takes edges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Along {
+    /// From where they leave to where they enter.
+    Out,
+    /// From where they enter to where they leave.
+    In,
+    /// Both ways, a loop once.
+    Either,
+    /// Not at all: it wants undirected edges, and the graph has none.
+    Neither,
+}
+
+/// Which edges a hop takes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Taken {
+    /// Those of a label.
+    Of(EdgeLabel),
+    /// Those whose label fits, wanting a look at every edge there.
+    Fitting(Labels),
+    /// None: the graph has no such label.
+    None,
+}
+
+/// Whether something may come twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Repeats {
+    /// It may.
+    Kept,
+    /// The second is dropped.
+    Dropped,
+}
+
+impl From<bool> for Repeats {
+    /// From whether a query says `DISTINCT`.
+    fn from(is_distinct: bool) -> Self {
+        if is_distinct {
+            Self::Dropped
+        } else {
+            Self::Kept
+        }
+    }
+}
+
+/// How far a hop goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// One edge.
+    One,
+    /// Any walk of so many edges.
+    Many(Walks),
+}
+
+/// The walks a hop takes, and where a row keeps what is known of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Walks {
+    /// The fewest edges.
+    pub least: usize,
+    /// The most edges; `None` when only `edges` ends a walk.
+    pub most: Option<usize>,
+    /// Whether a walk may take an edge twice.
+    pub edges: Repeats,
+    /// The list of the vertices its edges set out from.
+    pub near: Option<Slot>,
+    /// The list of the vertices they come to.
+    pub far: Option<Slot>,
+    /// The walk itself.
+    pub walk: Option<Slot>,
+}
+
+/// A hop from a vertex of each row.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Hop {
+    /// The vertex it sets out from.
+    pub from: Slot,
+    /// The one it comes to.
+    pub to: Landing,
+    /// The edge, or the list of them for a [`Reach::Many`].
+    pub edge: Option<Landing>,
+    /// Which way it takes edges.
+    pub along: Along,
+    /// Which edges.
+    pub taken: Taken,
+    /// How far.
+    pub reach: Reach,
+}
+
+/// A look into an index, for what has such values there. It may find a few
+/// others.
+#[derive(Debug, Clone)]
+pub(crate) struct Lookup {
+    /// The index.
+    pub index: Readable,
+    /// What the values are under the first properties of the index, one of each.
+    pub alike: Vec<Expr>,
+    /// What the value under the next one stands so to: `value op expr`.
+    pub by: Vec<(CmpOp, Expr)>,
+}
+
+/// How a hop takes the edges of a vertex a few at a time, by the value that an
+/// index has of them.
+#[derive(Debug, Clone)]
+pub(crate) struct Paging {
+    /// The order of the values.
+    pub order: Order,
+    /// How many it takes first.
+    pub first: u32,
+    /// Where the last row of those of a vertex says what comes after it, if
+    /// anything may.
+    pub rest: Slot,
+}
+
+/// Rows of which only the first few are wanted, taken a few at a time.
+#[derive(Debug, Clone)]
+pub(crate) struct Leading {
+    /// What takes the next, from a row that has something in `rest`.
+    pub more: Vec<Step>,
+    /// The place.
+    pub rest: Slot,
+    /// What becomes of each row.
+    pub steps: Vec<Step>,
+    /// The order of the rows after that. Those that come after a row of the
+    /// first are not before it by the first of these.
+    pub by: Vec<(Expr, Order)>,
+    /// How many are wanted.
+    pub most: usize,
+}
+
+/// Steps carried out for many rows at once, each of which they mark with a
+/// number, so that what came of each can be told apart.
+#[derive(Debug, Clone)]
+pub(crate) struct Branch {
+    /// The place of the number.
+    pub mark: Slot,
+    /// The steps: only ones that treat each row apart from the others.
+    pub steps: Vec<Step>,
+}
+
+/// Rows made of the rows before them, until no more come of it.
+#[derive(Debug, Clone)]
+pub(crate) struct Fixpoint {
+    /// What finds the rows that are there to begin with.
+    pub first: Vec<Step>,
+    /// The place of the newest rows, a list with a record for each.
+    pub newest: Slot,
+    /// What finds the rows that come of the newest ones.
+    pub step: Vec<Step>,
+    /// The name of each column, and its place after the first and after the
+    /// step.
+    pub columns: Vec<(String, [Slot; 2])>,
+    /// Which rows are kept, and made more rows of.
+    pub repeats: Repeats,
+}
+
+/// A change that is made beside the rest of a query.
+#[derive(Debug, Clone)]
+pub(crate) struct Aside {
+    /// What makes it.
+    pub steps: Vec<Step>,
+    /// The place of the list of what the steps come to, a record for each row.
+    pub rows: Slot,
+    /// The name and the place of each column of these.
+    pub columns: Vec<(String, Slot)>,
+}
+
+/// What becomes of the list that a row holds once there is a row for each of
+/// its entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unnested {
+    /// Each of them holds it still.
+    Kept,
+    /// None does: nothing reads it again, from this place.
+    Spent(Slot),
+}
+
+/// What becomes of a row for which nothing is found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unmatched {
+    /// It goes on, with NULL for what would have been found.
+    Kept,
+    /// It ends here.
+    Dropped,
+}
+
+/// Groupings of the same rows, each by some of the same keys: SQL's `GROUPING
+/// SETS`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Sets {
+    /// Where each key is put, for it to be NULL in the groups of those that
+    /// lack it.
+    pub keys: Vec<Slot>,
+    /// The places of the keys of each.
+    pub each: Vec<BTreeSet<usize>>,
+}
+
+/// One thing a query does to its rows.
+#[derive(Debug, Clone)]
+pub(crate) enum Step {
+    /// A row for each vertex listed, for each row.
+    Scan(Slot, Listed),
+    /// The rows for which there is a vertex of this id, and the vertex.
+    Seek(Slot, Expr),
+    /// A row for each vertex with a label that an index tells of, for each
+    /// row.
+    Lookup(Slot, NodeLabel, Lookup),
+    /// A row for each place a hop leads.
+    Hop(Hop),
+    /// A row for each place a hop leads by an edge that an index tells of,
+    /// from every vertex, for each row. It puts the vertex where the hop
+    /// sets out from.
+    Along(Hop, Lookup),
+    /// A row for each place a hop leads by an edge that an index tells of,
+    /// among those of the vertex it sets out from.
+    Near(Hop, Lookup),
+    /// As [`Self::Near`], for the next few of these edges.
+    Page(Hop, Lookup, Paging),
+    /// The first few rows of what becomes of these.
+    Leading(Box<Leading>),
+    /// The rows for which each of these is true.
+    Filter(Vec<Expr>),
+    /// Another variable.
+    Let(Slot, Expr),
+    /// A row for each entry of a list.
+    Unnest {
+        /// The entry's place.
+        entry: Slot,
+        /// The list.
+        list: Expr,
+        /// The place of the entry's number, and the first number.
+        number: Option<(Slot, i64)>,
+        /// What becomes of the list.
+        unnested: Unnested,
+    },
+    /// The rows in which no edge comes twice in these places.
+    DistinctEdges(Vec<Slot>),
+    /// A row for each match of a pattern, or the row itself.
+    Optional(Branch),
+    /// A row for each pair of what two branches find of one row.
+    Pair {
+        /// The rows that are kept.
+        left: Branch,
+        /// Those that are added to them, marked in the same place.
+        right: Branch,
+        /// Places that the right fills.
+        fills: Vec<Slot>,
+    },
+    /// A row for each row a query within finds of a row.
+    Each {
+        /// The query within.
+        steps: Vec<Self>,
+        /// Places that it fills.
+        fills: Vec<Slot>,
+        /// What becomes of a row for which it finds none.
+        unmatched: Unmatched,
+    },
+    /// A row for each row that a query within finds of a row, or of those
+    /// that it found of it before.
+    Fixpoint(Box<Fixpoint>),
+    /// The same rows, each with what a change of the graph beside the others
+    /// came to. The graph is what it was before the first of these for the
+    /// steps in it and those after it, until one changes it.
+    Aside(Box<Aside>),
+    /// The same rows, after which the graph is as it was changed.
+    Current,
+    /// One row for each group of rows: the first of it, and the folds.
+    Fold {
+        /// What the rows of a group have in common; one group of all when
+        /// empty, even of none.
+        by: Vec<Expr>,
+        /// The groupings of the same rows, where there is not the one.
+        sets: Option<Sets>,
+        /// What is made of each group, and where it is put.
+        folds: Vec<(Slot, Fold)>,
+        /// Where a row that stands for several alike has how many.
+        times: Slot,
+    },
+    /// Rows of what these places hold alone. Those alike that come together
+    /// may go on as one.
+    Alike {
+        /// The places.
+        of: Vec<Slot>,
+        /// Where a row that stands for several has how many; `None` when
+        /// nobody asks.
+        times: Option<Slot>,
+    },
+    /// Rows of these alone.
+    Project(Vec<(Slot, Expr)>, Repeats),
+    /// The same rows, each with what is made of the rows around it, those of
+    /// a part after another and in its order.
+    Window(Box<Window>),
+    /// The rows in order.
+    Sort(Vec<(Expr, Order)>),
+    /// Some of the rows, by their number.
+    Slice {
+        /// How many go first and are left out.
+        skip: Option<Expr>,
+        /// How many of the rest are kept.
+        most: Option<Expr>,
+    },
+    /// These rows and another query's, as one set.
+    Combine {
+        /// How they are put together.
+        how: SetOp,
+        /// The other query, from the rows that this one began with.
+        with: Vec<Self>,
+        /// The place of each column here and there.
+        columns: Vec<(Slot, Slot)>,
+    },
+    /// The same rows, after a change of the graph.
+    Change(Change),
+    /// A row for each match of a branch, or the row itself with what is made
+    /// where it has none.
+    Merge(Branch, Box<Merge>),
+}
+
+impl Step {
+    /// Whether each row may go through it apart from the others, and rows of
+    /// several origins together. The rows of one stay in their order, if
+    /// they go through one after another.
+    pub(crate) const fn is_by_row(&self) -> bool {
+        match self {
+            Self::Scan(..)
+            | Self::Seek(..)
+            | Self::Lookup(..)
+            | Self::Hop(_)
+            | Self::Along(..)
+            | Self::Near(..)
+            | Self::Page(..)
+            | Self::Filter(_)
+            | Self::Let(..)
+            | Self::Unnest { .. }
+            | Self::DistinctEdges(_)
+            | Self::Optional(_)
+            | Self::Pair { .. }
+            | Self::Each { .. }
+            | Self::Fixpoint(_)
+            | Self::Alike { .. }
+            | Self::Project(_, Repeats::Kept) => true,
+            Self::Fold { .. }
+            | Self::Leading(_)
+            | Self::Project(_, Repeats::Dropped)
+            | Self::Window(_)
+            | Self::Sort(_)
+            | Self::Slice { .. }
+            | Self::Combine { .. }
+            | Self::Aside(_)
+            | Self::Current
+            | Self::Change(_)
+            | Self::Merge(..) => false,
+        }
+    }
+
+    /// Whether the rows that it makes are in an order.
+    pub(crate) const fn sorts(&self) -> bool {
+        matches!(self, Self::Sort(_) | Self::Window(_))
+    }
+
+    /// Whether what it makes of rows in order is in the same order, if it
+    /// goes through them one after another.
+    pub(crate) const fn keeps_order(&self) -> bool {
+        matches!(self, Self::Project(..) | Self::Slice { .. })
+    }
+
+    /// What it computes of a row, but for the steps within. A change says
+    /// nothing here or in [`Self::places`]: steps among which there is one
+    /// are carried out as they are written.
+    pub(crate) fn exprs(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Self::Filter(all) => all.iter_mut().collect(),
+            Self::Seek(_, value) | Self::Let(_, value) => vec![value],
+            Self::Lookup(_, _, lookup)
+            | Self::Along(_, lookup)
+            | Self::Near(_, lookup)
+            | Self::Page(_, lookup, _) => {
+                let by = lookup.by.iter_mut().map(|(_, value)| value);
+                lookup.alike.iter_mut().chain(by).collect()
+            }
+            Self::Unnest { list, .. } => vec![list],
+            Self::Fold { by, folds, .. } => {
+                let mut exprs: Vec<_> = by.iter_mut().collect();
+                for (_, fold) in folds {
+                    exprs.extend(fold.exprs());
+                }
+                exprs
+            }
+            Self::Project(columns, _) => columns.iter_mut().map(|(_, value)| value).collect(),
+            Self::Window(window) => window.exprs(),
+            Self::Sort(keys) => keys.iter_mut().map(|(key, _)| key).collect(),
+            Self::Leading(leading) => leading.by.iter_mut().map(|(key, _)| key).collect(),
+            Self::Slice { skip, most } => [skip, most].into_iter().flatten().collect(),
+            Self::Scan(..)
+            | Self::Hop(_)
+            | Self::DistinctEdges(_)
+            | Self::Optional(_)
+            | Self::Pair { .. }
+            | Self::Each { .. }
+            | Self::Fixpoint(_)
+            | Self::Alike { .. }
+            | Self::Combine { .. }
+            | Self::Aside(_)
+            | Self::Current
+            | Self::Change(_)
+            | Self::Merge(..) => Vec::new(),
+        }
+    }
+
+    /// Whether it may change the graph, but for the steps within it.
+    pub(crate) const fn changes(&self) -> bool {
+        matches!(self, Self::Change(_) | Self::Merge(..))
+    }
+
+    /// The steps within it.
+    pub(crate) fn within(&mut self) -> Vec<&mut Vec<Self>> {
+        match self {
+            Self::Optional(branch) => vec![&mut branch.steps],
+            Self::Pair { left, right, .. } => vec![&mut left.steps, &mut right.steps],
+            Self::Each { steps, .. } => vec![steps],
+            Self::Fixpoint(fixpoint) => vec![&mut fixpoint.first, &mut fixpoint.step],
+            Self::Aside(aside) => vec![&mut aside.steps],
+            Self::Leading(leading) => vec![&mut leading.more, &mut leading.steps],
+            Self::Combine { with, .. } => vec![with],
+            Self::Merge(matcher, _) => vec![&mut matcher.steps],
+            Self::Scan(..)
+            | Self::Seek(..)
+            | Self::Lookup(..)
+            | Self::Hop(_)
+            | Self::Along(..)
+            | Self::Near(..)
+            | Self::Page(..)
+            | Self::Filter(_)
+            | Self::Let(..)
+            | Self::Unnest { .. }
+            | Self::DistinctEdges(_)
+            | Self::Fold { .. }
+            | Self::Alike { .. }
+            | Self::Project(..)
+            | Self::Window(_)
+            | Self::Sort(_)
+            | Self::Slice { .. }
+            | Self::Current
+            | Self::Change(_) => Vec::new(),
+        }
+    }
+
+    /// The places it reads or fills, but for its [`Self::exprs`] and the
+    /// steps [`Self::within`].
+    pub(crate) fn places(&self) -> Vec<Slot> {
+        let landed = |landing: Landing| match landing {
+            Landing::Fill(slot) | Landing::Meet(slot) => slot,
+        };
+        match self {
+            Self::Scan(slot, _)
+            | Self::Seek(slot, _)
+            | Self::Lookup(slot, ..)
+            | Self::Let(slot, _) => vec![*slot],
+            Self::Hop(hop) | Self::Along(hop, _) | Self::Near(hop, _) | Self::Page(hop, ..) => {
+                let mut places = vec![hop.from, landed(hop.to)];
+                places.extend(hop.edge.map(landed));
+                if let Reach::Many(walks) = &hop.reach {
+                    places.extend([walks.near, walks.far, walks.walk].into_iter().flatten());
+                }
+                if let Self::Page(.., paging) = self {
+                    places.push(paging.rest);
+                }
+                places
+            }
+            Self::Unnest { entry, number, .. } => {
+                let number = number.map(|(slot, _)| slot);
+                [Some(*entry), number].into_iter().flatten().collect()
+            }
+            Self::DistinctEdges(slots) => slots.clone(),
+            Self::Optional(Branch { mark, .. }) => vec![*mark],
+            Self::Pair { left, right, fills } => {
+                [&[left.mark, right.mark], fills.as_slice()].concat()
+            }
+            Self::Each { fills, .. } => fills.clone(),
+            Self::Fixpoint(fixpoint) => {
+                let columns = fixpoint.columns.iter().flat_map(|(_, places)| *places);
+                columns.chain([fixpoint.newest]).collect()
+            }
+            Self::Leading(leading) => vec![leading.rest],
+            Self::Fold {
+                sets, folds, times, ..
+            } => {
+                let folds = folds.iter().map(|(slot, _)| *slot);
+                let keys = sets.iter().flat_map(|sets| &sets.keys).copied();
+                folds.chain(keys).chain([*times]).collect()
+            }
+            Self::Window(window) => window.places().collect(),
+            Self::Alike { of, times } => of.iter().copied().chain(*times).collect(),
+            Self::Project(columns, _) => columns.iter().map(|(slot, _)| *slot).collect(),
+            Self::Combine { columns, .. } => columns
+                .iter()
+                .flat_map(|(here, there)| [*here, *there])
+                .collect(),
+            Self::Aside(aside) => {
+                let columns = aside.columns.iter().map(|(_, slot)| *slot);
+                columns.chain([aside.rows]).collect()
+            }
+            Self::Filter(_)
+            | Self::Sort(_)
+            | Self::Slice { .. }
+            | Self::Current
+            | Self::Change(_)
+            | Self::Merge(..) => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Listed, Repeats, Slot, Step};
+
+    #[test]
+    fn a_step_that_looks_at_all_rows_at_once_is_not_by_row() {
+        assert!(Step::Scan(Slot(0), Listed::Every).is_by_row());
+        assert!(Step::Project(Vec::new(), Repeats::Kept).is_by_row());
+        assert!(!Step::Project(Vec::new(), Repeats::Dropped).is_by_row());
+    }
+}

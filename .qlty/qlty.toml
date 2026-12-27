@@ -1,6 +1,7 @@
 config_version = "0"
 
-exclude_patterns = ["**/target/**", "**/mutants.out*/**"]
+# The code of `vendor` is others', and kept as they wrote it.
+exclude_patterns = ["**/target/**", "**/mutants.out*/**", "vendor/libcrux-ml-dsa/**"]
 test_patterns = ["**/tests/**", "**/benches/**"]
 
 [[source]]

@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Abort, Collect, Command, Deadline, Outcome};
+use oleaph_storage::{Abort, Collect, Command, Deadline, Lock, Outcome};
 
-use super::resolve::Lock;
+use super::resolve::resolve;
 use crate::remote::{Call, Reply};
 use crate::shards::Shards;
 
@@ -52,8 +52,7 @@ impl<'shards, S: Shards> Collector<'shards, S> {
     /// make meanwhile among them, resolving the transactions they hold
     /// prepared from before the fence; only then does any shard forget.
     pub async fn collect(self, grace: Duration) -> Collected {
-        let grace = u64::try_from(grace.as_millis()).unwrap_or(u64::MAX);
-        let horizon = Deadline::new(self.shards.now().millis().saturating_sub(grace));
+        let horizon = self.shards.now().ago(grace);
         let Some(fenced) = self.fence_all(horizon).await else {
             return Collected::Unfinished;
         };
@@ -96,17 +95,8 @@ impl<'shards, S: Shards> Collector<'shards, S> {
             let Err(abort) = self.step(shard.id(), Collect::Fence(horizon)).await? else {
                 return Some(());
             };
-            let Abort::Held {
-                by,
-                primary,
-                deadline,
-            } = abort
-            else {
-                return None;
-            };
-            Lock::new(by, primary, deadline)
-                .resolve(self.shards, shard)
-                .await;
+            let lock = Lock::in_the_way(&abort)?;
+            resolve(self.shards, shard.id(), &lock).await;
         }
         None
     }
@@ -218,7 +208,7 @@ mod tests {
                     let held = Abort::Held {
                         by: TxnId::new(4),
                         primary: Primary::new(NamespaceId::DEFAULT, "a"),
-                        deadline: Deadline::new(1),
+                        deadline: Deadline::from_millis(1),
                     };
                     (
                         Step::Fence(at.millis()),
@@ -249,7 +239,7 @@ mod tests {
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(10_000)
+            Deadline::from_millis(10_000)
         }
 
         fn next_txn(&self) -> TxnId {

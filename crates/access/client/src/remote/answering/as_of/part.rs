@@ -1,0 +1,203 @@
+//! What a shard holds of the graph and of the keys, as of a moment.
+
+use std::borrow::Cow;
+use std::ops::RangeInclusive;
+
+use oleaph_gql::{Page, Stretch};
+use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
+use oleaph_shard::{Reading, Shard};
+use oleaph_storage::group::{holds_partition, holds_partitions};
+use oleaph_storage::{Deadline, End, KeyValue, Keys, Limit, Span, Unsettled, Version, Window};
+
+use super::sweep::sweep;
+use crate::remote::Swept;
+
+/// Why a shard cannot tell what it held.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Unread<E> {
+    /// Not as of the moment: not yet, or not any more.
+    #[error("the shard cannot tell: {0:?}")]
+    Unsettled(Unsettled),
+    /// It answered another read than it was asked.
+    #[error("the graph answered another read")]
+    Unlike,
+    /// The medium of its keys failed.
+    #[error(transparent)]
+    Medium(E),
+}
+
+impl<E> From<Unsettled> for Unread<E> {
+    fn from(unsettled: Unsettled) -> Self {
+        Self::Unsettled(unsettled)
+    }
+}
+
+/// What each of some `A` finds, or why the graph read nothing.
+type Answers<A> = Vec<Result<<A as Ask>::Found, Refusal>>;
+
+/// A shard's part of a namespace, as of a moment.
+#[derive(Debug)]
+pub(super) struct Part<'s, M> {
+    state: Reading<'s, M>,
+    moment: Deadline,
+}
+
+impl<'s, M: Keys> Part<'s, M> {
+    /// What `state` was at `moment`.
+    pub(super) const fn new(state: Reading<'s, M>, moment: Deadline) -> Self {
+        Self { state, moment }
+    }
+
+    /// The shard as it is now.
+    pub(super) const fn shard(&self) -> &Shard {
+        self.state.shard()
+    }
+
+    /// The last version of which the moment sees all.
+    pub(super) fn version(&self) -> Result<Version, Unread<M::Error>> {
+        Ok(self.state.as_of(self.moment)?.at())
+    }
+
+    /// Whether the shard holds partition `vgp`.
+    pub(super) fn holds(&self, vgp: Vgp) -> bool {
+        holds_partition(self.state.shard().keys(), vgp)
+    }
+
+    /// Whether the shard holds each of `vertices`.
+    pub(super) fn holds_each(&self, vertices: &[GlobalVertexId]) -> bool {
+        let mut runs = vertices.chunk_by(|a, b| a.vgp() == b.vgp());
+        runs.all(|run| run.first().is_none_or(|vertex| self.holds(vertex.vgp())))
+    }
+
+    /// Whether the shard holds each of `partitions`.
+    pub(super) fn holds_all(&self, partitions: &RangeInclusive<Vgp>) -> bool {
+        holds_partitions(self.state.shard().keys(), partitions)
+    }
+
+    /// Whether the shard holds `key`.
+    pub(super) fn holds_key(&self, key: &[u8]) -> bool {
+        self.state.shard().keys().contains(key)
+    }
+
+    /// What each of `reads` finds of its vertex, in their order.
+    pub(super) fn vertex_each(
+        &self,
+        reads: &[GraphRead],
+    ) -> Result<Vec<Finding>, Unread<M::Error>> {
+        Ok(self.state.graph_each_as_of(self.moment, reads)?)
+    }
+
+    /// What each of `asks` finds of its vertex, in their order.
+    pub(super) fn answers<A: Ask>(&self, asks: &[A]) -> Result<Answers<A>, Unread<M::Error>> {
+        let reads: Vec<_> = asks.iter().map(|ask| ask.read()).collect();
+        let found = self.vertex_each(&reads)?.into_iter();
+        let found = found.map(|found| match found {
+            Ok(found) => Ok(Ok(A::found(found).ok_or(Unread::Unlike)?)),
+            Err(refusal) => Ok(Err(refusal)),
+        });
+        found.collect()
+    }
+
+    /// The vertices that `roster` lists.
+    pub(super) fn list(&self, roster: &Roster) -> Result<Vec<GlobalVertexId>, Unread<M::Error>> {
+        Ok(self.state.vertices_as_of(self.moment, roster)?)
+    }
+
+    /// What `key` held.
+    pub(super) fn value(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Unread<M::Error>> {
+        let view = self.state.as_of(self.moment)?;
+        let value = view.get(key).map_err(Unread::Medium)?;
+        Ok(value.map(Cow::into_owned))
+    }
+
+    /// The entries where `page` is, all of which the shard holds.
+    pub(super) fn entries(&self, page: &Page) -> Result<Vec<KeyValue>, Unread<M::Error>> {
+        let Stretch { start, end, .. } = &page.stretch;
+        let Some(span) = Span::new(start.clone(), End::Before(end.clone())) else {
+            return Ok(Vec::new());
+        };
+        let window = Window::new(span, page.order, Limit::entries(page.most.into()));
+        let view = self.state.as_of(self.moment)?;
+        let entries = view.window(&window).map(|entry| {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            Ok((key.into_owned(), value.into_owned()))
+        });
+        entries.collect()
+    }
+
+    /// What `window` comes to; `None` when the shard does not hold what it
+    /// begins with.
+    pub(super) fn sweep(&self, window: &Window) -> Result<Option<Swept>, Unread<M::Error>> {
+        let view = self.state.as_of(self.moment)?;
+        let swept = sweep(window, self.state.shard().keys(), &view);
+        swept.map_err(Unread::Medium)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::FutureExt as _;
+    use oleaph_gql::{Apart, Graph as _, Page, Stretch};
+    use oleaph_graph::Vgp;
+    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
+    use oleaph_storage::group::Slot;
+    use oleaph_storage::{Command, Deadline, KvState, Order, Sure as _, Version, WriteBatch};
+
+    use super::Part;
+
+    #[test]
+    fn a_shard_lists_no_vertices_for_the_whole_namespace() {
+        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::new(5));
+        let state = ShardState::new(whole, KvState::default());
+        let part = Part::new((&state).into(), Deadline::ZERO);
+        let listed = part.vertices(None).now_or_never().unwrap();
+        assert!(matches!(listed, Err(Apart::Everywhere)), "{listed:?}");
+    }
+
+    #[test]
+    fn the_entries_of_a_page_are_the_first_from_the_end_that_it_is_read_from() {
+        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::new(5));
+        let mut state = ShardState::new(whole, KvState::default());
+        let batch = ["a", "b", "c", "d"].into_iter();
+        let batch = batch.fold(WriteBatch::new(), |batch, key| batch.put(key, "v"));
+        let now = Deadline::from_millis(10);
+        for (at, moment, some) in [
+            (1, now, batch),
+            (2, Deadline::from_millis(20), WriteBatch::new()),
+        ] {
+            let command = Command::Kv(some);
+            let _put = state
+                .apply_noting(Version::new(at), moment, command, |_| {})
+                .sure();
+        }
+        let keys = |end: &str, order, most| {
+            let mut stretch = Stretch::default();
+            stretch.start = b"b".to_vec();
+            stretch.end = end.into();
+            let page = Page {
+                partition: Vgp::new(0),
+                stretch,
+                order,
+                most,
+            };
+            let part = Part::new((&state).into(), now);
+            let paged = part.paged(&[page]).now_or_never().unwrap().unwrap();
+            let entries = paged.into_iter().flat_map(|paged| paged.entries);
+            entries.flat_map(|(key, _)| key).collect::<Vec<_>>()
+        };
+        assert_eq!(keys("d", Order::Ascending, 9), b"bc");
+        assert_eq!(keys("d", Order::Descending, 1), b"c");
+        assert_eq!(keys("b", Order::Ascending, 9), b"", "it is empty");
+    }
+    #[test]
+    fn a_part_has_the_partitions_that_its_shard_holds() {
+        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::new(5));
+        let at = Slot::new(7).unwrap().start();
+        let split = Split::new(at, ShardId::new(6), Epoch::ZERO);
+        let halves = whole.split(&split).unwrap();
+        let state = ShardState::new(halves.left().clone(), KvState::default());
+        let part = Part::new((&state).into(), Deadline::from_millis(10));
+        let has = [6, 7].map(|vgp| part.has(Vgp::new(vgp)));
+        assert_eq!(has, [true, false]);
+    }
+}

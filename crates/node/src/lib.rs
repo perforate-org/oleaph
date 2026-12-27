@@ -1,4 +1,4 @@
-//! An OleaphDB node as a process: [`run`] opens the node's store in a
+//! An Oleaph DB node as a process: [`run`] opens the node's store in a
 //! directory, serves it over QUIC, and takes commands from a console.
 //!
 //! ```text
@@ -10,45 +10,59 @@
 //! ```
 
 pub mod args;
+pub mod bodies;
 pub mod charter;
 pub mod chores;
 pub mod client;
 pub mod console;
-pub mod lineage;
 pub mod metrics;
 pub mod namespace;
-pub mod registration;
-pub mod secret;
+pub mod restore;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 use std::fs;
 use std::future::Future;
 use std::io;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::global::Listings;
-use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, Model};
-use oleaph_net::{Birth, Endpoint, NetError, Quic, Replicas, Server, Store, Tidings};
+use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
+use oleaph_net::{Birth, Endpoint, NetError, Offer, Quic, Replicas, Server, Store, Tidings};
 
 use crate::client::Publishing;
+use oleaph_objects::Depot;
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
+use oleaph_storage::{Deadline, Window};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+use crate::args::seating::Seating;
 use crate::args::{Numbered, Redis, Settings, Start};
-use crate::charter::anchors::Anchors;
-use crate::charter::{Charter, CharterError, Committees, Kin};
-use crate::chores::{
-    Chore, balance, endorse, follow, index, install, outcall, reap, report, split, sweep,
-};
+use crate::charter::founding::{self, Unfounded};
+use crate::charter::lineage::{self, Lineage};
+use crate::charter::votes::{Credentials, Votes};
+use crate::charter::{Committees, Kin, Seat};
+use crate::chores::committees::{self, errand, follow};
+use crate::chores::install::Unrecorded;
+use crate::chores::{Chore, archive, balance, index, install, outcall, reap, report, split, sweep};
 use crate::console::{Reply, execute};
-use crate::lineage::Lineage;
 use crate::namespace::Uncreated;
+use oleaph_charter::{Charter, Keeps};
+use oleaph_join::Anchors;
+use oleaph_join::secret;
+
+/// The folder of a node's own where its BFT replicas keep theirs.
+const REPLICAS: &str = "bft";
+/// Where in its directory a node saves its search indexes.
+const INDEXES: &str = "index";
 
 /// Why a node stopped.
 #[derive(Debug, thiserror::Error)]
@@ -63,48 +77,88 @@ pub enum NodeError {
     /// A replica failed.
     #[error(transparent)]
     Raft(#[from] oleaph_raft::Error),
-    /// No node told the client where the shards are.
-    #[error("no node answered")]
-    Unreached,
+    /// It did not join its cluster as a client, or a charter is wrong.
+    #[error(transparent)]
+    Join(#[from] oleaph_join::Error),
+    /// A namespace that shares its shard with others is not opened, or not
+    /// erased.
+    #[error(transparent)]
+    Unopened(#[from] oleaph_client::Unopened),
+    /// The meta shard was not reached, or failed.
+    #[error(transparent)]
+    Meta(#[from] MetaError),
+    /// The meta shard did not record what a namespace was to install.
+    #[error(transparent)]
+    Unrecorded(#[from] Unrecorded),
+    /// A charter of a shard this node keeps could not be read, or is
+    /// wrong.
+    #[error(transparent)]
+    Charter(#[from] oleaph_charter::Error),
+    /// A BFT shard cannot start from the state its charter names.
+    #[error(transparent)]
+    Unfounded(#[from] Unfounded),
     /// A node that waits to be added names no peer to trust, holds no
     /// shard yet and keeps no BFT shard: no leader could ever add it.
     #[error("a node that joins needs --peer, --found or --restore")]
     Unpeered,
-    /// The cluster has no namespace of that name.
-    #[error("there is no namespace {0}")]
-    NoNamespace(oleaph_meta::NamespaceName),
     /// A program's state would be in a namespace whose nodes do not trust
     /// one another, while one of them alone runs it.
-    #[error("{0} is a byzantine fault tolerant namespace: a worker needs a CFT one")]
+    #[error("{0} is a byzantine fault tolerant namespace: a daemon needs a CFT one")]
     Untrusting(oleaph_meta::NamespaceName),
-    /// The worker cannot go on without its operator.
-    #[error("the worker stopped: {0}")]
-    Worker(#[from] lenticel_runner::Stopped),
+    /// The daemon cannot go on without its operator.
+    #[cfg(unix)]
+    #[error("the daemon stopped: {0}")]
+    Daemon(#[from] lenticel_runner::Stopped),
+    /// This system cannot end a program with all it started.
+    #[cfg(not(unix))]
+    #[error("a daemon runs on Linux and macOS only")]
+    Unresident,
+    /// The cluster could not be founded from what another left.
+    #[error(transparent)]
+    Unrestored(#[from] restore::Unrestored),
+    /// A BFT shard could not be taken back to a moment.
+    #[error(transparent)]
+    Unwound(#[from] charter::rewind::Unwound),
+    /// The archive could not be read.
+    #[error(transparent)]
+    Archive(#[from] oleaph_raft::Broken),
+    /// A cluster founded from what another left would send to an archive
+    /// that holds something already.
+    #[error("--archive names an archive in use: a restored cluster needs a new one")]
+    Archived,
+    /// The buckets of a namespace, or their copies, could not be read or
+    /// written.
+    #[error(transparent)]
+    Kept(#[from] oleaph_keeper::Trouble),
+    /// Some buckets, or an archive, are not copied to all places they are to
+    /// be copied to: how each of them fared.
+    #[error("not all is copied\n{0}")]
+    Uncopied(String),
+    /// An archive did not come back whole from its copies: what of it did.
+    #[error("not all came back: it restores nothing for sure\n{0}")]
+    Unbrought(String),
+    /// Some files of the copies at a place are not as they were put, or could
+    /// not be read: what each place has.
+    #[error("not all is whole\n{0}")]
+    Damaged(String),
+    /// Some copies were not pruned: why.
+    #[error("not all is pruned\n{0}")]
+    Unpruned(String),
     /// A client's operation failed.
     #[error(transparent)]
     Client(#[from] oleaph_client::Error),
-    /// A BFT shard's charter is wrong.
-    #[error("{}: {error}", path.display())]
-    Charter {
-        /// The charter's file.
-        path: PathBuf,
-        /// What is wrong with it.
-        error: CharterError,
-    },
-    /// A charter given to a client leads it nowhere: its shard keeps
-    /// neither the global registry nor a namespace.
-    #[error("{}: a client needs a charter with a `namespace` or a `registry` line", .0.display())]
-    Aimless(PathBuf),
-    /// Only a region meta tells of the BFT namespace: nothing vouches for
-    /// who keeps it.
-    #[error("{0} is a byzantine fault tolerant namespace: name its charter with --charter")]
-    Unanchored(oleaph_meta::NamespaceName),
     /// A BFT replica's journal failed.
     #[error(transparent)]
     Journal(#[from] oleaph_wal::Error),
     /// A split made a shard whose committee the registry did not list.
     #[error("the registry lists no committee of {0}, which a split made")]
     Unlisted(ShardId),
+    /// A charter names this node under a key it is not to vote with.
+    #[error(
+        "the charter of {0} names this node under another key than `oleaph key <dir> --vote` \
+         prints for the shard"
+    )]
+    Unseated(ShardId),
     /// A split made a shard of one this node runs no replica of.
     #[error("{0} split from {1}, which this node runs no replica of")]
     Orphan(ShardId, ShardId),
@@ -124,6 +178,9 @@ pub enum NodeError {
     /// The model that embeds passages for search did not load.
     #[error("the embedder: {0}")]
     Embedder(#[from] oleaph_infer::LoadError),
+    /// The reranker could not be loaded.
+    #[error("the reranker: {0}")]
+    Reranker(#[source] oleaph_infer::LoadError),
     /// The judge's model is not the one its digest names.
     #[error("the judge: {0}")]
     Judge(#[source] oleaph_infer::LoadError),
@@ -149,6 +206,17 @@ pub enum NodeError {
 pub fn key(dir: &Path, purpose: KeyPurpose) -> io::Result<VerifyingKey> {
     let (secret, _) = secret::load_or_create(dir)?;
     Ok(secret.public_key(purpose))
+}
+
+/// The key the node whose directory is `dir` is to vote with in `seating`,
+/// drawn if it has none yet.
+///
+/// # Errors
+///
+/// When the keys cannot be read or written, or the node runs and has them
+/// open.
+pub fn vote(dir: &Path, seating: Seating) -> io::Result<VerifyingKey> {
+    Votes::new(dir).next(seating)
 }
 
 /// The pair of keys of the operator whose secret is in the file `path`,
@@ -201,6 +269,10 @@ async fn announce(
         out.write_all(format!("calling apps over HTTP at http://{}\n", web.addr()).as_bytes())
             .await?;
     }
+    if let Some(sql) = &serving.postgres {
+        out.write_all(format!("answering SQL at postgres://{}/default\n", sql.addr()).as_bytes())
+            .await?;
+    }
     if let Some(buckets) = &serving.s3 {
         out.write_all(format!("answering S3 requests at http://{}\n", buckets.addr()).as_bytes())
             .await?;
@@ -247,9 +319,27 @@ pub(crate) const fn speak_wasm(_dir: &Path) -> Result<(), NodeError> {
     Ok(())
 }
 
+/// Whether `body` may be sent to a shard to install as an app, as far as a
+/// client that compiles nothing can tell.
+///
+/// # Errors
+///
+/// When it is no component, or larger than a namespace lets an app be.
+#[cfg(feature = "wasm")]
+pub(crate) fn weigh_app(body: &[u8]) -> Result<(), NodeError> {
+    Ok(oleaph_wasm::weigh(body, &oleaph_storage::Sizes::DEFAULT)?)
+}
+
+/// Lets every body through: the node is built without Wasm, and the
+/// shard's members, which have it, refuse what is no app.
+#[cfg(not(feature = "wasm"))]
+pub(crate) const fn weigh_app(_body: &[u8]) -> Result<(), NodeError> {
+    Ok(())
+}
+
 /// How long a replica that lacks the body of an app waits before it looks
 /// in the meta shard's records again.
-const MODULE_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+const MODULE_WAIT: Duration = Duration::from_millis(20);
 
 /// Fetches the bodies of the apps this process lacks from its replica of
 /// the meta shard, which keeps every body once recorded.
@@ -301,6 +391,18 @@ fn encoder_and_router(
     })
 }
 
+/// What reads the best of what a reranked search finds, if `settings`
+/// name a model for it.
+fn reader(settings: &Settings) -> Result<Option<oleaph_index::Reader>, NodeError> {
+    settings
+        .reranker()
+        .map(|file| {
+            let model = oleaph_infer::Reranker::open(file).map_err(NodeError::Reranker)?;
+            Ok(oleaph_index::Reader::new(model))
+        })
+        .transpose()
+}
+
 /// The judge `settings` has the node run, if any, started once its model
 /// is verified, which reads the whole file.
 async fn judge(settings: &Settings) -> Result<Option<Arc<oleaph_judge::Judge>>, NodeError> {
@@ -325,8 +427,10 @@ async fn judge(settings: &Settings) -> Result<Option<Arc<oleaph_judge::Judge>>, 
     reason = "the node's one loop: an arm per chore, which reads best in one place"
 )]
 pub async fn run(settings: Settings) -> Result<(), NodeError> {
+    // A node that serves no clients itself opens many files all the same.
+    let _files = oleaph_doors::widen();
     let (secret, _) = secret::load_or_create(settings.dir())?;
-    let caller = secret.signing_key(KeyPurpose::Caller);
+    let credentials = Credentials::new(settings.id(), &secret, settings.dir());
     let Opened {
         store,
         quic,
@@ -335,37 +439,67 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         mut lineage,
         mut born,
         mut unrecorded,
+        shared,
         anchors,
-    } = open(&settings, secret).await?;
+        chunks,
+        me,
+        said: restored,
+    } = open(&settings, secret, &credentials).await?;
     let mut out = tokio::io::stdout();
     let scrapes = metrics::Endpoint::bind(settings.metrics()).await?;
     announce(&mut out, &scrapes, &server).await?;
+    for line in restored {
+        say(&mut out, &line).await?;
+    }
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut beats = tokio::time::interval(report::EVERY);
+    let mut beats = rounds(report::EVERY);
     let mut told = report::Beats::new(announcements(&settings, &server));
-    let mut sweeps = tokio::time::interval(sweep::EVERY);
-    let mut checks = tokio::time::interval(split::EVERY);
-    let mut records = tokio::time::interval(report::EVERY);
-    let mut follows = tokio::time::interval(follow::EVERY);
-    let mut keeps = tokio::time::interval(namespace::KEPT_EVERY);
-    let mut replaces = tokio::time::interval(endorse::EVERY);
-    let mut reaps = tokio::time::interval(reap::EVERY);
-    let mut sending = outcall::Sending::new(
+    let mut sweeps = rounds(sweep::EVERY);
+    let mut checks = rounds(split::EVERY);
+    let mut records = rounds(report::EVERY);
+    let mut follows = rounds(follow::EVERY);
+    let mut keeps = rounds(namespace::KEPT_EVERY);
+    let mut replaces = rounds(committees::endorse::EVERY);
+    let mut errands = rounds(errand::EVERY);
+    let mover = within(&settings, me.clone(), (&store, &server), &anchors)?;
+    let mover = mover.signing(oleaph_client::Signer::key(credentials.caller().clone()));
+    let mut movers = errand::Movers::new(mover);
+    let mut looks = rounds(errand::MOVES_EVERY);
+    let mut reaps = rounds(reap::EVERY);
+    let sending = outcall::Sending::new(
         oleaph_http::Sender::new(outcall::PATIENCE)?,
-        anchors.give(client(&store, &quic)),
+        // A message or an answer may be handled across shards.
+        within(&settings, me.clone(), (&store, &server), &anchors)?,
     );
-    let waking = outcall::wake::Waking::default();
+    let mut sends = outcall::rounds::Rounds::start(sending, store.inbox(), replicas.clone());
+    let mut archives = rounds(archive::LOOKS);
+    let mut archiving = settings
+        .archive()
+        .map(|kept| {
+            let archive = kept.place().open()?;
+            let births = settings.dir().join(REPLICAS);
+            let client = within(&settings, me.clone(), (&store, &server), &anchors)?;
+            let bodies = archive::bodies::Bodies::new(chunks.depot(), Arc::new(client));
+            Ok::<_, NodeError>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
+        })
+        .transpose()?;
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
+    let mut seating = balance::seat::Seating::default();
     let mut placing = namespace::Placing::default();
     let mut flushes = namespace::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
-    let indexes = index::Indexes::new(encoder);
+    let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES));
+    let indexes = match reader(&settings)? {
+        Some(reader) => indexes.read_by(reader),
+        None => indexes,
+    };
     server.search_with(&indexes);
     server.judge_with(judge(&settings).await?);
     server.route_with(router);
-    let mut indexings = tokio::time::interval(index::EVERY);
+    let mut indexings = rounds(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
+    let mut tidying = index::Tidying::new(indexes.clone());
     // The console reads no line while it waits for a chore's round.
     let mut awaited = Awaited::Nothing;
     loop {
@@ -384,17 +518,32 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 awaited.ran(Chore::Keep, &mut out).await?;
                 continue;
             }
-            () = sending.look(&store) => {
-                let committees = replicas.all();
-                sending.share(&committees);
-                waking.look(&committees);
+            () = sends.ended(), if awaited.is_for(Chore::Send) => {
+                // The one that ends first may have begun before it was
+                // asked for, the next began after it.
                 awaited.ran(Chore::Send, &mut out).await?;
+                awaited.began(Chore::Send);
                 continue;
             }
             _ = reaps.tick() => {
                 // A value left unreaped is found again on the next pass.
+                reaping.attend(&replicas.all());
                 let _proposed = reaping.next(&store).await;
                 awaited.ran(Chore::Reap, &mut out).await?;
+                continue;
+            }
+            _ = archives.tick(), if archiving.is_some() => {
+                let looked = match &mut archiving {
+                    Some(archiving) => archiving.next(&store, &replicas.all()).await,
+                    None => archive::Looked::Busy,
+                };
+                if let archive::Looked::Began(said) = looked {
+                    for line in said {
+                        say(&mut out, &line).await?;
+                    }
+                    awaited.ran(Chore::Archive, &mut out).await?;
+                    awaited.began(Chore::Archive);
+                }
                 continue;
             }
             _ = sweeps.tick() => {
@@ -406,7 +555,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             connection = scrapes.accept() => {
                 // A scraper that failed asks again on its next scrape.
                 if let Ok(stream) = connection {
-                    drop(metrics::answer(&store, stream).await);
+                    drop(metrics::answer(&store, (&chunks, archiving.as_ref()), stream).await);
                 }
                 continue;
             }
@@ -415,6 +564,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 drop(split::grow(&store, &quic, settings.ceilings()).await);
                 // A lead or shard left as it is moves on a later check.
                 let _stepped = balancing.next(&store, &quic, &settings).await;
+                let _seated = seating.next(&store, &quic, settings.id()).await;
                 awaited.ran(Chore::Check, &mut out).await?;
                 continue;
             }
@@ -424,7 +574,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             }
             _ = follows.tick() => {
                 // A shard left behind its registry follows on the next round.
-                let missed = follow_all(&store, &replicas, &quic, settings.id()).await;
+                let missed = follow_all((&store, &quic, &anchors), &replicas, settings.id()).await;
                 // The shards splits handed on first: a replica that made
                 // the split starts from what it handed on.
                 while let Ok(birth) = born.try_recv() {
@@ -437,8 +587,19 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             _ = replaces.tick() => {
-                endorse_all(&store, &replicas, &quic).await;
+                let kept = replicas.all();
+                let divided = divisible(kept.keys(), &shared);
+                committees::attend((&store, &quic, &anchors), &kept, &divided, &credentials).await;
                 awaited.ran(Chore::Endorse, &mut out).await?;
+                continue;
+            }
+            _ = errands.tick(), if !shared.is_empty() => {
+                carry_all((&store, &quic, &anchors), &replicas, &shared).await;
+                awaited.ran(Chore::Errand, &mut out).await?;
+                continue;
+            }
+            _ = looks.tick(), if !shared.is_empty() => {
+                movers.look(&replicas.all(), shared.keys());
                 continue;
             }
             _ = indexings.tick() => {
@@ -450,6 +611,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     indexing = Some(tokio::task::spawn_blocking(move || indexes.keep_up(held)));
                     awaited.began(Chore::Index);
                 }
+                // Merging takes longer still, so the rounds go on beside it.
+                tidying.next();
                 continue;
             }
             _ = records.tick(), if !unrecorded.is_empty() => {
@@ -465,22 +628,39 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             (&store, &indexes),
             &replicas.all(),
             (&quic, &anchors),
-            &caller,
+            &credentials,
             &line,
         )
         .await
         {
             Reply::Show(text) => say(&mut out, &text).await?,
+            // No charter is of a shard to bring anything: no round comes.
+            Reply::After(Chore::Errand) if shared.is_empty() => {
+                say(&mut out, "ok: nothing to errand").await?;
+            }
             // Charters left to record are all recorded: no round comes.
             Reply::After(Chore::Record) if unrecorded.is_empty() => {
                 say(&mut out, "ok: nothing to record").await?;
             }
-            Reply::After(chore) => awaited = Awaited::Next(chore),
+            Reply::After(chore) => {
+                sends.skip();
+                awaited = Awaited::Next(chore);
+            }
             Reply::Quit => break,
         }
     }
+    drop((sends, movers, reaping));
+    tidying.end().await;
     store.shutdown()?;
     Ok(())
+}
+
+/// The rounds of a chore, `every` so often. Those missed while another chore
+/// took long do not come all at once after it.
+fn rounds(every: Duration) -> tokio::time::Interval {
+    let mut rounds = tokio::time::interval(every);
+    rounds.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    rounds
 }
 
 /// Writes `text` as a line of the console's.
@@ -501,6 +681,11 @@ enum Awaited {
 }
 
 impl Awaited {
+    /// Whether the console waits for a round of `chore`.
+    fn is_for(self, chore: Chore) -> bool {
+        self == Self::Next(chore) || self == Self::Begun(chore)
+    }
+
     /// Notes that a round of `chore` began: one the console awaits the
     /// end of, if it awaits the next.
     fn began(&mut self, chore: Chore) {
@@ -515,7 +700,9 @@ impl Awaited {
     async fn ran(&mut self, chore: Chore, out: &mut tokio::io::Stdout) -> io::Result<()> {
         let ended = match *self {
             Self::Begun(begun) => begun == chore,
-            Self::Next(next) => next == chore && chore != Chore::Index,
+            Self::Next(next) => {
+                next == chore && !matches!(chore, Chore::Index | Chore::Archive | Chore::Send)
+            }
             Self::Nothing => false,
         };
         if ended {
@@ -533,13 +720,17 @@ struct Serving {
     server: Server,
     redis: Option<client::Inside>,
     http: Option<client::Web>,
+    postgres: Option<client::Sql>,
     s3: Option<client::Buckets>,
-    /// Sweeps the chunks it keeps that no catalog names.
-    #[expect(dead_code, reason = "held for its drop, which stops the sweeps")]
-    tidying: client::Tidying,
+    /// Keeps its chunks whole, and where their shards are.
+    #[expect(dead_code, reason = "held for its drop, which stops the mending")]
+    tidying: client::chunks::Tidying,
     /// Keeps what its shards' apps publish spreading to the other nodes.
     #[expect(dead_code, reason = "held for its drop, which stops the aiming")]
     aiming: client::Aiming,
+    /// Runs the queries that clients send this node.
+    #[expect(dead_code, reason = "held, as the server does not hold it")]
+    runs: Arc<client::Runs>,
 }
 
 impl Serving {
@@ -568,7 +759,8 @@ impl Serving {
 }
 
 /// What a node announces of itself to the meta shard once it runs: where
-/// it serves Redis clients, if it does, and whether it runs a judge.
+/// it serves Redis clients, if it does, whether it runs a judge, and whether
+/// it keeps pieces of chunks.
 fn announcements(settings: &Settings, server: &Serving) -> VecDeque<Announcement> {
     let gateway = server.redis().map(|redis| {
         Announcement::Gateway(Gateway::serving(settings.id(), redis, settings.listen()))
@@ -582,7 +774,11 @@ fn announcements(settings: &Settings, server: &Serving) -> VecDeque<Announcement
             ))
         },
     );
-    gateway.into_iter().chain([judge]).collect()
+    let keeper = settings.keeper().map_or_else(
+        || Announcement::NoKeeper(settings.id()),
+        |keeper| Announcement::Keeper(keeper.clone()),
+    );
+    gateway.into_iter().chain([judge, keeper]).collect()
 }
 
 /// Orders the passages of the judged searches clients ask this node to,
@@ -635,8 +831,9 @@ impl Routes {
             kv.apps()
                 .map(|(app, digest)| {
                     let body = (!self.0.knows(digest))
-                        .then(|| kv.procedure(digest).map(|body| (body.to_vec(), kv.fuel())))
-                        .flatten();
+                        .then(|| kv.procedure(digest))
+                        .flatten()
+                        .map(|body| (body.to_vec(), kv.allowance()));
                     oleaph_route::Installed::new(app.clone(), digest, body)
                 })
                 .collect()
@@ -692,18 +889,44 @@ fn inside(
     server: &Server,
     anchors: &Anchors,
 ) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
-    let entry = settings
-        .peers()
-        .iter()
-        .cloned()
-        .chain([(settings.id(), me)])
-        .collect();
-    Ok(anchors.give(oleaph_client::Client::new(
-        server.near(settings.id()),
+    nearby(settings.id(), entries(settings, me), server, anchors)
+}
+
+/// A client like [`inside`]'s, entering at the nodes `store` knows of too.
+/// It may know of none yet: a node that was not added does not.
+fn within(
+    settings: &Settings,
+    me: Peer,
+    (store, serving): (&Store, &Serving),
+    anchors: &Anchors,
+) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
+    let mut entry = entries(settings, me);
+    entry.extend(store.inbox().memberships().nodes());
+    nearby(settings.id(), entry, &serving.server, anchors)
+}
+
+/// The nodes `settings` name, and this one, reached as `me`.
+fn entries(settings: &Settings, me: Peer) -> BTreeMap<NodeId, Peer> {
+    let peers = settings.peers().iter().cloned();
+    peers.chain([(settings.id(), me)]).collect()
+}
+
+/// A client that reaches the cluster from inside node `me`, through
+/// `server`, asks that node before others, enters at the nodes `entry`, and
+/// starts from `anchors`.
+fn nearby(
+    me: NodeId,
+    entry: BTreeMap<NodeId, Peer>,
+    server: &Server,
+    anchors: &Anchors,
+) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
+    let client = oleaph_client::Client::new(
+        server.near(me),
         oleaph_net::Wall::default(),
         entry,
-        client::origin()?,
-    )))
+        oleaph_join::origin()?,
+    );
+    Ok(anchors.give(client.beside(me)))
 }
 
 /// Starts answering HTTP requests that call apps from inside the node,
@@ -719,13 +942,32 @@ async fn http(
     };
     let listener = TcpListener::bind(http.addr()).await?;
     let client = inside(settings, me, server, anchors)?;
-    let trust = oleaph_crypto::Trust::keys_only().with(http.callers());
     Ok(Some(client::Web::start(
         listener,
         client,
-        client::Serving::new(trust, http.apps().cloned(), http.gql().clone()),
+        client::Serving::new(
+            http.trust().clone(),
+            (http.apps().cloned(), http.domains()),
+            http.open().clone(),
+        )?,
         broadcasting,
     )?))
+}
+
+/// Starts answering the clients of `PostgreSQL` from inside the node, if
+/// `settings` ask for it.
+async fn postgres(
+    settings: &Settings,
+    (me, anchors): (Peer, &Anchors),
+    server: &Server,
+) -> Result<Option<client::Sql>, NodeError> {
+    let Some(postgres) = settings.postgres() else {
+        return Ok(None);
+    };
+    let listener = TcpListener::bind(postgres.addr()).await?;
+    let client = inside(settings, me, server, anchors)?;
+    let guarded = (postgres.guests().clone(), postgres.certificate().cloned());
+    Ok(Some(client::Sql::start(listener, client, guarded)?))
 }
 
 /// Starts answering S3 requests from inside the node, signed by the keys
@@ -751,37 +993,46 @@ async fn s3(
 
 /// Has each shard follow its registry, and finds the shards node `me`
 /// should hold a replica of that splits made and it missed.
-async fn follow_all(
-    store: &Store,
-    replicas: &Replicas,
-    quic: &Quic,
-    me: NodeId,
-) -> Vec<lineage::Adoption> {
+async fn follow_all(net: Net<'_>, replicas: &Replicas, me: NodeId) -> Vec<lineage::Adoption> {
     let committees = replicas.all();
     let mut missed = Vec::new();
     for shard in committees.keys() {
-        drop(follow::follow(store, &committees, quic, *shard).await);
-        missed.extend(lineage::missed(store, &committees, quic, *shard, me).await);
+        drop(follow::follow(net, &committees, *shard).await);
+        missed.extend(lineage::missed(net, &committees, *shard, me).await);
     }
     missed
 }
 
-/// Has each BFT shard's committee endorse what it should: members to
-/// replace, splits, and the changes, splits and handovers its registry
-/// records.
-async fn endorse_all(store: &Store, replicas: &Replicas, quic: &Quic) {
+/// Those of `shards` that split once they are too large. One among `shared`
+/// never does: what it keeps is not for its keys' order to divide.
+fn divisible<'shards>(
+    shards: impl Iterator<Item = &'shards ShardId>,
+    shared: &BTreeMap<ShardId, Keeps>,
+) -> BTreeSet<ShardId> {
+    shards
+        .filter(|shard| !shared.contains_key(shard))
+        .copied()
+        .collect()
+}
+
+/// Has each of `shared`, the shards many namespaces share and their
+/// directories, take what the others prove for it.
+async fn carry_all(net: Net<'_>, replicas: &Replicas, shared: &BTreeMap<ShardId, Keeps>) {
     let committees = replicas.all();
-    for shard in committees.keys() {
-        // A member left unreplaced is looked at on the next round.
-        drop(endorse::replace(store, &committees, quic, *shard).await);
-        // A shard left too large is looked at on the next round.
-        drop(endorse::divide(store, &committees, quic, *shard).await);
-        // A registry records the changes it misses on the next round.
-        drop(chores::record::record(store, &committees, quic, *shard).await);
-        // And the splits and handovers its shards' committees endorsed.
-        drop(chores::record::reshape(store, &committees, quic, *shard).await);
-        chores::convey::keep_up(&committees, *shard).await;
+    for (shard, keeps) in shared {
+        // An errand not brought is brought on a later round.
+        drop(errand::carry(net, &committees, (*shard, keeps)).await);
     }
+}
+
+/// The shards of `charters` that many namespaces share, and those that keep
+/// their directories.
+fn shared(charters: &[Charter]) -> BTreeMap<ShardId, Keeps> {
+    charters
+        .iter()
+        .filter(|charter| matches!(charter.keeps(), Keeps::Shared(_) | Keeps::Directory(_)))
+        .map(|charter| (charter.shard(), charter.keeps().clone()))
+        .collect()
 }
 
 /// Tells on stderr why a replica of a shard a split made did not start,
@@ -819,6 +1070,13 @@ async fn record(
     Ok(left)
 }
 
+/// What a node that starts the replicas of `charters` tells its operator on
+/// stderr of a socket that is `cramped`: only a committee fills one.
+fn told_of_room(charters: &[PathBuf], cramped: Option<impl fmt::Display>) -> Option<String> {
+    let cramped = cramped.filter(|_| !charters.is_empty())?;
+    Some(format!("oleaph: {cramped}\n"))
+}
+
 /// A node that opened.
 struct Opened {
     store: Store,
@@ -833,20 +1091,30 @@ struct Opened {
     /// The namespaces its charters make, which the meta shard is yet to
     /// record.
     unrecorded: Vec<Chartered>,
+    /// Those of its shards many namespaces share, and their directories.
+    shared: BTreeMap<ShardId, Keeps>,
     anchors: Anchors,
+    /// The chunks it keeps beside its replicas.
+    chunks: Arc<client::chunks::Chunks>,
+    /// Where the others reach it, and by which key they know it.
+    me: Peer,
+    /// What to say of what it was restored from.
+    said: Vec<String>,
 }
 
-async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeError> {
+async fn open(
+    settings: &Settings,
+    secret: NodeSecret,
+    credentials: &Credentials,
+) -> Result<Opened, NodeError> {
     speak_lua();
     speak_wasm(settings.dir())?;
     let member = Member::new(settings.id(), secret);
-    let bootstrap: BTreeMap<_, _> = settings
-        .peers()
-        .iter()
-        .map(|(id, peer)| (*id, peer.key().clone()))
-        .collect();
-    let endpoint = Endpoint::bind(settings.listen(), member.secret(), bootstrap)?
-        .with_clients(settings.clients().to_vec());
+    let peers = settings.peers().iter();
+    let bootstrap = peers.map(|(id, peer)| (*id, peer.key().clone()));
+    let endpoint = Endpoint::bind(settings.listen(), member.secret(), bootstrap.collect())?
+        .with_clients(settings.clients().to_vec())
+        .with_guests(settings.guests());
     let quic = endpoint.transport();
     let replicas = Replicas::default();
     let (births, born) = mpsc::unbounded_channel();
@@ -858,28 +1126,32 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     ));
     let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
     let mut kin = BTreeMap::new();
-    let mut chartered = Vec::new();
-    let mut kept = Vec::new();
+    let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
+    if let Some(told) = told_of_room(settings.charters(), endpoint.cramped()) {
+        tokio::io::stderr().write_all(told.as_bytes()).await?;
+    }
     for path in settings.charters() {
         kept.push(Charter::read(path)?);
-        let started = bft(path, settings, member.secret(), quic.clone(), &tidings)?;
-        let (shard, replica, family, namespace) = started;
-        let _taken = replicas.insert(shard, replica)?;
-        drop(kin.insert(shard, family));
-        chartered.extend(namespace);
+        let started = bft(path, settings, credentials.clone(), quic.clone(), &tidings).await?;
+        let _taken = replicas.insert(started.shard, started.replica)?;
+        drop(kin.insert(started.shard, started.kin));
+        chartered.extend(started.chartered);
+        said.extend(started.said);
     }
-    let anchors = Anchors::read(settings.dir(), settings.trusted())?.with(&kept);
-    let mut lineage = Lineage::new(settings.dir().join("bft"), kin);
+    let anchors = Anchors::read(settings.dir(), settings.trusted(), &kept)?;
+    let mut lineage = Lineage::new(settings.dir().join(REPLICAS), kin);
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);
-    if let Start::Restore(from) = settings.start() {
-        restore(from, settings.dir(), settings.id(), me.clone())?;
-    }
+    said.extend(restored(settings, &me).await?);
+    let timing = oleaph_raft::Settings::default().awaiting(settings.waiting());
     let store = Store::open(
         member.at(me.addr()),
         settings.dir(),
-        oleaph_raft::Settings::default().awaiting(settings.waiting()),
+        match (settings.archive(), NonZeroU64::new(archive::KEPT)) {
+            (Some(_), Some(bytes)) => timing.trailing(bytes),
+            (Some(_) | None, _) => timing,
+        },
         endpoint.transport(),
     )?;
     // A node that waits to be added trusts only its peers until then: with
@@ -891,16 +1163,53 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     }
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let server = endpoint.serve(store.inbox())?;
-    let chunks = Arc::new(client::Chunks::open(&settings.dir().join("chunks"))?);
-    server.hold_with(Arc::<client::Chunks>::clone(&chunks));
-    let tidying = chunks.tidy(inside(settings, me.clone(), &server, &anchors)?);
+    let chunks = Arc::new(client::chunks::Chunks::open(
+        &settings.dir().join(bodies::CHUNKS),
+        settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room),
+    )?);
+    server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
+    let tidying = Arc::clone(&chunks).tidy(
+        settings.id(),
+        inside(settings, me.clone(), &server, &anchors)?,
+    );
+    let runs = client::Runs::on(&server, inside(settings, me.clone(), &server, &anchors)?);
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());
     let redis = redis(settings, (me.clone(), &anchors), &server, &store, hearing).await?;
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
     let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, &anchors)?);
     let http = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
+    let postgres = postgres(settings, (me.clone(), &anchors), &server).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
+    begin(settings, &store, me.clone())?;
+    Ok(Opened {
+        store,
+        quic,
+        server: Serving {
+            server,
+            redis,
+            http,
+            postgres,
+            s3,
+            tidying,
+            aiming,
+            runs,
+        },
+        replicas,
+        lineage,
+        born,
+        unrecorded: chartered,
+        shared: shared(&kept),
+        anchors,
+        chunks,
+        me,
+        said,
+    })
+}
+
+/// Founds the cluster with node `me` and its peers in `store`, if `settings`
+/// say so.
+fn begin(settings: &Settings, store: &Store, me: Peer) -> Result<(), NodeError> {
     match settings.start() {
         Start::Found => {
             let voters = settings
@@ -914,118 +1223,197 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
                 Err(error) => return Err(error.into()),
             }
         }
-        Start::Wait | Start::Restore(_) => {}
+        Start::Wait | Start::Restore(_) | Start::Rewind(..) => {}
     }
-    Ok(Opened {
-        store,
-        quic,
-        server: Serving {
-            server,
-            redis,
-            http,
-            s3,
-            tidying,
-            aiming,
-        },
-        replicas,
-        lineage,
-        born,
-        unrecorded: chartered,
-        anchors,
-    })
+    Ok(())
+}
+
+/// A BFT shard that a charter names, whose replica started.
+struct Started {
+    shard: ShardId,
+    replica: Arc<oleaph_net::BftReplica>,
+    /// What the replicas of the shards its splits make start like.
+    kin: Kin,
+    /// The namespace the charter makes, if it makes one.
+    chartered: Option<Chartered>,
+    /// What to say of what it started from.
+    said: Option<String>,
 }
 
 /// Starts this node's replica of the BFT shard the charter at `path`
 /// names, reaching the committee through `quic`, and telling
-/// `tidings` what its heights did. Returns the shard, the replica,
-/// what the replicas of the shards its splits make start like, and the
-/// namespace the charter makes, if it makes one.
-fn bft(
+/// `tidings` what its heights did.
+async fn bft(
     path: &Path,
     settings: &Settings,
-    secret: &NodeSecret,
+    credentials: Credentials,
     quic: Quic,
     tidings: &Tidings,
-) -> Result<(ShardId, Arc<oleaph_net::BftReplica>, Kin, Option<Chartered>), NodeError> {
-    let charter = |error| NodeError::Charter {
+) -> Result<Started, NodeError> {
+    let charter = |error| oleaph_charter::Error::Charter {
         path: path.to_owned(),
         error,
     };
     let parsed = Charter::read(path)?;
+    if let Some(archive) = settings.archive() {
+        parsed.check_archive(archive.days()).map_err(charter)?;
+    }
     let shard = parsed.shard();
-    let dir = settings.dir().join("bft").join(shard.get().to_string());
+    let dir = settings.dir().join(REPLICAS).join(shard.get().to_string());
     let chartered = parsed.chartered();
-    let seat = parsed.seat(settings.id(), secret).map_err(charter)?;
+    let trail = settings.archive().and(NonZeroU64::new(archive::KEPT));
+    let founding = founding::state_of(&parsed, path, settings.id())?;
+    let said = match &founding {
+        // One that ran before holds what it started from, or let it go.
+        Some(founding) if !dir.exists() => {
+            let depot = Depot::open(settings.dir().join(bodies::CHUNKS))?;
+            let missing = founding::unstash(founding, &parsed, path, &depot).await;
+            founding::without(shard, missing.map_err(Unfounded::from)?)
+        }
+        Some(_) | None => None,
+    };
+    let seat = Seat::new(parsed, credentials).map_err(charter)?;
+    let seat = seat.from(founding).trailing(trail);
     let (replica, kin) = seat.start(&dir, quic, tidings.clone())?;
-    Ok((shard, replica, kin, chartered))
+    Ok(Started {
+        shard,
+        replica,
+        kin,
+        chartered,
+        said,
+    })
 }
 
-/// Plants the backup in `from` in the node directory `dir`, with `node`,
-/// reached as `peer`, as the only voter of every shard. A node that
-/// restored before holds its shards already, and goes on from them.
-fn restore(from: &Path, dir: &Path, node: NodeId, peer: Peer) -> Result<(), NodeError> {
-    match Backup::read(from)?.plant(dir, node, peer) {
-        Ok(()) | Err(oleaph_raft::Error::Initialized) => Ok(()),
-        Err(error) => Err(error.into()),
+/// Plants what `settings` have the node, reached as `me`, found a new
+/// cluster from, if anything: what to say of it. A node that did so before
+/// goes on from what it holds.
+async fn restored(settings: &Settings, me: &Peer) -> Result<Vec<String>, NodeError> {
+    let (dir, node, me) = (settings.dir(), settings.id(), me.clone());
+    if matches!(settings.start(), Start::Restore(_) | Start::Rewind(..))
+        && let Some(archive) = settings.archive()
+        && !Backup::is_planted(dir)?
+        && !archive.place().open()?.is_empty()?
+    {
+        return Err(NodeError::Archived);
     }
+    let (lost, from) = match settings.start() {
+        Start::Restore(from) => (restore::backup(from, dir, node, me).await?, "backup"),
+        Start::Rewind(from, at) => {
+            let lost = restore::rewound(&from.open()?, *at, dir, node, me).await?;
+            (lost, "archive")
+        }
+        Start::Wait | Start::Found => return Ok(Vec::new()),
+    };
+    let lost = NonZeroUsize::new(lost).map(|lost| {
+        format!("restored but for {lost} chunks of large objects, which the {from} lacks")
+    });
+    Ok(lost.into_iter().collect())
 }
 
 /// Proofs of what the registry `shard` follows lists for it that
 /// `takes`: from this node's own replica of the registry, among
 /// `committees` with its replica of `shard`, if it keeps one whose proofs
 /// it takes, or else from a member of the registry's committee that
-/// `shard`'s terms believe, reached through `quic` as `store` knows them.
+/// `shard`'s terms believe, reached through `net`.
 pub(crate) async fn listed(
-    store: &Store,
-    quic: &Quic,
+    net: Net<'_>,
     committees: &Committees,
     shard: ShardId,
     takes: impl Fn(&Listed) -> bool,
 ) -> Option<Listed> {
     let terms = committees.get(&shard)?.terms();
     let (registry, _version) = terms.following()?;
-    let spans = Listings::new().spans(shard);
+    let spans = Listings::new().spans(shard).into_iter();
+    let windows: Vec<_> = spans.map(Window::from).collect();
     let own = committees
         .get(&registry)
-        .and_then(|source| source.listed(&spans))
+        .and_then(|source| source.listed(&windows))
         .filter(&takes);
     if own.is_some() {
         return own;
     }
     let members = terms.believes(registry)?.committee().members();
-    client(store, quic)
-        .listed(registry, members, spans, takes)
+    client(net)
+        .listed(registry, members, (windows, Deadline::ZERO), takes)
         .await
 }
 
-/// A client that reaches the nodes `store` knows of through `quic`.
+/// How a node reaches others: the nodes its store knows of and the
+/// committees its anchors lead to, through its endpoint.
+pub(crate) type Net<'node> = (&'node Store, &'node Quic, &'node Anchors);
+
+/// A client that reaches others through `net`.
 #[must_use]
-pub(crate) fn client(store: &Store, quic: &Quic) -> oleaph_client::Client<Quic, oleaph_net::Wall> {
+pub(crate) fn client(net: Net<'_>) -> oleaph_client::Client<Quic, oleaph_net::Wall> {
     // It starts no transaction, so its ids need no origin.
-    starting(store, quic, 0)
+    starting(net, 0)
 }
 
 /// A client like [`client`] that starts transactions, under ids no other
-/// client picks, but by chance, and starts from `anchors`.
+/// client picks, but by chance.
 pub(crate) fn transacting(
-    store: &Store,
-    quic: &Quic,
-    anchors: &Anchors,
+    net: Net<'_>,
 ) -> Result<oleaph_client::Client<Quic, oleaph_net::Wall>, NodeError> {
-    Ok(anchors.give(starting(store, quic, client::origin()?)))
+    Ok(starting(net, oleaph_join::origin()?))
 }
 
-/// A client that reaches the nodes `store` knows of through `quic`, and
-/// numbers its transactions from `origin`.
+/// A client that reaches others through `net`, and numbers its
+/// transactions from `origin`.
 fn starting(
-    store: &Store,
-    quic: &Quic,
+    (store, quic, anchors): Net<'_>,
     origin: u64,
 ) -> oleaph_client::Client<Quic, oleaph_net::Wall> {
-    oleaph_client::Client::new(
+    anchors.give(oleaph_client::Client::new(
         quic.clone(),
         oleaph_net::Wall::default(),
         store.inbox().memberships().nodes(),
         origin,
-    )
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::PathBuf;
+
+    use oleaph_bft::Shared;
+    use oleaph_charter::Keeps;
+    use oleaph_meta::tenants::Tenants;
+    use oleaph_shard::ShardId;
+
+    use super::{Awaited, Chore, divisible, told_of_room};
+
+    #[test]
+    fn only_a_node_of_a_committee_tells_of_a_cramped_socket() {
+        let charters = [PathBuf::from("charter")];
+        let told = told_of_room(&charters, Some("little room"));
+        assert_eq!(told.as_deref(), Some("oleaph: little room\n"));
+        assert_eq!(told_of_room(&[], Some("little room")), None, "no committee");
+        assert_eq!(told_of_room(&charters, None::<&str>), None, "room enough");
+    }
+
+    #[test]
+    fn a_shard_splits_unless_namespaces_share_it_or_it_lists_them() {
+        let [ledger, directory, east] = [40, 90, 91].map(ShardId::new);
+        let shared = BTreeMap::from([
+            (directory, Keeps::Directory(Tenants::new([]))),
+            (east, Keeps::Shared(Shared::new(directory))),
+        ]);
+        let divided = divisible([ledger, directory, east].iter(), &shared);
+        assert_eq!(divided, BTreeSet::from([ledger]));
+    }
+
+    #[test]
+    fn the_console_waits_for_the_chore_it_asked_for_alone() {
+        let mut awaited = Awaited::Next(Chore::Send);
+        assert!(awaited.is_for(Chore::Send));
+        assert!(!awaited.is_for(Chore::Index));
+        awaited.began(Chore::Index);
+        assert_eq!(awaited, Awaited::Next(Chore::Send), "another's round");
+        awaited.began(Chore::Send);
+        assert_eq!(awaited, Awaited::Begun(Chore::Send));
+        assert!(awaited.is_for(Chore::Send));
+        assert!(!awaited.is_for(Chore::Index));
+        assert!(!Awaited::Nothing.is_for(Chore::Send));
+    }
 }

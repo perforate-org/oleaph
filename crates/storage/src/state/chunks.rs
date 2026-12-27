@@ -2,7 +2,7 @@
 //! its encoding.
 //!
 //! ```text
-//! head   retention u64 | version u64 | locks
+//! head   version u64 | lookback | clock | locks | ..
 //! chunk  keys u64 | (key | versions)*
 //! ```
 //!
@@ -23,7 +23,10 @@ use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::Bound;
 
-use super::{Footprint, History, Keys, Record, Version, put_record};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+
+use super::medium::Forgetting;
+use super::{Footprint, History, Keys, Record, Version, Versions};
 
 /// Why a held version was not cut into chunks.
 #[derive(Debug, thiserror::Error)]
@@ -326,6 +329,100 @@ impl<'a, M: Keys> Iterator for Chunks<'a, M> {
     }
 }
 
+/// A version of a state held to be cut a chunk at a time, and how far it is
+/// cut: see [`KvState::hold`](crate::KvState::hold).
+#[derive(Debug)]
+pub struct Held {
+    at: Version,
+    /// The keys the next chunk starts after; `None` once every chunk is
+    /// cut.
+    after: Option<Bound<Vec<u8>>>,
+}
+
+impl Held {
+    /// The version `at`, none of its chunks cut yet.
+    pub(super) const fn at(at: Version) -> Self {
+        Self {
+            at,
+            after: Some(Bound::Unbounded),
+        }
+    }
+
+    /// The version held.
+    pub(super) const fn version(&self) -> Version {
+        self.at
+    }
+
+    /// Whether every chunk is cut.
+    pub(super) const fn is_cut(&self) -> bool {
+        self.after.is_none()
+    }
+
+    /// Cuts the next chunk of `keys` by `cut`, of a state whose newest
+    /// version is `newest`, or goes past them all when none is left.
+    pub(super) fn cut_next<M: Keys>(
+        &mut self,
+        keys: &M,
+        cut: Cut,
+        newest: Version,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let Some(after) = &self.after else {
+            return Ok(None);
+        };
+        let after = after.as_ref().map(Vec::as_slice);
+        let (chunk, last) = cut_after(keys, cut, (self.at, newest), after)?.unzip();
+        self.after = last.map(Bound::Excluded);
+        Ok(chunk)
+    }
+}
+
+/// The version a state holds readable, and what writes forgot when it was
+/// held.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct HeldAt {
+    at: Version,
+    /// What writes forget until it is let go.
+    forgetting: Forgetting,
+}
+
+impl HeldAt {
+    /// Version `at` held, while writes forget as `forgetting` says.
+    pub(super) const fn new(at: Version, forgetting: Forgetting) -> Self {
+        Self { at, forgetting }
+    }
+
+    /// Whether the version held is `at`.
+    pub(super) fn is_at(self, at: Version) -> bool {
+        self.at == at
+    }
+
+    /// What writes forget while it is held.
+    pub(super) const fn forgetting(self) -> Forgetting {
+        self.forgetting
+    }
+}
+
+/// Writes one key's record as [`KvState::encode`](crate::KvState::encode) writes it: the length
+/// prefixed key, then its versions.
+pub(super) fn put_record(
+    out: &mut (impl Write + ?Sized),
+    key: &[u8],
+    history: &History<'_>,
+) -> io::Result<()> {
+    put_bytes(out, key)?;
+    history.encode(out)
+}
+
+/// Reads one record [`put_record`] wrote, none of its versions newer than
+/// `newest`.
+pub(super) fn read_record(
+    reader: &mut Reader<'_>,
+    newest: Version,
+) -> Result<(Vec<u8>, Versions), DecodeError> {
+    let key = reader.bytes()?.to_vec();
+    Ok((key, Versions::decode(reader, newest)?))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::Sure;
@@ -344,7 +441,7 @@ mod tests {
     use crate::draft::Draft;
     use crate::outcome::Outcome;
     use crate::span::NamespaceId;
-    use crate::state::{KvState, Uncut};
+    use crate::state::{HistoryLimit, KvState, Uncut};
     use crate::version::{Retention, Version};
 
     fn cut(target: u64, most: u64) -> Cut {
@@ -439,7 +536,7 @@ mod tests {
         let prepare = Prepare::alone(
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, [2]),
-            Deadline::new(0),
+            Deadline::ZERO,
             draft.into_part(NamespaceId::DEFAULT),
         );
         let outcome = state
@@ -447,7 +544,7 @@ mod tests {
             .sure();
         assert_eq!(
             outcome,
-            Outcome::Prepared(Stamp::new(Version::new(2), Deadline::new(0))),
+            Outcome::Prepared(Stamp::new(Version::new(1), Deadline::ZERO)),
             "prepared"
         );
         let (head, chunks) = parts(&state, Cut::DEFAULT);
@@ -577,7 +674,7 @@ mod tests {
         let mut state = state(&BTreeSet::from([vec![1]]), &[]);
         let unheld = state.clone();
         let _held = state.hold();
-        assert_eq!(state.held, Some(Version::new(1)), "held");
+        assert!(state.holds(Version::new(1)), "held");
         assert_eq!(state, unheld, "equal all the same");
     }
 
@@ -600,7 +697,7 @@ mod tests {
         let prepare = Prepare::alone(
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, [3]),
-            Deadline::new(0),
+            Deadline::ZERO,
             draft.into_part(NamespaceId::DEFAULT),
         );
         let _prepared = locked
@@ -617,13 +714,13 @@ mod tests {
         let mut held = state.hold();
         // One more than a chunk a key, so a cutter that never ends stops.
         let chunks: Vec<_> =
-            std::iter::from_fn(|| held.next_chunk(&mut state, cut(1, u64::MAX)).unwrap())
+            std::iter::from_fn(|| state.next_chunk(&mut held, cut(1, u64::MAX)).unwrap())
                 .take(5)
                 .collect();
         assert_eq!(chunks.len(), 4, "a chunk a key");
-        assert_eq!(state.held, None, "let go once cut");
+        assert!(state.held.is_none(), "let go once cut");
         assert!(
-            held.next_chunk(&mut state, Cut::DEFAULT).unwrap().is_none(),
+            state.next_chunk(&mut held, Cut::DEFAULT).unwrap().is_none(),
             "done"
         );
         let mut split = state.hold();
@@ -636,10 +733,22 @@ mod tests {
             .sure();
         assert!(
             matches!(
-                split.next_chunk(&mut state, Cut::DEFAULT),
+                state.next_chunk(&mut split, Cut::DEFAULT),
                 Err(Uncut::Moved)
             ),
             "let go once split"
+        );
+        let _again = state.hold();
+        assert!(
+            matches!(
+                state.next_chunk(&mut split, Cut::DEFAULT),
+                Err(Uncut::Moved)
+            ),
+            "another version is held"
+        );
+        assert!(
+            state.next_chunk(&mut held, Cut::DEFAULT).unwrap().is_none(),
+            "done, however far the state moved on"
         );
     }
 
@@ -700,9 +809,11 @@ mod tests {
             ),
             target in 1..200_u64,
             kept in 1..6_u64,
+            limit in 1..40_u64,
         ) {
             let retention = Retention::new(NonZeroU64::new(kept).unwrap());
-            let mut state = KvState::new(retention);
+            let limit = HistoryLimit::new(NonZeroU64::new(limit).unwrap());
+            let mut state = KvState::new(retention).limited(limit);
             let first = keys.iter().fold(WriteBatch::new(), |batch, key| {
                 batch.put(key.clone(), [7; 3])
             });
@@ -731,7 +842,7 @@ mod tests {
             let mut head = Vec::new();
             then.encode_head(&mut head).unwrap();
             // At most a chunk a key, so a cutter that never ends stops.
-            let cut_held: Vec<_> = std::iter::from_fn(|| held.next_chunk(&mut state, by).unwrap())
+            let cut_held: Vec<_> = std::iter::from_fn(|| state.next_chunk(&mut held, by).unwrap())
                 .take(then.keys().count().saturating_add(1))
                 .collect();
             let back = assembled(&head, &cut_held).unwrap();

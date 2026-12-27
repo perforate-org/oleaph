@@ -1,4 +1,4 @@
-//! Memory-first storage engine for OleaphDB.
+//! Memory-first storage engine for Oleaph DB.
 //!
 //! The whole state lives in memory; durability comes from the write-ahead
 //! log in [`oleaph_wal`] and from snapshots. A [`Db`] is one directory:
@@ -55,22 +55,27 @@ pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter};
 pub use command::call::{
-    Body, Call, Callee, Calling, Face, Interpret, Kept, Language, Readiness, Target, Unadmitted,
-    Uncatalogued, Unregistered, admit, catalog, face, interpret_with, prepare, readiness, register,
+    Awaited, Body, Call, Callee, Calling, Face, Interpret, Kept, Language, Readiness, Target,
+    Unadmitted, Uncatalogued, Unregistered, admit, catalog, face, interpret_with, prepare,
+    readiness, register,
 };
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
-    AppName, BadAppName, BadCurb, BadDestination, BadFuel, BadGrant, BadLimits, BadSearchable,
-    BadSizes, BadWriters, Caller, Curb, Destination, Destinations, Exceeds, Fuel, Grant, Grants,
-    Install, Limits, Measure, Searchable, Sizes, Writers, is_label,
+    Allowance, AppName, BadAppName, BadBodies, BadCurb, BadDestination, BadFuel, BadGrant, BadHeap,
+    BadLimits, BadSearchable, BadSizes, BadWriters, Bodies, Caller, Curb, Destination,
+    Destinations, Exceeds, Fuel, Grant, Grants, Heap, Install, Limits, Measure, ReadFuel,
+    Searchable, Sizes, Writers, is_label,
 };
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
+pub use command::kept::leaving::Leaving;
 pub use command::kept::modules::{
     Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::usage::Spent;
+pub use command::outcall::cause::Cause;
 pub use command::outcall::connection::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
 pub use command::outcall::inbound::Incoming;
+pub use command::outcall::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::signed::{Clock, Forged, MOST_AHEAD, RequestHead, SignedRequest};
 pub use command::outcall::{
@@ -79,14 +84,16 @@ pub use command::outcall::{
 };
 pub use command::script::asked::{Asked, Published, Said};
 pub use command::script::library::{Library, Registered, Writes};
-pub use command::script::scout::{Missing, Scout};
+pub use command::script::prefix::Prefix;
+pub use command::script::scout::{Missing, Scout, Settling};
 pub use command::script::{
-    Act, Beat, Bounds, Draw, Edit, Ends, Graphing, Holding, Lives, Mark, Member, Members, Op, Ran,
-    Renew, Score, Scored, Scores, Script, Session, Side, Unread, Watch, When, integer,
+    Act, Beat, Bounds, Draw, Edit, Ends, Graphing, Holding, Lives, MOST_LISTED, Mark, Member,
+    Members, Op, Ran, Renew, Score, Scored, Scores, Script, Session, Side, Unread, Watch, When,
+    integer,
 };
 pub use command::two_phase::{
     Author, Collect, Contents, Decide, Decided, Decision, Decisions, Handing, MAX_PARTS, Outline,
-    OutlineDigest, Part, PartDigest, Prepare, Way,
+    OutlineDigest, Part, PartDigest, Prepare, Way, Whole,
 };
 pub use command::txn::{KvOp, ReadOnly, Transaction, WriteBatch};
 pub use command::{Command, Encoded};
@@ -97,16 +104,18 @@ pub use oleaph_codec::DecodeError;
 pub use oleaph_pages::{Checkpoint, Pages, PagesError};
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
-pub use outcome::{Abort, Answer, Failure, Interpreted, Outcome, Stale, Unhanded};
+pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, Unhanded};
 
 pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
-pub use span::{End, NamespaceId, Reach, Span, Spans};
+pub use oleaph_codec::Order;
+pub use span::{End, Limit, NamespaceId, Reach, Span, Spans, Window};
 pub use state::{
-    AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Entry, Expired,
-    Export, Fielded, FieldedRange, Footprint, Freezing, Gathered, Gathering, Held, History,
-    Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory, MemoryRange, Merged, Merging,
-    Moving, Noted, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Record, Restrata,
-    Stage, Standing, Strata, StrataRange, Stratified, Sure, Swept, Tile, Uncut, Versions, View,
-    Written,
+    AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Earlier, Entry,
+    Expired, Export, Fate, Fielded, FieldedRange, FieldedState, Footprint, Forgotten, Freezing,
+    Gathered, Gathering, Gathers, Held, History, Housing, Keeping, KeyLeaf, Keys, KvState,
+    KvStateOn, Lanes, Layering, Lock, Medium, Memory, MemoryRange, Mend, Merged, Merging, Moving,
+    Noted, Notes, Older, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Past, Record,
+    Restrata, Shelf, Shelved, Shelving, Sought, Stage, Standing, StateLeaves, Stock, Strata,
+    StrataRange, Stratified, Sure, Swept, Tile, Uncut, Unshown, Versions, View, Written,
 };
-pub use version::{Retention, Unreadable, Unsettled, Version};
+pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

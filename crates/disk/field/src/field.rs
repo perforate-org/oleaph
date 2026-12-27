@@ -13,15 +13,16 @@ use std::borrow::Cow;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufWriter, Write as _};
-use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Plot, Stand};
+use oleaph_wal::{At as _, disk};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
-use crate::page::{Held, Page, encode, long, plots};
+use crate::naming::Naming;
+use crate::page::{Held, Page, encode, find, long, plots};
 
 const FIELD: Format = Format::new(*b"OLFD", 1);
 
@@ -158,16 +159,16 @@ impl Index {
 
     /// The last plot that does not start after `key`.
     fn plot(&self, key: &[u8]) -> Option<usize> {
-        let (mut from, mut to) = (0, self.spots.len());
-        while from < to {
-            let middle = from.midpoint(to);
+        let mut among = 0..self.spots.len();
+        while !among.is_empty() {
+            let middle = among.start.midpoint(among.end);
             if self.first(middle)? <= key {
-                from = middle.saturating_add(1);
+                among.start = middle.saturating_add(1);
             } else {
-                to = middle;
+                among.end = middle;
             }
         }
-        from.checked_sub(1)
+        among.start.checked_sub(1)
     }
 
     /// The first key of plot `plot`.
@@ -186,6 +187,7 @@ pub struct Field {
     id: FieldId,
     bounds: Bounds,
     index: Index,
+    naming: Naming,
 }
 
 impl Field {
@@ -194,18 +196,21 @@ impl Field {
     /// `path` as field `id`, and gives it with its plots, in the same
     /// order. Every plot is a subtree of the tree, whatever that holds
     /// outside of the bounds. The file is on the disk by then; the
-    /// name of it in its directory is for the caller to sync.
+    /// name of it in its directory is for the caller to sync. The tree has
+    /// for each content the digest `naming` gives it.
     ///
     /// # Errors
     ///
     /// [`FieldError::Order`] when the leaves are out of order or of the
-    /// bounds, and when the
+    /// bounds, [`FieldError::Unnamed`] when `naming` has no digest for a
+    /// content, and when the
     /// file is there already or cannot be written.
     pub fn write<K: AsRef<[u8]>, C: AsRef<[u8]>>(
         path: &Path,
         id: FieldId,
         bounds: &Bounds,
         leaves: &[(K, C)],
+        naming: Naming,
     ) -> Result<(Self, Vec<Plot>), FieldError> {
         let leaves: Vec<(&[u8], &[u8])> = leaves
             .iter()
@@ -228,7 +233,7 @@ impl Field {
         let count = u32::try_from(plots.len()).map_err(io::Error::other)?;
         index.extend_from_slice(&count.to_le_bytes());
         for plot in &plots {
-            let (page, stand) = encode(plot)?;
+            let (page, stand) = encode(plot, naming)?;
             let entry = Entry {
                 stand,
                 page: u32::try_from(page.len()).map_err(io::Error::other)?,
@@ -238,52 +243,52 @@ impl Field {
             pages.push(page);
         }
         let index = FIELD.write(Vec::new(), |out| out.write_all(&index))?;
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(path)?;
-        let mut out = BufWriter::new(&file);
-        out.write_all(&size(index.len()).to_le_bytes())?;
-        out.write_all(&index)?;
-        for (plot, page) in plots.iter().zip(&pages) {
-            out.write_all(page)?;
-            long(plot).try_for_each(|content| out.write_all(content))?;
-        }
-        out.flush()?;
-        drop(out);
-        file.sync_all()?;
-        Self::with(file, path, id, &index)
+        let file = disk::create(path, |file| {
+            let mut out = BufWriter::new(file);
+            out.write_all(&size(index.len()).to_le_bytes())?;
+            out.write_all(&index)?;
+            for (plot, page) in plots.iter().zip(&pages) {
+                out.write_all(page)?;
+                long(plot).try_for_each(|content| out.write_all(content))?;
+            }
+            out.flush()
+        })?;
+        Self::with(file, (path, id), &index, naming)
     }
 
-    /// Opens the file at `path`, field `id`, and gives it with its plots,
+    /// Opens the file at `path`, field `id`, whose contents `naming` names as
+    /// when it was written, and gives it with its plots,
     /// in the order of their keys.
     ///
     /// # Errors
     ///
     /// When the file cannot be read or is not a field.
-    pub fn open(path: &Path, id: FieldId) -> Result<(Self, Vec<Plot>), FieldError> {
+    pub fn open(path: &Path, id: FieldId, naming: Naming) -> Result<(Self, Vec<Plot>), FieldError> {
         let file = File::open(path)?;
-        let mut lead = [0; 8];
-        file.read_exact_at(&mut lead, 0)?;
-        let len = u64::from_le_bytes(lead);
-        if file.metadata()?.len().checked_sub(len).is_none() {
-            return Err(FieldError::Damaged {
-                path: path.to_path_buf(),
-                error: DecodeError::Truncated,
-            });
-        }
-        let mut index = vec![0; usize::try_from(len).map_err(io::Error::other)?];
-        file.read_exact_at(&mut index, LEAD)?;
-        Self::with(file, path, id, &index)
+        let index = framed(&file, path)?;
+        Self::with(file, (path, id), &index, naming)
+    }
+
+    /// Its plots, in the order of their keys: it reads them again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Field::open`].
+    pub fn plots(&self) -> Result<Vec<Plot>, FieldError> {
+        let read = Index::read(&framed(&self.file, &self.path)?, self.id);
+        let (_, _, plots) = read.map_err(|error| FieldError::Damaged {
+            path: self.path.clone(),
+            error,
+        })?;
+        Ok(plots)
     }
 
     /// The field in `file`, whose index is `framed`.
     fn with(
         file: File,
-        path: &Path,
-        id: FieldId,
+        (path, id): (&Path, FieldId),
         framed: &[u8],
+        naming: Naming,
     ) -> Result<(Self, Vec<Plot>), FieldError> {
         let path = path.to_path_buf();
         match Index::read(framed, id) {
@@ -294,6 +299,7 @@ impl Field {
                     id,
                     bounds,
                     index,
+                    naming,
                 },
                 plots,
             )),
@@ -322,6 +328,18 @@ impl Field {
             .collect()
     }
 
+    /// About how many bytes its plots from that of `first` to that of
+    /// `last` take in the file, what long contents of the last take aside.
+    pub(crate) fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
+        let spot = |plot| self.index.spot(plot);
+        let from = spot(self.plot(first).unwrap_or_default());
+        let to = self.plot(last).and_then(spot);
+        from.zip(to).map_or(0, |(from, to)| {
+            let end = to.at.saturating_add(u64::from(to.len));
+            end.saturating_sub(from.at)
+        })
+    }
+
     /// Which plot holds `key`, if any does, counted from 0: the last that
     /// does not start after it.
     pub(crate) fn plot(&self, key: &[u8]) -> Option<usize> {
@@ -338,9 +356,9 @@ impl Field {
         let Some(plot) = plot else {
             return Ok(None);
         };
-        let page = self.read(self.id.place(plot))?;
-        page.get(key)
-            .map(|held| Ok(self.content(held)?.into_owned()))
+        let (page, after) = self.page(self.id.place(plot))?;
+        let held = find(&page, after, key).map_err(|error| self.damaged(error))?;
+        held.map(|held| Ok(self.content(held)?.into_owned()))
             .transpose()
     }
 
@@ -357,6 +375,21 @@ impl Field {
     ///
     /// When the file cannot be read, is damaged there, or has no such plot.
     pub fn read(&self, place: u64) -> Result<Page, FieldError> {
+        let (page, after) = self.page(place)?;
+        Page::decode(page, after, self.naming).map_err(|error| self.damaged(error))
+    }
+
+    /// What there is to say of `error` in the file.
+    fn damaged(&self, error: DecodeError) -> FieldError {
+        FieldError::Damaged {
+            path: self.path.clone(),
+            error,
+        }
+    }
+
+    /// The bytes of the page of the plot at `place`, and where the file
+    /// goes on after it.
+    fn page(&self, place: u64) -> Result<(Vec<u8>, u64), FieldError> {
         let missing = || FieldError::Missing {
             path: self.path.clone(),
             place,
@@ -369,10 +402,7 @@ impl Field {
         let mut page = vec![0; usize::try_from(spot.len).map_err(io::Error::other)?];
         self.file.read_exact_at(&mut page, spot.at)?;
         let after = spot.at.saturating_add(u64::from(spot.len));
-        Page::decode(page, after).map_err(|error| FieldError::Damaged {
-            path: self.path.clone(),
-            error,
-        })
+        Ok((page, after))
     }
 
     /// The content that `held`, of a page of this field, names.
@@ -387,14 +417,27 @@ impl Field {
         };
         let mut content = vec![0; long.size()];
         self.file.read_exact_at(&mut content, long.at())?;
-        if Digest::of(&content) != held.digest() {
-            return Err(FieldError::Damaged {
-                path: self.path.clone(),
-                error: DecodeError::Checksum,
-            });
+        if self.naming.digest(&content) != Some(held.digest(self.naming)) {
+            return Err(self.damaged(DecodeError::Checksum));
         }
         Ok(Cow::Owned(content))
     }
+}
+
+/// The index of the field in `file`, at `path`, framed.
+fn framed(file: &File, path: &Path) -> Result<Vec<u8>, FieldError> {
+    let mut lead = [0; 8];
+    file.read_exact_at(&mut lead, 0)?;
+    let len = u64::from_le_bytes(lead);
+    if file.metadata()?.len().checked_sub(len).is_none() {
+        return Err(FieldError::Damaged {
+            path: path.to_path_buf(),
+            error: DecodeError::Truncated,
+        });
+    }
+    let mut index = vec![0; usize::try_from(len).map_err(io::Error::other)?];
+    file.read_exact_at(&mut index, LEAD)?;
+    Ok(index)
 }
 
 /// `len` as a file has it.

@@ -3,13 +3,15 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{EdgeIntents, GlobalVertexId, Touched};
+use oleaph_graph::{Change, EdgeIntents, Touched};
 
-use crate::across::{Deadline, Primary, TxnId};
+use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::hand::Passage;
-use crate::command::two_phase::{Decided, PartDigest, Prepare};
+use crate::command::outcall::cause::Cause;
+use crate::command::two_phase::{Decide, Decided, Decision, PartDigest, Prepare};
 use crate::command::two_phase::{Decisions, Record, split_off};
 use crate::command::txn::{KvOp, ReadSet, WriteBatch};
 use crate::group::Slot;
@@ -31,7 +33,7 @@ use crate::version::Version;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Locks {
     fence: Deadline,
-    prepared: BTreeMap<TxnId, Held>,
+    prepared: BTreeMap<TxnId, Arc<Held>>,
     /// Those made here, forgotten up to the fence at most.
     decisions: Decisions,
     /// The span held still for a handover not prepared yet, if one is.
@@ -75,14 +77,32 @@ impl Held {
 const MOVING: u8 = 0;
 const STILL: u8 = 1;
 
+/// What aborts the handover `passage`.
+pub(super) fn withdrawal(passage: &Passage) -> Decide {
+    let (id, primary) = (passage.id(), passage.primary().clone());
+    Decide::new(id, primary, passage.deadline(), Decision::Abort)
+}
+
 impl Locks {
     /// No transaction at all.
-    pub(super) const EMPTY: Self = Self {
-        fence: Deadline::new(0),
-        prepared: BTreeMap::new(),
-        decisions: Decisions::NONE,
-        still: None,
-    };
+    pub(super) fn none() -> Self {
+        Self {
+            fence: Deadline::ZERO,
+            prepared: BTreeMap::new(),
+            decisions: Decisions::none(),
+            still: None,
+        }
+    }
+
+    /// What a lane of the state goes by of them: the parts prepared, and the
+    /// span held still, which commands on keys run into.
+    pub(super) fn aside(&self) -> Self {
+        Self {
+            prepared: self.prepared.clone(),
+            still: self.still.clone(),
+            ..Self::none()
+        }
+    }
 
     /// The first lock that reading `reads` and writing `writes` runs into.
     pub(super) fn conflict(&self, reads: &ReadSet, writes: &WriteBatch) -> Option<Abort> {
@@ -142,7 +162,7 @@ impl Locks {
 
     /// The part prepared that gives away the span of `key`, if one does.
     pub(super) fn gives(&self, key: &[u8]) -> Option<Abort> {
-        let mut given = self.prepared.values();
+        let mut given = self.prepared.values().map(Arc::as_ref);
         given
             .find(|held| {
                 let span = held.prepare.part().gives();
@@ -201,6 +221,11 @@ impl Locks {
         Ok(())
     }
 
+    /// What aborts the handover whose span is held still, if one is.
+    pub(super) fn withdrawal(&self) -> Option<Decide> {
+        self.still.as_ref().map(withdrawal)
+    }
+
     /// How every transaction decided here came out, in id order.
     pub(super) fn decisions(&self) -> impl Iterator<Item = (TxnId, Decided)> + '_ {
         self.decisions.iter()
@@ -223,7 +248,7 @@ impl Locks {
     /// say aborted is dropped.
     pub(super) fn take(
         &mut self,
-        decisions: Decisions,
+        decisions: &Decisions,
         version: Version,
         mut came: impl FnMut(TxnId),
     ) {
@@ -247,16 +272,24 @@ impl Locks {
     /// The first part prepared that is in the way of changing `edges`,
     /// or that they are in the way of.
     pub(super) fn holds_edges(&self, edges: &EdgeIntents) -> Option<Abort> {
-        self.prepared
-            .values()
+        let mut prepared = self.prepared.values().map(Arc::as_ref);
+        prepared
             .find(|held| held.prepare.part().edges().contends(edges))
+            .map(Held::in_the_way)
+    }
+
+    /// The first part prepared that read a list that `addition` may add to.
+    pub(super) fn holds_lists(&self, addition: &Change) -> Option<Abort> {
+        let mut prepared = self.prepared.values().map(Arc::as_ref);
+        prepared
+            .find(|held| held.prepare.part().edges().listed_before(addition))
             .map(Held::in_the_way)
     }
 
     /// The first part prepared that is in the way of what a call `touched`
     /// in the graph, or what holds a partition of it still for a handover.
     pub(super) fn holds_touched(&self, touched: &Touched) -> Option<Abort> {
-        let mut prepared = self.prepared.values();
+        let mut prepared = self.prepared.values().map(Arc::as_ref);
         let contends = |held: &&Held| touched.contends(held.prepare.part().edges());
         prepared.find(contends).map(Held::in_the_way).or_else(|| {
             let mut slots = touched.vgps().filter_map(|vgp| Slot::new(vgp.get()));
@@ -264,13 +297,33 @@ impl Locks {
         })
     }
 
-    /// The first part prepared that is in the way of a change to what
-    /// `vertex` has of its own.
-    pub(super) fn holds_vertex(&self, vertex: GlobalVertexId) -> Option<Abort> {
-        self.prepared
-            .values()
-            .find(|held| held.prepare.part().edges().holds(vertex))
-            .map(Held::in_the_way)
+    /// The part prepared of a call that `cause` brought, if there is one:
+    /// whether it ran is known once it is decided.
+    pub(super) fn meets(&self, cause: Cause) -> Option<Abort> {
+        let mut prepared = self.prepared.values().map(Arc::as_ref);
+        let meets = |held: &&Held| {
+            let another = held.prepare.part().cause();
+            another.is_some_and(|another| another.is_of(cause))
+        };
+        prepared.find(meets).map(Held::in_the_way)
+    }
+
+    /// What a prepare of transaction `id`, meant to be decided by
+    /// `deadline`, comes to at `version` whatever its part: it was decided
+    /// already, is behind the fence, or is prepared.
+    pub(super) fn settled(
+        &self,
+        version: Version,
+        (id, deadline): (TxnId, Deadline),
+    ) -> Option<Outcome> {
+        if let Some(outcome) = self.told(id) {
+            return Some(outcome);
+        }
+        if self.is_fenced(deadline) {
+            return Some(Outcome::Aborted(Abort::Fenced(id)));
+        }
+        let at = self.prepared_at(id)?;
+        Some(Outcome::Prepared(Stamp::new(version, at)))
     }
 
     /// What `id` came to, as an outcome, if it was decided.
@@ -393,7 +446,7 @@ impl Locks {
         self.lapse(prepare.id());
         drop(
             self.prepared
-                .insert(prepare.id(), Held { prepare, part, at }),
+                .insert(prepare.id(), Arc::new(Held { prepare, part, at })),
         );
     }
 
@@ -414,17 +467,23 @@ impl Locks {
         decided: Decided,
     ) -> Option<Prepare> {
         self.lapse(id);
-        let prepared = self.prepared.remove(&id).map(|held| held.prepare);
-        let record = Record::new(
-            primary.clone(),
-            prepared.as_ref().map_or(deadline, Prepare::deadline),
-            prepared
-                .as_ref()
-                .map(|prepared| prepared.outline().digest()),
-            decided,
-        );
-        self.decisions.record(id, record);
+        let prepared = self.prepared.remove(&id);
+        let prepared = prepared.map(|held| Arc::unwrap_or_clone(held).prepare);
+        if let Some(prepared) = &prepared {
+            self.settle(prepared, decided);
+        } else {
+            let record = Record::new(primary.clone(), deadline, None, decided);
+            self.decisions.record(id, record);
+        }
         prepared
+    }
+
+    /// Records that the transaction of `prepare`, held no more or never,
+    /// came to `decided`.
+    pub(super) fn settle(&mut self, prepare: &Prepare, decided: Decided) {
+        let (primary, outline) = (prepare.primary().clone(), prepare.outline().digest());
+        let record = Record::new(primary, prepare.deadline(), Some(outline), decided);
+        self.decisions.record(prepare.id(), record);
     }
 
     /// Moves what belongs to the keys at or after `at` into the locks this
@@ -446,7 +505,7 @@ impl Locks {
     /// them and the decisions as [`Decisions`] does; still is tag 0 for none,
     /// or 1 and the [`Passage`].
     pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        out.write_all(&self.fence.millis().to_le_bytes())?;
+        out.write_all(&self.fence.nanos().to_le_bytes())?;
         let count = u32::try_from(self.prepared.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
         for held in self.prepared.values() {
@@ -468,8 +527,8 @@ impl Locks {
 
     /// Reads locks written by [`Locks::encode`] off the front of `reader`.
     pub(super) fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
-        let mut locks = Self::EMPTY;
-        locks.fence = Deadline::new(reader.read()?);
+        let mut locks = Self::none();
+        locks.fence = Deadline::from_nanos(reader.read()?);
         for _ in 0..reader.read::<u32>()? {
             let prepared = Prepare::decode(reader)?;
             let after = locks
@@ -527,12 +586,12 @@ mod tests {
             let prepare = Prepare::alone(
                 TxnId::new(*id),
                 Primary::new(NamespaceId::DEFAULT, "p"),
-                Deadline::new(1),
+                Deadline::from_nanos(1),
                 Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT),
             )
             .unwrap();
             prepare.encode(&mut out).unwrap();
-            Deadline::new(1).encode(&mut out);
+            Deadline::from_nanos(1).encode(&mut out);
         }
         // Nothing is forgotten.
         out.extend_from_slice(&0_u64.to_le_bytes());
@@ -546,7 +605,7 @@ mod tests {
             match committed {
                 Some(version) => {
                     out.push(1);
-                    Stamp::new(Version::new(*version), Deadline::new(1)).encode(&mut out);
+                    Stamp::new(Version::new(*version), Deadline::from_nanos(1)).encode(&mut out);
                 }
                 None => out.push(2),
             }
@@ -572,24 +631,35 @@ mod tests {
         let span = Span::new("b", End::Unbounded).unwrap();
         let held = || {
             let mut locks = decode(&encode(0, &[], &[])).unwrap();
-            let passage = Passage::new(id, primary.clone(), Deadline::new(5), span.clone());
+            let passage = Passage::new(id, primary.clone(), Deadline::from_millis(5), span.clone());
             locks.hold_still(passage).unwrap();
             locks
         };
         let mut locks = held();
-        locks.fence(Deadline::new(5)).unwrap();
+        locks.fence(Deadline::from_millis(5)).unwrap();
         assert_eq!(locks, {
             let mut same = held();
-            same.fence = Deadline::new(5);
+            same.fence = Deadline::from_millis(5);
             same
         });
-        locks.fence(Deadline::new(6)).unwrap();
+        locks.fence(Deadline::from_millis(6)).unwrap();
         assert_eq!(locks.still, None, "past its deadline");
         for (other, still) in [(id, false), (TxnId::new(2), true)] {
             let mut decided = held();
-            let _none = decided.decide(other, &primary, Deadline::new(5), Decided::Aborted);
+            let _none = decided.decide(other, &primary, Deadline::from_millis(5), Decided::Aborted);
             assert_eq!(decided.still.is_some(), still, "{other} decided");
         }
+    }
+
+    #[test]
+    fn a_lane_goes_by_the_span_held_still() {
+        let mut locks = decode(&encode(0, &[], &[])).unwrap();
+        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let span = Span::new("b", End::Unbounded).unwrap();
+        let passage = Passage::new(TxnId::new(1), primary, Deadline::from_millis(5), span);
+        locks.hold_still(passage).unwrap();
+        let of_lane = locks.aside();
+        assert_eq!(of_lane.still, locks.still);
     }
 
     #[test]
@@ -601,8 +671,11 @@ mod tests {
             decode(&encoded)
         };
         let locks = forgotten(2).unwrap();
-        assert!(locks.is_forgotten(Deadline::new(1)), "before the horizon");
-        assert!(!locks.is_forgotten(Deadline::new(2)), "at it");
+        assert!(
+            locks.is_forgotten(Deadline::from_nanos(1)),
+            "before the horizon"
+        );
+        assert!(!locks.is_forgotten(Deadline::from_nanos(2)), "at it");
         assert_eq!(forgotten(3), Err(DecodeError::Invalid), "past it");
     }
 

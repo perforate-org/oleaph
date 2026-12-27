@@ -3,15 +3,16 @@
 
 use oleaph_consensus::NodeId;
 use oleaph_wal::{Lsn, Options};
+use proptest::prelude::*;
 
 use super::{Journal, Kept};
-use crate::checkpoint::Height;
+use crate::checkpoint::{Height, Milestone};
 use crate::dag::Base;
 use crate::dag::{
-    Batch, Block, BlockId, Command, Config, Core, Depth, Event, Handover, Parcel, Round, Step,
-    Subdag,
+    Batch, Block, BlockId, Closing, Command, Config, Core, Depth, Event, Handover, Parcel, Round,
+    Step, Subdag,
 };
-use crate::fixture::{change_to, key, vouchers};
+use crate::fixture::{change_to, closed_to, key, key_in, vouchers};
 use crate::view::Epoch;
 
 fn config(node: u64) -> Config {
@@ -80,8 +81,8 @@ fn a_member_starts_again_with_the_parcels_its_blocks_name() {
     let (_cores, first) = others();
     let started = core.handle(Event::Start);
     journal.keep(&core, &started).unwrap();
-    let load = Parcel::new(vec![7; Batch::LIMIT + 1]).unwrap();
-    let given = core.handle(Event::Consigned(load.clone()));
+    let load = Parcel::new(&vec![7; Batch::LIMIT + 1]).unwrap();
+    let given = core.handle(Event::given(load.clone()));
     journal.keep(&core, &given).unwrap();
     let _one = receive(&mut journal, &mut core, &first[0]);
     let named = receive(&mut journal, &mut core, &first[1]).made()[0].clone();
@@ -118,22 +119,19 @@ fn a_member_starts_again_with_the_parcels_its_blocks_name() {
 fn a_record_that_is_none_is_not_read() {
     let mut kept = Kept::default();
     let at = Lsn::new(1);
-    let frame = |body: &[u8]| super::FORMAT.write(Vec::new(), |out| out.write_all(body));
-    assert!(
-        kept.note(at, &frame(&[9]).unwrap()).is_err(),
-        "no such record"
-    );
-    assert!(
-        kept.note(at, &frame(&[2, 1, 2, 3]).unwrap()).is_err(),
-        "no parcel"
-    );
-    assert!(kept.note(at, &frame(&[1, 0]).unwrap()).is_err(), "no block");
+    let packed = |tag, held: &[u8]| super::record(tag, |out| out.write_all(held)).unwrap();
+    assert!(kept.note(at, &packed(9, &[])).is_err(), "no such record");
+    assert!(kept.note(at, &packed(2, &[1, 2, 3])).is_err(), "no parcel");
+    assert!(kept.note(at, &packed(1, &[0])).is_err(), "no block");
+    assert!(super::block(&packed(2, &[0])).is_err(), "not a block");
     assert!(kept.note(at, &[1, 2, 3]).is_err(), "no frame");
     assert!(
-        kept.note(at, &frame(&[3, 1, 0, 0, 0, 0, 0, 0, 0]).unwrap())
+        kept.note(at, &packed(3, &[1, 0, 0, 0, 0, 0, 0, 0]))
             .is_err(),
         "no base"
     );
+    let loose = super::FORMAT.write(Vec::new(), |out| out.write_all(&[2, 9, 0, 0, 0, 1]));
+    assert!(kept.note(at, &loose.unwrap()).is_err(), "not packed");
     assert_eq!(kept, Kept::default());
 }
 
@@ -189,13 +187,13 @@ fn run(
     for turn in turns {
         if turn.is_multiple_of(6) {
             let command = Command::new(vec![turn; 10]).unwrap();
-            events.push(Event::Submitted(command));
+            events.push(Event::given(command));
         }
         if turn.is_multiple_of(7) {
-            let load = Parcel::new(vec![turn; Batch::LIMIT + 1]).unwrap();
+            let load = Parcel::new(&vec![turn; Batch::LIMIT + 1]).unwrap();
             // They all name it: each holds it before a block does.
             events.push(Event::Delivered(NodeId::new(2), load.clone()));
-            events.push(Event::Consigned(load));
+            events.push(Event::given(load));
         }
         let (next, new) = carry(journal, cores, events);
         *events = next;
@@ -287,18 +285,32 @@ fn a_member_starts_again_in_the_epoch_it_went_on_to() {
     let last = *bases.last().unwrap();
     assert_eq!(cores[0].base(last), None, "saved, and asked for no more");
     let ended = cores[1].base(last).unwrap();
-    let change = change_to(1, &[1, 2, 3, 4]);
-    let handover = Handover::after(&shedding(1), &change, ended.scores().clone()).unwrap();
+    let change = closed_to(1, &[1, 2, 3, 4]);
+    let handover = Handover::after(&shedding(1), &[], &change, ended.scores().clone()).unwrap();
     assert_eq!(handover.epoch(), Epoch::new(1));
     let opening = ended.opening(handover.epoch());
-    let next = |node| handover.seat(shedding(node));
+    let next = |node| handover.seat(shedding(node), Some(key_in(1, node)));
     let seated = (1..=4).map(|node| Core::resume(next(node), opening.clone(), [], []));
     let mut seated: Vec<Core> = seated.collect();
-    let epoch = handover.clone();
-    journal.succeed(epoch, &seated[0], &opening).unwrap();
+    // It closed the epoch first, and starts again there until it goes on.
+    let closing = Closing::new(
+        &shedding(1),
+        change_to(1, &[1, 2, 3, 4]).change().clone(),
+        Milestone::NONE,
+        &ended,
+    );
+    journal.close(&closing).unwrap();
     drop(journal);
+    let (mut closed, waits) = open(&dir);
+    assert_eq!(waits.closing(), Some(&closing));
+    assert_eq!(waits.handover(), None);
+    assert!(!waits.blocks().is_empty(), "the others may lack them");
+    let epoch = handover.clone();
+    closed.succeed(epoch, &seated[0], &opening).unwrap();
+    drop(closed);
     let (mut later, kept) = open(&dir);
     assert_eq!(kept.handover(), Some(&handover));
+    assert_eq!(kept.closing(), None);
     assert_eq!(kept.base(), Some(&opening));
     assert!(kept.blocks().is_empty(), "none of the epoch before");
     // It goes on, and starts again where it kept a state since: in the
@@ -310,7 +322,12 @@ fn a_member_starts_again_in_the_epoch_it_went_on_to() {
     let (_journal, again) = open(&dir);
     assert_eq!(again.handover(), Some(&handover));
     assert_eq!(again.base().map(Base::height), Some(top));
-    let back = again.recover(shedding(1));
+    // Of where it would start and where its shard kept a state, the later.
+    let newer = again.base().unwrap().clone();
+    assert_eq!(kept.reaching(newer.clone()).base(), Some(&newer));
+    let again = again.reaching(opening);
+    assert_eq!(again.base(), Some(&newer));
+    let back = again.recover(next(1));
     assert_eq!(back.round(), seated[0].round());
     let own = back
         .held()
@@ -340,6 +357,25 @@ fn what_a_member_wrote_down_before_a_base_counts_no_more() {
 }
 
 #[test]
+fn a_member_that_took_the_state_of_the_others_starts_again_there() {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let (mut ahead, _kept) = open(&dirs[0]);
+    let mut cores: Vec<Core> = (1..=4).map(|node| Core::new(shedding(node))).collect();
+    let bases = run(&mut ahead, &mut cores, 1..11, &mut vec![Event::Start]);
+    let base = cores[1].base(*bases.last().unwrap()).unwrap();
+    // The first starts anew, and leaps to what the others hold.
+    let (mut journal, _nothing) = open(&dirs[1]);
+    let mut behind = Core::new(shedding(1));
+    let started = behind.handle(Event::Start);
+    journal.keep(&behind, &started).unwrap();
+    behind.leap(base.clone());
+    journal.rebase(&behind, &base).unwrap();
+    drop(journal);
+    let (_journal, again) = open(&dirs[1]);
+    assert_eq!(again.base(), Some(&base));
+}
+
+#[test]
 fn blocks_written_down_twice_are_taken_in_once() {
     // A member that lost power while it wrote down again the blocks it
     // starts again with, before the base that goes with them.
@@ -354,4 +390,30 @@ fn blocks_written_down_twice_are_taken_in_once() {
     let mut back = kept.recover(config(1));
     assert_eq!(back.round(), Round::new(1));
     assert_eq!(back.handle(Event::Start).made(), []);
+}
+
+#[test]
+fn what_repeats_takes_less_than_it_does_in_a_message() {
+    let mut core = Core::new(config(1));
+    let load = Parcel::new(&vec![7; Batch::LIMIT + 1]).unwrap();
+    let written = super::record(super::PARCEL, |out| out.write_all(load.packed())).unwrap();
+    assert!(written.len() * 10 < load.bytes().len());
+    // One whose bytes are all signature and hashes takes hardly more.
+    let own = core.handle(Event::Start).made()[0].clone();
+    let mut message = Vec::new();
+    own.encode(&mut message).unwrap();
+    let kept = super::record(super::BLOCK, |out| own.encode(out)).unwrap();
+    assert!(kept.len() < message.len() + 64);
+    assert_eq!(super::block(&kept).unwrap(), own);
+}
+
+proptest! {
+    #[test]
+    fn what_is_packed_comes_back(
+        tag: u8,
+        held in proptest::collection::vec(prop_oneof![Just(0), any::<u8>()], 0..2000),
+    ) {
+        let written = super::record(tag, |out| out.write_all(&held)).unwrap();
+        prop_assert_eq!(super::unpack(&written).unwrap(), (tag, held));
+    }
 }

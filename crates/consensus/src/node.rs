@@ -3,6 +3,8 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::num::ParseIntError;
+use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_addr};
 use oleaph_crypto::{Algorithm, VerifyingKey};
@@ -10,6 +12,15 @@ use oleaph_crypto::{Algorithm, VerifyingKey};
 /// Identifies a node within a cluster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct NodeId(u64);
+
+/// Reads a bare integer, as commands and charters name a node.
+impl FromStr for NodeId {
+    type Err = ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self)
+    }
+}
 
 impl NodeId {
     /// Wraps a raw id.
@@ -93,5 +104,16 @@ impl Peer {
 impl fmt::Display for Peer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {}", self.addr, self.key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NodeId;
+
+    #[test]
+    fn an_id_reads_from_its_integer() {
+        assert_eq!("3".parse(), Ok(NodeId::new(3)), "an integer");
+        assert!("n3".parse::<NodeId>().is_err(), "nothing else");
     }
 }

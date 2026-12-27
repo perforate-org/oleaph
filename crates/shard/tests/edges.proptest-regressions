@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 23bdd36dbd327bc1978f26d79822b7629a2300cced20f19aea65da3df07dd514 # shrinks to mut txns = [Txn { act: Link, from: 0, to: 1, prepared: [None, None], fate: Open }, Txn { act: Link, from: 0, to: 1, prepared: [None, None], fate: Open }, Txn { act: Link, from: 0, to: 1, prepared: [None, None], fate: Open }, Txn { act: Link, from: 0, to: 1, prepared: [None, None], fate: Open }, Txn { act: Link, from: 0, to: 1, prepared: [None, None], fate: Open }, Txn { act: Link, from: 0, to: 1, prepared: [None, None], fate: Open }, Txn { act: Link, from: 0, to: 1, prepared: [None, None], fate: Open }, Txn { act: Link, from: 0, to: 1, prepared: [None, None], fate: Open }], steps = [Prepare(3, 0), Decide(3)]

@@ -5,7 +5,7 @@
 
 use std::io::{self, Write};
 
-use oleaph_bft::{Division, Rejection, Signatures, Vouchers};
+use oleaph_bft::{Committee, Division, Rejection, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Halves, Shard, ShardId};
 
@@ -41,12 +41,16 @@ impl DivisionCertificate {
         kept.split(&self.division.split(right))
     }
 
-    /// Whether a quorum of `committee`, the shard's of today, consents.
-    pub(super) fn consented(&self, committee: &Vouchers) -> Result<(), Rejection> {
+    /// The new shard's first committee, if a quorum of `committee`, the
+    /// shard's of today, consents to it, and it is the same members with
+    /// keys of their own there.
+    pub(super) fn consented(&self, committee: &Vouchers) -> Result<&Committee, Rejection> {
+        self.division.seats(committee.committee())?;
         self.by_committee.verify(
             committee.committee(),
             &self.division.statement(committee.domain()),
-        )
+        )?;
+        Ok(self.division.heirs())
     }
 
     pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {

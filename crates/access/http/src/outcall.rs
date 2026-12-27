@@ -25,7 +25,6 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::pki_types::ServerName;
-use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 /// Sends outcalls: see the module docs.
 #[derive(Clone)]
@@ -55,15 +54,7 @@ impl Sender {
     ///
     /// When TLS refuses the configuration.
     pub fn new(patience: Duration) -> Result<Self, Unmade> {
-        let roots = RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
-        let config = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(Unmade)?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let config = oleaph_fetch::tls().map_err(Unmade)?;
         Ok(Self {
             tls: TlsConnector::from(Arc::new(config)),
             patience,

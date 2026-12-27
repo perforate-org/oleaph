@@ -11,18 +11,22 @@ use std::time::Duration;
 use std::pin::{Pin, pin};
 use std::task::Poll;
 
-use oleaph_cft::{Index, Members, Standing};
-use oleaph_consensus::{Accepted, Duty, FastId, GivenUp, Replicated, Role, Route, Wait, Witnessed};
+use oleaph_cft::{
+    Base, Hard, Index, Journal, Members, Position, Record, Recovered, Standing, Term,
+};
+use oleaph_consensus::{
+    Accepted, Duty, FastId, FastPath, GivenUp, Replicated, Role, Route, Wait, Witnessed,
+};
 use oleaph_crypto::NodeSecret;
 use oleaph_shard::NamespaceId;
-use oleaph_shard::{Applied, ShardId};
+use oleaph_shard::{Applied, ShardId, Source};
 use oleaph_storage::{Command, Deadline, Draft, KvStateOn, Prepare, Primary, TxnId, WriteBatch};
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
-use super::machine::{Ground, Held, Heralds, Nursery};
-use super::{Directory, Reach, Replica};
+use super::machine::{Ground, Held, Heralds, Nursery, ShardMachine};
+use super::{Directory, Planted, Reach, Replica, founded};
 use crate::config::Settings;
 use crate::error::Error;
 use crate::keys::empty;
@@ -271,6 +275,8 @@ fn the_founder_leads_and_the_others_take_the_shard_from_it() {
         let leader = cluster.leader().await;
         assert_eq!(leader.id(), id(1), "only the founder can stand");
         assert_eq!(Replicated::node(&*leader), id(1));
+        assert!(leader.status().term() > 0, "in a term it stood in");
+        assert_eq!(leader.status().leader(), Some(id(1)), "as it knows");
         let mut last = Index::ZERO;
         for key in ["a", "b", "c"] {
             let (index, applied) = leader.replicate(put(key)).await.unwrap();
@@ -323,6 +329,14 @@ fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
         .await
         .unwrap();
         assert_eq!(read, Some(b"k".to_vec()));
+        let machine = Arc::clone(&leader);
+        let apart = Replicated::read_apart(&*leader, move |state| {
+            // The state itself is free for writes meanwhile.
+            assert!(machine.machine.is_free(), "none waits for it");
+            let value = state.kv().get(b"k").unwrap().map(Cow::into_owned);
+            (state.source(), value)
+        });
+        assert_eq!(apart.await.unwrap(), (Source::Copy, Some(b"k".to_vec())));
         cluster.applied(2, index).await;
         let follower = cluster.replica(2);
         assert_eq!(leader.route(), Route::Here);
@@ -333,14 +347,20 @@ fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
         assert_eq!(follower.status().role(), Role::Follower);
         let members = leader.settled_members().unwrap();
         assert!((1..=3).all(|node| members.votes(id(node))), "{members:?}");
-        let refused = Replicated::read(&*follower, |_| ()).await.unwrap_err();
-        assert!(
-            matches!(
-                refused,
-                oleaph_consensus::Error::NotLeader { leader: Some(at) } if at == id(1)
-            ),
-            "{refused:?}"
-        );
+        for refused in [
+            Replicated::read(&*follower, |_| ()).await.unwrap_err(),
+            Replicated::read_apart(&*follower, |_| ())
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(
+                    refused,
+                    oleaph_consensus::Error::NotLeader { leader: Some(at) } if at == id(1)
+                ),
+                "{refused:?}"
+            );
+        }
         let unwritten = follower.replicate(put("x")).await.unwrap_err();
         assert!(
             matches!(unwritten, Error::NotLeader { .. }),
@@ -506,6 +526,10 @@ fn a_split_starts_the_new_shard_on_the_same_members() {
         assert_eq!(keys(&leader).len(), 2, "the left half kept the rest");
         assert_eq!(leader.shard_id(), SHARD);
         assert_eq!(leads.shard_id(), right);
+        // Whoever asks a machine for its nursery is given the same one.
+        leader.machine.nursery().stand(right);
+        let stands = leader.machine.nursery().sprout(right);
+        assert_eq!(stands, oleaph_cft::Sprout::Stands);
         // A split that does not apply leaves no replica here to stand.
         let unsplit = ShardId::new(3);
         let refused = leader.split(b"x", unsplit).await;
@@ -524,7 +548,7 @@ fn prepare(at: oleaph_storage::Version, key: &str) -> Command {
     let mut draft = Draft::new(at);
     draft.put(key, "locked");
     let primary = Primary::new(NamespaceId::DEFAULT, key);
-    let deadline = Deadline::new(1 << 62);
+    let deadline = Deadline::from_millis(1 << 62);
     let part = draft.into_part(NamespaceId::DEFAULT);
     Command::Prepare(Prepare::alone(TxnId::new(1), primary, deadline, part).unwrap())
 }
@@ -707,7 +731,7 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
             index,
             voters,
             needed,
-        }) = Replicated::accept(
+        }) = FastPath::accept(
             &*leader,
             write,
             GivenUp::default(),
@@ -723,19 +747,18 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
         assert_eq!(needed, 3, "all three of them");
         let others: Vec<u64> = (1..=3).filter(|&node| node != leader.id().get()).collect();
         for &node in &others {
-            let witnessed =
-                Replicated::witness(&*cluster.replica(node), write, batch.clone()).await;
+            let witnessed = FastPath::witness(&*cluster.replica(node), write, batch.clone()).await;
             assert!(
                 matches!(witnessed, Ok(Witnessed::Recorded(at)) if at == term),
                 "n{node} records it in the leader's term: {witnessed:?}"
             );
         }
-        let led = Replicated::witness(&*leader, FastId::new(7, 2), batch.clone()).await;
+        let led = FastPath::witness(&*leader, FastId::new(7, 2), batch.clone()).await;
         assert!(
             matches!(led, Ok(Witnessed::Declined)),
             "the leader witnesses nothing: {led:?}"
         );
-        let refused = Replicated::accept(
+        let refused = FastPath::accept(
             &*cluster.replica(others[0]),
             write,
             GivenUp::default(),
@@ -759,7 +782,7 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
             .unwrap();
         let again = WriteBatch::new().put("a", "2");
         let settled =
-            Replicated::accept(&*leader, write, GivenUp::default(), again, Wait::Applied).await;
+            FastPath::accept(&*leader, write, GivenUp::default(), again, Wait::Applied).await;
         assert!(
             matches!(
                 settled,
@@ -785,7 +808,7 @@ fn a_write_of_nothing_withholds_the_writes_given_up_on() {
         let _first = leader.replicate(put("k")).await.unwrap();
         // What a gateway sends before a write that goes another way.
         let given_up = std::iter::once(5).collect::<GivenUp>();
-        let nothing = Replicated::accept(
+        let nothing = FastPath::accept(
             &*leader,
             FastId::new(9, 6),
             given_up,
@@ -800,7 +823,7 @@ fn a_write_of_nothing_withholds_the_writes_given_up_on() {
             ),
             "it applies, changing nothing: {nothing:?}"
         );
-        let late = Replicated::accept(
+        let late = FastPath::accept(
             &*leader,
             FastId::new(9, 5),
             GivenUp::default(),
@@ -836,9 +859,9 @@ fn a_witness_declines_a_write_that_clashes_or_expires() {
         let follower = (1..=3).find(|&node| node != leader.id().get()).unwrap();
         let witness = cluster.replica(follower);
         let batch = WriteBatch::new().put("a", "1");
-        let first = Replicated::witness(&*witness, FastId::new(7, 1), batch.clone()).await;
+        let first = FastPath::witness(&*witness, FastId::new(7, 1), batch.clone()).await;
         assert!(matches!(first, Ok(Witnessed::Recorded(_))), "{first:?}");
-        let clash = Replicated::witness(&*witness, FastId::new(8, 1), batch).await;
+        let clash = FastPath::witness(&*witness, FastId::new(8, 1), batch).await;
         assert!(
             matches!(clash, Ok(Witnessed::Declined)),
             "it holds another write of the key: {clash:?}"
@@ -846,9 +869,9 @@ fn a_witness_declines_a_write_that_clashes_or_expires() {
         let expiring = WriteBatch::new().put_for(
             "b",
             "1",
-            oleaph_storage::Lifetime::Until(Deadline::new(1 << 62)),
+            oleaph_storage::Lifetime::Until(Deadline::from_millis(1 << 62)),
         );
-        let expires = Replicated::witness(&*witness, FastId::new(9, 1), expiring).await;
+        let expires = FastPath::witness(&*witness, FastId::new(9, 1), expiring).await;
         assert!(
             matches!(expires, Ok(Witnessed::Declined)),
             "a value that expires goes the slow way: {expires:?}"
@@ -869,7 +892,7 @@ fn a_leader_answers_a_write_on_the_fast_path_that_runs_into_a_lock_once_it_appli
             .unwrap();
         let _prepared = leader.replicate(prepare(at, "a")).await.unwrap();
         let locked = WriteBatch::new().put("a", "1");
-        let applied = Replicated::accept(
+        let applied = FastPath::accept(
             &*leader,
             FastId::new(7, 1),
             GivenUp::default(),
@@ -885,4 +908,52 @@ fn a_leader_answers_a_write_on_the_fast_path_that_runs_into_a_lock_once_it_appli
             "it applies and aborts: {applied:?}"
         );
     });
+}
+
+/// What a replica opens its log on when its state is a seed founded at
+/// index 1 and its journal holds `records`.
+fn opened_on_a_seed(records: &[Record<'_>]) -> (Recovered, Planted) {
+    let root = tempfile::tempdir().unwrap();
+    let layout = Layout::open(root.path()).unwrap();
+    let members = Members::new([id(1)].into(), [].into());
+    let held = Held::founding(Index::new(1), members, BTreeMap::new());
+    layout.sow_state(SHARD, &held, &empty(SHARD)).unwrap();
+    let _planted = layout.plant_snapshot(SHARD).unwrap();
+    let home = layout.home(SHARD);
+    let log = home.log();
+    let ground = Ground::new(home, Nursery::default(), Heralds::default());
+    let machine = ShardMachine::open(ground, SHARD).unwrap();
+    let open = || Journal::open(log.clone(), oleaph_wal::Options::default());
+    let (mut journal, _) = open().unwrap();
+    journal.write(records.iter().copied()).unwrap();
+    journal.sync().unwrap();
+    drop(journal);
+    let ((after, recovered), planted) = founded(open(), &machine).unwrap();
+    drop(after);
+    let (_, kept) = open().unwrap();
+    assert_eq!(kept, recovered, "it is in the journal");
+    (recovered, planted)
+}
+
+#[test]
+fn a_journal_starts_after_the_seed_only_while_it_holds_no_log() {
+    let (new, first) = opened_on_a_seed(&[]);
+    assert_eq!(new.base.last().index(), Index::new(1), "after the seed");
+    assert_eq!(first, Planted::Now);
+
+    let voted = Hard::new(Term::new(3), Some(id(2)));
+    let (early, again) = opened_on_a_seed(&[Record::Hard(voted)]);
+    assert_eq!(early.base, new.base, "after the seed, too");
+    assert_eq!(early.hard, voted, "its vote stands");
+    assert_eq!(again, Planted::Before, "it may have heard a leader");
+
+    let later = Base::new(Position::new(Index::new(9), Term::new(3)), None);
+    let (older, planted) = opened_on_a_seed(&[Record::Restart {
+        hard: voted,
+        base: &later,
+        entries: &[],
+        testimony: &[],
+    }]);
+    assert_eq!(older.base, later, "its log goes on where it was");
+    assert_eq!(planted, Planted::Before);
 }

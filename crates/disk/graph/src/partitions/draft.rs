@@ -2,13 +2,15 @@
 //! call of a procedure makes of its graph as it runs.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 
 use crate::change::Change;
+use crate::change::intents::EdgeIntents;
+use crate::found::Finding;
 use crate::id::{GlobalVertexId, Vgp};
-use crate::intent::{EdgeIntent, EdgeIntents};
+use crate::intent::EdgeIntent;
 use crate::partitions::{Applied, Effect, Error, Partitions};
-use crate::read::GraphRead;
-use crate::read::found::Finding;
+use crate::read::{GraphRead, Roster};
 
 /// Partitions as a run of reads and changes finds and leaves them, over
 /// those a shard holds, which stay as they are until they take it in
@@ -54,6 +56,39 @@ impl<'held> Draft<'held> {
         self.holding(read.vgp()).read(read)
     }
 
+    /// Runs each of `reads` as [`Partitions::read_each`] does, after the
+    /// changes made, and notes in `touched` what they read.
+    pub fn read_each(&self, reads: &[GraphRead], touched: &mut Touched) -> Vec<Finding> {
+        let mut found = Vec::with_capacity(reads.len());
+        for run in reads.chunk_by(|one, other| one.vgp() == other.vgp()) {
+            let Some(first) = run.first() else { continue };
+            for read in run {
+                touched.note_read(read);
+            }
+            found.extend(self.holding(first.vgp()).read_each(run));
+        }
+        found
+    }
+
+    /// What `roster` finds after the changes made, which it notes in
+    /// `touched`.
+    pub fn list(&self, roster: &Roster, touched: &mut Touched) -> Vec<GlobalVertexId> {
+        touched.note_roster(*roster);
+        let mut listed = Vec::new();
+        let of = roster.partitions();
+        let vgps: BTreeSet<Vgp> = self.held.held().chain(self.drafted.vgps()).collect();
+        for vgp in vgps.range(of) {
+            if let Some(page) = roster.within(&(*vgp..=*vgp)) {
+                listed.extend(self.holding(*vgp).list(&page, |_| true));
+            }
+            if listed.len() >= roster.most() {
+                listed.truncate(roster.most());
+                break;
+            }
+        }
+        listed
+    }
+
     /// Makes `change` as [`Partitions::make_beside`] does, after those made,
     /// and notes in `touched` what it changes, refused or not.
     ///
@@ -76,6 +111,19 @@ impl<'held> Draft<'held> {
         let applied = effect.applied();
         self.drafted.made.push((change, effect));
         Ok(applied)
+    }
+
+    /// Keeps the numbers of the vertices `part`, of a transaction, adds
+    /// until it is decided. It made no change.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Graph`] when a partition's graph has no room.
+    pub fn reserve(&mut self, part: &EdgeIntents) -> Result<(), Error> {
+        for vertex in part.additions() {
+            self.drafted.changed.copy_from(self.held, vertex.vgp());
+        }
+        self.drafted.changed.reserve(part)
     }
 
     /// The partitions `change` would change, those the edges of a vertex it
@@ -101,7 +149,8 @@ impl<'held> Draft<'held> {
     /// partitions.
     fn placed(&self, change: Change) -> Change {
         if let Change::PlaceNode { place, labels } = change {
-            let vgp = place.choose(|vgp| self.holding(vgp).grown(vgp));
+            let grown = |vgp| Ok::<_, Infallible>(self.holding(vgp).grown(vgp));
+            let Ok(vgp) = place.choose(grown);
             Change::AddNode { vgp, labels }
         } else {
             change
@@ -144,10 +193,13 @@ impl Drafted {
 pub struct Touched {
     /// What it read, by the reads' bytes.
     read: BTreeMap<Vec<u8>, GraphRead>,
-    /// Those whose own labels and properties it changed.
-    own: BTreeSet<GlobalVertexId>,
-    /// The edges and vertices it added or removed.
-    edges: Vec<EdgeIntents>,
+    /// The vertices it looked for.
+    rosters: Vec<Roster>,
+    /// The edges, and labels and properties of vertices, it changed, and the
+    /// vertices it removed.
+    changes: Vec<EdgeIntents>,
+    /// The additions of vertices.
+    additions: Vec<Change>,
     /// The partitions it changed.
     vgps: BTreeSet<Vgp>,
 }
@@ -156,8 +208,9 @@ impl Touched {
     /// Nothing read or changed.
     pub const NONE: Self = Self {
         read: BTreeMap::new(),
-        own: BTreeSet::new(),
-        edges: Vec::new(),
+        rosters: Vec::new(),
+        changes: Vec::new(),
+        additions: Vec::new(),
         vgps: BTreeSet::new(),
     };
 
@@ -173,14 +226,19 @@ impl Touched {
     #[must_use]
     pub fn contends(&self, part: &EdgeIntents) -> bool {
         self.read.values().any(|read| part.changes(read))
-            || self.own.iter().any(|vertex| part.holds(*vertex))
-            || self.edges.iter().any(|edges| part.contends(edges))
+            || self.rosters.iter().any(|roster| part.moves_on(roster))
+            || self.changes.iter().any(|changes| part.contends(changes))
+            || self.additions.iter().any(|adds| part.listed_before(adds))
     }
 
     /// Every partition it read or changed, ascending.
     pub fn vgps(&self) -> impl Iterator<Item = Vgp> + '_ {
         let read = self.read.values().map(GraphRead::vgp);
-        self.vgps.iter().copied().chain(read)
+        let listed = self.rosters.iter().flat_map(|roster| {
+            let of = roster.partitions();
+            (of.start().get()..=of.end().get()).map(Vgp::new)
+        });
+        self.vgps.iter().copied().chain(read).chain(listed)
     }
 
     /// Notes that `read` is made.
@@ -188,17 +246,23 @@ impl Touched {
         let _before = self.read.insert(read.key(), *read);
     }
 
+    /// Notes that `roster` lists its vertices.
+    fn note_roster(&mut self, roster: Roster) {
+        self.rosters.push(roster);
+    }
+
     /// Notes that `change` is to be made in `held`.
     fn note(&mut self, change: &Change, held: &Partitions) {
         self.vgps.extend(change.vgps());
-        self.own.extend(change.vertex());
-        self.edges.extend(change.intent().map(EdgeIntents::from));
+        self.changes.extend(EdgeIntents::of(change));
+        self.additions
+            .extend(change.newcomer().map(|_| change.clone()));
         if let Change::RemoveNode(vertex) = change {
             // One refused was looked at all the same.
             self.note_read(&GraphRead::Incident(*vertex, u32::MAX));
             if let Ok(removal) = held.removal_of(*vertex) {
                 self.vgps.extend(removal.vgps());
-                self.edges.push(removal.into());
+                self.changes.push(removal.into());
             }
         }
     }
@@ -210,11 +274,12 @@ mod tests {
 
     use super::{Draft, Touched};
     use crate::change::Change;
+    use crate::change::intents::EdgeIntents;
     use crate::change::place::Place;
     use crate::id::{Ends, GlobalVertexId, Vgp};
-    use crate::intent::{EdgeIntent, EdgeIntents};
+    use crate::intent::EdgeIntent;
     use crate::partitions::{Applied, Error, Partitions};
-    use crate::read::{GraphRead, Neighbors};
+    use crate::read::{GraphRead, Neighbors, Roster};
     use crate::removal::Removal;
     use crate::value::{AnyProperty, PropertyValue};
 
@@ -238,6 +303,11 @@ mod tests {
 
     fn neighbors(of: GlobalVertexId) -> GraphRead {
         GraphRead::Neighbors(Neighbors::new(of, LABEL, Direction::Outgoing))
+    }
+
+    /// The first `most` vertices of partitions 1 to 3 with `label`, or any.
+    fn roster(label: Option<NodeLabel>, most: u32) -> Roster {
+        Roster::new(label, Vgp::new(1)..=Vgp::new(3), most)
     }
 
     /// Two vertices of partition 1 and one of partition 2, with edges from
@@ -293,6 +363,23 @@ mod tests {
                     direct.read(&read),
                     "after {change:?}"
                 );
+            }
+            let reads = [a, b, vertex(1, 3), c, vertex(3, 0)].map(neighbors);
+            let mut noted = Touched::NONE;
+            assert_eq!(
+                draft.read_each(&reads, &mut noted),
+                direct.read_each(&reads),
+                "after {change:?}"
+            );
+            let mut one_by_one = Touched::NONE;
+            for read in &reads {
+                one_by_one.note_read(read);
+            }
+            assert_eq!(noted, one_by_one, "it notes each");
+            for (label, most) in [(None, 9), (Some(TAG), 9), (None, 3), (None, 1)] {
+                let all = roster(label, most);
+                let listed = draft.list(&all, &mut touched);
+                assert_eq!(listed, direct.list(&all, |_| true), "after {change:?}");
             }
         }
         let drafted = draft.into_drafted();
@@ -375,6 +462,19 @@ mod tests {
         assert!(!reads.contends(&removes(away, &[2])));
         assert!(reads.vgps().eq([Vgp::new(1)]));
         assert!(reads.is_read_only());
+
+        let mut listed = Touched::NONE;
+        let _vertices = Draft::over(&held).list(&roster(Some(TAG), 9), &mut listed);
+        let labeling =
+            |vertex, label| EdgeIntents::of(&Change::AddNodeLabel { vertex, label }).unwrap();
+        assert!(listed.contends(&labeling(b, TAG)), "another vertex to find");
+        assert!(!listed.contends(&labeling(b, NodeLabel::new(2))));
+        assert!(
+            !listed.contends(&labeling(away, TAG)),
+            "of no partition of its"
+        );
+        assert!(listed.vgps().eq([1, 2, 3].map(Vgp::new)));
+        assert!(listed.is_read_only());
 
         let mut labels = Touched::NONE;
         let label = Change::AddNodeLabel {

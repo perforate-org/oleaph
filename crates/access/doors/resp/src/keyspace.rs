@@ -1,0 +1,274 @@
+//! The keys the commands act on: one namespace of a cluster, reached as a
+//! client reaches it.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use oleaph_client::{Direct, Error, Indexed, Indexing, Page, Ranked, Ranking, Shards, Watched};
+use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_storage::{Answer, Call, Interpreted, KeyValue, Script, Span, WriteBatch};
+
+mod cluster;
+#[cfg(test)]
+pub(crate) mod memory;
+
+pub use self::cluster::{Cluster, Topology};
+
+/// The keys of one namespace, as the commands need them. Each method
+/// touches one shard where it can.
+pub trait Keyspace: Sync {
+    /// The value of `key`, as of the newest version its shard applied.
+    fn get(&self, key: &[u8]) -> impl Future<Output = Result<Option<Vec<u8>>, Error>> + Send;
+
+    /// The values of `keys`, in their order.
+    fn get_all(
+        &self,
+        keys: &[Vec<u8>],
+    ) -> impl Future<Output = Result<Vec<Option<Vec<u8>>>, Error>> + Send;
+
+    /// Applies `batch`, all of it or none.
+    fn write(&self, batch: WriteBatch) -> impl Future<Output = Result<(), Error>> + Send;
+
+    /// Runs `script` where its keys are, on the values they hold then,
+    /// all of it or none: what each operation answered.
+    ///
+    /// [`Error::Scattered`] when its keys are not all on one shard.
+    fn run(&self, script: Script) -> impl Future<Output = Result<Vec<Answer>, Error>> + Send;
+
+    /// Runs `script` as [`Keyspace::run`] does, but only while `watched`
+    /// stands: an error that [`Error::is_outdated`] when it does not.
+    fn run_watching(
+        &self,
+        script: Script,
+        watched: Watched,
+    ) -> impl Future<Output = Result<Vec<Answer>, Error>> + Send;
+
+    /// `keys`, watched: a script run with [`Keyspace::run_watching`] them
+    /// runs only if none was written after.
+    ///
+    /// [`Error::Scattered`] when they are not all on one shard.
+    fn watch(&self, keys: &[Vec<u8>]) -> impl Future<Output = Result<Watched, Error>> + Send;
+
+    /// Returns once one of `keys` holds a value, or once about `within`
+    /// passed: what a client blocked on empty lists waits for before it
+    /// tries again.
+    ///
+    /// [`Error::Scattered`] when they are not all on one shard.
+    fn blocked(
+        &self,
+        keys: &[Vec<u8>],
+        within: Duration,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
+
+    /// The entries from `start` on, a page of them, and where the next
+    /// page starts.
+    fn page(&self, start: &[u8]) -> impl Future<Output = Result<Page, Error>> + Send;
+
+    /// The entries of `span`, in key order, at one version of the shard
+    /// that holds them all.
+    fn range(&self, span: &Span) -> impl Future<Output = Result<Vec<KeyValue>, Error>> + Send;
+
+    /// What `ranking` finds in its sorted set, as of one version of the
+    /// shard that holds it.
+    fn rank(&self, ranking: &Ranking) -> impl Future<Output = Result<Ranked, Error>> + Send;
+
+    /// What `indexing` finds in its list, as of one version of the shard
+    /// that holds it.
+    fn index(&self, indexing: &Indexing) -> impl Future<Output = Result<Indexed, Error>> + Send;
+
+    /// Runs `call`, a script, where its slot is, as that shard applies
+    /// it: what it replied, as its interpreter writes it.
+    ///
+    /// [`Error::Refused`] with [`Abort::Unscripted`] when the shard
+    /// holds no body of its digest and the call carries none.
+    ///
+    /// [`Abort::Unscripted`]: oleaph_storage::Abort::Unscripted
+    fn call(&self, call: Call) -> impl Future<Output = Result<Vec<u8>, Error>> + Send;
+
+    /// The shard that holds `key`, as far as the keyspace knows, or
+    /// `None` when it cannot tell: commands of a pipeline that lie on
+    /// different shards may go to them at once.
+    fn shard(&self, key: &[u8]) -> Option<ShardId>;
+
+    /// The cluster its gateway is a node of, as Redis Cluster clients see
+    /// it: `None` when the gateway serves the keys as one Redis server.
+    fn cluster(&self) -> Option<Arc<Cluster>> {
+        None
+    }
+
+    /// The time since the Unix epoch that `TIME` replies: the clock of
+    /// the machine, unless the keyspace runs where its shard applies.
+    fn time(&self) -> Duration;
+}
+
+/// A namespace of the shards `S` reaches.
+#[derive(Debug)]
+pub struct Namespaced<S> {
+    shards: S,
+    namespace: NamespaceId,
+    topology: Option<Arc<Topology>>,
+}
+
+impl<S: Shards> Namespaced<S> {
+    /// The keys of `namespace` of `shards`.
+    #[must_use]
+    pub const fn new(shards: S, namespace: NamespaceId) -> Self {
+        Self {
+            shards,
+            namespace,
+            topology: None,
+        }
+    }
+
+    /// The keys, served by a gateway that is a node of the cluster
+    /// `topology` shows, as a node of a Redis Cluster serves them.
+    #[must_use]
+    pub fn clustered(self, topology: Arc<Topology>) -> Self {
+        Self {
+            topology: Some(topology),
+            ..self
+        }
+    }
+
+    /// The shards.
+    #[must_use]
+    pub const fn shards(&self) -> &S {
+        &self.shards
+    }
+
+    /// The shards, given back.
+    #[must_use]
+    pub fn into_shards(self) -> S {
+        self.shards
+    }
+
+    const fn direct(&self) -> Direct<'_, S> {
+        Direct::new(&self.shards)
+    }
+}
+
+impl<S: Shards> Keyspace for Namespaced<S> {
+    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        self.direct().get(self.namespace, key).await
+    }
+
+    async fn get_all(&self, keys: &[Vec<u8>]) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        self.direct().get_all(self.namespace, keys).await
+    }
+
+    async fn write(&self, batch: WriteBatch) -> Result<(), Error> {
+        self.direct().store(self.namespace, batch).await
+    }
+
+    async fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {
+        self.direct().run(self.namespace, script).await
+    }
+
+    async fn run_watching(&self, script: Script, watched: Watched) -> Result<Vec<Answer>, Error> {
+        self.direct()
+            .run_watching(self.namespace, script, watched)
+            .await
+    }
+
+    async fn watch(&self, keys: &[Vec<u8>]) -> Result<Watched, Error> {
+        self.direct().watch(self.namespace, keys).await
+    }
+
+    async fn blocked(&self, keys: &[Vec<u8>], within: Duration) -> Result<(), Error> {
+        self.direct().wait(self.namespace, keys, within).await
+    }
+
+    async fn page(&self, start: &[u8]) -> Result<Page, Error> {
+        self.direct().page(self.namespace, start).await
+    }
+
+    async fn range(&self, span: &Span) -> Result<Vec<KeyValue>, Error> {
+        self.direct().range(self.namespace, span).await
+    }
+
+    async fn rank(&self, ranking: &Ranking) -> Result<Ranked, Error> {
+        self.direct().rank(self.namespace, ranking).await
+    }
+
+    async fn index(&self, indexing: &Indexing) -> Result<Indexed, Error> {
+        self.direct().index(self.namespace, indexing).await
+    }
+
+    async fn call(&self, call: Call) -> Result<Vec<u8>, Error> {
+        self.direct()
+            .run_call(self.namespace, &call)
+            .await
+            .map(Interpreted::into_bytes)
+    }
+
+    fn time(&self) -> Duration {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+    }
+
+    fn shard(&self, key: &[u8]) -> Option<ShardId> {
+        self.shards.locate(self.namespace, key)
+    }
+
+    fn cluster(&self) -> Option<Arc<Cluster>> {
+        self.topology.as_ref().map(|topology| topology.get())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use oleaph_client::{Call, Reply, Shards};
+    use oleaph_meta::Assurance;
+    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_storage::{Deadline, TxnId};
+
+    use super::{Keyspace as _, Namespaced};
+
+    /// No shards.
+    struct Nowhere;
+
+    impl Shards for Nowhere {
+        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+            None
+        }
+
+        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+            None
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            Vec::new()
+        }
+
+        async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
+            None
+        }
+
+        fn now(&self) -> Deadline {
+            Deadline::ZERO
+        }
+
+        fn next_txn(&self) -> TxnId {
+            TxnId::new(1)
+        }
+    }
+
+    #[test]
+    fn a_namespace_tells_the_time_of_the_machine() {
+        // In November 2023, which every machine's clock is past.
+        let past = Duration::from_secs(1_700_000_000);
+        let time = Namespaced::new(Nowhere, NamespaceId::DEFAULT).time();
+        assert!(time > past, "{time:?}");
+    }
+
+    #[tokio::test]
+    async fn a_key_no_shard_holds_is_no_missing_one() {
+        let keys = Namespaced::new(Nowhere, NamespaceId::DEFAULT);
+        let found = tokio::time::timeout(Duration::from_secs(60), keys.get(b"k")).await;
+        assert!(!matches!(found, Ok(Ok(_))), "{found:?}");
+    }
+}

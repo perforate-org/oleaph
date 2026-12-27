@@ -1,15 +1,26 @@
 //! The Internet Computer's hash trees: a labelled tree whose root hash a
 //! certificate signs, pruned to the paths a reader needs.
+//!
+//! Verus proves what a pruned tree is worth: a value it shows at a path is
+//! at that path in the whole tree of the same hash, or the two trees hold
+//! a collision in SHA-256 (`what_is_found_is_in_the_whole_tree`).
 
 use core::cmp::Ordering;
 
 use sha2::{Digest as _, Sha256};
+#[cfg(not(feature = "verify"))]
+use verus_builtin_macros::verus;
+#[cfg(feature = "verify")]
+use vstd::prelude::*;
 
 use crate::ic::cbor::{Item, Malformed};
+
+verus! {
 
 /// A hash tree, borrowing its labels and values from the CBOR it came
 /// from.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verifier::external_derive]
 pub(crate) enum HashTree<'a> {
     /// No children.
     Empty,
@@ -25,6 +36,7 @@ pub(crate) enum HashTree<'a> {
 
 /// What a path leads to in a tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verifier::external_derive]
 pub(crate) enum Lookup<'t> {
     /// The value there.
     Found(&'t [u8]),
@@ -36,16 +48,59 @@ pub(crate) enum Lookup<'t> {
     Error,
 }
 
-/// What a label leads to among a node's children.
-enum Find<'t, 'a> {
-    Found(&'t HashTree<'a>),
-    Absent,
-    Unknown,
+/// What a node of a tree hashes, in proofs. Each kind has a separator of
+/// its own, which starts with its length, and the hashes are 32 bytes
+/// each: the bytes hashed tell all of this.
+#[cfg(verus_keep_ghost)]
+ghost enum Input {
+    /// No children.
+    Empty,
+    /// The hashes of two subtrees.
+    Fork([u8; 32], [u8; 32]),
+    /// A label, and the hash of what is under it.
+    Labeled(Seq<u8>, [u8; 32]),
+    /// A value.
+    Leaf(Seq<u8>),
+}
+
+/// SHA-256 of what a node hashes, in proofs, of which nothing is known.
+uninterp spec fn sha256(input: Input) -> [u8; 32];
+
+/// The labels of `path`, in proofs.
+pub(crate) open spec fn labels(path: Seq<&[u8]>) -> Seq<Seq<u8>> {
+    path.map_values(|label: &[u8]| label@)
+}
+
+/// `path` without its first label, and that label. Trusted, as Verus has
+/// no specification of `split_first`.
+#[verifier::external_body]
+const fn stepped<'p, 'l>(path: &'p [&'l [u8]]) -> (step: Option<(&'l [u8], &'p [&'l [u8]])>)
+    ensures
+        match step {
+            None => path@.len() == 0,
+            Some((label, rest)) => path@.len() > 0 && label == path@[0] && rest@ == path@.skip(1),
+        },
+{
+    match path.split_first() {
+        Some((label, rest)) => Some((label, rest)),
+        None => None,
+    }
+}
+
+/// Whether two labels are the same. Trusted, as Verus has no specification
+/// of the comparison of slices.
+#[verifier::external_body]
+fn same(one: &[u8], other: &[u8]) -> (same: bool)
+    ensures
+        same == (one@ == other@),
+{
+    one == other
 }
 
 impl<'a> HashTree<'a> {
     /// Reads a tree from its CBOR: `[0]`, `[1, left, right]`,
     /// `[2, label, subtree]`, `[3, value]` or `[4, hash]`.
+    #[verifier::external]
     pub(crate) fn from_item(item: Item<'a>) -> Result<Self, Malformed> {
         let mut items = item.into_items()?.into_iter();
         let tag = items.next().ok_or(Malformed)?;
@@ -74,63 +129,249 @@ impl<'a> HashTree<'a> {
         Ok(tree)
     }
 
+    /// What its root hashes, unless it was pruned, in proofs.
+    spec fn input(self) -> Input
+        decreases self, 0nat,
+    {
+        match self {
+            Self::Empty | Self::Pruned(_) => Input::Empty,
+            Self::Fork(left, right) => Input::Fork(left.hash(), right.hash()),
+            Self::Labeled(label, subtree) => Input::Labeled(label@, subtree.hash()),
+            Self::Leaf(value) => Input::Leaf(value@),
+        }
+    }
+
+    /// Its root hash, in proofs.
+    pub(crate) closed spec fn hash(self) -> [u8; 32]
+        decreases self, 1nat,
+    {
+        match self {
+            Self::Pruned(hash) => *hash,
+            _ => sha256(self.input()),
+        }
+    }
+
+    /// Whether no part of it is pruned, in proofs.
+    pub(crate) closed spec fn is_whole(self) -> bool
+        decreases self,
+    {
+        match self {
+            Self::Empty | Self::Leaf(_) => true,
+            Self::Pruned(_) => false,
+            Self::Fork(left, right) => left.is_whole() && right.is_whole(),
+            Self::Labeled(_, subtree) => subtree.is_whole(),
+        }
+    }
+
+    /// Whether `subtree` is under `label` among its children, in proofs.
+    spec fn has(self, label: Seq<u8>, subtree: Self) -> bool
+        decreases self,
+    {
+        match self {
+            Self::Empty | Self::Leaf(_) | Self::Pruned(_) => false,
+            Self::Fork(left, right) => left.has(label, subtree) || right.has(label, subtree),
+            Self::Labeled(own, under) => own@ == label && *under == subtree,
+        }
+    }
+
+    /// Whether `path` leads to `end` in it, in proofs.
+    pub(crate) closed spec fn leads(self, path: Seq<Seq<u8>>, end: Self) -> bool
+        decreases path.len(),
+    {
+        if path.len() == 0 {
+            self == end
+        } else {
+            exists|subtree: Self| #[trigger] self.has(path[0], subtree) && subtree.leads(path.skip(1), end)
+        }
+    }
+
+    /// Whether it holds `value` at `path`, in proofs.
+    pub(crate) closed spec fn holds(self, path: Seq<Seq<u8>>, value: Seq<u8>) -> bool {
+        exists|leaf: &[u8]| leaf@ == value && #[trigger] self.leads(path, HashTree::Leaf(leaf))
+    }
+
+    /// Whether it holds `value` directly under one of its labels, in
+    /// proofs.
+    pub(crate) closed spec fn lists(self, value: Seq<u8>) -> bool {
+        exists|label: Seq<u8>| self.holds(seq![label], value)
+    }
+
+    /// Whether, in the same place of it and of `whole`, two different
+    /// inputs have one hash, in proofs.
+    pub(crate) closed spec fn collides(self, whole: Self) -> bool
+        decreases self,
+    {
+        &&& !(self is Pruned)
+        &&& self.hash() == whole.hash()
+        &&& {
+            ||| self.input() != whole.input()
+            ||| match (self, whole) {
+                (Self::Fork(left, right), HashTree::Fork(its_left, its_right)) =>
+                    left.collides(*its_left) || right.collides(*its_right),
+                (Self::Labeled(_, under), HashTree::Labeled(_, its)) => under.collides(*its),
+                _ => false,
+            }
+        }
+    }
+
     /// The root hash, which commits to the whole tree, pruned parts
     /// included.
-    pub(crate) fn digest(&self) -> [u8; 32] {
+    pub(crate) fn digest(&self) -> (digest: [u8; 32])
+        ensures
+            digest == self.hash(),
+        decreases self,
+    {
         match self {
-            Self::Empty => hash(b"\x11ic-hashtree-empty", &[]),
-            Self::Fork(left, right) => {
-                hash(b"\x10ic-hashtree-fork", &[&left.digest(), &right.digest()])
-            }
-            Self::Labeled(label, subtree) => {
-                hash(b"\x13ic-hashtree-labeled", &[label, &subtree.digest()])
-            }
-            Self::Leaf(value) => hash(b"\x10ic-hashtree-leaf", &[value]),
+            Self::Empty => hash_of_empty(),
+            Self::Fork(left, right) => hash_of_fork(&left.digest(), &right.digest()),
+            Self::Labeled(label, subtree) => hash_of_labeled(label, &subtree.digest()),
+            Self::Leaf(value) => hash_of_leaf(value),
             Self::Pruned(digest) => **digest,
         }
     }
 
     /// What `path` leads to.
-    pub(crate) fn lookup(&self, path: &[&[u8]]) -> Lookup<'_> {
-        let Some((label, rest)) = path.split_first() else {
+    pub(crate) fn lookup(&self, path: &[&[u8]]) -> (found: Lookup<'_>)
+        ensures
+            found matches Lookup::Found(value) ==> self.holds(labels(path@), value@),
+        decreases path@.len(),
+    {
+        let Some((label, rest)) = stepped(path) else {
             return match self {
                 Self::Empty => Lookup::Absent,
-                Self::Leaf(value) => Lookup::Found(value),
+                Self::Leaf(value) => {
+                    assert(self.leads(labels(path@), HashTree::Leaf(value)));
+                    Lookup::Found(value)
+                },
                 Self::Pruned(_) => Lookup::Unknown,
                 Self::Labeled(..) | Self::Fork(..) => Lookup::Error,
             };
         };
-        match self.find(label) {
-            Find::Found(subtree) => subtree.lookup(rest),
-            Find::Absent => Lookup::Absent,
-            Find::Unknown => Lookup::Unknown,
+        let Some(subtree) = self.find(label) else {
+            return self.missing(label);
+        };
+        let found = subtree.lookup(rest);
+        proof {
+            assert(labels(path@).skip(1) =~= labels(rest@));
+            if let Lookup::Found(value) = found {
+                let leaf = choose|leaf: &[u8]| leaf@ == value@ && #[trigger] subtree.leads(labels(rest@), HashTree::Leaf(leaf));
+                assert(self.has(labels(path@)[0], *subtree));
+                assert(self.leads(labels(path@), HashTree::Leaf(leaf)));
+            }
         }
+        found
     }
 
     /// The subtree that `path` leads to, if the tree shows it.
-    pub(crate) fn subtree(&self, path: &[&[u8]]) -> Option<&Self> {
-        let Some((label, rest)) = path.split_first() else {
+    pub(crate) fn subtree(&self, path: &[&[u8]]) -> (found: Option<&Self>)
+        ensures
+            found matches Some(end) ==> self.leads(labels(path@), *end),
+        decreases path@.len(),
+    {
+        let Some((label, rest)) = stepped(path) else {
             return Some(self);
         };
-        match self.find(label) {
-            Find::Found(subtree) => subtree.subtree(rest),
-            Find::Absent | Find::Unknown => None,
+        let subtree = self.find(label)?;
+        let found = subtree.subtree(rest);
+        proof {
+            assert(labels(path@).skip(1) =~= labels(rest@));
+            assert(self.has(labels(path@)[0], *subtree));
         }
+        found
     }
 
     /// The values directly under this subtree's labels, in order.
-    pub(crate) fn leaves(&self) -> impl Iterator<Item = &[u8]> {
-        self.children().into_iter().filter_map(|child| match child {
-            Self::Labeled(_, subtree) => match subtree.as_ref() {
-                Self::Leaf(value) => Some(*value),
-                Self::Empty | Self::Fork(..) | Self::Labeled(..) | Self::Pruned(_) => None,
+    pub(crate) fn leaves(&self) -> (values: Vec<&'a [u8]>)
+        ensures
+            forall|at: int| 0 <= at < values@.len() ==> self.lists((#[trigger] values@[at])@),
+        decreases self,
+    {
+        match self {
+            Self::Empty | Self::Leaf(_) | Self::Pruned(_) => Vec::new(),
+            Self::Fork(left, right) => {
+                let mut values = left.leaves();
+                let mut more = right.leaves();
+                proof {
+                    a_fork_lists_what_its_subtrees_do(*self);
+                }
+                let ghost (ours, theirs) = (values@, more@);
+                values.append(&mut more);
+                assert forall|at: int| 0 <= at < values@.len()
+                    implies self.lists((#[trigger] values@[at])@) by {
+                    if at < ours.len() {
+                        assert(values@[at] == ours[at]);
+                    } else {
+                        assert(values@[at] == theirs[at - ours.len()]);
+                    }
+                }
+                values
             },
-            Self::Empty | Self::Fork(..) | Self::Leaf(_) | Self::Pruned(_) => None,
-        })
+            Self::Labeled(_, subtree) => match &**subtree {
+                Self::Leaf(value) => {
+                    proof {
+                        a_labeled_leaf_is_held(*self);
+                    }
+                    let values = vec![*value];
+                    assert(values@ =~= seq![*value]);
+                    values
+                },
+                Self::Empty | Self::Fork(..) | Self::Labeled(..) | Self::Pruned(_) => Vec::new(),
+            },
+        }
+    }
+
+    /// The child under `label`, if the tree shows one: the first.
+    fn find(&self, label: &[u8]) -> (found: Option<&Self>)
+        ensures
+            found matches Some(subtree) ==> self.has(label@, *subtree),
+        decreases self,
+    {
+        match self {
+            Self::Labeled(own, subtree) if same(own, label) => Some(subtree),
+            Self::Empty | Self::Leaf(_) | Self::Pruned(_) | Self::Labeled(..) => None,
+            Self::Fork(left, right) => {
+                let found = left.find(label);
+                if found.is_some() {
+                    return found;
+                }
+                right.find(label)
+            },
+        }
+    }
+
+    /// What a lookup of `label`, which no child is under, says: whether
+    /// the children rule it out.
+    #[verifier::external_body]
+    fn missing(&self, label: &[u8]) -> (found: Lookup<'_>)
+        ensures
+            !(found is Found),
+    {
+        let children = self.children();
+        let order = |tree: &&Self| tree.label().map(|found| found.cmp(label));
+        let absent = match children.as_slice() {
+            [] | [Self::Leaf(_)] => true,
+            [first, .., last] | [first @ last] => {
+                order(first) == Some(Ordering::Greater)
+                    || order(last) == Some(Ordering::Less)
+                    || children.windows(2).any(|pair| match pair {
+                        [before, after] => {
+                            (order(before), order(after))
+                                == (Some(Ordering::Less), Some(Ordering::Greater))
+                        }
+                        _ => false,
+                    })
+            }
+        };
+        if absent {
+            Lookup::Absent
+        } else {
+            Lookup::Unknown
+        }
     }
 
     /// Whether it is a tree the Internet Computer would make: labels
     /// strictly increasing among siblings, and no leaf beside a label.
+    #[verifier::external]
     pub(crate) fn is_well_formed(&self) -> bool {
         if matches!(self, Self::Leaf(_)) {
             return true;
@@ -150,6 +391,7 @@ impl<'a> HashTree<'a> {
     }
 
     /// Its label, if it is a labelled subtree.
+    #[verifier::external]
     const fn label(&self) -> Option<&'a [u8]> {
         match self {
             Self::Labeled(label, _) => Some(label),
@@ -158,6 +400,7 @@ impl<'a> HashTree<'a> {
     }
 
     /// The node's children with the forks between them flattened away.
+    #[verifier::external]
     fn children(&self) -> Vec<&Self> {
         let mut children = Vec::new();
         let mut pending = vec![self];
@@ -170,37 +413,151 @@ impl<'a> HashTree<'a> {
         }
         children
     }
+}
 
-    /// The child under `label`, or whether the children rule it out.
-    fn find(&self, label: &[u8]) -> Find<'_, 'a> {
-        let children = self.children();
-        for child in &children {
-            if let Self::Labeled(found, subtree) = child
-                && *found == label
-            {
-                return Find::Found(subtree);
-            }
-        }
-        // Where each label stands against the one sought; an equal one
-        // was found above.
-        let order = |tree: &&Self| tree.label().map(|found| found.cmp(label));
-        let absent = match children.as_slice() {
-            [] | [Self::Leaf(_)] => true,
-            [first, .., last] | [first @ last] => {
-                order(first) == Some(Ordering::Greater)
-                    || order(last) == Some(Ordering::Less)
-                    || children.windows(2).any(|pair| match pair {
-                        [before, after] => {
-                            (order(before), order(after))
-                                == (Some(Ordering::Less), Some(Ordering::Greater))
-                        }
-                        _ => false,
-                    })
-            }
-        };
-        if absent { Find::Absent } else { Find::Unknown }
+/// What a pruned tree holds at a path is there in the whole tree of the
+/// same hash, unless the two hold a collision.
+pub(crate) proof fn what_is_found_is_in_the_whole_tree<'a>(
+    pruned: HashTree<'a>,
+    whole: HashTree<'a>,
+    path: Seq<Seq<u8>>,
+    value: Seq<u8>,
+)
+    requires
+        pruned.holds(path, value),
+        pruned.hash() == whole.hash(),
+        whole.is_whole(),
+        !pruned.collides(whole),
+    ensures
+        whole.holds(path, value),
+    decreases path.len(),
+{
+    let leaf = choose|leaf: &[u8]| leaf@ == value && #[trigger] pruned.leads(path, HashTree::Leaf(leaf));
+    if path.len() == 0 {
+        assert(whole.input() == Input::Leaf(value));
+        let own = whole->Leaf_0;
+        assert(whole.leads(path, HashTree::Leaf(own)));
+    } else {
+        let subtree = choose|subtree: HashTree<'a>|
+            #[trigger] pruned.has(path[0], subtree) && subtree.leads(path.skip(1), HashTree::Leaf(leaf));
+        let its = a_child_is_in_the_whole_tree(pruned, whole, path[0], subtree);
+        assert(subtree.holds(path.skip(1), value));
+        what_is_found_is_in_the_whole_tree(subtree, its, path.skip(1), value);
+        let theirs = choose|theirs: &[u8]| theirs@ == value && #[trigger] its.leads(path.skip(1), HashTree::Leaf(theirs));
+        assert(whole.leads(path, HashTree::Leaf(theirs)));
     }
 }
+
+/// A child a pruned tree shows stands for one of the whole tree, `its`.
+proof fn a_child_is_in_the_whole_tree<'a>(
+    pruned: HashTree<'a>,
+    whole: HashTree<'a>,
+    label: Seq<u8>,
+    subtree: HashTree<'a>,
+) -> (its: HashTree<'a>)
+    requires
+        pruned.has(label, subtree),
+        pruned.hash() == whole.hash(),
+        whole.is_whole(),
+        !pruned.collides(whole),
+    ensures
+        whole.has(label, its),
+        subtree.hash() == its.hash(),
+        its.is_whole(),
+        !subtree.collides(its),
+    decreases pruned,
+{
+    assert(pruned.input() == whole.input());
+    match (pruned, whole) {
+        (HashTree::Labeled(_, _), HashTree::Labeled(_, under)) => *under,
+        (HashTree::Fork(left, right), HashTree::Fork(its_left, its_right)) => {
+            if left.has(label, subtree) {
+                a_child_is_in_the_whole_tree(*left, *its_left, label, subtree)
+            } else {
+                a_child_is_in_the_whole_tree(*right, *its_right, label, subtree)
+            }
+        },
+        _ => whole,
+    }
+}
+
+/// A leaf under a label is held at that label.
+proof fn a_labeled_leaf_is_held(tree: HashTree<'_>)
+    ensures
+        tree matches HashTree::Labeled(label, subtree)
+            ==> (*subtree matches HashTree::Leaf(value) ==> tree.lists(value@)),
+{
+    if let HashTree::Labeled(label, subtree) = tree {
+        if let HashTree::Leaf(value) = *subtree {
+            let path = seq![label@];
+            assert(tree.has(path[0], *subtree));
+            assert(subtree.leads(path.skip(1), HashTree::Leaf(value)));
+            assert(tree.leads(path, HashTree::Leaf(value)));
+            assert(tree.holds(seq![label@], value@));
+        }
+    }
+}
+
+/// What either side of a fork holds under a label, the fork does.
+proof fn a_fork_lists_what_its_subtrees_do(tree: HashTree<'_>)
+    ensures
+        tree matches HashTree::Fork(left, right)
+            ==> forall|value: Seq<u8>| left.lists(value) || right.lists(value) ==> #[trigger] tree.lists(value),
+{
+    if let HashTree::Fork(left, right) = tree {
+        assert forall|value: Seq<u8>| left.lists(value) || right.lists(value)
+            implies #[trigger] tree.lists(value) by {
+            let side = if left.lists(value) { *left } else { *right };
+            let label = choose|label: Seq<u8>| side.holds(seq![label], value);
+            let path = seq![label];
+            let leaf = choose|leaf: &[u8]| leaf@ == value && #[trigger] side.leads(path, HashTree::Leaf(leaf));
+            let under = choose|under: HashTree<'_>| #[trigger] side.has(path[0], under)
+                && under.leads(path.skip(1), HashTree::Leaf(leaf));
+            assert(tree.has(path[0], under));
+            assert(tree.leads(path, HashTree::Leaf(leaf)));
+            assert(tree.holds(seq![label], value));
+        }
+    }
+}
+
+/// The hash of a tree with no children. Trusted, as the three below are:
+/// they are where the parts meet the hasher.
+#[verifier::external_body]
+fn hash_of_empty() -> (digest: [u8; 32])
+    ensures
+        digest == sha256(Input::Empty),
+{
+    hash(b"\x11ic-hashtree-empty", &[])
+}
+
+/// The hash of two subtrees side by side, of their hashes.
+#[verifier::external_body]
+fn hash_of_fork(left: &[u8; 32], right: &[u8; 32]) -> (digest: [u8; 32])
+    ensures
+        digest == sha256(Input::Fork(*left, *right)),
+{
+    hash(b"\x10ic-hashtree-fork", &[left, right])
+}
+
+/// The hash of a subtree under `label`, of its hash.
+#[verifier::external_body]
+fn hash_of_labeled(label: &[u8], subtree: &[u8; 32]) -> (digest: [u8; 32])
+    ensures
+        digest == sha256(Input::Labeled(label@, *subtree)),
+{
+    hash(b"\x13ic-hashtree-labeled", &[label, subtree])
+}
+
+/// The hash of a value.
+#[verifier::external_body]
+fn hash_of_leaf(value: &[u8]) -> (digest: [u8; 32])
+    ensures
+        digest == sha256(Input::Leaf(value@)),
+{
+    hash(b"\x10ic-hashtree-leaf", &[value])
+}
+
+} // verus!
 
 /// SHA-256 of `separator` followed by `parts`.
 fn hash(separator: &[u8], parts: &[&[u8]]) -> [u8; 32] {
@@ -311,19 +668,15 @@ pub(crate) mod tests {
             labeled(b"b", labeled(b"c", HashTree::Empty)),
         );
         let found = tree.subtree(&[b"a"]).unwrap();
-        assert_eq!(
-            found.leaves().collect::<Vec<_>>(),
-            [b"one".as_slice(), b"two"],
-            "leaves"
-        );
+        assert_eq!(found.leaves(), [b"one".as_slice(), b"two"], "leaves");
         assert_eq!(tree.subtree(&[]), Some(&tree), "the root");
         assert_eq!(tree.subtree(&[b"z"]), None, "absent");
         assert_eq!(
-            tree.subtree(&[b"b"]).unwrap().leaves().count(),
+            tree.subtree(&[b"b"]).unwrap().leaves().len(),
             0,
             "no leaves"
         );
-        assert_eq!(HashTree::Leaf(b"x").leaves().count(), 0, "a bare leaf");
+        assert_eq!(HashTree::Leaf(b"x").leaves().len(), 0, "a bare leaf");
     }
 
     #[test]

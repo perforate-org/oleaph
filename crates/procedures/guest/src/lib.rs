@@ -1,4 +1,4 @@
-//! OleaphDB procedures in Rust.
+//! Oleaph DB procedures in Rust.
 //!
 //! A procedure runs inside the database, as a shard applies a call: on
 //! every replica alike, on the keys under the prefixes the call declares,
@@ -70,11 +70,38 @@
 //! ```
 //!
 //! A call runs on the shard that holds its keys. One that reaches for a
-//! node of another runs again, across both: there it reads all, adds and
-//! removes edges and removes nodes, but it writes nothing once it adds a
-//! node or sets a property or a label. A timer, a message and an outcall's
-//! answer start calls that stay on their shard, and write nothing once they
-//! reach for a node of another.
+//! node of another runs again, across both, and does the same there. A
+//! timer, a message and an outcall's answer start calls that stay on their
+//! shard, and write nothing once they reach for a node of another.
+//!
+//! With the feature `gql`, a procedure also asks the graph a query of the
+//! language GQL, by the names the namespace gave its labels and properties:
+//!
+//! ```ignore
+//! let answer = call.query().gql(
+//!     "MATCH (p:Player {name: $name})-[:FRIEND]->(f) RETURN f.name AS name",
+//!     [("name", "ann".into())],
+//! )?;
+//! ```
+//!
+//! [`Query::sql`] asks the same graph in SQL, in which each label is a table:
+//!
+//! ```ignore
+//! let young = call.query().sql("SELECT name FROM player WHERE age < $1", [30_i64.into()])?;
+//! ```
+//!
+//! Both see what the call changed before. A [`Statement`](gql::Statement) asks
+//! or changes one thing without a word of either, by the same names:
+//!
+//! ```ignore
+//! let friend = "FRIEND".parse()?;
+//! update.ask(&Statement::add_edge([ann, bob], &friend, &BTreeMap::new()))?;
+//! ```
+//!
+//! [`Update::graph`] goes by the numbers that a program chose, below 32,768. It
+//! is refused ([`Refusal::Reserved`]) a change to what goes by a name, whose
+//! records and indexes queries and statements keep. A node that it removes
+//! takes all of its own with it.
 //!
 //! # An HTTP handler
 //!
@@ -121,6 +148,8 @@ mod caller;
 mod card;
 mod error;
 mod every;
+#[cfg(feature = "gql")]
+pub mod gql;
 mod graph;
 mod objects;
 mod outcall;
@@ -146,6 +175,8 @@ pub mod __bindings {
     });
 }
 
+#[cfg(feature = "gql")]
+pub use call::ForCaller;
 pub use call::{Call, Query, Update, handling};
 pub use caller::{Caller, Principal};
 pub use card::{Card, Kind};

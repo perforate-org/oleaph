@@ -29,7 +29,9 @@
 //! transactions add edges at one vertex at once; the shard checks that,
 //! and the edge itself when one is removed, as it prepares the part, and
 //! changes its graph as it is told to commit
-//! (`specs/edges/edges.qnt`).
+//! (`specs/edges/edges.qnt`). It may change the labels and the properties of
+//! the shard's vertices as well: two parts that change the same, or that
+//! give one property values of two types, wait for each other.
 //!
 //! Every shard records each decision it applies, so a decision told twice
 //! is told once, a prepare that arrives after its transaction was decided
@@ -39,6 +41,10 @@
 //! asks the primary how it was decided, and aborts it there when it was
 //! not: the primary's log orders that abort and the coordinator's commit,
 //! so they agree.
+//!
+//! A transaction whose parts are all one, on one shard, has nobody to agree
+//! with: it commits in one command, [`Whole`](crate::Whole), whose copies
+//! are told what became of the first by the same record of decisions.
 //!
 //! A commit has a moment, the same on every shard, so that a read as of a
 //! moment sees all of a transaction or none of it
@@ -71,14 +77,18 @@ use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_cow::{Id, Lasting, Lasts};
 use oleaph_graph::EdgeIntents;
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::body::Digest;
 use crate::command::install::AppName;
+use crate::command::kept::leaving::Leaving;
+use crate::command::outcall::cause::Cause;
+use crate::command::outcall::message::Delivery;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
-use crate::group::holds_partition;
+use crate::group::{holds_reached, meets};
 use crate::span::{NamespaceId, Span, Spans};
 use crate::version::Version;
 
@@ -172,10 +182,10 @@ impl Prepare {
         let decided =
             self.primary.namespace() == self.part.namespace() && span.contains(self.primary.key());
         let mut vgps = self.part.edges().reached();
-        let spans = Spans::from(span);
         decided
             || self.transaction().touches(span)
-            || vgps.any(|vgp| holds_partition(&spans, vgp))
+            || vgps.any(|vgps| meets(span, &vgps))
+            || self.part.leaves().is_some_and(|left| left.touches(span))
             || self.part.gives().is_some_and(|given| given.overlaps(span))
     }
 
@@ -224,6 +234,99 @@ impl Prepare {
             outline,
             Part::decode(reader)?,
         ))
+    }
+}
+
+/// A transaction that lies on one shard whole, made of one part as one
+/// across shards is of several.
+///
+/// What two phases are for is that no shard commits before every other can.
+/// Where there is no other, the shard commits its part as it finds that it
+/// can: in one entry of its log, which nothing comes between. It checks the
+/// part as it checks one it prepares, and aborts it when it cannot commit
+/// now. Either way it records its decision as one it was told, so the
+/// command may be sent again: whichever comes later finds the transaction
+/// decided (`commitWhole` in `specs/txn/txn.qnt`).
+///
+/// Its deadline is until when it may be sent: the decision is forgotten
+/// only after that, and one behind the fence does not commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Whole(Prepare);
+
+impl Whole {
+    /// The transaction `id`, which is `part` and no more: `None` when the
+    /// part hands keys to another shard, or takes them, which is never all
+    /// there is to it.
+    ///
+    /// Its decision is kept with `primary`, a key of the shard, until
+    /// `deadline` at least.
+    ///
+    /// # Errors
+    ///
+    /// When the part is too large to encode.
+    pub fn new(
+        id: TxnId,
+        primary: Primary,
+        deadline: Deadline,
+        part: Part,
+    ) -> Result<Option<Self>> {
+        if part.hands().is_some() {
+            return Ok(None);
+        }
+        Prepare::alone(id, primary, deadline, part).map(|prepare| Some(Self(prepare)))
+    }
+
+    /// The transaction as one to prepare.
+    #[must_use]
+    pub const fn prepare(&self) -> &Prepare {
+        &self.0
+    }
+
+    pub(crate) fn into_prepare(self) -> Prepare {
+        self.0
+    }
+
+    /// What it reads and writes, when that is keys alone, and no app wrote
+    /// it: as one the shard decides without keeping the decision.
+    pub(crate) fn into_transaction(self) -> Option<Transaction> {
+        let Part {
+            transaction,
+            by: None,
+            edges,
+            handing: None,
+            ..
+        } = self.0.part
+        else {
+            return None;
+        };
+        edges.is_empty().then_some(transaction)
+    }
+
+    /// Whether all of it, and the key its decision is kept with, is in
+    /// `held` of `namespace`.
+    pub(crate) fn fits(&self, namespace: NamespaceId, held: &Spans) -> bool {
+        let primary = self.0.primary();
+        let decides = primary.namespace() == namespace && held.contains(primary.key());
+        decides && self.0.fits(namespace, held)
+    }
+
+    /// Appends `id u128 | primary | deadline u64 | part`, as [`Prepare`]
+    /// encodes them: the outline is of the part alone.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        self.0.id().encode(out);
+        self.0.primary().encode(out).map_err(Error::too_large)?;
+        self.0.deadline().encode(out);
+        self.0.part().encode(out)
+    }
+
+    /// Reads what [`Whole::encode`] wrote.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let id = TxnId::decode(reader)?;
+        let primary = Primary::decode(reader)?;
+        let deadline = Deadline::decode(reader)?;
+        let part = Part::decode(reader)?;
+        let whole = Self::new(id, primary, deadline, part);
+        whole.ok().flatten().ok_or(DecodeError::Invalid)
     }
 }
 
@@ -314,12 +417,13 @@ impl Part {
     }
 
     /// Whether `held` holds every key it touches, and the partitions of
-    /// every vertex it read or changes an edge of.
+    /// every vertex it read or changes an edge of, and the keys that what it
+    /// leaves goes with.
     /// A span it hands on the shard holds, and one it takes it does not.
     pub(crate) fn fits(&self, held: &Spans) -> bool {
-        let mut vgps = self.edges.reached();
         let hands = self.hands().is_none_or(|handing| handing.fits(held));
-        self.transaction.fits(held) && vgps.all(|vgp| holds_partition(held, vgp)) && hands
+        let leaves = self.leaves().is_none_or(|left| left.fits(held));
+        self.transaction.fits(held) && holds_reached(held, &self.edges) && hands && leaves
     }
 
     /// The part as a call of `app`, at the version of `digest`, wrote it:
@@ -331,6 +435,7 @@ impl Part {
             app,
             digest,
             claim: None,
+            left: Leaving::default(),
         })
     }
 
@@ -342,7 +447,38 @@ impl Part {
             app,
             digest,
             claim: Some(claim),
+            left: Leaving::default(),
         })
+    }
+
+    /// The part, of a call of an app, that leaves `left` on its shard as it
+    /// commits, whatever else the call did there. A part of no app's call
+    /// leaves nothing.
+    #[must_use]
+    pub fn leaving(mut self, left: Leaving) -> Self {
+        if let Some(author) = &mut self.by {
+            author.left = left;
+        }
+        self
+    }
+
+    /// What it leaves on its shard besides what it writes, if a call of an
+    /// app wrote it.
+    pub(crate) fn leaves(&self) -> Option<&Leaving> {
+        self.writer().map(Author::leaves)
+    }
+
+    /// What brought the call, if this part notes that it ran.
+    pub(crate) fn cause(&self) -> Option<Cause> {
+        self.leaves()?.cause()
+    }
+
+    /// The delivery of the message it takes, if it takes one.
+    pub(crate) fn delivers(&self) -> Option<Delivery> {
+        match self.cause()? {
+            Cause::Message(delivery) => Some(delivery),
+            Cause::Answer(_) => None,
+        }
     }
 
     fn written_by(self, author: Author) -> Self {
@@ -388,7 +524,8 @@ impl Part {
     /// Appends `namespace u32 | transaction | by | edges | handing`, the
     /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
     /// a 1, the app's name length prefixed and its digest, or a 2, the same
-    /// and the digest of the claim the shard found it from,
+    /// and the digest of the claim the shard found it from, each followed
+    /// by what it leaves, as [`Leaving::encode`] writes it,
     /// the edges as [`EdgeIntents::encode`] writes them, and `handing` a 0
     /// for none, or as [`Handing::encode`] writes it.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
@@ -396,13 +533,19 @@ impl Part {
         self.transaction.encode(out)?;
         match self.by.as_deref() {
             None => out.push(0),
-            Some(Author { app, digest, claim }) => {
+            Some(Author {
+                app,
+                digest,
+                claim,
+                left,
+            }) => {
                 out.push(if claim.is_some() { 2 } else { 1 });
                 app.encode(out)?;
                 digest.encode(out);
                 if let Some(ClaimDigest(claim)) = claim {
                     out.extend_from_slice(claim);
                 }
+                left.encode(out)?;
             }
         }
         let edges = self.edges.encode(out).map_err(io::Error::other);
@@ -423,11 +566,13 @@ impl Part {
             1 => {
                 let app = AppName::decode(reader)?;
                 part.by(app, Digest::decode(reader)?)
+                    .leaving(Leaving::decode(reader)?)
             }
             2 => {
                 let app = AppName::decode(reader)?;
                 let digest = Digest::decode(reader)?;
                 part.claimed(app, digest, ClaimDigest(reader.read()?))
+                    .leaving(Leaving::decode(reader)?)
             }
             _ => return Err(DecodeError::Invalid),
         };
@@ -439,13 +584,14 @@ impl Part {
     }
 }
 
-/// The app whose call wrote a part, at the version it ran, and the claim a
-/// shard found that from, if it did.
+/// The app whose call wrote a part, at the version it ran, the claim a
+/// shard found that from, if it did, and what the part leaves on its shard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Author {
     app: AppName,
     digest: Digest,
     claim: Option<ClaimDigest>,
+    left: Leaving,
 }
 
 impl Author {
@@ -459,6 +605,11 @@ impl Author {
     #[must_use]
     pub const fn digest(&self) -> Digest {
         self.digest
+    }
+
+    /// What its call leaves on the shard besides what the part writes.
+    pub(crate) const fn leaves(&self) -> &Leaving {
+        &self.left
     }
 }
 
@@ -922,6 +1073,12 @@ impl Contents {
     pub const fn new(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
+
+    /// The 32 bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
 }
 
 impl fmt::Debug for Contents {
@@ -1016,15 +1173,34 @@ const OUTLINED: u8 = 1;
 pub struct Decisions {
     /// Those on transactions with a deadline before this are forgotten.
     forgotten: Deadline,
-    decided: BTreeMap<TxnId, Record>,
+    /// A copy of the shard shares them.
+    decided: Lasting<TxnId, Record>,
+}
+
+impl Id for TxnId {
+    fn key(&self) -> impl AsRef<[u8]> {
+        self.get().to_be_bytes()
+    }
+
+    fn of(key: &[u8]) -> Option<Self> {
+        Some(Self::new(u128::from_be_bytes(key.try_into().ok()?)))
+    }
+}
+
+impl Lasts for Record {
+    fn until(&self) -> u64 {
+        self.deadline.nanos()
+    }
 }
 
 impl Decisions {
     /// None at all.
-    pub(crate) const NONE: Self = Self {
-        forgotten: Deadline::new(0),
-        decided: BTreeMap::new(),
-    };
+    pub(crate) fn none() -> Self {
+        Self {
+            forgotten: Deadline::ZERO,
+            decided: Lasting::default(),
+        }
+    }
 
     /// Up to where decisions are forgotten.
     pub(crate) const fn forgotten(&self) -> Deadline {
@@ -1043,7 +1219,7 @@ impl Decisions {
 
     /// The record of every decision, in id order.
     pub(crate) fn records(&self) -> impl Iterator<Item = (TxnId, &Record)> {
-        self.decided.iter().map(|(id, record)| (*id, record))
+        self.decided.iter()
     }
 
     /// How every transaction was decided, in id order.
@@ -1053,7 +1229,7 @@ impl Decisions {
 
     /// Keeps `record` of `id`.
     pub(crate) fn record(&mut self, id: TxnId, record: Record) {
-        drop(self.decided.insert(id, record));
+        self.decided.insert(&id, record);
     }
 
     /// Those on the transactions whose primary key is in `span`, as they
@@ -1072,13 +1248,12 @@ impl Decisions {
     /// Drops those on the transactions whose primary key is in `span`,
     /// telling `went` of each.
     pub(crate) fn drop_in(&mut self, span: &Span, mut went: impl FnMut(TxnId)) {
-        self.decided.retain(|id, record| {
-            let gone = span.contains(record.primary.key());
-            if gone {
-                went(*id);
-            }
-            !gone
-        });
+        let gone = self
+            .decided
+            .part(|record| span.contains(record.primary.key()));
+        for (id, _) in gone.iter() {
+            went(id);
+        }
     }
 
     /// Adds those of `others` that `keep` says, made here at `version`. What
@@ -1086,33 +1261,24 @@ impl Decisions {
     /// for it.
     pub(crate) fn join(
         &mut self,
-        others: Self,
+        others: &Self,
         version: Version,
         fence: Deadline,
         mut keep: impl FnMut(TxnId) -> bool,
     ) {
         self.forgotten = self.forgotten.max(others.forgotten.min(fence));
-        for (id, record) in others.decided {
-            if keep(id) {
-                let _kept: &mut Record = self
-                    .decided
-                    .entry(id)
-                    .or_insert_with(|| record.made_at(version));
+        for (id, record) in others.decided.iter() {
+            if keep(id) && self.get(id).is_none() {
+                self.record(id, record.clone().made_at(version));
             }
         }
     }
 
     /// Forgets those on transactions whose deadline is before `horizon`,
     /// telling `forgot` of each.
-    pub(crate) fn forget(&mut self, horizon: Deadline, mut forgot: impl FnMut(TxnId)) {
+    pub(crate) fn forget(&mut self, horizon: Deadline, forgot: impl FnMut(TxnId)) {
         self.forgotten = self.forgotten.max(horizon);
-        self.decided.retain(|id, record| {
-            let kept = record.deadline >= horizon;
-            if !kept {
-                forgot(*id);
-            }
-            kept
-        });
+        self.decided.forget(|until| until < horizon.nanos(), forgot);
     }
 
     /// Moves those on transactions whose primary key is at or after `at`
@@ -1120,7 +1286,7 @@ impl Decisions {
     pub(crate) fn split_off(&mut self, at: &[u8]) -> Self {
         Self {
             forgotten: self.forgotten,
-            decided: split_off(&mut self.decided, |record| record.primary.is_from(at)),
+            decided: self.decided.part(|record| record.primary.is_from(at)),
         }
     }
 
@@ -1133,10 +1299,10 @@ impl Decisions {
     ///
     /// When there are too many or a key is too long for its prefix.
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        out.write_all(&self.forgotten.millis().to_le_bytes())?;
+        out.write_all(&self.forgotten.nanos().to_le_bytes())?;
         let count = u32::try_from(self.decided.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
-        for (id, record) in &self.decided {
+        for (id, record) in self.decided.iter() {
             let mut encoded = Vec::new();
             id.encode(&mut encoded);
             record.primary.encode(&mut encoded)?;
@@ -1174,16 +1340,17 @@ impl Decisions {
     /// a version past `newest`.
     pub(crate) fn read(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
         let forgotten = Deadline::decode(reader)?;
-        let mut decided: BTreeMap<TxnId, Record> = BTreeMap::new();
+        let mut decided = Lasting::default();
+        let mut before: Option<TxnId> = None;
         for _ in 0..reader.read::<u32>()? {
             let id = TxnId::decode(reader)?;
             let record = Record::decode(reader)?;
-            let ordered = decided.last_key_value().is_none_or(|(last, _)| *last < id);
+            let ordered = before.replace(id).is_none_or(|last| last < id);
             let past = !matches!(record.decided, Decided::Committed(at) if at.version() > newest);
             if !ordered || !past {
                 return Err(DecodeError::Invalid);
             }
-            drop(decided.insert(id, record));
+            decided.insert(&id, record);
         }
         Ok(Self { forgotten, decided })
     }
@@ -1202,12 +1369,161 @@ pub(crate) fn split_off<V>(
 }
 
 #[cfg(test)]
+mod whole {
+    use super::{Collect, Contents, Handing, Part, Prepare, Way, Whole};
+    use crate::across::{Deadline, Primary, TxnId};
+    use crate::command::Command;
+    use crate::command::install::{Install, Writers};
+    use crate::draft::Draft;
+    use crate::outcome::{Abort, Outcome};
+    use crate::span::{End, NamespaceId, Span, Spans};
+    use crate::state::{KvState, Sure as _};
+    use crate::version::Version;
+
+    const SPACE: NamespaceId = NamespaceId::DEFAULT;
+    const EXPIRES: Deadline = Deadline::from_millis(100);
+
+    /// A state, and the version it applied last.
+    #[derive(Default)]
+    struct Log(KvState, u64);
+
+    impl Log {
+        fn apply(&mut self, command: Command) -> Outcome {
+            self.1 = self.1.saturating_add(1);
+            self.0.apply(Version::new(self.1), command).sure()
+        }
+
+        fn get(&self, key: &str) -> Option<Vec<u8>> {
+            let value = self.0.get(key.as_bytes()).sure();
+            value.map(std::borrow::Cow::into_owned)
+        }
+    }
+
+    fn primary() -> Primary {
+        Primary::new(SPACE, "m")
+    }
+
+    /// Transaction `id`, which read `m` at `read_at` and writes `id` to it.
+    fn adding(id: u128, read_at: u64) -> Command {
+        let mut draft = Draft::new(Version::new(read_at));
+        draft.note_read(b"m");
+        draft.put("m", id.to_string());
+        let whole = Whole::new(TxnId::new(id), primary(), EXPIRES, draft.into_part(SPACE));
+        Command::Whole(whole.unwrap().unwrap())
+    }
+
+    fn rolled_back(id: u128) -> Outcome {
+        Outcome::Aborted(Abort::RolledBack(TxnId::new(id)))
+    }
+
+    /// A part that hands over the keys from `m` on, `way`.
+    fn handing(way: Way) -> Part {
+        let span = Span::new("m", End::Unbounded).unwrap();
+        let nothing = Draft::new(Version::ZERO).into_part(SPACE);
+        nothing.handing(Handing::new(way, span, Contents::new([0; 32])))
+    }
+
+    #[test]
+    fn a_copy_of_one_that_committed_is_told_so() {
+        let mut log = Log::default();
+        let first = log.apply(adding(1, 0));
+        assert!(
+            matches!(first, Outcome::Decided(at) if at.version() == Version::new(1)),
+            "{first:?}"
+        );
+        let other = log.apply(adding(2, 1));
+        assert!(matches!(other, Outcome::Decided(_)), "{other:?}");
+        assert_eq!(log.apply(adding(1, 0)), first);
+        assert_eq!(log.get("m"), Some(b"2".to_vec()), "written once");
+        assert!(!log.0.is_locked(), "it locks nothing");
+    }
+
+    #[test]
+    fn a_copy_of_one_that_aborted_never_commits() {
+        let mut log = Log::default();
+        let _first = log.apply(adding(1, 0));
+        let stale = log.apply(adding(2, 0));
+        let is_conflict = matches!(stale, Outcome::Aborted(Abort::Conflict { .. }));
+        assert!(is_conflict, "{stale:?}");
+        // One that read what is there now would.
+        assert_eq!(log.apply(adding(2, 2)), rolled_back(2));
+        assert_eq!(log.get("m"), Some(b"1".to_vec()));
+    }
+
+    #[test]
+    fn one_behind_the_fence_does_not_commit() {
+        let mut log = Log::default();
+        let _fenced = log.apply(Command::Collect(Collect::Fence(EXPIRES.next())));
+        let fenced = Outcome::Aborted(Abort::Fenced(TxnId::new(1)));
+        assert_eq!(log.apply(adding(1, 1)), fenced);
+        assert_eq!(log.get("m"), None);
+    }
+
+    #[test]
+    fn one_that_writes_where_only_apps_may_aborts_for_good() {
+        let mut log = Log::default();
+        let _guarded = log.apply(Command::Install(Install::Writers(Writers::Apps)));
+        let guarded = Outcome::Aborted(Abort::Guarded);
+        assert_eq!(log.apply(adding(1, 1)), guarded);
+        let _open = log.apply(Command::Install(Install::Writers(Writers::Anyone)));
+        assert_eq!(log.apply(adding(1, 3)), rolled_back(1));
+        assert_eq!(log.get("m"), None);
+    }
+
+    #[test]
+    fn nothing_is_decided_in_a_span_on_its_way_to_another_shard() {
+        let mut log = Log::default();
+        let elsewhere = Primary::new(SPACE, "a");
+        let gives = Prepare::alone(TxnId::new(9), elsewhere, EXPIRES, handing(Way::Give));
+        let prepared = log.apply(Command::Prepare(gives.unwrap()));
+        assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+        let held = log.apply(adding(1, 1));
+        let by = TxnId::new(9);
+        assert!(
+            matches!(held, Outcome::Aborted(Abort::Held { by: held, .. }) if held == by),
+            "{held:?}"
+        );
+        assert_eq!(log.0.standing(TxnId::new(1)), None);
+    }
+
+    #[test]
+    fn a_handover_is_never_all_on_one_shard() {
+        for way in [Way::Give, Way::Take] {
+            let whole = Whole::new(TxnId::new(1), primary(), EXPIRES, handing(way));
+            assert_eq!(whole.unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn it_fits_a_shard_that_holds_all_of_it_and_where_it_is_decided() {
+        let command = adding(1, 0);
+        let held = |start: &str| Spans::from(&Span::new(start, End::Unbounded).unwrap());
+        assert!(command.fits(SPACE, &held("m")));
+        assert!(!command.fits(SPACE, &held("n")));
+        assert!(!command.fits(NamespaceId::new(7), &held("m")));
+        let part = Draft::new(Version::ZERO).into_part(SPACE);
+        let reads = |primary| Whole::new(TxnId::new(1), primary, EXPIRES, part.clone());
+        let decided = |space, key: &str| {
+            let whole = reads(Primary::new(space, key)).unwrap().unwrap();
+            Command::Whole(whole).fits(SPACE, &held("m"))
+        };
+        assert!(decided(SPACE, "m"));
+        assert!(!decided(SPACE, "a"), "decided elsewhere");
+        assert!(!decided(NamespaceId::new(7), "m"), "in another namespace");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
-    use oleaph_graph::{EdgeIntent, EdgeIntents};
+    use oleaph_graph::{EdgeIntent, EdgeIntents, GlobalVertexId, Vgp};
     use proptest::prelude::*;
 
-    use super::{Contents, Handing, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest, Way};
+    use super::{
+        Contents, Decided, Decisions, Handing, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest,
+        Prepare, Record, Way,
+    };
+    use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::command::txn::{ReadSet, Transaction, WriteBatch};
     use crate::span::{End, NamespaceId, Span, Spans};
     use crate::version::Version;
@@ -1222,11 +1538,96 @@ mod tests {
         PartDigest([byte; 32])
     }
 
+    /// Decisions on transactions of these ids, primary keys and deadlines,
+    /// each committed at version 9.
+    fn made(those: &[(u128, &str, u64)]) -> Decisions {
+        let mut decisions = Decisions::none();
+        for (id, key, deadline) in those {
+            let primary = Primary::new(NamespaceId::DEFAULT, *key);
+            let at = Stamp::new(Version::new(9), Deadline::from_millis(1));
+            let committed = Decided::Committed(at);
+            let record = Record::new(primary, Deadline::from_millis(*deadline), None, committed);
+            decisions.record(TxnId::new(*id), record);
+        }
+        decisions
+    }
+
+    /// The ids of `decisions`, with the versions they were made at.
+    fn versions(decisions: &Decisions) -> Vec<(u128, u64)> {
+        let made_at = |decided| match decided {
+            Decided::Committed(at) => at.version().get(),
+            Decided::Aborted => 0,
+        };
+        let all = decisions.iter();
+        all.map(|(id, decided)| (id.get(), made_at(decided)))
+            .collect()
+    }
+
+    #[test]
+    fn a_decision_is_forgotten_once_the_horizon_passed_its_deadline() {
+        let mut decisions = made(&[(1, "a", 7), (2, "a", 5), (3, "a", 6)]);
+        let mut forgot = Vec::new();
+        decisions.forget(Deadline::from_millis(6), |id| forgot.push(id.get()));
+        assert_eq!(forgot, [2], "not the one at the horizon");
+        assert_eq!(versions(&decisions), [(1, 9), (3, 9)]);
+        assert_eq!(decisions.forgotten(), Deadline::from_millis(6));
+        decisions.forget(Deadline::from_millis(2), |id| forgot.push(id.get()));
+        assert_eq!(
+            decisions.forgotten(),
+            Deadline::from_millis(6),
+            "it moves on only"
+        );
+    }
+
+    #[test]
+    fn decisions_go_with_the_span_of_their_primary_keys() {
+        let mut decisions = made(&[(1, "a", 5), (2, "m", 5), (3, "p", 5)]);
+        let span = Span::new("m", End::Before("p".into())).unwrap();
+        let theirs = decisions.within(&span);
+        let mut went = Vec::new();
+        decisions.drop_in(&span, |id| went.push(id.get()));
+        assert_eq!(went, [2]);
+        assert_eq!(versions(&decisions), [(1, 9), (3, 9)]);
+        assert_eq!(versions(&theirs), [(2, 0)], "their versions say nothing");
+    }
+
+    #[test]
+    fn decisions_that_join_are_those_wanted_and_not_known() {
+        let mut decisions = made(&[(1, "a", 5)]);
+        let mut others = made(&[(1, "m", 5), (2, "m", 5), (3, "m", 5)]);
+        others.forget(Deadline::from_millis(4), drop);
+        let (fence, version) = (Deadline::from_millis(3), Version::new(12));
+        decisions.join(&others, version, fence, |id| id != TxnId::new(3));
+        assert_eq!(versions(&decisions), [(1, 9), (2, 12)]);
+        assert_eq!(decisions.forgotten(), fence, "no further than the fence");
+    }
+
     fn decode(encoded: &[u8]) -> Result<Outline, DecodeError> {
         let mut reader = Reader::new(encoded);
         let outline = Outline::decode(&mut reader)?;
         reader.finish()?;
         Ok(outline)
+    }
+
+    #[test]
+    fn a_part_touches_what_it_decides_writes_or_reaches_in_the_graph() {
+        let slot = |at: u16| crate::group::Slot::new(at).unwrap().start();
+        let span = Span::new(slot(10), End::Before(slot(20).into())).unwrap();
+        let within = [slot(10).to_vec(), b"k".to_vec()].concat();
+        let touches = |decided: &[u8], written: &[u8], vgp: u16| {
+            let writes = WriteBatch::new().put(written, "v");
+            let transaction = Transaction::new(Version::new(1), ReadSet::default(), writes);
+            let vertex = GlobalVertexId::new(Vgp::new(vgp), 1.into());
+            let part = Part::new(NamespaceId::DEFAULT, transaction)
+                .changing(EdgeIntents::default().adding(vertex));
+            let primary = Primary::new(NamespaceId::DEFAULT, decided);
+            let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(1), part);
+            prepare.unwrap().touches(&span)
+        };
+        assert!(touches(&within, b"a", 1), "decided there");
+        assert!(touches(b"a", &within, 1), "written there");
+        assert!(touches(b"a", b"a", 12), "a vertex added there");
+        assert!(!touches(b"a", b"a", 1), "nothing there");
     }
 
     #[test]
@@ -1285,8 +1686,9 @@ mod tests {
         let mut bad = Vec::new();
         part(1, "a").encode(&mut bad).unwrap();
         // Before the counts of the edges it changes, of the vertices it
-        // removes and of its reads, none, and what it hands over, nothing.
-        if let Some(tag) = bad.iter_mut().nth_back(13) {
+        // removes, of those it changes, of those it adds and of its reads,
+        // none, and what it hands over, nothing.
+        if let Some(tag) = bad.iter_mut().nth_back(21) {
             *tag = 2;
         }
         assert_eq!(
@@ -1298,7 +1700,7 @@ mod tests {
 
     #[test]
     fn the_edges_a_part_changes_are_part_of_it() {
-        let vertex = |vgp| oleaph_graph::GlobalVertexId::new(oleaph_graph::Vgp::new(vgp), 1.into());
+        let vertex = |vgp| GlobalVertexId::new(Vgp::new(vgp), 1.into());
         let ends = oleaph_graph::Ends::new(vertex(1), lara_graph::EdgeLabel::new(0), vertex(2));
         let removal = oleaph_graph::Removal::new(vertex(1), [ends.to().vgp()]);
         for edges in [

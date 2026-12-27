@@ -12,15 +12,32 @@ use std::time::Duration;
 
 #[path = "console/apps.rs"]
 mod apps;
+#[path = "console/archive.rs"]
+mod archive;
+#[path = "console/daemon.rs"]
+mod daemon;
+#[path = "console/gql.rs"]
+mod gql;
+#[path = "console/kept.rs"]
+mod kept;
+#[path = "console/lasting.rs"]
+mod lasting;
+#[path = "console/ledger.rs"]
+mod ledger;
 #[path = "console/objects.rs"]
 mod objects;
+#[path = "console/pieces.rs"]
+mod pieces;
+#[path = "console/postgres.rs"]
+mod postgres;
 #[path = "console/redis.rs"]
 mod redis;
 #[path = "console/search.rs"]
 mod search;
-#[path = "console/worker.rs"]
-mod worker;
+#[path = "console/tenants.rs"]
+mod tenants;
 
+use ledger::{hand_ledger_over, renew_ledger, split_ledger};
 use redis::talk;
 
 const OLEAPH: &str = env!("CARGO_BIN_EXE_oleaph");
@@ -211,6 +228,11 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
     assert!(
         ask("promote 7", 1).starts_with("error on s0: n7 cannot vote yet"),
         "a stranger cannot be promoted"
+    );
+    assert_eq!(
+        ask("remove 1", 1),
+        "error on s0: Raft refused the request: a change of members must leave a voter",
+        "nor the only voter removed"
     );
     assert_eq!(
         ask("lead 1 1", 1),
@@ -685,7 +707,7 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     assert!(!refused, "a stranger is not served");
     assert_eq!(said, "oleaph: no node answered", "and is told so");
     redis_clients_read_and_write(dir, &peer);
-    worker::a_program_lives_as_long_as_its_runner(dir, &peer);
+    daemon::a_program_lives_as_long_as_its_runner(dir, &peer);
     search::clients_search_across_shards(&mut console, dir, &peer);
     search::an_ai_remembers_and_asks_over_mcp(&mut console, dir, &peer);
     apps::an_ai_calls_a_procedure_over_mcp(&mut console, dir, &peer);
@@ -701,19 +723,13 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// Serves the default namespace to Redis clients through `oleaph redis`
-/// with the client key in `dir`, and talks RESP to it.
-fn redis_clients_read_and_write(dir: &str, peer: &str) {
+/// An `oleaph redis` that joins as `args` say, and where it serves
+/// `namespace` to Redis clients.
+fn redis(args: &[&str], namespace: &str) -> (Child, String) {
     let mut gateway = Command::new(OLEAPH)
-        .args([
-            "redis",
-            "--dir",
-            dir,
-            "--peer",
-            peer,
-            "--listen",
-            "127.0.0.1:0",
-        ])
+        .arg("redis")
+        .args(args)
+        .args(["--namespace", namespace, "--listen", "127.0.0.1:0"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -723,9 +739,15 @@ fn redis_clients_read_and_write(dir: &str, peer: &str) {
         .unwrap();
     let addr = ready
         .trim()
-        .strip_prefix("serving default to Redis clients at ")
-        .unwrap_or_else(|| panic!("serving: {ready:?}"))
-        .to_owned();
+        .strip_prefix(&format!("serving {namespace} to Redis clients at "))
+        .unwrap_or_else(|| panic!("serving: {ready:?}"));
+    (gateway, addr.to_owned())
+}
+
+/// Serves the default namespace to Redis clients through `oleaph redis`
+/// with the client key in `dir`, and talks RESP to it.
+fn redis_clients_read_and_write(dir: &str, peer: &str) {
+    let (mut gateway, addr) = redis(&["--dir", dir, "--peer", peer], "default");
     // `a` was written as a plain key, not as a Redis key: Redis clients
     // do not see it.
     talk(
@@ -880,6 +902,16 @@ fn http_get(addr: &str, path: &str) -> String {
     response
 }
 
+/// Where `console`, just started with `--metrics`, says it serves them.
+fn metrics_at(console: &Console) -> String {
+    let announced = console.read(1);
+    announced
+        .strip_prefix("metrics at http://")
+        .and_then(|rest| rest.strip_suffix("/metrics"))
+        .unwrap_or_else(|| panic!("an address: {announced}"))
+        .to_owned()
+}
+
 #[test]
 fn a_node_serves_its_metrics() {
     let dir = tempfile::tempdir().unwrap();
@@ -895,12 +927,7 @@ fn a_node_serves_its_metrics() {
         ],
         dir.path(),
     );
-    let announced = console.read(1);
-    let addr = announced
-        .strip_prefix("metrics at http://")
-        .and_then(|rest| rest.strip_suffix("/metrics"))
-        .unwrap_or_else(|| panic!("an address: {announced}"))
-        .to_owned();
+    let addr = metrics_at(&console);
     drop(ask_for(&mut console, "put apple red", 1, "ok at"));
     drop(ask_for(
         &mut console,
@@ -937,6 +964,14 @@ fn a_node_serves_its_metrics() {
         .find_map(|line| line.strip_prefix("oleaph_commit_seconds_count{shard=\"1\"} "))
         .and_then(|count| count.parse::<u64>().ok());
     assert!(commits.is_some_and(|count| count > 0), "commits: {page}");
+    assert!(
+        page.contains("oleaph_chunks_lacking 0\n"),
+        "of its large objects: {page}"
+    );
+    assert!(
+        !page.contains("oleaph_archive"),
+        "it has no archive: {page}"
+    );
     assert!(
         http_get(&addr, "/").starts_with("HTTP/1.1 404 Not Found\r\n"),
         "elsewhere"
@@ -978,9 +1013,36 @@ fn operator_signs(dir: &Path, printed: &str) -> String {
     signature
 }
 
-/// The consensus key `oleaph key --consensus` prints for `dir`.
-fn consensus_key_of(dir: &Path) -> String {
-    printed_key(dir, &["--consensus"])
+/// The key the node in `dir` votes with in the first epoch of `shard`.
+fn vote_key_of(dir: &Path, shard: u64) -> String {
+    printed_key(dir, &["--vote", &shard.to_string()])
+}
+
+/// The key a registry knows the node in `dir` by.
+fn enrolment_key_of(dir: &Path) -> String {
+    printed_key(dir, &["--enrolment"])
+}
+
+/// The line that makes the node in `dir`, which listens at `listen`, the
+/// member `id`, run by `operator`, of the charter of `shard`.
+fn member_line(dir: &Path, shard: u64, listen: &str, (id, operator): (u64, &str)) -> String {
+    let (transport, vote) = (key_of(dir), vote_key_of(dir, shard));
+    format!("member {id} {listen} {transport} {vote} {operator}\n")
+}
+
+/// The line that makes the node in `dir`, which listens at `listen`, the
+/// one member of the charter of `shard`.
+fn alone(dir: &Path, shard: u64, listen: &str) -> String {
+    member_line(dir, shard, listen, (1, "alice"))
+}
+
+/// The proposal that has the one member of `shard`, the node `console`
+/// runs, go on under the key it votes with next, which it posts.
+fn renewal(console: &mut Console, shard: u64) -> String {
+    let printed = console.ask(&format!("renew {shard}"), 3);
+    let head = format!("shard {shard}\nepoch ");
+    assert!(printed.starts_with(&head), "a proposal: {printed}");
+    format!("{}\n", printed.replace("<operator>", "alice"))
 }
 
 /// The key the node in `dir` signs as a caller with: an operator's.
@@ -993,46 +1055,66 @@ fn principal_of(dir: &Path) -> String {
     printed_key(dir, &["--caller"])
 }
 
-#[test]
-fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
-    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
-    assert!(
-        consensus.starts_with("ml-dsa-65-ed25519:"),
-        "a key: {consensus}"
-    );
-    assert_ne!(consensus, transport, "of its own");
-    let charter = dir.path().join("charter");
-    let seat = |node| format!("member {node} 127.0.0.1:1 {transport} {consensus} alice\n");
-
-    // A charter that seats the node under keys not its own.
-    let swapped = format!("member 1 127.0.0.1:1 {consensus} {transport} alice\n");
-    std::fs::write(&charter, format!("shard 40\n{swapped}")).unwrap();
+/// What a node that keeps its files in `dir` says as it will not start by
+/// `charter`.
+fn refused(charter: &Path, dir: &Path) -> String {
     let output = Command::new(OLEAPH)
         .args(["run", "--id", "1", "--listen", "127.0.0.1:0", "--bft"])
-        .arg(&charter)
+        .arg(charter)
         .arg("--dir")
-        .arg(other.path())
+        .arg(dir)
         .output()
         .unwrap();
     assert!(!output.status.success(), "fails");
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("other keys"), "explains: {stderr}");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (transport, vote) = (key_of(dir.path()), vote_key_of(dir.path(), 40));
+    assert!(vote.starts_with("ml-dsa-65-ed25519:"), "a key: {vote}");
+    assert_ne!(vote, transport, "of its own");
+    assert_eq!(vote, vote_key_of(dir.path(), 40), "drawn once");
+    assert_ne!(vote, vote_key_of(dir.path(), 41), "for one shard");
+    let charter = dir.path().join("charter");
+
+    // A charter that seats the node under keys not its own.
+    let swapped = format!("member 1 127.0.0.1:1 {vote} {transport} alice\n");
+    std::fs::write(&charter, format!("shard 40\n{swapped}")).unwrap();
+    let stderr = refused(&charter, other.path());
+    assert!(
+        stderr.contains("another transport key"),
+        "explains: {stderr}"
+    );
+
+    // Or under a key it does not vote with there.
+    let enrolment = enrolment_key_of(dir.path());
+    let another = format!("member 1 127.0.0.1:1 {transport} {enrolment} alice\n");
+    std::fs::write(&charter, format!("shard 40\n{another}")).unwrap();
+    let mute = refused(&charter, dir.path());
+    assert!(mute.contains("--vote"), "explains: {mute}");
 
     // A committee of one runs, and runs again from its journal.
-    std::fs::write(&charter, format!("shard 40\n{}", seat(1))).unwrap();
+    let seat = alone(dir.path(), 40, "127.0.0.1:1");
+    std::fs::write(&charter, format!("shard 40\n{seat}")).unwrap();
     let charter = charter.to_str().unwrap();
     let args = ["--id", "1", "--listen", "127.0.0.1:0", "--bft", charter];
     assert!(Console::start(&args, dir.path()).quit().is_empty(), "runs");
     assert!(dir.path().join("bft/40").is_dir(), "its journal");
-    assert!(Console::start(&args, dir.path()).quit().is_empty(), "again");
+    let mut again = Console::start(&args, dir.path());
+    let backup = other.path().join("backup");
+    let told = again.ask(&format!("backup {}", backup.display()), 1);
+    assert!(told.starts_with("ok: 0 shards in "), "{told}");
+    assert!(told.contains("1 BFT shards are not in it"), "{told}");
+    assert!(again.quit().is_empty(), "again");
 }
 
 #[test]
 fn a_committee_endorses_and_makes_the_change_a_proposal_names() {
     let dir = tempfile::tempdir().unwrap();
-    let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
-    let member = format!("member 1 127.0.0.1:1 {transport} {consensus} alice\n");
+    let vote = vote_key_of(dir.path(), 40);
+    let member = alone(dir.path(), 40, "127.0.0.1:1");
     let charter = dir.path().join("charter");
     std::fs::write(&charter, format!("shard 40\n{member}")).unwrap();
     let charter = charter.to_str().unwrap();
@@ -1047,12 +1129,17 @@ fn a_committee_endorses_and_makes_the_change_a_proposal_names() {
     let vouchers = console.ask("vouchers", 2);
     let lines: Vec<&str> = vouchers.lines().collect();
     assert!(
-        lines[0].starts_with("peer 40 ") && lines[1] == format!("voter 1 {consensus}"),
+        lines[0].starts_with("peer 40 ") && lines[1] == format!("voter 1 {vote}"),
         "the lines that make it a peer: {vouchers}"
     );
 
     let file = dir.path().join("proposal");
-    let proposal = format!("# the same member, in the next epoch\nshard 40\nepoch 1\n{member}");
+    let carried = format!("# under the same key, in the next epoch\nshard 40\nepoch 1\n{member}");
+    std::fs::write(&file, &carried).unwrap();
+    let refused = console.ask(&format!("endorse {}", file.display()), 1);
+    assert!(refused.starts_with("error: "), "no key votes on: {refused}");
+    let proposal = renewal(&mut console, 40);
+    assert!(!proposal.contains(&vote), "another key: {proposal}");
     std::fs::write(&file, &proposal).unwrap();
     let file = file.to_str().unwrap();
     assert_eq!(
@@ -1087,10 +1174,22 @@ fn a_committee_endorses_and_makes_the_change_a_proposal_names() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// Has the registry the node `console` runs keeps record the registration
+/// `file`: `why` it does.
+fn registered(console: &mut Console, file: &str, why: &str) {
+    let said = console.ask(&format!("register {file}"), 1);
+    // Which version depends on whether the node pledged its key by then.
+    assert!(
+        said.starts_with("ok: the registry is at version "),
+        "{why}: {said}"
+    );
+}
+
 /// Admits the operator of the node `console` runs, keeping its keys in
-/// `dir`, to the registry s90, and records the node, whose consensus key
-/// is `consensus`, through the registration `file`.
-fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
+/// `dir`, to the registry s90, and records the node through the
+/// registration `file`.
+fn enrol(console: &mut Console, dir: &Path, file: &str) {
+    let enrolment = enrolment_key_of(dir);
     // Another operator's: the node vouches as a member, and leaves the
     // operator's word to the operator, apart from any node.
     let stranger = operator_of(tempfile::tempdir().unwrap().path());
@@ -1102,7 +1201,7 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
         "{countersigned}"
     );
     let stranger_node = format!(
-        "registry 90\nnode 2 {consensus} {} tokyo tokyo-1 8 32 1000\n",
+        "registry 90\nnode 2 {enrolment} {} tokyo tokyo-1 8 32 1000\n",
         stranger.1
     );
     std::fs::write(file, &stranger_node).unwrap();
@@ -1113,7 +1212,7 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
         "another operator's node, for that operator to sign"
     );
 
-    let (key, principal) = operator_of(dir);
+    let (key, _) = operator_of(dir);
     let operator = format!("registry 90\noperator {key}\n");
     std::fs::write(file, &operator).unwrap();
     assert_eq!(
@@ -1128,20 +1227,20 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
     assert!(vouch.starts_with("vouch 1 ml-dsa-65-ed25519:"), "{vouch}");
     let admitting = operator_signs(dir, statement);
     std::fs::write(file, format!("{operator}{vouch}\n{admitting}\n")).unwrap();
-    assert_eq!(
-        console.ask(&format!("register {file}"), 1),
-        "ok: the registry is at version 1",
-        "admitted"
-    );
-    let node = format!("registry 90\nnode 1 {consensus} {principal} tokyo tokyo-1 8 32 1000\n");
+    registered(console, file, "admitted");
+    record_node(console, dir, file, (1, &enrolment));
+}
+
+/// Records the node `id`, known by the key `enrolment`, in the registry s90
+/// through the registration `file`, as one of the operator whose keys `dir`
+/// keeps.
+fn record_node(console: &mut Console, dir: &Path, file: &str, (id, enrolment): (u64, &str)) {
+    let (_, principal) = operator_of(dir);
+    let node = format!("registry 90\nnode {id} {enrolment} {principal} tokyo tokyo-1 8 32 1000\n");
     std::fs::write(file, &node).unwrap();
     let signature = operator_signs(dir, &console.ask(&format!("vouch {file}"), 1));
     std::fs::write(file, format!("{node}{signature}\n")).unwrap();
-    assert_eq!(
-        console.ask(&format!("register {file}"), 1),
-        "ok: the registry is at version 2",
-        "recorded"
-    );
+    registered(console, file, "recorded");
 }
 
 /// Has the registry's committee, the node `console` runs alone and whose
@@ -1207,11 +1306,7 @@ fn take_word(console: &mut Console, dir: &Path, file: &str) {
     std::fs::write(file, &claim).unwrap();
     let signature = operator_signs(dir, &console.ask(&format!("vouch {file}"), 1));
     std::fs::write(file, format!("{claim}{signature}\n")).unwrap();
-    assert_eq!(
-        console.ask(&format!("register {file}"), 1),
-        "ok: the registry is at version 5",
-        "claimed"
-    );
+    registered(console, file, "claimed");
     let leave = format!("registry 90\nshard 40\nleave 5 {operator}\n");
     std::fs::write(file, &leave).unwrap();
     let printed = console.ask(&format!("vouch {file}"), 2);
@@ -1224,11 +1319,7 @@ fn take_word(console: &mut Console, dir: &Path, file: &str) {
     );
     let leaving = operator_signs(dir, statement);
     std::fs::write(file, format!("{leave}{endorsement}\n{leaving}\n")).unwrap();
-    assert_eq!(
-        console.ask(&format!("register {file}"), 1),
-        "ok: the registry is at version 6",
-        "left"
-    );
+    registered(console, file, "left");
 }
 
 /// Has the operator of the node `console` runs, keeping its keys in
@@ -1334,8 +1425,9 @@ fn follow(console: &mut Console, dir: &Path) {
     amend(console, dir, 0, &peer);
     amend(console, dir, 1, "follow 90");
     // The node offers the listing on its own, now and then.
+    // The version counts the key the node pledged, once, by itself.
     let followed =
-        "s40 terms 2: proven, peer s40, peer s90, mix ns5, follow s90 at 6\ns90 terms 0: proven";
+        "s40 terms 2: proven, peer s40, peer s90, mix ns5, follow s90 at 7\ns90 terms 0: proven";
     let terms = awaited(console, "follow", ("terms", 2), |terms| terms == followed);
     assert_eq!(terms, followed, "whom the registry lists");
     assert_eq!(
@@ -1345,10 +1437,24 @@ fn follow(console: &mut Console, dir: &Path) {
     );
 }
 
+/// Checks that the node `console` runs, a member of the ledger, does not
+/// endorse `charter`, which seats it there under another key, as the
+/// registration `file`.
+fn vouches_for_no_other(console: &mut Console, file: &str, charter: &str) {
+    std::fs::write(file, charter).unwrap();
+    assert_eq!(
+        console.ask(&format!("vouch {file}"), 1),
+        "error: the first committee of s40 is another, or its members vote with other keys",
+        "not the charter it runs by"
+    );
+    // As a member of the registry, it still vouches.
+    let _vouch = console.read(1);
+}
+
 #[test]
 fn the_registry_records_the_shards_its_committee_vouches_for() {
     let dir = tempfile::tempdir().unwrap();
-    let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
+    let transport = key_of(dir.path());
     // Where the node listens, as the charters say, so that a client
     // that starts from the registry's charter reaches it.
     let listen = std::net::UdpSocket::bind("127.0.0.1:0")
@@ -1356,9 +1462,11 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
         .local_addr()
         .unwrap()
         .to_string();
-    let member = format!("member 1 {listen} {transport} {consensus} alice\n");
+    let vote = vote_key_of(dir.path(), 40);
+    let member = alone(dir.path(), 40, &listen);
+    let seat = alone(dir.path(), 90, &listen);
     let (registry, ledger) = (dir.path().join("registry"), dir.path().join("ledger"));
-    std::fs::write(&registry, format!("shard 90\nregistry\n{member}")).unwrap();
+    std::fs::write(&registry, format!("shard 90\nregistry\n{seat}")).unwrap();
     std::fs::write(&ledger, format!("shard 40\n{member}")).unwrap();
     let (registry, ledger) = (registry.to_str().unwrap(), ledger.to_str().unwrap());
     let args = [
@@ -1374,7 +1482,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
 
     let file = dir.path().join("registration");
     let file = file.to_str().unwrap();
-    enrol(&mut console, dir.path(), file, &consensus);
+    enrol(&mut console, dir.path(), file);
 
     // The ledger's charter, as a registration.
     let charter = format!("registry 90\nshard 40\n{member}");
@@ -1385,6 +1493,9 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
          0 signatures where 1 are needed",
         "unsigned"
     );
+    let other = charter.replace(&vote, &enrolment_key_of(dir.path()));
+    vouches_for_no_other(&mut console, file, &other);
+    std::fs::write(file, &charter).unwrap();
     let vouched = console.ask(&format!("vouch {file}"), 2);
     let lines: Vec<&str> = vouched.lines().collect();
     assert!(
@@ -1393,11 +1504,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
         "as a member of both committees: {vouched}"
     );
     std::fs::write(file, format!("{charter}{vouched}\n")).unwrap();
-    assert_eq!(
-        console.ask(&format!("register {file}"), 1),
-        "ok: the registry is at version 3",
-        "recorded"
-    );
+    registered(&mut console, file, "recorded");
     let recorded = console.ask("registry 90", 2);
     assert!(
         recorded.starts_with("s40 epoch 0 domain ")
@@ -1412,7 +1519,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
 
     // The ledger's committee changes, and the registry records it.
     let proposal = dir.path().join("proposal");
-    let change = format!("shard 40\nepoch 1\n{member}");
+    let change = renewal(&mut console, 40);
     std::fs::write(&proposal, &change).unwrap();
     let proposal = proposal.to_str().unwrap();
     let endorsement = console.ask(&format!("endorse {proposal}"), 1);
@@ -1429,16 +1536,10 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     });
     assert!(changed.starts_with("s40 epoch 1 domain "), "{changed}");
     std::fs::write(file, format!("registry 90\n{change}{endorsement}\n")).unwrap();
-    assert_eq!(
-        console.ask(&format!("register {file}"), 1),
-        "error: the committee of today does not consent: a change to epoch 1 from epoch 1",
-        "recorded once"
-    );
-
-    assert_eq!(
-        console.ask(&format!("vouch {file}"), 1),
-        "error: a change to epoch 1 from epoch 1",
-        "a change needs no vouch, and is made already"
+    let refused = console.ask(&format!("register {file}"), 1);
+    assert!(
+        refused.ends_with("a registration charters a shard in `epoch 0`, not in epoch 1"),
+        "on no one's word but the members': {refused}"
     );
     take_word(&mut console, dir.path(), file);
     follow(&mut console, dir.path());
@@ -1459,9 +1560,42 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
 }
 
 #[test]
+fn a_shard_follows_a_registry_that_only_other_nodes_keep() {
+    let [one, two] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let [mut registry, mut ledger] = apart(
+        (one.path(), 90, "registry"),
+        (two.path(), 40, "namespace 7 ledger"),
+    );
+    let file = one.path().join("registration");
+    let file = file.to_str().unwrap();
+    enrol(&mut registry, one.path(), file);
+    let enrolment = enrolment_key_of(two.path());
+    record_node(&mut registry, one.path(), file, (2, &enrolment));
+
+    // Each node vouches for the ledger's charter as the one member it is.
+    let charter = std::fs::read_to_string(two.path().join("charter")).unwrap();
+    let registration = format!("registry 90\n{charter}");
+    std::fs::write(file, &registration).unwrap();
+    let vouched = [&mut ledger, &mut registry].map(|node| node.ask(&format!("vouch {file}"), 1));
+    std::fs::write(file, format!("{registration}{}\n", vouched.join("\n"))).unwrap();
+    registered(&mut registry, file, "the ledger");
+
+    let vouchers = registry.ask("vouchers", 2);
+    amend(&mut ledger, two.path(), 0, &vouchers);
+    amend(&mut ledger, two.path(), 1, "follow 90");
+    let follows = |terms: &str| terms.contains(", follow s90 at ") && !terms.ends_with(" at 0");
+    let terms = awaited(&mut ledger, "follow", ("terms", 1), follows);
+    assert!(follows(&terms), "{terms}");
+    assert_eq!(ledger.ask("replace 40", 1), "none to replace", "read");
+    assert_eq!(ledger.ask("divide 40", 1), "none to split", "read too");
+    for console in [registry, ledger] {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
+}
+
+#[test]
 fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
     let client_key = key_of(client_dir.path());
     // Where the node listens, as the charters say: a client that starts
     // from the registry's charter reaches it there.
@@ -1470,9 +1604,10 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
         .local_addr()
         .unwrap()
         .to_string();
-    let member = format!("member 1 {listen} {transport} {consensus} alice\n");
+    let member = alone(dir.path(), 40, &listen);
+    let seat = alone(dir.path(), 90, &listen);
     let (registry, ledger) = (dir.path().join("registry"), dir.path().join("ledger"));
-    std::fs::write(&registry, format!("shard 90\nregistry\n{member}")).unwrap();
+    std::fs::write(&registry, format!("shard 90\nregistry\n{seat}")).unwrap();
     let charter = format!("shard 40\nnamespace 7 ledger\n{member}");
     std::fs::write(&ledger, &charter).unwrap();
     let (registry, ledger) = (registry.to_str().unwrap(), ledger.to_str().unwrap());
@@ -1507,7 +1642,7 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
 
     let file = dir.path().join("registration");
     let file = file.to_str().unwrap();
-    enrol(&mut console, dir.path(), file, &consensus);
+    enrol(&mut console, dir.path(), file);
     enter(&mut console, file, &charter);
 
     let wrote = in_ledger(&["put", "a", "found"]);
@@ -1546,6 +1681,9 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
             && found.contains("; s91 in epoch 0 with members "),
         "{found}"
     );
+    renew_ledger(&mut console, dir.path(), file);
+    let (held, told) = in_ledger(&["get", "a"]);
+    assert!(held && told.starts_with("a = found\n"), "{told}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -1557,107 +1695,32 @@ fn enter(console: &mut Console, file: &str, charter: &str) {
     std::fs::write(file, &registration).unwrap();
     let vouched = console.ask(&format!("vouch {file}"), 2);
     std::fs::write(file, format!("{registration}{vouched}\n")).unwrap();
-    assert_eq!(
-        console.ask(&format!("register {file}"), 1),
-        "ok: the registry is at version 3",
-        "the ledger chartered, with its name"
-    );
+    registered(console, file, "the ledger chartered, with its name");
 }
 
-/// Has s40, which the node `console` runs alone with its files in `dir`,
-/// follow the registry s90, whose committee sets a ceiling of one byte
-/// through the registration `file`, so that s40 splits: at `half`, the
-/// later of its two keys.
-fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&str, &str)) {
-    assert_eq!(
-        console.ask("divide 40", 1),
-        "error: s40 follows no registry",
-        "not yet"
-    );
-    let vouchers = console.ask("vouchers", 4);
-    let peer = vouchers
-        .lines()
-        .skip_while(|line| !line.starts_with("peer 90 "))
-        .collect::<Vec<_>>()
-        .join("\n");
-    amend(console, dir, 0, &peer);
-    amend(console, dir, 1, "follow 90");
-    let followed = awaited(console, "follow", ("terms", 2), |terms| {
-        terms.contains("follow s90")
-    });
-    assert!(followed.contains("follow s90"), "{followed}");
-    assert_eq!(console.ask("divide 40", 1), "none to split", "128 MiB");
-    set_ceiling(console, file, (1, "1B"));
-    assert_eq!(
-        console.ask("divide 40", 1),
-        format!("ok: endorsed splitting s40 at {half}"),
-        "at the key that halves it"
-    );
-    assert_eq!(
-        console.ask("divide 40", 1),
-        "none to split",
-        "endorsed already"
-    );
-    // The node, a member of the registry's committee, records the split
-    // on its own, and starts the new shard's replica once s40 follows.
-    let born = awaited(console, "follow", ("divide 91", 1), |shown| {
-        shown == "none to split"
-    });
-    assert_eq!(born, "none to split", "s91 runs here, with one key");
-    let recorded = console.ask("registry 90", 3);
-    assert!(recorded.contains("\ns91 epoch 0 "), "{recorded}");
-}
-
-/// Has the registry s90 set `ceiling` for its shards, through the
-/// registration `file`, the `serial`th that says so.
-fn set_ceiling(console: &mut Console, file: &str, (serial, ceiling): (u64, &str)) {
-    let requirements =
-        format!("registry 90\nrequirements {serial} 0 0 0 any any 50 8 3 {ceiling}\n");
-    std::fs::write(file, &requirements).unwrap();
-    let vouch = console.ask(&format!("vouch {file}"), 1);
-    std::fs::write(file, format!("{requirements}{vouch}\n")).unwrap();
-    let set = console.ask(&format!("register {file}"), 1);
-    assert!(set.starts_with("ok: the registry is at version "), "{set}");
-}
-
-/// Has s40 hand its keys from `a` to `m` over to s91, both of which the
-/// node `console` runs alone, and then a handover back pass uncarried.
-fn hand_ledger_over(console: &mut Console, file: &str) {
-    // So that s91 does not split what it takes.
-    set_ceiling(console, file, (2, "64MiB"));
-    assert_eq!(
-        console.ask("carry ledger 40", 1),
-        "error: s40 is to hand over nothing",
-        "not yet"
-    );
-    let convey = |from, to, by: &str| format!("convey {from} {to} a..m {by}");
-    assert_eq!(
-        console.ask(&convey(91, 40, "within 300000"), 1),
-        "error: s91 cannot hand that over to s40",
-        "which it does not hold"
-    );
-    let consented = console.ask(&convey(40, 91, "within 300000"), 1);
-    let until = consented.strip_prefix("ok: consented as a member of s40 and s91 ");
-    let until = until.unwrap_or_else(|| panic!("{consented}"));
-    let again = console.ask(&convey(40, 91, until), 1);
-    assert_eq!(again, "none to consent to", "{consented}");
-    // The node, a member of the registry's committee, opens it on its own.
-    conveying(console, 2);
-    let carried = console.ask("carry ledger 40", 1);
-    assert!(
-        carried.starts_with("ok: handed over [a, m) from s40 at e1 to s91 at e1 "),
-        "{carried}"
-    );
-    conveying(console, 0);
-
-    let back = console.ask(&convey(91, 40, "within 30000"), 1);
-    assert!(
-        back.starts_with("ok: consented as a member of s91 and s40 until "),
-        "{back}"
-    );
-    conveying(console, 2);
-    // No one carries it.
-    conveying(console, 0);
+/// Two nodes, 1 and 2, with their files in `one` and `two`, that each keep
+/// a shard alone, under a charter of the lines given. Each knows of the
+/// other's by its charter, and lets that node in as a client.
+fn apart(one: (&Path, u64, &str), two: (&Path, u64, &str)) -> [Console; 2] {
+    // Held until both are known, so that they are not the same.
+    let sockets = [(); 2].map(|()| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+    let [first, second] = sockets.map(|socket| socket.local_addr().unwrap().to_string());
+    let charter = |(dir, shard, lines): (&Path, u64, &str), listen: &str, id| {
+        let member = member_line(dir, shard, listen, (id, "alice"));
+        let file = dir.join("charter");
+        std::fs::write(&file, format!("shard {shard}\n{lines}\n{member}")).unwrap();
+        file.to_str().unwrap().to_owned()
+    };
+    let (own, other) = (charter(one, &first, 1), charter(two, &second, 2));
+    let start = |id, listen: &str, dir: &Path, (keeps, knows): (&str, &str), peer: &Path| {
+        let serving = ["--id", id, "--listen", listen, "--bft", keeps];
+        let knowing = ["--charter", knows, "--client", &key_of(peer)];
+        Console::start(&[&serving[..], &knowing].concat(), dir)
+    };
+    [
+        start("1", &first, one.0, (&own, &other), two.0),
+        start("2", &second, two.0, (&other, &own), one.0),
+    ]
 }
 
 /// Waits until the terms of `shards` of the three BFT shards the node
@@ -1673,7 +1736,6 @@ fn conveying(console: &mut Console, shards: usize) {
 #[test]
 fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
     let client_key = key_of(client_dir.path());
     // Where the node listens, as the charter says: no client asks a region
     // meta where a member does.
@@ -1685,7 +1747,10 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     let charter = dir.path().join("charter");
     std::fs::write(
         &charter,
-        format!("shard 40\nnamespace 7 ledger\nmember 1 {listen} {transport} {consensus} alice\n"),
+        format!(
+            "shard 40\nnamespace 7 ledger\n{}",
+            alone(dir.path(), 40, &listen)
+        ),
     )
     .unwrap();
     let charter = charter.to_str().unwrap();
@@ -1753,7 +1818,7 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     assert!(read, "reads: {shown}");
     assert_eq!(shown.lines().next(), Some("a = chartered"), "{shown}");
     assert_eq!(console.ask("get a", 1), "plain", "apart from the default");
-    worker::no_worker_in(&common, dir.path());
+    daemon::no_daemon_in(&common, dir.path());
     assert_eq!(
         console.ask("namespaces", 2),
         "default ns0 cft sync checksummed\nledger ns7 bft sync signed",

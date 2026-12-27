@@ -20,11 +20,12 @@ use lara_graph::low_level::LowLevel;
 use lara_graph::memory::{GrowFailed, Memory};
 use lara_graph::{Graph, NodeId};
 
+use crate::found::Finding;
 use crate::partitions::Partitions;
+use crate::partitions::ghosts::View;
 use crate::partitions::memory::{PAGE, SharedMemory};
 use crate::partitions::reads::{Ghost, Unread, read_in};
 use crate::read::GraphRead;
-use crate::read::found::Finding;
 use crate::refusal::{Failure, Refusal};
 
 /// A read as a replica ran it: what it found, how many pages its
@@ -141,7 +142,11 @@ fn run<M: Memory>(read: &GraphRead, memory: M, ghost: Option<NodeId>) -> Result<
             failure: Failure::Damaged,
         }));
     };
-    match read_in(&graph, read, ghost.map_or(Ghost::Unknown, Ghost::Node)) {
+    match read_in(
+        View::alone(&graph),
+        read,
+        ghost.map_or(Ghost::Unknown, Ghost::Node),
+    ) {
         Ok(found) => Ok(Ok(found)),
         Err(Unread::Refused(error)) => Ok(Err(error.into())),
         Err(Unread::NotGhost(node)) => Err(Unshown::Ghost(node)),
@@ -298,11 +303,11 @@ mod tests {
 
     use super::*;
     use crate::change::Change;
+    use crate::found::Found;
     use crate::id::{Ends, GlobalVertexId, Vgp};
     use crate::partitions::Applied;
-    use crate::partitions::seen::Seen;
     use crate::read::Neighbors;
-    use crate::read::found::Found;
+    use crate::roots::seen::Seen;
     use crate::value::AnyProperty;
 
     #[test]

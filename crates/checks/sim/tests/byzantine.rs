@@ -8,6 +8,8 @@
 //! Each seed picks a liar and its lie: values no one wrote, writes said
 //! to apply that did not, writes in the client's name it never signed, or
 //! silence. The links between members are lost, delayed and cut besides.
+//! Snapshots of every list are read as of the moment they are asked for,
+//! while the transactions run, and take their place in the same order.
 //! No lie may show in what the client saw, and no forged write may apply.
 //!
 //! `OLEAPH_SIM_SEEDS=<n>` runs more seeds than the default, and
@@ -21,7 +23,7 @@
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use oleaph_client::{Client, Coordinator, Transacted};
+use oleaph_client::{Client, Coordinator, Snapshot, Transacted};
 use oleaph_consensus::NodeId;
 use oleaph_history::{Checked, Element, Fate, History, Key, Txn, check};
 use oleaph_raft::rt::AsyncRuntime as _;
@@ -153,6 +155,18 @@ async fn concurrently(
     }
 }
 
+/// Reads every list as of now, while others write: a transaction that only
+/// reads, which commits whenever it is answered.
+async fn look(client: &SimClient<'_>, committee: &Committee) -> Option<Txn> {
+    let snapshot = Snapshot::now(client, committee.namespace());
+    let lists = snapshot.values((KEYS.0..=KEYS.1).map(key)).await.ok()?;
+    let mut seen = Txn::new();
+    for (index, value) in (KEYS.0..=KEYS.1).zip(lists) {
+        seen.read(Key::new(index), decode(value.as_deref()));
+    }
+    Some(seen)
+}
+
 /// Cuts `member`, if any, off from the other members for [`CUT`].
 async fn cut_off(committee: &Committee, member: Option<NodeId>) {
     let Some(member) = member else {
@@ -189,6 +203,7 @@ fn run(seed: u64) -> (Checked, u64) {
         assert!(client.learn().await, "seed {seed}: the client learns");
         let mut planner = Planner { next: 0 };
         let mut history = History::new();
+        let mut looks = 0_u64;
         for _ in 0..STEPS {
             // Now and then a member is cut off for a while as transactions
             // run: with a silent liar, the committee waits until it is back.
@@ -197,7 +212,12 @@ fn run(seed: u64) -> (Checked, u64) {
                 .then(|| *rng.pick(&committee.members()).unwrap());
             let cutting = cut_off(&committee, cut);
             let running = concurrently(&client, &committee, &mut planner, &mut rng, &mut history);
-            let ((), ()) = futures_util::future::join(running, cutting).await;
+            let looking = look(&client, &committee);
+            let ((), (), looked) = futures_util::future::join3(running, cutting, looking).await;
+            if let Some(txn) = looked {
+                looks = looks.saturating_add(1);
+                let _index = history.record(txn, Fate::Committed);
+            }
             SimRuntime::sleep(Duration::from_millis(rng.below(MAX_GAP_MS))).await;
         }
         // A last read of every key, so that each key's order is known up
@@ -214,6 +234,10 @@ fn run(seed: u64) -> (Checked, u64) {
             }
         }
         assert_eq!(last, Some(Fate::Committed), "seed {seed}: the last read");
+        assert!(
+            looks.saturating_mul(2) > STEPS,
+            "seed {seed}: most snapshots are answered: {looks}"
+        );
         assert_eq!(
             committee.forged().await,
             [],

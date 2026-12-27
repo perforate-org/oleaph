@@ -92,7 +92,7 @@ fn a_member_that_comes_back_under_load_leaves_the_others_writing_and_none_laden(
     heights(&mut network, 1..=4);
     // Member 3 goes down, after a block with a command that reached
     // none of the others; they write on without it.
-    network.act(2, Event::Submitted(command(9, 10)));
+    network.act(2, Event::given(command(9, 10)));
     let three = NodeId::new(3);
     network
         .sent

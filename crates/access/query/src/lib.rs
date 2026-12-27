@@ -1,35 +1,34 @@
 //! Queries over what a namespace holds: its graph, and the keys beside it.
 //!
-//! A graph knows its labels and properties by numbers; a query knows them
-//! by names. The [`Catalog`] of a namespace says which number each name
-//! goes by, and [`Catalogs`] keeps it in the namespace itself.
-//!
-//! [`Queries`] answers GQL. It reads so far, and changes nothing. A query
-//! goes through four forms, each in a module of its own:
-//!
-//! 1. the text, which `leaph-gql` parses and `leaph-gql-planner` plans;
-//! 2. `lower`: the plan in steps of this crate, its names resolved to
-//!    numbers. What is not supported is refused here;
-//! 3. `run`: rows through the steps, reading the graph as of one moment;
-//! 4. `answer`: the rows as values, the graph shown as records.
+//! `oleaph-gql` takes a query from its text to its answer over any graph.
+//! This crate asks it of a namespace, whichever shards hold it:
+//! [`Catalogs`] keeps the names of the namespace's labels and properties in
+//! the namespace itself, and [`Queries`] answers GQL and SQL as of one
+//! moment.
 
-mod answer;
-mod catalog;
 mod catalogs;
-mod element;
-#[cfg(feature = "json")]
-pub mod json;
-mod lower;
-mod plan;
+mod grants;
+mod indexing;
+mod known;
+mod numbers;
 mod queries;
-mod run;
+mod sent;
+mod site;
+mod tabling;
+mod transaction;
+mod unanswered;
 
-pub use answer::Answer;
-pub use catalog::name::{BadName, Name};
-pub use catalog::{Catalog, Named, Unnamed};
 pub use catalogs::{Catalogs, Error};
-pub use leaph_gql::Value;
-pub use lower::Refused;
-pub use queries::{Known, Queries, Unanswered};
-pub use run::Broken;
-pub use run::fault::Fault;
+pub use grants::Ungranted;
+pub use known::Known;
+#[cfg(feature = "json")]
+pub use oleaph_gql::json;
+pub use oleaph_gql::{
+    Answer, BadName, Catalog, Cause, Fault, Hop, Misread, Missing, Name, Named, NotStored, Refused,
+    ResultColumn, Statement, Text, USER, Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why,
+    ZONE, frame, numbered,
+};
+pub use oleaph_grants::Mistaken;
+pub use queries::{Queries, Reads};
+pub use transaction::{Saved, Transaction};
+pub use unanswered::{Broken, Unanswered};

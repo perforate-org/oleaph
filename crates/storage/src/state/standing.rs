@@ -1,10 +1,18 @@
 //! Where a transaction across shards stands on one shard, as the shard
-//! can show it to another.
+//! can show it to another, and what a read of the newest values is to know
+//! of the parts prepared beside them.
+
+use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_graph::GraphRead;
 
-use crate::across::{Deadline, Primary, Stamp};
-use crate::command::two_phase::{Decided, Decision, OutlineDigest, PartDigest};
+use crate::across::{Deadline, Primary, Stamp, TxnId};
+use crate::command::two_phase::{Decide, Decided, Decision, OutlineDigest, PartDigest, Prepare};
+use crate::command::txn::KvOp;
+use crate::group::Slot;
+use crate::outcome::Abort;
+use crate::span::Span;
 
 const PREPARED: u8 = 1;
 const COMMITTED: u8 = 2;
@@ -12,6 +20,11 @@ const ABORTED: u8 = 3;
 
 const NO_OUTLINE: u8 = 0;
 const OUTLINE: u8 = 1;
+
+const OPEN: u8 = 1;
+const COMMITS: u8 = 2;
+const ABORTS: u8 = 3;
+const FORGOTTEN: u8 = 4;
 
 /// Where a transaction across shards stands on a shard: where it is
 /// decided, its deadline, and how far it came here.
@@ -207,15 +220,205 @@ impl Stage {
     }
 }
 
+/// The lock a transaction across shards holds on a shard, as whoever runs
+/// into it knows it: which transaction, where it is decided, and when its
+/// coordinator means to have decided it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lock {
+    id: TxnId,
+    primary: Primary,
+    deadline: Deadline,
+}
+
+impl Lock {
+    /// The lock of transaction `id`, decided at `primary`, by `deadline`.
+    #[must_use]
+    pub const fn new(id: TxnId, primary: Primary, deadline: Deadline) -> Self {
+        Self {
+            id,
+            primary,
+            deadline,
+        }
+    }
+
+    /// The lock `prepared` holds.
+    #[must_use]
+    pub fn of(prepared: &Prepare) -> Self {
+        let primary = prepared.primary().clone();
+        Self::new(prepared.id(), primary, prepared.deadline())
+    }
+
+    /// The lock that `abort` ran into, if it ran into one.
+    #[must_use]
+    pub fn in_the_way(abort: &Abort) -> Option<Self> {
+        let (Abort::Locked {
+            by,
+            primary,
+            deadline,
+            ..
+        }
+        | Abort::Held {
+            by,
+            primary,
+            deadline,
+        }) = abort
+        else {
+            return None;
+        };
+        Some(Self::new(*by, primary.clone(), *deadline))
+    }
+
+    /// The transaction that holds it.
+    #[must_use]
+    pub const fn id(&self) -> TxnId {
+        self.id
+    }
+
+    /// Where the transaction is decided.
+    #[must_use]
+    pub const fn primary(&self) -> &Primary {
+        &self.primary
+    }
+
+    /// When its coordinator means to have decided.
+    #[must_use]
+    pub const fn deadline(&self) -> Deadline {
+        self.deadline
+    }
+
+    /// What tells the transaction's `decision` to a shard.
+    #[must_use]
+    pub fn decided(&self, decision: Decision) -> Decide {
+        Decide::new(self.id, self.primary.clone(), self.deadline, decision)
+    }
+
+    /// Appends `id u128 | primary | deadline u64`, the primary as
+    /// [`Primary`] encodes it.
+    ///
+    /// # Errors
+    ///
+    /// When the primary key is too long for its prefix.
+    pub fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        self.id.encode(out);
+        self.primary.encode(out)?;
+        self.deadline.encode(out);
+        Ok(())
+    }
+
+    /// Reads what [`Lock::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When the input is not one.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            id: TxnId::decode(reader)?,
+            primary: Primary::decode(reader)?,
+            deadline: Deadline::decode(reader)?,
+        })
+    }
+}
+
+/// What became of a transaction across shards, as its primary tells one
+/// that found a part of it prepared elsewhere: no proof, but the word of
+/// whoever leads the primary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Fate {
+    /// It is not decided, so it has not committed.
+    Open,
+    /// It was decided so.
+    Decided(Decided),
+    /// It may have been decided and been forgotten since, once no shard
+    /// held a part of it any more.
+    Forgotten,
+}
+
+impl Fate {
+    /// Appends tag 1 open, 2 committed with its version `u64` and its
+    /// moment `u64`, 3 aborted, or 4 forgotten.
+    pub fn encode(self, out: &mut Vec<u8>) {
+        match self {
+            Self::Open => out.push(OPEN),
+            Self::Decided(Decided::Committed(at)) => {
+                out.push(COMMITS);
+                at.encode(out);
+            }
+            Self::Decided(Decided::Aborted) => out.push(ABORTS),
+            Self::Forgotten => out.push(FORGOTTEN),
+        }
+    }
+
+    /// Reads what [`Fate::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When the input is not one.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match reader.read::<u8>()? {
+            OPEN => Self::Open,
+            COMMITS => Self::Decided(Decided::Committed(Stamp::decode(reader)?)),
+            ABORTS => Self::Decided(Decided::Aborted),
+            FORGOTTEN => Self::Forgotten,
+            other => return Err(DecodeError::Tag(other)),
+        })
+    }
+}
+
+/// What a read of a shard's newest values is of.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum Sought<'a> {
+    /// These keys.
+    Keys(&'a [Vec<u8>]),
+    /// Every key between two bounds.
+    Range(Bound<&'a [u8]>, Bound<&'a [u8]>),
+    /// What a read of a vertex finds in the graph.
+    Graph(&'a GraphRead),
+}
+
+impl Sought<'_> {
+    /// Whether the read may find something else once `prepare` commits: a
+    /// part that writes what it reads, or gives it away to another shard.
+    pub(super) fn changes_with(&self, prepare: &Prepare) -> bool {
+        let part = prepare.part();
+        let mut written = prepare.transaction().writes().ops().iter().map(KvOp::key);
+        let gives = |gone: &dyn Fn(&Span) -> bool| part.gives().is_some_and(gone);
+        match *self {
+            Self::Keys(keys) => {
+                written.any(|key| keys.iter().any(|sought| sought == key))
+                    || gives(&|span| keys.iter().any(|key| span.contains(key)))
+            }
+            Self::Range(start, end) => Span::between(start, end).is_some_and(|sought| {
+                written.any(|key| sought.contains(key)) || gives(&|span| span.overlaps(&sought))
+            }),
+            Self::Graph(read) => {
+                let slot = Slot::new(read.vgp().get());
+                part.edges().changes(read)
+                    || gives(&|span| slot.is_some_and(|slot| span.contains(&slot.start())))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use proptest::prelude::*;
 
-    use super::{Stage, Standing};
-    use crate::across::{Deadline, Primary, Stamp};
-    use crate::command::two_phase::{Decided, Decision, OutlineDigest, PartDigest};
-    use crate::span::NamespaceId;
+    use std::ops::Bound;
+
+    use oleaph_graph::{EdgeIntent, EdgeIntents, Ends, GlobalVertexId, GraphRead, Neighbors, Vgp};
+
+    use super::{Fate, Lock, Sought, Stage, Standing};
+    use crate::across::{Deadline, Primary, Stamp, TxnId};
+    use crate::command::two_phase::{
+        Contents, Decided, Decision, Handing, OutlineDigest, Part, PartDigest, Prepare, Way,
+    };
+    use crate::draft::Draft;
+    use crate::group::Slot;
+    use crate::outcome::Abort;
+    use crate::span::{End, NamespaceId, Span};
     use crate::version::Version;
 
     fn decode(encoded: &[u8]) -> Result<Standing, DecodeError> {
@@ -230,7 +433,7 @@ mod tests {
         let part = any::<[u8; 32]>().prop_map(PartDigest::new);
         let decided = prop_oneof![
             (any::<u64>(), any::<u64>()).prop_map(|(version, at)| {
-                Decided::Committed(Stamp::new(Version::new(version), Deadline::new(at)))
+                Decided::Committed(Stamp::new(Version::new(version), Deadline::from_millis(at)))
             }),
             Just(Decided::Aborted),
         ];
@@ -238,11 +441,152 @@ mod tests {
             (outline(), part, any::<u64>()).prop_map(|(outline, part, at)| Stage::Prepared {
                 outline,
                 part,
-                at: Deadline::new(at),
+                at: Deadline::from_millis(at),
             }),
             (proptest::option::of(outline()), decided)
                 .prop_map(|(outline, decided)| Stage::Decided { outline, decided }),
         ]
+    }
+
+    fn lock(id: u128) -> Lock {
+        let primary = Primary::new(NamespaceId::new(2), "p");
+        Lock::new(TxnId::new(id), primary, Deadline::from_millis(7))
+    }
+
+    #[test]
+    fn a_lock_is_the_one_an_abort_names() {
+        let expected = lock(3);
+        let (by, primary, deadline) = (
+            expected.id(),
+            expected.primary().clone(),
+            expected.deadline(),
+        );
+        let locked = Abort::Locked {
+            key: b"k".to_vec(),
+            by,
+            primary: primary.clone(),
+            deadline,
+        };
+        assert_eq!(
+            Lock::in_the_way(&locked),
+            Some(expected.clone()),
+            "on a key"
+        );
+        let held = Abort::Held {
+            by,
+            primary,
+            deadline,
+        };
+        assert_eq!(Lock::in_the_way(&held), Some(expected.clone()), "held");
+        assert_eq!(Lock::in_the_way(&Abort::Crowded), None, "no lock");
+        let decide = expected.decided(Decision::Abort);
+        assert_eq!(
+            (decide.id(), decide.primary(), decide.deadline()),
+            (by, expected.primary(), deadline),
+            "of the same transaction"
+        );
+        assert_eq!(decide.decision(), Decision::Abort, "as told");
+    }
+
+    #[test]
+    fn a_lock_and_a_fate_read_back() {
+        let mut encoded = Vec::new();
+        lock(3).encode(&mut encoded).unwrap();
+        let mut reader = Reader::new(&encoded);
+        assert_eq!(Lock::decode(&mut reader), Ok(lock(3)));
+        assert_eq!(reader.finish(), Ok(()), "all of it");
+        let at = Stamp::new(Version::new(3), Deadline::from_nanos(9));
+        let committed = [&[2, 3, 0, 0, 0, 0, 0, 0, 0, 9][..], &[0; 7]].concat();
+        for (fate, expected) in [
+            (Fate::Open, vec![1]),
+            (Fate::Decided(Decided::Committed(at)), committed),
+            (Fate::Decided(Decided::Aborted), vec![3]),
+            (Fate::Forgotten, vec![4]),
+        ] {
+            let mut told = Vec::new();
+            fate.encode(&mut told);
+            assert_eq!(told, expected, "{fate:?}");
+            let mut rest = Reader::new(&told);
+            assert_eq!(Fate::decode(&mut rest), Ok(fate));
+            assert_eq!(rest.finish(), Ok(()), "all of it");
+        }
+        let unknown = Fate::decode(&mut Reader::new(&[5]));
+        assert_eq!(unknown, Err(DecodeError::Tag(5)), "no such fate");
+    }
+
+    /// `part` prepared.
+    fn prepared(part: Part) -> Prepare {
+        Prepare::alone(
+            TxnId::new(1),
+            Primary::new(NamespaceId::DEFAULT, "p"),
+            Deadline::from_millis(7),
+            part,
+        )
+        .unwrap()
+    }
+
+    /// A part that writes `m`, and has read `r`.
+    fn writing() -> Part {
+        let mut draft = Draft::new(Version::new(1));
+        draft.note_read(b"r");
+        draft.put("m", "1");
+        draft.into_part(NamespaceId::DEFAULT)
+    }
+
+    /// A part that gives away the keys from `start` to `end`.
+    fn giving(way: Way, start: &[u8], end: &[u8]) -> Part {
+        let span = Span::new(start, End::Before(end.to_vec())).unwrap();
+        let part = Draft::new(Version::new(1)).into_part(NamespaceId::DEFAULT);
+        part.handing(Handing::new(way, span, Contents::new([7; 32])))
+    }
+
+    #[test]
+    fn a_read_of_keys_changes_with_a_part_that_writes_or_gives_one() {
+        let changes = |keys: &[&str], part: Part| {
+            let keys: Vec<Vec<u8>> = keys.iter().map(|key| key.as_bytes().to_vec()).collect();
+            Sought::Keys(&keys).changes_with(&prepared(part))
+        };
+        assert!(changes(&["a", "m"], writing()), "written");
+        assert!(!changes(&["a", "r"], writing()), "only read");
+        assert!(changes(&["a", "h"], giving(Way::Give, b"g", b"j")), "given");
+        assert!(!changes(&["a", "j"], giving(Way::Give, b"g", b"j")), "kept");
+        assert!(
+            !changes(&["h"], giving(Way::Take, b"g", b"j")),
+            "taken, which it does not hold yet"
+        );
+    }
+
+    #[test]
+    fn a_read_of_a_range_changes_with_a_part_that_writes_or_gives_in_it() {
+        let changes = |start: &str, end: &str, part: Part| {
+            let end = Bound::Excluded(end.as_bytes());
+            let sought = Sought::Range(Bound::Included(start.as_bytes()), end);
+            sought.changes_with(&prepared(part))
+        };
+        assert!(changes("m", "n", writing()), "written");
+        assert!(!changes("n", "z", writing()), "only read");
+        assert!(!changes("a", "m", writing()), "past it");
+        assert!(changes("a", "h", giving(Way::Give, b"g", b"j")), "given");
+        assert!(!changes("j", "z", giving(Way::Give, b"g", b"j")), "kept");
+        assert!(!changes("n", "a", writing()), "nothing is there");
+    }
+
+    #[test]
+    fn a_read_of_the_graph_changes_with_a_part_that_changes_or_gives_it() {
+        let vertex = |vgp| GlobalVertexId::new(Vgp::new(vgp), 1.into());
+        let label = lara_graph::EdgeLabel::new(0);
+        let changes = |vgp, part: Part| {
+            let outgoing = lara_graph::Direction::Outgoing;
+            let read = GraphRead::Neighbors(Neighbors::new(vertex(vgp), label, outgoing));
+            Sought::Graph(&read).changes_with(&prepared(part))
+        };
+        let ends = Ends::new(vertex(1), label, vertex(2));
+        let linking = writing().changing(EdgeIntents::from(EdgeIntent::link(ends)));
+        assert!(changes(1, linking.clone()), "an edge of it");
+        assert!(!changes(3, linking), "another vertex's");
+        let slot = |at| Slot::new(at).unwrap().start();
+        assert!(changes(4, giving(Way::Give, &slot(4), &slot(5))), "given");
+        assert!(!changes(5, giving(Way::Give, &slot(4), &slot(5))), "kept");
     }
 
     #[test]
@@ -253,11 +597,11 @@ mod tests {
         let stage = Stage::Prepared {
             outline: OutlineDigest::new([1; 32]),
             part: PartDigest::new([2; 32]),
-            at: Deadline::new(5),
+            at: Deadline::from_millis(5),
         };
-        let standing = Standing::new(primary.clone(), Deadline::new(7), stage);
+        let standing = Standing::new(primary.clone(), Deadline::from_millis(7), stage);
         assert_eq!(standing.primary(), &primary);
-        assert_eq!(standing.deadline(), Deadline::new(7));
+        assert_eq!(standing.deadline(), Deadline::from_millis(7));
         assert_eq!(standing.stage(), stage);
     }
 
@@ -265,20 +609,20 @@ mod tests {
     fn a_standing_at_the_primary_decides_a_part() {
         let primary = Primary::new(NamespaceId::DEFAULT, "p");
         let (ours, theirs) = (OutlineDigest::new([1; 32]), OutlineDigest::new([2; 32]));
-        let at = |stage| Standing::new(primary.clone(), Deadline::new(1), stage);
+        let at = |stage| Standing::new(primary.clone(), Deadline::from_millis(1), stage);
         let decided = |outline, decided| at(Stage::Decided { outline, decided });
-        let committed = Decided::Committed(Stamp::new(Version::new(3), Deadline::new(9)));
+        let committed = Decided::Committed(Stamp::new(Version::new(3), Deadline::from_millis(9)));
         let prepared = |outline| {
             at(Stage::Prepared {
                 outline,
                 part: PartDigest::new([3; 32]),
-                at: Deadline::new(5),
+                at: Deadline::from_millis(5),
             })
         };
         for (standing, decision, what) in [
             (
                 decided(Some(ours), committed),
-                Some(Decision::Committed(Deadline::new(9))),
+                Some(Decision::Committed(Deadline::from_millis(9))),
                 "committed",
             ),
             (
@@ -316,16 +660,16 @@ mod tests {
         let part = PartDigest::new([2; 32]);
         let standing = Standing::new(
             primary.clone(),
-            Deadline::new(1),
+            Deadline::from_millis(1),
             Stage::Prepared {
                 outline,
                 part,
-                at: Deadline::new(5),
+                at: Deadline::from_millis(5),
             },
         );
         assert_eq!(
             standing.prepared_at(&primary, outline, part),
-            Some(Deadline::new(5)),
+            Some(Deadline::from_millis(5)),
             "that part"
         );
         let other = PartDigest::new([3; 32]);
@@ -350,7 +694,7 @@ mod tests {
         let mut encoded = Vec::new();
         let standing = Standing::new(
             Primary::new(NamespaceId::DEFAULT, "p"),
-            Deadline::new(1),
+            Deadline::from_millis(1),
             Stage::Decided {
                 outline: None,
                 decided: Decided::Aborted,
@@ -376,7 +720,7 @@ mod tests {
             stage in stage(),
         ) {
             let primary = Primary::new(NamespaceId::new(namespace), key);
-            let standing = Standing::new(primary, Deadline::new(deadline), stage);
+            let standing = Standing::new(primary, Deadline::from_millis(deadline), stage);
             let mut encoded = Vec::new();
             standing.encode(&mut encoded).unwrap();
             prop_assert_eq!(decode(&encoded), Ok(standing));

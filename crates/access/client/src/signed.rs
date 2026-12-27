@@ -5,21 +5,33 @@
 //! It knows the ingress's id, so it asks the committee what became of that
 //! ingress and believes what enough members say alike, as it does a read.
 
+pub use self::introduction::Introduction;
+
+mod introduction;
+mod seclusion;
+
+use std::collections::BTreeSet;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use oleaph_bft::dag::{Host, Replica};
+use oleaph_bft::dag::{Host, Replica, Weight};
 use oleaph_bft::{
-    Certified, Claim, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce, Order,
-    Settled, SignedBatch, SignedIngress, Time,
+    Certified, Claim, DRIFT, Disallowed, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME,
+    Nonce, Onward, Order, Settled, SignedBatch, SignedIngress, Time, Undone,
 };
-use oleaph_crypto::{Chain, Principal, SigningKey};
+use oleaph_consensus::{Error, Replicated as _};
+use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
 use oleaph_shard::Shard;
-use oleaph_storage::{Command, Deadline, Span};
+use oleaph_storage::{
+    Abort, Barred, Command, Deadline, KvStateOn, MessageId, Outcome, Span, Unreadable, Unsettled,
+    Version, Window,
+};
 
+use self::seclusion::Tells;
 use crate::proved;
-use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status, answer, put_count};
+use crate::remote::{Call, Reply, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
@@ -29,9 +41,10 @@ pub(crate) const STATUS_PAUSE: Duration = Duration::from_millis(250);
 /// write waiting, at most: shorter than the client waits for an answer.
 pub(crate) const WATCH: Duration = Duration::from_millis(750);
 
-/// How far the clocks of honest members differ, at most: the time of a
-/// height lies between two of theirs.
-const DRIFT: Duration = Duration::from_secs(2);
+/// How long a member lets the version a query reads come, at most: another
+/// member told the client of it, and this one applies it soon after, unless
+/// it is behind.
+const SOON: Duration = Duration::from_millis(250);
 
 /// How many times a client asks what became of a write before it gives
 /// up: until the write's ingress expired on every member's clock, when an
@@ -48,7 +61,7 @@ pub(crate) const STATUS_POLLS: u128 = match LIFETIME
 /// `now` on the shared clock, as a Byzantine fault tolerant shard's
 /// clocks tell it.
 pub(crate) const fn moment(now: Deadline) -> Time {
-    Time::new(now.millis().saturating_mul(1_000_000))
+    Time::at(now)
 }
 
 /// Who a client writes as: a key that speaks for its sender, directly or
@@ -106,8 +119,20 @@ impl Signer {
         }
     }
 
-    /// Numbers its ingress from `origin` on, instead of at random: the
-    /// same in every run, as a deterministic simulation needs. No other
+    /// Its chain, and the signature of the session, the chain's last key, of
+    /// `statement`.
+    fn states(&self, statement: &[u8]) -> (Chain, Signature) {
+        (self.chain.clone(), self.session.sign(statement))
+    }
+
+    /// Who it writes as.
+    #[must_use]
+    pub const fn sender(&self) -> Principal {
+        self.sender
+    }
+
+    /// Numbers its ingress from `origin` on, instead of at random, and signs
+    /// it alike in every run, as a deterministic simulation needs. No other
     /// signer for the same sender may count from the same origin, or a
     /// write of one would stand for the other's.
     #[must_use]
@@ -117,6 +142,7 @@ impl Signer {
                 origin,
                 count: Arc::new(AtomicU64::new(0)),
             },
+            session: self.session.repeatable(),
             ..self
         }
     }
@@ -132,11 +158,24 @@ impl Signer {
         grounds: Option<&Grounds>,
     ) -> Option<[Call; 2]> {
         let bytes = command.encode().ok()?.payload().to_vec();
+        if let Some(grounds) = grounds {
+            return self.sign_grounded(shard, bytes, now, grounds);
+        }
         let (signed, status) = self.ingress(shard, bytes, now);
-        let order = match grounds {
-            Some(grounds) => grounds.order(signed).ok()?,
-            None => Order::Command(signed),
-        };
+        Some([Call::Submit(Order::Command(signed).encode()), status])
+    }
+
+    /// `command`, the bytes of a command that a shard's own rules read, on
+    /// `grounds`, as [`Signer::sign`] signs one.
+    pub(crate) fn sign_grounded(
+        &self,
+        shard: &Shard,
+        command: Vec<u8>,
+        now: Deadline,
+        grounds: &Grounds,
+    ) -> Option<[Call; 2]> {
+        let (signed, status) = self.ingress(shard, command, now);
+        let order = grounds.order(signed).ok()?;
         Some([Call::Submit(order.encode()), status])
     }
 
@@ -222,18 +261,106 @@ pub(crate) fn settled(status: Status) -> Option<Reply> {
         | Status::Unimported(_)
         | Status::Drafted(_)) => Reply::Status(status),
         Status::Unapplied => Reply::Failed("the shard did not apply the command".to_owned()),
-        Status::Forbidden => Reply::Failed("the sender may not write to the shard".to_owned()),
+        Status::Forbidden => Reply::Applied(Outcome::Aborted(Abort::Barred(Barred::Unallowed))),
         Status::Expired => Reply::Failed("the ingress expired before it applied".to_owned()),
         Status::Forgotten => Reply::Failed("what became of the ingress is forgotten".to_owned()),
     })
 }
 
+/// The longest a member keeps a caller waiting for what it asks of to come,
+/// as one of [`Call::Watch`]: one that waits longer asks again.
+const MOST_WATCH: Duration = Duration::from_secs(1);
+
 /// Runs `call` on `replica`, this node's member of a BFT committee: what
 /// a member answers a client.
 ///
 /// It takes the ingress a client signed, and tells what became of one,
-/// besides what [`answer`] answers.
-pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
+/// besides what [`answer`] answers. What the call asks of may be yet to
+/// come: the member waits for it on `time` for so long, and then says so.
+pub async fn answer_bft<H: Host>(
+    replica: &Replica<H>,
+    call: Call,
+    time: &impl crate::shards::time::Time,
+) -> Reply {
+    let mut bound = patience(&call).map(|(within, late)| (within.min(MOST_WATCH), late));
+    if let Call::Query(query) = &call
+        && let Some((within, late)) = bound.take()
+    {
+        // The wait is for its version: it then runs for as long as its fuel
+        // lasts.
+        match time.within(within, reached(replica, query.at())).await {
+            Some(Ok(())) => {}
+            Some(Err(_)) => return Reply::NoReplica,
+            None => return late,
+        }
+    }
+    let answer = pin!(answered(replica, call));
+    match bound {
+        Some((within, late)) => time.within(within, answer).await.unwrap_or(late),
+        None => answer.await,
+    }
+}
+
+/// A call that a member answers a guest of its node, as [`admit_guest`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Admitted {
+    /// It is answered at once, out of what the shard holds: the answer may be
+    /// long.
+    Reads(Call),
+    /// Its answer, a short one, may wait for something to come.
+    Waits(Call),
+}
+
+/// Whether `replica` answers `call`, as [`answer_bft`] does, for a guest of
+/// this node: someone its operator does not know.
+///
+/// The guest holds the last key of `chain`, if it showed whom it speaks for.
+/// It reads what the shard's rules show it, and hands in what is signed as it
+/// says.
+///
+/// # Errors
+///
+/// What the guest is told instead.
+pub fn admit_guest<H: Host>(
+    replica: &Replica<H>,
+    chain: Option<&Chain>,
+    call: Call,
+) -> Result<Admitted, Reply> {
+    let shows = |spans: &[Span]| replica.shows(chain, spans);
+    admitted(call, shows, |order| replica.speaks(order))
+}
+
+/// Whether a guest is answered `call`, where `shows` says whether it may read
+/// some keys, and `speaks` whether an order is of whom it says.
+pub(crate) fn admitted(
+    call: Call,
+    shows: impl FnOnce(&[Span]) -> Result<(), Undone<Disallowed>>,
+    speaks: impl FnOnce(&[u8]) -> bool,
+) -> Result<Admitted, Reply> {
+    let unallowed = || Reply::Refused(Abort::Barred(Barred::Unallowed));
+    let spans = Tells::of(&call).spans().ok_or_else(unallowed)?;
+    shows(&spans).map_err(|undone| match undone {
+        Undone::Refused(_) => unallowed(),
+        // This member cannot tell: another may.
+        Undone::Fault(_) | _ => Reply::NoReplica,
+    })?;
+    if let Call::Submit(order) = &call {
+        return if speaks(order) {
+            Ok(Admitted::Waits(call))
+        } else {
+            Err(unallowed())
+        };
+    }
+    Ok(if patience(&call).is_some() {
+        Admitted::Waits(call)
+    } else {
+        Admitted::Reads(call)
+    })
+}
+
+/// The answer of `replica` to `call`, once it can tell it.
+async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
     match call {
         Call::Submit(order) => {
             let settled = match Order::decode(&order) {
@@ -258,8 +385,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Status { ingress, expiry } => Reply::Status(status(
             replica.status(IngressId::new(ingress), Time::new(expiry)),
         )),
-        // The node bounds the wait by `within`: the replica has no clock
-        // of its own to wait by.
+        // `answer_bft` bounds the wait by `within`.
         Call::Watch { ingresses, .. } => Reply::Statuses(
             futures_util::future::join_all(ingresses.into_iter().map(|(ingress, expiry)| {
                 replica.watch(IngressId::new(ingress), Time::new(expiry))
@@ -271,7 +397,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         ),
         Call::Certified(call) => certified(replica, &call).await,
         Call::Txn(..) | Call::Deliver(..) => certified(replica, &call).await,
-        Call::Listed(spans) => listed(replica, &spans),
+        Call::Listed(windows, since) => listed(replica, &windows, since).await,
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
@@ -279,31 +405,33 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             Ok(()) => answer(replica, Call::Query(query)).await,
             Err(why) => Reply::Failed(why.to_string()),
         },
-        // A client moves the shard's clock on itself, with a write it signs.
-        Call::AsOf(asked) => asked.answer(replica).await,
         other @ (Call::Begin
+        | Call::AsOf(_)
         | Call::Get { .. }
         | Call::Latest(_)
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
+        | Call::LatestSlice(..)
         | Call::LatestGraph(_)
         | Call::Moving(_)
+        | Call::Fate(_)
+        | Call::Locked(_)
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures
         | Call::Face(_)
         | Call::Readiness(_)
+        | Call::Run(_)
         | Call::Rehearse(_)
-        | Call::Hold(_)
-        | Call::Chunk(_)
+        | Call::Share(_)
         | Call::Await { .. }
         | Call::Scan { .. }
         | Call::Parcel { .. }
         | Call::Digests(_)
         | Call::Propose(_)
         | Call::Accept { .. }
-        | Call::Witness { .. }) => answer(replica, other).await,
+        | Call::Witness { .. }) => answer(replica, other).await.into_found(),
     }
 }
 
@@ -326,18 +454,11 @@ async fn decide<H: Host>(replica: &Replica<H>, command: Command, proofs: &[Vec<u
 }
 
 /// How each epoch after `epoch` succeeded the one before, as `replica`
-/// knows: the first [`MAX_SUCCESSIONS`] of them.
+/// knows, and its word that it sits in the last of them.
 fn successions<H: Host>(replica: &Replica<H>, epoch: Epoch) -> Reply {
-    let mut bytes = Vec::new();
-    let mut known = replica.successions(epoch);
-    known.truncate(MAX_SUCCESSIONS);
-    let written = put_count(&mut bytes, known.len()).and_then(|()| {
-        known
-            .iter()
-            .try_for_each(|succession| succession.encode(&mut bytes))
-    });
-    match written {
-        Ok(()) => Reply::Successions(bytes),
+    let told = Onward::of(|most| replica.successions(epoch, most), replica.presence());
+    match told.and_then(|told| told.encode()) {
+        Ok(bytes) => Reply::Successions(bytes),
         Err(error) => Reply::Failed(error.to_string()),
     }
 }
@@ -355,11 +476,12 @@ fn reshaped<H: Host>(replica: &Replica<H>) -> Reply {
     }
 }
 
-/// Proofs of the keys in each of `spans`, all of one state, as `replica`
-/// answers them for a shard that follows its shard, if it can.
-fn listed<H: Host>(replica: &Replica<H>, spans: &[Span]) -> Reply {
-    replica
-        .listed(spans)
+/// Proofs of the keys each of `windows` asks for, all of one state, as
+/// `replica` answers them for a shard that acts on them, if it can: once its
+/// committee said so at `since` or later.
+async fn listed<H: Host>(replica: &Replica<H>, windows: &[Window], since: Deadline) -> Reply {
+    let listed = replica.listed_since(windows, since).await;
+    listed
         .and_then(|listed| {
             let mut bytes = Vec::new();
             listed.encode(&mut bytes).ok()?;
@@ -374,27 +496,25 @@ fn listed<H: Host>(replica: &Replica<H>, spans: &[Span]) -> Reply {
 /// It proves a [`Call::Txn`] once its committee vouches for a state that
 /// shows the transaction as far as the call asks: until then it waits, as
 /// long as the caller lets it ([`patience`]). So it does with what the
-/// message of a [`Call::Deliver`] came to, which it has the shard take
-/// first, unless it did before.
+/// messages of a [`Call::Deliver`] came to ([`brought`]).
 async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
     let Some(claim) = claim(call) else {
         return Reply::Uncertified;
     };
+    let weight = proved::weight(call);
     let certified = if let Call::Txn(id, progress) = call {
         let shows = |shown: &Certified| {
             let standing = shown.claimed_txn(*id);
             progress.is_reached_at(standing.map(|standing| standing.stage()))
         };
-        once(replica, &claim, shows).await
-    } else if let Call::Deliver(id, proof) = call {
-        let shows = |shown: &Certified| shown.claims_taken(*id);
-        match replica.certify(&claim).filter(shows) {
-            Some(taken) => Some(taken),
-            None if replica.carry(proof.clone()).await.is_err() => None,
-            None => once(replica, &claim, shows).await,
+        replica.certify_once(&claim, weight, shows).await
+    } else if let Call::Deliver(ids, proof) = call {
+        match brought(replica, (&claim, weight), (ids, proof)).await {
+            Ok(brought) => brought,
+            Err(Astray(held)) => return Reply::Misrouted(held),
         }
     } else {
-        replica.certify(&claim)
+        replica.certify(&claim, weight)
     };
     certified
         .and_then(|certified| {
@@ -405,39 +525,139 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
         .unwrap_or(Reply::Uncertified)
 }
 
-/// The proof of `claim` once `replica`'s committee vouches for a state it
-/// `shows` what is asked of: `None` once the replica stopped.
-async fn once<H: Host>(
+/// The proof of `claim`, of what the messages `ids` came to, on the word
+/// of `weight`: `replica`'s shard takes them on `proof` first, unless it
+/// took them all before.
+///
+/// It waits for those that came to something as the shard took them, and
+/// for no other: one whose handler runs across shards, or that the shard
+/// would not take yet, is not to hold up the rest. When none did, it waits for
+/// the first that does.
+///
+/// # Errors
+///
+/// When the shard holds the keys of none of them, so that whoever brings them
+/// looks for the one that does.
+async fn brought<H: Host>(
     replica: &Replica<H>,
-    claim: &Claim,
-    shows: impl Fn(&Certified) -> bool,
-) -> Option<Certified> {
+    (claim, weight): (&Claim, Weight),
+    (ids, proof): (&BTreeSet<MessageId>, &[u8]),
+) -> Result<Option<Certified>, Astray> {
+    let every = Awaited::Each(ids.clone());
+    let known = replica.certify(claim, weight);
+    if let Some(known) = known.filter(|shown| every.is_among(|id| shown.claims_taken(id))) {
+        return Ok(Some(known));
+    }
+    let carried = replica.carry(proof.to_vec()).await;
+    let Some(awaited) = Awaited::of(ids, carried, replica.took(ids))? else {
+        return Ok(None);
+    };
+    let shows = |shown: &Certified| awaited.is_among(|id| shown.claims_taken(id));
+    Ok(replica.certify_once(claim, weight, shows).await)
+}
+
+/// The messages that a proof is to show what they came to.
+#[derive(Debug, PartialEq, Eq)]
+enum Awaited {
+    /// Every one of these.
+    Each(BTreeSet<MessageId>),
+    /// One of these at least.
+    Any(BTreeSet<MessageId>),
+}
+
+impl Awaited {
+    /// Which of the messages `ids` to wait for, once bringing them
+    /// `carried` so and the shard `took` some of them: `None` when nothing is
+    /// to come of any.
+    ///
+    /// # Errors
+    ///
+    /// As [`brought`].
+    fn of(
+        ids: &BTreeSet<MessageId>,
+        carried: Result<(), Error>,
+        took: BTreeSet<MessageId>,
+    ) -> Result<Option<Self>, Astray> {
+        if took.is_empty() {
+            return match carried {
+                Ok(()) => Ok(Some(Self::Any(ids.clone()))),
+                Err(why) => Astray::of(why).map_or(Ok(None), Err),
+            };
+        }
+        Ok(Some(Self::Each(took)))
+    }
+
+    /// Whether they are among those that `came` to something.
+    fn is_among(&self, came: impl Fn(MessageId) -> bool) -> bool {
+        match self {
+            Self::Each(ids) => ids.iter().all(|id| came(*id)),
+            Self::Any(ids) => ids.iter().any(|id| came(*id)),
+        }
+    }
+}
+
+/// Messages were brought to this shard, which does not hold their keys.
+#[derive(Debug, PartialEq, Eq)]
+struct Astray(Shard);
+
+impl Astray {
+    /// What a shard that took nothing for `why` tells, if that is why.
+    fn of(why: Error) -> Option<Self> {
+        if let Error::Misrouted { shard } = why {
+            Some(Self(*shard))
+        } else {
+            None
+        }
+    }
+}
+
+/// Waits until `replica` applied version `at`.
+///
+/// # Errors
+///
+/// Once the replica stopped.
+async fn reached<H: Host>(replica: &Replica<H>, at: Version) -> oleaph_consensus::Result<()> {
     loop {
         // The wait begins before the look, so that it misses no move.
         let moved = replica.moves();
-        let certified = replica.certify(claim).filter(&shows);
-        if certified.is_some() || moved.await.is_err() {
-            return certified;
+        let newest = replica.read(|state| KvStateOn::version(state.kv())).await?;
+        if newest >= at {
+            return Ok(());
         }
+        moved.await?;
     }
 }
 
 /// How long at most a member keeps the caller of `call` waiting for its
 /// answer, with what it answers once that is over: `None` for a call it
 /// answers as things stand.
-#[must_use]
-pub fn patience(call: &Call) -> Option<(Duration, Reply)> {
+fn patience(call: &Call) -> Option<(Duration, Reply)> {
     if let Call::Watch { ingresses, within } = call {
         // The ingresses have not all settled yet.
         let pending = vec![Status::Pending; ingresses.len()];
         return Some((*within, Reply::Statuses(pending)));
+    }
+    if matches!(call, Call::AsOf(_)) {
+        // Alike of every member, wherever its own clock is.
+        let closed = Deadline::ZERO;
+        return Some((WATCH, Reply::Unsettled(Unsettled::Open { closed })));
+    }
+    if let Call::Query(query) = call {
+        // The members apply a height one soon after another.
+        let newest = Version::ZERO;
+        let ahead = Unreadable::Ahead {
+            at: query.at(),
+            newest,
+        };
+        return Some((SOON, Reply::Refused(Abort::Unreadable(ahead))));
     }
     let asked = if let Call::Certified(asked) = call {
         asked
     } else {
         call
     };
-    matches!(asked, Call::Txn(..) | Call::Deliver(..)).then_some((WATCH, Reply::Uncertified))
+    matches!(asked, Call::Txn(..) | Call::Deliver(..) | Call::Listed(..))
+        .then_some((WATCH, Reply::Uncertified))
 }
 
 /// The call that waits for what each of `asks`, each a [`Call::Status`],
@@ -465,13 +685,70 @@ mod tests {
     use oleaph_bft::{Grounds, Order, Time};
     use oleaph_crypto::{Algorithm, Principal, SigningKey, Trust};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
-    use oleaph_storage::{Command, Deadline, Outcome, Version, WriteBatch};
+    use oleaph_storage::{
+        Abort, Barred, Command, Deadline, MessageId, Outcome, Unsettled, Version, WriteBatch,
+    };
 
-    use super::{Signer, settled};
-    use crate::remote::{Call, Reply, Status};
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    use super::{Astray, Awaited, Error, Signer, patience, settled};
+    use crate::remote::{AsOf, Call, Reply, Status};
 
     fn key(seed: u8) -> SigningKey {
         SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32])
+    }
+
+    #[test]
+    fn a_message_is_astray_only_where_its_keys_are_not() {
+        let held = Shard::first();
+        let misrouted = Error::Misrouted {
+            shard: Box::new(held.clone()),
+        };
+        assert_eq!(Astray::of(misrouted), Some(Astray(held)));
+        assert_eq!(Astray::of(Error::Failed("no proof".into())), None);
+    }
+
+    fn messages(ids: &[u8]) -> BTreeSet<MessageId> {
+        ids.iter().map(|id| MessageId::new([*id; 20])).collect()
+    }
+
+    #[test]
+    fn a_member_waits_for_the_messages_its_shard_took_and_no_others() {
+        let ids = messages(&[1, 2, 3]);
+        let failed = || Err(Error::Failed("another brought them".into()));
+        let held = Shard::first();
+        let astray = || {
+            Err(Error::Misrouted {
+                shard: Box::new(held.clone()),
+            })
+        };
+        for carried in [Ok(()), failed(), astray()] {
+            let awaited = Awaited::of(&ids, carried, messages(&[1, 3]));
+            assert_eq!(awaited, Ok(Some(Awaited::Each(messages(&[1, 3])))));
+        }
+        let none = BTreeSet::new;
+        assert_eq!(
+            Awaited::of(&ids, Ok(()), none()),
+            Ok(Some(Awaited::Any(ids.clone()))),
+            "for the first that comes to something"
+        );
+        assert_eq!(Awaited::of(&ids, failed(), none()), Ok(None));
+        assert_eq!(Awaited::of(&ids, astray(), none()), Err(Astray(held)));
+    }
+
+    #[test]
+    fn a_proof_shows_each_message_awaited_or_any() {
+        let came = |ids: &[u8]| {
+            let came = messages(ids);
+            move |id| came.contains(&id)
+        };
+        let each = Awaited::Each(messages(&[1, 2]));
+        assert!(each.is_among(came(&[1, 2, 3])));
+        assert!(!each.is_among(came(&[1, 3])));
+        let any = Awaited::Any(messages(&[1, 2]));
+        assert!(any.is_among(came(&[2])));
+        assert!(!any.is_among(came(&[3])));
     }
 
     #[test]
@@ -480,7 +757,7 @@ mod tests {
         let command = Command::Kv(WriteBatch::new().put("k", "v"));
         let writer = Signer::key(key(1));
         let [submit, status] = writer
-            .sign(&shard, command.clone(), Deadline::new(3), None)
+            .sign(&shard, command.clone(), Deadline::from_millis(3), None)
             .unwrap();
         let Call::Submit(order) = submit else {
             panic!("{submit:?}");
@@ -519,7 +796,7 @@ mod tests {
             "no other shard"
         );
         let [_, again] = writer
-            .sign(&shard, command, Deadline::new(3), None)
+            .sign(&shard, command, Deadline::from_millis(3), None)
             .unwrap();
         assert_ne!(again, status, "a fresh nonce each time");
     }
@@ -530,7 +807,7 @@ mod tests {
         let command = Command::Kv(WriteBatch::new().put("k", "v"));
         let grounds = Grounds::new(Vec::new()).unwrap();
         let [submit, _] = Signer::key(key(1))
-            .sign(&shard, command, Deadline::new(3), Some(&grounds))
+            .sign(&shard, command, Deadline::from_millis(3), Some(&grounds))
             .unwrap();
         let Call::Submit(order) = submit else {
             panic!("{submit:?}");
@@ -549,7 +826,7 @@ mod tests {
             (0..2)
                 .map(|_| {
                     writer
-                        .sign(&shard, command.clone(), Deadline::new(3), None)
+                        .sign(&shard, command.clone(), Deadline::from_millis(3), None)
                         .unwrap()
                 })
                 .collect::<Vec<_>>()
@@ -558,6 +835,15 @@ mod tests {
         assert_eq!(once, calls(&Signer::key(key(1)).counting(7)), "alike");
         assert_ne!(once[0], once[1], "numbered");
         assert_ne!(once, calls(&Signer::key(key(1)).counting(8)), "by origin");
+    }
+
+    #[test]
+    fn a_member_that_cannot_read_a_moment_in_time_says_so_as_any_other_would() {
+        let asked = Call::AsOf(AsOf::new(Deadline::from_millis(9), Vec::new()));
+        let closed = Deadline::ZERO;
+        let open = Reply::Unsettled(Unsettled::Open { closed });
+        assert_eq!(patience(&asked), Some((Duration::from_millis(750), open)));
+        assert_eq!(patience(&Call::Begin), None, "answered as things stand");
     }
 
     #[test]
@@ -580,12 +866,14 @@ mod tests {
             Some(Reply::Status(Status::Ungrounded)),
             "the coordinator offers grounds"
         );
-        for failed in [
-            Status::Unapplied,
-            Status::Forbidden,
-            Status::Expired,
-            Status::Forgotten,
-        ] {
+        assert_eq!(
+            settled(Status::Forbidden),
+            Some(Reply::Applied(Outcome::Aborted(Abort::Barred(
+                Barred::Unallowed
+            )))),
+            "refused for good"
+        );
+        for failed in [Status::Unapplied, Status::Expired, Status::Forgotten] {
             assert!(
                 matches!(settled(failed.clone()), Some(Reply::Failed(_))),
                 "{failed:?}"

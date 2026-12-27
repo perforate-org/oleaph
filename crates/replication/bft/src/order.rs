@@ -2,16 +2,23 @@
 //! signature on it.
 
 use std::hash::{BuildHasher as _, RandomState};
+use std::slice;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_crypto::{Broken, Chain, Principal, Signature, SigningKey, Trust};
+use oleaph_crypto::{Broken, Chain, Derived, Principal, Signature, SigningKey, Trust};
 use oleaph_shard::Shard;
 
-use crate::committee::{Change, ChangeCertificate, Endorsement, Reshaping};
+use crate::committee::{Change, ChangeCertificate, Endorsement, NextKey, Reshaping};
 use crate::view::Time;
 use crate::wire::{put_count, put_signature, read_count, read_signature};
+
+pub(crate) mod callers;
+mod docket;
+
+pub use docket::Docket;
+pub(crate) use docket::{Asked, Gist, Illegible};
 
 /// What one command of a block asks: a command for the shard, alone or
 /// with the grounds for it, the change of committee that ends the epoch,
@@ -19,7 +26,9 @@ use crate::wire::{put_count, put_signature, read_count, read_signature};
 ///
 /// It encodes as a tag byte, then the [`SignedIngress`]; the change
 /// certificate; the grounds, `u32` length prefixed, and the signed
-/// ingress; or the amendment's bytes, to the end.
+/// ingress; or the amendment's bytes, to the end. A block may carry the
+/// first and a batch with a number in place of the keys, one the ledger
+/// gave them when it heard from the caller before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Order {
@@ -73,6 +82,15 @@ pub enum Order {
     /// came to there, which anyone may bring. The ledger takes it once it
     /// checks against that shard's committee.
     Carry(Vec<u8>),
+    /// Nothing but a height, whose time the committee then signs: so that a
+    /// record of a shard nobody writes to shows that nothing is missing. A
+    /// member asks for it; it changes nothing, and nobody need sign it.
+    Tick,
+    /// The key a member votes with in the next epoch, or in the shard a
+    /// split makes. The core gathers them, each member's first for either,
+    /// for the change or the split to name; one member's post has every
+    /// other post its own.
+    Next(NextKey),
 }
 
 const COMMAND: u8 = 0;
@@ -83,11 +101,65 @@ const LIST: u8 = 4;
 const ENDORSE: u8 = 5;
 const RESHAPE: u8 = 6;
 const IMPORT: u8 = 7;
+const NEXT: u8 = 8;
 const BATCH: u8 = 10;
 const ANSWER: u8 = 11;
 const CARRY: u8 = 12;
+// 14 is an abridged order's (`callers`).
+const TICK: u8 = 13;
 
 impl Order {
+    /// Whether `bytes`, a command as a block holds it, may be a change of
+    /// the committee: no other command begins as one does.
+    pub(crate) fn names_change(bytes: &[u8]) -> bool {
+        bytes.first() == Some(&CHANGE)
+    }
+
+    /// What of it a caller signed, if any.
+    const fn signed(&self) -> Option<Signed<'_>> {
+        match self {
+            Self::Command(one) | Self::Grounded(one, _) | Self::Import(one, _) => {
+                Some(Signed::One(one))
+            }
+            Self::Batch(batch) => Some(Signed::Many(batch)),
+            Self::Change(_)
+            | Self::Amend(_)
+            | Self::List(_)
+            | Self::Endorse(..)
+            | Self::Reshape(..)
+            | Self::Answer(..)
+            | Self::Carry(_)
+            | Self::Next(_)
+            | Self::Tick => None,
+        }
+    }
+
+    /// The ingresses it carries, signed or not, in order.
+    pub(crate) fn ingresses(&self) -> slice::Iter<'_, Ingress> {
+        self.signed().map_or_else(|| [].iter(), Signed::ingresses)
+    }
+
+    /// The chain of keys its ingresses came with, as it encodes, if it
+    /// carries any.
+    pub(crate) fn keys(&self) -> Option<Vec<u8>> {
+        self.signed().map(Signed::chain)
+    }
+
+    /// Checks what of its signature depends on when it is: that its chain, if
+    /// it has one, lets its last key speak in a block made at `time`, as
+    /// `trust` checks.
+    fn stands(&self, time: Time, trust: &Trust) -> Result<(), Forgery> {
+        self.signed()
+            .map_or(Ok(()), |signed| signed.stands(time, trust))
+    }
+
+    /// Checks the rest: that the last key of its chain signed its ingresses,
+    /// if it carries any, for `shard`, for the chain's caller.
+    fn is_signed(&self, shard: &Shard) -> Result<(), Forgery> {
+        self.signed()
+            .map_or(Ok(()), |signed| signed.is_signed(shard))
+    }
+
     /// Its bytes, as a block holds them.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
@@ -108,6 +180,13 @@ impl Order {
             Self::Import(ingress, grounds) => grounded(IMPORT, ingress, grounds),
             Self::Amend(certificate) => [&[AMEND], certificate.as_slice()].concat(),
             Self::List(listed) => [&[LIST], listed.as_slice()].concat(),
+            Self::Tick => vec![TICK],
+            Self::Next(next) => {
+                let mut out = vec![NEXT];
+                // Writing to a vector does not fail.
+                let _written = next.encode(&mut out);
+                out
+            }
             Self::Carry(carried) => [&[CARRY], carried.as_slice()].concat(),
             Self::Endorse(change, endorsement) => {
                 let mut out = vec![ENDORSE];
@@ -165,6 +244,15 @@ impl Order {
             AMEND => Ok(Self::Amend(bytes.get(1..).unwrap_or_default().to_vec())),
             LIST => Ok(Self::List(bytes.get(1..).unwrap_or_default().to_vec())),
             CARRY => Ok(Self::Carry(bytes.get(1..).unwrap_or_default().to_vec())),
+            TICK => {
+                reader.finish()?;
+                Ok(Self::Tick)
+            }
+            NEXT => {
+                let next = NextKey::decode(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::Next(next))
+            }
             ENDORSE => {
                 let change = Change::decode(&mut reader)?;
                 let endorsement = Endorsement::decode(&mut reader)?;
@@ -191,6 +279,47 @@ impl Order {
     }
 }
 
+/// What of an order one caller signed: an ingress alone, or several.
+#[derive(Clone, Copy)]
+enum Signed<'order> {
+    One(&'order SignedIngress),
+    Many(&'order SignedBatch),
+}
+
+impl<'order> Signed<'order> {
+    /// The ingresses, in order.
+    fn ingresses(self) -> slice::Iter<'order, Ingress> {
+        match self {
+            Self::One(one) => one.each(),
+            Self::Many(many) => many.each(),
+        }
+    }
+
+    /// The chain of keys they came with, as it encodes.
+    fn chain(self) -> Vec<u8> {
+        match self {
+            Self::One(one) => one.chain(),
+            Self::Many(many) => many.chain(),
+        }
+    }
+
+    /// As [`Order::stands`].
+    fn stands(self, time: Time, trust: &Trust) -> Result<(), Forgery> {
+        match self {
+            Self::One(one) => one.stands(time, trust),
+            Self::Many(many) => many.stands(time, trust),
+        }
+    }
+
+    /// As [`Order::is_signed`].
+    fn is_signed(self, shard: &Shard) -> Result<(), Forgery> {
+        match self {
+            Self::One(one) => one.is_signed(shard),
+            Self::Many(many) => many.is_signed(shard),
+        }
+    }
+}
+
 /// The bytes of an order of `tag` that carries `ingress` and `grounds`:
 /// `tag | grounds, with its length | ingress`.
 fn grounded(tag: u8, ingress: &SignedIngress, grounds: &[u8]) -> Vec<u8> {
@@ -208,8 +337,7 @@ fn grounded(tag: u8, ingress: &SignedIngress, grounds: &[u8]) -> Vec<u8> {
 const INGRESS_CONTEXT: &str = "oleaph 2026-11 bft ingress id";
 
 /// The key [`INGRESS_CONTEXT`] derives, worked out once.
-static INGRESS_KEY: LazyLock<blake3::hazmat::ContextKey> =
-    LazyLock::new(|| blake3::hazmat::hash_derive_key_context(INGRESS_CONTEXT));
+static INGRESS_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from_context(INGRESS_CONTEXT));
 
 /// The length of `sender`, which a principal keeps under 30.
 fn sender_len(sender: Principal) -> u32 {
@@ -346,15 +474,13 @@ impl Ingress {
     /// The id of the ingress these make: the hash, in the ingress id's
     /// context, of the ingress as it encodes.
     fn id_of(expiry: Time, nonce: Nonce, sender: Principal, command: &[u8]) -> IngressId {
-        use blake3::hazmat::HasherExt as _;
-        let mut hasher = blake3::Hasher::new_from_context_key(&INGRESS_KEY);
-        let _hashed = hasher
-            .update(&expiry.get().to_le_bytes())
-            .update(nonce.as_bytes())
-            .update(&sender_len(sender).to_le_bytes())
-            .update(sender.as_bytes())
-            .update(command);
-        IngressId(*hasher.finalize().as_bytes())
+        IngressId(INGRESS_KEY.hash([
+            &expiry.get().to_le_bytes(),
+            nonce.as_bytes(),
+            &sender_len(sender).to_le_bytes(),
+            sender.as_bytes(),
+            command,
+        ]))
     }
 
     /// The length of its sender, which a principal keeps under 30.
@@ -429,6 +555,10 @@ pub enum Forgery {
     /// made.
     #[error("the delegations let no key speak: {0}")]
     Delegation(Broken),
+    /// A member put a number in place of the keys, and the ledger keeps
+    /// none by it.
+    #[error("the number stands for no keys")]
+    Unknown,
 }
 
 impl SignedIngress {
@@ -460,23 +590,47 @@ impl SignedIngress {
     ///
     /// The [`Forgery`] it is.
     pub fn verify(&self, shard: &Shard, time: Time, trust: &Trust) -> Result<&Ingress, Forgery> {
+        self.stands(time, trust)?;
+        self.is_signed(shard)?;
+        Ok(&self.ingress)
+    }
+
+    /// Checks that its chain lets its last key speak in a block made at
+    /// `time`, as `trust` checks.
+    fn stands(&self, time: Time, trust: &Trust) -> Result<(), Forgery> {
+        stands(&self.chain, time, trust)
+    }
+
+    /// Checks that the last key of its chain signed the ingress for `shard`,
+    /// and that the ingress is the chain's caller's.
+    fn is_signed(&self, shard: &Shard) -> Result<(), Forgery> {
         if self.ingress.sender() != self.chain.sender() {
             return Err(Forgery::Sender);
         }
-        let session = self
-            .chain
-            .session(time.get(), trust)
-            .map_err(Forgery::Delegation)?;
-        if !session.verify(&signed(shard, &self.ingress), &self.signature) {
-            return Err(Forgery::Signature);
-        }
-        Ok(&self.ingress)
+        let message = signed(shard, &self.ingress);
+        let good = self.chain.last().verify(&message, &self.signature);
+        good.then_some(()).ok_or(Forgery::Signature)
+    }
+
+    /// The chain of keys it came with, as it encodes.
+    pub(crate) fn chain(&self) -> Vec<u8> {
+        encoded(&self.chain)
+    }
+
+    /// When it expires.
+    const fn expiry(&self) -> Time {
+        self.ingress.expiry()
     }
 
     /// The ingress, whether or not it is signed.
     #[must_use]
     pub const fn ingress(&self) -> &Ingress {
         &self.ingress
+    }
+
+    /// The ingress, as [`SignedBatch::each`] gives several.
+    fn each(&self) -> slice::Iter<'_, Ingress> {
+        slice::from_ref(&self.ingress).iter()
     }
 
     /// The ingress, taken out.
@@ -504,6 +658,21 @@ impl SignedIngress {
             ingress,
         })
     }
+}
+
+/// Checks that `chain` lets its last key speak in a block made at `time`, as
+/// `trust` checks.
+fn stands(chain: &Chain, time: Time, trust: &Trust) -> Result<(), Forgery> {
+    let session = chain.session(time.get(), trust);
+    session.map(|_| ()).map_err(Forgery::Delegation)
+}
+
+/// `chain` as it encodes.
+fn encoded(chain: &Chain) -> Vec<u8> {
+    let mut out = Vec::new();
+    // As in [`SignedIngress::encode`].
+    let _chain = chain.encode(&mut out);
+    out
 }
 
 /// What the signature of `ingress` for `shard` is over.
@@ -542,7 +711,38 @@ pub struct SignedBatch {
 
 impl SignedBatch {
     /// The most ingresses a batch holds.
-    pub const MAX: usize = 64;
+    pub const MAX: usize = 256;
+
+    /// The most bytes that go together in a batch, of commands and what
+    /// comes with each: 122 KiB, for a block to have room for two, each with
+    /// its signature and the key of its sender. A longer command goes alone.
+    pub const ROOM: usize = 122 * 1024;
+
+    /// How many bytes come with each command: its length, its expiry and its
+    /// nonce.
+    const FRAME: usize = 28;
+
+    /// How many of the first of the commands that take `lengths` as they
+    /// travel go in one batch: as many as fit, and the first however long.
+    #[must_use]
+    pub fn share(lengths: impl IntoIterator<Item = usize>) -> usize {
+        let within = lengths.into_iter().scan(0_usize, |taken, length| {
+            *taken = taken.saturating_add(length).saturating_add(Self::FRAME);
+            Some(*taken)
+        });
+        within
+            .take(Self::MAX)
+            .enumerate()
+            .take_while(|&(before, taken)| before == 0 || taken <= Self::ROOM)
+            .count()
+    }
+
+    /// `ingresses`, for `shard`, signed by `key`, whose principal must be
+    /// each one's sender. `None` as of [`SignedBatch::delegated`].
+    #[must_use]
+    pub fn sign(key: &SigningKey, shard: &Shard, ingresses: Vec<Ingress>) -> Option<Self> {
+        Self::delegated(Chain::direct(key.verifying_key()), key, shard, ingresses)
+    }
 
     /// `ingresses`, for `shard`, signed by `session`, the key the last of
     /// `chain`'s delegations lets speak for its root, whose principal must
@@ -584,16 +784,46 @@ impl SignedBatch {
         time: Time,
         trust: &Trust,
     ) -> Result<Vec<Ingress>, Forgery> {
+        self.verify(shard, time, trust)?;
+        Ok(self.ingresses)
+    }
+
+    /// Checks that the ingresses speak for their sender, as
+    /// [`SignedBatch::verified`] does.
+    pub(crate) fn verify(&self, shard: &Shard, time: Time, trust: &Trust) -> Result<(), Forgery> {
+        self.stands(time, trust)?;
+        self.is_signed(shard)
+    }
+
+    /// The ingresses, in order.
+    fn each(&self) -> slice::Iter<'_, Ingress> {
+        self.ingresses.iter()
+    }
+
+    /// Checks that its chain lets its last key speak in a block made at
+    /// `time`, as `trust` checks.
+    fn stands(&self, time: Time, trust: &Trust) -> Result<(), Forgery> {
+        stands(&self.chain, time, trust)
+    }
+
+    /// Checks that the last key of its chain signed the ingresses for
+    /// `shard`.
+    fn is_signed(&self, shard: &Shard) -> Result<(), Forgery> {
         // Every ingress is the chain's sender's: the batch was made so,
         // or read so.
-        let session = self
-            .chain
-            .session(time.get(), trust)
-            .map_err(Forgery::Delegation)?;
-        if !session.verify(&batch_signed(shard, &self.ingresses), &self.signature) {
-            return Err(Forgery::Signature);
-        }
-        Ok(self.ingresses)
+        let message = batch_signed(shard, &self.ingresses);
+        let good = self.chain.last().verify(&message, &self.signature);
+        good.then_some(()).ok_or(Forgery::Signature)
+    }
+
+    /// The chain of keys it came with, as it encodes.
+    pub(crate) fn chain(&self) -> Vec<u8> {
+        encoded(&self.chain)
+    }
+
+    /// When the last of its ingresses expires.
+    fn expiry(&self) -> Option<Time> {
+        self.ingresses.iter().map(Ingress::expiry).max()
     }
 
     /// The ingresses, whether or not they are signed.
@@ -668,7 +898,7 @@ mod orders {
     use oleaph_shard::{NamespaceId, Shard, ShardId};
 
     use super::{Forgery, Ingress, Nonce, Order, SignedIngress};
-    use crate::committee::Endorsement;
+    use crate::committee::{Endorsement, NextKey, Tenure};
     use crate::fixture::{self, DOMAIN, change_to, key};
     use crate::view::Time;
 
@@ -883,6 +1113,13 @@ mod orders {
     }
 
     #[test]
+    fn an_ingress_gives_up_the_command_it_was_made_of() {
+        let ingress = fixture::ingress(5, 1, b"put".to_vec());
+        assert_eq!(ingress.command(), b"put");
+        assert_eq!(ingress.into_command(), b"put");
+    }
+
+    #[test]
     fn an_order_is_a_command_or_a_change() {
         let change = Order::Change(change_to(1, &[1, 2, 3]));
         assert_eq!(
@@ -890,18 +1127,32 @@ mod orders {
             Ok(change.clone()),
             "change"
         );
-        let mut longer = change.encode();
-        longer.push(0);
+        assert!(Order::names_change(&change.encode()));
+        assert!(!Order::names_change(&Order::Tick.encode()));
+        assert!(!Order::names_change(&[]));
+        let next = NextKey::sign(&key(1), DOMAIN, NodeId::new(1), (Tenure::Next, &key(5)));
+        let next = Order::Next(next);
+        assert_eq!(Order::decode(&next.encode()), Ok(next.clone()), "next key");
+        for order in [change, next] {
+            let mut longer = order.encode();
+            longer.push(0);
+            assert_eq!(
+                Order::decode(&longer),
+                Err(DecodeError::Trailing),
+                "trailing"
+            );
+        }
         assert_eq!(
-            Order::decode(&longer),
-            Err(DecodeError::Trailing),
-            "trailing"
-        );
-        assert_eq!(
-            Order::decode(&[13, 1]),
-            Err(DecodeError::Tag(13)),
+            Order::decode(&[15, 1]),
+            Err(DecodeError::Tag(15)),
             "unknown"
         );
+        assert_eq!(
+            Order::decode(&Order::Tick.encode()),
+            Ok(Order::Tick),
+            "tick"
+        );
+        assert!(Order::decode(&[13, 0]).is_err(), "a tick is no longer");
         let carry = Order::Carry(b"proof".to_vec());
         assert_eq!(Order::decode(&carry.encode()), Ok(carry), "carry");
         assert!(Order::decode(&[]).is_err(), "empty");
@@ -972,13 +1223,16 @@ mod orders {
 
 #[cfg(test)]
 mod batches {
+    use std::collections::VecDeque;
+
     use oleaph_codec::DecodeError;
-    use oleaph_crypto::{Chain, Trust};
+    use oleaph_crypto::{Chain, Principal, Trust};
     use oleaph_shard::{Shard, ShardId};
 
     use super::SignedBatch;
     use crate::fixture::{self, key};
-    use crate::order::{Forgery, Ingress, Order};
+    use crate::order::{Forgery, Ingress, Nonce, Order};
+    use crate::vertex::{Batch, Command};
     use crate::view::Time;
 
     const KEYS: Trust = Trust::keys_only();
@@ -994,8 +1248,10 @@ mod batches {
         )
     }
 
-    fn ingresses(count: u8) -> Vec<Ingress> {
-        (0..count)
+    fn ingresses(count: usize) -> Vec<Ingress> {
+        (0..=u8::MAX)
+            .cycle()
+            .take(count)
             .map(|nonce| fixture::ingress(5, nonce, vec![nonce]))
             .collect()
     }
@@ -1020,8 +1276,8 @@ mod batches {
         let mut mixed = ingresses(2);
         mixed.push(Ingress::new(
             Time::new(5),
-            crate::order::Nonce::new([9; 16]),
-            oleaph_crypto::Principal::of(&key(1).verifying_key()),
+            Nonce::new([9; 16]),
+            Principal::of(&key(1).verifying_key()),
             b"x".to_vec(),
         ));
         assert_eq!(batch(&shard, mixed), None, "another sender's");
@@ -1052,7 +1308,7 @@ mod batches {
     fn a_batch_holds_one_to_its_most() {
         let shard = fixture::shard();
         assert_eq!(batch(&shard, Vec::new()), None, "none");
-        let most = u8::try_from(SignedBatch::MAX).unwrap();
+        let most = SignedBatch::MAX;
         assert!(batch(&shard, ingresses(most)).is_some(), "the most");
         assert_eq!(
             batch(&shard, ingresses(most + 1)),
@@ -1062,9 +1318,38 @@ mod batches {
     }
 
     #[test]
+    fn a_batch_takes_the_first_commands_that_fit() {
+        const ROOM: usize = SignedBatch::ROOM;
+        let share = |lengths: &[usize]| SignedBatch::share(lengths.iter().copied());
+        assert_eq!(share(&[]), 0, "none");
+        assert_eq!(share(&[1; 300]), SignedBatch::MAX, "the most");
+        assert_eq!(share(&[460; 300]), SignedBatch::MAX, "a full batch");
+        let frame = SignedBatch::FRAME;
+        assert_eq!(share(&[ROOM - 1 - 2 * frame, 1, 0]), 2, "the room, full");
+        assert_eq!(share(&[ROOM - 2 * frame, 1]), 1, "no room for the next");
+        assert_eq!(share(&[ROOM + 1, 0]), 1, "the first, however long");
+    }
+
+    #[test]
+    fn a_block_has_room_for_two_full_batches() {
+        let shard = fixture::shard();
+        // Of commands of any length, as many as go together.
+        for length in [0, 460, 4_400, SignedBatch::ROOM - SignedBatch::FRAME] {
+            let count = SignedBatch::share([length; SignedBatch::MAX]);
+            let sender = Principal::of(&key(1).verifying_key());
+            let ingress = |_| Ingress::new(Time::new(9), Nonce::fresh(), sender, vec![7; length]);
+            let ingresses: Vec<_> = (0..count).map(ingress).collect();
+            let full = SignedBatch::sign(&key(1), &shard, ingresses).unwrap();
+            let command = Command::new(Order::Batch(full).encode()).unwrap();
+            let mut waiting = VecDeque::from([command.clone(), command]);
+            assert_eq!(Batch::fill(&mut waiting).commands().len(), 2, "{length}");
+        }
+    }
+
+    #[test]
     fn a_batch_round_trips_as_an_order() {
         let shard = fixture::shard();
-        let most = u8::try_from(SignedBatch::MAX).unwrap();
+        let most = SignedBatch::MAX;
         for count in [1, 2, most] {
             let order = Order::Batch(batch(&shard, ingresses(count)).unwrap());
             assert_eq!(Order::decode(&order.encode()), Ok(order.clone()), "{count}");
@@ -1086,7 +1371,7 @@ mod batches {
         let mut head = vec![one[0]];
         signed.chain.encode(&mut head).unwrap();
         crate::wire::put_signature(&mut head, &signed.signature).unwrap();
-        for count in [0_u32, 65] {
+        for count in [0, u32::try_from(SignedBatch::MAX).unwrap() + 1] {
             let mut bytes = head.clone();
             bytes.extend_from_slice(&count.to_le_bytes());
             assert_eq!(Order::decode(&bytes), Err(DecodeError::Invalid), "{count}");

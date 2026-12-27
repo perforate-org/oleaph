@@ -1,27 +1,24 @@
 use std::collections::BTreeSet;
 
-use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, Call, Command, Contents, Deadline, Delivery, Draft, End, Hand, Handing, KvState,
-    MessageId, NamespaceId, OutcallId, Outcome, Passage, Prepare, Primary, Span, Unhanded, Version,
-    Way,
+    Abort, Call, Command, Contents, Deadline, Delivery, Draft, End, Hand, Handing, MessageId,
+    NamespaceId, OutcallId, Outcome, Passage, Prepare, Primary, Span, Unhanded, Version, Way,
 };
 
-use super::{Carried, Incoming, Letter, Letters};
+use super::{Carried, Incoming, Letter, Letters, Unbrought, run};
 use crate::committee::Conveyance;
 use crate::fixture::{Tick, committee, vouchers};
 use crate::order::Order;
 use crate::replica::certified::{Certified, Claim};
 use crate::replica::feeds::Feeds;
-use crate::replica::ledger::{Ledger, Settled};
+use crate::replica::ledger::{Ledger, Settled, reunite};
 use crate::replica::listing::Parted;
 use crate::replica::rules::apps::Turn;
 use crate::replica::rules::fixture::{
-    apply, controlling, install, peer, proving, shop, side, signed_for, vouched,
+    apply, controlling, peer, proving, seated, shop, side, sided, signed_for, vouched,
 };
-use crate::replica::rules::grounds;
-use crate::replica::terms::{Granted, Peers, Setting, Taking, Terms};
+use crate::replica::terms::{Granted, Peers, Setting, Terms};
 use crate::view::Time;
 
 /// Where shard 2 starts: past what the app notes.
@@ -32,11 +29,7 @@ const NOTES: [&str; 2] = ["count", "said"];
 
 /// Shard `id` on `terms`, on which the tests' client installed the app.
 fn on(id: u64, terms: Terms) -> Ledger {
-    let state = ShardState::new(side(HALF, id), KvState::default());
-    let mut ledger = Ledger::new(state).on(controlling(terms));
-    let installed = commands(&mut ledger, id, &install(), 1);
-    assert!(matches!(installed, Settled::Applied(_)), "{installed:?}");
-    ledger
+    sided(HALF, id, terms)
 }
 
 fn ledger(id: u64) -> Ledger {
@@ -73,7 +66,7 @@ fn asks(ledger: &mut Ledger, id: u64, prefixes: &[&str], nonce: u8, arg: &str) {
 
 /// The messages member 1 is to carry.
 fn letters(ledger: &Ledger) -> Vec<Letter> {
-    ledger.letters(NodeId::new(1), &committee())
+    seated(1, |sitting| ledger.letters(sitting))
 }
 
 /// The only one.
@@ -85,21 +78,21 @@ fn letter(ledger: &Ledger) -> Letter {
 
 /// What `ledger`, of shard `id`, shows for `claim`.
 fn shown(ledger: &Ledger, id: u64, claim: &Claim) -> Certified {
-    vouched(ledger, id, ledger.prove(claim))
+    vouched(ledger, id, ledger.prove(claim).unwrap())
 }
 
 /// The proof from shard `from` that an app there sent `id`.
 fn sent(ledger: &Ledger, from: u64, id: OutcallId) -> Carried {
-    let certified = shown(ledger, from, &Claim::Sent(id));
+    let certified = shown(ledger, from, &Claim::Sent([id].into()));
     assert!(certified.claims_sent(id));
-    Carried::Sent(id, certified)
+    Carried::Sent([id].into(), certified)
 }
 
 /// The proof from shard `from` of what message `id` came to there.
 fn taken(ledger: &Ledger, from: u64, id: MessageId) -> Carried {
-    let certified = shown(ledger, from, &Claim::Taken(id));
+    let certified = shown(ledger, from, &Claim::Taken([id].into()));
     assert!(certified.claims_taken(id));
-    Carried::Taken(id, certified)
+    Carried::Taken([id].into(), certified)
 }
 
 /// What became of `carried` alone in the next block of `ledger`, which
@@ -109,8 +102,8 @@ fn carry(ledger: &mut Ledger, carried: &Carried) -> Settled {
     assert_eq!(Carried::decode(&bytes).as_ref(), Ok(carried));
     let foretold = ledger.takes(&bytes);
     let settled = apply(ledger, Order::Carry(bytes).encode());
-    if let Err(disallowed) = foretold {
-        assert_eq!(settled, Settled::Disallowed(disallowed));
+    if let Err(why) = foretold {
+        assert_eq!(settled, Settled::Disallowed(why.told()));
     }
     assert_eq!(ledger.attested(), ledger.afresh());
     settled
@@ -126,9 +119,8 @@ fn refused(ledger: &mut Ledger, carried: &Carried) -> String {
 }
 
 /// A height at `millis` that holds no command.
-fn empty(ledger: &mut Ledger, millis: u64) {
-    let time = Time::new(millis.saturating_mul(1_000_000));
-    let _none = ledger.apply(&Tick::at(time, Vec::new()), &vouchers());
+fn empty(ledger: &mut Ledger, moment: Deadline) {
+    let _none = ledger.apply(&Tick::at(Time::at(moment), Vec::new()), &vouchers());
 }
 
 /// What the app's handler on shard 1 noted: how often, and the last.
@@ -177,12 +169,12 @@ fn a_reply_is_for_the_message_it_names_alone() {
     let Carried::Taken(_, certified) = taken(&there, 2, first.message()) else {
         panic!("taken");
     };
-    let unanswered = Carried::Taken(second.message(), certified);
+    let unanswered = Carried::Taken([second.message()].into(), certified);
     assert_eq!(refused(&mut here, &unanswered), "no reply");
     let Carried::Sent(_, first_alone) = message else {
         panic!("sent");
     };
-    let unsent = Carried::Sent(second.id(), first_alone);
+    let unsent = Carried::Sent([second.id()].into(), first_alone);
     assert_eq!(refused(&mut there, &unsent), "no message");
 }
 
@@ -203,30 +195,6 @@ fn a_reply_is_not_for_a_message_another_shard_sent_as_the_same_outcall() {
     assert_eq!(letters(&there), [other]);
 }
 
-#[test]
-fn a_message_for_more_than_the_shard_holds_is_refused_to_its_app() {
-    let (mut here, mut there) = (ledger(1), ledger(2));
-    asks(&mut there, 2, &["x"], 2, "shop 5");
-    let letter = letter(&there);
-    let message = sent(&there, 2, letter.id());
-    assert_eq!(carry(&mut here, &message), Settled::Carried);
-    assert_eq!(noted(&here).0, 0, "did not run");
-    let reply = taken(&here, 1, letter.message());
-    let Carried::Taken(id, certified) = &reply else {
-        panic!("taken");
-    };
-    let terms = proving();
-    let Taking::Proven(peers) = terms.taking(NamespaceId::DEFAULT) else {
-        panic!("proven");
-    };
-    let came = grounds::open(peers, certified).unwrap().taken(*id).unwrap();
-    assert!(format!("{came:?}").contains("Refused"), "{came:?}");
-    // The handler may not note on shard 2, which answers the message
-    // all the same.
-    assert_eq!(carry(&mut there, &reply), Settled::Carried);
-    assert_eq!(letters(&there), []);
-}
-
 /// The keys of the app before those shard 2 holds, which a message for all
 /// its keys is for first, and those after them.
 fn spans() -> [Span; 2] {
@@ -240,7 +208,7 @@ fn spans() -> [Span; 2] {
 /// Shard 1 as the registry it follows has it give `span` to shard 2, and
 /// what holds the span still there and has it prepare its part.
 fn giving(span: &Span) -> (Ledger, [Command; 2]) {
-    let until = Deadline::new(1_000);
+    let until = Deadline::from_millis(1_000);
     let [here, there] = [1, 2].map(|id| side(HALF, id));
     let conveyance = Conveyance::new(span.clone(), &here, &there, until).unwrap();
     let id = conveyance.id();
@@ -266,12 +234,16 @@ fn giving(span: &Span) -> (Ledger, [Command; 2]) {
 
 #[test]
 fn keys_a_message_came_for_are_not_given_away() {
-    let mut there = ledger(2);
-    asks(&mut there, 2, &["x"], 2, "shop 5");
-    let message = sent(&there, 2, letter(&there).id());
     let busy = Abort::Unhanded(Unhanded::Busy);
     let [first, beside] = spans();
-    for (span, is_busy) in [(first, true), (beside, false)] {
+    // One that members are yet to run across shards is brought to the shard
+    // its first key goes to.
+    let waiting = (first.clone(), "shop 5", false);
+    let cases = [(first, "shop 5 a", true), (beside, "shop 5 a", false)];
+    for (span, arg, is_busy) in cases.into_iter().chain([waiting]) {
+        let mut there = ledger(2);
+        asks(&mut there, 2, &["x"], 2, arg);
+        let message = sent(&there, 2, letter(&there).id());
         let (mut here, [_, prepare]) = giving(&span);
         assert_eq!(carry(&mut here, &message), Settled::Carried);
         let settled = commands(&mut here, 1, &prepare, 2);
@@ -285,7 +257,7 @@ fn keys_a_message_came_for_are_not_given_away() {
 #[test]
 fn a_message_for_keys_that_change_hands_is_brought_again() {
     let mut there = ledger(2);
-    asks(&mut there, 2, &["x"], 2, "shop 5");
+    asks(&mut there, 2, &["x"], 2, "shop 5 a");
     let message = sent(&there, 2, letter(&there).id());
     let [first, beside] = spans();
     let (mut here, [still, _]) = giving(&first);
@@ -299,10 +271,18 @@ fn a_message_for_keys_that_change_hands_is_brought_again() {
 }
 
 #[test]
+fn messages_of_versions_near_one_another_are_of_one_run() {
+    let sent = |at| run(OutcallId::new(Version::new(at), 1));
+    assert_eq!([0, 63, 64, 127, 128].map(sent), [0, 0, 1, 1, 2]);
+}
+
+#[test]
 fn a_message_is_for_the_shard_of_its_keys_alone() {
     let mut here = ledger(1);
     tells(&mut here, 2, "shop 5 x");
     let message = sent(&here, 1, letter(&here).id());
+    let foretold = here.takes(&message.encode().unwrap());
+    assert_eq!(foretold, Err(Unbrought::Astray));
     assert_eq!(refused(&mut here, &message), "it is for another shard");
 }
 
@@ -313,7 +293,7 @@ fn a_shard_takes_nothing_no_peer_vouches_for() {
     let id = letter(&here).id();
     let nobody = "no peer's committee certified it";
     // The committee of shard 2 signs in a domain of its own.
-    let forged = Carried::Sent(id, shown(&here, 2, &Claim::Sent(id)));
+    let forged = Carried::Sent([id].into(), shown(&here, 2, &Claim::Sent([id].into())));
     assert_eq!(refused(&mut there, &forged), nobody);
     let garbled = apply(&mut there, Order::Carry(vec![9]).encode());
     assert!(matches!(garbled, Settled::Disallowed(_)), "{garbled:?}");
@@ -360,16 +340,17 @@ fn a_message_that_finds_no_fuel_is_brought_again() {
 fn a_message_that_met_a_locked_key_is_brought_again() {
     let mut letters = Letters::new();
     let id = OutcallId::new(Version::new(1), 0);
-    let delivery = Delivery::of(b"one", Deadline::new(5));
+    let delivery = Delivery::of(b"one", Deadline::from_millis(5));
     let incoming = || Incoming {
         sent: id,
         delivery,
         home: b"k".to_vec(),
     };
-    let now = Deadline::new(1);
-    assert!(!letters.keep(incoming(), Some(Applied::Locked), now));
+    let now = Deadline::from_millis(1);
+    assert!(!letters.keep(incoming(), Applied::Locked, now));
     assert_eq!(letters.content(delivery.id()), None);
-    assert!(letters.keep(incoming(), None, now));
+    let late = Applied::Data(Outcome::Aborted(Abort::Expired));
+    assert!(letters.keep(incoming(), late, now));
     assert!(letters.content(delivery.id()).is_some());
 }
 
@@ -385,38 +366,44 @@ fn a_message_and_its_reply_are_proved_at_the_heights_that_held_them() {
         (here.height(), here.attested()),
         (there.height(), there.attested()),
     );
-    let (send, take) = (Claim::Sent(letter.id()), Claim::Taken(letter.message()));
+    let (send, take) = (
+        Claim::Sent([letter.id()].into()),
+        Claim::Taken([letter.message()].into()),
+    );
     for ledger in [&mut here, &mut there] {
-        empty(ledger, 1);
+        empty(ledger, Deadline::from_millis(1));
     }
-    let proof = here.prove_back(sending.0, &send).unwrap();
+    let proof = here.prove_back(sending.0, &send).unwrap().unwrap();
     assert!(proof.sent(sending.1, letter.id()).unwrap().is_some());
     for ((height, root), held) in [(taking, true), (untaken, false)] {
-        let back = there.prove_back(height, &take).unwrap();
+        let back = there.prove_back(height, &take).unwrap().unwrap();
         let came = back.taken(root, letter.message()).unwrap();
         assert_eq!(came.is_some(), held);
     }
 
     let reply = taken(&there, 2, letter.message());
     assert_eq!(carry(&mut here, &reply), Settled::Carried);
-    assert_eq!(here.prove_back(sending.0, &send), None, "answered since");
+    let since = here.prove_back(sending.0, &send).unwrap().unwrap();
+    let shows = since.sent(sending.1, letter.id()).unwrap();
+    assert_eq!(shows, None, "answered since");
 }
 
 #[test]
 fn what_a_message_came_to_is_kept_an_hour_past_its_life() {
     let (mut here, mut there) = (ledger(1), ledger(2));
     tells(&mut here, 2, "shop 5 x");
+    let sent_at = here.kv().now();
     let letter = letter(&here);
     let message = sent(&here, 1, letter.id());
     assert_eq!(carry(&mut there, &message), Settled::Carried);
     let kept = |ledger: &Ledger| {
-        let claim = Claim::Taken(letter.message());
+        let claim = Claim::Taken([letter.message()].into());
         shown(ledger, 2, &claim).claims_taken(letter.message())
     };
-    let hour = super::KEEPS;
-    empty(&mut there, hour.saturating_mul(2));
+    let forgotten = sent_at.after(super::KEEPS).after(super::KEEPS);
+    empty(&mut there, forgotten);
     assert!(kept(&there), "until just then");
-    empty(&mut there, hour.saturating_mul(2).saturating_add(1));
+    empty(&mut there, forgotten.next());
     assert!(!kept(&there), "forgotten");
     assert_eq!(there.attested(), there.afresh());
     // It says that it cannot tell, rather than run it again.
@@ -434,8 +421,8 @@ fn a_ledger_resumes_with_what_messages_came_to() {
         let message = sent(&here, 1, letter.id());
         assert_eq!(carry(&mut there, &message), Settled::Carried);
     }
-    let resumed = Ledger::new(there.state().clone())
-        .resume(there.height(), &there.encoded())
+    let resumed = Ledger::new(ShardState::default())
+        .resume(there.encoded().stored(there.height()))
         .unwrap();
     assert_eq!(resumed.attested(), there.attested());
     for letter in letters(&here) {
@@ -453,7 +440,7 @@ fn a_shard_made_by_a_split_still_tells_what_messages_came_to() {
     let message = sent(&here, 1, letter.id());
     assert_eq!(carry(&mut there, &message), Settled::Carried);
     let parted = Parted::new(there.state().clone(), controlling(proving()));
-    let born = Ledger::born(parted.with(there.apps().split_off()));
+    let born = Ledger::born(parted.with(there.apps().split_off())).unwrap();
     assert_eq!(born.attested(), born.afresh(), "the tree it starts with");
     let reply = taken(&born, 2, letter.message());
     assert_eq!(carry(&mut here, &reply), Settled::Carried);
@@ -461,15 +448,140 @@ fn a_shard_made_by_a_split_still_tells_what_messages_came_to() {
 }
 
 #[test]
+fn a_shard_made_of_several_still_tells_what_messages_came_to() {
+    let (mut here, mut there) = (ledger(1), ledger(2));
+    tells(&mut here, 2, "shop 5 x");
+    let letter = letter(&here);
+    let message = sent(&here, 1, letter.id());
+    assert_eq!(carry(&mut there, &message), Settled::Carried);
+    let reunited = reunite([ledger(1), there]).unwrap();
+    let born = Ledger::born(reunited).unwrap();
+    let _told = taken(&born, 1, letter.message());
+}
+
+#[test]
 fn members_take_turns_to_carry() {
     let mut here = ledger(1);
     tells(&mut here, 2, "shop 5 x");
     let first = (1..=4).filter(|node| {
-        let letters = here.letters(NodeId::new(*node), &committee());
+        let letters = seated(*node, |sitting| here.letters(sitting));
         letters
             .first()
             .is_some_and(|letter| letter.turn() == Turn::Now)
     });
     assert_eq!(first.count(), 1, "one goes first");
-    assert_eq!(here.letters(NodeId::new(9), &committee()), [], "no member");
+    assert_eq!(seated(9, |sitting| here.letters(sitting)), [], "no member");
+}
+
+/// The proof from shard `from` that apps there sent each of `letters`.
+fn all_sent(ledger: &Ledger, from: u64, letters: &[Letter]) -> Carried {
+    let ids: BTreeSet<OutcallId> = letters.iter().map(Letter::id).collect();
+    let certified = shown(ledger, from, &Claim::Sent(ids.clone()));
+    Carried::Sent(ids, certified)
+}
+
+/// The proof from shard `from` of what those of `letters` it took came to.
+fn all_taken(ledger: &Ledger, from: u64, letters: &[Letter]) -> Carried {
+    let ids: BTreeSet<MessageId> = letters.iter().map(Letter::message).collect();
+    let certified = shown(ledger, from, &Claim::Taken(ids.clone()));
+    Carried::Taken(ids, certified)
+}
+
+#[test]
+fn one_proof_brings_many_messages_and_one_their_replies() {
+    let (mut here, mut there) = (ledger(1), ledger(2));
+    for nonce in 2..=4 {
+        tells(&mut here, nonce, "shop 5 x");
+    }
+    let three = letters(&here);
+    assert_eq!(three.len(), 3);
+    // One came before: the proof brings the others.
+    let first = sent(&here, 1, three.first().unwrap().id());
+    assert_eq!(carry(&mut there, &first), Settled::Carried);
+    let all = all_sent(&here, 1, &three);
+    assert_eq!(carry(&mut there, &all), Settled::Carried);
+    let every: BTreeSet<MessageId> = three.iter().map(Letter::message).collect();
+    let came: BTreeSet<_> = there.came_to(&every).map(|(id, _)| id).collect();
+    assert_eq!(came, every);
+
+    let replies = all_taken(&there, 2, &three);
+    assert_eq!(carry(&mut here, &replies), Settled::Carried);
+    assert_eq!(noted(&here).0, 3, "each is handed on");
+    assert_eq!(letters(&here), []);
+    assert_eq!(refused(&mut here, &replies), "no app awaits the reply");
+}
+
+#[test]
+fn what_a_shard_does_not_take_of_a_proof_holds_up_nothing_else() {
+    let (mut here, mut there) = (ledger(1), ledger(2));
+    // The first burns more than half of what a height may.
+    for (nonce, arg) in [(2, "shop 600000000 x"), (3, "shop 5 x"), (4, "shop 5 x")] {
+        tells(&mut here, nonce, arg);
+    }
+    let three = letters(&here);
+    let all = all_sent(&here, 1, &three);
+    assert_eq!(carry(&mut there, &all), Settled::Carried);
+    let came = |ledger: &Ledger| {
+        let certified = match all_taken(ledger, 2, &three) {
+            Carried::Taken(_, certified) => certified,
+            Carried::Sent(..) => panic!("taken"),
+        };
+        let shows = three.iter().map(Letter::message);
+        shows
+            .map(|id| certified.claims_taken(id))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        came(&there),
+        [true, false, false],
+        "as far as the fuel went"
+    );
+    // The proof of the replies shows those there are.
+    let some = all_taken(&there, 2, &three);
+    assert_eq!(carry(&mut here, &some), Settled::Carried);
+    assert_eq!(noted(&here).0, 1);
+    assert_eq!(carry(&mut there, &all), Settled::Carried);
+    assert_eq!(came(&there), [true; 3], "the rest at the next height");
+}
+
+#[test]
+fn messages_are_proved_back_without_those_answered_since() {
+    let (mut here, mut there) = (ledger(1), ledger(2));
+    tells(&mut here, 2, "shop 5 x");
+    tells(&mut here, 3, "shop 5 x");
+    let both = letters(&here);
+    let [first, second] = <[Letter; 2]>::try_from(both.clone()).unwrap();
+    let (height, root) = (here.height(), here.attested());
+    let message = sent(&here, 1, first.id());
+    assert_eq!(carry(&mut there, &message), Settled::Carried);
+    let reply = taken(&there, 2, first.message());
+    assert_eq!(carry(&mut here, &reply), Settled::Carried);
+    let claim = Claim::Sent(both.iter().map(Letter::id).collect());
+    let proof = here.prove_back(height, &claim).unwrap().unwrap();
+    assert!(proof.sent(root, second.id()).unwrap().is_some(), "awaited");
+    assert_eq!(proof.sent(root, first.id()).unwrap(), None, "answered");
+}
+
+#[test]
+fn a_proof_names_what_it_shows_in_order_and_not_too_many() {
+    let mut here = ledger(1);
+    tells(&mut here, 2, "shop 5 x");
+    let known = letter(&here).id();
+    let bytes = |count: usize| {
+        let version = |at: usize| Version::new(u64::try_from(at).unwrap());
+        let ids = (1..=count).map(|at| OutcallId::new(version(at), 0));
+        let certified = shown(&here, 1, &Claim::Sent([known].into()));
+        Carried::Sent(ids.collect(), certified).encode().unwrap()
+    };
+    assert!(Carried::decode(&bytes(super::MOST)).is_ok());
+    let more = super::MOST.checked_add(1).unwrap();
+    assert!(Carried::decode(&bytes(more)).is_err(), "too many");
+    // The tag, the count, then ids of a version and an index each.
+    let mut twisted = bytes(2);
+    let (first, second) = twisted[5..].split_at_mut(12);
+    first.swap_with_slice(&mut second[..12]);
+    assert!(Carried::decode(&twisted).is_err(), "out of order");
+    let mut twice = bytes(2);
+    twice.copy_within(5..17, 17);
+    assert!(Carried::decode(&twice).is_err(), "twice");
 }

@@ -8,53 +8,152 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use p256::elliptic_curve::ops::ReduceNonZero as _;
+#[cfg(not(feature = "verify"))]
+use verus_builtin_macros::verus;
+#[cfg(feature = "verify")]
+use vstd::prelude::*;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::Algorithm;
 use crate::der;
-use crate::hashed::{HashedPublic, HashedSecret};
-use crate::lattice::{HybridPublic, HybridSecret, LatticePublic, LatticeSecret, remembered};
+use crate::scheme::attempt::{Attempt, Hedge};
+use crate::scheme::hashed::{HashedPublic, HashedSecret};
+use crate::scheme::lattice::{
+    HybridPublic, HybridSecret, LatticePublic, LatticeSecret, remembered,
+};
 use ml_dsa::MlDsa87;
 use slh_dsa::{Sha2_128f, Sha2_128s};
+
+verus! {
+
+/// What proofs take of the keys, whose algorithms are other crates'.
+#[cfg(verus_keep_ghost)]
+mod trusted {
+    use super::{Algorithm, Signature, VerifyingKey};
+    use crate::Resistance;
+
+    #[verifier::external_type_specification]
+    #[verifier::external_body]
+    pub struct ExVerifyingKey(VerifyingKey);
+
+    #[verifier::external_type_specification]
+    #[verifier::external_body]
+    pub struct ExSignature(Signature);
+
+    #[verifier::external_type_specification]
+    pub struct ExAlgorithm(Algorithm);
+
+    #[verifier::external_type_specification]
+    pub struct ExResistance(Resistance);
+}
+
+/// Whether `signature` is `key`'s over `message`, in proofs: what
+/// [`VerifyingKey::verify`] answers, of which nothing is known.
+pub uninterp spec fn attests(key: VerifyingKey, message: Seq<u8>, signature: Signature) -> bool;
+
+/// The algorithm of `key`, in proofs.
+pub uninterp spec fn algorithm_of(key: VerifyingKey) -> Algorithm;
+
+/// Whether a quantum computer breaks `algorithm`, in proofs.
+pub uninterp spec fn breaks(algorithm: Algorithm) -> bool;
+
+/// Whether a quantum computer breaks the algorithm of `key`, in proofs.
+pub open spec fn is_classical(key: VerifyingKey) -> bool {
+    breaks(algorithm_of(key))
+}
+
+pub assume_specification[ VerifyingKey::verify ](
+    key: &VerifyingKey,
+    message: &[u8],
+    signature: &Signature,
+) -> (valid: bool)
+    ensures
+        valid == attests(*key, message@, *signature),
+;
+
+pub assume_specification[ VerifyingKey::algorithm ](key: &VerifyingKey) -> (algorithm: Algorithm)
+    ensures
+        algorithm == algorithm_of(*key),
+;
+
+pub assume_specification[ Algorithm::resistance ](algorithm: Algorithm) -> (resistance: crate::Resistance)
+    ensures
+        resistance is Classical <==> breaks(algorithm),
+;
+
+} // verus!
 
 /// A secret key that signs.
 ///
 /// `Debug` shows only the public half. The secret is zeroed when the key is
-/// dropped.
-#[derive(Clone, PartialEq, Eq)]
-pub struct SigningKey(Secret);
+/// dropped. Two are equal when their secrets are.
+#[derive(Clone)]
+pub struct SigningKey {
+    secret: Secret,
+    hedge: Hedge,
+}
+
+impl PartialEq for SigningKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.secret == other.secret
+    }
+}
+
+impl Eq for SigningKey {}
 
 #[derive(Clone, PartialEq, Eq)]
 enum Secret {
     Ed25519(Box<ed25519_dalek::SigningKey>),
     EcdsaP256(Box<p256::ecdsa::SigningKey>),
     EcdsaSecp256k1(Box<k256::ecdsa::SigningKey>),
-    /// The public key beside the secret, which does not hold it.
-    MlDsa65(Box<LatticeSecret>, Arc<LatticePublic>),
-    MlDsa65Ed25519(Box<HybridSecret>),
+    /// The public key beside the secret, which does not hold it. Lattice
+    /// secrets are shared, since each holds its expanded key twice, tens
+    /// of kilobytes that a clone would copy and then zero; they are zeroed
+    /// as the last clone goes.
+    MlDsa65(Arc<LatticeSecret>, Arc<LatticePublic>),
+    MlDsa65Ed25519(Arc<HybridSecret>),
     SlhDsaSha2_128f(Box<HashedSecret<Sha2_128f>>),
-    MlDsa87(Box<LatticeSecret<MlDsa87>>, Arc<LatticePublic<MlDsa87>>),
+    MlDsa87(Arc<LatticeSecret<MlDsa87>>, Arc<LatticePublic<MlDsa87>>),
     SlhDsaSha2_128s(Box<HashedSecret<Sha2_128s>>),
 }
 
 impl SigningKey {
+    const fn holding(secret: Secret) -> Self {
+        Self {
+            secret,
+            hedge: Hedge::Fresh,
+        }
+    }
+
+    /// The same key, which signs one message always alike instead of with
+    /// fresh randomness, as a deterministic simulation needs. For no key
+    /// that guards anything: an error of the computer it signs on can then
+    /// give it away.
+    #[must_use]
+    pub fn repeatable(self) -> Self {
+        Self {
+            hedge: Hedge::Repeatable,
+            ..self
+        }
+    }
+
     /// The `algorithm` key whose secret is `seed`. The seed must come from
     /// a cryptographically secure source and stay secret.
     #[must_use]
     pub fn from_seed(algorithm: Algorithm, seed: [u8; 32]) -> Self {
         match algorithm {
-            Algorithm::Ed25519 => Self(Secret::Ed25519(Box::new(
+            Algorithm::Ed25519 => Self::holding(Secret::Ed25519(Box::new(
                 ed25519_dalek::SigningKey::from_bytes(&seed),
             ))),
             // The scalar is the seed, big-endian, reduced to one of the
             // curve's nonzero scalars: modulo the order less one, plus one.
             Algorithm::EcdsaP256 => {
-                Self(Secret::EcdsaP256(Box::new(p256::ecdsa::SigningKey::from(
+                Self::holding(Secret::EcdsaP256(Box::new(p256::ecdsa::SigningKey::from(
                     p256::NonZeroScalar::reduce_nonzero(&p256::FieldBytes::from(seed)),
                 ))))
             }
-            Algorithm::EcdsaSecp256k1 => Self(Secret::EcdsaSecp256k1(Box::new(
+            Algorithm::EcdsaSecp256k1 => Self::holding(Secret::EcdsaSecp256k1(Box::new(
                 k256::ecdsa::SigningKey::from(k256::NonZeroScalar::reduce_nonzero(
                     &k256::FieldBytes::from(seed),
                 )),
@@ -62,19 +161,19 @@ impl SigningKey {
             // The seed is FIPS 204's `ξ`, as PKCS #8 stores it.
             Algorithm::MlDsa65 => {
                 let (secret, public) = LatticeSecret::from_seed(seed);
-                Self(Secret::MlDsa65(Box::new(secret), Arc::new(public)))
+                Self::holding(Secret::MlDsa65(Arc::new(secret), Arc::new(public)))
             }
-            Algorithm::MlDsa65Ed25519 => Self(Secret::MlDsa65Ed25519(Box::new(
+            Algorithm::MlDsa65Ed25519 => Self::holding(Secret::MlDsa65Ed25519(Arc::new(
                 HybridSecret::from_seed(seed),
             ))),
-            Algorithm::SlhDsaSha2_128f => Self(Secret::SlhDsaSha2_128f(Box::new(
+            Algorithm::SlhDsaSha2_128f => Self::holding(Secret::SlhDsaSha2_128f(Box::new(
                 HashedSecret::from_seed(seed),
             ))),
             Algorithm::MlDsa87 => {
                 let (secret, public) = LatticeSecret::from_seed(seed);
-                Self(Secret::MlDsa87(Box::new(secret), Arc::new(public)))
+                Self::holding(Secret::MlDsa87(Arc::new(secret), Arc::new(public)))
             }
-            Algorithm::SlhDsaSha2_128s => Self(Secret::SlhDsaSha2_128s(Box::new(
+            Algorithm::SlhDsaSha2_128s => Self::holding(Secret::SlhDsaSha2_128s(Box::new(
                 HashedSecret::from_seed(seed),
             ))),
         }
@@ -83,7 +182,7 @@ impl SigningKey {
     /// The algorithm the key signs with.
     #[must_use]
     pub const fn algorithm(&self) -> Algorithm {
-        match self.0 {
+        match self.secret {
             Secret::Ed25519(_) => Algorithm::Ed25519,
             Secret::EcdsaP256(_) => Algorithm::EcdsaP256,
             Secret::EcdsaSecp256k1(_) => Algorithm::EcdsaSecp256k1,
@@ -98,7 +197,7 @@ impl SigningKey {
     /// The public half, which checks this key's signatures.
     #[must_use]
     pub fn verifying_key(&self) -> VerifyingKey {
-        match &self.0 {
+        match &self.secret {
             Secret::Ed25519(key) => VerifyingKey(Public::Ed25519(Box::new(key.verifying_key()))),
             Secret::EcdsaP256(key) => VerifyingKey(Public::EcdsaP256(Box::new(Point::p256(
                 *key.verifying_key(),
@@ -120,16 +219,32 @@ impl SigningKey {
         }
     }
 
-    /// Signs `message`; ECDSA signs its SHA-256, deterministically (RFC
-    /// 6979), with the lower `s`; ML-DSA signs deterministically, with an
-    /// empty context string; the composite signs as RFC 10073 says, both
-    /// halves deterministically. Every algorithm here signs the same message
-    /// with the same key to the same bytes, which a deterministic
-    /// simulation needs.
+    /// Signs `message`, and checks the signature before giving it out: one
+    /// that a computer's error made wrong could give the key away.
+    ///
+    /// ML-DSA and SLH-DSA sign with an empty context string, and the
+    /// composite as RFC 10073 says, all three with fresh randomness, so
+    /// two signatures of one message differ. Ed25519 and ECDSA sign one
+    /// message always alike; ECDSA signs its SHA-256 (RFC 6979), with the
+    /// lower `s`.
+    ///
+    /// Where no attempt checks out, the computer cannot sign, and the
+    /// signature is all zeroes, which no key takes: to everyone else the
+    /// signer is one that did not sign.
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> Signature {
+        let public = self.verifying_key();
+        Attempt::all(self.hedge)
+            .filter_map(|attempt| self.attempt(&attempt, message))
+            .find(|signature| public.verify(message, signature))
+            .unwrap_or_else(|| Signature::void(self.algorithm()))
+    }
+
+    /// The signature `attempt` makes of `message`, unchecked, unless it
+    /// gave up.
+    fn attempt(&self, attempt: &Attempt, message: &[u8]) -> Option<Signature> {
         use ed25519_dalek::Signer as _;
-        let bytes: Box<[u8]> = match &self.0 {
+        let bytes: Box<[u8]> = match &self.secret {
             Secret::Ed25519(key) => Box::new(key.sign(message).to_bytes()),
             Secret::EcdsaP256(key) => {
                 let signature: p256::ecdsa::Signature = key.sign(message);
@@ -139,16 +254,16 @@ impl SigningKey {
                 let signature: k256::ecdsa::Signature = key.sign(message);
                 Box::from(signature.normalize_s().to_bytes().as_slice())
             }
-            Secret::MlDsa65(key, _) => key.sign(message),
-            Secret::MlDsa65Ed25519(key) => key.sign(message),
-            Secret::SlhDsaSha2_128f(key) => key.sign(message),
-            Secret::MlDsa87(key, _) => key.sign(message),
-            Secret::SlhDsaSha2_128s(key) => key.sign(message),
+            Secret::MlDsa65(key, _) => key.sign(attempt, message)?,
+            Secret::MlDsa65Ed25519(key) => key.sign(attempt, message)?,
+            Secret::SlhDsaSha2_128f(key) => key.sign(attempt, message)?,
+            Secret::MlDsa87(key, _) => key.sign(attempt, message)?,
+            Secret::SlhDsaSha2_128s(key) => key.sign(attempt, message)?,
         };
-        Signature {
+        Some(Signature {
             algorithm: self.algorithm(),
             bytes,
-        }
+        })
     }
 
     /// The secret as a PKCS #8 private key, as TLS stacks load one. The
@@ -156,7 +271,7 @@ impl SigningKey {
     #[must_use]
     pub fn to_pkcs8(&self) -> Vec<u8> {
         let public = self.verifying_key();
-        let secret: Vec<u8> = match &self.0 {
+        let secret: Vec<u8> = match &self.secret {
             Secret::Ed25519(key) => key.to_bytes().to_vec(),
             Secret::EcdsaP256(key) => key.to_bytes().to_vec(),
             Secret::EcdsaSecp256k1(key) => key.to_bytes().to_vec(),
@@ -190,11 +305,11 @@ enum Public {
     Ed25519(Box<ed25519_dalek::VerifyingKey>),
     EcdsaP256(Box<Point<p256::ecdsa::VerifyingKey>>),
     EcdsaSecp256k1(Box<Point<k256::ecdsa::VerifyingKey>>),
-    /// Shared, since the key holds its expanded matrix (about 30 KiB).
+    /// Shared, since the key holds its expanded matrix (about 36 KiB).
     MlDsa65(Arc<LatticePublic>),
     MlDsa65Ed25519(Arc<HybridPublic>),
     SlhDsaSha2_128f(Box<HashedPublic<Sha2_128f>>),
-    /// Shared, since the key holds its expanded matrix (about 50 KiB).
+    /// Shared, since the key holds its expanded matrix (about 64 KiB).
     MlDsa87(Arc<LatticePublic<MlDsa87>>),
     SlhDsaSha2_128s(Box<HashedPublic<Sha2_128s>>),
 }
@@ -275,11 +390,10 @@ impl VerifyingKey {
             })
             .map(|point| Self(Public::EcdsaSecp256k1(Box::new(point)))),
             Algorithm::MlDsa65 => {
-                LatticePublic::recalled(bytes).map(|key| Self(Public::MlDsa65(key)))
+                LatticePublic::from_bytes(bytes).map(|key| Self(Public::MlDsa65(Arc::new(key))))
             }
-            Algorithm::MlDsa65Ed25519 => {
-                HybridPublic::recalled(bytes).map(|key| Self(Public::MlDsa65Ed25519(key)))
-            }
+            Algorithm::MlDsa65Ed25519 => HybridPublic::from_bytes(bytes)
+                .map(|key| Self(Public::MlDsa65Ed25519(Arc::new(key)))),
             Algorithm::SlhDsaSha2_128f => HashedPublic::from_bytes(bytes)
                 .map(|key| Self(Public::SlhDsaSha2_128f(Box::new(key)))),
             Algorithm::MlDsa87 => {
@@ -490,6 +604,14 @@ impl Signature {
         })
     }
 
+    /// The `algorithm` signature that no key takes.
+    fn void(algorithm: Algorithm) -> Self {
+        Self {
+            algorithm,
+            bytes: std::iter::repeat_n(0, algorithm.signature_len()).collect(),
+        }
+    }
+
     /// The algorithm that made the signature.
     #[must_use]
     pub const fn algorithm(&self) -> Algorithm {
@@ -563,10 +685,15 @@ pub enum InvalidSignature {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::{InvalidKey, InvalidSignature, Signature, SigningKey, VerifyingKey};
+    use super::{
+        Attempt, Hedge, InvalidKey, InvalidSignature, LatticeSecret, Secret, Signature, SigningKey,
+        VerifyingKey,
+    };
     use crate::Algorithm;
 
     fn key(seed: u8) -> SigningKey {
@@ -885,7 +1012,7 @@ mod tests {
         assert_eq!(public.to_spki().len(), 1974, "SPKI");
         let ours = secret.sign(b"message");
         assert_eq!(ours.as_bytes().len(), 3309, "length");
-        assert_eq!(secret.sign(b"message"), ours, "deterministic");
+        assert_ne!(secret.sign(b"message"), ours, "never twice alike");
         assert!(
             ML_DSA_65
                 .verify_sig(public.as_bytes(), b"message", ours.as_bytes())
@@ -915,6 +1042,64 @@ mod tests {
         }
         let damaged = Signature::from_parts(Algorithm::MlDsa65, &damaged).unwrap();
         assert!(!public.verify(b"message", &damaged), "damaged hint");
+    }
+
+    #[test]
+    fn a_repeatable_key_signs_one_message_always_alike() {
+        for algorithm in Algorithm::ALL {
+            let fresh = SigningKey::from_seed(algorithm, [1; 32]);
+            let secret = fresh.clone().repeatable();
+            assert_eq!(secret, fresh, "{algorithm}: the same key");
+            let signature = secret.sign(b"message");
+            assert_eq!(secret.sign(b"message"), signature, "{algorithm}: alike");
+            assert!(
+                fresh.verifying_key().verify(b"message", &signature),
+                "{algorithm}: checks out"
+            );
+        }
+    }
+
+    #[test]
+    fn a_signature_made_wrong_never_leaves_the_key() {
+        let (mut secret, public) = LatticeSecret::from_seed([1; 32]);
+        secret.damage();
+        let damaged = SigningKey::holding(Secret::MlDsa65(Arc::new(secret), Arc::new(public)));
+        let attempts: Vec<Signature> = Attempt::all(Hedge::Fresh)
+            .map(|attempt| damaged.attempt(&attempt, b"message").unwrap())
+            .collect();
+        let sound: Vec<bool> = attempts
+            .iter()
+            .map(|signature| damaged.verifying_key().verify(b"message", signature))
+            .collect();
+        assert_eq!(sound, [false, true], "the faster signer errs");
+        let signature = damaged.sign(b"message");
+        assert!(
+            damaged.verifying_key().verify(b"message", &signature),
+            "the other signs in its place"
+        );
+    }
+
+    #[test]
+    fn a_key_whose_every_signature_is_wrong_gives_out_none() {
+        // Neither signer's key is the public key's.
+        let (secret, _) = LatticeSecret::from_seed([1; 32]);
+        let (_, public) = LatticeSecret::from_seed([2; 32]);
+        let broken = SigningKey::holding(Secret::MlDsa65(Arc::new(secret), Arc::new(public)));
+        assert_eq!(
+            broken.sign(b"message"),
+            Signature::void(Algorithm::MlDsa65),
+            "nothing of the key"
+        );
+    }
+
+    #[test]
+    fn no_key_takes_a_void_signature() {
+        for algorithm in Algorithm::ALL {
+            let void = Signature::void(algorithm);
+            assert_eq!(void.as_bytes().len(), algorithm.signature_len());
+            let public = SigningKey::from_seed(algorithm, [1; 32]).verifying_key();
+            assert!(!public.verify(b"message", &void), "{algorithm}");
+        }
     }
 
     #[test]

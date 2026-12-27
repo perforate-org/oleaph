@@ -94,10 +94,14 @@ fn two(replies: impl IntoIterator<Item = Reply>) -> Scripted {
 fn edges_prepared(shards: &Scripted) -> Vec<Vec<oleaph_graph::EdgeIntent>> {
     let calls = std::mem::take(&mut *shards.calls.lock());
     let parts = calls.into_iter().filter_map(|call| {
-        let Call::Propose(Command::Prepare(prepare)) = call else {
+        let part = if let Call::Propose(Command::Prepare(prepare)) = &call {
+            prepare.part()
+        } else if let Call::Propose(Command::Whole(whole)) = &call {
+            whole.prepare().part()
+        } else {
             return None;
         };
-        Some(prepare.part().edges().iter().copied().collect())
+        Some(part.edges().iter().copied().collect())
     });
     parts.collect()
 }
@@ -110,7 +114,7 @@ fn applied(outcome: Outcome) -> Reply {
 fn an_edge_between_two_shards_is_changed_at_each_end_in_two_phases() {
     use oleaph_graph::{Answer as Graph, Applied, Change, EdgeIntent, Removed};
     let (ends, _) = edge_across();
-    let stamp = |moment| Stamp::new(Version::new(5), Deadline::new(moment));
+    let stamp = |moment| Stamp::new(Version::new(5), Deadline::from_millis(moment));
     let commits = [
         applied(Outcome::Prepared(stamp(6))),
         applied(Outcome::Prepared(stamp(8))),
@@ -156,7 +160,7 @@ fn a_change_a_shards_graph_refuses_is_answered_so() {
         let refused = applied(Outcome::Aborted(Abort::Graph(refusal)));
         let prepared = applied(Outcome::Prepared(Stamp::new(
             Version::new(5),
-            Deadline::new(6),
+            Deadline::from_millis(6),
         )));
         let shards = two([refused, prepared, rolled_back.clone(), rolled_back.clone()]);
         assert_eq!(change_graph(&shards, Change::RemoveEdge(ends)), Ok(answer));
@@ -164,14 +168,38 @@ fn a_change_a_shards_graph_refuses_is_answered_so() {
 }
 
 #[test]
+fn what_a_shard_could_never_hear_the_end_of_is_not_tried_again() {
+    let (ends, middle) = edge_across();
+    let stamp = Stamp::new(Version::new(5), Deadline::from_millis(6));
+    let abort = Abort::Unheard(NamespaceId::DEFAULT);
+    let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
+    let refusing = || {
+        two([
+            applied(Outcome::Aborted(abort.clone())),
+            applied(Outcome::Prepared(stamp)),
+            rolled_back.clone(),
+            rolled_back.clone(),
+        ])
+    };
+    let changed = change_graph(&refusing(), oleaph_graph::Change::RemoveEdge(ends));
+    assert_eq!(changed, Err(Error::Refused(abort.clone())), "a change");
+    let batch = WriteBatch::new().put([0], "1").put(middle, "2");
+    let written = Direct::new(&refusing())
+        .write(NamespaceId::DEFAULT, batch)
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(written, Err(Error::Refused(abort)), "a batch");
+}
+
+#[test]
 fn a_change_across_shards_tries_again_past_a_part_in_its_way() {
     use oleaph_graph::{Answer as Graph, Applied, Change};
     let (ends, _) = edge_across();
-    let stamp = Stamp::new(Version::new(5), Deadline::new(9));
+    let stamp = Stamp::new(Version::new(5), Deadline::from_millis(9));
     let held = Abort::Held {
         by: TxnId::new(7),
         primary: Primary::new(NamespaceId::DEFAULT, "a"),
-        deadline: Deadline::new(1_000),
+        deadline: Deadline::from_millis(1_000),
     };
     let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
     let first = [
@@ -179,6 +207,7 @@ fn a_change_across_shards_tries_again_past_a_part_in_its_way() {
         applied(Outcome::Prepared(stamp)),
         rolled_back.clone(),
         rolled_back,
+        Reply::Fate(oleaph_storage::Fate::Open),
     ];
     let shards = two(first);
     let again = two([
@@ -196,6 +225,61 @@ fn a_change_across_shards_tries_again_past_a_part_in_its_way() {
         applied(Outcome::Prepared(stamp)),
     ]);
     let unknown = change_graph(&silent, Change::AddEdge(ends));
+    assert_eq!(unknown, Err(Error::Uncertain), "no word of the decision");
+}
+
+/// Many changes go in one transaction, each to the shards that hold its
+/// ends, which is tried again until it is made or the graph refuses one.
+#[test]
+fn many_changes_to_edges_are_one_transaction() {
+    use oleaph_graph::{EdgeIntent, EdgeIntents, Refusal};
+    let (ends, _) = edge_across();
+    let within = EdgeIntent::link(oleaph_graph::Ends::new(
+        ends.from(),
+        ends.label(),
+        ends.from(),
+    ));
+    let between = EdgeIntent::link(ends);
+    let changes: EdgeIntents = [between, within, between].into_iter().collect();
+    let change = |replies: Vec<Reply>| {
+        let shards = two([]);
+        *shards.replies.lock() = Scripted::new(replies).replies.into_inner();
+        let changing = Direct::new(&shards).change_edges(NamespaceId::DEFAULT, &changes);
+        (changing.now_or_never().unwrap(), shards)
+    };
+
+    let (made, shards) = change(transacted(None));
+    assert_eq!(made, Ok(Ok(())));
+    let [leaving, entering] = between.halves();
+    let parts = [vec![within, leaving, leaving], vec![entering, entering]];
+    assert_eq!(edges_prepared(&shards), parts);
+
+    let missing = Refusal::ReservedLabel;
+    let (refused, _) = change(transacted(Some(missing)));
+    assert_eq!(refused, Ok(Err(missing)), "not tried again");
+
+    let stamp = Stamp::new(Version::new(5), Deadline::from_millis(9));
+    let locked = Abort::Locked {
+        key: b"a".to_vec(),
+        by: TxnId::new(7),
+        primary: Primary::new(NamespaceId::DEFAULT, "a"),
+        deadline: Deadline::from_millis(1_000),
+    };
+    let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
+    let begun = transacted(None).into_iter().take(2);
+    let in_the_way = begun.chain([
+        applied(Outcome::Aborted(locked)),
+        applied(Outcome::Prepared(stamp)),
+        rolled_back.clone(),
+        rolled_back,
+        Reply::Fate(oleaph_storage::Fate::Open),
+    ]);
+    let (late, waited) = change(in_the_way.chain(transacted(None)).collect());
+    assert_eq!(late, Ok(Ok(())));
+    assert_eq!(waited.pauses.lock().len(), 1, "after a while");
+    assert_eq!(edges_prepared(&waited).len(), 4, "both parts, twice");
+
+    let (unknown, _) = change(transacted(None).into_iter().take(4).collect());
     assert_eq!(unknown, Err(Error::Uncertain), "no word of the decision");
 }
 
@@ -224,7 +308,7 @@ fn an_edge_on_one_shard_goes_whole_into_a_transaction() {
 /// `refusal`, that the second shard's part is refused, and it aborts, which
 /// only the first is left to be told.
 fn transacted(refusal: Option<oleaph_graph::Refusal>) -> Vec<Reply> {
-    let stamp = Stamp::new(Version::new(5), Deadline::new(9));
+    let stamp = Stamp::new(Version::new(5), Deadline::from_millis(9));
     let (prepared, decided) = (Outcome::Prepared(stamp), Outcome::Decided(stamp));
     let committed = || [prepared.clone(), prepared.clone(), decided.clone(), decided];
     let aborted = |why| {
@@ -453,21 +537,27 @@ const FOLLOWS: crate::Step = crate::Step::new(
     lara_graph::Direction::Outgoing,
 );
 
-/// A read of whom each of `vertices` follows, at the clock's 100.
+/// Where `steps` lead from `vertices`, at the clock's 100.
+fn walk(vertices: &[oleaph_graph::GlobalVertexId], steps: &[crate::Step]) -> Call {
+    let walk = crate::Walk::new(vertices.to_vec(), steps.to_vec());
+    let looks = vec![crate::Look::Walk(walk)];
+    Call::AsOf(crate::AsOf::new(Deadline::from_millis(100), looks))
+}
+
+/// One hop of [`FOLLOWS`] from `vertices`.
 fn hop(vertices: &[oleaph_graph::GlobalVertexId]) -> Call {
-    let read = |vertex: &_| {
-        crate::Look::Vertex(oleaph_graph::GraphRead::Neighbors(
-            oleaph_graph::Neighbors::new(
-                *vertex,
-                lara_graph::EdgeLabel::new(2),
-                lara_graph::Direction::Outgoing,
-            ),
-        ))
-    };
-    Call::AsOf(crate::AsOf::new(
-        Deadline::new(100),
-        vertices.iter().map(read).collect(),
-    ))
+    walk(vertices, &[FOLLOWS])
+}
+
+/// Both hops of [`FOLLOWS`] from `vertices`.
+fn both(vertices: &[oleaph_graph::GlobalVertexId]) -> Call {
+    walk(vertices, &[FOLLOWS, FOLLOWS])
+}
+
+/// A walk that took `taken` hops and came to `reached`.
+fn came(taken: u32, reached: Vec<oleaph_graph::GlobalVertexId>) -> Reply {
+    let walked = crate::Walked::new(taken, Ok(reached));
+    Reply::AsOf(vec![crate::Sight::Walked(walked)])
 }
 
 type Reached = Result<Result<Vec<oleaph_graph::GlobalVertexId>, oleaph_graph::Refusal>, Error>;
@@ -484,32 +574,18 @@ fn two_hops(shards: &Scripted, starts: &[oleaph_graph::GlobalVertexId]) -> Reach
 #[test]
 fn a_traversal_reads_every_hop_as_of_one_moment() {
     let now = crate::Snapshot::now(&Scripted::default(), NamespaceId::DEFAULT).moment();
-    assert_eq!(now, Deadline::new(100), "the coordinators' clock");
+    assert_eq!(now, Deadline::from_millis(100), "the coordinators' clock");
     let [a, b, c, d] = [vertex(1, 1), vertex(1, 2), vertex(9000, 1), vertex(9000, 2)];
-    let found = |found: Vec<Vec<_>>| {
-        Reply::AsOf(
-            found
-                .into_iter()
-                .map(neighbors)
-                .map(Ok)
-                .map(crate::Sight::Vertex)
-                .collect(),
-        )
-    };
     let shards = Scripted {
         // Where the slot of partition 8192 starts.
         second: Some(&[0xFF, 0x20, 0x00]),
-        ..Scripted::new([
-            found(vec![vec![b, c, c]]),
-            found(vec![vec![d]]),
-            found(vec![vec![d, a]]),
-        ])
+        ..Scripted::new([came(1, vec![b, c]), came(1, vec![d]), came(1, vec![a, d])])
     };
     assert_eq!(two_hops(&shards, &[a]), Ok(Ok(vec![a, d])), "each once");
     assert_eq!(
         *shards.calls.lock(),
-        [hop(&[a]), hop(&[b]), hop(&[c])],
-        "one call to each shard a hop"
+        [both(&[a]), hop(&[b]), hop(&[c])],
+        "one call to each shard a hop, once there are several"
     );
 }
 
@@ -517,15 +593,15 @@ fn a_traversal_reads_every_hop_as_of_one_moment() {
 fn a_snapshot_asks_again_only_for_what_it_did_not_read() {
     let [a, c] = [vertex(1, 1), vertex(9000, 1)];
     let open = Unsettled::Open {
-        closed: Deadline::new(99),
+        closed: Deadline::from_millis(99),
     };
     let shards = Scripted {
         second: Some(&[0xFF, 0x20, 0x00]),
         ..Scripted::new([
-            Reply::AsOf(vec![crate::Sight::Vertex(Ok(neighbors(Vec::new())))]),
+            came(1, Vec::new()),
             Reply::Unsettled(open),
             misrouted(),
-            Reply::AsOf(vec![crate::Sight::Vertex(Ok(neighbors(Vec::new())))]),
+            came(1, Vec::new()),
         ])
     };
     assert_eq!(two_hops(&shards, &[a, c]), Ok(Ok(Vec::new())));
@@ -534,25 +610,6 @@ fn a_snapshot_asks_again_only_for_what_it_did_not_read() {
         [hop(&[a]), hop(&[c]), hop(&[c]), hop(&[c])]
     );
     assert_eq!(shards.pauses.lock().len(), 2, "it waited before each");
-}
-
-#[test]
-fn a_snapshot_moves_the_clock_of_a_byzantine_shard_on() {
-    let a = vertex(1, 1);
-    let open = Unsettled::Open {
-        closed: Deadline::new(99),
-    };
-    let shards = Scripted {
-        assurance: Some(Assurance::Bft),
-        ..Scripted::new([
-            Reply::Unsettled(open),
-            Reply::Applied(Outcome::Committed(Version::new(4))),
-            Reply::AsOf(vec![crate::Sight::Vertex(Ok(neighbors(Vec::new())))]),
-        ])
-    };
-    assert_eq!(two_hops(&shards, &[a]), Ok(Ok(Vec::new())));
-    let tick = Call::Propose(Command::Tick);
-    assert_eq!(*shards.calls.lock(), [hop(&[a]), tick, hop(&[a])]);
 }
 
 #[test]
@@ -565,14 +622,20 @@ fn a_snapshot_a_shard_forgot_or_answers_wrongly_fails() {
         "a new one may be read"
     );
     let missing = oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(1));
-    let refused = Scripted::new([Reply::AsOf(vec![crate::Sight::Vertex(Err(missing))])]);
+    let stopped = crate::Walked::new(1, Err(missing));
+    let refused = Scripted::new([Reply::AsOf(vec![crate::Sight::Walked(stopped)])]);
     assert_eq!(
         two_hops(&refused, &[a]),
         Ok(Err(missing)),
         "why it read none"
     );
-    let short = Scripted::new([Reply::AsOf(Vec::new())]);
-    assert!(matches!(two_hops(&short, &[a]), Err(Error::Failed(_))));
+    let short = Reply::AsOf(Vec::new());
+    let odd = Reply::AsOf(vec![crate::Sight::Value(None)]);
+    for reply in [short, odd, came(0, vec![a]), came(3, vec![a])] {
+        let shards = Scripted::new([reply.clone()]);
+        let failed = two_hops(&shards, &[a]);
+        assert!(matches!(failed, Err(Error::Failed(_))), "{reply:?}");
+    }
 }
 
 #[test]
@@ -581,18 +644,14 @@ fn a_snapshot_resolves_the_expired_transaction_in_its_way() {
     let held = Abort::Held {
         by: TxnId::new(3),
         primary: Primary::new(NamespaceId::DEFAULT, "a"),
-        deadline: Deadline::new(50),
+        deadline: Deadline::from_millis(50),
     };
     let aborted = || Reply::Applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(3))));
     let shards = Scripted::new([
         Reply::Refused(held),
-        Reply::Begun {
-            shard: Shard::first(),
-            at: Version::new(1),
-        },
         aborted(),
         aborted(),
-        Reply::AsOf(vec![crate::Sight::Vertex(Ok(neighbors(Vec::new())))]),
+        came(2, Vec::new()),
     ]);
     assert_eq!(two_hops(&shards, &[a]), Ok(Ok(Vec::new())));
     let is_decision = |call: &&Call| matches!(call, Call::Propose(Command::Decide(_)));
@@ -650,7 +709,13 @@ fn a_vertex_goes_to_the_shard_with_the_most_neighbors() {
     // What the shards draw is the same each time.
     let drawn = oleaph_storage::group::Slot::of(&1_u128.to_le_bytes()).get();
     assert_eq!(add_vertex(&shards, &[]), Ok(Ok(vertex(3, 0))), "answered");
-    assert_eq!(placed(&shards), Place::from(Vgp::new(drawn)), "anywhere");
+    let anywhere = Place::anywhere(Vgp::new(drawn), |vgp| vgp.get() >= 8);
+    assert_ne!(
+        anywhere,
+        Place::from(Vgp::new(drawn)),
+        "or in a coarser one"
+    );
+    assert_eq!(placed(&shards), anywhere, "of those the shard holds");
     assert!(add_vertex(&shards, &[9, 1, 2, 9, 70, 1, 1]).is_ok());
     assert_eq!(
         placed(&shards),
@@ -727,7 +792,7 @@ fn listing(
     // A page that is full leaves what comes after its last vertex.
     let roster = last.map_or(Some(whole), |vertex| whole.rest(&vec![vertex; FULL]));
     let looks = vec![crate::Look::Vertices(roster.expect("some is left"))];
-    Call::AsOf(crate::AsOf::new(Deadline::new(100), looks))
+    Call::AsOf(crate::AsOf::new(Deadline::from_millis(100), looks))
 }
 
 #[test]
@@ -803,4 +868,28 @@ fn a_snapshot_reads_values_in_the_order_asked_for() {
     let found = snapshot.values(keys).now_or_never().expect("ready");
     let wanted = ["1", "2", "3"].map(|value| Some(value.as_bytes().to_vec()));
     assert_eq!(found.ok(), Some(wanted.to_vec()));
+}
+
+#[test]
+fn a_query_that_was_outrun_runs_again_so_often() {
+    let shards = Scripted::new([]);
+    let mut tries = crate::Tries::default();
+    let mut again = |unmade| {
+        let again = tries.again(&shards, unmade).now_or_never();
+        again.expect("ready")
+    };
+    let failed = again(crate::Unmade::Failed(Error::Uncertain));
+    assert_eq!(
+        failed,
+        Err(crate::Unmade::Failed(Error::Uncertain)),
+        "at once"
+    );
+    let taken = again(crate::Unmade::Taken);
+    assert_eq!(taken, Err(crate::Unmade::Taken), "at once");
+    for _ in 1..TRIES {
+        assert_eq!(again(crate::Unmade::Outrun(Error::Contended)), Ok(()));
+    }
+    let last = again(crate::Unmade::Outrun(Error::Contended));
+    assert_eq!(last, Err(crate::Unmade::Outrun(Error::Contended)));
+    assert_eq!(shards.pauses.lock().len(), TRIES - 1, "after a pause each");
 }

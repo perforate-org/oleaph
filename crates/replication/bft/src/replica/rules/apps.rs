@@ -8,8 +8,8 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Abort, AppName, Command, Deadline, KvState, MessageId, OutcallId, Published, Request, Unhanded,
-    Way,
+    Abort, AppName, Call, Command, Deadline, FieldedState, MessageId, OutcallId, Outcalled,
+    Published, Request, Unhanded, Way,
 };
 
 use super::Disallowed;
@@ -25,18 +25,23 @@ pub use self::answers::Turn;
 pub(crate) use self::answers::{given, statement};
 use self::bodies::Bodies;
 use self::errands::Errands;
-pub(crate) use self::errands::Spent;
+pub(crate) use self::errands::{Runs, Spent};
+use self::handlers::Handlers;
+pub use self::handlers::{Due, Handler};
 pub use self::letters::Letter;
 use self::letters::Letters;
-pub(crate) use self::letters::{Brought, Carried, Incoming};
+pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, replied};
 pub use self::posts::Posted;
 use self::posts::Posts;
+pub(crate) use self::sitting::Sitting;
 
 mod answers;
 mod bodies;
 mod errands;
+mod handlers;
 mod letters;
 mod posts;
+mod sitting;
 
 /// What a ledger keeps for its apps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,66 +49,145 @@ pub(crate) struct Apps {
     bodies: Bodies,
     answers: Answers,
     letters: Letters,
+    handlers: Handlers,
     burned: Burned,
     posts: Posts,
 }
 
 impl Apps {
     /// None.
-    pub(crate) const fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             bodies: Bodies::new(),
             answers: Answers::new(),
             letters: Letters::new(),
+            handlers: Handlers::new(),
             burned: Burned::new(),
             posts: Posts::new(),
         }
     }
 
     /// What a shard split off this one's keeps for the same apps: their
-    /// bodies, and what messages came to, as it holds the keys of some. The
-    /// members send the requests that went with it again.
+    /// bodies, what messages came to, as it holds the keys of some, and what
+    /// the handlers that went with it are owed. The members send the
+    /// requests that went with it again.
     pub(crate) fn split_off(&self) -> Self {
         Self {
             bodies: self.bodies.split_off(),
             letters: self.letters.clone(),
+            handlers: self.handlers.clone(),
             ..Self::new()
         }
     }
 
-    /// Starts a height at `now`, on `kv`: drops what nothing awaits any
-    /// more, and gives the calls the height's fuel. Tells which messages
-    /// it forgot what they came to.
-    pub(crate) fn advance(&mut self, kv: &KvState, now: Time) -> Vec<MessageId> {
+    /// Takes over what `other`, of a shard whose keys came here, keeps for the
+    /// same apps. The outcalls it awaits come under ids of this shard, so the
+    /// members bring their answers and messages again, also those owed a handler.
+    pub(crate) fn join(&mut self, other: &Self) {
+        self.bodies.join(other.bodies.split_off());
+        self.letters.join(&other.letters);
+    }
+
+    /// Starts a height at `now`, on `here` with the keys `kv`: drops what
+    /// nothing awaits any more, and gives the calls the height's fuel. Tells
+    /// which messages it forgot what they came to.
+    pub(crate) fn advance(
+        &mut self,
+        (here, kv): (&Shard, &FieldedState),
+        now: Time,
+    ) -> Vec<MessageId> {
         self.bodies.advance(now);
         self.answers.clear_but(kv);
+        self.handlers.clear_but((here, kv));
         self.burned = Burned::new();
         self.posts = Posts::new();
         self.letters.advance(moment(now))
     }
 
-    /// What `carried`, a [`Carried`] as it encodes, brings the shard, as
-    /// [`Letters::read`].
+    /// What `carried`, a [`Carried`] as it encodes, shows, as
+    /// [`Carried::open`].
+    ///
+    /// # Errors
+    ///
+    /// Why it shows nothing.
+    pub(crate) fn open(
+        (here, terms, _): (&Shard, &Terms, &FieldedState),
+        carried: &[u8],
+    ) -> Result<Vec<Shown>, Disallowed> {
+        let carried = Carried::decode(carried).map_err(|_| Disallowed::new("not a proof"))?;
+        carried.open((here, terms))
+    }
+
+    /// What `shown` brings the shard, as [`Letters::read`].
     ///
     /// # Errors
     ///
     /// Why it brings nothing.
     pub(crate) fn brought(
         &self,
-        on: (&Shard, &Terms, &KvState),
-        carried: &[u8],
-    ) -> Result<Brought, Disallowed> {
-        let carried = Carried::decode(carried).map_err(|_| Disallowed::new("not a proof"))?;
-        self.letters.read(&carried, on)
+        (here, _, kv): (&Shard, &Terms, &FieldedState),
+        shown: Shown,
+    ) -> Result<Brought, Unbrought> {
+        let brought = self.letters.read(shown, (here, kv))?;
+        // The handler of one it holds runs across shards.
+        let due = match &brought {
+            Brought::Reply(reply) => Some(Due::Answer(reply.id())),
+            Brought::Message(_, call) => {
+                call.delivery().map(|delivery| Due::Message(delivery.id()))
+            }
+            Brought::Known => None,
+        };
+        let is_held = due.is_some_and(|due| self.handlers.until(due).is_some());
+        Ok(if is_held { Brought::Known } else { brought })
+    }
+
+    /// The call that hands `outcalled` to the handler of an app of `kv` that
+    /// awaits it, if one does.
+    pub(crate) fn handing(kv: &FieldedState, outcalled: &Outcalled) -> Option<Call> {
+        handlers::handing(kv, outcalled)
+    }
+
+    /// As [`Handlers::owe`].
+    pub(crate) fn owe(&mut self, outcalled: Outcalled, now: Deadline) {
+        self.handlers.owe(outcalled, now);
+    }
+
+    /// As [`Handlers::owe_message`].
+    pub(crate) fn owe_message(&mut self, sent: OutcallId, call: Box<Call>) {
+        self.handlers.owe_message(sent, call);
+    }
+
+    /// Keeps what the messages for handlers across shards came to that `kv`
+    /// tells it of at `now`, and tells which. One that an app of `kv` sent
+    /// itself is no other shard's to be shown.
+    pub(crate) fn settle(&mut self, kv: &FieldedState, now: Deadline) -> Vec<MessageId> {
+        let mut kept = Vec::new();
+        for (incoming, outcome) in self.handlers.settle(kv, now) {
+            let id = incoming.message();
+            let is_own = letters::awaiting(kv, id).is_some();
+            if !is_own && self.letters.keep(incoming, Applied::Data(outcome), now) {
+                kept.push(id);
+            }
+        }
+        kept
+    }
+
+    /// As [`Handlers::owes`].
+    pub(crate) fn owes(&self, kv: &FieldedState, call: &Call) -> bool {
+        self.handlers.owes(kv, call)
+    }
+
+    /// As [`Handlers::turns`].
+    pub(crate) fn handlers(
+        &self,
+        on: (&FieldedState, Deadline),
+        sitting: Sitting<'_>,
+    ) -> Vec<Handler> {
+        self.handlers.turns(on, sitting)
     }
 
     /// As [`Letters::keep`].
-    pub(crate) fn came(
-        &mut self,
-        incoming: Incoming,
-        applied: Option<Applied>,
-        now: Deadline,
-    ) -> bool {
+    pub(crate) fn came(&mut self, incoming: Incoming, applied: Applied, now: Deadline) -> bool {
         self.letters.keep(incoming, applied, now)
     }
 
@@ -134,6 +218,17 @@ impl Apps {
         self.burned.burn(fuel);
     }
 
+    /// Counts what a call replied, `bytes` bytes, as fuel burned at this
+    /// height.
+    pub(crate) fn reply(&mut self, bytes: usize) {
+        self.burned.reply(bytes);
+    }
+
+    /// How much was at this height.
+    pub(crate) const fn burned(&self) -> u64 {
+        self.burned.get()
+    }
+
     /// Why `command` is not for now, if it is not: the calls before it
     /// burned all this height may, or it gives away keys the shard still
     /// keeps what a message came to for ([`Letters::is_for`]).
@@ -159,40 +254,44 @@ impl Apps {
     /// for, on `state`.
     pub(crate) fn errands(
         &self,
-        state: (&Shard, &Terms, &KvState),
+        state: (&Shard, &Terms, &FieldedState),
         committee: &Committee,
         now: Deadline,
     ) -> Errands {
-        errands::due(state, (&self.answers, committee), now)
+        errands::due(state, (&self.answers, &self.handlers, committee), now)
     }
 
     /// The first moment there is something in [`Apps::errands`].
     pub(crate) fn errand(
         &self,
-        state: (&Shard, &Terms, &KvState),
+        state: (&Shard, &Terms, &FieldedState),
         committee: &Committee,
     ) -> Option<Deadline> {
-        errands::next(state, (&self.answers, committee))
+        errands::next(state, (&self.answers, &self.handlers, committee))
     }
 
-    /// As [`letters::letters`].
+    /// As [`letters::letters`], but for those whose reply came.
     pub(crate) fn letters(
-        (shard, terms, kv): (&Shard, &Terms, &KvState),
-        sitting: (NodeId, &Committee),
+        &self,
+        (shard, terms, kv): (&Shard, &Terms, &FieldedState),
+        sitting: Sitting<'_>,
     ) -> Vec<Letter> {
-        letters::letters(kv, (shard, terms), sitting)
+        let mut letters = letters::letters(kv, (shard, terms), sitting);
+        letters.retain(|letter| self.handlers.until(Due::Answer(letter.id())).is_none());
+        letters
     }
 
-    /// The requests to the web `member` of `committee` is to send for
-    /// them, and when.
+    /// The requests to the web the member `sitting` is to send for them, and
+    /// when.
     pub(crate) fn requests(
         &self,
-        kv: &KvState,
-        (member, committee): (NodeId, &Committee),
+        kv: &FieldedState,
+        sitting: Sitting<'_>,
     ) -> Vec<(OutcallId, Request, Turn)> {
         answers::requests(kv)
+            .filter(|(id, _)| self.handlers.until(Due::Answer(*id)).is_none())
             .filter_map(|(id, request)| {
-                let turn = self.answers.turn(id, member, committee)?;
+                let turn = self.answers.turn(id, sitting)?;
                 Some((id, request, turn))
             })
             .collect()
@@ -208,7 +307,7 @@ impl Apps {
     }
 
     /// Drops the bodies of none of the apps `kv` has installed.
-    pub(crate) fn installed(&mut self, kv: &KvState) {
+    pub(crate) fn installed(&mut self, kv: &FieldedState) {
         let versions: Vec<_> = kv.apps().map(|(_, version)| version).collect();
         self.bodies.clear_but(&versions);
     }
@@ -220,15 +319,15 @@ impl Apps {
     /// As [`Answers::take`].
     pub(crate) fn answered(
         &mut self,
-        on: (&KvState, Deadline),
+        on: (&FieldedState, Deadline),
         member: NodeId,
         answer: &[u8],
     ) -> Result<(), Disallowed> {
         self.answers.take(on, member, answer)
     }
 
-    /// Writes them as [`Bodies::cut`], [`Answers::cut`] and
-    /// [`Letters::cut`] do, one after the other.
+    /// Writes them as [`Bodies::cut`], [`Answers::cut`], [`Letters::cut`]
+    /// and [`Handlers::cut`] do, one after the other.
     ///
     /// # Errors
     ///
@@ -237,6 +336,7 @@ impl Apps {
         let mut pieces = self.bodies.cut(out)?;
         pieces.extend(self.answers.cut(out)?);
         pieces.extend(self.letters.cut(out)?);
+        pieces.extend(self.handlers.cut(out)?);
         Ok(pieces)
     }
 
@@ -244,8 +344,8 @@ impl Apps {
     ///
     /// # Errors
     ///
-    /// As [`Bodies::decode`], [`Answers::decode`] and
-    /// [`Letters::decode`].
+    /// As [`Bodies::decode`], [`Answers::decode`], [`Letters::decode`] and
+    /// [`Handlers::decode`].
     pub(crate) fn decode<'c>(
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'c [u8]>,
@@ -254,6 +354,7 @@ impl Apps {
             bodies: Bodies::decode(reader, chunks)?,
             answers: Answers::decode(reader, chunks)?,
             letters: Letters::decode(reader, chunks)?,
+            handlers: Handlers::decode(reader, chunks)?,
             burned: Burned::new(),
             posts: Posts::new(),
         })

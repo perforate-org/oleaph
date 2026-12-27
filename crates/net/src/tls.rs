@@ -14,7 +14,7 @@
 //! The key exchange is post-quantum: X25519MLKEM768, which combines X25519
 //! with ML-KEM-768 (FIPS 203) so that the traffic stays secret unless both
 //! are broken. A replica offers and accepts nothing else, since every peer
-//! is an OleaphDB replica: no one can push a handshake down to a classical
+//! is an Oleaph DB replica: no one can push a handshake down to a classical
 //! exchange, and traffic recorded today cannot be read once a quantum
 //! computer breaks X25519.
 
@@ -37,7 +37,7 @@ use rustls::{
     SignatureScheme,
 };
 
-use crate::roster::Roster;
+use super::roster::Roster;
 
 /// The ALPN protocol id: the version of the message encoding.
 pub(crate) const ALPN: &[u8] = b"oleaph-raft/1";
@@ -89,6 +89,12 @@ impl Identity {
             provider,
             key: Arc::new(key),
         })
+    }
+
+    /// The public half of the key.
+    #[cfg(feature = "bft")]
+    pub(crate) fn key(&self) -> Option<VerifyingKey> {
+        presented_key(self.key.cert.first()?)
     }
 
     /// The configuration for accepting connections from replicas `roster`

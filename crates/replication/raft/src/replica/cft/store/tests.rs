@@ -1,22 +1,27 @@
 //! Stores on `oleaph-cft` under the deterministic simulator, each
 //! reached through its inbox as the network would reach it.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_cft::{Hard, Journal, Record, Term};
 use oleaph_consensus::{Replicated as _, Role, Route};
 use oleaph_crypto::NodeSecret;
 use oleaph_graph::{Change, Partitions, Vgp};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
-use oleaph_storage::{Command, KvState, WriteBatch};
+use oleaph_storage::{Command, Deadline, KvState, WriteBatch};
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
-use super::{Inbox, Replica, Store};
+mod archive;
+mod pledge;
+
+use super::{Inbox, Memberships, Replica, Store};
 use crate::backup::Backup;
 use crate::config::Settings;
 use crate::error::Error;
@@ -29,7 +34,17 @@ use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::types::testing::peer;
 use crate::types::{Flush, NodeId, Peer, Recall};
 
-crate::declare_config!(Test, SimRuntime);
+crate::declare_config!(Test, SimRuntime, moment);
+
+thread_local! {
+    /// The moment proposals are stamped with, when a test sets it.
+    static MOMENT: Cell<Option<Deadline>> = const { Cell::new(None) };
+}
+
+/// The moment the test set, or the wall clock's.
+fn moment() -> Deadline {
+    MOMENT.get().unwrap_or_else(crate::wall)
+}
 
 /// The inboxes of the stores that are up, by node, and every connection
 /// made: to whom, reached where.
@@ -114,9 +129,19 @@ fn open(root: &tempfile::TempDir, posts: &Posts, nodes: &[u64]) -> Vec<Store<Tes
 
 /// The store of `member`, under `root`.
 fn open_as(root: &tempfile::TempDir, posts: &Posts, member: Member) -> Store<Test, Posts> {
+    open_with(root, posts, member, settings())
+}
+
+/// The store of `member`, under `root`, as `settings` say.
+fn open_with(
+    root: &tempfile::TempDir,
+    posts: &Posts,
+    member: Member,
+    settings: Settings,
+) -> Store<Test, Posts> {
     let dir = root.path().join(member.id().get().to_string());
     let node = member.id();
-    let store = Store::open(member, &dir, settings(), posts.clone()).unwrap();
+    let store = Store::open(member, &dir, settings, posts.clone()).unwrap();
     let _former = posts.0.lock().inboxes.insert(node, store.inbox());
     store
 }
@@ -234,11 +259,7 @@ fn a_founded_cluster_spreads_its_shards_and_takes_writes() {
             "n1 keeps the first shard in pages"
         );
         assert!(format!("{one:?}").contains("replicas"), "{one:?}");
-        let nodes = one.inbox().memberships().nodes();
-        assert_eq!(
-            nodes.keys().copied().collect::<Vec<_>>(),
-            [id(1), id(2), id(3)]
-        );
+        lists_each_by_its_own_key(&one.inbox().memberships());
         // A courier connects once to each peer it sends a shard's mail to.
         assert!(posts.connections().len() <= 12, "{:?}", posts.connections());
         for store in stores {
@@ -251,6 +272,22 @@ fn a_founded_cluster_spreads_its_shards_and_takes_writes() {
         SimRuntime::sleep(Duration::from_millis(100)).await;
         assert_eq!(Arc::strong_count(&posts.0), 1, "the couriers end");
     });
+}
+
+/// Checks that `memberships` holds nodes 1 to 3, and lists each by its own
+/// key alone.
+fn lists_each_by_its_own_key(memberships: &Memberships<Test>) {
+    let nodes = memberships.nodes();
+    assert_eq!(
+        nodes.keys().copied().collect::<Vec<_>>(),
+        [id(1), id(2), id(3)]
+    );
+    for (node, listed) in &nodes {
+        assert!(memberships.lists(*node, listed.key()), "{node} by its key");
+    }
+    let third = nodes[&id(3)].key();
+    assert!(!memberships.lists(id(2), third), "by the key of another");
+    assert!(!memberships.lists(id(4), third), "a stranger");
 }
 
 #[test]
@@ -449,6 +486,88 @@ fn a_seed_whose_home_holds_a_snapshot_opens_on_that_snapshot() {
         for store in stores {
             store.shutdown().unwrap();
         }
+    });
+}
+
+/// A lone store whose replica of the first shard split at `m`, "a" on its
+/// left and "z" in the shard it returns, whose seed is not planted yet.
+async fn split_unplanted(
+    root: &tempfile::TempDir,
+    posts: &Posts,
+) -> (Vec<Store<Test, Posts>>, ShardId) {
+    let stores = open(root, posts, &[1]);
+    stores[0].found([(id(1), peer(1))]).unwrap();
+    let first = leader(&stores, ShardId::FIRST).await;
+    let writes = WriteBatch::new().put("a", "1").put("z", "2");
+    let _written = first.write(writes).await.unwrap();
+    let right = ShardId::new(7);
+    let _halves = first.split(b"m", right).await.unwrap();
+    (stores, right)
+}
+
+/// That the lone store's `shard` holds "z" and takes a write, and does
+/// both again after a crash.
+async fn lasts(
+    root: &tempfile::TempDir,
+    posts: &Posts,
+    stores: Vec<Store<Test, Posts>>,
+    shard: ShardId,
+) {
+    let holds = |replica: &Replica<Test>| {
+        let state = replica.copied().unwrap();
+        state.kv().get(b"z").unwrap().is_some()
+    };
+    let planted = leader(&stores, shard).await;
+    assert!(holds(&planted), "it opens on the seed");
+    let writes = WriteBatch::new().put("y", "3");
+    assert!(planted.write(writes).await.is_ok(), "it takes a write");
+    for store in stores {
+        store.crash().unwrap();
+    }
+    let reopened = open(root, posts, &[1]);
+    let again = leader(&reopened, shard).await;
+    assert!(holds(&again), "it comes back with the seed");
+    let more = WriteBatch::new().put("x", "4");
+    assert!(again.write(more).await.is_ok(), "and goes on taking them");
+    for store in reopened {
+        store.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn a_shard_that_mail_opens_before_its_seed_is_planted_survives_a_crash() {
+    SimRuntime::with_seed(9).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let (stores, right) = split_unplanted(&root, &posts).await;
+        {
+            // As the inbox does when mail comes for a shard it lacks.
+            let shared = &stores[0].shared;
+            let _opening = shared.opening.lock();
+            let early = shared.open(right).unwrap();
+            assert!(!early.is_initialized(), "its seed is not in place");
+        }
+        stores[0].plant().unwrap();
+        lasts(&root, &posts, stores, right).await;
+    });
+}
+
+#[test]
+fn a_replica_that_voted_before_its_seed_was_planted_knows_its_members() {
+    SimRuntime::with_seed(10).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let (stores, right) = split_unplanted(&root, &posts).await;
+        {
+            let log = stores[0].shared.layout.home(right).log();
+            let options = oleaph_wal::Options::default();
+            let (mut journal, _) = Journal::open(log, options).unwrap();
+            let voted = Hard::new(Term::new(3), Some(id(2)));
+            journal.write([Record::Hard(voted)]).unwrap();
+            journal.sync().unwrap();
+        }
+        stores[0].plant().unwrap();
+        lasts(&root, &posts, stores, right).await;
     });
 }
 

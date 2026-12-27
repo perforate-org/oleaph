@@ -46,7 +46,8 @@ use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_storage::{
     Answer as ScriptAnswer, Command, Deadline, Decide, Decided, Decision, Draft, Ends, Finished,
     KvState, Lifetime, Lives, NamespaceId, Op, Outcome, Outline, OutlineDigest, Part, PartDigest,
-    Prepare, Primary, Script, Stage, Standing, Stored, TxnId, Version, Watch, When, WriteBatch,
+    Prepare, Primary, Script, Stage, Standing, Stored, TxnId, Version, Watch, When, Whole,
+    WriteBatch,
 };
 use proptest as _;
 use tempfile as _;
@@ -168,7 +169,7 @@ impl Instance {
     /// How long `t`'s writes live (`Lasts`).
     fn lifetime(&self, t: &str) -> Lifetime {
         self.lasts.get(t).map_or(Lifetime::Lasting, |&until| {
-            Lifetime::Until(Deadline::new(until * MOMENT))
+            Lifetime::Until(Deadline::from_millis(until * MOMENT))
         })
     }
 
@@ -238,11 +239,11 @@ const FOREVER: i64 = 1000;
 const MOMENT: u64 = 1_000;
 
 /// The start of the clock.
-const START: Deadline = Deadline::new(0);
+const START: Deadline = Deadline::ZERO;
 
 /// When every coordinator means to decide: the model has no clock, and no
 /// shard is fenced.
-const DEADLINE: Deadline = Deadline::new(1_000);
+const DEADLINE: Deadline = Deadline::from_millis(1_000);
 
 /// The outline a lying coordinator gives that names no part at all: one
 /// that names some other part.
@@ -312,7 +313,8 @@ impl Phase {
 enum Answer {
     /// It sent it (`prepareWith`).
     Heard,
-    /// A copy of one sent before arrived again (`redeliver`).
+    /// A copy of one sent before arrived again (`redeliver`), or a whole
+    /// transaction whose answer is lost (`loseWhole`).
     Lost,
 }
 
@@ -334,6 +336,13 @@ enum Action {
         answer: Answer,
     },
     DecidePrimary {
+        t: String,
+    },
+    Whole {
+        t: String,
+        answer: Answer,
+    },
+    SettleLost {
         t: String,
     },
     Tell {
@@ -401,6 +410,15 @@ impl Action {
                 },
             },
             "decidePrimary" => Self::DecidePrimary { t: t() },
+            "commitWhole" => Self::Whole {
+                t: t(),
+                answer: Answer::Heard,
+            },
+            "loseWhole" => Self::Whole {
+                t: t(),
+                answer: Answer::Lost,
+            },
+            "settleLost" => Self::SettleLost { t: t() },
             "tell" => Self::Tell { t: t(), s: s() },
             "tellLying" => Self::TellLying {
                 t: t(),
@@ -577,7 +595,10 @@ struct Shard {
 impl Shard {
     fn apply(&mut self, command: Command) -> Outcome {
         self.applied += 1;
-        let (version, now) = (Version::new(self.applied), Deadline::new(self.now * MOMENT));
+        let (version, now) = (
+            Version::new(self.applied),
+            Deadline::from_millis(self.now * MOMENT),
+        );
         self.state.apply_at(version, now, command).sure()
     }
 
@@ -600,7 +621,9 @@ fn lifetime_until(until: i64) -> Lifetime {
     if until == FOREVER {
         Lifetime::Lasting
     } else {
-        Lifetime::Until(Deadline::new(u64::try_from(until).unwrap() * MOMENT))
+        Lifetime::Until(Deadline::from_millis(
+            u64::try_from(until).unwrap() * MOMENT,
+        ))
     }
 }
 
@@ -765,6 +788,12 @@ impl Replay {
                 let outcome = self.decide(&t, p, proposed);
                 let _: Option<Phase> = self.phase.insert(t, Phase::of(&outcome));
             }
+            Action::Whole { t, answer } => self.whole(t, answer),
+            Action::SettleLost { t } => {
+                let p = self.instance.primary[t.as_str()];
+                let outcome = self.decide(&t, p, Decision::Abort);
+                let _: Option<Phase> = self.phase.insert(t, Phase::of(&outcome));
+            }
             Action::Tell { t, s } => self.tell(&t, &s),
             Action::TellLying { t, s, d } => {
                 let p = self.instance.primary[t.as_str()];
@@ -879,6 +908,20 @@ impl Replay {
             (Answer::Heard, _) => {
                 let _: Option<Phase> = self.phase.insert(t, Phase::Refusing);
             }
+        }
+    }
+
+    /// `commitWhole` and `loseWhole`: `t`, all of it on its primary, commits
+    /// there as one command.
+    fn whole(&mut self, t: String, answer: Answer) {
+        let p = self.instance.primary[t.as_str()];
+        let part = self.part(&t, p);
+        let (id, primary) = (self.instance.id(&t), self.instance.primary(&t));
+        let whole = Whole::new(id, primary, DEADLINE, part).unwrap().unwrap();
+        let outcome = self.shard(p).apply(Command::Whole(whole));
+        // Of one the shard holds prepared it says nothing certain.
+        if answer == Answer::Heard && !matches!(outcome, Outcome::Prepared(_)) {
+            let _: Option<Phase> = self.phase.insert(t, Phase::of(&outcome));
         }
     }
 

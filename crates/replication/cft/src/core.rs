@@ -10,6 +10,7 @@ mod trace;
 mod witness;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
 
@@ -177,7 +178,7 @@ impl Proposed {
 #[non_exhaustive]
 pub enum Request {
     /// A command, which is done once it commits.
-    Command(Vec<u8>),
+    Command(Arc<[u8]>),
     /// A write on the fast path, done once a superquorum witnessed it.
     Fast(Fast),
 }
@@ -644,11 +645,12 @@ impl Core {
     }
 
     /// Whether it stepped down, or never led, and is none of the members
-    /// its log names: no leader sends it anything, so it learns of no more
-    /// commits.
+    /// its log names, or none once the change under way is over: a leader
+    /// that is past the change sends it nothing, not even that the change
+    /// committed, so it may learn of no more commits.
     #[must_use]
     pub fn left_out(&self) -> bool {
-        !matches!(self.role, Role::Leader { .. }) && !self.members.includes(self.me())
+        !matches!(self.role, Role::Leader { .. }) && !self.members.left().includes(self.me())
     }
 
     /// The members its log's last change names.
@@ -772,9 +774,10 @@ impl Core {
     /// [`NotLeader`] if it does not lead its term.
     pub fn propose<I>(&mut self, commands: I) -> Result<(Proposed, Step), NotLeader>
     where
-        I: IntoIterator<Item = Vec<u8>>,
+        I: IntoIterator<Item: Into<Arc<[u8]>>>,
     {
-        self.submit(commands.into_iter().map(Request::Command))
+        let commands = commands.into_iter().map(Into::into);
+        self.submit(commands.map(Request::Command))
     }
 
     /// As the leader, appends `requests` to the log, in order and in one

@@ -1,0 +1,229 @@
+//! How an index comes to be and goes, while everyone reads and writes on
+//! (`specs/indexes`).
+//!
+//! Each step may be taken again: who makes or drops an index that someone
+//! left half made or half dropped goes on with it.
+
+use std::sync::Arc;
+
+use oleaph_gql::{
+    By, Carriers, Catalog, IndexChange, IndexId, Labeled, Name, Named, Otherwise, Phase, Refused,
+    Sharing, Unfit, Unindexed, Unsorted, Wanted,
+};
+
+use crate::catalogs::Error;
+use crate::site::Site;
+use crate::unanswered::{Broken, Unanswered};
+
+/// The indexes of a namespace, as they are made and dropped.
+#[derive(Debug)]
+pub(crate) struct Indexing<L> {
+    site: L,
+}
+
+/// What an index is to be of: what carries a label, by some properties.
+type Of<'n> = (&'n Labeled, &'n [Wanted]);
+
+impl<L: Site> Indexing<L> {
+    /// Those of `site`.
+    pub(crate) const fn new(site: L) -> Self {
+        Self { site }
+    }
+
+    /// Where they are.
+    pub(crate) const fn site(&mut self) -> &mut L {
+        &mut self.site
+    }
+
+    /// Where they were changed.
+    pub(crate) fn into_site(self) -> L {
+        self.site
+    }
+
+    /// Makes `change`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::make`] and [`Self::drop`], unless it is to hold already.
+    pub(crate) async fn change(&mut self, change: &IndexChange) -> Result<(), Unanswered> {
+        let (done, otherwise) = match change {
+            IndexChange::Make {
+                name,
+                of,
+                by,
+                sharing,
+                otherwise,
+            } => (self.make(name, (of, by), *sharing).await, otherwise),
+            IndexChange::Drop {
+                name,
+                sharing,
+                otherwise,
+            } => (self.drop(name, *sharing).await, otherwise),
+        };
+        match (done, otherwise) {
+            (
+                Err(Unanswered::Catalog(Error::Unindexed(
+                    Unindexed::Named(_) | Unindexed::Alike(_) | Unindexed::Unknown(_),
+                ))),
+                Otherwise::Holds,
+            ) => Ok(()),
+            (done, _) => done,
+        }
+    }
+
+    /// Makes an index `name` of what `of` says by `wanted`. It holds all of
+    /// that once this is done.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`]. There is no such index when something has a value that
+    /// it cannot have, a [`Fault`](oleaph_gql::Fault).
+    async fn make(
+        &mut self,
+        name: &Name,
+        (of, wanted): Of<'_>,
+        sharing: Sharing,
+    ) -> Result<(), Unanswered> {
+        let properties = wanted
+            .iter()
+            .map(|one| Named::Property(one.property.clone()));
+        let names: Vec<_> = std::iter::once(of.named()).chain(properties).collect();
+        let learnt = self
+            .site
+            .change(|held: &Catalog| held.learn(&names))
+            .await?;
+        let by: Option<Vec<_>> = wanted.iter().map(|one| one.sorted(&learnt)).collect();
+        let (Some(carriers), Some(by)) = (of.carriers(&learnt), by) else {
+            return Err(Unindexed::Unknown(name.clone()).into());
+        };
+        let refuse = |error: Unsorted| Unfit::Refused(Refused::Unsupported(error.to_string()));
+        let by = By::new(by).map_err(refuse)?;
+        self.begin(name, (carriers, &by), sharing).await
+    }
+
+    /// Has only one of what carries a label have the same under some
+    /// properties, `by` both, which an index `name` sees to.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::make`].
+    pub(crate) async fn keep(
+        &mut self,
+        name: &Name,
+        by: (Carriers, &By),
+    ) -> Result<(), Unanswered> {
+        let catalog = self.site.read().await?;
+        if catalog.is_unique(by.0, by.1) {
+            return Ok(());
+        }
+        self.begin(name, by, Sharing::One).await
+    }
+
+    /// As [`Self::make`], of `carriers`.
+    async fn begin(
+        &mut self,
+        name: &Name,
+        (carriers, by): (Carriers, &By),
+        sharing: Sharing,
+    ) -> Result<(), Unanswered> {
+        let begin = |catalog: &Catalog| {
+            let (begun, _) = catalog.index(name, (carriers, by.clone()), sharing)?;
+            Ok::<_, Unindexed>(begun)
+        };
+        let catalog = self.site.change(begin).await?;
+        let id = called(&catalog, name, Some(sharing))?;
+        if catalog.building(id)?.is_none() {
+            // It was there without a name.
+            return Ok(());
+        }
+        match self.build(id, carriers, &catalog).await {
+            Err(Unanswered::Broken(Broken::Fault(fault))) => {
+                self.site.end(id).await?;
+                Err(Broken::Fault(fault).into())
+            }
+            built => built,
+        }
+    }
+
+    /// Drops the index `name` and its entries, unless rows are to be found by it
+    /// that name others: then it goes by no name any more.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`]: with [`Unindexed::Unknown`] when there is none, and
+    /// with [`Undeclared::Kept`](oleaph_gql::Undeclared::Kept) when a table
+    /// needs it.
+    async fn drop(&mut self, name: &Name, sharing: Option<Sharing>) -> Result<(), Unanswered> {
+        let catalog = self.site.read().await?;
+        let id = called(&catalog, name, sharing)?;
+        catalog.is_free(id)?;
+        let release = |latest: &Catalog| match latest.release(id) {
+            Err(Unindexed::Missing(_)) => Ok(latest.clone()),
+            released => released,
+        };
+        let released = self.site.change(release).await?;
+        if released.building(id).is_ok() {
+            // It stays for a reference.
+            return Ok(());
+        }
+        self.site.end(id).await?;
+        self.serve().await
+    }
+
+    /// Has an index find the rows that name others by each reference, where none
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::make`].
+    pub(crate) async fn serve(&mut self) -> Result<(), Unanswered> {
+        loop {
+            let latest = self.site.read().await?;
+            let unserved = latest.unserved().into_iter().next();
+            let Some((rows, reference)) = unserved.map(|(rows, one)| (rows, one.clone())) else {
+                return Ok(());
+            };
+            let serve = |held: &Catalog| Ok::<_, Unindexed>(held.serve(rows, &reference)?.0);
+            let catalog = self.site.change(serve).await?;
+            let (_, id) = catalog.serve(rows, &reference)?;
+            match self.build(id, rows.carriers(), &catalog).await {
+                Err(Unanswered::Broken(Broken::Fault(fault))) => {
+                    self.site.end(id).await?;
+                    return Err(Broken::Fault(fault).into());
+                }
+                // The reference went meanwhile, and the index with it.
+                Err(Unanswered::Catalog(Error::Unindexed(
+                    Unindexed::Untimely(_) | Unindexed::Missing(_),
+                ))) => {}
+                built => built?,
+            }
+        }
+    }
+
+    /// Adds each of `carriers` to index `id`, which `catalog` is the first to
+    /// know, and has queries read it.
+    async fn build(
+        &mut self,
+        id: IndexId,
+        carriers: Carriers,
+        catalog: &Arc<Catalog>,
+    ) -> Result<(), Unanswered> {
+        self.site.mark(catalog).await?;
+        // Whoever changes something from here on keeps its entry.
+        self.site.fill((id, carriers), catalog).await?;
+        let ready = |held: &Catalog| held.advance(id, Phase::Ready);
+        let ready = self.site.change(ready).await?;
+        self.site.mark(&ready).await?;
+        // One that nobody asked for goes where this one does as well.
+        for one in ready.spared(carriers) {
+            self.site.end(one).await?;
+        }
+        Ok(())
+    }
+}
+
+/// The index of `catalog` called `name`.
+fn called(catalog: &Catalog, name: &Name, sharing: Option<Sharing>) -> Result<IndexId, Unindexed> {
+    let id = catalog.index_called(name, sharing);
+    id.ok_or_else(|| Unindexed::Unknown(name.clone()))
+}

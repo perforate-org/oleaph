@@ -1,4 +1,4 @@
-//! Append-only write-ahead log for OleaphDB.
+//! Append-only write-ahead log for Oleaph DB.
 //!
 //! A log is a directory of segment files. Every record gets a [`Lsn`], one
 //! higher than the record before it, and [`Wal::append_batch`] makes a whole
@@ -57,6 +57,7 @@
 //! signed segment checks against either key, so a log may change its
 //! signer as often as its protection.
 
+mod at;
 mod bytes;
 mod checksum;
 pub mod disk;
@@ -68,9 +69,10 @@ mod marks;
 mod seal;
 mod segment;
 
+pub use at::At;
 pub use disk::sync_dir;
 pub use error::{Corruption, Error, InvalidFrame, Result};
-pub use frame::MAX_PAYLOAD_LEN;
+pub use frame::{MAX_PAYLOAD_LEN, Payload};
 pub use log::{Options, RecoveryReport, Start, TailDamage, Tidy, TruncatedTail, Wal};
 pub use lsn::{Lsn, LsnFiles, LsnRange};
 pub use seal::{

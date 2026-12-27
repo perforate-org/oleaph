@@ -13,7 +13,7 @@
 //! rehearse  = u64(at) u64(now) bytes(command) scout
 //! rehearsed = 0 bytes(key) | 1 span
 //!           | 2 digest outcome scout u32(count) bytes(key)*
-//!           | 3 graph read
+//!           | 3 u32(count) (graph read)*    at least one
 //! ```
 
 use std::collections::BTreeSet;
@@ -22,16 +22,17 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
-use oleaph_graph::{Finding, GraphRead, Vgp, found};
+use oleaph_graph::{Finding, GraphRead, Roster, Vgp, found};
 use oleaph_shard::Look;
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, Command, Deadline, Digest, Graphing as _, Holding, Interpreted, KvOp, KvStateOn,
-    Lifetime, Medium, Missing, Outcome, Scout, Scouting, Span, Spans, Version, View, run_apart,
+    Leaving, Lifetime, Limit, Medium, Missing, Outcome, Scout, Scouting, Spans, Stamp, Version,
+    View, Window, run_apart,
 };
 
-use super::held;
-use crate::remote::{REHEARSE, REHEARSED, Reply, bounds, put_count};
+use super::held_apart;
+use crate::remote::{REHEARSE, REHEARSED, Reply, put_count};
 
 /// The most bytes of keys and values a call across shards reads on the
 /// shard that runs it ahead: with what it reads elsewhere, all goes to
@@ -41,10 +42,11 @@ const MOST_READ: usize = 2 << 20;
 /// The most bytes that what it finds in the graph there takes, beside.
 const MOST_DRAWN: usize = 1 << 20;
 
-const LACKS_KEY: u8 = 0;
-const LACKS_SPAN: u8 = 1;
+const LACKS_KEYS: u8 = 0;
+const LACKS_WINDOWS: u8 = 1;
 const RAN: u8 = 2;
 const LACKS_GRAPH: u8 = 3;
+const LACKS_LISTED: u8 = 4;
 
 /// A call of an app to run ahead at a version of the shard and at a moment
 /// its client names, on what the client read from other shards.
@@ -69,7 +71,7 @@ impl Rehearse {
         call: oleaph_storage::Call,
         read: Scout,
     ) -> Option<Self> {
-        let runs = call.app_name().is_some() && call.body().is_none() && call.delivery().is_none();
+        let runs = call.app_name().is_some() && call.body().is_none();
         runs.then_some(Self {
             at,
             now,
@@ -82,7 +84,7 @@ impl Rehearse {
     pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(REHEARSE);
         out.extend_from_slice(&self.at.get().to_le_bytes());
-        out.extend_from_slice(&self.now.millis().to_le_bytes());
+        out.extend_from_slice(&self.now.nanos().to_le_bytes());
         let encoded = Command::Call(self.call.clone())
             .encode()
             .map_err(io::Error::other)?;
@@ -93,7 +95,7 @@ impl Rehearse {
     /// Reads what [`Rehearse::encode`] wrote past its tag.
     pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let at = Version::new(reader.read()?);
-        let now = Deadline::new(reader.read()?);
+        let now = Deadline::from_nanos(reader.read()?);
         let Command::Call(call) = Command::decode(reader.bytes()?)? else {
             return Err(DecodeError::Invalid);
         };
@@ -101,16 +103,16 @@ impl Rehearse {
     }
 
     /// The answer of `replica`, whose clock says `clock`.
-    pub(crate) async fn answer(&self, replica: &impl Replicated, clock: Deadline) -> Reply {
+    pub(crate) async fn answer(self, replica: &impl Replicated, clock: Deadline) -> Reply {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
-        held(
+        held_apart(
             replica,
             // What the shard does not hold, the answer says it lacks.
             |_keys| true,
             |reply| reply,
-            |state| {
+            move |state| {
                 let (kv, keys) = (state.kv(), state.shard().keys());
                 Ok(match kv.view(self.at) {
                     Ok(view) => {
@@ -141,7 +143,7 @@ impl Rehearse {
     {
         let aborted = |abort| Reply::Applied(Outcome::Aborted(abort));
         let kept = match kv.resolve(&self.call) {
-            Ok(kept) => kept,
+            Ok(kept) => kept.aside(),
             Err(abort) => return Ok(aborted(abort)),
         };
         let Some(digest) = kept.digest() else {
@@ -174,9 +176,9 @@ impl Rehearse {
         // The partitions it changed, by the keys they go with.
         let drawn: BTreeSet<Vgp> = drawn.vgps().collect();
         let drawn = drawn.into_iter().filter_map(|vgp| Slot::new(vgp.get()));
+        let left = Leaving::of(&self.call, &reply, asked);
         Ok(match stopped {
             Some(abort) => aborted(abort),
-            None if !asked.is_empty() => aborted(Abort::Unanswerable),
             None => Reply::Rehearsed(Box::new(Rehearsed::Ran(Rehearsal {
                 digest,
                 reply,
@@ -187,6 +189,7 @@ impl Rehearse {
                     .map(KvOp::key)
                     .map(<[u8]>::to_vec)
                     .chain(drawn.map(|slot| slot.start().to_vec()))
+                    .chain(left.homes())
                     .collect(),
             }))),
         })
@@ -219,7 +222,9 @@ pub struct Rehearsal {
 impl Rehearsal {
     /// A call of the version of `digest` of its app, that replied `reply`,
     /// read `read` and wrote the keys `written`: for a partition of the
-    /// graph it changed, the first of the slot it goes with.
+    /// graph it changed, the first of the slot it goes with, and for what
+    /// else it leaves on a shard, the key that goes with
+    /// ([`Leaving::homes`]).
     #[must_use]
     pub const fn new(
         digest: Digest,
@@ -236,10 +241,15 @@ impl Rehearsal {
     }
 
     /// The keys it wrote, in the order it wrote them, and then those of the
-    /// partitions it changed.
+    /// partitions it changed and of what else it leaves.
     #[must_use]
     pub fn written(&self) -> &[Vec<u8>] {
         &self.written
+    }
+
+    /// All it read.
+    pub(crate) const fn read(&self) -> &Scout {
+        &self.read
     }
 
     /// The version of the app that ran, what it replied, and all it read.
@@ -254,24 +264,34 @@ impl Rehearsed {
     pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(REHEARSED);
         match self {
-            Self::Lacks(Missing::Key(key)) => {
-                out.push(LACKS_KEY);
-                put_bytes(out, key)
+            Self::Lacks(Missing::Keys(keys)) => {
+                out.push(LACKS_KEYS);
+                put_count(out, keys.len())?;
+                keys.iter().try_for_each(|key| put_bytes(out, key))
             }
-            Self::Lacks(Missing::Span(span)) => {
-                out.push(LACKS_SPAN);
-                span.encode(out)
+            Self::Lacks(Missing::Windows(windows)) => {
+                out.push(LACKS_WINDOWS);
+                put_count(out, windows.len())?;
+                windows.iter().try_for_each(|window| window.encode(out))
             }
-            Self::Lacks(Missing::Graph(read)) => {
+            Self::Lacks(Missing::Graph(reads)) => {
                 out.push(LACKS_GRAPH);
-                read.encode(out);
+                put_count(out, reads.len())?;
+                for read in reads {
+                    read.encode(out);
+                }
+                Ok(())
+            }
+            Self::Lacks(Missing::Listed(roster)) => {
+                out.push(LACKS_LISTED);
+                roster.encode(out);
                 Ok(())
             }
             Self::Ran(rehearsal) => {
                 out.push(RAN);
                 rehearsal.digest.encode(out);
                 let called = Outcome::Called {
-                    at: Version::ZERO,
+                    at: Stamp::new(Version::ZERO, Deadline::ZERO),
                     reply: rehearsal.reply.clone(),
                 };
                 called.encode(out)?;
@@ -288,9 +308,37 @@ impl Rehearsed {
     /// Reads what [`Rehearsed::encode`] wrote past its tag.
     pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
-            LACKS_KEY => Self::Lacks(Missing::Key(reader.bytes()?.to_vec())),
-            LACKS_SPAN => Self::Lacks(Missing::Span(Span::decode(reader)?)),
-            LACKS_GRAPH => Self::Lacks(Missing::Graph(GraphRead::decode(reader)?)),
+            LACKS_KEYS => {
+                let mut keys = Vec::new();
+                for _ in 0..reader.read::<u32>()? {
+                    keys.push(reader.bytes()?.to_vec());
+                }
+                if keys.is_empty() {
+                    return Err(DecodeError::Invalid);
+                }
+                Self::Lacks(Missing::Keys(keys))
+            }
+            LACKS_WINDOWS => {
+                let mut windows = Vec::new();
+                for _ in 0..reader.read::<u32>()? {
+                    windows.push(Window::decode(reader)?);
+                }
+                if windows.is_empty() {
+                    return Err(DecodeError::Invalid);
+                }
+                Self::Lacks(Missing::Windows(windows))
+            }
+            LACKS_GRAPH => {
+                let mut reads = Vec::new();
+                for _ in 0..reader.read::<u32>()? {
+                    reads.push(GraphRead::decode(reader)?);
+                }
+                if reads.is_empty() {
+                    return Err(DecodeError::Invalid);
+                }
+                Self::Lacks(Missing::Graph(reads))
+            }
+            LACKS_LISTED => Self::Lacks(Missing::Listed(Roster::decode(reader)?)),
             RAN => {
                 let digest = Digest::decode(reader)?;
                 let Outcome::Called { reply, .. } = Outcome::decode(reader)? else {
@@ -363,33 +411,47 @@ impl<'state, M: Medium> Home<'state, M> {
         }
     }
 
-    /// Reads `missing` of the shard, if it holds it, or the part of it from
-    /// its first key on that it holds.
+    /// Reads what the shard holds of `missing`, if it holds any.
     fn fill(&mut self, missing: Missing) -> Result<(), Stopped<M::Error>> {
         match missing {
-            Missing::Key(key) if self.keys.contains(&key) => {
-                let value = self.view.get(&key).map_err(Stopped::Medium)?;
-                let value = value.map(std::borrow::Cow::into_owned);
-                self.spend((&key, value.as_deref().unwrap_or_default()))?;
-                self.read.read(key, value);
-                Ok(())
-            }
-            Missing::Span(asked) => {
-                let Some((own, _rest)) = self.keys.head(&asked) else {
-                    return Err(Stopped::Lacks(Missing::Span(asked)));
-                };
-                let (start, end) = bounds(&own);
-                let mut entries = Vec::new();
-                for entry in self.view.range(start, end) {
-                    let (key, value) = entry.map_err(Stopped::Medium)?;
-                    self.spend((&key, &value))?;
-                    entries.push((key.into_owned(), value.into_owned()));
+            Missing::Keys(keys) => {
+                let (held, others): (Vec<_>, _) =
+                    keys.into_iter().partition(|key| self.keys.contains(key));
+                for key in held {
+                    let value = self.view.get(&key).map_err(Stopped::Medium)?;
+                    let value = value.map(std::borrow::Cow::into_owned);
+                    self.spend((&key, value.as_deref().unwrap_or_default()))?;
+                    self.read.read(key, value);
                 }
-                self.read.scanned(&own, entries);
-                Ok(())
+                if others.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Stopped::Lacks(Missing::Keys(others)))
+                }
             }
-            missing @ (Missing::Key(_) | Missing::Graph(_)) => Err(Stopped::Lacks(missing)),
+            Missing::Windows(asked) => {
+                let held: Vec<_> = asked.iter().flat_map(|of| own(self.keys, of)).collect();
+                if held.is_empty() {
+                    return Err(Stopped::Lacks(Missing::Windows(asked)));
+                }
+                held.iter().try_for_each(|own| self.scan(own))
+            }
+            missing @ (Missing::Graph(_) | Missing::Listed(_)) => Err(Stopped::Lacks(missing)),
         }
+    }
+
+    /// Reads what `own` asks for, all of which the shard holds.
+    fn scan(&mut self, own: &Window) -> Result<(), Stopped<M::Error>> {
+        let mut entries = Vec::new();
+        for entry in self.view.window(own) {
+            let (key, value) = entry.map_err(Stopped::Medium)?;
+            self.spend((&key, &value))?;
+            entries.push((key.into_owned(), value.into_owned()));
+        }
+        if let Some(covered) = own.covered(&entries) {
+            self.read.scanned(&covered, entries);
+        }
+        Ok(())
     }
 
     /// Counts an entry it read.
@@ -404,16 +466,33 @@ impl<'state, M: Medium> Home<'state, M> {
         &mut self,
         mut ask: impl FnMut(&mut Scout) -> Result<T, Missing>,
     ) -> Result<T, Stopped<M::Error>> {
-        // Each time it reads a key, or all that is asked for of one of the
-        // spans the shard holds: what is missing after is not to be had here.
-        for _span in self.keys.iter() {
+        // Each time it reads more of what the shard holds, and in the end all
+        // that is asked for, or stops where nothing missing is to be had here:
+        // what is missing still, once read, is not.
+        let mut filled = None;
+        loop {
             match ask(&mut self.read) {
                 Ok(found) => return Ok(found),
-                Err(missing) => self.fill(missing)?,
+                Err(missing) if filled.as_ref() == Some(&missing) => return Err(missing.into()),
+                Err(missing) => {
+                    self.fill(missing.clone())?;
+                    filled = Some(missing);
+                }
             }
         }
-        ask(&mut self.read).map_err(Stopped::Lacks)
     }
+}
+
+/// What to read of `keys`, those a shard holds, for `window`: all of them it
+/// asks for, or, with a limit, those that come first of it, if they are held.
+fn own(keys: &Spans, window: &Window) -> Vec<Window> {
+    let of = |span| Window::new(span, window.order(), window.limit());
+    if window.limit() == Limit::NONE {
+        let asked = Spans::from(window.span());
+        return asked.within(keys).iter().map(of).collect();
+    }
+    let first = keys.leading(window.span(), window.order());
+    first.map(of).into_iter().collect()
 }
 
 impl<M: Medium> Scouting for Home<'_, M> {
@@ -433,6 +512,21 @@ impl<M: Medium> Holding for Home<'_, M> {
 
     fn held(&mut self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, Self::Error> {
         self.answered(|read| read.held(key))
+    }
+
+    fn beside(
+        &mut self,
+        keys: &[Vec<u8>],
+    ) -> Result<Vec<Option<(Vec<u8>, Lifetime)>>, Self::Error> {
+        self.answered(|read| read.beside(keys))
+    }
+
+    fn windows(
+        &mut self,
+        windows: &[Window],
+        most: usize,
+    ) -> Result<Option<Vec<Vec<(Vec<u8>, Vec<u8>)>>>, Self::Error> {
+        self.answered(|read| read.windows(windows, most))
     }
 
     fn keys_between(
@@ -469,14 +563,15 @@ mod tests {
     use oleaph_consensus::{Replicated as _, Route};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
     use oleaph_storage::{
-        Abort, Call, Command, Deadline, Delivery, Digest, End, Holding as _, Interpreted,
-        MessageId, Missing, Outcome, Scout, Span, Version, WriteBatch,
+        Abort, Call, Command, Deadline, Delivery, Digest, End, Holding as _, Interpreted, Limit,
+        MessageId, Missing, Outcome, Scout, Span, Version, Window, WriteBatch,
     };
 
     use lara_graph::NodeLabel;
+    use oleaph_codec::Order;
     use oleaph_graph::{Answer, Applied, Change, Found, GraphRead, Vgp, found};
 
-    use super::{Home, MOST_READ, Near, Rehearsal, Rehearse, Rehearsed};
+    use super::{Home, MOST_READ, Near, Rehearsal, Rehearse, Rehearsed, Stopped};
     use crate::fixture::call;
     use crate::remote::Reply;
     use crate::remote::tests::{Fake, NOW, applied, with_app};
@@ -495,7 +590,7 @@ mod tests {
     /// What the app's procedure `name` with `args` comes to, run ahead on
     /// `replica` at its newest version, where other shards hold `read`.
     fn rehearsed(replica: &Fake, (name, args): (&str, &[&str]), read: Scout) -> Reply {
-        let when = (applied(replica), Deadline::new(NOW));
+        let when = (applied(replica), Deadline::from_millis(NOW));
         asked(
             replica,
             &Rehearse::new(when, call(name, args), read).unwrap(),
@@ -503,7 +598,7 @@ mod tests {
     }
 
     fn asked(replica: &Fake, rehearse: &Rehearse) -> Reply {
-        let answer = rehearse.answer(replica, Deadline::new(NOW));
+        let answer = rehearse.clone().answer(replica, Deadline::from_millis(NOW));
         answer.now_or_never().unwrap()
     }
 
@@ -532,7 +627,7 @@ mod tests {
         let back = ("copy", ["app/shop/z", "app/shop/a"].as_slice());
         assert_eq!(
             rehearsed(&replica, back, Scout::default()),
-            lacks(Missing::Key(b"app/shop/z".to_vec())),
+            lacks(Missing::Keys(vec![b"app/shop/z".to_vec()])),
             "another shard's key"
         );
         let mut others = Scout::default();
@@ -550,7 +645,7 @@ mod tests {
         let past = Span::new("app/shop/m", End::past_prefix(b"app/shop/")).unwrap();
         assert_eq!(
             rehearsed(&replica, ("all", &[]), Scout::default()),
-            lacks(Missing::Span(past.clone())),
+            lacks(Missing::Windows(vec![past.clone().into()])),
             "what lies past the shard"
         );
         let entry = |key: &str, value: &str| (key.as_bytes().to_vec(), value.as_bytes().to_vec());
@@ -563,6 +658,101 @@ mod tests {
             rehearsed(&replica, ("all", &[]), others),
             ran("126", read, &[])
         );
+    }
+
+    #[test]
+    fn of_several_spans_those_are_lacking_that_the_shard_does_not_hold() {
+        let replica = home();
+        let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
+        let read = replica.read(|state| {
+            let view = state.kv().latest();
+            let mut home = Home::new(view, state.shard().keys(), Scout::default());
+            let spans = [
+                span("app/shop/a", "app/shop/b"),
+                span("app/shop/y", "app/shop/z"),
+            ];
+            home.windows(&spans.map(Window::from), 9)
+        });
+        let Err(Stopped::Lacks(Missing::Windows(lacks))) = read.now_or_never().unwrap().unwrap()
+        else {
+            panic!("one is another shard's")
+        };
+        assert_eq!(lacks, [span("app/shop/y", "app/shop/z").into()]);
+    }
+
+    #[test]
+    fn a_window_reads_no_more_of_the_shard_than_it_asks_for() {
+        let held = Span::new("", End::Before(b"app/shop/m".to_vec())).unwrap();
+        let shard = Shard::new(NamespaceId::DEFAULT, ShardId::new(5), held, Epoch::new(1));
+        let replica = Fake::of(shard, Route::Here);
+        let batch = ["a", "b", "c", "d"]
+            .into_iter()
+            .fold(WriteBatch::new(), |batch, key| {
+                batch.put(format!("app/shop/{key}"), "1")
+            });
+        let put = replica.apply(Command::Kv(batch));
+        assert!(matches!(put, Outcome::Committed(_)), "{put:?}");
+        let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
+        let entry = |key: &str| (format!("app/shop/{key}").into_bytes(), b"1".to_vec());
+        let read = |of: &Span, order, most| {
+            let window = Window::new(of.clone(), order, Limit::entries(most));
+            let read = replica.read(|state| {
+                let view = state.kv().latest();
+                let mut home = Home::new(view, state.shard().keys(), Scout::default());
+                let found = home.windows(&[window], 9);
+                (
+                    found.map_err(|stopped| matches!(stopped, Stopped::Lacks(_))),
+                    home.read,
+                )
+            });
+            read.now_or_never().unwrap().unwrap()
+        };
+        let (own, past) = (
+            span("app/shop/", "app/shop/m"),
+            span("app/shop/b", "app/shop/z"),
+        );
+        for (order, keys, covered) in [
+            (
+                Order::Ascending,
+                ["a", "b"],
+                span("app/shop/", "app/shop/b\0"),
+            ),
+            (
+                Order::Descending,
+                ["d", "c"],
+                span("app/shop/c", "app/shop/m"),
+            ),
+        ] {
+            let entries = keys.map(entry).to_vec();
+            let mut scout = Scout::default();
+            scout.scanned(&covered, entries.clone());
+            assert_eq!(read(&own, order, 2), (Ok(Some(vec![entries])), scout));
+        }
+        let first = read(&past, Order::Ascending, 2).0;
+        assert_eq!(first, Ok(Some(vec![vec![entry("b"), entry("c")]])));
+        let last = read(&past, Order::Descending, 2);
+        assert_eq!(
+            last,
+            (Err(true), Scout::default()),
+            "another shard's come first"
+        );
+    }
+
+    #[test]
+    fn what_is_missing_still_once_it_was_read_is_not_read_again() {
+        let replica = home();
+        let missing = Missing::Keys(vec![b"app/shop/a".to_vec()]);
+        let read = replica.read(|state| {
+            let view = state.kv().latest();
+            let mut home = Home::new(view, state.shard().keys(), Scout::default());
+            let mut asks = 0..2;
+            let found = home.answered(|_read| match asks.next() {
+                Some(_) => Err(missing.clone()),
+                None => Ok(()),
+            });
+            found.map_err(|stopped| matches!(stopped, Stopped::Lacks(_)))
+        });
+        assert_eq!(read.now_or_never().unwrap().unwrap(), Err(true));
     }
 
     #[test]
@@ -586,7 +776,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_run_ahead_asks_for_nothing_and_strays_nowhere() {
+    fn a_call_run_ahead_strays_nowhere_and_tells_where_it_leaves_what_it_asks_for() {
         let replica = home();
         let aborted = |abort| Reply::Applied(Outcome::Aborted(abort));
         let stray = ("put", ["elsewhere"].as_slice());
@@ -594,11 +784,20 @@ mod tests {
             rehearsed(&replica, stray, Scout::default()),
             aborted(Abort::Undeclared(b"elsewhere".to_vec()))
         );
-        assert_eq!(
-            rehearsed(&replica, ("say", &[]), Scout::default()),
-            aborted(Abort::Unanswerable),
-            "it published"
-        );
+        for (procedure, args, leaves) in [
+            ("say", &[][..], &["app/shop/"][..]),
+            ("later", &["z", "b"], &["app/shop/z", "app/shop/b"]),
+        ] {
+            let ran = rehearsed(&replica, (procedure, args), Scout::default());
+            let Reply::Rehearsed(ran) = ran else {
+                panic!("{ran:?}");
+            };
+            let Rehearsed::Ran(ran) = *ran else {
+                panic!("{ran:?}");
+            };
+            let leaves: Vec<_> = leaves.iter().map(|key| key.as_bytes().to_vec()).collect();
+            assert_eq!(ran.written(), leaves, "{procedure}");
+        }
         let bare = Fake::of(replica_shard(), Route::Here);
         assert_eq!(
             rehearsed(&bare, stray, Scout::default()),
@@ -674,7 +873,7 @@ mod tests {
         let at = applied(&replica);
         let at_moment = |now| {
             let get = call("get", &["app/shop/a"]);
-            let when = (at, Deadline::new(now));
+            let when = (at, Deadline::from_millis(now));
             asked(
                 &replica,
                 &Rehearse::new(when, get, Scout::default()).unwrap(),
@@ -687,7 +886,7 @@ mod tests {
             ran(&format!("1@{}", NOW + 9), read, &[])
         );
         assert!(matches!(at_moment(0), Reply::Failed(why) if why.contains("clock")));
-        let ahead = (Version::new(at.get() + 1), Deadline::new(NOW));
+        let ahead = (Version::new(at.get() + 1), Deadline::from_millis(NOW));
         let early = Rehearse::new(ahead, call("all", &[]), Scout::default()).unwrap();
         assert!(matches!(
             asked(&replica, &early),
@@ -696,15 +895,15 @@ mod tests {
     }
 
     #[test]
-    fn only_an_app_s_call_that_no_shard_delivered_runs_ahead() {
+    fn only_an_app_s_call_runs_ahead() {
         let runs = |call: Call| {
-            let when = (Version::new(1), Deadline::new(1));
+            let when = (Version::new(1), Deadline::from_millis(1));
             Rehearse::new(when, call, Scout::default()).is_some()
         };
         assert!(runs(call("put", &["a"])));
         assert!(!runs(call("put", &["a"]).with_body(b"x".to_vec())));
-        let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(9));
-        assert!(!runs(call("put", &["a"]).delivering(delivery)));
+        let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::from_millis(9));
+        assert!(runs(call("put", &["a"]).delivering(delivery)));
         let digest = Digest::component(b"x");
         assert!(!runs(Call::procedure(
             digest,

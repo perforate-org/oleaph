@@ -70,7 +70,7 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
             .expect("the shard");
         let landed = Call::Scan {
             at: carried.at(),
-            span: span.clone(),
+            window: span.clone().into(),
         };
         let expected = WRITTEN
             .iter()
@@ -86,7 +86,7 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
             .expect("the shard it came from");
         let left = |at| Call::Scan {
             at,
-            span: Span::FULL,
+            window: Span::FULL.into(),
         };
         assert_eq!(
             client
@@ -335,7 +335,8 @@ async fn scan(
     (at, span): (Version, Span),
 ) -> Option<Reply> {
     let shard = client.locate(namespace, span.start())?;
-    client.call(shard, Call::Scan { at, span }).await
+    let window = span.into();
+    client.call(shard, Call::Scan { at, window }).await
 }
 
 /// `client` asks `committee` to split its shard ahead of an import, only
@@ -366,25 +367,26 @@ async fn split_ahead(
 /// Waits until every member of `committee` would endorse a split of its
 /// shard at `at`, for 30 seconds at most.
 async fn endorsed(committee: &Committee, at: &[u8]) {
-    let asked = || {
-        let divisions = committee.divisions();
-        divisions.len() == committee.members().len()
-            && divisions.iter().all(|division| {
-                division
-                    .as_ref()
-                    .is_some_and(|division| division.at() == at)
-            })
+    let asked = async || {
+        committee.divisions().await.is_ok_and(|divisions| {
+            divisions.len() == committee.members().len()
+                && divisions.iter().all(|division| {
+                    division
+                        .as_ref()
+                        .is_some_and(|division| division.at() == at)
+                })
+        })
     };
     for _ in 0..30 {
-        if asked() {
+        if asked().await {
             break;
         }
         SimRuntime::sleep(std::time::Duration::from_secs(1)).await;
     }
     assert!(
-        asked(),
+        asked().await,
         "every member endorses it: {:?}",
-        committee.divisions()
+        committee.divisions().await
     );
 }
 

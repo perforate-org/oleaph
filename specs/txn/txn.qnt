@@ -82,6 +82,9 @@ module txn {
   const Lasts: str -> int
   /// The shards whose committees decide a part only on grounds.
   const Bft: Set[str]
+  /// Those of them that believe no other's proofs: their terms name no
+  /// peer.
+  const Deaf: Set[str]
   /// The transactions whose coordinator cannot be trusted.
   const Untrusted: Set[str]
 
@@ -332,11 +335,12 @@ module txn {
   /// let its namespace mix with the primary's (`Terms::taking`).
   def grounded(t: str, s: str, d: Decision): bool = {
     val held = shards.get(s)
+    val believed = if (Deaf.contains(s)) Set() else proved
     val o = held.outline.get(t)
     val p = Primary.get(t)
     if (not(Bft.contains(s)) or not(Bft.contains(p)) or not(held.locks.contains(t))) true
-    else if (s == p) d == Abort or o.forall(q => q == s or proved.exists(h => h.shard == q and h.txn == t and h.locked and h.outline == o))
-    else proved.exists(h => h.shard == p and h.txn == t and decides(h, o) == d)
+    else if (s == p) d == Abort or o.forall(q => q == s or believed.exists(h => h.shard == q and h.txn == t and h.locked and h.outline == o))
+    else believed.exists(h => h.shard == p and h.txn == t and decides(h, o) == d)
   }
 
   // ------------------------------------------------------------------
@@ -379,15 +383,25 @@ module txn {
     }
   }
 
+  /// Whether `s` can come to know how `t` ends: it decides `t`, or takes
+  /// the coordinator's word, or believes the primary's proofs.
+  pure def hears(s: str, t: str): bool = {
+    val p = Primary.get(t)
+    s == p or not(Bft.contains(s)) or not(Bft.contains(p)) or not(Deaf.contains(s))
+  }
+
   /// `KvState::prepare` of `t`'s part on shard `s` with outline `o`, as
   /// the shard is now: what it holds after, and whether it refused. A
   /// shard that decided `t` already, whose part `o` does not name
   /// (`Abort::Unlisted`), or that finds a conflict, locks nothing; one
-  /// that holds `t`'s lock already keeps it, and says it prepared.
+  /// that holds `t`'s lock already keeps it, and says it prepared. One that
+  /// could never be shown how `t` ends locks nothing either
+  /// (`grounds::hears`).
   def prepareOn(s: str, t: str, o: Set[str]): { shard: ShardState, refused: bool } = {
     val held = shards.get(s)
     if (held.decided.get(t) != Undecided) { shard: held, refused: true }
     else if (held.locks.contains(t)) { shard: held, refused: false }
+    else if (not(hears(s, t))) { shard: held, refused: true }
     else if (not(o.contains(s)) or conflict(s, t) or expiringOn(s, t)) { shard: held, refused: true }
     else {
       shard: { ...held, version: held.version + 1, locks: held.locks.union(Set(t)), outline: held.outline.set(t, o), at: held.at.set(t, held.moment) },
@@ -467,6 +481,77 @@ module txn {
     }
   }
 
+  /// `KvState::settle` of `t`, which lies on the shard `s` whole: what it
+  /// holds after (`Command::Whole`). One decided already, or prepared, stays
+  /// so. Otherwise the shard decides it: it commits unless the shard finds a
+  /// conflict, and is as one prepared with an outline of its own.
+  def settleOn(s: str, t: str): Decided = {
+    val held = shards.get(s)
+    if (held.locks.contains(t)) { shard: held, store: kv, result: Undecided }
+    else if (held.decided.get(t) != Undecided) { shard: held, store: kv, result: held.decided.get(t) }
+    else {
+      val known = { ...held, outline: held.outline.set(t, Set(s)) }
+      if (conflict(s, t)) decideIn(known, kv, s, t, Abort, held.moment)
+      else decideIn({ ...known, locks: held.locks.union(Set(t)) }, kv, s, t, Commit, held.moment)
+    }
+  }
+
+  /// `t`, all of it on its primary, is sent there as one command, which
+  /// changes the shard, and `phase` is how it leaves its client.
+  action whole(t: str, phase: (Decision) => Phase): bool = {
+    val p = Primary.get(t)
+    val decided = settleOn(p, t)
+    val fresh = shards.get(p).decided.get(t) == Undecided
+    val after = shards.set(p, decided.shard)
+    all {
+      Across.contains(t),
+      shardsOf(t) == Set(p),
+      coords.get(t).readAt.get(p) != NotBegun,
+      readAll(t),
+      shards' = after,
+      proved' = proving(after, Set(p), t),
+      sent' = sent,
+      kv' = decided.store,
+      coords' = coords.setBy(t, c => { ...c, phase: phase(decided.result) }),
+      ghost' = if (fresh and decided.result == Commit) commitPoint(t, Set(p)) else ghost,
+    }
+  }
+
+  /// `Command::Whole`, which its client hears of
+  /// (`Coordinator::carry_out_whole`): it sends one, in place of the two
+  /// phases. Of one the shard holds prepared it hears nothing certain.
+  action commitWhole(t: str): bool = all {
+    coords.get(t).phase == Running,
+    whole(t, d => match d {
+      | Commit => Committed
+      | Abort => Aborted
+      | Undecided => Running
+    }),
+  }
+
+  /// The same, whose answer is lost, or a copy of it that comes at any later
+  /// time.
+  action loseWhole(t: str): bool = whole(t, _ => coords.get(t).phase)
+
+  /// The client, not told how `t` came out on its only shard, has it
+  /// aborted there, and learns how it did.
+  action settleLost(t: str): bool = {
+    val p = Primary.get(t)
+    val decided = decideOn(p, t, Abort)
+    val after = shards.set(p, decided.shard)
+    all {
+      Across.contains(t),
+      shardsOf(t) == Set(p),
+      coords.get(t).phase == Running,
+      shards' = after,
+      proved' = proving(after, Set(p), t),
+      sent' = sent,
+      kv' = decided.store,
+      coords' = coords.setBy(t, c => { ...c, phase: if (decided.result == Commit) Committed else Aborted }),
+      ghost' = ghost,
+    }
+  }
+
   /// Someone, the coordinator or a resolver, tells `s` how the primary
   /// decided its part of `t`.
   action tell(t: str, s: str): bool = {
@@ -508,7 +593,7 @@ module txn {
     }
   }
 
-  /// `Lock::resolve`: whoever runs into `t`'s lock on `s` asks the primary,
+  /// `resolve`: whoever runs into `t`'s lock on `s` asks the primary,
   /// which aborts `t` when it has not decided it, and decides `s` the
   /// way the primary did. The lock may be on the primary itself.
   action resolve(t: str, s: str): bool = {
@@ -658,6 +743,9 @@ module txn {
       nondet o = oneOf(shardsOf(t).powerset())
       redeliver(t, s, o),
       decidePrimary(t),
+      commitWhole(t),
+      loseWhole(t),
+      settleLost(t),
       tell(t, s),
       resolve(t, s),
       confirm(t),
@@ -705,7 +793,7 @@ module txn {
 
   /// Once the primary commits, every part of its outline is prepared with
   /// it or committed: none is left out, none aborts.
-  val whole: bool = Across.forall(t => {
+  val wholeOrNone: bool = Across.forall(t => {
     val p = Primary.get(t)
     val o = shards.get(p).outline.get(t)
     shards.get(p).decided.get(t) == Commit implies o.forall(q => and {
@@ -714,7 +802,16 @@ module txn {
     })
   })
 
-  val safety: bool = serializable and atomic and primaryDecides and whole
+  /// A client told that a transaction did not commit is told the truth, for
+  /// good: it may run it again.
+  val final: bool = Across.forall(t =>
+    coords.get(t).phase == Aborted implies shards.get(Primary.get(t)).decided.get(t) == Abort)
+
+  /// No shard holds a part prepared whose end it could never be shown: it
+  /// would hold the locks for good.
+  val endable: bool = Shards.forall(s => shards.get(s).locks.forall(t => hears(s, t)))
+
+  val safety: bool = serializable and atomic and primaryDecides and wholeOrNone and final and endable
 }
 
 /// Two shards: `x` on A, `y` and `z` on B.
@@ -737,6 +834,7 @@ module two {
     Scripts = Set(),
     Watched = Set(),
     Bft = Set(),
+    Deaf = Set(),
     Untrusted = Set(),
   ).*
 
@@ -923,6 +1021,7 @@ module byzantine {
     Scripts = Set(),
     Watched = Set(),
     Bft = Set("A", "B"),
+    Deaf = Set(),
     Untrusted = Set("T1"),
   ).*
 
@@ -1006,6 +1105,45 @@ module byzantine {
       .fail()
 }
 
+/// Two BFT shards, `x` on A and `z` on B, that were not introduced to each
+/// other: neither believes the other's proofs.
+///
+/// - T1 writes `x` and `z`, deciding on A.
+/// - T2 writes `z` alone, on B.
+module strangers {
+  import lifetimes.*
+  import txn(
+    ShardOf = Map("x" -> "A", "z" -> "B"),
+    Reads = Map("T1" -> Set(), "T2" -> Set()),
+    Writes = Map("T1" -> Set("x", "z"), "T2" -> Set("z")),
+    Primary = Map("T1" -> "A", "T2" -> "B"),
+    Lasts = Map("T1" -> Forever, "T2" -> Forever),
+    Across = Set("T1", "T2"),
+    Local = Set(),
+    One = Set(),
+    Scripts = Set(),
+    Watched = Set(),
+    Bft = Set("A", "B"),
+    Deaf = Set("A", "B"),
+    Untrusted = Set("T1"),
+  ).*
+
+  /// B prepares no part that A decides, and A frees its own: nothing
+  /// stands in the way of another transaction on B.
+  run nothingStaysLockedTest =
+    init
+      .then(begin("T1", "A"))
+      .then(begin("T1", "B"))
+      .then(prepare("T1", "A"))
+      .then(prepare("T1", "B"))
+      .expect(shards.get("A").locks == Set("T1") and shards.get("B").locks == Set())
+      .then(tellLying("T1", "A", Abort))
+      .then(begin("T2", "B"))
+      .then(prepare("T2", "B"))
+      .then(decidePrimary("T2"))
+      .expect(shards.get("A").locks == Set() and shards.get("B").decided.get("T2") == Commit and safety)
+}
+
 /// A CFT shard A, holding `x`, and a BFT shard B, holding `z`, whose
 /// terms let their namespaces mix.
 ///
@@ -1030,6 +1168,7 @@ module mixed {
     Scripts = Set(),
     Watched = Set(),
     Bft = Set("B"),
+    Deaf = Set(),
     Untrusted = Set("T1"),
   ).*
 
@@ -1069,6 +1208,7 @@ module one {
     Scripts = Set("S", "SW"),
     Watched = Set("SW"),
     Bft = Set(),
+    Deaf = Set(),
     Untrusted = Set(),
   ).*
 
@@ -1104,6 +1244,51 @@ module one {
       .then(read("D", "x"))
       .then(commitOne("D"))
       .expect(coords.get("D").phase == Aborted and kv.get("x") == List() and safety)
+
+  /// T2, all on A, commits in one command: a copy of it that comes later
+  /// changes nothing.
+  run aWholeTransactionCommitsOnceTest =
+    init
+      .then(begin("T2", "A"))
+      .then(read("T2", "x"))
+      .then(commitWhole("T2"))
+      .expect(coords.get("T2").phase == Committed and kv.get("x") == List({ at: 1, by: "T2", until: Forever }) and safety)
+      .then(loseWhole("T2"))
+      .expect(kv.get("x").length() == 1 and safety)
+
+  /// T2 meets T1's lock and aborts: a copy of it that comes once T1 let go
+  /// must not commit, as its client may run it again.
+  run aWholeTransactionRefusedStaysSoTest =
+    init
+      .then(begin("T1", "A"))
+      .then(begin("T1", "B"))
+      .then(begin("T2", "A"))
+      .then(read("T2", "x"))
+      .then(prepare("T1", "A"))
+      .then(commitWhole("T2"))
+      .expect(coords.get("T2").phase == Aborted and safety)
+      .then(resolve("T1", "A"))
+      .then(loseWhole("T2"))
+      .expect(kv.get("x") == List() and safety)
+
+  /// T2's client does not hear how it came out, and settles it: that it
+  /// committed, it did.
+  run aLostAnswerIsSettledTest =
+    init
+      .then(begin("T2", "A"))
+      .then(read("T2", "x"))
+      .then(loseWhole("T2"))
+      .then(settleLost("T2"))
+      .expect(coords.get("T2").phase == Committed and safety)
+
+  /// The other way round: settled before the command comes, T2 aborts.
+  run aCommandAfterItsAbortWritesNothingTest =
+    init
+      .then(begin("T2", "A"))
+      .then(read("T2", "x"))
+      .then(settleLost("T2"))
+      .then(loseWhole("T2"))
+      .expect(coords.get("T2").phase == Aborted and kv.get("x") == List() and safety)
 
   /// T1 holds `z` locked on B: W's blind write waits for it too, and
   /// once T1 is decided it goes through after T1's write.
@@ -1187,6 +1372,7 @@ module expiry {
     Scripts = Set("S"),
     Watched = Set(),
     Bft = Set(),
+    Deaf = Set(),
     Untrusted = Set(),
   ).*
 

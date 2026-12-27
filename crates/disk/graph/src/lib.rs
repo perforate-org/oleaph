@@ -1,4 +1,4 @@
-//! OleaphDB's native graph: the vertices and edges a shard holds, beside
+//! Oleaph DB's native graph: the vertices and edges a shard holds, beside
 //! its keys.
 //!
 //! A namespace's graph is cut into virtual graph partitions ([`Vgp`]),
@@ -31,37 +31,52 @@
 //! # Ok::<(), oleaph_graph::Error>(())
 //! ```
 
+#![cfg_attr(
+    not(feature = "replica"),
+    expect(
+        dead_code,
+        reason = "only the stored graph of a replica uses some of it"
+    )
+)]
+
 mod ask;
 mod change;
+pub mod found;
 mod id;
 mod intent;
 mod partitions;
 mod read;
 mod refusal;
 mod removal;
+#[cfg(feature = "replica")]
 mod roots;
 mod value;
 
-pub use ask::{Ask, Degree, EdgesBetween, EdgesDirected, Incident, NodeLabels, PropertyOf};
+pub use ask::{
+    AnyRead, Ask, Degree, EdgesBetween, EdgesDirected, Incident, NodeLabels, PropertiesOf,
+    PropertyOf,
+};
+pub use change::intents::EdgeIntents;
 pub use change::place::Place;
+pub use change::seen::Sightings;
 pub use change::{Change, TooManyLabels};
-pub use id::{Ends, GlobalVertexId, Vgp};
-pub use intent::{EdgeIntent, EdgeIntents};
+pub use found::{Finding, Found, TooMany};
+pub use id::{Ends, FIRST_NAMED, GlobalVertexId, Step, Vgp, is_named};
+pub use intent::EdgeIntent;
 pub use partitions::answer::Answer;
-pub use partitions::apart::{Apart, Unmade};
+pub use partitions::apart::Apart;
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Keeping, Mark, Taken};
 pub use partitions::draft::{Draft, Drafted, Touched};
+pub use partitions::gathered::Gathered;
 pub use partitions::memory::{PAGE, SharedMemory};
 pub use partitions::past::Past;
-pub use partitions::removal::MOST_EDGES;
-pub use partitions::roster::{self, Roster};
+#[cfg(feature = "replica")]
 pub use partitions::stored::{REGION_PAGES, Stored, StoredError};
 pub use partitions::{Applied, Effect, Error, GHOST, Labeled, Partitions, Removed};
-pub use read::found::{self, Finding, Found, TooMany};
-pub use read::gathered::{Gathered, Sightings};
-pub use read::{GraphRead, Neighbors};
+pub use read::{GraphRead, Neighbors, Roster};
 pub use refusal::{Failure, Refusal};
-pub use removal::Removal;
+pub use removal::{MOST_EDGES, Removal};
+#[cfg(feature = "replica")]
 pub use roots::{Paged, Roots, Unpaged};
 pub use value::{
     AnyProperty, AtEdge, EdgeType, EdgeValue, Keeper, PropertyType, PropertyValue, UnderProperty,

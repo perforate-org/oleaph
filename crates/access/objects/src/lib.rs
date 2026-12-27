@@ -7,9 +7,9 @@
 //! as the namespace is, crash or Byzantine, and an app's procedure can
 //! write it in the same transaction as the rest of its keys. An object's
 //! body of at most [`MOST_INLINE`] bytes lies in its entry; longer
-//! bodies, up to [`MOST_BODY`], lie apart, in chunks of 1 MiB that the
-//! replicas of the entry's shard hold beside it, which the entry names by
-//! their hash.
+//! bodies, up to [`MOST_BODY`], lie apart, in chunks of 1 MiB, which the
+//! entry names by their hash: the replicas of the entry's shard hold them
+//! beside it, or the nodes that offer room for them, a piece each.
 //!
 //! ```
 //! use oleaph_objects::{BucketName, ObjectKey};
@@ -23,32 +23,37 @@
 //! ```
 
 mod catalog;
-mod depot;
+mod chunks;
 mod entry;
-mod keys;
-mod marking;
-mod multipart;
 mod name;
 pub mod s3;
+mod store;
 mod upload;
+mod view;
 mod voucher;
-mod vouching;
 
-pub use catalog::{
-    Catalog, Failed, Filling, Found, Listed, Listing, MOST_LISTED, Put, Refused, Resume, Store,
-    When,
+pub use catalog::{Catalog, Filling, Listed, Listing, MOST_LISTED, Refused, Resume};
+pub use chunks::auditing::{Auditing, Audits, Doubts, Seed};
+pub use chunks::depot::{Depot, Leaving};
+pub use chunks::following::Following;
+pub use chunks::marking::{GRACE, Marked, Marking, Marks};
+pub use chunks::mending::{Mended, Mending};
+pub use entry::{
+    Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, MOST_METADATA, Moment, NotATag, Upload,
 };
-pub use depot::Depot;
-pub use entry::{Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, MOST_METADATA, Moment, Upload};
-pub use keys::Keys;
-pub use marking::{GRACE, Marking, Marks};
-pub use multipart::Uploads;
-pub use name::{BucketName, MOST_KEY, Misnamed, ObjectKey};
+pub use name::{BucketName, MOST_KEY, Misnamed, ObjectKey, PlaceName};
+pub use store::keys::Keys;
+#[cfg(any(test, feature = "memory"))]
+pub use store::memory::Memory;
+pub use store::{Failed, Found, Put, Store, When};
 pub use upload::{LEAST_PART, MOST_PARTS, NotAnUpload, Parts, UploadId};
+pub use view::contents::Contents;
+pub use view::copying::{Copied, Copying, Standing, standings};
+pub use view::multipart::Uploads;
+pub use view::vouching::{Vouched, Vouchers};
 pub use voucher::{
-    Access, Holder, LEAST_SECRET, NotASecret, PrefixTooLong, Secret, Voucher, VoucherId,
+    Access, Claimant, Holder, LEAST_SECRET, NotASecret, PrefixTooLong, Secret, Voucher, VoucherId,
 };
-pub use vouching::{Vouched, Vouchers};
 
 #[cfg(test)]
 mod tests;

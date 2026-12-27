@@ -7,14 +7,14 @@ use oleaph_graph::{
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{Abort, Access, Call, Command, Deadline, Outcome, Sure as _, Version};
 
-use super::{call, called, failed, interpreting};
+use super::{at_moment, call, called, failed, interpreting};
 
-const FRIEND: EdgeLabel = EdgeLabel::new(0);
+pub(super) const FRIEND: EdgeLabel = EdgeLabel::new(0);
 
 /// Applies `command` to `state` at `version`, which is its moment too.
-fn command(state: &mut ShardState, version: u64, command: Command) -> Outcome {
+pub(super) fn command(state: &mut ShardState, version: u64, command: Command) -> Outcome {
     interpreting();
-    let (at, moment) = (Version::new(version), Deadline::new(version));
+    let (at, moment) = (Version::new(version), Deadline::from_millis(version));
     let applied = state.apply_noting(at, moment, command, |_| {}).sure();
     let Applied::Data(outcome) = applied else {
         panic!("{applied:?}");
@@ -27,7 +27,7 @@ fn apply(state: &mut ShardState, version: u64, call: Call) -> Outcome {
 }
 
 /// The text a call replied with.
-fn text(outcome: &Outcome) -> String {
+pub(super) fn text(outcome: &Outcome) -> String {
     let Outcome::Called { reply, .. } = outcome else {
         panic!("{outcome:?}");
     };
@@ -87,7 +87,7 @@ fn a_procedure_takes_back_what_it_changed() {
     );
     assert_eq!(
         apply(&mut state, 3, call("level", &[], &[&a])),
-        called(3, b"refused: missing"),
+        at_moment(3, called(3, b"refused: missing")),
         "it is gone"
     );
 }
@@ -99,7 +99,7 @@ fn a_procedure_that_failed_leaves_the_graph_as_it_was() {
     let before = state.graph().clone();
     assert_eq!(
         apply(&mut state, 2, call("befriend-then-fail", &["k"], &[])),
-        failed(2, b"failed on purpose")
+        at_moment(2, failed(2, b"failed on purpose"))
     );
     assert_eq!(state.graph(), &before);
 }
@@ -158,6 +158,29 @@ fn a_node_of_too_many_edges_is_crowded() {
     };
     assert_eq!(link(&mut state, 15), "16 16");
     assert_eq!(link(&mut state, 1), "17 refused: crowded");
+}
+
+/// Reads of many nodes at once find what each finds alone, in their order,
+/// and no more edges between them than one call reads.
+#[test]
+fn many_nodes_are_read_at_once() {
+    let mut state = ShardState::default();
+    let (a, b, _) = befriend(&mut state, 1);
+    let ends = Ends::new(vertex(&a), FRIEND, vertex(&b));
+    for version in 2..9 {
+        let _linked = command(&mut state, version, Command::Graph(Change::AddEdge(ends)));
+    }
+    let mut each = |version, players: &[&str]| {
+        text(&apply(
+            &mut state,
+            version,
+            call("friends-each", &[], players),
+        ))
+    };
+    assert_eq!(each(9, &[&b, &a, &b]), "[0, 8, 0]");
+    assert_eq!(each(10, &[&a, &a]), "[8, 8]");
+    assert_eq!(each(11, &[&a, &a, &a]), "refused: crowded");
+    assert_eq!(each(12, &[]), "[]");
 }
 
 /// A call that reaches for a node another shard holds comes to nothing.

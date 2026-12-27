@@ -14,9 +14,9 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
+use crate::at::At as _;
 use crate::bytes;
 use crate::disk::{self, Appender, sync_dir};
 use crate::error::{Corruption, Error, Result};
@@ -479,6 +479,17 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_reopens_cut_to_the_length_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let segment = Segment::in_dir(dir.path(), Lsn::new(1));
+        for len in [3, 2, 1, 0] {
+            std::fs::write(segment.path(), b"abc").unwrap();
+            drop(segment.reopen(len).unwrap());
+            assert_eq!(std::fs::metadata(segment.path()).unwrap().len(), len);
+        }
+    }
+
+    #[test]
     fn a_purged_file_goes_a_step_at_a_time() {
         let (_dir, path, mut purged) = purged(2 * STEP);
         assert_eq!(purged.shrink().unwrap(), Shrunk::Some, "one step");
@@ -503,6 +514,19 @@ mod tests {
         assert_eq!(purged.shrink().unwrap(), Shrunk::Gone, "nothing to remove");
         let gone = Segment::in_dir(dir.path(), Lsn::new(4));
         assert!(gone.spare().unwrap().is_none(), "no file, no spare");
+    }
+
+    #[test]
+    fn a_segment_someone_removed_counts_as_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = Segment::in_dir(dir.path(), Lsn::new(5));
+        gone.remove().unwrap();
+        assert_eq!(gone.purge().unwrap().shrink().unwrap(), Shrunk::Gone);
+        // No system takes a name with a zero byte in it. Below a file, Windows
+        // says that nothing is there, too.
+        let unreachable = Segment::in_dir(&dir.path().join("no\0name"), Lsn::new(5));
+        assert!(unreachable.remove().is_err(), "any other failure is told");
+        assert!(unreachable.purge().is_err(), "of a purge too");
     }
 
     #[test]

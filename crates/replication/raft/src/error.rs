@@ -46,8 +46,8 @@ pub enum Error {
         /// What is wrong.
         damage: SnapshotDamage,
     },
-    /// The encoded command does not fit one Raft log record.
-    #[error("a proposal of {len} bytes does not fit one log record")]
+    /// The encoded command is longer than the log takes.
+    #[error("a proposal of {len} bytes is too long")]
     ProposalTooLarge {
         /// Size of the encoded command.
         len: usize,

@@ -11,6 +11,9 @@
 //! restart: 2 | hard (as above, without its tag) | base | count u32 | entry...
 //!            | count u32 | testimony...
 //! witness: 3 | testimony
+//! piece:   4 | bytes                          (the first of a record)
+//!          5 | bytes                          (one after it)
+//!          6 | bytes                          (its last)
 //! ```
 //!
 //! A `writes` record is one [`Write`]: the log keeps its first `keep`
@@ -29,7 +32,12 @@
 //! snapshot's base and the entries after it, and the records it holds as
 //! a witness. Nothing before it counts, so
 //! once it is synced the journal deletes what it can of the records
-//! before it.
+//! before it. What it cannot delete, for it shares a file with the
+//! restart, may begin anywhere: a journal that does not begin with its
+//! first record is read from its first `restart` on.
+//!
+//! A record longer than one of the write-ahead log goes in as `piece`s
+//! (see [`pieces`]).
 //!
 //! A journal does no syncing of its own accord: [`Journal::write`] leaves
 //! records in the file and [`Journal::sync`] makes everything written so
@@ -37,15 +45,22 @@
 //! signature per sync, whatever the number of writes it covers.
 //! [`Journal::protect`] turns signing on or off, from the next record on.
 
+mod pieces;
+
+use std::io;
 use std::path::PathBuf;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_wal::{Lsn, Options, Protection, Start, Tidy, Wal};
+use oleaph_wal::{
+    Error, Lsn, LsnRange, MAX_PAYLOAD_LEN, Options, Payload, Protection, Start, Tidy, Wal,
+};
 
 use crate::core::{Hard, Keeping, Recall, Write};
 use crate::log::{Base, Entry, Testimony};
 use crate::position::{Incarnation, Index, Term};
+
+use self::pieces::{Pieces, Read};
 
 const HARD: u8 = 0;
 const WRITES: u8 = 1;
@@ -67,7 +82,7 @@ const FORGETFUL: u8 = 1;
 pub enum JournalError {
     /// The write-ahead log failed.
     #[error(transparent)]
-    Wal(#[from] oleaph_wal::Error),
+    Wal(#[from] Error),
     /// A record does not decode.
     #[error("journal record {lsn} does not decode: {reason}")]
     Record {
@@ -87,9 +102,13 @@ pub enum JournalError {
         /// How many the log held.
         held: Index,
     },
-    /// A command is too long for a record.
-    #[error("an entry is too long to journal: {0}")]
-    TooLong(#[from] std::io::Error),
+    /// Its first records are deleted, and no restart record follows, the
+    /// only one that lets them go.
+    #[error("the journal begins at record {first} and holds no restart")]
+    Headless {
+        /// The first record it holds.
+        first: Lsn,
+    },
 }
 
 /// What a journal held when it was opened.
@@ -132,11 +151,51 @@ pub enum Record<'a> {
     Witness(&'a Testimony),
 }
 
+impl Record<'_> {
+    const fn is_restart(&self) -> bool {
+        matches!(self, Self::Restart { .. })
+    }
+}
+
+impl Payload for Record<'_> {
+    fn put(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match *self {
+            Self::Hard(hard) => {
+                out.push(HARD);
+                put_hard(out, hard);
+                Ok(())
+            }
+            Self::Write(write) => {
+                out.push(WRITES);
+                out.extend_from_slice(&write.keep().get().to_le_bytes());
+                Entry::encode_all(write.entries(), out)
+            }
+            Self::Restart {
+                hard,
+                base,
+                entries,
+                testimony,
+            } => {
+                out.push(RESTART);
+                put_hard(out, hard);
+                base.encode(out)?;
+                Entry::encode_all(entries, out)?;
+                let count = u32::try_from(testimony.len()).map_err(io::Error::other)?;
+                out.extend_from_slice(&count.to_le_bytes());
+                testimony.iter().try_for_each(|record| record.encode(out))
+            }
+            Self::Witness(record) => {
+                out.push(WITNESS);
+                record.encode(out)
+            }
+        }
+    }
+}
+
 /// A replica's term, vote and log on disk.
 #[derive(Debug)]
 pub struct Journal {
     wal: Wal,
-    records: Vec<Vec<u8>>,
     /// The last restart record written and not yet synced.
     restart: Option<Lsn>,
 }
@@ -148,16 +207,17 @@ impl Journal {
     /// # Errors
     ///
     /// [`JournalError::Wal`] when the log cannot be opened or holds damage
-    /// a crash cannot explain, and [`JournalError::Record`] or
-    /// [`JournalError::Gap`] for a record no journal writes.
+    /// a crash cannot explain, and [`JournalError::Record`],
+    /// [`JournalError::Gap`] or [`JournalError::Headless`] for records no
+    /// journal writes.
     pub fn open(
         dir: impl Into<PathBuf>,
         options: Options,
     ) -> Result<(Self, Recovered), JournalError> {
-        let mut recovered = Recovered::default();
+        let mut replay = Replay::default();
         let mut fault = None;
         let opened = Wal::open(dir, options, Start::Oldest, |lsn, payload| {
-            replay(&mut recovered, lsn, payload).map_err(|error| {
+            replay.read(lsn, payload).map_err(|error| {
                 let message = error.to_string();
                 fault = Some(error);
                 message
@@ -167,54 +227,57 @@ impl Journal {
             (_, Some(fault)) => return Err(fault),
             (opened, None) => opened?,
         };
-        let journal = Self {
-            wal,
-            records: Vec::new(),
-            restart: None,
-        };
-        Ok((journal, recovered))
+        let journal = Self { wal, restart: None };
+        Ok((journal, replay.finish()?))
     }
 
     /// Writes `records`, in order and without syncing them.
     ///
     /// # Errors
     ///
-    /// [`JournalError::Wal`] when the write fails, after which every call
-    /// fails until the journal is opened again, and
-    /// [`JournalError::TooLong`] for a command no record holds.
+    /// [`JournalError::Wal`] when a record has no encoding, or when the
+    /// write fails, after which every call fails until the journal
+    /// is opened again.
     pub fn write<'a>(
         &mut self,
         records: impl IntoIterator<Item = Record<'a>>,
     ) -> Result<(), JournalError> {
-        self.records.clear();
-        let mut restart = None;
-        for record in records {
-            self.records.push(match record {
-                Record::Hard(hard) => encode_hard(hard),
-                Record::Write(write) => encode_write(write)?,
-                Record::Restart {
-                    hard,
-                    base,
-                    entries,
-                    testimony,
-                } => {
-                    restart = Some(self.records.len());
-                    encode_restart(hard, base, entries, testimony)?
-                }
-                Record::Witness(record) => {
-                    let mut out = vec![WITNESS];
-                    record.encode(&mut out)?;
-                    out
-                }
-            });
-        }
-        let range = self.wal.write_batch(&self.records)?;
-        if let Some(at) = restart {
-            let first = range.map_or_else(|| self.wal.next_lsn(), oleaph_wal::LsnRange::first);
-            let offset = u64::try_from(at).unwrap_or(u64::MAX);
-            self.restart = Some(Lsn::new(first.get().saturating_add(offset)));
-        }
+        let records: Vec<Record<'_>> = records.into_iter().collect();
+        let written = match self.wal.write_batch(records.iter().copied()) {
+            // Nothing of the batch is written yet.
+            Err(Error::PayloadTooLarge { .. }) => return self.write_in_pieces(&records),
+            written => written?,
+        };
+        let at = records.iter().rposition(Record::is_restart);
+        self.restarted(written, at);
         Ok(())
+    }
+
+    /// Writes `records`, one of which is longer than a record of the
+    /// write-ahead log.
+    fn write_in_pieces(&mut self, records: &[Record<'_>]) -> Result<(), JournalError> {
+        let mut payloads = Vec::new();
+        let mut at = None;
+        for record in records {
+            if record.is_restart() {
+                at = Some(payloads.len());
+            }
+            let mut whole = Vec::new();
+            record.put(&mut whole).map_err(Error::Unencodable)?;
+            payloads.extend(pieces::split(whole, MAX_PAYLOAD_LEN));
+        }
+        let written = self.wal.write_batch(&payloads)?;
+        self.restarted(written, at);
+        Ok(())
+    }
+
+    /// Notes where the restart record begins that went in as the payload
+    /// `at` of the batch at `written`, if one did.
+    fn restarted(&mut self, written: Option<LsnRange>, at: Option<usize>) {
+        if let (Some(written), Some(at)) = (written, at) {
+            let offset = u64::try_from(at).unwrap_or(u64::MAX);
+            self.restart = Some(Lsn::new(written.first().get().saturating_add(offset)));
+        }
     }
 
     /// Protects the records written from now on as `protection` says;
@@ -264,12 +327,6 @@ impl Journal {
     }
 }
 
-fn encode_hard(hard: Hard) -> Vec<u8> {
-    let mut out = vec![HARD];
-    put_hard(&mut out, hard);
-    out
-}
-
 fn put_hard(out: &mut Vec<u8>, hard: Hard) {
     out.extend_from_slice(&hard.term().get().to_le_bytes());
     match hard.vote() {
@@ -290,76 +347,98 @@ fn put_hard(out: &mut Vec<u8>, hard: Hard) {
     out.extend_from_slice(&hard.incarnation().get().to_le_bytes());
 }
 
-fn encode_write(write: &Write) -> Result<Vec<u8>, JournalError> {
-    let mut out = vec![WRITES];
-    out.extend_from_slice(&write.keep().get().to_le_bytes());
-    put_entries(&mut out, write.entries())?;
-    Ok(out)
+/// A journal as it is read back, record by record.
+#[derive(Debug, Default)]
+struct Replay {
+    recovered: Recovered,
+    pieces: Pieces,
+    reach: Reach,
 }
 
-fn encode_restart(
-    hard: Hard,
-    base: &Base,
-    entries: &[Entry],
-    testimony: &[Testimony],
-) -> Result<Vec<u8>, JournalError> {
-    let mut out = vec![RESTART];
-    put_hard(&mut out, hard);
-    base.encode(&mut out)?;
-    put_entries(&mut out, entries)?;
-    let count = u32::try_from(testimony.len())
-        .map_err(|_| std::io::Error::other(format!("{} records in one record", testimony.len())))?;
-    out.extend_from_slice(&count.to_le_bytes());
-    for record in testimony {
-        record.encode(&mut out)?;
-    }
-    Ok(out)
+/// How far back the records read so far reach.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Reach {
+    /// None is read yet.
+    #[default]
+    Nowhere,
+    /// To the start of the log, or to a restart: they say all there is.
+    Whole,
+    /// To the record named, those before it deleted. They say nothing: the
+    /// restart that let those go is still to come.
+    From(Lsn),
 }
 
-fn put_entries(out: &mut Vec<u8>, entries: &[Entry]) -> Result<(), JournalError> {
-    let count = u32::try_from(entries.len())
-        .map_err(|_| std::io::Error::other(format!("{} entries in one record", entries.len())))?;
-    out.extend_from_slice(&count.to_le_bytes());
-    for entry in entries {
-        entry.encode(out)?;
-    }
-    Ok(())
-}
-
-fn replay(recovered: &mut Recovered, lsn: Lsn, payload: &[u8]) -> Result<(), JournalError> {
-    let undecodable = |reason| JournalError::Record { lsn, reason };
-    let mut reader = Reader::new(payload);
-    match reader.read::<u8>().map_err(undecodable)? {
-        HARD => recovered.hard = read_hard(&mut reader).map_err(undecodable)?,
-        WRITES => {
-            let keep = Index::new(reader.read().map_err(undecodable)?);
-            let start = recovered.base.last().index();
-            let held = start.plus(recovered.entries.len()).unwrap_or(start);
-            if keep < start || keep > held {
-                return Err(JournalError::Gap { lsn, keep, held });
-            }
-            recovered.entries.truncate(keep.since(start));
-            read_entries(&mut reader, &mut recovered.entries).map_err(undecodable)?;
+impl Replay {
+    /// Reads `payload`, the record `lsn` of the write-ahead log.
+    fn read(&mut self, lsn: Lsn, payload: &[u8]) -> Result<(), JournalError> {
+        if self.reach == Reach::Nowhere {
+            self.reach = if lsn == Lsn::ZERO.next() {
+                Reach::Whole
+            } else {
+                Reach::From(lsn)
+            };
         }
-        RESTART => {
-            recovered.hard = read_hard(&mut reader).map_err(undecodable)?;
-            recovered.base = Base::decode(&mut reader).map_err(undecodable)?;
-            recovered.entries.clear();
-            read_entries(&mut reader, &mut recovered.entries).map_err(undecodable)?;
-            recovered.testimony.clear();
-            let count: u32 = reader.read().map_err(undecodable)?;
-            for _ in 0..count {
-                recovered
-                    .testimony
-                    .push(Testimony::decode(&mut reader).map_err(undecodable)?);
+        let headless = matches!(self.reach, Reach::From(_));
+        match self.pieces.read(payload) {
+            Read::Part => Ok(()),
+            Read::Stray => Err(JournalError::Record {
+                lsn,
+                reason: DecodeError::Invalid,
+            }),
+            Read::Whole(record) if headless && record.first() != Some(&RESTART) => Ok(()),
+            Read::Whole(record) => {
+                self.reach = Reach::Whole;
+                self.recovered.take(lsn, &record)
             }
         }
-        WITNESS => recovered
-            .testimony
-            .push(Testimony::decode(&mut reader).map_err(undecodable)?),
-        other => return Err(undecodable(DecodeError::Tag(other))),
     }
-    reader.finish().map_err(undecodable)
+
+    /// What the journal holds, once all of it is read.
+    fn finish(self) -> Result<Recovered, JournalError> {
+        match self.reach {
+            Reach::From(first) => Err(JournalError::Headless { first }),
+            Reach::Nowhere | Reach::Whole => Ok(self.recovered),
+        }
+    }
+}
+
+impl Recovered {
+    /// Takes in `record`, the last piece of which is the record `lsn` of
+    /// the write-ahead log.
+    fn take(&mut self, lsn: Lsn, record: &[u8]) -> Result<(), JournalError> {
+        let undecodable = |reason| JournalError::Record { lsn, reason };
+        let mut reader = Reader::new(record);
+        match reader.read::<u8>().map_err(undecodable)? {
+            HARD => self.hard = read_hard(&mut reader).map_err(undecodable)?,
+            WRITES => {
+                let keep = Index::new(reader.read().map_err(undecodable)?);
+                let start = self.base.last().index();
+                let held = start.plus(self.entries.len()).unwrap_or(start);
+                if keep < start || keep > held {
+                    return Err(JournalError::Gap { lsn, keep, held });
+                }
+                self.entries.truncate(keep.since(start));
+                read_entries(&mut reader, &mut self.entries).map_err(undecodable)?;
+            }
+            RESTART => {
+                self.hard = read_hard(&mut reader).map_err(undecodable)?;
+                self.base = Base::decode(&mut reader).map_err(undecodable)?;
+                self.entries.clear();
+                read_entries(&mut reader, &mut self.entries).map_err(undecodable)?;
+                self.testimony.clear();
+                let count: u32 = reader.read().map_err(undecodable)?;
+                for _ in 0..count {
+                    self.testimony
+                        .push(Testimony::decode(&mut reader).map_err(undecodable)?);
+                }
+            }
+            WITNESS => self
+                .testimony
+                .push(Testimony::decode(&mut reader).map_err(undecodable)?),
+            other => return Err(undecodable(DecodeError::Tag(other))),
+        }
+        reader.finish().map_err(undecodable)
+    }
 }
 
 fn read_hard(reader: &mut Reader<'_>) -> Result<Hard, DecodeError> {

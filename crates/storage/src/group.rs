@@ -49,10 +49,33 @@
 
 use std::ops::RangeInclusive;
 
+use lara_graph::NodeLabel;
+use oleaph_graph::{Roster, Vgp};
+
 use crate::{Span, Spans};
 
 /// The first byte of every grouped key.
 pub const MARK: u8 = 0xFF;
+
+/// What the key of the graph's names holds past its slot, and what that is
+/// the slot of.
+const CATALOG: &[u8] = b"catalog";
+
+/// What the key of the numbers of a sequence holds past its slot, before what
+/// tells it from others: the slot is that of both.
+const NUMBERS: &[u8] = b"numbers";
+
+/// As [`CATALOG`], of who sees what of the graph.
+const GRANTS: &[u8] = b"grants";
+
+/// What the keys that a partition's slot keeps beside the graph begin with
+/// past it, as `oleaph-data` lays them out: the records of nodes and of
+/// edges, the mark of the indexes, and the entries of those of each node's
+/// edges.
+const BESIDE: [u8; 4] = *b"REIX";
+
+/// What the entries of indexes begin with, past the last slot.
+const INDEXED: [u8; 3] = [MARK, 0xFF, b'X'];
 
 /// What the keys of every app's space begin with.
 pub(crate) const APPS: &[u8] = b"app/";
@@ -83,8 +106,8 @@ const OWN: u8 = 0x00;
 pub struct Slot(u16);
 
 impl Slot {
-    /// How many slots there are.
-    pub const COUNT: u16 = 16_384;
+    /// How many slots there are: one for each graph partition.
+    pub const COUNT: u16 = Vgp::COUNT;
 
     /// The first slot.
     pub const FIRST: Self = Self(0);
@@ -127,7 +150,7 @@ impl Slot {
 /// Whether a shard of `held` holds graph partition `vgp`: the slot of
 /// the same number, if the slot's keys begin in the span.
 #[must_use]
-pub fn holds_partition(held: &Spans, vgp: oleaph_graph::Vgp) -> bool {
+pub fn holds_partition(held: &Spans, vgp: Vgp) -> bool {
     Slot::new(vgp.get()).is_some_and(|slot| held.contains(&slot.start()))
 }
 
@@ -135,13 +158,28 @@ pub fn holds_partition(held: &Spans, vgp: oleaph_graph::Vgp) -> bool {
 /// another, as [`holds_partition`] says of one: the slots of the same
 /// numbers, in one span.
 #[must_use]
-pub fn holds_partitions(held: &Spans, vgps: &RangeInclusive<oleaph_graph::Vgp>) -> bool {
+pub fn holds_partitions(held: &Spans, vgps: &RangeInclusive<Vgp>) -> bool {
     let [first, last] = [vgps.start(), vgps.end()].map(|vgp| Slot::new(vgp.get()));
     let holds = |(from, to): (Slot, Slot)| {
         let mut spans = held.iter();
         spans.any(|span| span.contains(&from.start()) && span.contains(&to.start()))
     };
     first.zip(last).is_some_and(holds)
+}
+
+/// Whether the slot of any graph partition from one to another begins in
+/// `span`.
+pub(crate) fn meets(span: &Span, vgps: &RangeInclusive<Vgp>) -> bool {
+    Slots::of(span).is_some_and(|slots| {
+        slots.first().get() <= vgps.end().get() && vgps.start().get() <= slots.last().get()
+    })
+}
+
+/// Whether a shard of `held` holds every graph partition that `part` changes
+/// or read.
+#[must_use]
+pub fn holds_reached(held: &Spans, part: &oleaph_graph::EdgeIntents) -> bool {
+    part.reached().all(|vgps| holds_partitions(held, &vgps))
 }
 
 /// The slots a span of keys holds whole: those whose keys begin in it, as
@@ -298,6 +336,68 @@ pub fn reserved(slot: Slot, rest: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The vertices of a namespace that carry `label`, or all of them without
+/// one: the first page of them.
+#[must_use]
+pub const fn roster(label: Option<NodeLabel>) -> Roster {
+    let all = Vgp::new(Slot::FIRST.0)..=Vgp::new(Slot::LAST.0);
+    Roster::new(label, all, Roster::MOST)
+}
+
+/// The key a namespace keeps the names of its graph's labels and properties
+/// under.
+#[must_use]
+pub fn catalog() -> Vec<u8> {
+    reserved(Slot::of(CATALOG), CATALOG)
+}
+
+/// The key a namespace keeps under who sees what of its graph. It does not
+/// lie [beside the graph](is_beside_graph): whoever is let at that is not to
+/// say, or to learn, who else sees what.
+#[must_use]
+pub fn grants() -> Vec<u8> {
+    reserved(Slot::of(GRANTS), GRANTS)
+}
+
+/// The key a namespace keeps how many numbers of `sequence` were given under,
+/// by what tells it from others.
+#[must_use]
+pub fn numbers(sequence: &[u8]) -> Vec<u8> {
+    let name = [NUMBERS, sequence].concat();
+    reserved(Slot::of(&name), &name)
+}
+
+/// Whether `key` is one that [`numbers`] gives.
+fn is_numbers(key: &[u8]) -> bool {
+    let name = key
+        .get(SLOTTED..)
+        .and_then(|own| own.strip_prefix(&[ZERO, OWN]));
+    let sequence = name.and_then(|name| name.strip_prefix(NUMBERS));
+    sequence.is_some_and(|sequence| key == numbers(sequence))
+}
+
+/// Whether `key` is one that a namespace keeps beside its graph.
+///
+/// That is the record of a node or an edge, the mark of a partition's indexes,
+/// the names of the labels and the properties, how many numbers were given to
+/// rows, or an entry of an index.
+#[must_use]
+pub fn is_beside_graph(key: &[u8]) -> bool {
+    let is_own = matches!(key, [MARK, _, _, ZERO, OWN, kind, ..] if BESIDE.contains(kind));
+    (is_own && slotted(key).is_some())
+        || key.starts_with(&INDEXED)
+        || key == catalog()
+        || is_numbers(key)
+}
+
+/// Whether `key` tells of a namespace's graph: it lies [beside
+/// it](is_beside_graph), or says [who sees what](grants) of it. What reads
+/// keys for people who may not see all of the graph passes these by.
+#[must_use]
+pub fn tells_of_graph(key: &[u8]) -> bool {
+    key.first() == Some(&MARK) && (is_beside_graph(key) || key == grants())
+}
+
 /// Where the slot of `key` begins ([`Slot::start`]), the place before
 /// which a shard may split; `None` for a key that belongs to no group.
 #[must_use]
@@ -405,6 +505,62 @@ mod tests {
     /// The mark and the slot of `name`, as its keys start.
     fn slotted(name: &[u8]) -> Vec<u8> {
         Slot::of(name).start().to_vec()
+    }
+
+    #[test]
+    fn a_span_meets_the_partitions_whose_slots_begin_in_it() {
+        let at = |slot: u16| Slot::new(slot).unwrap().start();
+        let span = Span::new(at(10), End::Before(at(20).into())).unwrap();
+        let vgps = |first, last| super::Vgp::new(first)..=super::Vgp::new(last);
+        for (first, last) in [(10, 10), (19, 19), (3, 10), (19, 30), (3, 30), (12, 13)] {
+            assert!(super::meets(&span, &vgps(first, last)), "{first} to {last}");
+        }
+        for (first, last) in [(3, 9), (20, 30)] {
+            assert!(
+                !super::meets(&span, &vgps(first, last)),
+                "{first} to {last}"
+            );
+        }
+        let none = Span::new("a", End::Before("b".into())).unwrap();
+        assert!(!super::meets(&none, &vgps(0, 30)), "no slot begins there");
+    }
+
+    #[test]
+    fn who_sees_what_lies_in_a_slot_apart_from_the_graph() {
+        let grants = super::grants();
+        assert_eq!(slot(&grants), Some(Slot::of(super::GRANTS)));
+        assert_ne!(grants, super::catalog());
+        assert!(!super::is_beside_graph(&grants));
+        assert!(super::tells_of_graph(&grants));
+    }
+
+    #[test]
+    fn only_records_marks_names_and_indexes_lie_beside_the_graph() {
+        let own = |rest: &[u8]| super::reserved(Slot::new(7).unwrap(), rest);
+        for rest in [b"R\0".as_slice(), b"E\0", b"I", b"X\0"] {
+            assert!(super::is_beside_graph(&own(rest)), "{rest:?}");
+            assert!(super::tells_of_graph(&own(rest)), "{rest:?}");
+        }
+        assert!(super::is_beside_graph(&super::catalog()));
+        let numbers = super::numbers(b"s");
+        assert!(super::is_beside_graph(&numbers));
+        assert!(super::is_beside_graph(&[MARK, 0xFF, b'X', 1]));
+        let past = [MARK, 0xFE, 0xFF, 0, 0, b'R'];
+        for key in [
+            own(b"Y"),
+            own(b""),
+            own(b"catalog"),
+            super::grants(),
+            key(b"R", b"R"),
+            [&super::catalog()[..], b"s"].concat(),
+            [&numbers[..], b"s"].concat(),
+            past.to_vec(),
+            vec![MARK, 0xFF, b'Y'],
+            b"app/shop/R".to_vec(),
+        ] {
+            assert!(!super::is_beside_graph(&key), "{key:?}");
+            assert_eq!(super::tells_of_graph(&key), key == super::grants());
+        }
     }
 
     #[test]

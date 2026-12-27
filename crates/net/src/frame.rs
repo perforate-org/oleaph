@@ -4,6 +4,8 @@
 
 use std::io;
 
+use oleaph_codec::put_sized;
+
 /// The largest message either side reads. Snapshots go in chunks far
 /// smaller than this, so it bounds a batch of log entries.
 pub(crate) const MAX_MESSAGE: usize = 1 << 30;
@@ -14,13 +16,33 @@ pub(crate) const MAX_MESSAGE: usize = 1 << 30;
 ///
 /// When it is longer than any reader takes.
 pub(crate) fn framed(bytes: &[u8]) -> io::Result<Vec<u8>> {
-    let length = u32::try_from(bytes.len())
-        .ok()
-        .filter(|_| bytes.len() <= MAX_MESSAGE)
-        .ok_or_else(|| io::Error::other("a message too long to frame"))?;
-    let mut frame = Vec::with_capacity(bytes.len().saturating_add(4));
-    frame.extend_from_slice(&length.to_le_bytes());
-    frame.extend_from_slice(bytes);
+    framing(|out| {
+        out.reserve_exact(bytes.len());
+        out.extend_from_slice(bytes);
+        Ok(())
+    })
+}
+
+/// The message `write` appends, with its length in front.
+///
+/// # Errors
+///
+/// When `write` fails, or the message is longer than any reader takes.
+pub(crate) fn framing(write: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> io::Result<Vec<u8>> {
+    framing_within(MAX_MESSAGE, write)
+}
+
+/// The message `write` appends, `most` bytes at most, with its length in
+/// front.
+fn framing_within(
+    most: usize,
+    write: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
+    let mut frame = Vec::new();
+    put_sized(&mut frame, write)?;
+    if frame.len() > most.saturating_add(size_of::<u32>()) {
+        return Err(io::Error::other("a message too long to frame"));
+    }
     Ok(frame)
 }
 
@@ -68,4 +90,28 @@ pub(crate) async fn bytes(recv: &mut quinn::RecvStream, length: usize) -> io::Re
         .await
         .map_err(io::Error::other)?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{framed, framing_within};
+
+    #[test]
+    fn a_message_goes_behind_its_length() {
+        assert_eq!(framed(b"abc").unwrap(), b"\x03\0\0\0abc");
+        assert_eq!(framed(b"").unwrap(), [0; 4]);
+    }
+
+    #[test]
+    fn a_message_no_reader_takes_is_not_framed() {
+        let framing = |message: &[u8]| {
+            framing_within(3, |out| {
+                out.extend_from_slice(message);
+                Ok(())
+            })
+        };
+        assert_eq!(framing(b"abc").unwrap(), framed(b"abc").unwrap());
+        assert!(framing(b"abcd").is_err(), "longer than readers take");
+        assert!(framing(b"ab").is_ok(), "shorter");
+    }
 }

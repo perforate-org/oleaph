@@ -8,15 +8,24 @@
 //! every replica reads each command alike, against the state as it
 //! stands, into the key-value changes it makes, or refuses it.
 
+use crate::rejection::{Fault, Undone};
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_crypto::Principal;
-use oleaph_storage::{Call, Collect, Command, Deadline, Encoded, Hand, KvState};
+use oleaph_storage::{
+    Abort, Barred, Call, Collect, Command, Deadline, FieldedState, Hand, Outcome, Span,
+};
 
 pub(crate) use self::credence::Credence;
+pub use self::proofs::Proofs;
+pub use self::reaps::Reaps;
+use self::shared::Quota;
 use super::terms::Terms;
 use crate::committee::Passing;
+use crate::order::{Asked, Ingress};
+use grounds::Grounds;
 
 pub(crate) mod apps;
 mod calls;
@@ -24,42 +33,165 @@ mod credence;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub(crate) mod grounds;
+mod proofs;
+mod reaps;
+pub(crate) mod shared;
+pub(crate) mod writers;
 
-/// How long past the deadline of its transaction a decision is kept, in
-/// milliseconds, whoever asks to forget it: that long, whoever runs into a
-/// lock of the transaction can still ask how it was decided. An honest
+/// How long past the deadline of its transaction a decision is kept,
+/// whoever asks to forget it: that long, whoever runs into a lock of the transaction can still ask how it was decided. An honest
 /// collector waits longer, so that its clock may be ahead of the shard's.
-const DECISIONS_KEPT: u64 = 300_000;
+const DECISIONS_KEPT: Duration = Duration::from_secs(300);
 
 /// Why a shard does not hand keys over.
 const UNRECORDED: &str = "the registry the shard follows records no such handover";
+
+/// What a shard's rules read a command by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Sight {
+    /// All the shard holds: what one command changes, the next is read by.
+    Whole,
+    /// What no command of [keys alone](Command::is_of_keys) changes that
+    /// they read out of what its sender signed: they read each such command
+    /// alike before and after another applied.
+    Apart,
+}
 
 /// How a shard reads the commands its senders sign into changes to its
 /// key-value state.
 ///
 /// Every replica of the shard must hold the same rules,
 /// and they must read alike on every replica: from the state and the
-/// command alone, with no clock, no randomness and no I/O.
+/// command alone, at the moment of the shard's own clock, with no other, no
+/// randomness and no I/O.
 pub trait Rules: fmt::Debug + Send + Sync {
-    /// What `command`, which `sender` signed, does to `kv`.
+    /// What `command` does to `kv`, by who `signed` it and the moment it is by
+    /// the shard's clock.
     ///
     /// # Errors
     ///
-    /// When the rules do not allow it, for the reason given.
-    fn read(&self, kv: &KvState, sender: Principal, command: &[u8]) -> Result<Command, Disallowed>;
+    /// When the rules do not allow it, for the reason given, or `kv` cannot
+    /// be read.
+    fn read(
+        &self,
+        kv: &FieldedState,
+        signed: (Principal, Deadline),
+        command: &[u8],
+    ) -> Result<Command, Undone<Disallowed>>;
+
+    /// What `command`, which came with `proofs` of what other shards hold,
+    /// does to `kv`: whoever signed it, since the proofs speak for it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Rules::read`], and always for rules that take no proofs, which
+    /// do not say otherwise.
+    fn shown(
+        &self,
+        _kv: &FieldedState,
+        _proofs: &Proofs<'_>,
+        _command: &[u8],
+    ) -> Result<Command, Undone<Disallowed>> {
+        Err(Disallowed::new("the shard's rules take no proofs").into())
+    }
+
+    /// How much the commands of each namespace may use of the shard in a
+    /// second, for rules that let several share it. A command of the keys
+    /// of one then counts against it, and past it changes nothing.
+    fn quota(&self) -> Option<Quota> {
+        None
+    }
+
+    /// Whether a guest of the shard's members may read what `kv` holds of
+    /// each of `spans`: someone the members' operators do not know, who
+    /// speaks for `guest`, if it showed whom.
+    ///
+    /// # Errors
+    ///
+    /// When the rules do not let it, for the reason given, or `kv` cannot be
+    /// read. It is always so, even of no spans, for rules that do not say
+    /// otherwise: a shard takes no guests then.
+    fn shows(
+        &self,
+        _kv: &FieldedState,
+        _guest: Option<Principal>,
+        _spans: &[Span],
+    ) -> Result<(), Undone<Disallowed>> {
+        Err(guestless().into())
+    }
+
+    /// What they read `command`, which came with no proofs, by. Commands they
+    /// read [apart](Sight::Apart) from one another may apply in several
+    /// threads at once.
+    fn sight(&self, _command: &[u8]) -> Sight {
+        Sight::Whole
+    }
 }
 
 /// Why a shard's rules do not allow a command.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct Disallowed(Arc<str>);
+#[error("{why}")]
+pub struct Disallowed {
+    why: Arc<str>,
+    /// What its sender is told became of the command.
+    abort: Abort,
+}
 
 impl Disallowed {
     /// Disallowed for `reason`.
     #[must_use]
     pub fn new(reason: impl fmt::Display) -> Self {
-        Self(reason.to_string().into())
+        Self {
+            why: reason.to_string().into(),
+            abort: Abort::Barred(Barred::Unallowed),
+        }
     }
+
+    /// Disallowed for `reason`, as its namespace used its share of the
+    /// shard for the second.
+    pub(crate) fn spent(reason: impl fmt::Display) -> Self {
+        Self {
+            abort: Abort::Barred(Barred::Spent),
+            ..Self::new(reason)
+        }
+    }
+
+    /// Disallowed for `reason`, as its namespace holds as much as it may.
+    pub(crate) fn full(reason: impl fmt::Display) -> Self {
+        Self {
+            abort: Abort::Barred(Barred::Full),
+            ..Self::new(reason)
+        }
+    }
+
+    /// Disallowed for `reason`, as too little is left of what was paid for
+    /// its namespace.
+    pub(crate) fn unpaid(reason: impl fmt::Display) -> Self {
+        Self {
+            abort: Abort::Barred(Barred::Unpaid),
+            ..Self::new(reason)
+        }
+    }
+
+    /// Disallowed for `reason`, as the time to take it passed.
+    pub(crate) fn expired(reason: impl fmt::Display) -> Self {
+        Self {
+            abort: Abort::Expired,
+            ..Self::new(reason)
+        }
+    }
+
+    /// What its sender is told became of the command.
+    #[must_use]
+    pub fn outcome(&self) -> Outcome {
+        Outcome::Aborted(self.abort.clone())
+    }
+}
+
+/// Why a shard that takes no guests shows one nothing.
+fn guestless() -> Disallowed {
+    Disallowed::new("the shard takes no guests")
 }
 
 /// What a shard reads its commands as.
@@ -80,6 +212,17 @@ pub(crate) enum Unread {
     Garbled,
     /// The rules do not allow it.
     Disallowed(Disallowed),
+    /// This member could not read the state the rules read.
+    Fault(Fault),
+}
+
+impl From<Undone<Disallowed>> for Unread {
+    fn from(undone: Undone<Disallowed>) -> Self {
+        match undone {
+            Undone::Refused(why) => Self::Disallowed(why),
+            Undone::Fault(fault) => Self::Fault(fault),
+        }
+    }
 }
 
 /// Who signed a command, by what the shard lets it do.
@@ -109,37 +252,111 @@ impl Asker {
 }
 
 impl Commands {
-    /// What `command`, which `asker` signed, does to `kv` at `now`,
-    /// where only what `passing` lets moves keys between shards, and
-    /// `credence` tells whose word on a call's caller to take.
-    pub(crate) fn read(
-        &self,
-        (kv, passing, credence): (&KvState, Option<Passing<'_>>, Credence<'_>),
-        (asker, now): (Asker, Deadline),
-        command: Vec<u8>,
-    ) -> Result<Command, Unread> {
+    /// How much each namespace may use of the shard, if several share it.
+    pub(crate) fn quota(&self) -> Option<Quota> {
         match self {
-            Self::KeyValue => Encoded::decode(command)
-                .map_err(|_| Unread::Garbled)
-                .and_then(|encoded| {
-                    let wanted = encoded.into_command();
-                    let vouched = |call: &Call| credence.vouches(kv, call, now);
-                    match (wanted, asker) {
-                        (Command::Install(install), Asker::Controller(_)) => {
-                            calls::install(install)
-                        }
-                        (Command::Call(call), _) => calls::call(call, asker.principal(), vouched),
-                        (Command::Ahead(ahead), _) => {
-                            calls::ahead(ahead, asker.principal(), vouched)
-                        }
-                        (other @ (Command::Kv(_) | _), _) => ordinary(other, passing, now),
-                    }
-                    .map_err(Unread::Disallowed)
-                }),
-            Self::Ruled(rules) => rules
-                .read(kv, asker.principal(), &command)
-                .map_err(Unread::Disallowed),
+            Self::KeyValue => None,
+            Self::Ruled(rules) => rules.quota(),
         }
+    }
+
+    /// Whether a guest that speaks for `guest`, if it showed whom, may read
+    /// `spans` of `kv`, as [`Rules::shows`] tells.
+    pub(crate) fn shows(
+        &self,
+        kv: &FieldedState,
+        guest: Option<Principal>,
+        spans: &[Span],
+    ) -> Result<(), Undone<Disallowed>> {
+        match self {
+            Self::KeyValue => Err(guestless().into()),
+            Self::Ruled(rules) => rules.shows(kv, guest, spans),
+        }
+    }
+
+    /// What `ingress`, which asks `asked`, wants, as far as it says so itself.
+    pub(crate) fn wanted(&self, ingress: &Ingress, asked: &Asked) -> Wanted {
+        match self {
+            Self::KeyValue => asked.command().map_or(Wanted::Garbled, Wanted::Own),
+            Self::Ruled(rules) => Wanted::Ruled(Arc::clone(rules), ingress.command().to_vec()),
+        }
+    }
+}
+
+/// What a sender's command asks of the shard.
+pub(crate) enum Wanted {
+    /// This command of the key-value model.
+    Own(Command),
+    /// What these rules read these bytes as.
+    Ruled(Arc<dyn Rules>, Vec<u8>),
+    /// Nothing: it is not a command.
+    Garbled,
+}
+
+impl Wanted {
+    /// What it counts against, and its length, if the shard's rules count
+    /// what its commands use.
+    pub(crate) fn metered(&self) -> Option<(Quota, usize)> {
+        match self {
+            Self::Ruled(rules, command) => Some((rules.quota()?, command.len())),
+            Self::Own(_) | Self::Garbled => None,
+        }
+    }
+
+    /// The same, which came with `grounds`: as a command of the key-value
+    /// model, if it came with none and the shard's rules read it as one of
+    /// keys alone out of `kv`, whatever the commands of keys do that came
+    /// before it and are not in `kv` yet.
+    pub(crate) fn apart(
+        self,
+        kv: &FieldedState,
+        signed: (Principal, Deadline),
+        grounds: &Grounds,
+    ) -> Self {
+        let Self::Ruled(rules, command) = self else {
+            return self;
+        };
+        let read = match rules.sight(&command) {
+            Sight::Apart if grounds.proofs().is_empty() => rules.read(kv, signed, &command).ok(),
+            Sight::Apart | Sight::Whole => None,
+        };
+        let own = read.filter(Command::is_of_keys);
+        own.map_or_else(|| Self::Ruled(rules, command), Self::Own)
+    }
+
+    /// What it does to `kv` at `now`, signed by `asker`,
+    /// where only what `passing` lets moves keys between shards, and
+    /// `credence` tells whose word on a call's caller to take. The `proofs`
+    /// that came with it are for the shard's rules, if it has any.
+    pub(crate) fn read(
+        self,
+        (kv, passing, credence): (&FieldedState, Option<Passing<'_>>, Credence<'_>),
+        (asker, now): (Asker, Deadline),
+        proofs: &Proofs<'_>,
+    ) -> Result<Command, Unread> {
+        let wanted = match self {
+            Self::Garbled => return Err(Unread::Garbled),
+            Self::Ruled(rules, command) => {
+                let read = if proofs.is_empty() {
+                    rules.read(kv, (asker.principal(), now), &command)
+                } else {
+                    rules.shown(kv, proofs, &command)
+                };
+                return read.map_err(Unread::from);
+            }
+            Self::Own(wanted) => wanted,
+        };
+        let vouched = |call: &Call| credence.vouches(kv, call, now);
+        match (wanted, asker) {
+            (Command::Install(install), Asker::Controller(_)) => calls::install(install),
+            (Command::Call(call), _) => calls::call(call, asker.principal(), vouched),
+            (Command::Ahead(ahead), _) => {
+                let apart = |call: &Call| credence.vouches_apart(kv, call, now);
+                calls::ahead(ahead, asker.principal(), apart)
+            }
+            (other @ (Command::Kv(_) | _), _) => ordinary(other, passing, now),
+        }
+        .map_err(Unread::Disallowed)
     }
 }
 
@@ -170,9 +387,10 @@ fn ordinary(
         | Command::Tick => return Ok(command),
         Command::Hand(_) => UNRECORDED,
         Command::Prepare(prepare) if prepare.part().writer().is_none() => return Ok(command),
-        Command::Prepare(_) => "a writer may not write as an app",
+        Command::Whole(whole) if whole.prepare().part().writer().is_none() => return Ok(command),
+        Command::Prepare(_) | Command::Whole(_) => "a writer may not write as an app",
         Command::Collect(Collect::Fence(horizon) | Collect::Forget(horizon)) => {
-            if horizon.millis().saturating_add(DECISIONS_KEPT) <= now.millis() {
+            if horizon.after(DECISIONS_KEPT) <= now {
                 return Ok(command);
             }
             "decisions are not forgotten so soon"
@@ -205,42 +423,74 @@ impl Eq for Commands {}
 mod tests {
     use oleaph_crypto::{Principal, Trust};
     use oleaph_storage::{
-        Collect, Command, Contents, Deadline, Digest, Draft, End, Hand, Handing, Install, KvState,
-        NamespaceId, OutcallId, Outcalled, Outline, Part, Passage, Prepare, Primary, Span, TxnId,
-        Version, Way, WriteBatch, Writers,
+        Collect, Command, Contents, Deadline, Digest, Draft, End, FieldedState, Hand, Handing,
+        Install, NamespaceId, OutcallId, Outcalled, Outline, Part, Passage, Prepare, Primary, Span,
+        TxnId, Version, Way, Whole, WriteBatch, Writers,
     };
 
-    use super::{Asker, Commands, Credence, DECISIONS_KEPT, Unread};
+    use oleaph_shard::ShardId;
+
+    use super::grounds::Grounds;
+    use super::{
+        Arc, Asker, Commands, Credence, DECISIONS_KEPT, Disallowed, Proofs, Rules, Undone, Unread,
+    };
+    use crate::fixture::ingress;
+    use crate::order::Asked;
     use crate::replica::terms::{Setting, Terms};
 
     fn sender() -> Principal {
         Principal::from_bytes(b"sender").unwrap()
     }
 
+    /// Rules that do not say what a guest reads.
+    #[derive(Debug)]
+    struct Plain;
+
+    impl Rules for Plain {
+        fn read(
+            &self,
+            _kv: &FieldedState,
+            _signed: (Principal, Deadline),
+            _command: &[u8],
+        ) -> Result<Command, Undone<Disallowed>> {
+            Ok(Command::Kv(WriteBatch::new()))
+        }
+    }
+
+    #[test]
+    fn a_shard_takes_no_guests_unless_its_rules_say_what_they_read() {
+        let kv = FieldedState::default();
+        for commands in [Commands::KeyValue, Commands::Ruled(Arc::new(Plain))] {
+            let shown = commands.shows(&kv, Some(sender()), &[]);
+            assert!(matches!(shown, Err(Undone::Refused(_))), "{shown:?}");
+        }
+    }
+
     /// Why the shard refuses `command` at `now`; nothing when it takes it
     /// as it is.
-    fn refusal(command: &Command, now: u64) -> String {
+    fn refusal(command: &Command, now: Deadline) -> String {
         refused_on(&Terms::first(), command, now)
     }
 
     /// Why the shard refuses `command` at `now`, on `terms`; nothing when
     /// it takes it as it is.
-    fn refused_on(terms: &Terms, command: &Command, now: u64) -> String {
+    fn refused_on(terms: &Terms, command: &Command, now: Deadline) -> String {
         let bytes = command.clone().encode().unwrap().payload().to_vec();
-        let signed = (Asker::of(sender(), terms), Deadline::new(now));
-        match Commands::KeyValue.read(
-            (
-                &KvState::default(),
-                None,
-                Credence::new(&Trust::keys_only(), None),
-            ),
-            signed,
-            bytes,
-        ) {
+        let signed = (Asker::of(sender(), terms), now);
+        let kv = FieldedState::default();
+        let trust = Trust::keys_only();
+        let asking = ingress(1, 1, bytes);
+        let asked = Asked::of(&asking);
+        let seen = (&kv, None, Credence::new(&trust, None, &asked));
+        let grounds = Grounds::default();
+        let proofs = Proofs::new((ShardId::new(1), terms), &grounds);
+        let wanted = Commands::KeyValue.wanted(&asking, &asked);
+        match wanted.read(seen, signed, &proofs) {
             Ok(read) => {
                 assert_eq!(&read, command, "as it is");
                 String::new()
             }
+            Err(Unread::Fault(fault)) => fault.to_string(),
             Err(Unread::Disallowed(why)) => why.to_string(),
             Err(Unread::Garbled) => panic!("garbled"),
         }
@@ -250,7 +500,7 @@ mod tests {
     fn a_writer_writes_but_neither_installs_nor_answers() {
         let batch = WriteBatch::new().put("a", "1");
         for command in [Command::Kv(batch), Command::Tick] {
-            assert_eq!(refusal(&command, 0), "");
+            assert_eq!(refusal(&command, Deadline::ZERO), "");
         }
         let fired = Outcalled::fired(OutcallId::new(Version::new(1), 0));
         let cases = [
@@ -258,7 +508,7 @@ mod tests {
             (Command::Outcalled(fired), "outcall"),
         ];
         for (command, word) in cases {
-            let refused = refusal(&command, u64::MAX);
+            let refused = refusal(&command, Deadline::MAX);
             assert!(refused.contains(word), "{refused}");
         }
     }
@@ -271,24 +521,31 @@ mod tests {
         let prepare = |part: Part| {
             let primary = Primary::new(NamespaceId::DEFAULT, "a");
             let outline = Outline::alone(&part).unwrap();
-            let (id, deadline) = (TxnId::new(1), Deadline::new(9));
+            let (id, deadline) = (TxnId::new(1), Deadline::from_millis(9));
             Command::Prepare(Prepare::new(id, primary, deadline, outline, part))
         };
-        assert_eq!(refusal(&prepare(own.clone()), 0), "");
+        assert_eq!(refusal(&prepare(own.clone()), Deadline::ZERO), "");
         let app = own.by("shop".parse().unwrap(), Digest::component(b"shop"));
-        assert!(refusal(&prepare(app), 0).contains("as an app"));
+        assert!(refusal(&prepare(app), Deadline::ZERO).contains("as an app"));
     }
 
     #[test]
     fn a_controller_installs_but_answers_no_outcall() {
         let terms = Terms::first().with(Setting::Control(sender()));
         let install = Command::Install(Install::Writers(Writers::Apps));
-        assert_eq!(refused_on(&terms, &install, 0), "");
+        assert_eq!(refused_on(&terms, &install, Deadline::ZERO), "");
         let fired = Outcalled::fired(OutcallId::new(Version::new(1), 0));
-        assert_ne!(refused_on(&terms, &Command::Outcalled(fired), 0), "");
+        assert_ne!(
+            refused_on(&terms, &Command::Outcalled(fired), Deadline::ZERO),
+            ""
+        );
         let other = Principal::from_bytes(b"other").unwrap();
         let theirs = Terms::first().with(Setting::Control(other));
-        assert_ne!(refused_on(&theirs, &install, 0), "", "another's");
+        assert_ne!(
+            refused_on(&theirs, &install, Deadline::ZERO),
+            "",
+            "another's"
+        );
     }
 
     #[test]
@@ -297,35 +554,62 @@ mod tests {
         let prepare = |part: Part| {
             let outline = Outline::of([part.digest().unwrap()]).unwrap();
             let primary = Primary::new(NamespaceId::DEFAULT, "a");
-            let deadline = Deadline::new(9);
+            let deadline = Deadline::from_millis(9);
             let id = TxnId::new(1);
             Command::Prepare(Prepare::new(id, primary, deadline, outline, part))
         };
         let contents = Contents::new([0; 32]);
         let span = Span::new("m", End::Unbounded).unwrap();
         let primary = Primary::new(NamespaceId::DEFAULT, "a");
-        let passage = Passage::new(TxnId::new(1), primary, Deadline::new(9), span.clone());
+        let passage = Passage::new(
+            TxnId::new(1),
+            primary,
+            Deadline::from_millis(9),
+            span.clone(),
+        );
         let handing = Handing::new(Way::Take, span, contents);
         for command in [
             Command::Hand(Hand::Still(passage)),
             prepare(nothing().handing(handing)),
         ] {
-            let refused = refusal(&command, 0);
+            let refused = refusal(&command, Deadline::ZERO);
             assert!(refused.contains("no such handover"), "{refused}");
         }
-        assert_eq!(refusal(&prepare(nothing()), 0), "", "it hands nothing");
-        assert_eq!(refusal(&Command::Hand(Hand::Sweep), 0), "", "sweeping");
+        assert_eq!(
+            refusal(&prepare(nothing()), Deadline::ZERO),
+            "",
+            "it hands nothing"
+        );
+        assert_eq!(
+            refusal(&Command::Hand(Hand::Sweep), Deadline::ZERO),
+            "",
+            "sweeping"
+        );
+    }
+
+    #[test]
+    fn no_writer_writes_a_whole_transaction_as_an_app() {
+        let whole = |part: Part| {
+            let primary = Primary::new(NamespaceId::DEFAULT, "a");
+            let whole = Whole::new(TxnId::new(1), primary, Deadline::from_millis(9), part);
+            Command::Whole(whole.unwrap().unwrap())
+        };
+        let part = || Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT);
+        assert_eq!(refusal(&whole(part()), Deadline::ZERO), "");
+        let theirs = part().by("shop".parse().unwrap(), Digest::component(b"shop"));
+        let refused = refusal(&whole(theirs), Deadline::ZERO);
+        assert!(refused.contains("as an app"), "{refused}");
     }
 
     #[test]
     fn decisions_are_forgotten_only_once_they_were_kept() {
-        let horizon = 1_000;
-        let kept = horizon + DECISIONS_KEPT;
+        let horizon = Deadline::from_millis(1_000);
+        let kept = horizon.after(DECISIONS_KEPT);
         for step in [Collect::Fence, Collect::Forget] {
-            let command = Command::Collect(step(Deadline::new(horizon)));
+            let command = Command::Collect(step(horizon));
             assert_eq!(refusal(&command, kept), "", "kept");
-            assert_ne!(refusal(&command, kept - 1), "", "too soon");
-            let last = Command::Collect(step(Deadline::new(u64::MAX)));
+            assert_ne!(refusal(&command, kept.before()), "", "too soon");
+            let last = Command::Collect(step(Deadline::MAX));
             assert_ne!(refusal(&last, kept), "", "of all to come");
         }
     }

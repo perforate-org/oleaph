@@ -5,13 +5,14 @@ use std::fmt::Write as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
-use hyper::header::{AUTHORIZATION, HOST, HeaderMap, HeaderName};
+use hyper::header::{AUTHORIZATION, HOST, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, Uri};
 use sha2::{Digest as _, Sha256};
 
+use crate::entry::Moment;
 use crate::s3::fault::Fault;
 use crate::s3::opening::{Opening, Unchunking};
-use crate::s3::text::{aws_encode, percent_decode};
+use crate::s3::text::{aws_encode, iso8601, percent_decode};
 
 /// The algorithm a signature names.
 const ALGORITHM: &str = "AWS4-HMAC-SHA256";
@@ -142,6 +143,50 @@ impl Signed {
             payload,
             named: content,
         })
+    }
+
+    /// Has `headers` carry the signature of a request, `method` to `uri`,
+    /// whose body is `body`, by the access key `key`, its id, its secret and
+    /// the region it is for, at `now`.
+    pub(crate) fn sign(
+        (key, secret, region): (&str, &str, &str),
+        (method, uri, headers): (&Method, &Uri, &mut HeaderMap),
+        body: &[u8],
+        now: SystemTime,
+    ) -> Result<(), Fault> {
+        let value = |text: &str| HeaderValue::from_str(text).map_err(|_| Fault::InvalidArgument);
+        let hash = Sha256::digest(body).to_vec();
+        let named = hex(&hash);
+        let stamp = stamp(now);
+        let day: String = stamp.chars().take(8).collect();
+        let _date = headers.insert(DATE, value(&stamp)?);
+        let _content = headers.insert(CONTENT, value(&named)?);
+        let mut covered: Vec<String> = headers
+            .keys()
+            .map(|name| name.as_str().to_owned())
+            .collect();
+        covered.sort_unstable();
+        let mut signed = Self {
+            key: key.to_owned(),
+            scope: format!("{day}/{region}/{}", SERVICE.join("/")),
+            day,
+            region: region.to_owned(),
+            stamp,
+            headers: covered,
+            signature: String::new(),
+            payload: Payload::Hashed(hash),
+            named,
+        };
+        signed.signature = signed.signature(secret, (method, uri, headers))?;
+        let authorization = format!(
+            "{ALGORITHM} Credential={}/{},SignedHeaders={},Signature={}",
+            signed.key,
+            signed.scope,
+            signed.headers.join(";"),
+            signed.signature
+        );
+        let _before = headers.insert(AUTHORIZATION, value(&authorization)?);
+        Ok(())
     }
 
     /// The access key that signed it.
@@ -318,6 +363,22 @@ fn hex_bytes(text: &str) -> Option<Vec<u8>> {
             u8::from_str_radix(&pair, 16).ok()
         })
         .collect()
+}
+
+/// What [`moment`] reads as `now`, to the second.
+fn stamp(now: SystemTime) -> String {
+    let dated = iso8601(Moment::of(now));
+    let (seconds, _) = dated.split_once('.').unwrap_or((&dated, ""));
+    let digits = seconds.chars().filter(|sign| !matches!(sign, '-' | ':'));
+    digits.chain(['Z']).collect()
+}
+
+/// The moment `date` (`2026-12-20T10:00:00.000Z`), as a listing says when
+/// an object was put, names, to the second.
+pub(crate) fn listed(date: &str) -> Option<SystemTime> {
+    let seconds = date.split(['.', 'Z']).next()?;
+    let digits = seconds.chars().filter(|sign| !matches!(sign, '-' | ':'));
+    moment(&digits.chain(['Z']).collect::<String>())
 }
 
 /// The moment `stamp` (`20261220T100000Z`) names.

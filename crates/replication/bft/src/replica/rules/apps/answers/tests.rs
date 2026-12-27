@@ -1,10 +1,11 @@
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
+use oleaph_shard::ShardState;
 use oleaph_storage::{
     Call, Command, Deadline, OutcallId, Outcalled, Response, Unanswered, Version,
 };
 
-use super::super::super::fixture::{installed, shop};
+use super::super::super::fixture::{installed, seated, shop};
 use super::{Answers, MOST, Turn, WAITS, given, requests, statement};
 use crate::committee::Endorsement;
 use crate::fixture::{DOMAIN, Tick, committee, key, tick, vouchers};
@@ -124,11 +125,11 @@ fn an_app_waits_for_the_silent_only_so_long() {
     let (mut ledger, id) = asking();
     assert_eq!(ledger.errand(&committee()), None, "no one answered");
     let _first = answered(&mut ledger, 5, (1, 1), &ok(id, "42"));
-    let until = 5_u64.saturating_add(WAITS);
-    assert_eq!(ledger.errand(&committee()), Some(Deadline::new(until)));
-    let _none = ledger.apply(&Tick::at(at(until - 1), Vec::new()), &vouchers());
+    let until = Deadline::from_millis(5).after(WAITS);
+    assert_eq!(ledger.errand(&committee()), Some(until));
+    let _none = ledger.apply(&Tick::at(Time::at(until.before()), Vec::new()), &vouchers());
     assert_eq!(told(&ledger), None);
-    let _late = ledger.apply(&Tick::at(at(until), Vec::new()), &vouchers());
+    let _late = ledger.apply(&Tick::at(Time::at(until), Vec::new()), &vouchers());
     assert_eq!(told(&ledger), Some(untold(id, Unanswered::Disagreed)));
     assert_eq!(ledger.errand(&committee()), None);
 }
@@ -139,7 +140,7 @@ fn as_many_send_at_first_as_need_agree_and_the_rest_when_they_do_not() {
     let turns = |on: &Ledger| -> Vec<Option<Turn>> {
         (1..=4)
             .map(|node| {
-                let asked = on.requests(NodeId::new(node), &committee());
+                let asked = seated(node, |sitting| on.requests(sitting));
                 asked.first().map(|(about, _, turn)| {
                     assert_eq!(*about, id);
                     *turn
@@ -150,7 +151,7 @@ fn as_many_send_at_first_as_need_agree_and_the_rest_when_they_do_not() {
     // The request of version 2 begins with the third member.
     let (now, later) = (Some(Turn::Now), Some(Turn::Later));
     assert_eq!(turns(&ledger), [later, later, now, now]);
-    assert!(ledger.requests(NodeId::new(7), &committee()).is_empty());
+    assert!(seated(7, |sitting| ledger.requests(sitting)).is_empty());
     let _said = answered(&mut ledger, 1, (3, 3), &ok(id, "a"));
     assert_eq!(turns(&ledger), [later, later, None, now]);
     let _other = answered(&mut ledger, 1, (4, 4), &ok(id, "b"));
@@ -178,7 +179,7 @@ fn an_answer_holds_as_many_bytes_as_it_may() {
     let rest = ok(id, "").len();
     let most = ok(id, &"x".repeat(MOST.saturating_sub(rest)));
     assert_eq!(most.len(), MOST);
-    let on = (ledger.kv(), Deadline::new(7));
+    let on = (ledger.kv(), Deadline::from_millis(7));
     let taken = Answers::new().take(on, NodeId::new(1), &most);
     assert_eq!(taken, Ok(()));
 }
@@ -196,8 +197,8 @@ fn a_ledger_resumes_with_the_answers_it_was_given() {
     let (mut ledger, id) = asking();
     let first = answered(&mut ledger, 1, (1, 1), &ok(id, "42"));
     assert_eq!(first, Settled::Answered);
-    let mut resumed = Ledger::new(ledger.state().clone())
-        .resume(ledger.height(), &ledger.encoded())
+    let mut resumed = Ledger::new(ShardState::default())
+        .resume(ledger.encoded().stored(ledger.height()))
         .unwrap();
     assert_eq!(told(&resumed), None);
     let _second = answered(&mut resumed, 1, (2, 2), &ok(id, "42"));
@@ -208,7 +209,7 @@ fn a_ledger_resumes_with_the_answers_it_was_given() {
 fn some(ledger: &Ledger, id: OutcallId) -> Answers {
     let mut answers = Answers::default();
     for (node, body) in [(1, "b"), (2, "a"), (3, "b")] {
-        let on = (ledger.kv(), Deadline::new(7));
+        let on = (ledger.kv(), Deadline::from_millis(7));
         answers.take(on, NodeId::new(node), &ok(id, body)).unwrap();
     }
     answers
@@ -264,7 +265,7 @@ fn the_answers_to_more_requests_come_back_in_order() {
     assert!(first < second, "another");
     let mut answers = Answers::new();
     for id in [second, first] {
-        let on = (ledger.kv(), Deadline::new(7));
+        let on = (ledger.kv(), Deadline::from_millis(7));
         answers.take(on, NodeId::new(1), &ok(id, "a")).unwrap();
     }
     let kept = answers.clone();

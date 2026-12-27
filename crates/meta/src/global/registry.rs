@@ -13,6 +13,9 @@
 //!                              where its members listen
 //! registry/operator/<principal> an admitted operator's key
 //! registry/node/<node>         a node: its key and its operator
+//! registry/pledge/<node>       the key a node votes with where it is
+//!                              seated next, until a committee seats it
+//! registry/pledged/<node><hash> each key a node ever pledged, by its hash
 //! registry/namespace/<namespace> who holds it: an operator or a shard
 //! registry/name/<name>         the namespace that goes by the name
 //! registry/leave/<shard><namespace> a shard's leave to take its word
@@ -35,27 +38,32 @@
 //! in order. A record is never overwritten: each mutation is one version
 //! further.
 
-use oleaph_storage::Sure;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Bound;
 
+use oleaph_bft::dag::Weight;
 use oleaph_bft::{
-    Certified, Change, ChangeCertificate, Committee, Conveyance, Directory, Disallowed, Epoch,
-    Feeds, Grant, Granted, Height, Listing, Peers, Rejection, Rules, Unproved, Vouched, Vouchers,
+    Certified, Change, Committee, Conveyance, Directory, Disallowed, Epoch, Fault, Feeds, Grant,
+    Granted, Height, Listing, Peers, Rejection, Rules, Succession, Undone, Unproved, Vouched,
+    Vouchers,
 };
 use oleaph_codec::{DecodeError, Reader};
 
-use super::whole;
+use crate::whole;
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{DualKey, Principal};
+use oleaph_crypto::{DualKey, Principal, VerifyingKey};
 use oleaph_shard::{NamespaceId, Shard, ShardId, Split};
-use oleaph_storage::{Command, End, KvState, Span, Stage, WriteBatch};
+use oleaph_storage::{
+    Command, Deadline, End, Entry, FieldedState, PagedError, Span, Stage, WriteBatch,
+};
 
 use super::anchor::{Anchor, AnchorCertificate};
 use super::conveying::{ConveyanceCertificate, Turn, parties};
 use super::division::DivisionCertificate;
-use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate, Unseat, seat};
+use super::enrolment::{
+    Dissent, Node, NodeCertificate, OperatorCertificate, Pledge, PledgeCertificate, Unseat, seat,
+};
 use super::feeding::{FeedingCertificate, feed_of, recorded};
 use super::listening::{Listening, ListeningCertificate, Successor};
 use super::mutation::{CharterCertificate, Mutation};
@@ -75,6 +83,10 @@ const SHARDS: &[u8] = b"registry/shard/";
 const OPERATORS: &[u8] = b"registry/operator/";
 /// Where each node is kept.
 const NODES: &[u8] = b"registry/node/";
+/// Where the key each node votes with next is kept.
+const PLEDGES: &[u8] = b"registry/pledge/";
+/// Where each key a node ever pledged is kept, by its hash.
+const PLEDGED: &[u8] = b"registry/pledged/";
 /// Where the operator of each namespace is kept.
 const NAMESPACES: &[u8] = b"registry/namespace/";
 /// Where each shard's leaves are kept.
@@ -183,6 +195,20 @@ fn node_key(node: NodeId) -> Vec<u8> {
     [NODES, &node.get().to_be_bytes()].concat()
 }
 
+/// The key of the key `node` votes with next.
+fn pledge_key(node: NodeId) -> Vec<u8> {
+    [PLEDGES, &node.get().to_be_bytes()].concat()
+}
+
+/// The derivation context of the hash a pledged key is kept by.
+const PLEDGED_CONTEXT: &str = "oleaph 2026-12 registry pledged key";
+
+/// The key of the record that `node` pledged `key`.
+fn pledged_key(node: NodeId, key: &VerifyingKey) -> Vec<u8> {
+    let hash = blake3::derive_key(PLEDGED_CONTEXT, &encoded(|out| key.encode(out)));
+    [PLEDGED, &node.get().to_be_bytes(), &hash].concat()
+}
+
 /// The key of the namespace named `name`.
 pub(super) fn name_key(name: &NamespaceName) -> Vec<u8> {
     [NAMES, name.as_str().as_bytes()].concat()
@@ -223,15 +249,13 @@ impl Standing {
         }
     }
 
-    /// The standing after `certificate`'s change, if a quorum of this
-    /// one's committee endorses it and it starts the next epoch.
-    fn after(&self, certificate: &ChangeCertificate) -> Result<Self, Rejection> {
-        let vouchers = &self.vouchers;
-        certificate.verify(vouchers.committee(), vouchers.domain(), self.epoch)?;
+    /// The standing after `succession`, if a quorum of this one's
+    /// committee closed its epoch so.
+    fn after(&self, succession: &Succession) -> Result<Self, Rejection> {
         Ok(Self::new(
-            certificate.epoch(),
-            vouchers.after(certificate),
-            certificate.peers().collect(),
+            succession.epoch(),
+            succession.follow(&self.vouchers, self.epoch)?,
+            succession.peers().collect(),
         ))
     }
 
@@ -305,8 +329,6 @@ fn read_peer(reader: &mut Reader<'_>, member: NodeId) -> Result<(NodeId, Peer), 
 pub enum Side {
     /// The meta shard's committee of today.
     Meta,
-    /// A new shard's first committee.
-    Members,
     /// A shard's committee of today.
     Committee,
 }
@@ -315,7 +337,6 @@ impl fmt::Display for Side {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Meta => "the meta shard's committee",
-            Self::Members => "the first committee",
             Self::Committee => "the committee of today",
         })
     }
@@ -328,6 +349,9 @@ pub enum Refusal {
     /// The command is not a mutation.
     #[error("not a mutation: {0}")]
     Garbled(DecodeError),
+    /// What the registry records could not be read: this replica failed.
+    #[error(transparent)]
+    Fault(#[from] Fault),
     /// A charter of the meta shard, which its first committee charters.
     #[error("the meta shard is chartered by its first committee")]
     Meta,
@@ -367,9 +391,15 @@ pub enum Refusal {
     /// A node recorded before: a node is its operator's for good.
     #[error("node {0} is recorded already")]
     Recorded(NodeId),
-    /// A member that no operator vouches for under the key it votes with.
-    #[error("node {0} is not recorded under the key it votes with")]
+    /// A member that never said it votes with the key it is seated under.
+    #[error("node {0} did not say it votes with that key")]
     Unseated(NodeId),
+    /// A key the node pledged before: it seats the node once.
+    #[error("node {0} pledged that key before")]
+    Pledged(NodeId),
+    /// A pledge its node did not sign.
+    #[error("node {0} does not consent")]
+    Unsigned(NodeId),
     /// A committee that seats two nodes of one operator, which may fail
     /// together.
     #[error("{0} runs two of the members")]
@@ -467,8 +497,8 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds is not a count.
-    pub fn version(kv: &KvState) -> Result<u64, Refusal> {
-        kv.get(VERSION).sure().as_deref().map_or(Ok(0), version_of)
+    pub fn version(kv: &FieldedState) -> Result<u64, Refusal> {
+        kv.get(VERSION)?.as_deref().map_or(Ok(0), version_of)
     }
 
     /// The mutation that made `version` of the registry in `kv`, if it
@@ -477,9 +507,8 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn recorded(kv: &KvState, version: u64) -> Result<Option<Mutation>, Refusal> {
-        kv.get(&record_key(version))
-            .sure()
+    pub fn recorded(kv: &FieldedState, version: u64) -> Result<Option<Mutation>, Refusal> {
+        kv.get(&record_key(version))?
             .map(|bytes| Mutation::decode(&bytes).map_err(Refusal::Unreadable))
             .transpose()
     }
@@ -490,8 +519,8 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn standing(&self, kv: &KvState, shard: ShardId) -> Result<Option<Standing>, Refusal> {
-        match kv.get(&shard_key(shard)).sure() {
+    pub fn standing(&self, kv: &FieldedState, shard: ShardId) -> Result<Option<Standing>, Refusal> {
+        match kv.get(&shard_key(shard))? {
             Some(bytes) => Standing::from_bytes(&bytes)
                 .map(Some)
                 .map_err(Refusal::Unreadable),
@@ -506,7 +535,7 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of a shard does not read.
-    pub fn shards(&self, kv: &KvState) -> Result<BTreeMap<ShardId, Standing>, Refusal> {
+    pub fn shards(&self, kv: &FieldedState) -> Result<BTreeMap<ShardId, Standing>, Refusal> {
         let mut shards = Self::recorded_shards(kv)?;
         let _meta = shards
             .entry(self.meta)
@@ -520,13 +549,10 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of a shard does not read.
-    pub fn recorded_shards(kv: &KvState) -> Result<BTreeMap<ShardId, Standing>, Refusal> {
+    pub fn recorded_shards(kv: &FieldedState) -> Result<BTreeMap<ShardId, Standing>, Refusal> {
         let mut shards = BTreeMap::new();
-        for (key, bytes) in kv
-            .range(Bound::Included(SHARDS), Bound::Unbounded)
-            .map(Sure::sure)
-            .take_while(|(key, _)| key.starts_with(SHARDS))
-        {
+        for record in records(kv, SHARDS) {
+            let (key, bytes) = record?;
             let (shard, standing) = shard_of(&key, &bytes)?;
             drop(shards.insert(shard, standing));
         }
@@ -538,9 +564,8 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn operator(kv: &KvState, operator: Principal) -> Result<Option<DualKey>, Refusal> {
-        kv.get(&operator_key(operator))
-            .sure()
+    pub fn operator(kv: &FieldedState, operator: Principal) -> Result<Option<DualKey>, Refusal> {
+        kv.get(&operator_key(operator))?
             .map(|bytes| whole(&bytes, DualKey::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -551,9 +576,8 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn node(kv: &KvState, node: NodeId) -> Result<Option<Node>, Refusal> {
-        kv.get(&node_key(node))
-            .sure()
+    pub fn node(kv: &FieldedState, node: NodeId) -> Result<Option<Node>, Refusal> {
+        kv.get(&node_key(node))?
             .map(|bytes| whole(&bytes, Node::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -564,9 +588,8 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn namespace(kv: &KvState, namespace: NamespaceId) -> Result<Option<Holder>, Refusal> {
-        kv.get(&namespace_key(namespace))
-            .sure()
+    pub fn namespace(kv: &FieldedState, namespace: NamespaceId) -> Result<Option<Holder>, Refusal> {
+        kv.get(&namespace_key(namespace))?
             .map(|bytes| whole(&bytes, Holder::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -577,9 +600,8 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn named(kv: &KvState, name: &NamespaceName) -> Result<Option<NamespaceId>, Refusal> {
-        kv.get(&name_key(name))
-            .sure()
+    pub fn named(kv: &FieldedState, name: &NamespaceName) -> Result<Option<NamespaceId>, Refusal> {
+        kv.get(&name_key(name))?
             .map(|bytes| whole(&bytes, read_id))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -587,7 +609,7 @@ impl Registry {
 
     /// What recording `holder` holds `namespace` writes, if neither its
     /// id nor its name is taken in `kv`.
-    fn hold(kv: &KvState, namespace: &Named, holder: Holder) -> Result<WriteBatch, Refusal> {
+    fn hold(kv: &FieldedState, namespace: &Named, holder: Holder) -> Result<WriteBatch, Refusal> {
         if Self::namespace(kv, namespace.id())?.is_some() {
             return Err(Refusal::Claimed(namespace.id()));
         }
@@ -607,12 +629,10 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of them does not read.
-    pub fn leaves(kv: &KvState, shard: ShardId) -> Result<BTreeSet<NamespaceId>, Refusal> {
+    pub fn leaves(kv: &FieldedState, shard: ShardId) -> Result<BTreeSet<NamespaceId>, Refusal> {
         let prefix = leaves_key(shard);
-        kv.range(Bound::Included(prefix.as_slice()), Bound::Unbounded)
-            .map(Sure::sure)
-            .take_while(|(key, _)| key.starts_with(&prefix))
-            .map(|(key, _)| left_of(&prefix, &key))
+        records(kv, &prefix)
+            .map(|record| left_of(&prefix, &record?.0))
             .collect()
     }
 
@@ -621,12 +641,11 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of them does not read.
-    pub fn feeds(kv: &KvState, shard: ShardId) -> Result<Feeds, Refusal> {
+    pub fn feeds(kv: &FieldedState, shard: ShardId) -> Result<Feeds, Refusal> {
         let prefix = [FEEDS, &shard.get().to_be_bytes()].concat();
-        kv.range(Bound::Included(prefix.as_slice()), Bound::Unbounded)
-            .map(Sure::sure)
-            .take_while(|(key, _)| key.starts_with(&prefix))
-            .map(|(key, bytes)| {
+        records(kv, &prefix)
+            .map(|record| {
+                let (key, bytes) = record?;
                 feed_of(FEEDS, &key, &bytes)
                     .map(|(_, feed)| feed)
                     .ok_or(Refusal::Unreadable(DecodeError::Invalid))
@@ -635,7 +654,7 @@ impl Registry {
     }
 
     /// What `mutation` writes, if the registry in `kv` allows it.
-    fn check(&self, kv: &KvState, mutation: &Mutation) -> Result<WriteBatch, Refusal> {
+    fn check(&self, kv: &FieldedState, mutation: &Mutation) -> Result<WriteBatch, Refusal> {
         match mutation {
             Mutation::Charter(certificate) => {
                 let (shard, standing) = self.charter(kv, certificate)?;
@@ -648,17 +667,25 @@ impl Registry {
                 };
                 Ok(batch.put(shard_key(shard), standing.to_bytes()))
             }
-            Mutation::Change { shard, certificate } => {
+            Mutation::Change { shard, succession } => {
                 let today = self.standing(kv, *shard)?.ok_or(Refusal::Unknown(*shard))?;
                 let standing =
                     today
-                        .after(certificate)
+                        .after(succession)
                         .map_err(|rejection| Refusal::Unendorsed {
                             side: Side::Committee,
                             rejection,
                         })?;
-                fit(kv, certificate.committee())?;
-                Ok(WriteBatch::new().put(shard_key(*shard), standing.to_bytes()))
+                let committee = standing.vouchers().committee();
+                let before = today.vouchers().committee();
+                // The same members keep their seats, whatever the registry
+                // requires of others since.
+                if !before.members().eq(committee.members()) {
+                    let _seated = fit(kv, committee)?;
+                }
+                Self::arrive(kv, before, committee)?;
+                let batch = WriteBatch::new().put(shard_key(*shard), standing.to_bytes());
+                seats(committee).try_fold(batch, |batch, seat| Self::redeem(kv, batch, &seat))
             }
             Mutation::Operator(certificate) => self.admit(kv, certificate),
             Mutation::Node(certificate) => self.vouch(kv, certificate),
@@ -672,7 +699,93 @@ impl Registry {
             Mutation::Anchor(certificate) => self.anchor_with(kv, certificate),
             Mutation::Convey(certificate) => self.convey(kv, certificate),
             Mutation::Settle(giver) => self.settle(kv, giver),
+            Mutation::Pledge(certificate) => self.pledge(kv, certificate),
         }
+    }
+
+    /// Checks that each member of `next` that `today` does not seat pledged
+    /// the key it is seated under. The keys of the others are for the
+    /// committee of today to know, which posted them in its blocks, or
+    /// seats them anew under what they pledged.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Unseated`] of one that never pledged that key.
+    fn arrive(kv: &FieldedState, today: &Committee, next: &Committee) -> Result<(), Refusal> {
+        seats(next)
+            .filter(|seat| today.key(seat.node()).is_none())
+            .try_for_each(|seat| {
+                kv.get(&pledged_key(seat.node(), seat.key()))?
+                    .map(drop)
+                    .ok_or_else(|| Refusal::Unseated(seat.node()))
+            })
+    }
+
+    /// `batch`, after which `pledge`, whose node a committee seated so,
+    /// seats it nowhere else. The node may have pledged another since, or
+    /// have posted the key to the committee alone.
+    fn redeem(
+        kv: &FieldedState,
+        batch: WriteBatch,
+        pledge: &Pledge,
+    ) -> Result<WriteBatch, Refusal> {
+        let node = pledge.node();
+        Ok(if Self::pledged(kv, node)?.as_ref() == Some(pledge) {
+            batch.delete(pledge_key(node))
+        } else {
+            batch
+        })
+    }
+
+    /// The key node `node` votes with where it is seated next, if it
+    /// pledged one that no committee seated it under yet.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of it does not read.
+    pub fn pledged(kv: &FieldedState, node: NodeId) -> Result<Option<Pledge>, Refusal> {
+        kv.get(&pledge_key(node))?
+            .map(|bytes| whole(&bytes, Pledge::decode))
+            .transpose()
+            .map_err(Refusal::Unreadable)
+    }
+
+    /// Whether the registry in `kv` would take `pledge` of its node, which
+    /// is enrolled under `enrolment`: it records the node so, and the node
+    /// never pledged that key.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of the node does not read.
+    pub(super) fn awaits(
+        kv: &FieldedState,
+        pledge: &Pledge,
+        enrolment: &VerifyingKey,
+    ) -> Result<bool, Refusal> {
+        let node = Self::node(kv, pledge.node())?;
+        let ever = kv.get(&pledged_key(pledge.node(), pledge.key()))?;
+        Ok(ever.is_none() && node.is_some_and(|node| node.enrolled(enrolment)))
+    }
+
+    /// What the pledge `certificate` names writes, if the registry in
+    /// `kv` allows it: it takes the place of the one the node made before.
+    fn pledge(
+        &self,
+        kv: &FieldedState,
+        certificate: &PledgeCertificate,
+    ) -> Result<WriteBatch, Refusal> {
+        let id = certificate.node();
+        let node = Self::node(kv, id)?.ok_or(Refusal::Unrecorded(id))?;
+        let pledge = certificate
+            .verified(&node, self.meta(kv)?.domain())
+            .ok_or(Refusal::Unsigned(id))?;
+        let ever = pledged_key(id, pledge.key());
+        if kv.get(&ever)?.is_some() {
+            return Err(Refusal::Pledged(id));
+        }
+        Ok(WriteBatch::new()
+            .put(pledge_key(id), encoded(|out| pledge.encode(out)))
+            .put(ever, Vec::new()))
     }
 
     /// The last ledger of `shard` that `kv` anchors, if any.
@@ -680,9 +793,8 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn anchor(kv: &KvState, shard: ShardId) -> Result<Option<Anchor>, Refusal> {
-        kv.get(&anchor_key(shard))
-            .sure()
+    pub fn anchor(kv: &FieldedState, shard: ShardId) -> Result<Option<Anchor>, Refusal> {
+        kv.get(&anchor_key(shard))?
             .map(|bytes| whole(&bytes, Anchor::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -694,7 +806,7 @@ impl Registry {
     /// anchored before.
     fn anchor_with(
         &self,
-        kv: &KvState,
+        kv: &FieldedState,
         certificate: &AnchorCertificate,
     ) -> Result<WriteBatch, Refusal> {
         let shard = certificate.shard();
@@ -723,9 +835,8 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn span(kv: &KvState, shard: ShardId) -> Result<Option<Shard>, Refusal> {
-        kv.get(&span_key(shard))
-            .sure()
+    pub fn span(kv: &FieldedState, shard: ShardId) -> Result<Option<Shard>, Refusal> {
+        kv.get(&span_key(shard))?
             .map(|bytes| whole(&bytes, Shard::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -735,16 +846,17 @@ impl Registry {
     /// registry in `kv` allows it: both halves' spans, in the next epoch,
     /// and the new shard, under one id past every id the registry
     /// records, decided from its first epoch by the shard's committee of
-    /// today, taking the word of the namespaces the shard takes.
+    /// today under keys of their own there, taking the word of the
+    /// namespaces the shard takes.
     fn split(
         &self,
-        kv: &KvState,
+        kv: &FieldedState,
         certificate: &DivisionCertificate,
     ) -> Result<WriteBatch, Refusal> {
         let shard = certificate.shard();
         let today = self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard))?;
         let kept = Self::free(kv, shard)?;
-        certificate
+        let heirs = certificate
             .consented(today.vouchers())
             .map_err(|rejection| Refusal::Unendorsed {
                 side: Side::Committee,
@@ -754,12 +866,8 @@ impl Registry {
         let halves = certificate
             .halves(&kept, right)
             .ok_or(Refusal::Astray(shard))?;
-        let first = Change::new(
-            Epoch::FIRST,
-            today.vouchers().committee().clone(),
-            today.peers().clone(),
-        )
-        .ok_or(Refusal::Unreadable(DecodeError::Invalid))?;
+        let first = Change::new(Epoch::FIRST, heirs.clone(), today.peers().clone())
+            .ok_or(Refusal::Unreadable(DecodeError::Invalid))?;
         let standing = Standing::new(
             Epoch::FIRST,
             Vouchers::first(right, &first),
@@ -791,9 +899,8 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn conveyance(kv: &KvState, shard: ShardId) -> Result<Option<Conveyance>, Refusal> {
-        kv.get(&conveyance_key(shard))
-            .sure()
+    pub fn conveyance(kv: &FieldedState, shard: ShardId) -> Result<Option<Conveyance>, Refusal> {
+        kv.get(&conveyance_key(shard))?
             .map(|bytes| whole(&bytes, Conveyance::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -801,7 +908,7 @@ impl Registry {
 
     /// The span of `shard`, which may change: it keeps one, and no
     /// conveyance of it is open.
-    fn free(kv: &KvState, shard: ShardId) -> Result<Shard, Refusal> {
+    fn free(kv: &FieldedState, shard: ShardId) -> Result<Shard, Refusal> {
         let kept = Self::span(kv, shard)?.ok_or(Refusal::Unspanned(shard))?;
         if Self::conveyance(kv, shard)?.is_some() {
             return Err(Refusal::Conveying(shard));
@@ -814,7 +921,7 @@ impl Registry {
     /// [`Registry::opens`] says so.
     fn convey(
         &self,
-        kv: &KvState,
+        kv: &FieldedState,
         certificate: &ConveyanceCertificate,
     ) -> Result<WriteBatch, Refusal> {
         let [giver, taker] = certificate.parties();
@@ -842,13 +949,13 @@ impl Registry {
     /// # Errors
     ///
     /// Why it does not.
-    pub fn opens(kv: &KvState, conveyance: &Conveyance) -> Result<(), Refusal> {
+    pub fn opens(kv: &FieldedState, conveyance: &Conveyance) -> Result<(), Refusal> {
         let [giver, taker] = parties(conveyance);
         let spans = (Self::free(kv, giver)?, Self::free(kv, taker)?);
         if conveyance.handover(&spans.0, &spans.1).is_none() {
             return Err(Refusal::Astray(giver));
         }
-        if let Some(bytes) = kv.get(&conveyed_key(giver)).sure() {
+        if let Some(bytes) = kv.get(&conveyed_key(giver))? {
             let held = version_of(&bytes)?;
             if conveyance.until().millis() <= held {
                 return Err(Refusal::Outdated { held });
@@ -864,7 +971,11 @@ impl Registry {
     ///
     /// When no conveyance of the giver is open, or the proof does not
     /// check.
-    pub fn settles(kv: &KvState, giver: &Certified, standing: &Standing) -> Result<bool, Refusal> {
+    pub fn settles(
+        kv: &FieldedState,
+        giver: &Certified,
+        standing: &Standing,
+    ) -> Result<bool, Refusal> {
         let (_, done) = Self::given(kv, giver, standing.vouchers())?;
         Ok(!matches!(done, Given::Open))
     }
@@ -872,7 +983,7 @@ impl Registry {
     /// The open conveyance of the shard whose state `giver` proves to
     /// `vouchers`, and what it did of it.
     fn given(
-        kv: &KvState,
+        kv: &FieldedState,
         giver: &Certified,
         vouchers: &Vouchers,
     ) -> Result<(Conveyance, Given), Refusal> {
@@ -880,12 +991,13 @@ impl Registry {
         let conveyance = Self::conveyance(kv, shard)?
             .filter(|conveyance| conveyance.giver() == shard)
             .ok_or(Refusal::Settled(shard))?;
-        let vouched = giver
-            .open(vouchers)
-            .map_err(|rejection| Refusal::Unendorsed {
-                side: Side::Committee,
-                rejection,
-            })?;
+        let vouched =
+            giver
+                .open(vouchers, Weight::Quorum)
+                .map_err(|rejection| Refusal::Unendorsed {
+                    side: Side::Committee,
+                    rejection,
+                })?;
         let done = given(&conveyance, &vouched).map_err(Refusal::Unproved)?;
         Ok((conveyance, done))
     }
@@ -893,7 +1005,7 @@ impl Registry {
     /// What settling the open conveyance of the giver whose state `giver`
     /// proves writes: both shards' spans and turns if it gave the keys
     /// away, and nothing of it if it never will.
-    fn settle(&self, kv: &KvState, giver: &Certified) -> Result<WriteBatch, Refusal> {
+    fn settle(&self, kv: &FieldedState, giver: &Certified) -> Result<WriteBatch, Refusal> {
         let shard = giver.claimed();
         let today = self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard))?;
         let (conveyance, done) = Self::given(kv, giver, today.vouchers())?;
@@ -927,15 +1039,9 @@ impl Registry {
 
     /// One past the greatest id of a shard `kv` records: an id no shard
     /// had, which no later one has either.
-    fn fresh(kv: &KvState) -> Result<ShardId, Refusal> {
-        let last = kv
-            .range(Bound::Included(SHARDS), Bound::Unbounded)
-            .map(Sure::sure)
-            .take_while(|(key, _)| key.starts_with(SHARDS))
-            .last()
-            .map(|(key, bytes)| shard_of(&key, &bytes))
-            .transpose()?
-            .map_or(0, |(shard, _)| shard.get());
+    fn fresh(kv: &FieldedState) -> Result<ShardId, Refusal> {
+        let recorded = Self::recorded_shards(kv)?;
+        let last = recorded.keys().next_back().map_or(0, |shard| shard.get());
         last.checked_add(1)
             .map(ShardId::new)
             .ok_or(Refusal::Exhausted)
@@ -957,7 +1063,7 @@ impl Registry {
     ///
     /// When what `kv` holds does not read.
     pub fn replacement(
-        kv: &KvState,
+        kv: &FieldedState,
         committee: &Committee,
         leaving: NodeId,
     ) -> Result<Option<Successor>, Refusal> {
@@ -968,11 +1074,8 @@ impl Registry {
             .collect();
         let seed = seed(committee, leaving);
         let mut best: Option<([u8; 32], Successor)> = None;
-        for (_, bytes) in kv
-            .range(Bound::Included(NODES), Bound::Unbounded)
-            .map(Sure::sure)
-            .take_while(|(key, _)| key.starts_with(NODES))
-        {
+        for record in records(kv, NODES) {
+            let (_, bytes) = record?;
             let node = whole(&bytes, Node::decode).map_err(Refusal::Unreadable)?;
             if seated.contains(&node.id()) {
                 continue;
@@ -981,14 +1084,19 @@ impl Registry {
             if best.as_ref().is_some_and(|(least, _)| lot.ge(least)) {
                 continue;
             }
-            let Some(next) = node.replacing(committee, leaving) else {
+            let Some(pledge) = Self::pledged(kv, node.id())? else {
+                continue;
+            };
+            let Some(next) = node.replacing(committee, leaving, pledge.key().clone()) else {
                 continue;
             };
             let Some(listening) = Self::listening(kv, node.id())? else {
                 continue;
             };
-            if fit(kv, &next).is_ok() {
-                best = Some((lot, Successor::new(next, listening)));
+            match fit(kv, &next) {
+                Ok(_) => best = Some((lot, Successor::new(next, listening))),
+                Err(Refusal::Fault(fault)) => return Err(fault.into()),
+                Err(_) => {}
             }
         }
         Ok(best.map(|(_, successor)| successor))
@@ -999,9 +1107,8 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn listening(kv: &KvState, node: NodeId) -> Result<Option<Listening>, Refusal> {
-        kv.get(&listening_key(node))
-            .sure()
+    pub fn listening(kv: &FieldedState, node: NodeId) -> Result<Option<Listening>, Refusal> {
+        kv.get(&listening_key(node))?
             .map(|bytes| whole(&bytes, Listening::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -1011,7 +1118,7 @@ impl Registry {
     /// if the registry in `kv` allows it.
     fn listen(
         &self,
-        kv: &KvState,
+        kv: &FieldedState,
         certificate: &ListeningCertificate,
     ) -> Result<WriteBatch, Refusal> {
         let (node, serial) = certificate.subject();
@@ -1038,9 +1145,8 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn requirements(kv: &KvState) -> Result<Requirements, Refusal> {
-        kv.get(REQUIREMENTS)
-            .sure()
+    pub fn requirements(kv: &FieldedState) -> Result<Requirements, Refusal> {
+        kv.get(REQUIREMENTS)?
             .map(|bytes| whole(&bytes, Requirements::decode))
             .transpose()
             .map(|set| set.unwrap_or_else(Requirements::none))
@@ -1051,7 +1157,7 @@ impl Registry {
     /// registry in `kv` allows it.
     fn require(
         &self,
-        kv: &KvState,
+        kv: &FieldedState,
         certificate: &RequirementsCertificate,
     ) -> Result<WriteBatch, Refusal> {
         let held = Self::requirements(kv)?;
@@ -1074,9 +1180,8 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn region(kv: &KvState, operator: Principal) -> Result<Option<Region>, Refusal> {
-        kv.get(&region_key(operator))
-            .sure()
+    pub fn region(kv: &FieldedState, operator: Principal) -> Result<Option<Region>, Refusal> {
+        kv.get(&region_key(operator))?
             .map(|bytes| whole(&bytes, Region::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -1084,7 +1189,11 @@ impl Registry {
 
     /// What recording the region `certificate` names writes, if the
     /// registry in `kv` allows it.
-    fn locate(&self, kv: &KvState, certificate: &RegionCertificate) -> Result<WriteBatch, Refusal> {
+    fn locate(
+        &self,
+        kv: &FieldedState,
+        certificate: &RegionCertificate,
+    ) -> Result<WriteBatch, Refusal> {
         let (operator, serial) = certificate.subject();
         let key = Self::operator(kv, operator)?.ok_or(Refusal::Stranger(operator))?;
         if let Some(held) = Self::region(kv, operator)?
@@ -1102,7 +1211,11 @@ impl Registry {
 
     /// What recording the namespace `certificate` claims writes, if the
     /// registry in `kv` allows it.
-    fn claim(&self, kv: &KvState, certificate: &ClaimCertificate) -> Result<WriteBatch, Refusal> {
+    fn claim(
+        &self,
+        kv: &FieldedState,
+        certificate: &ClaimCertificate,
+    ) -> Result<WriteBatch, Refusal> {
         let (namespace, operator) = certificate.subject();
         let key = Self::operator(kv, operator)?.ok_or(Refusal::Stranger(operator))?;
         if !certificate.signed_by(&key, self.meta(kv)?.domain()) {
@@ -1113,7 +1226,11 @@ impl Registry {
 
     /// What recording the leave `certificate` names writes, if the
     /// registry in `kv` allows it.
-    fn leave(&self, kv: &KvState, certificate: &LeaveCertificate) -> Result<WriteBatch, Refusal> {
+    fn leave(
+        &self,
+        kv: &FieldedState,
+        certificate: &LeaveCertificate,
+    ) -> Result<WriteBatch, Refusal> {
         let (shard, namespace) = certificate.subject();
         if shard == self.meta {
             return Err(Refusal::Registry);
@@ -1144,7 +1261,11 @@ impl Registry {
     /// span needs the signature of the namespace's operator; one
     /// withdrawn does not, as the namespace may have changed hands since
     /// it was granted.
-    fn feed(&self, kv: &KvState, certificate: &FeedingCertificate) -> Result<WriteBatch, Refusal> {
+    fn feed(
+        &self,
+        kv: &FieldedState,
+        certificate: &FeedingCertificate,
+    ) -> Result<WriteBatch, Refusal> {
         let (shard, feed) = (certificate.shard(), certificate.feed());
         if shard == self.meta {
             return Err(Refusal::Registry);
@@ -1173,7 +1294,7 @@ impl Registry {
     }
 
     /// The vouchers of the meta shard of today.
-    fn meta(&self, kv: &KvState) -> Result<Vouchers, Refusal> {
+    fn meta(&self, kv: &FieldedState) -> Result<Vouchers, Refusal> {
         let meta = self
             .standing(kv, self.meta)?
             .ok_or(Refusal::Unknown(self.meta))?;
@@ -1184,7 +1305,7 @@ impl Registry {
     /// registry in `kv` allows it.
     fn admit(
         &self,
-        kv: &KvState,
+        kv: &FieldedState,
         certificate: &OperatorCertificate,
     ) -> Result<WriteBatch, Refusal> {
         let operator = certificate.operator();
@@ -1205,7 +1326,11 @@ impl Registry {
 
     /// What recording the node `certificate` names writes, if the
     /// registry in `kv` allows it.
-    fn vouch(&self, kv: &KvState, certificate: &NodeCertificate) -> Result<WriteBatch, Refusal> {
+    fn vouch(
+        &self,
+        kv: &FieldedState,
+        certificate: &NodeCertificate,
+    ) -> Result<WriteBatch, Refusal> {
         let (node, operator) = certificate.claim();
         if Self::node(kv, node)?.is_some() {
             return Err(Refusal::Recorded(node));
@@ -1221,7 +1346,7 @@ impl Registry {
     /// registry in `kv` allows it.
     fn charter(
         &self,
-        kv: &KvState,
+        kv: &FieldedState,
         certificate: &CharterCertificate,
     ) -> Result<(ShardId, Standing), Refusal> {
         let charter = certificate.charter();
@@ -1235,11 +1360,23 @@ impl Registry {
         let meta = self
             .standing(kv, self.meta)?
             .ok_or(Refusal::Unknown(self.meta))?;
-        endorsed(certificate, Side::Meta, meta.vouchers())?;
+        let statement = charter.statement(meta.vouchers().domain());
+        certificate
+            .by_meta()
+            .verify(meta.vouchers().committee(), &statement)
+            .map_err(|rejection| Refusal::Unendorsed {
+                side: Side::Meta,
+                rejection,
+            })?;
         let first = charter.first();
         let vouchers = Vouchers::first(shard, first);
-        endorsed(certificate, Side::Members, &vouchers)?;
-        fit(kv, vouchers.committee())?;
+        let declared = charter.statement(vouchers.domain());
+        for node in fit(kv, vouchers.committee())? {
+            let signature = certificate.by_members().of(node.id());
+            if !signature.is_some_and(|signature| node.signed(&declared, signature)) {
+                return Err(Refusal::Unseated(node.id()));
+            }
+        }
         Ok((
             shard,
             Standing::new(first.epoch(), vouchers, first.peers().clone()),
@@ -1251,21 +1388,20 @@ impl Registry {
     /// the registry's first record writes the meta shard's first
     /// committee down beside every other shard's, so that proofs of the
     /// registry's keys show it.
-    fn founded(&self, kv: &KvState, batch: WriteBatch) -> WriteBatch {
+    fn founded(&self, kv: &FieldedState, batch: WriteBatch) -> Result<WriteBatch, Refusal> {
         let key = shard_key(self.meta);
-        let recorded =
-            kv.get(&key).sure().is_some() || batch.ops().iter().any(|op| op.key() == key);
-        if recorded {
+        let recorded = kv.get(&key)?.is_some() || batch.ops().iter().any(|op| op.key() == key);
+        Ok(if recorded {
             batch
         } else {
             batch.put(key, self.first.to_bytes())
-        }
+        })
     }
 
     /// The changes that record `command` in `kv`.
-    fn record(&self, kv: &KvState, command: &[u8]) -> Result<Command, Refusal> {
+    fn record(&self, kv: &FieldedState, command: &[u8]) -> Result<Command, Refusal> {
         let mutation = Mutation::decode(command).map_err(Refusal::Garbled)?;
-        let batch = self.founded(kv, self.check(kv, &mutation)?);
+        let batch = self.founded(kv, self.check(kv, &mutation)?)?;
         let version = Self::version(kv)?
             .checked_add(1)
             .ok_or(Refusal::Exhausted)?;
@@ -1274,6 +1410,25 @@ impl Registry {
             .put(record_key(version), command);
         Ok(Command::Kv(batch))
     }
+}
+
+impl From<PagedError> for Refusal {
+    fn from(error: PagedError) -> Self {
+        Self::Fault(error.into())
+    }
+}
+
+/// The records of `kv` whose keys start with `prefix`, in order.
+fn records<'k>(
+    kv: &'k FieldedState,
+    prefix: &'k [u8],
+) -> impl Iterator<Item = Result<Entry<'k>, PagedError>> {
+    kv.range(Bound::Included(prefix), Bound::Unbounded)
+        .take_while(move |record| {
+            record
+                .as_ref()
+                .map_or(true, |(key, _)| key.starts_with(prefix))
+        })
 }
 
 /// What the giver of a conveyance did, as a proof of its state shows.
@@ -1356,14 +1511,33 @@ fn leave_of(key: &[u8]) -> Result<(ShardId, NamespaceId), Refusal> {
 
 /// The spans of the registry's keys that say whom to seat in a member's
 /// place, as [`Registry::replacement`] reads them: every shard's
-/// standing, every node, where each listens, and the requirements.
+/// standing, every node, where each listens, the key each votes with next,
+/// and the requirements.
 pub(super) fn standby_spans() -> Vec<Span> {
-    // The requirements are one key, which no other key starts with.
-    let requirements = Span::new(REQUIREMENTS, End::Before([REQUIREMENTS, &[0]].concat()));
-    [under(SHARDS), under(NODES), under(LISTENINGS), requirements]
+    let requirements = alone(REQUIREMENTS.to_vec());
+    let nodes = [NODES, LISTENINGS, PLEDGES].map(under);
+    [under(SHARDS), requirements]
         .into_iter()
+        .chain(nodes)
         .flatten()
         .collect()
+}
+
+/// The spans of the registry's keys that say whether it takes `pledge`, as
+/// [`Registry::awaits`] reads them: its node, and whether the node pledged
+/// the key before.
+pub(super) fn pledging_spans(pledge: &Pledge) -> Vec<Span> {
+    let node = pledge.node();
+    [node_key(node), pledged_key(node, pledge.key())]
+        .into_iter()
+        .filter_map(alone)
+        .collect()
+}
+
+/// The span of `key` alone.
+fn alone(key: Vec<u8>) -> Option<Span> {
+    let end = End::Before([key.as_slice(), &[0]].concat());
+    Span::new(key, end)
 }
 
 /// The span of every key that starts with `prefix`.
@@ -1387,36 +1561,25 @@ pub(super) fn read_id(reader: &mut Reader<'_>) -> Result<NamespaceId, DecodeErro
     Ok(NamespaceId::new(reader.read()?))
 }
 
-/// Checks that `committee` seats only nodes recorded under the keys
-/// they vote with, one of each operator, that meet what the registry
-/// requires.
-fn fit(kv: &KvState, committee: &Committee) -> Result<(), Refusal> {
-    let members = committee
+/// The members of `committee`, each with the key it votes with.
+fn seats(committee: &Committee) -> impl Iterator<Item = Pledge> + '_ {
+    committee
         .members()
-        .map(|member| Registry::node(kv, member)?.ok_or(Refusal::Unseated(member)))
-        .collect::<Result<Vec<_>, _>>()?;
-    seat(committee, &members, &Registry::requirements(kv)?).map_err(|unseat| match unseat {
-        Unseat::Key(member) => Refusal::Unseated(member),
-        Unseat::Crowded(operator) => Refusal::Crowded(operator),
-        Unseat::Unfit(shortfall) => Refusal::Unfit(shortfall),
-    })
+        .filter_map(|member| Some(Pledge::new(member, committee.key(member)?.clone())))
 }
 
-/// Checks that a quorum of `vouchers`' committee, on `side`, signed the
-/// charter `certificate` holds, in its domain.
-fn endorsed(
-    certificate: &CharterCertificate,
-    side: Side,
-    vouchers: &Vouchers,
-) -> Result<(), Refusal> {
-    let signatures = match side {
-        Side::Meta => certificate.by_meta(),
-        Side::Members | Side::Committee => certificate.by_members(),
-    };
-    let statement = certificate.charter().statement(vouchers.domain());
-    signatures
-        .verify(vouchers.committee(), &statement)
-        .map_err(|rejection| Refusal::Unendorsed { side, rejection })
+/// The nodes `committee` seats, if it seats only recorded ones, one of each
+/// operator, that meet what the registry requires.
+fn fit(kv: &FieldedState, committee: &Committee) -> Result<Vec<Node>, Refusal> {
+    let members = committee
+        .members()
+        .map(|member| Registry::node(kv, member)?.ok_or(Refusal::Unrecorded(member)))
+        .collect::<Result<Vec<_>, _>>()?;
+    seat(committee, &members, &Registry::requirements(kv)?).map_err(|unseat| match unseat {
+        Unseat::Crowded(operator) => Refusal::Crowded(operator),
+        Unseat::Unfit(shortfall) => Refusal::Unfit(shortfall),
+    })?;
+    Ok(members)
 }
 
 /// How a shard follows the registry: by the proofs of its version, every
@@ -1451,6 +1614,7 @@ impl Directory for Listings {
         [
             version,
             under(SHARDS),
+            under(SPANS),
             under(LEAVES),
             under(FEEDS),
             under(&splits_key(here)),
@@ -1464,6 +1628,7 @@ impl Directory for Listings {
     fn list(&self, here: ShardId, entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Listing, Disallowed> {
         let mut version = 0;
         let mut shards = BTreeMap::new();
+        let mut kept = Vec::new();
         let mut leaves: BTreeMap<ShardId, BTreeSet<NamespaceId>> = BTreeMap::new();
         let mut feeds: BTreeMap<ShardId, Feeds> = BTreeMap::new();
         let mut splits = Vec::new();
@@ -1474,6 +1639,9 @@ impl Directory for Listings {
             } else if key.starts_with(SHARDS) {
                 let (shard, standing) = shard_of(key, bytes).map_err(Disallowed::new)?;
                 drop(shards.insert(shard, standing.vouchers().clone()));
+            } else if key.starts_with(SPANS) {
+                let shard = whole(bytes, Shard::decode).map_err(Disallowed::new)?;
+                kept.push((shard.id(), shard.namespace()));
             } else if key.starts_with(SPLITS) {
                 let turn = whole(bytes, Turn::decode).map_err(Disallowed::new)?;
                 splits.extend(turn.into_split());
@@ -1494,6 +1662,9 @@ impl Directory for Listings {
             .fold(Peers::none(), |peers, (shard, vouchers)| {
                 peers.with(shard, vouchers)
             });
+        let peers = kept.into_iter().fold(peers, |peers, (shard, namespace)| {
+            peers.keeping(shard, namespace)
+        });
         let granted = |shard| {
             Granted::new(
                 leaves.get(&shard).cloned().unwrap_or_default(),
@@ -1519,10 +1690,16 @@ impl Rules for Registry {
     /// the mutation carries the consent it needs.
     fn read(
         &self,
-        kv: &KvState,
-        _sender: Principal,
+        kv: &FieldedState,
+        _signed: (Principal, Deadline),
         command: &[u8],
-    ) -> Result<Command, Disallowed> {
-        self.record(kv, command).map_err(Disallowed::new)
+    ) -> Result<Command, Undone<Disallowed>> {
+        self.record(kv, command).map_err(|refusal| {
+            if let Refusal::Fault(fault) = refusal {
+                Undone::Fault(fault)
+            } else {
+                Disallowed::new(refusal).into()
+            }
+        })
     }
 }

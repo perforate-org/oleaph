@@ -6,16 +6,20 @@
 //! height, by the height's time, so that all do them alike. What the web
 //! answered, they know from the [`Answers`] the heights hold. A message
 //! for keys of another shard is carried there, and its reply back, with
-//! proofs ([`letters`](super::letters)).
+//! proofs ([`letters`](super::letters)). What a handler that lies on several
+//! shards is owed, an answer or a message, one member after another runs it with
+//! ([`handlers`](super::handlers)).
 
+use crate::rejection::{Fault, Undone};
 use std::collections::BTreeSet;
 
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Call, Command, Deadline, KvState, OutcallId, Outcalled, Recipient, Unanswered,
+    Call, Command, Deadline, FieldedState, OutcallId, Outcalled, Recipient, Unanswered,
 };
 
 use super::answers::{self, Answers};
+use super::handlers::{Due, Handlers};
 use super::letters::{is_away, replied};
 use crate::committee::Committee;
 use crate::replica::terms::Terms;
@@ -26,6 +30,8 @@ enum Errand {
     /// Hands its handler what it came to: a timer's firing, what the web
     /// answered, or that it is refused.
     Tell(Outcalled),
+    /// Drops the handler of this, which no member could run across shards.
+    Drop(Outcalled),
     /// Makes the call that delivers the message, and hands its handler
     /// the reply.
     Deliver(OutcallId, Box<Call>),
@@ -33,20 +39,33 @@ enum Errand {
 
 /// The errands of `kv`, the keys `shard` holds, on its `terms`, at `now`, in
 /// the order they were asked for, by what the members of `committee` say in
-/// `answers`.
+/// `answers`, but for the `handlers` members run across shards.
 pub(super) fn due(
-    (shard, terms, kv): (&Shard, &Terms, &KvState),
-    (answers, committee): (&Answers, &Committee),
+    (shard, terms, kv): (&Shard, &Terms, &FieldedState),
+    (answers, handlers, committee): (&Answers, &Handlers, &Committee),
     now: Deadline,
 ) -> Errands {
     let refused = |id| Errand::Tell(Outcalled::replied(id, Err(Unanswered::Refused)));
     let due = kv.outbox().filter_map(|(id, sent)| {
+        if let Some(until) = handlers.until(Due::Answer(id)) {
+            let passed = until.has_passed(now).then(|| handlers.answer(id));
+            return passed.flatten().cloned().map(Errand::Drop);
+        }
         Some(match sent.outcall().sending(now)? {
             Recipient::Later(_) => Errand::Tell(Outcalled::fired(id)),
-            Recipient::App(message) => match Call::delivered(&message) {
-                Some(call) if call.fits(shard.keys()) => Errand::Deliver(id, Box::new(call)),
+            Recipient::App(_) => match Call::delivered(sent) {
                 Some(call) if is_away(&call, (shard, terms)) => return None,
-                Some(_) | None => refused(id),
+                Some(call) => {
+                    let delivery = call.delivery()?;
+                    if let Some(outcome) = kv.became(delivery, now) {
+                        Errand::Tell(Outcalled::replied(id, replied(Applied::Data(outcome))?))
+                    } else if handlers.until(Due::Message(delivery.id())).is_some() {
+                        return None;
+                    } else {
+                        Errand::Deliver(id, Box::new(call))
+                    }
+                }
+                None => refused(id),
             },
             Recipient::Web(_) => Errand::Tell(answers.verdict(id, committee, now)?),
             _ => refused(id),
@@ -57,24 +76,35 @@ pub(super) fn due(
 
 /// The first moment `kv`, the keys `shard` holds, has an errand at on its
 /// `terms`, if it has any, by what the members of `committee` say in
-/// `answers`.
+/// `answers`, and until when they run the `handlers`.
 pub(super) fn next(
-    (shard, terms, kv): (&Shard, &Terms, &KvState),
-    (answers, committee): (&Answers, &Committee),
+    (shard, terms, kv): (&Shard, &Terms, &FieldedState),
+    (answers, handlers, committee): (&Answers, &Handlers, &Committee),
 ) -> Option<Deadline> {
     let awaited: BTreeSet<OutcallId> = answers::requests(kv).map(|(id, _)| id).collect();
-    kv.outbox()
+    // One it keeps for members to run is no errand but once it lapses.
+    let is_theirs = |call: &Call| {
+        let id = call.delivery().map(|delivery| Due::Message(delivery.id()));
+        id.is_some_and(|due| handlers.until(due).is_some())
+    };
+    let asked = kv
+        .outbox()
         .filter_map(|(id, sent)| {
-            let carried = sent.outcall().message().and_then(Call::delivered);
-            if carried.is_some_and(|call| is_away(&call, (shard, terms))) {
+            let carried = Call::delivered(sent);
+            let until = handlers.until(Due::Answer(id));
+            if until.is_some() {
+                until.map(Deadline::next)
+            } else if carried.is_some_and(|call| is_away(&call, (shard, terms)) || is_theirs(&call))
+            {
                 None
             } else if awaited.contains(&id) {
                 answers.decided(id, committee)
             } else {
-                Some(sent.outcall().due().unwrap_or(Deadline::new(0)))
+                Some(sent.outcall().due().unwrap_or(Deadline::ZERO))
             }
         })
-        .min()
+        .min();
+    asked.into_iter().chain(handlers.lapse(kv)).min()
 }
 
 /// What a shard's members can do now of what its apps asked for, in the
@@ -82,18 +112,45 @@ pub(super) fn next(
 #[derive(Debug)]
 pub(crate) struct Errands(Vec<Errand>);
 
+/// What applies the errands of a height, a ledger.
+pub(crate) trait Runs {
+    /// Applies `command`.
+    ///
+    /// # Errors
+    ///
+    /// [`Spent`] once no more may run at this height, or when this member
+    /// failed.
+    fn carry_out(&mut self, command: Command) -> Result<Applied, Undone<Spent>>;
+
+    /// Hands `outcalled` to the handler that awaits it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runs::carry_out`].
+    fn hand(&mut self, outcalled: Outcalled) -> Result<(), Undone<Spent>>;
+
+    /// Makes `call`, which delivers the message an app of its own sent as
+    /// `id`, and hands on the reply, if there is one yet.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runs::carry_out`].
+    fn deliver(&mut self, id: OutcallId, call: Box<Call>) -> Result<(), Undone<Spent>>;
+}
+
 impl Errands {
-    /// Runs them in turn with `write`, which applies a command, or fails
-    /// once no more may run at this height: the rest wait for the next.
+    /// Runs them in turn on `ledger`, until no more may run at this height:
+    /// the rest wait for the next.
     ///
     /// A message delivered whose reply is not handed on is delivered
     /// again, and answered as it was: the shard remembers.
-    pub(crate) fn run(self, mut write: impl FnMut(Command) -> Result<Applied, Spent>) {
-        let _spent = self.0.into_iter().try_for_each(|errand| {
-            errand.outcalled(&mut write)?.map_or(Ok(()), |outcalled| {
-                write(Command::Outcalled(outcalled)).map(drop)
-            })
-        });
+    ///
+    /// # Errors
+    ///
+    /// When this member failed.
+    pub(crate) fn run(self, ledger: &mut impl Runs) -> Result<(), Fault> {
+        let ran = self.0.into_iter().try_for_each(|errand| errand.run(ledger));
+        Undone::apart(ran).map(|_spent| ())
     }
 }
 
@@ -102,18 +159,13 @@ impl Errands {
 pub(crate) struct Spent;
 
 impl Errand {
-    /// What to hand its handler, once it ran with `write`; `None` when it
-    /// is to run again.
-    fn outcalled(
-        self,
-        write: &mut impl FnMut(Command) -> Result<Applied, Spent>,
-    ) -> Result<Option<Outcalled>, Spent> {
+    /// Runs it on `ledger`; one that meets a prepared transaction's keys is
+    /// to run again.
+    fn run(self, ledger: &mut impl Runs) -> Result<(), Undone<Spent>> {
         match self {
-            Self::Tell(outcalled) => Ok(Some(outcalled)),
-            Self::Deliver(id, call) => {
-                let applied = write(Command::Call(*call))?;
-                Ok(replied(applied).map(|reply| Outcalled::replied(id, reply)))
-            }
+            Self::Tell(outcalled) => ledger.hand(outcalled),
+            Self::Drop(outcalled) => ledger.carry_out(Command::Outcalled(outcalled)).map(drop),
+            Self::Deliver(id, call) => ledger.deliver(id, call),
         }
     }
 }

@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 75746ab7e1e78ae0f4b817a22851a561ce10337039439138668957066fde9b18 # shrinks to reply = Unsettled(Open { closed: Deadline(18446744073709551615) })
+cc 3e685ea3ef0a80b0a7474f87e3c71dd98aa30a711b92b5b4bbae3fa49e3a5010 # shrinks to shard = 0, call = AsOf(AsOf { moment: Deadline(18446744073709551615), looks: [] })

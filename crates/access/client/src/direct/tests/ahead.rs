@@ -8,12 +8,14 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    Abort, Access, Command, Deadline, Delivery, Digest, End, Fuel, Install, Interpreted, MessageId,
-    Outcome, Span, TxnId, WriteBatch,
+    Abort, Access, Allowance, Command, Deadline, Decide, Decision, Delivery, Digest, Draft, End,
+    Install, Interpreted, MessageId, Outcalled, Outcome, Outline, Prepare, Primary, Span, TxnId,
+    Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
 use super::super::{Direct, outrun};
+use crate::across::Coordinator;
 use crate::remote::tests::{Fake, NOW, with_app};
 use crate::remote::{Call, Reply, answer};
 use crate::shards::{Error, Shards};
@@ -34,7 +36,18 @@ struct Pair {
     told: Mutex<String>,
     /// The commands sent, with the shard of each.
     sent: Mutex<Vec<(ShardId, Command)>>,
+    /// The shards sent a part to prepare with proofs.
+    shown: Mutex<Vec<ShardId>>,
+    /// The shard the client believes to hold the keys, before it learns the
+    /// shards afresh: the shard that does, unless set.
+    moved: Mutex<Option<Shard>>,
+    /// How often a shard was asked to run a call ahead.
+    rehearsals: Mutex<usize>,
     next: Mutex<u128>,
+    /// What tells the second shard the end of a part it holds, once a
+    /// client paused that often.
+    ending: Mutex<Option<(usize, Command)>>,
+    pauses: Mutex<usize>,
 }
 
 impl Pair {
@@ -71,7 +84,12 @@ impl Pair {
             late: Mutex::new(None),
             told: Mutex::new("ok".to_owned()),
             sent: Mutex::new(Vec::new()),
+            shown: Mutex::new(Vec::new()),
+            moved: Mutex::new(None),
+            rehearsals: Mutex::new(0),
             next: Mutex::new(0),
+            ending: Mutex::new(None),
+            pauses: Mutex::new(0),
         }
     }
 
@@ -104,6 +122,19 @@ impl Pair {
         values.into_iter().flatten().flatten().collect()
     }
 
+    /// How many outcalls each shard awaits an answer to.
+    fn awaiting(&self) -> [usize; 2] {
+        self.shards.each_ref().map(|replica| {
+            let count = replica.read(|state| state.kv().outbox().count());
+            count.now_or_never().unwrap().unwrap()
+        })
+    }
+
+    fn count_rehearsal(&self) {
+        let mut rehearsals = self.rehearsals.lock();
+        *rehearsals = rehearsals.checked_add(1).unwrap();
+    }
+
     /// The shards sent a part to prepare, one entry for each try.
     fn prepared(&self) -> Vec<ShardId> {
         let sent = self.sent.lock().clone();
@@ -116,6 +147,9 @@ impl Pair {
 
 impl Shards for Pair {
     fn locate(&self, _namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+        if let Some(moved) = &*self.moved.lock() {
+            return Some(moved.id());
+        }
         Some(ShardId::new(if key < self.half.as_slice() {
             ShardId::FIRST.get()
         } else {
@@ -131,11 +165,17 @@ impl Shards for Pair {
         &self,
         _namespace: NamespaceId,
         app: &oleaph_storage::AppName,
-    ) -> Option<(Digest, Fuel)> {
-        (*app == crate::fixture::shop()).then(|| (Digest::component(b"shop"), Fuel::DEFAULT))
+    ) -> Option<(Digest, Allowance)> {
+        (*app == crate::fixture::shop()).then(|| (Digest::component(b"shop"), Allowance::DEFAULT))
+    }
+
+    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        let moved = self.moved.lock().clone();
+        moved.or_else(|| Some(self.replica(self.locate(namespace, key)?).shard()))
     }
 
     async fn refresh(&self) -> Vec<Shard> {
+        *self.moved.lock() = None;
         Vec::new()
     }
 
@@ -143,8 +183,11 @@ impl Shards for Pair {
         let replica = self.replica(shard);
         Some(match call {
             Call::Txn(..) => Reply::Certified(vec![1]),
-            Call::Query(asked) => asked.answer(replica, Deadline::new(NOW)).await,
-            Call::Rehearse(asked) => asked.answer(replica, Deadline::new(NOW)).await,
+            Call::Query(asked) => asked.answer(replica, Deadline::from_millis(NOW)).await,
+            Call::Rehearse(asked) => {
+                self.count_rehearsal();
+                asked.answer(replica, Deadline::from_millis(NOW)).await
+            }
             Call::Propose(command) => {
                 self.sent.lock().push((shard, command.clone()));
                 let ran = matches!(command, Command::Ahead(_) | Command::Prepare(_));
@@ -154,15 +197,30 @@ impl Shards for Pair {
                 }
                 answer(replica, Call::Propose(command)).await
             }
+            Call::Grounded(command, proofs) => {
+                if matches!(*command, Command::Ahead(_)) {
+                    self.shown.lock().push(shard);
+                }
+                answer(replica, Call::Grounded(command, proofs)).await
+            }
             other @ (Call::Begin | _) => answer(replica, other).await,
         })
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(NOW)
+        Deadline::from_millis(NOW)
     }
 
-    async fn pause(&self, _length: std::time::Duration) {}
+    async fn pause(&self, _length: std::time::Duration) {
+        let mut pauses = self.pauses.lock();
+        *pauses = pauses.checked_add(1).unwrap();
+        let now = |(nth, _): &mut (usize, Command)| *nth == *pauses;
+        let ending = self.ending.lock().take_if(now);
+        drop(pauses);
+        if let Some((_, decide)) = ending {
+            let _decided = self.replica(ShardId::new(2)).apply(decide);
+        }
+    }
 
     fn next_txn(&self) -> TxnId {
         let mut next = self.next.lock();
@@ -186,6 +244,46 @@ fn a_call_reads_one_shard_and_writes_another() {
     }
 }
 
+/// No shard is asked to run it alone first, which would cost a write that
+/// comes to nothing.
+#[test]
+fn a_call_known_to_reach_past_one_shard_runs_across_them_at_once() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let pair = Pair::halved(HALF, assurance);
+        assert_eq!(pair.run("put", &["app/shop/b"]), Ok(replied("ok")));
+        let sent = pair.sent.lock().clone();
+        let alone = |(_, command): &(ShardId, Command)| matches!(command, Command::Call(_));
+        assert!(!sent.iter().any(alone), "{assurance:?}: {sent:?}");
+    }
+}
+
+/// Each is kept by the shard of its handler, which the call touches no key
+/// of besides.
+#[test]
+fn a_call_across_shards_leaves_each_timer_with_its_handler() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let pair = Pair::halved(HALF, assurance);
+        assert_eq!(pair.run("later", &["y", "z"]), Ok(replied("ok")));
+        assert_eq!(pair.awaiting(), [0, 2], "{assurance:?}");
+        assert_eq!(pair.run("later", &["b", "z"]), Ok(replied("ok")));
+        assert_eq!(pair.awaiting(), [1, 3], "{assurance:?}");
+        assert_eq!(pair.run("say", &[]), Ok(replied("ok")), "{assurance:?}");
+        assert_eq!(pair.awaiting(), [1, 3], "a message is not kept");
+    }
+}
+
+/// The client believes the second shard, which it finds first, to hold the
+/// first keys too.
+#[test]
+fn a_call_that_finds_its_keys_moved_learns_where_they_are() {
+    let pair = Pair::new();
+    let start = Span::new("", End::Before(HALF.to_vec())).unwrap();
+    let stale = Shard::new(NamespaceId::DEFAULT, ShardId::new(2), start, Epoch::new(1));
+    *pair.moved.lock() = Some(stale);
+    assert_eq!(pair.run("put", &["app/shop/b"]), Ok(replied("ok")));
+    assert_eq!(*pair.moved.lock(), None, "it learned the shards afresh");
+}
+
 #[test]
 fn a_call_that_only_reads_is_answered_across_shards() {
     let pair = Pair::new();
@@ -202,6 +300,53 @@ fn a_call_whose_reads_changed_runs_again() {
     assert_eq!(copied, Ok(replied("1")), "the value it has since");
     assert_eq!(pair.value("b"), b"1");
     assert_eq!(pair.prepared().len(), 6, "three tries of two parts");
+}
+
+/// Prepares a part that writes the app's key `name` on the second shard, and
+/// has its end told there as a client pauses for the second time.
+fn hold(pair: &Pair, name: &str) {
+    let mut draft = Draft::new(Version::ZERO);
+    draft.put(format!("app/shop/{name}"), "9");
+    let part = draft.into_part(NamespaceId::DEFAULT);
+    let part = part.by(crate::fixture::shop(), Digest::component(b"shop"));
+    let outline = Outline::of([part.digest().unwrap()]).unwrap();
+    let (id, deadline) = (TxnId::new(99), Deadline::from_millis(NOW + 10_000));
+    let primary = Primary::new(NamespaceId::DEFAULT, b"app/shop/a".to_vec());
+    let prepare = Prepare::new(id, primary.clone(), deadline, outline, part);
+    let replica = pair.replica(ShardId::new(2));
+    let prepared = replica.apply(Command::Prepare(prepare));
+    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    let abort = Decide::new(id, primary, deadline, Decision::Abort);
+    *pair.ending.lock() = Some((2, Command::Decide(abort)));
+}
+
+#[test]
+fn a_call_lets_who_holds_its_keys_finish_first() {
+    let pair = Pair::new();
+    hold(&pair, "y");
+    let copied = pair.run("copy", &["app/shop/a", "app/shop/y"]);
+    assert_eq!(copied, Ok(replied("1")));
+    assert_eq!(pair.value("y"), b"1");
+    assert_eq!(pair.prepared().len(), 2, "no shard refused its part");
+    assert_eq!(*pair.pauses.lock(), 2);
+}
+
+#[test]
+fn a_call_reads_what_who_holds_its_keys_left() {
+    let pair = Pair::new();
+    hold(&pair, "z");
+    let copied = pair.run("copy", &["app/shop/z", "app/shop/b"]);
+    assert_eq!(copied, Ok(replied("26")));
+    assert_eq!(pair.prepared().len(), 2, "no shard refused its part");
+}
+
+#[test]
+fn a_call_does_not_wait_for_a_key_it_does_not_touch() {
+    let pair = Pair::new();
+    hold(&pair, "x");
+    let copied = pair.run("copy", &["app/shop/a", "app/shop/y"]);
+    assert_eq!(copied, Ok(replied("1")));
+    assert_eq!(*pair.pauses.lock(), 0);
 }
 
 #[test]
@@ -276,6 +421,125 @@ fn a_call_links_and_follows_edges_across_shards() {
     }
 }
 
+/// What a call reads at once of other shards costs it one more run, however
+/// many vertices it is of.
+#[test]
+fn a_call_reads_many_vertices_of_another_shard_in_one_run_more() {
+    let (pair, [a, b, c, d]) = graphed(Assurance::Bft, "write-graph");
+    let mut runs = Vec::new();
+    for (near, far) in [(&c, &a), (&d, &b)] {
+        for ends in [[&a, near], [near, far]] {
+            let linked = pair.run("link", &ends.map(String::as_str));
+            assert!(matches!(linked, Ok(Interpreted::Replied(_))), "{linked:?}");
+        }
+        *pair.rehearsals.lock() = 0;
+        let Ok(Interpreted::Replied(reached)) = pair.run("reach", &[&a]) else {
+            panic!("it reaches {far}");
+        };
+        let reached = String::from_utf8(reached).unwrap();
+        assert!(reached.contains(far.as_str()), "{reached}");
+        runs.push(*pair.rehearsals.lock());
+    }
+    assert_eq!(runs, [2, 2], "one for the vertices near, one to its end");
+}
+
+/// The vertices are listed, and what lies beside them read, a run more for
+/// each, however many shards hold them. A call whose list has another vertex
+/// by the time it is prepared lists them again.
+#[test]
+fn a_call_lists_vertices_and_reads_beside_them_across_shards() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, vertices) = graphed(assurance, "write-graph");
+        let shelve = |shelved: &[(&str, &str)]| {
+            let shelved = shelved.iter().map(|(of, value)| format!("{of}={value}"));
+            replied(&shelved.collect::<Vec<_>>().join(" "))
+        };
+        for (at, (vgp, value)) in [(0, (1, "1")), (1, (9000, "3"))] {
+            let key = crate::fixture::beside(Vgp::new(vgp));
+            let replica = pair.shards.get(at).unwrap();
+            let _put = replica.apply(Command::Kv(WriteBatch::new().put(key, value)));
+            // The moment of the last command is not over yet.
+            replica.tick(NOW.checked_add(5).unwrap());
+        }
+        let [a, b, c, d] = vertices.each_ref().map(String::as_str);
+        let shelved = [(a, "1"), (b, ""), (c, "3"), (d, "")];
+        *pair.rehearsals.lock() = 0;
+        assert_eq!(
+            pair.run("shelve", &[]),
+            Ok(shelve(&shelved)),
+            "{assurance:?}"
+        );
+        let runs = *pair.rehearsals.lock();
+        let reads = crate::fixture::call("shelve", &[]).with_access(Access::Read);
+        assert_eq!(pair.run_call(&reads), Ok(shelve(&shelved)), "{assurance:?}");
+        let expected = if assurance == Assurance::Bft { 3 } else { 0 };
+        assert_eq!(runs, expected, "a list, the keys and an answer");
+    }
+}
+
+/// What two vertices have of their own is changed on the shard of each, and
+/// a call run again finds what the one before it left.
+#[test]
+fn a_call_changes_what_vertices_have_across_shards() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, _, c, _]) = graphed(assurance, "write-graph");
+        assert_eq!(pair.run("tag", &[&a]), Ok(replied("1")));
+        assert_eq!(pair.run("tag", &[&a, &c]), Ok(replied("2 1")));
+        assert_eq!(pair.run("tag", &[&c, &a]), Ok(replied("2 3")));
+    }
+}
+
+/// A vertex added is there once the call told of it, with its edges, and the
+/// next is another.
+#[test]
+fn a_call_adds_vertices_across_shards() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, b, c, _]) = graphed(assurance, "write-graph");
+        let mut added = Vec::new();
+        for near in [[&a, &c], [&a, &c], [&c, &b]] {
+            let Ok(Interpreted::Replied(vertex)) = pair.run("join", &near.map(String::as_str))
+            else {
+                panic!("{assurance:?}");
+            };
+            let vertex = String::from_utf8(vertex).unwrap();
+            assert_eq!(pair.run("there", &[&vertex]), Ok(replied("true")));
+            assert!(!added.contains(&vertex), "{assurance:?}: {vertex} twice");
+            added.push(vertex);
+        }
+        assert_eq!(pair.run("tag", &[&added[0], &c]), Ok(replied("2 1")));
+        assert_eq!(
+            pair.run("link", &[&b, &a]),
+            Ok(replied(&format!("{} {a}", added[2])))
+        );
+    }
+}
+
+/// Another vertex took the number the call told of: it runs again, and its
+/// vertex goes to a partition close by, where the others do not.
+#[test]
+fn a_call_whose_vertex_would_get_another_number_runs_again() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, _, c, _]) = graphed(assurance, "write-graph");
+        let Ok(Interpreted::Replied(first)) = pair.run("join", &[&c, &c, &a]) else {
+            panic!("{assurance:?}");
+        };
+        // Beside `c`, and before the ghost of `a` its edge brought.
+        let first: u64 = String::from_utf8(first).unwrap().parse().unwrap();
+        *pair.late.lock() = Some(crate::fixture::call("join", &[&c, &c, &a]));
+        pair.told.lock().clone_from(&(first + 2).to_string());
+        let second = pair.run("join", &[&c, &c, &a]);
+        let Ok(Interpreted::Replied(second)) = second else {
+            panic!("{assurance:?}: {second:?}");
+        };
+        let second: u64 = String::from_utf8(second).unwrap().parse().unwrap();
+        let [first, second] = [first, second].map(|vertex| vertex >> 32);
+        assert!(
+            (1..64).contains(&(first ^ second)),
+            "{assurance:?}: {first} and {second}"
+        );
+    }
+}
+
 /// An edge added on one shard alone is one command there.
 #[test]
 fn a_call_within_a_shard_s_graph_runs_there() {
@@ -311,14 +575,139 @@ fn an_app_changes_the_graph_across_shards_as_it_is_granted() {
     }
 }
 
-/// A message is taken by one shard, which runs its call alone.
+/// `call`, delivering a message.
+fn delivering(call: oleaph_storage::Call) -> oleaph_storage::Call {
+    let until = Deadline::from_millis(NOW.checked_add(60_000).unwrap());
+    call.delivering(Delivery::new(MessageId::new([1; 20]), until))
+}
+
+/// A message whose call changes both shards does so once, however often it
+/// is delivered, and every delivery is told what the first replied.
 #[test]
-fn a_message_reaches_no_graph_of_another_shard() {
-    let (pair, [_, _, c, _]) = graphed(Assurance::Cft, "write-graph");
-    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(NOW));
-    let message = crate::fixture::call("reach", &[&c]).delivering(delivery);
+fn a_message_is_taken_once_across_shards() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, _, c, _]) = graphed(assurance, "write-graph");
+        let message = delivering(crate::fixture::call("tag", &[&a, &c]));
+        for _ in 0..2 {
+            assert_eq!(pair.run_call(&message), Ok(replied("1 1")));
+        }
+        let since = pair.run("tag", &[&a, &c]);
+        assert_eq!(since, Ok(replied("2 2")), "{assurance:?}: it ran once");
+    }
+}
+
+/// Whoever delivers it hears what the clock of the shard that notes it
+/// shows, the first time and later.
+#[test]
+fn a_message_across_shards_tells_the_clock_of_its_first_key() {
+    let pair = Pair::halved(HALF, Assurance::Cft);
+    let message = delivering(crate::fixture::call("copy", &["app/shop/z", "app/shop/b"]));
+    let home = pair.locate(NamespaceId::DEFAULT, b"app/shop/z").unwrap();
+    // It commits after the shards prepared it, and being told of it again
+    // moves no clock.
+    let shown = Deadline::from_millis(NOW.checked_add(5).unwrap()).next();
+    for after in [5, 9] {
+        let clock = NOW.checked_add(after).unwrap();
+        pair.replica(home).tick(clock);
+        let ran = Direct::new(&pair).run_seen(NamespaceId::DEFAULT, &message);
+        let seen = ran.now_or_never().expect("ready");
+        assert_eq!(seen, Ok((replied("26"), shown)));
+    }
+}
+
+/// The shard of its first key refuses to prepare it again, and tells what it
+/// came to, though the others hold the rest of its keys.
+#[test]
+fn a_message_taken_across_shards_is_recalled_by_one() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let pair = Pair::halved(HALF, assurance);
+        let message = delivering(crate::fixture::call("copy", &["app/shop/z", "app/shop/b"]));
+        assert_eq!(pair.run_call(&message), Ok(replied("26")));
+        let _changed = pair.run("put", &["app/shop/z"]).unwrap();
+        pair.sent.lock().clear();
+        assert_eq!(pair.run_call(&message), Ok(replied("26")), "{assurance:?}");
+        let asked = pair.sent.lock().last().cloned();
+        assert!(
+            matches!(asked, Some((ShardId::FIRST, Command::Call(_)))),
+            "{assurance:?}: {asked:?}"
+        );
+        assert_eq!(pair.value("b"), b"26");
+    }
+}
+
+/// Of two deliveries at once, the later finds the message taken as it
+/// prepares, and is told what the other replied.
+#[test]
+fn a_message_delivered_twice_at_once_is_taken_once() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let pair = Pair::halved(HALF, assurance);
+        let message = delivering(crate::fixture::call("put", &["app/shop/b", "app/shop/y"]));
+        *pair.late.lock() = Some(message.clone());
+        assert_eq!(pair.run_call(&message), Ok(replied("ok")), "{assurance:?}");
+        // Only the first knows the message: the other is shown so.
+        let shown = pair.shown.lock().contains(&ShardId::new(2));
+        assert_eq!(shown, assurance == Assurance::Bft);
+        assert_eq!(pair.late.lock().take(), None, "it was delivered between");
+    }
+}
+
+/// A timer's handler that writes on both shards, handed over twice, writes
+/// once, and is awaited no longer.
+#[test]
+fn a_handler_runs_across_shards_once() {
+    let [first, second] = [ShardId::FIRST, ShardId::new(2)];
+    // Only the first knows a timer fired: a committee does not take the
+    // client's word for it, and is shown that the first prepared its part. A
+    // crash fault tolerant shard takes the client's word for what it wrote.
+    let kept = [
+        (Assurance::Cft, vec![], vec![]),
+        (Assurance::Bft, vec![first], vec![second]),
+    ];
+    for (assurance, told, shown) in kept {
+        let pair = Pair::halved(HALF, assurance);
+        assert_eq!(pair.run("both", &["b", "y"]), Ok(replied("ok")));
+        assert_eq!(pair.awaiting(), [1, 0], "with the handler's first key");
+        let outbox = pair.shards[0].read(|state| {
+            let awaited = state.kv().outbox().map(|(id, sent)| (id, sent.clone()));
+            awaited.collect::<Vec<_>>()
+        });
+        let (id, sent) = outbox.now_or_never().unwrap().unwrap().remove(0);
+        let handler = oleaph_storage::Call::answering(&Outcalled::fired(id), sent);
+        pair.sent.lock().clear();
+        assert_eq!(pair.run_call(&handler), Ok(replied("ok")), "{assurance:?}");
+        assert_eq!(pair.prepared(), told, "{assurance:?}");
+        assert_eq!(*pair.shown.lock(), shown, "{assurance:?}");
+        assert_eq!(pair.awaiting(), [0, 0], "{assurance:?}");
+        for name in ["b", "y"] {
+            assert_eq!(pair.value(name), b"rang", "{assurance:?}: {name}");
+        }
+        let _changed = pair.run("put", &["app/shop/b"]).unwrap();
+        let again = pair.run_call(&handler);
+        assert_eq!(again, Err(Error::Refused(Abort::Unawaited)));
+        assert_eq!(*pair.shown.lock(), shown, "{assurance:?}: nothing to show");
+        assert_eq!(pair.value("b"), b"1", "{assurance:?}: it ran once");
+    }
+}
+
+/// A transaction scans both shards, and finds what it wrote itself.
+#[test]
+fn a_transaction_scans_a_span_that_crosses_shards() {
+    let pair = Pair::halved(HALF, Assurance::Cft);
+    let mut txn = Coordinator::new(&pair).begin(NamespaceId::DEFAULT);
+    let here = NamespaceId::DEFAULT;
+    let span = Span::new("app/shop/", End::Before(b"app/shop/zz".to_vec())).unwrap();
+    let scanned = async {
+        txn.put_in(here, b"app/shop/n", "own").await?;
+        txn.scan_in(here, &span).await
+    };
+    let scanned = scanned.now_or_never().expect("ready").unwrap();
+    let wanted = [
+        ("app/shop/a", "1"),
+        ("app/shop/n", "own"),
+        ("app/shop/z", "26"),
+    ];
     assert_eq!(
-        pair.run_call(&message),
-        Err(Error::Refused(Abort::Ungraphed))
+        scanned,
+        wanted.map(|(key, value)| (key.into(), value.into()))
     );
 }

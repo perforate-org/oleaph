@@ -6,11 +6,12 @@
 //! # a comment
 //! shard <id>
 //! serial <n>
-//! prove | mix <namespace id> | peer <shard id> <domain> | follow <registry id>
+//! prove | mix <namespace id> | peer <shard id> <namespace id> <domain>
+//!   | follow <registry id>
 //!   | feed <operator> <namespace id> <start>..[<end>]
 //!   | unfeed <operator> <namespace id>
 //!   | control <principal> | relinquish <principal>
-//! voter <id> <consensus key>
+//! voter <id> <vote key>
 //! endorsement <id> <signature>
 //! ```
 //!
@@ -23,10 +24,11 @@
 //!   decided in that namespace, a crash fault tolerant one that `mix` on
 //!   the console let the shard's namespace share transactions with. Its
 //!   shards prove nothing, so the shard is only as safe as they are there.
-//! - `peer <shard id> <domain>`: believe the proofs of that shard, signed
-//!   in that domain by the committee the `voter` lines name, in place of
-//!   any it believed of it. `vouchers` on a console of one of its members
-//!   prints these lines; take a new peer line when its committee changes.
+//! - `peer <shard id> <namespace id> <domain>`: believe the proofs of that
+//!   shard, which holds keys of that namespace, signed in that domain by the
+//!   committee the `voter` lines name, in place of any it believed of it.
+//!   `vouchers` on a console of one of its members prints these lines; take
+//!   a new peer line when its committee changes.
 //! - `follow <registry id>`: from now on, believe and take the word of
 //!   whom the registry that shard keeps lists, at the latest version its
 //!   proofs show: `list <shard>` on the console offers them. The terms
@@ -57,8 +59,9 @@ use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
 use oleaph_shard::{NamespaceId, ShardId};
 
-use crate::args::{key, node_id, span};
-use crate::charter::{Form, Problem, endorsement, endorsement_line, read_lines, shard_line};
+use super::{endorsement, endorsement_line};
+use crate::args::{key, span};
+use oleaph_charter::{Form, Problem, read_lines, shard_line};
 
 /// An amendment and the endorsements gathered for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +105,7 @@ pub enum AmendmentError {
 enum Named {
     Prove,
     Mix(NamespaceId),
-    Peer(ShardId, Domain),
+    Peer(ShardId, NamespaceId, Domain),
     Follow(ShardId),
     Feed(Feed),
     Control(Principal),
@@ -136,10 +139,15 @@ impl Draft {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
                 self.set(Named::Mix(NamespaceId::new(id)))
             }
-            ["peer", id, domain] => {
+            ["peer", id, namespace, domain] => {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
+                let namespace = namespace.parse().map_err(|_| Problem::Unreadable)?;
                 let domain = Domain::parse(domain).map_err(|_| Problem::Unreadable)?;
-                self.set(Named::Peer(ShardId::new(id), domain))
+                self.set(Named::Peer(
+                    ShardId::new(id),
+                    NamespaceId::new(namespace),
+                    domain,
+                ))
             }
             ["follow", id] => {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
@@ -168,7 +176,7 @@ impl Draft {
                 self.set(Named::Relinquish(principal))
             }
             ["voter", id, public] => {
-                let (Some(node), Some(public)) = (node_id(id), key(public)) else {
+                let (Some(node), Some(public)) = (id.parse().ok(), key(public)) else {
                     return Err(Problem::Unreadable);
                 };
                 match self.voters.insert(node, public) {
@@ -196,9 +204,11 @@ impl Draft {
         let shard = self.shard.ok_or(AmendmentError::NoShard)?;
         let serial = self.serial.ok_or(AmendmentError::NoSerial)?;
         let setting = match self.setting.ok_or(AmendmentError::NoSetting)? {
-            Named::Peer(peer, domain) => {
-                Setting::Peer(peer, Vouchers::new(Committee::new(self.voters)?, domain))
-            }
+            Named::Peer(peer, namespace, domain) => Setting::Peer(
+                peer,
+                namespace,
+                Vouchers::new(Committee::new(self.voters)?, domain),
+            ),
             Named::Prove
             | Named::Mix(_)
             | Named::Follow(_)
@@ -263,17 +273,23 @@ impl AmendmentFile {
     }
 }
 
-/// The lines that make `shard`, whose committee and domain are
-/// `vouchers`, a peer in an amendment to another shard's terms.
+/// The lines that make `shard`, which holds keys of `namespace` and whose
+/// committee and domain are `vouchers`, a peer in an amendment to another
+/// shard's terms.
 #[must_use]
-pub fn peer_lines(shard: ShardId, vouchers: &Vouchers) -> String {
+pub fn peer_lines((shard, namespace): (ShardId, NamespaceId), vouchers: &Vouchers) -> String {
     let committee = vouchers.committee();
     let voters = committee.members().filter_map(|node| {
         committee
             .key(node)
             .map(|public| format!("\nvoter {} {public}", node.get()))
     });
-    let peer = format!("peer {} {}", shard.get(), vouchers.domain());
+    let peer = format!(
+        "peer {} {} {}",
+        shard.get(),
+        namespace.get(),
+        vouchers.domain()
+    );
     std::iter::once(peer).chain(voters).collect()
 }
 
@@ -289,8 +305,9 @@ mod tests {
     use oleaph_shard::{NamespaceId, ShardId};
     use oleaph_storage::{End, Span};
 
+    use super::super::endorsement;
     use super::{AmendmentError, AmendmentFile, peer_lines};
-    use crate::charter::{Form, Problem, endorsement};
+    use oleaph_charter::{Form, Problem};
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])
@@ -300,7 +317,7 @@ mod tests {
         let voters = [1, 2].map(|id| {
             (
                 NodeId::new(u64::from(id)),
-                secret(id).public_key(KeyPurpose::Consensus),
+                secret(id).public_key(KeyPurpose::Enrolment),
             )
         });
         let committee = Committee::new(BTreeMap::from(voters)).unwrap();
@@ -319,7 +336,7 @@ mod tests {
             "none yet"
         );
         let signature = secret(1)
-            .signing_key(KeyPurpose::Consensus)
+            .signing_key(KeyPurpose::Enrolment)
             .sign(b"amendment");
         let line = endorsement(NodeId::new(1), &signature);
         let endorsed = AmendmentFile::parse(&format!("{base}{line}\n")).unwrap();
@@ -372,13 +389,16 @@ mod tests {
 
     #[test]
     fn a_peer_reads_as_its_member_prints_it() {
-        let lines = peer_lines(ShardId::new(41), &vouchers());
+        let lines = peer_lines((ShardId::new(41), NamespaceId::new(8)), &vouchers());
         assert_eq!(lines.lines().count(), 3, "the peer and each voter");
         let file = AmendmentFile::parse(&format!("shard 40\nserial 2\n{lines}")).unwrap();
         assert_eq!(
             file.certificate(),
             AmendmentCertificate::new(
-                Amendment::new(2, Setting::Peer(ShardId::new(41), vouchers())),
+                Amendment::new(
+                    2,
+                    Setting::Peer(ShardId::new(41), NamespaceId::new(8), vouchers())
+                ),
                 []
             ),
             "the same committee and domain"
@@ -388,7 +408,7 @@ mod tests {
     #[test]
     fn a_bad_amendment_says_what_is_wrong() {
         let line = |line, problem| Err(AmendmentError::Line { line, problem });
-        let peer = peer_lines(ShardId::new(41), &vouchers());
+        let peer = peer_lines((ShardId::new(41), NamespaceId::new(8)), &vouchers());
         let voter = peer.lines().nth(1).unwrap().to_owned();
         let domain = "09".repeat(32);
         let operator = Principal::of(&secret(3).public_key(KeyPurpose::Caller));
@@ -400,8 +420,8 @@ mod tests {
             ),
             ("prove\nmix 0".to_owned(), line(2, Problem::SecondSetting)),
             ("mix x".to_owned(), line(1, Problem::Unreadable)),
-            (format!("peer x {domain}"), line(1, Problem::Unreadable)),
-            ("peer 41 ab".to_owned(), line(1, Problem::Unreadable)),
+            (format!("peer x 8 {domain}"), line(1, Problem::Unreadable)),
+            ("peer 41 8 ab".to_owned(), line(1, Problem::Unreadable)),
             ("voter 1 x".to_owned(), line(1, Problem::Unreadable)),
             (
                 format!("{voter}\n{voter}"),
@@ -453,7 +473,7 @@ mod tests {
                 Err(AmendmentError::Voters),
             ),
             (
-                format!("shard 40\nserial 1\npeer 41 {domain}"),
+                format!("shard 40\nserial 1\npeer 41 8 {domain}"),
                 Err(AmendmentError::Committee(Unfit::Empty)),
             ),
         ];

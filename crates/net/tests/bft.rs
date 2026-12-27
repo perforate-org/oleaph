@@ -6,30 +6,30 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_storage::Sure as _;
 use std::collections::BTreeMap;
 use std::io;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_bft::dag::{Config, Member};
+use oleaph_bft::dag::{Config, Keyring, Member, Voter};
 use oleaph_bft::{
-    Certified, Change, ChangeCertificate, Committee, Directory, Disallowed, Domain, Endorsement,
-    Epoch, Granted, Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Setting,
-    SignedIngress, Terms, Vouchers,
+    Certified, Change, ChangeCertificate, Committee, Directory, Disallowed, Domain, Epoch, Granted,
+    Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Rules, Setting, SignedIngress,
+    Tenure, Terms, Undone, Vouchers,
 };
-use oleaph_client::{Call, Progress, Query, Reach as _, Reply, Request, Status, Time as _};
+use oleaph_client::{Call, Progress, Query, Reach as _, Reply, Request, Signer, Status, Time as _};
 use oleaph_codec::Reader;
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, Principal};
-use oleaph_crypto::{KeyPurpose, NodeSecret};
+use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
 use oleaph_net::{
     BftReplica, Birth, Endpoint, Quic, Replicas, Server, Store, Taken, Tidings, Wall, Wiring,
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{
-    Command, Deadline, Decide, Decision, Draft, Face, KvState, Outcome, Prepare, Primary,
-    RequestHead, Span, Stage, TxnId, Version, WriteBatch,
+    Abort, Barred, Command, Deadline, Decide, Decision, Draft, Face, FieldedState, KvState,
+    Outcome, Prepare, Primary, RequestHead, Span, Stage, TxnId, Unreadable, Version, WriteBatch,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -42,8 +42,28 @@ const SHARD: ShardId = ShardId::new(40);
 /// The client's seed.
 const CLIENT: u64 = 9;
 
+/// How many guests' connections a node takes.
+const GUESTS: NonZeroU32 = NonZeroU32::new(2).unwrap();
+
 fn secret(id: u64) -> NodeSecret {
     NodeSecret::from_seed([u8::try_from(id).unwrap(); 32])
+}
+
+/// The `nth` secret that node `id` draws to vote with.
+fn drawn(id: u64, nth: u8) -> [u8; VoteSecret::LEN] {
+    let mut bytes = [nth; VoteSecret::LEN];
+    bytes[0] = u8::try_from(id).unwrap();
+    bytes
+}
+
+/// The key node `id` votes with in the first epoch it sits in.
+fn vote(id: u64) -> SigningKey {
+    VoteSecret::draw(|bytes| {
+        *bytes = drawn(id, 0);
+        Ok::<_, io::Error>(())
+    })
+    .unwrap()
+    .signing_key()
 }
 
 /// One node: its BFT replica, the Raft store it serves beside it, and its
@@ -54,7 +74,7 @@ struct Node {
     replicas: Replicas,
     /// Where it hears of the shards its replica's splits make.
     born: mpsc::UnboundedReceiver<Birth>,
-    _server: Server,
+    server: Server,
     _store: Store,
 }
 
@@ -111,10 +131,7 @@ fn bind(last: u64) -> (BTreeMap<u64, Endpoint>, BTreeMap<NodeId, Peer>) {
 fn committee_of(ids: &[u64]) -> Committee {
     let voters = ids
         .iter()
-        .map(|id| {
-            let key = secret(*id).public_key(KeyPurpose::Consensus);
-            (NodeId::new(*id), key)
-        })
+        .map(|id| (NodeId::new(*id), vote(*id).verifying_key()))
         .collect();
     Committee::new(voters).unwrap()
 }
@@ -128,6 +145,16 @@ const FIRST: [u64; 4] = [1, 2, 3, 4];
 /// Starts node `id` on `endpoint`, with the charter's committee
 /// [`FIRST`] at `peers`.
 fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Peer>) -> Node {
+    started(dir, id, (endpoint, |ledger| ledger), peers)
+}
+
+/// [`start`], where the replica's ledger is as `made` makes it.
+fn started(
+    dir: &TempDir,
+    id: u64,
+    (endpoint, made): (Endpoint, impl FnOnce(Ledger) -> Ledger),
+    peers: &BTreeMap<NodeId, Peer>,
+) -> Node {
     let committee = committee_of(&FIRST);
     let domain = Domain::of(SHARD, &committee);
     let charter: BTreeMap<NodeId, Peer> = peers
@@ -141,20 +168,35 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
         Shard::whole(NamespaceId::DEFAULT, SHARD),
         KvState::default(),
     );
-    let key = secret(id).signing_key(KeyPurpose::Consensus);
+    let mut next = 0;
+    let mut keyring = Keyring::open(&home.join("votes"), move |bytes| {
+        *bytes = drawn(id, next);
+        next = next.wrapping_add(1);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(keyring.upcoming().unwrap(), vote(id), "the first it draws");
     let vouchers = Vouchers::new(committee, domain);
-    let config = Config::new(node, key, vouchers.clone(), Epoch::FIRST);
+    let config = Config::follower(node, vouchers.clone(), Epoch::FIRST);
     // The shard follows itself as its registry, so that it splits as
     // its own keys say.
     let terms = Terms::first()
-        .with(Setting::Peer(SHARD, vouchers))
+        .with(Setting::Peer(SHARD, NamespaceId::DEFAULT, vouchers))
         .with(Setting::Follow(SHARD));
     let ledger = Ledger::new(state)
         .named("ledger")
         .on(terms)
         .listed(Arc::new(Itself));
     let options = oleaph_wal::Options::default();
-    let member = Member::open(home.join("bft"), options, config, ledger, PACE.rank()).unwrap();
+    let bft = home.join("bft");
+    let member = Member::open(
+        bft,
+        options,
+        Voter::new(config, keyring),
+        made(ledger),
+        PACE.rank(),
+    )
+    .unwrap();
     let caller = secret(id).signing_key(KeyPurpose::Caller);
     let (births, born) = mpsc::unbounded_channel();
     let replica = Wiring::new(endpoint.transport(), SHARD, caller, Tidings::new(births))
@@ -174,6 +216,7 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
     let client = secret(CLIENT).public_key(KeyPurpose::Transport);
     let server = endpoint
         .with_clients(vec![client])
+        .with_guests(Some(GUESTS))
         .with_bft(replicas.clone())
         .serve(store.inbox())
         .unwrap();
@@ -181,7 +224,7 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
         replica,
         replicas,
         born,
-        _server: server,
+        server,
         _store: store,
     }
 }
@@ -198,16 +241,21 @@ fn committee(dir: &TempDir) -> BTreeMap<u64, Node> {
 
 /// A read of an app of `namespace` that its caller signed the request for.
 fn signed_query(namespace: &str) -> Query {
+    query_at(Version::ZERO, namespace)
+}
+
+/// [`signed_query`] at version `at`.
+fn query_at(at: Version, namespace: &str) -> Query {
     let key = secret(CLIENT).signing_key(KeyPurpose::Caller);
     let now = Wall::default().now();
-    let expiry = Deadline::new(now.millis().checked_add(60_000).unwrap());
+    let expiry = Deadline::from_millis(now.millis().checked_add(60_000).unwrap());
     let target = format!("/{namespace}/shop/caller");
     let request = RequestHead::new(("GET", "node", &target), Vec::new(), expiry)
         .sign(b"", Chain::direct(key.verifying_key()), &key)
         .unwrap();
     let on = (namespace, &"shop".parse().unwrap());
     let call = oleaph_web::proven(request, b"", on, Face::Procedures).unwrap();
-    Query::new(Version::ZERO, now, call).unwrap()
+    Query::new(at, now, call).unwrap()
 }
 
 fn client() -> Quic {
@@ -251,7 +299,7 @@ async fn everywhere(nodes: &BTreeMap<u64, Node>, key: &str) {
     for node in nodes.values() {
         until(&node.replica, async || {
             node.replica
-                .read(|state| state.kv().get(key.as_bytes()).sure().is_some())
+                .read(|state| state.kv().get(key.as_bytes()).unwrap().is_some())
                 .await
                 .unwrap()
         })
@@ -363,6 +411,150 @@ async fn signed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_hands_in_what_it_signed_and_reads_what_the_rules_show() {
+    tokio::time::timeout(TEST_TIMEOUT, hosted())
+        .await
+        .unwrap_or_else(|_| panic!("the test did not finish within {TEST_TIMEOUT:?}"));
+}
+
+/// Rules by which whoever says whom it speaks for reads a key, and writes.
+#[derive(Debug)]
+struct Welcome;
+
+/// The key a guest reads under [`Welcome`].
+const HERS: &str = "hers";
+
+impl Rules for Welcome {
+    fn read(
+        &self,
+        _kv: &FieldedState,
+        _signed: (Principal, Deadline),
+        command: &[u8],
+    ) -> Result<Command, Undone<Disallowed>> {
+        Ok(Command::decode(command).map_err(Disallowed::new)?)
+    }
+
+    fn shows(
+        &self,
+        _kv: &FieldedState,
+        guest: Option<Principal>,
+        spans: &[Span],
+    ) -> Result<(), Undone<Disallowed>> {
+        let shown = Span::only(HERS.as_bytes());
+        if guest.is_some() && spans.iter().all(|span| *span == shown) {
+            return Ok(());
+        }
+        Err(Disallowed::new("not hers").into())
+    }
+}
+
+async fn hosted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (endpoints, peers) = bind(4);
+    let ruled = |ledger: Ledger| ledger.ruled(Arc::new(Welcome));
+    let nodes: BTreeMap<_, _> = endpoints
+        .into_iter()
+        .map(|(id, endpoint)| (id, started(&dir, id, (endpoint, ruled), &peers)))
+        .collect();
+    let guest = |id| {
+        Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(id), BTreeMap::new())
+            .unwrap()
+            .transport()
+    };
+    let key = secret(CLIENT + 1).signing_key(KeyPurpose::Caller);
+    let unallowed = Reply::Refused(Abort::Barred(Barred::Unallowed));
+    let nobody = guest(CLIENT + 1);
+    let unnamed = ask(&nobody, &nodes, 2, Call::Begin).await;
+    assert_eq!(unnamed, unallowed, "who is it?");
+    // She is another to the node, on another connection.
+    let ann = nobody.clone().introduced(&Signer::key(key.clone()));
+
+    let command = Command::Kv(WriteBatch::new().put(HERS, "v"));
+    let command = command.encode().unwrap().payload().to_vec();
+    let expiry = nodes[&2].replica.now().after(LIFETIME);
+    let sender = Principal::of(&key.verifying_key());
+    let order = |by: &SigningKey| {
+        let ingress = Ingress::new(expiry, Nonce::fresh(), sender, command.clone());
+        let shard = Shard::whole(NamespaceId::DEFAULT, SHARD);
+        Call::Submit(Order::Command(SignedIngress::sign(by, &shard, ingress)).encode())
+    };
+    // The first is told with whom she speaks for, the next without.
+    for _ in 0..2 {
+        let settled = ask(&ann, &nodes, 2, order(&key)).await;
+        assert!(
+            matches!(
+                settled,
+                Reply::Status(Status::Applied(Outcome::Committed(_)))
+            ),
+            "{settled:?}"
+        );
+    }
+    let latest = |of: &str| Call::Latest(vec![of.as_bytes().to_vec()]);
+    let read = ask(&ann, &nodes, 2, latest(HERS)).await;
+    assert!(
+        matches!(&read, Reply::Values(_, values) if *values == [Some(b"v".to_vec())]),
+        "{read:?}"
+    );
+    let forger = secret(CLIENT).signing_key(KeyPurpose::Caller);
+    for refused in [
+        order(&forger),
+        Call::Submit(b"junk".to_vec()),
+        latest("his"),
+        Call::Procedures,
+    ] {
+        let told = ask(&ann, &nodes, 2, refused.clone()).await;
+        assert_eq!(told, unallowed, "{refused:?}");
+    }
+    let peer = nodes[&2].replica.members().peer(NodeId::new(2)).cloned();
+    let peer = peer.unwrap();
+    let status = ann.reach(NodeId::new(2), &peer, &Request::Map).await;
+    assert_eq!(status.unwrap(), unallowed, "a node's own affairs");
+
+    // Two are here already: she, and who she was.
+    let begin = Request::Shard(SHARD, Call::Begin);
+    let late = guest(CLIENT + 2).reach(NodeId::new(2), &peer, &begin).await;
+    assert!(late.is_err(), "{late:?}");
+    let known = ask(&client(), &nodes, 2, latest("his")).await;
+    assert!(matches!(known, Reply::Values(..)), "{known:?}");
+
+    // Longer than any order.
+    let long = Request::Shard(SHARD, Call::Submit(vec![0; 9 << 20]));
+    let cut_off = ann.reach(NodeId::new(2), &peer, &long).await;
+    assert!(cut_off.is_err(), "{cut_off:?}");
+}
+
+/// A client inside a node asks it to run an app beside whatever else the
+/// client does, such as asking another node the same, and for the rest at
+/// once. On one thread nothing else runs until the asking waits.
+#[tokio::test]
+async fn a_call_of_an_app_keeps_no_one_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let nodes = committee(&dir);
+    let id = NodeId::new(1);
+    let near = nodes[&1].server.near(id);
+    let peer = Peer::new(
+        LOOPBACK.parse().unwrap(),
+        secret(1).public_key(KeyPurpose::Transport),
+    );
+    let query = Call::Query(Box::new(signed_query("bank")));
+    for (call, waits) in [(query, true), (Call::Procedures, false)] {
+        let request = Request::Shard(SHARD, call);
+        let mut asking = std::pin::pin!(near.reach(id, &peer, &request));
+        let at_once = tokio::select! {
+            biased;
+            reply = &mut asking => Some(reply.unwrap()),
+            () = std::future::ready(()) => None,
+        };
+        assert_eq!(at_once.is_none(), waits, "{at_once:?}");
+        if waits {
+            let told = asking.await.unwrap();
+            let unproven = matches!(&told, Reply::Failed(why) if why.contains("another call"));
+            assert!(unproven, "{told:?}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_proves_a_transaction_once_it_came_as_far_as_asked() {
     tokio::time::timeout(TEST_TIMEOUT, proves())
         .await
@@ -395,7 +587,7 @@ async fn proves() {
     draft.put("a", "1");
     let part = draft.into_part(NamespaceId::DEFAULT);
     let primary = Primary::new(NamespaceId::DEFAULT, "a");
-    let deadline = Deadline::new(u64::MAX);
+    let deadline = Deadline::MAX;
     let prepare = Prepare::alone(id, primary.clone(), deadline, part).unwrap();
     let prepare = Call::Propose(Command::Prepare(prepare));
     // Asked before it is prepared, a member answers once it is; so does
@@ -436,6 +628,52 @@ async fn proves() {
         matches!(decided, Some(Stage::Decided { .. })),
         "{decided:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_lets_the_version_a_query_reads_come_for_a_while() {
+    tokio::time::timeout(TEST_TIMEOUT, waits())
+        .await
+        .unwrap_or_else(|_| panic!("the test did not finish within {TEST_TIMEOUT:?}"));
+}
+
+async fn waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let nodes = committee(&dir);
+    let client = client();
+    put(&client, &nodes, 2, "a").await;
+    everywhere(&nodes, "a").await;
+    let Reply::Begun { at, .. } = ask(&client, &nodes, 3, Call::Begin).await else {
+        panic!("a member tells where it stands");
+    };
+    let next = Version::new(at.get().checked_add(1).unwrap());
+    let query = Call::Query(Box::new(query_at(next, "ledger")));
+    let ahead = Unreadable::Ahead {
+        at: next,
+        newest: Version::ZERO,
+    };
+    assert_eq!(
+        ask(&client, &nodes, 3, query.clone()).await,
+        Reply::Refused(Abort::Unreadable(ahead)),
+        "it does not come"
+    );
+    // The wait began before the write: the version comes meanwhile.
+    let (told, ()) = tokio::join!(
+        async {
+            loop {
+                let told = ask(&client, &nodes, 3, query.clone()).await;
+                if !matches!(told, Reply::Refused(Abort::Unreadable(_))) {
+                    return told;
+                }
+            }
+        },
+        put(&client, &nodes, 2, "b")
+    );
+    // The committee has no such app installed, which it tells once it reads.
+    let Reply::Applied(Outcome::Aborted(why)) = told else {
+        panic!("{told:?}");
+    };
+    assert_eq!(why, Abort::Uninstalled, "it reads there");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -503,12 +741,25 @@ async fn joins() {
             .collect(),
     )
     .unwrap();
-    let domain = Domain::of(SHARD, &committee_of(&FIRST));
-    let endorsements: Vec<_> = (1..=3)
-        .map(|id| {
-            let key = secret(id).signing_key(KeyPurpose::Consensus);
-            Endorsement::sign(&key, domain, NodeId::new(id), &change)
+    // Those that stay go on under other keys, which they post first: one
+    // that does has the others do so.
+    let first = &nodes[&1].replica;
+    first.renew(Tenure::Next).await.unwrap();
+    for id in 1..=3 {
+        // Each hears of the posts as its own ledger moves.
+        let replica = &nodes[&id].replica;
+        until(replica, async || {
+            let renewed = replica.renewed(&change).unwrap();
+            let fresh = |member: u64| {
+                renewed.committee().key(NodeId::new(member)) != Some(&vote(member).verifying_key())
+            };
+            (1..=3).all(fresh)
         })
+        .await;
+    }
+    let change = first.renewed(&change).unwrap();
+    let endorsements: Vec<_> = (1..=3)
+        .map(|id| nodes[&id].replica.endorse(&change).unwrap())
         .collect();
     let certificate = ChangeCertificate::new(change, endorsements);
     let epoch = nodes[&1].replica.change(certificate).await.unwrap();
@@ -539,8 +790,8 @@ async fn splits() {
     put(&client, &nodes, 1, "z").await;
     everywhere(&nodes, "z").await;
     let first = &nodes[&1].replica;
-    until(first, async || first.listed(&[Span::FULL]).is_some()).await;
-    let listed = first.listed(&[Span::FULL]).unwrap();
+    until(first, async || first.listed(&[Span::FULL.into()]).is_some()).await;
+    let listed = first.listed(&[Span::FULL.into()]).unwrap();
     let version = nodes[&1].replica.list(&listed).await.unwrap();
     assert_eq!(version, 1, "one key");
     for (id, node) in &mut nodes {

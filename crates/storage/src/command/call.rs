@@ -15,29 +15,32 @@
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
 
+use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::{Arc, OnceLock};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::body::{Access, Card, Digest};
-use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
+use super::install::{Allowance, AppName, Bodies, Caller, Exceeds, Fuel, Heap, Measure, Sizes};
+use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
 use super::outcall::inbound::Incoming;
-use super::outcall::message::{Delivery, Message};
+use super::outcall::keeping::given_by;
+use super::outcall::message::{Delivery, Took};
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
 use super::script::graphing::{Graphing, Graphless};
 use super::script::library::Library;
-use super::script::{Holding, Session, Unread};
+use super::script::{Entries, Holding, Session, Unread};
 use super::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 use crate::across::Deadline;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
-use crate::span::{End, Reach, Spans};
+use crate::span::{End, Reach, Span, Spans, Window};
 
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.
@@ -75,13 +78,19 @@ struct Beyond {
     /// The prefixes of the keys outside its space it declares, as they
     /// are: the namespace must grant them to the app.
     shared: Vec<Vec<u8>>,
-    /// Which message it delivers, and until when, if it delivers one.
-    delivery: Option<Delivery>,
+    /// What brought it, if it is to run once.
+    cause: Option<Cause>,
     /// Who made it.
     caller: Caller,
     /// The request that proves who made it, for a shard that does not take
-    /// the word of the node that made the call of it.
-    proof: Option<Box<SignedRequest>>,
+    /// the word of the node that made the call of it. Shared, as copies of
+    /// a call are many and the keys and signatures in it are long.
+    proof: Option<Arc<SignedRequest>>,
+}
+
+/// Whether `key` starts with one of `prefixes`.
+fn begins(prefixes: &[Vec<u8>], key: &[u8]) -> bool {
+    prefixes.iter().any(|prefix| key.starts_with(prefix))
 }
 
 /// Where a call's body lies among its slot's own keys.
@@ -175,11 +184,14 @@ impl Call {
         }
     }
 
-    /// The call that hands `outcalled` to the handler `sent` names: the
-    /// shard's own.
-    pub(crate) fn answering(outcalled: &Outcalled, sent: Sent) -> Self {
+    /// The call that hands `outcalled` to the handler `sent` names, once:
+    /// the shard's own.
+    #[must_use]
+    pub fn answering(outcalled: &Outcalled, sent: Sent) -> Self {
         let (app, handler, prefixes, args) = outcalled.handing(sent);
-        Self::app(app, handler, prefixes, args).by(Caller::Shard)
+        Self::app(app, handler, prefixes, args)
+            .brought(Cause::Answer(outcalled.id()))
+            .by(Caller::Shard)
     }
 
     /// The call of the HTTP handler of the app `app` with `incoming`,
@@ -256,7 +268,7 @@ impl Call {
     #[must_use]
     pub fn proven(mut self, request: SignedRequest) -> Self {
         if matches!(self.target, Target::App(_)) {
-            self.beyond.get_or_insert_default().proof = Some(Box::new(request));
+            self.beyond.get_or_insert_default().proof = Some(Arc::new(request));
         }
         self
     }
@@ -307,19 +319,23 @@ impl Call {
     /// The call delivering a message, as [`Delivery`] tells: a call by
     /// digest delivers none, and is as it was.
     #[must_use]
-    pub fn delivering(mut self, delivery: Delivery) -> Self {
+    pub fn delivering(self, delivery: Delivery) -> Self {
+        self.brought(Cause::Message(delivery))
+    }
+
+    fn brought(mut self, cause: Cause) -> Self {
         if matches!(self.target, Target::App(_)) {
-            self.beyond.get_or_insert_default().delivery = Some(delivery);
+            self.beyond.get_or_insert_default().cause = Some(cause);
         }
         self
     }
 
-    /// The call that delivers `message`, once a shard stamped it for its
-    /// delivery: of the procedure it names, on the prefixes it declares,
-    /// with its arguments.
+    /// The call that delivers `sent`, if it is a message, once a shard
+    /// stamped it for its delivery: of the procedure it names, on the
+    /// prefixes it declares, with its arguments.
     #[must_use]
-    pub fn delivered(message: &Message) -> Option<Self> {
-        let (delivery, (app, procedure, prefixes, args)) = message.delivering()?;
+    pub fn delivered(sent: &Sent) -> Option<Self> {
+        let (delivery, (app, procedure, prefixes, args)) = sent.delivering()?;
         Some(
             Self::app(app, procedure, prefixes, args)
                 .delivering(delivery)
@@ -330,7 +346,33 @@ impl Call {
     /// The message it delivers, if it delivers one.
     #[must_use]
     pub fn delivery(&self) -> Option<Delivery> {
-        self.beyond.as_ref().and_then(|beyond| beyond.delivery)
+        match self.cause()? {
+            Cause::Message(delivery) => Some(delivery),
+            Cause::Answer(_) => None,
+        }
+    }
+
+    /// What brought it, if it runs once however often it is made.
+    #[must_use]
+    pub fn cause(&self) -> Option<Cause> {
+        self.beyond.as_ref().and_then(|beyond| beyond.cause)
+    }
+
+    /// Whether a shard makes it, of a message or an answer it holds: no
+    /// caller signed a request that tells another shard so.
+    #[must_use]
+    pub fn is_by_shard(&self) -> bool {
+        self.cause().is_some() && self.proof().is_none()
+    }
+
+    /// That it ran and replied `reply`, if it is to run once.
+    pub(crate) fn once(&self, reply: &Interpreted) -> Option<Once> {
+        Some(match self.cause()? {
+            Cause::Message(delivery) => {
+                Once::Message(Took::new(delivery, self.home(), reply.clone()))
+            }
+            Cause::Answer(id) => Once::Answer(id),
+        })
     }
 
     /// The prefixes of the keys outside its app's space it declares.
@@ -468,10 +510,13 @@ impl Call {
 
     /// A key of the shard that runs it: its body's, or for a Wasm
     /// procedure, the first it may touch, or the first of all when it may
-    /// touch none.
+    /// touch none. For an app's HTTP handler it is the first of the app's
+    /// space, whatever keys outside it each shard opens to it.
     #[must_use]
     pub fn home(&self) -> Vec<u8> {
-        if self.is_beside() {
+        if let (true, Some(app)) = (self.is_web(), self.app_name()) {
+            app.space()
+        } else if self.is_beside() {
             self.reach
                 .as_ref()
                 .map_or_else(Vec::new, |(first, _past)| first.clone())
@@ -540,11 +585,28 @@ impl Call {
         self.app_name().map(AppName::space)
     }
 
-    /// Whether `key` is one it may touch.
+    /// The keys it may touch: those of each name or prefix it declares.
+    pub fn spans(&self) -> impl Iterator<Item = Span> + '_ {
+        let groups = self.groups();
+        groups.filter_map(|(start, end)| Span::new(start, end))
+    }
+
+    /// Whether `key` is one it may touch: whether one of [`Call::spans`]
+    /// holds it, which it tells without making them, as a call asks for
+    /// each key it touches.
     #[must_use]
     pub fn declares(&self, key: &[u8]) -> bool {
-        self.groups()
-            .any(|(start, end)| key >= start.as_slice() && end.is_after(key))
+        let own = match self.app_name() {
+            Some(app) => app
+                .within(key)
+                .is_some_and(|rest| self.keys.is_empty() || begins(&self.keys, rest)),
+            None if self.is_beside() => begins(&self.keys, key),
+            None => {
+                let mut names = self.keys.iter();
+                names.any(|name| key.starts_with(&group::prefix(name)))
+            }
+        };
+        own || begins(self.shared(), key)
     }
 
     /// Whether the keys from `start` to `end` lie within the keys of one
@@ -651,13 +713,14 @@ impl Call {
             return Ok(Err(Abort::Misdigested));
         }
         let script = match (self.body(), beside) {
-            (Some(carried), _) => carried.to_vec(),
+            // Lent and not copied: an app's body is megabytes.
+            (Some(carried), _) => Cow::Borrowed(carried),
             (None, true) => match kept.body() {
-                Some(kept) => kept.to_vec(),
+                Some(kept) => Cow::Borrowed(kept),
                 None => return Ok(Err(Abort::Unscripted)),
             },
             (None, false) => match holding.held(&self.body_key())? {
-                Some((held, _lasting)) => held,
+                Some((held, _lasting)) => Cow::Owned(held),
                 None => return Ok(Err(Abort::Unscripted)),
             },
         };
@@ -665,7 +728,7 @@ impl Call {
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session =
             Session::new(now, keys).beside(graph, kept.graph.map(|granted| self.within(granted)));
-        let running = Body::new(digest, &script, kept.fuel());
+        let running = Body::new(digest, &script, kept.allowance()).awaited_so(kept.awaited);
         let interpreted = match self.callee {
             Callee::Web => match self
                 .args
@@ -673,7 +736,8 @@ impl Call {
                 .map(|bytes| Incoming::try_from(bytes.as_slice()))
             {
                 Some(Ok(incoming)) => {
-                    replied(language.visit(running, self, incoming, &mut session))
+                    let visited = language.visit(running, self, incoming, &mut session);
+                    replied(visited.map(|response| given_by(response, digest)))
                 }
                 Some(Err(_)) | None => {
                     Interpreted::Failed(b"ERR the call holds no HTTP request".to_vec())
@@ -684,7 +748,7 @@ impl Call {
             }
         };
         let burned = session.burned();
-        let (batch, mut asked, stopped) = session.into_parts();
+        let (batch, mut asked, mut by_graph, stopped) = session.into_parts();
         let (failed, strayed) = declared.into_parts();
         if let Some(error) = failed {
             return Err(error);
@@ -696,7 +760,7 @@ impl Call {
             .find(|key| !self.declares(key))
             .map(<[u8]>::to_vec);
         let mut writes = match interpreted {
-            Interpreted::Replied(_) => batch,
+            Interpreted::Replied(_) => by_graph.written_with(batch),
             Interpreted::Failed(_) => {
                 asked = Asked::default();
                 WriteBatch::new()
@@ -715,6 +779,7 @@ impl Call {
             stopped: strayed.or(undeclared).map(Abort::Undeclared).or(stopped),
             asked,
             burned,
+            beside: by_graph.into_read(),
         }))
     }
 
@@ -727,10 +792,23 @@ impl Call {
         }
     }
 
+    /// What the call and the moment `now` that it runs at draw: whoever runs
+    /// it again draws the same.
+    ///
+    /// # Errors
+    ///
+    /// When it is too large to write down, as none that came to a shard is.
+    pub fn draws(&self, now: Deadline) -> Result<Digest> {
+        let mut seed = Vec::new();
+        now.encode(&mut seed);
+        self.encode(&mut seed)?;
+        Ok(Digest::of(&seed))
+    }
+
     /// Appends `0 | digest`, or `1 | app` for a call of an app by
     /// its name, then `count u32 | key* | count u32 | arg*`, then for a
-    /// call of an app `count u32 | shared prefix*`, the delivery as
-    /// [`Delivery`] puts it, the caller as [`Caller`] puts it and the
+    /// call of an app `count u32 | shared prefix*`, what brought it as
+    /// [`Cause`] puts it, the caller as [`Caller`] puts it and the
     /// request that proves them as [`SignedRequest`] puts it, then `0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
     /// `0` for a script, `1 | name` for a library's function or `2 | name`
@@ -762,7 +840,7 @@ impl Call {
             for prefix in shared {
                 put_bytes(out, prefix).map_err(Error::too_large)?;
             }
-            Delivery::put(self.delivery(), out);
+            Cause::put(self.cause(), out);
             self.caller().put(out)?;
             SignedRequest::put(self.proof(), out)?;
         }
@@ -813,9 +891,9 @@ impl Call {
             }
             let beyond = Beyond {
                 shared,
-                delivery: Delivery::read(reader)?,
+                cause: Cause::read(reader)?,
                 caller: Caller::read(reader)?,
-                proof: SignedRequest::read(reader)?.map(Box::new),
+                proof: SignedRequest::read(reader)?.map(Arc::new),
             };
             (beyond != Beyond::default()).then(|| Box::new(beyond))
         } else {
@@ -868,6 +946,8 @@ pub struct Ran {
     stopped: Option<Abort>,
     asked: Asked,
     burned: u64,
+    /// What it read of the keys that lie beside the graph.
+    beside: ReadSet,
 }
 
 impl Ran {
@@ -877,9 +957,15 @@ impl Ran {
         self.burned
     }
 
-    /// What it replied.
-    pub(crate) const fn reply(&self) -> &Interpreted {
-        &self.reply
+    /// Adds to `reads`, those of its call, what it read beside the graph: a
+    /// transaction that holds any of it holds the call back.
+    pub(crate) fn add_reads(&self, reads: &mut ReadSet) {
+        reads.add(&self.beside);
+    }
+
+    /// Whether what it did is done: one that failed changes nothing.
+    pub(crate) const fn is_done(&self) -> bool {
+        matches!(self.reply, Interpreted::Replied(_))
     }
 
     /// What it replied, what it writes, what else it asked for, nothing
@@ -951,29 +1037,66 @@ pub enum Language {
 }
 
 /// The body of a script or component a call runs, with its digest, and
-/// how many instructions it may run.
+/// what it may use as it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Body<'body> {
     digest: Digest,
     bytes: &'body [u8],
-    fuel: Fuel,
+    allowance: Allowance,
+    awaited: Awaited,
+}
+
+/// Who waits for a call to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Awaited {
+    /// Its shard, which applies nothing meanwhile.
+    ByShard,
+    /// Its caller alone: it runs on a copy of the shard's state, or away from
+    /// its shards.
+    ByCaller,
 }
 
 impl<'body> Body<'body> {
-    /// The body `bytes`, of `digest`, run within `fuel`.
+    /// The body `bytes`, of `digest`, run within `allowance`.
     #[must_use]
-    pub const fn new(digest: Digest, bytes: &'body [u8], fuel: Fuel) -> Self {
+    pub const fn new(digest: Digest, bytes: &'body [u8], allowance: Allowance) -> Self {
         Self {
             digest,
             bytes,
-            fuel,
+            allowance,
+            awaited: Awaited::ByShard,
         }
+    }
+
+    /// The same, `awaited` so.
+    #[must_use]
+    pub const fn awaited_so(self, awaited: Awaited) -> Self {
+        Self { awaited, ..self }
+    }
+
+    /// Who waits for its call to end.
+    #[must_use]
+    pub const fn awaited(&self) -> Awaited {
+        self.awaited
     }
 
     /// How many instructions it may run: one that runs out fails.
     #[must_use]
     pub const fn fuel(&self) -> Fuel {
-        self.fuel
+        self.allowance.fuel()
+    }
+
+    /// How much memory it may hold: one that asks for more is refused it.
+    #[must_use]
+    pub const fn heap(&self) -> Heap {
+        self.allowance.heap()
+    }
+
+    /// How large the bodies of its requests and responses may be.
+    #[must_use]
+    pub const fn bodies(&self) -> Bodies {
+        self.allowance.bodies()
     }
 
     /// Its digest.
@@ -1358,6 +1481,18 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
         self.kept(read)
     }
 
+    /// The session let the call at them.
+    fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<(Vec<u8>, Lifetime)>>, Unread> {
+        let read = self.holding.beside(keys);
+        self.kept(read)
+    }
+
+    /// The session let the call at them.
+    fn windows(&mut self, windows: &[Window], most: usize) -> Result<Option<Vec<Entries>>, Unread> {
+        let read = self.holding.windows(windows, most);
+        self.kept(read)
+    }
+
     fn keys_between(
         &mut self,
         start: Bound<&[u8]>,
@@ -1390,28 +1525,44 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
         let read = self.holding.count_between(start, end);
         self.kept(read)
     }
+
+    fn some_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, Unread> {
+        if !self.call.declares_between(start, end) {
+            return self.stray(start);
+        }
+        let read = self.holding.some_between(start, end, skip, take);
+        self.kept(read)
+    }
 }
 /// What a shard keeps that a call runs with: the body of the version
-/// it runs, if the shard has it, and how many instructions it may run.
+/// it runs, if the shard has it, and what it may use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept {
     body: Option<Arc<[u8]>>,
-    fuel: Fuel,
+    allowance: Allowance,
     /// The digest of the version of the app a call of an app runs.
     digest: Option<Digest>,
     /// What it may do in the graph, if anything.
     graph: Option<Access>,
+    awaited: Awaited,
 }
 
 impl Kept {
-    /// `body`, run within `fuel`.
+    /// `body`, run within `allowance`.
     #[must_use]
-    pub const fn new(body: Option<Arc<[u8]>>, fuel: Fuel) -> Self {
+    pub const fn new(body: Option<Arc<[u8]>>, allowance: Allowance) -> Self {
         Self {
             body,
-            fuel,
+            allowance,
             digest: None,
             graph: None,
+            awaited: Awaited::ByShard,
         }
     }
 
@@ -1429,17 +1580,46 @@ impl Kept {
     }
 
     /// What a call of an app runs with: `body`, the version of the app
-    /// of `digest` installed, if it is to be had, run within `fuel`. A
+    /// of `digest` installed, if it is to be had, run within `allowance`. A
     /// transaction across shards runs a call ahead with the body this
     /// process keeps or fetches ([`module`](crate::module)).
     #[must_use]
-    pub const fn installed(body: Option<Arc<[u8]>>, fuel: Fuel, digest: Digest) -> Self {
+    pub const fn installed(body: Option<Arc<[u8]>>, allowance: Allowance, digest: Digest) -> Self {
         Self {
             body,
-            fuel,
+            allowance,
             digest: Some(digest),
             graph: None,
+            awaited: Awaited::ByShard,
         }
+    }
+
+    /// The same, for a call that its caller alone waits for.
+    #[must_use]
+    pub fn aside(self) -> Self {
+        Self {
+            awaited: Awaited::ByCaller,
+            ..self
+        }
+    }
+
+    /// The same, for a call of `access` that its caller alone waits for and
+    /// that goes through no log when it only reads: it may then burn
+    /// [`Allowance::read_fuel`].
+    #[must_use]
+    pub fn answering(self, access: Access) -> Self {
+        let allowance = match access {
+            Access::Read => self.allowance.burning(self.allowance.read_fuel().fuel()),
+            Access::Write => self.allowance,
+        };
+        Self { allowance, ..self }.aside()
+    }
+
+    /// What a call of an app runs, if it is one's and its body is kept.
+    #[must_use]
+    pub fn running(&self) -> Option<Body<'_>> {
+        let body = Body::new(self.digest?, self.body()?, self.allowance);
+        Some(body.awaited_so(self.awaited))
     }
 
     /// The body, if kept.
@@ -1455,10 +1635,10 @@ impl Kept {
         self.digest
     }
 
-    /// How many instructions the call may run.
+    /// What the call may use.
     #[must_use]
-    pub const fn fuel(&self) -> Fuel {
-        self.fuel
+    pub const fn allowance(&self) -> Allowance {
+        self.allowance
     }
 }
 

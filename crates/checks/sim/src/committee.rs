@@ -9,7 +9,6 @@
 //! the meta shard held when the committee started, and each member's
 //! answers, which a liar changes as its [`Lie`] says.
 
-use oleaph_storage::Sure as _;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
@@ -17,12 +16,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_bft::dag::{Config, Host, Member, Message, Round};
+use oleaph_bft::dag::{Applying, Config, Host, Keyring, Member, Message, Parting, Round, Voter};
 use oleaph_bft::{
-    Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, LIFETIME, Ledger,
-    Nonce, Pace, Parted, Setting, Settled, SignedIngress, Time, Vouchers,
+    Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, KeysIn, LIFETIME,
+    Ledger, Nonce, Pace, Setting, Settled, SignedIngress, Slack, Tenure, Time, Vouchers,
 };
-use oleaph_client::{Call, Client, Reach, Reply, Request, Shards as _, Signer, Status, answer_bft};
+use oleaph_client::{
+    Call, Client, Reach, Reply, Request, Shards as _, Sight, Signer, Status, answer_bft,
+};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
 use oleaph_meta::global::Standing;
@@ -34,7 +35,7 @@ use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use crate::clock::{SimClock, elapsed};
-use crate::cluster::{member, peer, secret};
+use crate::cluster::{drawn, member, peer, signing_key};
 use crate::network::{Faults, Network, Passage};
 use crate::{Cluster, Rng, SimError};
 
@@ -63,6 +64,10 @@ type SimReplica = oleaph_bft::dag::Replica<Wire>;
 /// How long a member waits for what it asked for before it asks again:
 /// past a message there and its answer back.
 const BEAT: Duration = Duration::from_millis(100);
+
+/// How often a member applies the heights its consensus committed: apart
+/// from it, as real nodes do.
+const APPLIES: Duration = Duration::from_millis(5);
 
 /// How long a member waits for the leaders of a round the first time.
 const PACE: Pace = Pace::new(Duration::from_secs(1));
@@ -136,44 +141,44 @@ impl Committee {
             .clone();
         let peers: BTreeMap<NodeId, Peer> =
             ids.iter().map(|id| (*id, peer(&member(*id)))).collect();
-        let keys = ids
-            .iter()
-            .map(|id| (*id, secret(*id).public_key(KeyPurpose::Consensus)))
-            .collect();
+        let root = tempfile::tempdir()?;
+        let home = |id: NodeId| root.path().join(id.to_string());
+        let mut keyrings = BTreeMap::new();
+        let mut keys = BTreeMap::new();
+        for id in &ids {
+            let mut keyring = keyring(&home(*id), *id)?;
+            drop(keys.insert(*id, keyring.upcoming()?.verifying_key()));
+            drop(keyrings.insert(*id, keyring));
+        }
         let committee = oleaph_bft::Committee::new(keys).map_err(|_unfit| SimError::Uncharted)?;
         let domain = Domain::of(SHARD, &committee);
-        let root = tempfile::tempdir()?;
         let network = Network::new(seed, Faults::default());
         let directory = Directory::default();
         let mut members = BTreeMap::new();
-        for id in &ids {
-            let config = Config::new(
-                *id,
-                secret(*id).signing_key(KeyPurpose::Consensus),
-                Vouchers::new(committee.clone(), domain),
-                Epoch::FIRST,
-            );
+        for (id, keyring) in keyrings {
+            let vouchers = Vouchers::new(committee.clone(), domain);
+            let config = Config::follower(id, vouchers, Epoch::FIRST);
             let speech = match liar {
-                Some((node, Lie::Silence)) if node == *id => Speech::Silent,
+                Some((node, Lie::Silence)) if node == id => Speech::Silent,
                 Some(_) | None => Speech::Speaks,
             };
             let replica = start(
-                &root.path().join(id.to_string()),
-                config,
+                &home(id),
+                (id, Voter::new(config, keyring)),
                 &shard,
                 &peers,
                 Wire {
-                    node: *id,
+                    node: id,
                     network: network.clone(),
                     directory: directory.clone(),
                     replica: Weak::new(),
                     timer: Arc::default(),
-                    caller: secret(*id).signing_key(KeyPurpose::Caller),
+                    caller: signing_key(id, KeyPurpose::Caller),
                     speech,
                 },
             )?;
-            directory.join(*id, &replica);
-            drop(members.insert(*id, replica));
+            directory.join(id, &replica);
+            drop(members.insert(id, replica));
         }
         Ok(Self {
             _root: root,
@@ -189,7 +194,9 @@ impl Committee {
                 peers.clone(),
             ),
             peers,
-            writer: NodeSecret::from_seed([WRITER; 32]).signing_key(KeyPurpose::Caller),
+            writer: NodeSecret::from_seed([WRITER; 32])
+                .signing_key(KeyPurpose::Caller)
+                .repeatable(),
             rng: Mutex::new(Rng::new(seed)),
             refused: Arc::default(),
         })
@@ -283,13 +290,22 @@ impl Committee {
 
     /// The split of the shard each member would endorse now, in order,
     /// if any: one an import's sender asked, or one the shard's size
-    /// calls for.
-    #[must_use]
-    pub fn divisions(&self) -> Vec<Option<Division>> {
-        self.members
-            .values()
-            .map(|member| member.division(Ceiling::BFT))
-            .collect()
+    /// calls for. Each that would posts the key it votes with in the new
+    /// shard first.
+    ///
+    /// # Errors
+    ///
+    /// When a member cannot post its key.
+    pub async fn divisions(&self) -> Result<Vec<Option<Division>>, SimError> {
+        let span = Tenure::Heir(self.shard.epoch());
+        let mut divisions = Vec::new();
+        for member in self.members.values() {
+            if member.outgrows(Ceiling::BFT) {
+                member.renew(span).await.map_err(io::Error::other)?;
+            }
+            divisions.push(member.division(Ceiling::BFT));
+        }
+        Ok(divisions)
     }
 
     /// Cuts `id` off from every other member.
@@ -315,12 +331,13 @@ impl Committee {
         self.network.echoes()
     }
 
-    /// The members whose state holds a write the liar forged.
+    /// The members whose state holds a write the liar forged, or cannot
+    /// say.
     pub async fn forged(&self) -> Vec<NodeId> {
         let mut holding = Vec::new();
         for (id, replica) in &self.members {
             let read = replica
-                .read(|state| state.kv().get(FORGED).sure().is_some())
+                .read(|state| !matches!(state.kv().get(FORGED), Ok(None)))
                 .await;
             if matches!(read, Ok(true)) {
                 holding.push(*id);
@@ -353,9 +370,9 @@ impl Committee {
         // is lost.
         let (again, echoed) = (call.clone(), Arc::clone(replica));
         self.network.echo(CLIENT, id, move || async move {
-            let _lost: Reply = answer_bft(&echoed, again).await;
+            let _lost: Reply = answer_bft(&echoed, again, &SimClock).await;
         });
-        let reply = answer_bft(replica, call).await;
+        let reply = answer_bft(replica, call, &SimClock).await;
         Ok(match lie {
             Some(Lie::Values) => self.misread(reply),
             Some(Lie::Results) => self.misreport(reply),
@@ -378,7 +395,7 @@ impl Committee {
             Principal::of(&client),
             encoded.payload().to_vec(),
         );
-        let own = secret(replica.node()).signing_key(KeyPurpose::Caller);
+        let own = signing_key(replica.node(), KeyPurpose::Caller);
         let forged = SignedIngress::delegated(Chain::direct(client), &own, &self.shard, ingress);
         let replica = Arc::clone(replica);
         let refused = Arc::clone(&self.refused);
@@ -400,6 +417,7 @@ impl Committee {
                     .map(|(key, value)| (key, forge(value)))
                     .collect(),
             ),
+            Reply::AsOf(seen) => Reply::AsOf(seen.into_iter().map(misseen).collect()),
             Reply::Begun { shard, at } => {
                 let at = if self.rng.lock().chance(500) {
                     Version::new(at.get().saturating_add(1_000))
@@ -477,6 +495,15 @@ fn forge(mut value: Vec<u8>) -> Vec<u8> {
     value
 }
 
+/// `sight`, with the value it shows, if it shows one, turned into another.
+fn misseen(sight: Sight) -> Sight {
+    if let Sight::Value(value) = sight {
+        Sight::Value(Some(forge(value.unwrap_or_default())))
+    } else {
+        sight
+    }
+}
+
 /// The client reaches each member across the network: a request or its
 /// reply may be lost, or come late.
 impl Reach for &Committee {
@@ -486,7 +513,7 @@ impl Reach for &Committee {
         }
         let reply = match request {
             Request::Map => Reply::Map {
-                registry: self.registry.clone(),
+                registry: Box::new(self.registry.clone()),
                 peers: self.peers.clone(),
             },
             Request::Shard(shard, call) => self.answer(node, *shard, call.clone()).await?,
@@ -525,19 +552,38 @@ impl Reach for Carrier<'_> {
 /// The client's end of the network: no member's.
 const CLIENT: NodeId = NodeId::new(0);
 
-/// Starts the replica `config` names, journaling in `home`, on `wire`,
-/// and a task that has it ask again, beat by beat, while it lives.
+/// The keys member `id`, at `home`, votes with. They sign alike in every run.
+fn keyring(home: &Path, id: NodeId) -> io::Result<Keyring> {
+    let mut nth = 0_u64;
+    Keyring::open(&home.join("votes"), move |bytes| {
+        *bytes = drawn(id, nth);
+        nth = nth.saturating_add(1);
+        Ok(())
+    })
+    .map(Keyring::repeatable)
+}
+
+/// Starts the replica of `voter`, the member `node`, journaling in `home`,
+/// on `wire`, and a task that has it ask again, beat by beat, while it
+/// lives.
 fn start(
     home: &Path,
-    config: Config,
+    (node, voter): (NodeId, Voter),
     shard: &Shard,
     peers: &BTreeMap<NodeId, Peer>,
     wire: Wire,
 ) -> Result<Arc<SimReplica>, SimError> {
     let state = ShardState::new(shard.clone(), KvState::default());
+    // Where a member keeps its keys is its own choice, so they differ.
+    let keeping_in = if node.get().is_multiple_of(2) {
+        KeysIn::Files(Slack::at_least(0))
+    } else {
+        KeysIn::Memory
+    };
+    let ledger = Ledger::new(state).keeping_in(keeping_in);
     let options = oleaph_wal::Options::default();
-    let member = Member::open(home.join("bft"), options, config, Ledger::new(state), BEAT)
-        .map_err(io::Error::other)?;
+    let member =
+        Member::open(home.join("bft"), options, voter, ledger, BEAT).map_err(io::Error::other)?;
     let replica = Arc::new_cyclic(|replica| {
         let wire = Wire {
             replica: Weak::clone(replica),
@@ -551,6 +597,16 @@ fn start(
             SimRuntime::sleep(BEAT).await;
             match beating.upgrade() {
                 Some(held) => held.beat(),
+                None => return,
+            }
+        }
+    }));
+    let applying = Arc::downgrade(&replica);
+    drop(SimRuntime::spawn(async move {
+        loop {
+            SimRuntime::sleep(APPLIES).await;
+            match applying.upgrade() {
+                Some(held) => held.collect(),
                 None => return,
             }
         }
@@ -644,8 +700,14 @@ impl Host for Wire {
         &self.caller
     }
 
+    fn applying(&self) -> Applying {
+        Applying::Deferred
+    }
+
     /// The simulation splits no shard.
-    fn part(&self, _parted: &Parted) {}
+    fn parting(&self) -> Parting {
+        Parting::new(|_parted| {})
+    }
 
     /// No one listens there to what its apps publish.
     fn post(&self, _namespace: NamespaceId, _posted: &oleaph_bft::Posted) {}
@@ -669,7 +731,7 @@ mod tests {
     use oleaph_raft::rt::AsyncRuntime as _;
     use openraft_rt_sim::SimRuntime;
 
-    use oleaph_storage::Span;
+    use oleaph_storage::{Deadline, Span};
 
     use super::{Committee, FORGED, Lie, NAMESPACE, SHARD, forge, tamper};
     use crate::{Cluster, Faults, Rng, SimClock};
@@ -721,7 +783,12 @@ mod tests {
             assert_eq!(written, spoken, "written");
             assert_eq!(committee.refused(), 0, "nothing forged");
             let listed = client
-                .listed(SHARD, committee.members(), vec![Span::FULL], |_| true)
+                .listed(
+                    SHARD,
+                    committee.members(),
+                    (vec![Span::FULL.into()], Deadline::ZERO),
+                    |_| true,
+                )
                 .await;
             assert!(listed.is_some(), "a member proves its keys for a follower");
         });

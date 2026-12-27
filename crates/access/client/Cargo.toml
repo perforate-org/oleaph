@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-client"
-description = "OleaphDB's client: what a client asks a node, how a node answers, and the client that routes reads, writes and transactions to the shards"
+description = "Oleaph DB's client: what a client asks a node, how a node answers, and the client that routes reads, writes and transactions to the shards"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,7 +15,6 @@ categories.workspace = true
 # namespaces found in the global meta shard. Off by default: a Raft-only
 # build does not depend on the BFT crate.
 bft = [
-    "dep:futures-channel",
     "dep:oleaph-bft",
     "dep:oleaph-crypto",
     "oleaph-meta/bft",
@@ -26,22 +25,31 @@ json = ["dep:serde_json"]
 
 [dependencies]
 blake3.workspace = true
-futures-channel = { workspace = true, optional = true }
+futures-channel.workspace = true
 futures-util.workspace = true
 lara-graph.workspace = true
 oleaph-bft = { workspace = true, optional = true }
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
-oleaph-graph.workspace = true
+oleaph-data.workspace = true
+oleaph-gql.workspace = true
+oleaph-graph = { workspace = true, features = ["replica"] }
 oleaph-crypto = { workspace = true, optional = true }
 oleaph-meta.workspace = true
+oleaph-pieces.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 
+# No source names the crate itself.
+[package.metadata.cargo-machete]
+ignored = ["oleaph-client"]
+
 [dev-dependencies]
+# Itself, so that the tests of this crate alone are those of its `bft` too.
+oleaph-client = { path = ".", features = ["bft"] }
 oleaph-crypto.workspace = true
 oleaph-web.workspace = true
 proptest.workspace = true

@@ -1,0 +1,29 @@
+{
+  "name": "@oleaph/data",
+  "version": "0.0.0",
+  "description": "What apps and clients of Oleaph share: typed maps, and the values of queries",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/perforate-org/oleaph.git",
+    "directory": "crates/access/data/js"
+  },
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./wire": "./src/wire.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7"
+  },
+  "dependencies": {
+    "temporal-polyfill": "^1.0.9"
+  }
+}

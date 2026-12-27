@@ -14,10 +14,16 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use oleaph_gql::{Granting, Permit, Right, Selected, Whom};
+use oleaph_grants::Grants;
+use oleaph_objects::{Secret, VoucherId};
+use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fuel, Header, Incoming, Install,
-    Interpreted, KvState, Language, Method, Noted, OutcallId, Outcalled, Outcome, Response, Said,
-    Version,
+    Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Deadline, Digest,
+    Face, Header, Incoming, Install, Interpreted, KEPT_WHILE, KvState, Language, Method, Noted,
+    OutcallId, Outcalled, Outcome, Response, Said, Sure as _, Version, WriteBatch, group,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -31,8 +37,14 @@ fn js_node() -> Vec<u8> {
     std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/js-node.wasm")).unwrap()
 }
 
+/// Runs components with the memory a node gives them, `instances` at once.
+fn wasm(instances: u32) -> Wasm {
+    let memory = Limits::default().memory();
+    Wasm::new(Limits::new(memory, NonZeroU32::new(instances).unwrap())).unwrap()
+}
+
 fn interpreting() {
-    let wasm = Wasm::new(Limits::new(16 << 20, NonZeroU32::new(4).unwrap())).unwrap();
+    let wasm = wasm(4);
     let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(wasm));
 }
 
@@ -61,7 +73,7 @@ fn called(state: &mut KvState, (version, moment): (u64, u64), call: Call) -> Int
     let outcome = state
         .apply_at(
             Version::new(version),
-            Deadline::new(moment),
+            Deadline::from_millis(moment),
             Command::Call(call),
         )
         .unwrap_or_else(|never| match never {});
@@ -129,6 +141,42 @@ fn a_hono_app_answers_its_routes() {
 }
 
 #[test]
+fn a_hono_app_answers_with_a_stream_whole() {
+    let mut state = installed();
+    let streamed = get(&mut state, 2, "/stream");
+    assert_eq!(streamed, (200, "one two three".to_owned()));
+}
+
+#[test]
+fn a_js_app_says_numbers_and_dates_in_its_languages() {
+    let mut state = installed();
+    for (version, target, said) in [
+        (2, "/said", "¥1,980 January 1, 1970 1,234.5"),
+        (3, "/said?in=ja-JP", "￥1,980 1970年1月1日 1,234.5"),
+        (4, "/said?in=fr", "¥1,980 January 1, 1970 1,234.5"),
+    ] {
+        assert_eq!(get(&mut state, version, target), (200, said.to_owned()));
+    }
+}
+
+#[test]
+fn a_js_app_has_what_its_engine_lacks_of_the_web() {
+    let mut state = installed();
+    let standard = r#"[true,false,"set",true,"imported"]"#;
+    assert_eq!(get(&mut state, 2, "/standard").1, standard);
+}
+
+#[test]
+fn a_js_app_asks_the_host_in_its_calls_and_not_while_it_is_built() {
+    let mut state = installed();
+    let built = r#"[0,true,"crypto.randomUUID","get","query",36]"#;
+    assert_eq!(get(&mut state, 2, "/built").1, built);
+    let mut state = installed_as(js_node());
+    let hello = get(&mut state, 2, "/files").1;
+    assert_eq!(get(&mut state, 3, "/built").1, hello);
+}
+
+#[test]
 fn an_app_answers_head_as_get_without_the_body() {
     for app in [js_guest(), js_node()] {
         let mut state = installed_as(app);
@@ -163,6 +211,49 @@ fn a_post_writes_the_apps_space_and_a_get_only_reads_it() {
         (403, "Refused: refused: read-only".to_owned()),
         "a GET may not write"
     );
+}
+
+#[test]
+fn a_page_says_which_tags_it_is_kept_by_and_what_they_hold() {
+    let mut state = installed();
+    let says = |shard: &mut KvState, version, query: &str| {
+        let incoming = Incoming::new(Method::Get, &format!("/kept{query}"), vec![], vec![]);
+        let (status, fields, body) = answered(shard, (version, 1_000), &incoming);
+        assert_eq!((status, body.as_str()), (200, "page"));
+        [KEPT_WHILE, CDN_CACHE_CONTROL].map(|name| field(&fields, name).map(str::to_owned))
+    };
+    let item = b"oleaph.tags\x00\x01item:1\x00\x01".as_slice();
+    let list = b"oleaph.tags\x00\x01\xe4\xb8\x80\xe8\xa6\xa7\x00\x01".as_slice();
+    let [item_said, list_said, twice] =
+        [item, list, b"2"].map(|bytes| BASE64_URL_SAFE_NO_PAD.encode(bytes));
+    let both = "?tag=item:1&tag=%E4%B8%80%E8%A6%A7&tag=item:1";
+    assert_eq!(
+        says(&mut state, 2, both),
+        [Some(format!("{item_said}, {list_said}")), None],
+        "each tag once, and none was changed"
+    );
+    for version in [3, 4] {
+        let change = (Method::Post, "/kept?tag=item:1&tag=item:1", "");
+        let changed = visit(&mut state, (version, 1_000), change);
+        assert_eq!(changed, (200, "changed".to_owned()));
+    }
+    let held = state.get(&[b"app/js/", item].concat()).unwrap();
+    assert_eq!(held.as_deref(), Some(b"2".as_slice()), "once each call");
+    assert_eq!(
+        says(&mut state, 5, &format!("{both}&maxAge=60")),
+        [
+            Some(format!("{item_said}={twice}, {list_said}")),
+            Some("max-age=60".to_owned())
+        ]
+    );
+    assert_eq!(
+        says(&mut state, 6, "?maxAge=60&swr=30"),
+        [
+            None,
+            Some("max-age=60, stale-while-revalidate=30".to_owned())
+        ]
+    );
+    assert_eq!(says(&mut state, 7, "?swr=30"), [None, None]);
 }
 
 #[test]
@@ -214,7 +305,7 @@ fn a_hono_app_sets_a_timer_whose_firing_its_procedure_takes() {
     let outcome = state
         .apply_at(
             Version::new(3),
-            Deadline::new(5_000),
+            Deadline::from_millis(5_000),
             Command::Outcalled(Outcalled::fired(id)),
         )
         .unwrap_or_else(|never| match never {});
@@ -223,6 +314,14 @@ fn a_hono_app_sets_a_timer_whose_firing_its_procedure_takes() {
     };
     assert_eq!(reply, Interpreted::Replied(b"later 10".to_vec()));
     assert_eq!(get(&mut state, 4, "/count"), (200, "10".to_owned()));
+}
+
+#[test]
+fn a_range_reads_the_first_entries_from_either_end() {
+    let mut state = installed();
+    let mut list = |version, path| visit(&mut state, (version, 1_000), (Method::Post, path, ""));
+    assert_eq!(list(2, "/list"), (200, "ann bob".to_owned()));
+    assert_eq!(list(3, "/list?reverse"), (200, "cat bob".to_owned()));
 }
 
 /// What firing the timer `(set, index)` at `moment` replies, applied at `version`.
@@ -235,7 +334,7 @@ fn fire(
     let outcome = state
         .apply_at(
             Version::new(version),
-            Deadline::new(moment),
+            Deadline::from_millis(moment),
             Command::Outcalled(Outcalled::fired(id)),
         )
         .unwrap_or_else(|never| match never {});
@@ -357,7 +456,7 @@ fn published(state: &mut KvState, version: u64, command: Command) -> Vec<(String
     let _outcome = state
         .apply_noting(
             Version::new(version),
-            Deadline::new(5_000),
+            Deadline::from_millis(5_000),
             command,
             |noted| {
                 if let Noted::Published(_, published) = noted {
@@ -410,7 +509,7 @@ fn a_procedure_that_throws_fails_with_what_it_threw() {
 fn a_js_app_meets_the_web_as_one_and_says_its_cards() {
     interpreting();
     let bytes = js_guest();
-    let body = Body::new(Digest::component(&bytes), &bytes, Fuel::DEFAULT);
+    let body = Body::new(Digest::component(&bytes), &bytes, Allowance::DEFAULT);
     assert_eq!(oleaph_storage::face(Language::Wasm, body), Face::Handler);
     let cards = oleaph_storage::catalog(Language::Wasm, body).unwrap();
     let names: Vec<_> = cards.iter().map(oleaph_storage::Card::name).collect();
@@ -432,7 +531,7 @@ fn each_call_burns_the_same_fuel() {
 #[test]
 fn js_apps_share_their_engines_code() {
     let dir = tempfile::tempdir().unwrap();
-    let wasm = Wasm::new(Limits::new(16 << 20, NonZeroU32::new(1).unwrap())).unwrap();
+    let wasm = wasm(1);
     wasm.keep_compiled_in(dir.path());
     let one = js_guest();
     // Another app: the same, but for a note at its end.
@@ -457,7 +556,11 @@ fn js_apps_share_their_engines_code() {
         .filter(|name| name.starts_with("oleaph-code-h"))
         .count();
     assert_eq!(codes, 1, "one engine's code for both: {kept:?}");
-    assert_eq!(kept.len(), 3, "and each app's own part: {kept:?}");
+    assert_eq!(
+        kept.len(),
+        4,
+        "each app's own part, and the engine for GQL both carry: {kept:?}"
+    );
 }
 
 #[test]
@@ -574,7 +677,7 @@ fn an_express_app_writes_files_in_its_space_and_a_get_only_reads_them() {
 #[test]
 fn express_and_hono_apps_share_their_engines_code() {
     let dir = tempfile::tempdir().unwrap();
-    let wasm = Wasm::new(Limits::new(16 << 20, NonZeroU32::new(1).unwrap())).unwrap();
+    let wasm = wasm(1);
     wasm.keep_compiled_in(dir.path());
     let sizes = oleaph_storage::Sizes::DEFAULT;
     for body in [js_guest(), js_node()] {
@@ -592,4 +695,210 @@ fn express_and_hono_apps_share_their_engines_code() {
         .filter(|name| name.starts_with("oleaph-code-h"))
         .count();
     assert_eq!(codes, 1, "one engine's code for both: {kept:?}");
+}
+
+/// What `command` comes to on `state`, a shard that keeps a graph.
+fn done(state: &mut ShardState, version: u64, command: Command) -> Outcome {
+    let applied = state.apply_noting(
+        Version::new(version),
+        Deadline::from_millis(1_000),
+        command,
+        |_| {},
+    );
+    let Applied::Data(outcome) = applied.sure() else {
+        panic!("a command of the data")
+    };
+    outcome
+}
+
+/// What the JS app's procedure `ask` says of the query `text`, when it may do
+/// `access`.
+fn asked(state: &mut ShardState, version: u64, (access, text): (Access, &str)) -> Interpreted {
+    let args = vec![text.as_bytes().to_vec(), b"ann".to_vec()];
+    replied(
+        state,
+        version,
+        access,
+        Call::app(js(), "ask".into(), Vec::new(), args),
+    )
+}
+
+/// What the JS app says to `call`, which may do `access`.
+fn replied(state: &mut ShardState, version: u64, access: Access, call: Call) -> Interpreted {
+    let call = call.with_access(access);
+    let outcome = done(state, version, Command::Call(call));
+    let Outcome::Called { reply, .. } = outcome else {
+        panic!("not called: {outcome:?}");
+    };
+    reply
+}
+
+/// A shard whose JS app may change its graph.
+fn granted() -> ShardState {
+    granted_to("write-graph")
+}
+
+/// A shard whose JS app is granted `grants`.
+fn granted_to(grants: &str) -> ShardState {
+    interpreting();
+    let mut state = ShardState::default();
+    let grants = grants.parse().unwrap();
+    for (version, install) in [
+        (
+            1,
+            Install::App {
+                app: js(),
+                body: js_guest(),
+            },
+        ),
+        (2, Install::Grants { app: js(), grants }),
+    ] {
+        let installed = done(&mut state, version, Command::Install(install));
+        assert_eq!(installed, Outcome::Committed(Version::new(version)));
+    }
+    state
+}
+
+#[test]
+fn a_js_app_changes_the_graph_by_its_names_without_a_query() {
+    let mut state = granted();
+    let mut tell = |version, access, procedure: &str| {
+        let call = Call::app(js(), procedure.into(), Vec::new(), Vec::new());
+        replied(&mut state, version, access, call)
+    };
+    let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
+    let seen = concat!(
+        r#"{"labels":["Keeper"],"follows":["Moss"],"followers":["ann"],"#,
+        r#""edges":[["FOLLOWS",{"since":"2026n"}]],"degree":1,"back":["ann"],"#,
+        r#""has":[true,false],"asked":[{"k":"ann","m":"Moss"}],"#,
+        r#""removed":[1,true,false],"gone":[null,"ann"]}"#,
+    );
+    assert_eq!(tell(3, Access::Write, "graph"), told(seen));
+    assert_eq!(
+        tell(4, Access::Write, "failing"),
+        told(r#"["node-not-found","invalid-argument"]"#)
+    );
+    let Interpreted::Failed(why) = tell(5, Access::Read, "graph") else {
+        panic!("a query changes nothing")
+    };
+    let why = String::from_utf8(why).unwrap();
+    assert!(why.contains("may not write"), "{why}");
+}
+
+#[test]
+fn a_js_app_asks_sql_of_the_engine_it_carries() {
+    let mut state = granted();
+    let call = Call::app(js(), "tables".into(), Vec::new(), Vec::new());
+    let wanted = concat!(
+        r#"{"columns":["name","since"],"#,
+        r#""rows":[{"name":"north","since":"2020n"},{"name":"south","since":"2020n"}],"#,
+        r#""asked":[{"many":"2n"}],"refused":"invalid-argument"}"#,
+    );
+    let said = replied(&mut state, 3, Access::Write, call);
+    assert_eq!(said, Interpreted::Replied(wanted.as_bytes().to_vec()));
+}
+
+#[test]
+fn a_js_app_has_temporal_and_gives_it_to_a_query() {
+    let mut state = granted();
+    let call = Call::app(js(), "dated".into(), Vec::new(), Vec::new());
+    let said = replied(&mut state, 3, Access::Read, call);
+    let wanted = concat!(
+        r#"[[{"day":"2027-02-28","zoned":"2026-12-25T09:30:00+09:00[+09:00]"}],"#,
+        r#"["UTC",true],["RangeError","RangeError"]]"#
+    );
+    assert_eq!(said, Interpreted::Replied(wanted.as_bytes().to_vec()));
+}
+
+#[test]
+fn a_js_app_asks_gql_of_the_engine_it_carries() {
+    let mut state = granted();
+    let text = "RETURN $name AS name, $at + 1 AS next, [1, null] AS some";
+    let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
+    let people = "MATCH (p:Person) RETURN p.name AS name";
+    assert_eq!(
+        asked(&mut state, 3, (Access::Read, text)),
+        told(
+            r#"{"columns":["name","next","some"],"rows":[{"name":"ann","next":"8n","some":["1n",null]}]}"#
+        )
+    );
+    assert_eq!(
+        asked(&mut state, 4, (Access::Read, people)),
+        told(r#"{"columns":["name"],"rows":[]}"#),
+        "an empty graph"
+    );
+    let insert = "INSERT (p:Person {name: $name}) RETURN p.name AS name";
+    let Interpreted::Failed(why) = asked(&mut state, 5, (Access::Read, insert)) else {
+        panic!("a query changes nothing")
+    };
+    let why = String::from_utf8(why).unwrap();
+    assert!(why.contains("may not write"), "{why}");
+    let ann = told(r#"{"columns":["name"],"rows":[{"name":"ann"}]}"#);
+    assert_eq!(asked(&mut state, 6, (Access::Write, insert)), ann);
+    assert_eq!(asked(&mut state, 7, (Access::Read, people)), ann);
+}
+
+#[test]
+fn a_js_app_keeps_objects_and_vouches_for_them() {
+    let mut state = granted_to("write:objects/");
+    let id = Secret::from_bytes(&[7; 16]).unwrap().id();
+    let shared = vec![
+        b"objects/_/pictures".to_vec(),
+        b"objects/pictures/".to_vec(),
+    ];
+    let args = vec![id.as_bytes().to_vec()];
+    let call = Call::app(js(), "objects".into(), Vec::new(), args).with_shared(shared);
+    let Interpreted::Replied(said) = replied(&mut state, 3, Access::Write, call) else {
+        panic!("no reply")
+    };
+    let said: serde_json::Value = serde_json::from_slice(&said).unwrap();
+    let expected = serde_json::json!({
+        "none": "no-such-bucket",
+        "put": {
+            "size": "5n", "contentType": "text/plain", "etag": 34,
+            "metadata": {"by": "ann"}, "created": "1000n",
+        },
+        "head": "application/octet-stream",
+        "get": "hello",
+        "missing": [null, null],
+        "again": "exists",
+        "listed": [["a", "b"], ["b"], ["b"], ["a"]],
+        "short": "unvouchable",
+    });
+    assert_eq!(said, expected);
+    let opened = |key: &str| VoucherId::opening(&key.parse().unwrap());
+    let revoked = VoucherId::from_bytes(&[0; 32]).unwrap();
+    let recorded = [id, opened("a"), opened("b"), revoked].map(|id| {
+        let key = format!("objects/pictures/g/{id}");
+        state.kv().get(key.as_bytes()).unwrap().is_some()
+    });
+    assert_eq!(recorded, [true, true, false, false]);
+}
+
+#[test]
+fn a_js_app_tells_its_caller_what_they_may_see() {
+    let mut state = granted();
+    let insert = "INSERT (:Person {name: $name}), (:Person {name: 'bob'})";
+    let _inserted = asked(&mut state, 3, (Access::Write, insert));
+    let seen = |state: &mut ShardState, version| {
+        let text = "MATCH (p:Person WHERE p.name = $name) RETURN count(*) AS n";
+        let args = vec![text.as_bytes().to_vec(), b"ann".to_vec()];
+        let call = Call::app(js(), "seen".into(), Vec::new(), args);
+        replied(state, version, Access::Read, call)
+    };
+    let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
+    let all = told(r#"{"rows":[{"n":"1n"}],"count":[{"n":"2n"}]}"#);
+    assert_eq!(seen(&mut state, 4), all, "nobody said who sees what");
+
+    let people = Selected::Nodes("Person".parse().unwrap());
+    let grant = Granting::Grant {
+        to: Whom::Everyone,
+        permits: vec![Permit::new(people, Right::See)],
+    };
+    let grants = Grants::default().after(&grant).unwrap();
+    let kept = grants.encode().unwrap().unwrap();
+    let batch = WriteBatch::new().put(group::grants(), kept);
+    let _granted = done(&mut state, 5, Command::Kv(batch));
+    let none = told(r#"{"rows":[{"n":"0n"}],"count":[{"n":"2n"}]}"#);
+    assert_eq!(seen(&mut state, 6), none, "but not what they are called");
 }

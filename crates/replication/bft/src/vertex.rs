@@ -22,6 +22,8 @@ use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Signature, SigningKey};
 
 pub use self::batch::{Batch, Command, TooLong};
+pub use self::lanes::{Lane, Laned};
+pub(crate) use self::lanes::{Lanes, Load};
 pub use self::parcel::{Given, NoParcel, Parcel};
 pub use self::payload::{Carried, Payload};
 use crate::committee::{Committee, Domain};
@@ -30,7 +32,10 @@ use crate::rejection::Rejection;
 use crate::view::{Epoch, Height, Rank, Time};
 use crate::wire::{put_count, put_signature, read_count, read_signature};
 
+pub(crate) mod attest;
 mod batch;
+mod lanes;
+mod packed;
 mod parcel;
 mod payload;
 
@@ -243,6 +248,16 @@ impl Attested {
     }
 }
 
+/// The ledgers it names: the last, then the one every member reports.
+impl IntoIterator for Attested {
+    type Item = Applied;
+    type IntoIter = std::array::IntoIter<Applied, 2>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        [self.latest, self.pinned].into_iter()
+    }
+}
+
 /// What a block's author signs: always [`HEADER_LEN`] bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockHeader {
@@ -303,16 +318,10 @@ impl BlockHeader {
         self.payload
     }
 
-    /// The last ledger its author applied.
+    /// What its author says it has applied.
     #[must_use]
-    pub const fn latest_applied(&self) -> Applied {
-        self.attested.latest
-    }
-
-    /// The ledger its author applied at the height every member reports.
-    #[must_use]
-    pub const fn pinned_applied(&self) -> Applied {
-        self.attested.pinned
+    pub const fn attested(&self) -> Attested {
+        self.attested
     }
 
     /// The block's name: the hash of this header.
@@ -576,7 +585,7 @@ impl Block {
     /// Writes the header, the signature, the count of the blocks referred
     /// to, `u32`, and each in order, its round and its author, `u64`
     /// each, before its name, then the length of the commands, `u32`,
-    /// and the commands ([`Batch::encode`]).
+    /// and the commands ([`Batch::packed`]).
     ///
     /// # Errors
     ///
@@ -589,7 +598,7 @@ impl Block {
             .refs
             .iter()
             .try_for_each(|cited| out.write_all(&written(*cited)))?;
-        put_bytes(out, &self.batch.encode())
+        put_bytes(out, self.batch.packed())
     }
 
     /// Reads a block written by [`Block::encode`].
@@ -613,7 +622,7 @@ impl Block {
             last = Some(cited);
             let _new = refs.insert(cited);
         }
-        let batch = Batch::decode(reader.bytes()?)?;
+        let batch = Batch::unpack(reader.bytes()?)?;
         Ok(Self {
             vertex: Vertex { header, refs },
             signature,
@@ -724,13 +733,13 @@ mod tests {
             panic!("the payload is inline");
         };
         assert_eq!(carried.size(), 68, "two commands, a length before each");
-        let latest = header.latest_applied();
+        let latest = header.attested().latest();
         assert_eq!(
             (latest.height(), latest.root()),
             (Height::new(11), Digest::new([3; 32])),
             "latest"
         );
-        assert_eq!(header.pinned_applied().height(), Height::new(10), "pinned");
+        assert_eq!(header.attested().pinned.height(), Height::new(10), "pinned");
         assert_ne!(
             header.parents,
             super::parents(&self::refs(&[1])),
@@ -930,7 +939,7 @@ mod tests {
                 "commands that travel apart, too few to"
             );
         }
-        let parcel = Parcel::new(vec![3; Batch::LIMIT + 1]).unwrap();
+        let parcel = Parcel::new(&vec![3; Batch::LIMIT + 1]).unwrap();
         apart.payload = parcel.payload();
         let named = Block::sign(&key(2), DOMAIN, apart, refs);
         let (_, rules) = named.verify(&committee(), DOMAIN).unwrap();
@@ -948,7 +957,7 @@ mod tests {
         let block = block(1, &[1, 2]);
         let mut bytes = Vec::new();
         block.encode(&mut bytes).unwrap();
-        let carried = 4 + batch(8).encode().len();
+        let carried = 4 + batch(8).packed().len();
         let names = bytes.len() - carried - 2 * super::CITED_LEN;
         let read = |written: &[u8]| Block::decode(&mut Reader::new(written));
         let mut twice = bytes.clone();

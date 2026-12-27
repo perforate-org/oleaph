@@ -30,7 +30,8 @@ pub enum Payload {
     External(Carried),
 }
 
-/// Commands a block carries: how many bytes, and their hash.
+/// Commands a block carries: how many bytes they are, and the hash of the
+/// bytes their author packed them in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Carried {
     len: u32,
@@ -38,7 +39,7 @@ pub struct Carried {
 }
 
 impl Carried {
-    /// `len` bytes of commands with the hash `digest`.
+    /// `len` bytes of commands, packed in bytes with the hash `digest`.
     #[must_use]
     pub const fn new(len: u32, digest: Digest) -> Self {
         Self { len, digest }
@@ -50,7 +51,7 @@ impl Carried {
         self.len
     }
 
-    /// Their hash.
+    /// The hash of their packed bytes.
     #[must_use]
     pub const fn digest(self) -> Digest {
         self.digest

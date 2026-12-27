@@ -344,8 +344,8 @@ impl Cluster {
             let core = &replica.core;
             assert_eq!(
                 core.left_out(),
-                core.standing() != Standing::Leader && !core.members().includes(*id),
-                "{id} is left out only once no leader sends to it"
+                core.standing() != Standing::Leader && !core.members().left().includes(*id),
+                "{id} is left out only once no leader may send to it"
             );
         }
         let terms: BTreeSet<Term> = self.leaders.iter().map(|(term, _)| *term).collect();
@@ -1493,7 +1493,7 @@ enum Held {
 fn takes_a_snapshot_of_two(commit: u64, held: Held) -> (Core, Option<Snapshot>) {
     let mut core = founded(2, 3, 2);
     let term = Term::new(1);
-    let entry = |byte| Entry::new(term, Payload::Command(vec![byte]));
+    let entry = |byte| Entry::new(term, Payload::Command(vec![byte].into()));
     let send = |follower: &mut Core, prev: Position, entries: Vec<Entry>| {
         let append = Append::new(term, prev, entries, Index::new(commit));
         follower.handle(Event::Received {

@@ -1,10 +1,13 @@
 //! Whom a shard believes about who made a call.
 
 use oleaph_crypto::Trust;
-use oleaph_storage::{Body, Call, Deadline, Face, KvState, Language, face};
-use oleaph_web::vouched;
+use oleaph_shard::Shard;
+use oleaph_storage::{Call, Deadline, Face, FieldedState, Forged, Kept, Language, face};
+use oleaph_web::Unproven;
 
 use super::Disallowed;
+use super::apps::Apps;
+use crate::order::Asked;
 
 /// What a shard checks its callers with, the same on every replica: whose
 /// keys count, and which namespace a request has to be to.
@@ -18,36 +21,89 @@ pub(crate) struct Credence<'ledger> {
     /// The namespace's name, if the shard's charter gives it one: a shard
     /// that has none takes no signed request.
     name: Option<&'ledger str>,
+    /// The shard, and what it owes the handlers of its apps.
+    owing: Option<(&'ledger Shard, &'ledger Apps)>,
+    /// What the ingress asks whose call it is to vouch for: it knows whether
+    /// its user asks for that, once checked.
+    asked: &'ledger Asked,
 }
 
 impl<'ledger> Credence<'ledger> {
-    /// In what `trust` checks, of the namespace called `name`.
-    pub(crate) const fn new(trust: &'ledger Trust, name: Option<&'ledger str>) -> Self {
-        Self { trust, name }
+    /// In what `trust` checks, of the namespace called `name`, to vouch for
+    /// the call that `asked` makes, or for one that no ingress carries if it
+    /// asks nothing.
+    pub(crate) const fn new(
+        trust: &'ledger Trust,
+        name: Option<&'ledger str>,
+        asked: &'ledger Asked,
+    ) -> Self {
+        Self {
+            trust,
+            name,
+            owing: None,
+            asked,
+        }
     }
 
-    /// Checks at `now` that the request `call` carries is its caller's, to
-    /// an app installed in `kv`, and asks for this very call.
-    pub(crate) fn vouches(
+    /// The same, which knows what `apps` of `shard` owe their handlers.
+    pub(crate) const fn owing(self, shard: &'ledger Shard, apps: &'ledger Apps) -> Self {
+        Self {
+            owing: Some((shard, apps)),
+            ..self
+        }
+    }
+
+    /// As [`Credence::vouches`], of a call across shards. What the shard
+    /// that holds its first key is to know, another shard asks for a proof
+    /// of ([`grounds::heard`](super::grounds::heard)).
+    pub(crate) fn vouches_apart(
         self,
-        kv: &KvState,
+        kv: &FieldedState,
         call: &Call,
         now: Deadline,
     ) -> Result<(), Disallowed> {
+        let elsewhere = self
+            .owing
+            .is_some_and(|(here, _)| !here.keys().contains(&call.home()));
+        if elsewhere && call.is_by_shard() {
+            return Ok(());
+        }
+        self.vouches(kv, call, now)
+    }
+
+    /// Checks at `now` that the request `call` carries is its caller's, to
+    /// an app installed in `kv`, and asks for this very call; or, when it
+    /// carries none, that it hands a handler of an app the answer or the
+    /// message it is owed.
+    pub(crate) fn vouches(
+        self,
+        kv: &FieldedState,
+        call: &Call,
+        now: Deadline,
+    ) -> Result<(), Disallowed> {
+        if call.proof().is_none() {
+            let owed = self.owing.is_some_and(|(_, apps)| apps.owes(kv, call));
+            let not_its = "a writer may not deliver a message or an answer";
+            return owed.then_some(()).ok_or_else(|| Disallowed::new(not_its));
+        }
         let name = self
             .name
             .ok_or_else(|| Disallowed::new("the shard's namespace has no name to sign for"))?;
-        vouched(call, (name, met(kv, call)), (now, self.trust)).map_err(Disallowed::new)
+        let (to, when) = ((name, met(kv, call)), (now, self.trust));
+        let by_user = self.asked.is_by_user(call, to, when);
+        by_user.map_err(|unproven| match unproven {
+            Unproven::Forged(Forged::Expiry) => Disallowed::expired(unproven),
+            Unproven::Forged(_) | Unproven::Unsigned | Unproven::Another | _ => {
+                Disallowed::new(unproven)
+            }
+        })
     }
 }
 
 /// How the app `call` runs in `kv` meets the web.
-fn met(kv: &KvState, call: &Call) -> Face {
+fn met(kv: &FieldedState, call: &Call) -> Face {
     let kept = kv.resolve(call).ok();
-    let installed = kept
-        .as_ref()
-        .and_then(|kept| Some(Body::new(kept.digest()?, kept.body()?, kept.fuel())));
-    match installed {
+    match kept.as_ref().and_then(Kept::running) {
         Some(body) => face(Language::Wasm, body),
         // A call that cannot run is taken for what it says it is: it comes
         // to why it cannot, whoever made it.

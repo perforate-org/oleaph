@@ -9,7 +9,8 @@
 //! ```text
 //! message   = shard u64 | request
 //! request   = 1 mail
-//! mail      = node u64 from | bytes(peer) | count u32 bytes(cft mail)*
+//! mail      = node u64 from | card | count u32 bytes(cft mail)*
+//! card      = 0 | 1 bytes(peer)
 //!
 //! response  = 0 refusal | 1 received
 //! refusal   = 1 stopped | 2 forged | 3 malformed
@@ -17,15 +18,19 @@
 //!
 //! `peer` is as [`Peer::encode`] writes it (see [`Card`]), and `cft mail` as
 //! [`oleaph_cft::Mail::encode`]; `bytes(x)` is `x` behind a `u32` length,
-//! as `oleaph_codec::put_bytes` writes it.
+//! as `oleaph_codec::put_bytes` writes it. Card `0` is the one the message
+//! before named, on a stream that keeps their order (see [`Said`]).
 
 use std::fmt;
 use std::sync::Arc;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_sized};
 use oleaph_shard::ShardId;
 
 use crate::types::{NodeId, Peer};
+
+const SAME: u8 = 0;
+const NAMED: u8 = 1;
 
 const REFUSED: u8 = 0;
 const MAIL: u8 = 1;
@@ -81,6 +86,44 @@ impl Card {
     }
 }
 
+/// What the messages on one stream said before, which the next leave out.
+///
+/// Its two ends keep it alike as long as the stream loses and reorders
+/// nothing. A message leaves out its sender's card while that stays the
+/// same: one with a key that stands against a quantum computer is two
+/// kilobytes, many times a small write.
+#[derive(Debug, Default)]
+pub struct Said {
+    card: Option<Card>,
+}
+
+impl Said {
+    /// Writes `card`, or that it is the one before.
+    fn put(&mut self, card: &Card, out: &mut Vec<u8>) -> std::io::Result<()> {
+        if self.card.as_ref() == Some(card) {
+            out.push(SAME);
+            return Ok(());
+        }
+        out.push(NAMED);
+        put_bytes(out, &card.0)?;
+        self.card = Some(card.clone());
+        Ok(())
+    }
+
+    /// Reads what [`Said::put`] wrote.
+    fn read(&mut self, reader: &mut Reader<'_>) -> Result<Card, DecodeError> {
+        match reader.read::<u8>()? {
+            SAME => self.card.clone().ok_or(DecodeError::Invalid),
+            NAMED => {
+                let card = Card(reader.bytes()?.into());
+                self.card = Some(card.clone());
+                Ok(card)
+            }
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
 /// The answer to a [`Request`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -123,20 +166,17 @@ impl Request {
         }
     }
 
-    /// Appends the request as it goes over the wire.
-    fn put(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    /// Appends the request as it goes over a stream that said `said`.
+    fn put(&self, said: &mut Said, out: &mut Vec<u8>) -> std::io::Result<()> {
         match self {
             Self::Mail { from, peer, mails } => {
                 out.push(MAIL);
                 out.extend_from_slice(&from.get().to_le_bytes());
-                put_bytes(out, &peer.0)?;
+                said.put(peer, out)?;
                 let count = u32::try_from(mails.len()).map_err(std::io::Error::other)?;
                 out.extend_from_slice(&count.to_le_bytes());
-                let mut encoded = Vec::new();
                 for mail in mails {
-                    encoded.clear();
-                    mail.encode(&mut encoded)?;
-                    put_bytes(out, &encoded)?;
+                    put_sized(out, |out| mail.encode(out))?;
                 }
             }
         }
@@ -144,11 +184,11 @@ impl Request {
     }
 
     /// Reads a request written by [`Request::put`].
-    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    fn read(said: &mut Said, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             MAIL => {
                 let from = NodeId::new(reader.read()?);
-                let peer = Card(reader.bytes()?.into());
+                let peer = said.read(reader)?;
                 let mut mails = Vec::new();
                 for _ in 0..reader.read::<u32>()? {
                     mails.push(oleaph_cft::Mail::decode(reader.bytes()?)?);
@@ -199,9 +239,20 @@ impl Message {
     /// When it holds more than `u32::MAX` mails, or a mail longer than
     /// `u32::MAX` bytes.
     pub fn encode(&self) -> std::io::Result<Vec<u8>> {
-        let mut out = self.shard.get().to_le_bytes().to_vec();
-        self.request.put(&mut out)?;
+        let mut out = Vec::new();
+        self.encode_after(&mut Said::default(), &mut out)?;
         Ok(out)
+    }
+
+    /// Appends the message to `out` as it goes over a stream that keeps the
+    /// order of its messages, after those that said `said`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Message::encode`].
+    pub fn encode_after(&self, said: &mut Said, out: &mut Vec<u8>) -> std::io::Result<()> {
+        out.extend_from_slice(&self.shard.get().to_le_bytes());
+        self.request.put(said, out)
     }
 
     /// Decodes what [`Message::encode`] wrote.
@@ -210,9 +261,20 @@ impl Message {
     ///
     /// When `bytes` is not a whole message.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        Self::decode_after(bytes, &mut Said::default())
+    }
+
+    /// Decodes what [`Message::encode_after`] wrote, where the messages
+    /// before said `said`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Message::decode`], and [`DecodeError::Invalid`] when it
+    /// leaves out what no message said.
+    pub fn decode_after(bytes: &[u8], said: &mut Said) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let shard = ShardId::new(reader.read()?);
-        let request = Request::read(&mut reader)?;
+        let request = Request::read(said, &mut reader)?;
         reader.finish()?;
         Ok(Self { shard, request })
     }
@@ -264,7 +326,7 @@ mod tests {
     use oleaph_shard::ShardId;
     use proptest::prelude::*;
 
-    use super::{Card, Message, Refusal, Request, Response};
+    use super::{Card, Message, Refusal, Request, Response, Said};
     use crate::types::NodeId;
     use crate::types::testing::peer;
 
@@ -341,6 +403,59 @@ mod tests {
         assert_eq!(Card(longer.into()).read(), None, "trailing bytes");
         let shorter = &card.0[..card.0.len() - 1];
         assert_eq!(Card(shorter.into()).read(), None, "cut short");
+    }
+
+    #[test]
+    fn a_stream_names_each_card_once() {
+        let mail = |from: u64| {
+            let request = Request::Mail {
+                from: NodeId::new(from),
+                peer: Card::of(&peer(from)),
+                mails: Vec::new(),
+            };
+            Message::new(ShardId::FIRST, request)
+        };
+        let (mut writes, mut reads) = (Said::default(), Said::default());
+        let card = Card::of(&peer(2)).0.len();
+        let mut lens = Vec::new();
+        for from in [2, 2, 3, 3, 2] {
+            let mut bytes = Vec::new();
+            mail(from).encode_after(&mut writes, &mut bytes).unwrap();
+            let read = Message::decode_after(&bytes, &mut reads).unwrap();
+            let Request::Mail { peer: read, .. } = read.into_request();
+            assert_eq!(read.read(), Some(peer(from)), "from {from}");
+            lens.push(bytes.len());
+        }
+        let [first, second, other, again, back] = lens[..] else {
+            panic!("five messages");
+        };
+        assert_eq!(first, second + 4 + card, "left out the second time");
+        assert_eq!([other, back], [first; 2], "another card is named");
+        assert_eq!(again, second, "and then left out");
+    }
+
+    #[test]
+    fn a_card_left_out_that_nobody_named_is_rejected() {
+        let request = Request::Mail {
+            from: NodeId::new(2),
+            peer: Card::of(&peer(2)),
+            mails: Vec::new(),
+        };
+        let message = Message::new(ShardId::FIRST, request);
+        let mut said = Said::default();
+        message.encode_after(&mut said, &mut Vec::new()).unwrap();
+        let mut second = Vec::new();
+        message.encode_after(&mut said, &mut second).unwrap();
+        assert!(
+            matches!(Message::decode(&second), Err(DecodeError::Invalid)),
+            "the first of its stream"
+        );
+        // After the shard, the tag and the sender.
+        second[17] = 2;
+        assert!(
+            matches!(Message::decode(&second), Err(DecodeError::Tag(2))),
+            "no kind of card"
+        );
     }
 
     #[test]

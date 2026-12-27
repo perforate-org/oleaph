@@ -263,8 +263,8 @@ pub(crate) enum Seal {
     Signed(Vec<u8>),
 }
 
-impl Seal {
-    pub(crate) fn as_bytes(&self) -> &[u8] {
+impl AsRef<[u8]> for Seal {
+    fn as_ref(&self) -> &[u8] {
         match self {
             Self::Linked(bytes) => bytes,
             Self::Signed(bytes) => bytes,
@@ -490,12 +490,12 @@ mod tests {
 
     fn signed(head: Head, lsn: u64, payload: &[u8]) -> (Vec<u8>, Head) {
         let (seal, next) = head.sign(&key(), lsn, payload);
-        ([payload, seal.as_bytes()].concat(), next)
+        ([payload, seal.as_ref()].concat(), next)
     }
 
     fn linked(head: Head, lsn: u64, payload: &[u8]) -> (Vec<u8>, Head) {
         let (seal, next) = head.link(lsn, payload);
-        ([payload, seal.as_bytes()].concat(), next)
+        ([payload, seal.as_ref()].concat(), next)
     }
 
     #[test]

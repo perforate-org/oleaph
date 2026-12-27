@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::path::Path;
 
+use oleaph_codec::Order;
 use oleaph_pages::Pages;
 use oleaph_tree::{Removed, Stored, Tally, Tree, TreeError};
 use proptest::prelude::*;
@@ -183,7 +184,15 @@ proptest! {
                             .map(|(key, value)| (key.clone(), value.clone()))
                             .collect()
                     };
-                    prop_assert_eq!(read, want);
+                    prop_assert_eq!(read, want.as_slice());
+                    let mut back: Vec<_> = tree
+                        .walk(Order::Descending, as_ref(&from), as_ref(&to))
+                        .collect::<Result<_, _>>()
+                        .unwrap();
+                    if !crossed {
+                        back.reverse();
+                        prop_assert_eq!(back, want, "from the last back");
+                    }
                 }
                 Op::Reopen => tree = reopen(tree, &path),
                 Op::Split { at, above } => {

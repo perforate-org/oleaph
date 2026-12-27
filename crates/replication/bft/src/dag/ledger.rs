@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Tolerance};
+use oleaph_cow::Sharing;
 
 use super::{Dag, Decision};
 use crate::checkpoint::Height;
@@ -70,6 +71,20 @@ pub trait Shelf {
 }
 
 impl Subdag {
+    /// One that `leader` commits alone, as the ledger's height `height` if
+    /// it is one.
+    #[cfg(test)]
+    pub(super) fn alone(leader: BlockId, height: Option<Height>) -> Self {
+        let time = Time::new(1);
+        Self {
+            slot: Slot::new(Round::new(1), Rank::TOP),
+            leader,
+            blocks: vec![leader],
+            votes: Vec::new(),
+            entry: height.map(|height| Entry { height, time }),
+        }
+    }
+
     /// The leader slot whose block commits it.
     #[must_use]
     pub const fn slot(&self) -> Slot {
@@ -255,9 +270,28 @@ pub struct Base {
     led_by: Scores,
     /// The height the epoch began at.
     began: Height,
+    /// When the epoch began, as [`Ledger::since`] tells it.
+    since: Time,
 }
 
 impl Base {
+    /// The one at `height`, with no block committed.
+    #[cfg(test)]
+    pub(super) fn at(height: Height) -> Self {
+        Self {
+            slot: Slot::new(Round::new(1), Rank::TOP),
+            height,
+            time: Time::new(height.get()),
+            done: BTreeMap::new(),
+            led: BTreeMap::new(),
+            scores: Scores::default(),
+            epoch: Epoch::FIRST,
+            led_by: Scores::default(),
+            began: Height::ZERO,
+            since: Time::ZERO,
+        }
+    }
+
     /// The slot of the leader block that committed the height: the last
     /// slot decided there.
     #[must_use]
@@ -309,6 +343,7 @@ impl Base {
             epoch,
             led_by: self.scores.clone(),
             began: self.height,
+            since: self.time,
         }
     }
 
@@ -316,7 +351,8 @@ impl Base {
     /// time, the names of the blocks committed and of the leader
     /// blocks among them, each count before its names and each name
     /// before its block's round, the members' votes, the epoch, the
-    /// votes of the epoch before, and the height the epoch began at.
+    /// votes of the epoch before, and the height and the time the epoch
+    /// began at.
     ///
     /// # Errors
     ///
@@ -337,7 +373,8 @@ impl Base {
         self.scores.encode(out)?;
         out.write_all(&self.epoch.get().to_le_bytes())?;
         self.led_by.encode(out)?;
-        out.write_all(&self.began.get().to_le_bytes())
+        out.write_all(&self.began.get().to_le_bytes())?;
+        out.write_all(&self.since.get().to_le_bytes())
     }
 
     /// Reads a base written by [`Base::encode`].
@@ -357,6 +394,7 @@ impl Base {
         let epoch = Epoch::new(reader.read()?);
         let led_by = Scores::decode(reader)?;
         let began = Height::new(reader.read()?);
+        let since = Time::new(reader.read()?);
         Ok(Self {
             slot: Slot::new(round, rank),
             height,
@@ -367,6 +405,7 @@ impl Base {
             epoch,
             led_by,
             began,
+            since,
         })
     }
 }
@@ -393,8 +432,10 @@ fn names(reader: &mut Reader<'_>) -> Result<BTreeMap<BlockId, Round>, DecodeErro
 pub struct Ledger {
     turns: Turns,
     tolerance: Tolerance,
-    done: BTreeMap<BlockId, Round>,
-    led: BTreeMap<BlockId, Round>,
+    /// A copy shares these: [`Ledger::foresee`] goes on from one at every
+    /// event.
+    done: Sharing<BlockId, Round>,
+    led: Sharing<BlockId, Round>,
     height: Height,
     time: Time,
     scores: Scores,
@@ -402,6 +443,8 @@ pub struct Ledger {
     led_by: Scores,
     /// The height the epoch began at.
     began: Height,
+    /// When the epoch began, as [`Ledger::since`] tells it.
+    since: Time,
 }
 
 impl Ledger {
@@ -409,12 +452,12 @@ impl Ledger {
     /// take `turns` and of whom as many may be faulty as `tolerance`
     /// says.
     #[must_use]
-    pub const fn new(turns: Turns, tolerance: Tolerance) -> Self {
+    pub fn new(turns: Turns, tolerance: Tolerance) -> Self {
         Self {
             turns,
             tolerance,
-            done: BTreeMap::new(),
-            led: BTreeMap::new(),
+            done: Sharing::default(),
+            led: Sharing::default(),
             height: Height::ZERO,
             time: Time::ZERO,
             scores: Scores {
@@ -425,6 +468,7 @@ impl Ledger {
                 votes: BTreeMap::new(),
             },
             began: Height::ZERO,
+            since: Time::ZERO,
         }
     }
 
@@ -447,7 +491,7 @@ impl Ledger {
     /// Whether `block` is committed.
     #[must_use]
     pub fn holds(&self, block: BlockId) -> bool {
-        self.done.contains_key(&block)
+        self.done.get(&block).is_some()
     }
 
     /// Forgets that `blocks` are committed: blocks so old that no
@@ -463,6 +507,14 @@ impl Ledger {
     #[must_use]
     pub const fn height(&self) -> Height {
         self.height
+    }
+
+    /// When its epoch began, by the time its heights tell: at the last
+    /// height of the epoch before, or, for the first epoch, at the first
+    /// height there is, and not before that.
+    #[must_use]
+    pub fn since(&self) -> Option<Time> {
+        (self.height > Height::ZERO).then_some(self.since)
     }
 
     /// The ledger as it was once `at` was committed, a sub-DAG with
@@ -486,9 +538,9 @@ impl Ledger {
         }
         let round = at.slot.round();
         let kept =
-            |(id, of): &(&BlockId, &Round)| !since.contains(*id) && dag.depth().keeps(round, **of);
-        let names = |all: &BTreeMap<BlockId, Round>| {
-            all.iter().filter(kept).map(|(id, of)| (*id, *of)).collect()
+            |(id, of): &(BlockId, &Round)| !since.contains(id) && dag.depth().keeps(round, **of);
+        let names = |all: &Sharing<BlockId, Round>| {
+            all.iter().filter(kept).map(|(id, of)| (id, *of)).collect()
         };
         Some(Base {
             slot: at.slot,
@@ -500,6 +552,7 @@ impl Ledger {
             epoch: self.epoch,
             led_by: self.led_by.clone(),
             began: self.began,
+            since: self.since,
         })
     }
 
@@ -507,12 +560,15 @@ impl Ledger {
     /// it was at `base`.
     #[must_use]
     pub fn resumed(mut self, base: &Base) -> Self {
-        self.done.clone_from(&base.done);
-        self.led.clone_from(&base.led);
+        let names =
+            |all: &BTreeMap<BlockId, Round>| all.iter().map(|(id, of)| (*id, *of)).collect();
+        self.done = names(&base.done);
+        self.led = names(&base.led);
         self.height = base.height;
         self.time = base.time;
         self.scores.clone_from(&base.scores);
         self.began = base.began;
+        self.since = base.since;
         self
     }
 
@@ -547,13 +603,30 @@ impl Ledger {
             .collect()
     }
 
+    /// The sub-DAGs it would commit next, if `leaders`, the leader blocks of
+    /// the slots after those given before, all commit: as [`Ledger::commit`]
+    /// does, but it commits none.
+    #[must_use]
+    pub fn foresee(
+        &self,
+        dag: &Dag,
+        held: &impl Shelf,
+        leaders: impl IntoIterator<Item = (Slot, BlockId)>,
+    ) -> Vec<Subdag> {
+        let mut ahead = self.clone();
+        let leaders = leaders.into_iter();
+        leaders
+            .map(|(slot, leader)| ahead.subdag(dag, held, slot, leader))
+            .collect()
+    }
+
     fn subdag(&mut self, dag: &Dag, held: &impl Shelf, slot: Slot, leader: BlockId) -> Subdag {
         // Those under the leader block's floor are in no sub-DAG, and a
         // block one took went with all it reaches above a floor no
         // higher than this one: the walk passes neither.
         let floor = dag.depth();
         let open = |cited: Cited| {
-            floor.reaches(slot.round(), cited.round()) && !self.done.contains_key(&cited.id())
+            floor.reaches(slot.round(), cited.round()) && self.done.get(&cited.id()).is_none()
         };
         let reached = dag
             .cite(leader)
@@ -576,7 +649,7 @@ impl Ledger {
             .iter()
             .filter_map(|block| self.voter(dag, *block))
             .collect();
-        let _fresh = self.led.insert(leader, slot.round());
+        let _fresh = self.led.insert(&leader, slot.round());
         let entry = (self.opens() || blocks.iter().any(|block| held.laden(*block)))
             .then(|| self.enter(dag, held, leader))
             .flatten();
@@ -600,7 +673,7 @@ impl Ledger {
         let before = header.round().before()?;
         header
             .refs()
-            .filter(|led| self.led.contains_key(led))
+            .filter(|led| self.led.get(led).is_some())
             .filter_map(|led| dag.get(led))
             .any(|led| led.round().eq(&before) && led.author().ne(&author))
             .then_some(author)
@@ -618,6 +691,9 @@ impl Ledger {
             .filter_map(|block| held.made_at(block));
         self.time = stamp(self.time, proposed, self.tolerance);
         // A ledger with as many heights as a `u64` counts takes no more.
+        if self.height == Height::ZERO {
+            self.since = self.time;
+        }
         self.height = self.height.next()?;
         Some(Entry {
             height: self.height,

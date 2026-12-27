@@ -1,0 +1,232 @@
+//! How a replica answers what is read as of a moment.
+
+mod part;
+mod rows;
+mod sweep;
+mod walk;
+
+use std::error::Error;
+use std::mem::take;
+use std::slice;
+use std::task::Poll;
+
+use oleaph_consensus::Replicated;
+use oleaph_gql::Stage;
+use oleaph_graph::Found;
+use oleaph_shard::Reading;
+use oleaph_storage::{Deadline, Keys, Unsettled};
+
+use self::part::{Part, Unread};
+use self::rows::Rows;
+use self::walk::Walking;
+use crate::remote::{AsOf, Look, Reply, Sight, failed};
+
+/// How many steps rows take and how many rows are made of them, both
+/// counted together, while the shard does nothing else: about a
+/// millisecond's worth, as [`MOST_LATEST`](crate::remote::MOST_LATEST) reads
+/// are. Of a walk, how many vertices it goes on from, and edges it takes.
+const MOST_AT_ONCE: usize = 1 << 10;
+
+/// How often the shard goes on with the rows or the walk of one look.
+const TURNS: u32 = 16;
+
+/// Why a [`Look`] finds nothing in a shard.
+#[derive(Debug)]
+enum Blind<E> {
+    /// The shard does not hold all it reads.
+    Elsewhere,
+    /// The shard cannot tell as of the moment.
+    Unsettled(Unsettled),
+    /// It is no look at all.
+    Unfit(String),
+    /// The medium failed.
+    Medium(E),
+}
+
+impl<E: Error> From<Unread<E>> for Blind<E> {
+    fn from(unread: Unread<E>) -> Self {
+        match unread {
+            Unread::Unsettled(unsettled) => Self::Unsettled(unsettled),
+            Unread::Unlike => Self::Unfit(unread.to_string()),
+            Unread::Medium(error) => Self::Medium(error),
+        }
+    }
+}
+
+/// What a shard goes on with, some at a time.
+#[derive(Debug)]
+enum Way<'a> {
+    Rows(Box<Rows>),
+    Walk(Walking<'a>),
+}
+
+impl Way<'_> {
+    /// Takes it on in `part`, for a turn.
+    fn go<M: Keys>(&mut self, part: &Part<'_, M>) -> Result<Stage, Blind<M::Error>> {
+        match self {
+            Self::Rows(rows) => rows.go(part),
+            Self::Walk(walking) => Ok(walking.go(part)?),
+        }
+    }
+
+    /// Where it came to.
+    fn finish<E>(self) -> Result<Sight, Blind<E>> {
+        match self {
+            Self::Rows(rows) => rows.finish().map(Sight::Rows),
+            Self::Walk(walking) => Ok(Sight::Walked(walking.finish())),
+        }
+    }
+}
+
+/// What the looks of one call find in a shard, some at a time.
+#[derive(Debug)]
+struct Sights<'a> {
+    ahead: slice::Iter<'a, Look>,
+    /// What has not gone as far as it may.
+    way: Option<Way<'a>>,
+    seen: Vec<Sight>,
+}
+
+impl<'a> Sights<'a> {
+    fn new(looks: &'a [Look]) -> Self {
+        Self {
+            ahead: looks.iter(),
+            way: None,
+            seen: Vec::new(),
+        }
+    }
+
+    /// Looks on in `part`: all that is seen, once others need have no turn
+    /// before the rest is.
+    fn go<M: Keys>(&mut self, part: &Part<'_, M>) -> Result<Poll<Vec<Sight>>, Blind<M::Error>> {
+        loop {
+            match self.way.as_mut().map(|way| way.go(part)).transpose()? {
+                Some(Stage::Paused) => return Ok(Poll::Pending),
+                Some(Stage::Over) | None => {}
+            }
+            if let Some(way) = self.way.take() {
+                self.seen.push(way.finish()?);
+            }
+            self.seen.extend(vertices(&mut self.ahead, part)?);
+            match self.ahead.next() {
+                Some(Look::Rows(fragment)) => {
+                    self.way = Some(Way::Rows(Box::new(Rows::begin(part, fragment)?)));
+                }
+                Some(Look::Walk(walk)) => self.way = Some(Way::Walk(Walking::begin(part, walk)?)),
+                Some(look) => self.seen.push(see(look, part)?),
+                None => return Ok(Poll::Ready(take(&mut self.seen))),
+            }
+        }
+    }
+}
+
+/// What the looks at a vertex that `ahead` begins with find in `part`, all of
+/// them at once, as a client names the many that it reads together.
+fn vertices<M: Keys>(
+    ahead: &mut slice::Iter<'_, Look>,
+    part: &Part<'_, M>,
+) -> Result<Vec<Sight>, Blind<M::Error>> {
+    let looks = ahead.as_slice().iter();
+    let reads = looks.map_while(|look| {
+        if let Look::Vertex(read) = look {
+            part.holds(read.vgp()).then_some(*read)
+        } else {
+            None
+        }
+    });
+    let reads: Vec<_> = reads.collect();
+    if reads.is_empty() {
+        return Ok(Vec::new());
+    }
+    *ahead = ahead
+        .as_slice()
+        .get(reads.len()..)
+        .unwrap_or_default()
+        .iter();
+    let found = part.vertex_each(&reads)?.into_iter();
+    Ok(found.map(Sight::Vertex).collect())
+}
+
+/// What `look`, for no rows, no walk and no vertex held here, finds in
+/// `part`, or why nothing.
+fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error>> {
+    match look {
+        Look::Vertices(roster) if part.holds_all(&roster.partitions()) => {
+            Ok(Sight::Vertices(part.list(roster)?))
+        }
+        Look::Value(key) if part.holds_key(key) => Ok(Sight::Value(part.value(key)?)),
+        Look::Start(key) if part.holds_key(key) => Ok(Sight::Start {
+            shard: part.shard().clone(),
+            at: part.version()?,
+        }),
+        Look::Sweep(window) => {
+            let swept = part.sweep(window)?.ok_or(Blind::Elsewhere)?;
+            Ok(Sight::Swept(swept))
+        }
+        Look::Common(common) => Ok(Sight::Vertex(
+            walk::common(part, common)?.map(Found::Neighbors),
+        )),
+        Look::Vertex(_)
+        | Look::Vertices(_)
+        | Look::Value(_)
+        | Look::Rows(_)
+        | Look::Start(_)
+        | Look::Walk(_) => Err(Blind::Elsewhere),
+    }
+}
+
+/// The answer to `asked` of `replica`, which leads its shard or is of its
+/// committee: when only the shard's clock is short of the moment, it pledges
+/// that nothing more commits by then ([`Replicated::pledge`]) and reads
+/// again, so an idle shard is read in one call too.
+pub(super) async fn lead(replica: &impl Replicated, asked: &AsOf) -> Reply {
+    let reply = answer(replica, asked, Deadline::ZERO).await;
+    if !matches!(reply, Reply::Unsettled(Unsettled::Open { .. })) {
+        return reply;
+    }
+    match replica.pledge(asked.moment()).await {
+        Ok(pledged) => answer(replica, asked, pledged).await,
+        Err(error) => failed(error),
+    }
+}
+
+/// The answer to `asked` of `replica` as its state stands, which pledged
+/// that nothing more commits by `pledged`.
+///
+/// What it finds is of one moment, however often others have a turn in
+/// between.
+async fn answer<R: Replicated>(replica: &R, asked: &AsOf, pledged: Deadline) -> Reply {
+    let mut sights = Sights::new(asked.looks());
+    loop {
+        let turn = replica.read(|state| turn(state.pledged(pledged), asked.moment(), &mut sights));
+        match turn.await {
+            Ok(Ok(Poll::Pending)) => {}
+            Ok(Ok(Poll::Ready(reply))) => return reply,
+            Ok(Err(error)) => return failed(oleaph_consensus::Error::Failed(Box::new(error))),
+            Err(error) => return failed(error),
+        }
+    }
+}
+
+/// Has `sights` look on in `state` as of `moment`: the reply, once there is
+/// one. The error is the medium's.
+fn turn<M: Keys>(
+    state: Reading<'_, M>,
+    moment: Deadline,
+    sights: &mut Sights<'_>,
+) -> Result<Poll<Reply>, M::Error> {
+    let blind = match sights.go(&Part::new(state, moment)) {
+        Ok(seen) => return Ok(seen.map(Reply::AsOf)),
+        Err(blind) => blind,
+    };
+    Ok(Poll::Ready(match blind {
+        Blind::Elsewhere => Reply::Misrouted(state.shard().clone()),
+        Blind::Unsettled(Unsettled::Open { closed }) => state
+            .kv()
+            .held_before(moment)
+            .map_or(Reply::Unsettled(Unsettled::Open { closed }), Reply::Refused),
+        Blind::Unsettled(unsettled) => Reply::Unsettled(unsettled),
+        Blind::Unfit(why) => Reply::Failed(why),
+        Blind::Medium(error) => return Err(error),
+    }))
+}

@@ -2,9 +2,9 @@
 
 use std::ops::RangeBounds;
 
-use oleaph_client::{Answered, Direct, Hit, Next, Quality, Search, Shards};
+use oleaph_client::{Answered, Direct, Hit, Next, Quality, Search, Shards, Watched};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::Span;
+use oleaph_storage::{Limit, Order, Window};
 
 use crate::batch::{Batch, Guarded};
 use crate::error::Error;
@@ -139,42 +139,32 @@ impl<'shards, S: Shards> Db<'shards, S> {
         map: &Map<K, V>,
         keys: impl RangeBounds<K>,
     ) -> Result<Vec<(K, V)>, Error> {
+        self.first(map, keys, Order::Ascending, Limit::NONE).await
+    }
+
+    /// The first of the entries [`Db::range`] reads, in `order`, up to
+    /// `limit`: each shard's from the first in that order on, until there are
+    /// enough. The last ten are the first ten [`Order::Descending`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Db::get`].
+    pub async fn first<K: Key, V: Value>(
+        self,
+        map: &Map<K, V>,
+        keys: impl RangeBounds<K>,
+        order: Order,
+        limit: Limit,
+    ) -> Result<Vec<(K, V)>, Error> {
         let Some(span) = map.span(&keys) else {
             return Ok(Vec::new());
         };
-        let entries = self.entries(map.namespace(), span).await?;
+        let window = Window::new(span, order, limit);
+        let entries = self.direct.window(map.namespace(), &window).await?;
         entries
             .into_iter()
             .map(|(key, value)| Ok((map.read_key(&key)?, V::from_bytes(value)?)))
             .collect()
-    }
-
-    /// The entries of `span` of `namespace`: one range read on each shard
-    /// it lies on, each cut where its shard ends.
-    async fn entries(
-        self,
-        namespace: NamespaceId,
-        span: Span,
-    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Error> {
-        let mut entries = Vec::new();
-        let mut rest = span;
-        loop {
-            let shard = match self.direct.range(namespace, &rest).await {
-                Ok(found) => {
-                    entries.extend(found);
-                    return Ok(entries);
-                }
-                Err(oleaph_client::Error::Misrouted(shard)) => shard,
-                Err(error) => return Err(error.into()),
-            };
-            // The span runs past the end of the shard that holds its
-            // start: read up to there, then the rest.
-            let Some((head, Some(tail))) = shard.keys().head(&rest) else {
-                return Err(oleaph_client::Error::Misrouted(shard).into());
-            };
-            entries.extend(self.direct.range(namespace, &head).await?);
-            rest = tail;
-        }
     }
 
     /// Applies `batch`, all of it or none: one round trip when one shard
@@ -195,7 +185,8 @@ impl<'shards, S: Shards> Db<'shards, S> {
     }
 
     /// Applies `guarded` as its shard applies it, all of it or, when a
-    /// condition does not hold, none: one round trip.
+    /// condition does not hold, none: one round trip. The sums its adds
+    /// came to, in order.
     ///
     /// # Errors
     ///
@@ -204,12 +195,12 @@ impl<'shards, S: Shards> Db<'shards, S> {
     /// [`oleaph_storage::Abort::Failed`] when a condition did not hold,
     /// and [`oleaph_client::Error::Scattered`] when its keys lie on
     /// several shards.
-    pub async fn run(self, guarded: Guarded) -> Result<(), Error> {
+    pub async fn run(self, guarded: Guarded) -> Result<Vec<i64>, Error> {
         let Some((namespace, script)) = guarded.into_parts()? else {
-            return Ok(());
+            return Ok(Vec::new());
         };
-        let _answers = self.direct.run(namespace, script).await?;
-        Ok(())
+        let answers = self.direct.run(namespace, script.clone()).await?;
+        Ok(Guarded::sums(&script, &answers))
     }
 
     /// Reads `key` of `map`, lets `decide` say what to do with its value,
@@ -253,6 +244,40 @@ impl<'shards, S: Shards> Db<'shards, S> {
             })
             .await?;
         Ok(decided?)
+    }
+
+    /// The value `key` of `map` holds, and the key watched as it was read,
+    /// for [`Db::run_while`] to write while that value stands: what
+    /// [`Db::change`] does, for a caller that decides in its own time, as
+    /// one that asks another service first. One round trip on a crash
+    /// fault tolerant namespace, two on another.
+    ///
+    /// # Errors
+    ///
+    /// As [`Db::get`].
+    pub async fn look<K: Key, V: Value>(
+        self,
+        map: &Map<K, V>,
+        key: &K,
+    ) -> Result<(Option<V>, Watched), Error> {
+        let (held, watched) = self.direct.look(map.namespace(), &map.key(key)).await?;
+        Ok((held.map(V::from_bytes).transpose()?, watched))
+    }
+
+    /// [`Db::run`], but only while `watched` stands: while no key it
+    /// watches was written since it was looked at ([`Db::look`]). One
+    /// round trip.
+    ///
+    /// # Errors
+    ///
+    /// As [`Db::run`], and one that [`oleaph_client::Error::is_outdated`]
+    /// when `watched` does not stand, to look again after.
+    pub async fn run_while(self, guarded: Guarded, watched: Watched) -> Result<(), Error> {
+        let Some((namespace, script)) = guarded.into_parts()? else {
+            return Ok(());
+        };
+        let _answers = self.direct.run_watching(namespace, script, watched).await?;
+        Ok(())
     }
 }
 

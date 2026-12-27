@@ -1,0 +1,24 @@
+[package]
+name = "oleaph-gql-guest"
+description = "An app that asks GQL of the engine it links and of the one it carries: built to tests/gql-guest.wasm by tests/gql-guest/build.sh"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Built for wasm32-unknown-unknown on its own, apart from the workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+oleaph-gql = { path = "../../../../access/gql" }
+oleaph-procedure = { path = "../../../guest", features = ["gql"] }
+wit-bindgen = "0.64.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1

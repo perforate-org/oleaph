@@ -20,11 +20,18 @@
 /// - refuses one whose moment passed: as expired while it would still
 ///   remember taking it, as forgotten after.
 ///
+/// Whichever shard hears of the other moves its clock to no sooner than
+/// what it hears of (`Deadline::following` in `crates/storage/src/across.rs`):
+/// a delivery applies no sooner than the message was sent, and an answer
+/// no sooner than the receiving shard's clock when it gave it.
+///
 /// The model:
 ///
 /// - One sending shard and one receiving shard, each with a clock that
 ///   never goes back (`Clock` in `crates/storage/src/state/clock.rs`), and
-///   any skew between the two. A split copies the clock and moves the
+///   any skew between the two. A leader follows the other's clock ten
+///   seconds past its own at most, which is no bound here: clocks further
+///   apart are broken. A split copies the clock and moves the
 ///   messages taken with the keys of the calls that took them, so a
 ///   receiving shard is one shard here.
 /// - The network and the leaders may delay, repeat, reorder and lose
@@ -35,7 +42,11 @@
 /// The properties are that a message runs at most once, and that what
 /// the sending app is told is true: a reply means the message ran, and
 /// `Expired` that it never ran and never will. `Unknown`, after the
-/// receiving shard forgot, says nothing.
+/// receiving shard forgot, says nothing. And both shards as they were at
+/// any one moment, which a restore from an archive gives back
+/// (`crates/replication/raft/src/backup/rewind.rs`), are consistent: a
+/// message that ran by then was sent by then, and one that was answered
+/// ran by then.
 module messages {
   // ------------------------------------------------------------------
   // Parameters
@@ -91,8 +102,16 @@ module messages {
   var runs: int -> int
   /// The answers on their way back.
   var answers: Set[(int, Answer)]
+  /// The receiving shard's clock as it first gave each answer. A leader
+  /// that brings back a later one moves the sending shard further.
+  var given: (int, Answer) -> int
   /// What the sending app was told of each message.
   var told: int -> Told
+  /// The moments each message was sent, ran and was answered at, on the
+  /// clock of the shard it happened on.
+  var sentAt: int -> int
+  var ranAt: int -> int
+  var toldAt: int -> int
 
   // ------------------------------------------------------------------
   // Actions
@@ -103,6 +122,7 @@ module messages {
     not(sent.contains(id)),
     outbox' = outbox.put(id, sending + Life),
     sent' = sent.union(Set(id)),
+    sentAt' = sentAt.put(id, sending),
     offered' = offered,
     taken' = taken,
     runs' = runs,
@@ -110,6 +130,9 @@ module messages {
     told' = told,
     sending' = sending,
     receiving' = receiving,
+    given' = given,
+    ranAt' = ranAt,
+    toldAt' = toldAt,
   }
 
   /// The sending shard's leader offers a delivery of a message in its
@@ -125,39 +148,60 @@ module messages {
     told' = told,
     sending' = sending,
     receiving' = receiving,
+    given' = given,
+    ranAt' = ranAt,
+    toldAt' = toldAt,
+    sentAt' = sentAt,
   }
+
+  /// When each answer was first given, once `answered` of `id` is at `now`.
+  def gives(id: int, answered: Answer, now: int): (int, Answer) -> int =
+    if (given.keys().contains((id, answered))) given
+    else given.put((id, answered), now)
 
   /// A copy of `delivery` applies on the receiving shard
   /// (`Received::admit`, then `Received::took`).
   action deliver(delivery: Delivery): bool = {
+    val sentBy = delivery.until - Life
+    val now = if (sentBy > receiving) sentBy else receiving
     // It forgets each message whose memory passed.
-    val kept = taken.keys().filter(id => not(receiving > taken.get(id) + Memory))
+    val kept = taken.keys().filter(id => not(now > taken.get(id) + Memory))
     val remembered = kept.mapBy(id => taken.get(id))
     all {
       offered.contains(delivery),
       if (remembered.keys().contains(delivery.id)) all {
         answers' = answers.union(Set((delivery.id, Again))),
+        given' = gives(delivery.id, Again, now),
         taken' = remembered,
         runs' = runs,
-      } else if (receiving > delivery.until + Memory) all {
+        ranAt' = ranAt,
+      } else if (now > delivery.until + Memory) all {
         answers' = answers.union(Set((delivery.id, Forgotten))),
+        given' = gives(delivery.id, Forgotten, now),
         taken' = remembered,
         runs' = runs,
-      } else if (receiving > delivery.until) all {
+        ranAt' = ranAt,
+      } else if (now > delivery.until) all {
         answers' = answers.union(Set((delivery.id, Expired))),
+        given' = gives(delivery.id, Expired, now),
         taken' = remembered,
         runs' = runs,
+        ranAt' = ranAt,
       } else all {
         answers' = answers.union(Set((delivery.id, Took))),
+        given' = gives(delivery.id, Took, now),
         taken' = remembered.put(delivery.id, delivery.until),
         runs' = runs.setBy(delivery.id, n => n + 1),
+        ranAt' = ranAt.put(delivery.id, now),
       },
       outbox' = outbox,
       sent' = sent,
       offered' = offered,
       told' = told,
       sending' = sending,
-      receiving' = receiving,
+      receiving' = now,
+      sentAt' = sentAt,
+      toldAt' = toldAt,
     }
   }
 
@@ -165,25 +209,34 @@ module messages {
   /// the outbox is handed to the app, a later one finds nothing.
   action answer(id: int, answered: Answer): bool = all {
     answers.contains((id, answered)),
-    if (outbox.keys().contains(id)) all {
-      outbox' = outbox.keys().exclude(Set(id)).mapBy(k => outbox.get(k)),
-      told' = told.put(id, match answered {
-        | Took => Replied
-        | Again => Replied
-        | Expired => Late
-        | Forgotten => Unknown
-      }),
-    } else all {
-      outbox' = outbox,
-      told' = told,
+    val seen = if (given.keys().contains((id, answered))) given.get((id, answered)) else 0
+    val now = if (seen > sending) seen else sending
+    all {
+      if (outbox.keys().contains(id)) all {
+        outbox' = outbox.keys().exclude(Set(id)).mapBy(k => outbox.get(k)),
+        told' = told.put(id, match answered {
+          | Took => Replied
+          | Again => Replied
+          | Expired => Late
+          | Forgotten => Unknown
+        }),
+        toldAt' = toldAt.put(id, now),
+      } else all {
+        outbox' = outbox,
+        told' = told,
+        toldAt' = toldAt,
+      },
+      sending' = now,
     },
     answers' = answers,
+    given' = given,
     sent' = sent,
     offered' = offered,
     taken' = taken,
     runs' = runs,
-    sending' = sending,
     receiving' = receiving,
+    sentAt' = sentAt,
+    ranAt' = ranAt,
   }
 
   /// The network loses a delivery for good.
@@ -198,6 +251,10 @@ module messages {
     told' = told,
     sending' = sending,
     receiving' = receiving,
+    given' = given,
+    ranAt' = ranAt,
+    toldAt' = toldAt,
+    sentAt' = sentAt,
   }
 
   /// The network loses an answer for good.
@@ -212,6 +269,10 @@ module messages {
     told' = told,
     sending' = sending,
     receiving' = receiving,
+    given' = given,
+    ranAt' = ranAt,
+    toldAt' = toldAt,
+    sentAt' = sentAt,
   }
 
   /// The sending shard's clock moves on to `moment`.
@@ -226,6 +287,10 @@ module messages {
     runs' = runs,
     answers' = answers,
     told' = told,
+    given' = given,
+    ranAt' = ranAt,
+    toldAt' = toldAt,
+    sentAt' = sentAt,
   }
 
   /// The receiving shard's clock moves on to `moment`, on its own.
@@ -240,6 +305,10 @@ module messages {
     runs' = runs,
     answers' = answers,
     told' = told,
+    given' = given,
+    ranAt' = ranAt,
+    toldAt' = toldAt,
+    sentAt' = sentAt,
   }
 
   action init: bool = all {
@@ -252,6 +321,10 @@ module messages {
     runs' = Ids.mapBy(_ => 0),
     answers' = Set(),
     told' = Map(),
+    given' = Map(),
+    sentAt' = Map(),
+    ranAt' = Map(),
+    toldAt' = Map(),
   }
 
   action step: bool = {
@@ -287,7 +360,14 @@ module messages {
       | Unknown => true
     })
 
-  val safety: bool = atMostOnce and toldTruly
+  /// Both shards at any one moment are consistent: what ran by then was
+  /// sent by then, and what was replied by then ran by then.
+  val oneMoment: bool = and {
+    ranAt.keys().forall(id => sentAt.get(id) <= ranAt.get(id)),
+    told.keys().forall(id => told.get(id) == Replied implies ranAt.get(id) <= toldAt.get(id)),
+  }
+
+  val safety: bool = atMostOnce and toldTruly and oneMoment
 
   // Witnesses: a simulation finds a state where each is false.
   val repliedOnce: bool = not(told.keys().exists(id => told.get(id) == Replied))
@@ -360,7 +440,18 @@ module m2 {
       .then(all { assert(sending == 6), send(1) })
       .then(offer(1))
       .then(deliver({ id: 1, until: 8 }))
-      .then(tick(4))
+      .then(all { assert(receiving == 6), assert(safety), tick(7) })
       .then(deliver({ id: 1, until: 8 }))
       .then(all { assert(runs.get(1) == 1), assert(safety), answer(1, Took) })
+
+  /// Clocks apart the other way: what the sending shard hears back moves
+  /// its clock to where the receiving shard's was.
+  run aSkewedReceiverMovesTheSenderOnTest =
+    init
+      .then(send(1))
+      .then(offer(1))
+      .then(tick(2))
+      .then(deliver({ id: 1, until: 2 }))
+      .then(answer(1, Took))
+      .then(all { assert(sending == 2), assert(safety), tick(3) })
 }

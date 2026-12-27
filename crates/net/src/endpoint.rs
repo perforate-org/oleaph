@@ -3,26 +3,31 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::{Arc, OnceLock};
+#[cfg(feature = "bft")]
+use std::num::NonZeroU32;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use oleaph_client::{Reach, Reply, Request};
+use oleaph_client::{Reach, Reply, Request, Sharing};
+use oleaph_codec::DecodeError;
 use oleaph_crypto::{NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Call, Meta};
-use oleaph_raft::{Message, NodeId, Peer, Refusal, Response};
+use oleaph_raft::{Message, NodeId, Peer, Refusal, Response, Said};
 use oleaph_shard::{NamespaceId, ShardId};
 use quinn::crypto::rustls::QuicServerConfig;
+use tokio::task::JoinSet;
 
 use crate::Inbox;
+#[cfg(feature = "bft")]
+use crate::bft::guests::{self, Guests, Knock};
 #[cfg(feature = "bft")]
 use crate::bft::{Replicas, Share};
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
-use crate::hold::Holding;
+use crate::given::{Holding, Judges, Offer, Routing, Running, Searching, Unsearched, ran, shared};
 use crate::publish::{self, Hearing, Plane};
-use crate::roster::{Caller, Members, Roster};
-use crate::route::Routing;
-use crate::search::{Judges, Searching, Unsearched};
+use crate::roster::{Caller, Members, Roster, Strangers};
+use crate::socket::{self, Cramped};
 use crate::steer::{Steer, Steered, leading};
 use crate::tls::{Identity, presented_key};
 
@@ -51,12 +56,38 @@ const KEEP_ALIVE: Duration = Duration::from_millis(250);
 /// leader's death stops requests for about as long as electing the next.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The socket buffers a replica asks the system for, each way. The usual
-/// default, about 200 KiB, overflows when a committee is busy: datagrams
-/// dropped there wait for the connection to find them lost. The system
-/// grants at most its own ceiling (`net.core.rmem_max` and
-/// `net.core.wmem_max` on Linux).
-const SOCKET_BUFFER: usize = 8 << 20;
+/// How long a packet and its answer are taken to be under way until one
+/// was timed. QUIC's own guess, a third of a second, is for any path: a
+/// first packet that is lost goes out again after three times that, then
+/// after twice as long, and a peer that does not answer is given up on
+/// after nine times that at the least. One that starts up, or that the
+/// network is whole to again, would wait up to four seconds for others to
+/// speak to it, and a committee that needs it with it. With this one goes
+/// out several times within [`IDLE_TIMEOUT`], and then a connection is
+/// tried anew. A path that is longer only has the first packets sent twice.
+const FIRST_RTT: Duration = Duration::from_millis(100);
+
+/// How much a connection sends at first before it hears back. The usual, ten
+/// packets, grows only while more waits to be sent: a member's blocks, one a
+/// round, would each take several round trips while the connection is young.
+/// This lets a round's blocks go at once; a path without the room loses some
+/// and the connection slows down, as after any loss.
+const FIRST_WINDOW: u64 = 1_048_576;
+
+/// How its connections are kept, in either direction.
+fn tuned() -> io::Result<quinn::TransportConfig> {
+    let mut window = quinn::congestion::CubicConfig::default();
+    let _first = window.initial_window(FIRST_WINDOW);
+    let mut transport = quinn::TransportConfig::default();
+    let _tuned = transport
+        .congestion_controller_factory(Arc::new(window))
+        .keep_alive_interval(Some(KEEP_ALIVE))
+        .initial_rtt(FIRST_RTT)
+        .max_idle_timeout(Some(
+            quinn::IdleTimeout::try_from(IDLE_TIMEOUT).map_err(io::Error::other)?,
+        ));
+    Ok(transport)
+}
 
 /// A replica's QUIC endpoint: it connects to peers from the moment it is
 /// bound, and listens once it serves a replica, authenticated by the
@@ -68,8 +99,12 @@ pub struct Endpoint {
     bootstrap: BTreeMap<NodeId, VerifyingKey>,
     clients: Vec<VerifyingKey>,
     transport: Arc<quinn::TransportConfig>,
+    cramped: Option<Cramped>,
     #[cfg(feature = "bft")]
     committees: Replicas,
+    /// How it takes guests, if it does.
+    #[cfg(feature = "bft")]
+    guests: Option<Arc<Guests>>,
 }
 
 impl Endpoint {
@@ -85,26 +120,31 @@ impl Endpoint {
         bootstrap: BTreeMap<NodeId, VerifyingKey>,
     ) -> Result<Self, NetError> {
         let identity = Identity::new(secret)?;
-        let mut transport = quinn::TransportConfig::default();
-        let _tuned = transport
-            .keep_alive_interval(Some(KEEP_ALIVE))
-            .max_idle_timeout(Some(
-                quinn::IdleTimeout::try_from(IDLE_TIMEOUT).map_err(io::Error::other)?,
-            ));
+        let (socket, cramped) = socket::bound(addr)?;
+        let transport = tuned()?;
         Ok(Self {
             socket: quinn::Endpoint::new(
                 quinn::EndpointConfig::default(),
                 None,
-                socket(addr)?,
+                socket,
                 quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime"))?,
             )?,
             identity,
             bootstrap,
             clients: Vec::new(),
             transport: Arc::new(transport),
+            cramped,
             #[cfg(feature = "bft")]
             committees: Replicas::default(),
+            #[cfg(feature = "bft")]
+            guests: None,
         })
+    }
+
+    /// Whether the system gives its socket less room than it asks for.
+    #[must_use]
+    pub const fn cramped(&self) -> Option<Cramped> {
+        self.cramped
     }
 
     /// Serves the clients that hold `clients` too, as clients: they may
@@ -112,6 +152,19 @@ impl Endpoint {
     #[must_use]
     pub fn with_clients(self, clients: Vec<VerifyingKey>) -> Self {
         Self { clients, ..self }
+    }
+
+    /// Takes guests too, `most` connections of them, if any: whoever holds a key that
+    /// no membership, committee or list of clients has. A guest asks what the
+    /// rules of the BFT shards here show one, by whom it shows it speaks for
+    /// ([`Quic::introduced`]).
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn with_guests(self, most: Option<NonZeroU32>) -> Self {
+        Self {
+            guests: most.map(Guests::new).map(Arc::new),
+            ..self
+        }
     }
 
     /// Serves the BFT `replicas` too, by shard, and trusts the members of
@@ -158,16 +211,26 @@ impl Endpoint {
         let committees: Option<Box<dyn Members>> = Some(Box::new(self.committees.clone()));
         #[cfg(not(feature = "bft"))]
         let committees: Option<Box<dyn Members>> = None;
+        #[cfg(feature = "bft")]
+        let (strangers, transport) = if self.guests.is_some() {
+            let mut unknown = tuned()?;
+            let _least = unknown.receive_window(guests::UNREAD);
+            (Strangers::Guests, Arc::new(unknown))
+        } else {
+            (Strangers::TurnedAway, self.transport)
+        };
+        #[cfg(not(feature = "bft"))]
+        let (strangers, transport) = (Strangers::TurnedAway, self.transport);
         let roster = Arc::new(Roster::new(
             self.bootstrap,
             inbox.memberships(),
             committees,
-            self.clients,
+            (self.clients, strangers),
         ));
         let tls = self.identity.server(Arc::clone(&roster))?;
         let mut server =
             quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
-        let _configured = server.transport_config(self.transport);
+        let _configured = server.transport_config(transport);
         self.socket.set_server_config(Some(server));
         let serving = Serving {
             inbox,
@@ -177,8 +240,11 @@ impl Endpoint {
             holding: Arc::default(),
             judges: Arc::default(),
             routing: Arc::default(),
+            running: Arc::default(),
             #[cfg(feature = "bft")]
             committees: self.committees,
+            #[cfg(feature = "bft")]
+            guests: self.guests,
         };
         let task = tokio::spawn(accept(self.socket.clone(), roster, serving.clone()));
         Ok(Server {
@@ -232,6 +298,13 @@ impl Server {
         let _taken = self.serving.routing.set(routing);
     }
 
+    /// Has `running` run the queries clients send this node, for as long as
+    /// its owner keeps it. Until it does, and after the first, this node
+    /// answers that it runs none.
+    pub fn run_with(&self, running: Weak<dyn Running>) {
+        let _taken = self.serving.running.set(running);
+    }
+
     /// A way to reach the nodes that answers what is asked of `me`, the
     /// node this server serves, on its own replicas, without a round
     /// through the network: for a client running inside the node.
@@ -252,9 +325,29 @@ pub struct Near {
     serving: Serving,
 }
 
+impl Near {
+    /// What this node answers to `request`, as a task of its own, which
+    /// ends with the asking: a client that asks this node and others at once
+    /// would otherwise send the others nothing until this one is through.
+    async fn apart(&self, request: Request) -> io::Result<Reply> {
+        let serving = self.serving.clone();
+        let mut task = JoinSet::new();
+        let _handle = task.spawn(async move { answered(request, &serving).await });
+        let unasked = || Err(io::Error::other("nothing was asked"));
+        let reply = task.join_next().await;
+        reply.map_or_else(unasked, |reply| reply.map_err(io::Error::other))
+    }
+}
+
 impl Reach for Near {
     async fn reach(&self, node: NodeId, peer: &Peer, request: &Request) -> io::Result<Reply> {
         if node == self.me {
+            // Nothing here waits for a network, so a client that asks again
+            // and again lets others have the thread now and then.
+            tokio::task::coop::consume_budget().await;
+            if matches!(request, Request::Shard(_, call) if call.runs_an_app()) {
+                return self.apart(request.clone()).await;
+            }
             // Boxed: answering may reach other nodes in turn.
             Ok(Box::pin(answered(request.clone(), &self.serving)).await)
         } else {
@@ -286,13 +379,38 @@ struct Serving {
     judges: Arc<OnceLock<Arc<dyn Judges>>>,
     /// What routes questions, once set.
     routing: Arc<OnceLock<Arc<dyn Routing>>>,
+    /// What runs queries, once set. It reaches this node through what holds
+    /// this, so it is not kept from here.
+    running: Arc<OnceLock<Weak<dyn Running>>>,
     #[cfg(feature = "bft")]
     committees: Replicas,
+    /// How it takes guests, if it does.
+    #[cfg(feature = "bft")]
+    guests: Option<Arc<Guests>>,
+}
+
+impl Serving {
+    /// Lets whoever sent `incoming` shake hands, unless as many strangers do
+    /// as a node that takes guests lets.
+    #[cfg(feature = "bft")]
+    fn knock(&self, incoming: quinn::Incoming) -> Option<(quinn::Incoming, Option<Knock>)> {
+        let Some(guests) = &self.guests else {
+            return Some((incoming, None));
+        };
+        let (incoming, knock) = guests.knock(incoming)?;
+        Some((incoming, Some(knock)))
+    }
 }
 
 /// Accepts connections until the endpoint closes.
 async fn accept(endpoint: quinn::Endpoint, roster: Arc<Roster>, serving: Serving) {
     while let Some(incoming) = endpoint.accept().await {
+        #[cfg(feature = "bft")]
+        let Some(incoming) = serving.knock(incoming) else {
+            continue;
+        };
+        #[cfg(not(feature = "bft"))]
+        let incoming = (incoming, ());
         drop(tokio::spawn(connection(
             incoming,
             Arc::clone(&roster),
@@ -304,14 +422,30 @@ async fn accept(endpoint: quinn::Endpoint, roster: Arc<Roster>, serving: Serving
 /// Serves one connection: one request per bidirectional stream, each in
 /// its own task, and the messages posted on each unidirectional stream,
 /// in order.
-async fn connection(incoming: quinn::Incoming, roster: Arc<Roster>, serving: Serving) {
-    let Ok(connection) = incoming.await else {
+async fn connection<Knock>(
+    (incoming, knock): (quinn::Incoming, Knock),
+    roster: Arc<Roster>,
+    serving: Serving,
+) {
+    let shaken = incoming.await;
+    drop(knock);
+    let Ok(connection) = shaken else {
         return;
     };
-    let Some(key) = peer_key(&connection) else {
+    let Some(key) = peer_key(&connection).map(Arc::new) else {
         connection.close(quinn::VarInt::from_u32(1), b"no key");
         return;
     };
+    #[cfg(feature = "bft")]
+    let guest = match (&serving.guests, roster.identify(&key)) {
+        (Some(guests), Some(Caller::Guest)) => guests.seat(&connection, Arc::clone(&key)),
+        (Some(_), Some(Caller::Node(_) | Caller::Member(_) | Caller::Client)) => {
+            connection.set_receive_window(quinn::VarInt::MAX);
+            None
+        }
+        (None, _) | (_, None) => None,
+    }
+    .map(Arc::new);
     loop {
         let accepted = tokio::select! {
             asked = connection.accept_bi() => asked.map(Accepted::Asked),
@@ -324,15 +458,30 @@ async fn connection(incoming: quinn::Incoming, roster: Arc<Roster>, serving: Ser
         let Some(caller) = roster.identify(&key) else {
             return cut_off(&connection);
         };
+        #[cfg(feature = "bft")]
+        if caller == Caller::Guest {
+            // One without a seat came when there was none left, or was not a
+            // guest before.
+            let Some(guest) = &guest else {
+                return cut_off(&connection);
+            };
+            if let Accepted::Asked((send, recv)) = accepted {
+                let committees = serving.committees.clone();
+                drop(tokio::spawn(Arc::clone(guest).host(send, recv, committees)));
+            }
+            continue;
+        }
         match accepted {
             Accepted::Asked((send, recv)) => {
-                drop(tokio::spawn(stream(caller, send, recv, serving.clone())));
+                let asking = (caller, Arc::clone(&key));
+                drop(tokio::spawn(stream(asking, send, recv, serving.clone())));
             }
             Accepted::Posted(recv) => {
                 let posting = Posting {
                     connection: connection.clone(),
                     roster: Arc::clone(&roster),
-                    key: key.clone(),
+                    key: Arc::clone(&key),
+                    caller,
                 };
                 drop(tokio::spawn(posted(posting, recv, serving.clone())));
             }
@@ -352,7 +501,17 @@ enum Accepted {
 struct Posting {
     connection: quinn::Connection,
     roster: Arc<Roster>,
-    key: VerifyingKey,
+    key: Arc<VerifyingKey>,
+    /// Whom the key identified last.
+    caller: Caller,
+}
+
+impl Posting {
+    /// Whom its key identifies now, if anyone.
+    fn identify(&mut self) -> Option<Caller> {
+        self.caller = self.roster.identify_again(self.caller, &self.key)?;
+        Some(self.caller)
+    }
 }
 
 fn cut_off(connection: &quinn::Connection) {
@@ -382,18 +541,21 @@ async fn posted(posting: Posting, mut recv: quinn::RecvStream, serving: Serving)
 /// replica refuses is dropped, as the network may drop one. A message
 /// that does not decode, or claims another sender, ends the stream: the
 /// rest of it cannot be trusted either.
-async fn mail(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
+async fn mail(mut posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
+    let mut said = Said::default();
     while let Ok(Some(message)) = frame::next(&mut recv).await {
-        match posting.roster.identify(&posting.key) {
+        match posting.identify() {
             Some(Caller::Node(sender)) => {
-                if let Response::Refused(Refusal::Malformed | Refusal::Forged) =
-                    handled(sender, &message, &serving.inbox)
-                {
+                if let Response::Refused(Refusal::Malformed | Refusal::Forged) = handled(
+                    sender,
+                    Message::decode_after(&message, &mut said),
+                    &serving.inbox,
+                ) {
                     return;
                 }
             }
             // Only nodes take part in replication.
-            Some(Caller::Client | Caller::Member(_)) => return,
+            Some(Caller::Client | Caller::Guest | Caller::Member(_)) => return,
             None => return cut_off(&posting.connection),
         }
     }
@@ -405,11 +567,11 @@ async fn mail(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
 /// has room for it: until then it waits with the sender, whose stream
 /// stops.
 #[cfg(feature = "bft")]
-async fn committee_mail(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
+async fn committee_mail(mut posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
     while let Ok(Some(length)) = frame::coming(&mut recv, Share::BYTES).await {
-        let sender = match posting.roster.identify(&posting.key) {
+        let sender = match posting.identify() {
             Some(Caller::Node(sender) | Caller::Member(sender)) => sender,
-            Some(Caller::Client) => return,
+            Some(Caller::Client | Caller::Guest) => return,
             None => return cut_off(&posting.connection),
         };
         let Some(room) = serving.committees.room(sender, length).await else {
@@ -425,9 +587,9 @@ async fn committee_mail(posting: Posting, mut recv: quinn::RecvStream, serving: 
 /// Hands the messages a node publishes on `recv` to whoever hears them
 /// here, for as long as it stays a member. One that does not decode ends
 /// the stream.
-async fn heard(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
+async fn heard(mut posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
     while let Ok(Some(published)) = frame::next(&mut recv).await {
-        let Some(caller) = posting.roster.identify(&posting.key) else {
+        let Some(caller) = posting.identify() else {
             return cut_off(&posting.connection);
         };
         let Some((plane, channel, message)) = publish::decode(&published) else {
@@ -437,7 +599,7 @@ async fn heard(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) 
             (Caller::Node(from), _) | (Caller::Member(from), Plane::Committee) => from,
             // Only nodes publish to each other, and members what their
             // shards' apps do.
-            (Caller::Client | Caller::Member(_), _) => return,
+            (Caller::Client | Caller::Guest | Caller::Member(_), _) => return,
         };
         if let Some(hearing) = serving.hearing.get() {
             hearing.hear(from, plane, channel, message);
@@ -455,10 +617,11 @@ fn peer_key(connection: &quinn::Connection) -> Option<VerifyingKey> {
 }
 
 /// Reads one request, handles it and writes the answer. A client may use
-/// the client channel only, and a member of a BFT committee the BFT
-/// channel as well.
+/// the client channel only, but for what a controller of a namespace asks
+/// of the meta shard, and a member of a BFT committee the BFT channel as
+/// well.
 async fn stream(
-    caller: Caller,
+    (caller, key): (Caller, Arc<VerifyingKey>),
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
     serving: Serving,
@@ -467,16 +630,28 @@ async fn stream(
         return;
     };
     let answer = match (Channel::split(&bytes), caller) {
+        // Those are hosted apart.
+        (_, Caller::Guest) => Response::Refused(Refusal::Forged).encode(),
+        // The node trusts the caller already.
+        #[cfg(feature = "bft")]
+        (Some((Channel::Introduced, bytes)), _) => {
+            let request = guests::introduced(bytes).map(|(_, request)| request);
+            client(request.unwrap_or_default(), &serving).await
+        }
         (Some((Channel::Raft, message)), Caller::Node(sender)) => {
             raft(sender, message, &serving.inbox)
         }
         (Some((Channel::Meta, call)), Caller::Node(_)) => meta(call, &serving.inbox).await,
         (Some((Channel::Steer, steer)), Caller::Node(_)) => steered(steer, &serving.inbox).await,
         (Some((Channel::Client, request)), _) => client(request, &serving).await,
-        (
-            Some((Channel::Raft | Channel::Meta | Channel::Steer, _)),
-            Caller::Client | Caller::Member(_),
-        ) => Response::Refused(Refusal::Forged).encode(),
+        (Some((Channel::Meta, call)), Caller::Client | Caller::Member(_)) => {
+            controlled(call, &key, &serving.inbox).await
+        }
+        (Some((Channel::Raft | Channel::Steer, _)), Caller::Client | Caller::Member(_)) => {
+            Response::Refused(Refusal::Forged).encode()
+        }
+        #[cfg(not(feature = "bft"))]
+        (Some((Channel::Introduced, _)), _) => Response::Refused(Refusal::Malformed).encode(),
         // Published and BFT messages are posted, never asked.
         (Some((Channel::Publish | Channel::Bft, _)) | None, _) => {
             Response::Refused(Refusal::Malformed).encode()
@@ -490,12 +665,12 @@ async fn stream(
 /// Delivers the Raft message `bytes` from `sender` to its replica, and
 /// encodes the response.
 fn raft(sender: NodeId, bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
-    handled(sender, bytes, inbox).encode()
+    handled(sender, Message::decode(bytes), inbox).encode()
 }
 
 /// What becomes of the Raft message `bytes` from `sender`.
-fn handled(sender: NodeId, bytes: &[u8], inbox: &Inbox) -> Response {
-    match Message::decode(bytes) {
+fn handled(sender: NodeId, message: Result<Message, DecodeError>, inbox: &Inbox) -> Response {
+    match message {
         Ok(message) if message.sender() == sender => inbox.handle(message),
         Ok(_) => Response::Refused(Refusal::Forged),
         Err(_) => Response::Refused(Refusal::Malformed),
@@ -507,10 +682,30 @@ fn handled(sender: NodeId, bytes: &[u8], inbox: &Inbox) -> Response {
 async fn meta(bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
     let answer = match (Call::decode(bytes), inbox.replica(ShardId::META)) {
         (Ok(call), Some(replica)) => oleaph_meta::answer(&replica, &call).await,
-        (Ok(_), None) => Answer::Failed("no replica of the meta shard here".to_owned()),
+        (Ok(_), None) => unheld(),
         (Err(error), _) => Answer::Failed(format!("the call does not decode: {error}")),
     };
     answer.encode().unwrap_or_default()
+}
+
+/// Runs the call on the meta shard `bytes` for whoever holds `key`, which
+/// is no node's, as [`meta`] does for a node: refused when it is not a
+/// client's to make.
+async fn controlled(bytes: &[u8], key: &VerifyingKey, inbox: &Inbox) -> Vec<u8> {
+    let refused = || Response::Refused(Refusal::Forged).encode();
+    let Ok(call) = Call::decode(bytes) else {
+        return refused();
+    };
+    let Some(replica) = inbox.replica(ShardId::META) else {
+        return unheld().encode().unwrap_or_default();
+    };
+    let answer = oleaph_meta::answer_client(&replica, &call, key).await;
+    answer.map_or_else(refused, |answer| answer.encode().unwrap_or_default())
+}
+
+/// The answer of a node that holds no replica of the meta shard.
+fn unheld() -> Answer {
+    Answer::Failed("no replica of the meta shard here".to_owned())
 }
 
 /// Does the [`Steer`] `bytes` asks of the shards this node leads, and
@@ -558,19 +753,13 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
         Request::Shard(shard, oleaph_client::Call::Search(search)) => {
             searched(shard, search, serving).await
         }
-        Request::Shard(shard, oleaph_client::Call::Hold(chunk)) => {
-            held(shard, serving, move |holding, namespace| {
-                let name = chunk.name();
-                holding.hold(namespace, &chunk).map(|()| Reply::Held(name))
-            })
-            .await
+        Request::Shard(shard, oleaph_client::Call::Share(sharing)) => {
+            match namespace(shard, serving) {
+                Some(namespace) => kept(namespace, serving, sharing).await,
+                None => Reply::NoReplica,
+            }
         }
-        Request::Shard(shard, oleaph_client::Call::Chunk(name)) => {
-            held(shard, serving, move |holding, namespace| {
-                holding.chunk(namespace, name).map(Reply::Chunk)
-            })
-            .await
-        }
+        Request::Share(namespace, sharing) => offered(namespace, serving, sharing).await,
         Request::Shard(shard, oleaph_client::Call::Route(question)) => {
             let abstained = Reply::Routed(oleaph_client::Routed::Abstained);
             routing(shard, serving, abstained, move |routing, replica| {
@@ -586,6 +775,13 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
                 |routing, replica| Reply::Procedures(routing.procedures(replica)),
             )
             .await
+        }
+        Request::Shard(shard, oleaph_client::Call::Run(queries)) => {
+            let Some(replica) = serving.inbox.replica(shard) else {
+                return Reply::NoReplica;
+            };
+            let running = serving.running.get().and_then(Weak::upgrade);
+            ran(&replica, running, queries).await
         }
         Request::Shard(shard, call) => match serving.inbox.replica(shard) {
             Some(replica) => {
@@ -630,22 +826,26 @@ async fn searched(shard: ShardId, search: oleaph_client::Search, serving: &Servi
     }
 }
 
-/// The answer to [`oleaph_client::Call::Hold`] or
-/// [`oleaph_client::Call::Chunk`] on `shard`, which `answer` gives from
-/// the chunks this node keeps of the shard's namespace, off the runtime's
-/// threads, as it reads or writes a file. A node that keeps no chunks, or
-/// holds no replica of the shard, answers [`Reply::NoReplica`].
-async fn held(
-    shard: ShardId,
-    serving: &Serving,
-    answer: impl FnOnce(&dyn Holding, NamespaceId) -> io::Result<Reply> + Send + 'static,
-) -> Reply {
-    let (Some(namespace), Some(holding)) =
-        (namespace(shard, serving), serving.holding.get().cloned())
-    else {
+/// The answer to [`oleaph_client::Request::Share`] of `sharing`, about a chunk
+/// of `namespace`, as [`kept`] gives it. A node that offers no room for what
+/// is of shards it may not hold takes nothing.
+async fn offered(namespace: NamespaceId, serving: &Serving, sharing: Sharing) -> Reply {
+    let offer = serving.holding.get().map(|holding| holding.offer());
+    if matches!(sharing, Sharing::Hold(_)) && offer != Some(Offer::Room) {
+        return Reply::NoReplica;
+    }
+    kept(namespace, serving, sharing).await
+}
+
+/// The answer to `sharing`, about a chunk of `namespace`, from the chunks and
+/// pieces this node keeps, off the runtime's threads, as it reads or writes a
+/// file. A node that keeps none answers [`Reply::NoReplica`].
+async fn kept(namespace: NamespaceId, serving: &Serving, sharing: Sharing) -> Reply {
+    let Some(holding) = serving.holding.get().cloned() else {
         return Reply::NoReplica;
     };
-    match tokio::task::spawn_blocking(move || answer(holding.as_ref(), namespace)).await {
+    let answer = move || shared(holding.as_ref(), namespace, sharing);
+    match tokio::task::spawn_blocking(answer).await {
         Ok(Ok(reply)) => reply,
         Ok(Err(error)) => Reply::Failed(format!("the chunk failed: {error}")),
         Err(error) => Reply::Failed(format!("the chunk failed: {error}")),
@@ -698,7 +898,7 @@ async fn awaited(replica: &crate::Replica, keys: Vec<Vec<u8>>, within: Duration)
         let written = replica.written(&keys);
         let reply = oleaph_client::answer(replica, oleaph_client::Call::Latest(keys.clone())).await;
         let empty =
-            matches!(&reply, Reply::Values(_, values) if values.iter().all(Option::is_none));
+            matches!(reply.found(), Reply::Values(_, values) if values.iter().all(Option::is_none));
         if !empty || tokio::time::timeout_at(until, written).await.is_err() {
             return reply;
         }
@@ -717,26 +917,9 @@ async fn map(serving: &Serving) -> Reply {
     };
     match Meta::new(&replica, &serving.quic).registry().await {
         Ok(registry) => Reply::Map {
-            registry,
+            registry: Box::new(registry),
             peers: serving.inbox.memberships().nodes(),
         },
         Err(error) => Reply::Failed(error.to_string()),
     }
-}
-
-/// A UDP socket bound to `addr`, with buffers as large as the system
-/// grants up to [`SOCKET_BUFFER`]. An IPv6 one takes IPv4 too, where the
-/// system lets it.
-fn socket(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
-    use socket2::{Domain, Protocol, Socket, Type};
-    let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
-    if addr.is_ipv6() {
-        // Only an IPv6 peer reaches a socket the system keeps to IPv6.
-        let _either = socket.set_only_v6(false);
-    }
-    // The system caps each at its ceiling rather than refuse it.
-    socket.set_recv_buffer_size(SOCKET_BUFFER)?;
-    socket.set_send_buffer_size(SOCKET_BUFFER)?;
-    socket.bind(&addr.into())?;
-    Ok(socket.into())
 }

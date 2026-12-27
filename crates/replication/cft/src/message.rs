@@ -228,12 +228,7 @@ impl Message {
                     }
                     None => out.push(UNKNOWN),
                 }
-                let entries = append.entries();
-                let count = u32::try_from(entries.len()).map_err(|_| too_long(entries.len()))?;
-                out.extend_from_slice(&count.to_le_bytes());
-                for entry in entries {
-                    entry.encode(out)?;
-                }
+                Entry::encode_all(append.entries(), out)?;
             }
             Self::Ack {
                 term,

@@ -1,7 +1,7 @@
 // -*- mode: Bluespec; -*-
 
 /// The committee's word for a BFT shard's state
-/// (`crates/replication/bft/src/attest.rs`, and `Witnesses` in
+/// (`crates/replication/bft/src/vertex/attest.rs`, and `Witnesses` in
 /// `crates/replication/bft/src/dag/core/witnesses.rs`): the header of
 /// each block a member makes says which ledger it has applied, and
 /// `f + 1` headers that say the same are a `Certificate`. An attestation

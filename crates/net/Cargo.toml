@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-net"
-description = "QUIC transport for OleaphDB replicas: persistent connections, binary RPC, Ed25519 raw-public-key authentication"
+description = "QUIC transport for Oleaph DB replicas: persistent connections, binary RPC, Ed25519 raw-public-key authentication"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,6 +17,7 @@ bft = ["dep:oleaph-bft", "oleaph-client/bft"]
 
 [dependencies]
 oleaph-bft = { workspace = true, optional = true }
+oleaph-aside.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-meta.workspace = true
@@ -33,7 +34,12 @@ socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["net"] }
+
 [dev-dependencies]
+# Itself, so that the tests of this crate alone are those of its `bft` too.
+oleaph-net = { path = ".", features = ["bft"] }
 criterion.workspace = true
 oleaph-wal.workspace = true
 oleaph-web.workspace = true

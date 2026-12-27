@@ -37,8 +37,12 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::Shard;
-use oleaph_storage::{Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, Standing, TxnId};
+use oleaph_storage::{
+    Ahead, Decide, Decision, MAX_PARTS, NamespaceId, PartDigest, Prepare, Primary, Stage, Standing,
+    TxnId,
+};
 
+use crate::committee::Weight;
 use crate::order::{Order, SignedIngress};
 use crate::replica::certified::{Certified, Vouched};
 use crate::replica::terms::{Peers, Taking, Terms};
@@ -61,14 +65,27 @@ pub(crate) fn check(
     }
 }
 
-/// The proof of `certified`, if the committee `peers` name for the shard
-/// it is from certified it.
+/// Whether a shard on `terms` can come to know how a transaction ends that
+/// another shard decides, one of `namespace`: it takes that namespace's
+/// word, or a peer that holds keys of it could prove it. A part prepared
+/// for any other would hold its locks for good, as no proof of its end is
+/// ever believed.
+pub(crate) fn hears(terms: &Terms, namespace: NamespaceId) -> bool {
+    match terms.taking(namespace) {
+        Taking::OnWord => true,
+        Taking::Proven(peers) => peers.keep(namespace),
+    }
+}
+
+/// The proof of `certified`, if a quorum of the committee `peers` name for
+/// the shard it is from certified it: that committee may have been
+/// succeeded, for all the ledger knows.
 pub(super) fn open<'certified>(
     peers: &Peers,
     certified: &'certified Certified,
 ) -> Option<Vouched<'certified>> {
     let vouchers = peers.of(certified.claimed())?;
-    certified.open(vouchers).ok()
+    certified.open(vouchers, Weight::Quorum).ok()
 }
 
 /// The proofs that go with a decision: as many as its outline has parts.
@@ -84,7 +101,21 @@ impl Grounds {
         (proofs.len() <= MAX_PARTS).then_some(Self { proofs })
     }
 
-    /// The order of `signed`, a decision, on these grounds.
+    /// Its proofs, then those of `more`, unless [`Grounds::new`] takes no
+    /// such many.
+    #[must_use]
+    pub fn and(mut self, more: Self) -> Option<Self> {
+        self.proofs.extend(more.proofs);
+        Self::new(self.proofs)
+    }
+
+    /// The proofs, in the order they came.
+    pub(crate) fn proofs(&self) -> &[Certified] {
+        &self.proofs
+    }
+
+    /// The order of `signed`, a decision, or a command a shard's rules take
+    /// on proofs, on these grounds.
     ///
     /// # Errors
     ///
@@ -162,9 +193,51 @@ pub enum Ungrounded {
     Untimely(PartDigest),
     /// No proof shows the primary decided so, with the same outline.
     Undecided,
+    /// No proof shows that the shard which knows the answer or the message a
+    /// handler takes prepared its part of the handler's call.
+    Unheard,
     /// The decision names another primary than the part was prepared
     /// with: it is not of this transaction.
     Elsewhere,
+}
+
+/// `ahead`, if a shard that is `here`, on its `terms`, may prepare its part.
+///
+/// When it is of a handler that takes an answer another shard awaits, or a
+/// message another was brought, that one, which holds the handler's first
+/// key, alone knows what the handler takes: `here`
+/// prepares a part only once `grounds` show that one's prepared, and only
+/// with the same outline. A shard whose terms take a coordinator's word
+/// prepares none: that word is not enough for what an app is told.
+///
+/// # Errors
+///
+/// [`Ungrounded::Unheard`] when nothing shows so.
+pub(crate) fn heard(
+    (here, terms): (&Shard, &Terms),
+    ahead: Ahead,
+    grounds: &Grounds,
+) -> Result<Ahead, Ungrounded> {
+    if !ahead.call().is_by_shard() {
+        return Ok(ahead);
+    }
+    let first = Primary::new(here.namespace(), ahead.call().home());
+    if holds(here, &first) {
+        return Ok(ahead);
+    }
+    let Taking::Proven(peers) = terms.taking(here.namespace()) else {
+        return Err(Ungrounded::Unheard);
+    };
+    let shown = grounds.shown(ahead.id(), peers);
+    let prepared = shown.iter().find_map(|(shard, standing)| {
+        let outline = match standing.stage() {
+            Stage::Prepared { outline, .. } => outline,
+            Stage::Decided { .. } | _ => return None,
+        };
+        holds(shard, &first).then_some((standing.primary(), outline))
+    });
+    let beside = prepared.and_then(|(primary, outline)| ahead.beside(primary, outline));
+    beside.ok_or(Ungrounded::Unheard)
 }
 
 /// Whether `here`, a shard that holds `prepared` prepared, may take
@@ -216,29 +289,29 @@ fn prove(
 
 /// Whether `shard` holds the primary key of `primary`.
 fn holds(shard: &Shard, primary: &Primary) -> bool {
-    shard.namespace() == primary.namespace() && shard.keys().contains(primary.key())
+    primary.elsewhere(shard.namespace(), shard.keys()).is_none()
 }
 
 #[cfg(test)]
 mod tests {
 
-    use oleaph_shard::{Applied, Shard, ShardState};
+    use oleaph_shard::{Applied, Shard, ShardId, ShardState};
     use oleaph_storage::{
-        Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, Draft, KvState,
-        NamespaceId, Outcome, Outline, Part, Prepare, Primary, Scout, TxnId, Version,
+        Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, Draft, KvState,
+        NamespaceId, Outcome, Outline, Part, Prepare, Primary, Scout, TxnId, Version, WriteBatch,
     };
 
-    use super::{Grounds, Ungrounded};
-    use crate::fixture::{caller, ingress};
+    use super::{Grounds, Ungrounded, hears};
+    use crate::fixture::{caller, ingress, vouchers};
     use crate::order::{Order, SignedIngress};
     use crate::replica::rules::fixture::{
         apply, controlling, install, proving, shop, side, signed_for, vouched,
     };
-    use crate::replica::terms::Setting;
+    use crate::replica::terms::{Peers, Setting, Terms};
     use crate::replica::{Certified, Ledger, Settled};
 
     const ID: TxnId = TxnId::new(7);
-    const DEADLINE: Deadline = Deadline::new(1_000);
+    const DEADLINE: Deadline = Deadline::from_millis(1_000);
 
     /// Where shard 2 starts, among the keys of an app.
     const HALF: &[u8] = b"app/shop/m";
@@ -295,10 +368,10 @@ mod tests {
     }
 
     /// What the primary is told: to commit past the parts, prepared at 0.
-    const COMMIT: Decision = Decision::Commit(Deadline::new(1));
+    const COMMIT: Decision = Decision::Commit(Deadline::from_millis(1));
 
     /// How the primary then committed, as the other shard is told.
-    const COMMITTED: Decision = Decision::Committed(Deadline::new(1));
+    const COMMITTED: Decision = Decision::Committed(Deadline::from_millis(1));
 
     fn decide(decision: Decision) -> Command {
         Command::Decide(Decide::new(ID, primary(), DEADLINE, decision))
@@ -307,7 +380,7 @@ mod tests {
     /// The proof of where the transaction stands on `ledger`, of shard
     /// `id`, which nodes 1 and 2 say they applied.
     fn certified(ledger: &Ledger, id: u64) -> Certified {
-        vouched(ledger, id, ledger.prove_txn(ID))
+        vouched(ledger, id, ledger.prove_txn(ID).unwrap())
     }
 
     fn grounds(proofs: Vec<Certified>) -> Grounds {
@@ -319,6 +392,45 @@ mod tests {
             settled,
             Settled::Applied(Applied::Data(Outcome::Decided(_)))
         )
+    }
+
+    #[test]
+    fn a_shard_hears_of_transactions_decided_where_it_believes_a_proof() {
+        let namespace = NamespaceId::new;
+        let on_word = Terms::first().with(Setting::Mix(namespace(3)));
+        assert!(hears(&on_word, namespace(9)), "on the word of any");
+        let alone = on_word.with(Setting::Prove);
+        assert!(hears(&alone, namespace(3)), "mixed");
+        assert!(!hears(&alone, namespace(9)), "of a stranger");
+        let peers = Peers::none().with(ShardId::new(41), vouchers());
+        assert!(!peers.keep(namespace(5)), "of no known namespace");
+        let peer = Setting::Peer(ShardId::new(41), namespace(5), vouchers());
+        let acquainted = alone.with(peer);
+        assert!(hears(&acquainted, namespace(5)), "of a peer");
+        assert!(!hears(&acquainted, namespace(9)), "of no peer");
+    }
+
+    #[test]
+    fn a_shard_that_believes_no_proof_of_the_primary_prepares_nothing() {
+        let state = ShardState::new(shard(2), KvState::default());
+        let mut stranger = Ledger::new(state).on(Terms::first().with(Setting::Prove));
+        let prepare = Prepare::new(ID, primary(), DEADLINE, outline(), part("x"));
+        let unheard = Outcome::Aborted(Abort::Unheard(NamespaceId::DEFAULT));
+        assert_eq!(
+            apply(
+                &mut stranger,
+                ordered(2, &Command::Prepare(prepare), 1, None)
+            ),
+            Settled::Applied(Applied::Data(unheard)),
+        );
+        let write = Command::Kv(WriteBatch::new().put("x", "1"));
+        assert!(
+            matches!(
+                apply(&mut stranger, ordered(2, &write, 2, None)),
+                Settled::Applied(Applied::Data(Outcome::Committed(_)))
+            ),
+            "it locked nothing"
+        );
     }
 
     #[test]
@@ -345,7 +457,7 @@ mod tests {
             "certified by another shard's committee"
         );
         let shown = grounds(vec![certified(&there, 2)]);
-        let early = decide(Decision::Commit(Deadline::new(0)));
+        let early = decide(Decision::Commit(Deadline::ZERO));
         assert_eq!(
             apply(&mut here, ordered(1, &early, 2, Some(&shown))),
             Settled::Ungrounded(Ungrounded::Untimely(part("x").digest().unwrap())),
@@ -412,7 +524,7 @@ mod tests {
             Settled::Ungrounded(Ungrounded::Undecided),
             "aborted once the primary committed"
         );
-        for other in [Decision::Committed(Deadline::new(2)), COMMIT] {
+        for other in [Decision::Committed(Deadline::from_millis(2)), COMMIT] {
             assert_eq!(
                 apply(&mut there, ordered(2, &decide(other), 3, Some(&decided))),
                 Settled::Ungrounded(Ungrounded::Undecided),
@@ -551,7 +663,7 @@ mod tests {
         let call = Call::app(shop(), b"note".to_vec(), Vec::new(), args);
         let mut read = Scout::default();
         read.read(COUNT.to_vec(), count.map(Into::into));
-        let ran = (Digest::component(b"asks"), Deadline::new(1));
+        let ran = (Digest::component(b"asks"), Deadline::from_millis(1));
         let spans = [1, 2].map(|each| (shard(each).keys().clone(), Version::new(1)));
         let made = (NamespaceId::DEFAULT, call);
         let claim = Claim::new(made, ran, read, spans.to_vec()).unwrap();

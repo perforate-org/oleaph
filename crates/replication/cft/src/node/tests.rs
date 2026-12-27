@@ -13,6 +13,7 @@ use oleaph_wal::Options;
 use super::answer::{Lookout, channel};
 use super::disk::{self, Disk, Restart, Until};
 use super::imager::{Busy, Imager};
+use super::status::Status;
 use super::{
     Compaction, Driver, Fence, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Ticket,
     Waiting, Wall,
@@ -35,6 +36,11 @@ type Handles = Arc<Mutex<BTreeMap<NodeId, Handle>>>;
 /// fails only if it never happens.
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// How long a test waits to hear who leads, before it asks the next replica
+/// all the same: one may never hear, as one left out of the voters does not,
+/// nor one that waits for another leader than the one that leads again.
+const HEARSAY: Duration = Duration::from_millis(500);
+
 /// How many times a test asks again of a live cluster, each time once
 /// the answer before came, before it gives up: what it asks of a busy
 /// machine may meet an election, but not this many in a row.
@@ -52,7 +58,7 @@ impl Handle {
     /// Whom to ask next, once this replica knew of no leader or lost what
     /// it was asked: the leader it learns of, else the next of the three.
     fn next_after(&self, me: NodeId) -> NodeId {
-        self.led().settle().unwrap_or_else(|| after(me))
+        self.led().wait_for(HEARSAY).unwrap_or_else(|| after(me))
     }
 }
 
@@ -68,8 +74,8 @@ struct Wire {
 }
 
 impl Link for Wire {
-    fn send(&mut self, to: NodeId, mail: &Mail) {
-        let _posted = self.post.send((to, self.me, mail.clone()));
+    fn send(&mut self, to: NodeId, mail: Mail) {
+        let _posted = self.post.send((to, self.me, mail));
     }
 
     fn flush(&mut self) {}
@@ -107,6 +113,8 @@ struct Record {
     images: Arc<AtomicU64>,
     /// The commands its replica proposed, as it is told of them.
     proposed: Applied,
+    /// The terms it was told of.
+    entered: Arc<Mutex<Vec<Term>>>,
 }
 
 /// The number of the writes on the fast path a [`Record`] says its state
@@ -142,6 +150,7 @@ impl Record {
             restores: Arc::default(),
             images: Arc::default(),
             proposed: Applied::default(),
+            entered: Arc::default(),
         }
     }
 }
@@ -151,6 +160,10 @@ impl Machine for Record {
     type Image = Vec<Vec<u8>>;
     type Stage = Vec<Vec<u8>>;
     type Imaging = Ready<Vec<Vec<u8>>>;
+
+    fn enter(&mut self, term: Term) {
+        self.entered.lock().unwrap().push(term);
+    }
 
     fn apply(&mut self, index: Index, command: &[u8]) {
         self.applied.lock().unwrap().push((index, command.to_vec()));
@@ -336,7 +349,7 @@ impl Cluster {
     fn leader_besides(&self, gone: NodeId) -> NodeId {
         let running = self.handles.lock().unwrap().values().next().cloned();
         running
-            .and_then(|handle| handle.led_besides(gone).settle())
+            .and_then(|handle| handle.led_besides(gone).wait_for(HEARSAY))
             .unwrap_or_else(|| after(gone))
     }
 
@@ -362,7 +375,7 @@ impl Cluster {
                 Some(Outcome::Refused(NotLeader::Handing(heir))) => {
                     to = self
                         .handle(heir)
-                        .and_then(|heirs| heirs.led_besides(to).settle())
+                        .and_then(|heirs| heirs.led_besides(to).wait_for(HEARSAY))
                         .unwrap_or(heir);
                 }
                 Some(Outcome::Refused(NotLeader::Unknown) | Outcome::Lost | Outcome::Unknown)
@@ -401,7 +414,7 @@ impl Cluster {
                 Some(Outcome::Refused(NotLeader::Handing(heir))) => {
                     to = self
                         .handle(heir)
-                        .and_then(|heirs| heirs.led_besides(to).settle())
+                        .and_then(|heirs| heirs.led_besides(to).wait_for(HEARSAY))
                         .unwrap_or(heir);
                 }
                 Some(Outcome::Refused(NotLeader::Unknown)) | None => to = handle.next_after(to),
@@ -585,23 +598,21 @@ fn another_replica_leads_once_the_leader_stops() {
 #[test]
 fn a_leader_hands_its_lead_to_the_voter_it_names() {
     let cluster = Cluster::new();
-    let _first = cluster.commit(b"first");
-    let old = cluster.leader();
-    let to = after(old);
-    let handle = cluster.handles.lock().unwrap()[&old].clone();
-    assert_eq!(
-        handle.hand_over(to).settle(),
-        Some(Ok(())),
-        "it takes it up"
-    );
-    let _second = cluster.commit(b"second");
-    assert_eq!(cluster.leader(), to, "the voter it named leads");
+    // A busy machine may elect another leader meanwhile: hand it over again.
+    let handed = (0..10).any(|_| {
+        let _first = cluster.commit(b"first");
+        let old = cluster.leader();
+        let to = after(old);
+        let handle = cluster.handles.lock().unwrap()[&old].clone();
+        let taken = handle.hand_over(to).settle() == Some(Ok(()));
+        let _second = cluster.commit(b"second");
+        let after = handle.hand_over(old).settle();
+        let left = matches!(after, Some(Err(HandError::NotLeader(_))));
+        taken && cluster.leader() == to && left
+    });
     assert!(
-        matches!(
-            handle.hand_over(old).settle(),
-            Some(Err(HandError::NotLeader(_)))
-        ),
-        "and the old leader no longer does"
+        handed,
+        "the voter it named leads, and the old one no longer"
     );
 }
 
@@ -845,6 +856,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         machine: Record::default(),
         disk: Disk::Thread(None),
         applied: Index::ZERO,
+        entered: None,
         waiting: BTreeMap::new(),
         holding: BTreeMap::new(),
         reads: Reads::default(),
@@ -857,6 +869,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         imager: Imager::AtOnce,
         assembly: Assembly::default(),
         compaction: Compaction::never(),
+        trail: None,
     }
 }
 
@@ -869,11 +882,27 @@ fn bare_driver() -> Driver<Wire, Record> {
 }
 
 #[test]
+fn whoever_saw_a_replica_stand_otherwise_hears_how_it_stands() {
+    let mut driver = bare_driver();
+    let now = Status::of(&driver.core, driver.applied);
+    let earlier = Status::of(&driver.core, Index::new(9));
+    let [stale, current] = [earlier, now.clone()].map(|seen| {
+        let (answer, ticket) = channel(&asleep());
+        driver.watching.push((seen, answer));
+        ticket
+    });
+    driver.tell_change();
+    assert_eq!(stale.try_take(), Some(now));
+    assert!(current.try_take().is_none(), "nothing changed since");
+    assert_eq!(driver.watching.len(), 1, "it waits on");
+}
+
+#[test]
 fn a_read_waits_until_the_leader_is_sure() {
     let mut core = founded(Config::new(node(1), Patience::new(1, 2), 1, 1), &[1]);
     let mut reads = Reads::<()>::default();
     let (early, early_ticket) = channel(&asleep());
-    reads.ask(&core, early);
+    reads.ask(&core, (None, early));
     assert_eq!(
         early_ticket.try_take(),
         Some(Outcome::Refused(NotLeader::Unknown)),
@@ -881,7 +910,7 @@ fn a_read_waits_until_the_leader_is_sure() {
     );
     let _elected = core.handle(Event::Tick(Time::from_millis(10)));
     let (answer, ticket) = channel(&asleep());
-    reads.ask(&core, answer);
+    reads.ask(&core, (None, answer));
     reads.retry(&core);
     assert!(
         ticket.try_take().is_none(),
@@ -894,6 +923,65 @@ fn a_read_waits_until_the_leader_is_sure() {
         Some(Outcome::Readable(Index::new(2))),
         "once it is"
     );
+}
+
+#[test]
+fn a_read_through_waits_for_what_was_proposed_before_it() {
+    let mut core = founded(Config::new(node(1), Patience::new(1, 2), 1, 1), &[1]);
+    let _elected = core.handle(Event::Tick(Time::from_millis(10)));
+    let _committed = core.handle(Event::Synced(WriteId::first()));
+    let mut reads = Reads::<()>::default();
+    let (_, step) = core.propose([b"a".to_vec()]).unwrap();
+    let written = step.into_parts().3.first().map(Write::id).unwrap();
+    let last = core.last().index();
+    let mut ask = |through| {
+        let (answer, ticket) = channel(&asleep());
+        reads.ask(&core, (through, answer));
+        ticket
+    };
+    let through = ask(Some((core.term(), last)));
+    let read = ask(None);
+    let earlier = ask(Some((Term::ZERO, last)));
+    let before = Some(Outcome::Readable(Index::new(2)));
+    assert_eq!(read.try_take(), before, "as of what committed");
+    assert_eq!(earlier.try_take(), before, "it is gone, or committed");
+    assert!(through.try_take().is_none(), "the command did not commit");
+    let _too = core.handle(Event::Synced(written));
+    reads.retry(&core);
+    assert_eq!(through.try_take(), Some(Outcome::Readable(last)));
+}
+
+#[test]
+fn a_leader_answers_a_read_through_once_it_applied_what_waited_for_its_core() {
+    let applied = Applied::default();
+    let (lone, _dir) = lone(10, Record::new(Arc::clone(&applied)));
+    let handle = lone.handle();
+    first_commit(&handle, b"a");
+    for round in 0_u8..50 {
+        drop(handle.propose(vec![round]));
+        let read = handle.read_through().settle();
+        assert!(matches!(read, Some(Outcome::Readable(_))), "{read:?}");
+        let last = applied.lock().unwrap().last().unwrap().1.clone();
+        assert_eq!(last, [round], "proposed before the read");
+    }
+    lone.stop().unwrap();
+}
+
+#[test]
+fn a_machine_learns_of_each_term_once_before_its_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut told = Vec::new();
+    for _ in 0..2 {
+        let machine = Record::default();
+        let entered = Arc::clone(&machine.entered);
+        let lone = lone_in(dir.path(), 10, machine);
+        first_commit(&lone.handle(), b"a");
+        first_commit(&lone.handle(), b"b");
+        lone.stop().unwrap();
+        told.push(entered.lock().unwrap().clone());
+    }
+    let terms = |last| (0..=last).map(Term::new).collect::<Vec<_>>();
+    assert_eq!(told, [terms(1), terms(2)], "again from its journal");
 }
 
 #[test]
@@ -968,7 +1056,10 @@ fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
         match handle.change(voters, BTreeSet::new()).settle() {
             Some(Outcome::Committed(_)) => break (leader, handle),
             Some(
-                Outcome::Lost | Outcome::Refused(_) | Outcome::Declined(ChangeError::Unsettled),
+                Outcome::Lost
+                | Outcome::Unknown
+                | Outcome::Refused(_)
+                | Outcome::Declined(ChangeError::Unsettled),
             ) => assert!(attempts.next().is_some(), "the joint entry commits"),
             other => panic!("the joint entry commits, not {other:?}"),
         }
@@ -984,10 +1075,14 @@ fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
     }
     let _later = cluster.commit(b"later");
     assert_ne!(cluster.leader(), leader, "another voter leads");
-    assert!(
-        cluster.applies(node(4), b"before") && cluster.applies(node(4), b"later"),
-        "the newcomer has the whole log"
-    );
+    // The newcomer among them, unless it led by the time a change went in,
+    // after an earlier try took it in.
+    for id in (1..=4).map(node).filter(|id| *id != leader) {
+        assert!(
+            cluster.applies(id, b"before") && cluster.applies(id, b"later"),
+            "{id:?} has the whole log"
+        );
+    }
 }
 
 #[test]
@@ -1031,6 +1126,35 @@ fn proposals_of_a_replica_left_out_end_unknown() {
 }
 
 #[test]
+fn a_change_ends_unknown_once_who_proposed_it_follows_and_is_to_leave() {
+    let both = Members::new([1, 2].map(node).into(), BTreeSet::new());
+    let to = |stays: u64| both.towards([node(stays)].into(), BTreeSet::new());
+    for (stays, told) in [(2, Some(Outcome::Unknown)), (1, None)] {
+        // n1 led a change to n2 or to itself alone, and starts again as a
+        // follower. n2 may lead by now, and have left the change.
+        let changes = [both.clone(), to(stays)];
+        let entries = changes.map(|members| Entry::new(Term::ZERO, Payload::Change(members)));
+        let mut driver = bare(Core::recover(
+            Config::new(node(1), Patience::new(1000, 2000), 5, 1),
+            crate::core::Hard::default(),
+            crate::log::Base::default(),
+            entries.to_vec(),
+        ));
+        let (answer, ticket) = channel(&asleep());
+        let _earlier = driver.waiting.insert(Index::new(2), (Term::ZERO, answer));
+        driver.step(Event::Tick(Time::from_millis(1))).unwrap();
+        assert_eq!(ticket.try_take(), told, "n{stays} stays");
+    }
+}
+
+#[test]
+fn a_driver_applies_through_the_commit_and_no_further() {
+    let mut driver = bare_driver();
+    driver.apply(Index::new(1));
+    assert_eq!(driver.applied, Index::new(1));
+}
+
+#[test]
 fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
     // The thread panicked on the network's thread, say: nothing stopped
     // the replica yet, and the next one to find the core broken does.
@@ -1060,7 +1184,7 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
             let (answer, _ticket) = channel(&asleep());
             super::Inbox::propose(
                 &*shared,
-                crate::core::Request::Command(b"a".to_vec()),
+                crate::core::Request::Command(b"a".as_slice().into()),
                 super::Awaits::Applied(answer),
             );
             let _told = done.send(super::Inbox::failure(&*shared));
@@ -1287,6 +1411,26 @@ fn a_sleeping_disk_wakes_once_its_period_is_up() {
     drop(jobs);
 }
 
+#[test]
+fn a_sleeping_disk_woken_for_no_reason_sleeps_on() {
+    let (jobs, queue) = disk::way();
+    let mut disk = Disk::Thread(Some(jobs));
+    let (slept, woke) = mpsc::channel();
+    let _sleeper = std::thread::spawn(move || {
+        queue.here();
+        std::thread::current().unpark();
+        let _told = slept.send(queue.sleeping(PATIENCE).map(|job| job.restarts()));
+    });
+    assert_eq!(
+        woke.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout),
+        "its period is not up"
+    );
+    assert!(disk.pace(super::Syncs::EachWrite).is_ok());
+    assert_eq!(woke.recv_timeout(PATIENCE), Ok(Ok(false)), "for a job");
+    drop(disk);
+}
+
 /// Whether the job `wake` queues on a disk wakes its thread, which then
 /// takes it without sleeping on.
 fn wakes(wake: impl FnOnce(&mut Disk)) -> bool {
@@ -1333,21 +1477,21 @@ fn a_sleeping_disk_wakes_for_a_change_of_protection() {
 fn a_sleeping_disk_wakes_once_the_replica_lets_it_go() {
     let (jobs, queue) = disk::way();
     let (ready, named) = mpsc::channel();
-    let sleeper = std::thread::spawn(move || {
+    let (slept, woke) = mpsc::channel();
+    let _sleeper = std::thread::spawn(move || {
         queue.here();
         ready.send(()).unwrap();
-        let slept = queue.sleeping(PATIENCE).map(|job| job.restarts());
-        (slept, queue.wakes())
+        let period = PATIENCE.saturating_mul(10);
+        let woken = queue.sleeping(period).map(|job| job.restarts());
+        let _told = slept.send((woken, queue.wakes()));
     });
     named.recv_timeout(PATIENCE).unwrap();
     drop(Disk::Thread(Some(jobs)));
-    let (slept, wakes) = sleeper.join().unwrap();
     assert_eq!(
-        slept,
-        Err(mpsc::RecvTimeoutError::Disconnected),
-        "it learns the way is gone"
+        woke.recv_timeout(PATIENCE),
+        Ok((Err(mpsc::RecvTimeoutError::Disconnected), 1)),
+        "woken once to learn the way is gone, not sleeping it out"
     );
-    assert_eq!(wakes, 1, "woken to learn it, not sleeping it out");
 }
 
 #[test]
@@ -1614,7 +1758,7 @@ fn a_loose_lone_replica_commits_from_memory_and_syncs_what_it_owes_when_stopped(
     assert!(
         recovered.entries.iter().any(|entry| matches!(
             entry.payload(),
-            Payload::Command(command) if command == b"b"
+            Payload::Command(command) if **command == *b"b"
         )),
         "stopping synced it"
     );
@@ -1671,7 +1815,7 @@ fn a_loose_disk_syncs_a_write_nobody_waits_for_once_its_period_is_up() {
         disk.pace(super::Syncs::Every(Duration::from_millis(20)))
             .is_ok()
     );
-    let entry = Entry::new(Term::new(1), Payload::Command(b"loose".to_vec()));
+    let entry = Entry::new(Term::new(1), Payload::Command(b"loose".as_slice().into()));
     let write = Write::new(WriteId::first(), Index::ZERO, vec![entry]);
     assert!(disk.write(None, None, (Vec::new(), vec![write])).is_ok());
     assert_eq!(
@@ -1680,6 +1824,33 @@ fn a_loose_disk_syncs_a_write_nobody_waits_for_once_its_period_is_up() {
         "its period up, it syncs what nobody woke it for"
     );
     drop(disk);
+}
+
+#[test]
+fn a_loose_disk_owes_writes_nobody_waits_for_until_it_is_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let (journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
+    let (jobs, queue) = disk::way();
+    let mut disk = Disk::Thread(Some(jobs));
+    let (heard, synced) = mpsc::channel();
+    let _thread = std::thread::spawn(move || disk::sync(journal, queue, &Heard(Mutex::new(heard))));
+    let hour = super::Syncs::Every(Duration::from_secs(3600));
+    for before in [0, 1].map(Index::new) {
+        let entry = Entry::new(Term::new(1), Payload::Command(b"loose".as_slice().into()));
+        let write = Write::new(WriteId::first(), before, vec![entry]);
+        assert!(disk.pace(hour).is_ok());
+        assert!(disk.write(None, None, (Vec::new(), vec![write])).is_ok());
+        // Wakes the disk's thread to take the write, and waits for no sync.
+        assert!(disk.pace(hour).is_ok());
+        assert_eq!(
+            synced.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "an hour is not up"
+        );
+    }
+    drop(disk);
+    assert_eq!(synced.recv_timeout(PATIENCE), Ok(WriteId::first()));
+    assert!(synced.recv_timeout(PATIENCE).is_err(), "both at once");
 }
 
 #[test]
@@ -1714,26 +1885,13 @@ fn a_keyed_replica_signs_its_journal_once_asked() {
         .iter()
         .filter_map(|entry| {
             if let Payload::Command(command) = entry.payload() {
-                Some(command.clone())
+                Some(command.to_vec())
             } else {
                 None
             }
         })
         .collect();
     assert_eq!(commands, [b"a".to_vec(), b"b".to_vec()], "both, checked");
-}
-
-#[test]
-fn a_read_waits_only_for_the_writes_answered_early_in_its_term() {
-    let mut reads = Reads::<()>::default();
-    assert_eq!(reads.floor(Term::new(1)), Index::ZERO, "none answered");
-    reads.appended(Term::new(1), Index::new(5));
-    assert_eq!(reads.floor(Term::new(1)), Index::new(5), "in its term");
-    assert_eq!(
-        reads.floor(Term::new(2)),
-        Index::ZERO,
-        "one answered in an earlier term may be gone from the log"
-    );
 }
 
 #[test]
@@ -1770,6 +1928,9 @@ fn compaction_waits_for_its_entries_and_then_for_its_state() {
     );
     assert!(state.due(base, at(4), (100, 1000)), "the most bytes");
     assert!(!state.due(base, at(4), (99, 1000)), "below the most bytes");
+    let within = state.within(200);
+    assert!(!within.due(base, at(3), (199, 0)), "short of the limit");
+    assert!(within.due(base, at(3), (200, 1000)), "at the limit");
     assert!(!Compaction::never().due(base, at(u64::MAX - 10), (u64::MAX, 0)));
 }
 

@@ -48,8 +48,8 @@ use oleaph_codec::DecodeError;
 use oleaph_wal::Protection;
 
 use crate::core::{
-    ChangeError, Config, Core, Event, FoundError, HandError, Keeping, NotLeader, Proposed,
-    ReadError, Request, Snapshot, Sprout, Step, Time, Witnessed, Write, WriteId,
+    ChangeError, Config, Core, Event, FoundError, HandError, Keeping, NotLeader, Proposed, Request,
+    Snapshot, Sprout, Step, Time, Witnessed, Write, WriteId,
 };
 use crate::image::{Assembled, Assembly, Held, Image, Imaged, Imaging, Named, Stage, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
@@ -62,13 +62,17 @@ use self::answer::{Answer, Lookout};
 pub use self::answer::{Ticket, Waiting};
 use self::disk::{Disk, Restart, Told, Until};
 use self::imager::{Busy, Handed, Imager};
+use self::reads::Reads;
 use self::status::Published;
 pub use self::status::Status;
+pub use self::trail::{Trail, Trailed};
 
 mod answer;
 mod disk;
 mod imager;
+mod reads;
 mod status;
+mod trail;
 
 /// Carries messages to the other replicas of the shard.
 ///
@@ -78,7 +82,7 @@ mod status;
 /// each wait for the other's core.
 pub trait Link: Send + 'static {
     /// Queues `mail` for `to`.
-    fn send(&mut self, to: NodeId, mail: &Mail);
+    fn send(&mut self, to: NodeId, mail: Mail);
 
     /// Sends everything queued. Called before the core's lock is let go.
     fn flush(&mut self);
@@ -138,6 +142,10 @@ pub trait Machine: Send + 'static {
     type Stage: Stage;
     /// An image it takes outside the replica's lock.
     type Imaging: Imaging<Image = Self::Image>;
+
+    /// Learns that the entries from now on are of `term`, and those before
+    /// of an earlier one. It may be told so again once it started anew.
+    fn enter(&mut self, _term: Term) {}
 
     /// Applies the command committed at `index`. The replica that
     /// proposed it hands its proposer what it gives.
@@ -224,6 +232,9 @@ pub struct Compaction {
     /// The fewest entries applied past the last snapshot.
     entries: u64,
     growth: Growth,
+    /// The most bytes the commands applied past it take, however few they
+    /// are, if they are bounded.
+    limit: Option<u64>,
 }
 
 /// What else a [`Compaction`] waits for, past its entries.
@@ -243,6 +254,7 @@ impl Compaction {
         Self {
             entries,
             growth: Growth::Entries,
+            limit: None,
         }
     }
 
@@ -255,7 +267,18 @@ impl Compaction {
         Self {
             entries,
             growth: Growth::State { most },
+            limit: None,
         }
+    }
+
+    /// The same, but also once the commands applied past the last snapshot
+    /// take `bytes`, however few they are. The log since that snapshot is
+    /// in memory and on the disk, so a count of entries alone bounds
+    /// neither where the commands are large.
+    #[must_use]
+    pub const fn within(mut self, bytes: u64) -> Self {
+        self.limit = Some(bytes);
+        self
     }
 
     /// Never on its own, only when a follower needs one.
@@ -267,6 +290,11 @@ impl Compaction {
     /// Whether `applied` is far enough past `base`, whose image took
     /// `imaged` bytes, where the commands applied since took `logged`.
     const fn due(self, base: Index, applied: Index, (logged, imaged): (u64, u64)) -> bool {
+        if let Some(limit) = self.limit
+            && logged >= limit
+        {
+            return true;
+        }
         if applied.get().saturating_sub(base.get()) < self.entries {
             return false;
         }
@@ -296,8 +324,8 @@ pub enum Outcome<O = ()> {
     Declined(ChangeError),
     /// This replica founded no shard.
     NotFounded(FoundError),
-    /// This replica stopped leading, left out of the members, before it
-    /// learned what became of it: it may commit or not.
+    /// This replica stopped leading, left out of the members or about to
+    /// be, before it learned what became of it: it may commit or not.
     Unknown,
     /// The leader appended the command at this place in its log, in its
     /// term, in memory: see [`Handle::append`].
@@ -367,11 +395,11 @@ impl<O> std::fmt::Debug for Handle<O> {
 
 impl<O> Handle<O> {
     /// Proposes `command`. The ticket tells what became of it.
-    pub fn propose(&self, command: Vec<u8>) -> Ticket<Outcome<O>> {
+    pub fn propose(&self, command: impl Into<Arc<[u8]>>) -> Ticket<Outcome<O>> {
         let (answer, ticket) = answer::channel(self.0.lookout());
         // A stopped replica drops `answer`, which the ticket reports.
         self.0
-            .propose(Request::Command(command), Awaits::Applied(answer));
+            .propose(Request::Command(command.into()), Awaits::Applied(answer));
         ticket
     }
 
@@ -379,10 +407,10 @@ impl<O> Handle<O> {
     /// it apply (a command that writes may not, once it does): as
     /// [`Handle::propose`], and [`Handle::append`] answers none after it
     /// early until the machine applied it.
-    pub fn fence(&self, command: Vec<u8>) -> Ticket<Outcome<O>> {
+    pub fn fence(&self, command: impl Into<Arc<[u8]>>) -> Ticket<Outcome<O>> {
         let (answer, ticket) = answer::channel(self.0.lookout());
         self.0
-            .propose(Request::Command(command), Awaits::Fence(answer));
+            .propose(Request::Command(command.into()), Awaits::Fence(answer));
         ticket
     }
 
@@ -395,10 +423,12 @@ impl<O> Handle<O> {
     /// it answers as [`Handle::propose`]. Nothing tells whether a command
     /// answered as appended commits: a leader that crashes or loses its
     /// lead first may lose it.
-    pub fn append(&self, command: Vec<u8>, checked: Index) -> Ticket<Outcome<O>> {
+    pub fn append(&self, command: impl Into<Arc<[u8]>>, checked: Index) -> Ticket<Outcome<O>> {
         let (answer, ticket) = answer::channel(self.0.lookout());
-        self.0
-            .propose(Request::Command(command), Awaits::Appended(answer, checked));
+        self.0.propose(
+            Request::Command(command.into()),
+            Awaits::Appended(answer, checked),
+        );
         ticket
     }
 
@@ -507,6 +537,15 @@ impl<O> Handle<O> {
         ticket
     }
 
+    /// Asks to read as [`Handle::read`] does, once the machine also applied
+    /// every command proposed here before the ask that its log took: none
+    /// of them applies later.
+    pub fn read_through(&self) -> Ticket<Outcome<O>> {
+        let (answer, ticket) = answer::channel(self.0.lookout());
+        self.0.read_through(answer);
+        ticket
+    }
+
     /// The leader of its term, once this replica knows one: at once if
     /// it knows one now, else once it learns of one or leads itself. A
     /// replica that stops first drops the ticket unanswered.
@@ -601,6 +640,7 @@ trait Inbox<O>: Send + Sync {
     fn led(&self, besides: Option<NodeId>, answer: Answer<NodeId>);
     fn changed(&self, seen: Status, answer: Answer<Status>);
     fn read(&self, answer: Reply<O>);
+    fn read_through(&self, answer: Reply<O>);
     fn keep(&self, syncs: Syncs);
     fn protect(&self, protection: Protection);
     fn deliver(&self, from: NodeId, mail: Mail);
@@ -656,6 +696,7 @@ pub struct Start<L, M> {
     link: L,
     machine: M,
     compaction: Compaction,
+    trail: Option<Trail>,
     waiting: Waiting,
     sprout: Option<Sprout>,
 }
@@ -672,6 +713,7 @@ impl<L, M> Start<L, M> {
             link,
             machine,
             compaction: Compaction::never(),
+            trail: None,
             waiting: Waiting::Asleep,
             sprout: None,
         }
@@ -689,6 +731,13 @@ impl<L, M> Start<L, M> {
     #[must_use]
     pub const fn compaction(mut self, compaction: Compaction) -> Self {
         self.compaction = compaction;
+        self
+    }
+
+    /// It keeps what it applies in `trail`.
+    #[must_use]
+    pub fn trailing(mut self, trail: Trail) -> Self {
+        self.trail = Some(trail);
         self
     }
 
@@ -943,6 +992,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             link,
             machine,
             compaction,
+            trail,
             waiting,
             sprout,
         } = start;
@@ -968,6 +1018,11 @@ impl<L: Link, M: Machine> Shared<L, M> {
             journal.write([Record::Hard(core.hard())])?;
             journal.sync()?;
         }
+        if let Some(trail) = &trail {
+            trail.begin(snapshot, |index| {
+                core.entry(index).filter(|_| index <= applied)
+            });
+        }
         let (disk, journal) = disk(journal);
         let driver = Driver {
             core,
@@ -975,6 +1030,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             machine,
             disk,
             applied,
+            entered: None,
             waiting: BTreeMap::new(),
             holding: BTreeMap::new(),
             reads: Reads::default(),
@@ -987,6 +1043,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             imager,
             assembly: Assembly::default(),
             compaction,
+            trail,
         };
         let shared = Arc::new(Self {
             members: Published::new(driver.core.members().clone()),
@@ -1138,6 +1195,14 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
         self.work(|driver| driver.read(answer));
     }
 
+    fn read_through(&self, answer: Reply<M::Output>) {
+        // What was proposed before may wait for the core still.
+        self.work(|driver| {
+            self.hand_over(driver)?;
+            driver.read_through(answer)
+        });
+    }
+
     fn give_lead(&self, to: NodeId, answer: Answer<Result<(), HandError>>) {
         self.work(|driver| driver.give_lead(to, answer));
     }
@@ -1272,6 +1337,8 @@ struct Driver<L, M: Machine> {
     machine: M,
     disk: Disk,
     applied: Index,
+    /// The term of the last entry it applied.
+    entered: Option<Term>,
     /// The proposals not yet decided, by index, with their term.
     waiting: BTreeMap<Index, (Term, Reply<M::Output>)>,
     /// The writes on the fast path to answer as appended once the disk
@@ -1296,6 +1363,8 @@ struct Driver<L, M: Machine> {
     /// The image a leader is sending it.
     assembly: Assembly<M::Stage>,
     compaction: Compaction,
+    /// Where it keeps what it applied, for whoever copies its log.
+    trail: Option<Trail>,
 }
 
 impl<L: Link, M: Machine> Driver<L, M> {
@@ -1340,7 +1409,15 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// Reads the clock, then answers a read, or keeps it for later.
     fn read(&mut self, answer: Reply<M::Output>) -> Result<(), Stopped> {
         self.tick()?;
-        self.reads.ask(&self.core, answer);
+        self.reads.ask(&self.core, (None, answer));
+        Ok(())
+    }
+
+    /// As [`Driver::read`], past every entry the log holds.
+    fn read_through(&mut self, answer: Reply<M::Output>) -> Result<(), Stopped> {
+        self.tick()?;
+        let through = (self.core.term(), self.core.last().index());
+        self.reads.ask(&self.core, (Some(through), answer));
         Ok(())
     }
 
@@ -1558,16 +1635,16 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 | Message::Append(_)
                 | Message::Ack { .. }
                 | Message::Unheard { .. }
-                | Message::Handover { .. }) => self.link.send(to, &Mail::Core(message)),
+                | Message::Handover { .. }) => self.link.send(to, Mail::Core(message)),
             }
         }
         if let Some(commit) = commit {
             self.apply(commit);
             let settled = self.core.settle();
             self.carry(settled)?;
-            self.orphan();
             self.compact_if_due()?;
         }
+        self.orphan();
         self.release();
         Ok(())
     }
@@ -1639,14 +1716,14 @@ impl<L: Link, M: Machine> Driver<L, M> {
         if let Some(held) = &self.held
             && held.ends_at(base.last())
         {
-            self.link.send(to, &Mail::Image(held.offer(term)));
+            self.link.send(to, Mail::Image(held.offer(term)));
             return Ok(());
         }
         if self.applied == base.last().index() {
             // Its machine holds just the snapshot, as when it started.
             let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
             let held = Held::name(base.clone(), image).map_err(Stopped::Machine)?;
-            self.link.send(to, &Mail::Image(held.offer(term)));
+            self.link.send(to, Mail::Image(held.offer(term)));
             self.held = Some(held);
             return Ok(());
         }
@@ -1697,7 +1774,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         match assembled {
             Assembled::Nothing => Ok(()),
             Assembled::Ask(want) => {
-                self.link.send(from, &Mail::Image(want));
+                self.link.send(from, Mail::Image(want));
                 Ok(())
             }
             // The machine went past it while the chunks came: it holds it.
@@ -1725,7 +1802,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
             return Ok(());
         }
         for chunk in held.chunks(term, lacks).map_err(Stopped::Machine)? {
-            self.link.send(to, &Mail::Image(chunk));
+            self.link.send(to, Mail::Image(chunk));
         }
         Ok(())
     }
@@ -1770,7 +1847,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         lose(&mut self.holding, write);
     }
 
-    /// Once it stepped down, left out of the members, it learns of no
+    /// Once it stepped down, left out of the members, it may learn of no
     /// more commits: its proposals' outcomes are unknown.
     fn orphan(&mut self) {
         if self.waiting.is_empty() || !self.core.left_out() {
@@ -1790,8 +1867,14 @@ impl<L: Link, M: Machine> Driver<L, M> {
             let Some(entry) = self.core.entry(index) else {
                 return;
             };
+            if let Some(trail) = &self.trail {
+                trail.note(index, entry);
+            }
             let term = entry.term();
             let (logged, machine) = (&mut self.logged, &mut self.machine);
+            if self.entered.replace(term) != Some(term) {
+                machine.enter(term);
+            }
             let mut count = |command: &[u8]| {
                 let length = u64::try_from(command.len()).unwrap_or(u64::MAX);
                 *logged = logged.saturating_add(length);
@@ -1871,66 +1954,6 @@ impl Fence {
         match self {
             Self::At(fenced, at) if fenced == term => at > checked,
             Self::At(..) | Self::None => false,
-        }
-    }
-}
-
-/// The reads a leader's core was not sure of yet, or that wait for the
-/// writes it answered as appended.
-struct Reads<O> {
-    waiting: Vec<Reply<O>>,
-    /// The last write it answered as appended, and the term it led in
-    /// then: a read in that term waits until it commits.
-    appended: Option<(Term, Index)>,
-}
-
-impl<O> Default for Reads<O> {
-    fn default() -> Self {
-        Self {
-            waiting: Vec::new(),
-            appended: None,
-        }
-    }
-}
-
-impl<O> Reads<O> {
-    /// Answers a read if `core` can say now whether it may go to the
-    /// machine, or keeps it. A driver applies every commit as it carries
-    /// the step that made it, so the machine holds the log up to the
-    /// read's index already.
-    fn ask(&mut self, core: &Core, answer: Reply<O>) {
-        match core.read() {
-            Ok(index) if index >= self.floor(core.term()) => {
-                answer.send(Outcome::Readable(index));
-            }
-            Ok(_) | Err(ReadError::Unsure) => self.waiting.push(answer),
-            Err(ReadError::NotLeader(not)) => {
-                answer.send(Outcome::Refused(not));
-            }
-        }
-    }
-
-    /// How far a read in `term` waits for the log to commit: up to the
-    /// last write answered as appended in that term. One answered in an
-    /// earlier term may be gone from the log, and a leader that lost its
-    /// lead since refuses the read anyway.
-    fn floor(&self, term: Term) -> Index {
-        match self.appended {
-            Some((answered, index)) if answered == term => index,
-            Some(_) | None => Index::ZERO,
-        }
-    }
-
-    /// Notes that the leader in `term` answered a write at `index` as
-    /// appended.
-    const fn appended(&mut self, term: Term, index: Index) {
-        self.appended = Some((term, index));
-    }
-
-    /// Asks again for every read it keeps.
-    fn retry(&mut self, core: &Core) {
-        for answer in std::mem::take(&mut self.waiting) {
-            self.ask(core, answer);
         }
     }
 }

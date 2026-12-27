@@ -1,3 +1,6 @@
+// An app that checks its types needs those of the host too.
+/// <reference path="./host.d.ts" />
+
 /**
  * What a handler or a procedure reads and writes, and what it sends: the
  * imports of the `oleaph:db` world, typed by maps.
@@ -5,67 +8,52 @@
  * A handler's `GET` and `HEAD` and a query only read: a write refuses.
  */
 
-import * as callers from "oleaph:db/caller@0.1.0";
-import * as channels from "oleaph:db/channels@0.1.0";
-import * as clock from "oleaph:db/clock@0.1.0";
-import * as outcalls from "oleaph:db/outcalls@0.1.0";
-import * as own from "oleaph:db/keys@0.1.0";
-import * as granted from "oleaph:db/shared@0.1.0";
+import * as callerHost from "oleaph:db/caller@0.1.0";
+import * as channelsHost from "oleaph:db/channels@0.1.0";
+import * as clockHost from "oleaph:db/clock@0.1.0";
+import * as outcallsHost from "oleaph:db/outcalls@0.1.0";
+import * as keysHost from "oleaph:db/keys@0.1.0";
+import * as sharedHost from "oleaph:db/shared@0.1.0";
 
-import type { Map, Bounds } from "./map.ts";
+import { type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
+import { hosted } from "./build.ts";
+import { asking } from "./refused.ts";
 import type { Said } from "./socket.ts";
 import { handled, type Message, type Request, type Timer } from "./outcalls.ts";
 
-/** Why the host refused a read or a write. */
-export type Refusal = "undeclared" | "read-only" | "not-an-integer" | "overflow" | "misnamed";
+export { forCaller, gql, GraphError, sql } from "./gql.ts";
+export * as graph from "./graph.ts";
+export { bucket } from "./objects.ts";
+export { type Refusal, Refused } from "./refused.ts";
 
-/** A read or a write the host refused. */
-export class Refused extends Error {
-  readonly refusal: Refusal;
+const callers = hosted(callerHost);
+const channels = hosted(channelsHost);
+const clock = hosted(clockHost);
+const outcalls = hosted(outcallsHost);
+const own = hosted(keysHost);
+const granted = hosted(sharedHost);
 
-  constructor(refusal: Refusal) {
-    super(`refused: ${refusal}`);
-    this.name = "Refused";
-    this.refusal = refusal;
-  }
-}
-
-/** The host's refusal `error` carries, thrown as a `Refused`. */
-function refused(error: unknown): never {
-  const payload =
-    typeof error === "object" && error !== null && "payload" in error ? error.payload : error;
-  if (typeof payload === "string") {
-    throw new Refused(payload as Refusal);
-  }
-  throw error;
-}
-
-function asking<T>(ask: () => T): T {
-  try {
-    return ask();
-  } catch (error) {
-    return refused(error);
-  }
-}
+/** The most entries one read answers: the host counts them in 32 bits. */
+const MOST_ENTRIES = 2 ** 32 - 1;
 
 /** Keys outside the app's space, which its namespace grants it. */
 export class Shared<K, V> {
-  readonly map: Map<K, V>;
+  readonly map: TypedMap<K, V>;
 
-  constructor(map: Map<K, V>) {
+  constructor(map: TypedMap<K, V>) {
     this.map = map;
   }
 }
 
 /** `map`, among the keys the namespace grants the app. */
-export function shared<K, V>(map: Map<K, V>): Shared<K, V> {
+export function shared<K, V>(map: TypedMap<K, V>): Shared<K, V> {
   return new Shared(map);
 }
 
 /** A map in the app's space, or one the namespace grants it. */
-export type Placed<K, V> = Map<K, V> | Shared<K, V>;
+export type Placed<K, V> = TypedMap<K, V> | Shared<K, V>;
 
-function place<K, V>(placed: Placed<K, V>): [Map<K, V>, typeof own] {
+function place<K, V>(placed: Placed<K, V>): [TypedMap<K, V>, typeof own] {
   return placed instanceof Shared ? [placed.map, granted] : [placed, own];
 }
 
@@ -89,12 +77,14 @@ export function put<K, V>(map: Placed<K, V>, key: K, value: V): V | undefined {
   return held === undefined ? undefined : typed.value.fromBytes(held);
 }
 
-/** Removes `key` of `map`: the value it held. */
-export function remove<K, V>(map: Placed<K, V>, key: K): V | undefined {
+/** Deletes `key` of `map`: the value it held. */
+function remove<K, V>(map: Placed<K, V>, key: K): V | undefined {
   const [typed, keys] = place(map);
   const held = asking(() => keys.take(typed.key(key)));
   return held === undefined ? undefined : typed.value.fromBytes(held);
 }
+
+export { remove as delete };
 
 /** Adds `by` to the counter `key` of `map`: the sum. */
 export function add<K>(map: Placed<K, bigint>, key: K, by: bigint): bigint {
@@ -103,14 +93,24 @@ export function add<K>(map: Placed<K, bigint>, key: K, by: bigint): bigint {
   return asking(() => keys.add(typed.key(key), BigInt.asUintN(64, by)));
 }
 
-/** The entries of `map` within `bounds`, in key order, at most `limit`. */
-export function range<K, V>(map: Placed<K, V>, bounds: Bounds<K>, limit: number): Array<[K, V]> {
+/**
+ * The entries of `map` that `options` ask for, in key order:
+ *
+ * ```ts
+ * db.range(scores, { prefix: ["alice"], reverse: true, limit: 10 }); // the last ten
+ * ```
+ */
+export function range<K, V>(map: Placed<K, V>, options: RangeOptions<K> = {}): Array<[K, V]> {
   const [typed, keys] = place(map);
-  const range = typed.range(bounds);
-  if (range === undefined) {
+  const limit = Math.min(readLimit(options) ?? MOST_ENTRIES, MOST_ENTRIES);
+  const span = typed.span(options);
+  if (span === undefined) {
     return [];
   }
-  const entries = asking(() => keys.entries(range.start, range.end, limit));
+  const { start, end } = span;
+  const entries = asking(() =>
+    options.reverse ? keys.entriesBack(start, end, limit) : keys.entries(start, end, limit),
+  );
   return entries.map(([key, value]) => [typed.readKey(key), typed.value.fromBytes(value)]);
 }
 

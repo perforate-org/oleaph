@@ -14,6 +14,10 @@ use oleaph_codec::{DecodeError, Reader};
 
 use crate::id::{GlobalVertexId, Vgp};
 
+/// The most edges a vertex may have for one command to remove it: what a
+/// replica does in a few tens of milliseconds, while nothing else applies.
+pub const MOST_EDGES: u32 = 1 << 14;
+
 /// The removal of a vertex, its labels, its properties and every edge at
 /// it.
 ///

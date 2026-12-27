@@ -1,0 +1,156 @@
+# oleaph
+
+Oleaph DB's client for Python. It talks to the nodes themselves, over the same
+Rust client the `oleaph` commands use, so a read takes one round trip to the
+leader that holds the key, and what a Byzantine fault tolerant shard answers
+is checked against its committee before it is handed over.
+
+Programs to run and change are in [`examples`](https://github.com/perforate-org/oleaph/tree/main/examples).
+
+```python
+import asyncio
+
+import oleaph
+from oleaph import Batch, Map, t
+
+users = Map("users", t.text, t.json)
+scores = Map("scores", t.tuple(t.text, t.u32), t.i64)
+
+
+async def main() -> None:
+    peers = ["1=10.0.0.1:7000,<key>"]
+    async with oleaph.connect(key_dir="client", peers=peers) as cluster:
+        db = await cluster.namespace("default")
+
+        await db.put(users, "alice", {"name": "Alice", "visits": 0})
+        await db.get(users, "alice")  # {"name": "Alice", "visits": 0}, or None
+        await db.insert(users, "alice", {})  # raises AlreadyExistsError
+        await db.delete(users, "bob")
+
+        # Entries in key order.
+        await db.range(scores, prefix=("alice",))
+        await db.range(scores, ge=("alice", 1), lt=("alice", 10))
+        await db.range(scores, prefix=("alice",), reverse=True, limit=1)  # the last
+
+        # The shard adds, and only if what is left is enough.
+        await db.add(scores, ("alice", 1), 120)  # 120
+        await db.add(scores, ("alice", 1), -20, min=0)  # 100
+
+        # Read, decided here, and written unless another write came between:
+        # then again.
+        await db.update(scores, ("alice", 1), lambda held: (held or 0) * 2)
+
+        # Several writes, all or none.
+        batch = Batch().delete(scores, ("alice", 1)).put(scores, ("alice", 2), 100)
+        await db.write(batch)
+
+
+asyncio.run(main())
+```
+
+A namespace has a graph as well: nodes with labels and properties, and edges
+between them, each with a label and properties of its own.
+
+```python
+from oleaph import Step
+
+graph = db.graph
+alice = await graph.add_node(["Person"], {"name": "Alice", "age": 31})
+bob = await graph.add_node(["Person"], near=[alice])
+await graph.set_properties(bob, {"name": "Bob", "nick": None})  # None takes one away
+await graph.add_edge(alice, bob, "FOLLOWS", {"since": 2020})
+
+await graph.get_node(alice)  # Node(id=alice, labels=["Person"], properties={...})
+await graph.neighbors(alice, "FOLLOWS")  # [bob]
+await graph.edges(bob, direction="in")  # [Edge(label="FOLLOWS", from_=alice, ...)]
+
+# Two hops from Alice.
+await graph.traverse([alice], [Step("FOLLOWS"), Step("FOLLOWS")])
+
+# Reads that agree with each other.
+now = graph.snapshot()
+await now.get_node(alice), await now.degree(alice)
+```
+
+A node's id is a plain integer, and `t.node_id` makes it the key of a `Map`:
+what a program keeps about its nodes.
+
+Queries in GQL ask the same graph, by the same names:
+
+```python
+from dataclasses import dataclass
+
+from oleaph import Node
+
+
+@dataclass
+class Followed:
+    b: Node
+    n: int
+
+
+query = (
+    "MATCH (a:Person)-[:FOLLOWS]->(b) WHERE element_id(a) = $a RETURN b, count(b) AS n"
+)
+result = await db.gql(query, a=alice)
+result.rows  # [{"b": {"id": bob, ...}, "n": 1}]
+result.into(Followed)  # [Followed(b=Node(id=bob, ...), n=1)]
+```
+
+`result.rows` holds the values as they came. `result.into` makes each row a
+dataclass, and checks every value against the type of its field. Dates and
+times come to the nanosecond, as `oleaph.temporal` has them, and `into` gives
+`datetime`'s where a field asks for one. A JSON document is what `json.loads`
+makes of it, and is given to a query as `Json(value)`.
+
+Queries change the graph too, each making all of its changes or none:
+
+```python
+await db.gql("INSERT (:Person {name: $name})", name="Carol")
+await db.gql("MATCH (a:Person) WHERE a.name = $name SET a.age = 30", name="Carol")
+```
+
+The same graph answers SQL, in which each label is a table. The parameters are
+`$1`, `$2` and so on:
+
+```python
+await db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", "Dan", 41)
+older = await db.sql("SELECT name FROM person WHERE age > $1", 30)
+```
+
+- `t` holds the types of keys and values: `text`, `bytes`, `bool`, the integers
+  `u8` to `u128` and `i8` to `i128`, `json` for values, and `tuple`, `node_id`
+  and `raw` for keys.
+- `key_dir` keeps the client's secret key, made when there is none.
+  `oleaph.client_key(key_dir)` is the public key a node lets it in by
+  (`oleaph run --client <key>`).
+- `charters` names the charter files of Byzantine fault tolerant namespaces.
+- A call that fails raises an `OleaphError`, of the class in `oleaph.errors`
+  that says what kind of failure it was: `except
+  errors.AlreadyExistsError`.
+- `range` reads a whole range at once; `scan` reads it a page at a time.
+- A batch with an `insert` or an `add` must keep to one shard. Keys of a map
+  `in_plot` always share one.
+- It runs on Linux, macOS and Windows.
+- A cluster is used on the event loop it was joined on: asyncio's own or
+  uvloop. A process that forks joins after it did.
+
+`oleaph-data` lays keys and values out alike in every language: Rust,
+TypeScript and Python programs read each other's.
+
+## Working on it
+
+Keys and values become bytes in Python, and a call hands the native half one
+`bytes` and awaits one. `oleaph/_frame.py` and `driver/src/frame.rs`, in the
+crate every language's client shares, are the two sides of those bytes.
+
+```sh
+cargo build -p oleaph-node
+uv sync
+uv run maturin develop   # or with `--release`, for speed
+uv run ruff format --check && uv run ruff check && uv run pyright
+uv run pytest
+```
+
+The tests start a node of their own from `target/debug/oleaph`, or from
+`OLEAPH_BIN`.

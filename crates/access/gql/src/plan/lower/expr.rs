@@ -1,0 +1,764 @@
+//! From the expressions of a query to those a row is asked.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
+use std::sync::Arc;
+
+use lara_graph::{EdgeLabel, NodeLabel};
+use leaph_gql::Value;
+use leaph_gql::ast::{
+    self, AggregateFunc, ExprKind, Keyword, ListQuantifier, OrderByClause, StringFoldKind,
+    TrimSpec, ValueType, WhenClause,
+};
+use leaph_gql::json::JsonFunction;
+use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
+use leaph_gql::types::LabelExpr;
+use leaph_gql_eval::cast::eval_cast_expr;
+use leaph_gql_eval::postgres::SessionZone;
+use leaph_gql_planner::plan::AggregateSpec;
+use oleaph_data::PropertyId;
+
+use super::Refused;
+use super::names::Scope;
+use crate::catalog::name::Name;
+use crate::catalog::table::condition::Clause;
+use crate::catalog::table::preset::{Giving, Mint};
+use crate::catalog::table::{Rows, Table};
+use crate::catalog::{Catalog, Named};
+use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
+use crate::plan::given::{NOW, USER, ZONE};
+use crate::plan::{Repeats, Slot};
+
+/// The parts of an aggregate, whether the planner found it or it stands
+/// in an expression.
+pub(super) struct Aggregate<'q> {
+    function: AggregateFunc,
+    value: Option<&'q ast::Expr>,
+    fraction: Option<&'q ast::Expr>,
+    repeats: Repeats,
+    filter: Option<&'q ast::Expr>,
+    order: Option<&'q OrderByClause>,
+}
+
+impl<'q> From<&'q AggregateSpec> for Aggregate<'q> {
+    fn from(spec: &'q AggregateSpec) -> Self {
+        Self {
+            function: spec.func,
+            value: spec.expr.as_ref(),
+            fraction: spec.expr2.as_ref(),
+            repeats: spec.distinct.into(),
+            filter: spec.filter.as_ref(),
+            order: spec.order_by.as_ref(),
+        }
+    }
+}
+
+/// What the names in one query stand for: what that takes to know, and
+/// what it learns.
+pub(super) struct Terms<'q> {
+    catalog: &'q Catalog,
+    parameters: &'q BTreeMap<String, Value>,
+    /// The zone that the clocks are set to; `None` when that is UTC.
+    zone: Option<Arc<SessionZone>>,
+    known: BTreeSet<Name>,
+    unknown: Vec<String>,
+    /// What is to be written and has no number yet.
+    unlearned: BTreeSet<Named>,
+}
+
+impl<'q> Terms<'q> {
+    /// Terms of a query with `parameters`, its names read in `catalog`.
+    pub(super) fn new(
+        catalog: &'q Catalog,
+        parameters: &'q BTreeMap<String, Value>,
+    ) -> Result<Self, Refused> {
+        let zone = parameters.get(ZONE).map(|name| {
+            let name = if let Value::Text(name) = name {
+                name.as_str()
+            } else {
+                ""
+            };
+            let zone = SessionZone::named(name);
+            zone.ok_or_else(|| Refused::unsupported("a time zone of this name"))
+        });
+        let zone = zone.transpose()?.filter(|zone| !zone.is_utc());
+        Ok(Self {
+            catalog,
+            parameters,
+            zone: zone.map(Arc::new),
+            known: BTreeSet::new(),
+            unknown: Vec::new(),
+            unlearned: BTreeSet::new(),
+        })
+    }
+
+    /// `expr`, a function of values or a `CAST`, by the clocks of whoever asks.
+    fn local(&self, expr: Expr) -> Expr {
+        match &self.zone {
+            Some(zone) => Expr::Local(Arc::clone(zone), Box::new(expr)),
+            None => expr,
+        }
+    }
+
+    /// The names that the catalog has a number for, and those that it has
+    /// none for.
+    pub(super) fn into_names(self) -> (BTreeSet<Name>, Vec<String>) {
+        (self.known, self.unknown)
+    }
+
+    /// Notes that `name` was looked up, and what for if the catalog has a
+    /// number for it.
+    fn note<T>(&mut self, name: &str, number: impl Fn(&Name) -> Option<T>) -> Option<T> {
+        let known = Name::new(name).ok();
+        let found = known.as_ref().and_then(number);
+        if found.is_some() {
+            self.known.extend(known);
+        } else {
+            self.unknown.push(name.to_owned());
+        }
+        found
+    }
+
+    /// Nothing, if everything to be written has a number.
+    pub(super) fn learned(&mut self) -> Result<(), Refused> {
+        let unlearned = std::mem::take(&mut self.unlearned);
+        if unlearned.is_empty() {
+            Ok(())
+        } else {
+            Err(Refused::Unlearned(unlearned.into_iter().collect()))
+        }
+    }
+
+    /// The number of `name`, which is to be written, or any at all if it
+    /// has none yet: the query is refused then, once all such are known.
+    fn numbered(
+        &mut self,
+        name: &str,
+        number: impl Fn(&Catalog, &Name) -> Option<u16>,
+        named: impl Fn(Name) -> Named,
+    ) -> Result<u16, Refused> {
+        let known = Name::new(name).map_err(|_| Refused::unsupported("a name of this length"))?;
+        let found = number(self.catalog, &known);
+        let _new = match found {
+            Some(_) => self.known.insert(known),
+            None => self.unlearned.insert(named(known)),
+        };
+        Ok(found.unwrap_or_default())
+    }
+
+    /// The label `name` for a node.
+    pub(super) fn new_node_label(&mut self, name: &str) -> Result<NodeLabel, Refused> {
+        let number = |catalog: &Catalog, known: &Name| catalog.node_label(known).map(NodeLabel::id);
+        let number = self.numbered(name, number, Named::NodeLabel)?;
+        Ok(NodeLabel::new(number))
+    }
+
+    /// The label `name` for an edge.
+    pub(super) fn new_edge_label(&mut self, name: &str) -> Result<EdgeLabel, Refused> {
+        let number = |catalog: &Catalog, known: &Name| catalog.edge_label(known).map(EdgeLabel::id);
+        let number = self.numbered(name, number, Named::EdgeLabel)?;
+        Ok(EdgeLabel::new(number))
+    }
+
+    /// The property `name`, to be written.
+    pub(super) fn new_property(&mut self, name: &str) -> Result<PropertyId, Refused> {
+        let number = |catalog: &Catalog, known: &Name| catalog.property(known).map(PropertyId::get);
+        let number = self.numbered(name, number, Named::Property)?;
+        Ok(PropertyId::new(number))
+    }
+
+    /// What the parameter `name` was given.
+    fn given(&self, name: &str) -> Result<&'q Value, Refused> {
+        let given = self.parameters.get(name);
+        given.ok_or_else(|| Refused::Parameter(name.to_owned()))
+    }
+
+    /// What time it is, as a `target`.
+    fn now(&self, target: &ValueType) -> Result<Expr, Refused> {
+        let now = self.given(NOW)?;
+        let now = self.zone.as_ref().map_or_else(
+            || eval_cast_expr(now.clone(), target),
+            |zone| zone.cast(now.clone(), target),
+        );
+        now.map(Expr::Constant)
+            .map_err(|_| Refused::unsupported("a time that is none"))
+    }
+
+    /// The columns of the table of `rows` that have a default, with it.
+    pub(super) fn presets(&self, rows: Rows) -> Result<Vec<(PropertyId, Filler)>, Refused> {
+        let table = self.catalog.table(rows);
+        let columns = table.into_iter().flat_map(Table::columns);
+        let mut presets = Vec::new();
+        for column in columns {
+            let filler = match (column.mint(rows), column.preset()) {
+                (Some(mint), _) => Filler::Mint(mint, column.giving()),
+                (None, Some(value)) => Filler::Value(preset(value, self.catalog, self.parameters)?),
+                (None, None) => continue,
+            };
+            presets.push((column.property(), filler));
+        }
+        Ok(presets)
+    }
+
+    /// The refusal of a value for `property`, which numbers rows itself.
+    pub(super) fn numbered_already(&self, property: PropertyId) -> Refused {
+        let name = self.catalog.property_name(property);
+        Refused::Given(name.map(ToString::to_string).unwrap_or_default())
+    }
+
+    /// The label `name` of nodes, if the catalog has a number for it.
+    pub(super) fn known_node_label(&mut self, name: &str) -> Option<NodeLabel> {
+        let catalog = self.catalog;
+        self.note(name, |known| catalog.node_label(known))
+    }
+
+    /// The property `name`, if the catalog has a number for it.
+    pub(super) fn known_property(&mut self, name: &str) -> Option<PropertyId> {
+        let catalog = self.catalog;
+        self.note(name, |known| catalog.property(known))
+    }
+
+    /// What wants the label `name`.
+    pub(super) fn label(&mut self, name: &str) -> Labels {
+        let catalog = self.catalog;
+        let labels = self.note(name, |known| {
+            let labels = (catalog.node_label(known), catalog.edge_label(known));
+            (labels != (None, None)).then_some(labels)
+        });
+        let (node, edge) = labels.unwrap_or_default();
+        Labels::Is(node, edge)
+    }
+
+    /// What wants the labels `labels`.
+    pub(super) fn labels(&mut self, labels: &LabelExpr) -> Labels {
+        match labels {
+            LabelExpr::Name(name) => self.label(name),
+            LabelExpr::Wildcard => Labels::Any,
+            LabelExpr::And(one, other) => {
+                Labels::Both(Box::new([self.labels(one), self.labels(other)]))
+            }
+            LabelExpr::Or(one, other) => {
+                Labels::One(Box::new([self.labels(one), self.labels(other)]))
+            }
+            LabelExpr::Not(not) => Labels::Not(Box::new(self.labels(not))),
+        }
+    }
+
+    /// Each of `exprs`, of a row of `scope`.
+    pub(super) fn exprs(
+        &mut self,
+        exprs: &[ast::Expr],
+        scope: &mut Scope,
+    ) -> Result<Vec<Expr>, Refused> {
+        exprs.iter().map(|expr| self.expr(expr, scope)).collect()
+    }
+
+    /// What is made of the rows of a group by `aggregate`.
+    pub(super) fn fold(
+        &mut self,
+        aggregate: &Aggregate<'_>,
+        scope: &mut Scope,
+    ) -> Result<Fold, Refused> {
+        let order = aggregate.order.map(|clause| self.order(clause, scope));
+        let mut operand =
+            |expr: Option<&ast::Expr>| expr.map(|expr| self.expr(expr, scope)).transpose();
+        let value = operand(aggregate.value)?;
+        let fraction = operand(aggregate.fraction)?;
+        let filter = operand(aggregate.filter)?;
+        Ok(Fold {
+            function: aggregate.function,
+            value,
+            fraction,
+            repeats: aggregate.repeats,
+            filter,
+            order: order.transpose()?.unwrap_or_default(),
+        })
+    }
+
+    /// The keys of `clause`.
+    pub(super) fn order(
+        &mut self,
+        clause: &OrderByClause,
+        scope: &mut Scope,
+    ) -> Result<Vec<(Expr, Order)>, Refused> {
+        let keys = clause.items.iter();
+        keys.map(|item| Ok((self.expr(&item.expr, scope)?, Order::from(item))))
+            .collect()
+    }
+
+    /// `expr` of a row of `scope`.
+    ///
+    /// Expressions nest as deep as a statement may, so this keeps next to
+    /// nothing of its own on the stack: each kind that has more to it is
+    /// a function by itself.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the kinds of expression not named are refused"
+    )]
+    pub(super) fn expr(&mut self, expr: &ast::Expr, scope: &mut Scope) -> Result<Expr, Refused> {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.expr(inner, scope),
+            ExprKind::PropertyAccess { expr: of, property } => self.property(of, property, scope),
+            ExprKind::PropertyExists { expr: of, property } => {
+                self.property(of, property, scope).map(is_there)
+            }
+            ExprKind::IsNotNull(of) => self.expr(of, scope).map(is_there),
+            ExprKind::And(left, right) => self.pair(left, right, scope).map(Expr::And),
+            ExprKind::Or(left, right) => self.pair(left, right, scope).map(Expr::Or),
+            ExprKind::Cast { expr: of, target } => {
+                let of = Box::new(self.expr(of, scope)?);
+                Ok(self.local(Expr::Cast(of, target.clone())))
+            }
+            ExprKind::Coalesce(of) => self.exprs(of, scope).map(Expr::Coalesce),
+            ExprKind::CaseSimple {
+                operand,
+                when_clauses,
+                else_clause,
+            } => self.simple_case(operand, (when_clauses, else_clause.as_deref()), scope),
+            ExprKind::CaseSearched {
+                when_clauses,
+                else_clause,
+            } => self.case((when_clauses, else_clause.as_deref()), |is| is, scope),
+            ExprKind::RecordLiteral(fields) | ExprKind::RecordConstructor(fields) => {
+                self.record(fields, scope)
+            }
+            ExprKind::ListPredicate {
+                quantifier,
+                variable,
+                list,
+                predicate,
+            } => self.each(*quantifier, (variable, list), predicate, scope),
+            ExprKind::LetIn { bindings, expr: of } => self.let_in(bindings, of, scope),
+            ExprKind::Aggregate { .. } => self.aggregate(expr, scope),
+            ExprKind::IsLabeled { .. }
+            | ExprKind::IsTruth { .. }
+            | ExprKind::IsSourceOf { .. }
+            | ExprKind::IsDestOf { .. }
+            | ExprKind::InList { .. }
+            | ExprKind::StringPredicate { .. }
+            | ExprKind::IsDirected { .. } => self.test(&expr.kind, scope),
+            kind => match called(kind) {
+                Some((function, arguments)) => self.apply(function, arguments, scope),
+                None => self.leaf(kind, scope),
+            },
+        }
+    }
+
+    /// `kind`, which has no expression within.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the kinds of expression not named are refused"
+    )]
+    fn leaf(&self, kind: &ExprKind, scope: &Scope) -> Result<Expr, Refused> {
+        match kind {
+            ExprKind::Literal(value) => Ok(Expr::Constant(value.clone())),
+            ExprKind::Parameter(name) => {
+                let given = self.given(name.trim_start_matches('$'))?;
+                Ok(Expr::Constant(given.clone()))
+            }
+            ExprKind::Variable(name) => {
+                let slot = scope.slot(name).map(Expr::Bound);
+                slot.ok_or_else(|| Refused::Unbound(name.clone()))
+            }
+            ExprKind::SessionUser => self.given(USER).cloned().map(Expr::Constant),
+            ExprKind::CurrentTimestamp => self.given(NOW).cloned().map(Expr::Constant),
+            ExprKind::CurrentLocalTimestamp => self.now(&ValueType::Timestamp),
+            ExprKind::CurrentDate => self.now(&ValueType::Date),
+            ExprKind::CurrentTime => self.now(&ValueType::ZonedTime {
+                keyword: Keyword::new("ZONED TIME"),
+            }),
+            ExprKind::CurrentLocalTime => self.now(&ValueType::LocalTime {
+                keyword: Keyword::new("LOCAL TIME"),
+            }),
+            other => Err(refused(other)),
+        }
+    }
+
+    /// `left` and `right`.
+    fn pair(
+        &mut self,
+        left: &ast::Expr,
+        right: &ast::Expr,
+        scope: &mut Scope,
+    ) -> Result<Box<[Expr; 2]>, Refused> {
+        Ok(Box::new([
+            self.expr(left, scope)?,
+            self.expr(right, scope)?,
+        ]))
+    }
+
+    /// The record of `fields`.
+    fn record(
+        &mut self,
+        fields: &[(String, ast::Expr)],
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let mut record = Vec::with_capacity(fields.len());
+        for (name, value) in fields {
+            record.push((name.clone(), self.expr(value, scope)?));
+        }
+        Ok(Expr::Record(record))
+    }
+
+    /// Of how many entries of `list` it is to be true that `holds`, where
+    /// `variable` is the entry.
+    fn each(
+        &mut self,
+        quantifier: ListQuantifier,
+        (variable, list): (&str, &ast::Expr),
+        holds: &ast::Expr,
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let list = self.expr(list, scope)?;
+        let mut within = scope.within();
+        let slot = within.bind(variable);
+        let holds = self.expr(holds, &mut within)?;
+        Ok(Expr::Each(quantifier, slot, Box::new([list, holds])))
+    }
+
+    /// A `CASE` whose conditions are values that `operand` may be.
+    fn simple_case(
+        &mut self,
+        operand: &ast::Expr,
+        clauses: (&[WhenClause], Option<&ast::Expr>),
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let operand = self.expr(operand, scope)?;
+        let is = |value| Expr::Apply(Function::Matches, vec![operand.clone(), value]);
+        self.case(clauses, is, scope)
+    }
+
+    /// `function` of `arguments`.
+    fn apply(
+        &mut self,
+        function: Function,
+        arguments: Vec<&ast::Expr>,
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        // By hand, since a chain of iterators takes most of the stack that an
+        // expression in an expression does.
+        let mut values = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            values.push(self.expr(argument, scope)?);
+        }
+        let made = Expr::Apply(function, values);
+        let is_by_clocks = matches!(
+            function,
+            Function::Json(_) | Function::Postgres(_) | Function::Binary(_)
+        );
+        Ok(if is_by_clocks { self.local(made) } else { made })
+    }
+
+    /// The `property` of `of`.
+    fn property(
+        &mut self,
+        of: &ast::Expr,
+        property: &str,
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let of = self.expr(of, scope)?;
+        let number = self.known_property(property);
+        let property = Property {
+            name: property.into(),
+            number,
+        };
+        Ok(Expr::Property(Box::new(of), property))
+    }
+
+    /// A `CASE` whose conditions `is` makes of what its clauses say.
+    fn case(
+        &mut self,
+        (clauses, otherwise): (&[WhenClause], Option<&ast::Expr>),
+        is: impl Fn(Expr) -> Expr,
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let mut cases = Vec::with_capacity(clauses.len());
+        for clause in clauses {
+            let condition = is(self.expr(&clause.condition, scope)?);
+            cases.push((condition, self.expr(&clause.result, scope)?));
+        }
+        let otherwise = match otherwise {
+            Some(expr) => self.expr(expr, scope)?,
+            None => Expr::Constant(Value::Null),
+        };
+        Ok(Expr::Case(cases, Box::new(otherwise)))
+    }
+
+    /// `of`, where the variables of `bindings` are what they say.
+    fn let_in(
+        &mut self,
+        bindings: &[ast::LetBinding],
+        of: &ast::Expr,
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let Some((binding, rest)) = bindings.split_first() else {
+            return self.expr(of, scope);
+        };
+        let value = self.expr(&binding.value, scope)?;
+        let mut within = scope.within();
+        let slot = within.bind(&binding.variable);
+        let body = self.let_in(rest, of, &mut within)?;
+        Ok(Expr::Let(slot, Box::new([value, body])))
+    }
+
+    /// What `kind` is when it is a test that can be asked the other way
+    /// round, `IS NOT` for `IS`.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the other expressions are no such tests"
+    )]
+    fn test(&mut self, kind: &ExprKind, scope: &mut Scope) -> Result<Expr, Refused> {
+        use Function as F;
+        let (is, negated) = match kind {
+            ExprKind::IsLabeled {
+                expr: of,
+                label,
+                negated,
+            } => {
+                let of = self.expr(of, scope)?;
+                let labels = self.labels(label);
+                (Expr::Labeled(Box::new(of), labels), negated)
+            }
+            ExprKind::IsTruth {
+                expr: of,
+                value,
+                negated,
+            } => {
+                let is = self.apply(F::IsTruth(*value), vec![of], scope)?;
+                (is, negated)
+            }
+            ExprKind::IsSourceOf {
+                node,
+                edge,
+                negated,
+            } => {
+                let is = self.apply(F::IsSource, vec![node, edge], scope)?;
+                (is, negated)
+            }
+            ExprKind::IsDestOf {
+                node,
+                edge,
+                negated,
+            } => {
+                let is = self.apply(F::IsDestination, vec![node, edge], scope)?;
+                (is, negated)
+            }
+            ExprKind::InList {
+                expr: of,
+                list,
+                negated,
+            } => {
+                let all = iter::once(&**of).chain(list).collect();
+                (self.apply(F::In, all, scope)?, negated)
+            }
+            ExprKind::StringPredicate {
+                expr: of,
+                kind,
+                pattern,
+                negated,
+                escape,
+            } => {
+                let all = [&**of, pattern].into_iter().chain(escape.as_deref());
+                let is = self.apply(F::IsLike(*kind), all.collect(), scope)?;
+                (is, negated)
+            }
+            ExprKind::IsDirected { expr: of, negated } => {
+                let is = self.apply(F::IsDirected, vec![of], scope)?;
+                (is, negated)
+            }
+            other => return Err(refused(other)),
+        };
+        Ok(if *negated { not(is) } else { is })
+    }
+
+    /// What the aggregate `expr` made of the group that the row stands for.
+    fn aggregate(&mut self, expr: &ast::Expr, scope: &mut Scope) -> Result<Expr, Refused> {
+        let fold = self.folded(expr, scope)?;
+        scope
+            .folded(fold)
+            .map(Expr::Bound)
+            .ok_or_else(|| Refused::unsupported("an aggregate outside a result"))
+    }
+
+    /// What is made of rows of `scope` by the aggregate `expr`.
+    pub(super) fn folded(&mut self, expr: &ast::Expr, scope: &Scope) -> Result<Fold, Refused> {
+        let ExprKind::Aggregate {
+            func,
+            expr: value,
+            expr2,
+            distinct,
+            order_by,
+            filter,
+        } = &expr.kind
+        else {
+            return Err(refused(&expr.kind));
+        };
+        let aggregate = Aggregate {
+            function: *func,
+            value: value.as_deref(),
+            fraction: expr2.as_deref(),
+            repeats: (*distinct).into(),
+            filter: filter.as_deref(),
+            order: order_by.as_ref(),
+        };
+        // An aggregate of an aggregate stands for no group.
+        self.fold(&aggregate, &mut scope.within())
+    }
+}
+
+/// What a row is to have in a column that it says nothing of.
+#[derive(Debug)]
+pub(super) enum Filler {
+    /// What this is.
+    Value(Expr),
+    /// What is made for the row, whether or not it may say another.
+    Mint(Mint, Giving),
+}
+
+/// What `preset`, the default of a column, is for any row, by the names in
+/// `catalog`. It may ask what of `parameters` is not the query's.
+pub(crate) fn preset(
+    preset: &ast::Expr,
+    catalog: &Catalog,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Expr, Refused> {
+    let mut terms = Terms::new(catalog, parameters)?;
+    terms.expr(preset, &mut Scope::default())
+}
+
+/// What `clause` says of a row that has the value of each of its columns in
+/// the place beside the property of that. It may ask for nothing that is another
+/// each time.
+pub(crate) fn clause(clause: &Clause) -> Result<(Expr, Vec<(PropertyId, Slot)>), Refused> {
+    let (catalog, nothing) = (Catalog::default(), BTreeMap::new());
+    let mut scope = Scope::default();
+    let (says, reads) = clause.over(|column| scope.bind(column));
+    let says = Terms::new(&catalog, &nothing)?.expr(says, &mut scope)?;
+    Ok((says, reads))
+}
+
+/// Not `expr`.
+fn not(expr: Expr) -> Expr {
+    Expr::Apply(Function::Not, vec![expr])
+}
+
+/// Whether `expr` is not NULL.
+fn is_there(expr: Expr) -> Expr {
+    not(Expr::Apply(Function::IsNull, vec![expr]))
+}
+
+/// The operands of a `TRIM` of `of`.
+fn trimmed<'q>(of: &'q ast::Expr, characters: Option<&'q ast::Expr>) -> Vec<&'q ast::Expr> {
+    iter::once(of).chain(characters).collect()
+}
+
+/// The refusal of an expression of `kind`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "what has no words of its own is refused all the same"
+)]
+fn refused(kind: &ExprKind) -> Refused {
+    if let ExprKind::FunctionCall { name, .. } = kind {
+        return Refused::unsupported(format!("the function {}", name.parts.join(".")));
+    }
+    Refused::unsupported(match kind {
+        ExprKind::ExistsSubquery(_) | ExprKind::ExistsPattern(_) | ExprKind::ValueSubquery(_) => {
+            "a query within an expression"
+        }
+        _ => "this expression",
+    })
+}
+
+/// The function that is called by `name` in a plain call.
+fn function(name: &str) -> Option<Function> {
+    let json = JsonFunction::named(name).map(Function::Json);
+    json.or_else(|| PostgresFunction::named(name).map(Function::Postgres))
+        .or_else(|| CatalogFunction::named(name).map(Function::System))
+}
+
+/// The function that `kind` calls, and what of.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the other expressions are more than a function of values"
+)]
+fn called(kind: &ExprKind) -> Option<(Function, Vec<&ast::Expr>)> {
+    use Function as F;
+    Some(match kind {
+        ExprKind::IsNull(of) => (F::IsNull, vec![of]),
+        ExprKind::BinaryOp { left, op, right } => (F::Binary(*op), vec![left, right]),
+        ExprKind::UnaryOp { op, expr: of } => (F::Unary(*op), vec![of]),
+        ExprKind::Not(of) => (F::Not, vec![of]),
+        ExprKind::Xor(left, right) => (F::Xor, vec![left, right]),
+        ExprKind::Compare { left, op, right } => (F::Compare(*op), vec![left, right]),
+        ExprKind::AllDifferent(of) => (F::AllDifferent, of.iter().collect()),
+        ExprKind::Same(of) => (F::Same, of.iter().collect()),
+        ExprKind::Concat(left, right) => (F::Concat, vec![left, right]),
+        ExprKind::FunctionCall {
+            name,
+            args,
+            distinct: false,
+        } => {
+            let [name] = name.parts.as_slice() else {
+                return None;
+            };
+            (function(name)?, args.iter().collect())
+        }
+        ExprKind::NullIf(value, null) => (F::NullIf, vec![value, null]),
+        ExprKind::ListLiteral(of) | ExprKind::ListConstructor { items: of, .. } => {
+            (F::List, of.iter().collect())
+        }
+        ExprKind::PathLength(of) => (F::PathLength, vec![of]),
+        ExprKind::Elements(of) => (F::Elements, vec![of]),
+        ExprKind::ElementId(of) => (F::ElementId, vec![of]),
+        ExprKind::Upper(of) => (F::Upper, vec![of]),
+        ExprKind::Lower(of) => (F::Lower, vec![of]),
+        ExprKind::Left(of, length) => (F::Left, vec![of, length]),
+        ExprKind::Right(of, length) => (F::Right, vec![of, length]),
+        ExprKind::Trim {
+            spec,
+            trim_char,
+            expr: of,
+        } => {
+            let spec = spec.unwrap_or(TrimSpec::Both);
+            (F::Trim(spec), trimmed(of, trim_char.as_deref()))
+        }
+        ExprKind::FoldString {
+            kind,
+            expr: of,
+            chars,
+        } => {
+            let spec = match kind {
+                StringFoldKind::BTrim => TrimSpec::Both,
+                StringFoldKind::LTrim => TrimSpec::Leading,
+                StringFoldKind::RTrim => TrimSpec::Trailing,
+            };
+            (F::Trim(spec), trimmed(of, chars.as_deref()))
+        }
+        ExprKind::CharLength { expr: of, .. } => (F::CharLength, vec![of]),
+        ExprKind::ByteLength { expr: of, .. } => (F::ByteLength, vec![of]),
+        ExprKind::Cardinality { expr: of, .. } => (F::Cardinality, vec![of]),
+        ExprKind::Abs(of) => (F::Abs, vec![of]),
+        ExprKind::Mod(left, right) => (F::Mod, vec![left, right]),
+        ExprKind::Floor(of) => (F::Floor, vec![of]),
+        ExprKind::Ceil(of) => (F::Ceil, vec![of]),
+        ExprKind::Sqrt(of) => (F::Sqrt, vec![of]),
+        ExprKind::Exp(of) => (F::Exp, vec![of]),
+        ExprKind::Ln(of) => (F::Ln, vec![of]),
+        ExprKind::Log(base, of) => (F::Log, vec![base, of]),
+        ExprKind::Log10(of) => (F::Log10, vec![of]),
+        ExprKind::Power(base, exponent) => (F::Power, vec![base, exponent]),
+        ExprKind::Sin(of) => (F::Sin, vec![of]),
+        ExprKind::Cos(of) => (F::Cos, vec![of]),
+        ExprKind::Tan(of) => (F::Tan, vec![of]),
+        ExprKind::Asin(of) => (F::Asin, vec![of]),
+        ExprKind::Acos(of) => (F::Acos, vec![of]),
+        ExprKind::Atan(of) => (F::Atan, vec![of]),
+        ExprKind::Sinh(of) => (F::Sinh, vec![of]),
+        ExprKind::Cosh(of) => (F::Cosh, vec![of]),
+        ExprKind::Tanh(of) => (F::Tanh, vec![of]),
+        ExprKind::Cot(of) => (F::Cot, vec![of]),
+        ExprKind::Degrees(of) => (F::Degrees, vec![of]),
+        ExprKind::Radians(of) => (F::Radians, vec![of]),
+        _ => return None,
+    })
+}

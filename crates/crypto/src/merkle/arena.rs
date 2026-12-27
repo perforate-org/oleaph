@@ -12,18 +12,18 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 /// Where a node is in its arena, counted from 1. An arena holds fewer than
 /// 2^32 nodes: their bytes alone would be hundreds of GB.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct At(NonZeroU32);
 
 impl At {
     /// The place `index` places after the first.
-    fn new(index: usize) -> Option<Self> {
+    pub(super) fn new(index: usize) -> Option<Self> {
         let at = u32::try_from(index).ok()?.checked_add(1)?;
         NonZeroU32::new(at).map(Self)
     }
 
     /// How many places are before it.
-    fn index(self) -> Option<usize> {
+    pub(super) fn index(self) -> Option<usize> {
         usize::try_from(self.0.get()).ok()?.checked_sub(1)
     }
 }
@@ -42,6 +42,22 @@ pub(super) trait Node: Clone {
 
     /// Has a part hold what `part` says, and gives what it held before.
     fn swap(&mut self, part: Self::Part) -> Option<Self::Part>;
+}
+
+/// Nodes of one kind that writes change, in the generation they are in.
+pub(super) trait Nodes<N: Node> {
+    /// The node at `at`, as it is now.
+    fn get(&self, at: At) -> Option<&N>;
+
+    /// Has a part of the node at `at` hold what `part` says, in generation
+    /// `now`, and gives what it held before.
+    fn change(&mut self, at: At, now: Generation, part: N::Part) -> Option<N::Part>;
+
+    /// Puts `node` in, made in generation `now`.
+    fn put(&mut self, node: N, now: Generation) -> Option<At>;
+
+    /// Takes a node out in generation `now`.
+    fn free(&mut self, at: At, now: Generation);
 }
 
 /// A place that holds a node.
@@ -166,11 +182,6 @@ impl<N: Node> Arena<N> {
         self.nodes.get_mut(at.index()?)
     }
 
-    /// The node at `at`, as it is now.
-    pub(super) fn get(&self, at: At) -> Option<&N> {
-        self.slot(at).map(|slot| &slot.node)
-    }
-
     /// The node at `at` as the seal of generation `then`, not released
     /// yet, names it.
     pub(super) fn held(&self, at: At, then: Generation) -> Option<N> {
@@ -194,42 +205,6 @@ impl<N: Node> Arena<N> {
         self.slot(at).is_some_and(|slot| made == Some(slot.since))
     }
 
-    /// Has a part of the node at `at` hold what `part` says, in generation
-    /// `now`, and gives what it held before: that is kept too, unless no
-    /// seal names the node.
-    pub(super) fn change(&mut self, at: At, now: Generation, part: N::Part) -> Option<N::Part> {
-        let new = self.is_new(at, now);
-        let slot = self.nodes.get_mut(at.index()?)?.as_mut()?;
-        let was = slot.node.swap(part)?;
-        if !new {
-            slot.since = self.past.keep(now, Some(slot.since), Some(was.clone()))?;
-        }
-        Some(was)
-    }
-
-    /// Puts `node` in, made in generation `now`.
-    pub(super) fn put(&mut self, node: N, now: Generation) -> Option<At> {
-        let since = self.past.make(now)?;
-        let made = Some(Slot { since, node });
-        if let Some(at) = self.vacant.pop() {
-            *self.slot_mut(at)? = made;
-            return Some(at);
-        }
-        let at = At::new(self.nodes.len())?;
-        self.nodes.push(made);
-        Some(at)
-    }
-
-    /// Takes a node out in generation `now`: at once, unless a seal names
-    /// it.
-    pub(super) fn free(&mut self, at: At, now: Generation) {
-        if self.is_new(at, now) {
-            self.vacate(at);
-        } else {
-            self.retired.push_back((now, at));
-        }
-    }
-
     fn vacate(&mut self, at: At) {
         if self.slot_mut(at).is_some_and(|slot| slot.take().is_some()) {
             self.vacant.push(at);
@@ -250,6 +225,11 @@ impl<N: Node> Arena<N> {
         self.past.release(kept);
     }
 
+    /// How many places it has, vacant or not.
+    pub(super) const fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
     /// How many places it has, and how many of them hold a node.
     #[cfg(test)]
     pub(super) fn places(&self) -> (usize, usize) {
@@ -257,9 +237,53 @@ impl<N: Node> Arena<N> {
     }
 }
 
+/// Changes kept for every seal that may still ask for what was before.
+impl<N: Node> Nodes<N> for Arena<N> {
+    /// The node at `at`, as it is now.
+    fn get(&self, at: At) -> Option<&N> {
+        self.slot(at).map(|slot| &slot.node)
+    }
+
+    /// Has a part of the node at `at` hold what `part` says, in generation
+    /// `now`, and gives what it held before: that is kept too, unless no
+    /// seal names the node.
+    fn change(&mut self, at: At, now: Generation, part: N::Part) -> Option<N::Part> {
+        let new = self.is_new(at, now);
+        let slot = self.nodes.get_mut(at.index()?)?.as_mut()?;
+        let was = slot.node.swap(part)?;
+        if !new {
+            slot.since = self.past.keep(now, Some(slot.since), Some(was.clone()))?;
+        }
+        Some(was)
+    }
+
+    /// Puts `node` in, made in generation `now`.
+    fn put(&mut self, node: N, now: Generation) -> Option<At> {
+        let since = self.past.make(now)?;
+        let made = Some(Slot { since, node });
+        if let Some(at) = self.vacant.pop() {
+            *self.slot_mut(at)? = made;
+            return Some(at);
+        }
+        let at = At::new(self.nodes.len())?;
+        self.nodes.push(made);
+        Some(at)
+    }
+
+    /// Takes a node out in generation `now`: at once, unless a seal names
+    /// it.
+    fn free(&mut self, at: At, now: Generation) {
+        if self.is_new(at, now) {
+            self.vacate(at);
+        } else {
+            self.retired.push_back((now, at));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Arena, At, Node};
+    use super::{Arena, At, Node, Nodes as _};
 
     #[derive(Debug, Clone, PartialEq)]
     struct Pair([u8; 2]);

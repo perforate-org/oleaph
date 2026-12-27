@@ -1,0 +1,463 @@
+//! A query as its text says it, before its names mean anything.
+
+pub(crate) mod defining;
+pub(crate) mod granting;
+pub(crate) mod indexing;
+mod kept;
+mod returned;
+mod said;
+mod tables;
+pub(crate) mod text;
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::iter;
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
+
+use leaph_gql::ast::{
+    MergeBy, ResultStatement, SimpleQueryStatement, Statement, StatementBlock,
+    TransactionAccessMode, TransactionActivity, TransactionEnd,
+};
+use leaph_gql::{GqlError, Value, parser, validate};
+use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
+use leaph_sql::{Effect, Set, Shape, Source, SqlError, Verb};
+
+use self::defining::Defining;
+use self::granting::Granting;
+use self::indexing::IndexChange;
+use self::kept::Kept;
+use self::returned::Scales;
+use self::text::{Language, Text};
+use crate::catalog::Catalog;
+use crate::catalog::system::names;
+use crate::plan::SystemQuery;
+use crate::plan::column::ResultColumn;
+use crate::plan::given::NOW;
+use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
+
+/// Why a text cannot be asked. Nothing was read for it.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unfit {
+    /// It is no GQL.
+    #[error(transparent)]
+    Invalid(#[from] GqlError),
+    /// It is no SQL, or SQL that means nothing over the tables there are.
+    #[error(transparent)]
+    Sql(#[from] SqlError),
+    /// There is no plan for it.
+    #[error(transparent)]
+    Unplanned(#[from] PlannerError),
+    /// It is more than a query, or asks for what is not supported yet.
+    #[error(transparent)]
+    Refused(#[from] Refused),
+    /// It is no query: it makes or drops indexes. That is no part of a
+    /// transaction, and nothing for one who may only read.
+    #[error("a text that makes or drops an index goes by itself, from one who may write")]
+    Indexing(Vec<IndexChange>),
+    /// It is no query: it declares a table, changes one or drops it, as an
+    /// [index](Self::Indexing) is made or dropped.
+    #[error("a text that changes a table goes by itself, from one who may write")]
+    Defining(Defining),
+    /// It reads no graph, but what the system tells of the tables that there
+    /// are. That is no part of a transaction, nor of several queries at once.
+    #[error("a text that asks the system goes by itself")]
+    System(SystemQuery),
+    /// It is no query: it says who sees what of the graph from now on, which
+    /// is for one who may write to say, as of an [index](Self::Indexing).
+    #[error("a text that grants or revokes goes by itself, from one who may write")]
+    Granting(Granting),
+}
+
+/// What is refused where a transaction is declared `READ ONLY`.
+const READ_ONLY: &str = "a change in a READ ONLY transaction";
+
+/// The queries that were asked last. A panic leaves it whole.
+static KEPT: RwLock<Kept<Parsed>> = RwLock::new(Kept::new());
+
+/// A query that parsed, whose names may mean anything yet.
+#[derive(Debug, Clone)]
+pub struct Parsed(Arc<Read>);
+
+/// A text and what it comes to.
+#[derive(Debug)]
+struct Read {
+    text: Text,
+    body: Body,
+}
+
+/// What a query is, by its language.
+#[derive(Debug)]
+enum Body {
+    /// GQL, which is planned without knowing the names, and how it ends.
+    Planned(Box<Planned>),
+    /// GQL that says what comes of what is there already by a unique property,
+    /// and how it ends. Which properties are unique is for a catalog to say,
+    /// and only then is there a plan. It changes the graph.
+    Keyed(Box<StatementBlock>, Ending),
+    /// SQL. Whether a table's rows are vertices or edges is for a catalog
+    /// to say, and only then is there a plan.
+    Sql(Box<leaph_sql::Parsed>),
+}
+
+/// GQL that has a plan.
+#[derive(Debug)]
+struct Planned {
+    /// What it says, which its plan no longer has the types of.
+    block: StatementBlock,
+    plan: PhysicalPlan,
+    ending: Ending,
+}
+
+impl Parsed {
+    /// The query that `text` is.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`].
+    pub fn of(text: Text) -> Result<Self, Unfit> {
+        let old = {
+            let kept = KEPT.read().unwrap_or_else(PoisonError::into_inner);
+            if let Some(young) = kept.young(&text) {
+                return Ok(young);
+            }
+            kept.old(&text)
+        };
+        let parsed = match old {
+            Some(parsed) => parsed,
+            None => Self(Arc::new(Read::of(text)?)),
+        };
+        KEPT.write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keep(parsed.text(), parsed.clone());
+        Ok(parsed)
+    }
+
+    /// The query that `text`, which is GQL, is.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`].
+    pub fn gql(text: &str) -> Result<Self, Unfit> {
+        Self::of(Text::gql(text))
+    }
+
+    /// The query that `text`, which is SQL, is.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`]. What it says of a table or a column that is not there
+    /// comes later, by a catalog.
+    pub fn sql(text: &str) -> Result<Self, Unfit> {
+        Self::of(Text::sql(text))
+    }
+
+    /// The text.
+    #[must_use]
+    pub fn text(&self) -> &Text {
+        &self.0.text
+    }
+
+    /// Whether it changes the graph, so that it is an [`Edit`](crate::Edit)
+    /// and no [`Query`](crate::Query).
+    #[must_use]
+    pub fn is_edit(&self) -> bool {
+        self.0.body.is_edit()
+    }
+
+    /// What kind of statement it is, in SQL.
+    #[must_use]
+    pub fn verb(&self) -> Option<Verb> {
+        match &self.0.body {
+            Body::Planned(..) | Body::Keyed(..) => None,
+            Body::Sql(sql) => Some(sql.verb()),
+        }
+    }
+
+    /// What it sets of the connection that it comes by, by `set_config`: for
+    /// whoever holds that to see to, once it is answered.
+    #[must_use]
+    pub fn sets(&self) -> &[Set] {
+        match &self.0.body {
+            Body::Planned(..) | Body::Keyed(..) => &[],
+            Body::Sql(sql) => sql.sets(),
+        }
+    }
+
+    /// Whether it may ask what time it is, also by the default of a column.
+    fn may_ask_the_time(&self) -> bool {
+        self.is_edit() || said::asks_the_time(self.0.text.as_str())
+    }
+
+    /// `parameters`, and [what time it is](crate::NOW) if it may ask, also by
+    /// the default of a column: `now` says that, since the Unix epoch.
+    #[must_use]
+    pub fn timed<'a>(
+        &self,
+        parameters: &'a BTreeMap<String, Value>,
+        now: impl FnOnce() -> Duration,
+    ) -> Cow<'a, BTreeMap<String, Value>> {
+        if !self.may_ask_the_time() {
+            return Cow::Borrowed(parameters);
+        }
+        let mut timed = parameters.clone();
+        let _own = timed.insert(NOW.to_owned(), time(now()));
+        Cow::Owned(timed)
+    }
+
+    /// What it takes and gives, by what `catalog` declares: nothing is known
+    /// of a query in GQL.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`], for SQL that means nothing over the tables there are.
+    pub fn shape(&self, catalog: &Catalog) -> Result<Shape, Unfit> {
+        match &self.0.body {
+            Body::Planned(..) | Body::Keyed(..) => Ok(Shape::default()),
+            Body::Sql(sql) => Ok(tables::shape(sql, catalog)?),
+        }
+    }
+
+    /// How it ends.
+    pub(crate) fn ending(&self) -> Ending {
+        match &self.0.body {
+            Body::Planned(gql) => gql.ending,
+            Body::Keyed(_, ending) => *ending,
+            Body::Sql(sql) if sql.returns() => Ending::Result,
+            Body::Sql(_) if self.0.text.language() == Language::Counted => Ending::Counted,
+            Body::Sql(_) => Ending::Silent,
+        }
+    }
+
+    /// Its plan for `purpose` by the names in `catalog`, its parameters `$name` the values
+    /// of `parameters`.
+    pub(crate) fn lowered(
+        &self,
+        purpose: Purpose,
+        catalog: &Catalog,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Lowered, Unfit> {
+        Ok(match &self.0.body {
+            Body::Planned(gql) => lower::lower(&gql.plan, purpose, catalog, parameters)?,
+            Body::Keyed(block, _) => {
+                let plan = tables::keyed(block, catalog)?;
+                lower::lower(&plan, purpose, catalog, parameters)?
+            }
+            Body::Sql(sql) => {
+                let sql = tables::plan(sql, catalog)?;
+                listed(&sql, purpose, catalog, parameters)?
+            }
+        })
+    }
+
+    /// As [`Self::lowered`], with the columns of the answer: those of the
+    /// plan, in their order.
+    pub(crate) fn answered(
+        &self,
+        purpose: Purpose,
+        catalog: &Catalog,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<(Lowered, Vec<ResultColumn>), Unfit> {
+        Ok(match &self.0.body {
+            Body::Planned(gql) => {
+                let lowered = lower::lower(&gql.plan, purpose, catalog, parameters)?;
+                let scales = Scales::of(&gql.block, catalog, parameters);
+                let columns = scales.columns(&lowered.plan);
+                (lowered, columns)
+            }
+            Body::Keyed(block, _) => {
+                let plan = tables::keyed(block, catalog)?;
+                let lowered = lower::lower(&plan, purpose, catalog, parameters)?;
+                let scales = Scales::of(block, catalog, parameters);
+                let columns = scales.columns(&lowered.plan);
+                (lowered, columns)
+            }
+            Body::Sql(sql) => {
+                let sql = tables::plan(sql, catalog)?;
+                let lowered = listed(&sql, purpose, catalog, parameters)?;
+                let scales = Scales::of(&sql.block, catalog, parameters);
+                let columns = scales.columns(&lowered.plan).into_iter();
+                let columns = columns.zip(sql.columns);
+                let columns = columns.map(|(column, name)| column.called(name)).collect();
+                (lowered, columns)
+            }
+        })
+    }
+}
+
+impl Read {
+    /// What `text` comes to.
+    fn of(text: Text) -> Result<Self, Unfit> {
+        let body = match text.language() {
+            Language::Gql => Body::gql(text.as_str())?,
+            Language::Sql => Body::sql(text.as_str())?,
+            Language::Counted => Body::sql(text.as_str())?.by_row(),
+        };
+        Ok(Self { text, body })
+    }
+}
+
+impl Body {
+    /// It, where a change in SQL ends in a row for each that it changed.
+    fn by_row(self) -> Self {
+        match self {
+            Self::Sql(sql) => Self::Sql(Box::new(sql.by_row())),
+            body @ (Self::Planned(..) | Self::Keyed(..)) => body,
+        }
+    }
+
+    /// `text`, which is SQL.
+    fn sql(text: &str) -> Result<Self, Unfit> {
+        let parsed = leaph_sql::Parsed::of(text)?;
+        if parsed.effect() == Effect::Defines {
+            return Err(Unfit::Defining(Defining::new(Box::new(parsed))));
+        }
+        Ok(Self::Sql(Box::new(parsed)))
+    }
+
+    /// `text`, which is GQL.
+    fn gql(text: &str) -> Result<Self, Unfit> {
+        let program = parser::parse(text).map_err(|error| match indexing::changes(text) {
+            Some(Ok(changes)) => Unfit::Indexing(changes),
+            Some(Err(unfit)) => unfit,
+            None => error.into(),
+        })?;
+        validate::validate(&program)?;
+        let refuse = |what: &str| Refused::Unsupported(what.to_owned());
+        if !program.session_activity.is_empty() {
+            return Err(refuse("a change of the session").into());
+        }
+        let mut is_read_only = false;
+        let body = match program.transaction_activity {
+            Some(TransactionActivity {
+                start: Some(start),
+                body,
+                end: Some(TransactionEnd::Commit),
+                ..
+            }) => {
+                is_read_only = start
+                    .access_modes
+                    .contains(&TransactionAccessMode::ReadOnly);
+                body
+            }
+            Some(activity) if activity.start.is_some() || activity.end.is_some() => {
+                return Err(refuse("a transaction of several requests").into());
+            }
+            Some(activity) => activity.body,
+            None => None,
+        };
+        let block = body.ok_or_else(|| refuse("an empty query"))?;
+        if is_set_after_next(&block) {
+            return Err(refuse("a set operation after NEXT").into());
+        }
+        let granting = granting::granting(&block).transpose()?;
+        if is_read_only && granting.is_some() {
+            return Err(refuse(READ_ONLY).into());
+        }
+        if let Some(granting) = granting {
+            return Err(Unfit::Granting(granting));
+        }
+        let ending = ending(&block);
+        let planned = if is_keyed(&block) {
+            Self::Keyed(Box::new(block), ending)
+        } else {
+            Self::Planned(Box::new(Planned {
+                ending,
+                plan: build_block_plan(&block, None)?,
+                block,
+            }))
+        };
+        if is_read_only && planned.is_edit() {
+            return Err(refuse(READ_ONLY).into());
+        }
+        Ok(planned)
+    }
+
+    /// Whether it changes the graph.
+    fn is_edit(&self) -> bool {
+        match self {
+            Self::Planned(gql) => gql.plan.has_dml(),
+            Self::Keyed(..) => true,
+            Self::Sql(sql) => sql.effect() == Effect::Writes,
+        }
+    }
+}
+
+/// How `block` ends.
+fn ending(block: &StatementBlock) -> Ending {
+    let last = block.next.last();
+    let last = last.map_or(&block.first, |next| &next.statement);
+    let returns = |result: &ResultStatement| !matches!(result, ResultStatement::Finish);
+    let is_returned = matches!(last, Statement::Query(query)
+        if query.left.result.as_ref().is_some_and(returns));
+    if is_returned {
+        Ending::Result
+    } else {
+        Ending::Silent
+    }
+}
+
+/// Whether any statement of `block` is an `INSERT … ON CONFLICT`. One within a
+/// `CALL` is for nobody: nothing changes the graph there.
+fn is_keyed(block: &StatementBlock) -> bool {
+    let next = block.next.iter().map(|next| &next.statement);
+    let mut parts = iter::once(&block.first).chain(next).flat_map(|statement| {
+        if let Statement::Query(query) = statement {
+            query.left.parts.as_slice()
+        } else {
+            &[]
+        }
+    });
+    parts.any(|part| {
+        let mut part = part;
+        while let SimpleQueryStatement::Focused {
+            body: Some(body), ..
+        } = part
+        {
+            part = body;
+        }
+        matches!(part, SimpleQueryStatement::Merge(merge)
+            if matches!(merge.by, MergeBy::Conflict(_)))
+    })
+}
+
+/// Whether `block` puts results together after a `NEXT`: the planner does
+/// not say which rows the second of them begins with.
+fn is_set_after_next(block: &StatementBlock) -> bool {
+    block
+        .next
+        .iter()
+        .any(|next| matches!(&next.statement, Statement::Query(query) if !query.rest.is_empty()))
+}
+
+/// The moment that is `since` the Unix epoch, as a query is told of it: in
+/// UTC.
+fn time(since: Duration) -> Value {
+    let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
+    Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
+}
+
+/// The plan of `sql` as [`lower::lower`] has it, which is to list what it
+/// finds, unless it reads the tables of the system.
+fn listed(
+    sql: &tables::Planned,
+    purpose: Purpose,
+    catalog: &Catalog,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Lowered, Unfit> {
+    let (purpose, catalog) = match sql.source {
+        Source::Own => (purpose, catalog),
+        Source::System => (Purpose::Read, names()),
+    };
+    let mut lowered = lower::lower(&sql.plan, purpose, catalog, parameters)?;
+    lowered.plan = lowered.plan.enlisting();
+    match sql.source {
+        Source::Own => Ok(lowered),
+        Source::System => {
+            let columns = sql.columns.iter().cloned();
+            let columns = columns.map(ResultColumn::new).collect();
+            Err(Unfit::System(SystemQuery::new(lowered.plan, columns)))
+        }
+    }
+}

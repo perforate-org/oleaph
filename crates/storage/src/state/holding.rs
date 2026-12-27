@@ -9,23 +9,43 @@ use std::sync::Arc;
 use oleaph_graph::Touched;
 
 use super::medium::is_ordered;
+use super::standing::{Fate, Lock, Sought};
 use super::{Keys, KvStateOn, Medium, Noted, View};
+use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::Ahead;
 use crate::command::body::Digest;
-use crate::command::call::{Call, Kept};
-use crate::command::install::{AppName, Fuel, Grants, Writers};
+use crate::command::call::{Call, Kept, Ran};
+use crate::command::install::{Allowance, AppName, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Searchable};
 use crate::command::kept::charge::OBJECTS;
+use crate::command::kept::leaving::stays;
 use crate::command::kept::usage::{Spent, Usage};
+use crate::command::outcall::cause::Cause;
+use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Graphing, Holding, Script};
-use crate::command::txn::WriteBatch;
+use crate::command::two_phase::Part;
+use crate::command::txn::{KvOp, WriteBatch};
 use crate::group::APPS;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted, Outcome};
-use crate::span::{End, Spans};
+use crate::span::{End, Span, Spans};
 use crate::version::Version;
+
+/// Where the keys of `holding` between `start` and `end` go on after the
+/// first `skip`, if they do.
+fn after<H: Holding>(
+    holding: &mut H,
+    start: Bound<&[u8]>,
+    end: Bound<&[u8]>,
+    skip: u64,
+) -> Result<Option<Bound<Vec<u8>>>, H::Error> {
+    if skip == 0 {
+        return Ok(Some(start.map(<[u8]>::to_vec)));
+    }
+    Ok(holding.nth_between(start, end, skip)?.map(Bound::Included))
+}
 
 /// The newest version's keys, with what each holds: alive or not.
 impl<M: Keys> Holding for &KvStateOn<M> {
@@ -40,14 +60,7 @@ impl<M: Keys> Holding for &KvStateOn<M> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> Result<Vec<Vec<u8>>, M::Error> {
-        let mut keys = Vec::new();
-        for record in self.histories(start, end) {
-            let (key, history) = record?;
-            if history.at(self.version).is_some() {
-                keys.push(key.into_owned());
-            }
-        }
-        Ok(keys)
+        self.some_between(start, end, 0, u64::MAX)
     }
 
     fn nth_between(
@@ -66,6 +79,27 @@ impl<M: Keys> Holding for &KvStateOn<M> {
     fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
         self.keys.holding(start, end, self.version)
     }
+
+    fn some_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, M::Error> {
+        let Some(from) = after(self, start, end, skip)? else {
+            return Ok(Vec::new());
+        };
+        self.histories(from.as_ref().map(Vec::as_slice), end)
+            .filter(|record| {
+                record
+                    .as_ref()
+                    .map_or(true, |(_, history)| history.at(self.version).is_some())
+            })
+            .take(usize::try_from(take).unwrap_or(usize::MAX))
+            .map(|record| record.map(|(key, _)| key.into_owned()))
+            .collect()
+    }
 }
 
 /// The keys as of the view's version, with what each held: alive or not
@@ -82,9 +116,7 @@ impl<M: Keys> Holding for View<'_, M> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> Result<Vec<Vec<u8>>, M::Error> {
-        self.stored_range(start, end)
-            .map(|record| record.map(|(key, _)| key.into_owned()))
-            .collect()
+        self.some_between(start, end, 0, u64::MAX)
     }
 
     fn nth_between(
@@ -99,9 +131,74 @@ impl<M: Keys> Holding for View<'_, M> {
     fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
         self.count_stored(start, end)
     }
+
+    fn some_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, M::Error> {
+        let Some(from) = after(self, start, end, skip)? else {
+            return Ok(Vec::new());
+        };
+        self.stored_range(from.as_ref().map(Vec::as_slice), end)
+            .take(usize::try_from(take).unwrap_or(usize::MAX))
+            .map(|record| record.map(|(key, _)| key.into_owned()))
+            .collect()
+    }
 }
 
 impl<M> KvStateOn<M> {
+    /// The locks of the parts prepared here that a read of the
+    /// newest values of `sought` is to know of: one whose transaction
+    /// committed already, which this shard has not been told, makes the
+    /// read too old (`specs/glance`).
+    pub fn beside(&self, sought: Sought<'_>) -> impl Iterator<Item = Lock> {
+        let pending = self.locks.pending();
+        pending
+            .filter(move |prepare| sought.changes_with(prepare))
+            .map(Lock::of)
+    }
+
+    /// The keys in `span` that the parts prepared here are to change, each
+    /// with the lock on it.
+    ///
+    /// Unlike what [`KvStateOn::beside`] finds, no answer depends on it: it
+    /// tells who is about to change them that it would be refused.
+    pub fn locked(&self, span: &Span) -> impl Iterator<Item = (Vec<u8>, Lock)> {
+        let pending = self.locks.pending();
+        pending.flat_map(move |prepare| {
+            let written = prepare.transaction().writes().ops().iter().map(KvOp::key);
+            let within = written.filter(|key| span.contains(key));
+            within.map(|key| (key.to_vec(), Lock::of(prepare)))
+        })
+    }
+
+    /// What became of the transaction that holds `lock` on another shard,
+    /// and is decided here.
+    ///
+    /// # Errors
+    ///
+    /// With what is in the way, when the decision may be on its way to
+    /// another shard, with the span of the primary key.
+    pub fn fate(&self, lock: &Lock) -> Result<Fate, Abort> {
+        if let Some(decided) = self.locks.decided(lock.id()) {
+            return Ok(Fate::Decided(decided));
+        }
+        if self.locks.is_prepared(lock.id()) {
+            return Ok(Fate::Open);
+        }
+        if let Some(abort) = self.locks.gives(lock.primary().key()) {
+            return Err(abort);
+        }
+        Ok(if self.locks.is_forgotten(lock.deadline()) {
+            Fate::Forgotten
+        } else {
+            Fate::Open
+        })
+    }
+
     /// What `call` runs with here: the body of the Wasm component it
     /// runs if a call that ran here carried it or an app installed it,
     /// and for a call of an app, the version installed.
@@ -130,11 +227,10 @@ impl<M> KvStateOn<M> {
         let writes = match command {
             Command::Kv(batch) => batch,
             Command::Txn(transaction) => transaction.writes(),
-            // A part a call of an app wrote is checked as the app's, as is
-            // one the shard finds a call writes.
-            Command::Prepare(prepare) if prepare.part().writer().is_some() => return false,
-            Command::Prepare(prepare) => prepare.transaction().writes(),
-            Command::Ahead(_)
+            Command::Prepare(prepare) => return self.guards_part(prepare.part()),
+            // One that is all here is looked at as it is decided.
+            Command::Whole(_)
+            | Command::Ahead(_)
             | Command::Decide(_)
             | Command::Collect(_)
             | Command::Script(_)
@@ -146,6 +242,12 @@ impl<M> KvStateOn<M> {
             | Command::Tick => return false,
         };
         self.procedures.guards(writes)
+    }
+
+    /// Likewise, whether `part` does. One a call of an app wrote is checked
+    /// as the app's, as is one the shard finds a call writes.
+    pub(super) fn guards_part(&self, part: &Part) -> bool {
+        part.writer().is_none() && self.procedures.guards(part.transaction().writes())
     }
 
     /// The body of the Wasm component of `digest`, if a call that ran here
@@ -172,16 +274,71 @@ impl<M> KvStateOn<M> {
         self.procedures.curbs()
     }
 
-    /// How much fuel a call may burn here.
+    /// What a call may use here.
     #[must_use]
-    pub const fn fuel(&self) -> Fuel {
-        self.procedures.fuel()
+    pub const fn allowance(&self) -> Allowance {
+        self.procedures.allowance()
     }
 
     /// Where the apps here may call out to.
     #[must_use]
     pub const fn destinations(&self) -> &Destinations {
         self.procedures.destinations()
+    }
+
+    /// Whether a call that `cause` brought may run now: `None` when it may,
+    /// or the version and reply of the call that took the same message
+    /// before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Received::admit`](crate::command::kept::received::Received::admit)
+    /// says of a message, and
+    /// [`Procedures::awaiting`](crate::command::kept::Procedures::awaiting)
+    /// of an answer; and before either [`Abort::Held`] while a part prepared
+    /// here is of a call the same brought: a message whose moment passed since
+    /// may yet turn out to have been taken in time.
+    pub(super) fn unmet(&self, cause: Cause) -> Result<Option<(Version, Interpreted)>, Abort> {
+        if let Some(held) = self.locks.meets(cause) {
+            return Err(held);
+        }
+        let now = self.clock.now();
+        match cause {
+            Cause::Message(delivery) => self.procedures.admit(delivery, now),
+            Cause::Answer(id) => self.procedures.awaiting(id, now).map(|_sent| None),
+        }
+    }
+
+    /// What the message of `delivery`, which the shard holds the first key of,
+    /// came to at `now`: the reply of the call that took it, or that it came
+    /// too late, as [`KvState::apply`](super::KvState::apply) of a call that
+    /// delivers it says. `None` while that is open: it may still run, or a
+    /// part prepared here is of a call that takes it.
+    #[must_use]
+    pub fn became(&self, delivery: Delivery, now: Deadline) -> Option<Outcome> {
+        if self.locks.meets(Cause::Message(delivery)).is_some() {
+            return None;
+        }
+        match self.procedures.admit(delivery, now) {
+            Ok(taken) => taken.map(|(at, reply)| {
+                let at = Stamp::new(at, now);
+                Outcome::Called { at, reply }
+            }),
+            Err(abort) => Some(Outcome::Aborted(abort)),
+        }
+    }
+
+    /// What a call that delivers the message `command` does came to, if the
+    /// shard took it: so the shard of its first key tells even once its
+    /// other keys lie on others.
+    #[must_use]
+    pub fn recalled(&self, command: &Command) -> Option<Outcome> {
+        let Command::Call(call) = command else {
+            return None;
+        };
+        let (at, reply) = self.procedures.recall(call.delivery()?)?;
+        let at = Stamp::new(at, self.clock.now());
+        Some(Outcome::Called { at, reply })
     }
 
     /// Whether replicas index the values here for search.
@@ -251,9 +408,12 @@ impl<M: Medium> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        match self.procedures.admit(call, self.clock.now()) {
+        match call.cause().map_or(Ok(None), |cause| self.unmet(cause)) {
             Ok(None) => {}
-            Ok(Some((at, reply))) => return Ok(Outcome::Called { at, reply }),
+            Ok(Some((at, reply))) => {
+                let at = Stamp::new(at, self.clock.now());
+                return Ok(Outcome::Called { at, reply });
+            }
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         }
         let kept = match self.procedures.resolve(call) {
@@ -267,8 +427,10 @@ impl<M: Medium> KvStateOn<M> {
         };
         let burned = ran.burned();
         noted(Noted::Burned(burned));
+        let mut reads = call.reads();
+        ran.add_reads(&mut reads);
         let (reply, writes, asked, stopped) = ran.into_parts();
-        if let Some(abort) = self.locks.conflict(&call.reads(), &writes) {
+        if let Some(abort) = self.locks.conflict(&reads, &writes) {
             return Ok(Outcome::Aborted(abort));
         }
         // What it leaves for its first key, besides its writes, stays there.
@@ -280,6 +442,11 @@ impl<M: Medium> KvStateOn<M> {
         }
         if let Some(abort) = stopped {
             return Ok(Outcome::Aborted(abort));
+        }
+        // What it asks for is awaited where its handler runs.
+        let by_app = call.app_name();
+        if !by_app.is_none_or(|app| stays(app, &asked, graph.keys())) {
+            return Ok(Outcome::Aborted(Abort::Ungraphed));
         }
         // A call that failed changes nothing.
         let touched = match reply {
@@ -296,7 +463,7 @@ impl<M: Medium> KvStateOn<M> {
             Ok(published) => published,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
-        if let Some(app) = call.app_name() {
+        if let Some(app) = by_app {
             self.procedures.burned(app, burned);
         }
         // What it asked for is named by its version, which no later call's
@@ -304,16 +471,32 @@ impl<M: Medium> KvStateOn<M> {
         if asks || !writes.is_empty() || !touched.is_read_only() {
             let _committed: Outcome = self.write(version, writes, noted)?;
         }
-        if let Some(app) = call.app_name() {
+        if let Some(app) = by_app {
             for message in &published {
                 noted(Noted::Published(app, message));
             }
         }
-        Ok(Outcome::Called { at: version, reply })
+        Ok(Outcome::Called {
+            at: Stamp::new(version, self.clock.now()),
+            reply,
+        })
+    }
+
+    /// What is in the way of `call`, which only read, `ran` so, and `touched`
+    /// the graph so: a transaction prepared here changes what it read, and
+    /// whether it commits is not known here yet.
+    #[must_use]
+    pub fn contends(&self, call: &Call, ran: &Ran, touched: &Touched) -> Option<Abort> {
+        let mut reads = call.reads();
+        ran.add_reads(&mut reads);
+        let conflict = self.locks.conflict(&reads, &WriteBatch::new());
+        conflict.or_else(|| self.locks.holds_touched(touched))
     }
 
     /// Hands `outcalled` to the procedure that awaits it, at `version`. A
-    /// procedure that meets a prepared transaction's keys awaits it still.
+    /// procedure that meets a prepared transaction's keys awaits it still. One
+    /// that may touch what the shard does not hold runs across shards or not
+    /// at all, so here it is dropped.
     pub(super) fn answer(
         &mut self,
         version: Version,
@@ -321,18 +504,24 @@ impl<M: Medium> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        let sent = match self.procedures.answered(outcalled.id(), self.clock.now()) {
-            Ok(sent) => sent,
+        let id = outcalled.id();
+        let sent = match self.procedures.awaiting(id, self.clock.now()) {
+            Ok(sent) => sent.clone(),
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
-        let outcome = self.call(
-            version,
-            &Call::answering(outcalled, sent.clone()),
-            graph,
-            noted,
-        )?;
-        if let Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. }) = outcome {
-            self.procedures.unanswered(outcalled.id(), sent);
+        let call = Call::answering(outcalled, sent);
+        let outcome = if graph.keys().is_none_or(|held| call.fits(held)) {
+            self.call(version, &call, graph, noted)?
+        } else {
+            let met = self.unmet(Cause::Answer(id)).err();
+            Outcome::Aborted(met.unwrap_or(Abort::Ungraphed))
+        };
+        // One that cannot run, now or later, is not awaited for ever.
+        if !matches!(
+            outcome,
+            Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. })
+        ) {
+            self.procedures.forget(id);
         }
         Ok(outcome)
     }
@@ -349,7 +538,7 @@ impl<M: Medium> KvStateOn<M> {
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
         let id = ahead.id();
-        if let Some(outcome) = self.settled(version, (id, ahead.deadline())) {
+        if let Some(outcome) = self.locks.settled(version, (id, ahead.deadline())) {
             return Ok(outcome);
         }
         let app = ahead.call().app_name().cloned();
@@ -374,6 +563,15 @@ impl<M: Medium> KvStateOn<M> {
         Ok(outcome)
     }
 
+    /// Takes over what `giver`, all of whose keys the state just took, kept
+    /// for its apps, which no handover carries: the bodies of its calls, the
+    /// outcalls it awaited, the messages it took and the fuel its apps
+    /// burned. The outcalls get ids of the version the keys came at; the
+    /// messages they carry keep theirs.
+    pub fn inherit(&mut self, giver: &Self) {
+        self.procedures.join(giver.procedures.clone(), self.version);
+    }
+
     /// What each app spent on the shard, in name order, for the apps that
     /// spent anything: see [`Spent`].
     pub fn usage(&self) -> impl Iterator<Item = (&AppName, Spent)> {
@@ -384,6 +582,12 @@ impl<M: Medium> KvStateOn<M> {
     /// asked for.
     pub fn outbox(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
         self.procedures.outbox()
+    }
+
+    /// The outcall `id`, if the shard awaits an answer to it.
+    #[must_use]
+    pub fn awaited(&self, id: OutcallId) -> Option<&Sent> {
+        self.procedures.awaited(id)
     }
 }
 

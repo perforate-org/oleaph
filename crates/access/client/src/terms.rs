@@ -12,41 +12,39 @@ use crate::remote::{Call, Status};
 pub(crate) fn claim(call: &Call) -> Option<Claim> {
     Some(match call {
         Call::Begin => Claim::State,
-        Call::Get { key, at } => Claim::KeysAt(one(key)?, *at),
-        Call::Scan { span, at } => Claim::KeysAt(span.clone(), *at),
+        Call::Get { key, at } => Claim::KeysAt(one(key)?.into(), *at),
+        Call::Scan { window, at } => Claim::KeysAt(window.clone(), *at),
         Call::Status { ingress, expiry } => {
             Claim::Receipt(IngressId::new(*ingress), Time::new(*expiry))
         }
         Call::Txn(id, _) => Claim::Txn(*id),
-        Call::Deliver(id, _) => Claim::Taken(*id),
+        Call::Deliver(ids, _) => Claim::Taken(ids.clone()),
         Call::LatestGraph(read) => Claim::Graph(*read),
-        Call::Latest(keys) => {
-            let [key] = keys.as_slice() else {
-                return None;
-            };
-            Claim::Keys(one(key)?)
-        }
+        Call::Latest(keys) => Claim::Newest(keys.iter().cloned().collect()),
         Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
+        | Call::LatestSlice(..)
         | Call::AsOf(_)
         | Call::Moving(_)
+        | Call::Fate(_)
+        | Call::Locked(_)
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures
         | Call::Query(_)
         | Call::Face(_)
         | Call::Readiness(_)
+        | Call::Run(_)
         | Call::Rehearse(_)
-        | Call::Hold(_)
-        | Call::Chunk(_)
+        | Call::Share(_)
         | Call::Await { .. }
         | Call::Watch { .. }
         | Call::Propose(_)
         | Call::Grounded(..)
         | Call::Submit(_)
         | Call::Certified(_)
-        | Call::Listed(_)
+        | Call::Listed(..)
         | Call::Successions(_)
         | Call::Reshaped
         | Call::Parcel { .. }
@@ -90,6 +88,7 @@ pub(crate) fn told(settled: Settled) -> Status {
     match settled {
         Settled::Applied(Applied::Data(outcome)) => Status::Applied(outcome),
         Settled::Applied(Applied::Misrouted(shard)) => Status::Misrouted(shard),
+        Settled::Disallowed(why) => Status::Applied(why.outcome()),
         Settled::Repeated(receipt) => receipted(receipt),
         Settled::Forbidden(_) => Status::Forbidden,
         Settled::Ungrounded(_) => Status::Ungrounded,
@@ -98,12 +97,12 @@ pub(crate) fn told(settled: Settled) -> Status {
         Settled::Unimported(unimported) => Status::Unimported(unimported),
         Settled::Applied(_)
         | Settled::Garbled
-        | Settled::Disallowed(_)
         | Settled::Exhausted
         | Settled::Change(_)
         | Settled::Endorsed
         | Settled::Answered
         | Settled::Carried
+        | Settled::Ticked
         | Settled::Refused(_)
         | Settled::Untimely
         | Settled::Forged(_)
@@ -113,14 +112,18 @@ pub(crate) fn told(settled: Settled) -> Status {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use oleaph_bft::{
         Claim, Disallowed, ImportId, IngressId, Lookup, Receipt, Settled, Time, Ungrounded,
         Unimported,
     };
+    use oleaph_codec::Order;
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Applied, Shard};
     use oleaph_storage::{
-        Command, End, MessageId, Outcome, PartDigest, Span, TxnId, Version, WriteBatch,
+        Abort, Barred, Command, End, Limit, MessageId, Outcome, PartDigest, Span, TxnId, Version,
+        Window, WriteBatch,
     };
 
     use super::{claim, one, status, told};
@@ -137,16 +140,17 @@ mod tests {
         let key = b"a".to_vec();
         assert_eq!(
             claim(&Call::Get { at, key }),
-            Some(Claim::KeysAt(one(b"a").unwrap(), at)),
+            Some(Claim::KeysAt(one(b"a").unwrap().into(), at)),
             "get"
         );
         let span = Span::new("b", End::Unbounded).unwrap();
+        let window = Window::new(span, Order::Descending, Limit::entries(3));
         assert_eq!(
             claim(&Call::Scan {
                 at,
-                span: span.clone()
+                window: window.clone()
             }),
-            Some(Claim::KeysAt(span, at)),
+            Some(Claim::KeysAt(window, at)),
             "scan"
         );
         let ingress = [7; 32];
@@ -161,10 +165,10 @@ mod tests {
             Some(Claim::Txn(id)),
             "txn"
         );
-        let message = MessageId::new([6; 20]);
+        let messages = BTreeSet::from([6, 7].map(|byte| MessageId::new([byte; 20])));
         assert_eq!(
-            claim(&Call::Deliver(message, Vec::new())),
-            Some(Claim::Taken(message)),
+            claim(&Call::Deliver(messages.clone(), Vec::new())),
+            Some(Claim::Taken(messages)),
             "message"
         );
         let write = Call::Propose(Command::Kv(WriteBatch::new()));
@@ -208,7 +212,7 @@ mod tests {
             (Settled::Garbled, Status::Unapplied),
             (
                 Settled::Disallowed(Disallowed::new("not by these rules")),
-                Status::Unapplied,
+                Status::Applied(Outcome::Aborted(Abort::Barred(Barred::Unallowed))),
             ),
             (Settled::Imported(ImportId::new(4)), Status::Imported),
             (Settled::Asked(b"k".to_vec()), Status::Imported),

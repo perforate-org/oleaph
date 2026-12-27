@@ -70,7 +70,7 @@ impl<K: Key, V: Value> Placed for Shared<'_, K, V> {
 
 /// What the host answers a key operation: what it did, or why it
 /// refused.
-type Answered<T> = Result<T, keys::Refusal>;
+pub(crate) type Answered<T> = Result<T, keys::Refusal>;
 
 impl Place {
     pub(crate) fn get(self, key: &[u8]) -> Answered<Option<Vec<u8>>> {
@@ -111,6 +111,18 @@ impl Place {
         match self {
             Self::Own => keys::entries(start, end, limit),
             Self::Shared => shared::entries(start, end, limit),
+        }
+    }
+
+    pub(crate) fn entries_back(
+        self,
+        start: &[u8],
+        end: Option<&[u8]>,
+        limit: u32,
+    ) -> Answered<Vec<(Vec<u8>, Vec<u8>)>> {
+        match self {
+            Self::Own => keys::entries_back(start, end, limit),
+            Self::Shared => shared::entries_back(start, end, limit),
         }
     }
 }

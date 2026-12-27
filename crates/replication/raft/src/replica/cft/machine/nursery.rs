@@ -325,6 +325,7 @@ mod tests {
         nursery.sowing.begin(late, Index::new(9));
         nursery.sowing.begin(early, Index::new(4));
         nursery.sowing.ended(early, Fate::Written);
+        assert!(!nursery.sowing(early), "nothing to wait for");
         nursery.sown_through(Index::new(8)).unwrap();
         nursery.sown(early).unwrap();
         nursery.sowing.ended(late, Fate::Failed);

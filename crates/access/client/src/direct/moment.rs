@@ -1,0 +1,62 @@
+//! A namespace's graph as a query reads it.
+
+use lara_graph::NodeLabel;
+use oleaph_gql::{Carried, Fragment, Graph, Listing, Page, Paged, Parted, RecordOf, Stretch};
+use oleaph_graph::{Ask, GlobalVertexId, Refusal};
+use oleaph_shard::NamespaceId;
+use oleaph_storage::Deadline;
+
+use super::Snapshot;
+use crate::shards::{Error, Shards};
+
+/// The graph of a namespace as of one moment, for a query to run over.
+#[derive(Debug)]
+pub struct Moment<'shards, S>(Snapshot<'shards, S>);
+
+impl<'shards, S: Shards> Moment<'shards, S> {
+    /// The graph of `namespace` on `shards` as it is now.
+    #[must_use]
+    pub fn now(shards: &'shards S, namespace: NamespaceId) -> Self {
+        Self(Snapshot::now(shards, namespace))
+    }
+
+    /// The graph of `namespace` on `shards` as it was at `moment`.
+    #[must_use]
+    pub const fn at(shards: &'shards S, namespace: NamespaceId, moment: Deadline) -> Self {
+        Self(Snapshot::at(shards, namespace, moment))
+    }
+}
+
+impl<S: Shards> Graph for Moment<'_, S> {
+    type Error = Error;
+
+    async fn read<A: Ask + Send + Sync>(
+        &self,
+        asks: &[A],
+    ) -> Result<Vec<Result<A::Found, Refusal>>, Error> {
+        self.0.read(asks).await
+    }
+
+    async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        let keys: Vec<_> = records.iter().map(RecordOf::key).collect();
+        self.0.values(keys).await
+    }
+
+    async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Error> {
+        self.0.vertices(label).await
+    }
+
+    async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Error> {
+        self.0.indexed(stretches).await?.listing()
+    }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Error> {
+        self.0.paged(pages).await?.paged(pages)
+    }
+}
+
+impl<S: Shards> Parted for Moment<'_, S> {
+    async fn carry(&self, fragment: Fragment) -> Result<Carried, Error> {
+        self.0.carry(fragment).await
+    }
+}

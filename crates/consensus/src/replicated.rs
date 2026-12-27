@@ -7,10 +7,10 @@ use std::sync::Arc;
 use std::ops::Bound;
 
 use oleaph_shard::{Reading, Shard};
-use oleaph_storage::{Command, KeyValue, Medium, Outcome, Version, WriteBatch};
+use oleaph_storage::{Command, Deadline, KeyValue, Medium, Outcome, Version};
 
 use crate::error::Result;
-use crate::fast::{Accepted, FastId, GivenUp, Wait, Witnessed};
+use crate::fast::FastPath;
 use crate::node::{NodeId, Peer};
 
 /// What a Raft replica is doing in its shard's consensus.
@@ -133,7 +133,9 @@ impl Members {
 }
 
 /// A replica of one shard, as the layers above consensus see it.
-pub trait Replicated: Send + Sync {
+///
+/// Its writes in one round trip are its [`FastPath`].
+pub trait Replicated: FastPath + Send + Sync {
     /// Where the replica keeps the shard's keys: what
     /// [`Replicated::read`] reads from.
     type Medium: Medium;
@@ -184,6 +186,34 @@ pub trait Replicated: Send + Sync {
         read: impl FnOnce(Reading<'_, Self::Medium>) -> R + Send,
     ) -> impl Future<Output = Result<R>> + Send;
 
+    /// As [`Replicated::read`], for a read that may take long, such as a call
+    /// of an app: where it can, the replica has it read a copy of the state
+    /// ([`Reading::source`]), on another thread, so that neither the shard's
+    /// writes nor what else the node answers wait for it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replicated::read`].
+    fn read_apart<R: Send + 'static>(
+        &self,
+        read: impl FnOnce(Reading<'_, Self::Medium>) -> R + Send + 'static,
+    ) -> impl Future<Output = Result<R>> + Send {
+        self.read(read)
+    }
+
+    /// As the leader, has everything that commits from now on commit past
+    /// `moment`, or as a member of a committee waits until it does, and
+    /// until this replica applied what may commit by then: a [`Reading`] of
+    /// a later [`Replicated::read`] then tells as of it, once told so
+    /// ([`Reading::pledged`]). It returns the moment it did so for, which is
+    /// an earlier one when it cannot.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotLeader`](crate::Error::NotLeader) when this replica
+    /// does not lead.
+    fn pledge(&self, moment: Deadline) -> impl Future<Output = Result<Deadline>> + Send;
+
     /// Replicates `command` and applies it, and returns what applying it
     /// did. An abort is an [`Outcome::Aborted`], not an error: the
     /// command ordered and applied, writing nothing.
@@ -196,48 +226,6 @@ pub trait Replicated: Send + Sync {
     /// [`Error::Misrouted`](crate::Error::Misrouted) when the shard does
     /// not hold what it touches.
     fn propose(&self, command: Command) -> impl Future<Output = Result<Outcome>> + Send;
-
-    /// As the leader, appends `batch`, the write `id` on the fast path
-    /// (see [`FastId`]) sent once its gateway had `given_up` on others,
-    /// and records it as a witness: it answers as `wait`
-    /// says once its disk holds both, or once it applied it if its state
-    /// does not tell yet that the batch applies as it is, or a change of
-    /// members is under way. A replica that takes no writes on the fast
-    /// path refuses it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Replicated::propose`], and [`Error::Failed`](crate::Error::Failed)
-    /// when the replica takes no writes on the fast path.
-    fn accept(
-        &self,
-        _id: FastId,
-        _given_up: GivenUp,
-        _batch: WriteBatch,
-        _wait: Wait,
-    ) -> impl Future<Output = Result<Accepted>> + Send {
-        async { Err(no_fast_path()) }
-    }
-
-    /// As a voter that does not lead, records `batch`, the write `id` on
-    /// the fast path, unless it holds another write of one of its keys,
-    /// and answers once its disk holds the record.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Failed`](crate::Error::Failed) when the replica stopped.
-    fn witness(
-        &self,
-        _id: FastId,
-        _batch: WriteBatch,
-    ) -> impl Future<Output = Result<Witnessed>> + Send {
-        async { Ok(Witnessed::Declined) }
-    }
-}
-
-/// The error of a replica that takes no writes on the fast path.
-fn no_fast_path() -> crate::Error {
-    crate::Error::Failed("this replica takes no writes on the fast path".into())
 }
 
 /// A transaction on a replicated shard: it reads one version and holds
@@ -318,26 +306,19 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
         T::read(self, read)
     }
 
+    fn read_apart<R: Send + 'static>(
+        &self,
+        read: impl FnOnce(Reading<'_, Self::Medium>) -> R + Send + 'static,
+    ) -> impl Future<Output = Result<R>> + Send {
+        T::read_apart(self, read)
+    }
+
+    fn pledge(&self, moment: Deadline) -> impl Future<Output = Result<Deadline>> + Send {
+        T::pledge(self, moment)
+    }
+
     fn propose(&self, command: Command) -> impl Future<Output = Result<Outcome>> + Send {
         T::propose(self, command)
-    }
-
-    fn accept(
-        &self,
-        id: FastId,
-        given_up: GivenUp,
-        batch: WriteBatch,
-        wait: Wait,
-    ) -> impl Future<Output = Result<Accepted>> + Send {
-        T::accept(self, id, given_up, batch, wait)
-    }
-
-    fn witness(
-        &self,
-        id: FastId,
-        batch: WriteBatch,
-    ) -> impl Future<Output = Result<Witnessed>> + Send {
-        T::witness(self, id, batch)
     }
 }
 
@@ -351,11 +332,11 @@ mod tests {
     use futures_util::FutureExt as _;
     use oleaph_crypto::{Algorithm, SigningKey};
     use oleaph_shard::{Reading, Shard, ShardState};
-    use oleaph_storage::{Command, KeyValue, Memory, Outcome, Version, WriteBatch};
+    use oleaph_storage::{Command, Deadline, KeyValue, Memory, Outcome, Version, WriteBatch};
 
     use super::{Duty, Members, Reads, Replicated, Route, Transaction};
     use crate::error::{Error, Result};
-    use crate::fast::{FastId, GivenUp, Wait, Witnessed};
+    use crate::fast::FastPath;
     use crate::node::{NodeId, Peer};
 
     fn peer(id: u8) -> Peer {
@@ -394,6 +375,8 @@ mod tests {
         }
     }
 
+    impl FastPath for Fixed {}
+
     impl Replicated for Fixed {
         type Medium = Memory;
         type Txn<'replica> = Empty;
@@ -422,6 +405,10 @@ mod tests {
 
         async fn begin(&self) -> Result<Empty> {
             Ok(Empty)
+        }
+
+        async fn pledge(&self, moment: Deadline) -> Result<Deadline> {
+            Ok(moment.before())
         }
 
         async fn propose(&self, _command: Command) -> Result<Outcome> {
@@ -458,29 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn a_replica_takes_no_writes_on_the_fast_path_unless_it_says_so() {
-        let shared = Arc::new(Fixed);
-        let batch = || WriteBatch::new().put("a", "1");
-        let accepted = shared
-            .accept(
-                FastId::new(1, 1),
-                GivenUp::default(),
-                batch(),
-                Wait::Appended,
-            )
-            .now_or_never();
-        assert!(
-            matches!(accepted, Some(Err(Error::Failed(_)))),
-            "{accepted:?}"
-        );
-        let witnessed = shared.witness(FastId::new(1, 1), batch()).now_or_never();
-        assert!(
-            matches!(witnessed, Some(Ok(Witnessed::Declined))),
-            "{witnessed:?}"
-        );
-    }
-
-    #[test]
     fn a_shared_replica_is_the_replica() {
         let shared = Arc::new(Fixed);
         assert_eq!(shared.node(), NodeId::new(3), "node");
@@ -498,6 +462,15 @@ mod tests {
             .now_or_never()
             .unwrap();
         assert_eq!(read.unwrap(), Version::ZERO, "read");
+        let pledged = shared
+            .pledge(Deadline::from_millis(4))
+            .now_or_never()
+            .unwrap();
+        assert_eq!(
+            pledged.unwrap(),
+            Deadline::from_millis(4).before(),
+            "pledge"
+        );
         let proposed = shared
             .propose(Command::Kv(WriteBatch::new().put("k", "v")))
             .now_or_never()
@@ -530,14 +503,11 @@ mod tests {
         assert_eq!(discarded.redirect(), Some(None), "discarded");
         let failed = Error::Failed("stopped".into());
         assert_eq!(failed.redirect(), None, "no redirect");
-        assert!(!failed.is_aborted(), "not an abort");
         let abort = oleaph_storage::Abort::RolledBack(oleaph_storage::TxnId::new(1));
         let aborted = Error::Storage(oleaph_storage::Error::Aborted(abort));
-        assert!(aborted.is_aborted(), "an abort");
         assert_eq!(aborted.redirect(), None, "no redirect either");
         let lost = Error::Lost { leader };
         assert_eq!(lost.redirect(), Some(leader), "lost");
-        assert!(!lost.is_aborted(), "not an abort");
         for (error, again, why) in [
             (&aborted, true, "an abort"),
             (&lost, true, "a lost write"),

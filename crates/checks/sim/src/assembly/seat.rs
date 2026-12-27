@@ -7,14 +7,18 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{
     Applied, Attested, Base, Block, BlockId, Carried, Certificate, Config, Core, Event, Handover,
-    Message, Parcel, Reach, Reply, Round, Slot, Step, Subdag, Wait, Waits,
+    Message, Parcel, Reach, Reply, Round, Slot, Step, Subdag, Wait, Waits, Weight,
 };
-use oleaph_bft::{ChangeCertificate, Epoch, Height, Time, Vouchers};
+use oleaph_bft::{Epoch, Height, Succession, Time, Vouchers};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
-use super::Discord;
 use super::record::{self, Record};
+use super::{Discord, vote};
+
+/// What a member did when told of events: the blocks it made, and those it
+/// asks for.
+pub(super) type Did = (Vec<Block>, Vec<BlockId>);
 
 /// Whether a member went on to the next epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,12 +226,23 @@ impl Seat {
         self.filled(reply)
     }
 
+    /// Notes that `from` sent it `blocks` in one message.
+    pub(super) fn burst(&mut self, from: NodeId, blocks: &[Block]) {
+        self.reach.sent(from, blocks);
+    }
+
+    /// The messages that ask for the next burst those members whose last
+    /// one it took in.
+    pub(super) fn onward(&mut self) -> Vec<(NodeId, Message)> {
+        self.reach.onward(&self.core)
+    }
+
     /// Where the member that sent it `asked` starts again, if that one
     /// says how far it holds blocks and lacks those this one let go: the
     /// ledger as of the state this one's node holds, which the
     /// committee's word names. A member with two faces has no such word.
     pub(super) fn offers(&self, asked: &Message) -> Option<Base> {
-        let Message::Holds(held) = asked else {
+        let Message::Holds(_, held) = asked else {
             return None;
         };
         let last = held.values().copied().max().unwrap_or(Round::FIRST);
@@ -347,7 +362,7 @@ impl Seat {
         now: u64,
         patience: u64,
         record: &mut Record,
-    ) -> Result<(Vec<Block>, Vec<BlockId>), Discord> {
+    ) -> Result<Did, Discord> {
         let _new = self.seen.insert(block.header().id());
         let received = Event::Received(Box::new(block.clone()));
         self.told(received, now, patience, record)
@@ -371,16 +386,46 @@ impl Seat {
         now: u64,
         patience: u64,
         record: &mut Record,
-    ) -> Result<(Vec<Block>, Vec<BlockId>), Discord> {
+    ) -> Result<Did, Discord> {
+        // What its node applied since the last event, it says first.
+        let applied = self.due.take().into_iter().flat_map(Self::applied);
+        let events = applied.chain([event]).collect();
+        self.hears(events, now, patience, record)
+    }
+
+    /// Tells the member at `now` what its node applied since the last event,
+    /// if it did anything: see [`Self::told`].
+    pub(super) fn caught_up(
+        &mut self,
+        now: u64,
+        patience: u64,
+        record: &mut Record,
+    ) -> Result<Option<Did>, Discord> {
+        let Some(due) = self.due.take() else {
+            return Ok(None);
+        };
+        let events = Self::applied(due).into();
+        self.hears(events, now, patience, record).map(Some)
+    }
+
+    /// What its node has to say once it applied `due`: it holds the state
+    /// there from then on.
+    const fn applied(due: Applied) -> [Event; 2] {
+        let applied = Event::Applied(Attested::new(due, Applied::NONE));
+        [applied, Event::Saved(due.height())]
+    }
+
+    /// Tells the member of `events`, one after another: see [`Self::told`].
+    fn hears(
+        &mut self,
+        mut events: VecDeque<Event>,
+        now: u64,
+        patience: u64,
+        record: &mut Record,
+    ) -> Result<Did, Discord> {
         self.core.tick(Time::new(now));
-        // What its node applied since the last event, it says first:
-        // its node holds the state there from then on.
-        let due = self.due.take();
-        let applied = due.map(|applied| Event::Applied(Attested::new(applied, Applied::NONE)));
-        let saved = due.map(|ledger| Event::Saved(ledger.height()));
         let mut made = Vec::new();
         let mut asked = Vec::new();
-        let mut events: VecDeque<Event> = applied.into_iter().chain(saved).chain([event]).collect();
         while let Some(told) = events.pop_front() {
             let received = matches!(told, Event::Received(_));
             let step = self.core.handle(told);
@@ -494,14 +539,16 @@ impl Seat {
             // What the committee commits after the height that ends
             // its epoch is no height: the next committee goes on.
             if let Some((handover, opening)) = self.ended(subdag, record) {
-                self.config = handover.seat(self.config.clone());
+                self.config = self.seated(&handover);
                 self.core = Core::resume(self.config.clone(), opening.clone(), [], []);
                 self.enter(opening);
                 return Ok(Went::On);
             }
         }
-        let certified = step.certified();
-        certified.map_or(Ok(()), |certificate| self.certify(certificate, record))?;
+        for weight in [Weight::OneHonest, Weight::Quorum] {
+            let certified = step.certified().of(weight);
+            certified.map_or(Ok(()), |word| self.certify(word, weight, record))?;
+        }
         Ok(Went::Nowhere)
     }
 
@@ -509,19 +556,20 @@ impl Seat {
     /// the member committed just now, is the height that runs the
     /// command that ends this one, as `record` has it.
     fn ended(&self, subdag: &Subdag, record: &Record) -> Option<(Handover, Base)> {
-        let (command, change) = record.ending()?;
+        let (command, succession) = record.ending()?;
         let height = subdag.height()?;
         let mut run = self.core.commands(subdag);
-        if !run.any(|one| one == command.as_bytes()) {
+        if !run.any(|one| one.as_bytes() == command.as_bytes()) {
             return None;
         }
         let base = self.core.base(height)?;
-        let handover = Handover::after(&self.config, change, base.scores().clone()).ok()?;
+        let handover =
+            Handover::after(&self.config, &[], succession, base.scores().clone()).ok()?;
         let opening = base.opening(handover.epoch());
         Some((handover, opening))
     }
 
-    /// Goes on to the epoch `change` starts by the state another
+    /// Goes on to the epoch `succession` starts by the state another
     /// member's node holds, as a member that was not there when its own
     /// epoch ended: it starts at `base`, the ledger as of that state,
     /// which says by which votes the epoch's leaders are picked. Says
@@ -529,18 +577,19 @@ impl Seat {
     /// `record` has those before.
     pub(super) fn crosses(
         &mut self,
-        change: &ChangeCertificate,
+        succession: &Succession,
         base: &Base,
         record: &Record,
     ) -> bool {
         let honest = matches!(self.conduct, Conduct::Honest);
-        if !honest || base.epoch() != change.epoch() {
+        if !honest || base.epoch() != succession.epoch() {
             return false;
         }
-        let Ok(handover) = Handover::after(&self.config, change, base.led_by().clone()) else {
+        let Ok(handover) = Handover::after(&self.config, &[], succession, base.led_by().clone())
+        else {
             return false;
         };
-        self.config = handover.seat(self.config.clone());
+        self.config = self.seated(&handover);
         self.core = Core::resume(self.config.clone(), base.clone(), [], []);
         self.enter(base.clone());
         let before = |slot: Slot| slot <= base.slot();
@@ -558,6 +607,13 @@ impl Seat {
     /// first to show.
     pub(super) const fn succession(&self) -> Option<&Base> {
         self.base.as_ref()
+    }
+
+    /// Its settings in the epoch `handover` starts, where it votes with the
+    /// key the committee knows it by.
+    fn seated(&self, handover: &Handover) -> Config {
+        let key = vote(self.node(), handover.epoch());
+        handover.seat(self.config.clone(), Some(key))
     }
 
     /// Sits in the next epoch, which its settings are of already, with
@@ -584,14 +640,18 @@ impl Seat {
     /// Checks that `certificate` holds the word of enough members for a
     /// ledger the members committed, as `record` has them: it is the
     /// highest this member got then, if it got no higher.
-    fn certify(&mut self, certificate: &Certificate, record: &Record) -> Result<(), Discord> {
+    fn certify(
+        &mut self,
+        certificate: &Certificate,
+        weight: Weight,
+        record: &Record,
+    ) -> Result<(), Discord> {
         let ledger = certificate.applied();
         let unsound = Discord::Miscertified {
             member: self.node(),
             height: ledger.height(),
         };
-        let (members, domain) = (self.vouchers.committee(), self.vouchers.domain());
-        if certificate.verify(members, domain).is_err() {
+        if certificate.verify(&self.vouchers, weight).is_err() {
             return Err(unsound);
         }
         let mut ledgers = record.run().filter_map(record::applied);

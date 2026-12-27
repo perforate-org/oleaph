@@ -12,15 +12,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use lenticel_conformance::{answers_like_memory, calls, keeps_a_lease};
+use lenticel_conformance::{
+    answers_like_memory, calls, claim_and_keep, keeps_a_lease, passes_on_offers,
+};
 use lenticel_core::{
-    Arrival, CursorAdvance, Draft, EffectKey, EffectOccurrence, EffectRecord, EffectSlot,
-    FencedCommand, Generation, Held, Holder, InputPos, KeyExpiry, Lease as _, PlotError,
-    PlotStore as _, ReceivedEvent, SessionBootstrap, TurnCommit, TurnId, TurnOrigin, TurnTrigger,
-    UpstreamCursor, WriteOp,
+    Arrival, Board as _, CursorAdvance, Draft, EffectKey, EffectOccurrence, EffectRecord,
+    EffectSlot, FencedCommand, Generation, Held, Holder, Identity, InputPos, KeyExpiry, Lease as _,
+    PlotError, PlotStore as _, ReceivedEvent, Reception, SessionBootstrap, TurnCommit, TurnId,
+    TurnOrigin, TurnTrigger, UpstreamCursor, WriteOp,
 };
 use oleaph_client::{Call, Reply, Shards};
-use oleaph_lenticel::{OleaphLease, OleaphPlot, WorkerName};
+use oleaph_lenticel::{DaemonName, OleaphBoard, OleaphLease, OleaphPlot};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
@@ -50,6 +52,8 @@ struct OneShard {
     now: AtomicU64,
     /// How many calls it answered.
     asked: AtomicU64,
+    /// How many keys it told of, by their places.
+    told: AtomicU64,
 }
 
 impl OneShard {
@@ -59,6 +63,7 @@ impl OneShard {
             // Before any deadline of the random calls.
             now: AtomicU64::new(1),
             asked: AtomicU64::new(0),
+            told: AtomicU64::new(0),
         }
     }
 
@@ -123,15 +128,23 @@ impl Shards for OneShard {
                 let values = held.map(|value| value.map(std::borrow::Cow::into_owned));
                 Some(Reply::Values(state.version(), values.collect()))
             }
-            Call::LatestRange(span) => {
+            Call::LatestRange(window) => {
                 let state = &self.state.lock().0;
                 let latest = state.latest_by(now);
-                let held = latest.range(Bound::Included(span.start()), span.end().bound());
+                let held = latest.window(&window);
                 let entries = held.map(|entry| {
                     let (key, value) = entry.unwrap();
                     (key.into_owned(), value.into_owned())
                 });
                 Some(Reply::Entries(entries.collect()))
+            }
+            Call::LatestSlice(span, slicing) => {
+                let state = &self.state.lock().0;
+                let slice = slicing.read(&span, &mut state.latest_by(now)).unwrap();
+                let keys = slice.clone().into_keys().len();
+                let keys = u64::try_from(keys).unwrap();
+                let _told = self.told.fetch_add(keys, Ordering::Relaxed);
+                Some(Reply::Slice(slice))
             }
             Call::Begin => {
                 let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST);
@@ -149,13 +162,16 @@ impl Shards for OneShard {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(self.now.load(Ordering::Relaxed))
+        Deadline::from_millis(self.now.load(Ordering::Relaxed))
     }
 
     fn next_txn(&self) -> TxnId {
         TxnId::new(1)
     }
 }
+
+/// How long the leases of the tests last.
+const TERM: Duration = Duration::from_secs(6);
 
 /// A shard, and a runtime for the tasks that reach it.
 struct Cluster {
@@ -175,20 +191,26 @@ impl Cluster {
         }
     }
 
-    fn plot(&self, worker: &str) -> OleaphPlot<OneShard> {
+    /// Moves the shard's clock on.
+    fn pass(&self, passed: Duration) {
+        let millis = u64::try_from(passed.as_millis()).unwrap();
+        let _before = self.shard.now.fetch_add(millis, Ordering::Relaxed);
+    }
+
+    fn plot(&self, daemon: &str) -> OleaphPlot<OneShard> {
         OleaphPlot::new(
             Arc::clone(&self.shard),
             NamespaceId::DEFAULT,
-            &worker.parse::<WorkerName>().unwrap(),
+            &daemon.parse::<DaemonName>().unwrap(),
             self.runtime.handle().clone(),
         )
     }
 
-    fn lease(&self, worker: &str) -> OleaphLease<OneShard> {
+    fn lease(&self, daemon: &str) -> OleaphLease<OneShard> {
         OleaphLease::new(
             Arc::clone(&self.shard),
             NamespaceId::DEFAULT,
-            &worker.parse::<WorkerName>().unwrap(),
+            &daemon.parse::<DaemonName>().unwrap(),
             self.runtime.handle().clone(),
         )
     }
@@ -299,9 +321,9 @@ fn a_turn_that_ends_leaves_no_keys_of_its_own() {
     let cluster = Cluster::new();
     let mut plot = cluster.plot("bot");
     let g = plot.claim().unwrap().generation();
-    plot.receive(g, &Arrival::Passed(event(0))).unwrap();
+    let _passed = plot.receive(g, &Arrival::Passed(event(0))).unwrap();
     let before = cluster.shard.len();
-    plot.receive(g, &arrival(1)).unwrap();
+    let _event = plot.receive(g, &arrival(1)).unwrap();
     let trigger = TurnTrigger::Upstream(event(1));
     let _opened = plot.open_turn(g, InputPos::ZERO, trigger).unwrap();
     let _new = plot.record_intent(g, request()).unwrap();
@@ -315,15 +337,35 @@ fn a_turn_that_ends_leaves_no_keys_of_its_own() {
 }
 
 #[test]
+fn an_event_that_comes_again_is_known_to_the_next_owner() {
+    let named = |at: u16, name: u8, now: u64| {
+        let event = ReceivedEvent::new(event(at), vec![name]);
+        Arrival::Named(event, Identity::new([name; 32], now, now + 10))
+    };
+    let cluster = Cluster::new();
+    let mut plot = cluster.plot("bot");
+    let g1 = plot.claim().unwrap().generation();
+    assert_eq!(plot.receive(g1, &named(1, 1, 0)), Ok(Reception::New));
+    let g2 = plot.claim().unwrap().generation();
+    let before = cluster.shard.len();
+    assert_eq!(plot.receive(g2, &named(2, 1, 9)), Ok(Reception::Known));
+    assert_eq!(cluster.shard.len(), before, "nothing is written");
+    // Its time is over once the next one arrives, which takes its place.
+    assert_eq!(plot.receive(g2, &named(2, 2, 10)), Ok(Reception::New));
+    assert_eq!(cluster.shard.len(), before + 1, "one more event waits");
+    assert_eq!(plot.claim().unwrap().inbox().len(), 2, "both wait");
+}
+
+#[test]
 fn many_events_wait_in_the_order_they_came() {
     let cluster = Cluster::new();
     let mut plot = cluster.plot("bot");
     let g1 = plot.claim().unwrap().generation();
     for at in 1..=300 {
-        plot.receive(g1, &arrival(at)).unwrap();
+        let _new = plot.receive(g1, &arrival(at)).unwrap();
     }
     let g2 = plot.claim().unwrap().generation();
-    plot.receive(g2, &arrival(301)).unwrap();
+    let _new = plot.receive(g2, &arrival(301)).unwrap();
     let last = plot.claim().unwrap();
     let waiting: Vec<_> = last.inbox().iter().map(|e| e.cursor().clone()).collect();
     assert_eq!(waiting, (1..=301).map(event).collect::<Vec<_>>());
@@ -353,11 +395,11 @@ fn what_the_program_stores_expires_as_it_asked() {
 }
 
 #[test]
-fn workers_do_not_see_each_other() {
+fn daemons_do_not_see_each_other() {
     let cluster = Cluster::new();
     let (mut one, mut other) = (cluster.plot("one"), cluster.plot("other"));
     let g = one.claim().unwrap().generation();
-    one.receive(g, &arrival(1)).unwrap();
+    let _new = one.receive(g, &arrival(1)).unwrap();
     let write = WriteOp::put(b"k".to_vec(), b"v".to_vec());
     let _applied = one.execute_fenced(g, &FencedCommand::Write(write)).unwrap();
     let claimed = other.claim().unwrap();
@@ -381,17 +423,29 @@ fn a_plot_of_another_version_is_not_claimed() {
 }
 
 #[test]
+fn a_board_passes_events_to_the_owner() {
+    let cluster = Cluster::new();
+    let daemon = "bot".parse::<DaemonName>().unwrap();
+    let runtime = cluster.runtime.handle().clone();
+    let shard = Arc::clone(&cluster.shard);
+    let mut board = OleaphBoard::new(shard, NamespaceId::DEFAULT, &daemon, runtime);
+    passes_on_offers(&mut board, |_, arrival| {
+        claim_and_keep(&mut cluster.plot("bot"), arrival);
+    });
+    let offers = |left: &mut OleaphBoard<_>| left.offers().unwrap().len();
+    assert!(offers(&mut board) > 0, "some are left");
+    cluster.pass(Duration::from_secs(1));
+    assert_eq!(offers(&mut board), 0, "too old by now");
+}
+
+#[test]
 fn a_lease_has_one_holder_at_a_time() {
     let cluster = Cluster::new();
-    keeps_a_lease(&mut cluster.lease("bot"), |passed| {
-        let millis = u64::try_from(passed.as_millis()).unwrap();
-        let _before = cluster.shard.now.fetch_add(millis, Ordering::Relaxed);
-    });
+    keeps_a_lease(&mut cluster.lease("bot"), |passed| cluster.pass(passed));
 }
 
 #[test]
 fn a_lease_whose_answer_is_lost_is_still_held() {
-    const TERM: Duration = Duration::from_secs(6);
     let cluster = Cluster::new();
     let mut lease = cluster.lease("bot");
     let (one, other) = (Holder::random(), Holder::random());
@@ -403,8 +457,41 @@ fn a_lease_whose_answer_is_lost_is_still_held() {
 }
 
 #[test]
-fn a_lease_is_apart_from_the_plot_and_from_other_workers() {
-    const TERM: Duration = Duration::from_secs(6);
+fn only_the_holder_of_the_lease_claims() {
+    let cluster = Cluster::new();
+    let [mut one, mut other] = [(); 2].map(|()| {
+        let lease = cluster.lease("bot");
+        (
+            cluster.plot("bot").claimed_with(&lease),
+            lease,
+            Holder::random(),
+        )
+    });
+    let refused = |claimed: Result<lenticel_core::PlotSnapshot, PlotError>| {
+        assert!(matches!(claimed, Err(PlotError::Backend(_))), "{claimed:?}");
+    };
+    refused(one.0.claim());
+    assert_eq!(one.1.hold(one.2, TERM), Ok(Held::ByCaller));
+    let generation = one.0.claim().unwrap().generation();
+    assert_eq!(generation, Generation::INITIAL);
+
+    assert_eq!(other.1.hold(other.2, TERM), Ok(Held::ByAnother));
+    refused(other.0.claim());
+    assert_eq!(one.0.verify_generation(generation), Ok(()), "not disturbed");
+
+    cluster.pass(TERM);
+    refused(one.0.claim());
+    assert_eq!(other.1.hold(other.2, TERM), Ok(Held::ByCaller));
+    refused(one.0.claim());
+    let next = other.0.claim().unwrap().generation();
+    assert_eq!(Ok(next), generation.next());
+
+    cluster.pass(TERM);
+    refused(other.0.claim());
+}
+
+#[test]
+fn a_lease_is_apart_from_the_plot_and_from_other_daemons() {
     let cluster = Cluster::new();
     let holder = Holder::random();
     let held = cluster.lease("bot").hold(holder, TERM);

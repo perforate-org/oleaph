@@ -1,4 +1,4 @@
-//! Shard replication on `oleaph-cft`, OleaphDB's own Raft core: a shard's state as the
+//! Shard replication on `oleaph-cft`, Oleaph DB's own Raft core: a shard's state as the
 //! core's [`Machine`](oleaph_cft::Machine), the orders its log holds, the
 //! post that carries its mail, and the replica that runs them.
 //!
@@ -18,13 +18,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use oleaph_aside::aside;
 use oleaph_cft::{
     ChangeError, Edit, Fast, HandError, Handle, Index, Journal, Node, NotLeader, Outcome, Pace,
-    Part, Patience, Record, Standing, Start, Status, Syncs, Time,
+    Part, Patience, Record, Standing, Start, Status, Syncs, Term, Ticket, Time, Trail, Trailed,
 };
 use oleaph_consensus::{
-    Accepted, Duty, FastId, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
+    Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
 };
+use oleaph_crypto::VerifyingKey;
 use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{
     Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
@@ -45,13 +47,15 @@ use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
-use self::machine::{Followed, Ground, ShardMachine};
+use self::machine::{Followed, Ground, Picture, ShardMachine};
 use self::order::Order;
+use self::pledge::Answered;
 use self::post::{Directory, Post, Sender};
 use self::waiters::{Touched, Waiters};
 
 pub(crate) mod machine;
-mod order;
+pub(crate) mod order;
+pub(crate) mod pledge;
 mod post;
 pub(crate) mod store;
 mod waiters;
@@ -108,8 +112,12 @@ pub struct Replica<C: Config> {
     /// When `load` began counting, on the runtime's clock: the times it
     /// is told are from here.
     counting: RuntimeInstant<C>,
+    /// What it answered past its shard's clock, as the leader.
+    answered: Answered,
     /// The callers that wait for keys to be written, as the leader.
     waiters: Waiters,
+    /// What it applied lately, when its settings ask for it.
+    trail: Option<Trail>,
     config: std::marker::PhantomData<fn() -> C>,
 }
 
@@ -169,6 +177,11 @@ impl<C: Config> Replica<C> {
         let start = Start::new(config, opened, post, machine.clone())
             .compaction(settings.compaction())
             .waiting(settings.waiting());
+        let trail = settings.trail().map(|bytes| Trail::new(bytes.get()));
+        let start = match &trail {
+            Some(trail) => start.trailing(trail.clone()),
+            None => start,
+        };
         let start = match planted {
             Planted::Before => start,
             Planted::Now => start.sprouting(ground.sprout(shard)),
@@ -200,7 +213,9 @@ impl<C: Config> Replica<C> {
             committed: OnceLock::new(),
             load: Load::default(),
             counting: <RuntimeInstant<C> as openraft_rt::Instant>::now(),
+            answered: Answered::nothing(),
             waiters: Waiters::default(),
+            trail,
             config: std::marker::PhantomData,
         })
     }
@@ -234,10 +249,40 @@ impl<C: Config> Replica<C> {
     /// hold it, and [`Error::Discarded`] when it lost its lead before it
     /// learned whether it commits.
     pub(crate) async fn replicate(&self, command: Command) -> Result<(Index, Applied)> {
+        self.replicate_after(command, None).await
+    }
+
+    /// Replicates `command` as [`Replicated::propose`] does, which followed
+    /// from something at `seen` on another shard's clock: this shard's then
+    /// shows no sooner a moment, as far as clocks may differ
+    /// ([`Deadline::following`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Replicated::propose`].
+    pub async fn propose_after(
+        &self,
+        command: Command,
+        seen: Option<Deadline>,
+    ) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
+        data(self.replicate_after(command, seen).await?.1)
+    }
+
+    /// As [`Replica::replicate`], after `seen`, as
+    /// [`Replica::propose_after`] says.
+    async fn replicate_after(
+        &self,
+        command: Command,
+        seen: Option<Deadline>,
+    ) -> Result<(Index, Applied)> {
         let effect = Effect::of(&command);
         let touched = Touched::of(command.reach());
-        let order = Order::Command(self.proposal(command)?);
-        let ordered = self.order(&order, effect).await?;
+        let started = Instant::now();
+        let ticket = self.stamped(command, seen, |order| match effect {
+            Effect::Writes => self.handle.propose(order),
+            Effect::Reshapes => self.handle.fence(order),
+        })?;
+        let ordered = self.ordered(ticket, started).await?;
         self.waiters.wrote(&touched);
         Ok(ordered)
     }
@@ -272,10 +317,8 @@ impl<C: Config> Replica<C> {
     /// it, or, if something since may change that, once it applied it.
     async fn append(&self, command: Command, checked: Index) -> Result<u64> {
         let touched = Touched::of(command.reach());
-        let order = Order::Command(self.proposal(command)?);
         let started = Instant::now();
-        let ticket = self.handle.append(order.encode()?, checked);
-        self.synced();
+        let ticket = self.stamped(command, None, |order| self.handle.append(order, checked))?;
         let index = match ticket.await {
             Some(Outcome::Appended(at)) => at.index(),
             Some(Outcome::Applied(index, applied)) => {
@@ -285,14 +328,56 @@ impl<C: Config> Replica<C> {
             }
             other => return Err(self.failed(other.as_ref())),
         };
+        self.caught_up().await;
         self.waiters.wrote(&touched);
         Ok(index.get())
     }
 
-    /// `command` as a proposal stamped now, counted as a write in its
-    /// load: its encoded bytes, and the keys it reaches.
-    fn proposal(&self, command: Command) -> Result<Proposal> {
-        let proposal = Proposal::new(command, C::now())?;
+    /// Has `propose` propose `command`, encoded, stamped now, or to follow
+    /// `seen` or what led to it if it tells, and past every answer this
+    /// replica gave as the leader ([`Answered`]). What it proposed it syncs.
+    fn stamped<T>(
+        &self,
+        command: Command,
+        seen: Option<Deadline>,
+        propose: impl FnOnce(Vec<u8>) -> T,
+    ) -> Result<T> {
+        let seen = seen.max(command.follows());
+        let proposal = self.counted(Proposal::new(command, C::now())?);
+        self.at_a_stamp(seen, |moment| {
+            Ok(propose(Order::Command(proposal.at(moment)).encode()?))
+        })
+    }
+
+    /// Has `propose` propose something stamped with the moment it is given,
+    /// as [`Replica::stamped`] says.
+    fn at_a_stamp<T>(
+        &self,
+        seen: Option<Deadline>,
+        propose: impl FnOnce(Deadline) -> Result<T>,
+    ) -> Result<T> {
+        let now = C::now();
+        let now = seen.map_or(now, |seen| now.following(seen));
+        let stamp = self.answered.stamp(now);
+        let ticket = propose(stamp.moment())?;
+        drop(stamp);
+        self.synced();
+        Ok(ticket)
+    }
+
+    /// Waits until this replica's clock is where the shard's commands began
+    /// to apply as its term did, past what earlier leaders pledged: whoever
+    /// hears of a write then finds it as of the moment it hears.
+    async fn caught_up(&self) {
+        let wait = self.machine.pledge().behind(C::now());
+        if !wait.is_zero() {
+            C::Runtime::sleep(wait).await;
+        }
+    }
+
+    /// `proposal`, counted as a write in its load: its encoded bytes, and
+    /// the keys it reaches.
+    fn counted(&self, proposal: Proposal) -> Proposal {
         if let Body::Command(_, encoded) = proposal.body() {
             self.load.wrote(
                 self.counting.elapsed(),
@@ -300,7 +385,7 @@ impl<C: Config> Replica<C> {
                 encoded.command().reach(),
             );
         }
-        Ok(proposal)
+        proposal
     }
 
     /// Counts a read this replica serves, on keys from `reach`'s first to
@@ -351,15 +436,23 @@ impl<C: Config> Replica<C> {
         self.load.busy(self.counting.elapsed())
     }
 
-    /// Appends `fast`, a write on the fast path that applies to the state
-    /// as this replica applied it up to `checked`: where it went once its
+    /// Appends what `fast` makes at the moment it is given, a write on the
+    /// fast path that applies to the state as this replica applied it up to
+    /// `checked`: where it went once its
     /// disk holds it, with no change of members under way then, and the
     /// voters, if none is under way still. A change that completed since
     /// committed the write first, so its voters are as good as those it
     /// was appended among.
-    async fn appended(&self, fast: Fast, checked: Index) -> Option<Accepted> {
-        let ticket = self.handle.accept(fast, checked);
-        self.synced();
+    async fn appended(
+        &self,
+        fast: impl FnOnce(Deadline) -> Result<Fast>,
+        checked: Index,
+    ) -> Option<Accepted> {
+        let ticket = self
+            .at_a_stamp(None, |moment| {
+                Ok(self.handle.accept(fast(moment)?, checked))
+            })
+            .ok()?;
         let Some(Outcome::Appended(at)) = ticket.await else {
             return None;
         };
@@ -417,9 +510,20 @@ impl<C: Config> Replica<C> {
             Effect::Reshapes => self.handle.fence(encoded),
         };
         self.synced();
+        self.ordered(ticket, started).await
+    }
+
+    /// Waits until this replica applied the order `ticket` tells of,
+    /// proposed at `started`, counting how long it took in its commits.
+    async fn ordered(
+        &self,
+        ticket: Ticket<Outcome<Output>>,
+        started: Instant,
+    ) -> Result<(Index, Applied)> {
         match ticket.await {
             Some(Outcome::Applied(index, applied)) => {
                 self.commits.record(started.elapsed());
+                self.caught_up().await;
                 Ok((index, applied?))
             }
             other => Err(self.failed(other.as_ref())),
@@ -440,6 +544,43 @@ impl<C: Config> Replica<C> {
             let _set = self.committed.set(Committed);
         }
         status.last().index() > Index::ZERO
+    }
+
+    /// What it applied after `index`, if anything, up to `bytes` bytes of
+    /// it, when its settings have it keep that ([`Settings::trailing`]).
+    pub(crate) fn trailed(&self, index: Index, bytes: u64) -> Option<Trailed> {
+        self.trail.as_ref()?.after(index, bytes)
+    }
+
+    /// The term of the entry it applied at `index`, if it keeps it still
+    /// ([`Settings::trailing`]).
+    pub(crate) fn trailed_term(&self, index: Index) -> Option<Term> {
+        self.trail.as_ref()?.term(index)
+    }
+
+    /// How many bytes of what it applied it keeps for the archive, which may
+    /// not hold them yet: none, unless its settings have it keep them
+    /// ([`Settings::trailing`]).
+    #[must_use]
+    pub fn unarchived(&self) -> u64 {
+        self.trail.as_ref().map_or(0, Trail::bytes)
+    }
+
+    /// Lets go of what it keeps of the entries up to `index`: the archive
+    /// holds them.
+    pub(crate) fn archived(&self, index: Index) {
+        if let Some(trail) = &self.trail {
+            trail.forget(index);
+        }
+    }
+
+    /// Gives a copy of the shard's state to `put`, a chunk at a time: see
+    /// [`ShardMachine::picture`].
+    pub(crate) fn picture<T: Default>(
+        &self,
+        put: impl FnMut(&mut T, Vec<u8>) -> std::io::Result<()>,
+    ) -> std::io::Result<(Picture, T)> {
+        self.machine.picture(put)
     }
 
     /// A copy in memory of the shard's state as this replica applied it.
@@ -502,7 +643,6 @@ impl<C: Config> Replica<C> {
                 last_log: None,
                 applied: None,
                 snapshot: None,
-                purged: None,
             };
         };
         let role = match core.standing() {
@@ -519,7 +659,6 @@ impl<C: Config> Replica<C> {
             last_log: Some(core.last().index().get()),
             applied: Some(core.applied().get()),
             snapshot: snapshotted,
-            purged: snapshotted,
         }
     }
 
@@ -682,6 +821,13 @@ impl<C: Config> Replica<C> {
             .unwrap_or_default()
     }
 
+    /// Whether its log names `id` a member, committed or not, and its node
+    /// reaches it by `key`.
+    pub(crate) fn lists(&self, id: NodeId, key: &VerifyingKey) -> bool {
+        let member = self.handle.members().is_some_and(|all| all.includes(id));
+        member && self.peer(id).is_some_and(|peer| peer.key() == key)
+    }
+
     /// The members of the shard as this replica's log names them, unless
     /// a change of members is under way.
     #[must_use]
@@ -702,6 +848,17 @@ impl<C: Config> Replica<C> {
     fn synced(&self) {
         if let Some(pace) = &self.pace {
             pace.sync();
+        }
+    }
+
+    /// Waits until this replica, the leader, applied everything proposed to
+    /// it before.
+    async fn applied_through(&self) -> Result<()> {
+        let ticket = self.handle.read_through();
+        self.synced();
+        match ticket.await {
+            Some(Outcome::Readable(_)) => Ok(()),
+            other => Err(self.failed(other.as_ref())),
         }
     }
 
@@ -759,6 +916,16 @@ impl<C: Config> Replica<C> {
                 Error::Raft("an outcome of another kind of request".into())
             }
             None => Error::Stopped("the replica stopped".into()),
+        }
+    }
+
+    /// Waits until the state reflects every write that returned before: this
+    /// replica leads, and its lease or a quorum's answer makes sure no other
+    /// leader committed anything.
+    async fn readable(&self) -> oleaph_consensus::Result<()> {
+        match self.handle.read().await {
+            Some(Outcome::Readable(_)) => Ok(()),
+            other => Err(self.failed(other.as_ref()).into()),
         }
     }
 
@@ -836,9 +1003,7 @@ impl<C: Config> Replicated for Replica<C> {
     }
 
     /// Runs `read` against a state that reflects every write that returned
-    /// before this call: this replica leads, and its lease or a quorum's
-    /// answer makes sure no other leader committed anything. The state
-    /// holds the keys of the shard's span only.
+    /// before this call. The state holds the keys of the shard's span only.
     ///
     /// # Errors
     ///
@@ -847,16 +1012,66 @@ impl<C: Config> Replicated for Replica<C> {
         &self,
         read: impl FnOnce(Reading<'_, AnyMedium>) -> R + Send,
     ) -> oleaph_consensus::Result<R> {
-        match self.handle.read().await {
-            Some(Outcome::Readable(_)) => Ok(self.machine.read(|state| read(Reading::from(state)))),
-            other => Err(self.failed(other.as_ref()).into()),
+        self.readable().await?;
+        Ok(self.machine.read(|state| read(Reading::from(state))))
+    }
+
+    /// Runs `read` on a copy of the state, if the keys are in memory alone,
+    /// and on a thread of its own, if the replica has threads.
+    async fn read_apart<R: Send + 'static>(
+        &self,
+        read: impl FnOnce(Reading<'_, AnyMedium>) -> R + Send + 'static,
+    ) -> oleaph_consensus::Result<R> {
+        self.readable().await?;
+        let copy = self.machine.read(ShardStateOn::share);
+        let machine = self.machine.clone();
+        let work = move || match copy {
+            Some(copy) => read(Reading::from(&copy).copied()),
+            None => machine.read(|state| read(Reading::from(state))),
+        };
+        match C::DRIVE {
+            Drive::Runtime => Ok(work()),
+            Drive::Threads => aside(work)
+                .await
+                .map_err(|stopped| Error::Stopped(stopped.into()).into()),
         }
+    }
+
+    /// Has every command from now on stamped past `moment`, waits until it
+    /// applied those before, and vouches for it as far as its log holds a
+    /// pledge of it. A moment a little ahead of its own clock it waits for;
+    /// it does nothing for one further ahead.
+    async fn pledge(&self, moment: Deadline) -> oleaph_consensus::Result<Deadline> {
+        let Some(wait) = pledge::until(moment, C::now()) else {
+            return Ok(Deadline::ZERO);
+        };
+        if !wait.is_zero() {
+            C::Runtime::sleep(wait).await;
+        }
+        let pledged = self.machine.pledge().upto();
+        if let Some(next) = self.answered.next_pledge(C::now(), pledged) {
+            // Nobody waits for it alone: it applies with what is below.
+            drop(
+                self.handle
+                    .propose(Order::Pledge(next).encode().map_err(Error::from)?),
+            );
+            self.synced();
+        }
+        self.answered.answer(moment);
+        self.applied_through().await?;
+        // A leader change may have lost the pledge it asked for.
+        if self.machine.pledge().upto() < moment {
+            return Ok(Deadline::ZERO);
+        }
+        Ok(moment)
     }
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
         data(self.replicate(command).await?.1)
     }
+}
 
+impl<C: Config> FastPath for Replica<C> {
     /// Appends `batch` on the fast path. It answers once this replica,
     /// the leader, holds it durably, if `wait` lets it, its state as it
     /// applied the log tells already that the batch applies, and its
@@ -877,20 +1092,24 @@ impl<C: Config> Replicated for Replica<C> {
         let proposal = if batch.is_empty() {
             Proposal::nothing(C::now())?
         } else {
-            self.proposal(Command::Kv(batch))?
+            self.counted(Proposal::new(Command::Kv(batch), C::now())?)
         };
-        let fast = ordered(id, keys, proposal)?.giving_up(given_up);
+        let fast = |moment| {
+            let fast = ordered(id, keys.clone(), proposal.clone().at(moment))?;
+            Ok(fast.giving_up(given_up.clone()))
+        };
         let early = wait == Wait::Appended && admission == Admission::Applies;
-        if early && let Some(appended) = self.appended(fast.clone(), checked).await {
+        if early && let Some(appended) = self.appended(&fast, checked).await {
+            self.caught_up().await;
             self.waiters.wrote(&touched);
             return Ok(appended);
         }
-        let ticket = self.handle.settle(fast);
-        self.synced();
+        let ticket = self.at_a_stamp(None, |moment| Ok(self.handle.settle(fast(moment)?)))?;
         let accepted = match ticket.await {
             Some(Outcome::Applied(_, applied)) => Accepted::Applied(data(applied?)?),
             other => return Err(self.failed(other.as_ref()).into()),
         };
+        self.caught_up().await;
         self.waiters.wrote(&touched);
         Ok(accepted)
     }
@@ -957,6 +1176,7 @@ impl Effect {
         match command {
             Command::Kv(_)
             | Command::Txn(_)
+            | Command::Whole(_)
             | Command::Decide(_)
             | Command::Collect(_)
             | Command::Script(_)
@@ -988,15 +1208,24 @@ fn progress(status: &Status, id: NodeId) -> Progress {
 }
 
 /// The journal `opened`, which starts after the base `machine`'s first
-/// state names, when it holds nothing yet: that base is synced into it
-/// first, and the replica is [`Planted::Now`].
+/// state names, when it holds no log yet: that base is synced into it
+/// first. The replica is [`Planted::Now`] if it held nothing at all. One
+/// that mail opened before the seed was in place may hold a term and a
+/// vote, which it keeps: without the base it would have the state and not
+/// know who its members are.
 fn founded(
     opened: std::result::Result<(Journal, oleaph_cft::Recovered), oleaph_cft::JournalError>,
     machine: &ShardMachine,
 ) -> Result<((Journal, oleaph_cft::Recovered), Planted)> {
     let (mut journal, mut recovered) = opened.map_err(journal_failed)?;
-    let fresh = recovered == oleaph_cft::Recovered::default();
-    let Some(base) = machine.founding().filter(|_| fresh) else {
+    let planted = if recovered == oleaph_cft::Recovered::default() {
+        Planted::Now
+    } else {
+        Planted::Before
+    };
+    let logs_nothing =
+        recovered.base == oleaph_cft::Base::default() && recovered.entries.is_empty();
+    let Some(base) = machine.founding().filter(|_| logs_nothing) else {
         return Ok(((journal, recovered), Planted::Before));
     };
     journal
@@ -1004,12 +1233,12 @@ fn founded(
             hard: recovered.hard,
             base: &base,
             entries: &[],
-            testimony: &[],
+            testimony: &recovered.testimony,
         }])
         .and_then(|()| journal.sync())
         .map_err(journal_failed)?;
     recovered.base = base;
-    Ok(((journal, recovered), Planted::Now))
+    Ok(((journal, recovered), planted))
 }
 
 /// Whether a replica opens on its seed for the first time.

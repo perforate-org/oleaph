@@ -2,22 +2,16 @@
 
 use std::fmt;
 
-use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::Split;
 use oleaph_storage::{Command, Deadline, Encoded};
 
 use crate::error::{Error, Result};
 
-/// Bytes an entry record adds to its proposal: the tag, the log id and the
-/// payload kind. The log codec's tests hold it to the encoding.
-pub(crate) const ENTRY_OVERHEAD: usize = 1 + 24 + 1;
-
 /// The application data of an entry: a command for the shard's keys, or a
 /// split of the shard.
 ///
-/// Only [`Proposal::new`], [`Proposal::split`] and the log decoder make
-/// one, so a proposal always fits one log record together with its entry
-/// header.
+/// Only [`Proposal::new`] and [`Proposal::split`] make one, so a proposal is
+/// never longer than [`oleaph_wal::MAX_PAYLOAD_LEN`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposal(Body);
 
@@ -41,8 +35,7 @@ impl Proposal {
     /// # Errors
     ///
     /// [`Error::Storage`] when the command is empty or too large to encode,
-    /// and [`Error::ProposalTooLarge`] when it does not fit one log record
-    /// together with its entry header.
+    /// and [`Error::ProposalTooLarge`] when it is too long.
     pub fn new(command: Command, now: Deadline) -> Result<Self> {
         Self::fitting(Body::Command(now, command.encode()?))
     }
@@ -58,12 +51,20 @@ impl Proposal {
         Self::fitting(Body::Command(now, Command::nothing()?))
     }
 
+    /// The same, stamped with `moment` instead, if it is a command.
+    #[must_use]
+    pub(crate) fn at(self, moment: Deadline) -> Self {
+        match self.0 {
+            Body::Command(_, encoded) => Self(Body::Command(moment, encoded)),
+            split @ Body::Split(..) => Self(split),
+        }
+    }
+
     /// Encodes `split` for the log.
     ///
     /// # Errors
     ///
-    /// [`Error::ProposalTooLarge`] when the split key does not fit one log
-    /// record.
+    /// [`Error::ProposalTooLarge`] when the split key is too long.
     pub fn split(split: Split) -> Result<Self> {
         let mut encoded = Vec::new();
         split.encode(&mut encoded)?;
@@ -72,36 +73,15 @@ impl Proposal {
 
     fn fitting(body: Body) -> Result<Self> {
         let len = body.len();
-        if len.saturating_add(ENTRY_OVERHEAD) > oleaph_wal::MAX_PAYLOAD_LEN {
+        if len > oleaph_wal::MAX_PAYLOAD_LEN {
             return Err(Error::ProposalTooLarge { len });
         }
         Ok(Self(body))
     }
 
-    /// Reads back a command's payload from the log: `moment u64 |
-    /// command`.
-    pub(crate) fn decode_command(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let moment = Deadline::new(reader.read()?);
-        let encoded = Encoded::decode(reader.rest().to_vec())?;
-        Ok(Self(Body::Command(moment, encoded)))
-    }
-
-    /// Reads back a split's payload from the log.
-    pub(crate) fn decode_split(payload: Vec<u8>) -> Result<Self, DecodeError> {
-        let mut reader = Reader::new(&payload);
-        let split = Split::decode(&mut reader)?;
-        reader.finish()?;
-        Ok(Self(Body::Split(split, payload)))
-    }
-
     /// What it carries.
     pub(crate) const fn body(&self) -> &Body {
         &self.0
-    }
-
-    /// Consumes the proposal, keeping what it carries.
-    pub(crate) fn into_body(self) -> Body {
-        self.0
     }
 }
 
@@ -111,7 +91,7 @@ impl Body {
     pub(crate) fn put(&self, out: &mut Vec<u8>) {
         match self {
             Self::Command(moment, encoded) => {
-                out.extend_from_slice(&moment.millis().to_le_bytes());
+                out.extend_from_slice(&moment.nanos().to_le_bytes());
                 out.extend_from_slice(encoded.payload());
             }
             Self::Split(_, encoded) => out.extend_from_slice(encoded),
@@ -149,7 +129,7 @@ mod tests {
     fn a_proposal_shows_what_it_carries() {
         let proposal = Proposal::new(
             Command::Kv(WriteBatch::new().put("k", "v")),
-            oleaph_storage::Deadline::new(0),
+            oleaph_storage::Deadline::ZERO,
         )
         .unwrap();
         let len = proposal.body().len();
@@ -163,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn a_split_key_must_fit_one_record() {
+    fn a_split_key_that_leaves_no_room_for_its_header_is_too_long() {
         let at = vec![0; oleaph_wal::MAX_PAYLOAD_LEN];
         assert!(
             matches!(
@@ -175,13 +155,13 @@ mod tests {
     }
 
     #[test]
-    fn a_proposal_that_fills_one_record_exactly_fits() {
+    fn a_proposal_is_as_long_as_a_record_of_the_log_at_most() {
         let split =
             |len: usize| Proposal::split(Split::new(vec![0; len], ShardId::new(2), Epoch::ZERO));
         let probe = 1 << 20;
         let header = split(probe).unwrap().body().len() - probe;
-        let fills = oleaph_wal::MAX_PAYLOAD_LEN - super::ENTRY_OVERHEAD - header;
-        assert!(split(fills).is_ok(), "exactly one record");
+        let fills = oleaph_wal::MAX_PAYLOAD_LEN - header;
+        assert!(split(fills).is_ok(), "as long as one");
         assert!(
             matches!(split(fills + 1), Err(Error::ProposalTooLarge { .. })),
             "one byte over"

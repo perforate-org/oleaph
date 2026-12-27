@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-procedure"
-description = "Write OleaphDB procedures in Rust: typed maps inside a Wasm component, laid out as clients see them"
+description = "Write Oleaph DB procedures in Rust: typed maps inside a Wasm component, laid out as clients see them"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,9 +10,22 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+# GQL over the namespace's graph: an engine of about 2 MB in the component.
+gql = [
+    "dep:futures-util",
+    "dep:oleaph-codec",
+    "dep:oleaph-gql",
+    "dep:oleaph-graph",
+]
+
 [dependencies]
+futures-util = { workspace = true, optional = true }
 lara-graph.workspace = true
+oleaph-codec = { workspace = true, optional = true }
 oleaph-data.workspace = true
+oleaph-gql = { workspace = true, optional = true }
+oleaph-graph = { workspace = true, optional = true }
 thiserror.workspace = true
 wit-bindgen.workspace = true
 

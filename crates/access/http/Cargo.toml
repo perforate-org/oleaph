@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-http"
-description = "OleaphDB's HTTP entry point: a request calls a procedure of an app a namespace installed"
+description = "Oleaph DB's HTTP entry point: a request calls a procedure of an app a namespace installed"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,6 +19,8 @@ hyper-util.workspace = true
 oleaph-client = { workspace = true, features = ["json"] }
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
+oleaph-doors.workspace = true
+oleaph-fetch.workspace = true
 oleaph-objects.workspace = true
 oleaph-query = { workspace = true, features = ["json"] }
 oleaph-shard.workspace = true
@@ -29,13 +31,13 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha1_smol.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net", "rt", "time"] }
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
-webpki-roots.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util"] }
 
 [lints]
 workspace = true

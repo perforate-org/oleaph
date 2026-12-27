@@ -2,27 +2,16 @@
 //! kept: one the state held at the checkpoint before is named, not
 //! written again.
 //!
-//! What only ever grows is cut as it comes ([`Roll`]). The keys of a shard
-//! are cut again at each checkpoint only where the blocks since the last
-//! one wrote ([`Recut`]).
+//! What only ever grows is cut as it comes ([`Roll`]).
 //!
-//! [`oleaph_shard::ShardState::chunks_after`] cuts the keys by what they are: whether a chunk
-//! ends after a key depends on that key's record and the records since the
-//! chunk began. So a chunk that began after the same key and holds no key
-//! written since is cut as it was, byte for byte, and its hash is the one
-//! the last checkpoint named. Past a write, the cuts fall where they fell
-//! as soon as one does: from there, every chunk is the one before.
-//!
-//! [`Recut`] remembers each chunk of keys of the last checkpoint by the key
-//! it began after, and the keys written since. At the next checkpoint it
-//! keeps each chunk that begins where a cut fell and holds none of them,
-//! and cuts the rest afresh. The chunks are those a cut of all the keys
-//! makes, so the manifest and its root are too: replicas that remember
-//! differently, having restarted or not, name the same state alike.
+//! The keys of a shard are in none of them. They are kept as their medium
+//! keeps them, and handed over a subtree of the tree over them at a time
+//! ([`Larder`]).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::io;
-use std::ops::Bound;
+use std::sync::Arc;
+
+use oleaph_crypto::merkle::{Digest, Path, Twig};
+use oleaph_storage::{Fielded, PagedError, StateLeaves, Stock};
 
 use crate::checkpoint::ChunkHash;
 
@@ -91,26 +80,50 @@ impl Eq for Handed {}
 /// bytes, and never changes after. A checkpoint hands over the chunks
 /// filled since the last and the one being filled, however many there
 /// are before.
+///
+/// A copy shares all but the last few entries.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Roll {
     /// The full chunks: the bytes of those no checkpoint handed over yet.
-    full: Vec<Piece>,
-    /// The entries after them.
+    full: Vec<Arc<Piece>>,
+    /// The entries after them but the last, in runs of [`Roll::RUN`] bytes
+    /// at the least.
+    runs: Vec<Arc<[u8]>>,
+    /// The last entries.
     open: Vec<u8>,
+    /// How many bytes the entries after the full chunks are.
+    filled: usize,
 }
 
 impl Roll {
     /// How many bytes fill a chunk.
     pub(crate) const FULL: usize = 1_048_576;
 
+    /// How many bytes make a run.
+    const RUN: usize = 4096;
+
     /// Adds the entry made of `parts`, one after another.
     pub(crate) fn push(&mut self, parts: &[&[u8]]) {
         for part in parts {
             self.open.extend_from_slice(part);
+            self.filled = self.filled.saturating_add(part.len());
         }
-        if self.open.len() >= Self::FULL {
-            self.full.push(Piece::fresh(std::mem::take(&mut self.open)));
+        if self.filled >= Self::FULL {
+            self.full.push(Arc::new(Piece::fresh(self.unfilled())));
+            self.runs.clear();
+            self.open.clear();
+            self.filled = 0;
+        } else if self.open.len() >= Self::RUN {
+            self.runs.push(Arc::from(self.open.as_slice()));
+            self.open.clear();
         }
+    }
+
+    /// The entries after the full chunks.
+    fn unfilled(&self) -> Vec<u8> {
+        let runs = self.runs.iter().map(AsRef::as_ref);
+        let entries: Vec<&[u8]> = runs.chain([self.open.as_slice()]).collect();
+        entries.concat()
     }
 
     /// Its chunks, in order, for a checkpoint: from now on the store has
@@ -119,273 +132,219 @@ impl Roll {
         let full = self.full.iter_mut();
         let mut pieces: Vec<Piece> = full
             .map(|piece| {
-                let kept = Piece::Kept(piece.hash());
-                std::mem::replace(piece, kept)
+                let kept = Arc::new(Piece::Kept(piece.hash()));
+                Arc::unwrap_or_clone(std::mem::replace(piece, kept))
             })
             .collect();
-        if !self.open.is_empty() {
-            pieces.push(Piece::fresh(self.open.clone()));
+        if self.filled > 0 {
+            pieces.push(Piece::fresh(self.unfilled()));
         }
         pieces
     }
 }
 
-/// What a ledger remembers of the chunks of keys at its last checkpoint,
-/// and the keys it wrote since.
-///
-/// It only spares work: two ledgers that hold the same state are equal
-/// whatever each remembers, and a ledger that remembers nothing cuts all
-/// its keys afresh, to the same chunks.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Recut {
-    /// Each chunk of keys of the last checkpoint, by the last key of the
-    /// chunk before it, `None` for the first.
-    chunks: BTreeMap<Option<Vec<u8>>, Chunk>,
-    /// The last key of the last chunk.
-    end: Option<Vec<u8>>,
-    /// The keys written since.
-    written: BTreeSet<Vec<u8>>,
-}
+/// How many bytes of keys a twig of a checkpoint holds, about, at most: few
+/// enough that a member behind takes little that it has, and enough that the
+/// twigs are few beside the keys.
+pub(crate) const GRAIN: u64 = 262_144;
 
-/// A chunk of keys a checkpoint named.
+/// How many twigs one message names at most.
+pub(crate) const FAN: usize = 256;
+
+/// How many bytes of leaves go together at most, unless they are one.
+const LOAD: usize = 1_048_576;
+
+/// The keys of a state at a checkpoint, to hand over a part at a time: any
+/// subtree of the tree over them, by the way there.
 #[derive(Debug, Clone)]
-struct Chunk {
-    last: Vec<u8>,
-    hash: ChunkHash,
+pub(crate) struct Larder {
+    /// Subtrees of the tree, side by side, all of it together.
+    twigs: Vec<Twig>,
+    stock: Stock,
 }
 
-impl PartialEq for Recut {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
+/// What a [`Larder`] shows of a subtree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Helping {
+    /// The subtrees it is made of.
+    Twigs(Vec<Twig>),
+    /// All of its leaves.
+    Leaves(StateLeaves),
 }
 
-impl Eq for Recut {}
-
-impl Recut {
-    /// Notes that `key` was written, or forgotten: the chunk that holds
-    /// it is cut afresh.
-    pub(crate) fn write(&mut self, key: &[u8]) {
-        if !self.chunks.is_empty() {
-            let _new = self.written.insert(key.to_vec());
-        }
+impl Larder {
+    /// That of the keys in `stock`, the tree over which `twigs` make.
+    pub(crate) const fn new(twigs: Vec<Twig>, stock: Stock) -> Self {
+        Self { twigs, stock }
     }
 
-    /// The chunks of keys of a state, in order: those it remembers kept,
-    /// the rest cut afresh by `after`, which cuts the chunk of keys after
-    /// the one whose last key it is given, or the first, with its last key,
-    /// as [`oleaph_shard::ShardState::chunks_after`] cuts them. It remembers them in place of
-    /// the last, for the next cut.
+    /// The hash of each of its twigs, in the order of their keys.
+    pub(crate) fn twigs(&self) -> impl Iterator<Item = Digest> + '_ {
+        self.twigs.iter().map(Twig::hash)
+    }
+
+    /// The leaves of the twig of hash `hash`: `None` when it has none.
     ///
     /// # Errors
     ///
-    /// When `after` fails. It then remembers what it did.
-    pub(crate) fn cut(
-        &mut self,
-        mut after: impl FnMut(Option<&[u8]>) -> io::Result<Option<(Vec<u8>, Vec<u8>)>>,
-    ) -> io::Result<Vec<Piece>> {
-        let mut pieces = Vec::new();
-        let mut chunks = BTreeMap::new();
-        let mut from: Option<Vec<u8>> = None;
-        while let Some((piece, chunk)) = self.next(from.as_deref(), &mut after)? {
-            pieces.push(piece);
-            let last = chunk.last.clone();
-            let _new = chunks.insert(from, chunk);
-            from = Some(last);
-        }
-        *self = Self {
-            chunks,
-            end: from,
-            written: BTreeSet::new(),
+    /// When the keys cannot be read.
+    pub(crate) fn leaves(&self, hash: Digest) -> Result<Option<StateLeaves>, PagedError> {
+        let twig = self.twigs.iter().find(|twig| twig.hash() == hash);
+        twig.map(|twig| self.stock.leaves(twig.first(), twig.last()))
+            .transpose()
+    }
+
+    /// The subtree `way` leads to: `None` when it leads to none.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    pub(crate) fn help(&self, way: &Path) -> Result<Option<Helping>, PagedError> {
+        let (below, rest) = way.follow(&self.twigs, Twig::first);
+        let twig = match below {
+            [] => return Ok(None),
+            [twig] => twig,
+            twigs => return Ok(Some(Helping::Twigs(Twig::bundle(twigs, FAN)))),
         };
-        Ok(pieces)
-    }
-
-    /// The last key of the last chunk the last cut made: `None` when it
-    /// made none.
-    pub(crate) fn end(&self) -> Option<&[u8]> {
-        self.end.as_deref()
-    }
-
-    /// The chunk that begins after `from`, kept or cut afresh by `after`,
-    /// as [`Recut::cut`] says: `None` past the last.
-    fn next(
-        &self,
-        from: Option<&[u8]>,
-        after: &mut impl FnMut(Option<&[u8]>) -> io::Result<Option<(Vec<u8>, Vec<u8>)>>,
-    ) -> io::Result<Option<(Piece, Chunk)>> {
-        if let Some(chunk) = self.kept(from) {
-            return Ok(Some((Piece::Kept(chunk.hash), chunk.clone())));
+        let leaves = self.stock.leaves(twig.first(), twig.last())?;
+        let (leaves, rest) = rest.follow(&leaves, |(label, _)| label);
+        if !rest.is_done() || leaves.is_empty() {
+            return Ok(None);
         }
-        Ok(after(from)?.map(|(bytes, last)| {
-            let piece = Piece::fresh(bytes);
-            let hash = piece.hash();
-            (piece, Chunk { last, hash })
-        }))
-    }
-
-    /// The chunk it remembers that begins after `after`, if it holds no
-    /// key written since: past the last, none was written either, since a
-    /// chunk cut afresh there would go on.
-    fn kept(&self, after: Option<&[u8]>) -> Option<&Chunk> {
-        let chunk = self.chunks.get(&after.map(<[u8]>::to_vec))?;
-        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
-        let to = if self.end.as_deref() == Some(chunk.last.as_slice()) {
-            Bound::Unbounded
-        } else {
-            Bound::Included(chunk.last.as_slice())
-        };
-        self.written
-            .range::<[u8], _>((from, to))
-            .next()
-            .is_none()
-            .then_some(chunk)
+        let sizes = leaves.iter().map(|(_, content)| content.len());
+        if leaves.len() > 1 && !(0..=LOAD).contains(&sizes.sum()) {
+            let each = leaves
+                .chunks(1)
+                .filter_map(|leaf| Twig::over(leaf, Fielded::named));
+            let each = each.collect::<Vec<_>>();
+            return Ok(Some(Helping::Twigs(Twig::bundle(&each, FAN))));
+        }
+        Ok(Some(Helping::Leaves(leaves.to_vec())))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU64;
+    use std::sync::Arc;
 
-    use oleaph_storage::{Command, Cut, KvState, Noted, Retention, Sure as _, Version, WriteBatch};
-    use proptest::prelude::*;
+    use oleaph_crypto::merkle::{Path, Twig};
+    use oleaph_storage::{
+        Command, Fielded, FieldedState, Housing as _, Retention, Stock, Version, WriteBatch,
+    };
 
-    use super::{Piece, Recut, Roll};
-    use crate::checkpoint::ChunkHash;
+    use super::{FAN, Helping, LOAD, Larder, Piece, Roll};
 
-    /// Small chunks, so that a few keys make many.
-    const CUT: Cut = Cut::new(NonZeroU64::new(96).unwrap(), NonZeroU64::new(400).unwrap());
-
-    /// A write to one of few keys: a put of a value of some length, or a
-    /// delete.
-    #[derive(Debug, Clone)]
-    enum Op {
-        Put(u8, usize),
-        Delete(u8),
-        /// A checkpoint.
-        Cut,
+    /// Keys, each with a value of so many bytes, kept in `dir`.
+    fn larder(dir: &std::path::Path, sizes: &[usize], every: usize) -> Larder {
+        let mut state = FieldedState::on(Fielded::new(dir).unwrap(), Retention::default());
+        let batch = (0_u32..)
+            .zip(sizes)
+            .fold(WriteBatch::new(), |batch, (key, size)| {
+                batch.put(key.to_be_bytes(), vec![7; *size])
+            });
+        let _applied = state.apply(Version::new(1), Command::Kv(batch)).unwrap();
+        let shelving = state.shelving().unwrap();
+        let stock = Stock::of(&shelving.write().unwrap());
+        let all = stock.leaves(b"k", b"l").unwrap();
+        let each: Vec<Twig> = all
+            .chunks(1)
+            .map(|leaf| Twig::over(leaf, Fielded::named).unwrap())
+            .collect();
+        Larder::new(Twig::bundle(&each, all.len().div_ceil(every)), stock)
     }
 
-    fn op() -> impl Strategy<Value = Op> {
-        prop_oneof![
-            6 => (any::<u8>(), 0_usize..48).prop_map(|(key, len)| Op::Put(key, len)),
-            2 => any::<u8>().prop_map(Op::Delete),
-            1 => Just(Op::Cut),
-        ]
-    }
-
-    /// The hash of each chunk of keys of `state`, all cut afresh.
-    fn afresh(state: &KvState) -> Vec<ChunkHash> {
-        state
-            .chunks(CUT)
-            .map(|chunk| {
-                let mut bytes = Vec::new();
-                chunk.sure().encode(&mut bytes).unwrap();
-                ChunkHash::of(&bytes)
-            })
-            .collect()
-    }
-
-    /// The pieces of `state` that `recut` cuts, and how many it kept.
-    fn recut(recut: &mut Recut, state: &KvState) -> (Vec<ChunkHash>, usize) {
-        let pieces = recut.cut(|after| state.chunk_after(CUT, after)).unwrap();
-        let kept = pieces
-            .iter()
-            .filter(|piece| matches!(piece, Piece::Kept(_)))
-            .count();
-        (pieces.iter().map(Piece::hash).collect(), kept)
-    }
-
-    /// Applies `batch` at the next version, noting what it changed.
-    fn apply(state: &mut KvState, recut: &mut Recut, batch: WriteBatch) {
-        let version = Version::new(state.version().get().checked_add(1).unwrap());
-        let _applied = state
-            .apply_noting(version, state.now(), Command::Kv(batch), |noted| {
-                if let Noted::Key(key, _) = noted {
-                    recut.write(key);
+    /// Every leaf under `way`, checked against `twig`, and how many parts
+    /// it took.
+    fn take(larder: &Larder, way: &Path) -> (Twig, usize) {
+        let mut parts = 0_usize;
+        let mut whole = Vec::new();
+        let mut pending = vec![(way.clone(), None)];
+        while let Some((at, hash)) = pending.pop() {
+            parts = parts.saturating_add(1);
+            match larder.help(&at).unwrap().unwrap() {
+                Helping::Twigs(twigs) => {
+                    assert!(twigs.len() <= FAN, "{}", twigs.len());
+                    let (made, ways) = Twig::unfold(&twigs).unwrap();
+                    assert!(hash.is_none_or(|hash| hash == made), "the one asked for");
+                    let below = twigs.iter().zip(&ways).rev();
+                    pending.extend(below.map(|(twig, on)| (at.then(on), Some(twig.hash()))));
                 }
-            })
-            .sure();
-    }
-
-    #[test]
-    fn a_chunk_no_write_touched_is_kept() {
-        let mut state = KvState::default();
-        let mut cuts = Recut::default();
-        let batch = (0_u16..200).fold(WriteBatch::new(), |batch, key| {
-            batch.put(key.to_be_bytes(), [1; 8])
-        });
-        apply(&mut state, &mut cuts, batch);
-        let (first, none) = recut(&mut cuts, &state);
-        assert_eq!(first, afresh(&state), "the chunks afresh");
-        assert_eq!(none, 0, "none remembered");
-        assert!(first.len() > 8, "many chunks");
-        let (again, all) = recut(&mut cuts, &state);
-        assert_eq!(again, first, "the same");
-        assert_eq!(all, first.len(), "all kept");
-        apply(
-            &mut state,
-            &mut cuts,
-            WriteBatch::new().put(100_u16.to_be_bytes(), [2; 8]),
-        );
-        let (after, most) = recut(&mut cuts, &state);
-        assert_eq!(after, afresh(&state), "as afresh");
-        assert!(most + 2 >= after.len(), "all but those by the write kept");
-        apply(
-            &mut state,
-            &mut cuts,
-            WriteBatch::new().put(500_u16.to_be_bytes(), [3; 8]),
-        );
-        let (appended, before_it) = recut(&mut cuts, &state);
-        assert_eq!(appended, afresh(&state), "a key past the last");
-        assert_eq!(before_it + 1, appended.len(), "the last cut afresh");
-    }
-
-    #[test]
-    fn nothing_is_kept_of_a_state_that_had_no_keys() {
-        let state = KvState::default();
-        let mut cuts = Recut::default();
-        assert_eq!(recut(&mut cuts, &state), (Vec::new(), 0), "no chunks");
-        assert_eq!(recut(&mut cuts, &state), (Vec::new(), 0), "still none");
-    }
-
-    #[test]
-    fn what_a_ledger_remembers_is_no_part_of_it() {
-        let mut state = KvState::default();
-        let mut remembering = Recut::default();
-        apply(
-            &mut state,
-            &mut remembering,
-            WriteBatch::new().put("a", "1"),
-        );
-        let _cut = recut(&mut remembering, &state);
-        assert_eq!(remembering, Recut::default(), "equal");
-    }
-
-    proptest! {
-        #[test]
-        fn chunks_cut_again_are_those_cut_afresh(
-            ops in proptest::collection::vec(op(), 1..200),
-            retention in 1_u64..40,
-        ) {
-            // A short retention forgets versions of keys no write touched.
-            let mut state = KvState::new(Retention::new(NonZeroU64::new(retention).unwrap()));
-            let mut cuts = Recut::default();
-            for op in ops {
-                let batch = match op {
-                    Op::Put(key, len) => WriteBatch::new().put([key], vec![key; len]),
-                    Op::Delete(key) => WriteBatch::new().delete([key]),
-                    Op::Cut => {
-                        let (cut, _kept) = recut(&mut cuts, &state);
-                        prop_assert_eq!(cut, afresh(&state));
-                        continue;
-                    }
-                };
-                apply(&mut state, &mut cuts, batch);
+                Helping::Leaves(leaves) => {
+                    let made = Twig::over(&leaves, Fielded::named).unwrap().hash();
+                    assert!(hash.is_none_or(|hash| hash == made), "the one asked for");
+                    whole.extend(leaves);
+                }
             }
-            let (cut, _kept) = recut(&mut cuts, &state);
-            prop_assert_eq!(cut, afresh(&state));
         }
+        (Twig::over(&whole, Fielded::named).unwrap(), parts)
+    }
+
+    #[test]
+    fn a_copy_of_a_roll_shares_all_but_its_last_entries() {
+        let mut roll = Roll::default();
+        let entry = [3; Roll::RUN.div_ceil(4)];
+        for _ in 0..3 {
+            roll.push(&[&entry]);
+        }
+        assert_eq!((roll.runs.len(), roll.open.len()), (0, 3 * entry.len()));
+        for _ in 3..9 {
+            roll.push(&[&entry]);
+        }
+        assert_eq!((roll.runs.len(), roll.open.len()), (2, entry.len()));
+        let copy = roll.clone();
+        let mut runs = roll.runs.iter().zip(&copy.runs);
+        assert!(runs.all(|(run, copied)| Arc::ptr_eq(run, copied)));
+        assert_eq!(copy.unfilled(), entry.repeat(9));
+    }
+
+    #[test]
+    fn a_larder_hands_out_every_key_a_part_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let larder = larder(dir.path(), &vec![8; 3000], 4);
+        let (whole, parts) = take(&larder, &Path::TOP);
+        assert_eq!(Some(whole.hash()), Twig::root(&larder.twigs), "all of it");
+        assert!(
+            parts > larder.twigs.len(),
+            "a part for each and those above"
+        );
+        // Into one of its twigs, to a leaf, and past it.
+        let (_, ways) = Twig::unfold(&larder.twigs).unwrap();
+        let leaves = larder.stock.leaves(b"k", b"l").unwrap();
+        let each: Vec<Twig> = leaves
+            .chunks(1)
+            .map(|leaf| Twig::over(leaf, Fielded::named).unwrap())
+            .collect();
+        let (_, down) = Twig::unfold(&each).unwrap();
+        assert_ne!(down[9], ways[2], "further down");
+        let one = Helping::Leaves(vec![leaves[9].clone()]);
+        assert_eq!(larder.help(&down[9]).unwrap(), Some(one));
+        assert_eq!(
+            larder.help(&down[9].then(&ways[0])).unwrap(),
+            None,
+            "past it"
+        );
+    }
+
+    #[test]
+    fn a_larder_without_keys_hands_out_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let larder = larder(dir.path(), &[], 1);
+        assert_eq!(larder.help(&Path::TOP).unwrap(), None);
+    }
+
+    #[test]
+    fn long_contents_go_apart() {
+        const HALF: usize = LOAD.div_ceil(2);
+        let dir = tempfile::tempdir().unwrap();
+        let alone = larder(dir.path(), &[LOAD * 2], 8);
+        assert!(matches!(
+            alone.help(&Path::TOP).unwrap(),
+            Some(Helping::Leaves(_))
+        ));
+        let other = tempfile::tempdir().unwrap();
+        let few = larder(other.path(), &[HALF, HALF, 1], 8);
+        assert_eq!(few.twigs.len(), 1, "one twig");
+        assert_eq!(take(&few, &Path::TOP).1, 4, "a leaf at a time");
     }
 
     #[test]

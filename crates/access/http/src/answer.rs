@@ -7,10 +7,12 @@ use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::{Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
 use oleaph_query::{Broken, Unanswered};
-use oleaph_storage::{Abort, Header, Interpreted};
+use oleaph_storage::{
+    Abort, Barred, Bodies, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE,
+};
 use oleaph_web::Unasked;
 
-use crate::MOST_BODY;
+use crate::Door;
 use crate::signed::Forged;
 
 /// What a request is answered.
@@ -30,7 +32,7 @@ enum Body {
     /// Why there is no reply, for a person to read.
     Why(String),
     /// What an app's HTTP handler responded: its headers, and its body.
-    Visited(Vec<Header>, Vec<u8>),
+    Visited(Vec<Header>, Bytes),
     /// An object, or what describes it: the headers the server chose, and
     /// the bytes.
     Object(Vec<Header>, Vec<u8>),
@@ -48,6 +50,14 @@ const HOP_BY_HOP: [&str; 8] = [
     "transfer-encoding",
     "upgrade",
 ];
+
+/// The header by which a handler has the server answer with an object in
+/// place of the response's body, as nginx has it: `/_objects/<bucket>/<key>`,
+/// percent-encoded.
+///
+/// The bucket is the app's own, or one no app made. What the request says of
+/// ranges and of the copy a browser has goes for the object.
+pub const POINTER: &str = "x-accel-redirect";
 
 impl Answer {
     /// The answer to a call that came to `called`.
@@ -83,7 +93,7 @@ impl Answer {
                     },
                     |status| Self {
                         status,
-                        body: Body::Visited(headers, body),
+                        body: Body::Visited(headers, body.into()),
                     },
                 )
             }
@@ -93,6 +103,33 @@ impl Answer {
             }
             Ok(other) => Self::reply(StatusCode::INTERNAL_SERVER_ERROR, other.into_bytes()),
             Err(error) => Self::why(status(&error), error.to_string()),
+        }
+    }
+
+    /// What an app's handler responded of `status`, with `headers` and
+    /// `body`.
+    pub(crate) fn responded(
+        status: StatusCode,
+        headers: Vec<Header>,
+        body: impl Into<Bytes>,
+    ) -> Self {
+        Self {
+            status,
+            body: Body::Visited(headers, body.into()),
+        }
+    }
+
+    /// The status, headers and body an app's handler responded.
+    ///
+    /// # Errors
+    ///
+    /// The answer, when it is no handler's.
+    pub(crate) fn into_visited(self) -> Result<(StatusCode, Vec<Header>, Bytes), Self> {
+        match self.body {
+            Body::Visited(headers, body) => Ok((self.status, headers, body)),
+            body @ (Body::Reply(_) | Body::Found(_) | Body::Why(_) | Body::Object(..)) => {
+                Err(Self { body, ..self })
+            }
         }
     }
 
@@ -117,12 +154,12 @@ impl Answer {
         }
     }
 
-    /// The answer to a query of the namespace `name`, which is not open to
-    /// them.
-    pub(crate) fn closed(name: &str) -> Self {
+    /// The answer through `door` to the namespace `name`, which is not open
+    /// to them.
+    pub(crate) fn closed(name: &str, door: Door) -> Self {
         Self::why(
             StatusCode::FORBIDDEN,
-            format!("{name} is not open to queries here"),
+            format!("{name} is not open to {door} here"),
         )
     }
 
@@ -141,7 +178,7 @@ impl Answer {
         match unasked {
             Unasked::Unnamed => Self::why(
                 StatusCode::NOT_FOUND,
-                "the path is not /<namespace>/<app>/<procedure>, /<namespace>/_search, /<namespace>/_ask or /<namespace>/_gql"
+                "the path is not /<namespace>/<app>/<procedure>, /<namespace>/_search, /<namespace>/_ask, /<namespace>/_gql or /<namespace>/_sql"
                     .to_owned(),
             ),
             Unasked::Malformed => Self::why(
@@ -162,7 +199,6 @@ impl Answer {
         Self::why(StatusCode::UNAUTHORIZED, forged.to_string())
     }
 
-    /// The answer to a request whose body is longer than [`MOST_BODY`].
     /// The answer that sends a browser to `location` for good, with the
     /// same method and body.
     pub(crate) fn moved(location: &str) -> Self {
@@ -202,10 +238,12 @@ impl Answer {
         )
     }
 
-    pub(crate) fn too_long() -> Self {
+    /// The answer to a request whose body is longer than `bodies` lets it
+    /// be.
+    pub(crate) fn too_long(bodies: Bodies) -> Self {
         Self::why(
             StatusCode::PAYLOAD_TOO_LARGE,
-            format!("a body holds at most {MOST_BODY} bytes"),
+            format!("a body holds at most {} bytes", bodies.request()),
         )
     }
 
@@ -216,6 +254,23 @@ impl Answer {
             status,
             body: Body::Object(headers, body),
         }
+    }
+
+    /// The answer, an object's, with the headers `given` by the app's
+    /// handler that points to it, which stand in place of the server's of the
+    /// same names. Without the guards against what others put: the handler
+    /// answers for it.
+    pub(crate) fn given(self, mut given: Vec<Header>) -> Self {
+        let Body::Object(mut headers, body) = self.body else {
+            return self;
+        };
+        given.retain(|(name, _)| goes_on(name));
+        headers.retain(|(ours, _)| {
+            let same = |(theirs, _): &Header| theirs.eq_ignore_ascii_case(ours);
+            !given.iter().any(same) && &**ours != "content-security-policy"
+        });
+        headers.append(&mut given);
+        Self::object(self.status, headers, body)
     }
 
     /// The answer to a request that names no namespace there is, `name`.
@@ -243,6 +298,19 @@ impl Answer {
         response
     }
 
+    /// Its status, and its body as text, with what is not UTF-8 replaced.
+    pub(crate) fn into_text(self) -> (StatusCode, String) {
+        let body = match self.body {
+            Body::Reply(bytes) | Body::Object(_, bytes) => {
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+            Body::Visited(_, bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Body::Found(found) => found.to_string(),
+            Body::Why(why) => why,
+        };
+        (self.status, body)
+    }
+
     const fn reply(status: StatusCode, reply: Vec<u8>) -> Self {
         Self {
             status,
@@ -259,17 +327,26 @@ impl Answer {
     }
 }
 
+/// Whether a header called `name` that an app's handler gave goes on to who
+/// asked: not those of the handler's connection, nor those that speak to the
+/// node.
+fn goes_on(name: &str) -> bool {
+    let ours = [CDN_CACHE_CONTROL, KEPT_WHILE, DRAWN_BY, POINTER];
+    let mut kept_back = HOP_BY_HOP.iter().chain(&ours);
+    !kept_back.any(|kept| name.eq_ignore_ascii_case(kept))
+}
+
 /// The response of `status` with `headers` and `body` that an app's
-/// handler gave, but for the headers of its connection and those HTTP
-/// does not allow.
-fn responded(status: StatusCode, headers: Vec<Header>, body: Vec<u8>) -> Response<Full<Bytes>> {
-    let mut response = Response::new(Full::new(Bytes::from(body)));
+/// handler gave, but for the headers of its connection, those that speak to
+/// the node, and those HTTP does not allow.
+fn responded(status: StatusCode, headers: Vec<Header>, body: Bytes) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(body));
     *response.status_mut() = status;
     for (name, value) in headers {
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_bytes(name.as_bytes()),
             HeaderValue::from_bytes(&value),
-        ) && !HOP_BY_HOP.contains(&name.as_str())
+        ) && goes_on(name.as_str())
         {
             let _appended = response.headers_mut().append(name, value);
         }
@@ -293,6 +370,20 @@ fn headed(status: StatusCode, headers: Vec<Header>, body: Vec<u8>) -> Response<F
     response
 }
 
+/// `tag` without what says that it is weak: what a request has is compared
+/// so.
+fn strong(tag: &str) -> &str {
+    let tag = tag.trim();
+    tag.strip_prefix("W/").unwrap_or(tag)
+}
+
+/// Whether `unless`, a request's `If-None-Match`, names the `ETag` `tag`.
+pub(crate) fn names(unless: &str, tag: &str) -> bool {
+    let tag = strong(tag);
+    let mut named = unless.split(',').map(strong);
+    named.any(|named| named == "*" || named == tag)
+}
+
 /// The status of a call the database could not run, for `error`.
 const fn status(error: &Error) -> StatusCode {
     match error {
@@ -312,11 +403,12 @@ const fn status(error: &Error) -> StatusCode {
 const fn unqueried(unanswered: &Unanswered) -> StatusCode {
     match unanswered {
         Unanswered::Catalog(oleaph_query::Error::Client(error))
-        | Unanswered::Broken(Broken::Client(error)) => status(error),
-        Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => StatusCode::UNPROCESSABLE_ENTITY,
-        Unanswered::Invalid(_) | Unanswered::Unplanned(_) | Unanswered::Refused(_) => {
-            StatusCode::BAD_REQUEST
+        | Unanswered::Ungranted(oleaph_query::Ungranted::Client(error))
+        | Unanswered::Broken(Broken::Unread(error)) => status(error),
+        Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) | Unanswered::Breach { .. } => {
+            StatusCode::UNPROCESSABLE_ENTITY
         }
+        Unanswered::Unfit(_) => StatusCode::BAD_REQUEST,
         Unanswered::Catalog(_) | Unanswered::Broken(_) | _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -326,9 +418,14 @@ const fn refused(abort: &Abort) -> StatusCode {
     match abort {
         Abort::Uninstalled => StatusCode::NOT_FOUND,
         Abort::Undeclared(_) | Abort::Ungraphed => StatusCode::BAD_REQUEST,
-        Abort::Guarded | Abort::Ungranted => StatusCode::FORBIDDEN,
-        Abort::Full => StatusCode::INSUFFICIENT_STORAGE,
-        Abort::Exhausted | Abort::Crowded => StatusCode::TOO_MANY_REQUESTS,
+        Abort::Guarded | Abort::Ungranted | Abort::Barred(Barred::Unallowed) => {
+            StatusCode::FORBIDDEN
+        }
+        Abort::Full | Abort::Barred(Barred::Full) => StatusCode::INSUFFICIENT_STORAGE,
+        Abort::Barred(Barred::Unpaid) => StatusCode::PAYMENT_REQUIRED,
+        Abort::Exhausted | Abort::Crowded | Abort::Barred(Barred::Spent) => {
+            StatusCode::TOO_MANY_REQUESTS
+        }
         Abort::Expired => StatusCode::UNAUTHORIZED,
         Abort::Conflict { .. } | Abort::Locked { .. } | Abort::Held { .. } | Abort::Reinstalled => {
             StatusCode::CONFLICT
@@ -345,7 +442,7 @@ mod tests {
     use hyper::header::CONTENT_TYPE;
     use oleaph_client::{Answered, Error, Hit};
     use oleaph_shard::NamespaceId;
-    use oleaph_storage::{Abort, Interpreted};
+    use oleaph_storage::{Abort, Barred, Interpreted};
 
     use super::{Answer, Body};
 
@@ -414,12 +511,28 @@ mod tests {
                 StatusCode::INSUFFICIENT_STORAGE,
             ),
             (
+                Error::Refused(Barred::Full.into()),
+                StatusCode::INSUFFICIENT_STORAGE,
+            ),
+            (
                 Error::Refused(Abort::Exhausted),
                 StatusCode::TOO_MANY_REQUESTS,
             ),
             (
                 Error::Refused(Abort::Crowded),
                 StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (
+                Error::Refused(Barred::Unallowed.into()),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                Error::Refused(Barred::Spent.into()),
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (
+                Error::Refused(Barred::Unpaid.into()),
+                StatusCode::PAYMENT_REQUIRED,
             ),
             (Error::Refused(Abort::Expired), StatusCode::UNAUTHORIZED),
             (

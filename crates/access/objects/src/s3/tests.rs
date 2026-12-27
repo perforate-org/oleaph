@@ -1,8 +1,7 @@
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::num::NonZeroU16;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use http_body_util::{BodyExt as _, Collected, Full};
@@ -12,8 +11,8 @@ use hyper::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::AppName;
 use sha2::{Digest as _, Sha256};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::fault::Fault;
@@ -22,79 +21,13 @@ use super::request::{Asked, Range, Read};
 use super::sigv4::{Payload, Signed};
 use super::text::{aws_encode, base64_decode, base64_encode, http_date, iso8601, percent_decode};
 use super::uploading::{Uploading, completion};
-use super::{Access, Gate, Keyed, Keyring, Unreadable, serve};
+use super::{Access, Gate, Keyed, Keyring, Remote, Unreadable, serve};
 use oleaph_client::{Chunk, ChunkName};
 
-use crate::catalog::{Catalog, Failed, Found, Put, Refused, Store, When};
+use crate::Memory;
+use crate::catalog::{Catalog, Refused};
 use crate::entry::{ETag, Moment, Upload};
-
-/// Keys in memory, as a namespace would hold them.
-#[derive(Debug, Default, Clone)]
-struct Memory(Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>, Option<AppName>);
-
-impl Memory {
-    /// The same keys, as the calls of the app `name` reach them.
-    fn of_app(&self, name: &str) -> Self {
-        Self(Arc::clone(&self.0), Some(name.parse().unwrap()))
-    }
-}
-
-impl Store for Memory {
-    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
-        let held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
-        Ok(held.get(key).cloned())
-    }
-
-    async fn scan(&self, start: &[u8], end: &[u8], most: usize) -> Result<Found, Failed> {
-        let held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
-        Ok(held
-            .range(start.to_vec()..end.to_vec())
-            .take(most)
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect())
-    }
-
-    async fn put(&self, key: Vec<u8>, value: Vec<u8>, when: When) -> Result<Put, Failed> {
-        let mut held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
-        let put = if when == When::Absent && held.contains_key(&key) {
-            Put::Present
-        } else {
-            let _earlier = held.insert(key, value);
-            Put::Stored
-        };
-        drop(held);
-        Ok(put)
-    }
-
-    async fn delete(&self, key: Vec<u8>) -> Result<(), Failed> {
-        let mut held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
-        let _earlier = held.remove(&key);
-        drop(held);
-        Ok(())
-    }
-
-    /// Kept beside the keys, past every key of the catalog.
-    async fn hold(&self, _key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
-        let mut held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
-        let _earlier = held.insert(chunk_key(chunk.name()), chunk.as_bytes().to_vec());
-        drop(held);
-        Ok(())
-    }
-
-    async fn chunk(&self, _key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
-        let held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
-        Ok(held.get(&chunk_key(name)).cloned().and_then(Chunk::new))
-    }
-
-    fn app(&self) -> Option<&AppName> {
-        self.1.as_ref()
-    }
-}
-
-/// Where [`Memory`] keeps the chunk named `name`.
-fn chunk_key(name: ChunkName) -> Vec<u8> {
-    [b"\xffchunks/".as_slice(), name.as_bytes()].concat()
-}
+use crate::store::{Failed, Found, Put, Store, When};
 
 fn moment(seconds: u64) -> SystemTime {
     UNIX_EPOCH
@@ -623,7 +556,7 @@ async fn objects_are_put_and_got_whole_or_in_part() {
 #[tokio::test]
 async fn a_bucket_an_app_made_is_closed_to_s3_clients() {
     let memory = Memory::default();
-    let notes = Catalog::new(memory.of_app("notes"));
+    let notes = Catalog::new(memory.of_app("notes".parse().unwrap()));
     let catalog = Catalog::new(memory);
     notes
         .create(&"attached".parse().unwrap(), moment(0))
@@ -1197,13 +1130,9 @@ fn a_completion_lists_its_parts_with_their_tags() {
         Ok(vec![(number(1), tag), (number(3), tag), (number(2), tag)]),
         "as listed"
     );
-    assert_eq!(ETag::read(&quoted), Some(tag));
+    assert_eq!(quoted.parse(), Ok(tag));
     let whole = ETag::of_parts(&[tag, tag]).unwrap_or(tag);
-    assert_eq!(
-        ETag::read(&whole.to_string()),
-        Some(whole),
-        "with its count"
-    );
+    assert_eq!(whole.to_string().parse(), Ok(whole), "with its count");
     for broken in [
         "<CompleteMultipartUpload></CompleteMultipartUpload>",
         "<Other><Part><ETag>x</ETag><PartNumber>1</PartNumber></Part></Other>",
@@ -1309,5 +1238,177 @@ async fn an_upload_is_aborted_or_refused_parts_too_small() {
         refused.says("<Code>EntityTooSmall</Code>"),
         "{}",
         refused.text
+    );
+}
+
+/// A [`Hall`] whose clock is right.
+#[derive(Debug, Default)]
+struct Open(Hall);
+
+impl Gate for Open {
+    type Store<'gate> = &'gate Memory;
+
+    async fn access(&self, id: &str) -> Option<Access> {
+        self.0.access(id).await
+    }
+
+    fn store(&self, namespace: NamespaceId) -> Self::Store<'_> {
+        self.0.store(namespace)
+    }
+}
+
+/// The objects under `prefix` of the bucket `notes` at `address`, reached
+/// with `secret`.
+fn remote(address: SocketAddr, secret: &str) -> Remote {
+    let at = format!("http://{address}/notes/deeper");
+    let credentials = format!("{KEY} {secret}").parse().unwrap();
+    Remote::new(at.parse().unwrap(), credentials).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_reaches_the_objects_under_its_prefix() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let gate = Arc::new(Open::default());
+    let serving = tokio::spawn(serve(listener, Arc::clone(&gate)));
+    let empty = tokio::task::spawn_blocking(move || {
+        let notes = remote(address, SECRET);
+        let refused = notes.put("a", b"1").unwrap_err().to_string();
+        assert!(refused.contains("NoSuchBucket"), "{refused}");
+        assert!(notes.get("a").is_err(), "no bucket is no empty one");
+        assert!(notes.part("a", (0, 1)).is_err(), "nor to parts");
+    });
+    empty.await.unwrap();
+    Catalog::new(&gate.0.0)
+        .create(&"notes".parse().unwrap(), moment(1))
+        .await
+        .unwrap();
+    let asking = tokio::task::spawn_blocking(move || {
+        let notes = remote(address, SECRET);
+        assert_eq!(notes.get("a").unwrap(), None);
+        notes.remove("a").unwrap();
+        assert_eq!(notes.list("").unwrap(), super::Listing::default());
+        let long = vec![7; 100_000];
+        for (key, body) in [("a", &b"1"[..]), ("a", b"2"), ("b/c", &long), ("b/d", b"")] {
+            notes.put(key, body).unwrap();
+        }
+        assert_eq!(notes.get("a").unwrap().unwrap(), b"2", "the last put");
+        assert_eq!(notes.get("b/c").unwrap().unwrap(), long);
+        assert!(notes.holds("b/c").unwrap() && !notes.holds("b").unwrap());
+        notes.put("e", b"abcdef").unwrap();
+        let part = |start, len| notes.part("e", (start, len)).unwrap().unwrap();
+        assert_eq!(part(0, 2), b"ab");
+        assert_eq!(part(2, 3), b"cde");
+        assert_eq!(part(4, 9), b"ef", "as many as there are");
+        assert_eq!(part(9, 1), b"");
+        assert_eq!(part(1, 0), b"");
+        assert_eq!(notes.part("f", (0, 1)).unwrap(), None);
+        assert_eq!(notes.part("f", (0, 0)).unwrap(), None);
+        notes.remove("e").unwrap();
+        let names = |prefix: &str| {
+            let listing = notes.list(prefix).unwrap();
+            let objects = listing.objects.into_iter().map(|(name, _)| name);
+            (objects.collect::<Vec<_>>(), listing.folders)
+        };
+        let whole =
+            |keys: &[&str]| -> Vec<String> { keys.iter().map(|&name| name.to_owned()).collect() };
+        assert_eq!(names(""), (whole(&["a"]), whole(&["b"])));
+        assert_eq!(names("b/"), (whole(&["c", "d"]), Vec::new()));
+        notes.remove("b/c").unwrap();
+        assert_eq!(names("b/"), (whole(&["d"]), Vec::new()));
+        let place = format!("http://{address}/notes/deeper/a");
+        assert_eq!(notes.place("a"), place);
+        let forged = remote(address, "forged").get("a").unwrap_err();
+        let forged = forged.to_string();
+        assert!(forged.contains(&place), "{forged}");
+        assert!(forged.contains("SignatureDoesNotMatch"), "{forged}");
+    });
+    asking.await.unwrap();
+    serving.abort();
+}
+
+/// A server that gives each of `answers` to one connection, then none.
+async fn answering(answers: &'static [&'static str]) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let _answering = tokio::spawn(async move {
+        for answer in answers {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"\r\n\r\n") {
+                asked.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    address
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_asks_again_when_the_server_is_overloaded() {
+    let address = answering(&[
+        "",
+        "HTTP/1.1 503 Slow Down\r\nconnection: close\r\ncontent-length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n\r\nhi",
+    ])
+    .await;
+    let asking = tokio::task::spawn_blocking(move || remote(address, SECRET).get("a"));
+    assert_eq!(asking.await.unwrap().unwrap().unwrap(), b"hi");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_knows_no_ranges_is_told_apart() {
+    let address =
+        answering(&["HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n\r\nhi"]).await;
+    let asking = tokio::task::spawn_blocking(move || remote(address, SECRET).part("a", (0, 1)));
+    let refused = asking.await.unwrap().unwrap_err().to_string();
+    assert!(refused.contains("200 OK"), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_not_there_is_removed_but_not_from_a_bucket_that_is_not() {
+    let address = answering(&[
+        "HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 22\r\n\r\n<Code>NoSuchKey</Code>",
+        "HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 25\r\n\r\n<Code>NoSuchBucket</Code>",
+    ])
+    .await;
+    let removing = tokio::task::spawn_blocking(move || {
+        let notes = remote(address, SECRET);
+        (notes.remove("a"), notes.remove("a"))
+    });
+    let (key, bucket) = removing.await.unwrap();
+    key.unwrap();
+    let refused = bucket.unwrap_err().to_string();
+    assert!(refused.contains("NoSuchBucket"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_task_may_drop_a_remote() {
+    drop(remote(SocketAddr::from(([127, 0, 0, 1], 1)), SECRET));
+}
+
+/// The example of signing a `GET` that AWS documents for S3.
+#[test]
+fn a_request_is_signed_as_aws_documents() {
+    let mut sent = headers(&[
+        ("host", "examplebucket.s3.amazonaws.com"),
+        ("range", "bytes=0-9"),
+    ]);
+    let key = (
+        "AKIAIOSFODNN7EXAMPLE",
+        "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        "us-east-1",
+    );
+    let at = moment(1_369_353_600);
+    let request = (&Method::GET, &uri("/test.txt"), &mut sent);
+    assert_eq!(Signed::sign(key, request, b"", at), Ok(()));
+    let authorization = sent
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
+    assert_eq!(
+        authorization,
+        Some(
+            "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;range;x-amz-content-sha256;x-amz-date,Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+        )
     );
 }

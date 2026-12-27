@@ -1,0 +1,316 @@
+"""A cluster joined, and typed reads and writes of its namespaces."""
+
+import asyncio
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+    Sequence,
+)
+from inspect import isawaitable
+from os import PathLike, fspath
+from typing import Any, Unpack, cast
+
+from . import _ask, _native
+from ._frame import LONG, Reader, sized
+from ._value import QueryParameter
+from ._window import encode_window
+from .batch import Batch
+from .errors import ConflictError
+from .graph import Graph
+from .maps import Map, RangeOptions
+from .query import QueryResult, decode_result
+
+_TRIES = 96
+_FIRST_PAUSE = 0.001
+_MOST_PAUSE = 0.1
+"""How many times an update is tried before it fails as ``ConflictError``, and
+the pauses between, in seconds, doubled up to the most: as the Rust client's
+``Direct::change``.
+"""
+
+
+type _Path = str | PathLike[str]
+
+
+def client_key(key_dir: _Path) -> str:
+    """The public key of the client whose secret key is in ``key_dir``.
+
+    It is made when there is none. A node takes it as ``--client``.
+    """
+    return _native.client_key(fspath(key_dir))
+
+
+def connect(
+    *, key_dir: _Path, peers: Iterable[str] = (), charters: Iterable[_Path] = ()
+) -> "Connecting":
+    """Joins a cluster, and leaves it at the end of an ``async with``.
+
+    ::
+
+        async with oleaph.connect(key_dir="client", peers=[...]) as cluster:
+            db = await cluster.namespace()
+
+    ``cluster = await oleaph.connect(...)`` joins one until its ``close``.
+
+    ``key_dir`` is where the client keeps its secret key, made when there is
+    none: the nodes let it in by the public key :func:`client_key` gives.
+    ``peers`` are the nodes it asks first where the shards are, each
+    ``<id>=<addr>,<key>``, and ``charters`` the files of the charters it
+    believes, of Byzantine fault tolerant namespaces or of the global registry
+    that names them.
+    """
+    files = [fspath(charter) for charter in charters]
+    return Connecting(fspath(key_dir), [*peers], files)
+
+
+class Connecting:
+    """What :func:`connect` returns: to await, or to enter."""
+
+    __slots__ = ("_charters", "_cluster", "_key_dir", "_peers")
+
+    def __init__(self, key_dir: str, peers: list[str], charters: list[str]) -> None:
+        self._key_dir = key_dir
+        self._peers = peers
+        self._charters = charters
+        self._cluster: Cluster | None = None
+
+    async def _join(self) -> "Cluster":
+        asked = _native.connect(self._key_dir, self._peers, self._charters)
+        return Cluster(await asked)
+
+    def __await__(self) -> Generator[Any, Any, "Cluster"]:
+        return self._join().__await__()
+
+    async def __aenter__(self) -> "Cluster":
+        self._cluster = await self._join()
+        return self._cluster
+
+    async def __aexit__(self, *_: object) -> None:
+        if self._cluster is not None:
+            self._cluster.close()
+
+
+class Cluster:
+    """A cluster joined, by :func:`connect`.
+
+    Calls share its connections, so a program needs one, used on the event loop
+    it was joined on.
+    """
+
+    __slots__ = ("_inner",)
+
+    def __init__(self, native: _native.Cluster) -> None:
+        self._inner = native
+
+    async def namespace(self, name: str = "default") -> "Namespace":
+        """The namespace named ``name``."""
+        return Namespace(await self._inner.namespace(name))
+
+    def close(self) -> None:
+        """Leaves the cluster.
+
+        Calls under way finish, and later ones fail as ``ClosedError``.
+        """
+        self._inner.close()
+
+
+class Namespace:
+    """Typed reads and writes of the maps in one namespace, and its graph.
+
+    Giving up a call, as ``asyncio.timeout`` does, does not call it back: a
+    write given up may still apply.
+    """
+
+    __slots__ = ("_inner",)
+
+    def __init__(self, native: _native.Namespace) -> None:
+        self._inner = native
+
+    @property
+    def graph(self) -> Graph:
+        """The namespace's graph."""
+        return Graph(self._inner)
+
+    async def gql(self, query: str, /, **parameters: QueryParameter) -> QueryResult:
+        """What the namespace's graph answers ``query``, in GQL (ISO/IEC 39075).
+
+        The query's parameters ``$name`` are the values of ``parameters``::
+
+            query = "MATCH (p:Person) WHERE p.age > $age RETURN p.name AS name"
+            result = await db.gql(query, age=30)
+            result.rows  # [{"name": "Alice"}, ...]
+
+        It sees the graph as of one moment, whichever shards hold it. One that
+        changes the graph makes all its changes at one moment, or none. Give
+        what comes from outside as a parameter, never as a part of ``query``. A
+        query that is not valid or not supported fails as
+        ``InvalidArgumentError``, and one that fails over the values it finds as
+        ``QueryFailedError``.
+        """
+        return await self._query(_ask.gql(query, parameters))
+
+    async def sql(self, query: str, /, *parameters: QueryParameter) -> QueryResult:
+        """What the namespace's graph answers ``query``, in SQL.
+
+        The query's parameters ``$1``, ``$2``, … are ``parameters`` in order::
+
+            result = await db.sql("SELECT name FROM person WHERE age > $1", 30)
+
+        Each label is a table: one of nodes has their properties as its
+        columns, and one of edges has ``id``, ``src`` and ``dst`` too. It
+        answers, changes the graph and fails as :meth:`gql` does.
+        """
+        return await self._query(_ask.sql(query, parameters))
+
+    async def _query(self, asked: bytes) -> QueryResult:
+        return decode_result(Reader(await self._inner.query(asked)))
+
+    async def get[K, V](self, map: Map[K, V], key: K) -> V | None:
+        """The value ``key`` of ``map`` holds, or ``None`` if it holds none."""
+        return _value(map, await self._inner.get(map.key(key)))
+
+    async def get_many[K, V](self, map: Map[K, V], keys: Sequence[K]) -> list[V | None]:
+        """The values ``keys`` of ``map`` hold, in their order.
+
+        It takes one round trip to each shard they lie on, read at one version
+        of it.
+        """
+        asked = b"".join([sized(map.key(key)) for key in keys])
+        read = Reader(await self._inner.get_many(asked))
+        return [_value(map, read.held()) for _ in keys]
+
+    async def range[K, V](
+        self, map: Map[K, V], **options: Unpack[RangeOptions[K]]
+    ) -> list[tuple[K, V]]:
+        """The entries of ``map`` that ``options`` ask for, in key order.
+
+        ::
+
+            await db.range(scores, prefix=("alice",))
+            await db.range(scores, ge=("alice", 1), lt=("alice", 10))
+            await db.range(scores, prefix=("alice",), reverse=True, limit=10)
+
+        ``ge``, ``gt``, ``le``, ``lt`` and ``prefix`` are the bounds. The last
+        of these reads the last ten entries, the last one first. The entries
+        are read at one version of the shard that holds them: one round
+        trip, and one more to each further shard they lie on. For more entries
+        than fit in memory, see :meth:`scan`.
+        """
+        asked = encode_window(map, options)
+        if asked is None:
+            return []
+        read = Reader(await self._inner.range(asked))
+        return [*_entries(map, read)]
+
+    async def scan[K, V](
+        self, map: Map[K, V], **options: Unpack[RangeOptions[K]]
+    ) -> AsyncIterator[tuple[K, V]]:
+        """The entries :meth:`range` reads, a page of about a megabyte at a time.
+
+        ``async for key, value in db.scan(scores)`` reads each page as its
+        entries are taken, at a version of its own, so a write meanwhile may
+        show in a later page.
+        """
+        asked = encode_window(map, options)
+        while asked is not None:
+            page = Reader(await self._inner.page(asked))
+            asked = page.held()
+            for entry in _entries(map, page):
+                yield entry
+
+    async def put[K, V](self, map: Map[K, V], key: K, value: V) -> None:
+        """Sets ``key`` of ``map`` to ``value``, whatever it holds."""
+        await self.write(Batch().put(map, key, value))
+
+    async def insert[K, V](self, map: Map[K, V], key: K, value: V) -> None:
+        """Sets ``key`` of ``map`` to ``value``, if it holds none.
+
+        It fails as ``AlreadyExistsError`` otherwise.
+        """
+        await self.write(Batch().insert(map, key, value))
+
+    async def add[K](
+        self,
+        map: Map[K, int],
+        key: K,
+        by: int,
+        *,
+        min: int | None = None,
+        max: int | None = None,
+    ) -> int:
+        """Adds ``by`` to the integer ``key`` of ``map`` holds, or to zero: the sum.
+
+        It fails as ``OutOfRangeError`` when the sum would be less than ``min``
+        or more than ``max``, or what the type of the map's values holds. The
+        shard adds, so adds made at once all count.
+        """
+        batch = Batch().add(map, key, by, min=min, max=max)
+        return Reader(await self._inner.write(bytes(batch))).one(LONG)
+
+    async def delete[K, V](self, map: Map[K, V], key: K) -> None:
+        """Deletes ``key`` of ``map``, if it holds anything."""
+        await self.write(Batch().delete(map, key))
+
+    async def write(self, batch: Batch) -> None:
+        """Applies ``batch``, all of it or none.
+
+        It takes one round trip when one shard holds its keys, and is one
+        transaction across the shards otherwise.
+        """
+        await self._inner.write(bytes(batch))
+
+    async def update[K, V](
+        self,
+        map: Map[K, V],
+        key: K,
+        change: Callable[[V | None], V | None | Awaitable[V | None]],
+    ) -> V | None:
+        """Gives ``key`` of ``map`` the value ``change`` makes of the one it holds.
+
+        ``None`` is no value, of a key that holds none or that is to be
+        deleted. What the key holds in the end is returned::
+
+            await db.update(scores, ("alice", 1), lambda held: (held or 0) * 2)
+
+        If another write to the key comes between, ``change`` is asked again
+        about the new value, so it should depend on its input alone. It may be
+        ``async``. An update takes two round trips, or one when the value stays
+        as it is; :meth:`add` and :meth:`insert` do theirs in one.
+        """
+        place = map.key(key)
+        rest = _FIRST_PAUSE
+        for _ in range(_TRIES):
+            look = await self._inner.look(place)
+            held = look.held()
+            changed = change(_value(map, held))
+            value = cast("V | None", await changed if isawaitable(changed) else changed)
+            if held == (None if value is None else map.value.encode(value)):
+                return value
+            batch = Batch()
+            if value is None:
+                batch.delete(map, key)
+            else:
+                batch.put(map, key, value)
+            try:
+                await look.write(bytes(batch))
+            except ConflictError:
+                await asyncio.sleep(rest)
+                rest = min(rest * 2, _MOST_PAUSE)
+            else:
+                return value
+        raise ConflictError("other writes came first")
+
+
+def _value[K, V](map: Map[K, V], held: bytes | None) -> V | None:
+    """The value of ``map`` that ``held`` is, if it is one."""
+    return None if held is None else map.value.decode(held)
+
+
+def _entries[K, V](map: Map[K, V], read: Reader) -> Iterator[tuple[K, V]]:
+    """The entries of ``map`` that ``read`` holds."""
+    while read.more:
+        yield map.read_key(read.bytes()), map.value.decode(read.bytes())

@@ -1,0 +1,88 @@
+//! GQL and SQL over a graph, from the text of a query to its answer.
+//!
+//! The crate knows no shard and no client: whoever asks says how the graph
+//! is read ([`Graph`]), so a query runs the same wherever that is.
+//!
+//! A graph knows its labels and properties by numbers; a query knows them
+//! by names. A [`Catalog`] says which number each name goes by.
+//!
+//! A query goes through four forms,
+//! each in a module of its own:
+//!
+//! 1. [`Parsed`]: its [`Text`], which `leaph-gql` or `leaph-sql` parses and
+//!    `leaph-gql-planner` plans, whichever the language;
+//! 2. [`Query`]: the plan in steps of this crate, its names resolved to
+//!    numbers. What is not supported is refused here;
+//! 3. [`Found`]: rows through the steps, reading the graph;
+//! 4. [`Answer`]: the rows as values, the graph shown as records.
+//!
+//! One that changes the graph is an [`Edit`] in place of a [`Query`]. It
+//! writes nothing itself: it says which [`Changes`] it comes to.
+
+mod catalog;
+mod parsed;
+mod plan;
+mod query;
+mod row;
+mod run;
+mod spread;
+
+pub use catalog::bond::{Bond, Numbered};
+pub use catalog::by::{By, Direction, Nulls, Sorted, Unsorted};
+pub use catalog::columns::Laying;
+pub use catalog::index::entry::{Place, Seen, Sought, Stretch, Unordered, Upkeep};
+pub use catalog::index::{
+    Building, Carriers, End, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
+};
+pub use catalog::layout::Unlaid;
+pub use catalog::mark::Mark;
+pub use catalog::name::{BadName, Name};
+pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
+pub use catalog::system::{Lore, Missed, Sheet, Untold};
+pub use catalog::table::alteration::Alteration;
+pub use catalog::table::condition::{Clause, Condition};
+pub use catalog::table::key::{Key, Rank};
+pub use catalog::table::preset::{Filling, Giving, Sequence, Uuids};
+pub use catalog::table::reference::{Action, Actions, Checked, Reference};
+pub use catalog::table::rules::{Breach, Why};
+pub use catalog::table::{
+    Column, More, Need, Openness, Orphan, Rows, Storage, Table, Tables, Undeclared,
+};
+pub use catalog::{Catalog, Named, Unnamed};
+pub use leaph_gql::Value;
+pub use leaph_gql::postgres::CatalogFunction;
+pub use leaph_gql::value::uuid::Uuid;
+pub use leaph_gql_eval::store::{NotStored, store};
+pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
+pub use leaph_sql::{Shape, Verb};
+pub use parsed::defining::{Defining, Definition, Pace, Piece, TableChange};
+pub use parsed::granting::{Granting, Whom};
+pub use parsed::indexing::{Dependents, IndexChange, Labeled, Otherwise, Wanted};
+pub use parsed::text::{Text, numbered};
+pub use parsed::{Parsed, Unfit};
+pub use plan::SystemQuery;
+pub use plan::column::ResultColumn;
+pub use plan::given::{NOW, USER, ZONE};
+pub use plan::lower::Refused;
+pub use query::answer::{Answer, Answered, Unplaced};
+pub use query::cause::Cause;
+pub use query::edit::{Draft, Edit, Edited, Written};
+pub use query::frame;
+#[cfg(feature = "json")]
+pub use query::json;
+pub use query::statement::{Hop, Misread, Missing, Statement, Way};
+pub use query::system::tell;
+pub use query::{Found, Query};
+pub use run::Broken;
+pub use run::change::adapt::{Adapted, Part, adapt, ends_from};
+pub use run::change::fill::{fill, fill_edges, numbered_edges};
+pub use run::change::outline::Outline;
+pub use run::change::settled::{Carrying, Held, Indexed, Newcomers, Numbers, Settled, Unkept};
+pub use run::change::within::Whereabouts;
+pub use run::facts::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
+pub use run::fault::Fault;
+pub use run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
+pub use spread::Parted;
+pub use spread::apart::Apart;
+pub use spread::fragment::{Carried, Fragment, Going, Stage};
+pub use spread::viewed::{View, Viewed};

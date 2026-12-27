@@ -1,0 +1,384 @@
+//! Functions of values alone.
+
+use leaph_gql::Value;
+use leaph_gql::ast::{
+    CmpOp, Keyword, ListQuantifier, StringPredicateKind, TrimSpec, TruthValue, ValueType,
+};
+use leaph_gql_eval::cast::eval_cast_expr;
+use leaph_gql_eval::json::eval_json_function;
+use leaph_gql_eval::postgres::{SessionZone, eval_postgres_function};
+use leaph_gql_eval::scalar::{self, ExprEvaluationError};
+use oleaph_graph::{GlobalVertexId, Vgp};
+
+use super::facts::changed::is_new;
+use super::fault::Fault;
+use crate::plan::expr::Function;
+use crate::row::element::Element;
+
+/// An operand of a kind that the function does not take.
+const INVALID: Fault = Fault::Value(ExprEvaluationError::InvalidValue);
+
+/// What `function` makes of `arguments`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the functions not named here take one operand or two"
+)]
+pub(super) fn apply(function: Function, arguments: Vec<Value>) -> Result<Value, Fault> {
+    match function {
+        Function::List => return Ok(Value::List(arguments)),
+        // The id of a new vertex is something, if not known yet.
+        Function::IsNull => {}
+        _ => known(&arguments)?,
+    }
+    match function {
+        Function::Json(function) => return Ok(eval_json_function(function, arguments)?),
+        Function::Postgres(function) => {
+            return Ok(eval_postgres_function(function, &arguments)?);
+        }
+        Function::AllDifferent => return all_different(&arguments),
+        Function::Same => return same(&arguments),
+        Function::In => return is_in(arguments),
+        Function::IsLike(kind) => return is_like(kind, arguments),
+        Function::Trim(spec) => return trim(spec, &arguments),
+        _ => {}
+    }
+    let mut arguments = arguments.into_iter();
+    match (arguments.next(), arguments.next()) {
+        (Some(one), None) => unary(function, one),
+        (Some(one), Some(other)) => binary(function, one, other),
+        (None, _) => Err(INVALID),
+    }
+}
+
+/// What `function` makes of `arguments` where the clocks are set to `zone`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the functions not named here do not go by clocks"
+)]
+pub(super) fn local(
+    zone: &SessionZone,
+    function: Function,
+    arguments: Vec<Value>,
+) -> Result<Value, Fault> {
+    known(&arguments)?;
+    match function {
+        Function::Json(function) => Ok(zone.json(function, arguments)?),
+        Function::Postgres(function) => Ok(zone.function(function, arguments)?),
+        Function::Binary(op) => {
+            let [left, right] = <[Value; 2]>::try_from(arguments).map_err(|_| INVALID)?;
+            Ok(zone.combine(left, op, right)?)
+        }
+        function => apply(function, arguments),
+    }
+}
+
+/// Refuses `values` if one is the id of a new vertex: nothing can be told by
+/// it before the query is over.
+pub(super) fn known(values: &[Value]) -> Result<(), Fault> {
+    let is_known = |value| !matches!(Element::of(value), Some(Element::Id(_)));
+    let are_known = values.iter().all(is_known);
+    are_known.then_some(()).ok_or(Fault::NoId)
+}
+
+/// What `function` makes of `value`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the functions not named here are looked up further on"
+)]
+fn unary(function: Function, value: Value) -> Result<Value, Fault> {
+    match function {
+        Function::IsNull => return Ok(Value::Bool(value == Value::Null)),
+        Function::IsTruth(wanted) => {
+            let is = match scalar::truthy(value)? {
+                Some(true) => TruthValue::True,
+                Some(false) => TruthValue::False,
+                None => TruthValue::Unknown,
+            };
+            return Ok(Value::Bool(is == wanted));
+        }
+        _ if value == Value::Null => return Ok(Value::Null),
+        _ => {}
+    }
+    Ok(match function {
+        Function::Not => scalar::eval_not_expr(value)?,
+        Function::Unary(op) => scalar::eval_unary_expr(op, value)?,
+        Function::Abs => scalar::eval_abs_expr(value)?,
+        Function::Floor => scalar::eval_floor_expr(value)?,
+        Function::Ceil => scalar::eval_ceil_expr(value)?,
+        Function::Sqrt => scalar::eval_sqrt_expr(value)?,
+        Function::Exp => scalar::eval_exp_expr(value)?,
+        Function::Ln => scalar::eval_ln_expr(value)?,
+        Function::Log10 => scalar::eval_log10_expr(value)?,
+        Function::Sin => scalar::eval_sin_expr(value)?,
+        Function::Cos => scalar::eval_cos_expr(value)?,
+        Function::Tan => scalar::eval_tan_expr(value)?,
+        Function::Asin => scalar::eval_asin_expr(value)?,
+        Function::Acos => scalar::eval_acos_expr(value)?,
+        Function::Atan => scalar::eval_atan_expr(value)?,
+        Function::Sinh => scalar::eval_sinh_expr(value)?,
+        Function::Cosh => scalar::eval_cosh_expr(value)?,
+        Function::Tanh => scalar::eval_tanh_expr(value)?,
+        Function::Cot => scalar::eval_cot_expr(value)?,
+        Function::Degrees => scalar::eval_degrees_expr(value)?,
+        Function::Radians => scalar::eval_radians_expr(value)?,
+        _ => return of_one(function, &value),
+    })
+}
+
+/// What `function`, of a text, a list or a part of the graph, makes of
+/// `value`, which is not NULL.
+fn of_one(function: Function, value: &Value) -> Result<Value, Fault> {
+    match (function, value, Element::of(value)) {
+        (Function::Upper, Value::Text(text), _) => Ok(Value::Text(text.to_uppercase())),
+        (Function::Lower, Value::Text(text), _) => Ok(Value::Text(text.to_lowercase())),
+        (Function::CharLength, Value::Text(text), _) => count(text.chars().count()),
+        (Function::ByteLength, Value::Text(text), _) => count(text.len()),
+        (Function::ByteLength, Value::Bytes(bytes), _) => count(bytes.len()),
+        (Function::Cardinality, Value::List(entries), _) => count(entries.len()),
+        (Function::Cardinality, Value::Record(fields), _) => count(fields.len()),
+        (Function::PathLength, _, Some(Element::Walk(walk))) => count(walk.len()),
+        (Function::Elements, _, Some(Element::Walk(walk))) => Ok(Value::List(walk.elements())),
+        (Function::ElementId, _, Some(Element::Node(vertex))) if is_new(*vertex) => {
+            Ok(Element::Id(*vertex).into_value())
+        }
+        (Function::ElementId, _, Some(Element::Node(vertex))) => {
+            Ok(Value::Uint64(vertex.to_bits()))
+        }
+        (Function::VertexOf, id, _) => {
+            Ok(vertex(id)?.map_or(Value::Null, |vertex| Element::Node(vertex).into_value()))
+        }
+        (Function::IsDirected, _, Some(Element::Edge(_))) => Ok(Value::Bool(true)),
+        _ => Err(INVALID),
+    }
+}
+
+/// What `function` makes of `one` and `other`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the functions not named here do not take two operands"
+)]
+fn binary(function: Function, one: Value, other: Value) -> Result<Value, Fault> {
+    Ok(match function {
+        Function::Binary(op) => scalar::eval_binary_expr(one, op, other)?,
+        Function::Compare(op) => scalar::eval_compare_expr(one, op, other)?,
+        Function::Xor => scalar::eval_xor_expr(one, other)?,
+        Function::Concat => scalar::eval_concat_expr(one, other)?,
+        Function::Log => scalar::eval_log_expr(one, other)?,
+        Function::Mod => scalar::eval_mod_expr(one, other)?,
+        Function::Power => scalar::eval_power_expr(one, other)?,
+        Function::Matches => {
+            let is = scalar::eval_compare_expr(one, CmpOp::Eq, other);
+            Value::Bool(is == Ok(Value::Bool(true)))
+        }
+        Function::NullIf => {
+            let is = scalar::eval_compare_expr(one.clone(), CmpOp::Eq, other)?;
+            if is == Value::Bool(true) {
+                Value::Null
+            } else {
+                one
+            }
+        }
+        _ if one == Value::Null || other == Value::Null => Value::Null,
+        Function::IsSource | Function::IsDestination => {
+            let (Some(node), Some(Element::Edge(edge))) =
+                (Element::node(&one), Element::of(&other))
+            else {
+                return Err(INVALID);
+            };
+            let end = if function == Function::IsSource {
+                edge.from()
+            } else {
+                edge.to()
+            };
+            Value::Bool(node == end)
+        }
+        Function::Left | Function::Right => part(function, &one, &other)?,
+        _ => return Err(INVALID),
+    })
+}
+
+/// The vertex whose `ELEMENT_ID` equals `id`, if there can be one.
+pub(crate) fn vertex(id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
+    // As the id of any vertex would be: this is a fault where that is one.
+    if scalar::eval_compare_expr(Value::Uint64(0), CmpOp::Eq, id.clone())? == Value::Null {
+        return Ok(None);
+    }
+    let whole = ValueType::Uint64 {
+        keyword: Keyword::new("UINT64"),
+    };
+    let Ok(number @ Value::Uint64(bits)) = eval_cast_expr(id.clone(), &whole) else {
+        return Ok(None);
+    };
+    let is_whole = is_equal(&number, id)?;
+    let vertex = GlobalVertexId::from_bits(bits).filter(|_| is_whole);
+    Ok(vertex.filter(|vertex| vertex.vgp().get() < Vgp::COUNT))
+}
+
+/// `value` as `target`.
+pub(super) fn cast(value: Value, target: &ValueType) -> Result<Value, Fault> {
+    Ok(eval_cast_expr(value, target)?)
+}
+
+/// `length`, as a value.
+fn count(length: usize) -> Result<Value, Fault> {
+    let length = i64::try_from(length).map_err(|_| ExprEvaluationError::NumericOverflow)?;
+    Ok(Value::Int64(length))
+}
+
+/// Whether `one` equals `other`.
+fn is_equal(one: &Value, other: &Value) -> Result<bool, Fault> {
+    let is = scalar::eval_compare_expr(one.clone(), CmpOp::Eq, other.clone())?;
+    Ok(is == Value::Bool(true))
+}
+
+/// Whether no two of `values` are equal.
+fn all_different(values: &[Value]) -> Result<Value, Fault> {
+    if values.contains(&Value::Null) {
+        return Ok(Value::Null);
+    }
+    let mut rest = values;
+    while let Some((first, after)) = rest.split_first() {
+        for other in after {
+            if is_equal(first, other)? {
+                return Ok(Value::Bool(false));
+            }
+        }
+        rest = after;
+    }
+    Ok(Value::Bool(true))
+}
+
+/// Whether `values` are all equal.
+fn same(values: &[Value]) -> Result<Value, Fault> {
+    if values.contains(&Value::Null) {
+        return Ok(Value::Null);
+    }
+    let mut pairs = values.iter().zip(values.iter().skip(1));
+    let first = pairs.find_map(|(one, next)| match is_equal(one, next) {
+        Ok(true) => None,
+        Ok(false) => Some(Ok(Value::Bool(false))),
+        Err(fault) => Some(Err(fault)),
+    });
+    first.unwrap_or(Ok(Value::Bool(true)))
+}
+
+/// Whether the first of `values` is equal to one of the others; unknown when
+/// it is to none, and to one it is not known.
+fn is_in(values: Vec<Value>) -> Result<Value, Fault> {
+    let mut values = values.into_iter();
+    let one = values.next().ok_or(INVALID)?;
+    let mut answer = Value::Bool(false);
+    for other in values {
+        let is_equal = scalar::eval_compare_expr(one.clone(), CmpOp::Eq, other)?;
+        if is_equal == Value::Bool(true) {
+            return Ok(is_equal);
+        }
+        if is_equal != Value::Bool(false) {
+            answer = is_equal;
+        }
+    }
+    Ok(answer)
+}
+
+/// Whether as many of `each` hold as `quantifier` wants, which may be unknown
+/// where one of them is. Those after the one that settles it are not looked
+/// at.
+pub(super) fn so_many(
+    quantifier: ListQuantifier,
+    each: impl Iterator<Item = Result<Option<bool>, Fault>>,
+) -> Result<Value, Fault> {
+    let (mut held, mut unknown) = (0_usize, 0_usize);
+    for holds in each {
+        match holds? {
+            Some(true) => held = held.saturating_add(1),
+            Some(false) if quantifier == ListQuantifier::All => return Ok(Value::Bool(false)),
+            Some(false) => {}
+            None => unknown = unknown.saturating_add(1),
+        }
+        match (quantifier, held) {
+            (ListQuantifier::Any, 1) => return Ok(Value::Bool(true)),
+            (ListQuantifier::None, 1) | (ListQuantifier::Single, 2) => {
+                return Ok(Value::Bool(false));
+            }
+            _ => {}
+        }
+    }
+    if unknown > 0 {
+        return Ok(Value::Null);
+    }
+    Ok(Value::Bool(match quantifier {
+        ListQuantifier::All | ListQuantifier::None => true,
+        ListQuantifier::Any => false,
+        ListQuantifier::Single => held == 1,
+    }))
+}
+
+/// Whether the first of `values` is like the second in the way of `kind`, the
+/// third its escape character.
+fn is_like(kind: StringPredicateKind, values: Vec<Value>) -> Result<Value, Fault> {
+    let mut values = values.into_iter();
+    let (Some(text), Some(pattern)) = (values.next(), values.next()) else {
+        return Err(INVALID);
+    };
+    let escape = values.next();
+    Ok(scalar::eval_string_predicate_expr(
+        text, kind, pattern, escape,
+    )?)
+}
+
+/// The first or the last characters of `text`, `length` of them.
+fn part(function: Function, text: &Value, length: &Value) -> Result<Value, Fault> {
+    let length = length
+        .as_i128()
+        .and_then(|length| usize::try_from(length).ok());
+    let (Value::Text(text), Some(length)) = (text, length) else {
+        return Err(INVALID);
+    };
+    let skipped = if function == Function::Left {
+        0
+    } else {
+        text.chars().count().saturating_sub(length)
+    };
+    Ok(Value::Text(
+        text.chars().skip(skipped).take(length).collect(),
+    ))
+}
+
+/// The first of `arguments` without the characters of the second, or
+/// spaces, at the ends that `spec` names.
+fn trim(spec: TrimSpec, arguments: &[Value]) -> Result<Value, Fault> {
+    if arguments.contains(&Value::Null) {
+        return Ok(Value::Null);
+    }
+    let (text, characters) = match arguments {
+        [Value::Text(text)] => (text, " "),
+        [Value::Text(text), Value::Text(characters)] => (text, characters.as_str()),
+        _ => return Err(INVALID),
+    };
+    let is_trimmed = |character: char| characters.contains(character);
+    let trimmed = match spec {
+        TrimSpec::Leading => text.trim_start_matches(is_trimmed),
+        TrimSpec::Trailing => text.trim_end_matches(is_trimmed),
+        TrimSpec::Both => text.trim_matches(is_trimmed),
+    };
+    Ok(Value::Text(trimmed.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::NodeId;
+    use leaph_gql::Value;
+    use oleaph_graph::{GlobalVertexId, Vgp};
+
+    use super::vertex;
+
+    #[test]
+    fn an_id_names_a_vertex_only_where_a_partition_may_be() {
+        let last = Vgp::COUNT - 1;
+        for (partition, is_one) in [(0, true), (last, true), (Vgp::COUNT, false)] {
+            let of = GlobalVertexId::new(Vgp::new(partition), NodeId::new(7));
+            let named = vertex(&Value::Uint64(of.to_bits())).unwrap();
+            assert_eq!(named, is_one.then_some(of), "in {partition}");
+        }
+    }
+}

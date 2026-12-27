@@ -2,7 +2,6 @@
 //! claim, the BFT ones charters keep, finding either by its name, and the
 //! shards that take a namespace's word or its operator's imports.
 
-use oleaph_storage::Sure as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_bft::{Feeds, Rejection};
@@ -13,7 +12,7 @@ use oleaph_meta::global::{
     Named, Refusal, Registry, Side, Step,
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
-use oleaph_storage::KvState;
+use oleaph_storage::FieldedState;
 
 use super::fixture::{Operator, change, signed};
 use super::{
@@ -72,14 +71,12 @@ fn an_admitted_operator_claims_its_namespaces() {
 }
 
 /// Where the namespace named `name` lives, as a client finds it in `kv`.
-fn found(kv: &KvState, name: &str) -> Result<Found, DecodeError> {
+fn found(kv: &FieldedState, name: &str) -> Result<Found, DecodeError> {
     let name = name.parse().map_err(|_| DecodeError::Invalid)?;
     let mut finding = Finding::new(name);
     loop {
-        match finding
-            .clone()
-            .read(kv.get(&finding.key()).sure().as_deref())?
-        {
+        let held = kv.get(&finding.key()).map_err(|_| DecodeError::Truncated)?;
+        match finding.clone().read(held.as_deref())? {
             Step::Read(next) => finding = next,
             Step::Found(found) => return Ok(found),
             _ => return Err(DecodeError::Invalid),
@@ -96,7 +93,7 @@ fn a_client_finds_a_namespace_by_its_name() {
         .keeping(named(3, "ledger"));
     let by_meta = signed(&[1, 2, 3], &charter.statement(super::meta().domain()));
     let own = signed(
-        &[11, 12, 13],
+        &[11, 12, 13, 14],
         &charter.statement(charter.vouchers().domain()),
     );
     let chartered = Mutation::Charter(CharterCertificate::new(charter, by_meta, own));
@@ -192,7 +189,7 @@ fn a_charter_keeps_its_namespace_by_its_name() {
             .keeping(namespace);
         let by_meta = signed(&[1, 2, 3], &charter.statement(super::meta().domain()));
         let own = signed(
-            &[11, 12, 13],
+            &[11, 12, 13, 14],
             &charter.statement(charter.vouchers().domain()),
         );
         Mutation::Charter(CharterCertificate::new(charter, by_meta, own))
@@ -252,7 +249,7 @@ fn a_shard_takes_a_namespace_s_word_with_its_committee_and_operator() {
     let mut meta = Meta::new();
     let members = [11, 12, 13, 14];
     assert_eq!(
-        meta.make(&charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(7, &members, &[1, 2, 3], &members)),
         meta.applied(1)
     );
     let (domain, alice) = (domain_of(7, &members), operator(5));
@@ -331,14 +328,17 @@ fn a_shard_takes_imports_on_its_committee_and_the_operator_s_word() {
     let mut meta = Meta::new();
     let members = [11, 12, 13, 14];
     assert_eq!(
-        meta.make(&charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(7, &members, &[1, 2, 3], &members)),
         meta.applied(1)
     );
     let ledger = Charter::new(ShardId::new(9), change(0, &[21, 22, 23, 24]))
         .unwrap()
         .keeping(named(4, "ledger"));
     let by_meta = signed(&[1, 2, 3], &ledger.statement(super::meta().domain()));
-    let own = signed(&[21, 22, 23], &ledger.statement(ledger.vouchers().domain()));
+    let own = signed(
+        &[21, 22, 23, 24],
+        &ledger.statement(ledger.vouchers().domain()),
+    );
     let kept = Mutation::Charter(CharterCertificate::new(ledger, by_meta, own));
     assert_eq!(meta.make(&kept), meta.applied(2), "a BFT namespace");
     let (domain, alice, bob) = (domain_of(7, &members), operator(5), operator(6));

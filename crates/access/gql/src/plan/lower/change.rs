@@ -1,0 +1,479 @@
+//! From the planner's operators that change the graph to steps.
+
+use std::collections::BTreeSet;
+use std::slice;
+use std::sync::Arc;
+
+use leaph_gql::Value;
+use leaph_gql::ast::{ExprKind, PropertyMapWrite};
+use leaph_gql::types::EdgeDirection;
+use leaph_gql_planner::plan::{
+    MergeBy, OnConflict, PlanOp, PropertyAssignment, RemovePlanItem, SetPlanItem,
+};
+use oleaph_data::PropertyId;
+
+use super::Refused;
+use super::expr::{Filler, Terms};
+use super::names::Scope;
+use crate::catalog::table::Rows;
+use crate::catalog::table::preset::{Giving, Mint};
+use crate::plan::change::{Apart, Change, Leaving, Merge, Met, Rewrite};
+use crate::plan::expr::{Expr, Property};
+use crate::plan::{Landing, Slot, Step};
+
+/// Places that are to have something made for the row before they are asked
+/// for, each with what that is.
+type Mints = Vec<(Slot, Mint)>;
+
+/// Adds the step of `op`, which changes the graph, to `steps`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "an operator not named here, or one added later, is refused"
+)]
+pub(super) fn change(
+    terms: &mut Terms<'_>,
+    op: &PlanOp,
+    scope: &mut Scope,
+    steps: &mut Vec<Step>,
+) -> Result<(), Refused> {
+    let change = match op {
+        PlanOp::InsertVertex {
+            variable,
+            properties,
+            ..
+        }
+        | PlanOp::InsertEdge {
+            variable,
+            properties,
+            ..
+        } => {
+            // What it is given is of the row before it has the new one.
+            let properties = assigned(terms, properties, scope)?;
+            let slot = match variable {
+                Some(name) => scope.bind(name),
+                None => scope.fresh(),
+            };
+            let (change, mints) = added(terms, op, (slot, properties), scope)?;
+            mint(mints, steps);
+            change
+        }
+        PlanOp::SetProperties { items } => {
+            let (all, mints) = sets(terms, items, scope)?;
+            mint(mints, steps);
+            Change::Rewrite(all)
+        }
+        PlanOp::RemoveProperties { items } => {
+            let items = items
+                .iter()
+                .filter_map(|item| remove(terms, item, scope).transpose());
+            Change::Rewrite(items.collect::<Result<_, _>>()?)
+        }
+        PlanOp::DetachDeleteVertex { variable } => {
+            return delete(variable, Leaving::WithEdges, scope, steps);
+        }
+        PlanOp::DeleteVertex { variable } | PlanOp::DeleteEdge { variable } => {
+            return delete(variable, Leaving::Bare, scope, steps);
+        }
+        other => return Err(super::refused(other)),
+    };
+    steps.push(Step::Change(change));
+    Ok(())
+}
+
+/// Has `steps` make `mints` for the rows, together with those for the changes
+/// just before: a statement asks for all of them at once.
+fn mint(mints: Mints, steps: &mut Vec<Step>) {
+    if mints.is_empty() {
+        return;
+    }
+    for step in steps.iter_mut().rev() {
+        let Step::Change(change) = step else {
+            break;
+        };
+        match change {
+            Change::Mint(all) => return all.extend(mints),
+            // It neither adds rows nor takes any away.
+            Change::Node { .. } | Change::Edge { .. } => {}
+            Change::Rewrite(_) | Change::Delete(_) => break,
+        }
+    }
+    steps.push(Step::Change(Change::Mint(mints)));
+}
+
+/// What becomes of rows that were matched with a pattern: the operators of
+/// `on_create` make it, whose rows are of the scope there until they have
+/// it. `scope` has what the matcher finds.
+pub(super) fn merge(
+    terms: &mut Terms<'_>,
+    (by, on_match): (&MergeBy, &[PlanOp]),
+    (on_create, mut before): (&[PlanOp], Scope),
+    scope: &mut Scope,
+) -> Result<Merge, Refused> {
+    let (conditions, on_match) = match on_match {
+        [PlanOp::Filter { condition }, rest @ ..] => (slice::from_ref(condition), rest),
+        all => (&[][..], all),
+    };
+    let conditions = terms.exprs(conditions, scope)?;
+    let on_match = written(terms, on_match, scope)?;
+    let (mut ends, mut with, mut made) = (Vec::new(), Vec::new(), Vec::new());
+    let is_new = |op: &&PlanOp| !matches!(op, PlanOp::SetProperties { .. });
+    let (new, rest): (Vec<_>, Vec<_>) = on_create.iter().partition(is_new);
+    for op in new {
+        let (PlanOp::InsertVertex {
+            variable,
+            properties: named,
+            ..
+        }
+        | PlanOp::InsertEdge {
+            variable,
+            properties: named,
+            ..
+        }) = op
+        else {
+            return Err(super::refused(op));
+        };
+        // Rows are told apart by it, so it is of the row before any of the
+        // pattern is made.
+        let properties = assigned(terms, named, &mut before)?;
+        let told = named.iter().zip(&properties);
+        with.extend(told.map(|(property, (_, value))| (&property.name, value.clone())));
+        let slot = match variable.as_deref().map(|name| scope.land(name)) {
+            Some(Landing::Fill(slot) | Landing::Meet(slot)) => slot,
+            None => scope.fresh(),
+        };
+        if let PlanOp::InsertEdge { src, dst, .. } = op {
+            let between = [src, dst].map(|end| before.slot(end));
+            ends.extend(between.into_iter().flatten());
+        }
+        let (change, mints) = added(terms, op, (slot, properties), scope)?;
+        let mints = mints.into_iter();
+        let mints = mints.map(|(place, of)| (place, Change::Mint(vec![(place, of)])));
+        made.extend(mints.chain([(slot, change)]));
+    }
+    let apart = match by {
+        MergeBy::Pattern => {
+            let with = with.into_iter().map(|(_, value)| value).collect();
+            Apart::Whole { ends, with }
+        }
+        MergeBy::Keys { keys, met } => {
+            let value = |part| {
+                let mut with = with.iter();
+                let (_, value) = with.find(|(name, _)| *name == part)?;
+                Some(value.clone())
+            };
+            let keys = keys
+                .iter()
+                .map(|key| key.iter().filter_map(value).collect());
+            let met = match (met, made.last()) {
+                (OnConflict::Update, Some((slot, _))) => Met::Written(*slot, conditions),
+                (OnConflict::Skip | OnConflict::Update, _) => Met::Dropped,
+            };
+            Apart::Keys(keys.collect(), met)
+        }
+    };
+    Ok(Merge {
+        apart,
+        new: made,
+        on_match,
+        on_create: written(terms, rest, scope)?,
+    })
+}
+
+/// What `ops`, each a `SET`, write.
+fn written<'o>(
+    terms: &mut Terms<'_>,
+    ops: impl IntoIterator<Item = &'o PlanOp>,
+    scope: &mut Scope,
+) -> Result<Vec<(Slot, Rewrite)>, Refused> {
+    let mut all = Vec::new();
+    for op in ops {
+        let PlanOp::SetProperties { items } = op else {
+            return Err(super::refused(op));
+        };
+        let (more, mints) = sets(terms, items, scope)?;
+        if !mints.is_empty() {
+            let what = "a MERGE that puts something into a table that makes something for each row";
+            return Err(Refused::unsupported(what));
+        }
+        all.extend(more);
+    }
+    Ok(all)
+}
+
+/// The new vertex or edge of `op`, with a place and properties, and what it
+/// needs made.
+fn added(
+    terms: &mut Terms<'_>,
+    op: &PlanOp,
+    (slot, properties): (Slot, Vec<(PropertyId, Expr)>),
+    scope: &mut Scope,
+) -> Result<(Change, Mints), Refused> {
+    if let PlanOp::InsertVertex { labels, .. } = op {
+        let labels = labels.iter().map(|label| terms.new_node_label(label));
+        let labels: Vec<_> = labels.collect::<Result<_, _>>()?;
+        let tables: Vec<_> = labels.iter().copied().map(Rows::Nodes).collect();
+        let (properties, mints) = with_presets(terms, properties, &tables, scope)?;
+        let node = Change::Node {
+            slot,
+            labels,
+            properties,
+        };
+        return Ok((node, mints));
+    }
+    let PlanOp::InsertEdge {
+        src,
+        dst,
+        direction,
+        labels,
+        ..
+    } = op
+    else {
+        return Err(super::refused(op));
+    };
+    let [label] = labels.as_slice() else {
+        return Err(Refused::unsupported("a new edge without just one label"));
+    };
+    let (src, dst) = (place(src, scope)?, place(dst, scope)?);
+    let (from, to) = match direction {
+        EdgeDirection::PointingRight => (src, dst),
+        EdgeDirection::PointingLeft => (dst, src),
+        EdgeDirection::Undirected
+        | EdgeDirection::LeftOrUndirected
+        | EdgeDirection::UndirectedOrRight
+        | EdgeDirection::LeftOrRight
+        | EdgeDirection::AnyDirection => {
+            return Err(Refused::unsupported("an undirected edge"));
+        }
+    };
+    let label = terms.new_edge_label(label)?;
+    let (properties, mints) = with_presets(terms, properties, &[Rows::Edges(label)], scope)?;
+    let edge = Change::Edge {
+        slot,
+        from,
+        label,
+        to,
+        properties,
+    };
+    Ok((edge, mints))
+}
+
+/// `properties`, and the defaults of the columns of `tables` that they say
+/// nothing of, of the first table that has one, with the mints for them.
+fn with_presets(
+    terms: &Terms<'_>,
+    mut properties: Vec<(PropertyId, Expr)>,
+    tables: &[Rows],
+    scope: &mut Scope,
+) -> Result<(Vec<(PropertyId, Expr)>, Mints), Refused> {
+    let mut mints = Mints::new();
+    // Of a column that two tables have, the second has what the first gives.
+    let said: BTreeSet<_> = properties.iter().map(|(given, _)| *given).collect();
+    for table in tables {
+        for (property, filler) in terms.presets(*table)? {
+            if said.contains(&property) {
+                may_be_given(terms, property, &filler)?;
+            } else if properties.iter().all(|(given, _)| *given != property) {
+                properties.push((property, filled(filler, &mut mints, scope)));
+            }
+        }
+    }
+    Ok((properties, mints))
+}
+
+/// What `filler` is of a row that has `mints`, which get what it needs.
+fn filled(filler: Filler, mints: &mut Mints, scope: &mut Scope) -> Expr {
+    match filler {
+        Filler::Value(value) => value,
+        Filler::Mint(mint, _) => {
+            let slot = scope.fresh();
+            mints.push((slot, mint));
+            Expr::Bound(slot)
+        }
+    }
+}
+
+/// Nothing, unless a row may not say itself what `property` is, which it has
+/// `filler` for.
+fn may_be_given(terms: &Terms<'_>, property: PropertyId, filler: &Filler) -> Result<(), Refused> {
+    match filler {
+        Filler::Mint(_, Giving::Refused) => Err(terms.numbered_already(property)),
+        Filler::Mint(_, Giving::Free | Giving::Identity) | Filler::Value(_) => Ok(()),
+    }
+}
+
+/// What `items` of a `SET` write, and the mints for it.
+fn sets(
+    terms: &mut Terms<'_>,
+    items: &[SetPlanItem],
+    scope: &mut Scope,
+) -> Result<(Vec<(Slot, Rewrite)>, Mints), Refused> {
+    let mut all = Vec::new();
+    for item in items {
+        all.extend(set(terms, item, scope)?);
+    }
+    let (presets, mints) = presets(terms, &all, scope)?;
+    all.extend(presets);
+    Ok((all, mints))
+}
+
+/// What a vertex that gets a label in `written` has from then on in the
+/// columns of the label that have a default, where it has nothing and
+/// `written` says nothing of them, with the mints for them.
+fn presets(
+    terms: &Terms<'_>,
+    written: &[(Slot, Rewrite)],
+    scope: &mut Scope,
+) -> Result<(Vec<(Slot, Rewrite)>, Mints), Refused> {
+    let mut presets: Vec<(Slot, Rewrite)> = Vec::new();
+    let mut mints = Mints::new();
+    for (slot, rewrite) in written {
+        let Rewrite::Label(label) = rewrite else {
+            continue;
+        };
+        for (property, filler) in terms.presets(Rows::Nodes(*label))? {
+            let says = |(place, other): &(Slot, Rewrite)| {
+                place == slot
+                    && match other {
+                        Rewrite::Property(given, _) => *given == property,
+                        Rewrite::Properties(all) => all.iter().any(|(given, _)| *given == property),
+                        Rewrite::Label(_) | Rewrite::Enlist(_) | Rewrite::Unlabel(_) => false,
+                    }
+            };
+            let is_whole = |(place, other): &(Slot, Rewrite)| {
+                place == slot && matches!(other, Rewrite::Properties(_))
+            };
+            if written.iter().any(says) {
+                may_be_given(terms, property, &filler)?;
+                continue;
+            }
+            if presets.iter().any(says) {
+                continue;
+            }
+            let preset = filled(filler, &mut mints, scope);
+            // Nothing is left of what it had where all is written anew.
+            let value = if written.iter().any(is_whole) {
+                preset
+            } else {
+                let held = Property {
+                    name: Arc::from(""),
+                    number: Some(property),
+                };
+                let held = Expr::Property(Box::new(Expr::Bound(*slot)), held);
+                Expr::Coalesce(vec![held, preset])
+            };
+            presets.push((*slot, Rewrite::Property(property, value)));
+        }
+    }
+    Ok((presets, mints))
+}
+
+/// What `item` of a `SET` writes.
+fn set(
+    terms: &mut Terms<'_>,
+    item: &SetPlanItem,
+    scope: &mut Scope,
+) -> Result<Vec<(Slot, Rewrite)>, Refused> {
+    let (variable, rewrites) = match item {
+        SetPlanItem::Property {
+            variable,
+            property,
+            value,
+        } => {
+            let value = terms.expr(value, scope)?;
+            let property = terms.new_property(property)?;
+            (variable, vec![Rewrite::Property(property, value)])
+        }
+        SetPlanItem::AllProperties {
+            variable,
+            value,
+            write,
+        } => {
+            let (ExprKind::RecordLiteral(fields) | ExprKind::RecordConstructor(fields)) =
+                &value.kind
+            else {
+                return Err(Refused::unsupported("SET of properties not written out"));
+            };
+            let fields = fields.iter().map(|(name, field)| {
+                let field = terms.expr(field, scope)?;
+                Ok((terms.new_property(name)?, field))
+            });
+            let fields = fields.collect::<Result<Vec<_>, Refused>>()?;
+            let rewrites = match write {
+                PropertyMapWrite::Replace => vec![Rewrite::Properties(fields)],
+                PropertyMapWrite::Merge => {
+                    let fields = fields.into_iter();
+                    let property = |(property, field)| Rewrite::Property(property, field);
+                    fields.map(property).collect()
+                }
+            };
+            (variable, rewrites)
+        }
+        SetPlanItem::Label { variable, label } => {
+            let label = terms.new_node_label(label)?;
+            (variable, vec![Rewrite::Label(label)])
+        }
+    };
+    let place = place(variable, scope)?;
+    let rewrites = rewrites.into_iter();
+    Ok(rewrites.map(|rewrite| (place, rewrite)).collect())
+}
+
+/// What `item` of a `REMOVE` takes away; nothing when nothing goes by
+/// its name.
+fn remove(
+    terms: &mut Terms<'_>,
+    item: &RemovePlanItem,
+    scope: &Scope,
+) -> Result<Option<(Slot, Rewrite)>, Refused> {
+    let (variable, rewrite) = match item {
+        RemovePlanItem::Property { variable, property } => {
+            let property = terms.known_property(property);
+            let nothing = Expr::Constant(Value::Null);
+            let rewrite = property.map(|property| Rewrite::Property(property, nothing));
+            (variable, rewrite)
+        }
+        RemovePlanItem::Label { variable, label } => {
+            let label = terms.known_node_label(label);
+            (variable, label.map(Rewrite::Unlabel))
+        }
+    };
+    let place = place(variable, scope)?;
+    Ok(rewrite.map(|rewrite| (place, rewrite)))
+}
+
+/// The properties `assigned` to something new.
+fn assigned(
+    terms: &mut Terms<'_>,
+    assigned: &[PropertyAssignment],
+    scope: &mut Scope,
+) -> Result<Vec<(PropertyId, Expr)>, Refused> {
+    let assigned = assigned.iter().map(|property| {
+        let value = terms.expr(&property.value, scope)?;
+        Ok((terms.new_property(&property.name)?, value))
+    });
+    assigned.collect()
+}
+
+/// Adds the deletion of `variable` to `steps`: to the step before, if that
+/// deletes too, for a vertex may go when the last of its edges goes beside
+/// it.
+fn delete(
+    variable: &str,
+    leaving: Leaving,
+    scope: &Scope,
+    steps: &mut Vec<Step>,
+) -> Result<(), Refused> {
+    let gone = (place(variable, scope)?, leaving);
+    if let Some(Step::Change(Change::Delete(all))) = steps.last_mut() {
+        all.push(gone);
+    } else {
+        steps.push(Step::Change(Change::Delete(vec![gone])));
+    }
+    Ok(())
+}
+
+/// The place of `variable`.
+fn place(variable: &str, scope: &Scope) -> Result<Slot, Refused> {
+    let place = scope.slot(variable);
+    place.ok_or_else(|| Refused::Unbound(variable.to_owned()))
+}

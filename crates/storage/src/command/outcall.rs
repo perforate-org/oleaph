@@ -16,13 +16,16 @@ use std::fmt;
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_cow::Id;
 
+pub(crate) mod cause;
 pub(crate) mod connection;
 pub(crate) mod inbound;
+pub(crate) mod keeping;
 pub(crate) mod message;
 pub(crate) mod signed;
 
-use self::message::Message;
+use self::message::{Delivery, Message};
 use crate::across::Deadline;
 use crate::command::install::AppName;
 use crate::error::{Error, Result};
@@ -284,15 +287,6 @@ impl Outcall {
         }
     }
 
-    /// The message it sends to another app, if it sends one.
-    #[must_use]
-    pub const fn message(&self) -> Option<&Message> {
-        match &self.to {
-            Recipient::App(message) => Some(message),
-            Recipient::Web(_) | Recipient::Later(_) => None,
-        }
-    }
-
     /// The moment it is due at, if it is a timer: no answer to it applies
     /// before the shard's clock reaches it.
     #[must_use]
@@ -300,6 +294,15 @@ impl Outcall {
         match &self.to {
             Recipient::Later(due) => Some(*due),
             Recipient::Web(_) | Recipient::App(_) => None,
+        }
+    }
+
+    /// How it is delivered and its call's parts, as
+    /// [`Message::delivering`] says, if it is a message to an app.
+    fn delivering(&self) -> Option<(Delivery, Handing)> {
+        match &self.to {
+            Recipient::App(message) => message.delivering(),
+            Recipient::Web(_) | Recipient::Later(_) => None,
         }
     }
 
@@ -313,7 +316,7 @@ impl Outcall {
     /// It stamped, if it is a message, as the call whose first key is
     /// `home` applies at `at` on the shard's clock `now`, as its `index`th
     /// outcall: see [`Message`].
-    pub(crate) fn stamped(self, home: &[u8], at: (Version, u32), now: Deadline) -> Self {
+    fn stamped(self, home: &[u8], at: (Version, u32), now: Deadline) -> Self {
         match self.to {
             Recipient::App(message) => Self {
                 to: Recipient::App(message.stamped(home, at, now)),
@@ -390,6 +393,22 @@ fn read_each(reader: &mut Reader<'_>) -> Result<Vec<Vec<u8>>, DecodeError> {
 pub struct OutcallId {
     at: Version,
     index: u32,
+}
+
+impl Id for OutcallId {
+    fn key(&self) -> impl AsRef<[u8]> {
+        let mut key = [0; 12];
+        let (at, index) = key.split_at_mut(8);
+        at.copy_from_slice(&self.at.get().to_be_bytes());
+        index.copy_from_slice(&self.index.to_be_bytes());
+        key
+    }
+
+    fn of(key: &[u8]) -> Option<Self> {
+        let (at, index) = key.split_first_chunk()?;
+        let at = Version::new(u64::from_be_bytes(*at));
+        Some(Self::new(at, u32::from_be_bytes(index.try_into().ok()?)))
+    }
 }
 
 impl OutcallId {
@@ -762,14 +781,29 @@ pub struct Sent {
 
 impl Sent {
     /// `outcall`, which `app` asked for.
-    pub(crate) const fn new(app: AppName, outcall: Outcall) -> Self {
+    #[must_use]
+    pub const fn new(app: AppName, outcall: Outcall) -> Self {
         Self { app, outcall }
+    }
+
+    /// It stamped as [`Outcall::stamped`] does.
+    pub(crate) fn stamped(self, home: &[u8], at: (Version, u32), now: Deadline) -> Self {
+        Self {
+            outcall: self.outcall.stamped(home, at, now),
+            ..self
+        }
     }
 
     /// The request.
     #[must_use]
     pub const fn outcall(&self) -> &Outcall {
         &self.outcall
+    }
+
+    /// How it is delivered and its call's parts, if it is a message to an
+    /// app that a shard keeps.
+    pub(crate) fn delivering(&self) -> Option<(Delivery, Handing)> {
+        self.outcall.delivering()
     }
 
     /// What a call of its handler is, given nothing: its app, the

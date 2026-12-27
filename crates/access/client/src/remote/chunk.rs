@@ -1,20 +1,14 @@
 //! Chunks: the pieces of a large value that the replicas of a shard hold
 //! beside its history, each named by its BLAKE3 hash. The history names
 //! them; the replicas hold the bytes.
-//!
-//! ```text
-//! call  = hold  bytes(chunk)
-//!       | chunk name[32]
-//! reply = held  name[32]
-//!       | chunk 0 | 1 bytes(chunk)
-//! ```
 
 use std::str::FromStr;
 use std::{fmt, io};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use super::{NONE, SOME};
+pub(crate) mod sample;
+pub(crate) mod share;
 
 /// The most bytes a chunk holds: 1 MiB.
 pub const MOST_CHUNK: usize = 1 << 20;
@@ -111,7 +105,7 @@ impl Chunk {
     }
 
     /// Reads what [`put_chunk`] wrote after its tag.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Self::new(reader.bytes()?.to_vec()).ok_or(DecodeError::Invalid)
     }
 }
@@ -127,31 +121,72 @@ impl fmt::Debug for Chunk {
 }
 
 /// Writes `tag`, then `chunk`: `bytes(chunk)`.
-pub(super) fn put_chunk(out: &mut Vec<u8>, tag: u8, chunk: &Chunk) -> io::Result<()> {
+fn put_chunk(out: &mut Vec<u8>, tag: u8, chunk: &Chunk) -> io::Result<()> {
     out.push(tag);
     put_bytes(out, &chunk.bytes)
 }
 
 /// Writes `tag`, then `name`: its 32 bytes.
-pub(super) fn put_name(out: &mut Vec<u8>, tag: u8, name: ChunkName) {
+pub(in crate::remote) fn put_name(out: &mut Vec<u8>, tag: u8, name: ChunkName) {
     out.push(tag);
     out.extend_from_slice(name.as_bytes());
 }
 
-/// Writes a chunk that may be absent: `0`, or `1` and the chunk.
-pub(super) fn put_found(out: &mut Vec<u8>, found: Option<&Chunk>) -> io::Result<()> {
-    match found {
-        None => out.push(NONE),
-        Some(chunk) => put_chunk(out, SOME, chunk)?,
-    }
-    Ok(())
-}
+#[cfg(test)]
+mod tests {
+    use oleaph_shard::ShardId;
 
-/// Reads what [`put_found`] wrote.
-pub(super) fn read_found(reader: &mut Reader<'_>) -> Result<Option<Chunk>, DecodeError> {
-    match reader.read::<u8>()? {
-        NONE => Ok(None),
-        SOME => Ok(Some(Chunk::decode(reader)?)),
-        other => Err(DecodeError::Tag(other)),
+    use super::super::{Call, Request, Share, Sharing};
+    use super::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
+
+    #[test]
+    fn a_chunk_holds_one_byte_to_a_mebibyte() {
+        assert_eq!(Chunk::new(Vec::new()), None, "none");
+        assert!(
+            Chunk::new(vec![0; MOST_CHUNK]).is_some(),
+            "as many as may be"
+        );
+        assert_eq!(Chunk::new(vec![0; MOST_CHUNK + 1]), None, "one too many");
+        let hold = |len: usize| {
+            let mut bytes = Request::Shard(
+                ShardId::new(1),
+                Call::Share(Sharing::Hold(Share::Whole(Chunk::new(vec![7]).unwrap()))),
+            )
+            .encode()
+            .unwrap();
+            // The tags, the shard, the chunk's length, its byte.
+            bytes.truncate(bytes.len() - 5);
+            bytes.extend_from_slice(&u32::try_from(len).unwrap().to_le_bytes());
+            bytes.resize(bytes.len() + len, 7);
+            Request::decode(&bytes)
+        };
+        assert!(hold(MOST_CHUNK).is_ok(), "a whole chunk decodes");
+        assert_eq!(
+            hold(MOST_CHUNK + 1),
+            Err(oleaph_codec::DecodeError::Invalid)
+        );
+        assert_eq!(hold(0), Err(oleaph_codec::DecodeError::Invalid));
+    }
+
+    #[test]
+    fn a_chunk_is_named_by_its_blake3_hash() {
+        let chunk = Chunk::new(b"abc".to_vec()).unwrap();
+        assert_eq!(
+            chunk.name().to_string(),
+            "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+        );
+        assert_eq!(chunk.name(), ChunkName::of(b"abc"));
+        assert_eq!(chunk.name().to_string().parse(), Ok(chunk.name()));
+        assert_eq!("6437".parse::<ChunkName>(), Err(NotAChunkName));
+        assert_eq!(
+            format!("{:?}", chunk.name()),
+            "ChunkName(6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85)"
+        );
+        assert_eq!(
+            format!("{chunk:?}"),
+            "Chunk { name: ChunkName(6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85), len: 3 }"
+        );
+        assert_eq!(chunk.clone().into_bytes(), b"abc");
+        assert_eq!(chunk.as_bytes(), b"abc");
     }
 }

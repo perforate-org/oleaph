@@ -16,14 +16,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_storage::{
-    Deadline, Digest, KvState, OutcallId, Outcalled, Recipient, Request, Unanswered,
+    Deadline, Digest, FieldedState, OutcallId, Outcalled, Recipient, Request, Unanswered,
 };
 
 use super::super::Disallowed;
+use super::Sitting;
 use crate::committee::{Committee, Domain};
 use crate::replica::pieces::{Handed, Piece};
 use crate::wire::{put_count, put_node, read_count, read_node};
@@ -35,9 +38,8 @@ const ANSWER: &[u8] = b"oleaph-outcall answer";
 /// request puts its own through the shard's blocks.
 const MOST: usize = 1_048_576;
 
-/// How long after the first answer to a request the others may come, in
-/// milliseconds.
-const WAITS: u64 = 30_000;
+/// How long after the first answer to a request the others may come.
+const WAITS: Duration = Duration::from_secs(30);
 
 /// What a member of a committee signs in `domain` to say that `answer`, an
 /// [`Outcalled`] as it encodes, is what came back.
@@ -59,14 +61,21 @@ pub(crate) fn given(outcalled: &Outcalled) -> Vec<u8> {
         .unwrap_or_default()
 }
 
+/// `outcalled` as it encodes, for a chunk of its own.
+pub(super) fn whole(outcalled: &Outcalled) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    // One that did not encode could not have been given.
+    let _encoded = outcalled.encode(&mut bytes);
+    bytes
+}
+
 /// The requests to the web the apps of `kv` await answers to.
-pub(super) fn requests(kv: &KvState) -> impl Iterator<Item = (OutcallId, Request)> + '_ {
-    kv.outbox().filter_map(
-        |(id, sent)| match sent.outcall().sending(Deadline::new(u64::MAX))? {
+pub(super) fn requests(kv: &FieldedState) -> impl Iterator<Item = (OutcallId, Request)> + '_ {
+    kv.outbox()
+        .filter_map(|(id, sent)| match sent.outcall().sending(Deadline::MAX)? {
             Recipient::Web(request) => Some((id, request)),
             Recipient::App(_) | Recipient::Later(_) | _ => None,
-        },
-    )
+        })
 }
 
 /// When a member is to send a request.
@@ -77,21 +86,19 @@ pub enum Turn {
     Now,
     /// Only if the first take long.
     Later,
+    /// Only if this many others, each of whom would do it alone, take long.
+    After(NonZeroUsize),
 }
 
-/// How many of `committee` go before `member` with the outcall `id`: each
-/// has others go first, so that none does more than its share.
-pub(super) fn place(id: OutcallId, member: NodeId, committee: &Committee) -> Option<usize> {
-    let size = committee.members().count();
-    let (at, _) = id.parts();
-    let first = usize::try_from(at.get())
-        .unwrap_or_default()
-        .checked_rem(size)?;
-    committee
-        .members()
-        .skip(first)
-        .chain(committee.members().take(first))
-        .position(|sitting| sitting == member)
+impl Turn {
+    /// The turn of a member with `place` others before it at what one does
+    /// alone.
+    pub(super) const fn alone(place: usize) -> Self {
+        match NonZeroUsize::new(place) {
+            Some(before) => Self::After(before),
+            None => Self::Now,
+        }
+    }
 }
 
 /// One of the answers to a request.
@@ -160,7 +167,7 @@ impl Tally {
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'c [u8]>,
     ) -> Result<(OutcallId, Self), DecodeError> {
-        let until = Deadline::new(reader.read()?);
+        let until = Deadline::from_nanos(reader.read()?);
         let count = read_count(reader)?;
         // Which of the answers each member gave, by its place.
         let mut which = Vec::new();
@@ -205,7 +212,7 @@ impl Answers {
     }
 
     /// Drops the answers to the requests no app of `kv` awaits.
-    pub(super) fn clear_but(&mut self, kv: &KvState) {
+    pub(super) fn clear_but(&mut self, kv: &FieldedState) {
         if self.0.is_empty() {
             return;
         }
@@ -221,7 +228,7 @@ impl Answers {
     /// Why it does not count. Nothing changed then.
     pub(super) fn take(
         &mut self,
-        (kv, now): (&KvState, Deadline),
+        (kv, now): (&FieldedState, Deadline),
         member: NodeId,
         bytes: &[u8],
     ) -> Result<(), Disallowed> {
@@ -236,7 +243,7 @@ impl Answers {
             return Err(Disallowed::new("no app awaits the answer"));
         }
         let tally = self.0.entry(id).or_insert_with(|| Tally {
-            until: Deadline::new(now.millis().saturating_add(WAITS)),
+            until: now.after(WAITS),
             given: BTreeMap::new(),
             held: BTreeMap::new(),
         });
@@ -263,26 +270,22 @@ impl Answers {
     /// `None` while no one answered.
     pub(super) fn decided(&self, id: OutcallId, committee: &Committee) -> Option<Deadline> {
         let tally = self.0.get(&id)?;
-        let start = Deadline::new(0);
+        let start = Deadline::ZERO;
         let already = tally.verdict(id, committee, start).is_some();
         Some(if already { start } else { tally.until })
     }
 
-    /// When `member` of `committee` is to send the request `id`; `None`
+    /// When the member `sitting` is to send the request `id`; `None`
     /// when it need not, having answered, or as the answer stands.
-    pub(super) fn turn(
-        &self,
-        id: OutcallId,
-        member: NodeId,
-        committee: &Committee,
-    ) -> Option<Turn> {
-        let _sits = committee.key(member)?;
+    pub(super) fn turn(&self, id: OutcallId, sitting: Sitting<'_>) -> Option<Turn> {
+        let (member, committee) = (sitting.member(), sitting.committee());
         let tally = self.0.get(&id);
         let answered = tally.is_some_and(|tally| tally.given.contains_key(&member));
-        if answered || self.decided(id, committee) == Some(Deadline::new(0)) {
+        if answered || self.decided(id, committee) == Some(Deadline::ZERO) {
             return None;
         }
-        let place = place(id, member, committee)?;
+        let (at, _) = id.parts();
+        let place = sitting.place(at.get())?;
         let came = tally.map_or(0, |tally| tally.given.len());
         let faults = committee.faults();
         Some(if place <= faults || came > faults {
@@ -303,7 +306,7 @@ impl Answers {
     pub(super) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         put_count(out, self.0.len())?;
         for tally in self.0.values() {
-            out.extend_from_slice(&tally.until.millis().to_le_bytes());
+            out.extend_from_slice(&tally.until.nanos().to_le_bytes());
             put_count(out, tally.held.len())?;
             put_count(out, tally.given.len())?;
             for (member, answer) in &tally.given {

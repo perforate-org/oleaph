@@ -23,13 +23,15 @@ use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, AppName, Collect, Command, Deadline, Decide, Decided, Decision, Digest, Draft, Install,
     KvState, Memory, Noted, Outcome, Outline, Part, Prepare, Primary, Sure as _, TxnId, Version,
+    Whole,
 };
 use proptest::prelude::*;
+use tempfile as _;
 use thiserror as _;
 
 const SPACE: NamespaceId = NamespaceId::DEFAULT;
 const FOLLOWS: EdgeLabel = EdgeLabel::new(3);
-const EXPIRES: Deadline = Deadline::new(1_000_000);
+const EXPIRES: Deadline = Deadline::from_millis(1_000_000);
 
 /// A shard and the clock its commands are stamped with.
 struct Side {
@@ -43,7 +45,7 @@ impl Side {
     fn apply(&mut self, command: Command) -> Outcome {
         self.applied += 1;
         let version = Version::new(self.applied);
-        let moment = Deadline::new(self.clock);
+        let moment = Deadline::from_nanos(self.clock);
         let applied = self.state.apply_noting(version, moment, command, |_| {});
         let Applied::Data(outcome) = applied.sure() else {
             panic!("the shard holds what it is told of");
@@ -75,7 +77,7 @@ impl Side {
         moment: u64,
     ) -> Option<Vec<GlobalVertexId>> {
         let read = GraphRead::Neighbors(Neighbors::new(vertex, FOLLOWS, way));
-        match Reading::from(&self.state).graph_as_of(Deadline::new(moment), &read) {
+        match Reading::from(&self.state).graph_as_of(Deadline::from_nanos(moment), &read) {
             Ok(Ok(Found::Neighbors(mut found))) => {
                 found.sort_unstable();
                 Some(found)
@@ -240,7 +242,7 @@ impl Txn {
 
     /// Whether it committed by `moment`.
     const fn by(&self, moment: u64) -> bool {
-        matches!(self.fate, Fate::Decided(Decided::Committed(at)) if at.moment().millis() <= moment)
+        matches!(self.fate, Fate::Decided(Decided::Committed(at)) if at.moment().nanos() <= moment)
     }
 
     fn primary(&self) -> Primary {
@@ -262,6 +264,8 @@ impl Txn {
 enum Step {
     Tick(usize),
     Prepare(usize, usize),
+    /// All at once, if it is on one shard, and perhaps again.
+    Settle(usize),
     Decide(usize),
     Tell(usize),
 }
@@ -270,6 +274,7 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
     let step = prop_oneof![
         2 => (0..2_usize).prop_map(Step::Tick),
         6 => (0..8_usize, 0..2_usize).prop_map(|(txn, side)| Step::Prepare(txn, side)),
+        3 => (0..8_usize).prop_map(Step::Settle),
         3 => (0..8_usize).prop_map(Step::Decide),
         2 => (0..8_usize).prop_map(Step::Tell),
     ];
@@ -315,7 +320,7 @@ fn edges(txns: &[Txn], from: usize, to: usize, moment: u64) -> usize {
 fn check(two: &Two, txns: &[Txn], moment: u64) {
     for (vertex, &at) in two.vertices.iter().enumerate() {
         let side = &two.sides[side_of(vertex)];
-        if side.state.kv().closed().millis() < moment {
+        if side.state.kv().closed().nanos() < moment {
             continue;
         }
         let expected = |edge: &dyn Fn(usize) -> (usize, usize)| {
@@ -355,32 +360,70 @@ fn prepare(two: &mut Two, txns: &mut [Txn], at: usize, side: usize) {
     );
     let prepare = Prepare::new(id(at), txn.primary(), EXPIRES, outline.unwrap(), part);
     let outcome = two.sides[side].apply(Command::Prepare(prepare));
+    if let Outcome::Prepared(stamp) = outcome {
+        let is_there = edges(txns, txn.from, txn.to, u64::MAX) > 0;
+        assert!(txn.act != Act::Unlink || is_there, "it is there to remove");
+        txns[at].prepared[side] = Some(stamp.moment());
+    } else {
+        refused(two, txns, at, outcome);
+        txns[at].fate = Fate::Refused;
+    }
+}
+
+/// `outcome`, what a part of `txns[at]` came to that a shard did not take, is
+/// for a reason.
+fn refused(two: &Two, txns: &[Txn], at: usize, outcome: Outcome) {
+    let txn = &txns[at];
     let linked = edges(txns, txn.from, txn.to, u64::MAX) > 0;
     let gone = |vertex: usize| txn.names(vertex) && !there(txns, vertex, u64::MAX);
     match outcome {
-        Outcome::Prepared(stamp) => {
-            assert!(
-                txn.act != Act::Unlink || linked,
-                "an edge to remove is there"
-            );
-            txns[at].prepared[side] = Some(stamp.moment());
-        }
         Outcome::Aborted(Abort::Graph(Refusal::Absent)) => {
             assert!(txn.act == Act::Unlink && !linked, "it was not there");
-            txns[at].fate = Fate::Refused;
         }
         Outcome::Aborted(Abort::Graph(refusal)) => {
             let which =
                 (0..4).find(|&vertex| gone(vertex) && refusal == missing(two.vertices[vertex]));
             assert!(which.is_some(), "a vertex not there: {refusal:?}");
-            txns[at].fate = Fate::Refused;
         }
         Outcome::Aborted(Abort::Held { by, .. }) => {
             let holder = &txns[usize::try_from(by.get()).unwrap()];
             assert!(holder.contends(txn), "{holder:?} is in the way of {txn:?}");
-            txns[at].fate = Fate::Refused;
         }
         other @ (Outcome::Committed(_) | _) => panic!("{other:?}"),
+    }
+}
+
+/// `txns[at]`, if it is on one shard, prepares there and commits at once. One
+/// decided or prepared already stays as it was.
+fn settle(two: &mut Two, txns: &mut [Txn], at: usize) {
+    let txn = &txns[at];
+    let &[side] = txn.sides().as_slice() else {
+        return;
+    };
+    let whole = Whole::new(id(at), txn.primary(), EXPIRES, txn.part(two, side));
+    let outcome = two.sides[side].apply(Command::Whole(whole.unwrap().unwrap()));
+    let told = if let Outcome::Decided(stamp) = outcome {
+        Some(Decided::Committed(stamp))
+    } else {
+        let aborted = Outcome::Aborted(Abort::RolledBack(id(at)));
+        (outcome == aborted).then_some(Decided::Aborted)
+    };
+    match (txn.fate, txn.prepared[side]) {
+        (Fate::Decided(decided), _) => assert_eq!(told, Some(decided), "as it was"),
+        (Fate::Open, Some(moment)) => {
+            assert!(
+                matches!(outcome, Outcome::Prepared(stamp) if stamp.moment() == moment),
+                "it is on its way: {outcome:?}"
+            );
+        }
+        (Fate::Refused, Some(_)) => panic!("on one shard, refused after it was prepared"),
+        (Fate::Open | Fate::Refused, None) => {
+            let fate = told.unwrap_or(Decided::Aborted);
+            if told.is_none() {
+                refused(two, txns, at, outcome);
+            }
+            txns[at].fate = Fate::Decided(fate);
+        }
     }
 }
 
@@ -424,11 +467,12 @@ proptest! {
             match step {
                 Step::Tick(side) => two.sides[side].clock += 1,
                 Step::Prepare(at, side) => prepare(&mut two, &mut txns, at, side),
+                Step::Settle(at) => settle(&mut two, &mut txns, at),
                 Step::Decide(at) => decide(&mut two, &mut txns, at),
                 Step::Tell(at) => tell(&mut two, &txns, at),
             }
             for side in 0..2 {
-                check(&two, &txns, two.sides[side].state.kv().closed().millis());
+                check(&two, &txns, two.sides[side].state.kv().closed().nanos());
             }
         }
         // Once all is told, both ends agree to the end, and on every
@@ -617,7 +661,7 @@ fn leaving(two: &Two, txn: usize, edge: EdgeIntent) -> Command {
 
 /// Commits transaction `txn` on `side`.
 fn commit(side: &mut Side, txn: usize) {
-    let moment = Deadline::new(side.clock).next();
+    let moment = Deadline::from_nanos(side.clock).next();
     let primary = Primary::new(SPACE, Vec::new());
     let decide = Decide::new(id(txn), primary, EXPIRES, Decision::Commit(moment));
     let decided = side.apply(Command::Decide(decide));
@@ -791,9 +835,9 @@ fn a_vertex_removed_tells_of_every_partition_it_leaves() {
             let _new = touched.insert(vgp);
         }
     };
-    let applied = left
-        .state
-        .apply_noting(Version::new(50), Deadline::new(2), command, note);
+    let applied =
+        left.state
+            .apply_noting(Version::new(50), Deadline::from_millis(2), command, note);
     assert!(
         matches!(applied.sure(), Applied::Data(Outcome::Graphed { .. })),
         "it applied"

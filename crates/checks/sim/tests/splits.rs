@@ -130,7 +130,7 @@ fn a_node_that_missed_the_split_comes_to_hold_both_halves() {
             .statuses()
             .into_iter()
             .find(|(id, _)| Some(*id) == cluster.leader())
-            .and_then(|(_, status)| status.purged());
+            .and_then(|(_, status)| status.snapshot());
         assert!(purged.is_some(), "the first shard purged its log");
         cluster.restart(behind).unwrap();
         cluster.settle().await.unwrap();
