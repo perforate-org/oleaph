@@ -13,7 +13,7 @@
 //! what one visitor sends shows to no other, whatever the app reads. The
 //! first visitor of a page has their own drawn, from all they sent, and the
 //! page to keep is drawn besides; unless the app lets pages of that
-//! [`Kind`](address::Kind) be kept, as far as the node has seen
+//! [`Kind`](crate::asked::Kind) be kept, as far as the node has seen
 //! ([`Habits`]): then the page to keep is drawn at once, and is theirs too.
 //!
 //! `specs/pages/pages.qnt` checks the protocol, for one [`Slot`].

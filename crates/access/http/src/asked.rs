@@ -136,6 +136,15 @@ pub(crate) struct Visit {
     mounted: Mounted,
 }
 
+/// What visits of one app have in common that it likely answers alike: how
+/// deep their paths lie, and what those begin with, as `/item/<id>` do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Kind<'visit> {
+    app: &'visit AppName,
+    begins: &'visit str,
+    depth: usize,
+}
+
 /// A channel of one app, as a namespace installed it: no other app's
 /// connections hear it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -254,9 +263,17 @@ impl Visit {
         self.mounted.target()
     }
 
-    /// The app it visits.
-    pub(crate) const fn app(&self) -> &AppName {
-        &self.app
+    /// What kind of thing of the app it asks for.
+    pub(crate) fn kind(&self) -> Kind<'_> {
+        let target = self.target();
+        let path = target.split_once('?').map_or(target, |(path, _)| path);
+        let mut parts = path.split('/').filter(|part| !part.is_empty());
+        let begins = parts.next().unwrap_or_default();
+        Kind {
+            app: &self.app,
+            begins,
+            depth: parts.count(),
+        }
     }
 
     /// The channel `name` of the app it visits on `namespace`, which its

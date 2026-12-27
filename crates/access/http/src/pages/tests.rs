@@ -22,8 +22,8 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::habits::Habits;
 use super::shelf::{SLOT, Shelf};
+use super::slot::Slot;
 use super::{Address, Pages};
 use crate::answer::Answer;
 use crate::asked::Visit;
@@ -749,28 +749,133 @@ async fn a_page_is_kept_only_if_the_app_says_so_and_it_is_for_all() {
     assert!(kept(vec![(KEPT_WHILE, most)], 200).await);
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_pages_not_used_for_longest_make_room() {
-    let shop = Shop::new();
-    let shelf = Shelf::new(4000);
-    let habits = Habits::default();
-    let pages = Arc::new(Pages { shelf, habits });
-    let of = |host: &'static str| [("host", host)];
-    for (host, served) in [("a", OWN), ("b", FIRST)] {
-        assert_eq!(get(&pages, &shop, &of(host)).await.1, served);
-        settle().await;
+/// A shelf with room for `most` pages, and what stands on it.
+struct Shown {
+    shelf: Shelf,
+    size: usize,
+}
+
+impl Shown {
+    fn new(most: usize) -> Self {
+        let size = address(0).size().saturating_add(SLOT + 100);
+        let shelf = Shelf::new(most.saturating_mul(size));
+        Self { shelf, size }
     }
-    // Each takes some 650 bytes: six fit.
-    for host in ["a", "c", "a", "d", "a", "e", "a", "f"] {
-        let _served = get(&pages, &shop, &of(host)).await;
-        settle().await;
+
+    /// The page `number` is asked for: whether it was there.
+    fn ask(&self, number: usize) -> bool {
+        let address = address(number);
+        let there = self.shelf.find(&address).is_some();
+        if !there {
+            let slot = self.shelf.place(&address);
+            self.shelf.weigh(&address, &slot, Some(100));
+        }
+        there
     }
-    assert_eq!(get(&pages, &shop, &of("b")).await.1, HIT);
-    assert_eq!(get(&pages, &shop, &of("g")).await.1, FIRST);
-    settle().await;
-    assert_eq!(get(&pages, &shop, &of("a")).await.1, HIT);
-    assert_eq!(get(&pages, &shop, &of("b")).await.1, HIT);
-    assert_eq!(get(&pages, &shop, &of("c")).await.1, FIRST);
+
+    /// Those of `numbers` that are there, and all that are take what the
+    /// shelf says.
+    fn there(&self, numbers: std::ops::Range<usize>) -> Vec<usize> {
+        let there = numbers.filter(|number| self.shelf.holds(&address(*number)));
+        let there: Vec<usize> = there.collect();
+        assert_eq!(self.shelf.size(), there.len().saturating_mul(self.size));
+        there
+    }
+}
+
+/// The address of a page, one of ten thousand of the same length.
+fn address(number: usize) -> Arc<Address> {
+    let visit = Visit::of(&format!("/games/shop/{number:04}").parse().unwrap()).unwrap();
+    Arc::new(Address::of((GAMES, &visit), &Method::GET, &headers(&[])).unwrap())
+}
+
+#[test]
+fn pages_asked_for_once_push_out_none_that_were_asked_for_again() {
+    let shown = Shown::new(20);
+    for page in 0..10 {
+        assert!(!shown.ask(page));
+        assert!(shown.ask(page));
+    }
+    for crawled in 100..1000 {
+        assert!(!shown.ask(crawled));
+    }
+    let there: Vec<usize> = (0..10).chain(990..1000).collect();
+    assert_eq!(shown.there(0..1000), there);
+}
+
+#[test]
+fn a_page_asked_for_soon_after_it_left_stays() {
+    let shown = Shown::new(4);
+    for page in 0..5 {
+        assert!(!shown.ask(page));
+    }
+    assert_eq!(shown.there(0..5), [1, 2, 3, 4]);
+    // It left last, and comes into the main queue.
+    assert!(!shown.ask(0));
+    for page in 5..20 {
+        assert!(!shown.ask(page));
+    }
+    assert_eq!(shown.there(0..20), [0, 17, 18, 19]);
+    // One that left before the last is as good as new.
+    assert!(!shown.ask(15));
+    for page in 5..10 {
+        assert!(!shown.ask(page));
+    }
+    assert_eq!(shown.there(0..20), [0, 7, 8, 9]);
+}
+
+#[test]
+fn a_page_of_the_main_queue_stays_a_round_for_each_of_three_uses() {
+    let shown = Shown::new(20);
+    // Asked for twice, they are in the main queue once others come: 19 with
+    // the one that comes.
+    let twice = |page| {
+        assert!(!shown.ask(page));
+        assert!(shown.ask(page));
+    };
+    (0..20).for_each(twice);
+    assert!(!shown.ask(100));
+    assert_eq!(shown.there(0..101).first(), Some(&1));
+    for (page, uses) in [(1, 5), (2, 1)] {
+        for _ in 0..uses {
+            assert!(shown.ask(page));
+        }
+    }
+    let mut left = Vec::new();
+    for page in 200..300 {
+        twice(page);
+        let gone = |used: &usize| !shown.shelf.holds(&address(*used));
+        left.push([1, 2, 3].iter().filter(|used| gone(used)).count());
+    }
+    let rounds = [1, 2, 3].map(|gone| left.iter().position(|left| *left == gone));
+    // One not used leaves in the first round, one used once in the second.
+    assert_eq!(rounds, [Some(0), Some(18), Some(54)]);
+}
+
+#[test]
+fn a_page_drawn_again_keeps_its_place_and_takes_what_it_takes_now() {
+    let shown = Shown::new(3);
+    let first = address(0);
+    let slot = shown.shelf.place(&first);
+    for size in [0, 500, 100] {
+        shown.shelf.weigh(&first, &slot, Some(size));
+        assert_eq!(shown.shelf.size(), SLOT + first.size() + size);
+    }
+    for page in 1..3 {
+        assert!(!shown.ask(page));
+    }
+    shown.shelf.weigh(&first, &slot, Some(100));
+    assert!(!shown.ask(3));
+    assert_eq!(shown.there(0..4), [1, 2, 3]);
+    // What came of a drawing of a slot that left is kept, and is not if
+    // another stands there.
+    shown.shelf.weigh(&first, &slot, Some(100));
+    assert_eq!(shown.there(0..4), [0, 2, 3]);
+    let other = Arc::new(Slot::default());
+    shown.shelf.weigh(&first, &other, None);
+    assert_eq!(shown.there(0..4), [0, 2, 3]);
+    shown.shelf.weigh(&first, &slot, None);
+    assert_eq!(shown.there(0..4), [2, 3]);
 }
 
 #[test]

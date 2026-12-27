@@ -3,14 +3,16 @@
 use std::hash::{BuildHasher as _, RandomState};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::address::Kind;
+use oleaph_shard::NamespaceId;
+
 use super::page::Drawn;
 use super::slot::Expected;
+use crate::asked::Kind;
 
 /// How many habits are told apart.
 const HABITS: usize = 4096;
 
-/// Whether the last page of each [`Kind`] that was drawn to keep could be.
+/// Whether the last page of each [`Kind`] in a namespace that was drawn to keep could be.
 ///
 /// It is a guess, as a processor's of a branch: kinds may share a place, and
 /// one may come to pages of both sorts. A wrong one costs a drawing and
@@ -34,7 +36,7 @@ impl Default for Habits {
 
 impl Habits {
     /// What is to be expected of a page of `kind`.
-    pub(super) fn expected(&self, kind: &Kind<'_>) -> Expected {
+    pub(super) fn expected(&self, kind: &(NamespaceId, Kind<'_>)) -> Expected {
         let kept = self.place(kind);
         if kept.is_some_and(|kept| kept.load(Ordering::Relaxed)) {
             Expected::Kept
@@ -44,7 +46,7 @@ impl Habits {
     }
 
     /// Notes what drawing a page of `kind` to keep came to.
-    pub(super) fn learn(&self, kind: &Kind<'_>, drawn: &Drawn) {
+    pub(super) fn learn(&self, kind: &(NamespaceId, Kind<'_>), drawn: &Drawn) {
         let may = match drawn {
             Drawn::Page(_) => true,
             Drawn::Passing(_) => false,
@@ -56,7 +58,7 @@ impl Habits {
         }
     }
 
-    fn place(&self, kind: &Kind<'_>) -> Option<&AtomicBool> {
+    fn place(&self, kind: &(NamespaceId, Kind<'_>)) -> Option<&AtomicBool> {
         let places = u64::try_from(self.kept.len()).ok()?;
         let place = self.hasher.hash_one(kind).checked_rem(places)?;
         self.kept.get(usize::try_from(place).ok()?)
