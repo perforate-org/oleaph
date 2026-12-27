@@ -5,10 +5,11 @@ use std::future::Future;
 
 use oleaph_consensus::{NodeId, Replicated, Transaction};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{Install, Language, Unadmitted};
+use oleaph_storage::{Digest, Install, Packed};
 use oleaph_wal::Protection;
 
 use crate::apps::Spending;
+use crate::apps::bodies::{self, Consignment, Weighed};
 use crate::apps::controllers::{self, Controllers, Installer, Leave};
 use crate::apps::{self, Installing};
 use crate::namespace::durability::Durability;
@@ -313,6 +314,10 @@ pub(crate) async fn install_as(
     install: &Install,
     installer: Installer<'_>,
 ) -> Result<Installing> {
+    if let Install::App { app, body } = install {
+        let send = |sent| async move { deliver(meta, name, &sent, installer).await };
+        return Consignment::send(app, body, send).await;
+    }
     retried(|| try_install(meta, name, install, installer)).await
 }
 
@@ -323,38 +328,80 @@ async fn try_install(
     installer: Installer<'_>,
 ) -> Result<Installing> {
     let mut txn = meta.begin().await?;
-    let Some(namespace) = recorded(&mut txn, name)? else {
-        return Ok(Installing::Unknown(name.clone()));
+    let namespace = match installable(&mut txn, name)? {
+        Ok(namespace) => namespace,
+        Err(other) => return Ok(other),
     };
-    if namespace.assurance() != Assurance::Cft {
-        return Ok(Installing::Uninstalled(namespace));
-    }
     match installer.leave(&mut txn, namespace.id(), install)? {
         Leave::Given => {}
         Leave::Uncontrolled => return Ok(Installing::Uncontrolled(namespace)),
         Leave::Reserved => return Ok(Installing::Reserved(namespace)),
-    }
-    if let Install::App { body, .. } = install {
-        let sizes = apps::sizes(&mut txn, namespace.id())?;
-        match oleaph_storage::admit(Language::Wasm, body, &sizes) {
-            // A process that reads no Wasm measures only the body: the
-            // shards, which do, refuse to run what is no app.
-            Ok(()) | Err(Unadmitted::Uninterpreted) => {}
-            Err(unadmitted) => return Ok(Installing::Unadmitted(namespace, unadmitted)),
-        }
-        for part in body.chunks(oleaph_storage::Packed::PART) {
-            retried(|| keep_part(meta, part)).await?;
-        }
     }
     apps::record(&mut txn, namespace.id(), install);
     let _version = txn.commit().await?;
     Ok(Installing::Installed(namespace))
 }
 
-/// Has `meta` keep `part` of an app's body.
-async fn keep_part(meta: &impl Replicated, part: &[u8]) -> Result<()> {
+/// Has the shards of the namespace called `name` install the version
+/// `consignment` names, for `installer`, through `meta`, the meta shard's
+/// leader: once its parts lie in the records or in the consignment, and
+/// [`Installing::Lacking`] says which do not.
+pub(crate) async fn deliver(
+    meta: &impl Replicated,
+    name: &NamespaceName,
+    consignment: &Consignment,
+    installer: Installer<'_>,
+) -> Result<Installing> {
+    retried(|| try_deliver(meta, name, consignment, installer)).await
+}
+
+async fn try_deliver(
+    meta: &impl Replicated,
+    name: &NamespaceName,
+    consignment: &Consignment,
+    installer: Installer<'_>,
+) -> Result<Installing> {
     let mut txn = meta.begin().await?;
-    apps::keep_part(&mut txn, part)?;
+    let namespace = match installable(&mut txn, name)? {
+        Ok(namespace) => namespace,
+        Err(other) => return Ok(other),
+    };
+    if !installer.controls(&mut txn, namespace.id())? {
+        return Ok(Installing::Uncontrolled(namespace));
+    }
+    let sizes = apps::sizes(&mut txn, namespace.id())?;
+    let fresh = match consignment.weigh(&mut txn, &sizes)? {
+        Weighed::Fit(fresh) => fresh,
+        Weighed::Lacking(parts) => return Ok(Installing::Lacking(parts)),
+        Weighed::Unadmitted(unadmitted) => {
+            return Ok(Installing::Unadmitted(namespace, unadmitted));
+        }
+    };
+    for (digest, part) in &fresh {
+        retried(|| keep_part(meta, *digest, part)).await?;
+    }
+    consignment.record(&mut txn, namespace.id())?;
+    let _version = txn.commit().await?;
+    Ok(Installing::Installed(namespace))
+}
+
+/// The namespace called `name`, if its apps are recorded here, or what
+/// installing any comes to.
+fn installable(
+    txn: &mut impl Transaction,
+    name: &NamespaceName,
+) -> Result<std::result::Result<Namespace, Installing>> {
+    Ok(match recorded(txn, name)? {
+        None => Err(Installing::Unknown(name.clone())),
+        Some(namespace) if namespace.assurance() == Assurance::Cft => Ok(namespace),
+        Some(namespace) => Err(Installing::Uninstalled(namespace)),
+    })
+}
+
+/// Has `meta` keep `part`, of `digest`, of an app's body.
+async fn keep_part(meta: &impl Replicated, digest: Digest, part: &Packed) -> Result<()> {
+    let mut txn = meta.begin().await?;
+    bodies::keep_part(&mut txn, digest, part)?;
     let _version = txn.commit().await?;
     Ok(())
 }
@@ -615,7 +662,8 @@ mod tests {
 
     use super::{ATTEMPTS, Reported, announce, install, registry, retried, seat};
     use crate::alone::Alone;
-    use crate::apps::{Installing, module};
+    use crate::apps::Installing;
+    use crate::apps::bodies::{Module, module};
     use crate::keepers::{Keeper, Layouts, Room};
     use crate::namespace::{Namespace, NamespaceName};
     use crate::{Announcement, MetaError, Result};
@@ -692,7 +740,8 @@ mod tests {
             Installing::Installed(Namespace::founding())
         );
         let kept = meta.read(|state| module(state.kv(), digest)).now_or_never();
-        assert_eq!(kept.unwrap().unwrap().unwrap(), Some(body));
+        let kept = kept.unwrap().unwrap().unwrap();
+        assert_eq!(kept.and_then(Module::body), Some(body));
     }
 
     #[test]

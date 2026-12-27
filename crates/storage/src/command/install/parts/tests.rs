@@ -71,6 +71,18 @@ fn a_manifest_names_a_body_and_its_parts() {
 }
 
 #[test]
+fn a_manifest_picks_the_parts_wanted_each_once() {
+    let [one, two] = [1, 2].map(|byte| vec![byte; Packed::PART]);
+    let body = [one.as_slice(), &two, &one, b"end"].concat();
+    let (manifest, cut) = Manifest::of(&body);
+    let [first, second, end] = [&one, &two, b"end".as_slice()].map(Digest::component);
+    let picked = manifest.pick(&cut, &[first, end].into());
+    assert!(picked == [(first, one.as_slice()), (end, b"end")]);
+    assert!(manifest.pick(&cut, &[].into()).is_empty());
+    assert_eq!(manifest.pick(&cut, &[second].into()).len(), 1);
+}
+
+#[test]
 fn a_manifest_makes_its_own_body_of_no_more_than_one_may_hold() {
     let body = vec![1; 2 * Packed::PART];
     let (manifest, parts) = Manifest::of(&body);

@@ -1,5 +1,7 @@
 //! Which parts make the body of an app.
 
+use std::collections::BTreeSet;
+
 use oleaph_codec::{DecodeError, Reader};
 
 use super::{BadPart, Packed, digests, parts};
@@ -55,6 +57,22 @@ impl Manifest {
     #[must_use]
     pub fn parts(&self) -> &[Digest] {
         &self.parts
+    }
+
+    /// Those of `parts`, the body's own in their order, that `wanted` names,
+    /// each once, with its digest.
+    #[must_use]
+    pub fn pick<'body>(
+        &self,
+        parts: &[&'body [u8]],
+        wanted: &BTreeSet<Digest>,
+    ) -> Vec<(Digest, &'body [u8])> {
+        let mut seen = BTreeSet::new();
+        let named = self.parts.iter().zip(parts);
+        named
+            .filter(|(digest, _)| wanted.contains(digest) && seen.insert(**digest))
+            .map(|(digest, part)| (*digest, *part))
+            .collect()
     }
 
     /// The body, which `parts` make in this order if `sizes` lets one hold

@@ -61,13 +61,8 @@ impl<'body> Shipment<'body> {
     /// The parts `wanted` names, each once, in batches to be packed as
     /// they are sent.
     pub(super) fn batches(&self, wanted: &BTreeSet<Digest>) -> Vec<Vec<(Digest, &'body [u8])>> {
-        let mut seen = BTreeSet::new();
-        let named = self.manifest.parts().iter().copied();
-        let parts: Vec<_> = named
-            .zip(self.parts.iter().copied())
-            .filter(|(digest, _)| wanted.contains(digest) && seen.insert(*digest))
-            .collect();
-        parts.chunks(BATCH).map(<[_]>::to_vec).collect()
+        let picked = self.manifest.pick(&self.parts, wanted);
+        picked.chunks(BATCH).map(<[_]>::to_vec).collect()
     }
 
     /// The parts of `batch`, packed.
