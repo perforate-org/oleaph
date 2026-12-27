@@ -193,7 +193,7 @@ async fn a_page_kept_for_a_domain_is_drawn_for_it_alone() {
             .header("x-forwarded-host", "evil.example");
         let (mut parts, ()) = request.body(()).unwrap().into_parts();
         assert_eq!(domains.come(&apps, &mut parts).await, None);
-        let visit = Visit::hosted("games".to_owned(), super::site(), &parts.uri);
+        let visit = Visit::hosted("games".to_owned(), super::site().into(), &parts.uri);
         Address::of((NamespaceId::new(7), &visit), &parts.method, &parts.headers)
             .unwrap()
             .at(parts.extensions.get())

@@ -14,8 +14,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
 use oleaph_shard::Reading;
 use oleaph_storage::{
-    Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Face, Language,
-    Medium, Outcome, Readiness, Searched, Stamp, Unreadable, Version,
+    Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions, Face,
+    Language, Medium, Outcome, Readiness, Searched, Shown, Stamp, Unreadable, Version,
 };
 
 use super::{answering, held_apart};
@@ -195,13 +195,14 @@ pub(crate) fn is_told(call: &oleaph_storage::Call) -> bool {
     call.caller() == Caller::Anonymous || call.proof().is_some()
 }
 
-/// The answer of `replica` to how `app`, as it installed it, meets the
-/// web.
-pub(in crate::remote) async fn face(replica: &impl Replicated, app: &AppName) -> Reply {
+/// The answer of `replica` to how the version `shown` of an app, which it
+/// keeps, meets the web.
+pub(in crate::remote) async fn face(replica: &impl Replicated, shown: &Shown) -> Reply {
     let installed = replica
         .read(|state| {
             let kv = state.kv();
-            let digest = kv.apps().find(|(name, _)| *name == app)?.1;
+            let (_, editions) = kv.apps().find(|(name, _)| *name == shown.app())?;
+            let digest = editions.shown(shown.edition())?;
             Some((digest, kv.procedure(digest), kv.allowance()))
         })
         .await;
@@ -217,8 +218,24 @@ pub(in crate::remote) async fn face(replica: &impl Replicated, app: &AppName) ->
     }
 }
 
-/// Reads the name of an app.
-pub(in crate::remote) fn read_app(reader: &mut Reader<'_>) -> Result<AppName, DecodeError> {
+/// The answer of `replica` to which versions of `app` its shard keeps.
+pub(in crate::remote) async fn editions(replica: &impl Replicated, app: AppName) -> Reply {
+    let kept = replica
+        .read(|state| {
+            let kept = state.kv().apps().find(|(name, _)| **name == app);
+            kept.map(|(_, editions)| editions.clone())
+        })
+        .await;
+    match kept {
+        Ok(Some(editions)) => Reply::Editions(editions),
+        Ok(None) => Reply::Refused(Abort::Uninstalled),
+        Err(error) => failed(error),
+    }
+}
+
+/// Reads the name of an app and the version of it, as [`Shown`] spells
+/// them.
+pub(in crate::remote) fn read_shown(reader: &mut Reader<'_>) -> Result<Shown, DecodeError> {
     utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)
 }
 
@@ -264,19 +281,26 @@ pub(in crate::remote) fn read_digests(reader: &mut Reader<'_>) -> Result<Vec<Dig
     Ok(digests)
 }
 
-/// Which of `parts` lie in no body of an app the shard of `replica`
-/// installed.
+/// Which of `parts` lie in no body of a version the apps of the shard of
+/// `replica` keep.
 pub(super) async fn lacking(replica: &impl Replicated, parts: &[Digest]) -> Reply {
     let versions = replica
         .read(|state| {
             let apps = state.kv().apps();
-            apps.map(|(_, version)| version).collect::<Vec<_>>()
+            apps.flat_map(|(_, editions)| editions.all())
+                .collect::<Vec<_>>()
         })
         .await;
     match versions {
         Ok(versions) => Reply::Lacking(oleaph_storage::lacking_parts(versions, parts)),
         Err(error) => failed(error),
     }
+}
+
+/// Appends the versions of an app after `tag`.
+pub(in crate::remote) fn put_editions(out: &mut Vec<u8>, tag: u8, editions: &Editions) {
+    out.push(tag);
+    editions.encode(out);
 }
 
 /// Appends how ready an app's body is, tagged.

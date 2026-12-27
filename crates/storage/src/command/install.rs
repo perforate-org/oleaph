@@ -23,6 +23,7 @@ mod bodies;
 mod caller;
 mod curb;
 mod destinations;
+mod editions;
 mod grants;
 mod limits;
 mod parts;
@@ -35,6 +36,7 @@ pub use bodies::{BadBodies, Bodies};
 pub use caller::Caller;
 pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
+pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown};
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
 pub use parts::{BadPart, Manifest, Packed, Unmade};
@@ -427,13 +429,16 @@ pub enum Install {
     /// [`Packed::PART`] bytes at most, once unpacked. Any other shard
     /// takes a body whole, and no notice of this.
     Part(Packed),
-    /// The app is, from now on, the Wasm component that a manifest says the
-    /// parts of: what a Byzantine fault tolerant shard that holds them, from
-    /// this controller or of another app, reads as [`Install::App`]. Any
+    /// The app has, from now on, the version that a manifest says the parts
+    /// of: what a Byzantine fault tolerant shard that holds them, from this
+    /// controller or of another app, reads as [`Install::App`] or
+    /// [`Install::Trial`]. Any
     /// other shard takes no notice.
     Assembly {
         /// Its name.
         app: AppName,
+        /// Whether the app runs it.
+        debut: Debut,
         /// What its body is made of.
         manifest: Manifest,
     },
@@ -443,14 +448,30 @@ pub enum Install {
     /// then switches to a body that runs at once. It changes no app. Any
     /// other shard takes no notice.
     Preparation(Manifest),
-    /// The app is, from now on, the Wasm component of this digest, which
-    /// every replica's process finds for itself where it fetches the
-    /// bodies it lacks ([`fetch_modules_with`](crate::fetch_modules_with)):
-    /// the log carries no body. It is for a crash fault tolerant shard,
-    /// proposed once the meta shard records the body; a Byzantine fault
-    /// tolerant one, whose members trust no such record, takes it from no
-    /// one.
-    Version {
+    /// The app has, from now on, these versions, which every replica's
+    /// process finds for itself where it fetches the bodies it lacks
+    /// ([`fetch_modules_with`](crate::fetch_modules_with)): the log carries
+    /// no body. It is for a crash fault tolerant shard, proposed once the
+    /// meta shard records the bodies; a Byzantine fault tolerant one, whose
+    /// members trust no such record, takes it from no one.
+    Versions {
+        /// Its name.
+        app: AppName,
+        /// The versions.
+        editions: Editions,
+    },
+    /// The app, which is installed, keeps this Wasm component beside the
+    /// one it is, to be tried: a shard that has no such app takes no notice.
+    Trial {
+        /// Its name.
+        app: AppName,
+        /// The component.
+        body: Vec<u8>,
+    },
+    /// The app is, from now on, the version of this digest, which it keeps
+    /// ([`Editions::switch`]): a shard that keeps no such version of it takes
+    /// no notice.
+    Switch {
         /// Its name.
         app: AppName,
         /// The digest of its body.
@@ -488,10 +509,14 @@ const PREPARATION: u8 = 12;
 const HEAP: u8 = 13;
 /// The tag of [`Install::Bodies`].
 const BODIES: u8 = 14;
-/// The tag of [`Install::Version`].
-const VERSION: u8 = 15;
+/// The tag of [`Install::Versions`].
+const VERSIONS: u8 = 15;
 /// The tag of [`Install::ReadFuel`].
 const READ_FUEL: u8 = 16;
+/// The tag of [`Install::Trial`].
+const TRIAL: u8 = 17;
+/// The tag of [`Install::Switch`].
+const SWITCH: u8 = 18;
 
 impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
@@ -502,12 +527,13 @@ impl Install {
     /// `7 | name | curb` for what curbs it, `8 | name | stored u64 |
     /// burned u64` for what it may spend, `9 | sizes` for how large
     /// a body may be, `10 | part` for a part of a body, packed,
-    /// `11 | name | manifest` for a body put together,
+    /// `11 | name | debut u8 | manifest` for a body put together,
     /// `12 | manifest` for one to make ready, `13 | MiB u16`
     /// for how much memory a call may hold, `14 | bodies` for how large the
-    /// bodies of requests and responses may be, `15 | name | digest` for
-    /// an app whose body the log does not carry, or `16 | fuel u64` for how
-    /// much a call that only reads may run, the name and the body length
+    /// bodies of requests and responses may be, `15 | name | versions` for
+    /// an app whose bodies the log does not carry, `16 | fuel u64` for how
+    /// much a call that only reads may run, `17 | name | body` for a version
+    /// to try, or `18 | name | digest` for one to switch to, the name and the body length
     /// prefixed.
     ///
     /// # Errors
@@ -575,17 +601,32 @@ impl Install {
                 out.push(PART);
                 put_bytes(out, part.bytes()).map_err(Error::too_large)?;
             }
-            Self::Assembly { app, manifest } => {
+            Self::Assembly {
+                app,
+                debut,
+                manifest,
+            } => {
                 out.push(ASSEMBLY);
                 app.encode(out)?;
+                debut.encode(out);
                 manifest.encode(out)?;
             }
             Self::Preparation(manifest) => {
                 out.push(PREPARATION);
                 manifest.encode(out)?;
             }
-            Self::Version { app, digest } => {
-                out.push(VERSION);
+            Self::Versions { app, editions } => {
+                out.push(VERSIONS);
+                app.encode(out)?;
+                editions.encode(out);
+            }
+            Self::Trial { app, body } => {
+                out.push(TRIAL);
+                app.encode(out)?;
+                put_bytes(out, body).map_err(Error::too_large)?;
+            }
+            Self::Switch { app, digest } => {
+                out.push(SWITCH);
                 app.encode(out)?;
                 digest.encode(out);
             }
@@ -628,10 +669,19 @@ impl Install {
             PART => Ok(Self::Part(Packed::kept(reader.bytes()?))),
             ASSEMBLY => Ok(Self::Assembly {
                 app: AppName::decode(reader)?,
+                debut: Debut::decode(reader)?,
                 manifest: Manifest::decode(reader)?,
             }),
             PREPARATION => Ok(Self::Preparation(Manifest::decode(reader)?)),
-            VERSION => Ok(Self::Version {
+            VERSIONS => Ok(Self::Versions {
+                app: AppName::decode(reader)?,
+                editions: Editions::decode(reader)?,
+            }),
+            TRIAL => Ok(Self::Trial {
+                app: AppName::decode(reader)?,
+                body: reader.bytes()?.to_vec(),
+            }),
+            SWITCH => Ok(Self::Switch {
                 app: AppName::decode(reader)?,
                 digest: Digest::decode(reader)?,
             }),

@@ -116,6 +116,7 @@ impl Changed {
             | Call::Procedures
             | Call::Query(_)
             | Call::Face(_)
+            | Call::Editions(_)
             | Call::Readiness(_)
             | Call::Lacking(_)
             | Call::Rehearse(_)

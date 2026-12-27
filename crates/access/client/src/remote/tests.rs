@@ -1264,7 +1264,7 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
     use oleaph_storage::{Bodies, Face};
     // The process knows how to run the app from here on.
     let _known = crate::fixture::call("get", &[]);
-    let faced = |replica: &Fake| ask(replica, Call::Face(crate::fixture::shop()));
+    let faced = |replica: &Fake| ask(replica, Call::Face(crate::fixture::shop().into()));
     let bare = Fake::whole(Route::Here);
     assert_eq!(faced(&bare), Reply::Refused(Abort::Uninstalled));
     assert_eq!(
@@ -1281,6 +1281,18 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
             oleaph_storage::Digest::component(b"handler"),
             Faced::new(Face::Handler, Bodies::DEFAULT)
         )
+    );
+}
+
+#[test]
+fn a_replica_tells_which_versions_of_an_app_it_keeps() {
+    let kept = |replica: &Fake| ask(replica, Call::Editions(crate::fixture::shop()));
+    let bare = Fake::whole(Route::Here);
+    assert_eq!(kept(&bare), Reply::Refused(Abort::Uninstalled));
+    let body = oleaph_storage::Digest::component(b"procedures");
+    assert_eq!(
+        kept(&with_app(bare, b"procedures")),
+        Reply::Editions(oleaph_storage::Editions::new(body))
     );
 }
 
