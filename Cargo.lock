@@ -3261,7 +3261,6 @@ dependencies = [
  "oleaph-client",
  "oleaph-codec",
  "oleaph-crypto",
- "oleaph-doors",
  "oleaph-edge",
  "oleaph-fetch",
  "oleaph-objects",
