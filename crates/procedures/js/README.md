@@ -48,6 +48,9 @@ npx oleaph-js build app.ts app.wasm
   0, and `crypto`, timers and `db` throw. Make secrets and ids in a call.
   `fs` reads the files the app was built with.
 - A `GET` or `HEAD` is a query: a write refuses.
+- None of a call's writes apply when it answers a server error (a status
+  of 500 to 599), as Hono does for an error that nothing caught. Any other
+  answer keeps them.
 - A response may be a stream: it is read to its end within the call, and
   answered whole.
 - `every(name, period, job)` declares a job run every `period`

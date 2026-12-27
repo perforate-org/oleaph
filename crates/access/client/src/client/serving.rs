@@ -7,10 +7,12 @@ use oleaph_bft::{Grounds, Listed};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_meta::NamespaceName;
+use oleaph_meta::global::Standing;
 use oleaph_shard::{NamespaceId, ShardId, ShardMap};
 use oleaph_storage::{Deadline, Version, Window};
 
 use super::agree::Asks;
+use super::anchor::Anchor;
 use super::carry::{Carries, Lands};
 use super::hand::{Budget, Hands};
 use super::tenant::{At, Home, Lodges, UNALLOWED, Unresolved};
@@ -54,6 +56,14 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
 
     fn writer(&self) -> Option<Principal> {
         self.signer.as_ref().map(Signer::sender)
+    }
+
+    fn believes(&self, shard: ShardId) -> bool {
+        self.known.lock().anchors.contains_key(&shard)
+    }
+
+    fn believe(&self, shard: ShardId, standing: Standing) {
+        self.known.lock().believe(Anchor::new(shard, standing));
     }
 
     async fn begun(&self, shard: ShardId, at: Option<Version>) -> Result<At, Unresolved> {
