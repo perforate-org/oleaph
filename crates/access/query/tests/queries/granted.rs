@@ -107,6 +107,86 @@ fn one_is_answered_as_if_there_were_what_they_may_see() {
     });
 }
 
+/// Whatever was sold, to whom the one who asks is.
+const SOLD: &str = "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Order FOR (o:Order) \
+    WHERE EXISTS { (o)-[:BY]->(p:Person) WHERE p.who = MSG_CALLER() } TO PUBLIC";
+
+#[test]
+fn each_is_told_of_what_is_their_own() {
+    SimRuntime::with_seed(70).block_on(async {
+        let cluster = cluster(70).await;
+        let [ada, bob] = [1, 2].map(|byte| someone(byte).to_string());
+        for text in [
+            format!("INSERT (:Person {{who: '{ada}'}}), (:Person {{who: '{bob}'}})"),
+            format!("INSERT (:Note {{owner: '{ada}'}}), (:Note {{owner: '{bob}'}}), (:Note)"),
+            format!("INSERT (:Order {{no: 1, to: '{ada}'}}), (:Order {{no: 2, to: '{ada}'}})"),
+            format!("INSERT (:Order {{no: 3, to: '{bob}'}}), (:Order {{no: 4}})"),
+            "MATCH (o:Order), (p:Person) WHERE o.to = p.who \
+             INSERT (o)-[:BY {open: o.no <> 2}]->(p)"
+                .to_owned(),
+        ] {
+            say(&cluster, &text).await.unwrap();
+        }
+        let queries = Queries::new(&cluster);
+        let ask = async |text: Text, wanted: [&[i64]; 3]| {
+            for (reader, counts) in [Some(1), Some(2), None].into_iter().zip(wanted) {
+                let told = counted(&queries, reader, text.clone()).await;
+                let counts: Vec<_> = counts.iter().copied().map(Value::Int64).collect();
+                assert_eq!(told, counts, "{reader:?}: {text:?}");
+            }
+        };
+        let orders = || Text::gql("MATCH (o:Order) RETURN count(*) AS n, count(o.no) AS no");
+        let bought = || Text::gql("MATCH (:Order)-[b:BY]->(:Person) RETURN count(*) AS n");
+        let notes = || Text::sql("SELECT count(*) FROM note");
+        for text in [
+            SOLD,
+            "GRANT READ ON GRAPH CURRENT_GRAPH NODES Order {no} TO PUBLIC",
+            "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Note FOR (n:Note) \
+             WHERE n.owner = MSG_CALLER() TO PUBLIC",
+        ] {
+            say(&cluster, text).await.unwrap();
+        }
+        // By a look at all of them, and by an index.
+        for index in [None, Some("CREATE INDEX who FOR (p:Person) ON (p.who)")] {
+            if let Some(index) = index {
+                say(&cluster, index).await.unwrap();
+            }
+            ask(orders(), [&[2, 2], &[1, 1], &[0, 0]]).await;
+            ask(notes(), [&[1], &[1], &[0]]).await;
+            ask(bought(), [&[0], &[0], &[0]]).await;
+        }
+        for text in [
+            "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Person TO PUBLIC",
+            "GRANT TRAVERSE ON GRAPH CURRENT_GRAPH EDGES BY FOR ()-[b:BY]->() \
+             WHERE b.open = true TO PUBLIC",
+        ] {
+            say(&cluster, text).await.unwrap();
+        }
+        ask(bought(), [&[1], &[1], &[0]]).await;
+        ask(orders(), [&[2, 2], &[1, 1], &[0, 0]]).await;
+
+        // It goes with what is written, and with the permit.
+        let sold = format!(
+            "MATCH (o:Order {{no: 4}}), (p:Person {{who: '{bob}'}}) \
+                            INSERT (o)-[:BY]->(p)"
+        );
+        say(&cluster, &sold).await.unwrap();
+        ask(orders(), [&[2, 2], &[2, 2], &[0, 0]]).await;
+        say(
+            &cluster,
+            &format!("MATCH (p:Person {{who: '{ada}'}}) SET p.who = 'gone'"),
+        )
+        .await
+        .unwrap();
+        ask(orders(), [&[0, 0], &[2, 2], &[0, 0]]).await;
+        let back = SOLD
+            .replacen("GRANT", "REVOKE", 1)
+            .replace(" TO PUBLIC", " FROM PUBLIC");
+        say(&cluster, &back).await.unwrap();
+        ask(orders(), [&[0, 0]; 3]).await;
+    });
+}
+
 #[test]
 fn the_system_tells_of_the_tables_that_one_may_see() {
     SimRuntime::with_seed(68).block_on(async {

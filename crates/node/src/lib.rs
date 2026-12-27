@@ -467,10 +467,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut keeps = rounds(space::KEPT_EVERY);
     let mut replaces = rounds(committees::endorse::EVERY);
     let mut errands = rounds(errand::EVERY);
-    let starts = Starts {
-        anchors: &anchors,
-        credentials: &credentials,
-    };
+    let starts = Starts::new(&anchors, &credentials);
     let mover = within(&settings, me.clone(), (&store, &server), starts)?;
     let mover = mover.signing(oleaph_client::Signer::key(credentials.caller().clone()));
     let mut movers = errand::Movers::new(mover);
@@ -903,6 +900,16 @@ struct Starts<'node> {
     credentials: &'node Credentials,
 }
 
+impl<'node> Starts<'node> {
+    /// From `anchors`, writing as `credentials` say.
+    const fn new(anchors: &'node Anchors, credentials: &'node Credentials) -> Self {
+        Self {
+            anchors,
+            credentials,
+        }
+    }
+}
+
 /// A client that reaches the cluster from inside node `me`, through
 /// `server`, entering at the nodes `settings` name, from what
 /// `starts` gives it.
@@ -1181,10 +1188,7 @@ async fn open(
         said.extend(started.said);
     }
     let anchors = Anchors::read(settings.dir(), settings.trusted(), &kept)?;
-    let starts = Starts {
-        anchors: &anchors,
-        credentials,
-    };
+    let starts = Starts::new(&anchors, credentials);
     let mut lineage = Lineage::new(settings.dir().join(REPLICAS), kin);
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
@@ -1200,10 +1204,7 @@ async fn open(
         },
         endpoint.transport(),
     )?;
-    // A node that waits to be added trusts only its peers until then: with
-    // none, no charter and nothing kept, it would turn every leader down.
-    let alone = settings.peers().is_empty() && settings.charters().is_empty();
-    if matches!(settings.start(), Start::Wait) && alone && store.replicas().is_empty() {
+    if unpeered(settings, &store) {
         store.shutdown()?;
         return Err(NodeError::Unpeered);
     }
@@ -1253,6 +1254,14 @@ async fn open(
         me,
         said,
     })
+}
+
+/// Whether the node waits for what never comes. One that waits to be added
+/// trusts only its peers until then: with none, no charter and nothing kept in
+/// `store`, it would turn every leader down.
+fn unpeered(settings: &Settings, store: &Store) -> bool {
+    let alone = settings.peers().is_empty() && settings.charters().is_empty();
+    matches!(settings.start(), Start::Wait) && alone && store.replicas().is_empty()
 }
 
 /// Founds the cluster with node `me` and its peers in `store`, if `settings`

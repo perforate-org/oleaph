@@ -1,0 +1,546 @@
+//! What has to be so of a vertex or an edge for a permit to be of it.
+
+use std::borrow::Cow;
+
+use leaph_gql::Value;
+use leaph_gql::ast::CmpOp;
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
+
+use super::{name, put_name};
+use crate::catalog::name::Name;
+
+/// The most edges that a [`Trail`] takes.
+const LONGEST: usize = 2;
+
+/// How something compares with a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_enums, reason = "there is no other")]
+pub enum Comparison {
+    /// `=`.
+    Equal,
+    /// `<>`.
+    Unequal,
+    /// `<`.
+    Less,
+    /// `<=`.
+    AtMost,
+    /// `>`.
+    More,
+    /// `>=`.
+    AtLeast,
+}
+
+impl Comparison {
+    const ALL: [Self; 6] = [
+        Self::Equal,
+        Self::Unequal,
+        Self::Less,
+        Self::AtMost,
+        Self::More,
+        Self::AtLeast,
+    ];
+
+    /// The operator that says so.
+    pub(crate) const fn op(self) -> CmpOp {
+        match self {
+            Self::Equal => CmpOp::Eq,
+            Self::Unequal => CmpOp::Ne,
+            Self::Less => CmpOp::Lt,
+            Self::AtMost => CmpOp::Le,
+            Self::More => CmpOp::Gt,
+            Self::AtLeast => CmpOp::Ge,
+        }
+    }
+
+    const fn tag(self) -> u8 {
+        match self {
+            Self::Equal => 0,
+            Self::Unequal => 1,
+            Self::Less => 2,
+            Self::AtMost => 3,
+            Self::More => 4,
+            Self::AtLeast => 5,
+        }
+    }
+
+    pub(super) fn encode(self, out: &mut Vec<u8>) {
+        out.push(self.tag());
+    }
+
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let tag = reader.read::<u8>()?;
+        let mut all = Self::ALL.into_iter();
+        all.find(|one| one.tag() == tag)
+            .ok_or(DecodeError::Tag(tag))
+    }
+}
+
+impl From<CmpOp> for Comparison {
+    fn from(op: CmpOp) -> Self {
+        match op {
+            CmpOp::Eq => Self::Equal,
+            CmpOp::Ne => Self::Unequal,
+            CmpOp::Lt => Self::Less,
+            CmpOp::Le => Self::AtMost,
+            CmpOp::Gt => Self::More,
+            CmpOp::Ge => Self::AtLeast,
+        }
+    }
+}
+
+/// A value as a graph keeps it, so that two that are written alike are one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Kept(Vec<u8>);
+
+impl Kept {
+    /// `value`, unless it is of a kind that nothing keeps.
+    pub(crate) fn of(value: &Value) -> Option<Self> {
+        value.to_binary_bytes().ok().map(Self)
+    }
+
+    /// The value.
+    pub(crate) fn value(&self) -> Value {
+        // It was one when it came to be.
+        Value::from_binary_bytes(&self.0).unwrap_or(Value::Null)
+    }
+
+    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        put_bytes(out, &self.0)
+    }
+
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let bytes = reader.bytes()?;
+        match Value::from_binary_bytes(bytes) {
+            Ok(_) => Ok(Self(bytes.to_vec())),
+            Err(_) => Err(DecodeError::Invalid),
+        }
+    }
+}
+
+/// What a property is compared with.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum With {
+    /// Whoever asks: with nothing until it is said who that is.
+    Asker,
+    /// These: it is enough that it compares so with one of them.
+    Any(Vec<Kept>),
+}
+
+/// Something that is to be true of what is under a property. It is not where
+/// there is nothing, nor what cannot be compared.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Test {
+    property: Name,
+    comparison: Comparison,
+    with: With,
+}
+
+/// Why there is no such condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unconditional {
+    /// It asks nothing.
+    #[error("a condition is to ask something")]
+    Nothing,
+    /// A value that nothing keeps.
+    #[error("nothing has such a value under a property")]
+    Unkept,
+    /// No edge, or too many.
+    #[error("EXISTS takes one or {LONGEST} edges, and is to say something of where they lead")]
+    Length,
+    /// What it is of has no label to know it by, or is a property of edges, or
+    /// edges are to lead somewhere from an edge.
+    #[error("such a permit cannot have this condition")]
+    Misplaced,
+}
+
+impl Test {
+    /// That what is under `property` compares so with `value`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unconditional::Unkept`].
+    pub fn new(
+        property: Name,
+        comparison: Comparison,
+        value: &Value,
+    ) -> Result<Self, Unconditional> {
+        let kept = Kept::of(value).ok_or(Unconditional::Unkept)?;
+        Ok(Self {
+            property,
+            comparison,
+            with: With::Any(vec![kept]),
+        })
+    }
+
+    /// That whoever asks is who `property` says, by the text of a principal or
+    /// by its bytes.
+    #[must_use]
+    pub const fn asker(property: Name) -> Self {
+        Self {
+            property,
+            comparison: Comparison::Equal,
+            with: With::Asker,
+        }
+    }
+
+    /// What is under which property, how it is to compare, and with which;
+    /// `None` when nobody asks who could be told.
+    pub(super) fn wants(&self) -> Option<(&Name, Comparison, &[Kept])> {
+        match &self.with {
+            With::Asker => None,
+            With::Any(any) => Some((&self.property, self.comparison, any)),
+        }
+    }
+
+    fn asked_by(self, names: &[Kept]) -> Self {
+        let with = match self.with {
+            With::Asker => With::Any(names.to_vec()),
+            with @ With::Any(_) => with,
+        };
+        Self { with, ..self }
+    }
+
+    /// Appends `property | comparison u8 | (0 | 1 count u32 value*)`.
+    fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        put_name(out, &self.property)?;
+        self.comparison.encode(out);
+        match &self.with {
+            With::Asker => out.push(0),
+            With::Any(any) => {
+                out.push(1);
+                put_count(out, any.len())?;
+                any.iter().try_for_each(|kept| kept.encode(out))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let property = name(reader)?;
+        let comparison = Comparison::decode(reader)?;
+        let with = match reader.read::<u8>()? {
+            0 if comparison == Comparison::Equal => With::Asker,
+            1 => {
+                let any = (0..reader.read::<u32>()?).map(|_| Kept::decode(reader));
+                With::Any(any.collect::<Result<_, _>>()?)
+            }
+            _ => return Err(DecodeError::Invalid),
+        };
+        Ok(Self {
+            property,
+            comparison,
+            with,
+        })
+    }
+}
+
+/// Which way an edge is to go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_enums, reason = "there is no other")]
+pub enum Heading {
+    /// `-[]->`: on from the vertex before.
+    Onward,
+    /// `<-[]-`: back to it.
+    Backward,
+    /// `-[]-`: whichever.
+    Either,
+}
+
+impl Heading {
+    /// The same edge from its other end.
+    pub(crate) const fn reversed(self) -> Self {
+        match self {
+            Self::Onward => Self::Backward,
+            Self::Backward => Self::Onward,
+            Self::Either => Self::Either,
+        }
+    }
+
+    pub(super) fn encode(self, out: &mut Vec<u8>) {
+        out.push(match self {
+            Self::Onward => 0,
+            Self::Backward => 1,
+            Self::Either => 2,
+        });
+    }
+
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            0 => Ok(Self::Onward),
+            1 => Ok(Self::Backward),
+            2 => Ok(Self::Either),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+/// An edge to take, and where it is to lead.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_structs, reason = "that is all there is to it")]
+pub struct Leg {
+    /// The label of the edge.
+    pub edge: Name,
+    /// Which way it goes.
+    pub heading: Heading,
+    /// The label of the vertex that it leads to.
+    pub to: Name,
+}
+
+/// Edges that are to lead from a vertex to another of which something is true.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Trail {
+    legs: Vec<Leg>,
+    last: Vec<Test>,
+}
+
+impl Trail {
+    /// That `legs`, one after another, lead to a vertex for which each of
+    /// `last` is true.
+    ///
+    /// # Errors
+    ///
+    /// [`Unconditional::Length`].
+    pub fn new(legs: Vec<Leg>, last: Vec<Test>) -> Result<Self, Unconditional> {
+        if (1..=LONGEST).contains(&legs.len()) && !last.is_empty() {
+            Ok(Self { legs, last })
+        } else {
+            Err(Unconditional::Length)
+        }
+    }
+
+    /// The edges.
+    pub(super) fn legs(&self) -> &[Leg] {
+        &self.legs
+    }
+
+    /// What is true of where they lead.
+    pub(super) fn last(&self) -> &[Test] {
+        &self.last
+    }
+
+    /// Appends `count u32 | (edge | heading u8 | to)* | tests`.
+    fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        put_count(out, self.legs.len())?;
+        for Leg { edge, heading, to } in &self.legs {
+            put_name(out, edge)?;
+            heading.encode(out);
+            put_name(out, to)?;
+        }
+        encode_tests(&self.last, out)
+    }
+
+    /// Reads what [`Self::encode`] wrote, of so many legs.
+    fn decode(count: u32, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let legs = (0..count).map(|_| {
+            Ok(Leg {
+                edge: name(reader)?,
+                heading: Heading::decode(reader)?,
+                to: name(reader)?,
+            })
+        });
+        let legs = legs.collect::<Result<_, DecodeError>>()?;
+        Self::new(legs, decode_tests(reader)?).map_err(|_| DecodeError::Invalid)
+    }
+}
+
+/// What has to be so of a vertex or an edge: all of it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Proviso {
+    own: Vec<Test>,
+    trail: Option<Trail>,
+}
+
+impl Proviso {
+    /// That each of `own` is true of it, and that `trail`, if there is one, is
+    /// to be had from it.
+    ///
+    /// # Errors
+    ///
+    /// [`Unconditional::Nothing`].
+    pub fn new(own: Vec<Test>, trail: Option<Trail>) -> Result<Self, Unconditional> {
+        if own.is_empty() && trail.is_none() {
+            Err(Unconditional::Nothing)
+        } else {
+            Ok(Self { own, trail })
+        }
+    }
+
+    /// What is to be true of itself.
+    pub(super) fn own(&self) -> &[Test] {
+        &self.own
+    }
+
+    /// Where its edges are to lead.
+    pub(super) const fn trail(&self) -> Option<&Trail> {
+        self.trail.as_ref()
+    }
+
+    /// Whether it is another for each who asks.
+    fn asks_who(&self) -> bool {
+        let last = self.trail.iter().flat_map(Trail::last);
+        let mut tests = self.own.iter().chain(last);
+        tests.any(|test| test.with == With::Asker)
+    }
+
+    /// It for the one who goes by `names`: `self` when that says nothing of it.
+    pub(super) fn asked_by(&self, names: &[Kept]) -> Cow<'_, Self> {
+        if !self.asks_who() {
+            return Cow::Borrowed(self);
+        }
+        let asked = |tests: Vec<Test>| {
+            let tests = tests.into_iter();
+            tests.map(|test| test.asked_by(names)).collect()
+        };
+        let Self { own, trail } = self.clone();
+        Cow::Owned(Self {
+            own: asked(own),
+            trail: trail.map(|Trail { legs, last }| Trail {
+                legs,
+                last: asked(last),
+            }),
+        })
+    }
+
+    /// Appends `tests | legs u32 (leg* tests)?`, where `tests` is `count u32 |
+    /// test*`.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        encode_tests(&self.own, out)?;
+        match &self.trail {
+            None => put_count(out, 0),
+            Some(trail) => trail.encode(out),
+        }
+    }
+
+    /// Reads what [`Self::encode`] wrote.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let own = decode_tests(reader)?;
+        let trail = match reader.read::<u32>()? {
+            0 => None,
+            count => Some(Trail::decode(count, reader)?),
+        };
+        Self::new(own, trail).map_err(|_| DecodeError::Invalid)
+    }
+}
+
+fn encode_tests(tests: &[Test], out: &mut Vec<u8>) -> std::io::Result<()> {
+    put_count(out, tests.len())?;
+    tests.iter().try_for_each(|test| test.encode(out))
+}
+
+fn decode_tests(reader: &mut Reader<'_>) -> Result<Vec<Test>, DecodeError> {
+    let tests = (0..reader.read::<u32>()?).map(|_| Test::decode(reader));
+    tests.collect()
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::borrow::Cow;
+
+    use leaph_gql::Value;
+    use leaph_gql::ast::CmpOp;
+    use oleaph_codec::Reader;
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+
+    use super::{Comparison, Heading, Kept, Leg, Proviso, Test, Trail, Unconditional};
+    use crate::catalog::name::Name;
+
+    fn names() -> impl Strategy<Value = Name> {
+        "[ab]{1,2}".prop_map(|text| Name::new(&text).unwrap())
+    }
+
+    fn tests() -> impl Strategy<Value = Test> {
+        let comparison = proptest::sample::select(Comparison::ALL.to_vec());
+        let compared = (names(), comparison, any::<i64>());
+        prop_oneof![
+            names().prop_map(Test::asker),
+            compared
+                .prop_map(|(of, how, with)| { Test::new(of, how, &Value::Int64(with)).unwrap() }),
+        ]
+    }
+
+    fn trails() -> impl Strategy<Value = Trail> {
+        let ways = prop_oneof![
+            Just(Heading::Onward),
+            Just(Heading::Backward),
+            Just(Heading::Either),
+        ];
+        let leg = (names(), ways, names());
+        let leg = leg.prop_map(|(edge, heading, to)| Leg { edge, heading, to });
+        let trail = (vec(leg, 1..=2), vec(tests(), 1..3));
+        trail.prop_map(|(legs, last)| Trail::new(legs, last).unwrap())
+    }
+
+    pub(in crate::catalog::permit) fn conditions() -> impl Strategy<Value = Proviso> {
+        let alone = (vec(tests(), 1..3), Just(None));
+        let led = (vec(tests(), 0..3), trails().prop_map(Some));
+        let both = prop_oneof![alone, led];
+        both.prop_map(|(own, trail)| Proviso::new(own, trail).unwrap())
+    }
+
+    #[test]
+    fn a_comparison_is_the_operator_it_is_of() {
+        let ops = [
+            CmpOp::Eq,
+            CmpOp::Ne,
+            CmpOp::Lt,
+            CmpOp::Le,
+            CmpOp::Gt,
+            CmpOp::Ge,
+        ];
+        assert_eq!(ops.map(Comparison::from), Comparison::ALL);
+        assert_eq!(Comparison::ALL.map(Comparison::op), ops);
+    }
+
+    #[test]
+    fn a_condition_asks_something() {
+        assert_eq!(Proviso::new(Vec::new(), None), Err(Unconditional::Nothing));
+        let name = |text| Name::new(text).unwrap();
+        let test = || Test::asker(name("a"));
+        let leg = || Leg {
+            edge: name("e"),
+            heading: Heading::Onward,
+            to: name("b"),
+        };
+        let trail = |legs, tests| Trail::new(vec![leg(); legs], vec![test(); tests]).is_ok();
+        let fit = [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1)].map(|(legs, tests)| trail(legs, tests));
+        assert_eq!(fit, [false, false, true, true, false]);
+    }
+
+    #[test]
+    fn whoever_asks_is_compared_by_equality_alone() {
+        let with_asker = |comparison| {
+            let property = Name::new("a").unwrap();
+            let mut bytes = Vec::new();
+            let test = Test {
+                comparison,
+                ..Test::asker(property)
+            };
+            test.encode(&mut bytes).unwrap();
+            Test::decode(&mut Reader::new(&bytes)).is_ok()
+        };
+        let fit = Comparison::ALL.map(with_asker);
+        assert_eq!(fit, [true, false, false, false, false, false]);
+    }
+
+    #[test]
+    fn a_condition_is_another_only_where_it_depends_on_who_asks() {
+        let name = |text| Name::new(text).unwrap();
+        let ada = [Kept::of(&Value::Text("ada".to_owned())).unwrap()];
+        let is_another = |test| {
+            let when = Proviso::new(vec![test], None).unwrap();
+            matches!(when.asked_by(&ada), Cow::Owned(_))
+        };
+        assert!(is_another(Test::asker(name("a"))));
+        let one = Test::new(name("a"), Comparison::Equal, &Value::Int64(1));
+        assert!(!is_another(one.unwrap()));
+    }
+
+    #[test]
+    fn a_heading_is_reversed_from_the_other_end() {
+        let all = [Heading::Onward, Heading::Backward, Heading::Either];
+        let back = [Heading::Backward, Heading::Onward, Heading::Either];
+        assert_eq!(all.map(Heading::reversed), back);
+    }
+}

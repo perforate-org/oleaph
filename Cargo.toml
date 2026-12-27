@@ -357,6 +357,12 @@ codegen-units = 1
 
 # Signing, hashing and the simulator are dozens of times slower unoptimized,
 # which makes the simulation tests too slow for `cargo test` and mutants.
+# Without it, rustc optimizes across the parts of each crate that it builds
+# with an `opt-level`, as those below: a third of the time that building the
+# workspace's tests takes, for tests that run about as fast.
+[profile.dev]
+lto = "off"
+
 [profile.dev.package."*"]
 opt-level = 3
 

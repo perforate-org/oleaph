@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_gql::{
-    Allowed, Extent, Name, Named, Permit, Right, Selected, Sharing, Text, Value, View, numbered,
+    Allowed, Comparison, Extent, Heading, Leg, Name, Named, Permit, Proviso, Right, Selected,
+    Sharing, Test, Text, Trail, Value, View, numbered,
 };
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -14,6 +15,8 @@ use crate::made_up::model::{Asked, Drawing, Spot};
 use crate::made_up::{
     EDGE_LABELS, MOST_MATCHES, NODE_LABELS, drawings, held, held_as, queries, table,
 };
+
+mod provided;
 
 fn nodes(label: &str) -> Selected {
     Selected::Nodes(name(label))
@@ -55,9 +58,128 @@ fn sql(held: &Held, allowed: &[Permit], text: &str) -> Result<Vec<Vec<Value>>, F
     Ok(answer.rows().to_vec())
 }
 
+/// That the `x` of a node compares so with a number.
+type OfX = (Comparison, i64);
+
+/// The label of each edge to take, which way, and of what it leads to.
+type Legs = Vec<(&'static str, Heading, &'static str)>;
+
+/// A permit of what carries a label where its `x` is so, and where edges lead
+/// to another whose `x` is.
+#[derive(Debug, Clone)]
+struct Conditional {
+    label: &'static str,
+    right: Right,
+    own: Option<OfX>,
+    trail: Option<(Legs, OfX)>,
+}
+
+fn is_so(spot: &Spot, (comparison, than): OfX) -> bool {
+    spot.x.is_some_and(|x| match comparison {
+        Comparison::Equal => x == than,
+        Comparison::Unequal => x != than,
+        Comparison::Less => x < than,
+        Comparison::AtMost => x <= than,
+        Comparison::More => x > than,
+        Comparison::AtLeast => x >= than,
+    })
+}
+
+impl Conditional {
+    fn permit(&self) -> Permit {
+        let test = |(comparison, x)| Test::new(name("x"), comparison, &Value::Int64(x)).unwrap();
+        let trail = self.trail.as_ref().map(|(legs, last)| {
+            let legs = legs.iter().map(|(edge, heading, to)| Leg {
+                edge: name(edge),
+                heading: *heading,
+                to: name(to),
+            });
+            Trail::new(legs.collect(), vec![test(*last)]).unwrap()
+        });
+        let when = Proviso::new(self.own.map(test).into_iter().collect(), trail);
+        let permit = Permit::new(nodes(self.label), self.right.clone());
+        permit.when(when.unwrap()).unwrap()
+    }
+
+    /// Whether it is of the node of `drawing` at `place`, whatever anyone sees.
+    fn is_of(&self, drawing: &Drawing, place: usize) -> bool {
+        let spot = |of: usize| &drawing.spots[of];
+        let leads = |(legs, last): &(Legs, OfX)| {
+            let mut there = BTreeSet::from([place]);
+            for (edge, heading, label) in legs {
+                let along = drawing.lines.iter().filter(|(_, of, _)| of == edge);
+                let ends = along.flat_map(|(from, _, to)| match heading {
+                    Heading::Onward => vec![(*from, *to)],
+                    Heading::Backward => vec![(*to, *from)],
+                    Heading::Either => vec![(*from, *to), (*to, *from)],
+                });
+                let next = ends.filter(|(_, end)| spot(*end).labels.contains(label));
+                let next = next.filter(|(from, _)| there.contains(from));
+                there = next.map(|(_, end)| end).collect();
+            }
+            there.into_iter().any(|end| is_so(spot(end), *last))
+        };
+        spot(place).labels.contains(self.label)
+            && self.own.is_none_or(|own| is_so(spot(place), own))
+            && self.trail.as_ref().is_none_or(leads)
+    }
+}
+
+fn of_x() -> impl Strategy<Value = OfX> {
+    let comparison = prop_oneof![
+        4 => Just(Comparison::Equal),
+        1 => Just(Comparison::Unequal),
+        1 => Just(Comparison::Less),
+        1 => Just(Comparison::AtMost),
+        1 => Just(Comparison::More),
+        1 => Just(Comparison::AtLeast),
+    ];
+    (comparison, 0_i64..3)
+}
+
+fn conditionals() -> impl Strategy<Value = Conditional> {
+    let label = || prop::sample::select(NODE_LABELS.to_vec());
+    let edge = prop::sample::select(EDGE_LABELS.to_vec());
+    let heading = prop::sample::select(vec![Heading::Onward, Heading::Backward, Heading::Either]);
+    let trails = || {
+        let leg = (edge.clone(), heading.clone(), label());
+        (vec(leg, 1..=2), of_x())
+    };
+    let when = prop_oneof![
+        of_x().prop_map(|own| (Some(own), None)),
+        trails().prop_map(|trail| (None, Some(trail))),
+        (of_x(), trails()).prop_map(|(own, trail)| (Some(own), Some(trail))),
+    ];
+    let right = prop_oneof![
+        3 => Just(Right::See),
+        1 => Just(Right::Read(Extent::All)),
+        1 => Just(Right::Read(Extent::Property(name("x")))),
+    ];
+    (label(), right, when).prop_map(|(label, right, (own, trail))| Conditional {
+        label,
+        right,
+        own,
+        trail,
+    })
+}
+
+/// What someone is permitted of a made-up graph.
+#[derive(Debug, Clone)]
+struct Allowance {
+    always: Allowed,
+    sometimes: Vec<Conditional>,
+}
+
+impl Allowance {
+    fn allowed(&self) -> Allowed {
+        let sometimes = self.sometimes.iter().map(Conditional::permit);
+        self.always.iter().cloned().chain(sometimes).collect()
+    }
+}
+
 /// Some of what there is to permit of a made-up graph. Everyone may read the
 /// `id` of what they see, by which the answers are told apart.
-fn allowances() -> impl Strategy<Value = Allowed> {
+fn allowances() -> impl Strategy<Value = Allowance> {
     let every_node = NODE_LABELS
         .map(nodes)
         .into_iter()
@@ -72,28 +194,45 @@ fn allowances() -> impl Strategy<Value = Allowed> {
         .collect();
     let most = all.len();
     let some = prop::sample::subsequence(all, 0..=most);
-    some.prop_map(|some| {
-        some.into_iter()
+    // Whoever sees all vertices anyway tells nothing of conditions.
+    let few = prop::sample::subsequence(EDGE_LABELS.map(edges).map(see).to_vec(), 1..=2);
+    let few = few.prop_map(|few| [few, vec![read(Selected::AllNodes, "x")]].concat());
+    let some = prop_oneof![some, few];
+    (some, vec(conditionals(), 0..=4)).prop_map(|(some, sometimes)| Allowance {
+        always: some
+            .into_iter()
             .chain([read(Selected::AllNodes, "id")])
-            .collect()
+            .collect(),
+        sometimes,
     })
 }
 
-/// What is left of `drawing` for whoever is `allowed` so, and the place that
+/// What is left of `drawing` for whoever has `allowance`, and the place that
 /// each node had in it.
-fn left(drawing: &Drawing, allowed: &Allowed) -> (Drawing, Vec<usize>) {
-    let has = |permit: Permit| allowed.iter().any(|held| *held == permit);
+fn left(drawing: &Drawing, allowance: &Allowance) -> (Drawing, Vec<usize>) {
+    let has = |permit: Permit| allowance.always.iter().any(|held| *held == permit);
     let sees = |label: &str| has(see(Selected::AllNodes)) || has(see(nodes(label)));
     let reads = |of: Selected| has(read(of.clone(), "x")) || has(read_all(of));
     let mut places = Vec::new();
     let mut spots = Vec::new();
     for (place, spot) in drawing.spots.iter().enumerate() {
-        let labels = spot.labels.iter().copied().filter(|label| sees(label));
-        let labels: BTreeSet<_> = labels.collect();
+        let may = |label: &str, is_to_see: bool| {
+            let mut all = allowance.sometimes.iter();
+            all.any(|when| {
+                let is_right = (when.right == Right::See) == is_to_see;
+                is_right && when.label == label && when.is_of(drawing, place)
+            })
+        };
+        let labels = spot.labels.iter().copied();
+        let labels: BTreeSet<_> = labels
+            .filter(|label| sees(label) || may(label, true))
+            .collect();
         if labels.is_empty() && !has(see(Selected::AllNodes)) {
             continue;
         }
-        let is_read = reads(Selected::AllNodes) || labels.iter().any(|label| reads(nodes(label)));
+        let mut each = labels.iter();
+        let is_read =
+            reads(Selected::AllNodes) || each.any(|label| reads(nodes(label)) || may(label, false));
         let x = spot.x.filter(|_| is_read);
         places.push(place);
         spots.push(Spot { labels, x });
@@ -107,10 +246,11 @@ fn left(drawing: &Drawing, allowed: &Allowed) -> (Drawing, Vec<usize>) {
     (Drawing { spots, lines }, places)
 }
 
-/// Asks `all` of `drawing` for whoever is `allowed` so, and of what is left of
+/// Asks `all` of `drawing` for whoever has `allowance`, and of what is left of
 /// it for them.
-fn check(drawing: &Drawing, allowed: &Allowed, all: &[Asked]) -> Result<(), TestCaseError> {
-    let (left, places) = left(drawing, allowed);
+fn check(drawing: &Drawing, allowance: &Allowance, all: &[Asked]) -> Result<(), TestCaseError> {
+    let allowed = &allowance.allowed();
+    let (left, places) = left(drawing, allowance);
     let places = places
         .into_iter()
         .map(|place| i64::try_from(place).unwrap());

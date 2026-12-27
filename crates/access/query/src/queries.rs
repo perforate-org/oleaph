@@ -566,8 +566,13 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             }
             Sight::Part(_, view) => {
                 let graph = Viewed::new(view, &graph);
-                let found = Box::pin(query.spread(&graph)).await?;
-                Box::pin(self.tell(space, found, sight)).await
+                let answer = async {
+                    let found = Box::pin(query.spread(&graph)).await?;
+                    Box::pin(self.tell(space, found, sight)).await
+                };
+                let answer = answer.await;
+                graph.sure()?;
+                answer
             }
         }
     }
