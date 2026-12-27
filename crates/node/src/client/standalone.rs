@@ -284,6 +284,19 @@ impl Indexed {
         Ok(caught_up.map_or(Kept::Stored, |()| Kept::Searchable))
     }
 
+    /// Has searches of `namespace` find all that was put into it until now.
+    async fn catch_up_with_all(&self, namespace: NamespaceId) -> Result<(), Unserved> {
+        // A replica that starts again holds less than was put, until its
+        // shard has a leader, which reads only once it applied the log.
+        let replicas = self.replicas(namespace);
+        let starts = replicas.iter().map(|replica| replica.shard().start().to_vec());
+        let starts: Vec<Vec<u8>> = starts.collect();
+        let read = Direct::new(&self.client).get_all(namespace, &starts).await;
+        let _values = read.map_err(|error| unread(&error))?;
+        let now = |replica: &Replica| replica.read_local(|state| state.kv().version());
+        self.catch_up(namespace, now).await
+    }
+
     /// Has searches of `namespace` find what each of its replicas held at the
     /// version `until` tells of it.
     async fn catch_up(
@@ -384,10 +397,9 @@ impl Shelf for Indexed {
 
     async fn search(&self, index: &IndexName, search: Search) -> Result<Vec<Hit>, Unserved> {
         let known = self.index(index)?;
-        let now = |replica: &Replica| replica.read_local(|state| state.kv().version());
         let _caught_up = known
             .caught_up
-            .get_or_try_init(|| self.catch_up(known.namespace, now))
+            .get_or_try_init(|| self.catch_up_with_all(known.namespace))
             .await?;
         let direct = Direct::new(&self.client);
         // Several passages may be of one document.
