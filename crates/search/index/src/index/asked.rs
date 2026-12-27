@@ -99,13 +99,7 @@ impl Asked {
                     continue;
                 }
                 Unit::Lone(one) => {
-                    asked.lone.extend(one.chars().map(|one| (asked.words, one)));
-                    let starts = Word::Prefix(one.as_bytes());
-                    let pairs = terms_matching(views, STEMS, starts, Expansions::default())?;
-                    asked.share(
-                        pairs.iter().filter_map(|pair| guess(pair, str::to_owned)),
-                        WHOLE,
-                    );
+                    asked.lone(&one, views)?;
                     continue;
                 }
             };
@@ -128,6 +122,24 @@ impl Asked {
             asked.whole(own);
             let counts = if df == 0 { WHOLE } else { COMPLETED };
             asked.share(completed.into_iter(), counts);
+        }
+        Ok(asked)
+    }
+
+    /// What `words` ask of the documents in `views`, each as it is written:
+    /// they are all typed, and none is mistyped.
+    pub(super) fn exactly(
+        words: &str,
+        views: &[View<'_, Section>],
+    ) -> Result<Self, CorruptSegment> {
+        let mut asked = Self::default();
+        for unit in units(words) {
+            asked.words = asked.words.saturating_add(1);
+            match unit {
+                Unit::Word(word) => asked.whole(stem(&word)),
+                Unit::Pair(pair) => asked.whole(pair),
+                Unit::Lone(one) => asked.lone(&one, views)?,
+            }
         }
         Ok(asked)
     }
@@ -172,6 +184,16 @@ impl Asked {
             words.add_stem(wanted.stem.clone(), wanted.word, Common::new(having, of));
         }
         Ok(words)
+    }
+
+    /// Asks for the pairs that `one`, a character by itself, starts.
+    fn lone(&mut self, one: &str, views: &[View<'_, Section>]) -> Result<(), CorruptSegment> {
+        self.lone.extend(one.chars().map(|one| (self.words, one)));
+        let starts = Word::Prefix(one.as_bytes());
+        let pairs = terms_matching(views, STEMS, starts, Expansions::default())?;
+        let pairs = pairs.iter().filter_map(|pair| guess(pair, str::to_owned));
+        self.share(pairs, WHOLE);
+        Ok(())
     }
 
     /// Asks for `stem`, whole.
@@ -308,9 +330,8 @@ mod tests {
     use crate::index::held::Held;
     use crate::index::part::{Cut, Part};
 
-    /// What `query` asks of so many documents of each text as `texts` say:
-    /// each stem, what it counts and as how common.
-    fn asked(texts: &[(u16, &str)], query: &str) -> Vec<(String, u32, u64)> {
+    /// So many documents of each text as `texts` say.
+    fn held(texts: &[(u16, &str)]) -> Held {
         let mut cut = Cut::default();
         let copies = texts
             .iter()
@@ -320,7 +341,13 @@ mod tests {
             let passages = vec![text.to_owned()];
             cut.add(&n.to_be_bytes(), &value, (String::new(), passages));
         }
-        let held = Held::new(Part::of(cut).unwrap().unwrap());
+        Held::new(Part::of(cut).unwrap().unwrap())
+    }
+
+    /// What `query` asks of so many documents of each text as `texts` say:
+    /// each stem, what it counts and as how common.
+    fn asked(texts: &[(u16, &str)], query: &str) -> Vec<(String, u32, u64)> {
+        let held = held(texts);
         let asked = Asked::of(query, &[held.documents_among(None)]).unwrap();
         asked
             .terms
@@ -432,6 +459,25 @@ mod tests {
             ]
         );
         assert_eq!(asked(&texts, "子猫"), [whole("子猫")]);
+    }
+
+    #[test]
+    fn words_as_they_are_written_ask_for_no_others() {
+        let texts = [(1, "teapot"), (40, "teapots"), (1, "team"), (2, "猫舌")];
+        let exactly = |words| {
+            let held = held(&texts);
+            let asked = Asked::exactly(words, &[held.documents_among(None)]).unwrap();
+            let terms = asked.terms.into_iter();
+            let terms = terms.map(|wanted| (wanted.stem, wanted.counts, wanted.common));
+            terms.collect::<Vec<_>>()
+        };
+        assert_eq!(exactly("Teapots te"), [whole("teapot"), whole("te")]);
+        assert_eq!(exactly("taepot"), [whole("taepot")]);
+        assert_eq!(
+            exactly("猫 猫舌"),
+            [("猫舌".to_owned(), WHOLE, 2), whole("猫舌")]
+        );
+        assert_eq!(exactly("!"), []);
     }
 
     #[test]

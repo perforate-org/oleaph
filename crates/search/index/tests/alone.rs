@@ -134,7 +134,9 @@ fn what_was_deleted_in_the_span_is_not_found() {
         let written = written.map(|(key, value)| (key.to_vec(), value));
         let _applied = index.apply(Version::new(1), written).unwrap();
         embed(&index).unwrap();
-        let _deleted = index.apply(Version::new(2), [(vec![1, 1], None)]).unwrap();
+        let _deleted = index
+            .apply(Version::new(2), [(vec![1, 1], None::<Vec<u8>>)])
+            .unwrap();
         let found = alone(&index, 1, "ship ", 9).unwrap();
         let keys: Vec<&[u8]> = found.iter().map(|(key, ..)| key.as_slice()).collect();
         assert_eq!(keys, [[1, 2]]);

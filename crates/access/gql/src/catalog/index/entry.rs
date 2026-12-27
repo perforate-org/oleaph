@@ -7,6 +7,8 @@
 //! one to a value:  0xFF 0xFF | 'X' | index u32 | value -> from u64 | number u64 | to u64
 //! edges of a vertex, beside it:
 //!                  its slot  | 'X' | index u32 | vertex u32 | value | other u64 | number u64
+//! words of a vertex, beside it:
+//!                  its slot  | 'W' | index u32 | vertex u32 -> property u16
 //! ```
 //!
 //! The number of an edge is among those of the vertex that it leaves, unless
@@ -31,16 +33,23 @@
 //! before), so a shard may split such an index anywhere. One of the edges of
 //! each vertex has a run of entries for each, which the shard holds that holds
 //! the vertex: whatever is asked of one is one look at one shard.
+//!
+//! Those of [words](super::Finds::Words) say only which vertices have a text
+//! there. Each replica of a shard makes of the texts what a search needs, by
+//! itself and a little later: how that is laid out is nothing that all of them
+//! must agree on.
 
 use std::cmp::Ordering;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::CmpOp;
 use leaph_gql::{Value, range_bounds, text_prefix_range_bounds, value_to_index_key_bytes};
-use oleaph_data::{NodeId, Record, edge_index_partition, edge_index_prefix};
+use oleaph_data::{
+    NodeId, PropertyId, Record, Worded, WordedAs, edge_index_partition, edge_index_prefix,
+};
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
-use super::{End, IndexId, Sharing};
+use super::{Beside, End, IndexId, Sharing};
 use crate::catalog::bond::{Numbered, node_of};
 use crate::catalog::numbers::Form;
 
@@ -51,6 +60,10 @@ const INDEXED: [u8; 3] = [0xFF, 0xFF, b'X'];
 /// How many bytes of a value an entry has: those of a longer one that begins
 /// alike lie together, told apart by a hash of the whole.
 const LONGEST: usize = 256;
+
+/// How long a value is at most that an index of words has beside a text, in
+/// bytes. That is enough for every one by which a permit is looked up in it.
+const MOST_BESIDE: usize = 512;
 
 /// The value of an edge that has none, where such an edge has an entry: it
 /// comes before every other.
@@ -78,13 +91,15 @@ pub(super) enum Layout {
     /// Those of each vertex by themselves, of the edges that it is this end
     /// of.
     At(End),
+    /// Those of each vertex beside it, which say that it has a text.
+    Words,
 }
 
 /// Where an index has a value, whatever has it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Place {
     id: IndexId,
-    /// The value, as entries have it.
+    /// The value, as entries have it: of a text, a [`WordedAs`].
     value: Vec<u8>,
     layout: Layout,
 }
@@ -107,12 +122,34 @@ impl Place {
         let layout = match layout {
             Layout::Whole(_) if values.first().is_none_or(Option::is_none) => return Ok(None),
             Layout::Whole(Sharing::One) if values.contains(&None) => Layout::Whole(Sharing::Many),
-            Layout::Whole(_) | Layout::At(_) => layout,
+            Layout::Whole(_) | Layout::At(_) | Layout::Words => layout,
         };
         let values = values.into_iter();
         let values = values.map(|value| value.map_or_else(|| NULL.to_vec(), cut));
         let value = values.collect::<Vec<_>>().concat();
         Ok(Some(Self { id, value, layout }))
+    }
+
+    /// That of a text, in an index of words whose number is `id`: `None` where
+    /// what is kept under `property` is none. A value that is `beside` it and too
+    /// long to tell anything by is left out.
+    pub(super) fn of_text(
+        id: IndexId,
+        (property, kept): (PropertyId, &[Option<&[u8]>]),
+        beside: &Beside<'_>,
+    ) -> Option<Self> {
+        let values = beside.values.iter();
+        let values = values.filter(|(_, value)| value.len() <= MOST_BESIDE);
+        let told = || WordedAs {
+            property,
+            labels: beside.labels.iter().map(|label| label.id()).collect(),
+            beside: values.map(|(of, value)| (*of, value.to_vec())).collect(),
+        };
+        is_text(kept).then(|| Self {
+            id,
+            value: told().to_bytes(),
+            layout: Layout::Words,
+        })
     }
 
     /// How many may have the value: with [`Sharing::One`], there
@@ -122,13 +159,17 @@ impl Place {
     pub const fn sharing(&self) -> Sharing {
         match self.layout {
             Layout::Whole(sharing) => sharing,
-            Layout::At(_) => Sharing::Many,
+            Layout::At(_) | Layout::Words => Sharing::Many,
         }
     }
 
     /// The entry there that tells of `vertex`: its key, and what it keeps.
     #[must_use]
     pub fn entry(&self, vertex: GlobalVertexId) -> (Vec<u8>, Vec<u8>) {
+        if self.layout == Layout::Words {
+            let (index, node) = (self.id.0, node_of(vertex));
+            return (Worded { index, node }.key(), self.value.clone());
+        }
         let mut key = Shelf::whole(self.id).key(&self.value);
         let vertex = vertex.to_bits().to_be_bytes();
         match self.sharing() {
@@ -145,11 +186,11 @@ impl Place {
     pub fn edge_entry(&self, edge: Numbered) -> (Vec<u8>, Vec<u8>) {
         let [from, to] = [edge.ends.from(), edge.ends.to()];
         let [near, far] = match self.layout {
-            Layout::Whole(_) | Layout::At(End::From) => [from, to],
+            Layout::Whole(_) | Layout::Words | Layout::At(End::From) => [from, to],
             Layout::At(End::To) => [to, from],
         };
         let lies = match self.layout {
-            Layout::Whole(_) => Shelf::whole(self.id),
+            Layout::Whole(_) | Layout::Words => Shelf::whole(self.id),
             Layout::At(_) => Shelf::at(self.id, near),
         };
         let mut key = lies.key(&self.value);
@@ -160,7 +201,7 @@ impl Place {
             Some(Form::Bare | Form::Numbered) | None => &[],
         };
         match self.layout {
-            Layout::Whole(Sharing::Many) => {
+            Layout::Whole(Sharing::Many) | Layout::Words => {
                 key.extend([near, number].as_flattened());
                 if packed.is_empty() {
                     (key, far.to_vec())
@@ -351,10 +392,12 @@ impl Stretch {
     /// of them of indexes beside the vertices of `partition`.
     #[must_use]
     pub fn beside(partition: Vgp, start: Vec<u8>, end: Vec<u8>) -> Option<Self> {
-        let of = |index| edge_index_partition(partition.get(), index);
-        let (first, past) = (of(0), after(&of(u32::MAX))?);
         let stretch = Self { start, end };
-        let is_beside = stretch.start >= first && stretch.end <= past;
+        let is_of = |of: fn(u16, u32) -> Vec<u8>| {
+            let [first, last] = [0, u32::MAX].map(|index| of(partition.get(), index));
+            stretch.start >= first && after(&last).is_some_and(|past| stretch.end <= past)
+        };
+        let is_beside = is_of(edge_index_partition) || is_of(Worded::of_partition);
         (is_beside && !stretch.is_empty()).then_some(stretch)
     }
 
@@ -469,6 +512,13 @@ fn bounds(sought: &Sought) -> Option<(Vec<u8>, Vec<u8>)> {
     }
 }
 
+/// Whether what is `kept` under the first property is a text.
+fn is_text(kept: &[Option<&[u8]>]) -> bool {
+    let kept = kept.first().copied().flatten();
+    let value = kept.and_then(|kept| Value::from_binary_bytes(kept).ok());
+    matches!(value, Some(Value::Text(_)))
+}
+
 /// As much of `value` as an entry has, and what tells it from the others
 /// that begin so.
 fn cut(mut value: Vec<u8>) -> Vec<u8> {
@@ -493,18 +543,21 @@ fn after(begun: &[u8]) -> Option<Vec<u8>> {
 /// Where the entries of index `id` with such a `layout` lie, each stretch
 /// with a partition whose shard holds what it begins with.
 pub(super) fn stretches(id: IndexId, layout: Layout) -> Vec<(Vgp, Stretch)> {
+    let beside = |of: fn(u16, u32) -> Vec<u8>| {
+        let stretches = (0..Vgp::COUNT).filter_map(|partition| {
+            let begun = of(partition, id.0);
+            Some((Vgp::new(partition), beginning(&begun)?))
+        });
+        stretches.collect()
+    };
     match layout {
         Layout::Whole(_) => {
             let last = Vgp::new(Vgp::COUNT.saturating_sub(1));
             let whole = Shelf::whole(id).all();
             whole.map(|whole| (last, whole)).into_iter().collect()
         }
-        Layout::At(_) => (0..Vgp::COUNT)
-            .filter_map(|partition| {
-                let begun = edge_index_partition(partition, id.0);
-                Some((Vgp::new(partition), beginning(&begun)?))
-            })
-            .collect(),
+        Layout::At(_) => beside(edge_index_partition),
+        Layout::Words => beside(Worded::of_partition),
     }
 }
 
@@ -521,10 +574,12 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        End, IndexId, LONGEST, Layout, Numbered, Place, Seen, Sharing, Shelf, Sought, Stretch,
-        Unordered, Upkeep, after, against, value_to_index_key_bytes,
+        End, IndexId, LONGEST, Layout, MOST_BESIDE, Numbered, Place, Seen, Sharing, Shelf, Sought,
+        Stretch, Unordered, Upkeep, Worded, WordedAs, after, against, node_of,
+        value_to_index_key_bytes,
     };
-    use crate::catalog::index::{Carriers, Indexes, Phase, Purpose};
+    use crate::catalog::by::By;
+    use crate::catalog::index::{Carriers, Finds, Indexes, Phase, Purpose};
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
     use crate::catalog::numbers::Form;
@@ -548,8 +603,20 @@ mod tests {
 
     #[test]
     fn a_stretch_beside_a_partition_is_of_its_indexes_alone() {
+        beside_alone(edge_index_partition);
+        beside_alone(Worded::of_partition);
+        // The keys between the two kinds are nobody's.
+        let both = Stretch::beside(
+            Vgp::new(3),
+            Worded::of_partition(3, 0),
+            after(&edge_index_partition(3, 0)).unwrap(),
+        );
+        assert_eq!(both, None);
+    }
+
+    fn beside_alone(kind: fn(u16, u32) -> Vec<u8>) {
         let of = |partition| {
-            let area = |index| edge_index_partition(partition, index);
+            let area = |index| kind(partition, index);
             (area(0), after(&area(u32::MAX)).unwrap())
         };
         let (first, past) = of(3);
@@ -581,10 +648,10 @@ mod tests {
         GlobalVertexId::new(Vgp::new(3), NodeId::new(number))
     }
 
-    fn indexed(sharing: Sharing) -> (Indexes, IndexId) {
+    fn indexed(finds: impl Into<Finds>) -> (Indexes, IndexId) {
         let name = Name::new("i").unwrap();
         Indexes::default()
-            .with((&name, Purpose::Asked), (LABEL.into(), PROPERTY), sharing)
+            .with((&name, Purpose::Asked), (LABEL.into(), PROPERTY), finds)
             .unwrap()
     }
 
@@ -696,6 +763,78 @@ mod tests {
                 prop_assert_eq!(keys[0].cmp(&keys[1]), order);
             }
         }
+    }
+
+    #[test]
+    fn an_index_of_words_says_what_it_keeps_besides() {
+        let [height, home] = [7, 8].map(PropertyId::new);
+        let by = By::from(PROPERTY).keeping([home, height]).unwrap();
+        let named = Name::new("i").unwrap();
+        let of = |as_said: By, finds: Finds| {
+            let of = (LABEL.into(), as_said);
+            let made = Indexes::default().with((&named, Purpose::Asked), of, finds);
+            made.map(|(indexes, _)| indexes)
+        };
+        assert!(of(by.clone(), Sharing::Many.into()).is_err());
+        let indexes = of(by, Finds::Words).unwrap();
+        let kept = |value: &Value| value.to_binary_bytes().unwrap();
+        let text = |text: &str| kept(&Value::Text(text.to_owned()));
+        let record = |more: &[(PropertyId, &Vec<u8>)]| {
+            let more = more.iter().map(|(under, value)| (*under, (*value).clone()));
+            Record::of(more.chain([(PROPERTY, text("a"))])).unwrap()
+        };
+        let other = NodeLabel::new(0x8002);
+        let upkeep = |labels: [&[NodeLabel]; 2], records: [&Record; 2]| {
+            let [before, after] = [0, 1].map(|at| Some(Seen::Node(labels[at], records[at])));
+            let upkeep = indexes.upkeep(before, after).unwrap();
+            assert_eq!(upkeep.lost, [], "it is put again");
+            let gained = upkeep.gained.first();
+            gained.map(|place| WordedAs::from_bytes(&place.entry(vertex(9)).1).unwrap())
+        };
+        let (five, long) = (kept(&Value::Int64(5)), text(&"x".repeat(MOST_BESIDE)));
+        let [bare, tall] = [record(&[]), record(&[(height, &five), (home, &long)])];
+        let one: &[NodeLabel] = &[LABEL];
+        let told = upkeep([one, one], [&bare, &tall]).unwrap();
+        assert_eq!(told.beside, [(height, five)], "one is too long to tell by");
+        assert_eq!(upkeep([one, one], [&tall, &tall]), None);
+        let more = upkeep([one, &[LABEL, other]], [&bare, &bare]).unwrap();
+        assert_eq!(more.labels, [LABEL.id(), other.id()]);
+    }
+
+    #[test]
+    fn an_index_of_words_says_which_vertices_have_a_text() {
+        let (indexes, id) = indexed(Finds::Words);
+        let text = |text: &str| record(&Value::Text(text.to_owned()));
+        let (key, held) = entry(&indexes, vertex(9), &Value::Text("a b".to_owned()));
+        let (index, node) = (id.get(), node_of(vertex(9)));
+        assert_eq!(Worded::told_by(&key), Some(Worded { index, node }));
+        let bare = WordedAs {
+            property: PROPERTY,
+            labels: vec![LABEL.id()],
+            beside: Vec::new(),
+        };
+        assert_eq!(WordedAs::from_bytes(&held), Some(bare));
+        let stretches = indexes.get(id).unwrap().stretches(id);
+        assert_eq!(stretches.len(), usize::from(Vgp::COUNT));
+        let holding = stretches.iter().filter(|(_, stretch)| {
+            assert!(!stretch.is_empty());
+            stretch.start <= key && key < stretch.end
+        });
+        let holding: Vec<_> = holding.map(|(partition, _)| *partition).collect();
+        assert_eq!(holding, [Vgp::new(3)]);
+        let [one, other, number] = [text("a"), text("b"), record(&Value::Int64(1))];
+        let nothing = Record::default();
+        let upkeep = |before: &Record, after: &Record| {
+            let [before, after] = [before, after].map(|kept| Seen::Node(&[LABEL], kept));
+            let upkeep = indexes.upkeep(Some(before), Some(after)).unwrap();
+            [upkeep.lost.len(), upkeep.gained.len()]
+        };
+        assert_eq!(upkeep(&one, &other), [0, 1], "it has another");
+        assert_eq!(upkeep(&one, &one), [0, 0]);
+        assert_eq!(upkeep(&one, &number), [1, 0]);
+        assert_eq!(upkeep(&number, &one), [0, 1]);
+        assert_eq!(upkeep(&nothing, &number), [0, 0]);
+        assert_eq!(upkeep(&other, &nothing), [1, 0]);
     }
 
     #[test]

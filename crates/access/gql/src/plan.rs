@@ -20,6 +20,7 @@ mod start;
 pub(crate) mod window;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::{CmpOp, SetOp};
@@ -29,6 +30,7 @@ use self::column::ResultColumn;
 use self::expr::{Expr, Fold, Labels, Order};
 use self::lower::Ending;
 use self::window::Window;
+use crate::catalog::index::IndexId;
 use crate::catalog::index::readable::Readable;
 
 /// The place of a variable in the rows of one query. No two variables of
@@ -122,7 +124,7 @@ pub(crate) enum Listed {
 }
 
 impl Listed {
-    /// The label that it wants of vertices, if any does not do.
+    /// The label that all of them have, if one is known.
     pub(crate) const fn label(self) -> Option<NodeLabel> {
         match self {
             Self::With(label) => Some(label),
@@ -247,6 +249,64 @@ pub(crate) struct Lookup {
     pub alike: Vec<Expr>,
     /// What the value under the next one stands so to: `value op expr`.
     pub by: Vec<(CmpOp, Expr)>,
+}
+
+/// How well the text of a vertex goes with some words, as an index of the words
+/// of such texts has it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Score {
+    /// The place that it is put in.
+    pub slot: Slot,
+    /// The vertex.
+    pub of: Expr,
+    /// The words.
+    pub words: Expr,
+    /// The indexes of the text, by the label of the vertices that each is of.
+    pub indexes: Arc<[(NodeLabel, IndexId)]>,
+}
+
+impl Score {
+    /// It, of what has `labels`: the first of the indexes that is of one of these
+    /// is gone by, or one before it.
+    pub(crate) fn among(&self, labels: impl Iterator<Item = NodeLabel>) -> Self {
+        let place = |label| self.indexes.iter().position(|(of, _)| *of == label);
+        let last = labels.filter_map(place).min().unwrap_or(usize::MAX);
+        let indexes = self.indexes.iter().take(last.saturating_add(1));
+        Self {
+            indexes: indexes.copied().collect(),
+            ..self.clone()
+        }
+    }
+
+    /// The index that says it of a vertex that has `labels`, if one does.
+    pub(crate) fn index(&self, labels: &[NodeLabel]) -> Option<IndexId> {
+        let mut indexes = self.indexes.iter();
+        let index = indexes.find(|(label, _)| labels.contains(label));
+        index.map(|(_, index)| *index)
+    }
+}
+
+/// The vertices whose text has some of the words that a score is of, with that.
+#[derive(Debug, Clone)]
+pub(crate) struct Worded {
+    /// Where the vertex goes that the score is of.
+    pub vertex: Slot,
+    pub score: Score,
+    /// How they are taken the best first, a few at a time, if they are.
+    pub best: Option<Best>,
+}
+
+/// How vertices are taken the best first.
+#[derive(Debug, Clone)]
+pub(crate) struct Best {
+    /// How many there are first.
+    pub first: u32,
+    /// Where the last row of those for a row says what comes after it, if
+    /// anything may.
+    pub rest: Slot,
+    /// Those of which all that have none of the words come after the others, if
+    /// they do.
+    pub others: Option<Listed>,
 }
 
 /// How a hop takes the edges of a vertex a few at a time, by the value that an
@@ -405,6 +465,10 @@ pub(crate) enum Step {
     Filter(Vec<Expr>),
     /// Another variable.
     Let(Slot, Expr),
+    /// The same rows, each with a score.
+    Score(Box<Score>),
+    /// A row for each vertex whose text has some of the words.
+    Worded(Box<Worded>),
     /// A row for each entry of a list.
     Unnest {
         /// The entry's place.
@@ -503,6 +567,11 @@ pub(crate) enum Step {
 }
 
 impl Step {
+    /// Whether it gives rows the score that goes to `slot`.
+    fn gives(&self, slot: Slot) -> bool {
+        matches!(self, Self::Score(score) if score.slot == slot)
+    }
+
     /// Whether each row may go through it apart from the others, and rows of
     /// several origins together. The rows of one stay in their order, if
     /// they go through one after another.
@@ -519,6 +588,8 @@ impl Step {
             | Self::Page(..)
             | Self::Filter(_)
             | Self::Let(..)
+            | Self::Score(_)
+            | Self::Worded(_)
             | Self::Unnest { .. }
             | Self::DistinctEdges(_)
             | Self::Alike { .. }
@@ -564,6 +635,8 @@ impl Step {
             | Self::Along(..)
             | Self::Near(..)
             | Self::Page(..)
+            | Self::Score(_)
+            | Self::Worded(_)
             | Self::Filter(_)
             | Self::Let(..)
             | Self::Unnest { .. }
@@ -587,7 +660,10 @@ impl Step {
     /// Whether what it makes of rows in order is in the same order, if it
     /// goes through them one after another.
     pub(crate) const fn keeps_order(&self) -> bool {
-        matches!(self, Self::Project(..) | Self::Slice { .. })
+        matches!(
+            self,
+            Self::Score(_) | Self::Project(..) | Self::Slice { .. }
+        )
     }
 
     /// What it computes of a row, but for the steps within. A change says
@@ -597,6 +673,8 @@ impl Step {
         match self {
             Self::Filter(all) => all.iter_mut().collect(),
             Self::Seek(_, value) | Self::Let(_, value) => vec![value],
+            Self::Score(score) => vec![&mut score.of, &mut score.words],
+            Self::Worded(worded) => vec![&mut worded.score.words],
             Self::Lookup(_, _, lookup)
             | Self::Along(_, lookup)
             | Self::Near(_, lookup)
@@ -665,6 +743,8 @@ impl Step {
             | Self::Page(..)
             | Self::Filter(_)
             | Self::Let(..)
+            | Self::Score(_)
+            | Self::Worded(_)
             | Self::Unnest { .. }
             | Self::DistinctEdges(_)
             | Self::Fold { .. }
@@ -704,6 +784,11 @@ impl Step {
             | Self::Census(_, slot)
             | Self::Let(slot, _)
             | Self::Draw(slot, _) => vec![*slot],
+            Self::Score(score) => vec![score.slot],
+            Self::Worded(worded) => {
+                let rest = worded.best.iter().map(|best| best.rest);
+                rest.chain([worded.vertex, worded.score.slot]).collect()
+            }
             Self::Hop(hop)
             | Self::Tally(hop, _)
             | Self::Along(hop, _)

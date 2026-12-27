@@ -1,11 +1,68 @@
 //! What a search reads in a stored value.
 
+use blake3::{Hash, Hasher};
+use leaph_gql::Value as Stated;
 use serde_json::Value;
 
 use crate::facts::Facts;
 
 /// The fields of a JSON object that name it, whatever their case.
 const TITLES: [&str; 4] = ["title", "name", "headline", "subject"];
+
+/// A document to index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Document(Kind);
+
+#[derive(Debug, Clone, PartialEq)]
+enum Kind {
+    /// A stored value, which is read for what it is.
+    Stored(Vec<u8>),
+    /// A text, and what is stated of it under names.
+    Told(String, Vec<(String, Stated)>),
+}
+
+impl From<Vec<u8>> for Document {
+    fn from(value: Vec<u8>) -> Self {
+        Self(Kind::Stored(value))
+    }
+}
+
+impl Document {
+    /// One whose words are those of `text` alone, whatever it looks like, and of
+    /// which `stated` are the facts that a [`Filter`](crate::Filter) goes by, each
+    /// a value under a name: one of a kind that has no order is left out. Without a
+    /// word it is no document.
+    #[must_use]
+    pub const fn told(text: String, stated: Vec<(String, Stated)>) -> Self {
+        Self(Kind::Told(text, stated))
+    }
+
+    /// What tells it from any other.
+    pub(crate) fn hash(&self) -> Hash {
+        match &self.0 {
+            Kind::Stored(value) => blake3::hash(value),
+            Kind::Told(text, stated) => {
+                let facts = Facts::stated(stated.iter());
+                let mut hasher = Hasher::new_derive_key("oleaph 2026-12 told document");
+                let _hashed = hasher.update(blake3::hash(facts.as_bytes()).as_bytes());
+                hasher.update(text.as_bytes()).finalize()
+            }
+        }
+    }
+
+    /// What a search reads in it, if anything.
+    pub(crate) fn contents(&self) -> Option<Contents> {
+        match &self.0 {
+            Kind::Stored(value) => contents_of(value),
+            Kind::Told(text, _) if text.trim().is_empty() => None,
+            Kind::Told(text, stated) => Some(Contents {
+                text: text.clone(),
+                title: String::new(),
+                facts: Facts::stated(stated.iter()),
+            }),
+        }
+    }
+}
 
 /// What a search reads in a value.
 #[derive(Debug, PartialEq, Eq)]
@@ -39,7 +96,7 @@ impl Contents {
 /// one paragraph each (an object's in the order of their keys), a JSON string,
 /// or the value itself when it is UTF-8 and not JSON. Other JSON (numbers,
 /// booleans, null) and bytes that are not UTF-8 hold no text.
-pub(crate) fn contents_of(value: &[u8]) -> Option<Contents> {
+fn contents_of(value: &[u8]) -> Option<Contents> {
     let Ok(json) = serde_json::from_slice::<Value>(value) else {
         let text = std::str::from_utf8(value).ok()?.to_owned();
         let (title, facts) = (String::new(), Facts::default());

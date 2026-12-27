@@ -107,7 +107,7 @@ impl Relation {
             Shape::Table(..) if self.home == Home::Public => ('r', Method::Heap.oid(), 'd'),
             Shape::Table(..) => ('r', Method::Heap.oid(), 'n'),
             Shape::View => ('v', Oid::NONE, 'n'),
-            Shape::Index(_) => ('i', Method::Btree.oid(), 'n'),
+            Shape::Index(index) => ('i', index.method().oid(), 'n'),
             Shape::Sequence(_) => ('S', Oid::NONE, 'n'),
         };
         let row = match self.shape {

@@ -8,7 +8,7 @@ use crate::error::Malformed;
 use crate::key::{KeyPart as _, KeyReader, put_escaped};
 use crate::map::Range;
 use crate::node::NodeId;
-use crate::record::Record;
+use crate::record::{PropertyId, Record};
 use crate::value::Value;
 
 /// The first byte of a key that lies in a slot
@@ -33,6 +33,9 @@ const INDEXES: u8 = b'I';
 
 /// After [`OWN`], what indexes have of the edges of the slot's nodes.
 const INDEXED: u8 = b'X';
+
+/// After [`OWN`], which of the slot's nodes indexes have the words of.
+const WORDED: u8 = b'W';
 
 /// The key of what `partition` keeps for those who change its nodes, which
 /// tells them which indexes there are to keep: beside the nodes, as their
@@ -80,10 +83,137 @@ pub fn edge_index_prefix(node: NodeId, index: u32) -> Vec<u8> {
 /// `partition`.
 #[must_use]
 pub fn edge_index_partition(partition: u16, index: u32) -> Vec<u8> {
+    of_index(partition, INDEXED, index)
+}
+
+/// What the keys begin with that `index` has beside the nodes of `partition`,
+/// among those of `kind`.
+fn of_index(partition: u16, kind: u8, index: u32) -> Vec<u8> {
     let mut key = own(partition);
-    key.push(INDEXED);
+    key.push(kind);
     index.put(&mut key);
     key
+}
+
+/// That an index has the words of the text that a node has under a property.
+///
+/// Its entry lies beside the node, and keeps a [`WordedAs`]: whoever keeps the
+/// words finds the text in the node's record, and what they make of it is
+/// theirs.
+///
+/// ```text
+/// 0xFF | partition u16 | 0x00 0x00 | 'W' | index u32 | node u32
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "a key says nothing else")]
+pub struct Worded {
+    /// The number of the index.
+    pub index: u32,
+    /// The node.
+    pub node: NodeId,
+}
+
+impl Worded {
+    /// What the keys of those of `index` begin with that are of the nodes of
+    /// `partition`.
+    #[must_use]
+    pub fn of_partition(partition: u16, index: u32) -> Vec<u8> {
+        of_index(partition, WORDED, index)
+    }
+
+    /// The key of its entry.
+    #[must_use]
+    pub fn key(self) -> Vec<u8> {
+        let mut key = Self::of_partition(self.node.partition(), self.index);
+        self.node.index().put(&mut key);
+        key
+    }
+
+    /// The one whose entry has `key`; `None` when it is of none.
+    #[must_use]
+    pub fn told_by(key: &[u8]) -> Option<Self> {
+        let [MARK, high, low, rest @ ..] = key else {
+            return None;
+        };
+        let partition = u16::from_be_bytes([*high, *low]);
+        let rest = rest.strip_prefix(&OWN)?.strip_prefix(&[WORDED])?;
+        let (index, node) = rest.split_first_chunk::<4>()?;
+        let node = NodeId::new(partition, u32::from_be_bytes(node.try_into().ok()?));
+        let index = u32::from_be_bytes(*index);
+        Some(Self { index, node })
+    }
+}
+
+/// What the entry of a [`Worded`] says of the node: where the text is, and by
+/// what some of the texts are told from others without a look at their nodes.
+///
+/// ```text
+/// property u16 | count u16 | label u16 * count | (property u16 | len u16 | value)*
+/// ```
+///
+/// with every integer big-endian.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "an entry says nothing else")]
+pub struct WordedAs {
+    /// Where it has the text.
+    pub property: PropertyId,
+    /// The labels that it carries.
+    pub labels: Vec<u16>,
+    /// What its record has under some other properties.
+    pub beside: Vec<(PropertyId, Vec<u8>)>,
+}
+
+impl WordedAs {
+    /// It as bytes. A value that is longer than 65,535 bytes is left out, and
+    /// so are the labels past as many.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = self.property.get().to_be_bytes().to_vec();
+        let count = u16::try_from(self.labels.len()).unwrap_or(u16::MAX);
+        out.extend_from_slice(&count.to_be_bytes());
+        let labels = self.labels.iter().take(count.into());
+        out.extend(labels.flat_map(|label| label.to_be_bytes()));
+        for (property, value) in &self.beside {
+            if let Ok(len) = u16::try_from(value.len()) {
+                out.extend_from_slice(&property.get().to_be_bytes());
+                out.extend_from_slice(&len.to_be_bytes());
+                out.extend_from_slice(value);
+            }
+        }
+        out
+    }
+
+    /// The one that `bytes` are; `None` when they are none.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (property, rest) = number(bytes)?;
+        let (count, mut rest) = number(rest)?;
+        let mut labels = Vec::new();
+        for _ in 0..count {
+            let (label, after) = number(rest)?;
+            labels.push(label);
+            rest = after;
+        }
+        let mut beside = Vec::new();
+        while !rest.is_empty() {
+            let (id, after) = number(rest)?;
+            let (len, after) = number(after)?;
+            let (value, after) = after.split_at_checked(len.into())?;
+            beside.push((PropertyId::new(id), value.to_vec()));
+            rest = after;
+        }
+        Some(Self {
+            property: PropertyId::new(property),
+            labels,
+            beside,
+        })
+    }
+}
+
+/// The number that `bytes` begin with, and what is after it.
+fn number(bytes: &[u8]) -> Option<(u16, &[u8])> {
+    let (number, rest) = bytes.split_first_chunk()?;
+    Some((u16::from_be_bytes(*number), rest))
 }
 
 /// What the keys that are the own ones of the slot `partition` begin with.
@@ -217,10 +347,13 @@ impl<V: Value> Beside<V> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{Beside, edge_index_partition, edge_index_prefix, edge_record_key, index_mark_key};
+    use super::{
+        Beside, Worded, WordedAs, edge_index_partition, edge_index_prefix, edge_record_key,
+        index_mark_key,
+    };
     use crate::error::Malformed;
     use crate::node::NodeId;
-    use crate::record::Record;
+    use crate::record::{PropertyId, Record};
 
     fn node() -> impl Strategy<Value = NodeId> {
         (any::<u16>(), any::<u32>()).prop_map(|(partition, index)| NodeId::new(partition, index))
@@ -282,6 +415,61 @@ mod tests {
         );
         assert!(of_node.starts_with(&edge_index_partition(0x0102, 0x0405)));
         assert!(!of_node.starts_with(&edge_index_partition(0x0102, 0x0406)));
+    }
+
+    #[test]
+    fn that_an_index_has_the_words_of_a_node_lies_beside_it() {
+        let worded = Worded {
+            index: 0x0405,
+            node: NodeId::new(0x0102, 3),
+        };
+        let key = worded.key();
+        assert_eq!(
+            key,
+            *b"\xFF\x01\x02\x00\x00W\x00\x00\x04\x05\x00\x00\x00\x03"
+        );
+        assert!(key.starts_with(&Worded::of_partition(0x0102, 0x0405)));
+        assert_eq!(Worded::told_by(&key), Some(worded));
+        for at in 0..key.len() {
+            assert_eq!(Worded::told_by(&key[..at]), None, "{at} bytes");
+        }
+        let edges = edge_index_prefix(worded.node, worded.index);
+        for other in [edges, [&key[..], b"\0"].concat()] {
+            assert_eq!(Worded::told_by(&other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn what_tells_a_text_from_others_is_kept_as_bytes() {
+        let property = PropertyId::new;
+        let bare = || WordedAs {
+            property: property(0x0607),
+            labels: Vec::new(),
+            beside: Vec::new(),
+        };
+        assert_eq!(bare().to_bytes(), *b"\x06\x07\0\0");
+        let long = vec![0; usize::from(u16::MAX)];
+        let told = WordedAs {
+            labels: vec![1, 0x0203],
+            beside: vec![(property(8), b"ab".to_vec()), (property(9), long)],
+            ..bare()
+        };
+        let bytes = told.to_bytes();
+        assert!(bytes.starts_with(b"\x06\x07\0\x02\0\x01\x02\x03\0\x08\0\x02ab\0\x09\xFF\xFF"));
+        for whole in [&bare(), &told] {
+            assert_eq!(
+                WordedAs::from_bytes(&whole.to_bytes()).as_ref(),
+                Some(whole)
+            );
+        }
+        for at in (0..8).chain(9..14).chain(15..20) {
+            assert_eq!(WordedAs::from_bytes(&bytes[..at]), None, "{at} bytes");
+        }
+        let longer = WordedAs {
+            beside: vec![(property(8), vec![0; usize::from(u16::MAX) + 1])],
+            ..bare()
+        };
+        assert_eq!(longer.to_bytes(), bare().to_bytes(), "too long");
     }
 
     #[test]

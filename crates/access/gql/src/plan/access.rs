@@ -9,7 +9,7 @@ use oleaph_data::PropertyId;
 
 use super::early::reads;
 use super::expr::{Expr, Function, Labels};
-use super::{Along, Hop, Landing, Listed, Lookup, Reach, Slot, Step, Taken};
+use super::{Along, Hop, Landing, Listed, Lookup, Reach, Score, Slot, Step, Taken};
 use crate::catalog::Catalog;
 use crate::catalog::index::readable::Readable;
 use crate::catalog::index::{Carriers, End, Sharing, Sought};
@@ -21,6 +21,8 @@ pub(super) enum Access {
     Id(Expr),
     /// Those that an index tells of.
     Lookup(NodeLabel, Lookup),
+    /// Those whose text has some of the words of a score.
+    Worded(Score),
     /// All of a list.
     Listed(Listed),
 }
@@ -37,6 +39,8 @@ pub(super) enum Extent {
     One,
     /// Those that have a value.
     Alike,
+    /// Those whose text has some words.
+    Worded,
     /// Those between two values.
     Between,
     /// Those on one side of a value.
@@ -53,6 +57,7 @@ impl Access {
         match self {
             Self::Id(_) => Extent::Id,
             Self::Lookup(_, lookup) => extent(lookup),
+            Self::Worded(_) => Extent::Worded,
             Self::Listed(Listed::Every) => Extent::Every,
             Self::Listed(Listed::With(_)) => Extent::Labeled,
             Self::Listed(Listed::None) => Extent::Nothing,
@@ -83,6 +88,8 @@ pub(super) struct Clues<'c> {
     pub held: &'c BTreeSet<Slot>,
     /// What is true of each row that is kept in the end.
     pub met: &'c [&'c Expr],
+    /// The scores that these rows are given.
+    pub scores: &'c [&'c Score],
 }
 
 impl Clues<'_> {
@@ -95,17 +102,31 @@ impl Clues<'_> {
             return Access::Id(id);
         }
         let labels = self.labels(slot);
-        let own = match listed {
-            Listed::With(label) => Some(label),
-            Listed::Every | Listed::None => None,
-        };
+        let own = listed.label();
         let all = own.into_iter().chain(labels.iter().copied());
-        let lookups = all.filter_map(|label| Some((label, self.lookup(slot, label.into())?)));
-        if let Some((label, lookup)) = lookups.min_by_key(|(_, lookup)| extent(lookup)) {
-            return Access::Lookup(label, lookup);
+        let lookups = all.clone().filter_map(|label| {
+            let lookup = self.lookup(slot, label.into())?;
+            Some(Access::Lookup(label, lookup))
+        });
+        let worded = self.worded(slot, all).map(Access::Worded);
+        if let Some(access) = lookups.chain(worded).min_by_key(Access::extent) {
+            return access;
         }
         let label = own.or_else(|| labels.first().copied());
         Access::Listed(label.map_or(Listed::Every, Listed::With))
+    }
+
+    /// The score of the vertex in `slot`, which has `labels`, that is to be more
+    /// than of a text without any of the words, if that can be known by then.
+    fn worded(&self, slot: Slot, labels: impl Iterator<Item = NodeLabel>) -> Option<Score> {
+        let of = |score: &&&Score| score.of == Expr::Bound(slot) && self.is_held(&score.words);
+        let mut scores = self.scores.iter().filter(of);
+        let score = scores.find(|score| {
+            let is_it = |expr: &Expr| (*expr == Expr::Bound(score.slot)).then_some(());
+            let compared = self.compared(is_it);
+            compared.iter().any(|((), op, with)| is_more(*op, with))
+        })?;
+        Some(score.among(labels))
     }
 
     /// The id that the vertex in `slot` has, if that is known by then.
@@ -177,6 +198,19 @@ impl Clues<'_> {
             }
         }
         facts
+    }
+}
+
+/// Whether what compares so `with` something is more than zero.
+fn is_more(op: CmpOp, with: &Expr) -> bool {
+    let Expr::Constant(value) = with else {
+        return false;
+    };
+    let is = |more: fn(f64) -> bool| value.as_f64().is_some_and(more);
+    match op {
+        CmpOp::Gt => is(|least| least >= 0.0),
+        CmpOp::Ge | CmpOp::Eq => is(|least| least > 0.0),
+        CmpOp::Ne | CmpOp::Lt | CmpOp::Le => false,
     }
 }
 

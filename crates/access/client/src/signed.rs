@@ -422,6 +422,7 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Fate(_)
         | Call::Locked(_)
         | Call::Search(_)
+        | Call::Words(_)
         | Call::Route(_)
         | Call::Procedures
         | Call::Face(_)

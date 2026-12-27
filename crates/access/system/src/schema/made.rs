@@ -244,11 +244,13 @@ impl<'c> Source<'c> {
         } else {
             Role::Other
         };
-        let own = (1..).zip(&columns);
-        let own = own.map(|(nth, (one, ..))| Column::new(nth, one.name().to_owned(), one.kind()));
+        let beside = self.found(index.by().beside().iter().copied())?;
+        let all = columns.iter().map(|(one, ..)| one).chain(&beside);
+        let own = (1..).zip(all);
+        let own = own.map(|(nth, one)| Column::new(nth, one.name().to_owned(), one.kind()));
         let own = own.collect();
         let known = (Oid::of_index(id)?, index.name().as_str().to_owned());
-        let index = Index::new(self.known()?, columns, role, index.clone());
+        let index = Index::new(self.known()?, (columns, beside), role, index.clone());
         Some(Relation::new(known, Home::Public, own, Shape::Index(index)))
     }
 

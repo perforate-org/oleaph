@@ -1,0 +1,36 @@
+[package]
+name = "oleaph-words"
+description = "The words of the texts that nodes of a graph have, kept findable beside each replica of the shards that hold them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+lara-graph.workspace = true
+leaph-gql.workspace = true
+oleaph-client.workspace = true
+oleaph-consensus.workspace = true
+oleaph-data.workspace = true
+oleaph-gql.workspace = true
+oleaph-graph.workspace = true
+oleaph-index.workspace = true
+oleaph-net.workspace = true
+oleaph-raft.workspace = true
+oleaph-shard.workspace = true
+oleaph-storage.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+oleaph-codec.workspace = true
+oleaph-crypto.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

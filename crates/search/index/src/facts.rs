@@ -61,11 +61,30 @@ impl Facts {
                 }
             }
         }
+        Self::of_terms(&terms)
+    }
+
+    /// Those that each of `stated` is, a value under the name of its field.
+    pub(crate) fn stated<'a>(stated: impl Iterator<Item = &'a (String, Value)>) -> Self {
+        let term = |(field, value): &(String, Value)| {
+            let is_long = matches!(value, Value::Text(text) if text.len() > MAX_FACT_BYTES);
+            let key = if is_long {
+                TEXT.to_vec()
+            } else {
+                value_to_index_key_bytes(value).ok()??
+            };
+            Some([Field::new(field)?.0, key].concat())
+        };
+        Self::of_terms(&stated.filter_map(term).collect())
+    }
+
+    /// Those of `terms`.
+    fn of_terms(terms: &BTreeSet<Vec<u8>>) -> Self {
         let mut facts = Vec::new();
         for term in terms {
             if let Ok(len) = u16::try_from(term.len()) {
                 facts.extend_from_slice(&len.to_le_bytes());
-                facts.extend_from_slice(&term);
+                facts.extend_from_slice(term);
             }
         }
         Self(facts)

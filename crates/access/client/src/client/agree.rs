@@ -93,6 +93,7 @@ impl Tally {
             // Each member searches its own index, outside the shard's
             // history: there is nothing to agree on.
             | Reply::Found(..)
+            | Reply::Worded(_)
             | Reply::Judged(_)
             | Reply::Parted(_)
             | Reply::Routed(_)

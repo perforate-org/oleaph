@@ -579,17 +579,17 @@ dependencies = [
 [[package]]
 name = "concorde-highlight"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#bc38209c19951ebcb8290731272b2440ec1c7626"
+source = "git+https://github.com/perforate-org/concorde?rev=505116eb961cbc83e5f239a3a3440789ffb6c42d#505116eb961cbc83e5f239a3a3440789ffb6c42d"
 
 [[package]]
 name = "concorde-index"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
+source = "git+https://github.com/perforate-org/concorde?rev=505116eb961cbc83e5f239a3a3440789ffb6c42d#505116eb961cbc83e5f239a3a3440789ffb6c42d"
 
 [[package]]
 name = "concorde-rank"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
+source = "git+https://github.com/perforate-org/concorde?rev=505116eb961cbc83e5f239a3a3440789ffb6c42d#505116eb961cbc83e5f239a3a3440789ffb6c42d"
 dependencies = [
  "concorde-index",
 ]
@@ -597,7 +597,7 @@ dependencies = [
 [[package]]
 name = "concorde-segment"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
+source = "git+https://github.com/perforate-org/concorde?rev=505116eb961cbc83e5f239a3a3440789ffb6c42d#505116eb961cbc83e5f239a3a3440789ffb6c42d"
 dependencies = [
  "concorde-index",
  "concorde-rank",
@@ -3699,6 +3699,8 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-gql",
+ "oleaph-graph",
  "oleaph-meta",
  "oleaph-net",
  "oleaph-raft",
@@ -3777,6 +3779,7 @@ dependencies = [
  "oleaph-vault",
  "oleaph-wal",
  "oleaph-wasm",
+ "oleaph-words",
  "parking_lot",
  "rcgen",
  "rustix",
@@ -4240,6 +4243,30 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-storage",
  "thiserror",
+]
+
+[[package]]
+name = "oleaph-words"
+version = "0.0.1"
+dependencies = [
+ "lara-graph",
+ "leaph-gql",
+ "oleaph-client",
+ "oleaph-codec",
+ "oleaph-consensus",
+ "oleaph-crypto",
+ "oleaph-data",
+ "oleaph-gql",
+ "oleaph-graph",
+ "oleaph-index",
+ "oleaph-net",
+ "oleaph-raft",
+ "oleaph-shard",
+ "oleaph-storage",
+ "parking_lot",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

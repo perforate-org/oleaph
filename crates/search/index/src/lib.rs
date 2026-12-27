@@ -36,6 +36,9 @@
 //! may also be of the keys of a span alone, and tell nothing of what the index
 //! holds beside them ([`Index::search_alone`]).
 //!
+//! Whoever knows what of a document is its text and what its facts says so by a
+//! [`Document`] instead.
+//!
 //! [`Version`]: oleaph_storage::Version
 //! [`Embedder`]: oleaph_infer::Embedder
 
@@ -53,8 +56,9 @@ mod words;
 pub use facts::MAX_FACT_BYTES;
 pub use filter::{BadFilter, Filter, MAX_FILTER_BYTES, Misread, Unordered, read_filter};
 pub use found::{Facet, Found, Hit};
-pub use index::{Applied, Embedded, Encoder, Index, IndexError};
+pub use index::{Among, Applied, Counting, Embedded, Encoder, Index, IndexError};
 pub use passage::MAX_PASSAGE_CHARS;
 pub use query::{Order, Query};
 pub use reader::{Reader, Unread};
+pub use text::Document;
 pub use words::{Marked, Piece, Words};

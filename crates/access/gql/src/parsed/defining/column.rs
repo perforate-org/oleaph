@@ -209,6 +209,17 @@ pub(super) fn has_documents(kind: &ValueType) -> bool {
     *kind == ValueType::Json
 }
 
+/// Whether values of `kind` are texts, which have words.
+pub(super) fn is_text(kind: &ValueType) -> bool {
+    if let ValueType::NotNull(inner) = kind {
+        return is_text(inner);
+    }
+    matches!(
+        kind,
+        ValueType::String { .. } | ValueType::Char { .. } | ValueType::Varchar { .. }
+    )
+}
+
 /// New `uuids` as the default of a column that keeps values of `kind`: UUIDs,
 /// or texts that are long enough.
 fn uuids(uuids: Uuids, kind: &ValueType) -> Result<Preset, Refused> {

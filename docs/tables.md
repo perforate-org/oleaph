@@ -48,6 +48,11 @@ on reading and writing meanwhile.
 order on the next one, such as `WHERE kind = 1 ORDER BY at DESC LIMIT 10`. On an edge table, an
 index that starts with `src` or `dst` keeps the edges of each node in order.
 
+`CREATE INDEX ON note USING bm25 (says)` is an index of the words of a text, for
+`SELECT id FROM note ORDER BY text_score(says, 'red boat') DESC LIMIT 10`.
+`INCLUDE (owner)` after the text has it keep other columns, which speeds up searches by people who may
+[see only some rows](queries.md#words-in-texts). An index of values has no `INCLUDE`.
+
 ## Numbers and UUIDs
 
 - `SERIAL` and `GENERATED … AS IDENTITY` number the rows that come without a value. No number

@@ -34,7 +34,7 @@ use self::facts::changed::Changes;
 use self::fault::Fault;
 use self::known::{Known, kept};
 use self::lookup::paged::Ahead;
-use self::lookup::{near, paged, walk};
+use self::lookup::{near, paged, scored, walk, worded};
 use self::wanted::{Wanted, last};
 use crate::catalog::Catalog;
 use crate::catalog::layout::Layouts;
@@ -299,6 +299,8 @@ impl<'run, G: Graph> Run<'run, G> {
                 let values = self.each_value(value, &rows).await?;
                 Ok(putting(*slot, values, rows))
             }
+            Step::Score(score) => scored::score(&mut self.known, score, rows.into_owned()).await,
+            Step::Worded(texts) => worded::worded(&mut self.known, texts, &rows).await,
             Step::Unnest {
                 entry,
                 list,
@@ -618,10 +620,10 @@ impl<'run, G: Graph> Run<'run, G> {
         listed: Listed,
         rows: &[Row],
     ) -> Result<Vec<Row>, Broken<G::Error>> {
-        if rows.is_empty() || listed == Listed::None {
+        if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let vertices = lookup::vertices(&mut self.known, listed.label()).await?;
+        let vertices = lookup::listed(&mut self.known, listed).await?;
         let mut found = Vec::new();
         for row in rows {
             let vertices = vertices.iter();
