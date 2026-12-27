@@ -16,7 +16,7 @@ const APP = new URL(guest, import.meta.url).pathname;
 
 const CALLING = "calling apps over HTTP at http://127.0.0.1:";
 
-/** A cluster of one node, whose namespace `default` has the app `web`. */
+/** A cluster of one node, whose space `default` has the app `web`. */
 export class Node implements AsyncDisposable {
   readonly #dir = mkdtempSync(join(tmpdir(), "oleaph-signer-"));
   readonly #process: ChildProcessWithoutNullStreams;

@@ -12,7 +12,7 @@ const coins = defineMap("coins", t.text, t.i64);
 const scores = defineMap("scores", t.tuple(t.u32, t.u32, t.text), t.bool);
 
 const cluster = await join();
-const db = await cluster.namespace("default");
+const db = await cluster.space("default");
 
 // Write a value, and read it back.
 await db.put(players, "alice", { name: "Alice", level: 1 });

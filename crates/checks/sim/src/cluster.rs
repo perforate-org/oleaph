@@ -17,14 +17,14 @@ use oleaph_consensus::{Duty, Members, Replicated as _, Route, Transaction as _};
 use oleaph_consensus::{FastId, GivenUp};
 use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
 use oleaph_meta::{
-    Assurance, Created, Durability, Keeping, MetaError, NamespaceName, Placement, Registry,
-    Reported, allocate,
+    Assurance, Created, Durability, Keeping, MetaError, Placement, Registry, Reported, SpaceName,
+    allocate,
 };
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_raft::{
     Compaction, Error, Member, NodeId, Peer, Progress, Replica, Role, Settings, Status, Store, Txn,
 };
-use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
+use oleaph_shard::{Halves, Shard, ShardId, ShardMap, ShardState, SpaceId};
 use oleaph_storage::{
     Allowance, AnyMedium, AppName, Command, Deadline, Digest, Editions, Install, KvOp, KvStateOn,
     Lock, Restrata, Spans, TxnId, WriteBatch,
@@ -56,8 +56,8 @@ pub enum SimError {
     /// A message did not decode: the encoding is broken.
     #[error(transparent)]
     Garbled(#[from] Garbled),
-    /// The meta shard did not charter a committee's namespace.
-    #[error("the meta shard did not charter the committee's namespace")]
+    /// The meta shard did not charter a committee's space.
+    #[error("the meta shard did not charter the committee's space")]
     Uncharted,
     /// The cluster did not settle in time.
     #[error("the cluster did not settle: {0:?}")]
@@ -82,7 +82,7 @@ pub enum Outcome {
 /// What a client asks a shard's leader to do.
 #[derive(Debug, Clone)]
 enum Op {
-    Write(NamespaceId, WriteBatch),
+    Write(SpaceId, WriteBatch),
     Split { at: Vec<u8>, right: ShardId },
     AddLearner(ShardId, NodeId, Peer),
     Promote(ShardId, NodeId),
@@ -153,13 +153,13 @@ pub struct Cluster {
     members: BTreeMap<NodeId, Member>,
     /// The stores that are up. A crashed node keeps its directory.
     up: BTreeMap<NodeId, SimStore>,
-    /// Where the client thinks each key of each namespace is.
-    maps: Mutex<BTreeMap<NamespaceId, ShardMap>>,
-    /// How the client thinks each namespace is kept.
-    assurances: Mutex<BTreeMap<NamespaceId, Assurance>>,
+    /// Where the client thinks each key of each space is.
+    maps: Mutex<BTreeMap<SpaceId, ShardMap>>,
+    /// How the client thinks each space is kept.
+    assurances: Mutex<BTreeMap<SpaceId, Assurance>>,
     /// The version of each app the client installed, by its digest.
     installed: Mutex<BTreeMap<AppName, Digest>>,
-    /// The replicas of each shard whose namespace takes writes on the
+    /// The replicas of each shard whose space takes writes on the
     /// fast path, as the client thinks.
     fast: Mutex<BTreeMap<ShardId, BTreeSet<NodeId>>>,
     /// The number of the last write the client sent on the fast path.
@@ -215,8 +215,8 @@ impl Cluster {
             network: Network::new(seed, faults),
             members,
             up: BTreeMap::new(),
-            maps: Mutex::new(BTreeMap::from([(NamespaceId::DEFAULT, ShardMap::new())])),
-            assurances: Mutex::new(BTreeMap::from([(NamespaceId::DEFAULT, Assurance::Cft)])),
+            maps: Mutex::new(BTreeMap::from([(SpaceId::DEFAULT, ShardMap::new())])),
+            assurances: Mutex::new(BTreeMap::from([(SpaceId::DEFAULT, Assurance::Cft)])),
             installed: Mutex::default(),
             fast: Mutex::new(BTreeMap::new()),
             fast_writes: Mutex::new(0),
@@ -278,8 +278,8 @@ impl Cluster {
             .collect()
     }
 
-    /// The shards of every namespace as the client last saw them, by
-    /// namespace and then by key.
+    /// The shards of every space as the client last saw them, by
+    /// space and then by key.
     #[must_use]
     pub fn shards(&self) -> Vec<Shard> {
         let maps = self.maps.lock();
@@ -357,20 +357,20 @@ impl Cluster {
     /// seconds of simulated time. A batch whose keys lie in different
     /// shards is rejected.
     pub async fn write(&self, batch: WriteBatch) -> Outcome {
-        self.write_in(NamespaceId::DEFAULT, batch).await
+        self.write_in(SpaceId::DEFAULT, batch).await
     }
 
-    /// Writes `batch`, whose keys are keys of `namespace`, as
+    /// Writes `batch`, whose keys are keys of `space`, as
     /// [`Cluster::write`] does.
-    pub async fn write_in(&self, namespace: NamespaceId, batch: WriteBatch) -> Outcome {
-        self.submit(Op::Write(namespace, batch)).await
+    pub async fn write_in(&self, space: SpaceId, batch: WriteBatch) -> Outcome {
+        self.submit(Op::Write(space, batch)).await
     }
 
-    /// Makes a crash fault tolerant namespace called `name` on the meta
+    /// Makes a crash fault tolerant space called `name` on the meta
     /// shard's voters, as a node's console does: the meta shard records
     /// it and its first shard, and the meta shard's leader starts that
     /// shard. The shard, or `None` when the name is taken or a step failed.
-    pub async fn create_namespace(&self, name: &NamespaceName) -> Option<Shard> {
+    pub async fn create_space(&self, name: &SpaceName) -> Option<Shard> {
         let leader = self.leader_of(ShardId::META)?;
         let members = self.leader_replica(ShardId::META)?.members();
         let voters: BTreeMap<NodeId, Peer> = members
@@ -394,14 +394,14 @@ impl Cluster {
         Some(shard)
     }
 
-    /// Records the Byzantine fault tolerant namespace `name`, with id
-    /// `namespace` and its one shard `shard` decided by the meta shard's
+    /// Records the Byzantine fault tolerant space `name`, with id
+    /// `space` and its one shard `shard` decided by the meta shard's
     /// voters, as a charter's member does. What the meta shard made of
     /// it, or `None` when no leader answered.
-    pub async fn charter_namespace(
+    pub async fn charter_space(
         &self,
-        name: &NamespaceName,
-        namespace: NamespaceId,
+        name: &SpaceName,
+        space: SpaceId,
         shard: ShardId,
     ) -> Option<Created> {
         let members = self.leader_replica(ShardId::META)?.members();
@@ -413,17 +413,17 @@ impl Cluster {
         let created = self
             .on_leader(ShardId::META, |meta| {
                 let voters = &voters;
-                async move { oleaph_meta::charter(&meta, name, namespace, shard, voters).await }
+                async move { oleaph_meta::charter(&meta, name, space, shard, voters).await }
             })
             .await?;
         self.adopt().await;
         Some(created)
     }
 
-    /// Has the replicas of the namespace called `name` keep its writes as
+    /// Has the replicas of the space called `name` keep its writes as
     /// `durability` says, as a node's console does. What the meta shard
     /// made of it, or `None` when no leader answered.
-    pub async fn keep(&self, name: &NamespaceName, durability: Durability) -> Option<Keeping> {
+    pub async fn keep(&self, name: &SpaceName, durability: Durability) -> Option<Keeping> {
         self.on_leader(ShardId::META, |meta| async move {
             oleaph_meta::keep(&meta, name, durability).await
         })
@@ -433,8 +433,7 @@ impl Cluster {
     /// Writes `batch` through `id` alone, without following leader hints.
     /// Gives up after three seconds of simulated time.
     pub async fn write_to(&self, id: NodeId, batch: WriteBatch) -> Outcome {
-        self.submit_to(id, Op::Write(NamespaceId::DEFAULT, batch))
-            .await
+        self.submit_to(id, Op::Write(SpaceId::DEFAULT, batch)).await
     }
 
     /// Splits the shard that holds `at`, so that the keys from `at` on
@@ -1056,7 +1055,7 @@ impl Cluster {
                 })
                 .all(|replica| {
                     let shard = replica.shard();
-                    let map = maps.get(&shard.namespace());
+                    let map = maps.get(&shard.space());
                     map.and_then(|map| map.get(shard.id())) == Some(&shard)
                 })
         })
@@ -1078,28 +1077,28 @@ impl Cluster {
         self.adopt().await;
     }
 
-    /// Routes each namespace by the registry from now on, once it tiles
-    /// every key of the namespace. The client knows where shards are only
+    /// Routes each space by the registry from now on, once it tiles
+    /// every key of the space. The client knows where shards are only
     /// from the registry.
     async fn adopt(&self) {
         let Some(registry) = self.registry().await else {
             return;
         };
         let mut maps = self.maps.lock();
-        for (_, namespace) in registry.namespaces() {
-            if let Some(map) = registry.map(namespace.id()) {
-                drop(maps.insert(namespace.id(), map));
+        for (_, space) in registry.spaces() {
+            if let Some(map) = registry.map(space.id()) {
+                drop(maps.insert(space.id(), map));
             }
         }
         drop(maps);
         *self.assurances.lock() = registry
-            .namespaces()
-            .map(|(_, namespace)| (namespace.id(), namespace.assurance()))
+            .spaces()
+            .map(|(_, space)| (space.id(), space.assurance()))
             .collect();
         *self.fast.lock() = registry
-            .namespaces()
-            .filter(|(_, namespace)| registry.durability(namespace.id()) == Durability::Fast)
-            .filter_map(|(_, namespace)| registry.map(namespace.id()))
+            .spaces()
+            .filter(|(_, space)| registry.durability(space.id()) == Durability::Fast)
+            .filter_map(|(_, space)| registry.map(space.id()))
             .flat_map(|map| map.iter().map(Shard::id).collect::<Vec<_>>())
             .filter_map(|shard| Some((shard, registry.placement(shard)?.replicas().clone())))
             .collect();
@@ -1278,18 +1277,16 @@ impl Cluster {
     }
 
     /// The shard `op` is for, if the client knows the shards of its
-    /// namespace. The simulated client splits in the default namespace.
+    /// space. The simulated client splits in the default space.
     fn shard_of(&self, op: &Op) -> Option<ShardId> {
-        let (namespace, key) = match op {
+        let (space, key) = match op {
             Op::AddLearner(shard, ..) | Op::Promote(shard, _) | Op::Remove(shard, _) => {
                 return Some(*shard);
             }
-            Op::Write(namespace, batch) => {
-                (*namespace, batch.ops().first().map_or(&[][..], KvOp::key))
-            }
-            Op::Split { at, .. } => (NamespaceId::DEFAULT, at.as_slice()),
+            Op::Write(space, batch) => (*space, batch.ops().first().map_or(&[][..], KvOp::key)),
+            Op::Split { at, .. } => (SpaceId::DEFAULT, at.as_slice()),
         };
-        self.locate(namespace, key)
+        self.locate(space, key)
     }
 
     /// Routes `op` to its shard's leader. Gives up after three seconds of
@@ -1475,23 +1472,23 @@ fn apart(task: Task) -> Result<(), Task> {
 /// The client reaches each shard's leader directly, answering its calls
 /// as a node would.
 impl Shards for Cluster {
-    /// As the client's map of the namespace has it.
-    fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
-        Some(self.maps.lock().get(&namespace)?.locate(key).id())
+    /// As the client's map of the space has it.
+    fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
+        Some(self.maps.lock().get(&space)?.locate(key).id())
     }
 
-    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
-        Some(self.maps.lock().get(&namespace)?.locate(key).clone())
+    fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
+        Some(self.maps.lock().get(&space)?.locate(key).clone())
     }
 
     /// As the registry the client last read has it.
-    fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
-        self.assurances.lock().get(&namespace).copied()
+    fn assurance(&self, space: SpaceId) -> Option<Assurance> {
+        self.assurances.lock().get(&space).copied()
     }
 
     /// As the client installed it: the shards' apps burn what they may by
     /// default.
-    fn installed(&self, _namespace: NamespaceId, app: &AppName) -> Option<(Editions, Allowance)> {
+    fn installed(&self, _space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {
         let digest = *self.installed.lock().get(app)?;
         Some((Editions::new(digest), Allowance::DEFAULT))
     }

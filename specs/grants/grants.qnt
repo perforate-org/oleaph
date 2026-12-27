@@ -2,14 +2,14 @@
 
 /// Who is told what, as who may see it changes.
 ///
-/// A namespace keeps who sees what under one key (`Grants` in
+/// A space keeps who sees what under one key (`Grants` in
 /// `crates/access/gql/grants`) and its graph on any shards. A
 /// reader that asked before knows who saw what then, and asks by that at
 /// once, so that being sure costs no round trip (`Queries::look`):
 ///
 /// - it picks a moment, and reads the graph and the grants as of it, in any
 ///   order and however long apart (`specs/snapshot` checks that such reads are
-///   of one state of the namespace, so here a shard is what was written to
+///   of one state of the space, so here a shard is what was written to
 ///   it and when);
 /// - when the grants are the ones that it went by, the answer is told;
 /// - when they are not, the answer is dropped, and it asks again by those

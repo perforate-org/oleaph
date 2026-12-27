@@ -1,4 +1,4 @@
-//! What earlier queries learned of the namespaces.
+//! What earlier queries learned of the spaces.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use oleaph_client::{Basis, Shards};
 use oleaph_gql::{Catalog, Text};
 use oleaph_grants::Grants;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 use crate::numbers::{Numbering, Numbers};
 
@@ -25,7 +25,7 @@ pub struct Known {
     catalogs: Latest<Catalog>,
     grants: Latest<Grants>,
     /// The statements whose types the newest catalog was read for.
-    shaped: Mutex<BTreeSet<(NamespaceId, String)>>,
+    shaped: Mutex<BTreeSet<(SpaceId, String)>>,
     /// The numbers for new rows that were taken already.
     numbers: Numbers,
 }
@@ -51,62 +51,62 @@ impl Known {
         Numbering::new(shards, basis, &self.numbers)
     }
 
-    /// The names known of `namespace`, which are none at first.
-    pub(crate) fn get(&self, namespace: NamespaceId) -> Arc<Catalog> {
-        self.catalogs.get(namespace)
+    /// The names known of `space`, which are none at first.
+    pub(crate) fn get(&self, space: SpaceId) -> Arc<Catalog> {
+        self.catalogs.get(space)
     }
 
-    /// `catalog` is the newest of `namespace`.
-    pub(crate) fn keep(&self, namespace: NamespaceId, catalog: &Arc<Catalog>) {
-        self.catalogs.keep(namespace, catalog);
+    /// `catalog` is the newest of `space`.
+    pub(crate) fn keep(&self, space: SpaceId, catalog: &Arc<Catalog>) {
+        self.catalogs.keep(space, catalog);
     }
 
-    /// Who saw what of `namespace` when that was read last.
-    pub(crate) fn granted(&self, namespace: NamespaceId) -> Arc<Grants> {
-        self.grants.get(namespace)
+    /// Who saw what of `space` when that was read last.
+    pub(crate) fn granted(&self, space: SpaceId) -> Arc<Grants> {
+        self.grants.get(space)
     }
 
-    /// `grants` say who sees what of `namespace`.
-    pub(crate) fn grant(&self, namespace: NamespaceId, grants: &Arc<Grants>) {
-        self.grants.keep(namespace, grants);
+    /// `grants` say who sees what of `space`.
+    pub(crate) fn grant(&self, space: SpaceId, grants: &Arc<Grants>) {
+        self.grants.keep(space, grants);
     }
 
-    /// Whether the newest catalog of `namespace` was read for the types of
+    /// Whether the newest catalog of `space` was read for the types of
     /// `text` once.
-    pub(crate) fn is_shaped(&self, namespace: NamespaceId, text: &Text) -> bool {
-        held(&self.shaped).contains(&(namespace, text.as_str().to_owned()))
+    pub(crate) fn is_shaped(&self, space: SpaceId, text: &Text) -> bool {
+        held(&self.shaped).contains(&(space, text.as_str().to_owned()))
     }
 
     /// It was read for them.
-    pub(crate) fn shaped(&self, namespace: NamespaceId, text: &Text) {
+    pub(crate) fn shaped(&self, space: SpaceId, text: &Text) {
         let mut shaped = held(&self.shaped);
         if shaped.len() >= MOST_SHAPED {
             shaped.clear();
         }
-        let _is_new = shaped.insert((namespace, text.as_str().to_owned()));
+        let _is_new = shaped.insert((space, text.as_str().to_owned()));
     }
 }
 
-/// The last `T` that was read of each namespace.
+/// The last `T` that was read of each space.
 #[derive(Debug)]
-struct Latest<T>(Mutex<BTreeMap<NamespaceId, Arc<T>>>);
+struct Latest<T>(Mutex<BTreeMap<SpaceId, Arc<T>>>);
 
 impl<T> Latest<T> {
     const fn nothing() -> Self {
         Self(Mutex::new(BTreeMap::new()))
     }
 
-    /// `read` is the newest of `namespace`.
-    fn keep(&self, namespace: NamespaceId, read: &Arc<T>) {
-        let _older = held(&self.0).insert(namespace, Arc::clone(read));
+    /// `read` is the newest of `space`.
+    fn keep(&self, space: SpaceId, read: &Arc<T>) {
+        let _older = held(&self.0).insert(space, Arc::clone(read));
     }
 }
 
 impl<T: Default> Latest<T> {
-    /// That of `namespace`, which is the default at first.
-    fn get(&self, namespace: NamespaceId) -> Arc<T> {
+    /// That of `space`, which is the default at first.
+    fn get(&self, space: SpaceId) -> Arc<T> {
         let known = held(&self.0);
-        known.get(&namespace).map(Arc::clone).unwrap_or_default()
+        known.get(&space).map(Arc::clone).unwrap_or_default()
     }
 }
 
@@ -121,43 +121,43 @@ mod tests {
 
     use oleaph_gql::{Catalog, Granting, Named, Permit, Right, Selected, Text, Whom};
     use oleaph_grants::Grants;
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
 
     use super::{Known, MOST_SHAPED};
 
     #[test]
     fn a_catalog_is_known_once_it_was_read() {
         let known = Known::nothing();
-        assert_eq!(*known.get(NamespaceId::DEFAULT), Catalog::default());
+        assert_eq!(*known.get(SpaceId::DEFAULT), Catalog::default());
         let label = Named::NodeLabel("Person".parse().unwrap());
         let read = Arc::new(Catalog::default().learn(&[label]).unwrap());
-        known.keep(NamespaceId::DEFAULT, &read);
-        assert_eq!(known.get(NamespaceId::DEFAULT), read);
+        known.keep(SpaceId::DEFAULT, &read);
+        assert_eq!(known.get(SpaceId::DEFAULT), read);
     }
 
     #[test]
     fn who_sees_what_is_known_once_it_was_read() {
         let known = Known::nothing();
-        assert_eq!(*known.granted(NamespaceId::DEFAULT), Grants::default());
+        assert_eq!(*known.granted(SpaceId::DEFAULT), Grants::default());
         let grant = Granting::Grant {
             to: Whom::Everyone,
             permits: vec![Permit::new(Selected::AllNodes, Right::See)],
         };
         let read = Arc::new(Grants::default().after(&grant).unwrap());
-        known.grant(NamespaceId::DEFAULT, &read);
-        assert_eq!(known.granted(NamespaceId::DEFAULT), read);
-        assert_eq!(*known.granted(NamespaceId::new(7)), Grants::default());
+        known.grant(SpaceId::DEFAULT, &read);
+        assert_eq!(known.granted(SpaceId::DEFAULT), read);
+        assert_eq!(*known.granted(SpaceId::new(7)), Grants::default());
     }
 
     #[test]
-    fn a_statement_is_looked_at_once_for_each_namespace() {
+    fn a_statement_is_looked_at_once_for_each_space() {
         let known = Known::nothing();
-        let here = NamespaceId::DEFAULT;
+        let here = SpaceId::DEFAULT;
         let [one, other] = ["SELECT 1", "SELECT 2"].map(|text| Text::sql(text.to_owned()));
         known.shaped(here, &one);
         assert!(known.is_shaped(here, &one));
         assert!(!known.is_shaped(here, &other));
-        assert!(!known.is_shaped(NamespaceId::new(7), &one));
+        assert!(!known.is_shaped(SpaceId::new(7), &one));
         // It forgets them all rather than keep ever more.
         for number in 1..MOST_SHAPED {
             known.shaped(here, &Text::sql(format!("SELECT {number}, 0")));

@@ -1,4 +1,4 @@
-//! What a namespace declares of the vertices or the edges that carry a label.
+//! What a space declares of the vertices or the edges that carry a label.
 //!
 //! A label that is declared is a table with columns, which say what is kept
 //! under some properties. Whoever changes something that carries the label
@@ -860,7 +860,7 @@ pub(super) enum Step<'a> {
     Remove(Mark),
 }
 
-/// The tables of a namespace.
+/// The tables of a space.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Tables {
     held: BTreeMap<Rows, Table>,

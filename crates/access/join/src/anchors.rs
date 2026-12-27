@@ -1,10 +1,10 @@
 //! The charters a client starts from: whom it believes about Byzantine
-//! fault tolerant namespaces.
+//! fault tolerant spaces.
 //!
-//! A region meta tells a client which namespaces there are, but no
+//! A region meta tells a client which spaces there are, but no
 //! committee signed what it says, so a client takes nothing about a
-//! Byzantine fault tolerant namespace from it. It is given the
-//! namespace's [charter](crate::charter), or the global registry's, and
+//! Byzantine fault tolerant space from it. It is given the
+//! space's [charter](crate::charter), or the global registry's, and
 //! follows the committee from there as it changes. What it follows a
 //! shard to it keeps in its directory, so that a later one goes on from
 //! there: the members of old committees may be gone by then, and their
@@ -23,9 +23,9 @@ use std::sync::Arc;
 
 use oleaph_bft::Domain;
 use oleaph_client::{Client, Reach, Time};
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 
 use crate::Error;
 use oleaph_charter::{Charter, Keeps};
@@ -52,28 +52,28 @@ struct Anchor {
 /// What a client finds in a chartered shard.
 #[derive(Debug, Clone)]
 enum Leads {
-    /// The global registry, which leads to other namespaces by name.
+    /// The global registry, which leads to other spaces by name.
     Names,
-    /// Every key of a namespace, which goes by a name.
-    Keys(NamespaceId, NamespaceName),
-    /// The directory of the namespaces that share shards, by name.
+    /// Every key of a space, which goes by a name.
+    Keys(SpaceId, SpaceName),
+    /// The directory of the spaces that share shards, by name.
     Tenants,
-    /// Namespaces that the directory leads to.
+    /// Spaces that the directory leads to.
     Shared,
 }
 
 impl Anchor {
     /// What `charter` tells a client, if it charters the registry, the
-    /// directory of the namespaces that share shards or a shard they share,
-    /// or names a namespace.
+    /// directory of the spaces that share shards or a shard they share,
+    /// or names a space.
     fn of(charter: &Charter) -> Option<Self> {
         let leads = match charter.keeps() {
             Keeps::Registry => Leads::Names,
             Keeps::Directory(_) => Leads::Tenants,
             Keeps::Shared(_) => Leads::Shared,
             Keeps::Data | _ => {
-                let (namespace, name) = charter.namespace()?;
-                Leads::Keys(*namespace, name.clone())
+                let (space, name) = charter.space()?;
+                Leads::Keys(*space, name.clone())
             }
         };
         Some(Self {
@@ -116,9 +116,7 @@ impl Anchor {
             Leads::Names => client.finding(self.shard, standing),
             Leads::Tenants => client.listing(self.shard, standing),
             Leads::Shared => client.sharing(self.shard, standing),
-            Leads::Keys(namespace, name) => {
-                client.anchored(name, (*namespace, self.shard), standing)
-            }
+            Leads::Keys(space, name) => client.anchored(name, (*space, self.shard), standing),
         }
     }
 
@@ -140,8 +138,8 @@ impl Anchor {
 
 impl Anchors {
     /// The charters in `files`, each of a shard that keeps the global
-    /// registry, the directory of the namespaces that share shards, or
-    /// namespaces, and those of `kept`, which a node keeps,
+    /// registry, the directory of the spaces that share shards, or
+    /// spaces, and those of `kept`, which a node keeps,
     /// that lead a client somewhere: a node may keep a shard that no
     /// client is routed to. For a client that keeps its own files in
     /// `dir`.
@@ -204,7 +202,7 @@ mod tests {
     use oleaph_consensus::{NodeId, Peer};
     use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_meta::global::Standing;
-    use oleaph_shard::{NamespaceId, ShardId};
+    use oleaph_shard::{ShardId, SpaceId};
     use oleaph_storage::Deadline;
 
     use super::Anchors;
@@ -274,7 +272,7 @@ mod tests {
     #[tokio::test]
     async fn a_client_starts_from_where_the_one_before_it_got_to() {
         let dir = tempfile::tempdir().unwrap();
-        let text = charter(1, "namespace 7 ledger");
+        let text = charter(1, "space 7 ledger");
         let ledger = written(dir.path(), "ledger", &text);
         let anchors = Anchors::read(dir.path(), &[ledger], &[]).unwrap();
         assert!(!anchors.is_empty(), "one");
@@ -282,8 +280,8 @@ mod tests {
         assert_eq!(standing(&anchors), Some(first.clone()), "by the charter");
         let client = given(&anchors);
         assert_eq!(
-            client.namespace(&"ledger".parse().unwrap()),
-            Some(NamespaceId::new(7)),
+            client.space(&"ledger".parse().unwrap()),
+            Some(SpaceId::new(7)),
             "by its name"
         );
         let kept = dir.path().join("anchors").join("40");
@@ -293,13 +291,13 @@ mod tests {
         let (committee, domain) = (first.vouchers().committee(), first.vouchers().domain());
         let vouchers = Vouchers::new(Epoch::new(3), committee.clone(), domain);
         let on = Standing::new(vouchers, first.peers().clone());
-        let at = (NamespaceId::new(7), ShardId::new(40));
+        let at = (SpaceId::new(7), ShardId::new(40));
         let client = client.anchored(&"ledger".parse().unwrap(), at, on.clone());
         anchors.follow(&client).await.unwrap();
         assert_eq!(standing(&anchors), Some(on.clone()), "where it got to");
 
         // Another charter of the shard's id starts where it says itself.
-        let other = charter(2, "namespace 7 ledger");
+        let other = charter(2, "space 7 ledger");
         let elsewhere = written(dir.path(), "other", &other);
         let others = Anchors::read(dir.path(), &[elsewhere], &[]).unwrap();
         let theirs = Charter::parse(&other).unwrap().standing();
@@ -319,7 +317,7 @@ mod tests {
         let refused = Anchors::read(dir.path(), std::slice::from_ref(&file), &[]);
         assert!(
             matches!(refused, Err(Error::Aimless(at)) if at == file),
-            "neither a namespace nor the registry"
+            "neither a space nor the registry"
         );
         let none = Anchors::read(dir.path(), &[], &[]).unwrap();
         assert!(none.is_empty(), "none");

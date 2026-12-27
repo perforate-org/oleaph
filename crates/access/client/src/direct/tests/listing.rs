@@ -10,7 +10,7 @@ use oleaph_gql::{
     Phase, Sharing, Sought, Stretch, Value,
 };
 use oleaph_graph::Vgp;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{End, KeyValue, Span};
 
 use super::rows::Halves;
@@ -66,13 +66,13 @@ fn stretches_are_read_a_part_after_another_wherever_they_lie() {
         entries: entries.to_vec(),
     });
     let read = || {
-        let graph = Moment::now(&halves, NamespaceId::DEFAULT);
+        let graph = Moment::now(&halves, SpaceId::DEFAULT);
         graph.listing(&stretches).now_or_never().unwrap()
     };
     assert_eq!(read(), whole);
     halves.forget();
     assert_eq!(read(), whole, "once told of the other shard");
-    let graph = Moment::now(&halves, NamespaceId::DEFAULT);
+    let graph = Moment::now(&halves, SpaceId::DEFAULT);
     let none = graph.listing(&[]).now_or_never().unwrap();
     let alone = Listing {
         mark,
@@ -84,7 +84,7 @@ fn stretches_are_read_a_part_after_another_wherever_they_lie() {
 #[test]
 fn the_first_entries_of_a_span_are_read_wherever_they_lie() {
     let (halves, _, [one, two], [first, second]) = cut();
-    let snapshot = Snapshot::now(&halves, NamespaceId::DEFAULT);
+    let snapshot = Snapshot::now(&halves, SpaceId::DEFAULT);
     let span = Span::new(one.start, End::Before(two.end)).unwrap();
     let all = [first, second].concat();
     for most in [0, 1, 3, 5, 9] {
@@ -131,13 +131,13 @@ fn a_page_beside_a_partition_is_read_from_either_end_and_no_further() {
         halves
     };
     let halves = begin();
-    let graph = Moment::now(&halves, NamespaceId::DEFAULT);
+    let graph = Moment::now(&halves, SpaceId::DEFAULT);
     let read = graph.paged(&wanted).now_or_never().unwrap();
     assert_eq!(read, Ok(expected.to_vec()));
     // A change stands on what was read, and on nothing beyond.
     for (n, is_read) in [(0, false), (2, false), (3, true), (9, true)] {
         let again = begin();
-        let basis = Basis::now(&again, NamespaceId::DEFAULT);
+        let basis = Basis::now(&again, SpaceId::DEFAULT);
         let last = basis.paged(&wanted[1..2]).now_or_never().unwrap();
         assert!(last.is_ok(), "{last:?}");
         let (key, value) = entry(&stretch, n, 1);
@@ -162,7 +162,7 @@ fn an_answer_that_is_no_part_of_an_index_fails_the_read() {
         vec![Sight::Value(Some(vec![7])), swept()],
     ] {
         let shards = Scripted::new([Reply::AsOf(sights.clone())]);
-        let graph = Moment::now(&shards, NamespaceId::DEFAULT);
+        let graph = Moment::now(&shards, SpaceId::DEFAULT);
         let read = graph.listing(std::slice::from_ref(&one)).now_or_never();
         assert!(matches!(read.unwrap(), Err(Error::Failed(_))), "{sights:?}");
     }
@@ -176,7 +176,7 @@ fn assert_changed(
     why: &str,
 ) {
     let (halves, mark, stretches, _) = cut();
-    let basis = Basis::now(&halves, NamespaceId::DEFAULT);
+    let basis = Basis::now(&halves, SpaceId::DEFAULT);
     let read = basis.listing(&stretches).now_or_never().unwrap();
     assert!(read.is_ok(), "{read:?}");
     meanwhile(&halves, &stretches);
@@ -216,7 +216,7 @@ fn a_query_that_adds_vertices_asks_what_room_there_is_for_them() {
     let parsed = Parsed::gql("INSERT (:Person), (:Person)").unwrap();
     let edit = Edit::new(&parsed, &catalog, &BTreeMap::new()).unwrap();
     let shards = Scripted::default();
-    let graph = Basis::now(&shards, NamespaceId::DEFAULT);
+    let graph = Basis::now(&shards, SpaceId::DEFAULT);
     let edited = edit.run(Draft::of(&graph, &catalog)).now_or_never();
     let draft = edited.unwrap().unwrap().into_draft();
     let changes = draft.conclude().now_or_never().unwrap().unwrap();

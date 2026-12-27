@@ -1,4 +1,4 @@
-//! GQL and SQL, as a procedure asks it of the namespace's graph.
+//! GQL and SQL, as a procedure asks it of the space's graph.
 //!
 //! The engine is linked into the component that asks, so that every replica
 //! runs the same one, and what it does counts against the call's fuel.
@@ -301,7 +301,7 @@ fn names() -> Result<Rc<Catalog>, Refusal> {
     Ok(read)
 }
 
-/// The namespace's graph, as the host reads it beside the call.
+/// The space's graph, as the host reads it beside the call.
 struct Beside;
 
 /// What `ask` finds for each of `items`, in halves of them where the host has

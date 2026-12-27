@@ -268,7 +268,7 @@ impl<M> KvStateOn<M> {
         self.procedures.grants()
     }
 
-    /// The apps installed here that spent more than their namespace lets
+    /// The apps installed here that spent more than their space lets
     /// them, each with what curbs it.
     pub fn curbs(&self) -> impl Iterator<Item = (&AppName, Curb)> {
         self.procedures.curbs()

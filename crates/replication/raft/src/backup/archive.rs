@@ -12,9 +12,9 @@
 //!                                        as far as `node` knows
 //! <archive>/check/<shard>/<base>         whether `base` is what the one before
 //!                                        it and the entries between give
-//! <archive>/held/<namespace>-<digest>    a chunk that shards of a namespace
+//! <archive>/held/<space>-<digest>    a chunk that shards of a space
 //!                                        name, which lies beside them
-//! <archive>/gone/<namespace>-<digest>    since when none does
+//! <archive>/gone/<space>-<digest>    since when none does
 //! ```
 //!
 //! Numbers in names are 16 hexadecimal digits, so that names sort as they

@@ -3,14 +3,14 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 use crate::s3::Access;
 
 /// The access keys an entry point takes: for each key's id, the name of
-/// the namespace it opens and the secret it signs with.
+/// the space it opens and the secret it signs with.
 ///
-/// Its text has a key on each line, `<id> <namespace> <secret>`, apart
+/// Its text has a key on each line, `<id> <space> <secret>`, apart
 /// from blank lines and lines that start with `#`:
 ///
 /// ```
@@ -18,7 +18,7 @@ use crate::s3::Access;
 ///
 /// let keyring: Keyring = "# the notes app\nNOTESAPP notes 0123456789abcdef\n".parse()?;
 /// let key = keyring.get("NOTESAPP").ok_or("no key")?;
-/// assert_eq!(key.namespace(), "notes");
+/// assert_eq!(key.space(), "notes");
 /// assert!(keyring.get("0123456789abcdef").is_none());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -28,7 +28,7 @@ pub struct Keyring(BTreeMap<String, Keyed>);
 /// What one access key opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keyed {
-    namespace: String,
+    space: String,
     secret: String,
 }
 
@@ -36,8 +36,8 @@ pub struct Keyed {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unreadable {
-    /// A line is not `<id> <namespace> <secret>`.
-    #[error("line {0} is not `<id> <namespace> <secret>`")]
+    /// A line is not `<id> <space> <secret>`.
+    #[error("line {0} is not `<id> <space> <secret>`")]
     Line(usize),
     /// A key's secret is shorter than [`LEAST_SECRET`] bytes.
     #[error("line {0}: the secret is shorter than {LEAST_SECRET} bytes")]
@@ -61,7 +61,7 @@ impl FromStr for Keyring {
                 continue;
             }
             let mut words = line.split_whitespace();
-            let (Some(id), Some(namespace), Some(secret), None) =
+            let (Some(id), Some(space), Some(secret), None) =
                 (words.next(), words.next(), words.next(), words.next())
             else {
                 return Err(Unreadable::Line(at));
@@ -70,7 +70,7 @@ impl FromStr for Keyring {
                 return Err(Unreadable::ShortSecret(at));
             }
             let keyed = Keyed {
-                namespace: namespace.to_owned(),
+                space: space.to_owned(),
                 secret: secret.to_owned(),
             };
             if keys.insert(id.to_owned(), keyed).is_some() {
@@ -90,15 +90,15 @@ impl Keyring {
 }
 
 impl Keyed {
-    /// The name of the namespace the key opens.
+    /// The name of the space the key opens.
     #[must_use]
-    pub fn namespace(&self) -> &str {
-        &self.namespace
+    pub fn space(&self) -> &str {
+        &self.space
     }
 
-    /// The access the key gives to `namespace`, the one it names.
+    /// The access the key gives to `space`, the one it names.
     #[must_use]
-    pub fn opens(&self, namespace: NamespaceId) -> Access {
-        Access::new(namespace, self.secret.clone())
+    pub fn opens(&self, space: SpaceId) -> Access {
+        Access::new(space, self.secret.clone())
     }
 }

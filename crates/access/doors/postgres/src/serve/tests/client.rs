@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use oleaph_query::{Known, Queries};
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults};
 use openraft_rt_sim::SimRuntime;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -21,7 +21,7 @@ use crate::guests::Guests;
 use crate::line::Duplex;
 use crate::privacy::Privacy;
 
-/// A simulated cluster, whose one namespace is the database `default`.
+/// A simulated cluster, whose one space is the database `default`.
 pub(super) struct Server {
     cluster: Cluster,
     known: Arc<Known>,
@@ -33,7 +33,7 @@ impl Server {
     pub(super) async fn gql(&self, text: &str) {
         let queries = Queries::knowing(&self.cluster, Arc::clone(&self.known));
         let none = BTreeMap::new();
-        let done = queries.gql(NamespaceId::DEFAULT, text, &none);
+        let done = queries.gql(SpaceId::DEFAULT, text, &none);
         let _none = Box::pin(done).await.unwrap();
     }
 }
@@ -49,8 +49,8 @@ impl Databases for Server {
         &self.known
     }
 
-    async fn namespace(&self, name: &str) -> Option<NamespaceId> {
-        (name == "default").then_some(NamespaceId::DEFAULT)
+    async fn space(&self, name: &str) -> Option<SpaceId> {
+        (name == "default").then_some(SpaceId::DEFAULT)
     }
 }
 

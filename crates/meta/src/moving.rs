@@ -1,6 +1,6 @@
-//! Moves: a span of a crash fault tolerant namespace's keys that the
+//! Moves: a span of a crash fault tolerant space's keys that the
 //! region's [operator](crate::Operator) moves to another medium, or into
-//! a Byzantine fault tolerant namespace, as its meta shard records them.
+//! a Byzantine fault tolerant space, as its meta shard records them.
 //!
 //! The operator signs each move, never a node on its own. The meta
 //! shard takes it only with the signature of the operator it records,
@@ -8,7 +8,7 @@
 //! is not played twice, then records it under `move/<serial u64 BE>`.
 //! The replicas that hold the span carry it out from there, and record
 //! how far they got. A move may also be a flush, which copies the span
-//! into another crash fault tolerant namespace now and then, as the
+//! into another crash fault tolerant space now and then, as the
 //! [`flow`](Flow) says, rather than once.
 
 mod flow;
@@ -29,7 +29,7 @@ pub use self::flow::{After, Cadence, Deletes, Flow, Flushed, Flushing, Mark, Not
 pub use self::run::{advance, moves, note, operate, order};
 use crate::Unread;
 use crate::moving::operator::{Handover, OPERATOR};
-use crate::namespace::{Assurance, Namespace, NamespaceName};
+use crate::space::{Assurance, Space, SpaceName};
 
 /// The key of the serial the next move must have at least, `u64`.
 pub(crate) const NEXT_MOVE: &[u8] = b"next-move";
@@ -41,7 +41,7 @@ const MOVES_END: &[u8] = b"move0";
 /// What a signature on a move is over, before the move.
 const MOVE: &[u8] = b"oleaph-region move";
 
-/// Where a namespace's replicas keep a span of its keys.
+/// Where a space's replicas keep a span of its keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Medium {
@@ -104,20 +104,20 @@ impl fmt::Display for Medium {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Destination {
-    /// The same keys of the same namespace, kept in another medium.
+    /// The same keys of the same space, kept in another medium.
     Medium(Medium),
-    /// The same keys of the Byzantine fault tolerant namespace so called,
+    /// The same keys of the Byzantine fault tolerant space so called,
     /// whose committee takes the operator's word for them.
-    Namespace(NamespaceName),
-    /// The same keys of another crash fault tolerant namespace, written
+    Space(SpaceName),
+    /// The same keys of another crash fault tolerant space, written
     /// there now and then as the flow says: a flush.
     Flush(Flow),
 }
 
 /// The tag of [`Destination::Medium`].
 const TO_MEDIUM: u8 = 0;
-/// The tag of [`Destination::Namespace`].
-const TO_NAMESPACE: u8 = 1;
+/// The tag of [`Destination::Space`].
+const TO_SPACE: u8 = 1;
 /// The tag of [`Destination::Flush`].
 const TO_FLUSH: u8 = 2;
 
@@ -125,8 +125,8 @@ impl Destination {
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         match self {
             Self::Medium(medium) => out.write_all(&[TO_MEDIUM, medium.tag()]),
-            Self::Namespace(name) => {
-                out.write_all(&[TO_NAMESPACE])?;
+            Self::Space(name) => {
+                out.write_all(&[TO_SPACE])?;
                 put_bytes(out, name.as_str().as_bytes())
             }
             Self::Flush(flow) => {
@@ -139,7 +139,7 @@ impl Destination {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             TO_MEDIUM => Medium::from_tag(reader.read()?).map(Self::Medium),
-            TO_NAMESPACE => NamespaceName::from_bytes(reader.bytes()?).map(Self::Namespace),
+            TO_SPACE => SpaceName::from_bytes(reader.bytes()?).map(Self::Space),
             TO_FLUSH => Flow::decode(reader).map(Self::Flush),
             other => Err(DecodeError::Tag(other)),
         }
@@ -150,62 +150,57 @@ impl fmt::Display for Destination {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Medium(medium) => write!(f, "{medium}"),
-            Self::Namespace(name) => write!(f, "namespace {name}"),
+            Self::Space(name) => write!(f, "space {name}"),
             Self::Flush(flow) => write!(f, "flush {flow}"),
         }
     }
 }
 
-/// The operator's word to move a span of a namespace's keys: the `serial`th
+/// The operator's word to move a span of a space's keys: the `serial`th
 /// it gives.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Move {
     serial: u64,
-    namespace: NamespaceName,
+    space: SpaceName,
     span: Span,
     to: Destination,
 }
 
 impl Move {
-    /// The `serial`th move: the keys of `span` in the namespace so called,
+    /// The `serial`th move: the keys of `span` in the space so called,
     /// to `to`.
-    pub(crate) const fn new(
-        serial: u64,
-        namespace: NamespaceName,
-        span: Span,
-        to: Destination,
-    ) -> Self {
+    pub(crate) const fn new(serial: u64, space: SpaceName, span: Span, to: Destination) -> Self {
         Self {
             serial,
-            namespace,
+            space,
             span,
             to,
         }
     }
 
     /// Whether the keys may move as it says: out of a crash fault
-    /// tolerant namespace, into a Byzantine fault tolerant one if into
+    /// tolerant space, into a Byzantine fault tolerant one if into
     /// any, and flushed into another crash fault tolerant one if flushed.
-    /// `namespace` looks a namespace up by its name.
+    /// `space` looks a space up by its name.
     fn fits<E>(
         &self,
-        mut namespace: impl FnMut(&NamespaceName) -> Result<Option<Namespace>, E>,
+        mut space: impl FnMut(&SpaceName) -> Result<Option<Space>, E>,
     ) -> Result<Result<(), Ordered>, E> {
-        let Some(source) = namespace(&self.namespace)? else {
-            return Ok(Err(Ordered::Unknown(self.namespace.clone())));
+        let Some(source) = space(&self.space)? else {
+            return Ok(Err(Ordered::Unknown(self.space.clone())));
         };
         if source.assurance() != Assurance::Cft {
             return Ok(Err(Ordered::Unmovable(source)));
         }
         let (name, assurance) = match &self.to {
             Destination::Medium(_) => return Ok(Ok(())),
-            Destination::Namespace(name) => (name, Assurance::Bft),
-            Destination::Flush(flow) if *flow.into() == self.namespace => {
+            Destination::Space(name) => (name, Assurance::Bft),
+            Destination::Flush(flow) if *flow.into() == self.space => {
                 return Ok(Err(Ordered::Looped));
             }
             Destination::Flush(flow) => (flow.into(), Assurance::Cft),
         };
-        let Some(target) = namespace(name)? else {
+        let Some(target) = space(name)? else {
             return Ok(Err(Ordered::Unknown(name.clone())));
         };
         Ok(if target.assurance() == assurance {
@@ -218,28 +213,26 @@ impl Move {
     }
 
     /// Its span and the medium it goes to, when it moves keys of the
-    /// namespace so called to a medium.
-    fn keeps(&self, namespace: &NamespaceName) -> Option<(&Span, Medium)> {
+    /// space so called to a medium.
+    fn keeps(&self, space: &SpaceName) -> Option<(&Span, Medium)> {
         match &self.to {
-            Destination::Medium(medium) if self.namespace == *namespace => {
-                Some((&self.span, *medium))
-            }
-            Destination::Medium(_) | Destination::Namespace(_) | Destination::Flush(_) => None,
+            Destination::Medium(medium) if self.space == *space => Some((&self.span, *medium)),
+            Destination::Medium(_) | Destination::Space(_) | Destination::Flush(_) => None,
         }
     }
 
     /// The flush it is, unless it moves its keys otherwise: its serial,
-    /// the namespace it reads, its span and its flow, with `flushed`, how
+    /// the space it reads, its span and its flow, with `flushed`, how
     /// far it got.
     fn flushing(&self, flushed: Flushed) -> Option<Flushing> {
         match &self.to {
             Destination::Flush(flow) => Some(Flushing::new(
                 self.serial,
-                (self.namespace.clone(), self.span.clone()),
+                (self.space.clone(), self.span.clone()),
                 flow.clone(),
                 flushed,
             )),
-            Destination::Medium(_) | Destination::Namespace(_) => None,
+            Destination::Medium(_) | Destination::Space(_) => None,
         }
     }
 
@@ -251,25 +244,20 @@ impl Move {
         bytes
     }
 
-    /// Writes the serial, `u64`, the namespace's name with its length, the
-    /// span, and the destination: a medium's tag, or a namespace's name.
+    /// Writes the serial, `u64`, the space's name with its length, the
+    /// span, and the destination: a medium's tag, or a space's name.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.serial.to_le_bytes())?;
-        put_bytes(out, self.namespace.as_str().as_bytes())?;
+        put_bytes(out, self.space.as_str().as_bytes())?;
         self.span.encode(out)?;
         self.to.encode(out)
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let serial = reader.read()?;
-        let namespace = NamespaceName::from_bytes(reader.bytes()?)?;
+        let space = SpaceName::from_bytes(reader.bytes()?)?;
         let span = Span::decode(reader)?;
-        Ok(Self::new(
-            serial,
-            namespace,
-            span,
-            Destination::decode(reader)?,
-        ))
+        Ok(Self::new(serial, space, span, Destination::decode(reader)?))
     }
 }
 
@@ -277,11 +265,11 @@ impl fmt::Display for Move {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
             serial,
-            namespace,
+            space,
             span,
             to,
         } = self;
-        write!(f, "move {serial}: {namespace} ")?;
+        write!(f, "move {serial}: {space} ")?;
         show_key(f, span.start())?;
         f.write_str("..")?;
         if let oleaph_storage::End::Before(end) = span.end() {
@@ -348,24 +336,24 @@ impl Order {
 
     /// Its record, if the meta shard may take it: the operator the
     /// handover `operator` names signed it, its serial is `next` at least,
-    /// it moves the keys of a crash fault tolerant namespace, and those go
-    /// into a Byzantine fault tolerant one if into any. `namespace` looks a
-    /// namespace up by its name.
+    /// it moves the keys of a crash fault tolerant space, and those go
+    /// into a Byzantine fault tolerant one if into any. `space` looks a
+    /// space up by its name.
     ///
     /// # Errors
     ///
-    /// What `namespace` fails with.
+    /// What `space` fails with.
     pub(crate) fn admit<E>(
         &self,
         operator: Option<&Handover>,
         next: u64,
-        namespace: impl FnMut(&NamespaceName) -> Result<Option<Namespace>, E>,
+        space: impl FnMut(&SpaceName) -> Result<Option<Space>, E>,
     ) -> Result<Result<Moving, Ordered>, E> {
         let by = match self.signer(operator, next) {
             Ok(by) => by,
             Err(unordered) => return Ok(Err(Ordered::Unordered(unordered))),
         };
-        if let Err(refused) = self.given.fits(namespace)? {
+        if let Err(refused) = self.given.fits(space)? {
             return Ok(Err(refused));
         }
         Ok(Ok(Moving::new(self.clone(), by, Stage::Ordered)))
@@ -407,20 +395,20 @@ pub enum Ordered {
     Recorded(u64),
     /// Not the region's operator's, or played again. Nothing changed.
     Unordered(Unordered),
-    /// There is no namespace of this name, where the keys are or where
+    /// There is no space of this name, where the keys are or where
     /// they go. Nothing changed.
-    Unknown(NamespaceName),
-    /// The namespace is not crash fault tolerant, whose operator alone
+    Unknown(SpaceName),
+    /// The space is not crash fault tolerant, whose operator alone
     /// says where its keys go. Nothing changed.
-    Unmovable(Namespace),
-    /// The namespace the keys go to is not Byzantine fault tolerant.
+    Unmovable(Space),
+    /// The space the keys go to is not Byzantine fault tolerant.
     /// Nothing changed.
-    Unfit(Namespace),
-    /// The namespace a flush writes into is not crash fault tolerant: keys
+    Unfit(Space),
+    /// The space a flush writes into is not crash fault tolerant: keys
     /// go into a Byzantine fault tolerant one by moving into it, once.
     /// Nothing changed.
-    Untrusting(Namespace),
-    /// A flush writes into the namespace it reads. Nothing changed.
+    Untrusting(Space),
+    /// A flush writes into the space it reads. Nothing changed.
     Looped,
 }
 
@@ -445,8 +433,8 @@ const LOOPED: u8 = 9;
 
 impl Ordered {
     /// Writes `1 serial u64` recorded, `2` forged, `3 next u64` stale,
-    /// `4` unoperated, `5 bytes(name)` unknown, `6 bytes(namespace)`
-    /// unmovable, `7 bytes(namespace)` unfit, `8 bytes(namespace)`
+    /// `4` unoperated, `5 bytes(name)` unknown, `6 bytes(space)`
+    /// unmovable, `7 bytes(space)` unfit, `8 bytes(space)`
     /// untrusting, or `9` looped.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
@@ -464,9 +452,9 @@ impl Ordered {
                 out.push(UNKNOWN);
                 put_bytes(out, name.as_str().as_bytes())?;
             }
-            Self::Unmovable(namespace) => put_namespace(out, UNMOVABLE, *namespace)?,
-            Self::Unfit(namespace) => put_namespace(out, UNFIT, *namespace)?,
-            Self::Untrusting(namespace) => put_namespace(out, UNTRUSTING, *namespace)?,
+            Self::Unmovable(space) => put_space(out, UNMOVABLE, *space)?,
+            Self::Unfit(space) => put_space(out, UNFIT, *space)?,
+            Self::Untrusting(space) => put_space(out, UNTRUSTING, *space)?,
             Self::Looped => out.push(LOOPED),
         }
         Ok(())
@@ -479,21 +467,21 @@ impl Ordered {
             FORGED => Ok(Self::Unordered(Unordered::Forged)),
             STALE => Ok(Self::Unordered(Unordered::Stale(reader.read()?))),
             UNOPERATED => Ok(Self::Unordered(Unordered::Unoperated)),
-            UNKNOWN => NamespaceName::from_bytes(reader.bytes()?).map(Self::Unknown),
-            UNMOVABLE => Namespace::decode(reader.bytes()?).map(Self::Unmovable),
-            UNFIT => Namespace::decode(reader.bytes()?).map(Self::Unfit),
-            UNTRUSTING => Namespace::decode(reader.bytes()?).map(Self::Untrusting),
+            UNKNOWN => SpaceName::from_bytes(reader.bytes()?).map(Self::Unknown),
+            UNMOVABLE => Space::decode(reader.bytes()?).map(Self::Unmovable),
+            UNFIT => Space::decode(reader.bytes()?).map(Self::Unfit),
+            UNTRUSTING => Space::decode(reader.bytes()?).map(Self::Untrusting),
             LOOPED => Ok(Self::Looped),
             other => Err(DecodeError::Tag(other)),
         }
     }
 }
 
-/// Writes `tag`, then `bytes(namespace)`.
-fn put_namespace(out: &mut Vec<u8>, tag: u8, namespace: Namespace) -> io::Result<()> {
+/// Writes `tag`, then `bytes(space)`.
+fn put_space(out: &mut Vec<u8>, tag: u8, space: Space) -> io::Result<()> {
     out.push(tag);
     let mut encoded = Vec::new();
-    namespace.encode(&mut encoded)?;
+    space.encode(&mut encoded)?;
     put_bytes(out, &encoded)
 }
 
@@ -699,13 +687,13 @@ impl Moving {
         key_of(self.serial())
     }
 
-    /// The span of the namespace so called it keeps in another medium,
+    /// The span of the space so called it keeps in another medium,
     /// and the medium, unless it was stopped.
-    fn keeps(&self, namespace: &NamespaceName) -> Option<(&Span, Medium)> {
+    fn keeps(&self, space: &SpaceName) -> Option<(&Span, Medium)> {
         if self.stage == Stage::Stopped {
             return None;
         }
-        self.order.given.keeps(namespace)
+        self.order.given.keeps(space)
     }
 
     /// The flush it is, with `flushed`, how far it got, unless it moves
@@ -803,18 +791,14 @@ impl Moves {
         Handover::after(self.operator.as_ref(), to, by)
     }
 
-    /// The spans of the namespace so called whose keys its replicas keep
+    /// The spans of the space so called whose keys its replicas keep
     /// in pages: those the moves to a medium that were not stopped move
     /// there, each in turn after the ones before. Every other key is kept
     /// in memory.
     #[must_use]
-    pub fn paged(&self, namespace: &NamespaceName) -> Spans {
+    pub fn paged(&self, space: &SpaceName) -> Spans {
         let mut paged = Spans::default();
-        for (span, medium) in self
-            .given
-            .values()
-            .filter_map(|moving| moving.keeps(namespace))
-        {
+        for (span, medium) in self.given.values().filter_map(|moving| moving.keeps(space)) {
             match medium {
                 Medium::Pages => paged.insert(span),
                 Medium::Memory => paged = paged.without(&Spans::from(span)),
@@ -835,17 +819,11 @@ impl Moves {
             .collect()
     }
 
-    /// The next move, of the keys of `span` in the namespace so called to
+    /// The next move, of the keys of `span` in the space so called to
     /// `to`, signed with `by`, the operator's key.
     #[must_use]
-    pub fn order(
-        &self,
-        namespace: NamespaceName,
-        span: Span,
-        to: Destination,
-        by: &SigningKey,
-    ) -> Order {
-        Order::sign(Move::new(self.next, namespace, span, to), by)
+    pub fn order(&self, space: SpaceName, span: Span, to: Destination, by: &SigningKey) -> Order {
+        Order::sign(Move::new(self.next, space, span, to), by)
     }
 
     /// Writes `option(handover)`, `next u64`, the count of moves, `u32`,
@@ -963,12 +941,12 @@ pub(crate) mod tests {
         Advance, Advanced, Destination, Flow, Flushed, Medium, Move, Moves, Moving, Order, Ordered,
         Stage, Unordered,
     };
-    use crate::NamespaceName;
+    use crate::SpaceName;
     use crate::moving::operator::Handover;
     use crate::moving::operator::tests::{operator, signer};
-    use crate::namespace::{Assurance, Namespace};
+    use crate::space::{Assurance, Space};
 
-    fn logs() -> NamespaceName {
+    fn logs() -> SpaceName {
         "logs".parse().unwrap()
     }
 
@@ -985,24 +963,15 @@ pub(crate) mod tests {
     /// Admits `order` as the meta shard does where `logs` is crash fault
     /// tolerant and `ledger` Byzantine fault tolerant.
     fn admitted(order: &Order, operator: Option<&Handover>, next: u64) -> Result<Moving, Ordered> {
-        let namespaces = |name: &NamespaceName| -> Result<Option<Namespace>, Infallible> {
+        let spaces = |name: &SpaceName| -> Result<Option<Space>, Infallible> {
             Ok(match name.as_str() {
-                "logs" => Some(Namespace::new(
-                    oleaph_shard::NamespaceId::new(1),
-                    Assurance::Cft,
-                )),
-                "ledger" => Some(Namespace::new(
-                    oleaph_shard::NamespaceId::new(2),
-                    Assurance::Bft,
-                )),
-                "archive" => Some(Namespace::new(
-                    oleaph_shard::NamespaceId::new(3),
-                    Assurance::Cft,
-                )),
+                "logs" => Some(Space::new(oleaph_shard::SpaceId::new(1), Assurance::Cft)),
+                "ledger" => Some(Space::new(oleaph_shard::SpaceId::new(2), Assurance::Bft)),
+                "archive" => Some(Space::new(oleaph_shard::SpaceId::new(3), Assurance::Cft)),
                 _ => None,
             })
         };
-        let Ok(admitted) = order.admit(operator, next, namespaces);
+        let Ok(admitted) = order.admit(operator, next, spaces);
         admitted
     }
 
@@ -1040,15 +1009,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn keys_move_out_of_a_cft_namespace_and_into_a_bft_one() {
+    fn keys_move_out_of_a_cft_space_and_into_a_bft_one() {
         let claim = Handover::sign(operator(1, 0), &signer(1));
         let span = || Span::FULL;
-        let into = |name: &str| Destination::Namespace(name.parse().unwrap());
-        let order = |namespace: &str, to| {
-            Order::sign(
-                Move::new(0, namespace.parse().unwrap(), span(), to),
-                &signer(1),
-            )
+        let into = |name: &str| Destination::Space(name.parse().unwrap());
+        let order = |space: &str, to| {
+            Order::sign(Move::new(0, space.parse().unwrap(), span(), to), &signer(1))
         };
         assert!(
             admitted(&order("logs", into("ledger")), Some(&claim), 0).is_ok(),
@@ -1063,7 +1029,7 @@ pub(crate) mod tests {
                 ),
                 Err(Ordered::Unmovable(_))
             ),
-            "not out of a bft namespace"
+            "not out of a bft space"
         );
         assert!(
             matches!(
@@ -1173,24 +1139,21 @@ pub(crate) mod tests {
             0,
             logs(),
             Span::new(vec![0, 255], End::Unbounded).unwrap(),
-            Destination::Namespace("ledger".parse().unwrap()),
+            Destination::Space("ledger".parse().unwrap()),
         );
-        assert_eq!(
-            open.to_string(),
-            "move 0: logs 0x00ff.. to namespace ledger"
-        );
+        assert_eq!(open.to_string(), "move 0: logs 0x00ff.. to space ledger");
     }
 
     /// The moves to a medium that were not stopped say, in order, which
-    /// spans of a namespace are kept in pages; other namespaces' moves and
-    /// moves into a namespace say nothing of it.
+    /// spans of a space are kept in pages; other spaces' moves and
+    /// moves into a space say nothing of it.
     #[test]
     fn moves_to_a_medium_say_which_spans_are_paged() {
         let span = |start: &str, end: &str| {
             Span::new(start, End::Before(end.as_bytes().to_vec())).unwrap()
         };
-        let moving = |serial, namespace: &str, keys: Span, to, stage| {
-            let given = Move::new(serial, namespace.parse().unwrap(), keys, to);
+        let moving = |serial, space: &str, keys: Span, to, stage| {
+            let given = Move::new(serial, space.parse().unwrap(), keys, to);
             Moving::new(Order::sign(given, &signer(1)), principal(1), stage)
         };
         let pages = Destination::Medium(Medium::Pages);
@@ -1204,7 +1167,7 @@ pub(crate) mod tests {
                 4,
                 "logs",
                 span("a", "z"),
-                Destination::Namespace("ledger".parse().unwrap()),
+                Destination::Space("ledger".parse().unwrap()),
                 Stage::Ordered,
             ),
         ];
@@ -1226,10 +1189,10 @@ pub(crate) mod tests {
         assert!(moves.paged(&"none".parse().unwrap()).is_empty(), "none");
     }
 
-    /// A flush reads a crash fault tolerant namespace and writes into
+    /// A flush reads a crash fault tolerant space and writes into
     /// another, which it names.
     #[test]
-    fn a_flush_writes_into_another_cft_namespace() {
+    fn a_flush_writes_into_another_cft_space() {
         let claim = Handover::sign(operator(1, 0), &signer(1));
         let flush = |into: &str| {
             let flow = Flow::new(into.parse().unwrap());
@@ -1394,7 +1357,7 @@ pub(crate) mod tests {
         prop_oneof![
             Just(Destination::Medium(Medium::Memory)),
             Just(Destination::Medium(Medium::Pages)),
-            "[a-z][a-z0-9]{0,8}".prop_map(|name| Destination::Namespace(name.parse().unwrap())),
+            "[a-z][a-z0-9]{0,8}".prop_map(|name| Destination::Space(name.parse().unwrap())),
             "[a-z][a-z0-9]{0,8}"
                 .prop_map(|name| Destination::Flush(Flow::new(name.parse().unwrap()))),
         ]

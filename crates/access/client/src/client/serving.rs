@@ -1,14 +1,14 @@
 //! What the client does for those that carry keys through it, and that find
-//! and open namespaces through it.
+//! and open spaces through it.
 
 use std::collections::BTreeSet;
 
 use oleaph_bft::{Grounds, Listed};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
-use oleaph_shard::{NamespaceId, ShardId, ShardMap};
+use oleaph_shard::{ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Deadline, Version, Window};
 
 use super::agree::Asks;
@@ -40,8 +40,8 @@ impl<R: Reach, T: Time> Carries for Client<R, T> {
         self.signer.as_ref()
     }
 
-    fn map(&self, namespace: NamespaceId) -> Option<ShardMap> {
-        self.known.lock().maps.get(&namespace).cloned()
+    fn map(&self, space: SpaceId) -> Option<ShardMap> {
+        self.known.lock().maps.get(&space).cloned()
     }
 
     fn committee_of(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
@@ -124,7 +124,7 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
         Some(reply)
     }
 
-    fn house(&self, name: &NamespaceName, home: Home) -> Result<NamespaceId, Unresolved> {
+    fn house(&self, name: &SpaceName, home: Home) -> Result<SpaceId, Unresolved> {
         let mut known = self.known.lock();
         if !known.anchors.contains_key(&home.shard()) {
             return Err(Unresolved::Unanchored);

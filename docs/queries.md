@@ -1,6 +1,6 @@
 # GQL and SQL
 
-A namespace holds one graph of nodes and edges, with labels and properties. GQL and SQL ask the
+A space holds one graph of nodes and edges, with labels and properties. GQL and SQL ask the
 same graph: what one writes, the other reads. In SQL each label is a table.
 
 ## Where to ask from
@@ -10,7 +10,7 @@ same graph: what one writes, the other reads. In SQL each label is a table.
 | The [TypeScript](../crates/access/napi/README.md) and [Python](../crates/access/python/README.md) clients | yes | yes |
 | [PostgreSQL clients](postgresql.md) (SQL) | yes | yes, for `--postgres-writer` |
 | An [app](apps.md) | yes | yes, if it is granted `write-graph` |
-| The console's `gql <namespace> <statement>` | yes | yes |
+| The console's `gql <space> <statement>` | yes | yes |
 | HTTP | yes | no |
 
 Every query answers as of one moment, whichever shards hold what it reads. A change commits on all
@@ -18,9 +18,9 @@ of its shards or on none.
 
 ## Over HTTP
 
-A node answers queries for the namespaces that `--http-gql` names, once for each. Anyone may ask,
+A node answers queries for the spaces that `--http-gql` names, once for each. Anyone may ask,
 and sees the whole graph until someone runs a [`GRANT`](#permissions), so a node answers `403` for
-the other namespaces.
+the other spaces.
 
 ```sh
 curl -X POST 'http://127.0.0.1:8080/default/_gql' \
@@ -103,13 +103,13 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
 - Permissions go to `PUBLIC` or to a principal: whoever signed the HTTP request, or the pass of a
   PostgreSQL connection. They add up. `REVOKE` takes back exactly what was granted, and fails if
   there is no such grant.
-- **From the first `GRANT` on, a namespace shows only what is granted.** Revoking everything does
+- **From the first `GRANT` on, a space shows only what is granted.** Revoking everything does
   not open it again: then nobody sees anything.
 - A query that starts after a `REVOKE` returned answers under the new permissions
   ([`specs/grants`](../specs/grants/README.md)).
 - An app chooses whose permissions a query has. `query.for_caller().gql(…)` in Rust and
   `db.forCaller.gql(…)` in JavaScript read what the caller may see. Plain `gql` reads all that the
-  namespace granted the app.
+  space granted the app.
 
 Permissions do not limit those who may write: the TypeScript and Python clients, and
 `--postgres-writer`. How long an answer takes may also hint that something is hidden.

@@ -1,36 +1,36 @@
-//! Namespaces: each a key space of its own, made on the meta shard's
+//! Spaces: each a key space of its own, made on the meta shard's
 //! voters with a first shard of its own, and kept apart from the default
-//! namespace through crashes; and namespaces a charter names, which take
+//! space through crashes; and spaces a charter names, which take
 //! the ids the charter fixes only where the meta shard never handed them
-//! out; transactions across namespaces; and how durably each namespace's
+//! out; transactions across spaces; and how durably each space's
 //! replicas keep its writes.
 
 use oleaph_client::{Coordinator, Transacted};
-use oleaph_meta::{Assurance, Created, Durability, Keeping, Namespace, NamespaceName, Period};
+use oleaph_meta::{Assurance, Created, Durability, Keeping, Period, Space, SpaceName};
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::WriteBatch;
 use openraft_rt_sim::SimRuntime;
 
 #[test]
-fn a_namespace_holds_its_own_keys_on_every_voter() {
+fn a_space_holds_its_own_keys_on_every_voter() {
     SimRuntime::with_seed(31).block_on(async {
         let mut cluster = Cluster::start(31, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
-        let payments: NamespaceName = "payments".parse().expect("a name");
-        let first = cluster.create_namespace(&payments).await.expect("created");
-        let id = first.namespace();
-        assert_ne!(id, NamespaceId::DEFAULT, "a namespace of its own");
+        let payments: SpaceName = "payments".parse().expect("a name");
+        let first = cluster.create_space(&payments).await.expect("created");
+        let id = first.space();
+        assert_ne!(id, SpaceId::DEFAULT, "a space of its own");
         assert_eq!(first.id(), ShardId::new(2), "the next shard id");
         assert_eq!(
-            cluster.create_namespace(&payments).await,
+            cluster.create_space(&payments).await,
             None,
             "the name is taken"
         );
-        let default = NamespaceName::default_name();
+        let default = SpaceName::default_name();
         assert_eq!(
-            cluster.create_namespace(&default).await,
+            cluster.create_space(&default).await,
             None,
             "so is the default's"
         );
@@ -43,7 +43,7 @@ fn a_namespace_holds_its_own_keys_on_every_voter() {
         );
         assert_eq!(cluster.write(put("plain")).await, Outcome::Acked, "default");
         let registry = cluster.registry().await.expect("a meta leader");
-        let recorded = registry.namespace(&payments).expect("recorded");
+        let recorded = registry.space(&payments).expect("recorded");
         assert_eq!(recorded.id(), id, "by name");
         assert_eq!(recorded.assurance(), Assurance::Cft, "crash fault tolerant");
         let leader = cluster.leader().expect("a leader");
@@ -56,7 +56,7 @@ fn a_namespace_holds_its_own_keys_on_every_voter() {
         cluster.settle().await.expect("settle");
         for (node, holdings) in cluster.states().unwrap() {
             let state = holdings.shard(first.id()).expect("every voter holds it");
-            assert_eq!(state.shard().namespace(), id, "{node}: its namespace");
+            assert_eq!(state.shard().space(), id, "{node}: its space");
             assert_eq!(
                 holdings.get_in(id, b"k").as_deref(),
                 Some(b"again".as_slice()),
@@ -73,22 +73,22 @@ fn a_namespace_holds_its_own_keys_on_every_voter() {
 }
 
 #[test]
-fn a_chartered_namespace_takes_only_ids_never_handed_out() {
+fn a_chartered_space_takes_only_ids_never_handed_out() {
     SimRuntime::with_seed(32).block_on(async {
         let mut cluster = Cluster::start(32, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
-        let name = |name: &str| -> NamespaceName { name.parse().expect("a name") };
-        let ns = NamespaceId::new;
-        let charter = |called: NamespaceName, namespace: u32, shard: u64| {
+        let name = |name: &str| -> SpaceName { name.parse().expect("a name") };
+        let sp = SpaceId::new;
+        let charter = |called: SpaceName, space: u32, shard: u64| {
             let cluster = &cluster;
             async move {
                 cluster
-                    .charter_namespace(&called, ns(namespace), ShardId::new(shard))
+                    .charter_space(&called, sp(space), ShardId::new(shard))
                     .await
                     .expect("a meta leader")
             }
         };
-        let ledger = Shard::whole(ns(7), ShardId::new(40));
+        let ledger = Shard::whole(sp(7), ShardId::new(40));
         assert_eq!(
             charter(name("ledger"), 7, 40).await,
             Created::Founded(ledger.clone()),
@@ -99,21 +99,21 @@ fn a_chartered_namespace_takes_only_ids_never_handed_out() {
             Created::Founded(ledger.clone()),
             "again, as the first time"
         );
-        let chartered = Namespace::new(ns(7), Assurance::Bft);
+        let chartered = Space::new(sp(7), Assurance::Bft);
         assert_eq!(
             charter(name("ledger"), 9, 50).await,
             Created::Taken(chartered),
             "the name is taken"
         );
         assert_eq!(
-            charter(NamespaceName::default_name(), 9, 50).await,
-            Created::Taken(Namespace::founding()),
+            charter(SpaceName::default_name(), 9, 50).await,
+            Created::Taken(Space::founding()),
             "so is the default's"
         );
         assert_eq!(
             charter(name("audit"), 7, 41).await,
             Created::Spent,
-            "the namespace id is taken"
+            "the space id is taken"
         );
         assert_eq!(
             charter(name("audit"), 9, 40).await,
@@ -122,41 +122,37 @@ fn a_chartered_namespace_takes_only_ids_never_handed_out() {
         );
         assert_eq!(
             charter(name("audit"), 8, 41).await,
-            Created::Founded(Shard::whole(ns(8), ShardId::new(41))),
+            Created::Founded(Shard::whole(sp(8), ShardId::new(41))),
             "the next ids are free"
         );
         let registry = cluster.registry().await.expect("a meta leader");
-        assert_eq!(
-            registry.namespace(&name("ledger")),
-            Some(&chartered),
-            "by name"
-        );
-        let map = registry.map(ns(7)).expect("routed");
+        assert_eq!(registry.space(&name("ledger")), Some(&chartered), "by name");
+        let map = registry.map(sp(7)).expect("routed");
         assert_eq!(map.locate(b"any key"), &ledger, "all of it");
         let made = cluster
-            .create_namespace(&name("payments"))
+            .create_space(&name("payments"))
             .await
             .expect("created");
-        assert_eq!(made.namespace(), ns(9), "after the chartered namespaces");
+        assert_eq!(made.space(), sp(9), "after the chartered spaces");
         assert_eq!(made.id(), ShardId::new(42), "after the chartered shards");
         cluster.shutdown().expect("shutdown");
     });
 }
 
 #[test]
-fn a_crash_fault_tolerant_namespace_may_sync_only_so_often() {
+fn a_crash_fault_tolerant_space_may_sync_only_so_often() {
     SimRuntime::with_seed(33).block_on(async {
         let mut cluster = Cluster::start(33, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
-        let name = |name: &str| -> NamespaceName { name.parse().expect("a name") };
+        let name = |name: &str| -> SpaceName { name.parse().expect("a name") };
         let payments = cluster
-            .create_namespace(&name("payments"))
+            .create_space(&name("payments"))
             .await
             .expect("created")
-            .namespace();
-        let ledger = NamespaceId::new(7);
+            .space();
+        let ledger = SpaceId::new(7);
         let chartered = cluster
-            .charter_namespace(&name("ledger"), ledger, ShardId::new(40))
+            .charter_space(&name("ledger"), ledger, ShardId::new(40))
             .await;
         assert!(
             matches!(chartered, Some(Created::Founded(_))),
@@ -173,7 +169,7 @@ fn a_crash_fault_tolerant_namespace_may_sync_only_so_often() {
                     .expect("a meta leader")
             }
         };
-        let recorded = Namespace::new(payments, Assurance::Cft);
+        let recorded = Space::new(payments, Assurance::Cft);
         assert_eq!(
             keep("payments", interval).await,
             Keeping::Kept(recorded, interval),
@@ -181,25 +177,25 @@ fn a_crash_fault_tolerant_namespace_may_sync_only_so_often() {
         );
         assert_eq!(
             keep("default", interval).await,
-            Keeping::Kept(Namespace::founding(), interval),
+            Keeping::Kept(Space::founding(), interval),
             "the default too"
         );
-        let bft = Namespace::new(ledger, Assurance::Bft);
+        let bft = Space::new(ledger, Assurance::Bft);
         assert_eq!(keep("ledger", interval).await, Keeping::Unkept(bft), "bft");
         assert_eq!(
             keep("ledger", Durability::Sync).await,
             Keeping::Kept(bft, Durability::Sync),
-            "a bft namespace syncs each write anyway"
+            "a bft space syncs each write anyway"
         );
         assert_eq!(
             keep("audit", interval).await,
             Keeping::Unknown(name("audit")),
-            "no such namespace"
+            "no such space"
         );
         let registry = cluster.registry().await.expect("a meta leader");
         assert_eq!(registry.durability(payments), interval, "recorded");
         assert_eq!(
-            registry.durability(NamespaceId::DEFAULT),
+            registry.durability(SpaceId::DEFAULT),
             interval,
             "the default"
         );
@@ -212,7 +208,7 @@ fn a_crash_fault_tolerant_namespace_may_sync_only_so_often() {
         let back = cluster.registry().await.expect("a meta leader");
         assert_eq!(back.durability(payments), Durability::Sync, "no record");
         assert_eq!(
-            back.durability(NamespaceId::DEFAULT),
+            back.durability(SpaceId::DEFAULT),
             interval,
             "the default stays"
         );
@@ -221,16 +217,16 @@ fn a_crash_fault_tolerant_namespace_may_sync_only_so_often() {
 }
 
 #[test]
-fn a_transaction_spans_namespaces_alike_in_assurance() {
+fn a_transaction_spans_spaces_alike_in_assurance() {
     SimRuntime::with_seed(33).block_on(async {
         let mut cluster = Cluster::start(33, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
-        let payments: NamespaceName = "payments".parse().expect("a name");
+        let payments: SpaceName = "payments".parse().expect("a name");
         let id = cluster
-            .create_namespace(&payments)
+            .create_space(&payments)
             .await
             .expect("created")
-            .namespace();
+            .space();
         cluster.settle().await.expect("settle");
         let mut committed = Transacted::Rejected;
         for _ in 0..5 {
@@ -261,9 +257,9 @@ fn a_transaction_spans_namespaces_alike_in_assurance() {
     });
 }
 
-/// Writes `k` in the default namespace and in `other` in one transaction.
-async fn here_and_there(cluster: &Cluster, other: NamespaceId) -> Transacted {
-    let mut txn = Coordinator::new(cluster).begin(NamespaceId::DEFAULT);
+/// Writes `k` in the default space and in `other` in one transaction.
+async fn here_and_there(cluster: &Cluster, other: SpaceId) -> Transacted {
+    let mut txn = Coordinator::new(cluster).begin(SpaceId::DEFAULT);
     if txn.put(b"k", "here").await.is_err() || txn.put_in(other, b"k", "there").await.is_err() {
         return Transacted::Rejected;
     }

@@ -19,7 +19,7 @@ use std::time::Duration;
 use oleaph_consensus::{Duty, Route};
 use oleaph_raft::rt::{AsyncRuntime as _, Instant as _};
 use oleaph_raft::{Flush, NodeId};
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap, ShardState};
+use oleaph_shard::{Shard, ShardId, ShardMap, ShardState, SpaceId};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimError, each_seed};
 use oleaph_storage::{End, Restrata, Span, Spans, WriteBatch};
 use openraft_rt_sim::{SimInstant, SimRuntime};
@@ -297,7 +297,7 @@ fn check(seed: u64, run: &Run, flush: Flush) {
         }
     }
     let tiles = ShardMap::from_shards(
-        NamespaceId::DEFAULT,
+        SpaceId::DEFAULT,
         shards.values().map(|state| state.shard().clone()),
     );
     assert!(

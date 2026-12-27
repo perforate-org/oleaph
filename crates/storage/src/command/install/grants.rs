@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 
 /// Something outside its own space an app may read, or read and write.
 ///
-/// It is the keys that begin with a prefix, or the namespace's graph. Written
+/// It is the keys that begin with a prefix, or the space's graph. Written
 /// `read:<prefix>` or `write:<prefix>`, the prefix in UTF-8, and
 /// `read-graph` or `write-graph`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

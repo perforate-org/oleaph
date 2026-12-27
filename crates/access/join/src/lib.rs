@@ -3,7 +3,7 @@
 //! A client is known by its [secret], which it keeps in a directory of
 //! its own. It asks the nodes it was told of first where the shards are,
 //! and starts from [charters](oleaph_charter) to know whom to believe about a
-//! Byzantine fault tolerant namespace ([`Anchors`]). An [`Entry`] is all
+//! Byzantine fault tolerant space ([`Anchors`]). An [`Entry`] is all
 //! three, and [`Entry::join`] makes the [`Client`] of it.
 //!
 //! ```no_run
@@ -13,7 +13,7 @@
 //! let node = peer("1=127.0.0.1:7001,ed25519:00").ok_or("no such node")?;
 //! let entry = Entry::new("client", vec![node], Vec::new());
 //! let (_endpoint, client) = entry.join().await?;
-//! let _namespace = resolve(&client, &"default".parse()?).await?;
+//! let _space = resolve(&client, &"default".parse()?).await?;
 //! # Ok(())
 //! # }
 //! ```
@@ -29,13 +29,13 @@ use std::path::{Path, PathBuf};
 use oleaph_client::{Client, Reach, Signer, Time, Unresolved};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::KeyPurpose;
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 use oleaph_net::{Endpoint, NetError, Quic, Wall};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 pub use anchors::Anchors;
 
-/// Why a client did not join a cluster, or found no namespace in it.
+/// Why a client did not join a cluster, or found no space in it.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -48,21 +48,21 @@ pub enum Error {
     /// No node told the client where the shards are.
     #[error("no node answered")]
     Unreached,
-    /// The cluster has no namespace of that name.
-    #[error("there is no namespace {0}")]
-    NoNamespace(NamespaceName),
+    /// The cluster has no space of that name.
+    #[error("there is no space {0}")]
+    NoSpace(SpaceName),
     /// A charter could not be read, or is wrong.
     #[error(transparent)]
     Charter(#[from] oleaph_charter::Error),
     /// A charter given to a client leads it nowhere: its shard keeps
-    /// neither the global registry, nor the directory of the namespaces that
-    /// share shards, nor a namespace.
-    #[error("{}: a client needs a charter with a `namespace`, `registry`, `steward` or `shared` line", .0.display())]
+    /// neither the global registry, nor the directory of the spaces that
+    /// share shards, nor a space.
+    #[error("{}: a client needs a charter with a `space`, `registry`, `steward` or `shared` line", .0.display())]
     Aimless(PathBuf),
-    /// Only a region meta tells of the BFT namespace: nothing vouches for
+    /// Only a region meta tells of the BFT space: nothing vouches for
     /// who keeps it.
-    #[error("{0} is a byzantine fault tolerant namespace: name its charter with --charter")]
-    Unanchored(NamespaceName),
+    #[error("{0} is a byzantine fault tolerant space: name its charter with --charter")]
+    Unanchored(SpaceName),
 }
 
 /// How a client enters a cluster: who it is, whom it first asks, and whom
@@ -78,7 +78,7 @@ impl Entry {
     /// Enters as the client whose secret is in `dir`, which is made when
     /// there is none, asking `peers` first where the shards are, and
     /// believing the committees of the charters in the files `charters`:
-    /// of BFT namespaces, or of the global registry it finds namespaces in
+    /// of BFT spaces, or of the global registry it finds spaces in
     /// by name.
     #[must_use]
     pub fn new(
@@ -143,20 +143,20 @@ impl Entry {
     }
 }
 
-/// The namespace named `name`, as [`Client::resolve`] finds it.
+/// The space named `name`, as [`Client::resolve`] finds it.
 ///
 /// # Errors
 ///
-/// When the cluster has no namespace of that name, or `client` has no
+/// When the cluster has no space of that name, or `client` has no
 /// charter of a BFT one.
 pub async fn resolve(
     client: &Client<impl Reach, impl Time>,
-    name: &NamespaceName,
-) -> Result<NamespaceId, Error> {
+    name: &SpaceName,
+) -> Result<SpaceId, Error> {
     client.resolve(name).await.map_err(|error| match error {
         Unresolved::Unanchored => Error::Unanchored(name.clone()),
         Unresolved::Unanswered => Error::Unreached,
-        Unresolved::Unnamed | _ => Error::NoNamespace(name.clone()),
+        Unresolved::Unnamed | _ => Error::NoSpace(name.clone()),
     })
 }
 

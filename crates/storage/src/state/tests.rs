@@ -21,7 +21,7 @@ use crate::command::script::{Script, Watch, When};
 use crate::command::txn::{KeyRange, ReadSet, Transaction, WriteBatch};
 use crate::outcome::{Abort, Outcome, Stale};
 use crate::outcome::{Answer, Failure};
-use crate::span::NamespaceId;
+use crate::span::SpaceId;
 use crate::version::{Retention, Unreadable, Version};
 use oleaph_codec::{DecodeError, Reader};
 
@@ -855,12 +855,12 @@ fn commands_fit_a_span_by_every_key_they_touch() {
     let span = Span::new("b", End::Before(b"m".to_vec())).unwrap();
     assert!(
         Command::Kv(WriteBatch::new().put("b", "1").delete("l"))
-            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
+            .fits(SpaceId::DEFAULT, &Spans::from(&span)),
         "inside"
     );
     assert!(
         !Command::Kv(WriteBatch::new().put("b", "1").delete("m"))
-            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
+            .fits(SpaceId::DEFAULT, &Spans::from(&span)),
         "a write outside"
     );
     let txn = |keys: &[&[u8]], ranges: Vec<KeyRange>, writes: WriteBatch| {
@@ -869,33 +869,33 @@ fn commands_fit_a_span_by_every_key_they_touch() {
     let inside = || KeyRange::new(Included(b"c"), Excluded(b"m"));
     assert!(
         txn(&[b"c"], vec![inside()], WriteBatch::new().put("d", "1"))
-            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
+            .fits(SpaceId::DEFAULT, &Spans::from(&span)),
         "a transaction inside"
     );
     assert!(
         !txn(&[b"a"], vec![inside()], WriteBatch::new().put("d", "1"))
-            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
+            .fits(SpaceId::DEFAULT, &Spans::from(&span)),
         "a read outside"
     );
     let beyond = KeyRange::new(Included(b"c"), Unbounded);
     assert!(
         !txn(&[b"c"], vec![beyond], WriteBatch::new().put("d", "1"))
-            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
+            .fits(SpaceId::DEFAULT, &Spans::from(&span)),
         "a scan outside"
     );
     assert!(
         !txn(&[b"c"], vec![inside()], WriteBatch::new().put("z", "1"))
-            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
+            .fits(SpaceId::DEFAULT, &Spans::from(&span)),
         "a write outside"
     );
     assert!(
         Command::Script(Script::new().get("b").add("l", 1))
-            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
+            .fits(SpaceId::DEFAULT, &Spans::from(&span)),
         "a script inside"
     );
     assert!(
         !Command::Script(Script::new().get("b").add("m", 1))
-            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
+            .fits(SpaceId::DEFAULT, &Spans::from(&span)),
         "a script outside"
     );
 }
@@ -1209,8 +1209,8 @@ fn a_script_waits_for_a_prepared_transaction_on_its_keys() {
         ReadSet::default(),
         WriteBatch::new().put("c", "x"),
     );
-    let part = Part::new(NamespaceId::DEFAULT, writes_c);
-    let primary = Primary::new(NamespaceId::DEFAULT, "c");
+    let part = Part::new(SpaceId::DEFAULT, writes_c);
+    let primary = Primary::new(SpaceId::DEFAULT, "c");
     let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(100), part).unwrap();
     assert!(state.is_new(&prepare), "not seen yet");
     assert_eq!(
@@ -1756,8 +1756,8 @@ fn a_vertex_waits_for_a_prepared_part_that_read_a_list_it_joins() {
     let seen = Sightings::default().listing(all, &[]);
     let nothing = Transaction::new(Version::ZERO, ReadSet::default(), WriteBatch::new());
     let part =
-        Part::new(NamespaceId::DEFAULT, nothing).changing(EdgeIntents::default().having_seen(seen));
-    let primary = Primary::new(NamespaceId::DEFAULT, "p");
+        Part::new(SpaceId::DEFAULT, nothing).changing(EdgeIntents::default().having_seen(seen));
+    let primary = Primary::new(SpaceId::DEFAULT, "p");
     let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(9), part).unwrap();
     let listed = prepare.listed().unwrap();
     // As the shard's graph, which this state lacks, would let it.
@@ -1778,8 +1778,8 @@ fn a_clear_waits_for_a_prepared_transaction_on_a_member() {
         ReadSet::default(),
         WriteBatch::new().put("h\0new", "x"),
     );
-    let part = Part::new(NamespaceId::DEFAULT, writes);
-    let primary = Primary::new(NamespaceId::DEFAULT, "h\0new");
+    let part = Part::new(SpaceId::DEFAULT, writes);
+    let primary = Primary::new(SpaceId::DEFAULT, "h\0new");
     let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(100), part).unwrap();
     let _prepared = state
         .apply(Version::new(1), Command::Prepare(prepare))

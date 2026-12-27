@@ -17,7 +17,7 @@ use oleaph_net::{BftReplica, Endpoint, Quic, Tidings, Wiring};
 use oleaph_raft::{Archive, Broken};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Command, Deadline, Decide, Decision, Draft, NamespaceId, Outcome, Prepare, Primary, TxnId,
+    Command, Deadline, Decide, Decision, Draft, Outcome, Prepare, Primary, SpaceId, TxnId,
     WriteBatch,
 };
 use tempfile::TempDir;
@@ -366,7 +366,7 @@ async fn a_shard_the_node_adopted_is_recorded_from_its_first_height_on() {
     let mut lines = alone.lines();
     lines.record(&alone.committees, UNIX_EPOCH).unwrap();
     let recorded = Chronicle::all(&alone.archive()).unwrap();
-    assert!(recorded.is_empty(), "it may not know its namespace yet");
+    assert!(recorded.is_empty(), "it may not know its space yet");
     let _one = alone.put(b"1".to_vec()).await;
     lines.record(&alone.committees, UNIX_EPOCH).unwrap();
     let told = alone.chronicle().told().unwrap().unwrap();
@@ -398,10 +398,10 @@ async fn a_state_that_holds_a_later_change_is_none_to_start_from() {
     let _early = alone.keep(Height::ZERO).await;
 
     // A transaction commits five seconds ahead of the shard's clock.
-    let primary = || Primary::new(NamespaceId::DEFAULT, "a");
+    let primary = || Primary::new(SpaceId::DEFAULT, "a");
     let mut draft = Draft::new(at);
     draft.put("a", "2");
-    let part = draft.into_part(NamespaceId::DEFAULT);
+    let part = draft.into_part(SpaceId::DEFAULT);
     let (id, until) = (TxnId::new(1), Deadline::MAX);
     let prepare = Prepare::alone(id, primary(), until, part).unwrap();
     let ahead = alone.replica.now().after(Duration::from_secs(5));

@@ -1,4 +1,4 @@
-//! What to change of the apps a namespace installs, as a line of the
+//! What to change of the apps a space installs, as a line of the
 //! console or a command line names it.
 
 use std::io;
@@ -22,10 +22,10 @@ pub enum Untold {
         #[source]
         error: io::Error,
     },
-    /// The namespace has not installed the app.
+    /// The space has not installed the app.
     #[error("{0} is not installed")]
     Uninstalled(AppName),
-    /// The namespace keeps no such version of the app.
+    /// The space keeps no such version of the app.
     #[error("no version {1} of {0} is kept")]
     Unkept(AppName, Edition),
     /// The app ran no other version before, or none that is still kept.
@@ -33,7 +33,7 @@ pub enum Untold {
     Unprecedented(AppName),
 }
 
-/// What to install in a namespace.
+/// What to install in a space.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Installation {
@@ -48,26 +48,26 @@ pub enum Installation {
     Rollback(AppName),
     /// No app of this name any more.
     Removal(AppName),
-    /// Who may write the namespace.
+    /// Who may write the space.
     Writers(Writers),
-    /// The fuel a call in the namespace may burn, if it may write.
+    /// The fuel a call in the space may burn, if it may write.
     Fuel(Fuel),
-    /// The fuel a call in the namespace that only reads may burn.
+    /// The fuel a call in the space that only reads may burn.
     ReadFuel(ReadFuel),
-    /// How much memory the call of an app in the namespace may hold.
+    /// How much memory the call of an app in the space may hold.
     Heap(Heap),
-    /// How large the bodies of requests to the namespace's apps, and of
+    /// How large the bodies of requests to the space's apps, and of
     /// their responses, may be.
     Bodies(Bodies),
-    /// Where the namespace's apps may call out to.
+    /// Where the space's apps may call out to.
     Destinations(Destinations),
-    /// Whether the namespace's replicas index its values for search.
+    /// Whether the space's replicas index its values for search.
     Searchable(Searchable),
     /// What the app of this name may reach outside its space.
     Grants(AppName, Grants),
     /// What the app of this name may spend.
     Limits(AppName, Limits),
-    /// How large the namespace lets the body of an app be.
+    /// How large the space lets the body of an app be.
     Sizes(Sizes),
 }
 
@@ -110,7 +110,7 @@ impl Installation {
 
     /// What the shards are told, with the body of an app read from its
     /// file, where `kept` are the versions of [`Installation::turns`]'s app
-    /// that the namespace keeps, if it installed it.
+    /// that the space keeps, if it installed it.
     ///
     /// # Errors
     ///
@@ -154,7 +154,7 @@ impl Installation {
     }
 }
 
-/// What a controller asks of the apps of a namespace.
+/// What a controller asks of the apps of a space.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Inquiry {

@@ -18,7 +18,7 @@ use oleaph_consensus::{
 use oleaph_crypto::SigningKey;
 use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, Source, Split};
 use oleaph_storage::{
-    Abort, Barred, Collect, Command as Write, Deadline, End, KvState, NamespaceId, Outcome, Span,
+    Abort, Barred, Collect, Command as Write, Deadline, End, KvState, Outcome, SpaceId, Span,
     Version, WriteBatch,
 };
 use oleaph_wal::Options;
@@ -83,7 +83,7 @@ struct Net {
     /// The shards each node learned a split made.
     parted: Mutex<Vec<(NodeId, Parted)>>,
     /// What each node was given to hand to those who listen.
-    posted: Mutex<Vec<(NodeId, NamespaceId, Posted)>>,
+    posted: Mutex<Vec<(NodeId, SpaceId, Posted)>>,
     clock: AtomicU64,
     /// The nodes no message reaches or leaves.
     cut: Mutex<Vec<u64>>,
@@ -112,8 +112,8 @@ impl Host for Bus {
         Parting::new(move |parted| net.parted.lock().push((node, parted.clone())))
     }
 
-    fn post(&self, namespace: NamespaceId, posted: &Posted) {
-        let given = (self.node, namespace, posted.clone());
+    fn post(&self, space: SpaceId, posted: &Posted) {
+        let given = (self.node, space, posted.clone());
         self.net.posted.lock().push(given);
     }
 
@@ -622,7 +622,7 @@ fn commands_handed_in_are_checked_for_the_shard_the_replica_now_holds() {
     let cluster = Cluster::new();
     let elsewhere: Shape = (
         |_| {
-            let shard = Shard::whole(NamespaceId::new(9), ShardId::new(9));
+            let shard = Shard::whole(SpaceId::new(9), ShardId::new(9));
             Ledger::new(ShardState::new(shard, KvState::default()))
         },
         |config| config,
@@ -695,7 +695,7 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
     let order = |given: SignedIngress| Order::Command(given).encode();
     assert_eq!(good(&order(signed.clone())), 1);
     assert_eq!(good(b"junk"), 0, "garbled");
-    let elsewhere = Shard::whole(NamespaceId::new(9), ShardId::new(9));
+    let elsewhere = Shard::whole(SpaceId::new(9), ShardId::new(9));
     let command = signed.ingress().clone();
     let forged = SignedIngress::sign(&caller(), &elsewhere, command);
     assert_eq!(good(&order(forged)), 0, "forged");
@@ -1409,8 +1409,8 @@ fn every_member_s_node_is_given_what_an_app_publishes_while_it_is_news() {
         let given = cluster.net.posted.lock().clone();
         let given = given.into_iter().filter(|(to, ..)| to.get() == node);
         given
-            .map(|(_, namespace, posted)| {
-                assert_eq!(namespace, shard().namespace());
+            .map(|(_, space, posted)| {
+                assert_eq!(space, shard().space());
                 posted
             })
             .collect()
@@ -1454,7 +1454,7 @@ fn division(cluster: &Cluster, at: &[u8]) -> Division {
 #[test]
 fn the_committee_amends_the_terms_every_member_decides_on() {
     let cluster = Cluster::new();
-    let amendment = Amendment::new(0, Setting::Mix(NamespaceId::new(3)));
+    let amendment = Amendment::new(0, Setting::Mix(SpaceId::new(3)));
     let signed = |node| cluster.replica(node).consent(&amendment).unwrap();
     let signatures: Vec<_> = (1..=3).map(signed).collect();
     let short = AmendmentCertificate::new(amendment.clone(), signatures.iter().take(2).cloned());
@@ -1535,7 +1535,7 @@ impl Host for Idle {
         Parting::new(|_parted| {})
     }
 
-    fn post(&self, _namespace: NamespaceId, _posted: &Posted) {}
+    fn post(&self, _space: SpaceId, _posted: &Posted) {}
 
     fn wake(&self, _round: Round, _after: Duration) {}
 

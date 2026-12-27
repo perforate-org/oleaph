@@ -1,4 +1,4 @@
-/** A namespace's graph, read and changed by the names queries use. */
+/** A space's graph, read and changed by the names queries use. */
 
 import type { Edge, EdgeOptions, NewNode, Node, NodeId, QueryParameter, QueryResult } from "@oleaph/data";
 import { type Ask, asks } from "@oleaph/data/wire";
@@ -65,23 +65,23 @@ export abstract class GraphReads {
 }
 
 /**
- * The graph of a namespace: nodes with labels and properties, and directed
+ * The graph of a space: nodes with labels and properties, and directed
  * edges between them, each with a label and properties, on however many
  * shards.
  *
- * It is the graph that {@link Namespace.gql} queries, by the same names, and
+ * It is the graph that {@link Space.gql} queries, by the same names, and
  * each method is one small query: it sees the graph as of one moment, and
  * makes all of its change or none. Reads find nothing at a node that is not
  * there, and changes to it fail as `"node-not-found"`.
  */
 export class Graph extends GraphReads {
-  readonly #native: native.Namespace;
+  readonly #native: native.Space;
   readonly #calls: Calls;
 
   /** @internal */
-  constructor(namespace: native.Namespace, calls: Calls) {
+  constructor(space: native.Space, calls: Calls) {
     super();
-    this.#native = namespace;
+    this.#native = space;
     this.#calls = calls;
   }
 
@@ -157,7 +157,7 @@ export class Graph extends GraphReads {
 }
 
 /**
- * A namespace's graph as of one moment, whichever shards hold it.
+ * A space's graph as of one moment, whichever shards hold it.
  *
  * Its reads agree with each other: a change made meanwhile is seen by all of
  * them or by none. A shard remembers its graph a while back only, so take
@@ -181,14 +181,14 @@ export class Snapshot extends GraphReads {
   }
 
   /**
-   * What the graph as it was answers `query`, as {@link Namespace.gql} does. One
+   * What the graph as it was answers `query`, as {@link Space.gql} does. One
    * that changes the graph fails as `"invalid-argument"`.
    */
   gql(query: string, parameters: Properties = {}): Promise<QueryResult> {
     return this.ask(asks.gql(query, parameters));
   }
 
-  /** The same in SQL, as {@link Namespace.sql} has it. */
+  /** The same in SQL, as {@link Space.sql} has it. */
   sql(query: string, parameters: readonly QueryParameter[] = []): Promise<QueryResult> {
     return this.ask(asks.sql(query, parameters));
   }

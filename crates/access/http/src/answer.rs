@@ -154,7 +154,7 @@ impl Answer {
         }
     }
 
-    /// The answer through `door` to the namespace `name`, which is not open
+    /// The answer through `door` to the space `name`, which is not open
     /// to them.
     pub(crate) fn closed(name: &str, door: Door) -> Self {
         Self::why(
@@ -178,7 +178,7 @@ impl Answer {
         match unasked {
             Unasked::Unnamed => Self::why(
                 StatusCode::NOT_FOUND,
-                "the path is not /<namespace>/<app>/<procedure>, /<namespace>/_search, /<namespace>/_ask, /<namespace>/_gql or /<namespace>/_sql"
+                "the path is not /<space>/<app>/<procedure>, /<space>/_search, /<space>/_ask, /<space>/_gql or /<space>/_sql"
                     .to_owned(),
             ),
             Unasked::Malformed => Self::why(
@@ -286,7 +286,7 @@ impl Answer {
         ))
     }
 
-    /// The answer to a request for a version of an app that its namespace
+    /// The answer to a request for a version of an app that its space
     /// does not keep, or that has no handler to try.
     pub(crate) fn untried() -> Self {
         Self::why(
@@ -295,12 +295,9 @@ impl Answer {
         )
     }
 
-    /// The answer to a request that names no namespace there is, `name`.
+    /// The answer to a request that names no space there is, `name`.
     pub(crate) fn unnamed(name: &str) -> Self {
-        Self::why(
-            StatusCode::NOT_FOUND,
-            format!("there is no namespace {name}"),
-        )
+        Self::why(StatusCode::NOT_FOUND, format!("there is no space {name}"))
     }
 
     /// The response that carries it.
@@ -463,7 +460,7 @@ mod tests {
     use hyper::StatusCode;
     use hyper::header::CONTENT_TYPE;
     use oleaph_client::{Answered, Error, Hit};
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
     use oleaph_storage::{Abort, Barred, Interpreted};
 
     use super::{Answer, Body};
@@ -561,7 +558,7 @@ mod tests {
                 Error::Refused(Abort::Uninterpreted),
                 StatusCode::INTERNAL_SERVER_ERROR,
             ),
-            (Error::Unmapped(NamespaceId::new(3)), StatusCode::NOT_FOUND),
+            (Error::Unmapped(SpaceId::new(3)), StatusCode::NOT_FOUND),
             (Error::Scattered, StatusCode::BAD_REQUEST),
             (Error::Contended, StatusCode::CONFLICT),
             (Error::Unanswered, StatusCode::SERVICE_UNAVAILABLE),

@@ -4,7 +4,7 @@
 
 use futures_util::future::join;
 use oleaph_meta::Assurance;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Ahead, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary, Scout,
     Settling, Spans, Version,
@@ -17,7 +17,7 @@ use crate::remote::{Call, Rehearsal, Rehearse, Rehearsed, Reply};
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
 
-/// Runs `call`, of an app of `namespace`, in a transaction of its own
+/// Runs `call`, of an app of `space`, in a transaction of its own
 /// across the shards its keys lie on: what it replied and how the
 /// transaction came out, or why the call could not run.
 ///
@@ -27,35 +27,35 @@ use crate::shards::{Error, Shards};
 /// app `kept` finds; on others, at their members.
 pub(crate) async fn run<S: Shards>(
     coordinator: Coordinator<'_, S>,
-    namespace: NamespaceId,
+    space: SpaceId,
     (call, settling): (&oleaph_storage::Call, Settling),
     kept: impl FnOnce() -> Result<Kept, Error>,
 ) -> Result<Result<(Interpreted, Ending), Abort>, Error> {
-    if coordinator.shards.assurance(namespace) == Some(Assurance::Cft) {
-        let mut txn = coordinator.begin_for(namespace, call).await;
+    if coordinator.shards.assurance(space) == Some(Assurance::Cft) {
+        let mut txn = coordinator.begin_for(space, call).await;
         // Each shard finds whether the app may do what it did in the graph.
         let kept = kept()?.aside().reaching(Some(Access::Write));
         let ran = txn
-            .run_on(Scout::new(settling), (namespace, call), &kept)
+            .run_on(Scout::new(settling), (space, call), &kept)
             .await?;
         return Ok(match ran {
             Ok(reply) => Ok((reply, txn.settle().await)),
             Err(abort) => Err(abort),
         });
     }
-    let asked = (namespace, call, settling);
+    let asked = (space, call, settling);
     let shards = coordinator.shards;
     // What this client changed itself is in its way no longer then.
     caught_up(shards, |_, changed| changed.meets_call(call)).await;
     // Boxed, as is what follows a lock: every call's future would hold room
     // for them.
-    let locks = Box::pin(locked(shards, namespace, call.spans().collect()));
+    let locks = Box::pin(locked(shards, space, call.spans().collect()));
     let (mut ran, mut locks) = join(rehearsed(coordinator, asked), locks).await;
     if let Ok(Ok(ran)) = &ran {
         locks.retain(|(_, key, _)| ran.touches(key));
     }
     if !locks.is_empty() {
-        Box::pin(pass(shards, namespace, locks)).await;
+        Box::pin(pass(shards, space, locks)).await;
         ran = Box::pin(rehearsed(coordinator, asked)).await;
     }
     let Ran {
@@ -71,7 +71,7 @@ pub(crate) async fn run<S: Shards>(
     let ending = claim(
         coordinator,
         touched,
-        (namespace, call.clone()),
+        (space, call.clone()),
         (digest, now),
         (read, written),
     )
@@ -96,16 +96,16 @@ impl Ran {
     }
 }
 
-/// Runs `call`, of `namespace`, ahead in a transaction of its own: what it
+/// Runs `call`, of `space`, ahead in a transaction of its own: what it
 /// came to, or why it could not run.
 async fn rehearsed<S: Shards>(
     coordinator: Coordinator<'_, S>,
-    (namespace, call, settling): (NamespaceId, &oleaph_storage::Call, Settling),
+    (space, call, settling): (SpaceId, &oleaph_storage::Call, Settling),
 ) -> Result<Result<Ran, Abort>, Error> {
-    let mut txn = coordinator.begin_for(namespace, call).await;
+    let mut txn = coordinator.begin_for(space, call).await;
     let now = coordinator.shards.now();
     let read = (now, Scout::new(settling));
-    let rehearsal = rehearse(coordinator, &mut txn, (namespace, call), read).await?;
+    let rehearsal = rehearse(coordinator, &mut txn, (space, call), read).await?;
     Ok(rehearsal.map(|rehearsal| Ran {
         touched: txn.into_touched(),
         now,
@@ -113,16 +113,16 @@ async fn rehearsed<S: Shards>(
     }))
 }
 
-/// Has the shard that holds the first key of `call`, of `namespace`,
+/// Has the shard that holds the first key of `call`, of `space`,
 /// run it ahead at `now` on what was `read`, reading what it lacks of the
 /// others.
 async fn rehearse<S: Shards>(
     coordinator: Coordinator<'_, S>,
     txn: &mut Across<'_, S>,
-    (namespace, call): (NamespaceId, &oleaph_storage::Call),
+    (space, call): (SpaceId, &oleaph_storage::Call),
     (now, mut read): (Deadline, Scout),
 ) -> Result<Result<Rehearsal, Abort>, Error> {
-    let home = txn.part(namespace, &call.home()).await?;
+    let home = txn.part(space, &call.home()).await?;
     let (id, at) = (home.shard.id(), home.draft.read_at());
     for _ in 0..MOST_RUNS {
         let asked = Rehearse::new((at, now), call.clone(), read.clone())
@@ -137,9 +137,9 @@ async fn rehearse<S: Shards>(
             None => return Err(Error::Unanswered),
         };
         match rehearsed {
-            Rehearsed::Lacks(missing) => txn.supply(namespace, (&mut read, missing)).await?,
+            Rehearsed::Lacks(missing) => txn.supply(space, (&mut read, missing)).await?,
             Rehearsed::Ran(rehearsal) => {
-                touch(txn, namespace, rehearsal.written()).await?;
+                touch(txn, space, rehearsal.written()).await?;
                 return Ok(Ok(rehearsal));
             }
         }
@@ -147,14 +147,14 @@ async fn rehearse<S: Shards>(
     Err(too_many())
 }
 
-/// Starts a part on each shard that holds one of `keys` of `namespace`.
+/// Starts a part on each shard that holds one of `keys` of `space`.
 async fn touch<S: Shards>(
     txn: &mut Across<'_, S>,
-    namespace: NamespaceId,
+    space: SpaceId,
     keys: &[Vec<u8>],
 ) -> Result<(), Error> {
     for key in keys {
-        let _part = txn.part(namespace, key).await?;
+        let _part = txn.part(space, key).await?;
     }
     Ok(())
 }
@@ -165,11 +165,11 @@ async fn touch<S: Shards>(
 async fn claim<S: Shards>(
     coordinator: Coordinator<'_, S>,
     touched: Vec<Touched>,
-    call: (NamespaceId, oleaph_storage::Call),
+    call: (SpaceId, oleaph_storage::Call),
     ran: (Digest, Deadline),
     (read, written): (Scout, Vec<Vec<u8>>),
 ) -> Ending {
-    let namespace = call.0;
+    let space = call.0;
     let shards: Vec<(Spans, Version)> = touched
         .iter()
         .map(|(_, part)| (part.shard.keys().clone(), part.draft.read_at()))
@@ -184,7 +184,7 @@ async fn claim<S: Shards>(
     let key = written.first().cloned();
     let key = key.unwrap_or_else(|| first.shard.start().to_vec());
     let ttl = lock_ttl(first.assurance);
-    let plan = coordinator.plan(*primary_shard, Primary::new(namespace, key), ttl);
+    let plan = coordinator.plan(*primary_shard, Primary::new(space, key), ttl);
     let Some(claim) = Claim::new(call, ran, read, shards) else {
         return Ending::Out(Transacted::Rejected);
     };

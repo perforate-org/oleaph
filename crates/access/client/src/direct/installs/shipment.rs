@@ -1,5 +1,5 @@
 //! The parts of an app's body on their way to the shards of a Byzantine
-//! fault tolerant namespace.
+//! fault tolerant space.
 //!
 //! Apps have the parts of their engines in common, and versions of one app
 //! more than that, so a shard is asked which of the parts it lacks, and is

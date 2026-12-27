@@ -38,7 +38,7 @@
 /// - What is drawn to keep is kept on the node's disk too, and outlasts the
 ///   node there. A node that holds no page takes what is on disk for it, and
 ///   checks it as any other. That may be any page that was drawn once.
-/// - The app's shards may go back to what they were: a namespace need not
+/// - The app's shards may go back to what they were: a space need not
 ///   outlast a crash of all its members. A page on disk may then show what is
 ///   not so any more, or never will be.
 /// - If drawing fails, those who wait for it are answered with the page

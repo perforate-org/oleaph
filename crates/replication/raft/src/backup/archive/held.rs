@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_vault::Excerpt;
 
 use crate::backup::archive::format::Digest;
@@ -17,8 +17,8 @@ const HELD: &str = "held";
 /// the first such look.
 const GONE: &str = "gone";
 
-/// The chunks of an archive that the shards of its namespaces name, each by
-/// its namespace and the BLAKE3 hash of its bytes.
+/// The chunks of an archive that the shards of its spaces name, each by
+/// its space and the BLAKE3 hash of its bytes.
 ///
 /// Nothing in a shard's log says when it stops naming one, as what a call
 /// did is not there. So chunks go in two steps, as fossils do in
@@ -36,43 +36,43 @@ impl Held {
         Self(archive)
     }
 
-    /// The hashes of all of them, by namespace.
+    /// The hashes of all of them, by space.
     ///
     /// # Errors
     ///
     /// When the archive cannot be read.
-    pub fn hashes(&self) -> Result<BTreeMap<NamespaceId, BTreeSet<Digest>>> {
+    pub fn hashes(&self) -> Result<BTreeMap<SpaceId, BTreeSet<Digest>>> {
         let mut hashes = BTreeMap::<_, BTreeSet<_>>::new();
         for name in self.0.vault.names(HELD)? {
-            if let Some((namespace, hash)) = read(&name) {
-                let _new = hashes.entry(namespace).or_default().insert(hash);
+            if let Some((space, hash)) = read(&name) {
+                let _new = hashes.entry(space).or_default().insert(hash);
             }
         }
         Ok(hashes)
     }
 
-    /// Keeps `chunk`, which a shard of `namespace` names or will.
+    /// Keeps `chunk`, which a shard of `space` names or will.
     ///
     /// # Errors
     ///
     /// When the archive cannot be written.
-    pub fn put(&self, namespace: NamespaceId, chunk: &[u8]) -> Result<()> {
+    pub fn put(&self, space: SpaceId, chunk: &[u8]) -> Result<()> {
         let hash = blake3::hash(chunk);
-        if !self.keeps(namespace, hash.as_bytes())? {
-            let name = file(namespace, hash.as_bytes());
+        if !self.keeps(space, hash.as_bytes())? {
+            let name = file(space, hash.as_bytes());
             self.0.vault.put(HELD, &name, chunk)?;
         }
         Ok(())
     }
 
-    /// Whether the chunk of `namespace` whose hash is `hash`, which a shard
+    /// Whether the chunk of `space` whose hash is `hash`, which a shard
     /// names or will, is there: from then on it is as one put now.
     ///
     /// # Errors
     ///
     /// When the archive cannot be read or changed.
-    pub fn keeps(&self, namespace: NamespaceId, hash: &Digest) -> Result<bool> {
-        let name = file(namespace, hash);
+    pub fn keeps(&self, space: SpaceId, hash: &Digest) -> Result<bool> {
+        let name = file(space, hash);
         self.0.vault.remove(GONE, &name)?;
         Ok(self.0.vault.holds(HELD, &name)?)
     }
@@ -95,21 +95,21 @@ impl Held {
         Ok(())
     }
 
-    /// The chunk of `namespace` whose hash is `hash`, unless it is not
+    /// The chunk of `space` whose hash is `hash`, unless it is not
     /// there, or damaged.
     ///
     /// # Errors
     ///
     /// When the archive cannot be read.
-    pub fn get(&self, namespace: NamespaceId, hash: &Digest) -> Result<Option<Vec<u8>>> {
-        match self.0.get(HELD, &file(namespace, hash)) {
+    pub fn get(&self, space: SpaceId, hash: &Digest) -> Result<Option<Vec<u8>>> {
+        match self.0.get(HELD, &file(space, hash)) {
             Ok(chunk) => Ok(chunk.filter(|chunk| blake3::hash(chunk) == *hash)),
             Err(Broken::Damaged { .. }) => Ok(None),
             Err(error) => Err(error),
         }
     }
 
-    /// Marks the chunks of `namespace` that `is_named` says no shard names
+    /// Marks the chunks of `space` that `is_named` says no shard names
     /// now, and removes those marked before `before`: how many it removed.
     ///
     /// # Errors
@@ -117,7 +117,7 @@ impl Held {
     /// When the archive cannot be read or changed.
     pub fn trim(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         is_named: impl Fn(&Digest) -> bool,
         before: SystemTime,
     ) -> Result<usize> {
@@ -125,7 +125,7 @@ impl Held {
         let gone: BTreeMap<String, SystemTime> = vault.dated(GONE)?.into_iter().collect();
         let mut removed = 0_usize;
         for name in vault.names(HELD)? {
-            let Some((_, hash)) = read(&name).filter(|(of, _)| *of == namespace) else {
+            let Some((_, hash)) = read(&name).filter(|(of, _)| *of == space) else {
                 continue;
             };
             match gone.get(&name) {
@@ -144,17 +144,17 @@ impl Held {
     }
 }
 
-/// The name of the file of the chunk of `namespace` whose hash is `hash`.
-fn file(namespace: NamespaceId, hash: &Digest) -> String {
-    format!("{}-{}", named(namespace.get().into()), hex(hash))
+/// The name of the file of the chunk of `space` whose hash is `hash`.
+fn file(space: SpaceId, hash: &Digest) -> String {
+    format!("{}-{}", named(space.get().into()), hex(hash))
 }
 
 /// What [`file`] named `name`.
-fn read(name: &str) -> Option<(NamespaceId, Digest)> {
-    let (namespace, hash) = name.split_once('-')?;
-    let namespace = u32::try_from(number(namespace)?).ok()?;
+fn read(name: &str) -> Option<(SpaceId, Digest)> {
+    let (space, hash) = name.split_once('-')?;
+    let space = u32::try_from(number(space)?).ok()?;
     let hash = blake3::Hash::from_hex(hash).ok()?;
-    Some((NamespaceId::new(namespace), hash.into()))
+    Some((SpaceId::new(space), hash.into()))
 }
 
 /// Whether `chunk` is the one that [`file`] named `name` for.
@@ -166,7 +166,7 @@ fn is_named(name: &str, chunk: &[u8]) -> bool {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
     use oleaph_vault::Excerpt;
 
     use super::Held;
@@ -176,15 +176,15 @@ mod tests {
     fn a_chunk_goes_long_after_no_shard_names_it() {
         let root = tempfile::tempdir().unwrap();
         let held = Held::of(Archive::new(root.path().to_owned()));
-        let (one, other) = (NamespaceId::new(1), NamespaceId::new(2));
+        let (one, other) = (SpaceId::new(1), SpaceId::new(2));
         let hash = |chunk: &[u8]| -> [u8; 32] { blake3::hash(chunk).into() };
         let (a, b) = (hash(b"a"), hash(b"b"));
-        for (namespace, chunk) in [(one, b"a"), (one, b"b"), (one, b"a"), (other, b"a")] {
-            held.put(namespace, chunk).unwrap();
+        for (space, chunk) in [(one, b"a"), (one, b"b"), (one, b"a"), (other, b"a")] {
+            held.put(space, chunk).unwrap();
         }
-        let left = |namespace| {
+        let left = |space| {
             let hashes = held.hashes().unwrap();
-            hashes.get(&namespace).map(|hashes| hashes.contains(&a))
+            hashes.get(&space).map(|hashes| hashes.contains(&a))
         };
         assert_eq!(held.get(one, &a).unwrap().unwrap(), b"a");
         assert_eq!(held.get(other, &b).unwrap(), None);
@@ -225,7 +225,7 @@ mod tests {
     fn an_excerpt_has_the_chunks_named_since_a_moment() {
         let root = tempfile::tempdir().unwrap();
         let held = Held::of(Archive::new(root.path().to_owned()));
-        let one = NamespaceId::new(1);
+        let one = SpaceId::new(1);
         held.put(one, b"a").unwrap();
         held.put(one, b"b").unwrap();
         let b: [u8; 32] = blake3::hash(b"b").into();

@@ -290,8 +290,8 @@ impl<A: Apps> Viewed<A> {
     async fn draw(self) {
         let answer = match self.address.call() {
             Ok(call) => {
-                let namespace = self.address.namespace();
-                Answer::visited(self.apps.call(namespace, call).await)
+                let space = self.address.space();
+                Answer::visited(self.apps.call(space, call).await)
             }
             Err(unasked) => Answer::unasked(unasked),
         };

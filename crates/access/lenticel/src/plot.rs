@@ -11,7 +11,7 @@ use lenticel_core::{
     WriteOp, WriteOpRef,
 };
 use oleaph_client::{Error, Shards};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, Answer, Bounds, Deadline, Ends, Failure, Lives, Op, Script, When};
 use tokio::runtime::Handle;
 
@@ -30,7 +30,7 @@ const FORMAT: &[u8] = b"1";
 /// died to elect another.
 const CLAIMS: usize = 5;
 
-/// Plot of one daemon in a namespace.
+/// Plot of one daemon in a space.
 ///
 /// When a write may or may not have applied, as when no leader answered in
 /// time, what the shard holds is unknown: every call until the next claim
@@ -49,21 +49,16 @@ pub struct OleaphPlot<S> {
 }
 
 impl<S: Shards + Send + 'static> OleaphPlot<S> {
-    /// The Plot of `daemon` in `namespace`, which `shards` reach through
+    /// The Plot of `daemon` in `space`, which `shards` reach through
     /// tasks on `runtime`.
     ///
     /// Each call blocks its thread until the shard answered. The thread may
     /// be one of `runtime`'s if it has others to run the tasks meanwhile,
     /// never the only one.
     #[must_use]
-    pub fn new(
-        shards: Arc<S>,
-        namespace: NamespaceId,
-        daemon: &DaemonName,
-        runtime: Handle,
-    ) -> Self {
+    pub fn new(shards: Arc<S>, space: SpaceId, daemon: &DaemonName, runtime: Handle) -> Self {
         let names = Names::of(daemon);
-        let reached = Reached::new(shards, namespace, runtime);
+        let reached = Reached::new(shards, space, runtime);
         Self {
             fence: Fence::new(reached.clone(), names.single(Single::Generation)),
             reached,

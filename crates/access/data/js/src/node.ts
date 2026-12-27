@@ -1,9 +1,9 @@
-/** What names a node of a namespace's graph. */
+/** What names a node of a space's graph. */
 
 declare const node: unique symbol;
 
 /**
- * A node of a namespace's graph: the partition it lives in and its number
+ * A node of a space's graph: the partition it lives in and its number
  * there. It never changes while the node lives.
  *
  * It is a plain number, so a `Set` or a `Map` of nodes works as one of

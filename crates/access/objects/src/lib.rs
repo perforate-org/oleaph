@@ -1,10 +1,10 @@
 //! Oleaph Storage: buckets of objects, whose catalog lies in a
-//! namespace's keys.
+//! space's keys.
 //!
-//! A namespace holds buckets ([`BucketName`]) and, in each, objects by
+//! A space holds buckets ([`BucketName`]) and, in each, objects by
 //! key ([`ObjectKey`]). What it records of them, the [`Catalog`], lies
-//! under the namespace's `objects/` prefix, so it is as fault tolerant
-//! as the namespace is, crash or Byzantine, and an app's procedure can
+//! under the space's `objects/` prefix, so it is as fault tolerant
+//! as the space is, crash or Byzantine, and an app's procedure can
 //! write it in the same transaction as the rest of its keys. An object's
 //! body of at most [`MOST_INLINE`] bytes lies in its entry; longer
 //! bodies, up to [`MOST_BODY`], lie apart, in chunks of 1 MiB, which the

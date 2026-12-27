@@ -18,7 +18,7 @@ use oleaph_graph::{
     GraphRead, Neighbors, Vgp,
 };
 use oleaph_shard::{
-    Applied, Cutting, Manifest, Missing, NamespaceId, Reading, Shard, ShardId, ShardState, Split,
+    Applied, Cutting, Manifest, Missing, Reading, Shard, ShardId, ShardState, SpaceId, Split,
 };
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
@@ -30,7 +30,7 @@ use proptest::prelude::*;
 use tempfile as _;
 use thiserror as _;
 
-const SPACE: NamespaceId = NamespaceId::DEFAULT;
+const SPACE: SpaceId = SpaceId::DEFAULT;
 const FOLLOWS: EdgeLabel = EdgeLabel::new(3);
 /// The deadline of every handover.
 const EXPIRES: Deadline = Deadline::from_millis(1_000);

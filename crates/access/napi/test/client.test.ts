@@ -7,7 +7,7 @@ import {
   connect,
   defineMap,
   type ErrorCode,
-  type Namespace,
+  type Space,
   OleaphError,
   t,
   wholeMap,
@@ -21,15 +21,15 @@ const utf8 = new TextEncoder();
 
 let node: Node;
 let cluster: Cluster;
-/** A crash fault tolerant namespace split at `m`, and a Byzantine one. */
-let plain: Namespace;
-let ledger: Namespace;
+/** A crash fault tolerant space split at `m`, and a Byzantine one. */
+let plain: Space;
+let ledger: Space;
 
 before(async () => {
   node = await Node.start();
   await node.ask("split m", "ok: s1");
   cluster = await connect({ keyDir: node.client, peers: [node.peer], charters: [node.charter] });
-  [plain, ledger] = await Promise.all([cluster.namespace(), cluster.namespace("ledger")]);
+  [plain, ledger] = await Promise.all([cluster.space(), cluster.space("ledger")]);
 });
 
 after(async () => {
@@ -174,9 +174,9 @@ test("a scan comes a page at a time, however many there are", async () => {
   assert.deepEqual(await scanned({ reverse: true, limit: 25 }), all.toReversed().slice(0, 25));
 });
 
-test("a namespace made after the client joined is found", async () => {
-  await node.ask("namespace later cft", "ok");
-  const later = await cluster.namespace("later");
+test("a space made after the client joined is found", async () => {
+  await node.ask("space later cft", "ok");
+  const later = await cluster.space("later");
   await later.put(notes, "first", "here");
   assert.equal(await later.get(notes, "first"), "here");
   assert.equal(await plain.get(notes, "first"), undefined);
@@ -196,19 +196,19 @@ test("a key may be written over as soon as the call is made", async () => {
 });
 
 test("what cannot be reached says why", async () => {
-  await assert.rejects(cluster.namespace("nowhere"), failing("namespace-not-found"));
-  await assert.rejects(cluster.namespace("no name"), failing("invalid-argument"));
+  await assert.rejects(cluster.space("nowhere"), failing("space-not-found"));
+  await assert.rejects(cluster.space("no name"), failing("invalid-argument"));
   const { client: keyDir, peer } = node;
   await assert.rejects(connect({ keyDir, peers: ["nobody"] }), failing("invalid-argument"));
   await assert.rejects(connect({ keyDir, peers: [peer], charters: ["/none"] }), failing("invalid-argument"));
   const brief = await connect({ keyDir, peers: [peer] });
-  // The node records the namespaces of its charters soon after it starts.
+  // The node records the spaces of its charters soon after it starts.
   await node.until(async () => {
-    const code = await brief.namespace("ledger").catch((error: OleaphError) => error.code);
-    return code !== "namespace-not-found";
+    const code = await brief.space("ledger").catch((error: OleaphError) => error.code);
+    return code !== "space-not-found";
   });
-  await assert.rejects(brief.namespace("ledger"), failing("missing-charter"));
-  const left = await brief.namespace();
+  await assert.rejects(brief.space("ledger"), failing("missing-charter"));
+  const left = await brief.space();
   assert.deepEqual(await left.get(everything, utf8.encode("started")), utf8.encode("yes"));
   const begun = left.get(everything, utf8.encode("started"));
   brief[Symbol.dispose]();

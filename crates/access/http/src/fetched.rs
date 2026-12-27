@@ -1,4 +1,4 @@
-//! A request for an object of a namespace's bucket, by a voucher: what
+//! A request for an object of a space's bucket, by a voucher: what
 //! it asks, and what it is answered.
 
 mod pointed;
@@ -20,7 +20,7 @@ use oleaph_web::unescaped_text as text;
 use crate::Apps;
 use crate::answer::{Answer, names};
 
-/// The path's part, after the namespace, under which a request fetches
+/// The path's part, after the space, under which a request fetches
 /// an object: no app is so named, as an app's name starts with a letter.
 const OBJECTS: &str = "_objects";
 
@@ -45,10 +45,10 @@ const GUARDS: [(&str, &str); 4] = [
     ("accept-ranges", "bytes"),
 ];
 
-/// A request for an object, `/<namespace>/_objects/<bucket>/<key>`.
+/// A request for an object, `/<space>/_objects/<bucket>/<key>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Fetch {
-    namespace: String,
+    space: String,
     bucket: BucketName,
     key: ObjectKey,
     /// The secrets it carries, the query's first and then its cookies'.
@@ -101,7 +101,7 @@ pub(crate) enum Unfetched {
 
 impl Fetch {
     /// The fetch a request of `method` to `uri` with `headers` asks for,
-    /// if its path is under a namespace's [`OBJECTS`].
+    /// if its path is under a space's [`OBJECTS`].
     ///
     /// # Errors
     ///
@@ -112,7 +112,7 @@ impl Fetch {
         headers: &HeaderMap,
     ) -> Option<Result<Self, Unfetched>> {
         let mut path = uri.path().splitn(5, '/');
-        let (Some(""), Some(namespace), Some(OBJECTS), Some(bucket), Some(key)) = (
+        let (Some(""), Some(space), Some(OBJECTS), Some(bucket), Some(key)) = (
             path.next(),
             path.next(),
             path.next(),
@@ -121,16 +121,16 @@ impl Fetch {
         ) else {
             return None;
         };
-        Some(Self::named((namespace, bucket, key), method, uri, headers))
+        Some(Self::named((space, bucket, key), method, uri, headers))
     }
 
     /// The fetch a request of `method` to `uri` with `headers` asks for at
-    /// the origin of an app of `namespace`, if its path is
-    /// `/_objects/<bucket>/<key>`: the same as `/<namespace>/_objects/...`
+    /// the origin of an app of `space`, if its path is
+    /// `/_objects/<bucket>/<key>`: the same as `/<space>/_objects/...`
     /// at the server's own, so that a voucher's cookie an app's page sets
     /// goes with its requests.
     pub(crate) fn hosted(
-        namespace: &str,
+        space: &str,
         method: &Method,
         uri: &Uri,
         headers: &HeaderMap,
@@ -141,20 +141,20 @@ impl Fetch {
         else {
             return None;
         };
-        Some(Self::named((namespace, bucket, key), method, uri, headers))
+        Some(Self::named((space, bucket, key), method, uri, headers))
     }
 
-    /// The fetch of the object at `key` in `bucket` of `namespace`, each
+    /// The fetch of the object at `key` in `bucket` of `space`, each
     /// percent-encoded, by a request of `method` to `uri` with `headers`.
     fn named(
-        (namespace, bucket, key): (&str, &str, &str),
+        (space, bucket, key): (&str, &str, &str),
         method: &Method,
         uri: &Uri,
         headers: &HeaderMap,
     ) -> Result<Self, Unfetched> {
         let asked = asked(method, headers)?;
         let named = |escaped: &str| text(escaped).ok_or(Unfetched::Malformed);
-        let namespace = named(namespace)?;
+        let space = named(space)?;
         let (bucket, key) = object(bucket, key)?;
         let mut secrets = Vec::new();
         for field in uri.query().unwrap_or_default().split('&') {
@@ -168,7 +168,7 @@ impl Fetch {
         }
         secrets.extend(cookies(headers).take(MOST_COOKIES));
         Ok(Self {
-            namespace,
+            space,
             bucket,
             key,
             secrets,
@@ -184,14 +184,14 @@ impl Fetch {
         signer: Option<&Principal>,
         body: Vec<u8>,
     ) -> Answer {
-        let Some(namespace) = apps.namespace(&self.namespace).await else {
-            return Answer::unnamed(&self.namespace);
+        let Some(space) = apps.space(&self.space).await else {
+            return Answer::unnamed(&self.space);
         };
         let access = match self.asked {
             Asked::Read { .. } => Access::Read,
             Asked::Write { .. } => Access::Write,
         };
-        let catalog = Catalog::new(apps.objects(namespace));
+        let catalog = Catalog::new(apps.objects(space));
         let vouchers = Vouchers::of(&catalog);
         let at = (&self.bucket, &self.key);
         // Whoever names no voucher asks as anyone.

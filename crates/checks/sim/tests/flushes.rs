@@ -1,5 +1,5 @@
-//! Flushes: a span of a crash fault tolerant namespace's keys written into
-//! another crash fault tolerant namespace, a round at a time. A round
+//! Flushes: a span of a crash fault tolerant space's keys written into
+//! another crash fault tolerant space, a round at a time. A round
 //! skips the parcels the round before wrote and that did not change since;
 //! as the flow says, it carries the keys deleted where they came from, or
 //! evicts the keys it wrote from there.
@@ -11,9 +11,9 @@
 use std::time::Duration;
 
 use oleaph_client::{Coordinator, Round, flush};
-use oleaph_meta::{After, Deletes, Flow, Flushed, Flushing, NamespaceName, Pick};
+use oleaph_meta::{After, Deletes, Flow, Flushed, Flushing, Pick, SpaceName};
 use oleaph_raft::rt::{AsyncRuntime as _, Instant as _};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::{Deadline, End, KeyValue, Lifetime, Span, WriteBatch};
 use openraft_rt_sim::{SimInstant, SimRuntime};
@@ -23,11 +23,11 @@ fn span() -> Span {
     Span::new("a", End::Before(b"n".to_vec())).expect("a span")
 }
 
-/// The keys and values of `span` in `namespace` now, as a transaction
+/// The keys and values of `span` in `space` now, as a transaction
 /// reads them.
-async fn held(cluster: &Cluster, namespace: NamespaceId) -> Vec<KeyValue> {
-    let mut txn = Coordinator::new(cluster).begin(namespace);
-    txn.scan_in(namespace, &span()).await.expect("scanned")
+async fn held(cluster: &Cluster, space: SpaceId) -> Vec<KeyValue> {
+    let mut txn = Coordinator::new(cluster).begin(space);
+    txn.scan_in(space, &span()).await.expect("scanned")
 }
 
 /// `entries` as keys and values.
@@ -45,21 +45,21 @@ fn in_a_minute() -> Lifetime {
     Lifetime::Until(Deadline::from_millis(now.saturating_add(60_000)))
 }
 
-/// Writes `batch` into the default namespace.
+/// Writes `batch` into the default space.
 async fn write(cluster: &Cluster, batch: WriteBatch) {
     assert_eq!(cluster.write(batch).await, Outcome::Acked, "written");
 }
 
-/// Runs a round of a flush of [`span`] of the default namespace into
+/// Runs a round of a flush of [`span`] of the default space into
 /// `into`, as `flow` says, after `flushed`.
-async fn round(cluster: &Cluster, into: NamespaceId, flow: &Flow, flushed: Flushed) -> Round {
+async fn round(cluster: &Cluster, into: SpaceId, flow: &Flow, flushed: Flushed) -> Round {
     let flushing = Flushing::new(
         0,
-        (NamespaceName::default_name(), span()),
+        (SpaceName::default_name(), span()),
         flow.clone(),
         flushed,
     );
-    flush(cluster, (NamespaceId::DEFAULT, into), &flushing)
+    flush(cluster, (SpaceId::DEFAULT, into), &flushing)
         .await
         .expect("flushed")
 }
@@ -71,10 +71,10 @@ fn a_flush_writes_what_changed_and_carries_deletes() {
         cluster.settle().await.expect("settle");
         let archive = "archive".parse().expect("a name");
         let into = cluster
-            .create_namespace(&archive)
+            .create_space(&archive)
             .await
             .expect("created")
-            .namespace();
+            .space();
         cluster.settle().await.expect("settle");
         write(
             &cluster,
@@ -89,7 +89,7 @@ fn a_flush_writes_what_changed_and_carries_deletes() {
         assert_eq!(cluster.split(b"b").await, Outcome::Acked, "split");
         cluster.settle().await.expect("settle");
         assert_eq!(
-            held(&cluster, NamespaceId::DEFAULT).await,
+            held(&cluster, SpaceId::DEFAULT).await,
             entries(&[("apple", "1"), ("banana", "2"), ("cherry", "3")]),
             "read from both shards"
         );
@@ -159,12 +159,12 @@ fn a_flush_that_evicts_moves_its_keys() {
     SimRuntime::with_seed(52).block_on(async {
         let mut cluster = Cluster::start(52, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
-        let archive: NamespaceName = "archive".parse().expect("a name");
+        let archive: SpaceName = "archive".parse().expect("a name");
         let into = cluster
-            .create_namespace(&archive)
+            .create_space(&archive)
             .await
             .expect("created")
-            .namespace();
+            .space();
         cluster.settle().await.expect("settle");
         write(
             &cluster,
@@ -180,7 +180,7 @@ fn a_flush_that_evicts_moves_its_keys() {
         let moved = entries(&[("apple", "1"), ("banana", "2")]);
         assert_eq!(held(&cluster, into).await, moved, "there");
         assert_eq!(
-            held(&cluster, NamespaceId::DEFAULT).await,
+            held(&cluster, SpaceId::DEFAULT).await,
             Vec::new(),
             "and no longer here"
         );
@@ -190,7 +190,7 @@ fn a_flush_that_evicts_moves_its_keys() {
         let again = round(&cluster, into, &flow, first.note().flushed().clone()).await;
         assert_eq!(again.unchanged(), 0, "nothing skipped: {again:?}");
         assert_eq!(
-            held(&cluster, NamespaceId::DEFAULT).await,
+            held(&cluster, SpaceId::DEFAULT).await,
             Vec::new(),
             "evicted again"
         );
@@ -205,14 +205,14 @@ fn a_flush_that_evicts_moves_its_keys() {
         let lasting = entries(&[("apple", "1"), ("banana", "2"), ("date", "4")]);
         assert_eq!(held(&cluster, into).await, lasting, "the lasting one moved");
         assert_eq!(
-            held(&cluster, NamespaceId::DEFAULT).await,
+            held(&cluster, SpaceId::DEFAULT).await,
             entries(&[("cherry", "3")]),
             "the expiring one stayed"
         );
         SimRuntime::sleep(Duration::from_secs(61)).await;
         write(&cluster, WriteBatch::new().put("zebra", "outside")).await;
         assert_eq!(
-            held(&cluster, NamespaceId::DEFAULT).await,
+            held(&cluster, SpaceId::DEFAULT).await,
             Vec::new(),
             "and expired"
         );

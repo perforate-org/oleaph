@@ -104,9 +104,9 @@ Alerts for Prometheus:
 
 `oleaph archive` shows which moments are `unsound`.
 
-## Restore a bft namespace
+## Restore a bft space
 
-The members of a committee each keep an archive of their own. A restore starts a new namespace.
+The members of a committee each keep an archive of their own. A restore starts a new space.
 
 1. Each operator takes the state out of their own archive. It is checked against the old charter,
    so nobody has to trust another member.
@@ -119,5 +119,5 @@ The members of a committee each keep an archive of their own. A restore starts a
 3. Write a new charter with that line in it, and with another shard id than before.
 4. Put the charter into `restored/`, and have every member start with it as `--bft`.
 
-If the namespace had split and one member's archive does not cover all of it, pass the archives of
+If the space had split and one member's archive does not cover all of it, pass the archives of
 several. The [registry](bft.md#the-registry) cannot be restored; start with an empty one.
