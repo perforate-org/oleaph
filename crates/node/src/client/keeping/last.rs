@@ -9,7 +9,7 @@ use oleaph_vault::Excerpt;
 
 use crate::args::moment::Moment;
 use crate::charter::chronicle::{Chronicle, Joined, Lasting};
-use crate::restore::{Unrestored, unsound};
+use crate::charter::restore::{Unrestored, unsound};
 
 /// The files of an archive that give back its last moment.
 #[derive(Debug, Clone)]

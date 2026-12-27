@@ -19,7 +19,7 @@ mod received;
 pub(crate) mod usage;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::btree_map::{BTreeMap, Entry};
 use std::io::{self, Write};
 use std::ops::Bound;
 use std::sync::Arc;
@@ -36,7 +36,8 @@ use crate::across::Deadline;
 use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Kept};
 use crate::command::install::{
-    Allowance, AppName, Curb, Destinations, Grants, Install, Searchable, Settings, Writers,
+    Allowance, AppName, Curb, Debut, Destinations, Editions, Grants, Install, Searchable, Settings,
+    Writers,
 };
 use crate::command::outcall::cause::Once;
 use crate::command::outcall::message::Delivery;
@@ -59,7 +60,7 @@ const FINGERPRINT: &str = "oleaph 2026-12 apps of a shard";
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Procedures {
     bodies: BTreeMap<Digest, Arc<[u8]>>,
-    apps: BTreeMap<AppName, Digest>,
+    apps: BTreeMap<AppName, Editions>,
     settings: Settings,
     /// The outcalls that await answers: a copy of the shard shares them.
     outbox: Sharing<OutcallId, Sent>,
@@ -84,12 +85,12 @@ impl Procedures {
     /// # Errors
     ///
     /// [`Abort::Uninstalled`] when it calls an app the shard has not
-    /// installed, [`Abort::Misdigested`] when it calls an app and carries
+    /// installed, or a version of one it does not keep, [`Abort::Misdigested`] when it calls an app and carries
     /// a body, [`Abort::Ungranted`] when it declares keys outside the
     /// app's space that the app is not granted, and [`Abort::Exhausted`]
     /// when the app burned the fuel its namespace gives it for the period.
     pub(crate) fn resolve(&self, call: &Call) -> Result<Kept, Abort> {
-        let digest = call.installed(|app| self.apps.get(app).copied())?;
+        let digest = call.installed(|app| self.apps.get(app))?;
         let Some(app) = call.app_name() else {
             let carried = self.bodies.get(&digest).cloned();
             let kept = Kept::installed(carried, self.allowance(), digest);
@@ -245,7 +246,7 @@ impl Procedures {
     ) -> Result<(), Abort> {
         match self.apps.get(app) {
             None => Err(Abort::Uninstalled),
-            Some(installed) if *installed != digest => Err(Abort::Reinstalled),
+            Some(installed) if installed.live() != digest => Err(Abort::Reinstalled),
             Some(_) if self.steps_out(app, writes) || self.draws_past(app, drawn) => {
                 Err(Abort::Ungranted)
             }
@@ -326,22 +327,73 @@ impl Procedures {
         self.grants.iter()
     }
 
-    /// The apps installed, each with the digest of its version.
-    pub(crate) fn apps(&self) -> impl Iterator<Item = (&AppName, Digest)> {
-        self.apps.iter().map(|(app, digest)| (app, *digest))
+    /// The apps installed, each with the versions of it kept.
+    pub(crate) fn apps(&self) -> impl Iterator<Item = (&AppName, &Editions)> {
+        self.apps.iter()
     }
 
-    /// Makes the change `install` says.
+    /// The app has the version of `digest`, as `debut` says: one that is not
+    /// installed is not tried.
+    fn takes(&mut self, app: AppName, digest: Digest, debut: Debut) {
+        match (self.apps.entry(app), debut) {
+            (Entry::Occupied(mut kept), _) => kept.get_mut().take(digest, debut),
+            (Entry::Vacant(new), Debut::Live) => {
+                let _new = new.insert(Editions::new(digest));
+            }
+            (Entry::Vacant(_), Debut::Trial) => {}
+        }
+    }
+
+    /// Whether what `install` changes is here: the app it tries a version
+    /// of, or the version it switches to.
+    pub(crate) fn meets(&self, install: &Install) -> bool {
+        match install {
+            Install::Trial { app, .. } => self.apps.contains_key(app),
+            Install::Switch { app, digest } => {
+                let kept = self.apps.get(app);
+                kept.is_some_and(|editions| editions.all().any(|held| held == *digest))
+            }
+            Install::App { .. }
+            | Install::Removal(_)
+            | Install::Writers(_)
+            | Install::Fuel(_)
+            | Install::ReadFuel(_)
+            | Install::Heap(_)
+            | Install::Bodies(_)
+            | Install::Destinations(_)
+            | Install::Searchable(_)
+            | Install::Grants { .. }
+            | Install::Curb { .. }
+            | Install::Limits { .. }
+            | Install::Sizes(_)
+            | Install::Part(_)
+            | Install::Assembly { .. }
+            | Install::Preparation(_)
+            | Install::Versions { .. } => true,
+        }
+    }
+
+    /// Makes the change `install` says, if it [`meets`](Self::meets) what is
+    /// here.
     pub(crate) fn install(&mut self, install: Install) {
         match install {
             Install::App { app, body } => {
                 let digest = Digest::component(&body);
                 modules::keep(digest, Arc::from(body));
-                let _was = self.apps.insert(app, digest);
+                self.takes(app, digest, Debut::Live);
             }
-            Install::Version { app, digest } => {
-                modules::expect([digest]);
-                let _was = self.apps.insert(app, digest);
+            Install::Trial { app, body } => {
+                let digest = Digest::component(&body);
+                modules::keep(digest, Arc::from(body));
+                self.takes(app, digest, Debut::Trial);
+            }
+            Install::Switch { app, digest } => {
+                let kept = self.apps.get_mut(&app);
+                let _kept = kept.is_some_and(|editions| editions.switch(digest));
+            }
+            Install::Versions { app, editions } => {
+                modules::expect([editions.live()]);
+                let _was = self.apps.insert(app, editions);
             }
             Install::Removal(app) => {
                 let _was = self.apps.remove(&app);
@@ -479,9 +531,9 @@ impl Procedures {
     /// each was told.
     pub(crate) fn fingerprint(&self) -> io::Result<[u8; 32]> {
         let mut encoded = Vec::new();
-        for (app, digest) in &self.apps {
+        for (app, editions) in &self.apps {
             app.encode(&mut encoded).map_err(io::Error::other)?;
-            digest.encode(&mut encoded);
+            editions.encode(&mut encoded);
         }
         // Where the names end, whatever comes after.
         put_bytes(&mut encoded, &[])?;
@@ -561,7 +613,7 @@ impl Procedures {
     }
 
     /// Writes `count u32 | (digest | body)*`, in digest order, each
-    /// body length prefixed, then `count u32 | (app | digest)*` in
+    /// body length prefixed, then `count u32 | (app | versions)*` in
     /// name order, then the settings, as [`Settings`] encodes them,
     /// `count u32 | (id | sent)*` in id order, `count u32 | grants*` in app
     /// name order, each as the [`Install::Grants`] that made it, then the
@@ -581,9 +633,9 @@ impl Procedures {
         buffer.clear();
         let apps = u32::try_from(self.apps.len()).map_err(io::Error::other)?;
         buffer.extend_from_slice(&apps.to_le_bytes());
-        for (app, digest) in &self.apps {
+        for (app, editions) in &self.apps {
             app.encode(&mut buffer).map_err(io::Error::other)?;
-            digest.encode(&mut buffer);
+            editions.encode(&mut buffer);
         }
         self.settings
             .encode(&mut buffer)
@@ -635,21 +687,21 @@ impl Procedures {
             last = Some(digest);
             let _new = bodies.insert(digest, Arc::from(body));
         }
-        let mut apps: BTreeMap<AppName, Digest> = BTreeMap::new();
+        let mut apps: BTreeMap<AppName, Editions> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let app = AppName::decode(reader)?;
-            let digest = Digest::decode(reader)?;
+            let editions = Editions::decode(reader)?;
             let in_order = apps
                 .last_key_value()
                 .is_none_or(|(before, _)| *before < app);
             if !in_order {
                 return Err(DecodeError::Invalid);
             }
-            let _new = apps.insert(app, digest);
+            let _new = apps.insert(app, editions);
         }
         // A head read back from a snapshot names apps whose bodies this
         // process may lack: fetch them ahead of their first calls.
-        modules::expect(apps.values().copied());
+        modules::expect(apps.values().map(Editions::live));
         let settings = Settings::decode(reader)?;
         let mut outbox = Sharing::default();
         let mut newest: Option<OutcallId> = None;

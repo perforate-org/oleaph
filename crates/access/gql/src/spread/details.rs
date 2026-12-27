@@ -7,6 +7,7 @@
 //!           count u32 (element (0 | 1 bytes))*
 //! ```
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io;
@@ -23,7 +24,7 @@ use crate::run::Broken;
 use crate::run::facts::held::{Labels, Properties, Read, Records, Want};
 use crate::run::graph::Graph;
 use crate::spread::apart::Apart;
-use crate::spread::shown::shows;
+use crate::spread::shown::Shows;
 
 /// How many vertices and edges are told of at most, and how many bytes of
 /// properties, but for the last partition's: the trip for the rest is little
@@ -48,14 +49,16 @@ impl Details {
     pub(crate) async fn of<'v, E, G>(
         graph: &G,
         layouts: Layouts,
-        values: impl Iterator<Item = &'v Value> + Send,
+        values: impl Iterator<Item = Cow<'v, Value>> + Send,
     ) -> Result<Self, E>
     where
         E: Error + Send,
         G: Graph<Error = Apart<E>>,
     {
         let mut parts: BTreeMap<Vgp, BTreeSet<Want>> = BTreeMap::new();
-        for want in values.flat_map(shows).take(MOST) {
+        let shows = Shows::default();
+        let all = values.flat_map(|value| shows.wants(&value));
+        for want in all.take(MOST) {
             let _is_new = parts.entry(want.vgp()).or_default().insert(want);
         }
         let known = Properties::laid(layouts);
@@ -134,7 +137,9 @@ impl Details {
         });
         let labels = labels.collect::<Result<_, DecodeError>>()?;
         let records = (0..reader.read::<u32>()?).map(|_| {
-            let owner = Element::owner(&read_value(reader)?).ok_or(DecodeError::Invalid)?;
+            let owner = read_value(reader)?;
+            let owner = Element::of(&owner).and_then(Element::owner);
+            let owner = owner.ok_or(DecodeError::Invalid)?;
             let record = match reader.read::<u8>()? {
                 0 => None,
                 1 => Some(reader.bytes()?.to_vec()),

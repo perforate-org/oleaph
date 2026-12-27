@@ -50,7 +50,8 @@ use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Body, Deadline, Digest, Face, Install, Language, Published,
+    Abort, Allowance, AppName, Bodies, Body, Deadline, Digest, Editions, Face, Install, Language,
+    Published, Shown,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -60,6 +61,7 @@ use self::certified::Certified;
 use self::faces::{Faces, Named};
 use self::names::Names;
 use crate::NodeError;
+use crate::args::installation::{Inquiry, Untold, listed, naming};
 use crate::args::{Certificate, Entrances};
 use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
 use crate::chores::install::told;
@@ -111,26 +113,56 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
 /// it, as one does whose terms name this client no controller, or the
 /// meta shard records it not.
 pub async fn install(installing: Installing) -> Result<String, NodeError> {
-    let (joining, installation) = installing.into_parts();
-    let install = installation.read()?;
-    if let Install::App { body, .. } = &install {
+    let (joining, inquiry) = installing.into_parts();
+    let (endpoint, client) = joining.entry().join().await?;
+    let namespace = resolve(&client, joining.namespace()).await?;
+    let installation = match inquiry {
+        Inquiry::Change(installation) => installation,
+        Inquiry::Versions(app) => {
+            let kept = editions(&client, namespace, &app).await?;
+            return Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?));
+        }
+    };
+    let kept = match installation.turns() {
+        Some(app) => editions(&client, namespace, app).await?,
+        None => None,
+    };
+    let install = installation.read(kept.as_ref())?;
+    let named = naming(&install, "");
+    if let Install::App { body, .. } | Install::Trial { body, .. } = &install {
         // Its members compile it, and say whether it runs.
         crate::weigh_app(body)?;
     }
-    let (endpoint, client) = joining.entry().join().await?;
-    let namespace = resolve(&client, joining.namespace()).await?;
     if client.assurance(namespace) == Some(Assurance::Cft) {
         let name = joining.namespace();
         let (nodes, ask) = (client.peers(), endpoint.transport());
         let recorded = Outside::new(&nodes, &ask)
             .install(name.clone(), install)
             .await?;
-        return Ok(told(name, recorded)?);
+        return Ok(format!("{}{named}", told(name, recorded)?));
     }
     Controller::new(&client)
         .install(namespace, &install)
         .await?;
-    Ok(format!("ok: {}'s shards installed it", joining.namespace()))
+    let name = joining.namespace();
+    Ok(format!("ok: {name}'s shards installed it{named}"))
+}
+
+/// The versions of `app` that `namespace` keeps, if it installed it: as the
+/// registry tells of a CFT one, and the shards of a BFT one.
+async fn editions(
+    client: &Client<Quic, Wall>,
+    namespace: NamespaceId,
+    app: &AppName,
+) -> Result<Option<Editions>, NodeError> {
+    if client.assurance(namespace) == Some(Assurance::Cft) {
+        return Ok(client.installed(namespace, app).map(|(kept, _)| kept));
+    }
+    match Controller::new(client).versions(namespace, app).await {
+        Ok(kept) => Ok(Some(kept)),
+        Err(oleaph_client::Error::Refused(Abort::Uninstalled)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Opens, moves, pays for or erases the namespace `lodger` names, which shares
@@ -745,16 +777,19 @@ impl oleaph_http::Apps for Apps {
         }
     }
 
-    async fn face(&self, namespace: NamespaceId, app: &AppName) -> Faced {
-        let Some((digest, allowance)) = self.client.installed(namespace, app) else {
+    async fn face(&self, namespace: NamespaceId, shown: &Shown) -> Faced {
+        let unknown = Faced::new(Face::Procedures, Bodies::DEFAULT);
+        let Some((editions, allowance)) = self.client.installed(namespace, shown.app()) else {
             // The registry tells of the apps of crash fault tolerant
             // namespaces: the shards of others tell of theirs.
-            let app = (namespace, app.clone());
+            let app = (namespace, shown.clone());
             if let Some(faced) = self.told.get(&app, Wall::default().now()) {
                 return faced;
             }
-            let unknown = Faced::new(Face::Procedures, Bodies::DEFAULT);
             return self.ask_face(app).await.unwrap_or(unknown);
+        };
+        let Some(digest) = editions.shown(shown.edition()) else {
+            return unknown;
         };
         let face = self.read_face(digest, allowance).await;
         Faced::new(face, allowance.bodies())
@@ -775,7 +810,8 @@ impl oleaph_http::Apps for Apps {
         keys: Vec<Vec<u8>>,
     ) -> Result<oleaph_http::Standing, oleaph_client::Error> {
         let direct = Direct::new(&self.client);
-        let installed = direct.face(namespace, app);
+        let shown = app.clone().into();
+        let installed = direct.face(namespace, &shown);
         let ((digest, _face), values) =
             futures_util::try_join!(installed, direct.get_all(namespace, &keys))?;
         Ok(oleaph_http::Standing::new(digest, values))

@@ -3,7 +3,8 @@
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> --https-cert <pem> --https-key <pem> [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph console <dir> [--at <origin>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> --https-cert <pem> --https-key <pem> [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -40,7 +41,10 @@
 //! `oleaph apps` changes what a namespace installs, `--namespace` or else
 //! `default`, as one of its controllers. The change is a line of the
 //! [console](crate::console)'s without the namespace, such as
-//! `install <app> <file>`, `uninstall <app>` or `writers apps`. A BFT
+//! `install <app> <file>`, `try <app> <file>`, `rollback <app>`,
+//! `uninstall <app>` or `writers apps`; `versions <app>` changes nothing, and
+//! tells which versions of an app the namespace keeps, a line each: `live`,
+//! `before` or `tried`, and the 12 digits that `switch` takes. A BFT
 //! namespace's controllers are those its [charter](oleaph_charter) names:
 //! one signs with its caller key. A CFT namespace's are the clients its
 //! operator names with the console's `controllers`, by the keys they join
@@ -163,6 +167,15 @@
 //!
 //! `--metrics` serves the node's metrics over HTTP, at `/metrics`: also how far
 //! the copies of the buckets are whose shards it leads.
+//!
+//! `--console` serves the node's console to browsers at `<addr>`: what the
+//! node sees of itself and its cluster, for its operators alone
+//! ([`oleaph_console`]). Whoever may write to the node's directory lets a
+//! browser in: `oleaph console <dir>` prints a link to open in it, good
+//! once and for ten minutes. A browser signs only at `https` or on the
+//! machine itself, so one elsewhere reaches the console through SSH
+//! (`ssh -L 7500:localhost:7500 …`), or through a proxy that speaks TLS,
+//! whose origin `--at` names, such as `https://console.example`.
 //!
 //! `--redis` serves the default namespace to Redis clients from inside
 //! the node, as `oleaph redis` does from outside: what the node leads it
@@ -326,7 +339,7 @@ use oleaph_storage::{End, Keeping, Medium, Span};
 
 use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
-use crate::args::installation::Installation;
+use crate::args::installation::Inquiry;
 use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::moment::Moment;
 use crate::args::platform::Platform;
@@ -337,6 +350,7 @@ pub mod archival;
 mod certificate;
 mod http;
 pub mod installation;
+mod inviting;
 pub mod keeping;
 pub mod moment;
 mod offer;
@@ -349,6 +363,7 @@ pub mod tending;
 pub use certificate::Certificate;
 pub(crate) use certificate::Held;
 pub use http::{Entrances, Http, Pages};
+pub use inviting::Inviting;
 use offer::Offer;
 pub use passing::Passing;
 pub use postgres::Postgres;
@@ -389,6 +404,8 @@ pub enum Invocation {
     /// Write a BFT shard's state at a moment, from what a member archived,
     /// for a new charter to start from.
     Rewind(Rewinding),
+    /// Print a link that has a browser operate the node of a directory.
+    Console(Inviting),
     /// Run a replica.
     Run(Box<Settings>),
     /// Run operations on a cluster as a client.
@@ -585,14 +602,14 @@ impl Session {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installing {
     joining: Joining,
-    installation: Installation,
+    inquiry: Inquiry,
 }
 
 impl Installing {
-    /// How the controller joins its cluster, and what it changes.
+    /// How the controller joins its cluster, and what it asks.
     #[must_use]
-    pub fn into_parts(self) -> (Joining, Installation) {
-        (self.joining, self.installation)
+    pub fn into_parts(self) -> (Joining, Inquiry) {
+        (self.joining, self.inquiry)
     }
 }
 
@@ -740,7 +757,7 @@ pub struct Settings {
     charters: Vec<PathBuf>,
     trusted: Vec<PathBuf>,
     ceilings: Ceilings,
-    metrics: Option<SocketAddr>,
+    shown: Shown,
     redis: Option<Redis>,
     http: Option<Http>,
     postgres: Option<Postgres>,
@@ -812,6 +829,31 @@ impl Callers {
                 let most = read("--guests", &value("--guests")?, |text| text.parse().ok())?;
                 self.guests = Some(most);
             }
+            other => return Err(UsageError::Option(other.to_owned())),
+        }
+        Ok(())
+    }
+}
+
+/// Where a node shows its operators how it fares.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Shown {
+    /// To what gathers its metrics.
+    metrics: Option<SocketAddr>,
+    /// To browsers.
+    console: Option<SocketAddr>,
+}
+
+impl Shown {
+    /// Notes the `value` of `option`, `--metrics` or `--console`.
+    fn note(
+        &mut self,
+        option: &str,
+        value: impl FnOnce(&'static str) -> Result<String, UsageError>,
+    ) -> Result<(), UsageError> {
+        match option {
+            "--metrics" => self.metrics = Some(read("--metrics", &value("--metrics")?, addr)?),
+            "--console" => self.console = Some(read("--console", &value("--console")?, addr)?),
             other => return Err(UsageError::Option(other.to_owned())),
         }
         Ok(())
@@ -953,7 +995,13 @@ impl Settings {
     /// Where it serves its metrics, if anywhere.
     #[must_use]
     pub const fn metrics(&self) -> Option<SocketAddr> {
-        self.metrics
+        self.shown.metrics
+    }
+
+    /// Where it serves its console to browsers, if anywhere.
+    #[must_use]
+    pub const fn console(&self) -> Option<SocketAddr> {
+        self.shown.console
     }
 
     /// How it serves the default namespace to Redis clients, if it does.
@@ -1023,7 +1071,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1108,6 +1156,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
             }
         },
         Some("rewind") => rewind(args).map(Invocation::Rewind),
+        Some("console") => Inviting::parse(args).map(Invocation::Console),
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
@@ -1139,7 +1188,8 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut charters = Vec::new();
     let mut trusted = Vec::new();
     let mut ceilings = Ceilings::DEFAULT;
-    let (mut metrics, mut redis) = (None, None);
+    let mut shown = Shown::default();
+    let mut redis = None;
     let mut http = http::Asked::default();
     let mut postgres = postgres::Asked::default();
     let (mut s3, mut s3_keys) = (None, None);
@@ -1165,7 +1215,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--split-above" | "--split-above-in-pages" | "--split-busier" => {
                 ceilings.note(&arg, value)?;
             }
-            "--metrics" => metrics = Some(read("--metrics", &value("--metrics")?, addr)?),
+            "--metrics" | "--console" => shown.note(&arg, value)?,
             "--redis" => {
                 let at = read("--redis", &value("--redis")?, addr)?;
                 redis = Some(Redis::Alone(at, Numbered::default()));
@@ -1213,7 +1263,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         charters,
         trusted,
         ceilings,
-        metrics,
+        shown,
         redis: databases(redis, numbered)?,
         http: http.settled()?,
         postgres: postgres.settled()?,
@@ -1364,12 +1414,12 @@ fn apps(mut args: impl Iterator<Item = String>) -> Result<Installing, UsageError
         }
         let words: Vec<String> = args.collect();
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        let installation = Installation::parse(&verb, &words).ok_or_else(|| {
+        let inquiry = Inquiry::parse(&verb, &words).ok_or_else(|| {
             UsageError::Option([&[verb.as_str()], words.as_slice()].concat().join(" "))
         })?;
         return Ok(Installing {
             joining: joins.joining()?,
-            installation,
+            inquiry,
         });
     }
     Err(UsageError::Missing("apps <change>"))

@@ -154,7 +154,9 @@ impl Shards for Two {
             | Call::Procedures
             | Call::Query(_)
             | Call::Face(_)
+            | Call::Editions(_)
             | Call::Readiness(_)
+            | Call::Lacking(_)
             | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Share(_)
@@ -677,7 +679,9 @@ impl Shards for Spaces {
             | Call::Procedures
             | Call::Query(_)
             | Call::Face(_)
+            | Call::Editions(_)
             | Call::Readiness(_)
+            | Call::Lacking(_)
             | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Share(_)

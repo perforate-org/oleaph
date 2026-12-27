@@ -79,6 +79,9 @@ impl Pass {
                 self.free(&mut step, &held, &mut free);
                 self.at_once(&mut step, &held);
             }
+            // Another query to combine with begins as this one did.
+            let is_other = matches!(step, Step::Combine { .. });
+            let around = if is_other { outer } else { &held };
             // Those of a branch are for all rows, and others for one at a time.
             let (lists, inner) = if let Step::Beside(beside) = &mut step {
                 (vec![&mut beside.steps], rows)
@@ -88,7 +91,7 @@ impl Pass {
                 (step.within(), Began::One)
             };
             for list in lists {
-                *list = self.all(std::mem::take(list), &held, inner);
+                *list = self.all(std::mem::take(list), around, inner);
             }
             // What comes after steps for those of one key alone is not joined by.
             let rest = if free.then.is_empty() {
@@ -103,13 +106,11 @@ impl Pass {
                 out.extend(self.joined(step, same, free));
                 continue;
             }
-            if let Step::Project(columns, _) = &step {
-                held = columns.iter().map(|(slot, _)| *slot).collect();
-            } else if let Step::Optional(_) | Step::Pair { .. } | Step::Merge(..) = &step {
+            if let Step::Optional(_) | Step::Pair { .. } | Step::Merge(..) = &step {
                 // What a branch finds is in the rows after it as well.
                 mentions(&mut step, &mut held);
             } else {
-                held.extend(step.places());
+                step.holds(&mut held);
             }
             if !matches!(step, Step::Filter(_) | Step::Let(..) | Step::Seek(..)) {
                 rows = Began::Many;

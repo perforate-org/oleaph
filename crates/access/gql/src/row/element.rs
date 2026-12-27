@@ -255,18 +255,18 @@ impl Element {
         }
     }
 
-    /// The part of the graph with properties that `value` is, if it is one.
-    pub(crate) fn owner(value: &Value) -> Option<Owner> {
-        match Self::of(value)? {
+    /// It, if it may have properties.
+    pub(crate) const fn owner(&self) -> Option<Owner> {
+        match self {
             Self::Node(vertex) => Some(Owner::Node(*vertex)),
             Self::Edge(edge) => Some(Owner::Edge(*edge)),
             Self::Walk(_) | Self::Id(_) => None,
         }
     }
 
-    /// The vertex `value` is, if it is one.
-    pub(crate) fn node(value: &Value) -> Option<GlobalVertexId> {
-        if let Some(Self::Node(vertex)) = Self::of(value) {
+    /// The vertex it is, if it is one.
+    pub(crate) const fn vertex(&self) -> Option<GlobalVertexId> {
+        if let Self::Node(vertex) = self {
             Some(*vertex)
         } else {
             None

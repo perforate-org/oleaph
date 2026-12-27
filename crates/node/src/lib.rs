@@ -15,9 +15,8 @@ pub mod charter;
 pub mod chores;
 pub mod client;
 pub mod console;
-pub mod metrics;
 pub mod namespace;
-pub mod restore;
+pub mod shown;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -48,6 +47,7 @@ use crate::args::seating::Seating;
 use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::founding::{self, Unfounded};
 use crate::charter::lineage::{self, Lineage};
+use crate::charter::restore;
 use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Kin, Seat};
 use crate::chores::committees::{self, errand, follow};
@@ -170,7 +170,7 @@ pub enum NodeError {
     Wasm(#[from] oleaph_wasm::Unmade),
     /// The file of an app's body could not be read.
     #[error(transparent)]
-    Unread(#[from] args::installation::Unread),
+    Untold(#[from] args::installation::Untold),
     /// An app's body is not one a namespace takes.
     #[error("no such app is taken: {0}")]
     Unadmitted(#[from] oleaph_storage::Unadmitted),
@@ -258,7 +258,7 @@ pub fn caller(dir: &Path) -> io::Result<Principal> {
 /// metrics, if it does.
 async fn announce(
     out: &mut tokio::io::Stdout,
-    scrapes: &metrics::Endpoint,
+    scrapes: &shown::metrics::Endpoint,
     serving: &Serving,
 ) -> io::Result<()> {
     out.write_all(b"ready; type a command, or anything else for help\n")
@@ -277,6 +277,10 @@ async fn announce(
     }
     if let Some(buckets) = &serving.s3 {
         out.write_all(format!("answering S3 requests at http://{}\n", buckets.addr()).as_bytes())
+            .await?;
+    }
+    if let Some(desk) = &serving.desk {
+        out.write_all(format!("the console at http://{}\n", desk.addr()).as_bytes())
             .await?;
     }
     if let Some(addr) = scrapes.local_addr()? {
@@ -359,7 +363,7 @@ impl oleaph_storage::Modules for FromMeta {
                     .ok()
                     .flatten()
             });
-            if let Some(body) = recorded {
+            if let Some(body) = recorded.and_then(oleaph_meta::Module::body) {
                 return Some(body.into());
             }
             std::thread::sleep(MODULE_WAIT);
@@ -447,7 +451,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         said: restored,
     } = open(&settings, secret, &credentials).await?;
     let mut out = tokio::io::stdout();
-    let scrapes = metrics::Endpoint::bind(settings.metrics()).await?;
+    let scrapes = shown::metrics::Endpoint::bind(settings.metrics()).await?;
     announce(&mut out, &scrapes, &server).await?;
     for line in restored {
         say(&mut out, &line).await?;
@@ -558,7 +562,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             connection = scrapes.accept() => {
                 // A scraper that failed asks again on its next scrape.
                 if let Ok(stream) = connection {
-                    drop(metrics::answer(&store, (&chunks, archiving.as_ref()), stream).await);
+                    drop(shown::metrics::answer(&store, (&chunks, archiving.as_ref()), stream).await);
                 }
                 continue;
             }
@@ -729,6 +733,7 @@ struct Serving {
     http: Option<client::Web>,
     postgres: Option<client::Sql>,
     s3: Option<client::Buckets>,
+    desk: Option<shown::overview::Desk>,
     /// Keeps its chunks whole, and where their shards are.
     #[expect(dead_code, reason = "held for its drop, which stops the mending")]
     tidying: client::chunks::Tidying,
@@ -836,7 +841,8 @@ impl Routes {
         replica.read_local(|state| {
             let kv = state.kv();
             kv.apps()
-                .map(|(app, digest)| {
+                .map(|(app, editions)| {
+                    let digest = editions.live();
                     let body = (!self.0.knows(digest))
                         .then(|| kv.procedure(digest))
                         .flatten()
@@ -999,6 +1005,20 @@ async fn s3(
     let listener = TcpListener::bind(s3.addr()).await?;
     let client = inside(settings, me, server, anchors)?;
     Ok(Some(client::Buckets::start(listener, client, keyring)?))
+}
+
+/// Starts serving the node's console to browsers, if `settings` ask for it.
+async fn desk(
+    settings: &Settings,
+    store: &Store,
+    committees: &Replicas,
+) -> io::Result<Option<shown::overview::Desk>> {
+    let Some(addr) = settings.console() else {
+        return Ok(None);
+    };
+    let listener = TcpListener::bind(addr).await?;
+    let view = shown::overview::View::new(settings.id(), store.inbox(), committees.clone());
+    shown::overview::Desk::start(listener, settings.dir(), view).map(Some)
 }
 
 /// Has each shard follow its registry, and finds the shards node `me`
@@ -1180,6 +1200,7 @@ async fn open(
     let postgres = postgres(settings, (me.clone(), &anchors), &server).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
     begin(settings, &store, me.clone())?;
+    let desk = desk(settings, &store, &replicas).await?;
     Ok(Opened {
         store,
         quic,
@@ -1189,6 +1210,7 @@ async fn open(
             http,
             postgres,
             s3,
+            desk,
             tidying,
             aiming,
             runs,
