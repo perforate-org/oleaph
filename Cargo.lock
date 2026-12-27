@@ -3392,6 +3392,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-jobs"
+version = "0.0.1"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-join"
 version = "0.0.1"
 dependencies = [
