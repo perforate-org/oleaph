@@ -44,4 +44,4 @@ same in both directions.
 
 Each instance has at most two transactions of each kind, one reader, and moments up to 5. The random
 tests in [`edges.rs`](../../crates/shard/tests/edges.rs) check the code, and
-[`graph.rs`](../../crates/checks/sim/tests/isolation/graph.rs) does so with failures.
+[`graph.rs`](../../crates/checks/sim/tests/sim/isolation/graph.rs) does so with failures.

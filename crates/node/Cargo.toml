@@ -31,6 +31,7 @@ oleaph-consensus.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
 oleaph-jobs.workspace = true
 oleaph-join.workspace = true
+oleaph-deploy.workspace = true
 oleaph-doors.workspace = true
 oleaph-edge.workspace = true
 oleaph-metrics.workspace = true

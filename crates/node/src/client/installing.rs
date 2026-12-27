@@ -1,0 +1,248 @@
+//! Changing what a space installs, as one of its controllers.
+
+use std::collections::BTreeSet;
+use std::time::SystemTime;
+
+use oleaph_client::{Client, Controller, Shards as _};
+use oleaph_deploy::{
+    Bucket, Built, Contents, Deployed, Destination, Families, FileName, Files, Version,
+};
+use oleaph_join::resolve;
+use oleaph_meta::{Assurance, Outside, SpaceName};
+use oleaph_net::{Quic, Wall};
+use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
+use oleaph_shard::SpaceId;
+use oleaph_storage::{Abort, AppName, Debut, Digest, Edition, Editions, Install};
+
+use crate::NodeError;
+use crate::args::installation::publishing::Publishing;
+use crate::args::installation::{Deploying, Inquiry, Untold, listed, naming};
+use crate::args::{Installing, Joining};
+use crate::chores::install::{enlisted, told};
+use crate::space::KEPT_EVERY;
+
+/// A space whose cluster a controller joined.
+#[derive(Debug)]
+struct Joined<'a> {
+    /// It is what the client asks by, and closes once dropped.
+    endpoint: oleaph_net::Endpoint,
+    client: Client<Quic, Wall>,
+    name: &'a SpaceName,
+    id: SpaceId,
+}
+
+impl<'a> Joined<'a> {
+    async fn to(joining: &'a Joining) -> Result<Self, NodeError> {
+        let (endpoint, client) = joining.entry().join().await?;
+        let name = joining.space();
+        let id = resolve(&client, name).await?;
+        Ok(Self {
+            endpoint,
+            client,
+            name,
+            id,
+        })
+    }
+
+    /// Has it install `install`, and says so: each shard of a BFT one is told,
+    /// and the meta shard of a CFT one records it.
+    async fn install(&self, install: Install) -> Result<String, NodeError> {
+        if let Install::App { body, .. } | Install::Trial { body, .. } = &install {
+            // Its members compile it, and say whether it runs.
+            crate::weigh_app(body)?;
+        }
+        let named = naming(&install, "");
+        if self.client.assurance(self.id) == Some(Assurance::Cft) {
+            let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+            let recorded = Outside::new(&nodes, &ask)
+                .install(self.name.clone(), install)
+                .await?;
+            return Ok(format!("{}{named}", told(self.name, recorded)?));
+        }
+        Controller::new(&self.client)
+            .install(self.id, &install)
+            .await?;
+        Ok(format!("ok: {}'s shards installed it{named}", self.name))
+    }
+
+    /// Does with its publishers what `publishing` says, and tells of it.
+    async fn enrol(&self, publishing: Publishing) -> Result<String, NodeError> {
+        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+        let enrolled = Outside::new(&nodes, &ask)
+            .enrol(self.name.clone(), publishing.numbered()?)
+            .await?;
+        Ok(enlisted(self.name, enrolled)?)
+    }
+
+    /// Its buckets, which whoever joined writes as any key.
+    const fn catalog(&self) -> Catalog<Keys<'_, Client<Quic, Wall>>> {
+        // What a bucket lacks is sent: it has to tell of all it has now.
+        Catalog::new(Keys::current(&self.client, self.id))
+    }
+
+    /// The versions of `app` that it keeps, if it installed it: as the
+    /// registry tells of a CFT one, and the shards of a BFT one.
+    async fn editions(&self, app: &AppName) -> Result<Option<Editions>, NodeError> {
+        if self.client.assurance(self.id) == Some(Assurance::Cft) {
+            let installed = self.client.installed(self.id, app);
+            return Ok(installed.map(|(kept, _)| kept));
+        }
+        match Controller::new(&self.client).versions(self.id, app).await {
+            Ok(kept) => Ok(Some(kept)),
+            Err(oleaph_client::Error::Refused(Abort::Uninstalled)) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+/// Has a space install what `installing` names, as one of its
+/// controllers, and says so.
+///
+/// # Errors
+///
+/// When it cannot join the cluster, the cluster has no such space,
+/// the file of an app cannot be read or holds none, or a shard refuses
+/// it, as one does whose terms name this client no controller, or the
+/// meta shard records it not.
+pub async fn install(installing: Installing) -> Result<String, NodeError> {
+    let (joining, inquiry) = installing.into_parts();
+    let joined = Joined::to(&joining).await?;
+    let installation = match inquiry {
+        Inquiry::Change(installation) => installation,
+        Inquiry::Versions(app) => {
+            let kept = joined.editions(&app).await?;
+            return Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?));
+        }
+        Inquiry::Publishers(publishing) => return joined.enrol(publishing).await,
+    };
+    let kept = match installation.turns() {
+        Some(app) => joined.editions(app).await?,
+        None => None,
+    };
+    joined.install(installation.read(kept.as_ref())?).await
+}
+
+/// Puts the app that `deploying` names in place with its files, as one of the
+/// space's controllers, and says what it did.
+///
+/// # Errors
+///
+/// Those of [`install`], and when the folder is not one that a build left, or
+/// its bucket does not take the files.
+pub async fn deploy(deploying: &Deploying) -> Result<String, NodeError> {
+    let built = Built::open(deploying.folder())?;
+    let joined = Joined::to(deploying.joining()).await?;
+    let (app, debut) = (deploying.app(), deploying.debut());
+    let before = joined.editions(app).await?;
+    if before.is_none() && debut == Debut::Trial {
+        return Err(Untold::Uninstalled(app.clone()).into());
+    }
+    let bucket = built.bucket(joined.catalog()).await?;
+    let to = Here {
+        joined: &joined,
+        before,
+        bucket,
+    };
+    let deployed = oleaph_deploy::deploy(&built, &to, (app, debut)).await?;
+    Ok(said(&deployed, (app, debut), joined.name))
+}
+
+/// What `deployed` did, for whoever asked for it.
+fn said(deployed: &Deployed, (app, debut): (&AppName, Debut), name: &SpaceName) -> String {
+    let Files {
+        sent, there, since, ..
+    } = deployed.files;
+    let mut lines = Vec::new();
+    if (sent, there) != (0, 0) {
+        lines.push(format!("files: {sent} sent, {there} there already"));
+    }
+    for (what, count) in [
+        ("told by what changed since older ones", since),
+        ("files of older versions removed", deployed.removed),
+    ] {
+        if count > 0 {
+            lines.push(format!("{what}: {count}"));
+        }
+    }
+    let edition = deployed.edition;
+    lines.push(match debut {
+        Debut::Live => {
+            let within = KEPT_EVERY.as_secs();
+            format!("ok: {name}'s shards run version {edition} of {app} within {within}s")
+        }
+        Debut::Trial => format!(
+            "ok: {name} keeps version {edition} of {app} to try, at 0{edition}-{app}.{name} of \
+             the nodes' --http-apps"
+        ),
+    });
+    lines.join("\n")
+}
+
+/// A space as where an app and its files go: whoever joined its cluster
+/// writes the bucket as it does any key.
+#[derive(Debug)]
+struct Here<'a> {
+    joined: &'a Joined<'a>,
+    /// The versions of the app it kept before.
+    before: Option<Editions>,
+    /// Where the files go, if there are any.
+    bucket: Option<Bucket<Keys<'a, Client<Quic, Wall>>>>,
+}
+
+impl<'a> Here<'a> {
+    fn bucket(&self) -> Result<&Bucket<Keys<'a, Client<Quic, Wall>>>, NodeError> {
+        let bucket = self.bucket.as_ref().ok_or(Refused::NoSuchBucket);
+        Ok(bucket.map_err(oleaph_deploy::Unrecorded::from)?)
+    }
+}
+
+impl Destination for Here<'_> {
+    type Error = NodeError;
+
+    async fn lacking(&self, keys: BTreeSet<ObjectKey>) -> Result<BTreeSet<ObjectKey>, NodeError> {
+        Ok(self.bucket()?.lacking(keys).await?)
+    }
+
+    async fn before(&self, app: &AppName) -> Result<Vec<Families>, NodeError> {
+        Ok(self.bucket()?.before(app).await?)
+    }
+
+    async fn record(
+        &self,
+        app: &AppName,
+        edition: Edition,
+        contents: &Contents,
+    ) -> Result<(), NodeError> {
+        let now = SystemTime::now();
+        Ok(self.bucket()?.record(app, edition, contents, now).await?)
+    }
+
+    async fn file(&self, name: &FileName) -> Result<Option<Vec<u8>>, NodeError> {
+        Ok(self.bucket()?.file(name).await?)
+    }
+
+    async fn keep(&self, key: &ObjectKey, body: Vec<u8>) -> Result<(), NodeError> {
+        Ok(self.bucket()?.keep(key, body).await?)
+    }
+
+    async fn place(&self, version: Version<'_>) -> Result<Editions, NodeError> {
+        let digest = Digest::component(&version.body);
+        let (app, body) = (version.app.clone(), version.body);
+        let install = match version.debut {
+            Debut::Live => Install::App { app, body },
+            Debut::Trial => Install::Trial { app, body },
+        };
+        let _said = self.joined.install(install).await?;
+        let before = self.before.clone();
+        let mut kept = before.unwrap_or_else(|| Editions::new(digest));
+        kept.take(digest, version.debut);
+        Ok(kept)
+    }
+
+    async fn tidy(&self, app: &AppName, kept: &Editions) -> Result<usize, NodeError> {
+        match &self.bucket {
+            Some(bucket) => Ok(bucket.tidy(app, kept, SystemTime::now()).await?),
+            None => Ok(0),
+        }
+    }
+}

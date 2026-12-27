@@ -21,6 +21,7 @@ type Fault struct {
 var Faults = []Fault{
 	{"kill", []Assurance{Crash, Byzantine}, killSome},
 	{"pause", []Assurance{Crash, Byzantine}, pauseSome},
+	{"strand", []Assurance{Crash, Byzantine}, strand},
 	{"part", []Assurance{Crash, Byzantine}, part},
 	{"power", []Assurance{Crash, Byzantine}, losePower},
 	{"split", []Assurance{Crash}, split},
@@ -88,6 +89,24 @@ func pauseSome(c *Cluster, r *rand.Rand) (string, func() error) {
 			n.Resume()
 		}
 		return nil
+	}
+}
+
+// strand leaves one node without a quorum for longer than it waits for one
+// to come back. Its operator still gets an answer to each line: that a write
+// did not go through, and then help.
+func strand(c *Cluster, r *rand.Rand) (string, func() error) {
+	left := c.Nodes[r.Intn(len(c.Nodes))]
+	others := slices.DeleteFunc(slices.Clone(c.Nodes), func(n *Node) bool { return n == left })
+	for _, n := range others {
+		n.Pause()
+	}
+	_, failed := left.Ask("put stranded 1\nhelp", "commands:", 1)
+	return names([]*Node{left}), func() error {
+		for _, n := range others {
+			n.Resume()
+		}
+		return failed
 	}
 }
 
