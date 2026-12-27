@@ -55,19 +55,17 @@ impl Files {
     }
 }
 
-/// Puts the files of `built`, the version `edition` of `app`, at `to`: how they
+/// Puts the files of `built`, the `version` of an app, at `to`: how they
 /// came to be there.
 pub(crate) async fn put<D: Destination>(
     built: &Built,
     to: &D,
-    (app, edition): (&AppName, Edition),
+    version: (&AppName, Edition),
 ) -> Result<Files, D::Error> {
-    let contents = built.contents();
-    if contents.names().is_empty() {
+    let shapes = built.announce(to, version).await?;
+    if shapes.is_empty() {
         return Ok(Files::default());
     }
-    let shapes = built.shapes(&to.before(app).await?);
-    to.record(app, edition, contents).await?;
     let keys = shapes.values().flatten().map(|shape| shape.key().clone());
     let lacking = to.lacking(keys.collect()).await?;
     stream::iter(&shapes)

@@ -381,14 +381,7 @@ fn a_folder_that_no_build_left_is_refused() {
     let left = || Build::of("v1", &[("a", "1")]);
     let one = name("1", ".js");
     let good = left();
-    let names = Built::open(good.at()).unwrap();
-    let names: Vec<String> = names
-        .contents()
-        .names()
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    assert_eq!(names, [one.as_str()]);
+    let _good = Built::open(good.at()).unwrap();
     for (manifest, why) in [
         ("[", "app.json"),
         (r#"{"format":2,"bucket":"site"}"#, "it is of format 2"),
@@ -454,6 +447,8 @@ fn a_file_is_named_by_its_content_and_a_plain_extension() {
         "js",
         "/a",
         ".a/b",
+        ".br",
+        ".dcz",
         &format!(".{}", "a".repeat(17)),
     ] {
         assert!((hash.clone() + name).parse::<FileName>().is_err(), "{name}");
@@ -484,12 +479,11 @@ async fn deploys_at_once_leave_each_other_their_files() {
     // One that is on its way takes up a file that only the first had.
     let app: AppName = "shop".parse().unwrap();
     let coming = Build::of("v5", &[("a", "new"), ("b", "back")]);
-    let folder = Built::open(coming.at()).unwrap();
+    let names = [name("new", ".js"), name("back", ".js")];
+    let names = names.map(|name| name.parse().unwrap()).into();
+    let contents = Contents::new(names, Families::new()).unwrap();
     let edition = Edition::of(Digest::component(b"v5"));
-    space
-        .record(&app, edition, folder.contents())
-        .await
-        .unwrap();
+    space.record(&app, edition, &contents).await.unwrap();
     // Another that ends meanwhile knows nothing of it.
     let other = space.live(&Build::of("v6", &[("a", "other")])).await;
     assert_eq!(other.removed, 1);

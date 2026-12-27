@@ -13,11 +13,16 @@ const DIGITS: usize = 64;
 /// The most characters of a file's extension.
 const MOST_EXTENSION: usize = 16;
 
+/// The extensions that no file has: a key that ends with one is that of a form
+/// of a file.
+const OF_FORMS: [&str; 2] = ["br", "dcz"];
+
 /// The name of a file, which says what it holds.
 ///
 /// It is the SHA-256 of its content in lowercase hexadecimal, and its
-/// extension, of lowercase letters and digits, if it has one. So a file never
-/// changes, and two versions of an app share those that are alike.
+/// extension, of lowercase letters and digits, if it has one, which is neither
+/// `br` nor `dcz`. So a file never changes, and two versions of an app share
+/// those that are alike.
 ///
 /// ```
 /// use oleaph_deploy::FileName;
@@ -77,7 +82,9 @@ impl FromStr for FileName {
         let plain = extension.is_empty()
             || extension.strip_prefix('.').is_some_and(|extension| {
                 let spelled = |sign: u8| matches!(sign, b'0'..=b'9' | b'a'..=b'z');
-                (1..=MOST_EXTENSION).contains(&extension.len()) && extension.bytes().all(spelled)
+                (1..=MOST_EXTENSION).contains(&extension.len())
+                    && extension.bytes().all(spelled)
+                    && !OF_FORMS.contains(&extension)
             });
         if hashed && plain {
             Ok(Self(name.to_owned()))

@@ -5,8 +5,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use oleaph_objects::{BucketName, Catalog, Store};
+use oleaph_storage::{AppName, Edition};
 use serde::Deserialize;
 
+use crate::Destination;
 use crate::bucket::{Bucket, Unrecorded};
 use crate::contents::{Contents, Families};
 use crate::name::{FileName, Misnamed};
@@ -116,20 +118,30 @@ impl Built {
         }
     }
 
-    /// Its files, and which of them take the place of others in the next one.
-    #[must_use]
-    pub const fn contents(&self) -> &Contents {
-        &self.contents
-    }
-
     /// The app's body.
     pub(crate) fn body(&self) -> Result<Vec<u8>, Unbuilt> {
         plain(&self.folder.join("app.wasm"))
     }
 
+    /// Notes at `to` which files it has, as the version `edition` of `app`: the
+    /// forms that each of them may be in there. Without files there is nothing
+    /// to note.
+    pub(crate) async fn announce<D: Destination>(
+        &self,
+        to: &D,
+        (app, edition): (&AppName, Edition),
+    ) -> Result<BTreeMap<FileName, Vec<Shape>>, D::Error> {
+        if self.contents.names().is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let shapes = self.shapes(&to.before(app).await?);
+        to.record(app, edition, &self.contents).await?;
+        Ok(shapes)
+    }
+
     /// The forms that each file may be in, `before` being the files of the
     /// versions before, the last one last.
-    pub(crate) fn shapes(&self, before: &[Families]) -> BTreeMap<FileName, Vec<Shape>> {
+    fn shapes(&self, before: &[Families]) -> BTreeMap<FileName, Vec<Shape>> {
         let mut olders: BTreeMap<&FileName, BTreeSet<&FileName>> = BTreeMap::new();
         for (family, names) in self.contents.families() {
             let last = before.iter().rev().take(BACK);
