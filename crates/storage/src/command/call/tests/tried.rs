@@ -162,34 +162,30 @@ fn a_call_that_may_reach_for_the_graph_stands_where_its_shard_holds_the_same() {
     let before_m = Spans::from(Span::new("", End::Before(b"m".to_vec())).unwrap());
     let whole = Spans::from(Span::FULL);
     let mut state = KvState::default();
-    let body = b"beside n".to_vec();
-    let app = shop.clone();
-    let _app = turn(
-        &mut state,
-        Command::Install(Install::App { app, body }),
-        None,
-    );
-    let come_to = |state: &KvState, tried: &Tried, held: &Spans| {
-        let kept = state.resolve(&call).unwrap();
-        let on = (&mut { state }, Some(held));
+    let install = Install::App {
+        app: shop.clone(),
+        body: b"beside n".to_vec(),
+    };
+    let _app = turn(&mut state, Command::Install(install), None);
+    let come_to = |shard: &KvState, tried: &Tried, held: &Spans| {
+        let kept = shard.resolve(&call).unwrap();
+        let on = (&mut { shard }, Some(held));
         let ran = tried.clone().come_to((&call, NOW), &kept, on);
         ran.unwrap_or_else(|never| match never {})
             .map(|ran| ran.into_parts().3)
     };
-    let on = |state: &KvState, held: &Spans| state.trials(NOW).try_call(&call, held).unwrap();
+    let on = |shard: &KvState, held: &Spans| shard.trials(NOW).try_call(&call, held).unwrap();
 
     let ungranted = on(&state, &before_m);
     let refused = Some(Some(Abort::Ungranted));
     assert_eq!(come_to(&state, &ungranted, &before_m), refused);
     assert_eq!(come_to(&state, &ungranted, &whole), refused, "all the same");
 
-    let grants = "read-graph".parse().unwrap();
-    let app = shop;
-    let _granted = turn(
-        &mut state,
-        Command::Install(Install::Grants { app, grants }),
-        None,
-    );
+    let granting = Install::Grants {
+        app: shop,
+        grants: "read-graph".parse().unwrap(),
+    };
+    let _granted = turn(&mut state, Command::Install(granting), None);
     let short = on(&state, &before_m);
     let stopped = Some(Some(Abort::Ungraphed));
     assert_eq!(come_to(&state, &short, &before_m), stopped);

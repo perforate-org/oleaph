@@ -177,13 +177,13 @@ impl<H: Holding + Copy + Send> Trials<H> {
         if let Some(writes) = ran.written().filter(|writes| !writes.is_empty()) {
             let mut written = self.written.write().unwrap_or_else(PoisonError::into_inner);
             for op in writes.ops() {
-                let held = match op {
+                let left = match op {
                     KvOp::Put {
                         value, lifetime, ..
                     } => Some((value.clone(), *lifetime)),
                     KvOp::Delete { .. } => None,
                 };
-                let _before = written.insert(op.key().to_vec(), held);
+                let _before = written.insert(op.key().to_vec(), left);
             }
         }
         Some(Tried {
