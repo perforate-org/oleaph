@@ -15,6 +15,7 @@ pub mod keeping;
 mod names;
 mod sql;
 pub mod tending;
+pub mod watch;
 
 pub use sql::Sql;
 
@@ -35,7 +36,7 @@ use oleaph_client::{
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_edge::{Entrance, Moved};
-use oleaph_http::{Channels, Door};
+use oleaph_http::{Channels, Door, Views};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::{Assurance, Outside, SpaceName};
@@ -617,13 +618,16 @@ pub struct Serving {
     names: Option<Names>,
     /// The spaces that anyone who reaches it may read, and how.
     open: BTreeSet<(Door, SpaceName)>,
+    /// Where it counts how it answers the requests for the apps' pages.
+    views: Arc<Views>,
 }
 
 impl Serving {
     /// It checks the chains of callers with `trust`, serves apps at their
     /// own origins under `hosting` if given, and at the domains that the name
     /// server at `domains` says are theirs, if given, and lets anyone read the
-    /// spaces `open` as it says.
+    /// spaces `open` as it says. How it answers the requests for the
+    /// apps' pages it counts in `views`.
     ///
     /// # Errors
     ///
@@ -632,12 +636,14 @@ impl Serving {
         trust: oleaph_crypto::Trust,
         (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
         open: BTreeSet<(Door, SpaceName)>,
+        views: Arc<Views>,
     ) -> std::io::Result<Self> {
         Ok(Self {
             trust,
             hosting,
             names: domains.map(Names::told_by).transpose()?,
             open,
+            views,
         })
     }
 }
@@ -782,6 +788,10 @@ impl oleaph_http::Apps for Apps {
 
     fn hosting(&self) -> Option<&oleaph_http::Hosting> {
         self.serving.hosting.as_ref()
+    }
+
+    fn views(&self) -> Option<&Views> {
+        Some(&self.serving.views)
     }
 
     fn objects(&self, space: SpaceId) -> Self::Objects<'_> {

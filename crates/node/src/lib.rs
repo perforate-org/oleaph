@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
+use oleaph_http::Views;
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
 use oleaph_net::{Birth, Endpoint, NetError, Offer, Quic, Replicas, Server, Store, Tidings};
@@ -456,6 +457,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         shared,
         anchors,
         chunks,
+        views,
         me,
         said: restored,
     } = open(&settings, secret, &credentials).await?;
@@ -569,7 +571,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             connection = scrapes.accept() => {
                 // A scraper that failed asks again on its next scrape.
                 if let Ok(stream) = connection {
-                    drop(shown::metrics::answer(&store, (&chunks, archiving.as_ref()), stream).await);
+                    let held = replicas.all();
+                    let beside = shown::metrics::Beside::new((&chunks, archiving.as_ref()), (&held, &views));
+                    drop(shown::metrics::answer(&store, beside, stream).await);
                 }
                 continue;
             }
@@ -641,7 +645,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             break;
         };
         match execute(
-            (&store, &indexes),
+            (&store, &indexes, &views),
             &replicas.all(),
             (&quic, &anchors),
             &credentials,
@@ -967,31 +971,29 @@ fn nearby(
 }
 
 /// Starts answering HTTP requests that call apps from inside the node,
-/// if `settings` ask for it.
+/// if `settings` ask for it, and says where it counts how it answers those
+/// for pages.
 async fn http(
     settings: &Settings,
     (me, anchors): (Peer, &Anchors),
     server: &Server,
     broadcasting: Arc<client::Broadcasting>,
-) -> Result<Option<client::Web>, NodeError> {
+) -> Result<(Option<client::Web>, Arc<Views>), NodeError> {
+    let views = Arc::<Views>::default();
     let Some(http) = settings.http() else {
-        return Ok(None);
+        return Ok((None, views));
     };
     let doors = client::Doors::at(http.entrances()).await?;
     let client = inside(settings, me, server, anchors)?;
-    Ok(Some(client::Web::start(
-        doors,
-        client,
-        (
-            client::Serving::new(
-                http.trust().clone(),
-                (http.apps().cloned(), http.domains()),
-                http.open().clone(),
-            )?,
-            http.pages().keeping(settings.dir().join(PAGES)),
-        ),
-        broadcasting,
-    )?))
+    let serving = client::Serving::new(
+        http.trust().clone(),
+        (http.apps().cloned(), http.domains()),
+        http.open().clone(),
+        Arc::clone(&views),
+    )?;
+    let kept = http.pages().keeping(settings.dir().join(PAGES));
+    let web = client::Web::start(doors, client, (serving, kept), broadcasting)?;
+    Ok((Some(web), views))
 }
 
 /// Starts answering the clients of `PostgreSQL` from inside the node, if
@@ -1154,10 +1156,22 @@ struct Opened {
     anchors: Anchors,
     /// The chunks it keeps beside its replicas.
     chunks: Arc<client::chunks::Chunks>,
+    /// How it answers the requests for the apps' pages.
+    views: Arc<Views>,
     /// Where the others reach it, and by which key they know it.
     me: Peer,
     /// What to say of what it was restored from.
     said: Vec<String>,
+}
+
+/// How long the node's replicas wait for others, and how much of their logs
+/// they keep for what is archived.
+fn timing(settings: &Settings) -> oleaph_raft::Settings {
+    let timing = oleaph_raft::Settings::default().awaiting(settings.waiting());
+    match (settings.archive(), NonZeroU64::new(archive::KEPT)) {
+        (Some(_), Some(bytes)) => timing.trailing(bytes),
+        (Some(_) | None, _) => timing,
+    }
 }
 
 async fn open(
@@ -1201,14 +1215,10 @@ async fn open(
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);
     said.extend(restored(settings, &me).await?);
-    let timing = oleaph_raft::Settings::default().awaiting(settings.waiting());
     let store = Store::open(
         member.at(me.addr()),
         settings.dir(),
-        match (settings.archive(), NonZeroU64::new(archive::KEPT)) {
-            (Some(_), Some(bytes)) => timing.trailing(bytes),
-            (Some(_) | None, _) => timing,
-        },
+        timing(settings),
         endpoint.transport(),
     )?;
     // A node that waits to be added trusts only its peers until then: with
@@ -1235,7 +1245,7 @@ async fn open(
     let redis = redis(settings, (me.clone(), &anchors), &server, &store, hearing).await?;
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
     let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, &anchors)?);
-    let http = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
+    let (http, views) = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
     let postgres = postgres(settings, (me.clone(), &anchors), &server).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
     begin(settings, &store, me.clone())?;
@@ -1262,6 +1272,7 @@ async fn open(
         shared: shared(&kept),
         anchors,
         chunks,
+        views,
         me,
         said,
     })
@@ -1434,14 +1445,35 @@ fn starting(
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::num::NonZeroU64;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use oleaph_bft::Shared;
     use oleaph_charter::Keeps;
     use oleaph_meta::tenants::Tenants;
+    use oleaph_raft::Waiting;
     use oleaph_shard::ShardId;
 
-    use super::{Awaited, Chore, divisible, told_of_room};
+    use super::{Awaited, Chore, archive, divisible, timing, told_of_room};
+    use crate::args::{Invocation, parse};
+
+    #[test]
+    fn replicas_wait_as_told_and_keep_logs_for_an_archive_alone() {
+        let told = |more: &str| {
+            let line = format!("run --id 1 --dir d --listen [::1]:1 {more}");
+            match parse(line.split_whitespace().map(str::to_owned)) {
+                Ok(Invocation::Run(settings)) => timing(&settings),
+                parsed => panic!("{parsed:?}"),
+            }
+        };
+        let usual = oleaph_raft::Settings::default();
+        assert_eq!(told(""), usual);
+        let awake = Waiting::Awake(Duration::from_micros(100));
+        assert_eq!(told("--awake 100"), usual.awaiting(awake));
+        let kept = NonZeroU64::new(archive::KEPT).unwrap();
+        assert_eq!(told("--archive a"), usual.trailing(kept));
+    }
 
     #[test]
     fn only_a_node_of_a_committee_tells_of_a_cramped_socket() {

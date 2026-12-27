@@ -44,6 +44,7 @@ use oleaph_storage::{
 use wasmtime::{Engine, Store, Trap};
 
 use crate::components::{Components, Procedural};
+use crate::host::printed::Printed;
 use crate::host::{Host, ProceduresPre};
 use crate::mailbox::Mailbox;
 use crate::slots::Slots;
@@ -120,7 +121,7 @@ impl Wasm {
                 metered(self.store(host), fuel, |store| say(store, procedures))
             }
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, &[]);
+                let visitor = Visitor::new(host, &[], Printed::default());
                 metered(self.store_visited(visitor), fuel, |store| {
                     say(store, procedures)
                 })
@@ -147,7 +148,7 @@ impl Wasm {
                 drive(store, (procedures, name, call), errands)
             }),
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, call.args());
+                let visitor = Visitor::new(host, call.args(), Printed::default());
                 metered(self.store_visited(visitor), fuel, |store| {
                     drive(store, (procedures, name, call), errands)
                 })
@@ -185,12 +186,14 @@ impl Wasm {
         let _slot = self.slots.take(&body);
         let mailbox = Mailbox::default();
         let host = Host::new(mailbox.clone(), (session.now(), call.caller()), body.heap());
-        let visitor = Visitor::new(host, call.args());
+        let printed = Printed::default();
+        let visitor = Visitor::new(host, call.args(), printed.clone());
         let errands = (&mailbox, call, &mut *session);
         let (served, burned) = metered(self.store_visited(visitor), body.fuel().get(), |store| {
             web::serve(store, handler, (request, body.bodies()), errands)
         })
         .map_err(Ran::Refused)?;
+        session.print(&printed.text());
         // What ran burned, whatever it came to.
         session.burn(burned);
         served
