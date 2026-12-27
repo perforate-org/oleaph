@@ -31,7 +31,7 @@ use super::ranked::first_of;
 use super::{Around, Beside, Hop, Landing, Reach, Repeats, Slot, Step, Unmatched};
 
 /// `steps`, with a [`Step::Beside`] for what finds the same for each of several
-/// rows.
+/// rows. None within another may change anything, which is for the caller to see to.
 pub(super) fn beside(mut steps: Vec<Step>) -> Vec<Step> {
     let mut mentioned = BTreeSet::new();
     for step in &mut steps {
@@ -123,9 +123,6 @@ impl Pass {
     /// `held`, if it is a query that can be, and notes in `free` what its steps lack
     /// then.
     fn free(&mut self, step: &mut Step, held: &BTreeSet<Slot>, free: &mut Free) {
-        if changes(&mut step.clone()) {
-            return;
-        }
         if let Step::Each { steps, .. } = step
             && let Some(mut found) = Free::of(steps, held, || self.fresh())
         {
@@ -158,7 +155,7 @@ impl Pass {
         else {
             return;
         };
-        if !reads_of(steps, held) || steps.iter_mut().any(changes) || is_led(steps) {
+        if !reads_of(steps, held) || is_led(steps) {
             return;
         }
         let marked = Free {
@@ -246,7 +243,7 @@ impl Same {
     /// have something in the places of `held`; `None` if it is not the same for each
     /// of these, or that is no help.
     fn of(source: &Step, ahead: &[Step], held: &BTreeSet<Slot>) -> Option<Self> {
-        if reads_of(std::slice::from_ref(source), held) || changes(&mut source.clone()) {
+        if reads_of(std::slice::from_ref(source), held) {
             return None;
         }
         let mut same = Self {
@@ -500,11 +497,6 @@ fn facts(condition: &Expr) -> Vec<&Expr> {
     } else {
         vec![condition]
     }
-}
-
-/// Whether `step`, or one within it, changes anything.
-fn changes(step: &mut Step) -> bool {
-    step.changes() || step.within().into_iter().flatten().any(changes)
 }
 
 #[cfg(test)]
