@@ -10,6 +10,9 @@ test("an operator sees a space, chooses another, and signs out", async () => {
   await app.waitFor("text:2 of 2 shards here");
   expect(app.texts()).toContain("1,240");
   expect(app.texts()).toContain("Led by node 2 · 1 entry to apply · 48.0 MiB");
+  await app.waitFor("text:peak 1,179 /s");
+  await app.press("text:24 hours");
+  await app.waitFor("text:peak 1,175 /s");
   await app.press("label:Open the menu");
   await app.press("label:Operator abcde-fghij-klmno");
   await app.press("text:Sign out");

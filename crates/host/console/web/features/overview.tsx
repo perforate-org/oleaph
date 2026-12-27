@@ -10,6 +10,7 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle }
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import type { Shard } from "./api";
+import { History } from "./history";
 import { linksTo } from "./links";
 import { about, counted, healthOf, healthOfAll, isRegistryStuck, rafts, type Space, sized } from "./spaces";
 import { overview } from "./state";
@@ -210,6 +211,9 @@ export function OverviewPage(props: { space: Space }) {
       <Header space={props.space} />
       <Notice space={props.space} />
       <Figures space={props.space} />
+      <If when={rafts(props.space).length > 0}>
+        <History />
+      </If>
       <Shards space={props.space} />
       <Connect space={props.space} />
     </View>

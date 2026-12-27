@@ -67,3 +67,14 @@ export type Answer =
   | { readonly state: "out"; readonly why: string }
   /** The node did not answer, or failed. */
   | { readonly state: "away"; readonly why: string };
+
+/** What a node served of a space each minute of the last day, the oldest first: `oleaph_console::history`. */
+export interface Track {
+  /** When each minute began, in milliseconds since the Unix epoch. A minute the node was away is missing. */
+  readonly at: readonly number[];
+  /** Requests a second. */
+  readonly reads: readonly number[];
+  readonly writes: readonly number[];
+  /** What was stored. */
+  readonly bytes: readonly number[];
+}

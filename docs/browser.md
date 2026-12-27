@@ -24,8 +24,13 @@ oleaph console n1        # prints http://localhost:7600/#invite=…
 
 The first browser that opens the link becomes an operator of that node. A link works once, within
 ten minutes. The browser makes a key that cannot be copied out of it, and signs every request with
-it, so there is no password. Signing out has the browser
-forget the key.
+it, so there is no password. Signing out has the browser forget the key.
+
+## What it shows of the past
+
+The charts go back a day. They show what the node you opened served as a leader: requests a second
+for each minute, and the bytes stored. Each node writes down its own, in `console/history` in its
+directory, and removes it after a day. A minute in which the node did not run stays empty.
 
 ## Who can sign in
 

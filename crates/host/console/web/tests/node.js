@@ -33,11 +33,17 @@ export const overview = {
     ],
   },
 };
+const minutes = Array.from({ length: 180 }, (_, at) => at);
+const track = {
+  at: minutes.map((at) => overview.asOf - (180 - at) * 60_000),
+  reads: minutes.map((at) => 1000 + at), writes: minutes.map(() => 80), bytes: minutes.map((at) => at * 1024),
+};
 export function createHost() {
   let out = false;
   return {
     call(name) {
       if (name === "leave") { out = true; return null; }
+      if (name === "history") return track;
       if (out) return { state: "out", why: "this browser is not signed in" };
       return { state: "in", operator: "abcde-fghij-klmno", overview };
     },

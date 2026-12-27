@@ -81,6 +81,20 @@ fn overview(addr: &str) -> Value {
     serde_json::from_str(&told).unwrap()
 }
 
+/// The bytes the node at `addr` tells the operator that it measured last of
+/// the space `default`: none before the first time.
+fn measured(addr: &str) -> u64 {
+    let (status, told) = signed(addr, OPERATOR, ("GET", "/api/history/0"), "");
+    assert_eq!(status, "200", "{told}");
+    let track: Value = serde_json::from_str(&told).unwrap();
+    let last = track.get("bytes").and_then(Value::as_array);
+    let last = last.and_then(|bytes| bytes.last());
+    last.and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// The least that the key and the value the test puts take, in bytes.
+const WRITTEN: u64 = 2;
+
 #[test]
 fn an_operator_s_browser_sees_the_node() {
     let dir = tempfile::tempdir().unwrap();
@@ -120,6 +134,15 @@ fn an_operator_s_browser_sees_the_node() {
     }
     assert_eq!(seen["cluster"]["spaces"][0]["name"], "default");
     assert_eq!(seen["cluster"]["spaces"][0]["assurance"], "cft");
+
+    assert!(
+        console.rounds_until("beat", |_| measured(&addr) >= WRITTEN),
+        "the node measures itself every ten seconds"
+    );
+    let bytes = measured(&addr);
+    let held = shards.iter().find(|shard| shard["id"] == "1").unwrap();
+    let held = held["replica"]["bytes"].as_u64().unwrap();
+    assert!(bytes <= held, "none of the meta shard's: {bytes} of {held}");
 }
 
 #[test]

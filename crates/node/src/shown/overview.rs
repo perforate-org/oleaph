@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 use oleaph_bft::dag::Standing;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _, Role};
-use oleaph_console::{Folder, Watched};
+use oleaph_console::{Folder, Measure, Measures, Watched};
 use oleaph_meta::Registry;
 use oleaph_net::{BftReplica, Inbox, Replica, Replicas};
 use oleaph_shard::{Shard, ShardId};
@@ -113,6 +113,21 @@ impl Watched for View {
             shards: shards.collect(),
             cluster: Cluster::seen(&self.inbox),
         }
+    }
+
+    fn measures(&self) -> Measures {
+        let mut measures = Measures::new();
+        for replica in self.inbox.replicas() {
+            if !serves(replica.shard().id(), replica.status().role()) {
+                continue;
+            }
+            let rate = replica.busy().rate();
+            let measure = Measure::new(rate.reads(), rate.writes(), bytes(&replica).unwrap_or(0));
+            let space = replica.shard().space().get().into();
+            let sum = measures.entry(space).or_default();
+            *sum = sum.plus(measure);
+        }
+        measures
     }
 }
 
@@ -251,20 +266,13 @@ impl HeldShard {
     fn of_cft(replica: &Replica) -> Self {
         let status = replica.status();
         let rate = replica.busy().rate();
-        let bytes = replica.read_local(|state| {
-            let reading: oleaph_shard::Reading<'_, _> = state.into();
-            reading
-                .footprint()
-                .ok()
-                .map(oleaph_storage::Footprint::bytes)
-        });
         let stand = Stand::Cft {
             role: role(status.role()),
             term: status.term(),
             leader: status.leader().map(|leader| leader.get().to_string()),
             last: status.last_log(),
             applied: status.applied(),
-            bytes,
+            bytes: bytes(replica),
             load: Load {
                 reads: rate.reads(),
                 writes: rate.writes(),
@@ -286,6 +294,22 @@ impl HeldShard {
         };
         Self::of(&replica.shard(), &replica.members(), stand)
     }
+}
+
+/// Whether a replica of `shard` whose part is `role` serves the data of a
+/// space: the meta shard counts as `default`'s, but serves the cluster.
+fn serves(shard: ShardId, role: Role) -> bool {
+    shard != ShardId::META && role == Role::Leader
+}
+
+/// The bytes that the keys and the graph of the shard of `replica` take, if
+/// they can be read.
+fn bytes(replica: &Replica) -> Option<u64> {
+    replica.read_local(|state| {
+        let reading: oleaph_shard::Reading<'_, _> = state.into();
+        let footprint = reading.footprint().ok();
+        footprint.map(oleaph_storage::Footprint::bytes)
+    })
 }
 
 /// How the web app calls `role`.
@@ -346,5 +370,22 @@ impl Cluster {
             spaces: named.collect(),
             shards: placed.collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_consensus::Role;
+    use oleaph_shard::ShardId;
+
+    use super::serves;
+
+    #[test]
+    fn only_the_leader_of_a_shard_of_data_serves_it() {
+        let data = ShardId::new(1);
+        assert!(serves(data, Role::Leader));
+        assert!(!serves(data, Role::Follower));
+        assert!(!serves(ShardId::META, Role::Leader));
+        assert!(!serves(ShardId::META, Role::Follower));
     }
 }
