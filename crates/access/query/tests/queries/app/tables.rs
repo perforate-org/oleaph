@@ -14,7 +14,7 @@ use crate::graph::HERE;
 type Asked = (&'static str, &'static [&'static str]);
 
 /// Statements, each of which goes on from what those before it left.
-const EDITS: [Asked; 7] = [
+const EDITS: [Asked; 8] = [
     (
         "INSERT INTO shop (name, since) VALUES ($1, 2019), ($2, 2020), ('east', NULL)",
         &["north", "south"],
@@ -33,14 +33,24 @@ const EDITS: [Asked; 7] = [
         &["east"],
     ),
     ("DELETE FROM near WHERE metres > 9", &[]),
+    (
+        "INSERT INTO shop (name, since) SELECT 'drawn', floor(random()) WHERE random() < 1 \
+         RETURNING name, since",
+        &[],
+    ),
     ("INSERT INTO other (name) VALUES ($1)", &["undeclared"]),
     ("DELETE FROM other RETURNING name", &[]),
 ];
 
 /// What tells how the tables are after [`EDITS`].
-const LOOKS: [Asked; 4] = [
+const LOOKS: [Asked; 5] = [
     ("SELECT name, since FROM shop ORDER BY name", &[]),
     ("SELECT since FROM shop WHERE name = $1", &["south"]),
+    (
+        "SELECT count(DISTINCT id) AS ids, max(low) AS low \
+         FROM (SELECT gen_random_uuid() AS id, floor(random()) AS low FROM shop) s",
+        &[],
+    ),
     (
         "SELECT a.name, count(*) AS many, sum(n.metres) AS metres FROM near n \
          JOIN shop a ON a._id = n.src GROUP BY a.name",
