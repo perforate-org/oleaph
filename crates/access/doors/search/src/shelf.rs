@@ -2,7 +2,11 @@
 
 use std::future::Future;
 
+use oleaph_index::{Facet, Query, Words};
+
 use crate::document::{Document, Id};
+use crate::grant::Grant;
+use crate::key::KeyId;
 use crate::name::IndexName;
 
 /// The indexes a server answers from.
@@ -35,12 +39,21 @@ pub trait Shelf: Send + Sync + 'static {
     /// Removes `index` with all its documents.
     fn drop_index(&self, index: &IndexName) -> impl Future<Output = Result<(), Unserved>> + Send;
 
-    /// The documents of `index` that best match `search`, best first.
+    /// The documents of `index` that `query` asks for.
     fn search(
         &self,
         index: &IndexName,
-        search: Search,
-    ) -> impl Future<Output = Result<Vec<Hit>, Unserved>> + Send;
+        query: Query,
+    ) -> impl Future<Output = Result<Found, Unserved>> + Send;
+
+    /// The grants of the keys that were made.
+    fn grants(&self) -> impl Future<Output = Result<Vec<Grant>, Unserved>> + Send;
+
+    /// Keeps the grant of a new key.
+    fn keep(&self, grant: &Grant) -> impl Future<Output = Result<(), Unserved>> + Send;
+
+    /// Removes the grant of the key `id`, if there is one.
+    fn forget(&self, id: &KeyId) -> impl Future<Output = Result<(), Unserved>> + Send;
 }
 
 /// How far a change to an index came.
@@ -53,39 +66,42 @@ pub enum Kept {
     Stored,
 }
 
-/// What a search asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Search {
-    query: String,
-    limit: u16,
+/// What a search found.
+#[derive(Debug, Clone)]
+pub struct Found {
+    hits: Vec<Hit>,
+    total: u64,
+    facets: Vec<Facet>,
+    words: Words,
 }
 
-impl Search {
-    /// How many documents a search answers with, at most, unless it says.
-    pub const DEFAULT_LIMIT: u16 = 20;
-    /// The most documents a search may ask for.
-    pub const MOST: u16 = 100;
-
-    /// The documents that best match `query`, at most `limit` of them, or
-    /// [`Search::MOST`] if that is fewer.
+impl Found {
+    /// `hits`, in order, of `total` documents there are to find, whose
+    /// values are counted in `facets`; it looked for `words`.
     #[must_use]
-    pub fn new(query: impl Into<String>, limit: u16) -> Self {
+    pub fn new(hits: Vec<Hit>, (total, facets): (u64, Vec<Facet>), words: Words) -> Self {
         Self {
-            query: query.into(),
-            limit: limit.min(Self::MOST),
+            hits,
+            total,
+            facets,
+            words,
         }
     }
 
-    /// The words it searches for.
-    #[must_use]
-    pub fn query(&self) -> &str {
-        &self.query
+    pub(crate) fn hits(&self) -> &[Hit] {
+        &self.hits
     }
 
-    /// How many documents it asks for, at most.
-    #[must_use]
-    pub const fn limit(&self) -> u16 {
-        self.limit
+    pub(crate) const fn total(&self) -> u64 {
+        self.total
+    }
+
+    pub(crate) fn facets(&self) -> &[Facet] {
+        &self.facets
+    }
+
+    pub(crate) const fn words(&self) -> &Words {
+        &self.words
     }
 }
 
@@ -94,13 +110,14 @@ impl Search {
 pub struct Hit {
     document: Document,
     text: String,
-    score: f64,
+    score: Option<f64>,
 }
 
 impl Hit {
-    /// `document`, whose passage `text` matched best and scored `score`.
+    /// `document`, whose passage `text` matched best and scored `score`, if
+    /// how well it matches is what it was ranked by.
     #[must_use]
-    pub const fn new(document: Document, text: String, score: f64) -> Self {
+    pub const fn new(document: Document, text: String, score: Option<f64>) -> Self {
         Self {
             document,
             text,
@@ -116,7 +133,7 @@ impl Hit {
         &self.text
     }
 
-    pub(crate) const fn score(&self) -> f64 {
+    pub(crate) const fn score(&self) -> Option<f64> {
         self.score
     }
 }

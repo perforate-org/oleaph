@@ -4,7 +4,8 @@ use std::fmt;
 use std::str::FromStr;
 
 /// The name of an index: 1 to 63 lowercase ASCII letters, digits and
-/// hyphens, starting with a letter and not ending with a hyphen.
+/// hyphens, starting with a letter and not ending with a hyphen. Those that
+/// start with `oleaph-` are kept for what is no index.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IndexName(String);
 
@@ -13,9 +14,12 @@ pub struct IndexName(String);
 #[non_exhaustive]
 #[error(
     "an index name is 1 to 63 lowercase letters, digits and hyphens, \
-     starting with a letter and not ending with a hyphen"
+     starting with a letter but not with oleaph-, and not ending with a hyphen"
 )]
 pub struct BadIndexName;
+
+/// What the names start with that no index has.
+const RESERVED: &str = "oleaph-";
 
 impl IndexName {
     /// The name as text.
@@ -29,7 +33,7 @@ impl FromStr for IndexName {
     type Err = BadIndexName;
 
     fn from_str(name: &str) -> Result<Self, BadIndexName> {
-        if oleaph_storage::is_label(name.as_bytes()) {
+        if oleaph_storage::is_label(name.as_bytes()) && !name.starts_with(RESERVED) {
             Ok(Self(name.to_owned()))
         } else {
             Err(BadIndexName)

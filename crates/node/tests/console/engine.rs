@@ -44,7 +44,17 @@ impl Engine {
     /// Asks `method` of `target` with `body`: the status and the body of the
     /// answer.
     fn ask(&self, method: &str, target: &str, body: &str) -> (u16, String) {
-        let response = http_to(&self.addr, "localhost", (method, target), body);
+        self.answer("localhost", (method, target), body)
+    }
+
+    /// The same, showing `key`.
+    fn shown(&self, key: &str, asked: (&str, &str), body: &str) -> (u16, String) {
+        let host = format!("localhost\r\nauthorization: Bearer {key}");
+        self.answer(&host, asked, body)
+    }
+
+    fn answer(&self, host: &str, asked: (&str, &str), body: &str) -> (u16, String) {
+        let response = http_to(&self.addr, host, asked, body);
         let (head, told) = response.split_once("\r\n\r\n").unwrap();
         let status = head.split(' ').nth(1).unwrap().parse().unwrap();
         (status, told.to_owned())
@@ -90,6 +100,14 @@ impl Engine {
     }
 }
 
+/// None is left running by a test that failed.
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ended = self.process.kill();
+        let _status = self.process.wait();
+    }
+}
+
 /// `count` documents that only tell of tea, each its own.
 fn teas(count: usize) -> String {
     let teas: Vec<String> = (0..count)
@@ -111,7 +129,7 @@ fn what_is_put_is_found_at_once_and_after_the_engine_starts_again() {
     assert_eq!(engine.found("goods", r#"{"q": "coat"}"#), ["a"], "the last");
     let none: [&str; 0] = [];
     assert_eq!(engine.found("goods", r#"{"q": "shirt"}"#), none);
-    let hit = r#"{"hits":[{"id":"b","score":1.0,"text":"b\nred cap","document":{"id": "b", "name": "red cap"}}]}"#;
+    let hit = r#"{"hits":[{"id":"b","score":1.0,"text":"b\nred cap","document":{"id": "b", "name": "red cap"}}],"total":1}"#;
     assert_eq!(
         engine.ask("POST", "/indexes/goods/search", r#"{"q": "cap"}"#),
         (200, hit.to_owned())
@@ -130,7 +148,15 @@ fn what_is_put_is_found_at_once_and_after_the_engine_starts_again() {
     let nobody = engine.ask("POST", "/indexes/goods/documents/delete", r#"{"ids": []}"#);
     assert_eq!(nobody.0, 204);
 
+    // So many that the first search after the crash comes before the index is
+    // through with them, and waits.
+    engine.put("teas", &teas(5000));
     let engine = engine.after_a_crash();
+    assert_eq!(
+        engine.found("teas", r#"{"q": "4999"}"#),
+        ["tea-4999"],
+        "all"
+    );
     assert_eq!(engine.found("goods", r#"{"q": "coat"}"#), none, "still");
     assert_eq!(engine.found("goods", r#"{"q": "cap19"}"#), ["b"]);
     let (status, _) = engine.ask("GET", "/indexes/goods/documents/a", "");
@@ -141,6 +167,64 @@ fn what_is_put_is_found_at_once_and_after_the_engine_starts_again() {
         (200, kept)
     );
     engine.end();
+}
+
+#[test]
+fn what_is_found_is_filtered_put_in_order_and_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::start(dir.path(), &[]);
+    engine.put(
+        "goods",
+        r#"[{"id":"a","name":"linen shirt","price":9800},{"id":"b","name":"wool shirt","price":19800},{"id":"c","name":"silk shirt","price":29800}]"#,
+    );
+    let asked = r#"{"q": "shirt", "filter": "price < 20000", "sort": ["price:desc"], "limit": 1, "facets": ["price"], "facet_limit": 1, "highlight": ["name"]}"#;
+    let hit = r#"{"id":"b","text":"b\nwool shirt","document":{"id":"b","name":"wool shirt","price":19800},"highlight":{"name":"wool <mark>shirt</mark>"}}"#;
+    let price = r#"{"values":[{"value":9800,"count":1}],"distinct":2,"min":9800,"max":19800}"#;
+    let expected = format!(r#"{{"hits":[{hit}],"total":2,"facets":{{"price":{price}}}}}"#);
+    let search = |body| engine.ask("POST", "/indexes/goods/search", body);
+    assert_eq!(search(asked), (200, expected));
+    let bad = search(r#"{"filter": "price < "}"#);
+    assert_eq!(bad.0, 400, "{}", bad.1);
+    engine.end();
+}
+
+#[test]
+fn an_engine_with_keys_answers_whoever_shows_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("key");
+    let keyed = ["--admin-key", file.to_str().unwrap()];
+    let engine = Engine::start(&dir.path().join("data"), &keyed);
+    let first = std::fs::read_to_string(&file).unwrap().trim().to_owned();
+    assert_eq!(engine.ask("GET", "/indexes", "").0, 401);
+    let goods = r#"[{"id": 1, "of": "tea"}, {"id": 2, "of": "cup"}]"#;
+    let put = ("POST", "/indexes/goods/documents");
+    assert_eq!(engine.shown(&first, put, goods).0, 200);
+    let make = || {
+        let terms = r#"{"rights": ["search"], "indexes": ["goods"]}"#;
+        let (status, made) = engine.shown(&first, ("POST", "/keys"), terms);
+        assert_eq!(status, 201, "{made}");
+        ["key", "id"].map(|name| {
+            let (_, after) = made.split_once(&format!(r#""{name}":""#)).unwrap();
+            after.split_once('"').unwrap().0.to_owned()
+        })
+    };
+    let ([kept, _], [removed, id]) = (make(), make());
+    let search = ("POST", "/indexes/goods/search");
+    for key in [&kept, &removed] {
+        assert_eq!(engine.shown(key, search, "{}").0, 200);
+        assert_eq!(engine.shown(key, put, goods).0, 403);
+    }
+    let remove = format!("/keys/{id}");
+    let gone = engine.shown(&first, ("DELETE", &remove), "");
+    assert_eq!(gone, (204, String::new()));
+    drop(engine);
+
+    let again = Engine::start(&dir.path().join("data"), &keyed);
+    assert_eq!(again.shown(&kept, search, "{}").0, 200, "it is kept");
+    assert_eq!(again.shown(&removed, search, "{}").0, 401, "it is gone");
+    let names = (200, r#"{"indexes":[{"name":"goods"}]}"#.to_owned());
+    assert_eq!(again.shown(&first, ("GET", "/indexes"), ""), names);
+    again.end();
 }
 
 #[test]

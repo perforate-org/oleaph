@@ -3,19 +3,22 @@
 //! An index is a crash fault tolerant namespace of the same name, whose
 //! values are searchable: a document is the value at its id, as it was put.
 //! The namespaces of the node that are searchable are thus its indexes, and
-//! what removes one leaves its namespace, empty and not searchable.
+//! what removes one leaves its namespace, empty and not searchable. The keys
+//! it answers to are in a namespace of their own.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use oleaph_client::{Client, Direct, Error, MOST_HITS, Quality};
+use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::SigningKey;
-use oleaph_meta::{Assurance, Installing, Meta, MetaError, NamespaceName};
+use oleaph_meta::{Assurance, Installing, Meta, MetaError, NamespaceName, Registry};
 use oleaph_net::{Inbox, Near, Quic, Replica, Wall};
-use oleaph_search::{Document, Hit, Id, IndexName, Kept, Search, Shelf, Unserved};
+use oleaph_search::{
+    Access, Document, Found, Grant, Hit, Id, IndexName, Kept, KeyId, Query, Server, Shelf, Unserved,
+};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Install, Searchable, Version, WriteBatch};
 use tokio::net::TcpListener;
@@ -36,6 +39,13 @@ const LOOKS: usize = 1000;
 /// What a passage that matches as well as can be scores in an index.
 const FULL_SCORE: f64 = 16_777_216.0;
 
+/// The namespace that holds the grants of the keys, each at the id of its key.
+/// No index has this name ([`IndexName`]).
+const GRANTS: &str = "oleaph-search-keys";
+
+/// A key and its value.
+type Entry = (Vec<u8>, Vec<u8>);
+
 /// Serving the node's indexes over HTTP. It stops when dropped.
 #[derive(Debug)]
 pub struct Engine {
@@ -45,21 +55,29 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Starts answering the requests of every connection to `listener` from
-    /// `indexed`, once it knows which indexes there are.
+    /// Starts answering the requests of every connection to `listener` that
+    /// `access` lets in from `indexed`, once it knows which indexes and keys
+    /// there are.
     ///
     /// # Errors
     ///
     /// When the listener has no address.
-    pub fn start(listener: TcpListener, indexed: Indexed) -> std::io::Result<Self> {
+    pub fn start(listener: TcpListener, indexed: Indexed, access: Access) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
         let mut serving = JoinSet::new();
         let _task = serving.spawn(async move {
-            // The node's meta shard has no leader at first.
+            let indexed = Arc::new(indexed);
+            // The node's shards have no leader at first.
             while indexed.find().await.is_err() {
                 tokio::time::sleep(PAUSE).await;
             }
-            oleaph_search::serve(listener, Arc::new(indexed)).await;
+            let server = loop {
+                match Server::open(Arc::clone(&indexed), &access).await {
+                    Ok(server) => break server,
+                    Err(_) => tokio::time::sleep(PAUSE).await,
+                }
+            };
+            match server.serve(listener).await {}
         });
         Ok(Self {
             addr,
@@ -83,7 +101,6 @@ pub struct Indexed {
     /// The key of the region's operator, which says where keys are kept.
     operator: SigningKey,
     indexes: Indexes,
-    quality: Quality,
     known: Mutex<BTreeMap<IndexName, Arc<Known>>>,
     /// Held while an index is made or removed.
     making: tokio::sync::Mutex<()>,
@@ -111,15 +128,14 @@ impl Known {
 
 impl Indexed {
     /// The indexes among the shards `inbox` delivers to, which `client`
-    /// reads and writes and `indexes` keeps, ranked as `quality` says. The
-    /// node, whose caller key is `operator`, asks its meta shard through
-    /// `quic`.
+    /// reads and writes and `indexes` keeps. The node, whose caller key is
+    /// `operator`, asks its meta shard through `quic`.
     #[must_use]
     pub fn new(
         client: Client<Near, Wall>,
         (inbox, quic): (Inbox, Quic),
         operator: SigningKey,
-        (indexes, quality): (Indexes, Quality),
+        indexes: Indexes,
     ) -> Self {
         Self {
             client,
@@ -127,7 +143,6 @@ impl Indexed {
             quic,
             operator,
             indexes,
-            quality,
             known: Mutex::default(),
             making: tokio::sync::Mutex::default(),
         }
@@ -135,9 +150,7 @@ impl Indexed {
 
     /// Learns which indexes there are.
     async fn find(&self) -> Result<(), Unserved> {
-        let meta = self.meta()?;
-        let registry = Meta::new(meta.as_ref(), &self.quic).registry().await;
-        let registry = registry.map_err(|error| unasked(&error))?;
+        let registry = self.registry().await?;
         self.learn().await?;
         let found = registry
             .namespaces()
@@ -179,30 +192,16 @@ impl Indexed {
         if let Ok(known) = self.index(name) {
             return Ok(known);
         }
+        let namespace = named(name)?;
+        let (id, searchable) = self.raised(&namespace).await?;
+        if searchable == Searchable::Not && !self.is_empty(id).await? {
+            // What is not an index may hold what is not a document.
+            return Err(Unserved::Failed(format!(
+                "the namespace {name} holds what was not put as documents"
+            )));
+        }
         let meta = self.meta()?;
         let asking = Meta::new(meta.as_ref(), &self.quic);
-        let namespace = named(name)?;
-        let created = namespace::create(&self.inbox, &self.quic, &namespace, Assurance::Cft).await;
-        let id = match created {
-            Ok(shard) => {
-                self.learn().await?;
-                shard.namespace()
-            }
-            Err(Uncreated::Taken(taken)) => {
-                let registry = asking.registry().await.map_err(|error| unasked(&error))?;
-                // A node that stopped as it made the namespace may have
-                // left it without its shard.
-                namespace::found_again(&self.inbox, &registry, taken.id())
-                    .map_err(|error| Unserved::Failed(error.to_string()))?;
-                self.learn().await?;
-                if registry.searchable(taken.id()) == Searchable::Not {
-                    self.is_free(name, taken.id()).await?;
-                }
-                taken.id()
-            }
-            Err(Uncreated::Meta(error)) => return Err(unasked(&error)),
-            Err(error) => return Err(Unserved::Failed(error.to_string())),
-        };
         namespace::keep_in_pages(&asking, &self.operator, &namespace)
             .await
             .map_err(Unserved::Failed)?;
@@ -212,22 +211,75 @@ impl Indexed {
         Ok(known)
     }
 
-    /// Whether `namespace` holds nothing: what is not an index may hold what
-    /// is not a document.
-    async fn is_free(&self, name: &IndexName, namespace: NamespaceId) -> Result<(), Unserved> {
-        let direct = Direct::new(&self.client);
-        let mut start = Some(Vec::new());
-        while let Some(from) = start {
-            let page = direct.page(namespace, &from).await;
-            let (entries, next) = page.map_err(|error| unread(&error))?.into_parts();
-            if !entries.is_empty() {
-                return Err(Unserved::Failed(format!(
-                    "the namespace {name} holds what was not put as documents"
-                )));
+    /// The namespace called `name`, made if there is none, and how searchable
+    /// it is.
+    async fn raised(&self, name: &NamespaceName) -> Result<(NamespaceId, Searchable), Unserved> {
+        let created = namespace::create(&self.inbox, &self.quic, name, Assurance::Cft).await;
+        match created {
+            Ok(shard) => {
+                self.learn().await?;
+                Ok((shard.namespace(), Searchable::Not))
             }
-            start = next;
+            Err(Uncreated::Taken(taken)) => {
+                let registry = self.registry().await?;
+                self.found_again(&registry, taken.id()).await?;
+                Ok((taken.id(), registry.searchable(taken.id())))
+            }
+            Err(Uncreated::Meta(error)) => Err(unasked(&error)),
+            Err(error) => Err(Unserved::Failed(error.to_string())),
         }
-        Ok(())
+    }
+
+    /// Has `namespace` have its shards: a node that stopped as it made it may
+    /// have left it without.
+    async fn found_again(
+        &self,
+        registry: &Registry,
+        namespace: NamespaceId,
+    ) -> Result<(), Unserved> {
+        namespace::found_again(&self.inbox, registry, namespace)
+            .map_err(|error| Unserved::Failed(error.to_string()))?;
+        self.learn().await
+    }
+
+    async fn registry(&self) -> Result<Registry, Unserved> {
+        let meta = self.meta()?;
+        let registry = Meta::new(meta.as_ref(), &self.quic).registry().await;
+        registry.map_err(|error| unasked(&error))
+    }
+
+    /// Those of the entries of `namespace` from `start` on that are read at
+    /// once, and has `start` be where the others do; `None` after the last.
+    async fn next(
+        &self,
+        namespace: NamespaceId,
+        start: &mut Option<Vec<u8>>,
+    ) -> Result<Option<Vec<Entry>>, Unserved> {
+        let Some(from) = start.take() else {
+            return Ok(None);
+        };
+        let page = Direct::new(&self.client).page(namespace, &from).await;
+        let (entries, next) = page.map_err(|error| unread(&error))?.into_parts();
+        *start = next;
+        Ok(Some(entries))
+    }
+
+    async fn is_empty(&self, namespace: NamespaceId) -> Result<bool, Unserved> {
+        let mut start = Some(Vec::new());
+        while let Some(entries) = self.next(namespace, &mut start).await? {
+            if !entries.is_empty() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Applies `batch` to the grants.
+    async fn change_grants(&self, batch: WriteBatch) -> Result<(), Unserved> {
+        let _making = self.making.lock().await;
+        let (namespace, _) = self.raised(&grants_name()?).await?;
+        let written = Direct::new(&self.client).write(namespace, batch).await;
+        written.map(drop).map_err(|error| unread(&error))
     }
 
     /// Has the namespace `id`, called `namespace`, be `searchable`, and waits
@@ -320,9 +372,7 @@ impl Indexed {
     async fn clear(&self, namespace: NamespaceId) -> Result<(), Unserved> {
         let direct = Direct::new(&self.client);
         let mut start = Some(Vec::new());
-        while let Some(from) = start {
-            let page = direct.page(namespace, &from).await;
-            let (entries, next) = page.map_err(|error| unread(&error))?.into_parts();
+        while let Some(entries) = self.next(namespace, &mut start).await? {
             if !entries.is_empty() {
                 let batch = entries
                     .into_iter()
@@ -332,7 +382,6 @@ impl Indexed {
                     .await
                     .map_err(|error| unread(&error))?;
             }
-            start = next;
         }
         Ok(())
     }
@@ -397,45 +446,70 @@ impl Shelf for Indexed {
         Ok(())
     }
 
-    async fn search(&self, index: &IndexName, search: Search) -> Result<Vec<Hit>, Unserved> {
+    async fn search(&self, index: &IndexName, query: Query) -> Result<Found, Unserved> {
         let known = self.index(index)?;
         let _caught_up = known
             .caught_up
             .get_or_try_init(|| self.catch_up_with_all(known.namespace))
             .await?;
-        let direct = Direct::new(&self.client);
-        // Several passages may be of one document.
-        let asked = oleaph_client::Search::new(search.query(), MOST_HITS);
-        let passages = direct.search(known.namespace, &asked, self.quality).await;
-        let mut seen = BTreeSet::new();
-        let best: Vec<oleaph_client::Hit> = passages
-            .map_err(|error| unread(&error))?
-            .into_iter()
-            .filter(|passage| seen.insert(passage.key().to_vec()))
-            .take(search.limit().into())
-            .collect();
-        let keys: Vec<Vec<u8>> = best.iter().map(|hit| hit.key().to_vec()).collect();
-        let stored = direct.get_all(known.namespace, &keys).await;
+        let (indexes, namespace) = (self.indexes.clone(), known.namespace);
+        let found = spawn_blocking(move || indexes.find_here(namespace, &query)).await;
+        let found = found.map_err(|error| Unserved::Failed(error.to_string()))?;
+        let found = found.map_err(|error| Unserved::Failed(error.to_string()))?;
+        let keys: Vec<Vec<u8>> = found.hits().iter().map(|hit| hit.key().to_vec()).collect();
+        let stored = Direct::new(&self.client).get_all(namespace, &keys).await;
         let stored = stored.map_err(|error| unread(&error))?;
-        Ok(best
-            .iter()
-            .zip(stored)
+        let hits = found.hits().iter().zip(stored);
+        Ok(Found::new(
             // One removed since it was found is none.
-            .filter_map(|(hit, json)| found(hit, json?))
-            .collect())
+            hits.filter_map(|(hit, json)| shown(hit, json?)).collect(),
+            (found.total(), found.facets().to_vec()),
+            found.words().clone(),
+        ))
+    }
+
+    async fn grants(&self) -> Result<Vec<Grant>, Unserved> {
+        let registry = self.registry().await?;
+        let Some(namespace) = registry.namespace(&grants_name()?) else {
+            return Ok(Vec::new());
+        };
+        self.found_again(&registry, namespace.id()).await?;
+        let (mut grants, mut start) = (Vec::new(), Some(Vec::new()));
+        while let Some(entries) = self.next(namespace.id(), &mut start).await? {
+            // What does not read as a grant lets nobody in.
+            grants.extend(entries.into_iter().filter_map(|(id, json)| {
+                let id = std::str::from_utf8(&id).ok()?.parse().ok()?;
+                Grant::read(id, &json)
+            }));
+        }
+        Ok(grants)
+    }
+
+    async fn keep(&self, grant: &Grant) -> Result<(), Unserved> {
+        let batch = WriteBatch::new().put(grant.id().as_str(), grant.to_json());
+        self.change_grants(batch).await
+    }
+
+    async fn forget(&self, id: &KeyId) -> Result<(), Unserved> {
+        self.change_grants(WriteBatch::new().delete(id.as_str()))
+            .await
     }
 }
 
 /// `hit`, a passage of the document `json`.
-fn found(hit: &oleaph_client::Hit, json: Vec<u8>) -> Option<Hit> {
+fn shown(hit: &oleaph_index::Hit, json: Vec<u8>) -> Option<Hit> {
     let id = std::str::from_utf8(hit.key()).ok()?.parse().ok()?;
     #[expect(clippy::float_arithmetic, reason = "the score as people read it")]
-    let score = f64::from(u32::try_from(hit.score()).unwrap_or(u32::MAX)) / FULL_SCORE;
-    Some(Hit::new(
-        Document::read(id, json)?,
-        hit.text().to_owned(),
-        score,
-    ))
+    let score = f64::from(hit.score()) / FULL_SCORE;
+    let score = (hit.score() > 0).then_some(score);
+    let document = Document::read(id, json)?;
+    Some(Hit::new(document, hit.text().to_owned(), score))
+}
+
+/// The name of the namespace that holds the grants of the keys.
+fn grants_name() -> Result<NamespaceName, Unserved> {
+    let name = GRANTS.parse();
+    name.map_err(|_| Unserved::Failed(format!("no namespace is called {GRANTS}")))
 }
 
 /// The name of the namespace that is the index `name`.
@@ -474,6 +548,12 @@ fn unasked(error: &MetaError) -> Unserved {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_index_is_where_the_grants_are() {
+        assert_eq!(grants_name().unwrap().as_str(), GRANTS);
+        assert!(GRANTS.parse::<IndexName>().is_err());
+    }
 
     #[test]
     fn what_may_pass_is_told_apart_from_a_failure() {

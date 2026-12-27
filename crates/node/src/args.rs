@@ -4,7 +4,7 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
-//! oleaph search --dir <dir> [--listen <addr>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
+//! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -349,6 +349,7 @@ use offer::Offer;
 pub use passing::Passing;
 pub(crate) use postgres::Held;
 pub use postgres::{Certificate, Postgres};
+pub use standalone::Answering;
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -745,7 +746,7 @@ pub struct Settings {
     waiting: Waiting,
     archive: Option<Archival>,
     start: Start,
-    searches: Option<SocketAddr>,
+    searches: Option<Answering>,
 }
 
 /// Where a node answers S3 requests, and the file of the access keys it
@@ -1006,8 +1007,8 @@ impl Settings {
     /// Where it serves indexes and their documents as a search engine of its
     /// own, if it does: it then has no console.
     #[must_use]
-    pub const fn searches(&self) -> Option<SocketAddr> {
-        self.searches
+    pub const fn searches(&self) -> Option<&Answering> {
+        self.searches.as_ref()
     }
 }
 
@@ -1017,7 +1018,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1037,7 +1038,7 @@ pub enum UsageError {
     Both(&'static str, &'static str),
     /// A search engine that others than this machine would reach.
     #[error(
-        "--listen {0}: it asks nobody who they are, so it listens on this machine alone, such as at 127.0.0.1:7700"
+        "--listen {0}: without --admin-key it asks nobody who they are, so it listens on this machine alone, such as at 127.0.0.1:7700"
     )]
     Exposed(SocketAddr),
     /// A value that does not parse.

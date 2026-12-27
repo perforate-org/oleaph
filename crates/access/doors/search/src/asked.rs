@@ -5,22 +5,27 @@ use std::net::IpAddr;
 use hyper::header::{HOST, ORIGIN};
 use hyper::http::uri::Authority;
 use hyper::{HeaderMap, Method};
+use oleaph_index::{Filter, Query};
 use oleaph_web::unescaped_text;
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::MOST_BODY;
+use crate::access::Barred;
 use crate::document::{BadId, Document, Id, Undocumented};
+use crate::grant::{Right, Terms, Unmeant};
+use crate::key::{BadKey, KeyId, Names};
 use crate::name::{BadIndexName, IndexName};
-use crate::shelf::Search;
+use crate::searching::{Searching, Unsearched};
+use crate::showing::Showing;
 
 /// What a request asks of the indexes.
 #[derive(Debug)]
 pub(crate) enum Asked {
     /// Whether the server answers.
     Health,
-    /// The names of the indexes.
-    Names,
+    /// The names of the indexes, those that each of these has.
+    Names(Vec<Names>),
     /// To remove an index.
     Drop(IndexName),
     /// To put documents into an index.
@@ -30,14 +35,40 @@ pub(crate) enum Asked {
     /// To remove documents.
     Remove(IndexName, Vec<Id>),
     /// A search.
-    Search(IndexName, Search),
+    Search(Search),
+    /// Several searches.
+    Searches(Vec<Search>),
+    /// The keys there are.
+    Keys,
+    /// To make a key.
+    Make(Terms),
+    /// To have a key open nothing any more.
+    Forget(KeyId),
+}
+
+/// A search of an index.
+#[derive(Debug)]
+pub(crate) struct Search {
+    index: IndexName,
+    query: Query,
+    showing: Option<Showing>,
+}
+
+/// The most searches of one request.
+const MOST_SEARCHES: usize = 50;
+
+/// The body of several searches.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Several {
+    searches: Vec<serde_json::Map<String, Value>>,
 }
 
 /// Why a request asks for nothing.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Unasked {
-    #[error("requests from web pages, and to another host than this machine, are not answered")]
-    Elsewhere,
+    #[error(transparent)]
+    Barred(#[from] Barred),
     #[error("the body is longer than {MOST_BODY} bytes")]
     TooLong,
     #[error("there is nothing at this path")]
@@ -52,23 +83,12 @@ pub(crate) enum Unasked {
     Documents(#[from] Undocumented),
     #[error("the body does not read: {0}")]
     Body(#[from] serde_json::Error),
-    #[error("limit is 1 to {}", Search::MOST)]
-    Limit,
-}
-
-/// The body of a search.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Searching {
-    q: String,
-    #[serde(default = "Searching::limit")]
-    limit: u16,
-}
-
-impl Searching {
-    const fn limit() -> u16 {
-        Search::DEFAULT_LIMIT
-    }
+    #[error(transparent)]
+    Search(#[from] Unsearched),
+    #[error("searches holds at most {MOST_SEARCHES}")]
+    Searches,
+    #[error(transparent)]
+    Terms(#[from] Unmeant),
 }
 
 /// The body that names documents to remove.
@@ -84,7 +104,7 @@ impl Asked {
         let parts: Vec<&str> = path.split('/').skip(1).collect();
         match parts.as_slice() {
             ["health"] => on(method, &Method::GET, || Ok(Self::Health)),
-            ["indexes"] => on(method, &Method::GET, || Ok(Self::Names)),
+            ["indexes"] => on(method, &Method::GET, || Ok(Self::Names(Vec::new()))),
             ["indexes", index] => on(method, &Method::DELETE, || Ok(Self::Drop(index.parse()?))),
             ["indexes", index, "documents"] => on(method, &Method::POST, || {
                 Ok(Self::Put(index.parse()?, Document::all(body)?))
@@ -104,14 +124,76 @@ impl Asked {
             }
             ["indexes", index, "search"] => on(method, &Method::POST, || {
                 let searching: Searching = serde_json::from_slice(body)?;
-                if !(1..=Search::MOST).contains(&searching.limit) {
-                    return Err(Unasked::Limit);
+                Ok(Self::Search(Search::new(index.parse()?, searching)?))
+            }),
+            ["search"] => on(method, &Method::POST, || {
+                let Several { searches } = serde_json::from_slice(body)?;
+                if searches.len() > MOST_SEARCHES {
+                    return Err(Unasked::Searches);
                 }
-                let search = Search::new(searching.q, searching.limit);
-                Ok(Self::Search(index.parse()?, search))
+                let searches = searches.into_iter().map(Search::read);
+                Ok(Self::Searches(searches.collect::<Result<_, _>>()?))
+            }),
+            ["keys"] => match *method {
+                Method::GET => Ok(Self::Keys),
+                Method::POST => {
+                    let terms: Terms = serde_json::from_slice(body)?;
+                    Ok(Self::Make(terms.meant()?))
+                }
+                _ => Err(Unasked::Method),
+            },
+            ["keys", id] => on(method, &Method::DELETE, || {
+                let id = id.parse().map_err(|BadKey| Unasked::Path)?;
+                Ok(Self::Forget(id))
             }),
             _ => Err(Unasked::Path),
         }
+    }
+
+    /// What it takes to be let through: a right, and to be let see indexes.
+    pub(crate) fn needs(&self) -> (Option<Right>, Vec<&IndexName>) {
+        match self {
+            Self::Health | Self::Names(_) => (None, Vec::new()),
+            Self::Drop(index) => (Some(Right::Admin), vec![index]),
+            Self::Put(index, _) | Self::Get(index, _) | Self::Remove(index, _) => {
+                (Some(Right::Documents), vec![index])
+            }
+            Self::Search(search) => (Some(Right::Search), vec![&search.index]),
+            Self::Searches(searches) => {
+                let indexes = searches.iter().map(|search| &search.index);
+                (Some(Right::Search), indexes.collect())
+            }
+            Self::Keys | Self::Make(_) | Self::Forget(_) => (Some(Right::Admin), Vec::new()),
+        }
+    }
+}
+
+impl Search {
+    fn new(index: IndexName, searching: Searching) -> Result<Self, Unasked> {
+        let (query, showing) = searching.read()?;
+        Ok(Self {
+            index,
+            query,
+            showing,
+        })
+    }
+
+    /// The search that `body` says, with its `index`.
+    fn read(mut body: serde_json::Map<String, Value>) -> Result<Self, Unasked> {
+        let index = body.remove("index").ok_or(BadIndexName)?;
+        let index = index.as_str().ok_or(BadIndexName)?.parse()?;
+        Self::new(index, serde_json::from_value(body.into())?)
+    }
+
+    /// The same, among the documents that every one of `filters` holds of.
+    pub(crate) fn among(mut self, filters: &[Filter]) -> Self {
+        self.query = filters.iter().cloned().fold(self.query, Query::among);
+        self
+    }
+
+    /// Its index, what it looks for there, and what to show of what it finds.
+    pub(crate) fn into_parts(self) -> (IndexName, Query, Option<Showing>) {
+        (self.index, self.query, self.showing)
     }
 }
 

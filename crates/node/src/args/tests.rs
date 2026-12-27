@@ -20,8 +20,8 @@ use oleaph_storage::{Command, Keeping, Sure as _, Version, WriteBatch};
 use oleaph_storage::{End, Span};
 
 use super::{
-    Ceilings, Gateway, Heat, Invocation, Lodges, Numbered, Op, Redis, S3, Start, UsageError, key,
-    parse, span,
+    Answering, Ceilings, Gateway, Heat, Invocation, Lodges, Numbered, Op, Redis, S3, Settings,
+    Start, UsageError, key, parse, span,
 };
 
 fn ceiling(bytes: u64) -> Ceiling {
@@ -170,7 +170,8 @@ fn a_search_engine_runs_alone_on_this_machine() {
     let Ok(Invocation::Run(settings)) = parse(args("search --dir d")) else {
         panic!("parses");
     };
-    assert_eq!(settings.searches(), "127.0.0.1:7700".parse().ok());
+    let listens = |engine: &Settings| engine.searches().map(Answering::listen);
+    assert_eq!(listens(&settings), "127.0.0.1:7700".parse().ok());
     assert_eq!(settings.start(), &Start::Found);
     assert!(settings.listen().ip().is_loopback(), "no node reaches it");
     let ceilings = settings.ceilings();
@@ -188,10 +189,15 @@ fn a_search_engine_runs_alone_on_this_machine() {
     let Ok(Invocation::Run(reading)) = parse(args(&whole)) else {
         panic!("parses");
     };
-    assert_eq!(reading.searches(), "[::1]:80".parse().ok());
+    assert_eq!(listens(&reading), "[::1]:80".parse().ok());
     let model = |path: &str| oleaph_infer::ModelFile::new(path, digest.parse().unwrap());
     assert_eq!(reading.embedder(), Some(&model("e")));
     assert_eq!(reading.reranker(), Some(&model("r")));
+    let open = "search --dir d --listen 0.0.0.0:80 --admin-key k";
+    let Ok(Invocation::Run(open)) = parse(args(open)) else {
+        panic!("parses");
+    };
+    assert_eq!(listens(&open), "0.0.0.0:80".parse().ok(), "to keys");
     for (line, wrong) in [
         ("search", UsageError::Missing("--dir")),
         ("search --dir", UsageError::Missing("--dir")),

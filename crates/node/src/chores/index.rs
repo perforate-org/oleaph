@@ -217,19 +217,42 @@ impl Indexes {
         query: &str,
         k: usize,
     ) -> Result<Vec<Hit>, IndexError> {
-        let shards: Vec<Arc<Index>> = self
-            .lock()
-            .values()
-            .filter(|held| held.namespace == namespace)
-            .map(|held| Arc::clone(&held.index))
-            .collect();
         let mut hits = Vec::new();
-        for index in shards {
+        for index in self.of_namespace(namespace) {
             hits.extend(index.search(query, k)?.iter().map(found));
         }
         hits.sort_by(|a, b| b.score().cmp(&a.score()).then_with(|| a.key().cmp(b.key())));
         hits.truncate(k);
         Ok(hits)
+    }
+
+    /// The documents of the namespace `namespace`, whose shards this node
+    /// holds, that `query` asks for. Where the node has a model that reads
+    /// what is found, it ranks the best.
+    ///
+    /// # Errors
+    ///
+    /// When an index or the model fails on the query.
+    pub fn find_here(
+        &self,
+        namespace: NamespaceId,
+        query: &oleaph_index::Query,
+    ) -> Result<oleaph_index::Found, IndexError> {
+        let indexes = self.of_namespace(namespace);
+        Index::find_in(
+            indexes.iter().map(Arc::as_ref),
+            query,
+            self.reader.as_deref(),
+        )
+    }
+
+    /// The indexes of the shards of `namespace` that this node holds.
+    fn of_namespace(&self, namespace: NamespaceId) -> Vec<Arc<Index>> {
+        let held = self.lock();
+        held.values()
+            .filter(|held| held.namespace == namespace)
+            .map(|held| Arc::clone(&held.index))
+            .collect()
     }
 
     /// The index this node keeps of `shard`, if any.

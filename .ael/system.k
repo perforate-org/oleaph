@@ -160,7 +160,7 @@ ael.Component("http") {
 
 ael.Component("search") {
     title = "Search engine entry point"
-    statement = "HTTP requests that put JSON documents into named indexes and search them, over whatever shelf keeps them."
+    statement = "HTTP requests that put JSON documents into named indexes and search them, over whatever shelf keeps them. A server that asks for keys has each request do no more than its key was made for, and a key can be narrowed by whoever holds it."
 }
 
 ael.Component("entries") {

@@ -30,7 +30,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_bft::{Directory as _, Listed};
-use oleaph_client::Quality;
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
@@ -457,14 +456,15 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut out = tokio::io::stdout();
     let scrapes = metrics::Endpoint::bind(settings.metrics()).await?;
     let engine = match settings.searches() {
-        Some(addr) => Some(TcpListener::bind(addr).await?),
+        Some(engine) => Some((TcpListener::bind(engine.listen()).await?, engine.access()?)),
         None => None,
     };
     let mut commands = match engine {
         Some(_) => Commands::none()?,
         None => Commands::console(),
     };
-    announce(&mut out, &scrapes, &server, engine.as_ref()).await?;
+    let searching = engine.as_ref().map(|(listener, _)| listener);
+    announce(&mut out, &scrapes, &server, searching).await?;
     for line in restored {
         say(&mut out, &line).await?;
     }
@@ -517,18 +517,15 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     let mut tidying = index::Tidying::new(indexes.clone());
     let engine = engine
-        .map(|listener| {
+        .map(|(listener, access)| {
             let client = within(&settings, me.clone(), (&store, &server), &anchors)?;
-            let quality = settings
-                .reranker()
-                .map_or(Quality::Fast, |_| Quality::Reranked);
             let shelf = Indexed::new(
                 client,
                 (store.inbox(), quic.clone()),
                 credentials.caller().clone(),
-                (indexes.clone(), quality),
+                indexes.clone(),
             );
-            Ok::<_, NodeError>(Engine::start(listener, shelf)?)
+            Ok::<_, NodeError>(Engine::start(listener, shelf, access)?)
         })
         .transpose()?;
     // The console reads no line while it waits for a chore's round.

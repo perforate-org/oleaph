@@ -1,17 +1,24 @@
 //! What a request is answered.
 
+use std::collections::BTreeMap;
+
 use http_body_util::Full;
 use hyper::body::Bytes;
-use hyper::header::{CONTENT_TYPE, HeaderValue};
+use hyper::header::{CONTENT_TYPE, HeaderValue, WWW_AUTHENTICATE};
 use hyper::{Response, StatusCode};
+use oleaph_index::Facet;
 use serde::Serialize;
-use serde_json::json;
 use serde_json::value::RawValue;
+use serde_json::{Value, json};
 
+use crate::access::Barred;
 use crate::asked::Unasked;
 use crate::document::{Document, Id};
+use crate::grant::Grant;
+use crate::key::{Key, KeyId};
 use crate::name::IndexName;
-use crate::shelf::{Hit, Kept, Unserved};
+use crate::shelf::{Found, Kept, Unserved};
+use crate::showing::{Showing, Shown};
 
 /// What a request is answered.
 #[derive(Debug)]
@@ -33,17 +40,92 @@ enum Body {
 
 /// The body of the answer to a search.
 #[derive(Serialize)]
-struct Found<'a> {
-    hits: Vec<Shown<'a>>,
+struct Results<'a> {
+    hits: Vec<Matched<'a>>,
+    total: u64,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    facets: BTreeMap<&'a str, Counts<'a>>,
+}
+
+/// The values of a field as a search's answer shows them.
+#[derive(Serialize)]
+struct Counts<'a> {
+    values: Vec<Count<'a>>,
+    distinct: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max: Option<&'a Value>,
+}
+
+/// How many documents have a value.
+#[derive(Serialize)]
+struct Count<'a> {
+    value: &'a Value,
+    count: u64,
+}
+
+impl<'a> From<&'a Facet> for Counts<'a> {
+    fn from(facet: &'a Facet) -> Self {
+        let values = facet.values().iter();
+        Self {
+            values: values
+                .map(|&(ref value, count)| Count { value, count })
+                .collect(),
+            distinct: facet.distinct(),
+            min: facet.numbers().map(|(least, _)| least),
+            max: facet.numbers().map(|(_, greatest)| greatest),
+        }
+    }
 }
 
 /// A hit as a search's answer shows it.
 #[derive(Serialize)]
-struct Shown<'a> {
+struct Matched<'a> {
     id: &'a str,
-    score: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    score: Option<f64>,
     text: &'a str,
     document: &'a RawValue,
+    #[serde(flatten)]
+    shown: Shown<'a>,
+}
+
+/// What a search found, with what it is to show of it.
+#[derive(Debug)]
+pub(crate) struct Shone {
+    found: Found,
+    showing: Option<Showing>,
+}
+
+impl Shone {
+    pub(crate) const fn new(found: Found, showing: Option<Showing>) -> Self {
+        Self { found, showing }
+    }
+
+    fn results(&self) -> Results<'_> {
+        let showing = self.showing.as_ref();
+        let hits = self
+            .found
+            .hits()
+            .iter()
+            .map(|hit| Matched {
+                id: hit.document().id().as_str(),
+                score: hit.score(),
+                text: hit.text(),
+                document: hit.document().raw(),
+                shown: showing
+                    .map(|showing| showing.of(hit.document(), self.found.words()))
+                    .unwrap_or_default(),
+            })
+            .collect();
+        let facets = self.found.facets().iter();
+        Results {
+            hits,
+            total: self.found.total(),
+            facets: facets.map(|facet| (facet.field(), facet.into())).collect(),
+        }
+    }
 }
 
 impl Kept {
@@ -69,6 +151,25 @@ impl Answer {
         Self::json(StatusCode::OK, &json!({ "indexes": names }))
     }
 
+    /// The keys `made`, but for what they are.
+    pub(crate) fn keys(made: &[Grant]) -> Self {
+        let keys: Vec<_> = made.iter().map(Grant::shown).collect();
+        Self::json(StatusCode::OK, &json!({ "keys": keys }))
+    }
+
+    /// The new `key` of `grant`: the one time it is told.
+    pub(crate) fn made(key: &Key, grant: &Grant) -> Self {
+        let mut shown = grant.shown();
+        if let Value::Object(shown) = &mut shown {
+            let _none = shown.insert("key".to_owned(), key.to_string().into());
+        }
+        Self::json(StatusCode::CREATED, &shown)
+    }
+
+    pub(crate) fn no_key(id: &KeyId) -> Self {
+        Self::problem(StatusCode::NOT_FOUND, &format!("there is no key {id}"))
+    }
+
     /// The answer to what put `count` documents.
     pub(crate) fn stored(count: usize, kept: Kept) -> Self {
         Self::json(kept.status(StatusCode::OK), &json!({ "stored": count }))
@@ -89,17 +190,15 @@ impl Answer {
         Self::json(StatusCode::OK, document.raw())
     }
 
-    pub(crate) fn found(hits: &[Hit]) -> Self {
-        let hits = hits
-            .iter()
-            .map(|hit| Shown {
-                id: hit.document().id().as_str(),
-                score: hit.score(),
-                text: hit.text(),
-                document: hit.document().raw(),
-            })
-            .collect();
-        Self::json(StatusCode::OK, &Found { hits })
+    /// The answer to a search.
+    pub(crate) fn found(found: &Shone) -> Self {
+        Self::json(StatusCode::OK, &found.results())
+    }
+
+    /// The answer to several searches, in the order of `found`.
+    pub(crate) fn each_found(found: &[Shone]) -> Self {
+        let results: Vec<_> = found.iter().map(Shone::results).collect();
+        Self::json(StatusCode::OK, &BTreeMap::from([("results", results)]))
     }
 
     pub(crate) fn no_document(index: &IndexName, id: &Id) -> Self {
@@ -109,15 +208,20 @@ impl Answer {
 
     pub(crate) fn unasked(unasked: &Unasked) -> Self {
         let status = match unasked {
-            Unasked::Elsewhere => StatusCode::FORBIDDEN,
+            Unasked::Barred(Barred::Keyless | Barred::Unknown) => StatusCode::UNAUTHORIZED,
+            Unasked::Barred(Barred::Elsewhere | Barred::Unallowed | Barred::Filter(_)) => {
+                StatusCode::FORBIDDEN
+            }
             Unasked::TooLong => StatusCode::PAYLOAD_TOO_LARGE,
-            Unasked::Path => StatusCode::NOT_FOUND,
+            Unasked::Path | Unasked::Barred(Barred::NoKeys) => StatusCode::NOT_FOUND,
             Unasked::Method => StatusCode::METHOD_NOT_ALLOWED,
             Unasked::Name(_)
             | Unasked::Id(_)
             | Unasked::Documents(_)
             | Unasked::Body(_)
-            | Unasked::Limit => StatusCode::BAD_REQUEST,
+            | Unasked::Search(_)
+            | Unasked::Searches
+            | Unasked::Terms(_) => StatusCode::BAD_REQUEST,
         };
         Self::problem(status, &unasked.to_string())
     }
@@ -166,6 +270,10 @@ impl Answer {
         if let Some(kind) = kind {
             let kind = HeaderValue::from_static(kind);
             let _before = response.headers_mut().insert(CONTENT_TYPE, kind);
+        }
+        if self.status == StatusCode::UNAUTHORIZED {
+            let scheme = HeaderValue::from_static("Bearer");
+            let _before = response.headers_mut().insert(WWW_AUTHENTICATE, scheme);
         }
         response
     }
