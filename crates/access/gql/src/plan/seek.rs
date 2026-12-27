@@ -116,6 +116,7 @@ fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             | Step::Let(..)
             | Step::Unnest { .. }
             | Step::DistinctEdges(_)
+            | Step::Draw(..)
             | Step::Pair { .. } => {}
             // Past these it is another row, or may be there whatever comes.
             Step::Seek(..)

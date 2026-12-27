@@ -63,10 +63,10 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
   `jsonb`, dates and times, `interval`, and arrays of these.
 - `json` and `jsonb` are one type: the order of keys and extra spaces are lost. The operators
   (`->`, `->>`, `#>`, `@>`, `?` and others) and functions such as `jsonb_set`, `jsonb_agg`,
-  `jsonb_each` and `row_to_json` are there. `jsonpath` is not, and such a column cannot be
+  `jsonb_each`, `row_to_json` and those of `jsonpath` are there. Such a column cannot be
   `UNIQUE`. In GQL the type is `JSON`, and `n.doc.title` reads inside.
-- The common functions on numbers, texts, dates and arrays answer as PostgreSQL does. Missing are
-  `random` and the `EEEE`, `RN` and `V` patterns of `to_char`.
+- The common functions on numbers, texts, dates and arrays answer as PostgreSQL does, `random()`
+  among them. Missing are the `EEEE`, `RN` and `V` patterns of `to_char`.
 - Joins of all kinds, window functions with `ROWS`, `RANGE` and `GROUPS` frames, and the usual
   aggregates work. `stddev` and `variance` of integers return `double precision`, not `numeric`.
 - `psql`'s `\d`, and ORMs that read `pg_catalog` or `information_schema`, get answers.
