@@ -26,6 +26,10 @@ oleaph apps --dir me --charter ledger.charter --namespace ledger install shop sh
 Every member of the committee compiles the new version ahead of time, and all switch at the same
 height. The old version answers until then.
 
+An app is sent and kept in parts, cut where its large sections start and end and at every 1 MiB.
+Apps built on the same engine, as all JavaScript apps are, share the parts that hold it: they are
+kept once, and only the parts that the namespace does not have yet are sent, packed with Brotli.
+
 ## Limits
 
 | Console command | What it limits | Default | Most |

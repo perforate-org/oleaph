@@ -184,9 +184,10 @@ fn binary(function: Function, one: Value, other: Value) -> Result<Value, Fault> 
         }
         _ if one == Value::Null || other == Value::Null => Value::Null,
         Function::IsSource | Function::IsDestination => {
-            let (Some(node), Some(Element::Edge(edge))) =
-                (Element::node(&one), Element::of(&other))
-            else {
+            let (Some(node), Some(Element::Edge(edge))) = (
+                Element::of(&one).and_then(Element::vertex),
+                Element::of(&other),
+            ) else {
                 return Err(INVALID);
             };
             let end = if function == Function::IsSource {

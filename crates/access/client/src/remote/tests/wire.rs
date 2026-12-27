@@ -330,6 +330,7 @@ fn call() -> impl Strategy<Value = Call> {
         rehearse(),
         Just(Call::Face(crate::fixture::shop())),
         any::<[u8; 20]>().prop_map(|digest| Call::Readiness(oleaph_storage::Digest::new(digest))),
+        app_parts().prop_map(Call::Lacking),
         bytes().prop_map(Call::Run),
         any::<u64>().prop_map(|at| Call::Parcel {
             at: Version::new(at),
@@ -496,6 +497,7 @@ fn reply() -> impl Strategy<Value = Reply> {
             Just(oleaph_storage::Readiness::Unfit)
         ])
         .prop_map(Reply::Readiness),
+        app_parts().prop_map(Reply::Lacking),
         bytes().prop_map(Reply::Ran),
         proptest::collection::vec((bytes(), bytes()), 0..3)
             .prop_map(|entries| Reply::Parcel(parcel_of(&entries))),
@@ -794,4 +796,12 @@ proptest! {
         drop(Request::decode(&bytes));
         drop(Reply::decode(&bytes));
     }
+}
+
+/// The digests of parts of apps' bodies.
+fn app_parts() -> impl Strategy<Value = Vec<oleaph_storage::Digest>> {
+    proptest::collection::vec(
+        any::<[u8; 20]>().prop_map(oleaph_storage::Digest::new),
+        0..4,
+    )
 }

@@ -106,7 +106,7 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
 - **From the first `GRANT` on, a namespace shows only what is granted.** Revoking everything does
   not open it again: then nobody sees anything.
 - A query that starts after a `REVOKE` returned answers under the new permissions
-  ([`specs/grants`](../specs/grants)).
+  ([`specs/grants`](../specs/grants/README.md)).
 - An app chooses whose permissions a query has. `query.for_caller().gql(…)` in Rust and
   `db.forCaller.gql(…)` in JavaScript read what the caller may see. Plain `gql` reads all that the
   namespace granted the app.

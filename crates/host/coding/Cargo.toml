@@ -11,7 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-brotli = { version = "9.1.6", default-features = false, features = ["std"] }
+brotli.workspace = true
 bytes = "1"
 
 [dev-dependencies]

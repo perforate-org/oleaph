@@ -66,6 +66,8 @@ struct Scripted {
     /// How ready each member of a shard says it is at each look, the last
     /// for good, when this client knows the members.
     readiness: Option<BTreeMap<NodeId, Mutex<VecDeque<Reply>>>>,
+    /// What each member of a shard says it lacks of a body.
+    lacking: Option<BTreeMap<NodeId, Reply>>,
     /// What the replica beside this client applied, if there is one.
     applied: Option<(Shard, Version)>,
     /// How often this client looks before it knows who holds a shard.
@@ -145,6 +147,10 @@ impl Shards for Scripted {
         let Request::Shard(_, call) = request else {
             return None;
         };
+        if let Call::Lacking(_) = call {
+            self.calls.lock().push(call);
+            return self.lacking.as_ref()?.get(&node).cloned();
+        }
         if matches!(call, Call::Readiness(_)) {
             self.calls.lock().push(call);
             let mut says = self.readiness.as_ref()?.get(&node)?.lock();
