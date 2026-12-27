@@ -1,5 +1,6 @@
 //! What an expression is for a row, by what is known of the graph.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
@@ -17,8 +18,8 @@ use super::fault::Fault;
 use super::function;
 use crate::plan::Slot;
 use crate::plan::expr::{Expr, Function, Labels, Property};
-use crate::row::Row;
 use crate::row::element::{Edge, Element, Owner};
+use crate::row::{Held, Row};
 
 /// `AND` or `OR`, of three truth values.
 type Join = fn(Value, Value) -> Result<Value, ExprEvaluationError>;
@@ -36,7 +37,7 @@ pub(crate) fn constant(expr: &Expr) -> Result<Value, Fault> {
 
 impl<'f> Sight<'f> {
     /// The sight of `facts`.
-    pub(super) const fn new(facts: &'f Facts) -> Self {
+    pub(crate) const fn new(facts: &'f Facts) -> Self {
         Self {
             facts,
             missing: RefCell::new(BTreeSet::new()),
@@ -45,7 +46,7 @@ impl<'f> Sight<'f> {
 
     /// What was looked for and is not known. Unless it is nothing, what
     /// was made with this sight is to be thrown away.
-    pub(super) fn into_missing(self) -> BTreeSet<Want> {
+    pub(crate) fn into_missing(self) -> BTreeSet<Want> {
         self.missing.into_inner()
     }
 
@@ -151,7 +152,7 @@ impl<'f> Sight<'f> {
     pub(super) fn eval(&self, expr: &Expr, row: &Row) -> Result<Value, Fault> {
         match expr {
             Expr::Constant(value) => Ok(value.clone()),
-            Expr::Bound(slot) => Ok(row.get(*slot).clone()),
+            Expr::Bound(slot) => Ok(row.held(*slot).value().into_owned()),
             Expr::Property(of, property) => self.property(of, property, row),
             Expr::Labeled(of, labels) => self.labeled(of, labels, row),
             Expr::And(both) => self.either(both, scalar::eval_and_expr, row),
@@ -164,6 +165,15 @@ impl<'f> Sight<'f> {
             Expr::Record(fields) => self.fields(fields, row),
             Expr::Let(slot, parts) => self.within(*slot, parts, row),
             Expr::Each(quantifier, slot, parts) => self.so_many(*quantifier, *slot, parts, row),
+        }
+    }
+
+    /// What `expr` is for `row`, as a row holds it: what one has is not copied.
+    fn part<'r>(&self, expr: &Expr, row: &'r Row) -> Result<Cow<'r, Held>, Fault> {
+        if let Expr::Bound(slot) = expr {
+            Ok(Cow::Borrowed(row.held(*slot)))
+        } else {
+            self.eval(expr, row).map(|value| Cow::Owned(value.into()))
         }
     }
 
@@ -285,19 +295,21 @@ impl<'f> Sight<'f> {
 
     /// The `property` of `of`.
     fn property(&self, of: &Expr, property: &Property, row: &Row) -> Result<Value, Fault> {
-        let of = self.eval(of, row)?;
-        match (&of, Element::owner(&of)) {
-            (Value::Null, _) => Ok(Value::Null),
-            (Value::Record(fields), _) => {
+        match &*self.part(of, row)? {
+            Held::Element(element) => {
+                let owner = element.owner().ok_or(Fault::NoProperties)?;
+                self.kept(owner, property)
+            }
+            Held::Value(Value::Null) => Ok(Value::Null),
+            Held::Value(Value::Record(fields)) => {
                 let named = fields.iter().find(|(name, _)| **name == *property.name);
                 Ok(named.map_or(Value::Null, |(_, value)| value.clone()))
             }
-            (Value::Json(whole), _) => {
+            Held::Value(Value::Json(whole)) => {
                 let field = whole.root().field(&property.name);
                 Ok(field.map_or(Value::Null, |field| Value::Json(field.to_json())))
             }
-            (_, Some(owner)) => self.kept(owner, property),
-            _ => Err(Fault::NoProperties),
+            Held::Value(_) => Err(Fault::NoProperties),
         }
     }
 
@@ -316,14 +328,15 @@ impl<'f> Sight<'f> {
 
     /// Whether `of` has `labels`.
     fn labeled(&self, of: &Expr, labels: &Labels, row: &Row) -> Result<Value, Fault> {
-        let of = self.eval(of, row)?;
-        match (&of, Element::of(&of)) {
-            (Value::Null, _) => Ok(Value::Null),
-            (_, Some(Element::Node(vertex))) => {
+        match &*self.part(of, row)? {
+            Held::Value(Value::Null) => Ok(Value::Null),
+            Held::Element(Element::Node(vertex)) => {
                 Ok(Value::Bool(labels.fit_node(self.labels(*vertex)?)))
             }
-            (_, Some(Element::Edge(edge))) => Ok(Value::Bool(labels.fit_edge(self.label(*edge)?))),
-            _ => Err(Fault::NoLabels),
+            Held::Element(Element::Edge(edge)) => {
+                Ok(Value::Bool(labels.fit_edge(self.label(*edge)?)))
+            }
+            Held::Element(_) | Held::Value(_) => Err(Fault::NoLabels),
         }
     }
 }
