@@ -89,7 +89,7 @@ impl Bodies {
     pub(super) fn advance(&mut self, now: Time) {
         let held = self.loose.len();
         self.loose.retain(|_, until| *until > now);
-        if self.loose.len() < held {
+        if self.loose.len() != held {
             self.sweep();
         }
     }
