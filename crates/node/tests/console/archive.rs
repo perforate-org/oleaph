@@ -8,7 +8,7 @@ use std::process::Command;
 use super::apps::{on_ledger, registered_committee_with};
 use super::{
     Console, OLEAPH, SLOW_ROUNDS, alone, ask_for, client, http_get, key_of, member_line,
-    metrics_at, split_ledger,
+    metrics_at, once, split_ledger,
 };
 
 /// What `oleaph archive` shows with `args`.
@@ -394,6 +394,25 @@ impl Four {
 
 /// Each operator goes by the record of their own member alone, and they come
 /// to the same state.
+#[test]
+fn a_node_archives_a_bft_shard_no_longer_than_its_charter_lets_it() {
+    let (home, archives) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let charter = home.path().join("charter");
+    let member = alone(home.path(), 40, "127.0.0.1:7001");
+    std::fs::write(&charter, format!("shard 40\narchive 3\n{member}")).unwrap();
+    let archive = archives.path().join("all");
+    let mut args = vec!["--id", "1", "--listen", "127.0.0.1:0", "--found"];
+    args.extend(["--bft", charter.to_str().unwrap()]);
+    args.extend(["--archive", archive.to_str().unwrap()]);
+    let weekly = [&args[..], &["--dir", home.path().to_str().unwrap()]].concat();
+    let (is_started, said) = once("run", &weekly);
+    assert!(!is_started, "a week is longer: {said}");
+    assert!(said.contains("`--archive-days 3`"), "how to start: {said}");
+    args.extend(["--archive-days", "3"]);
+    let console = Console::start(&args, home.path());
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn every_member_of_a_committee_goes_back_to_the_same_state() {
     let (old, new, keys) = (Four::new(), Four::new(), tempfile::tempdir().unwrap());

@@ -14,6 +14,7 @@
 //! ic-root-key <mainnet or DER in hex>
 //! pace <milliseconds>
 //! keys files
+//! archive <days>
 //! restored <hash>
 //! ```
 //!
@@ -96,6 +97,13 @@
 //! it keeps all of them in memory. Each member may choose its own, and
 //! change it as it starts again. The shards its splits make keep it.
 //!
+//! A charter with an `archive` line lets no member archive the shard with
+//! more than that many days kept: what is erased from the shard is then gone
+//! from the archives too, a day or so after them. A member whose node keeps
+//! more does not start ([`Charter::check_archive`]). Members hold each other
+//! to it no further than that: nobody sees what another keeps.
+//! Without one, each member keeps as many as it likes.
+//!
 //! A charter with a `restored` line starts the shard from another's state at
 //! a moment, which the file `<hash>.restored` beside the charter holds, as
 //! `oleaph rewind` writes it from what a member of that shard archived. The
@@ -125,6 +133,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -169,6 +178,8 @@ pub struct Charter {
     trust: Trust,
     pace: Pace,
     keys_in: KeysIn,
+    /// How many days a member's archive keeps at most, if that is said.
+    archived: Option<NonZeroU32>,
     /// The name of the state it starts from, if that is another's.
     restored: Option<ChunkHash>,
 }
@@ -208,6 +219,17 @@ pub enum CharterError {
     /// `opener` lines for a shard that keeps no directory.
     #[error("an `opener` line needs a `steward` line: only a directory opens namespaces")]
     OpenersOfNone,
+    /// The node's archive keeps more days than the charter lets it.
+    #[error(
+        "the charter lets an archive keep {most} days at most, and this node's keeps {kept}: \
+         start it with `--archive-days {most}`, or fewer"
+    )]
+    KeptTooLong {
+        /// How many days the charter lets it keep.
+        most: NonZeroU32,
+        /// How many it keeps.
+        kept: NonZeroU32,
+    },
 }
 
 /// What is wrong with one line of a charter, a proposal or an amendment.
@@ -259,6 +281,9 @@ pub enum Problem {
     /// A second `keys` line.
     #[error("a charter says once where the keys are kept")]
     SecondKeys,
+    /// A second `archive` line.
+    #[error("a charter says once how long archives keep the shard")]
+    SecondArchive,
     /// A second `restored` line.
     #[error("a charter starts from one state")]
     SecondState,
@@ -325,7 +350,7 @@ impl std::fmt::Display for Form {
                  `member <id> <addr> <transport key> <vote key> <operator>`, \
                  `writer <principal>`, `controller <principal>`, `callers classical`, \
                  `ic-root-key <mainnet or DER in hex>`, `pace <milliseconds>`, \
-                 `keys files` or `restored <hash>`"
+                 `keys files`, `archive <days>` or `restored <hash>`"
             }
             Self::Proposal => {
                 "`shard <id>`, `epoch <n>`, \
@@ -449,6 +474,7 @@ struct Draft {
     callers: Option<Callers>,
     pace: Option<Pace>,
     keys_in: Option<KeysIn>,
+    archived: Option<NonZeroU32>,
     restored: Option<ChunkHash>,
     till: Option<Till>,
     stewards: BTreeSet<Principal>,
@@ -533,6 +559,13 @@ impl Draft {
                 Some(_) => Err(Problem::SecondKeys),
                 None => Ok(()),
             },
+            ["archive", days] => {
+                let days = days.parse().map_err(|_| Problem::Unreadable)?;
+                match self.archived.replace(days) {
+                    Some(_) => Err(Problem::SecondArchive),
+                    None => Ok(()),
+                }
+            }
             ["restored", hash] => {
                 let hash = from_hex(hash).and_then(|hash| hash.try_into().ok());
                 let hash = hash.map(ChunkHash::new).ok_or(Problem::Unreadable)?;
@@ -603,6 +636,7 @@ impl Draft {
             trust,
             pace: self.pace.unwrap_or_default(),
             keys_in: self.keys_in.unwrap_or_default(),
+            archived: self.archived,
             restored: self.restored,
         })
     }
@@ -747,6 +781,18 @@ impl Charter {
         self.keys_in
     }
 
+    /// Checks that an archive that keeps `kept` days may keep the shard.
+    ///
+    /// # Errors
+    ///
+    /// When the charter lets none keep that many.
+    pub fn check_archive(&self, kept: NonZeroU32) -> Result<(), CharterError> {
+        match self.archived {
+            Some(most) if kept > most => Err(CharterError::KeptTooLong { most, kept }),
+            Some(_) | None => Ok(()),
+        }
+    }
+
     /// Checks that the others reach node `node` by `transport` at the
     /// shard: they do reach one the charter does not name, which a later
     /// committee holds, or will.
@@ -771,6 +817,7 @@ impl Charter {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::num::NonZeroU32;
     use std::time::Duration;
 
     use oleaph_bft::{ChunkHash, Setting, Terms, Writers};
@@ -1009,6 +1056,36 @@ mod tests {
             }),
             "once"
         );
+    }
+
+    #[test]
+    fn a_charter_may_say_how_long_archives_keep_the_shard() {
+        let days = |days| NonZeroU32::new(days).unwrap();
+        let data = format!("shard 1\n{}", member(1, "a"));
+        let any = Charter::parse(&data).unwrap();
+        assert_eq!(any.check_archive(NonZeroU32::MAX), Ok(()), "as it likes");
+        let week = format!("{data}\narchive 7");
+        let charter = Charter::parse(&week).unwrap();
+        assert_eq!(charter.check_archive(days(6)), Ok(()));
+        assert_eq!(charter.check_archive(days(7)), Ok(()));
+        assert_eq!(
+            charter.check_archive(days(8)),
+            Err(CharterError::KeptTooLong {
+                most: days(7),
+                kept: days(8),
+            })
+        );
+        for (line, problem) in [
+            ("archive 9", Problem::SecondArchive),
+            ("archive 0", Problem::Unreadable),
+            ("archive week", Problem::Unreadable),
+        ] {
+            assert_eq!(
+                Charter::parse(&format!("{week}\n{line}")),
+                Err(CharterError::Line { line: 4, problem }),
+                "{line}"
+            );
+        }
     }
 
     #[test]

@@ -1255,6 +1255,9 @@ async fn bft(
         error,
     };
     let parsed = Charter::read(path)?;
+    if let Some(archive) = settings.archive() {
+        parsed.check_archive(archive.days()).map_err(charter)?;
+    }
     let shard = parsed.shard();
     let dir = settings.dir().join(REPLICAS).join(shard.get().to_string());
     let chartered = parsed.chartered();
