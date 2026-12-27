@@ -36,21 +36,23 @@ try {
   /** Lets them paint for a while, and says how that went. */
   const paint = async (what: string) => {
     const [before, began] = [audit.findings(), performance.now()];
-    let longest = 0;
+    let pause = 0;
+    audit.longest();
     let [last, confirmed] = [began, before.confirmed];
     while (performance.now() - began < Number(values.seconds) * 1_000) {
       await new Promise((resolve) => setTimeout(resolve, 5));
       const now = audit.findings().confirmed;
-      longest = Math.max(longest, performance.now() - last);
+      pause = Math.max(pause, performance.now() - last);
       if (now > confirmed) [last, confirmed] = [performance.now(), now];
     }
+    const slowest = audit.longest();
     await audit.check();
     const after = audit.findings();
     const rate = ((after.confirmed - before.confirmed) * 1_000) / (performance.now() - began);
     const unanswered = after.unanswered - before.unanswered;
     console.log(
       `${what}: ${rate.toFixed(0)} strokes a second, ${after.median.toFixed(1)} ms to confirm (99 in 100 within ` +
-        `${after.slowest.toFixed(0)} ms), longest pause ${longest.toFixed(0)} ms, ${unanswered} not confirmed, ${after.lost} lost`,
+        `${after.slowest.toFixed(0)} ms, the slowest ${slowest.toFixed(0)} ms), longest pause ${pause.toFixed(0)} ms, ${unanswered} not confirmed, ${after.lost} lost`,
     );
     if (after.confirmed === before.confirmed) failed.push(`${what}: nobody could paint`);
     if (unanswered > 0) failed.push(`${what}: ${unanswered} strokes were not confirmed`);
@@ -61,7 +63,8 @@ try {
     await node.kill();
     await paint(`Node ${node.id} stopped`);
     await cluster.restore(node);
-    await paint(`Node ${node.id} back`);
+    await paint(`Node ${node.id} returns`);
+    await cluster.returned(node);
   }
   const [liar] = cluster.members.slice(-1);
   if (liar === undefined) throw new Error("there is no node to lie");
@@ -71,6 +74,7 @@ try {
   const lied = async () => audit.findings().lies[liar.id] ?? Promise.reject(new Error("the liar told no lie"));
   await until(lied, 30);
   await cluster.restore(liar);
+  await cluster.returned(liar);
   await paint(`Node ${liar.id} is honest again`);
 
   const { confirmed, lost, lies } = audit.findings();

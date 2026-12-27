@@ -3,12 +3,8 @@
 // tell of it in the color it was asked for.
 
 import type { Stroke } from "./crowd.ts";
+import { Picture } from "./picture.ts";
 import { CELLS } from "./scenes.ts";
-
-const COLORS = 16;
-/** The bytes of a color, `#rrggbb`, and of a cell. */
-const COLOR = 7;
-const CELL = 4;
 
 /** What the room shows of it. */
 export interface Findings {
@@ -24,8 +20,8 @@ export interface Findings {
 }
 
 export class Audit {
-  readonly #picture: URL;
-  #palette: string[] = [];
+  readonly #app: string;
+  #palette: readonly string[] = [];
   /** The last stroke that was promised of each cell: how manyth it is, and its color. */
   readonly #counts = new Uint32Array(CELLS);
   readonly #colors = new Int8Array(CELLS).fill(-1);
@@ -34,17 +30,19 @@ export class Audit {
   /** What nodes told of strokes whose confirmation did not come yet. */
   readonly #early = new Map<string, { node: number; color: string }[]>();
   #recent: { at: number; took: number }[] = [];
+  #longest = 0;
   #confirmed = 0;
   #unanswered = 0;
   readonly #lost = new Set<string>();
   readonly #lies: Record<number, number> = {};
 
   constructor(app: string) {
-    this.#picture = new URL("picture", app);
+    this.#app = app;
   }
 
   confirmed({ cell, count }: Stroke, color: number, took: number): void {
     this.#confirmed += 1;
+    this.#longest = Math.max(this.#longest, took);
     this.#recent.push({ at: performance.now(), took });
     if (count > (this.#counts[cell] ?? 0)) {
       this.#counts[cell] = count;
@@ -61,6 +59,13 @@ export class Audit {
     this.#unanswered += 1;
   }
 
+  /** The longest that a stroke took to be confirmed since this was last asked, in milliseconds. */
+  longest(): number {
+    const longest = this.#longest;
+    this.#longest = 0;
+    return longest;
+  }
+
   /** Checks what `node` tells of a stroke against what was asked for. */
   told(node: number, { cell, color, count }: Stroke): void {
     const stroke = `${cell} ${count}`;
@@ -73,15 +78,11 @@ export class Audit {
   async check(): Promise<void> {
     // Those promised before it is read are in it.
     const [counts, colors] = [this.#counts.slice(), this.#colors.slice()];
-    const answer = await fetch(this.#picture, { signal: AbortSignal.timeout(5_000) });
-    if (!answer.ok) throw new Error(`the picture is not to be read: ${answer.status}`);
-    const whole = await answer.arrayBuffer();
-    const names = new TextDecoder().decode(new Uint8Array(whole, 0, COLORS * COLOR));
-    this.#palette = Array.from({ length: COLORS }, (_, at) => names.slice(at * COLOR, (at + 1) * COLOR));
-    const cells = new DataView(whole, COLORS * COLOR);
+    const picture = await Picture.read(this.#app);
+    this.#palette = picture.palette;
     for (const [cell, count] of counts.entries()) {
-      const held = cells.getUint32(cell * CELL, true);
-      const kept = held >>> 8 > count || (held >>> 8 === count && (count === 0 || (held & 0xff) === colors[cell]));
+      const held = picture.cell(cell);
+      const kept = held.count > count || (held.count === count && (count === 0 || held.color === colors[cell]));
       if (!kept) this.#lost.add(`${cell} ${count}`);
     }
     this.#forget();

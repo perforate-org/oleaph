@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 
 import { blake3 } from "@noble/hashes/blake3.js";
 
+import { Picture } from "./picture.ts";
+
 const run = promisify(execFile);
 
 /** The shard and the space that keep the picture. */
@@ -15,8 +17,11 @@ const SHARD = 40;
 const SPACE = "wall";
 const APP = "canvas";
 
-/** What a node does. */
-export type Conduct = "honest" | "lying" | "stopped";
+/** What a node does. One that returns catches up with the others. */
+export type Conduct = "honest" | "lying" | "returning" | "stopped";
+
+/** For how long a node that returns must keep up before it counts as back, in milliseconds. */
+const KEEPS_UP = 5_000;
 
 /** One `oleaph run` process and its files. */
 export class Node {
@@ -106,6 +111,27 @@ export class Cluster {
     await node.kill();
     corrupt(node, LIES, PALETTE);
     this.#start(node, []);
+    node.conduct = "returning";
+  }
+
+  /**
+   * Waits until a member that was restored keeps up with the others: until
+   * then the committee is one short, and another that stops is one too many.
+   */
+  async returned(node: Node): Promise<void> {
+    let since = performance.now();
+    while (node.conduct === "returning" && performance.now() - since < KEEPS_UP) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const keepsUp = await this.#keepsUp(node).catch(() => false);
+      if (!keepsUp) since = performance.now();
+    }
+    if (node.conduct === "returning") node.conduct = "honest";
+  }
+
+  /** Whether `node` has every stroke that the watcher had just before. */
+  async #keepsUp(node: Node): Promise<boolean> {
+    const shown = await Picture.read(this.watcher.app);
+    return (await Picture.read(node.app)).has(shown);
   }
 
   /** Has a member lie: its operator changes the program on its disk. */

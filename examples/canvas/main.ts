@@ -76,7 +76,9 @@ async function act(path: string): Promise<string | undefined> {
     case "stop":
       return void (await node.kill());
     case "restore":
-      return void (await cluster.restore(node));
+      await cluster.restore(node);
+      void cluster.returned(node);
+      return undefined;
     case "bribe":
       if (cluster.members.some((other) => other !== node && other.conduct === "lying")) {
         return "Only one node may lie at a time.";

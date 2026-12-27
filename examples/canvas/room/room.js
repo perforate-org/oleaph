@@ -3,8 +3,8 @@
 const find = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat("en");
 const CROWDS = [0, 8, 32, 128];
-const STATES = { honest: "Running", lying: "Lying", stopped: "Stopped" };
-const DONE = { honest: "restored", lying: "lies", stopped: "stopped" };
+const STATES = { honest: "Running", lying: "Lying", returning: "Catching up", stopped: "Stopped" };
+const DONE = { honest: "is back", lying: "lies", returning: "restored", stopped: "stopped" };
 /** How long the chart looks back, in milliseconds. */
 const SPAN = 60_000;
 
@@ -51,7 +51,7 @@ function card({ id, app }, Picture) {
     stop.hidden = conduct === "stopped";
     lie.hidden = conduct !== "honest";
     lie.disabled = liar;
-    back.hidden = conduct === "honest";
+    back.hidden = conduct === "honest" || conduct === "returning";
   };
 }
 

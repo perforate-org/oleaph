@@ -23,9 +23,10 @@ the next. What you paint stays for 30 seconds before the crowd paints over it.
 
 | What you do | What happens |
 | --- | --- |
-| Stop one node | The others go on. The node catches up once it is back. |
+| Stop one node | The others go on. |
+| Restore it | It catches up with the others, which takes some seconds. |
 | Have one node lie | It tells of every stroke in black. The big picture shows none of it. |
-| Stop two nodes | Painting pauses, as two of four could be cut off from two others that go on. It goes on once one is back. |
+| Stop two nodes, or the second while the first catches up | Painting pauses, as two of four could be cut off from two others that go on. It goes on once one is back. |
 
 - **Strokes / s** and **Confirm** are measured as the crowd paints. A stroke is confirmed
   once the committee decided it, and enough nodes said so.
