@@ -3,8 +3,8 @@
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::header::{
-    ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderValue, REFERRER_POLICY,
-    X_CONTENT_TYPE_OPTIONS,
+    ALLOW, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderValue,
+    REFERRER_POLICY, VARY, X_CONTENT_TYPE_OPTIONS,
 };
 use hyper::http::request::Parts;
 use hyper::{Method, Response, StatusCode};
@@ -12,12 +12,18 @@ use oleaph_crypto::{Principal, Trust};
 use oleaph_storage::Deadline;
 use serde::Serialize;
 
+use crate::site::{Lasting, Site};
 use crate::{Console, Folder, Invitation, Unenrolled, Watched};
 
 /// Where a new key hands an invitation in.
 const OPERATORS: &str = "/api/operators";
 /// Where an operator asks what the node sees.
 const OVERVIEW: &str = "/api/overview";
+
+/// Where a page that signs asks whether its requests are for another host
+/// than its own, as an app's at a domain of its own are. A console's never
+/// are, and nothing is its answer.
+const SIGNED_FOR: &str = "/.well-known/oleaph-host";
 
 /// Whose signatures the console takes: keys' alone, that stand against a
 /// quantum computer.
@@ -67,7 +73,7 @@ impl<W: Watched> Console<W> {
             return elsewise(&allowed);
         }
         if !parts.uri.path().starts_with("/api/") {
-            return page(parts.uri.path());
+            return page(self.site, parts);
         }
         let answered = signer(parts, body, now).and_then(|signer| {
             if parts.uri.path() == OPERATORS {
@@ -131,17 +137,35 @@ fn told(overview: &impl Serialize) -> Response<Full<Bytes>> {
     }
 }
 
-/// The page of the web app at `path`.
-fn page(path: &str) -> Response<Full<Bytes>> {
-    if path == "/" {
-        response(
-            StatusCode::OK,
-            "text/html; charset=utf-8",
-            Bytes::from_static(BARE.as_bytes()),
-        )
-    } else {
-        refused(StatusCode::NOT_FOUND, "there is no such page")
+/// The file of `site` that the request of `parts` is for.
+fn page(site: Site, parts: &Parts) -> Response<Full<Bytes>> {
+    let Some(file) = site.at(parts.uri.path()) else {
+        return match parts.uri.path() {
+            "/" => {
+                let bare = Bytes::from_static(BARE.as_bytes());
+                response(StatusCode::OK, "text/html; charset=utf-8", bare)
+            }
+            SIGNED_FOR => response(StatusCode::OK, "text/plain", Bytes::new()),
+            _ => refused(StatusCode::NOT_FOUND, "there is no such page"),
+        };
+    };
+    let Some((coding, copy)) = file.copy(&parts.headers) else {
+        let packed = "the file is there only packed with br or gzip";
+        return refused(StatusCode::NOT_ACCEPTABLE, packed);
+    };
+    let mut response = response(StatusCode::OK, file.kind(), copy);
+    let headers = response.headers_mut();
+    headers.extend([(VARY, HeaderValue::from_static("accept-encoding"))]);
+    headers.extend(
+        coding
+            .name()
+            .map(|name| (CONTENT_ENCODING, HeaderValue::from_static(name))),
+    );
+    if file.lasting() == Lasting::Forever {
+        let forever = HeaderValue::from_static("public, max-age=31536000, immutable");
+        let _brief = headers.insert(CACHE_CONTROL, forever);
     }
+    response
 }
 
 /// The refusal of a request by another method than `allowed`.
@@ -167,7 +191,7 @@ pub(crate) fn refused(status: StatusCode, why: &str) -> Response<Full<Bytes>> {
 }
 
 /// A response of `status` whose `body` is of the type `kind`, which no cache
-/// keeps and no page of another origin shows.
+/// keeps unless told otherwise, and no page of another origin shows.
 fn response(status: StatusCode, kind: &'static str, body: Bytes) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(body));
     *response.status_mut() = status;

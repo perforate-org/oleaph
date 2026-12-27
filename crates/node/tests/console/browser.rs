@@ -3,25 +3,30 @@
 use std::process::{Command, Output};
 
 use oleaph_crypto::{KeyPurpose, NodeSecret};
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use super::postgres::certified;
 use super::{Console, OLEAPH, apps};
 
 /// The host the browser of the tests opens the console at.
 const HOST: &str = "localhost:7500";
 
-/// Runs node 1 in `dir`, with its console: where that is.
-fn opened(options: &[&str], dir: &std::path::Path) -> (Console, String) {
+/// Runs node 1 in `dir`, with its console, and an entry for HTTP: where
+/// the two are, the latter as the origins it answers at.
+fn opened(options: &[&str], dir: &std::path::Path) -> (Console, String, String) {
     let mut args = vec!["--id", "1", "--listen", "127.0.0.1:0"];
-    args.extend(["--console", "127.0.0.1:0", "--found"]);
+    args.extend(["--console", "127.0.0.1:0", "--http", "127.0.0.1:0"]);
+    args.push("--found");
     args.extend(options);
     let console = Console::start(&args, dir);
-    let told = console.read(1);
-    let addr = told
-        .strip_prefix("the console at http://")
-        .unwrap_or_else(|| panic!("the console: {told:?}"))
-        .to_owned();
-    (console, addr)
+    let told = |before: &str| {
+        let line = console.read(1);
+        let addr = line.strip_prefix(before);
+        addr.unwrap_or_else(|| panic!("{line:?}")).to_owned()
+    };
+    let web = told("calling apps over HTTP at ");
+    let addr = told("the console at http://");
+    (console, addr, web)
 }
 
 /// What `oleaph console` says of the node in `dir`.
@@ -81,7 +86,7 @@ fn an_operator_s_browser_sees_the_node() {
     let dir = tempfile::tempdir().unwrap();
     let refused = invite(dir.path());
     assert!(!refused.status.success(), "no node serves it: {refused:?}");
-    let (mut console, addr) = opened(&[], dir.path());
+    let (mut console, addr, web) = opened(&[], dir.path());
     super::until_ok(
         &mut |line, lines| console.ask(line, lines),
         "put a 1",
@@ -97,6 +102,10 @@ fn an_operator_s_browser_sees_the_node() {
     let seen = overview(&addr);
     assert_eq!(seen["node"]["id"], "1");
     assert!(seen["asOf"].as_u64() >= seen["node"]["started"].as_u64());
+    let web = web.strip_prefix("http://").unwrap();
+    assert_eq!(seen["node"]["doors"], json!({ "http": web }), "{seen}");
+    let peer = seen["node"]["peer"].as_str().unwrap();
+    assert!(peer.starts_with("127.0.0.1:"), "{peer}");
     let shards = seen["shards"].as_array().unwrap();
     assert!(!shards.is_empty(), "{seen}");
     for shard in shards {
@@ -109,8 +118,8 @@ fn an_operator_s_browser_sees_the_node() {
         assert_eq!(shard["members"][0]["id"], "1", "{shard}");
         assert_eq!(shard["members"][0]["votes"], "voter", "{shard}");
     }
-    assert_eq!(seen["cluster"]["namespaces"][0]["name"], "default");
-    assert_eq!(seen["cluster"]["namespaces"][0]["assurance"], "cft");
+    assert_eq!(seen["cluster"]["spaces"][0]["name"], "default");
+    assert_eq!(seen["cluster"]["spaces"][0]["assurance"], "cft");
 }
 
 #[test]
@@ -119,7 +128,7 @@ fn a_console_opens_while_no_shard_has_a_leader() {
     // The other voter never runs, so that no majority elects a leader.
     let transport = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
     let peer = format!("2=127.0.0.1:9,{transport}");
-    let (_console, addr) = opened(&["--peer", &peer], dir.path());
+    let (_console, addr, _) = opened(&["--peer", &peer], dir.path());
     sign_in(&addr, dir.path());
     let seen = overview(&addr);
     let shards = seen["shards"].as_array().unwrap();
@@ -128,4 +137,21 @@ fn a_console_opens_while_no_shard_has_a_leader() {
         assert_eq!(shard["replica"]["leader"], Value::Null, "{shard}");
         assert_eq!(shard["members"].as_array().unwrap().len(), 2, "{shard}");
     }
+}
+
+#[test]
+fn a_console_tells_the_entry_for_http_that_is_over_tls() {
+    let dir = tempfile::tempdir().unwrap();
+    let _trusting = certified(dir.path());
+    let [chain, key] = ["cert.pem", "key.pem"].map(|name| dir.path().join(name));
+    let mut options = vec!["--https", "127.0.0.1:0"];
+    options.extend(["--https-cert", chain.to_str().unwrap()]);
+    options.extend(["--https-key", key.to_str().unwrap()]);
+    let node = dir.path().join("node");
+    let (_console, addr, web) = opened(&options, &node);
+    sign_in(&addr, &node);
+    let edge = web.strip_prefix("https://").unwrap();
+    let edge = edge.split(',').next().unwrap();
+    let doors = &overview(&addr)["node"]["doors"];
+    assert_eq!(doors, &json!({ "https": edge }));
 }
