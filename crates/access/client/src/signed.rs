@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{Host, Replica, Weight};
 use oleaph_bft::{
-    Certified, Claim, DRIFT, Disallowed, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME,
-    Nonce, Onward, Order, Settled, SignedBatch, SignedIngress, Time, Undone,
+    Addressee, Certified, Claim, DRIFT, Disallowed, Epoch, Grounds, ImportStep, Ingress, IngressId,
+    LIFETIME, Nonce, Onward, Order, Settled, SignedBatch, SignedIngress, Time, Undone,
 };
 use oleaph_consensus::{Error, Replicated as _};
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
@@ -147,21 +147,21 @@ impl Signer {
         }
     }
 
-    /// `command`, as an ingress for `shard` that expires a lifetime after
+    /// `command`, as an ingress for `whom` that expires a lifetime after
     /// `now`, signed, with `grounds` if any: the call that hands it to a
     /// member, and the call that asks what became of it.
     pub(crate) fn sign(
         &self,
-        shard: &Shard,
+        whom: &Addressee,
         command: Command,
         now: Deadline,
         grounds: Option<&Grounds>,
     ) -> Option<[Call; 2]> {
         let bytes = command.encode().ok()?.payload().to_vec();
         if let Some(grounds) = grounds {
-            return self.sign_grounded(shard, bytes, now, grounds);
+            return self.sign_grounded(whom, bytes, now, grounds);
         }
-        let (signed, status) = self.ingress(shard, bytes, now);
+        let (signed, status) = self.ingress(whom, bytes, now);
         Some([Call::Submit(Order::Command(signed).encode()), status])
     }
 
@@ -169,24 +169,24 @@ impl Signer {
     /// `grounds`, as [`Signer::sign`] signs one.
     pub(crate) fn sign_grounded(
         &self,
-        shard: &Shard,
+        whom: &Addressee,
         command: Vec<u8>,
         now: Deadline,
         grounds: &Grounds,
     ) -> Option<[Call; 2]> {
-        let (signed, status) = self.ingress(shard, command, now);
+        let (signed, status) = self.ingress(whom, command, now);
         let order = grounds.order(signed).ok()?;
         Some([Call::Submit(order.encode()), status])
     }
 
-    /// `commands`, each the bytes of a command, as ingresses for `shard`
+    /// `commands`, each the bytes of a command, as ingresses for `whom`
     /// that expire a lifetime after `now`, signed together: the call that
     /// hands them to a member, and for each the call that asks what became
     /// of it. One goes alone, as [`Signer::sign`] signs it; `None` when
     /// there are none or more than a [`SignedBatch`] holds.
     pub(crate) fn sign_batch(
         &self,
-        shard: &Shard,
+        whom: &Addressee,
         commands: Vec<Vec<u8>>,
         now: Deadline,
     ) -> Option<(Call, Vec<Call>)> {
@@ -198,13 +198,13 @@ impl Signer {
             Ok([ingress]) => Order::Command(SignedIngress::delegated(
                 self.chain.clone(),
                 &self.session,
-                shard,
+                whom,
                 ingress,
             )),
             Err(ingresses) => Order::Batch(SignedBatch::delegated(
                 self.chain.clone(),
                 &self.session,
-                shard,
+                whom,
                 ingresses,
             )?),
         };
@@ -214,21 +214,21 @@ impl Signer {
     /// `step`, on `grounds`, as [`Signer::sign`] signs a command.
     pub(crate) fn sign_import(
         &self,
-        shard: &Shard,
+        whom: &Addressee,
         step: &ImportStep,
         now: Deadline,
         grounds: &Grounds,
     ) -> Option<[Call; 2]> {
-        let (signed, status) = self.ingress(shard, step.encode().ok()?, now);
+        let (signed, status) = self.ingress(whom, step.encode().ok()?, now);
         Some([Call::Submit(grounds.import(signed).ok()?.encode()), status])
     }
 
-    /// `command`, the bytes of an ingress for `shard` that expires a
+    /// `command`, the bytes of an ingress for `whom` that expires a
     /// lifetime after `now`, signed, and the call that asks what became of
     /// it.
-    fn ingress(&self, shard: &Shard, command: Vec<u8>, now: Deadline) -> (SignedIngress, Call) {
+    fn ingress(&self, whom: &Addressee, command: Vec<u8>, now: Deadline) -> (SignedIngress, Call) {
         let (ingress, status) = self.unsigned(command, now);
-        let signed = SignedIngress::delegated(self.chain.clone(), &self.session, shard, ingress);
+        let signed = SignedIngress::delegated(self.chain.clone(), &self.session, whom, ingress);
         (signed, status)
     }
 
@@ -682,7 +682,8 @@ pub(crate) fn watch<'a>(asks: impl IntoIterator<Item = &'a Call>) -> Option<Call
 
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{Grounds, Order, Time};
+    use oleaph_bft::{Addressee, Committee, Domain, Grounds, Order, Time, Vouchers};
+    use oleaph_consensus::NodeId;
     use oleaph_crypto::{Algorithm, Principal, SigningKey, Trust};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
     use oleaph_storage::{
@@ -751,13 +752,21 @@ mod tests {
         assert!(!any.is_among(came(&[3])));
     }
 
+    /// `shard`, by the committee of the one member with [`key`] `member`.
+    fn kept(shard: &Shard, member: u8) -> Addressee {
+        let members = [(NodeId::new(1), key(member).verifying_key())].into();
+        let committee = Committee::new(members).unwrap();
+        Addressee::new(shard, &Vouchers::new(committee, Domain::new([1; 32])))
+    }
+
     #[test]
     fn a_signed_write_speaks_for_its_key_in_its_shard_alone() {
         let shard = Shard::whole(NamespaceId::new(2), ShardId::new(5));
+        let whom = kept(&shard, 1);
         let command = Command::Kv(WriteBatch::new().put("k", "v"));
         let writer = Signer::key(key(1));
         let [submit, status] = writer
-            .sign(&shard, command.clone(), Deadline::from_millis(3), None)
+            .sign(&whom, command.clone(), Deadline::from_millis(3), None)
             .unwrap();
         let Call::Submit(order) = submit else {
             panic!("{submit:?}");
@@ -766,7 +775,7 @@ mod tests {
             panic!("not a command");
         };
         let now = Time::new(3_000_000);
-        let ingress = signed.verify(&shard, now, &Trust::keys_only()).unwrap();
+        let ingress = signed.verify(&whom, now, &Trust::keys_only()).unwrap();
         assert_eq!(
             ingress.sender(),
             Principal::of(&key(1).verifying_key()),
@@ -790,24 +799,24 @@ mod tests {
             },
             "asks after this ingress"
         );
-        let elsewhere = Shard::whole(NamespaceId::new(2), ShardId::new(6));
-        assert!(
-            signed.verify(&elsewhere, now, &Trust::keys_only()).is_err(),
-            "no other shard"
-        );
+        let another = Shard::whole(NamespaceId::new(2), ShardId::new(6));
+        for elsewhere in [kept(&another, 1), kept(&shard, 2)] {
+            let there = signed.verify(&elsewhere, now, &Trust::keys_only());
+            assert!(there.is_err(), "no other shard, nor another cluster's");
+        }
         let [_, again] = writer
-            .sign(&shard, command, Deadline::from_millis(3), None)
+            .sign(&whom, command, Deadline::from_millis(3), None)
             .unwrap();
         assert_ne!(again, status, "a fresh nonce each time");
     }
 
     #[test]
     fn a_write_on_grounds_is_signed_with_them() {
-        let shard = Shard::first();
+        let whom = kept(&Shard::first(), 1);
         let command = Command::Kv(WriteBatch::new().put("k", "v"));
         let grounds = Grounds::new(Vec::new()).unwrap();
         let [submit, _] = Signer::key(key(1))
-            .sign(&shard, command, Deadline::from_millis(3), Some(&grounds))
+            .sign(&whom, command, Deadline::from_millis(3), Some(&grounds))
             .unwrap();
         let Call::Submit(order) = submit else {
             panic!("{submit:?}");
@@ -820,13 +829,13 @@ mod tests {
 
     #[test]
     fn a_counting_signer_numbers_its_ingress_alike_in_every_run() {
-        let shard = Shard::first();
+        let whom = kept(&Shard::first(), 1);
         let command = Command::Kv(WriteBatch::new().put("k", "v"));
         let calls = |writer: &Signer| {
             (0..2)
                 .map(|_| {
                     writer
-                        .sign(&shard, command.clone(), Deadline::from_millis(3), None)
+                        .sign(&whom, command.clone(), Deadline::from_millis(3), None)
                         .unwrap()
                 })
                 .collect::<Vec<_>>()

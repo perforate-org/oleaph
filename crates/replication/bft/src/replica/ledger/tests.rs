@@ -3,6 +3,7 @@
 mod filed;
 mod outage;
 mod rehearsals;
+mod replays;
 mod shared;
 mod states;
 mod threads;
@@ -25,7 +26,7 @@ use crate::order::{Forgery, SignedBatch, SignedIngress};
 use crate::order::{Ingress, Nonce, Order};
 
 use crate::checkpoint::{Height, Interval, Milestone};
-use crate::fixture::{Tick, caller, change_to, ingress, key, order, shard, vouchers};
+use crate::fixture::{Tick, caller, change_to, ingress, key, order, shard, vouchers, whom};
 use crate::replica::Annals;
 use crate::replica::Haul;
 use crate::replica::terms::{Setting, Terms};
@@ -270,7 +271,7 @@ fn a_batch_settles_each_ingress_as_a_command_and_is_checked_once() {
     let signed = |ingresses| {
         let session = caller();
         let chain = Chain::new(session.verifying_key(), Vec::new());
-        Order::Batch(SignedBatch::delegated(chain, &session, &shard(), ingresses).unwrap()).encode()
+        Order::Batch(SignedBatch::delegated(chain, &session, &whom(), ingresses).unwrap()).encode()
     };
     // Expired before the block.
     let late = ingress(0, 3, b"c".to_vec());
@@ -480,7 +481,7 @@ fn only_a_writer_writes_and_a_forgery_leaves_no_trace() {
     let command = Command::Kv(WriteBatch::new().put("a", "1")).encode();
     let bytes = command.unwrap().payload().to_vec();
     let genuine = ingress(5, 1, bytes);
-    let forged = Order::Command(SignedIngress::sign(&key(1), &shard(), genuine.clone())).encode();
+    let forged = Order::Command(SignedIngress::sign(&key(1), &whom(), genuine.clone())).encode();
     let mut open = Ledger::new(ShardState::default());
     assert_eq!(
         open.apply(&Tick::untimed(vec![forged]), &vouchers()),
@@ -526,7 +527,7 @@ fn a_ledger_checks_chains_from_a_canister_with_its_trust() {
         b"not a signature".to_vec(),
     );
     let chain = Chain::from_canister(root, Vec::new());
-    let signed = SignedIngress::delegated(chain, &session, &shard(), genuine);
+    let signed = SignedIngress::delegated(chain, &session, &whom(), genuine);
     let block = Tick::untimed(vec![Order::Command(signed).encode()]);
     let mut untrusting = Ledger::new(ShardState::default());
     assert_eq!(

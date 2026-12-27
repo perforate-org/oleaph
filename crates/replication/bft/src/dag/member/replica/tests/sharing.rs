@@ -64,7 +64,7 @@ fn a_command_waits_with_its_namespaces_if_one_who_may_write_there_signed_it() {
     let signed = |key: &SigningKey, ingress| {
         lane(
             replica,
-            &Order::Command(SignedIngress::sign(key, &shard(), ingress)),
+            &Order::Command(SignedIngress::sign(key, &whom(), ingress)),
             1,
         )
     };
@@ -84,7 +84,7 @@ fn a_command_waits_with_its_namespaces_if_one_who_may_write_there_signed_it() {
 
     let batch = |first, second| {
         let both = vec![write(&ann, first, 1, 1), write(&ann, second, 2, 1)];
-        let batch = SignedBatch::sign(&ann, &shard(), both).unwrap();
+        let batch = SignedBatch::sign(&ann, &whom(), both).unwrap();
         lane(replica, &Order::Batch(batch), 1)
     };
     assert_eq!(batch(SHOP, GAME), shop);
@@ -96,7 +96,7 @@ fn what_is_of_no_namespace_waits_apart() {
     let cluster = Cluster::shaped(SHARED);
     let of = |order: Order| lane(cluster.replica(1), &order, 1);
     let ann = caller();
-    let own = SignedIngress::sign(&ann, &shard(), write(&ann, SHOP, 1, 1));
+    let own = SignedIngress::sign(&ann, &whom(), write(&ann, SHOP, 1, 1));
     assert_eq!(of(Order::Grounded(own, Vec::new())), Lane::Strangers);
     assert_eq!(of(Order::Carry(vec![1])), Lane::Strangers);
     assert_eq!(of(Order::Tick), Lane::Node);
@@ -122,7 +122,7 @@ fn a_writer_is_taken_for_one_for_a_while() {
     let (ann, eve) = (caller(), client(4));
     let signed = |key: &SigningKey| {
         let ingress = write(key, SHOP, 1, 1);
-        Order::Command(SignedIngress::sign(key, &shard(), ingress))
+        Order::Command(SignedIngress::sign(key, &whom(), ingress))
     };
     let Usher::Shared(known) = &replica.usher else {
         panic!("the shard is shared");
@@ -152,7 +152,7 @@ fn no_more_writers_are_remembered_than_there_is_room_for() {
     known.lock().extend(others);
     let order = Order::Command(SignedIngress::sign(
         &caller(),
-        &shard(),
+        &whom(),
         write(&caller(), SHOP, 1, 1),
     ));
     assert_eq!(lane(replica, &order, 1), Lane::Tenant(SHOP.get()));
@@ -166,11 +166,11 @@ fn a_busy_namespace_does_not_have_the_others_wait_behind_it() {
     let mut hers: Vec<Waited<'_>> = (0..24)
         .map(|nonce| {
             let ingress = write(&ann, SHOP, nonce, 200 * 1024);
-            cluster.put(1, SignedIngress::sign(&ann, &shard(), ingress))
+            cluster.put(1, SignedIngress::sign(&ann, &whom(), ingress))
         })
         .collect();
     let his = write(&bob, GAME, 1, 1);
-    let mut his = cluster.put(1, SignedIngress::sign(&bob, &shard(), his));
+    let mut his = cluster.put(1, SignedIngress::sign(&bob, &whom(), his));
     cluster.carry();
     let his = version(&mut his);
     let after = hers.iter_mut().map(version).filter(|of| *of > his).count();

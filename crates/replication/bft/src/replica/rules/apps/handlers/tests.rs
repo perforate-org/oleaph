@@ -7,7 +7,7 @@ use oleaph_storage::{
 };
 
 use super::{Due, Handler, Handlers};
-use crate::fixture::{Tick, caller, committee, ingress, vouchers};
+use crate::fixture::{Tick, caller, committee, ingress, kept, vouchers};
 use crate::order::{Order, SignedIngress};
 use crate::replica::certified::{Certified, Claim as Shown};
 use crate::replica::ledger::{Ledger, Settled};
@@ -458,7 +458,11 @@ fn a_message_prepared_in_time_is_not_late_until_it_is_decided() {
         let decide = Command::Decide(Decide::new(txn(), primary(), UNTIL, decision));
         let payload = decide.encode().unwrap().payload().to_vec();
         let expiry = late.nanos().saturating_add(100);
-        let signed = SignedIngress::sign(&caller(), &side(HALF, 1), ingress(expiry, 4, payload));
+        let signed = SignedIngress::sign(
+            &caller(),
+            &kept(&side(HALF, 1)),
+            ingress(expiry, 4, payload),
+        );
         let grounds = Grounds::new(vec![standing(&there, 2)]).unwrap();
         let time = Time::at(late);
         let order = grounds.order(signed).unwrap().encode();

@@ -4,22 +4,17 @@ use std::time::Duration;
 
 use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, Delegation, Principal, SignedDelegation, SigningKey};
-use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Command, Deadline, Face, RequestHead};
 
 use super::shelf::{IDLE, Number};
 use super::{ABRIDGED, APART, Abridging, Callers, USERS_LONGEST, Unknown};
-use crate::fixture::key;
+use crate::fixture::{key, whom};
 use crate::order::Gist;
 use crate::order::{Docket, Ingress, Nonce, Order, SignedBatch, SignedIngress, encoded};
 use crate::view::Time;
 
 fn at(seconds: u64) -> Time {
     Time::ZERO.after(Duration::from_secs(seconds))
-}
-
-fn shard() -> Shard {
-    Shard::whole(NamespaceId::new(7), ShardId::new(40))
 }
 
 /// An ingress of [`key`] 1 that expires at `expiry`, with `command`.
@@ -57,7 +52,7 @@ fn there_and_back(callers: &Callers) -> Callers {
 
 #[test]
 fn an_order_of_callers_heard_before_travels_by_their_numbers() {
-    let alone = SignedIngress::sign(&key(1), &shard(), ingress(at(60), vec![1; 9]));
+    let alone = SignedIngress::sign(&key(1), &whom(), ingress(at(60), vec![1; 9]));
     let chain = alone.chain();
     let commands = [
         vec![2; 9],
@@ -66,8 +61,8 @@ fn an_order_of_callers_heard_before_travels_by_their_numbers() {
         asking(&key(2)),
     ];
     let ingresses = commands.map(|command| ingress(at(60), command)).to_vec();
-    let batch = SignedBatch::sign(&key(1), &shard(), ingresses).unwrap();
-    let request = SignedIngress::sign(&key(1), &shard(), ingress(at(60), asking(&key(2))));
+    let batch = SignedBatch::sign(&key(1), &whom(), ingresses).unwrap();
+    let request = SignedIngress::sign(&key(1), &whom(), ingress(at(60), asking(&key(2))));
     // Which orders carry how many chains of the writer and of the user that
     // the callers get to know.
     for (order, users) in [
@@ -110,7 +105,7 @@ fn an_order_of_callers_heard_before_travels_by_their_numbers() {
 fn a_batch_travels_by_number_only_if_its_last_ingress_expires_in_time() {
     let late = Time::ZERO.after(IDLE).after(Duration::from_nanos(1));
     let ingresses = vec![ingress(late, asking(&key(2))), ingress(at(1), vec![1])];
-    let batch = SignedBatch::sign(&key(1), &shard(), ingresses).unwrap();
+    let batch = SignedBatch::sign(&key(1), &whom(), ingresses).unwrap();
     let mut callers = Callers::default();
     callers.hear(&batch.chain(), at(0));
     callers.hear_user(&direct(&key(2)), at(0));

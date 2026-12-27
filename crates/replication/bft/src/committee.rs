@@ -15,6 +15,7 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer, Tolerance};
+use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Algorithm, ResistantKey, Signature, SigningKey, VerifyingKey};
 use oleaph_shard::{Handover, Shard, ShardId};
 use oleaph_storage::{Command, Deadline, Hand, Passage, Span, TxnId, Way};
@@ -82,6 +83,9 @@ impl Domain {
 /// The key derivation context of the domains after the first. Fixed
 /// forever.
 const NEXT_DOMAIN_CONTEXT: &str = "oleaph 2026-11 bft next domain";
+
+/// The key derivation context of the names of vouchers. Fixed forever.
+const VOUCHERS_CONTEXT: &str = "oleaph 2026-12 bft vouchers";
 
 /// The key derivation context of shard domains. Fixed forever.
 const DOMAIN_CONTEXT: &str = "oleaph 2026-11 bft shard domain";
@@ -158,6 +162,19 @@ impl Vouchers {
             committee: change.committee.clone(),
             domain: self.domain.next(change),
         }
+    }
+
+    /// What tells them from any other shard's, epoch's or cluster's: a hash
+    /// of the domain and every member's id and key.
+    ///
+    /// The domain alone would not: whoever tells a client of them could put
+    /// that of others beside a committee of its own.
+    #[must_use]
+    pub fn name(&self) -> Digest {
+        let mut hasher = blake3::Hasher::new_derive_key(VOUCHERS_CONTEXT);
+        let _domain = hasher.update(self.domain.as_bytes());
+        self.committee.name(&mut hasher);
+        Digest::new(*hasher.finalize().as_bytes())
     }
 
     /// The committee.
@@ -1454,7 +1471,7 @@ mod tests {
 
     use super::{
         Change, ChangeCertificate, Committee, Conveyance, Division, Domain, Endorsement, NextKey,
-        Signatures, Tenure, Unfit,
+        Signatures, Tenure, Unfit, Vouchers,
     };
     use crate::fixture::{self, DOMAIN, change_to, key, key_in};
     use crate::rejection::Rejection;
@@ -1470,6 +1487,26 @@ mod tests {
             })
             .collect::<BTreeMap<_, _>>();
         Committee::new(members).unwrap()
+    }
+
+    #[test]
+    fn vouchers_are_named_by_their_domain_and_each_members_id_and_key() {
+        let vouchers = fixture::vouchers();
+        assert_eq!(vouchers.name(), fixture::vouchers().name(), "alike");
+        let members = |ids: [u64; 4], keys: [u64; 4]| {
+            let keys = keys.map(|node| key(node).verifying_key());
+            let members = ids.map(NodeId::new).into_iter().zip(keys).collect();
+            Vouchers::new(Committee::new(members).unwrap(), DOMAIN)
+        };
+        assert_eq!(vouchers, members([1, 2, 3, 4], [1, 2, 3, 4]));
+        let others = [
+            Vouchers::new(fixture::committee(), Domain::new([2; 32])),
+            members([1, 2, 3, 5], [1, 2, 3, 4]),
+            members([1, 2, 3, 4], [1, 2, 3, 5]),
+        ];
+        for other in others {
+            assert_ne!(vouchers.name(), other.name(), "{other:?}");
+        }
     }
 
     #[test]

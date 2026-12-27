@@ -12,8 +12,8 @@ use oleaph_bft::dag::{
     Payload, Round,
 };
 use oleaph_bft::{
-    Certified, Change, Committee, Directory as _, Domain, Epoch, Ingress, Ledger, Listed, Nonce,
-    Order, Settled, Signatures, SignedIngress, Time, Vouchers,
+    Addressee, Certified, Change, Committee, Directory as _, Domain, Epoch, Ingress, Ledger,
+    Listed, Nonce, Order, Settled, Signatures, SignedIngress, Time, Vouchers,
 };
 use oleaph_consensus::{NodeId, Peer};
 
@@ -193,7 +193,8 @@ pub(crate) fn settle(
     let sender = Principal::of(&client.verifying_key());
     let ingress = Ingress::new(Time::new(5), nonce, sender, command);
     let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::META);
-    let order = Order::Command(SignedIngress::sign(&client, &shard, ingress)).encode();
+    let whom = Addressee::new(&shard, vouchers);
+    let order = Order::Command(SignedIngress::sign(&client, &whom, ingress)).encode();
     let mut settled = ledger
         .advance(Time::ZERO, [order.as_slice()], vouchers)
         .unwrap();

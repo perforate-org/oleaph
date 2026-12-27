@@ -103,6 +103,7 @@ impl Town {
             share,
         );
         let at = Shard::whole(NamespaceId::DEFAULT, DIRECTORY);
+        let at = oleaph_bft::Addressee::new(&at, &vouchers());
         let signed = SignedIngress::sign(&key(STEWARD), &at, ingress);
         let shared = town.settle(DIRECTORY, &Order::Command(signed).encode());
         assert!(

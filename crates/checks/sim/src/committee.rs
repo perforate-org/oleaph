@@ -396,7 +396,8 @@ impl Committee {
             encoded.payload().to_vec(),
         );
         let own = signing_key(replica.node(), KeyPurpose::Caller);
-        let forged = SignedIngress::delegated(Chain::direct(client), &own, &self.shard, ingress);
+        let forged =
+            SignedIngress::delegated(Chain::direct(client), &own, &replica.addressee(), ingress);
         let replica = Arc::clone(replica);
         let refused = Arc::clone(&self.refused);
         drop(SimRuntime::spawn(async move {

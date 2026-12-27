@@ -20,7 +20,7 @@ use oleaph_shard::Shard;
 use crate::committee::Vouchers;
 use crate::dag::{BlockId, Lane, Member, Message};
 use crate::order::callers::Callers;
-use crate::order::{Asked, Docket, Gist, Ingress, Order};
+use crate::order::{Addressee, Asked, Docket, Gist, Ingress, Order};
 use crate::replica::moment;
 use crate::vertex::{Block, Lean};
 use crate::view::Time;
@@ -38,15 +38,25 @@ pub(super) struct Foresight {
 }
 
 impl Foresight {
-    /// What `member` checks signatures with now.
-    pub(super) fn of(member: &Member) -> Self {
+    /// What `member` checks signatures with at `now`.
+    pub(super) fn of(member: &Member, now: Time) -> Self {
+        let vouchers = member.vouchers().clone();
+        // Before the first height of an epoch, its ledger does not know who
+        // sits.
+        let mut callers = member.callers().clone();
+        callers.sit(&vouchers, now);
         Self {
-            vouchers: member.vouchers().clone(),
+            vouchers,
             shard: member.shard(),
             trust: member.trust().clone(),
-            callers: member.callers().clone(),
+            callers,
             name: member.name().cloned(),
         }
+    }
+
+    /// Whom this node signs an ingress of its own for.
+    pub(super) fn addressee(&self) -> Addressee {
+        Addressee::new(&self.shard, &self.vouchers)
     }
 
     /// Whether `message` carries signatures to check.
@@ -133,7 +143,7 @@ impl Foresight {
                 usize::from(lean.check(committee, self.vouchers.domain()).is_ok())
             }
             Due::Order(gist, time) => {
-                let spoken = gist.spoken(&self.shard, *time, &self.trust);
+                let spoken = gist.spoken((&self.shard, &self.callers), *time, &self.trust);
                 usize::from(spoken.is_ok())
             }
             Due::Request(gist, place, time) => {
@@ -197,7 +207,8 @@ impl Foresight {
     /// Whether the signature of the ingress or ingresses that the order of
     /// `gist` carries is good, as of `time`.
     pub(super) fn good(&self, gist: &Gist, time: Time) -> bool {
-        gist.spoken(&self.shard, time, &self.trust).is_ok()
+        gist.spoken((&self.shard, &self.callers), time, &self.trust)
+            .is_ok()
     }
 }
 
@@ -256,7 +267,7 @@ mod tests {
     use super::super::desk::Desk;
     use super::{Foresight, SHARE, threads};
     use crate::dag::{Config, Member, Voter};
-    use crate::fixture::{caller, ingress, key, keyring, shard, vouchers};
+    use crate::fixture::{caller, ingress, key, keyring, shard, vouchers, whom};
     use crate::order::callers::Callers;
     use crate::order::{Asked, Docket, Ingress, Order, SignedBatch, SignedIngress};
     use crate::replica::Ledger;
@@ -266,11 +277,13 @@ mod tests {
     const START: Time = Time::ZERO;
 
     fn foresight() -> Foresight {
+        let mut callers = Callers::default();
+        callers.sit(&vouchers(), START);
         Foresight {
             vouchers: vouchers(),
             shard: shard(),
             trust: Trust::keys_only(),
-            callers: Callers::default(),
+            callers,
             name: Some("games".into()),
         }
     }
@@ -315,22 +328,22 @@ mod tests {
             let docket = Docket::new(order.encode());
             foresight.check(foresight.carried(&docket, START))
         };
-        let alone = SignedIngress::sign(&caller(), &shard(), asking(&key(1), 1));
+        let alone = SignedIngress::sign(&caller(), &whom(), asking(&key(1), 1));
         assert_eq!(good(Order::Command(alone)), 2, "its own and the request's");
-        let stolen = SignedIngress::sign(&caller(), &shard(), asking(&key(2), 1));
+        let stolen = SignedIngress::sign(&caller(), &whom(), asking(&key(2), 1));
         assert_eq!(good(Order::Command(stolen)), 1, "another signed it");
-        let across = SignedIngress::sign(&caller(), &shard(), ahead(&key(1), 1));
+        let across = SignedIngress::sign(&caller(), &whom(), ahead(&key(1), 1));
         assert_eq!(good(Order::Command(across)), 2, "of a call across shards");
         // More than one thread's share.
         let many = (1..=20).map(|what| asking(&key(1), what)).collect();
-        let batch = SignedBatch::sign(&caller(), &shard(), many).unwrap();
+        let batch = SignedBatch::sign(&caller(), &whom(), many).unwrap();
         assert_eq!(good(Order::Batch(batch)), 21, "each of a batch");
-        let plain = SignedIngress::sign(&caller(), &shard(), ingress(1, 1, b"put".to_vec()));
+        let plain = SignedIngress::sign(&caller(), &whom(), ingress(1, 1, b"put".to_vec()));
         assert_eq!(good(Order::Command(plain)), 1, "no request");
         assert_eq!(foresight.check(Vec::new()), 0);
         let of_none = foresight.carried(&Docket::new(Order::Tick.encode()), START);
         assert!(of_none.is_empty(), "it carries none");
-        let grounded = SignedIngress::sign(&caller(), &shard(), asking(&key(1), 1));
+        let grounded = SignedIngress::sign(&caller(), &whom(), asking(&key(1), 1));
         let grounded = Order::Grounded(grounded, Vec::new());
         assert_eq!(good(grounded), 1, "its request as it applies");
     }
@@ -368,7 +381,7 @@ mod tests {
                 let wants = Asked::of(&ingress);
                 let _charge = desk.put((ingress, wants), oneshot::channel().0);
             }
-            desk.sign(&caller(), &shard(), seen).len()
+            desk.sign(&caller(), seen).len()
         };
         assert_eq!(batches(&foresight), 2, "one does not fit");
         let mut chain = Vec::new();
@@ -389,8 +402,8 @@ mod tests {
             let voter = Voter::new(config, keyring(dir.path(), 1));
             let beat = Duration::from_millis(1);
             let member = Member::open(dir.path(), Options::default(), voter, ledger, beat).unwrap();
-            let foresight = Foresight::of(&member);
-            let order = SignedIngress::sign(&caller(), &shard(), asking(&key(1), 1));
+            let foresight = Foresight::of(&member, Time::ZERO);
+            let order = SignedIngress::sign(&caller(), &whom(), asking(&key(1), 1));
             let docket = Docket::new(Order::Command(order).encode());
             foresight.check(foresight.carried(&docket, START))
         };

@@ -22,13 +22,13 @@ use std::sync::{Arc, OnceLock};
 
 use oleaph_codec::DecodeError;
 use oleaph_crypto::{Principal, Trust};
-use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Call, Command, Deadline, Decide, Face, NamespaceId, Script};
+use oleaph_shard::Shard;
+use oleaph_storage::{Call, Command, Deadline, Decide, Face, Script};
 use oleaph_web::{Unproven, asks, stands};
 use parking_lot::Mutex;
 
 use super::callers::{Callers, Lent, Unknown};
-use super::{Forgery, Ingress, Order};
+use super::{Addressee, Forgery, Ingress, Order};
 use crate::view::Time;
 
 /// An order as it encodes, abridged or not, with what was read of it. A copy
@@ -181,8 +181,8 @@ pub(crate) struct Gist {
     order: Order,
     /// What each ingress asks, in order.
     asked: Vec<Asked>,
-    /// Whether the last key of the order's chain signed it for this shard.
-    signed: OnceLock<(NamespaceId, ShardId, Result<(), Forgery>)>,
+    /// Whom the last key of the order's chain signed it for.
+    signed: OnceLock<Signed>,
 }
 
 impl Gist {
@@ -240,28 +240,71 @@ impl Gist {
     }
 
     /// The ingresses of the order, each with what it asks, once they show
-    /// they speak for their sender in `shard`, in a block made at `time`, with
-    /// `trust` to check a chain from a canister.
+    /// they speak for their sender to `shard`, as `callers` tell who may keep
+    /// it, in a block made at `time`, with `trust` to check a chain from a
+    /// canister.
     ///
     /// # Errors
     ///
     /// The [`Forgery`] it is.
     pub(crate) fn spoken<'g>(
         &'g self,
-        shard: &Shard,
+        (shard, callers): (&Shard, &Callers),
         time: Time,
         trust: &Trust,
     ) -> Result<impl Iterator<Item = (&'g Ingress, &'g Asked)> + use<'g>, Forgery> {
         self.order.stands(time, trust)?;
-        let here = (shard.namespace(), shard.id());
-        let check = || (here.0, here.1, self.order.is_signed(shard));
-        let (namespace, id, signed) = self.signed.get_or_init(check);
-        if (*namespace, *id) == here {
-            (*signed)?;
+        let whom = callers.addressees(shard);
+        let signed = self.signed.get_or_init(|| Signed::of(&self.order, &whom));
+        if signed.answers(&whom) {
+            signed.stands()?;
         } else {
-            self.order.is_signed(shard)?;
+            Signed::of(&self.order, &whom).stands()?;
         }
         Ok(self.order.ingresses().zip(&self.asked))
+    }
+}
+
+/// Whom the key that speaks for an order's caller signed it for.
+#[derive(Debug, PartialEq, Eq)]
+enum Signed {
+    /// This one, or anyone, if it carries nothing that is signed.
+    For(Option<Addressee>),
+    /// None of these.
+    Forged(Vec<Addressee>, Forgery),
+}
+
+impl Signed {
+    /// Which of `whom` the key signed `order` for.
+    fn of(order: &Order, whom: &[Addressee]) -> Self {
+        if order.signed().is_none() {
+            return Self::For(None);
+        }
+        let mut why = Forgery::Signature;
+        for each in whom {
+            match order.is_signed(each) {
+                Ok(()) => return Self::For(Some(*each)),
+                Err(forgery) => why = forgery,
+            }
+        }
+        Self::Forged(whom.to_vec(), why)
+    }
+
+    /// Whether it says all there is to say of an order for one of `whom`.
+    fn answers(&self, whom: &[Addressee]) -> bool {
+        match self {
+            Self::For(Some(one)) => whom.contains(one),
+            Self::For(None) => true,
+            Self::Forged(asked, _) => asked == whom,
+        }
+    }
+
+    /// Whether it is signed for someone.
+    const fn stands(&self) -> Result<(), Forgery> {
+        match self {
+            Self::For(_) => Ok(()),
+            Self::Forged(_, forgery) => Err(*forgery),
+        }
     }
 }
 

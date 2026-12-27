@@ -52,7 +52,8 @@ pub use committee::{
     InvalidDomain, NextKey, Reshaping, Signatures, Tenure, Unfit, Vouchers,
 };
 pub use dag::{Attesting, Onward, Presence};
-pub use order::{Docket, Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
+pub use order::{Addressee, Docket, Forgery, Ingress, IngressId, LINGER, Nonce, Order};
+pub use order::{SignedBatch, SignedIngress};
 pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
     Account, Awaited, Burden, Credits, Deposit, Errand, Meter, Move, Overdue, Prices, Quota,
@@ -85,7 +86,7 @@ mod fixture {
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Shard, ShardState};
 
-    use crate::order::{Ingress, Nonce, Order, SignedIngress};
+    use crate::order::{Addressee, Ingress, Nonce, Order, SignedIngress};
 
     use crate::checkpoint::{Milestone, Succession};
     use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
@@ -220,7 +221,7 @@ mod fixture {
     /// `ingress`, signed by the tests' client for [`shard`], as a block
     /// holds it.
     pub(crate) fn order(ingress: &Ingress) -> Vec<u8> {
-        Order::Command(SignedIngress::sign(&caller(), &shard(), ingress.clone())).encode()
+        Order::Command(SignedIngress::sign(&caller(), &whom(), ingress.clone())).encode()
     }
 
     /// `commands`, each signed by the tests' client under a nonce of its own
@@ -256,6 +257,16 @@ mod fixture {
     /// [`committee`], signing in [`DOMAIN`].
     pub(crate) fn vouchers() -> Vouchers {
         Vouchers::new(committee(), DOMAIN)
+    }
+
+    /// Whom the tests' client signs for: [`shard`], kept by [`vouchers`].
+    pub(crate) fn whom() -> Addressee {
+        kept(&shard())
+    }
+
+    /// `shard`, kept by [`vouchers`].
+    pub(crate) fn kept(shard: &Shard) -> Addressee {
+        Addressee::new(shard, &vouchers())
     }
 
     /// Where each of `members` listens: on its own port of the loopback
