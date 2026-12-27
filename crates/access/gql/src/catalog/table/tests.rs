@@ -634,39 +634,44 @@ fn sequences_are_kept_in_the_order_of_their_names() {
     }
 }
 
-/// Types called as `names` are, each with the labels `lo` and `hi`.
-fn labelled(names: &[&str]) -> Enumerations {
+/// Types called as `names` are, each with the labels `lo` and `hi`, and each of
+/// the version that comes with it.
+fn labelled(names: &[(&str, u64)]) -> Enumerations {
     let none = Enumerations::default();
-    let (types, _) = names.iter().fold((none, 7), |(types, version), each| {
+    names.iter().fold(none, |types, &(each, version)| {
         let labels = ["lo", "hi"].map(str::to_owned).to_vec();
-        let types = types.with(&name(each), labels, version);
-        (types.unwrap(), version + 1)
-    });
-    types
+        types.with(&name(each), labels, version).unwrap()
+    })
+}
+
+/// How the type called `named` with `labels` is kept.
+fn kept(named: &str, labels: &[&str]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    name(named).encode(&mut bytes).unwrap();
+    bytes.extend(7_u64.to_le_bytes());
+    put_count(&mut bytes, labels.len()).unwrap();
+    for label in labels {
+        put_bytes(&mut bytes, label.as_bytes()).unwrap();
+    }
+    bytes
 }
 
 #[test]
 fn types_are_kept_with_what_they_came_with() {
-    let types = labelled(&["mood", "size"]);
+    let types = labelled(&[("mood", 7), ("size", 8)]);
     let since: Vec<_> = types.iter().map(|(_, of)| of.since()).collect();
     assert_eq!(since, [7, 8]);
     let mut bytes = Vec::new();
     types.encode(&mut bytes).unwrap();
     assert_eq!(Enumerations::decode(&mut Reader::new(&bytes)), Ok(types));
-    let entry = |named: &str, labels: &[&str]| {
-        let mut bytes = Vec::new();
-        name(named).encode(&mut bytes).unwrap();
-        bytes.extend(7_u64.to_le_bytes());
-        put_count(&mut bytes, labels.len()).unwrap();
-        let mut labels = labels.iter();
-        let put = labels.try_for_each(|label| put_bytes(&mut bytes, label.as_bytes()));
-        put.unwrap();
-        bytes
-    };
+}
+
+#[test]
+fn no_type_or_label_is_read_twice() {
     for (entries, count) in [
-        (vec![entry("a", &["x", "y"]), entry("b", &["x"])], Some(2)),
-        (vec![entry("a", &["x"]), entry("A", &["x"])], None),
-        (vec![entry("a", &["x", "x"])], None),
+        (vec![kept("a", &["x", "y"]), kept("b", &["x"])], Some(2)),
+        (vec![kept("a", &["x"]), kept("A", &["x"])], None),
+        (vec![kept("a", &["x", "x"])], None),
     ] {
         let mut bytes = Vec::new();
         put_count(&mut bytes, entries.len()).unwrap();
@@ -678,13 +683,13 @@ fn types_are_kept_with_what_they_came_with() {
 
 #[test]
 fn a_column_is_kept_with_the_label_that_is_to_go() {
-    let types = labelled(&["mood"]);
+    let types = labelled(&[("mood", 7)]);
     let (_, mood) = types.get(&name("mood")).unwrap();
     let says = ValueType::Enumerated(Box::new(mood.says().clone()));
-    let kind = Kind::new(&says).unwrap();
-    let rewording = kind.clone().reworded(["lo", "low"].map(str::to_owned));
-    assert_ne!(kind, rewording);
-    for kind in [kind, rewording] {
+    let plain = Kind::new(&says).unwrap();
+    let rewording = plain.clone().reworded(["lo", "low"].map(str::to_owned));
+    assert_ne!(plain, rewording);
+    for kind in [plain, rewording] {
         let mut bytes = Vec::new();
         kind.encode(&mut bytes).unwrap();
         assert_eq!(Kind::decode(&mut Reader::new(&bytes), &types), Ok(kind));
@@ -702,6 +707,6 @@ fn a_view_keeps_the_version_that_its_name_came_with() {
     };
     let views = shown(&shown(&first, "a", 7), "b", 8);
     let again = shown(&views, "A", 9);
-    let since = |views: &Virtuals| -> Vec<_> { views.iter().map(|(_, v)| v.since()).collect() };
+    let since = |all: &Virtuals| -> Vec<_> { all.iter().map(|(_, v)| v.since()).collect() };
     assert_eq!([since(&views), since(&again)], [[7, 8], [7, 8]]);
 }

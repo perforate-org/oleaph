@@ -166,30 +166,6 @@ fn the_system_tells_of_views() {
                 vec!["-"],
             ),
             (
-                format!(
-                    "SELECT pg_get_ruledef(r.oid) FROM pg_rewrite r \
-                     JOIN pg_class c ON c.oid = r.ev_class WHERE {of} ORDER BY c.relname"
-                ),
-                vec![
-                    "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO public.\"Few\" DO INSTEAD \
-                     SELECT * FROM (SELECT name, 2.5 FROM grown) AS \"Few\" (who, long);",
-                    "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO public.grown DO INSTEAD \
-                     SELECT id, name FROM person WHERE age >= 18;",
-                ],
-            ),
-            (
-                "SELECT split_part(pg_get_ruledef('grown'::regclass::oid, true), chr(10), 2)"
-                    .to_owned(),
-                vec![
-                    "    ON SELECT TO grown DO INSTEAD SELECT id, name FROM person \
-                     WHERE age >= 18;",
-                ],
-            ),
-            (
-                "SELECT pg_get_ruledef('person'::regclass::oid)".to_owned(),
-                vec!["-"],
-            ),
-            (
                 "SELECT obj_description('grown'::regclass, 'pg_class')".to_owned(),
                 vec!["of age"],
             ),
@@ -213,6 +189,39 @@ fn the_system_tells_of_views() {
         }
         asked.does("DROP VIEW \"Few\"").await;
         asked.does("DROP VIEW grown").await;
+    });
+}
+
+#[test]
+fn a_view_is_a_rule_of_its_own() {
+    over(735, async |cluster| {
+        let asked = Asked(cluster);
+        declare(&asked).await;
+        asked
+            .does("CREATE VIEW \"Few\" (who) AS SELECT name FROM grown")
+            .await;
+        for (query, wanted) in [
+            (
+                "SELECT pg_get_ruledef(r.oid) FROM pg_rewrite r JOIN pg_class c \
+                 ON c.oid = r.ev_class WHERE c.relname IN ('grown', 'Few') ORDER BY c.relname",
+                vec![
+                    "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO public.\"Few\" DO INSTEAD \
+                     SELECT * FROM (SELECT name FROM grown) AS \"Few\" (who);",
+                    "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO public.grown DO INSTEAD \
+                     SELECT id, name FROM person WHERE age >= 18;",
+                ],
+            ),
+            (
+                "SELECT split_part(pg_get_ruledef('grown'::regclass::oid, true), chr(10), 2)",
+                vec![
+                    "    ON SELECT TO grown DO INSTEAD SELECT id, name FROM person \
+                     WHERE age >= 18;",
+                ],
+            ),
+            ("SELECT pg_get_ruledef('person'::regclass::oid)", vec!["-"]),
+        ] {
+            assert_eq!(column(&asked, query).await, wanted, "{query}");
+        }
     });
 }
 
