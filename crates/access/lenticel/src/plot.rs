@@ -15,13 +15,13 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, Answer, Bounds, Deadline, Ends, Failure, Lives, Op, Script, When};
 use tokio::runtime::Handle;
 
+use crate::area::Area;
 use crate::guard::{Fence, failed, unexpected};
 use crate::lease::{OleaphLease, Tenant};
 use crate::names::{DaemonName, Names, Single};
 use crate::owned::Owned;
 use crate::reached::Reached;
 use crate::redis::Redis;
-use crate::space::Space;
 
 /// Version of the keys and of the `postcard` encoding of their values.
 const FORMAT: &[u8] = b"1";
@@ -179,8 +179,8 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
     }
 
     /// The data the program reaches as a Redis client, if it does.
-    fn space(&self) -> Option<Space<S>> {
-        self.redis.as_ref()?.space().cloned()
+    fn area(&self) -> Option<Area<S>> {
+        self.redis.as_ref()?.area().cloned()
     }
 
     /// Writes `op` to what the program stored.
@@ -212,7 +212,7 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
         let entries = self.reached.range(span).map_err(|error| failed(&error))?;
         let (owned, snapshot) = Owned::read(self.names.clone(), generation, entries)?;
         if let Some(redis) = &mut self.redis {
-            redis.start(Space::new(
+            redis.start(Area::new(
                 self.reached.clone(),
                 self.fence.clone(),
                 generation,
@@ -225,8 +225,8 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
 
     fn verify_generation(&self, generation: Generation) -> Result<(), PlotError> {
         let _owned = self.owned.as_ref().ok_or_else(not_owned)?;
-        if let Some(space) = self.space() {
-            space.sound()?;
+        if let Some(area) = self.area() {
+            area.sound()?;
         }
         self.fence.verify(generation)
     }
@@ -237,7 +237,7 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
         expected_pos: InputPos,
         trigger: TurnTrigger,
     ) -> Result<OpenedTurn, PlotError> {
-        let space = self.space();
+        let area = self.area();
         let now = self.reached.now();
         let (opened, first) = self.change(generation, |owned| {
             let opened = owned.state().open_turn(generation, expected_pos, trigger)?;
@@ -245,7 +245,7 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
                 Some(_) => owned.ended()?,
                 None => owned.moved()?,
             };
-            let first = match &space {
+            let first = match &area {
                 Some(_) => {
                     let (first, began) = owned.first_run(now)?;
                     ops.extend(began);
@@ -255,8 +255,8 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
             };
             Ok(((opened, first), ops))
         })?;
-        if let Some((space, first)) = space.zip(first) {
-            space.open(now, first);
+        if let Some((area, first)) = area.zip(first) {
+            area.open(now, first);
         }
         Ok(opened)
     }
@@ -314,7 +314,7 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
         generation: Generation,
         slot: EffectSlot,
     ) -> Result<IntentOutcome, PlotError> {
-        let space = self.space();
+        let area = self.area();
         self.change(generation, |owned| {
             let outcome = owned.state().record_intent(generation, slot.clone())?;
             if outcome != IntentOutcome::RecordedNew {
@@ -322,7 +322,7 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
             }
             let mut ops = owned.effect(&slot, &EffectRecord::InFlight)?;
             // The request may depend on them, and is sent when they are kept.
-            let seen = space.map(|space| space.newly_seen());
+            let seen = area.map(|area| area.newly_seen());
             ops.extend(owned.saw(seen.unwrap_or_default())?);
             Ok((outcome, ops))
         })
@@ -357,7 +357,7 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
     fn commit_turn(&mut self, commit: &TurnCommit<'_>) -> Result<(), PlotError> {
         let stored = commit.draft().ops().map(|op| self.stored(op));
         let stored = stored.collect::<Result<Vec<_>, _>>()?;
-        let space = self.space();
+        let area = self.area();
         let end = |drafted: Vec<Op>| {
             self.change(commit.generation(), |owned| {
                 owned.state().commit_turn(commit)?;
@@ -367,8 +367,8 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
                 Ok(((), ops))
             })
         };
-        match space {
-            Some(space) => space.end(end),
+        match area {
+            Some(area) => area.end(end),
             None => end(Vec::new()),
         }
     }
@@ -386,8 +386,8 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
                 .skip_poison_turn(generation, turn, advance, origin)?;
             Ok(((), owned.ended()?))
         })?;
-        if let Some(space) = self.space() {
-            space.forget();
+        if let Some(area) = self.area() {
+            area.forget();
         }
         Ok(())
     }

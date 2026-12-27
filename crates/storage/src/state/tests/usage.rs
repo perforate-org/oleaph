@@ -1,18 +1,18 @@
-//! What each app's space holds and its calls burned, as the shard counts
+//! What each app's area holds and its calls burned, as the shard counts
 //! it while commands apply.
 
 use std::collections::BTreeMap;
 
 use proptest::prelude::*;
 
-use super::super::holding::spaces_held;
+use super::super::holding::areas_held;
 use super::{KvState, Sure as _, roundtrip};
 use crate::command::Command;
 use crate::command::txn::WriteBatch;
 use crate::state::medium::Memory;
 use crate::version::Version;
 
-/// The bytes each app's space holds, as the shard counts them.
+/// The bytes each app's area holds, as the shard counts them.
 fn stored(state: &KvState) -> BTreeMap<String, u64> {
     state
         .usage()
@@ -22,7 +22,7 @@ fn stored(state: &KvState) -> BTreeMap<String, u64> {
 
 /// The same, counted afresh from every key.
 fn recounted(state: &KvState) -> BTreeMap<String, u64> {
-    spaces_held(&state.keys, state.version())
+    areas_held(&state.keys, state.version())
         .sure()
         .iter()
         .map(|(app, spent)| (app.as_str().to_owned(), spent.stored()))
@@ -30,7 +30,7 @@ fn recounted(state: &KvState) -> BTreeMap<String, u64> {
 }
 
 #[test]
-fn an_apps_space_counts_each_key_and_its_newest_value() {
+fn an_apps_area_counts_each_key_and_its_newest_value() {
     let mut state = KvState::default();
     let mut apply = |version: u64, batch: WriteBatch| {
         let _applied = state
@@ -45,7 +45,7 @@ fn an_apps_space_counts_each_key_and_its_newest_value() {
             .put("elsewhere", "v"),
     );
     let shop = one.get("shop").copied().unwrap();
-    assert_eq!(one.len(), 1, "only an app's space counts: {one:?}");
+    assert_eq!(one.len(), 1, "only an app's area counts: {one:?}");
     assert!(shop > 10, "the key and the value");
     let grown = apply(2, WriteBatch::new().put("app/shop/k", "vvvv"));
     assert_eq!(
@@ -81,14 +81,14 @@ fn two_less_shop(two: &BTreeMap<String, u64>) -> BTreeMap<String, u64> {
         .collect()
 }
 
-/// A write of a key, under one of a few apps' spaces or none, with a value
+/// A write of a key, under one of a few apps' areas or none, with a value
 /// of a few bytes or a removal.
 fn writes() -> impl Strategy<Value = Vec<(String, Option<usize>)>> {
     let key = (
         prop::sample::select(vec!["app/a/", "app/b/", "app/c/", "x/"]),
         0..4_u8,
     )
-        .prop_map(|(space, key)| format!("{space}{key}"));
+        .prop_map(|(area, key)| format!("{area}{key}"));
     prop::collection::vec((key, prop::option::of(0..6_usize)), 1..6)
 }
 

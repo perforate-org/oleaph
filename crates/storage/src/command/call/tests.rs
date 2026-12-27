@@ -50,12 +50,12 @@ fn prepared(digest: Digest) -> bool {
 /// KEY` reads a key beside the graph.
 struct Lines;
 
-/// The values of every key of the space of the app `call` asks, one after
+/// The values of every key of the area of the app `call` asks, one after
 /// another; none once the session refuses them.
 fn everything(call: &Call, session: &mut Calling<'_, '_>) -> Vec<u8> {
-    let space = call.space().unwrap_or_default();
-    let past = End::past_prefix(&space);
-    let entries = session.entries(Included(&space), past.bound());
+    let area = call.area().unwrap_or_default();
+    let past = End::past_prefix(&area);
+    let entries = session.entries(Included(&area), past.bound());
     let entries = entries.unwrap_or_default().into_iter();
     entries.flat_map(|(_, value)| value).collect()
 }
@@ -118,7 +118,7 @@ impl Interpret for Lines {
                 session.call_out(Outcall::to(timer, b"rang"));
                 break;
             }
-            // Every key of the app's space.
+            // Every key of the app's area.
             if line == b"all" {
                 reply.extend(everything(call, session));
                 continue;
@@ -132,9 +132,9 @@ impl Interpret for Lines {
             if asked(call, session, &words) {
                 continue;
             }
-            // A call of an app names its keys from the app's space.
+            // A call of an app names its keys from the app's area.
             let named =
-                |name: &[u8]| [call.space().unwrap_or_default(), group::key(name, b"")].concat();
+                |name: &[u8]| [call.area().unwrap_or_default(), group::key(name, b"")].concat();
             let op = match words.as_slice() {
                 [b"set", name, value] => Op::Put {
                     key: named(name),
@@ -143,7 +143,7 @@ impl Interpret for Lines {
                     lives: Lives::AsBefore,
                 },
                 [b"get", name] => Op::Get { key: named(name) },
-                // A key as it is, outside an app's space.
+                // A key as it is, outside an app's area.
                 [b"put", key, value] => Op::Put {
                     key: key.to_vec(),
                     value: value.to_vec(),
@@ -768,7 +768,7 @@ proptest! {
         ];
         let named = declared.iter().map(|name| group::prefix(name));
         let heads: Vec<_> = named
-            .chain([app.space(), other.space(), Vec::new()])
+            .chain([app.area(), other.area(), Vec::new()])
             .chain(shared)
             .collect();
         let bodies = declared.iter().chain(&tails).chain([const { &Vec::new() }]);

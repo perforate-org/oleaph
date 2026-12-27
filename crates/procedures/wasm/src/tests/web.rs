@@ -99,7 +99,7 @@ fn a_handler_reads_who_called() {
 }
 
 #[test]
-fn a_post_writes_the_apps_space_and_a_get_only_reads_it() {
+fn a_post_writes_the_apps_area_and_a_get_only_reads_it() {
     let mut state = installed();
     let post = |shard: &mut KvState, version| {
         answered(&visit(
@@ -114,7 +114,7 @@ fn a_post_writes_the_apps_space_and_a_get_only_reads_it() {
     assert_eq!(
         state.get(b"app/web/count").unwrap().as_deref(),
         Some(b"2".as_slice()),
-        "in the app's space"
+        "in the app's area"
     );
     assert_eq!(get(&mut state, 5, "/add").0, 403, "a GET may not write");
     assert_eq!(get(&mut state, 6, "/count"), (200, "2".to_owned()));
