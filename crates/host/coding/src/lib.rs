@@ -1,9 +1,14 @@
 //! The codings the body of a response is sent in (RFC 9110, section 8.4.1):
-//! which of those a server has the client takes, and Brotli (RFC 7932).
+//! which of those a server has the client takes, Brotli (RFC 7932), and what
+//! changed since a file that the client has (RFC 9842).
 
+mod form;
 mod packed;
+mod since;
 
+pub use form::Form;
 pub use packed::Packed;
+pub use since::Since;
 
 /// A coding a body may be sent in, by its name in `Content-Encoding`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -11,6 +16,9 @@ pub use packed::Packed;
 pub enum Coding {
     /// Brotli.
     Brotli,
+    /// Zstandard with a file that the client has for its dictionary (RFC
+    /// 9842).
+    DictionaryZstandard,
 }
 
 impl Coding {
@@ -19,6 +27,7 @@ impl Coding {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Brotli => "br",
+            Self::DictionaryZstandard => "dcz",
         }
     }
 }
@@ -155,6 +164,18 @@ mod tests {
             assert!(!takes(&[value]), "{value}");
         }
         assert!(!takes(&[]));
+    }
+
+    #[test]
+    fn the_first_of_what_a_client_likes_as_much_is_sent() {
+        let offered = [Coding::DictionaryZstandard, Coding::Brotli];
+        for (value, best) in [
+            ("br, dcz", Coding::DictionaryZstandard),
+            ("br, dcz;q=0.9", Coding::Brotli),
+            ("br, dcb", Coding::Brotli),
+        ] {
+            assert_eq!(Accepted::of([value]).best(offered), Some(best), "{value}");
+        }
     }
 
     #[test]

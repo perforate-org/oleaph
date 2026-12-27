@@ -13,7 +13,7 @@ use oleaph_storage::{
 };
 
 use crate::committee::{Domain, Vouchers};
-use crate::fixture::{Tick, caller, certificate, committee, ingress, tick, vouchers};
+use crate::fixture::{Tick, caller, certificate, committee, ingress, kept, tick, vouchers};
 use crate::order::{Order, SignedIngress};
 use crate::replica::certified::{Certified, Proof};
 use crate::replica::ledger::{Ledger, Settled};
@@ -271,7 +271,7 @@ pub(crate) fn seated<T>(node: u64, does: impl FnOnce(Sitting<'_>) -> T) -> T {
 /// `command` for `shard`, signed by the tests' client under `nonce`.
 pub(crate) fn signed_for(shard: &Shard, command: &Command, nonce: u8) -> SignedIngress {
     let payload = command.clone().encode().unwrap().payload().to_vec();
-    SignedIngress::sign(&caller(), shard, ingress(100, nonce, payload))
+    SignedIngress::sign(&caller(), &kept(shard), ingress(100, nonce, payload))
 }
 
 /// What became of `order` alone in the next block of `ledger`.

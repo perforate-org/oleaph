@@ -30,17 +30,23 @@ use std::time::Duration;
 
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
+use oleaph_http::Views;
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
-use oleaph_net::{Birth, Endpoint, NetError, Offer, Quic, Replicas, Server, Store, Tidings};
+use oleaph_net::{
+    Birth, Endpoint, NetError, Offer, Quic, Replicas, Server, Store, Telling, Tidings,
+};
 
 use crate::client::Publishing;
+use crate::client::standalone::{Engine, Indexed};
 use oleaph_objects::Depot;
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, Window};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines, Stdin};
 use tokio::net::TcpListener;
+#[cfg(unix)]
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 
 use crate::args::seating::Seating;
@@ -52,8 +58,12 @@ use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Kin, Seat};
 use crate::chores::committees::{self, errand, follow};
 use crate::chores::install::Unrecorded;
-use crate::chores::{Chore, archive, balance, index, install, outcall, reap, report, split, sweep};
+use crate::chores::{
+    Chore, Turns, archive, balance, index, install, outcall, reap, report, split, sweep,
+};
 use crate::console::{Reply, execute};
+use crate::shown::fare::Witness;
+use crate::shown::overview::{Desk, Doors, Protocol, View};
 use crate::space::Uncreated;
 use oleaph_charter::{Charter, Keeps};
 use oleaph_join::Anchors;
@@ -65,6 +75,8 @@ const REPLICAS: &str = "bft";
 const INDEXES: &str = "index";
 /// Where in its directory a node keeps the pages its apps drew.
 const PAGES: &str = "pages";
+/// Where it keeps the certificates that it has made.
+const CERTIFICATES: &str = "certificates";
 
 /// Why a node stopped.
 #[derive(Debug, thiserror::Error)]
@@ -128,6 +140,12 @@ pub enum NodeError {
     /// that holds something already.
     #[error("--archive names an archive in use: a restored cluster needs a new one")]
     Archived,
+    /// The folder of an app to put in place is not one that a build left.
+    #[error(transparent)]
+    Unbuilt(#[from] oleaph_deploy::Unbuilt),
+    /// The bucket that is to keep an app's files did not.
+    #[error(transparent)]
+    Undeployed(#[from] oleaph_deploy::Unrecorded),
     /// The buckets of a space, or their copies, could not be read or
     /// written.
     #[error(transparent)]
@@ -255,12 +273,17 @@ pub fn caller(dir: &Path) -> io::Result<Principal> {
 }
 
 /// Tells the console the node is ready, and where it serves its
-/// metrics, if it does.
+/// metrics, if it does; or where it searches, if that is all it is for.
 async fn announce(
     out: &mut tokio::io::Stdout,
     scrapes: &shown::metrics::Endpoint,
     serving: &Serving,
+    engine: Option<&TcpListener>,
 ) -> io::Result<()> {
+    if let Some(engine) = engine {
+        let addr = engine.local_addr()?;
+        return say(out, &format!("searching at http://{addr}")).await;
+    }
     out.write_all(b"ready; type a command, or anything else for help\n")
         .await?;
     if let Some(addr) = serving.redis() {
@@ -325,6 +348,13 @@ pub(crate) const fn speak_wasm(_dir: &Path) -> Result<(), NodeError> {
     Ok(())
 }
 
+/// Runs what this node is built to run in this process's states, keeping
+/// what it compiles under `dir`.
+fn speak(dir: &Path) -> Result<(), NodeError> {
+    speak_lua();
+    speak_wasm(dir)
+}
+
 /// Whether `body` may be sent to a shard to install as an app, as far as a
 /// client that compiles nothing can tell.
 ///
@@ -376,7 +406,7 @@ impl oleaph_storage::Modules for FromMeta {
 /// left as it was is kept on the next round.
 async fn keep_spaces(store: &Store) {
     drop(space::keep(store));
-    let _applied = install::install(store).await;
+    let _applied = install::install(&store.inbox()).await;
 }
 
 /// What embeds passages and queries for search, and what routes
@@ -448,16 +478,25 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         shared,
         anchors,
         chunks,
+        views,
         me,
         said: restored,
     } = open(&settings, secret, &credentials).await?;
     let mut out = tokio::io::stdout();
     let scrapes = shown::metrics::Endpoint::bind(settings.metrics()).await?;
-    announce(&mut out, &scrapes, &server).await?;
+    let engine = match settings.searches() {
+        Some(engine) => Some((TcpListener::bind(engine.listen()).await?, engine.access()?)),
+        None => None,
+    };
+    let mut commands = match engine {
+        Some(_) => Commands::none()?,
+        None => Commands::console(),
+    };
+    let searching = engine.as_ref().map(|(listener, _)| listener);
+    announce(&mut out, &scrapes, &server, searching).await?;
     for line in restored {
         say(&mut out, &line).await?;
     }
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut beats = rounds(report::EVERY);
     let mut told = report::Beats::new(announcements(&settings, &server));
     let mut sweeps = rounds(sweep::EVERY);
@@ -506,158 +545,172 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut indexings = rounds(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     let mut tidying = index::Tidying::new(indexes.clone());
-    // The console reads no line while it waits for a chore's round.
-    let mut awaited = Awaited::Nothing;
-    loop {
-        let line = tokio::select! {
-            line = lines.next_line(), if awaited == Awaited::Nothing => line?,
-            _ = beats.tick() => {
-                // A beat that failed is made again on the next one.
-                drop(report::heartbeat(&store, &quic, &mut told).await);
-                awaited.ran(Chore::Beat, &mut out).await?;
-                continue;
-            }
-            _ = keeps.tick() => {
-                keep_spaces(&store).await;
-                placing.next(&store);
-                flushes.next(&store, &quic, &anchors).await;
-                awaited.ran(Chore::Keep, &mut out).await?;
-                continue;
-            }
-            () = sends.ended(), if awaited.is_for(Chore::Send) => {
-                // The one that ends first may have begun before it was
-                // asked for, the next began after it.
-                awaited.ran(Chore::Send, &mut out).await?;
-                awaited.began(Chore::Send);
-                continue;
-            }
-            _ = reaps.tick() => {
-                // A value left unreaped is found again on the next pass.
-                reaping.attend(&replicas.all());
-                let _proposed = reaping.next(&store).await;
-                awaited.ran(Chore::Reap, &mut out).await?;
-                continue;
-            }
-            _ = archives.tick(), if archiving.is_some() => {
-                let looked = match &mut archiving {
-                    Some(archiving) => archiving.next(&store, &replicas.all()).await,
-                    None => archive::Looked::Busy,
-                };
-                if let archive::Looked::Began(said) = looked {
-                    for line in said {
-                        say(&mut out, &line).await?;
+    let engine = engine
+        .map(|(listener, access)| {
+            let client = within(&settings, me.clone(), (&store, &server), &anchors)?;
+            let shelf = Indexed::new(
+                client,
+                (store.inbox(), quic.clone()),
+                credentials.caller().clone(),
+                indexes.clone(),
+            );
+            Ok::<_, NodeError>(Engine::start(listener, shelf, access)?)
+        })
+        .transpose()?;
+    let turns = Turns::default();
+    // Charters of no shared shard bring nothing.
+    if shared.is_empty() {
+        turns.over(Chore::Errand);
+    }
+    if unrecorded.is_empty() {
+        turns.over(Chore::Record);
+    }
+    if archiving.is_none() {
+        turns.over(Chore::Archive);
+    }
+    let chores = async {
+        loop {
+            tokio::select! {
+                _ = beats.tick() => {
+                    turns.begin(Chore::Beat);
+                    // A beat that failed is made again on the next one.
+                    drop(report::heartbeat(&store, &quic, &mut told).await);
+                    turns.end(Chore::Beat);
+                }
+                _ = keeps.tick() => {
+                    turns.begin(Chore::Keep);
+                    keep_spaces(&store).await;
+                    placing.next(&store);
+                    flushes.next(&store, &quic, &anchors).await;
+                    turns.end(Chore::Keep);
+                }
+                () = sends.ended() => {
+                    // The one that ends first may have begun before it was
+                    // asked for, the next began after it.
+                    turns.end(Chore::Send);
+                    turns.begin(Chore::Send);
+                }
+                _ = reaps.tick() => {
+                    turns.begin(Chore::Reap);
+                    // A value left unreaped is found again on the next pass.
+                    reaping.attend(&replicas.all());
+                    let _proposed = reaping.next(&store).await;
+                    turns.end(Chore::Reap);
+                }
+                _ = archives.tick(), if archiving.is_some() => {
+                    let looked = match &mut archiving {
+                        Some(archiving) => archiving.next(&store, &replicas.all()).await,
+                        None => archive::Looked::Busy,
+                    };
+                    if let archive::Looked::Began(said) = looked {
+                        for line in said {
+                            say(&mut tokio::io::stdout(), &line).await?;
+                        }
+                        turns.end(Chore::Archive);
+                        turns.begin(Chore::Archive);
                     }
-                    awaited.ran(Chore::Archive, &mut out).await?;
-                    awaited.began(Chore::Archive);
                 }
-                continue;
-            }
-            _ = sweeps.tick() => {
-                // A sweep that did not finish is made again on the next one.
-                let _swept: Option<oleaph_client::Collected> = sweep::sweep(&store, &quic, &anchors).await;
-                awaited.ran(Chore::Sweep, &mut out).await?;
-                continue;
-            }
-            connection = scrapes.accept() => {
-                // A scraper that failed asks again on its next scrape.
-                if let Ok(stream) = connection {
-                    drop(shown::metrics::answer(&store, (&chunks, archiving.as_ref()), stream).await);
+                _ = sweeps.tick() => {
+                    turns.begin(Chore::Sweep);
+                    // A sweep that did not finish is made again on the next one.
+                    let _swept: Option<oleaph_client::Collected> = sweep::sweep(&store, &quic, &anchors).await;
+                    turns.end(Chore::Sweep);
                 }
-                continue;
-            }
-            _ = checks.tick() => {
-                // A shard left too large is split on the next check.
-                drop(split::grow(&store, &quic, settings.ceilings()).await);
-                // A lead or shard left as it is moves on a later check.
-                let _stepped = balancing.next(&store, &quic, &settings).await;
-                let _seated = seating.next(&store, &quic, settings.id()).await;
-                awaited.ran(Chore::Check, &mut out).await?;
-                continue;
-            }
-            Some(birth) = born.recv() => {
-                tell(lineage.bear(&birth, &replicas)).await?;
-                continue;
-            }
-            _ = follows.tick() => {
-                // A shard left behind its registry follows on the next round.
-                let missed = follow_all((&store, &quic, &anchors), &replicas, settings.id()).await;
-                // The shards splits handed on first: a replica that made
-                // the split starts from what it handed on.
-                while let Ok(birth) = born.try_recv() {
+                connection = scrapes.accept() => {
+                    // A scraper that failed asks again on its next scrape.
+                    if let Ok(stream) = connection {
+                        let held = replicas.all();
+                        let beside = shown::metrics::Beside::new((&chunks, archiving.as_ref()), (&held, &views));
+                        drop(shown::metrics::answer(&store, beside, stream).await);
+                    }
+                }
+                _ = checks.tick() => {
+                    turns.begin(Chore::Check);
+                    // A shard left too large is split on the next check.
+                    drop(split::grow(&store, &quic, settings.ceilings()).await);
+                    // A lead or shard left as it is moves on a later check.
+                    let _stepped = balancing.next(&store, &quic, &settings).await;
+                    let _seated = seating.next(&store, &quic, settings.id()).await;
+                    turns.end(Chore::Check);
+                }
+                Some(birth) = born.recv() => {
                     tell(lineage.bear(&birth, &replicas)).await?;
                 }
-                for adoption in &missed {
-                    tell(lineage.adopt(adoption, &replicas)).await?;
+                _ = follows.tick() => {
+                    turns.begin(Chore::Follow);
+                    // A shard left behind its registry follows on the next round.
+                    let missed = follow_all((&store, &quic, &anchors), &replicas, settings.id()).await;
+                    // The shards splits handed on first: a replica that made
+                    // the split starts from what it handed on.
+                    while let Ok(birth) = born.try_recv() {
+                        tell(lineage.bear(&birth, &replicas)).await?;
+                    }
+                    for adoption in &missed {
+                        tell(lineage.adopt(adoption, &replicas)).await?;
+                    }
+                    turns.end(Chore::Follow);
                 }
-                awaited.ran(Chore::Follow, &mut out).await?;
-                continue;
-            }
-            _ = replaces.tick() => {
-                let kept = replicas.all();
-                let divided = divisible(kept.keys(), &shared);
-                committees::attend((&store, &quic, &anchors), &kept, &divided, &credentials).await;
-                awaited.ran(Chore::Endorse, &mut out).await?;
-                continue;
-            }
-            _ = errands.tick(), if !shared.is_empty() => {
-                carry_all((&store, &quic, &anchors), &replicas, &shared).await;
-                awaited.ran(Chore::Errand, &mut out).await?;
-                continue;
-            }
-            _ = looks.tick(), if !shared.is_empty() => {
-                let kept = replicas.all();
-                movers.look(&kept, shared.keys());
-                follow::follow_awaiting((&store, &quic, &anchors), &kept, shared.keys()).await;
-                continue;
-            }
-            _ = indexings.tick() => {
-                // One round at a time: embedding may take longer than a tick.
-                if indexing.as_ref().is_none_or(tokio::task::JoinHandle::is_finished) {
-                    awaited.ran(Chore::Index, &mut out).await?;
-                    let indexes = indexes.clone();
-                    let held = store.replicas();
-                    indexing = Some(tokio::task::spawn_blocking(move || indexes.keep_up(held)));
-                    awaited.began(Chore::Index);
+                _ = replaces.tick() => {
+                    turns.begin(Chore::Endorse);
+                    let kept = replicas.all();
+                    let divided = divisible(kept.keys(), &shared);
+                    committees::attend((&store, &quic, &anchors), &kept, &divided, &credentials).await;
+                    turns.end(Chore::Endorse);
                 }
-                // Merging takes longer still, so the rounds go on beside it.
-                tidying.next();
-                continue;
+                _ = errands.tick(), if !shared.is_empty() => {
+                    turns.begin(Chore::Errand);
+                    carry_all((&store, &quic, &anchors), &replicas, &shared).await;
+                    turns.end(Chore::Errand);
+                }
+                _ = looks.tick(), if !shared.is_empty() => {
+                    let kept = replicas.all();
+                    movers.look(&kept, shared.keys());
+                    follow::follow_awaiting((&store, &quic, &anchors), &kept, shared.keys()).await;
+                }
+                _ = indexings.tick() => {
+                    // One round at a time: embedding may take longer than a tick.
+                    if indexing.as_ref().is_none_or(tokio::task::JoinHandle::is_finished) {
+                        turns.end(Chore::Index);
+                        let indexes = indexes.clone();
+                        let held = store.replicas();
+                        indexing = Some(tokio::task::spawn_blocking(move || indexes.keep_up(held)));
+                        turns.begin(Chore::Index);
+                    }
+                    // Merging takes longer still, so the rounds go on beside it.
+                    tidying.next();
+                }
+                _ = records.tick(), if !unrecorded.is_empty() => {
+                    turns.begin(Chore::Record);
+                    unrecorded = Box::pin(record(&store, &quic, unrecorded)).await?;
+                    turns.end(Chore::Record);
+                    if unrecorded.is_empty() { turns.over(Chore::Record); }
+                }
             }
-            _ = records.tick(), if !unrecorded.is_empty() => {
-                unrecorded = Box::pin(record(&store, &quic, unrecorded)).await?;
-                awaited.ran(Chore::Record, &mut out).await?;
-                continue;
-            }
-        };
-        let Some(line) = line else {
-            break;
-        };
-        match execute(
-            (&store, &indexes),
-            &replicas.all(),
-            (&quic, &anchors),
-            &credentials,
-            &line,
-        )
-        .await
-        {
-            Reply::Show(text) => say(&mut out, &text).await?,
-            // No charter is of a shard to bring anything: no round comes.
-            Reply::After(Chore::Errand) if shared.is_empty() => {
-                say(&mut out, "ok: nothing to errand").await?;
-            }
-            // Charters left to record are all recorded: no round comes.
-            Reply::After(Chore::Record) if unrecorded.is_empty() => {
-                say(&mut out, "ok: nothing to record").await?;
-            }
-            Reply::After(chore) => {
-                sends.skip();
-                awaited = Awaited::Next(chore);
-            }
-            Reply::Quit => break,
         }
-    }
-    drop((sends, movers, reaping));
+    };
+    let console = async {
+        while let Some(line) = commands.next().await? {
+            let held = replicas.all();
+            let (net, own) = ((&quic, &anchors), &credentials);
+            match execute((&store, &indexes, &views), &held, net, own, &line).await {
+                Reply::Show(text) => say(&mut out, &text).await?,
+                Reply::After(chore) => {
+                    let came = turns.after(chore).await;
+                    say(&mut out, &format!("ok: {came}")).await?;
+                }
+                Reply::Quit => break,
+            }
+        }
+        Ok(())
+    };
+    // Apart, so that a chore that waits for another node, or for a quorum
+    // that is gone, keeps nobody from the console.
+    let stopped: Result<(), NodeError> = tokio::select! {
+        stopped = chores => stopped,
+        stopped = console => stopped,
+    };
+    stopped?;
+    drop((engine, sends, movers, reaping));
     tidying.end().await;
     store.shutdown()?;
     Ok(())
@@ -671,53 +724,71 @@ fn rounds(every: Duration) -> tokio::time::Interval {
     rounds
 }
 
-/// Writes `text` as a line of the console's.
+/// Writes `text` as a line of the console's, whole: the chores say theirs
+/// beside it.
 async fn say(out: &mut tokio::io::Stdout, text: &str) -> io::Result<()> {
-    out.write_all(text.as_bytes()).await?;
-    out.write_all(b"\n").await
+    out.write_all(format!("{text}\n").as_bytes()).await
 }
 
-/// What the console waits for before it reads its next line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Awaited {
-    /// Nothing: it reads on.
-    Nothing,
-    /// The next round of a chore to begin and end.
-    Next(Chore),
-    /// The end of a round of a chore that began since it asked.
-    Begun(Chore),
+/// Where what a node is told comes from.
+#[derive(Debug)]
+enum Commands {
+    /// Its console, a command a line: it ends as the console closes.
+    Console(Lines<BufReader<Stdin>>),
+    /// The system, which only tells it to end.
+    #[cfg(unix)]
+    System { ended: Signal, broken_off: Signal },
+    /// As above.
+    #[cfg(not(unix))]
+    System,
 }
 
-impl Awaited {
-    /// Whether the console waits for a round of `chore`.
-    fn is_for(self, chore: Chore) -> bool {
-        self == Self::Next(chore) || self == Self::Begun(chore)
+impl Commands {
+    /// Those typed at the node's standard input.
+    fn console() -> Self {
+        Self::Console(BufReader::new(tokio::io::stdin()).lines())
     }
 
-    /// Notes that a round of `chore` began: one the console awaits the
-    /// end of, if it awaits the next.
-    fn began(&mut self, chore: Chore) {
-        if *self == Self::Next(chore) {
-            *self = Self::Begun(chore);
-        }
-    }
-
-    /// Notes that a round of `chore` ran to its end, and says so on the
-    /// console if it awaited one. A chore whose rounds run elsewhere says
-    /// when one began, and this ends only that round.
-    async fn ran(&mut self, chore: Chore, out: &mut tokio::io::Stdout) -> io::Result<()> {
-        let ended = match *self {
-            Self::Begun(begun) => begun == chore,
-            Self::Next(next) => {
-                next == chore && !matches!(chore, Chore::Index | Chore::Archive | Chore::Send)
-            }
-            Self::Nothing => false,
+    /// None but to end.
+    ///
+    /// # Errors
+    ///
+    /// When the system cannot tell the node so.
+    #[cfg_attr(
+        not(unix),
+        expect(clippy::unnecessary_wraps, reason = "other systems may refuse")
+    )]
+    fn none() -> io::Result<Self> {
+        #[cfg(unix)]
+        let system = Self::System {
+            ended: signal(SignalKind::terminate())?,
+            broken_off: signal(SignalKind::interrupt())?,
         };
-        if ended {
-            *self = Self::Nothing;
-            say(out, &format!("ok: {chore} ran")).await?;
+        #[cfg(not(unix))]
+        let system = Self::System;
+        Ok(system)
+    }
+
+    /// The next command, or `None` once the node is to end. A call dropped
+    /// before it answers takes nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the console cannot be read.
+    async fn next(&mut self) -> io::Result<Option<String>> {
+        match self {
+            Self::Console(lines) => lines.next_line().await,
+            #[cfg(unix)]
+            Self::System { ended, broken_off } => {
+                let _told = tokio::select! {
+                    told = ended.recv() => told,
+                    told = broken_off.recv() => told,
+                };
+                Ok(None)
+            }
+            #[cfg(not(unix))]
+            Self::System => tokio::signal::ctrl_c().await.map(|()| None),
         }
-        Ok(())
     }
 }
 
@@ -730,7 +801,7 @@ struct Serving {
     http: Option<client::Web>,
     postgres: Option<client::Sql>,
     s3: Option<client::Buckets>,
-    desk: Option<shown::overview::Desk>,
+    desk: Option<Desk>,
     /// Keeps its chunks whole, and where their shards are.
     #[expect(dead_code, reason = "held for its drop, which stops the mending")]
     tidying: client::chunks::Tidying,
@@ -743,6 +814,25 @@ struct Serving {
 }
 
 impl Serving {
+    /// Where it takes the requests of each protocol besides its own.
+    fn doors(&self) -> Doors {
+        let open = [
+            (Protocol::Redis, self.redis()),
+            (
+                Protocol::Postgres,
+                self.postgres.as_ref().map(client::Sql::addr),
+            ),
+            (Protocol::S3, self.s3.as_ref().map(client::Buckets::addr)),
+        ];
+        let open = open.into_iter().filter_map(|(by, at)| Some((by, at?)));
+        let web = self.http.as_ref().map(client::Web::door);
+        let web = web.map(|(scheme, at)| match scheme {
+            client::Scheme::Http => (Protocol::Http, at),
+            client::Scheme::Https => (Protocol::Https, at),
+        });
+        open.chain(web).collect()
+    }
+
     /// Where it serves Redis clients, if it does.
     fn redis(&self) -> Option<std::net::SocketAddr> {
         self.redis.as_ref().map(client::Inside::addr)
@@ -940,31 +1030,29 @@ fn nearby(
 }
 
 /// Starts answering HTTP requests that call apps from inside the node,
-/// if `settings` ask for it.
+/// if `settings` ask for it, and says where it counts how it answers those
+/// for pages.
 async fn http(
     settings: &Settings,
     (me, anchors): (Peer, &Anchors),
     server: &Server,
     broadcasting: Arc<client::Broadcasting>,
-) -> Result<Option<client::Web>, NodeError> {
+) -> Result<(Option<client::Web>, Arc<Views>), NodeError> {
+    let views = Arc::<Views>::default();
     let Some(http) = settings.http() else {
-        return Ok(None);
+        return Ok((None, views));
     };
-    let doors = client::Doors::at(http.entrances()).await?;
+    let doors = client::Doors::at(http.entrances(), &settings.dir().join(CERTIFICATES)).await?;
     let client = inside(settings, me, server, anchors)?;
-    Ok(Some(client::Web::start(
-        doors,
-        client,
-        (
-            client::Serving::new(
-                http.trust().clone(),
-                (http.apps().cloned(), http.domains()),
-                http.open().clone(),
-            )?,
-            http.pages().keeping(settings.dir().join(PAGES)),
-        ),
-        broadcasting,
-    )?))
+    let serving = client::Serving::new(
+        http.trust().clone(),
+        (http.apps().cloned(), http.domains()),
+        http.open().clone(),
+        Arc::clone(&views),
+    )?;
+    let kept = http.pages().keeping(settings.dir().join(PAGES));
+    let web = client::Web::start(doors, client, (serving, kept), broadcasting)?;
+    Ok((Some(web), views))
 }
 
 /// Starts answering the clients of `PostgreSQL` from inside the node, if
@@ -1004,18 +1092,31 @@ async fn s3(
     Ok(Some(client::Buckets::start(listener, client, keyring)?))
 }
 
-/// Starts serving the node's console to browsers, if `settings` ask for it.
+/// Has `serving` tell the other nodes how this one fares, and starts serving
+/// the node's console to browsers, if `settings` ask for it.
 async fn desk(
     settings: &Settings,
-    store: &Store,
-    committees: &Replicas,
-) -> io::Result<Option<shown::overview::Desk>> {
+    (me, serving): (&Peer, &Serving),
+    (store, committees, quic): (&Store, &Replicas, &Quic),
+) -> io::Result<Option<Desk>> {
+    let witness = Witness::new(
+        (settings.id(), settings.dir()),
+        store.inbox(),
+        committees.clone(),
+    );
+    let witness = Arc::new(witness);
+    let telling: Arc<dyn Telling> = Arc::<Witness>::clone(&witness);
+    serving.server.tell_with(telling);
     let Some(addr) = settings.console() else {
         return Ok(None);
     };
     let listener = TcpListener::bind(addr).await?;
-    let view = shown::overview::View::new(settings.id(), store.inbox(), committees.clone());
-    shown::overview::Desk::start(listener, settings.dir(), view).map(Some)
+    let view = View::new(
+        (settings.id(), me),
+        serving.doors(),
+        (witness, quic.clone()),
+    );
+    Desk::start(listener, settings.dir(), view).map(Some)
 }
 
 /// Has each shard follow its registry, and finds the shards node `me`
@@ -1123,10 +1224,22 @@ struct Opened {
     anchors: Anchors,
     /// The chunks it keeps beside its replicas.
     chunks: Arc<client::chunks::Chunks>,
+    /// How it answers the requests for the apps' pages.
+    views: Arc<Views>,
     /// Where the others reach it, and by which key they know it.
     me: Peer,
     /// What to say of what it was restored from.
     said: Vec<String>,
+}
+
+/// How long the node's replicas wait for others, and how much of their logs
+/// they keep for what is archived.
+fn timing(settings: &Settings) -> oleaph_raft::Settings {
+    let timing = oleaph_raft::Settings::default().awaiting(settings.waiting());
+    match (settings.archive(), NonZeroU64::new(archive::KEPT)) {
+        (Some(_), Some(bytes)) => timing.trailing(bytes),
+        (Some(_) | None, _) => timing,
+    }
 }
 
 async fn open(
@@ -1134,8 +1247,7 @@ async fn open(
     secret: NodeSecret,
     credentials: &Credentials,
 ) -> Result<Opened, NodeError> {
-    speak_lua();
-    speak_wasm(settings.dir())?;
+    speak(settings.dir())?;
     let member = Member::new(settings.id(), secret);
     let peers = settings.peers().iter();
     let bootstrap = peers.map(|(id, peer)| (*id, peer.key().clone()));
@@ -1171,14 +1283,10 @@ async fn open(
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);
     said.extend(restored(settings, &me).await?);
-    let timing = oleaph_raft::Settings::default().awaiting(settings.waiting());
     let store = Store::open(
         member.at(me.addr()),
         settings.dir(),
-        match (settings.archive(), NonZeroU64::new(archive::KEPT)) {
-            (Some(_), Some(bytes)) => timing.trailing(bytes),
-            (Some(_) | None, _) => timing,
-        },
+        timing(settings),
         endpoint.transport(),
     )?;
     // A node that waits to be added trusts only its peers until then: with
@@ -1205,25 +1313,26 @@ async fn open(
     let redis = redis(settings, (me.clone(), &anchors), &server, &store, hearing).await?;
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
     let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, &anchors)?);
-    let http = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
+    let (http, views) = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
     let postgres = postgres(settings, (me.clone(), &anchors), &server).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
     begin(settings, &store, me.clone())?;
-    let desk = desk(settings, &store, &replicas).await?;
+    let mut server = Serving {
+        server,
+        redis,
+        http,
+        postgres,
+        s3,
+        desk: None,
+        tidying,
+        aiming,
+        runs,
+    };
+    server.desk = desk(settings, (&me, &server), (&store, &replicas, &quic)).await?;
     Ok(Opened {
         store,
         quic,
-        server: Serving {
-            server,
-            redis,
-            http,
-            postgres,
-            s3,
-            desk,
-            tidying,
-            aiming,
-            runs,
-        },
+        server,
         replicas,
         lineage,
         born,
@@ -1231,6 +1340,7 @@ async fn open(
         shared: shared(&kept),
         anchors,
         chunks,
+        views,
         me,
         said,
     })
@@ -1403,14 +1513,35 @@ fn starting(
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::num::NonZeroU64;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use oleaph_bft::Shared;
     use oleaph_charter::Keeps;
     use oleaph_meta::tenants::Tenants;
+    use oleaph_raft::Waiting;
     use oleaph_shard::ShardId;
 
-    use super::{Awaited, Chore, divisible, told_of_room};
+    use super::{archive, divisible, timing, told_of_room};
+    use crate::args::{Invocation, parse};
+
+    #[test]
+    fn replicas_wait_as_told_and_keep_logs_for_an_archive_alone() {
+        let told = |more: &str| {
+            let line = format!("run --id 1 --dir d --listen [::1]:1 {more}");
+            match parse(line.split_whitespace().map(str::to_owned)) {
+                Ok(Invocation::Run(settings)) => timing(&settings),
+                parsed => panic!("{parsed:?}"),
+            }
+        };
+        let usual = oleaph_raft::Settings::default();
+        assert_eq!(told(""), usual);
+        let awake = Waiting::Awake(Duration::from_micros(100));
+        assert_eq!(told("--awake 100"), usual.awaiting(awake));
+        let kept = NonZeroU64::new(archive::KEPT).unwrap();
+        assert_eq!(told("--archive a"), usual.trailing(kept));
+    }
 
     #[test]
     fn only_a_node_of_a_committee_tells_of_a_cramped_socket() {
@@ -1430,19 +1561,5 @@ mod tests {
         ]);
         let divided = divisible([ledger, directory, east].iter(), &shared);
         assert_eq!(divided, BTreeSet::from([ledger]));
-    }
-
-    #[test]
-    fn the_console_waits_for_the_chore_it_asked_for_alone() {
-        let mut awaited = Awaited::Next(Chore::Send);
-        assert!(awaited.is_for(Chore::Send));
-        assert!(!awaited.is_for(Chore::Index));
-        awaited.began(Chore::Index);
-        assert_eq!(awaited, Awaited::Next(Chore::Send), "another's round");
-        awaited.began(Chore::Send);
-        assert_eq!(awaited, Awaited::Begun(Chore::Send));
-        assert!(awaited.is_for(Chore::Send));
-        assert!(!awaited.is_for(Chore::Index));
-        assert!(!Awaited::Nothing.is_for(Chore::Send));
     }
 }

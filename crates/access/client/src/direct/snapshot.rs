@@ -10,10 +10,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use futures_util::future::join_all;
 use lara_graph::NodeLabel;
-use oleaph_gql::{Carried, Fragment, Mark, Page, Stretch};
+use leaph_gql::value::uuid::Uuid;
+use oleaph_gql::{Carried, Fragment, Mark, Page, Stretch, Uuids};
 use oleaph_graph::{
     Ask, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
 };
@@ -103,6 +105,14 @@ fn unfit() -> Error {
 }
 
 impl<'shards, S: Shards> Snapshot<'shards, S> {
+    /// `count` new ones of `uuids`, which nobody else has.
+    pub(super) fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {
+        let mut seed = [0; 32];
+        getrandom::fill(&mut seed).map_err(|error| Error::Failed(error.to_string()))?;
+        let since = Duration::from_nanos(self.direct.shards.now().nanos());
+        Ok(uuids.drawn(&seed, since, count))
+    }
+
     /// The graph of `space` on `shards` as it is now, on the clock
     /// the coordinators share.
     #[must_use]

@@ -1,7 +1,7 @@
 //! Changes of a graph held in memory.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::FutureExt as _;
 use lara_graph::{NodeId, NodeLabel};
@@ -33,6 +33,7 @@ impl Clone for Held {
             looks: AtomicUsize::new(self.looks()),
             found: AtomicUsize::new(self.looked_at()),
             scans: AtomicUsize::new(self.scans()),
+            draws: AtomicUsize::new(self.draws.load(Ordering::Relaxed)),
             refusal: self.refusal,
             sides: AtomicUsize::new(self.sides()),
         }

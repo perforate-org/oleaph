@@ -24,7 +24,8 @@ use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, Principal};
 use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
 use oleaph_net::{
-    BftReplica, Birth, Endpoint, Quic, Replicas, Server, Store, Taken, Tidings, Wall, Wiring,
+    BftReplica, Birth, Endpoint, Quic, Replicas, Server, Steer, Steered, Store, Taken, Tidings,
+    Wall, Wiring,
 };
 use oleaph_shard::{Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::{
@@ -383,8 +384,8 @@ async fn signed() {
         "a watch that runs out tells it pending"
     );
     let watched = ask(&client, &nodes, 3, watch(Duration::from_secs(10)));
-    let shard = Shard::whole(SpaceId::DEFAULT, SHARD);
-    let order = Order::Command(SignedIngress::sign(&key, &shard, ingress)).encode();
+    let whom = nodes[&2].replica.addressee();
+    let order = Order::Command(SignedIngress::sign(&key, &whom, ingress)).encode();
     let (submitted, watched) = tokio::join!(ask(&client, &nodes, 2, Call::Submit(order)), watched);
     let Reply::Status(settled @ Status::Applied(Outcome::Committed(_))) = submitted.clone() else {
         panic!("{submitted:?}");
@@ -478,8 +479,8 @@ async fn hosted() {
     let sender = Principal::of(&key.verifying_key());
     let order = |by: &SigningKey| {
         let ingress = Ingress::new(expiry, Nonce::fresh(), sender, command.clone());
-        let shard = Shard::whole(SpaceId::DEFAULT, SHARD);
-        Call::Submit(Order::Command(SignedIngress::sign(by, &shard, ingress)).encode())
+        let whom = nodes[&2].replica.addressee();
+        Call::Submit(Order::Command(SignedIngress::sign(by, &whom, ingress)).encode())
     };
     // The first is told with whom she speaks for, the next without.
     for _ in 0..2 {
@@ -711,6 +712,11 @@ async fn decides() {
         .await
         .unwrap();
     assert!(matches!(reply, Reply::NoReplica), "{reply:?}");
+
+    // Who is not of its cluster learns that a node runs, and no more.
+    let looked = client.steer(NodeId::new(1), &peer, &Steer::Look).await;
+    let looked = looked.unwrap();
+    assert!(matches!(looked, Steered::Failed(_)), "{looked:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

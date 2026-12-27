@@ -54,8 +54,8 @@ use super::{
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{Change, Domain, Tenure, Vouchers};
-use crate::order::Order;
 use crate::order::callers::Callers;
+use crate::order::{Addressee, Order};
 use crate::rejection::Rejection;
 use crate::replica::{
     Course as Checkpoints, Depot, Helping, Ledger, Posted, Settled, moment, start,
@@ -662,11 +662,30 @@ impl Member {
         self.reached.shard().clone()
     }
 
+    /// Whom a client that believes what this member does signs an ingress for.
+    #[must_use]
+    pub fn addressee(&self) -> Addressee {
+        Addressee::new(self.reached.shard(), &self.vouchers)
+    }
+
     /// Where the members of the committee of its epoch are, as the
     /// change that began the epoch says, if it is not the first the
     /// member knew of.
     pub fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
         self.handover.iter().flat_map(Handover::peers)
+    }
+
+    /// When its epoch began, by the time that the heights tell
+    /// ([`Core::opened`]).
+    #[must_use]
+    pub fn opened(&self) -> Option<Time> {
+        self.core.opened()
+    }
+
+    /// The votes `member` gave in the epoch so far ([`Core::votes`]).
+    #[must_use]
+    pub fn votes(&self, member: NodeId) -> u64 {
+        self.core.votes(member)
     }
 
     /// The epoch it follows.

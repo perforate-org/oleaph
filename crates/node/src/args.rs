@@ -4,7 +4,8 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> --https-cert <pem> --https-key <pem> [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -13,6 +14,7 @@
 //! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
+//! oleaph deploy <app> [--preview] [--from <folder>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
 //! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
@@ -44,12 +46,22 @@
 //! `install <app> <file>`, `try <app> <file>`, `rollback <app>`,
 //! `uninstall <app>` or `writers apps`; `versions <app>` changes nothing, and
 //! tells which versions of an app the space keeps, a line each: `live`,
-//! `before` or `tried`, and the 12 digits that `switch` takes. A BFT
+//! `before` or `tried`, and the 12 digits that `switch` takes. `publishers`
+//! tells which jobs of CI services may put versions of a CFT space's apps,
+//! `publishers add` and `publishers remove` change that. A BFT
 //! space's controllers are those its [charter](oleaph_charter) names:
 //! one signs with its caller key. A CFT space's are the clients its
 //! operator names with the console's `controllers`, by the keys they join
 //! with; they change its apps, their grants and who writes it, and the
 //! console the rest.
+//!
+//! `oleaph deploy` puts an app in place with the files it answers from, as
+//! one of the space's controllers too: what a build left in a folder,
+//! `dist/oleaph` unless `--from` names another, whose shape
+//! [`Built`](oleaph_deploy::Built) tells. The files go to a bucket of Oleaph
+//! Storage first, those alone that are not there yet, compressed too. With
+//! `--preview` the version that runs stays, and the new one is kept beside it
+//! to be tried, as `try` does.
 //!
 //! `oleaph space` opens a space that shares its shard with others,
 //! or erases one with all it holds, as whoever owns it: it signs with its
@@ -197,7 +209,16 @@
 //! `--https` answers them over TLS, in HTTP/2 or HTTP/1.1, with no proxy in
 //! front: `--https-cert` names the file of a certificate and those that vouch
 //! for it, and `--https-key` that of its key, both in PEM, looked at every ten
-//! seconds, so a renewed one needs no restart. `--http` beside it answers
+//! seconds, so a renewed one needs no restart. `--https-acme <authority>`,
+//! alone or beside them, has a certificate made for each other name that it
+//! serves under `--http-apps`, when it is asked for first, and renewed, by
+//! ACME ([`oleaph_acme`]), and agrees to that authority's terms:
+//! `letsencrypt`, `letsencrypt-staging`, or the `https://` URL of another's
+//! directory, for which the certificate in the file `--https-acme-root` may
+//! vouch. The names have to lead to it, by port 443. Where they lead to several
+//! nodes, `--https-acme-in <space>` has these share the certificates in a
+//! crash fault tolerant space, sealed by the keys in the file
+//! `--https-acme-seal`, which `oleaph seal` makes. `--http` beside it answers
 //! nothing itself then, but sends whoever comes to the same over TLS.
 //! `--http-apps <origin>` serves each app's handler at an origin of its
 //! own, `<app>.<space>.<base>` below the origin
@@ -274,6 +295,14 @@
 //! wake-up for a core kept busy meanwhile: for a node with cores of its
 //! own. Unless given, tasks sleep at once.
 //!
+//! `search` runs a search engine on this machine alone: a node that needs
+//! no other and founds what it needs in `<dir>`, and that puts, removes and
+//! finds documents over HTTP at `--listen`, `127.0.0.1:7700` unless given
+//! ([`oleaph_search`]). It asks nobody who they are, so it takes an address of
+//! the machine's own only. `--embedder` and `--reranker` are as above, and a
+//! reranker reads the best of what every search finds. It has no console, and
+//! runs until it is told to end.
+//!
 //! `--restore` founds a new cluster from a backup the console's `backup`
 //! wrote: the node holds every shard of it, as their only voter, and
 //! other nodes join it as learners.
@@ -334,36 +363,31 @@ use oleaph_raft::{NodeId, Peer, Waiting};
 use oleaph_shard::{Ceiling, Reading, ShardId};
 use oleaph_storage::{End, Keeping, Medium, Span};
 
+use crate::args::archival::moment::Moment;
 use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
-use crate::args::installation::Inquiry;
+use crate::args::installation::{Deploying, Inquiry};
 use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
-use crate::args::moment::Moment;
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
 use crate::args::tending::{Carrying, Checking, Pruning};
 
 pub mod archival;
-mod certificate;
-mod http;
+mod doors;
 pub mod installation;
 mod inviting;
 pub mod keeping;
-pub mod moment;
 mod offer;
-mod passing;
 pub mod platform;
-mod postgres;
 pub mod seating;
+mod standalone;
 pub mod tending;
 
-pub use certificate::Certificate;
-pub(crate) use certificate::Held;
-pub use http::{Entrances, Http, Pages};
+pub use doors::{Certificate, Entrances, Http, Identity, Issued, Pages, Passing, Postgres};
+pub(crate) use doors::{Held, Kept};
 pub use inviting::Inviting;
 use offer::Offer;
-pub use passing::Passing;
-pub use postgres::Postgres;
+pub use standalone::Answering;
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -409,6 +433,9 @@ pub enum Invocation {
     Client(Session),
     /// Change what a space installs, as one of its controllers.
     Apps(Installing),
+    /// Put an app and its files in place, as one of the controllers of its
+    /// space.
+    Deploy(Deploying),
     /// Open or erase a space that shares its shard with others.
     Space(Lodger),
     /// Serve a space of a cluster to Redis clients.
@@ -762,6 +789,7 @@ pub struct Settings {
     waiting: Waiting,
     archive: Option<Archival>,
     start: Start,
+    searches: Option<Answering>,
 }
 
 /// Where a node answers S3 requests, and the file of the access keys it
@@ -1049,6 +1077,13 @@ impl Settings {
     pub const fn start(&self) -> &Start {
         &self.start
     }
+
+    /// Where it serves indexes and their documents as a search engine of its
+    /// own, if it does: it then has no console.
+    #[must_use]
+    pub const fn searches(&self) -> Option<&Answering> {
+        self.searches.as_ref()
+    }
 }
 
 /// What is wrong with the command line.
@@ -1057,7 +1092,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1075,6 +1110,11 @@ pub enum UsageError {
     /// Two options of which only one goes.
     #[error("{0} and {1} do not go together")]
     Both(&'static str, &'static str),
+    /// A search engine that others than this machine would reach.
+    #[error(
+        "--listen {0}: without --admin-key it asks nobody who they are, so it listens on this machine alone, such as at 127.0.0.1:7700"
+    )]
+    Exposed(SocketAddr),
     /// A value that does not parse.
     #[error("{option}: cannot read {value:?}")]
     Value {
@@ -1144,8 +1184,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("rewind") => rewind(args).map(Invocation::Rewind),
         Some("console") => Inviting::parse(args).map(Invocation::Console),
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
+        Some("search") => {
+            standalone::search(args).map(|settings| Invocation::Run(Box::new(settings)))
+        }
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
+        Some("deploy") => Deploying::parse(args).map(Invocation::Deploy),
         Some("space") => lodger(args).map(Invocation::Space),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),
@@ -1162,8 +1206,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
 }
 
 fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
-    let mut id = None;
-    let mut dir = None;
+    let (mut id, mut dir) = (None, None);
     let mut listen = None;
     let mut peers = Vec::new();
     let mut callers = Callers::default();
@@ -1172,8 +1215,8 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut ceilings = Ceilings::DEFAULT;
     let mut shown = Shown::default();
     let mut redis = None;
-    let mut http = http::Asked::default();
-    let mut postgres = postgres::Asked::default();
+    let mut http = doors::http::Asked::default();
+    let mut postgres = doors::postgres::Asked::default();
     let (mut s3, mut s3_keys) = (None, None);
     let mut offer = Offer::default();
     let (mut embedder, mut reranker) = (None, None);
@@ -1255,6 +1298,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         waiting,
         archive: archive.archival(rewound(&start))?,
         start,
+        searches: None,
     })
 }
 
@@ -1598,6 +1642,9 @@ impl Heat {
             reads: NonZeroU64::MIN,
         },
     };
+
+    /// More than any shard is asked.
+    pub(crate) const NEVER: Self = Self::new(NonZeroU64::MAX, NonZeroU64::MAX);
 
     /// A shard splits at `writes` or `reads` a second.
     #[must_use]

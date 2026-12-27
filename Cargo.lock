@@ -571,6 +571,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "concorde-highlight"
+version = "0.1.0"
+source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#bc38209c19951ebcb8290731272b2440ec1c7626"
+
+[[package]]
 name = "concorde-index"
 version = "0.1.0"
 source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
@@ -619,6 +624,22 @@ checksum = "1af709f1f33454bf52eadfc8c78b3b9ef9cb26fb54d16dc9cd9a7299f899fd1b"
 dependencies = [
  "unicode-segmentation",
 ]
+
+[[package]]
+name = "core-foundation"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
+
+[[package]]
+name = "core-foundation-sys"
+version = "0.8.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "core-models"
@@ -1090,6 +1111,9 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "derive_builder"
@@ -1887,6 +1911,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
+ "rustls-native-certs",
+ "rustls-platform-verifier",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -2041,6 +2067,31 @@ dependencies = [
  "hashbrown 0.17.2",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "instant-acme"
+version = "0.8.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6960de33c1f8e1e4915a6fdf070c5c31d3befda6524a8f518b6e9a478e2f76e"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "bytes",
+ "http",
+ "http-body",
+ "http-body-util",
+ "httpdate",
+ "hyper-rustls",
+ "rcgen",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+ "tokio",
+ "x509-parser",
 ]
 
 [[package]]
@@ -2249,12 +2300,12 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "leaph-decimal"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=ccf72a79df44e2bf34b98f2e34e878edf72c03b6#ccf72a79df44e2bf34b98f2e34e878edf72c03b6"
+source = "git+https://github.com/perforate-org/leaph?rev=215d7d284f5dd0a679dbca961393d635210ebc2b#215d7d284f5dd0a679dbca961393d635210ebc2b"
 
 [[package]]
 name = "leaph-gql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=ccf72a79df44e2bf34b98f2e34e878edf72c03b6#ccf72a79df44e2bf34b98f2e34e878edf72c03b6"
+source = "git+https://github.com/perforate-org/leaph?rev=215d7d284f5dd0a679dbca961393d635210ebc2b#215d7d284f5dd0a679dbca961393d635210ebc2b"
 dependencies = [
  "ethnum",
  "half",
@@ -2271,7 +2322,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-eval"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=ccf72a79df44e2bf34b98f2e34e878edf72c03b6#ccf72a79df44e2bf34b98f2e34e878edf72c03b6"
+source = "git+https://github.com/perforate-org/leaph?rev=215d7d284f5dd0a679dbca961393d635210ebc2b#215d7d284f5dd0a679dbca961393d635210ebc2b"
 dependencies = [
  "base64 0.23.1",
  "half",
@@ -2285,12 +2336,12 @@ dependencies = [
 [[package]]
 name = "leaph-gql-keywords"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=ccf72a79df44e2bf34b98f2e34e878edf72c03b6#ccf72a79df44e2bf34b98f2e34e878edf72c03b6"
+source = "git+https://github.com/perforate-org/leaph?rev=215d7d284f5dd0a679dbca961393d635210ebc2b#215d7d284f5dd0a679dbca961393d635210ebc2b"
 
 [[package]]
 name = "leaph-gql-macros"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=ccf72a79df44e2bf34b98f2e34e878edf72c03b6#ccf72a79df44e2bf34b98f2e34e878edf72c03b6"
+source = "git+https://github.com/perforate-org/leaph?rev=215d7d284f5dd0a679dbca961393d635210ebc2b#215d7d284f5dd0a679dbca961393d635210ebc2b"
 dependencies = [
  "leaph-gql-keywords",
  "proc-macro2",
@@ -2301,7 +2352,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-planner"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=ccf72a79df44e2bf34b98f2e34e878edf72c03b6#ccf72a79df44e2bf34b98f2e34e878edf72c03b6"
+source = "git+https://github.com/perforate-org/leaph?rev=215d7d284f5dd0a679dbca961393d635210ebc2b#215d7d284f5dd0a679dbca961393d635210ebc2b"
 dependencies = [
  "leaph-gql",
  "rapidhash",
@@ -2310,7 +2361,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-value"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=ccf72a79df44e2bf34b98f2e34e878edf72c03b6#ccf72a79df44e2bf34b98f2e34e878edf72c03b6"
+source = "git+https://github.com/perforate-org/leaph?rev=215d7d284f5dd0a679dbca961393d635210ebc2b#215d7d284f5dd0a679dbca961393d635210ebc2b"
 dependencies = [
  "ethnum",
  "half",
@@ -2324,7 +2375,7 @@ dependencies = [
 [[package]]
 name = "leaph-sql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=ccf72a79df44e2bf34b98f2e34e878edf72c03b6#ccf72a79df44e2bf34b98f2e34e878edf72c03b6"
+source = "git+https://github.com/perforate-org/leaph?rev=215d7d284f5dd0a679dbca961393d635210ebc2b#215d7d284f5dd0a679dbca961393d635210ebc2b"
 dependencies = [
  "leaph-decimal",
  "leaph-gql",
@@ -2959,6 +3010,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-acme"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "instant-acme",
+ "oleaph-fetch",
+ "oleaph-tls",
+ "parking_lot",
+ "rand 0.10.4",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "sha2 0.11.2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "x509-parser",
+]
+
+[[package]]
 name = "oleaph-aside"
 version = "0.0.1"
 dependencies = [
@@ -3030,7 +3106,9 @@ dependencies = [
  "blake3",
  "futures-channel",
  "futures-util",
+ "getrandom 0.4.3",
  "lara-graph",
+ "leaph-gql",
  "oleaph-bft",
  "oleaph-client",
  "oleaph-codec",
@@ -3068,6 +3146,8 @@ dependencies = [
  "brotli",
  "bytes",
  "proptest",
+ "sha2 0.11.2",
+ "zstd",
 ]
 
 [[package]]
@@ -3099,6 +3179,7 @@ dependencies = [
  "oleaph-http",
  "oleaph-storage",
  "oleaph-wal",
+ "parking_lot",
  "serde",
  "serde_json",
  "sha2 0.11.2",
@@ -3155,6 +3236,21 @@ dependencies = [
  "proptest",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "oleaph-deploy"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "oleaph-coding",
+ "oleaph-objects",
+ "oleaph-storage",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -3354,6 +3450,7 @@ name = "oleaph-index"
 version = "0.0.1"
 dependencies = [
  "blake3",
+ "concorde-highlight",
  "concorde-rank",
  "concorde-segment",
  "crc32c",
@@ -3397,6 +3494,7 @@ version = "0.0.1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
+ "oleaph-crypto",
  "proptest",
  "serde",
  "serde_json",
@@ -3519,6 +3617,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-itf",
+ "oleaph-jobs",
  "oleaph-meta",
  "oleaph-pieces",
  "oleaph-shard",
@@ -3581,14 +3680,19 @@ dependencies = [
 name = "oleaph-node"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "futures-util",
  "getrandom 0.4.3",
  "hickory-resolver",
  "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "lenticel-core",
  "lenticel-runner",
  "mimalloc",
+ "oleaph-acme",
  "oleaph-bft",
  "oleaph-charter",
  "oleaph-client",
@@ -3596,12 +3700,14 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-console",
  "oleaph-crypto",
+ "oleaph-deploy",
  "oleaph-doors",
  "oleaph-edge",
  "oleaph-filecoin",
  "oleaph-http",
  "oleaph-index",
  "oleaph-infer",
+ "oleaph-jobs",
  "oleaph-join",
  "oleaph-judge",
  "oleaph-keeper",
@@ -3618,13 +3724,16 @@ dependencies = [
  "oleaph-resp",
  "oleaph-route",
  "oleaph-seal",
+ "oleaph-search",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-tls",
  "oleaph-vault",
  "oleaph-wal",
  "oleaph-wasm",
+ "parking_lot",
  "rcgen",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
@@ -3632,7 +3741,9 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing-subscriber",
+ "x509-parser",
  "zeroize",
 ]
 
@@ -3752,7 +3863,6 @@ name = "oleaph-query"
 version = "0.0.1"
 dependencies = [
  "futures-util",
- "getrandom 0.4.3",
  "lara-graph",
  "leaph-gql",
  "oleaph-client",
@@ -3871,6 +3981,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-search"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "oleaph-doors",
+ "oleaph-index",
+ "oleaph-storage",
+ "oleaph-web",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "oleaph-shard"
 version = "0.0.1"
 dependencies = [
@@ -3925,6 +4057,7 @@ dependencies = [
  "oleaph-graph",
  "oleaph-hands",
  "oleaph-itf",
+ "oleaph-metrics",
  "oleaph-pages",
  "oleaph-tree",
  "oleaph-wal",
@@ -4021,6 +4154,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
  "wasm-encoder 0.263.0",
  "wasmparser 0.263.0",
  "wasmtime",
@@ -4102,6 +4236,12 @@ dependencies = [
  "rand 0.10.4",
  "tokio",
 ]
+
+[[package]]
+name = "openssl-probe"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "p256"
@@ -4858,6 +4998,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustls-native-certs"
+version = "0.8.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4"
+dependencies = [
+ "openssl-probe",
+ "rustls-pki-types",
+ "schannel",
+ "security-framework",
+]
+
+[[package]]
 name = "rustls-pki-types"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4866,6 +5018,33 @@ dependencies = [
  "web-time",
  "zeroize",
 ]
+
+[[package]]
+name = "rustls-platform-verifier"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98"
+dependencies = [
+ "core-foundation",
+ "core-foundation-sys",
+ "jni",
+ "log",
+ "once_cell",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-platform-verifier-android",
+ "rustls-webpki",
+ "security-framework",
+ "security-framework-sys",
+ "webpki-root-certs",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rustls-platform-verifier-android"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f"
 
 [[package]]
 name = "rustls-webpki"
@@ -4913,6 +5092,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "schannel"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4930,6 +5115,29 @@ dependencies = [
  "hybrid-array",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "security-framework"
+version = "3.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
+dependencies = [
+ "bitflags",
+ "core-foundation",
+ "core-foundation-sys",
+ "libc",
+ "security-framework-sys",
+]
+
+[[package]]
+name = "security-framework-sys"
+version = "2.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
 ]
 
 [[package]]
@@ -6220,6 +6428,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "webpki-root-certs"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
 name = "webpki-roots"
 version = "0.26.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6710,3 +6927,31 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zstd"
+version = "0.14.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d25f36787002b70aac879a442581115c6e081666bcb8c3ed9e84ce39d7808e7f"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "8.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f95732a2aa71ff534f91aeeab9563307c63f6cf74e84c6dac899e6bcdec8fcc"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.1+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
+dependencies = [
+ "cc",
+ "pkg-config",
+]

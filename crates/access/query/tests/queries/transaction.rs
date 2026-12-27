@@ -269,3 +269,23 @@ fn a_transaction_goes_by_newer_tables_than_one_that_failed_by_older_ones() {
         assert!(adds(&queries).await);
     });
 }
+
+#[test]
+fn a_transaction_gives_the_rows_of_a_table_uuids_of_their_own() {
+    SimRuntime::with_seed(69).block_on(async {
+        let cluster = cluster(69).await;
+        let queries = Queries::new(&cluster);
+        let mut transaction = Transaction::new(&queries, HERE);
+        let none = BTreeMap::new();
+        for text in [
+            "CREATE TABLE item (no INTEGER)",
+            "INSERT INTO item (no) VALUES (1), (2)",
+            "ALTER TABLE item ADD COLUMN id UUID DEFAULT gen_random_uuid()",
+        ] {
+            let _made = transaction.ask(Text::sql(text), &none).await.unwrap();
+        }
+        transaction.commit().await.unwrap();
+        let ids = "MATCH (i:item) RETURN count(DISTINCT i.id) AS n";
+        assert_eq!(ask(&cluster, ids).await, number(2));
+    });
+}

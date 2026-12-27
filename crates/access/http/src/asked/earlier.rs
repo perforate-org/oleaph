@@ -1,0 +1,36 @@
+//! What a version of an app that ran before still has, for pages that were
+//! open as another took its place.
+
+use hyper::{HeaderMap, Method};
+use oleaph_shard::SpaceId;
+
+use super::Visit;
+use crate::Apps;
+use crate::answer::Answer;
+
+/// What `answer`, of the handler that `visit` is to on `space` to a request of
+/// `head`, comes to, as [`Visit::sent`] says. When it says that an earlier
+/// version may have what it does not ([`EARLIER`](crate::EARLIER)), and the
+/// request only reads, that is the answer of the last of those that are kept
+/// that has it.
+pub(crate) async fn sent<A: Apps>(
+    visit: &Visit,
+    (apps, space): (&A, SpaceId),
+    head: (&Method, &HeaderMap),
+    answer: Answer,
+) -> Answer {
+    let reads = matches!(*head.0, Method::GET | Method::HEAD);
+    if reads && !visit.tries() && answer.defers() {
+        for edition in apps.earlier(space, visit.app()).await {
+            let visit = visit.beside(edition);
+            let Ok(call) = visit.clone().call(head.0, head.1, Vec::new()) else {
+                break;
+            };
+            let earlier = Answer::visited(apps.call(space, call).await);
+            if earlier.succeeds() {
+                return visit.sent(apps, space, head, earlier).await;
+            }
+        }
+    }
+    visit.sent(apps, space, head, answer).await
+}

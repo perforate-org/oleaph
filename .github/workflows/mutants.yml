@@ -14,6 +14,10 @@ on:
         description: The shards to test the diff's mutants in, as a JSON list
         type: string
         required: true
+      crates:
+        description: The parts to run the changed crates' own tests in, as a JSON list
+        type: string
+        required: true
   schedule:
     # Off the top of the hour, when GitHub drops scheduled runs under load:
     # the run at 18:00 UTC never started.
@@ -85,43 +89,48 @@ jobs:
       - name: All mutants
         if: github.event_name != 'pull_request'
         timeout-minutes: 270
-        # `alone` runs every crate's tests unmutated once. Each part would
-        # run them all again first, in some ten minutes: as long as the tests
-        # of one mutant's own crate may take (`mutants.sh`), so that the
-        # parts stopped there now and then, with no mutant tested.
-        run: .github/mutants.sh --baseline skip --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: .github/mutants.sh --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mutants.out-${{ matrix.shard }}
           path: target/mutants
 
-  # What .github/mutants.sh rests on: a crate whose tests fail, or do not
-  # build, without the rest of the workspace would have all its mutants
-  # called caught or unviable.
+  # What .github/mutants.sh rests on, once for all of its shards. One job for
+  # every crate came to take 84 of its 90 minutes (December 2026).
   alone:
-    name: each crate's tests on their own
-    if: github.event_name != 'pull_request'
+    name: each crate's tests on their own (${{ matrix.part }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.crates || '[0,1,2,3]') }}
+    env:
+      # As cargo-mutants builds them, which the compiler cache holds.
+      CARGO_ENCODED_RUSTFLAGS: --cap-lints=warn
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      - uses: kunobi-ninja/kache-action@v1
+        with:
+          version: 2.4.0
+          cache-c-cpp: true
+          cache-key-prefix: kache-mutants-no-lto-${{ hashFiles('rust-toolchain.toml') }}
+          save-cache: false
+          pr-comment: false
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest
-      - name: Each crate's tests
+          tool: cargo-mutants,cargo-nextest
+      - name: The crates in the diff (pull requests)
+        if: github.event_name == 'pull_request'
         run: |
-          failed=()
-          for crate in $(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name'); do
-            echo "::group::$crate"
-            cargo nextest run --cargo-profile mutants --no-tests=pass -p "$crate" || failed+=("$crate")
-            echo "::endgroup::"
-          done
-          if [ "${#failed[@]}" -gt 0 ]; then
-            echo "these crates' tests fail on their own: ${failed[*]}"
-            exit 1
-          fi
+          git diff "origin/${{ github.base_ref }}..." > pr.diff
+          .github/crates-alone.sh ${{ matrix.part }}/${{ strategy.job-total }} --in-diff pr.diff
+      - name: Every crate
+        if: github.event_name != 'pull_request'
+        run: .github/crates-alone.sh ${{ matrix.part }}/${{ strategy.job-total }}

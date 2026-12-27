@@ -3,7 +3,9 @@
 
 mod body;
 mod domains;
+pub(crate) mod earlier;
 mod hosted;
+mod names;
 
 use std::hash::{Hash as _, Hasher};
 
@@ -12,13 +14,14 @@ use oleaph_client::{Error, Faced, Quality, Search};
 use oleaph_edge::target_of;
 use oleaph_query::json::Request;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Call, Face, Shown};
+use oleaph_storage::{AppName, Call, Edition, Face, Shown};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
 pub(crate) use self::body::whole;
 pub use self::domains::LISTED;
 pub(crate) use self::domains::{Domain, Domains, FORWARDED};
 pub use self::hosted::{Hosting, NotHosting};
+pub use self::names::Names;
 use crate::answer::Answer;
 use crate::fetched::sent;
 use crate::signed::{Signing, Witness};
@@ -223,6 +226,11 @@ impl Visit {
         }
     }
 
+    /// The app it is to.
+    pub(crate) const fn app(&self) -> &AppName {
+        self.shown.app()
+    }
+
     /// Whether it is to a version kept beside the one its app runs, to try
     /// it.
     pub(crate) const fn tries(&self) -> bool {
@@ -244,7 +252,7 @@ impl Visit {
     ) -> Result<Standing, Error> {
         let area = self.shown.app().area();
         let keys = keys.map(|key| [area.as_slice(), key].concat()).collect();
-        apps.standing(space, self.shown.app(), keys).await
+        apps.standing(space, &self.shown, keys).await
     }
 
     /// What `answer`, of the app's handler on `space` to a request of
@@ -257,12 +265,17 @@ impl Visit {
         head: (&Method, &HeaderMap),
         answer: Answer,
     ) -> Answer {
-        sent(
-            (apps.objects(space), self.shown.app(), apps.now()),
-            head,
-            answer,
-        )
-        .await
+        let whose = (apps.objects(space), self.shown.app(), apps.now());
+        sent(whose, head, answer).await
+    }
+
+    /// The same visit, to the version `edition` of the app, which it keeps
+    /// beside the one it runs.
+    fn beside(&self, edition: Edition) -> Self {
+        Self {
+            shown: Shown::beside(self.app().clone(), edition),
+            ..self.clone()
+        }
     }
 
     /// What it asks the app's handler for: a path and a query.
@@ -272,7 +285,7 @@ impl Visit {
 
     /// Tells `hasher` which app of its space it visits.
     pub(crate) fn hash_app(&self, hasher: &mut impl Hasher) {
-        self.shown.app().hash(hasher);
+        self.app().hash(hasher);
     }
 
     /// What kind of thing of the app it asks for.
@@ -282,7 +295,7 @@ impl Visit {
         let mut parts = path.split('/').filter(|part| !part.is_empty());
         let begins = parts.next().unwrap_or_default();
         Kind {
-            app: self.shown.app(),
+            app: self.app(),
             begins,
             depth: parts.count(),
         }

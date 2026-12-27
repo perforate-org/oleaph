@@ -141,7 +141,12 @@
 //! one no app made, in place of the response's body, with the headers the
 //! handler gave. So an app carries no large file, and may still say who
 //! gets one. The object's type and `ETag` stand unless the handler gives a
-//! type, and ranges, `If-None-Match` and `HEAD` go for the object.
+//! type, and ranges, `If-None-Match` and `HEAD` go for the object. The
+//! header [`PACKED`] beside it says in which smaller forms the object lies
+//! too, for the browsers that read them.
+//!
+//! A `404` with the header [`EARLIER`] has the server ask the versions of the
+//! app that ran before, as long as the space keeps them.
 //!
 //! A handler's response to a `GET` that no one signed may let the node keep
 //! it and serve it again to all who ask for the same address (ISR), by two
@@ -336,20 +341,23 @@ use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
 pub use oleaph_storage::MOST_AHEAD;
-use oleaph_storage::{AppName, Bodies, Call, Deadline, Delivery, Digest, Face, Interpreted, Shown};
+use oleaph_storage::{
+    AppName, Bodies, Call, Deadline, Delivery, Digest, Edition, Face, Interpreted, Shown,
+};
 pub use oleaph_web::MOUNTED;
 
 use crate::answer::Answer;
-use crate::asked::{Asked, Domains, Visit};
+use crate::asked::{Asked, Domains, Visit, earlier};
 use crate::fetched::Fetch;
 pub use crate::pages::Keeping;
 use crate::pages::{Address, Pages};
 use crate::signed::Signing;
 use crate::socket::Opening;
 
-pub use answer::POINTER;
-pub use asked::{Hosting, LISTED, NotHosting};
+pub use answer::{EARLIER, PACKED, POINTER};
+pub use asked::{Hosting, LISTED, Names, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
+pub use pages::{Viewed, Views};
 pub use signed::{Forged, Signer, Witness, caller};
 pub use socket::{Channels, ID as CONNECTION_ID, Relay, SIGNED, Speaking};
 
@@ -435,6 +443,10 @@ pub trait Apps: Send + Sync + 'static {
         None
     }
 
+    /// Where it counts how the requests for the apps' pages are answered, if
+    /// it does.
+    fn views(&self) -> Option<&Views>;
+
     /// The moment it is, which a signed request must not have expired by.
     fn now(&self) -> SystemTime {
         SystemTime::now()
@@ -460,19 +472,30 @@ pub trait Apps: Send + Sync + 'static {
         async { Faced::new(Face::Procedures, Bodies::DEFAULT) }
     }
 
+    /// The versions of `app` that `space` keeps besides the one it runs, those
+    /// that ran before first, the last of them first: none, unless the server
+    /// learns otherwise.
+    fn earlier(
+        &self,
+        _space: SpaceId,
+        _app: &AppName,
+    ) -> impl Future<Output = Vec<Edition>> + Send {
+        std::future::ready(Vec::new())
+    }
+
     /// Who the shards of `space` believe about who made a call: unless
     /// said otherwise, the server.
     fn witness(&self, _space: SpaceId) -> Witness {
         Witness::Node
     }
 
-    /// The digest of the body of `app` that `space` has installed now,
-    /// and what each of `keys` holds now, in their order: a page kept is
+    /// The digest of the body of `shown` that `space` keeps now, if it
+    /// keeps that, and what each of `keys` holds now, in their order: a page kept is
     /// checked against them.
     fn standing(
         &self,
         space: SpaceId,
-        app: &AppName,
+        shown: &Shown,
         keys: Vec<Vec<u8>>,
     ) -> impl Future<Output = Result<Standing, Error>> + Send;
 
@@ -684,7 +707,7 @@ async fn answered<A: Apps>(
             }
             None => own.await,
         };
-        let answer = visit.sent(apps, space, head, answer).await;
+        let answer = earlier::sent(&visit, (apps, space), head, answer).await;
         return Ok(answer.into_response());
     }
     let answer = match Asked::new(&parts.method, &parts.uri, body) {

@@ -32,15 +32,19 @@
 //! # }
 //! ```
 
+mod ask;
 mod claims;
+mod errand;
 mod issuer;
 mod job;
 mod key;
 mod publisher;
 mod token;
 
-pub use issuer::{InvalidIssuer, Issuer, Service};
+pub use ask::{Ask, BadPublisherId, Contents, PublisherId};
+pub use errand::Errand;
+pub use issuer::{InvalidConfiguration, InvalidIssuer, Issuer, Service};
 pub use job::{Job, Protection, Repository, Trigger, Untold};
 pub use key::{InvalidKeys, ServiceKey};
-pub use publisher::{Grant, Incomplete, Publisher, Refused, Right, Source};
+pub use publisher::{BadPublisher, Grant, Incomplete, Publisher, Refused, Right, Source};
 pub use token::{Malformed, Token, Untrusted, Vouched};

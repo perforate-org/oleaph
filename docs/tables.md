@@ -83,6 +83,14 @@ FOR p IN $people INSERT (n:person {id: p.id, name: p.name})
   ON CONFLICT (id) DO UPDATE SET n.name = p.name
 ```
 
+`RETURNING` gives back the rows as the change leaves them, and `DELETE` as they were. A subquery in
+it reads the tables as they were before the statement.
+
+```sql
+UPDATE person SET age = age + 1 WHERE id = 1
+  RETURNING age, (SELECT p.age FROM person p WHERE p.id = person.id) AS before;
+```
+
 The outermost `WITH` may hold `INSERT`, `UPDATE` and `DELETE`. Each reads the data as it was before
 the whole statement, and learns of the others' changes only from the rows they return.
 

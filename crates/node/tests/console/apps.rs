@@ -7,19 +7,20 @@ use oleaph_node::chores::outcall::{EVERY, PATIENCE};
 use oleaph_storage::{Digest, Edition};
 
 use super::{
-    ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, key_of, once, principal_of, split_ledger,
+    ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, principal_of,
+    split_ledger,
 };
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
 /// `set-get` sets the key its prefix names and reads it back.
-const GUEST: &str = concat!(
+pub(super) const GUEST: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../procedures/wasm/tests/guest.wasm"
 );
 
 /// The test handler of `oleaph-wasm`, written with axum: `/` says hello,
 /// and `/count` reads or adds to a count.
-const WEB_GUEST: &str = concat!(
+pub(super) const WEB_GUEST: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../procedures/wasm/tests/web-guest.wasm"
 );
@@ -331,10 +332,25 @@ fn an_app_the_operator_installs_answers_http_requests() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-#[test]
-fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
-    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (node_key, client_key) = (key_of(dir.path()), key_of(afar.path()));
+/// What a client joins the one node of a cluster by, whose key is `node_key`.
+pub(super) fn peer_of(console: &mut Console, node_key: &str) -> String {
+    let members = console.ask("members", 4);
+    let addr = members
+        .lines()
+        .nth(1)
+        .and_then(|voter| voter.split_whitespace().nth(2))
+        .unwrap_or_else(|| panic!("an address: {members}"));
+    format!("1={addr},{node_key}")
+}
+
+/// A node that founds a cluster in `dir` which the key of `afar` may join,
+/// and whose space no key controls yet: its console, where it answers
+/// HTTP, and what a client joins it by.
+pub(super) fn controlled_from(
+    dir: &std::path::Path,
+    afar: &std::path::Path,
+) -> (Console, String, String) {
+    let (node_key, client_key) = (key_of(dir), key_of(afar));
     let args = [
         "--id",
         "1",
@@ -344,7 +360,7 @@ fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
         "127.0.0.1:0",
     ];
     let args = [args.as_slice(), &["--client", &client_key, "--found"]].concat();
-    let mut console = Console::start(&args, dir.path());
+    let mut console = Console::start(&args, dir);
     let calling = console.read(1);
     let web = calling
         .strip_prefix("calling apps over HTTP at http://")
@@ -356,13 +372,16 @@ fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
         1,
         "ok: sp0 cft's controllers are none",
     ));
-    let members = console.ask("members", 4);
-    let addr = members
-        .lines()
-        .nth(1)
-        .and_then(|voter| voter.split_whitespace().nth(2))
-        .unwrap_or_else(|| panic!("an address: {members}"));
-    let peer = format!("1={addr},{node_key}");
+    let peer = peer_of(&mut console, &node_key);
+    (console, web.to_owned(), peer)
+}
+
+#[test]
+fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, web, peer) = controlled_from(dir.path(), afar.path());
+    let web = web.as_str();
+    let client_key = key_of(afar.path());
     let afar = afar.path().to_str().unwrap();
     let installs = |change: &[&str]| {
         once(
@@ -398,7 +417,30 @@ fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
         reserved.contains("only default's operator says that"),
         "{reserved}"
     );
+    let publisher =
+        "shop github https://token.actions.githubusercontent.com 12 3 deploy.yml live branch:main";
+    let enrols = [
+        &["publishers", "add"],
+        &*publisher.split(' ').collect::<Vec<_>>(),
+    ]
+    .concat();
+    let (added, listed) = installs(&enrols);
+    assert!(added, "{listed}");
+    let number = listed
+        .strip_suffix(publisher)
+        .map(str::trim)
+        .unwrap_or_default();
+    assert_eq!(number.len(), 32, "{listed}");
+    assert_eq!(
+        console.ask("publishers default", 1).trim(),
+        format!("{number} {publisher}")
+    );
+    let removal = format!("publishers default remove {number}");
+    let none = "ok: default has no publishers";
+    assert_eq!(console.ask(&removal, 1).trim(), none);
     drop(ask_for(&mut console, "controllers default none", 1, "ok"));
+    let (read, uncontrolled) = installs(&["publishers"]);
+    assert!(!read, "a controller's to read: {uncontrolled}");
     let (removed, past) = installs(&["uninstall", "shop"]);
     assert!(!removed, "a controller no more: {past}");
     assert!(console.quit().is_empty(), "nothing more");
@@ -690,6 +732,71 @@ fn an_app_with_a_handler_answers_every_request_under_its_path() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+#[test]
+fn an_operator_reads_why_an_app_failed_and_how_long_its_pages_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--http",
+            "127.0.0.1:0",
+            "--metrics",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let calling = console.read(1);
+    let metrics = super::metrics_at(&console);
+    let addr = calling.strip_prefix("calling apps over HTTP at http://");
+    let addr = addr.unwrap_or_else(|| panic!("calling: {calling:?}"));
+    drop(ask_for(
+        &mut console,
+        &format!("install default site {WEB_GUEST}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    let none = ask_for(&mut console, "errors default site", 1, "ok: ");
+    assert!(none.contains("failed to answer no request here"), "{none}");
+    let hello = (addr, "GET", "/default/site/");
+    drop(http_until(&mut console, hello, "HTTP/1.1 200 "));
+    let failed = http(addr, "GET", "/default/site/panic?of=it", "");
+    assert!(failed.starts_with("HTTP/1.1 500 "), "{failed}");
+    assert!(
+        !failed.contains("gave up"),
+        "a visitor is not told why: {failed}"
+    );
+
+    // The request, the panic's three lines, and what became of the call.
+    let told = console.ask("errors default site", 5);
+    assert!(
+        told.contains(" failed once: /panic?of=it, last 0 s ago"),
+        "{told}"
+    );
+    assert!(told.contains("\n    the handler gave up"), "{told}");
+    let pages = console.ask("pages default site", 2);
+    assert!(pages.starts_with("ok: of "), "{pages}");
+    assert!(pages.contains(" other drawn "), "{pages}");
+    let other = console.ask("errors default other", 1);
+    assert!(
+        other.contains("other failed to answer no request here"),
+        "{other}"
+    );
+    let unknown = console.ask("errors nowhere site", 1);
+    assert_eq!(unknown, "error: there is no space nowhere");
+
+    let page = http_get(&metrics, "/metrics");
+    assert!(
+        page.contains("oleaph_app_failures_total{shard=\"1\",app=\"site\"} 1\n"),
+        "{page}"
+    );
+    assert!(page.contains("oleaph_app_views_total{space="), "{page}");
+    drop(console);
+}
+
 /// The handler, with a custom section of `more` bytes after it, which
 /// changes nothing it does.
 fn padded(more: usize) -> Vec<u8> {
@@ -807,7 +914,7 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
 }
 
 /// The version of an app whose body `file` holds.
-fn edition_of(file: &str) -> Edition {
+pub(super) fn edition_of(file: &str) -> Edition {
     Edition::of(Digest::component(&std::fs::read(file).unwrap()))
 }
 
@@ -1105,7 +1212,7 @@ fn what_an_app_publishes_reaches_its_websockets_whoever_calls_it() {
 /// A node that alone decides the BFT space `ledger`, whose controller
 /// is the client of the first of `clients`: its console, where it answers
 /// HTTP, and its charter.
-fn committee_of_one(
+pub(super) fn committee_of_one(
     dir: &std::path::Path,
     clients: (&std::path::Path, &std::path::Path),
 ) -> (Console, String, String) {

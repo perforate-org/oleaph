@@ -662,6 +662,19 @@ impl<C: Config> Replica<C> {
         }
     }
 
+    /// While this replica leads, how many of the entries it committed the
+    /// disk of `peer` lacks, as far as it heard. It lacks none itself.
+    #[must_use]
+    pub fn behind(&self, peer: NodeId) -> Option<u64> {
+        let core = self.core().ok()?;
+        if peer == self.id {
+            return (core.standing() == Standing::Leader).then_some(0);
+        }
+        let committed = core.commit().get();
+        core.matched(peer)
+            .map(|matched| committed.saturating_sub(matched.get()))
+    }
+
     /// Adds what this replica is doing to `out`, labelled by its shard:
     /// whether it leads, its term, its log positions, the shard's size and
     /// how long its commits took.

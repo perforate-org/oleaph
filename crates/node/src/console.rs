@@ -42,6 +42,15 @@
 //!                          let the clients of these keys, and no others, install a cft space's apps from afar with
 //!                          `oleaph apps`, remove them, and say their grants and who writes the space; `none` for no one
 //!                          (the default). A bft space's are those its charter names. Without a key, who they are
+//! publishers <name>        who may put versions of a cft space's apps from a CI service, without a key: a line each,
+//!                          the number, the app and the publisher
+//! publishers <name> add <app> github|gitlab <issuer> <repository> <owner> <workflow> <right>
+//!                          let the jobs of this workflow put versions of the app: <issuer> is the service's URL, as its
+//!                          tokens name it, <repository> and <owner> are numbers, and <right> is `pr` for stand-ins of
+//!                          pull requests, `candidate <source>` or `live <source>`; <source> is `branch:<name>`, `tags`
+//!                          or `environment:<name>`. A space in a name is written `%20`
+//! publishers <name> remove <number>
+//!                          let one put them no more; one also goes when its app is uninstalled
 //! writers <name> apps|anyone
 //!                          have only the space's apps write its keys, or anyone (the default)
 //! fuel <name> <n>          let each call of a script or an app in the space that may write run at most <n> instructions
@@ -79,6 +88,11 @@
 //!                          what its replicas index, and its apps with the digests of their versions, those they ran `before` and those `tried`, their grants,
 //!                          the fuel they burned and the bytes their areas store, as the shards' leaders last reported,
 //!                          their limits and what curbs them: `full` or `exhausted`
+//! errors <name> <app>      the requests that the app failed to answer on this node's replicas since the node started, by
+//!                          kind, the last first: how often, when, for which path, and what the app printed. Whoever
+//!                          asked for the page is told no such thing. Another node tells of what it ran itself
+//! pages <name> <app>       of the requests this node had for pages of the app that one kept may answer, how many were; and how
+//!                          long the app took to draw each kind of page, as its handler names it in `oleaph-route`
 //! protection <name> checksummed
 //!                          have a cft space's replicas checksum each entry of their logs (the default)
 //! protection <name> signed have them also chain the entries and sign each synced batch with the node's key,
@@ -166,6 +180,7 @@ use oleaph_bft::{Committee, Settled, Tenure};
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
+use oleaph_http::Views;
 use oleaph_meta::global::{Found, Refusal, Registry};
 use oleaph_meta::{
     Announcement, Assurance, Controllers, Controlling, Durability, Keeping, Meta, MetaError, Mix,
@@ -178,10 +193,11 @@ use oleaph_raft::Busy;
 use oleaph_shard::Applied;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{FieldedState, Outcome, WriteBatch};
+use oleaph_storage::{AppName, FieldedState, Outcome, WriteBatch};
 
 use crate::Net;
 use crate::args::installation::Installation;
+use crate::args::installation::publishing::Publishing;
 use crate::args::{addr, key};
 use crate::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
@@ -197,6 +213,7 @@ use crate::chores::index::{self, Indexes};
 use crate::chores::install::asked;
 use crate::chores::report;
 use crate::client::gql;
+use crate::client::watch::Watch;
 use crate::space::{self, Region};
 use oleaph_charter::Charter;
 use oleaph_join::Anchors;
@@ -275,8 +292,13 @@ pub enum Command {
     Control(SpaceName, Controllers),
     /// Shows who controls a space.
     Controllers(SpaceName),
+    /// Asks or changes who may put versions of a space's apps from a CI
+    /// service.
+    Publishers(SpaceName, Publishing),
     /// Lists the apps of each space, and who may write it.
     Apps,
+    /// Shows how an app answered requests on this node.
+    Watch(Watch, SpaceName, AppName),
     /// Searches the passages this node indexed in a space.
     Search(SpaceName, String),
     /// Asks a statement in GQL of a space's graph.
@@ -382,9 +404,9 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | space <name> cft | spaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | controllers <name> [<key>…|none] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
-                    | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps \
+                    | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
@@ -424,6 +446,12 @@ impl Command {
                 Self::Protection(name.parse().ok()?, protection.parse().ok()?)
             }
             ["apps"] => Self::Apps,
+            ["errors", name, app] => {
+                Self::Watch(Watch::Errors, name.parse().ok()?, app.parse().ok()?)
+            }
+            ["pages", name, app] => {
+                Self::Watch(Watch::Pages, name.parse().ok()?, app.parse().ok()?)
+            }
             ["search", name, query @ ..] if !query.is_empty() => {
                 Self::Search(name.parse().ok()?, query.join(" "))
             }
@@ -471,6 +499,9 @@ impl Command {
             ["controllers", name, keys @ ..] => {
                 Self::Control(name.parse().ok()?, keys.join(" ").parse().ok()?)
             }
+            ["publishers", name, words @ ..] => {
+                Self::Publishers(name.parse().ok()?, Publishing::parse(words)?)
+            }
             [verb, name, words @ ..] => {
                 Self::Install(name.parse().ok()?, Installation::parse(verb, words)?)
             }
@@ -484,7 +515,7 @@ impl Command {
 /// through `ask`, as clients that start from `anchors`, for the node of
 /// `credentials`.
 pub async fn execute(
-    (store, indexes): (&Store, &Indexes),
+    (store, indexes, views): (&Store, &Indexes, &Views),
     committees: &Committees,
     (ask, anchors): (&Quic, &Anchors),
     credentials: &Credentials,
@@ -513,7 +544,7 @@ pub async fn execute(
         Command::Shards => shards(store, ask).await,
         Command::Space(name, assurance) => {
             meta_elected(store).await;
-            match Box::pin(space::create(store, ask, &name, assurance)).await {
+            match Box::pin(space::create(&store.inbox(), ask, &name, assurance)).await {
                 Ok(shard) => format!("ok: {name} starts as {shard}"),
                 Err(error) => format!("error: {error}"),
             }
@@ -531,10 +562,11 @@ pub async fn execute(
         },
         Command::Control(name, controllers) => control(store, ask, name, controllers).await,
         Command::Controllers(name) => controllers(store, ask, name).await,
-        Command::Apps => match meta(store).await {
-            Some(meta) => asked::apps(&Meta::new(&meta, ask)).await,
-            None => no_meta(),
-        },
+        Command::Publishers(name, publishing) => publishers(store, ask, name, publishing).await,
+        Command::Apps => apps(store, ask).await,
+        Command::Watch(watch, name, app) => {
+            Box::pin(watch.show((net, committees), views, (&name, &app))).await
+        }
         Command::Search(name, query) => search(store, ask, indexes, &name, &query).await,
         Command::Gql(name, statement) => Box::pin(gql::ask(net, &name, &statement)).await,
         Command::Region(region) => match meta(store).await {
@@ -584,6 +616,22 @@ pub async fn execute(
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
+}
+
+/// Does what `publishing` says of who publishes the apps of `space`.
+async fn publishers(store: &Store, ask: &Quic, space: SpaceName, publishing: Publishing) -> String {
+    match meta(store).await {
+        Some(meta) => asked::publishers(&Meta::new(&meta, ask), space, publishing).await,
+        None => no_meta(),
+    }
+}
+
+/// Lists the installed apps.
+async fn apps(store: &Store, ask: &Quic) -> String {
+    match meta(store).await {
+        Some(meta) => asked::apps(&Meta::new(&meta, ask)).await,
+        None => no_meta(),
+    }
 }
 
 /// Makes `id` a voter of every shard this node holds.

@@ -5,19 +5,21 @@ use std::time::SystemTime;
 
 use hyper::header::HeaderMap;
 use hyper::{Method, StatusCode};
-use oleaph_objects::{Access, BucketName, Catalog, Claimant, ObjectKey, Store, Vouchers};
+use oleaph_objects::{Access, BucketName, Catalog, Claimant, ObjectKey, Refused, Store, Vouchers};
 use oleaph_storage::{AppName, Header};
 
+use super::forms::{header, varies, wanted};
 use super::{Asked, OBJECTS, asked, object, read, told, unfetched};
-use crate::answer::{Answer, POINTER};
+use crate::answer::{Answer, PACKED, POINTER};
 
 /// The headers that describe the object alone, whatever the handler says.
 const OF_THE_OBJECT: [&str; 3] = ["etag", "content-range", "accept-ranges"];
 
 /// What a handler's `answer` to a request of `method` with `headers` comes to:
 /// the object it points to, among `objects`, as `app` reaches them, with
-/// the headers the handler gave; or the same answer, if it does not succeed
-/// or points to none.
+/// the headers the handler gave, in the first form that is there of those
+/// that whoever asks reads; or the same answer, if it does not succeed or
+/// points to none.
 pub(crate) async fn sent(
     (objects, app, now): (impl Store, &AppName, SystemTime),
     (method, headers): (&Method, &HeaderMap),
@@ -27,7 +29,7 @@ pub(crate) async fn sent(
         Ok(visited) => visited,
         Err(answer) => return answer,
     };
-    let Some((_, pointer)) = given.iter().find(|header| named(header, POINTER)) else {
+    let Some((_, pointer)) = given.iter().find(|one| named(one, POINTER)) else {
         return Answer::responded(status, given, body);
     };
     if status != StatusCode::OK {
@@ -52,21 +54,34 @@ pub(crate) async fn sent(
         Ok(Asked::Write { .. }) => return Answer::responded(status, given, body),
         Err(why) => return unfetched(why),
     };
+    let offered = given.iter().find(|one| named(one, PACKED));
+    let offered = offered.map(|(_, forms)| forms.clone());
     let catalog = Catalog::new(objects);
-    let redeemed = Vouchers::of(&catalog)
-        .redeem((&bucket, &key), Access::Read, Claimant::App(app), now)
-        .await;
-    let object = match redeemed {
-        Ok(reach) => read(&reach, range, unless.as_deref(), bodied).await,
-        Err(why) => Err(why),
-    };
-    match object {
-        Ok(object) => {
-            given.retain(|header| !OF_THE_OBJECT.iter().any(|name| named(header, name)));
-            object.given(given)
+    let vouchers = Vouchers::of(&catalog);
+    let mut missing = Refused::NoSuchKey;
+    for form in wanted(offered.as_deref().unwrap_or_default(), headers) {
+        let Ok(at) = form.at(key.as_str()).parse() else {
+            continue;
+        };
+        let redeemed = vouchers
+            .redeem((&bucket, &at), Access::Read, Claimant::App(app), now)
+            .await;
+        let object = match redeemed {
+            Ok(reach) => read(&reach, range, unless.as_deref(), bodied).await,
+            Err(why) => Err(why),
+        };
+        match object {
+            Ok(object) => {
+                given.retain(|one| !OF_THE_OBJECT.iter().any(|name| named(one, name)));
+                given.extend(header(&form));
+                given.extend(offered.is_some().then(varies));
+                return object.given(given);
+            }
+            // The next form may be there: the object itself is the last.
+            Err(why) => missing = why,
         }
-        Err(why) => told(&why),
     }
+    told(&missing)
 }
 
 /// Whether `header` is called `name`.

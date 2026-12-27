@@ -37,7 +37,7 @@ pub fn add(path: &Path) -> io::Result<String> {
             "a new key is at the end of {shown}\n\
              1. give the file to every node, and restart each\n\
              2. move the new key to the front, and do so again\n\
-             3. run `oleaph reseal`, and drop the old key once it says so\n\
+             3. run `oleaph reseal` for an archive, and drop the old key once it says so\n\
              {}",
             if has_recovery {
                 "the recovery key gives the new one back too, once a node has it"
@@ -48,7 +48,7 @@ pub fn add(path: &Path) -> io::Result<String> {
     }
     Ok(format!(
         "a new key is in {shown}\n\
-         give the file to every node, as --archive-seal\n\
+         give the file to every node, as --archive-seal or --https-acme-seal\n\
          keep a copy away from the nodes and the archive: without it, nobody can read the archive\n\
          `oleaph recovery` makes a key to keep offline instead, whole or in shares"
     ))
@@ -56,7 +56,7 @@ pub fn add(path: &Path) -> io::Result<String> {
 
 /// Writes the secret `text` to the new file `path`, which only its owner
 /// can read.
-pub(super) fn create(path: &Path, text: &str) -> io::Result<()> {
+pub(in crate::args) fn create(path: &Path, text: &str) -> io::Result<()> {
     let path = std::path::absolute(path)?;
     let mut options = fs::OpenOptions::new();
     let _new = options.write(true).create_new(true);

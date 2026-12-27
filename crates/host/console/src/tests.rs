@@ -1,23 +1,46 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use http_body_util::BodyExt as _;
-use hyper::header::{ALLOW, CONTENT_SECURITY_POLICY};
+use hyper::header::{
+    ACCEPT_ENCODING, ALLOW, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
+    VARY,
+};
 use hyper::http::request::Parts;
 use hyper::{Method, Request, StatusCode};
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_http::Signer;
 use oleaph_storage::Deadline;
+use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use super::{Console, Folder, Invitation, LASTS, MOST_BODY, Unenrolled, Watched, serve};
+use super::site::{Coding, File, Site};
+use super::{
+    Console, Folder, Invitation, LASTS, MOST_BODY, Measure, Measures, Unenrolled, Watched, record,
+    serve,
+};
 
 /// The host the tests open the console at.
 const HOST: &str = "localhost:7500";
+
+/// The web app of the tests.
+const FILES: &[File] = &[
+    File::new(
+        "app.1f.js",
+        "text/javascript",
+        &[(Coding::Brotli, b"brotli"), (Coding::Gzip, b"gzip")],
+    ),
+    File::new(
+        "index.html",
+        "text/html",
+        &[(Coding::Gzip, b"packed"), (Coding::Plain, b"<html>")],
+    ),
+];
 
 /// A node that says how often it was looked at.
 #[derive(Debug, Default)]
@@ -36,6 +59,10 @@ impl Watched for Counted {
         Looks {
             looks: before.saturating_add(1),
         }
+    }
+
+    fn measures(&self) -> Measures {
+        Measures::from([(7, Measure::new(3, 2, 1))])
     }
 }
 
@@ -80,6 +107,8 @@ fn console(dir: &Path) -> Console<Counted> {
     Console {
         folder: Folder::of(dir),
         watched: Counted::default(),
+        site: Site::of(FILES),
+        minute: Mutex::default(),
     }
 }
 
@@ -171,12 +200,70 @@ async fn nothing_but_a_page_is_told_to_who_did_not_sign() {
         "a quantum computer signs so"
     );
 
+    let host = plain(Method::GET, "/.well-known/oleaph-host");
+    let host = answer(&console, &host, "", NOW).await;
+    assert_eq!(host, (StatusCode::OK, String::new()), "its own");
     let page = console.answer(&plain(Method::GET, "/"), b"", NOW);
     assert_eq!(page.status(), StatusCode::OK);
     let policy = page.headers().get(CONTENT_SECURITY_POLICY).unwrap();
     assert!(policy.to_str().unwrap().starts_with("default-src 'none'"));
     let head = console.answer(&plain(Method::HEAD, "/"), b"", NOW);
     assert_eq!(head.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_browser_gets_the_smallest_copy_it_takes_of_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let console = console(dir.path());
+    for (path, taken, coding, body) in [
+        ("/", "", None, "<html>"),
+        ("/", "br", None, "<html>"),
+        ("/", "br, gzip", Some("gzip"), "packed"),
+        ("/index.html", "gzip;q=0", None, "<html>"),
+        (
+            "/app.1f.js",
+            "gzip, deflate, br, zstd",
+            Some("br"),
+            "brotli",
+        ),
+        ("/app.1f.js", "br;q=0, GZIP;q=0.5", Some("gzip"), "gzip"),
+    ] {
+        let mut parts = plain(Method::GET, path);
+        parts
+            .headers
+            .extend([(ACCEPT_ENCODING, taken.parse().unwrap())]);
+        let response = console.answer(&parts, b"", NOW);
+        assert_eq!(response.status(), StatusCode::OK, "{path} {taken}");
+        let headers = response.headers();
+        assert_eq!(headers.get(VARY).unwrap(), "accept-encoding");
+        let is_named_by_content = path.starts_with("/app.");
+        let kind = if is_named_by_content {
+            "text/javascript"
+        } else {
+            "text/html"
+        };
+        assert_eq!(headers.get(CONTENT_TYPE).unwrap(), kind, "{path}");
+        let named = headers.get(CONTENT_ENCODING).map(|it| it.to_str().unwrap());
+        assert_eq!(named, coding, "{path} {taken}");
+        let kept = headers.get(CACHE_CONTROL).unwrap().to_str().unwrap();
+        assert_eq!(kept.contains("immutable"), is_named_by_content, "{path}");
+        let told = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(told, body, "{path} {taken}");
+    }
+    let packed = console.answer(&plain(Method::GET, "/app.1f.js"), b"", NOW);
+    assert_eq!(packed.status(), StatusCode::NOT_ACCEPTABLE);
+}
+
+#[tokio::test]
+async fn a_node_built_without_the_web_app_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let console = Console {
+        site: Site::of(&[]),
+        ..console(dir.path())
+    };
+    let (status, page) = answer(&console, &plain(Method::GET, "/"), "", NOW).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("without the web app"), "{page}");
 }
 
 #[tokio::test]
@@ -301,10 +388,61 @@ async fn a_console_is_served_over_tcp() {
     };
     let page = ask("GET / HTTP/1.1", b"").await;
     assert!(page.starts_with("HTTP/1.1 200 "), "{page}");
-    assert!(page.contains("<h1>Oleaph console</h1>"), "{page}");
+    assert!(page.contains("Oleaph console"), "{page}");
     let whole = ask("POST /api/operators HTTP/1.1", &[b'a'; MOST_BODY]).await;
     assert!(whole.starts_with("HTTP/1.1 401 "), "{whole}");
     let long = ask("POST /api/operators HTTP/1.1", &[b'a'; MOST_BODY + 1]).await;
     assert!(long.starts_with("HTTP/1.1 413 "), "{long}");
     serving.abort();
+}
+
+/// An operator's browser on the console of a node.
+fn operator(console: &Console<Counted>) -> Browser {
+    let browser = Browser::new(1);
+    let invitation = console.folder.invite(NOW).unwrap();
+    let enrolled = console.folder.enrol(&browser.principal(), &invitation, NOW);
+    enrolled.unwrap();
+    browser
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_operator_reads_what_a_node_served_each_minute() {
+    let dir = tempfile::tempdir().unwrap();
+    let console = Arc::new(console(dir.path()));
+    let browser = operator(&console);
+    let looked = AtomicU64::new(0);
+    let clock = move || {
+        let looks = looked.fetch_add(1, Ordering::Relaxed);
+        NOW.after(Duration::from_secs(30 * looks))
+    };
+    let recording = tokio::spawn(record(Arc::clone(&console), Duration::from_secs(30), clock));
+    let later = NOW.after(Duration::from_secs(300));
+    let asked = browser.asks(Method::GET, "/api/history/7", "", later);
+    let mut seen = Vec::new();
+    let two = loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (status, track) = answer(&console, &asked, "", later).await;
+        assert_eq!(status, StatusCode::OK);
+        seen.push(track.contains("\"reads\":[3]"));
+        if track.contains("[3,3]") {
+            break track;
+        }
+    };
+    recording.abort();
+    assert!(seen.contains(&true), "the first minute is told as it goes");
+    let first = NOW.millis().next_multiple_of(60_000).saturating_sub(60_000);
+    let second = first.saturating_add(60_000);
+    let expected =
+        format!("{{\"at\":[{first},{second}],\"reads\":[3,3],\"writes\":[2,2],\"bytes\":[1,1]}}");
+    assert_eq!(two, expected);
+
+    let other = browser.asks(Method::GET, "/api/history/8", "", NOW);
+    let (_, none) = answer(&console, &other, "", NOW).await;
+    assert!(none.starts_with("{\"at\":[]"), "{none}");
+    let stranger = Browser::new(2).asks(Method::GET, "/api/history/7", "", NOW);
+    let refused = answer(&console, &stranger, "", NOW).await.0;
+    assert_eq!(refused, StatusCode::FORBIDDEN);
+    let nameless = browser.asks(Method::GET, "/api/history/x", "", NOW);
+    let unknown = answer(&console, &nameless, "", NOW).await.0;
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
 }

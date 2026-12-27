@@ -101,14 +101,12 @@ Oleaph DB is the base. The services keep their state in its spaces.
 | [**Oleaph Apps**](docs/apps.md) | backends in JavaScript or Rust, called over HTTP and WebSocket | works |
 | [**Oleaph Daemons**](docs/daemons.md) | unmodified Discord, Slack, Telegram and Twitch bots that keep running when a machine dies | works, on `cft` |
 | [**Oleaph Storage**](docs/storage.md) | files over the S3 protocol | works |
-| **Oleaph Search** | text search in Japanese and English | works [inside the database](docs/search.md); running it alone is in progress |
+| [**Oleaph Search**](docs/search-engine.md) | a search engine for JSON documents, in Japanese and English | works on one machine; [the database](docs/search.md) searches its own values too |
 | **Oleaph Front** | web sites drawn next to their data, with Astro | in progress |
 
 ## Not there yet
 
 - Packages: the clients are not on npm or PyPI, and there are no binaries to download.
-- Certificates made by an authority such as Let's Encrypt: a node speaks [HTTPS](docs/https.md) with
-  the ones you bring.
 - Shortest paths in GQL, and `COPY` and `LISTEN` for PostgreSQL clients.
 - Independent operators for `bft`, and an audit.
 
