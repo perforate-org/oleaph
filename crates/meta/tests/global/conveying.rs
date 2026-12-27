@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    Certified, Committee, Conveyance, Domain, Grounds, Ingress, Ledger, Nonce, Order, Rejection,
-    Setting, Settled, SignedIngress, Terms, Time,
+    Addressee, Certified, Committee, Conveyance, Domain, Grounds, Ingress, Ledger, Nonce, Order,
+    Rejection, Setting, Settled, SignedIngress, Terms, Time,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Principal;
@@ -162,7 +162,8 @@ impl Party {
         let expiry = Time::new(self.now.get().checked_add(100).unwrap());
         let payload = command.encode().unwrap().payload().to_vec();
         let ingress = Ingress::new(expiry, Nonce::new([self.nonce; 16]), sender, payload);
-        let signed = SignedIngress::sign(&client, self.ledger.shard(), ingress);
+        let whom = Addressee::new(self.ledger.shard(), &self.vouchers());
+        let signed = SignedIngress::sign(&client, &whom, ingress);
         self.order(&match grounds {
             None => Order::Command(signed),
             Some(proof) => {
