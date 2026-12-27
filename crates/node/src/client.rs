@@ -349,7 +349,8 @@ pub struct Web {
 
 impl Web {
     /// Starts answering the HTTP requests of the connections to
-    /// `listener` through `client`, as `serving` says.
+    /// `listener` through `client`, as `serving` says, with the pages of the
+    /// apps kept as `pages` says.
     ///
     /// # Errors
     ///
@@ -357,7 +358,7 @@ impl Web {
     pub fn start(
         listener: TcpListener,
         client: Client<Near, Wall>,
-        serving: Serving,
+        (serving, pages): (Serving, oleaph_http::Keeping),
         broadcasting: Arc<Broadcasting>,
     ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
@@ -365,7 +366,7 @@ impl Web {
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
-                () = broadcasting.serve(listener, apps) => {}
+                () = broadcasting.serve(listener, apps, pages) => {}
                 () = look(&looks.client, |_| {}) => {}
                 () = looks.keep_faces() => {}
                 () = broadcasting.believing(&looks.client) => {}
@@ -1077,9 +1078,10 @@ impl Broadcasting {
     }
 
     /// Answers the HTTP requests of every connection to `listener` with
-    /// the calls they ask `apps` for, their `WebSockets` on its channels.
-    async fn serve(&self, listener: TcpListener, apps: Arc<Apps>) {
-        oleaph_http::serve_with(listener, apps, Arc::clone(&self.channels)).await;
+    /// the calls they ask `apps` for, their `WebSockets` on its channels, and their pages
+    /// kept as `pages` says.
+    async fn serve(&self, listener: TcpListener, apps: Arc<Apps>, pages: oleaph_http::Keeping) {
+        oleaph_http::serve_with(listener, apps, (Arc::clone(&self.channels), pages)).await;
     }
 
     /// Spreads to the other nodes `client` learns of from now on, until
