@@ -278,7 +278,7 @@ fn a_run_line_parses() {
     let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
     let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
     let line = format!(
-        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --awake 100 --found"
+        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --console 127.0.0.1:7500 --redis 127.0.0.1:6379 --awake 100 --found"
     );
     let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
         panic!("parses");
@@ -312,6 +312,11 @@ fn a_run_line_parses() {
         settings.metrics().map(|addr| addr.port()),
         Some(9100),
         "metrics"
+    );
+    assert_eq!(
+        settings.console().map(|addr| addr.port()),
+        Some(7500),
+        "console"
     );
     assert_eq!(
         settings.redis(),
@@ -364,6 +369,7 @@ fn a_run_line_parses() {
         "the default ceilings"
     );
     assert_eq!(waiting.metrics(), None, "no metrics");
+    assert_eq!(waiting.console(), None, "no console");
     assert_eq!(waiting.redis(), None, "no Redis clients");
 }
 

@@ -3041,6 +3041,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-console"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "oleaph-crypto",
+ "oleaph-doors",
+ "oleaph-http",
+ "oleaph-storage",
+ "oleaph-wal",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "oleaph-cow"
 version = "0.0.1"
 dependencies = [
@@ -3497,6 +3519,7 @@ dependencies = [
  "oleaph-client",
  "oleaph-codec",
  "oleaph-consensus",
+ "oleaph-console",
  "oleaph-crypto",
  "oleaph-doors",
  "oleaph-filecoin",
@@ -3526,6 +3549,8 @@ dependencies = [
  "oleaph-wasm",
  "rcgen",
  "rustls",
+ "serde",
+ "serde_json",
  "sha2 0.11.2",
  "tempfile",
  "thiserror",

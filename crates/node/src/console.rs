@@ -181,6 +181,7 @@ use crate::charter::amendment::{AmendmentFile, peer_lines};
 use crate::charter::directory::Asking;
 use crate::charter::proposal::{self, Proposal};
 use crate::charter::registration::Registration;
+use crate::charter::restore::Unrestored;
 use crate::charter::votes::Credentials;
 use crate::chores::Chore;
 use crate::chores::committees::convey::Wanted;
@@ -190,7 +191,6 @@ use crate::chores::install::told;
 use crate::chores::report;
 use crate::client::gql;
 use crate::namespace::{self, Region};
-use crate::restore::Unrestored;
 use oleaph_charter::Charter;
 use oleaph_join::Anchors;
 
