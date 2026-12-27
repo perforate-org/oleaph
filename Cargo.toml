@@ -9,6 +9,7 @@ members = [
     "crates/codec",
     "crates/consensus",
     "crates/crypto",
+    "crates/crypto/jobs",
     "crates/disk/*",
     "crates/host/*",
     "crates/procedures/*",
@@ -62,6 +63,7 @@ oleaph-postgres = { path = "crates/access/doors/postgres" }
 oleaph-http = { path = "crates/access/http" }
 oleaph-driver = { path = "crates/access/driver" }
 oleaph-charter = { path = "crates/access/charter" }
+oleaph-jobs = { path = "crates/crypto/jobs" }
 oleaph-join = { path = "crates/access/join" }
 oleaph-mcp = { path = "crates/access/mcp" }
 oleaph-lenticel = { path = "crates/access/lenticel" }
