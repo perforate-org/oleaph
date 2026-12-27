@@ -28,6 +28,14 @@ enum Quoted {
     No,
 }
 
+/// One value of a line.
+struct Field<'a> {
+    value: Vec<u8>,
+    quoted: Quoted,
+    /// What comes after the delimiter that ends it, if one does.
+    rest: Option<&'a [u8]>,
+}
+
 impl Csv {
     /// That of `names`, as `marks` and `quotes` say.
     ///
@@ -66,8 +74,9 @@ impl Csv {
         let mut row = Row::new();
         let mut rest = Some(line);
         while let Some(left) = rest {
-            let (value, quoted);
-            (value, quoted, rest) = self.next(left);
+            let field = self.next(left);
+            let (value, quoted) = (field.value, field.quoted);
+            rest = field.rest;
             let is_like_null = value == self.marks.null.as_bytes();
             let is_null = is_like_null
                 && match quoted {
@@ -81,13 +90,18 @@ impl Csv {
 
     /// The value at the start of `line`, and what comes after the delimiter
     /// that ends it, if one does. A part of it may be in quotes.
-    fn next<'a>(&self, line: &'a [u8]) -> (Vec<u8>, Quoted, Option<&'a [u8]>) {
+    fn next<'a>(&self, line: &'a [u8]) -> Field<'a> {
         let (mut value, mut quoted) = (Vec::new(), Quoted::No);
         let mut rest = line;
         while let Some((&byte, after)) = rest.split_first() {
             rest = after;
             if byte == self.marks.delimiter {
-                return (value, quoted, Some(rest));
+                let rest = Some(rest);
+                return Field {
+                    value,
+                    quoted,
+                    rest,
+                };
             }
             if byte == self.quote {
                 quoted = Quoted::Yes;
@@ -96,7 +110,11 @@ impl Csv {
                 value.push(byte);
             }
         }
-        (value, quoted, None)
+        Field {
+            value,
+            quoted,
+            rest: None,
+        }
     }
 
     /// Appends what is `written` up to the quote that ends it, and returns
