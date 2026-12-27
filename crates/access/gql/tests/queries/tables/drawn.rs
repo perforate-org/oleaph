@@ -278,3 +278,10 @@ fn a_sequence_is_named_the_same_for_all_rows_and_by_whoever_may_write() {
         asked.change_fails(text, why);
     }
 }
+
+#[test]
+fn a_query_may_make_ids_of_either_kind() {
+    let mut asked = people();
+    let made = asked.returned("SELECT uuidv4() = uuidv7(), pg_typeof(uuidv7())");
+    assert_eq!(listed(&made), ["f | uuid"]);
+}
