@@ -30,7 +30,9 @@
 //!
 //! The numbers, booleans and short strings in the fields of a JSON object
 //! are its facts, kept by value beside the words, and a search may keep to
-//! the documents a [`Filter`] on them holds of ([`Index::search_where`]).
+//! the documents a [`Filter`] on them holds of, put them in order by them and
+//! count the documents that have each ([`Index::find`]). It tells the
+//! [`Words`] it looked for too, to mark in a text or to cut an excerpt by.
 //!
 //! [`Version`]: oleaph_storage::Version
 //! [`Embedder`]: oleaph_infer::Embedder
@@ -38,13 +40,19 @@
 mod analyze;
 mod facts;
 mod filter;
+mod found;
 mod index;
 mod passage;
+mod query;
 mod reader;
 mod text;
+mod words;
 
 pub use facts::MAX_FACT_BYTES;
-pub use filter::{Filter, Unordered};
-pub use index::{Applied, Embedded, Encoder, Hit, Index, IndexError};
+pub use filter::{BadFilter, Filter, MAX_FILTER_BYTES, Misread, Unordered, read_filter};
+pub use found::{Facet, Found, Hit};
+pub use index::{Applied, Embedded, Encoder, Index, IndexError};
 pub use passage::MAX_PASSAGE_CHARS;
+pub use query::{Order, Query};
 pub use reader::{Reader, Unread};
+pub use words::{Marked, Piece, Words};

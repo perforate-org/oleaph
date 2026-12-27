@@ -15,8 +15,11 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use leaph_gql::ast::CmpOp;
-use leaph_gql::{Value, range_bounds, value_to_index_key_bytes};
-use serde_json::Value as Json;
+use leaph_gql::{
+    Value, index_key_bytes_to_number, index_key_bytes_to_value, range_bounds,
+    value_to_index_key_bytes,
+};
+use serde_json::{Number, Value as Json};
 
 /// The longest string that is a value to compare, in bytes. A longer one is a
 /// text to search: its field is there, and compares with nothing.
@@ -90,18 +93,49 @@ impl Facts {
 
 /// The value of a term for a JSON scalar; `None` for a null.
 fn key_of(json: &Json) -> Option<Vec<u8>> {
-    let value = match json {
-        Json::Bool(is) => Value::Bool(*is),
+    if matches!(json, Json::String(text) if text.len() > MAX_FACT_BYTES) {
+        return Some(TEXT.to_vec());
+    }
+    value_to_index_key_bytes(&value_of(json)?).ok()?
+}
+
+/// The value of a JSON scalar; `None` for a null, an array or an object.
+pub(crate) fn value_of(json: &Json) -> Option<Value> {
+    match json {
+        Json::Bool(is) => Some(Value::Bool(*is)),
         Json::Number(number) => number
             .as_i64()
             .map(Value::Int64)
             .or_else(|| number.as_u64().map(Value::Uint64))
-            .or_else(|| number.as_f64().map(Value::Float64))?,
-        Json::String(text) if text.len() > MAX_FACT_BYTES => return Some(TEXT.to_vec()),
-        Json::String(text) => Value::Text(text.clone()),
-        Json::Null | Json::Array(_) | Json::Object(_) => return None,
-    };
-    value_to_index_key_bytes(&value).ok()?
+            .or_else(|| number.as_f64().map(Value::Float64)),
+        Json::String(text) => Some(Value::Text(text.clone())),
+        Json::Null | Json::Array(_) | Json::Object(_) => None,
+    }
+}
+
+/// The JSON scalar whose value is `value`; `None` where there is none.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "a fact has no value of another kind"
+)]
+fn json_of(value: Value) -> Option<Json> {
+    match value {
+        Value::Bool(is) => Some(is.into()),
+        Value::Int64(number) => Some(number.into()),
+        Value::Uint64(number) => Some(number.into()),
+        Value::Float64(number) => Number::from_f64(number).map(Json::Number),
+        Value::Text(text) => Some(text.into()),
+        _ => None,
+    }
+}
+
+/// Which way terms are gone through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// The least first.
+    Up,
+    /// The greatest first.
+    Down,
 }
 
 /// Terms that lie side by side.
@@ -126,6 +160,19 @@ impl Field {
     /// The terms of all its values.
     pub(crate) fn all(&self) -> Span {
         self.span((Vec::new(), after(TEXT.to_vec())))
+    }
+
+    /// The terms of its values that are not texts too long to compare.
+    pub(crate) fn compared(&self) -> Span {
+        self.span((Vec::new(), TEXT.to_vec()))
+    }
+
+    /// The value whose term is `term`; `None` where that is not one of its
+    /// values, or is a text too long to compare.
+    pub(crate) fn read(&self, term: &[u8]) -> Option<Json> {
+        let value = term.strip_prefix(self.0.as_slice())?;
+        let value = index_key_bytes_to_number(value).or_else(|| index_key_bytes_to_value(value));
+        json_of(value?)
     }
 
     /// The terms of the values equal to `value`; none for a null, `None` when
@@ -215,6 +262,22 @@ mod tests {
             "there"
         );
         assert_eq!(terms.len(), 7, "a null is nothing");
+    }
+
+    #[test]
+    fn a_value_is_read_back_from_its_term() {
+        let field = Field::new("a").unwrap();
+        for value in [
+            json!(true),
+            json!(-7),
+            json!(u64::MAX),
+            json!(1.5),
+            json!("b"),
+        ] {
+            let facts = Facts::of(&json!({ "a": value }));
+            let read: Vec<_> = facts.terms().map(|term| field.read(term)).collect();
+            assert_eq!(read, [Some(value)]);
+        }
     }
 
     #[test]

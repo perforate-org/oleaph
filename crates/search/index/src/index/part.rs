@@ -25,8 +25,10 @@ use super::error::IndexError;
 use super::key;
 use super::stored::{Section, Stored};
 use crate::analyze::{ANALYZER, Unit, units};
+use crate::facts::{Span, Way};
 use crate::filter::Filter;
 use columns::{Columns, Merging};
+pub(super) use columns::{Walk, is_in};
 pub(super) use cut::{Cut, Kept};
 pub(super) use image::Record;
 use image::{Layout, Segments};
@@ -178,6 +180,16 @@ impl Part {
     /// The passages whose documents `filter` holds of.
     pub(super) fn matching(&self, filter: &Filter) -> Result<Docids, IndexError> {
         self.columns.matching(filter.test())
+    }
+
+    /// The terms in `span` that the passages beside each of `parts` have as
+    /// facts, the way `way` goes.
+    pub(super) fn walk<'a>(
+        parts: impl Iterator<Item = (&'a Self, &'a Docids)>,
+        span: &'a Span,
+        way: Way,
+    ) -> Walk<'a> {
+        Walk::new(parts.map(|(part, among)| (&part.columns, among)), span, way)
     }
 
     /// How many passages it holds.
@@ -338,8 +350,11 @@ impl<'a> Passage<'a> {
         Ok(Record::decode(&self.part.encoded(self.docid)?)?)
     }
 
-    pub(super) fn is_embedded(self) -> bool {
-        self.part.vectors.holds(self.docid)
+    /// Whether it is still to be embedded; one without words never is.
+    pub(super) fn awaits_embedding(self) -> bool {
+        let place = usize::try_from(self.docid).unwrap_or(usize::MAX);
+        let length = self.part.words.norms(STEMS).get(place);
+        length != Some(&0) && !self.part.vectors.holds(self.docid)
     }
 
     /// Its embedding, as little-endian `f32`s, once it is embedded.

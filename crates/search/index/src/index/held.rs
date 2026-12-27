@@ -15,9 +15,10 @@ use sextant_index::U4Row;
 use super::docids::Docids;
 use super::error::IndexError;
 use super::folder::{FileId, Folder, Listed};
-use super::part::{Kept, Part, Passage};
+use super::part::{Kept, Part, Passage, Walk};
 use super::stored::{Section, Stored};
 use super::tiers::Fill;
+use crate::facts::{Span, Way};
 use crate::filter::Filter;
 
 /// What was deleted from a part: documents, and all their passages.
@@ -132,6 +133,41 @@ impl Held {
         })
     }
 
+    /// The first passage of each of its live documents, or of those `among`
+    /// them.
+    pub(super) fn firsts(&self, among: Option<&Among>) -> Docids {
+        let is_wanted = |docid: &u32| {
+            among.map_or_else(
+                || self.is_live(*docid),
+                |among| among.documents.contains(*docid),
+            )
+        };
+        self.firsts_of((0..self.part.document_count()).filter(is_wanted))
+    }
+
+    /// The first passage of each of `documents`.
+    pub(super) fn firsts_of(&self, documents: impl Iterator<Item = u32>) -> Docids {
+        let mut firsts = Docids::none(self.part.count());
+        for docid in documents {
+            firsts.insert(self.passages_of(docid).start);
+        }
+        firsts
+    }
+
+    /// The document that the passage `docid` is of, and its key.
+    pub(super) fn document_of(&self, docid: u32) -> Result<(u32, Vec<u8>), IndexError> {
+        Ok((self.part.holder_of(docid), self.key_of(docid)?))
+    }
+
+    /// See [`Part::walk`].
+    pub(super) fn walk<'a>(
+        held: impl Iterator<Item = (&'a Self, &'a Docids)>,
+        span: &'a Span,
+        way: Way,
+    ) -> Walk<'a> {
+        Part::walk(held.map(|(held, among)| (&*held.part, among)), span, way)
+    }
+
     /// How many of its passages are live and how many deleted.
     pub(super) fn fill(&self) -> Fill {
         let deleted = self.gone.passages.len();
@@ -203,7 +239,7 @@ impl Held {
                 self.passages_of(document)
                     .map(move |docid| (document, docid))
             })
-            .filter(|&(_, docid)| !self.passage(docid).is_embedded())
+            .filter(|&(_, docid)| self.passage(docid).awaits_embedding())
             .map(|(document, _)| document)
             .take(most)
             .collect();

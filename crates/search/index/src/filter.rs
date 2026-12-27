@@ -1,11 +1,14 @@
 //! Conditions a search keeps to.
 
+mod parse;
+
 use std::ops::Not;
 
 use leaph_gql::Value;
 use leaph_gql::ast::CmpOp;
 
 use crate::facts::{Field, Span};
+pub use parse::{BadFilter, MAX_FILTER_BYTES, Misread, read_filter};
 
 /// A condition on the named fields of documents, as in a `WHERE`: a search
 /// that keeps to it finds only passages of documents it is true of.

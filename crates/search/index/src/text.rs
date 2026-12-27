@@ -32,26 +32,25 @@ impl Contents {
     }
 }
 
-/// What a search reads in `value`, if it has any text. The title is the
+/// What a search reads in `value`, if it is a JSON object or has any text.
+/// The title is the
 /// strings in the fields of a JSON object that [name](TITLES) it, which its
 /// text has too. The text is the strings of a JSON object or array,
-/// one paragraph each (an object's in the order of their keys), a JSON string, or the value itself when it is UTF-8
-/// and not JSON. Other JSON (numbers, booleans, null) and bytes that are not
-/// UTF-8 hold no text.
+/// one paragraph each (an object's in the order of their keys), a JSON string,
+/// or the value itself when it is UTF-8 and not JSON. Other JSON (numbers,
+/// booleans, null) and bytes that are not UTF-8 hold no text.
 pub(crate) fn contents_of(value: &[u8]) -> Option<Contents> {
-    let (text, title, facts) = match serde_json::from_slice::<Value>(value) {
-        Ok(json) => {
-            let facts = Facts::of(&json);
-            let title = title_of(&json);
-            (strings(json).join("\n\n"), title, facts)
-        }
-        Err(_) => (
-            std::str::from_utf8(value).ok()?.to_owned(),
-            String::new(),
-            Facts::default(),
-        ),
+    let Ok(json) = serde_json::from_slice::<Value>(value) else {
+        let text = std::str::from_utf8(value).ok()?.to_owned();
+        let (title, facts) = (String::new(), Facts::default());
+        return (!text.trim().is_empty()).then_some(Contents { text, title, facts });
     };
-    (!text.trim().is_empty()).then_some(Contents { text, title, facts })
+    // An object is found by its facts, and among all, without any text.
+    let is_object = json.is_object();
+    let (title, facts) = (title_of(&json), Facts::of(&json));
+    let text = strings(json).join("\n\n");
+    let is_any = is_object || !text.trim().is_empty();
+    is_any.then_some(Contents { text, title, facts })
 }
 
 /// The strings in the fields that name `json`.
@@ -117,6 +116,8 @@ mod tests {
         assert_eq!(text_of(b"null"), None);
         assert_eq!(text_of(b"  "), None);
         assert_eq!(text_of(&[0xff, 0xfe]), None);
-        assert_eq!(text_of(br#"{"n": 1}"#), None);
+        assert_eq!(text_of(b"[1]"), None);
+        let object = text_of(br#"{"n": 1}"#);
+        assert_eq!(object.as_deref(), Some(""), "it has a fact");
     }
 }
