@@ -145,6 +145,9 @@
 //! header [`PACKED`] beside it says in which smaller forms the object lies
 //! too, for the browsers that read them.
 //!
+//! A `404` with the header [`EARLIER`] has the server ask the versions of the
+//! app that ran before, as long as the space keeps them.
+//!
 //! A handler's response to a `GET` that no one signed may let the node keep
 //! it and serve it again to all who ask for the same address (ISR), by two
 //! headers, which go no further than the node:
@@ -334,18 +337,18 @@ use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
 pub use oleaph_storage::MOST_AHEAD;
-use oleaph_storage::{Bodies, Call, Deadline, Digest, Face, Interpreted, Shown};
+use oleaph_storage::{AppName, Bodies, Call, Deadline, Digest, Edition, Face, Interpreted, Shown};
 pub use oleaph_web::MOUNTED;
 
 use crate::answer::Answer;
-use crate::asked::{Asked, Domains, Visit};
+use crate::asked::{Asked, Domains, Visit, earlier};
 use crate::fetched::Fetch;
 pub use crate::pages::Keeping;
 use crate::pages::{Address, Pages};
 use crate::signed::Signing;
 use crate::socket::Opening;
 
-pub use answer::{PACKED, POINTER};
+pub use answer::{EARLIER, PACKED, POINTER};
 pub use asked::{Hosting, LISTED, Names, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
 pub use pages::{Viewed, Views};
@@ -461,6 +464,17 @@ pub trait Apps: Send + Sync + 'static {
     /// otherwise.
     fn face(&self, _space: SpaceId, _shown: &Shown) -> impl Future<Output = Faced> + Send {
         async { Faced::new(Face::Procedures, Bodies::DEFAULT) }
+    }
+
+    /// The versions of `app` that `space` keeps besides the one it runs, those
+    /// that ran before first, the last of them first: none, unless the server
+    /// learns otherwise.
+    fn earlier(
+        &self,
+        _space: SpaceId,
+        _app: &AppName,
+    ) -> impl Future<Output = Vec<Edition>> + Send {
+        std::future::ready(Vec::new())
     }
 
     /// Who the shards of `space` believe about who made a call: unless
@@ -686,7 +700,7 @@ async fn answered<A: Apps>(
             }
             None => own.await,
         };
-        let answer = visit.sent(apps, space, head, answer).await;
+        let answer = earlier::sent(&visit, (apps, space), head, answer).await;
         return Ok(answer.into_response());
     }
     let answer = match Asked::new(&parts.method, &parts.uri, body) {

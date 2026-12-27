@@ -11,7 +11,7 @@ use oleaph_query::{
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Access, AppName, Bodies, Call, Face, Incoming, Interpreted, Method, Response, Shown,
+    Access, AppName, Bodies, Call, Edition, Face, Incoming, Interpreted, Method, Response, Shown,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -160,6 +160,10 @@ impl Apps for Echo {
         }
     }
 
+    async fn earlier(&self, _space: SpaceId, _app: &AppName) -> Vec<Edition> {
+        objects::earlier().to_vec()
+    }
+
     async fn standing(
         &self,
         space: SpaceId,
@@ -189,6 +193,7 @@ impl Apps for Echo {
                 return Err(Error::Unanswered);
             }
             if let Some(response) = domains::listing(&args)
+                .or_else(|| objects::left(call.edition(), &args))
                 .or_else(|| objects::pointing(&args))
                 .or_else(|| hosted::keepable(&args))
             {

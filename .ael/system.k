@@ -68,7 +68,7 @@ ael.Component("aside") {
 
 ael.Component("coding") {
     title = "Codings of a response"
-    statement = "Chooses the coding a client is sent a body in, of those there are, and keeps a body in Brotli."
+    statement = "Chooses the form a client is sent a body in, of those there are, and makes the smaller ones: in Brotli, or by what changed since an older file."
 }
 
 # --- Disk -------------------------------------------------------------------
@@ -176,6 +176,11 @@ ael.Component("client") {
 ael.Component("resp") {
     title = "Redis entry point"
     statement = "RESP2 and RESP3 and the Redis commands on one space's keys."
+}
+
+ael.Component("deploy") {
+    title = "Deploying an app"
+    statement = "Puts what a build left, an app and its files, where it is to run: first a record of which files the version has, so that no other deploy removes them, then those the bucket lacks, each with the smaller forms that pay, and then the version, so that no page names a file that is not there."
 }
 
 ael.Component("http") {
@@ -440,6 +445,7 @@ impl.Bind(ref.component("bft")) { owns = [impl.glob("crates/replication/bft/**")
 impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
 impl.Bind(ref.component("client")) { owns = [impl.glob("crates/access/client/**")] }
 impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/access/doors/resp/**")] }
+impl.Bind(ref.component("deploy")) { owns = [impl.glob("crates/procedures/deploy/**")] }
 impl.Bind(ref.component("search")) { owns = [impl.glob("crates/access/doors/search/**")] }
 impl.Bind(ref.component("http")) { owns = [impl.glob("crates/access/http/**")] }
 impl.Bind(ref.component("mcp")) { owns = [impl.glob("crates/access/mcp/**")] }

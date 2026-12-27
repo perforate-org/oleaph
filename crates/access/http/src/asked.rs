@@ -3,6 +3,7 @@
 
 mod body;
 mod domains;
+pub(crate) mod earlier;
 mod hosted;
 mod names;
 
@@ -13,7 +14,7 @@ use oleaph_client::{Error, Faced, Quality, Search};
 use oleaph_edge::target_of;
 use oleaph_query::json::Request;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Call, Face, Shown};
+use oleaph_storage::{AppName, Call, Edition, Face, Shown};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
 pub(crate) use self::body::whole;
@@ -264,12 +265,17 @@ impl Visit {
         head: (&Method, &HeaderMap),
         answer: Answer,
     ) -> Answer {
-        sent(
-            (apps.objects(space), self.shown.app(), apps.now()),
-            head,
-            answer,
-        )
-        .await
+        let whose = (apps.objects(space), self.shown.app(), apps.now());
+        sent(whose, head, answer).await
+    }
+
+    /// The same visit, to the version `edition` of the app, which it keeps
+    /// beside the one it runs.
+    fn beside(&self, edition: Edition) -> Self {
+        Self {
+            shown: Shown::beside(self.app().clone(), edition),
+            ..self.clone()
+        }
     }
 
     /// What it asks the app's handler for: a path and a query.
