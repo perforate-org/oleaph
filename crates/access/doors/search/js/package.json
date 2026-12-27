@@ -1,0 +1,30 @@
+{
+  "name": "@oleaph/search",
+  "version": "0.0.0",
+  "description": "Oleaph Search's client for JavaScript, and what connects it to InstantSearch",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/perforate-org/oleaph.git",
+    "directory": "crates/access/doors/search/js"
+  },
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./instantsearch": "./src/instantsearch.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test --test-timeout=60000 test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "instantsearch-core": "1.0.1",
+    "typescript": "^7"
+  }
+}

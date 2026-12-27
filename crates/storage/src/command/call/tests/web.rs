@@ -14,7 +14,7 @@ use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::{Method, Response};
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{End, Span, Spans};
-use crate::state::KvState;
+use crate::state::{KvState, Memory};
 use crate::version::Version;
 
 fn shop() -> AppName {
@@ -177,6 +177,19 @@ fn a_handler_that_gives_no_response_fails() {
             reply: Interpreted::Failed(b"failed".to_vec()),
         }
     );
+    let told = state.told(&shop());
+    let faults = told.faults().iter();
+    let faults = faults.map(|fault| (fault.count(), fault.path(), fault.why()));
+    assert_eq!(
+        faults.collect::<Vec<_>>(),
+        [(1, "/carts/7?full=1", "about to fail\nfailed")],
+        "the shard tells why"
+    );
+    let half = state
+        .split_off(b"m", Memory::default())
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(state.told(&shop()).failed(), 1);
+    assert_eq!(half.told(&shop()).failed(), 0, "it answered nothing yet");
 }
 
 #[test]

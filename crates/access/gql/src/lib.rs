@@ -37,6 +37,9 @@ pub use catalog::index::{
 pub use catalog::layout::Unlaid;
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
+pub use catalog::permit::condition::{
+    Comparison, Heading, Leg, Proviso, Test, Trail, Unconditional,
+};
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
 pub use catalog::table::alteration::Alteration;

@@ -43,8 +43,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Curb, Debut, Destinations, Digest, Editions, Fuel, Grants, Heap,
-    Install, KvStateOn, Limits, Manifest, Medium, ReadFuel, Searchable, Sizes, Spent, Unadmitted,
+    Allowance, AppName, Bodies, Curb, Debut, Destinations, Editions, Fuel, Grants, Heap, Install,
+    KvStateOn, Lacked, Limits, Manifest, Medium, ReadFuel, Searchable, Sizes, Spent, Unadmitted,
     Writers,
 };
 
@@ -557,8 +557,9 @@ pub enum Installing {
     /// no such app to try one of. Nothing changed.
     Unkept(Space),
     /// These parts of the body were neither sent nor recorded: who installs
-    /// it is to send them. Nothing changed.
-    Lacking(Vec<Digest>),
+    /// it is to send them, over those recorded that this names. Nothing
+    /// changed.
+    Lacking(Vec<Lacked>),
     /// Whoever asked is no controller of the space. Nothing changed.
     Uncontrolled(Space),
     /// That guards the machines the space is on: the operator says it,
@@ -595,6 +596,21 @@ pub(crate) fn record_version(
     bodies::record(txn, manifest)?;
     txn.put(app_key(space, app), versions(&taken));
     Ok(true)
+}
+
+/// What the version of `app` that `space` runs is made of, as `txn`
+/// reads it.
+///
+/// # Errors
+///
+/// When the medium fails, or the versions do not read.
+fn installed(
+    txn: &mut impl Transaction,
+    space: SpaceId,
+    app: &AppName,
+) -> crate::Result<Option<Manifest>> {
+    let kept = editions(txn, space, app)?;
+    kept.map_or(Ok(None), |kept| bodies::manifest(txn, kept.live()))
 }
 
 /// Records `install` for the space `space` in `txn`: all but an

@@ -51,6 +51,18 @@ impl Histogram {
         self.sum_micros.load(Ordering::Relaxed)
     }
 
+    /// Within how long at least `percent` of a hundred of them ended, as far
+    /// as the buckets tell; `None` when it counted nothing, or that many took
+    /// longer than 10 s.
+    #[must_use]
+    pub fn within(&self, percent: u8) -> Option<Duration> {
+        let count = self.count();
+        let share = count.saturating_mul(u64::from(percent)).div_ceil(100);
+        let mut bounds = self.cumulative();
+        let found = bounds.find(|(_, below)| *below >= share && count > 0)?;
+        Some(Duration::from_micros(found.0))
+    }
+
     /// For each bound of `BOUNDS`, how many took at most that long; the
     /// count past the last bound is [`Histogram::count`].
     pub(crate) fn cumulative(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
@@ -83,6 +95,23 @@ mod tests {
         assert_eq!(histogram.cumulative().last(), Some((10_000_000, 2)), "last");
         assert_eq!(histogram.count(), 3, "count");
         assert_eq!(histogram.sum_micros(), 60_000_101, "sum");
+    }
+
+    #[test]
+    fn a_share_ended_within_the_bucket_that_completes_it() {
+        let histogram = Histogram::default();
+        assert_eq!(histogram.within(50), None, "of nothing");
+        for micros in [40, 90, 90, 900] {
+            histogram.record(Duration::from_micros(micros));
+        }
+        let within = |percent| histogram.within(percent).map(|took| took.as_micros());
+        assert_eq!(within(25), Some(50), "the first");
+        assert_eq!(within(50), Some(100), "half");
+        assert_eq!(within(75), Some(100), "three");
+        assert_eq!(within(76), Some(1_000), "more than three");
+        histogram.record(Duration::from_secs(60));
+        assert_eq!(within(80), Some(1_000), "four of five");
+        assert_eq!(within(100), None, "one took too long to tell");
     }
 
     proptest! {

@@ -13,8 +13,9 @@ use oleaph_crypto::{Chain, Principal, Trust};
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{
-    Abort, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, MessageId, Noted,
-    Notes as _, OutcallId, Outcalled, Outcome, Request, SpaceId, Span, Tried, TxnId, Version,
+    Abort, AppName, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, Lacked,
+    MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Request, SpaceId, Span,
+    Tried, TxnId, Version,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
@@ -1906,6 +1907,19 @@ impl Ledger {
             .transpose()
             .map_err(Disallowed::new)?;
         self.commands.shows(self.kv(), guest, spans)
+    }
+
+    /// Which of `parts`, those of the next version of `app` in their order,
+    /// the shard does not hold, each with one it holds to pack it over.
+    #[must_use]
+    pub fn lacked(&self, app: &AppName, parts: &[oleaph_storage::Digest]) -> Vec<Lacked> {
+        self.apps.lacked(self.kv(), app, parts)
+    }
+
+    /// The part of an app's body of `digest`, packed as the shard holds it.
+    #[must_use]
+    pub fn part(&self, digest: oleaph_storage::Digest) -> Option<Packed> {
+        self.apps.part(digest)
     }
 
     /// The shard's data.
