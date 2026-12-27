@@ -2,10 +2,13 @@ use std::collections::BTreeSet;
 
 use lara_graph::EdgeLabel;
 use leaph_gql::Value;
-use oleaph_codec::Reader;
+use leaph_gql::ast::ValueType;
+use oleaph_codec::{Reader, put_bytes, put_count};
 
 use leaph_sql::schema::Steps;
 
+use super::enumeration::Enumerations;
+use super::kind::Kind;
 use super::sequence::{Sequence, Sequences};
 use super::{Column, Orphan, Rows, Stage, Table, Tables, Undeclared};
 use crate::catalog::Catalog;
@@ -627,5 +630,62 @@ fn sequences_are_kept_in_the_order_of_their_names() {
         bytes.extend(entries.into_iter().flatten());
         let read = Sequences::decode(&mut Reader::new(&bytes));
         assert_eq!(read.ok().map(|all| all.iter().count()), count);
+    }
+}
+
+/// Types called as `names` are, each with the labels `lo` and `hi`.
+fn labelled(names: &[&str]) -> Enumerations {
+    let none = Enumerations::default();
+    let (types, _) = names.iter().fold((none, 7), |(types, version), each| {
+        let labels = ["lo", "hi"].map(str::to_owned).to_vec();
+        let types = types.with(&name(each), labels, version);
+        (types.unwrap(), version + 1)
+    });
+    types
+}
+
+#[test]
+fn types_are_kept_with_what_they_came_with() {
+    let types = labelled(&["mood", "size"]);
+    let since: Vec<_> = types.iter().map(|(_, of)| of.since()).collect();
+    assert_eq!(since, [7, 8]);
+    let mut bytes = Vec::new();
+    types.encode(&mut bytes).unwrap();
+    assert_eq!(Enumerations::decode(&mut Reader::new(&bytes)), Ok(types));
+    let entry = |named: &str, labels: &[&str]| {
+        let mut bytes = Vec::new();
+        name(named).encode(&mut bytes).unwrap();
+        bytes.extend(7_u64.to_le_bytes());
+        put_count(&mut bytes, labels.len()).unwrap();
+        let mut labels = labels.iter();
+        let put = labels.try_for_each(|label| put_bytes(&mut bytes, label.as_bytes()));
+        put.unwrap();
+        bytes
+    };
+    for (entries, count) in [
+        (vec![entry("a", &["x", "y"]), entry("b", &["x"])], Some(2)),
+        (vec![entry("a", &["x"]), entry("A", &["x"])], None),
+        (vec![entry("a", &["x", "x"])], None),
+    ] {
+        let mut bytes = Vec::new();
+        put_count(&mut bytes, entries.len()).unwrap();
+        bytes.extend(entries.concat());
+        let read = Enumerations::decode(&mut Reader::new(&bytes));
+        assert_eq!(read.ok().map(|all| all.iter().count()), count);
+    }
+}
+
+#[test]
+fn a_column_is_kept_with_the_label_that_is_to_go() {
+    let types = labelled(&["mood"]);
+    let (_, mood) = types.get(&name("mood")).unwrap();
+    let says = ValueType::Enumerated(Box::new(mood.says().clone()));
+    let kind = Kind::new(&says).unwrap();
+    let rewording = kind.clone().reworded(["lo", "low"].map(str::to_owned));
+    assert_ne!(kind, rewording);
+    for kind in [kind, rewording] {
+        let mut bytes = Vec::new();
+        kind.encode(&mut bytes).unwrap();
+        assert_eq!(Kind::decode(&mut Reader::new(&bytes), &types), Ok(kind));
     }
 }
