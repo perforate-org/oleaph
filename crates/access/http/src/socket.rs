@@ -71,8 +71,8 @@ use self::grip::{Control, Grip, Said};
 use self::speaker::{Speaker, Told};
 use crate::answer::Answer;
 use crate::asked::{Channel, Visit};
-use crate::signed::target_of;
 use crate::{Apps, MOST_MESSAGE};
+use oleaph_edge::target_of;
 
 pub use self::channels::{Channels, Relay};
 pub use self::speaker::{SIGNED, Speaking};
@@ -171,7 +171,7 @@ impl Opening {
         let _untyped = asked.insert(CONTENT_TYPE, HeaderValue::from_static(EVENTS));
         let _unnamed = asked.insert(HeaderName::from_static(ID), named());
         let signed = says(SEC_WEBSOCKET_PROTOCOL, SIGNED).then(|| {
-            let host = crate::signed::host(uri, headers).unwrap_or_default();
+            let host = oleaph_edge::host(uri, headers).unwrap_or_default();
             (host.into(), target_of(uri).into())
         });
         Some(Self {

@@ -9,6 +9,7 @@
 mod files;
 
 use std::io;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -103,8 +104,15 @@ impl Guest {
     /// what it says. One that something here passes on does too.
     #[must_use]
     pub fn is_local(&self) -> bool {
-        let peer = self.stream.peer_addr();
-        peer.is_ok_and(|peer| peer.ip().to_canonical().is_loopback())
+        self.origin().is_some_and(|origin| origin.is_loopback())
+    }
+
+    /// The address it comes from, that of whatever passed it on if something
+    /// did: `None` once it is gone.
+    #[must_use]
+    pub fn origin(&self) -> Option<IpAddr> {
+        let peer = self.stream.peer_addr().ok()?;
+        Some(peer.ip().to_canonical())
     }
 }
 
