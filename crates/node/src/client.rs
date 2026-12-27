@@ -11,6 +11,7 @@ pub mod copies;
 pub mod daemon;
 mod faces;
 pub(crate) mod gql;
+pub mod installing;
 pub mod keeping;
 mod names;
 mod sql;
@@ -40,7 +41,7 @@ use oleaph_edge::{Entrance, Moved};
 use oleaph_http::{Channels, Door, Views};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
-use oleaph_meta::{Assurance, Outside, SpaceName};
+use oleaph_meta::{Assurance, SpaceName};
 use oleaph_net::{
     Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Running, Verdict, Vouching, Wall,
 };
@@ -52,8 +53,7 @@ use oleaph_resp::{Cluster, Databases, OneSpace, Relay, Server, Topology, serve};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
-    Abort, Allowance, AppName, Bodies, Body, Deadline, Digest, Editions, Face, Install, Language,
-    Published, Shown,
+    Allowance, AppName, Bodies, Body, Deadline, Digest, Edition, Face, Language, Published, Shown,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -63,10 +63,8 @@ use self::certified::Certified;
 use self::faces::{Faces, Named};
 use self::names::Names;
 use crate::NodeError;
-use crate::args::installation::{Inquiry, Untold, listed, naming};
 use crate::args::{Certificate, Entrances};
-use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
-use crate::chores::install::{enlisted, told};
+use crate::args::{Gateway, Joining, Lodger, Lodges, Numbered, Op, Session};
 
 /// Runs `session` as one transaction and says what it read and how it
 /// came out.
@@ -102,75 +100,6 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
     };
     shown.push_str(&outcome);
     Ok(shown)
-}
-
-/// Has a space install what `installing` names, as one of its
-/// controllers, and says so: each shard of a BFT one is told, and the meta
-/// shard of a CFT one records it.
-///
-/// # Errors
-///
-/// When it cannot join the cluster, the cluster has no such space,
-/// the file of an app cannot be read or holds none, or a shard refuses
-/// it, as one does whose terms name this client no controller, or the
-/// meta shard records it not.
-pub async fn install(installing: Installing) -> Result<String, NodeError> {
-    let (joining, inquiry) = installing.into_parts();
-    let (endpoint, client) = joining.entry().join().await?;
-    let space = resolve(&client, joining.space()).await?;
-    let installation = match inquiry {
-        Inquiry::Change(installation) => installation,
-        Inquiry::Versions(app) => {
-            let kept = editions(&client, space, &app).await?;
-            return Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?));
-        }
-        Inquiry::Publishers(publishing) => {
-            let (nodes, ask) = (client.peers(), endpoint.transport());
-            let name = joining.space();
-            let enrolled = Outside::new(&nodes, &ask)
-                .enrol(name.clone(), publishing.numbered()?)
-                .await?;
-            return Ok(enlisted(name, enrolled)?);
-        }
-    };
-    let kept = match installation.turns() {
-        Some(app) => editions(&client, space, app).await?,
-        None => None,
-    };
-    let install = installation.read(kept.as_ref())?;
-    let named = naming(&install, "");
-    if let Install::App { body, .. } | Install::Trial { body, .. } = &install {
-        // Its members compile it, and say whether it runs.
-        crate::weigh_app(body)?;
-    }
-    if client.assurance(space) == Some(Assurance::Cft) {
-        let name = joining.space();
-        let (nodes, ask) = (client.peers(), endpoint.transport());
-        let recorded = Outside::new(&nodes, &ask)
-            .install(name.clone(), install)
-            .await?;
-        return Ok(format!("{}{named}", told(name, recorded)?));
-    }
-    Controller::new(&client).install(space, &install).await?;
-    let name = joining.space();
-    Ok(format!("ok: {name}'s shards installed it{named}"))
-}
-
-/// The versions of `app` that `space` keeps, if it installed it: as the
-/// registry tells of a CFT one, and the shards of a BFT one.
-async fn editions(
-    client: &Client<Quic, Wall>,
-    space: SpaceId,
-    app: &AppName,
-) -> Result<Option<Editions>, NodeError> {
-    if client.assurance(space) == Some(Assurance::Cft) {
-        return Ok(client.installed(space, app).map(|(kept, _)| kept));
-    }
-    match Controller::new(client).versions(space, app).await {
-        Ok(kept) => Ok(Some(kept)),
-        Err(oleaph_client::Error::Refused(Abort::Uninstalled)) => Ok(None),
-        Err(error) => Err(error.into()),
-    }
 }
 
 /// Opens, moves, pays for or erases the space `lodger` names, which shares
@@ -834,6 +763,19 @@ impl oleaph_http::Apps for Apps {
         };
         let face = self.read_face(digest, allowance).await;
         Faced::new(face, allowance.bodies())
+    }
+
+    async fn earlier(&self, space: SpaceId, app: &AppName) -> Vec<Edition> {
+        let kept = match self.client.installed(space, app) {
+            Some((kept, _)) => kept,
+            // The shards of Byzantine fault tolerant spaces tell of theirs.
+            None => match Controller::new(&self.client).versions(space, app).await {
+                Ok(kept) => kept,
+                Err(_) => return Vec::new(),
+            },
+        };
+        // The one it runs, which has it not, is the first.
+        kept.all().skip(1).map(Edition::of).collect()
     }
 
     fn witness(&self, space: SpaceId) -> oleaph_http::Witness {
