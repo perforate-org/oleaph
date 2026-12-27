@@ -23,7 +23,6 @@ use oleaph_graph::{AnyProperty, EdgeValue};
 use super::columns::{Cell, Columns, Laying};
 use super::fixed::{Fixed, decode_column, encode_column};
 use super::mark::Mark;
-use super::visible::Visible;
 
 /// How many bytes the number of an edge has at most.
 const WIDEST: u8 = 8;
@@ -78,11 +77,11 @@ impl Layout {
         self.0.contains(&(Some(property), fixed))
     }
 
-    /// It, that of `label`, to whoever sees what is `visible`.
-    fn seen(&self, label: EdgeLabel, visible: &Visible) -> Self {
+    /// It, to whoever is shown only what `shows` says of it.
+    fn seen(&self, shows: impl Fn(PropertyId) -> bool) -> Self {
         let columns = self.0.iter().map(|(property, fixed)| {
-            let shown = property.filter(|property| visible.edge_shows(label, *property));
-            (shown, *fixed)
+            let known = property.filter(|property| shows(*property));
+            (known, *fixed)
         });
         Self(columns.collect())
     }
@@ -211,13 +210,19 @@ impl Layouts {
         }
     }
 
-    /// These, as they are to whoever sees what is `visible`. The columns of
-    /// vertices are all there, as which are seen is for the labels of each
-    /// vertex to say.
-    pub(super) fn seen(&self, visible: &Visible) -> Self {
-        let held = self.edges.iter();
-        let held = held.filter(|(label, _)| visible.has_edges(**label));
-        let seen = held.map(|(label, layout)| (*label, layout.seen(*label, visible)));
+    /// These, as they are to whoever sees edges as `has` says, and of these
+    /// what `shows` says. The columns of vertices are all there, as which are
+    /// seen is for the labels of each vertex to say.
+    pub(super) fn seen(
+        &self,
+        has: impl Fn(EdgeLabel) -> bool,
+        shows: impl Fn(EdgeLabel, PropertyId) -> bool,
+    ) -> Self {
+        let held = self.edges.iter().filter(|(label, _)| has(**label));
+        let seen = held.map(|(label, layout)| {
+            let known = layout.seen(|property| shows(*label, property));
+            (*label, known)
+        });
         Self {
             edges: seen.collect(),
             ..self.clone()
@@ -279,6 +284,23 @@ impl Layouts {
             edges,
             columns: Columns::decode(reader)?,
             mark: Mark::NONE,
+        })
+    }
+
+    /// Appends them with the mark of their catalog, for whoever has only them:
+    /// `layouts | mark`.
+    pub(crate) fn encode_marked(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        self.encode(out)?;
+        out.extend_from_slice(&self.mark.encode());
+        Ok(())
+    }
+
+    /// Reads what [`Self::encode_marked`] wrote.
+    pub(crate) fn decode_marked(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let layouts = Self::decode(reader)?;
+        Ok(Self {
+            mark: Mark::read(reader)?,
+            ..layouts
         })
     }
 }

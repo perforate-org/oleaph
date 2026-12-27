@@ -66,7 +66,7 @@ jobs:
         with:
           version: 2.4.0
           cache-c-cpp: true
-          cache-key-prefix: kache-mutants-${{ hashFiles('rust-toolchain.toml') }}
+          cache-key-prefix: kache-mutants-no-lto-${{ hashFiles('rust-toolchain.toml') }}
           save-cache: false
           pr-comment: false
       - uses: taiki-e/install-action@v2

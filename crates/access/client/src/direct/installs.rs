@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{AppName, Command, Debut, Digest, Editions, Install, Outcome};
+use oleaph_storage::{AppName, Command, Debut, Editions, Install, Lacked, Outcome};
 
 use super::{Direct, pauses};
 use crate::remote::{Call, Reply};
@@ -158,17 +158,14 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         shipment: &mut Shipment<'_>,
     ) -> Result<(), Error> {
         let manifest = shipment.manifest().clone();
-        let every: BTreeSet<_> = manifest.parts().iter().copied().collect();
-        let lacked = shipment.lacked(self.shards, shard).await;
-        self.send(shard, shipment, &lacked).await?;
-        let preparation = Install::Preparation(manifest.clone());
-        let mut prepared = self.propose(shard, preparation.clone()).await;
-        let spared: BTreeSet<_> = every.difference(&lacked).copied().collect();
+        let lacked = shipment.lacked(self.shards, shard, app).await;
+        shipment.learn(self.shards, shard, &lacked).await;
+        let mut prepared = self.prepare(shard, shipment, &lacked).await;
         // The member asked may have been behind or lied, or the app that had
         // the part is gone since.
-        if matches!(prepared, Err(Error::Failed(_))) && !spared.is_empty() {
-            self.send(shard, shipment, &spared).await?;
-            prepared = self.propose(shard, preparation).await;
+        let doubted = shipment.doubted(&lacked);
+        if matches!(prepared, Err(Error::Failed(_))) && !doubted.is_empty() {
+            prepared = self.prepare(shard, shipment, &doubted).await;
         }
         prepared?;
         readying::readied(self.shards, shard, manifest.body()).await?;
@@ -184,19 +181,21 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         .await
     }
 
-    /// Sends `shard` the parts of `shipment` that `wanted` names.
-    async fn send(
+    /// Sends `shard` the parts of `shipment` that `wanted` names, and has its
+    /// members make the body ready.
+    async fn prepare(
         &self,
         shard: ShardId,
         shipment: &mut Shipment<'_>,
-        wanted: &BTreeSet<Digest>,
+        wanted: &[Lacked],
     ) -> Result<(), Error> {
         for batch in shipment.batches(wanted) {
             for part in shipment.pack(&batch) {
                 self.propose(shard, Install::Part(part)).await?;
             }
         }
-        Ok(())
+        let preparation = Install::Preparation(shipment.manifest().clone());
+        self.propose(shard, preparation).await
     }
 
     /// Has `shard` apply `step`.

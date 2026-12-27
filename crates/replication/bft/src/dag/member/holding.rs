@@ -10,8 +10,10 @@ use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Chain;
-use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, ShardId};
-use oleaph_storage::{Call, Deadline, Fielded, MessageId, OutcallId, Request, Span};
+use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, ShardId, Split};
+use oleaph_storage::{
+    AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, OutcallId, Packed, Request, Span,
+};
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
 use super::Config;
@@ -283,6 +285,16 @@ impl Holding {
         ledger
             .credence(&Asked::default())
             .vouches(ledger.kv(), call, moment(now))
+    }
+
+    /// As [`Ledger::lacked`], by the state after the last height it applied.
+    pub(super) fn lacked(&self, app: &AppName, parts: &[Digest]) -> Vec<Lacked> {
+        self.ledger().lacked(app, parts)
+    }
+
+    /// As [`Ledger::part`].
+    pub(super) fn part(&self, digest: Digest) -> Option<Packed> {
+        self.ledger().part(digest)
     }
 
     /// Whether a guest that holds the last key of `chain` may read `spans` at
