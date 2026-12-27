@@ -1402,6 +1402,10 @@ impl<H: Host> Replicated for Replica<H> {
         self.inner.lock().member.shard()
     }
 
+    fn moment(&self) -> Deadline {
+        clocked(self.host.now())
+    }
+
     fn route(&self) -> Route {
         Route::Here
     }

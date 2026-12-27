@@ -2,7 +2,6 @@
 
 use std::ops::Bound;
 use std::sync::LazyLock;
-use std::time::SystemTime;
 
 use oleaph_consensus::{Accepted, Replicated};
 use oleaph_graph::GraphRead;
@@ -66,12 +65,8 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         // Nor routes: the node beside it does, as it reads its apps.
         Call::Route(_) => Reply::Routed(Routed::Abstained),
         Call::Procedures => Reply::Procedures(Vec::new()),
-        Call::Query(asked) => {
-            Box::pin(asked.answer(replica, searched, Deadline::of(SystemTime::now()))).await
-        }
-        Call::Rehearse(asked) => {
-            Box::pin(asked.answer(replica, Deadline::of(SystemTime::now()))).await
-        }
+        Call::Query(asked) => Box::pin(asked.answer(replica, searched, replica.moment())).await,
+        Call::Rehearse(asked) => Box::pin(asked.answer(replica, replica.moment())).await,
         Call::Face(app) => query::face(replica, &app).await,
         // Nor runs queries: the node beside it does, as a client.
         Call::Run(_) => Reply::Failed("no queries run here".to_owned()),
@@ -203,7 +198,7 @@ async fn propose(replica: &impl Replicated, command: Command) -> Reply {
 /// fresh. A script that watches keys, or meets a transaction prepared
 /// here, goes through the log as before: the log decides those.
 async fn scripted(replica: &impl Replicated, script: Script) -> Reply {
-    let moment = Deadline::of(SystemTime::now());
+    let moment = replica.moment();
     let read = replica
         .read(|state| {
             // One of keys the shard does not hold is misrouted by the log.
@@ -261,7 +256,7 @@ async fn called(replica: &impl Replicated, index: Searched, call: oleaph_storage
     if call.cause().is_some() || !WRITERS.tries(&call) {
         return propose(replica, Command::Call(call)).await;
     }
-    let moment = Deadline::of(SystemTime::now());
+    let moment = replica.moment();
     let read = replica
         .read_apart(move |state| {
             let held = state.shard().keys();
@@ -365,7 +360,7 @@ async fn latest(replica: &impl Replicated, keys: &[Vec<u8>]) -> Reply {
             let kv = state.kv();
             // The leader's clock: nothing applied since the newest
             // version, so the read may judge deadlines by it.
-            let latest = kv.latest_by(Deadline::of(SystemTime::now()));
+            let latest = kv.latest_by(replica.moment());
             let values = keys
                 .iter()
                 .map(|key| Ok(latest.get(key)?.as_deref().map(<[u8]>::to_vec)))
@@ -390,7 +385,7 @@ async fn latest_range(replica: &impl Replicated, window: &Window) -> Reply {
         |state| {
             let kv = state.kv();
             // The leader's clock, as for `Call::Latest`.
-            let latest = kv.latest_by(Deadline::of(SystemTime::now()));
+            let latest = kv.latest_by(replica.moment());
             let entries = latest
                 .window(window)
                 .map(|entry| entry.map(|(key, value)| (key.to_vec(), value.to_vec())))
@@ -414,7 +409,7 @@ async fn latest_ranking(replica: &impl Replicated, ranking: &Ranking) -> Reply {
         |state| {
             let kv = state.kv();
             // The leader's clock, as for `Call::Latest`.
-            let latest = kv.latest_by(Deadline::of(SystemTime::now()));
+            let latest = kv.latest_by(replica.moment());
             Ok(Ok::<_, Unreadable>(ranking.read(&latest)?))
         },
     )
@@ -434,7 +429,7 @@ async fn latest_indexing(replica: &impl Replicated, indexing: &Indexing) -> Repl
         |state| {
             let kv = state.kv();
             // The leader's clock, as for `Call::Latest`.
-            let latest = kv.latest_by(Deadline::of(SystemTime::now()));
+            let latest = kv.latest_by(replica.moment());
             Ok(Ok::<_, Unreadable>(indexing.read(&latest)?))
         },
     )

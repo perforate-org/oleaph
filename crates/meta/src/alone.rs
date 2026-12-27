@@ -87,6 +87,10 @@ impl Replicated for Alone {
         Shard::first()
     }
 
+    fn moment(&self) -> Deadline {
+        Deadline::ZERO
+    }
+
     const READS: Reads = Reads::Linearizable;
 
     fn route(&self) -> Route {
