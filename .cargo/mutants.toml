@@ -3,7 +3,7 @@ exclude_re = [
     # A slot of a sharing map is never packed, so none is unpacked, and an
     # empty one is the default.
     "replace <impl Pack for Slot<V>>::unpack -> Self with Default::default\\(\\)",
-    # A client that does not say how a namespace is searchable is asked
+    # A client that does not say how a space is searchable is asked
     # only whether it is declared judged: not knowing and knowing it is
     # not searchable both mean a search not judged.
     "replace Shards::searchable -> Option<Searchable> with Some\\(Default::default\\(\\)\\)",
@@ -26,7 +26,7 @@ exclude_re = [
     # ask of a cluster: npm test in crates/access/napi, and pytest in
     # crates/access/python, run these against a node.
     "access/(napi|python)/src/",
-    "access/driver/src/(cluster|link|namespace).rs",
+    "access/driver/src/(cluster|link|space).rs",
     # Built for Windows alone, where packages.yml runs the crate's tests, and
     # what a daemon is refused by there.
     "disk/wal/src/at/windows.rs",
@@ -195,7 +195,7 @@ exclude_re = [
     # free what it staged before its deadline drops it; no test stages
     # near the bound, nor splits the shard while the import is open.
     "replace (Importer<.*>::)?abandon with \\(\\)",
-    # A BFT namespace in the simulation is one committee's one shard, which
+    # A BFT space in the simulation is one committee's one shard, which
     # does not split, so no carriage there lands in two shards and has a
     # part to settle besides the primary's. specs/move/move.qnt checks that
     # every part follows the primary's decision.
@@ -237,7 +237,7 @@ exclude_re = [
     # then retry until they run out the clock, a timeout, not a failure.
     "replace <impl oleaph_storage::Modules for FromMeta>::fetch -> Option<Arc<\\[u8\\]>> with ",
     "cft/store.rs:.*replace Store<C, T>::plant -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
-    # A catalog's store reads a namespace's keys a page at a time, and a
+    # A catalog's store reads a space's keys a page at a time, and a
     # shard's page always ends past where it began: reading on past `most`
     # keys or past `end`, or a cursor that did not move, would take only
     # what the scan already filters out, and only a faulty shard stalls.

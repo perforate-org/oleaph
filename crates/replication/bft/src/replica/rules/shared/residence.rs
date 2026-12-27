@@ -1,12 +1,12 @@
-//! Where a namespace is, as a shard's record of it says: on the shard, given
+//! Where a space is, as a shard's record of it says: on the shard, given
 //! to another, or on its way from one.
 //!
-//! The directory moves a namespace by an errand to each of the two shards,
+//! The directory moves a space by an errand to each of the two shards,
 //! which know the move by its number. The giver takes no write to it from
 //! then on, so that what it holds of it stays as it is until it erases it.
 //! Anyone brings that to the taker, a [chunk](Awaited::chunk) at a time, in
 //! the order of the keys, each with a proof that the giver held it. The
-//! taker keeps how far it came. It holds the namespace once the giver's fence
+//! taker keeps how far it came. It holds the space once the giver's fence
 //! came, which is the last of its keys, and lets no one write to it before.
 
 use std::collections::BTreeSet;
@@ -25,12 +25,12 @@ const HERE: u8 = 1;
 const GIVEN: u8 = 2;
 const AWAITED: u8 = 3;
 
-/// The most keys of a namespace on its way that one command brings, and how
+/// The most keys of a space on its way that one command brings, and how
 /// many bytes of them are enough: more would keep the shard from the writes
-/// of its other namespaces for too long, or not fit in a command.
+/// of its other spaces for too long, or not fit in a command.
 const CHUNK: Limit = Limit::entries(1024).within(1 << 20);
 
-/// A move of a namespace, as one of its two shards knows it.
+/// A move of a space, as one of its two shards knows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Move {
     number: u64,
@@ -80,11 +80,11 @@ impl Move {
     }
 }
 
-/// How far a namespace on its way came.
+/// How far a space on its way came.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Came {
     /// The giver's version the first of it was read at: it gave the
-    /// namespace away by then.
+    /// space away by then.
     since: Version,
     /// The last key that came.
     last: Vec<u8>,
@@ -92,7 +92,7 @@ struct Came {
     tenancy: Tenancy,
 }
 
-/// A namespace on its way to a shard.
+/// A space on its way to a shard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Awaited {
     by: Move,
@@ -124,7 +124,7 @@ impl Awaited {
         ))
     }
 
-    /// The namespaces on their way to the shard whose state is `kv`, by their
+    /// The spaces on their way to the shard whose state is `kv`, by their
     /// numbers.
     ///
     /// # Errors
@@ -149,7 +149,7 @@ pub(super) fn expect(
     awaited.put(tenant, Roll::AWAITED.with(kv, tenant, WriteBatch::new())?)
 }
 
-/// What a shard's record of a namespace says.
+/// What a shard's record of a space says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Residence {
@@ -212,7 +212,7 @@ impl Residence {
         })
     }
 
-    /// What a shard kept of a namespace, if `record`, its record of that,
+    /// What a shard kept of a space, if `record`, its record of that,
     /// says that it gave it away by `to`.
     fn kept(record: &[u8], to: Move) -> Option<Tenancy> {
         match Self::from_bytes(record).ok()? {
@@ -259,7 +259,7 @@ impl Residence {
         )
     }
 
-    /// What a namespace holds on a shard, if `record`, the shard's record of
+    /// What a space holds on a shard, if `record`, the shard's record of
     /// it, says that it is there.
     #[must_use]
     pub fn holding(record: &[u8]) -> Option<Stored> {
@@ -275,7 +275,7 @@ impl Residence {
         Self::holding(&proofs.value(shard, &tenant.record())?)
     }
 
-    /// The same, once the namespace used `usage`, and was billed as `billed`
+    /// The same, once the space used `usage`, and was billed as `billed`
     /// is: of one on its way, nothing.
     pub(super) fn having_used(self, usage: Usage, billed: Account) -> Self {
         match self {

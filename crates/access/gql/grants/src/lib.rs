@@ -1,5 +1,5 @@
-//! Who sees what of a namespace's graph: the permits that `GRANT` gives and
-//! `REVOKE` takes back, and how they lie in the namespace.
+//! Who sees what of a space's graph: the permits that `GRANT` gives and
+//! `REVOKE` takes back, and how they lie in the space.
 //!
 //! A query is answered by them wherever it runs: beside a client, or in the
 //! call of an app.
@@ -23,10 +23,10 @@ pub enum Mistaken {
     Unheld,
 }
 
-/// Who sees what of the graph of a namespace.
+/// Who sees what of the graph of a space.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grants(
-    /// `None` when nobody ever said: whoever may read the namespace sees all
+    /// `None` when nobody ever said: whoever may read the space sees all
     /// of it.
     Option<Said>,
 );
@@ -42,7 +42,7 @@ struct Said {
 }
 
 impl Grants {
-    /// Those that a namespace keeps as `held`.
+    /// Those that a space keeps as `held`.
     ///
     /// # Errors
     ///

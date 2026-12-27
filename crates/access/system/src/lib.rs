@@ -4,7 +4,7 @@
 //! `information_schema`. Tools and drivers read those to learn what tables
 //! there are and what columns they have. Nothing keeps them here: [`Told`]
 //! makes the rows that a query reads of the [`Catalog`](oleaph_gql::Catalog)
-//! of a namespace, so they never say anything else than that does.
+//! of a space, so they never say anything else than that does.
 //!
 //! 1. `scalar`, `kind`, `object`: the types and the numbers that
 //!    `PostgreSQL` has for what a catalog has;

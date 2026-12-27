@@ -12,7 +12,7 @@ categories.workspace = true
 
 [features]
 # Ingress its client signs, for Byzantine fault tolerant shards, and
-# namespaces found in the global meta shard. Off by default: a Raft-only
+# spaces found in the global meta shard. Off by default: a Raft-only
 # build does not depend on the BFT crate.
 bft = [
     "dep:oleaph-bft",

@@ -1,7 +1,7 @@
 //! What one shard starts from when it goes on from the shards of a
-//! namespace, each as it was at one moment.
+//! space, each as it was at one moment.
 //!
-//! Splits and handovers put the namespace's keys in several shards, each
+//! Splits and handovers put the space's keys in several shards, each
 //! with a committee that certified its part alone. The shard that goes on
 //! from them holds every key: it splits again when it has to, as any does.
 //! Whoever makes it of the same ledgers makes the same.
@@ -22,7 +22,7 @@ use crate::rejection::Fault;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unwhole {
-    /// None of them holds some keys of the namespace.
+    /// None of them holds some keys of the space.
     #[error("no shard holds the keys {0}")]
     Missing(Spans),
     /// A shard was at work before the one its keys come from gave them
@@ -44,7 +44,7 @@ impl From<Unwhole> for io::Error {
 }
 
 /// What another shard starts from when it goes on from `ledgers`, the shards of
-/// one namespace as of one moment, on terms of its own.
+/// one space as of one moment, on terms of its own.
 ///
 /// A shard of no height yet whose keys another still holds is left out: the
 /// split that makes it came after.
@@ -55,7 +55,7 @@ impl From<Unwhole> for io::Error {
 ///
 /// # Errors
 ///
-/// When they do not hold every key of the namespace, or one cannot be read or
+/// When they do not hold every key of the space, or one cannot be read or
 /// kept.
 pub fn reunite(ledgers: impl IntoIterator<Item = Ledger>) -> Result<Parted, Unwhole> {
     let mut parts: Vec<_> = ledgers.into_iter().map(Ledger::into_part).collect();
@@ -127,8 +127,8 @@ impl Reunion {
 mod tests {
     use oleaph_shard::{Shard, ShardId, ShardState, Split};
     use oleaph_storage::{
-        Command, Deadline, Decide, Decision, Draft, End, KvState, Memory, NamespaceId, Prepare,
-        Primary, Span, Spans, Sure as _, TxnId, Version, WriteBatch,
+        Command, Deadline, Decide, Decision, Draft, End, KvState, Memory, Prepare, Primary,
+        SpaceId, Span, Spans, Sure as _, TxnId, Version, WriteBatch,
     };
 
     use super::{Parted, Unwhole, reunite};
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn a_shard_goes_on_from_those_that_held_its_keys() {
         let mut low = ShardState::new(
-            Shard::whole(NamespaceId::DEFAULT, ShardId::new(40)),
+            Shard::whole(SpaceId::DEFAULT, ShardId::new(40)),
             KvState::default(),
         );
         put(&mut low, "a", "1");
@@ -183,8 +183,8 @@ mod tests {
         let prepare = |state: &mut ShardState, id, key: &str| {
             let mut draft = Draft::new(state.kv().version());
             draft.put(key, "both");
-            let primary = Primary::new(NamespaceId::DEFAULT, "a");
-            let part = draft.into_part(NamespaceId::DEFAULT);
+            let primary = Primary::new(SpaceId::DEFAULT, "a");
+            let part = draft.into_part(SpaceId::DEFAULT);
             let prepare = Prepare::alone(TxnId::new(id), primary, Deadline::ZERO, part);
             apply(state, Command::Prepare(prepare.unwrap()));
         };
@@ -192,13 +192,13 @@ mod tests {
             prepare(&mut low, id, &format!("c{id}"));
             prepare(&mut high, id, &format!("x{id}"));
         }
-        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let primary = Primary::new(SpaceId::DEFAULT, "a");
         let commit = Decision::Commit(Deadline::ZERO);
         let decide = Decide::new(TxnId::new(1), primary, Deadline::ZERO, commit);
         apply(&mut low, Command::Decide(decide));
         let ledgers = || [high.clone(), low.clone()].map(at_work);
         let parted = reunite(ledgers()).unwrap();
-        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::new(50));
+        let whole = Shard::whole(SpaceId::DEFAULT, ShardId::new(50));
         assert!(parted.clone().renamed(whole, proving()).is_some());
         for (key, wanted) in [
             ("a", Some("1")),
@@ -243,21 +243,21 @@ mod tests {
         draft.put("z", "undecided");
         let prepare = Prepare::alone(
             TxnId::new(1),
-            Primary::new(NamespaceId::DEFAULT, "z"),
+            Primary::new(SpaceId::DEFAULT, "z"),
             Deadline::ZERO,
-            draft.into_part(NamespaceId::DEFAULT),
+            draft.into_part(SpaceId::DEFAULT),
         );
         let _held = kv
             .apply(Version::new(2), Command::Prepare(prepare.unwrap()))
             .sure();
-        let before = Shard::whole(NamespaceId::DEFAULT, ShardId::new(7));
+        let before = Shard::whole(SpaceId::DEFAULT, ShardId::new(7));
         let ledger = Ledger::new(ShardState::new(before.clone(), kv.clone())).on(proving());
 
         let parted = reunite([ledger.clone()]).unwrap();
         let mut bytes = Vec::new();
         parted.encode(&mut bytes).unwrap();
         assert_eq!(Parted::decode(&bytes).as_ref(), Ok(&parted), "reads back");
-        let after = Shard::whole(NamespaceId::new(3), ShardId::new(8));
+        let after = Shard::whole(SpaceId::new(3), ShardId::new(8));
         let proving = proving();
         let renamed = parted.renamed(after.clone(), proving.clone()).unwrap();
         assert_eq!(renamed.shard(), ShardId::new(8));

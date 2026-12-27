@@ -12,7 +12,7 @@ use oleaph_storage::Deadline;
 /// Who reads.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Reader<'r> {
-    /// One whom the namespace is open to: all of it.
+    /// One whom the space is open to: all of it.
     Trusted,
     /// One who sees what they were granted: who they are, if they signed.
     Caller(Option<&'r Principal>),

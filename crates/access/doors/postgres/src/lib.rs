@@ -1,6 +1,6 @@
 //! Oleaph DB's PostgreSQL-compatible entry point.
 //!
-//! `psql` and the drivers of `PostgreSQL` reach a namespace through it, as
+//! `psql` and the drivers of `PostgreSQL` reach a space through it, as
 //! a database, over version 3 of the protocol, and ask it SQL: a table is
 //! a label of the graph, or one that is declared, as `oleaph-query` has it.
 //!

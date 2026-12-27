@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use hyper::Method;
 use hyper::header::{AUTHORIZATION, HOST, HeaderMap, HeaderName, HeaderValue};
 use oleaph_client::Error;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::Call;
 use oleaph_web::Unasked;
 
@@ -71,7 +71,7 @@ impl Hasher for Naming {
 /// The address of a page: all that the request it is drawn from says.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Address {
-    namespace: NamespaceId,
+    space: SpaceId,
     visit: Visit,
     /// The host, and the scheme, as the request named them.
     origin: Vec<(HeaderName, HeaderValue)>,
@@ -79,11 +79,11 @@ pub(crate) struct Address {
 
 impl Address {
     /// The address a request of `method` with `headers`, which is `visit`
-    /// on `namespace`, asks for the page at. `None` when its answer is not
+    /// on `space`, asks for the page at. `None` when its answer is not
     /// to be kept, nor any kept to answer it: it is no `GET`, or it says who
     /// asks.
     pub(crate) fn of(
-        (namespace, visit): (NamespaceId, &Visit),
+        (space, visit): (SpaceId, &Visit),
         method: &Method,
         headers: &HeaderMap,
     ) -> Option<Self> {
@@ -97,7 +97,7 @@ impl Address {
             .filter_map(|(name, value)| Some((name, value?.clone())))
             .collect();
         Some(Self {
-            namespace,
+            space,
             visit: visit.clone(),
             origin,
         })
@@ -115,21 +115,21 @@ impl Address {
     pub(super) fn name(&self) -> Name {
         Name {
             app: Naming::of(|naming| {
-                self.namespace.hash(naming);
+                self.space.hash(naming);
                 self.visit.hash_app(naming);
             }),
             page: Naming::of(|naming| self.hash(naming)),
         }
     }
 
-    /// What kind of page it is, and of which namespace.
-    pub(super) fn kind(&self) -> (NamespaceId, Kind<'_>) {
-        (self.namespace, self.visit.kind())
+    /// What kind of page it is, and of which space.
+    pub(super) fn kind(&self) -> (SpaceId, Kind<'_>) {
+        (self.space, self.visit.kind())
     }
 
-    /// The namespace the page's app is on.
-    pub(super) const fn namespace(&self) -> NamespaceId {
-        self.namespace
+    /// The space the page's app is on.
+    pub(super) const fn space(&self) -> SpaceId {
+        self.space
     }
 
     /// What stands of the app that draws the page, as [`Visit::standing`].
@@ -142,7 +142,7 @@ impl Address {
         apps: &impl Apps,
         keys: impl Iterator<Item = &[u8]> + Send,
     ) -> Result<Standing, Error> {
-        self.visit.standing(apps, self.namespace, keys).await
+        self.visit.standing(apps, self.space, keys).await
     }
 
     /// The call that draws the page.

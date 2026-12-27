@@ -34,7 +34,7 @@ if runs mutants; then
   step "scenarios of one"
   quint test "${backend[@]}" --main one "$spec"
 
-  # A BFT shard whose namespace is let mix with a CFT one takes the
+  # A BFT shard whose space is let mix with a CFT one takes the
   # coordinator's word for a transaction whose primary is there.
   step "scenarios of mixed"
   quint test "${backend[@]}" --main mixed "$spec"

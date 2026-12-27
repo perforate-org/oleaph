@@ -666,7 +666,7 @@ mod tests {
     use crate::draft::Draft;
     use crate::lifetime::{Lifetime, Parcel, Stored};
     use crate::outcome::Interpreted;
-    use crate::span::{End, NamespaceId, Span, Spans};
+    use crate::span::{End, SpaceId, Span, Spans};
     use crate::state::{KvState, Locks, Sure as _};
     use crate::version::Version;
 
@@ -690,7 +690,7 @@ mod tests {
     fn a_split_shares_out_what_is_to_be_swept() {
         let passage = Passage::new(
             TxnId::new(1),
-            Primary::new(NamespaceId::DEFAULT, "z"),
+            Primary::new(SpaceId::DEFAULT, "z"),
             Deadline::from_millis(9),
             span("m", "p"),
         );
@@ -717,7 +717,7 @@ mod tests {
     #[test]
     fn a_span_given_is_litter_and_one_taken_is_here() {
         let id = TxnId::new(1);
-        let primary = Primary::new(NamespaceId::DEFAULT, "n");
+        let primary = Primary::new(SpaceId::DEFAULT, "n");
         let mut decisions = Decisions::none();
         let record = Record::new(
             primary.clone(),
@@ -757,7 +757,7 @@ mod tests {
     fn a_span_is_expected_once_it_is_opened_and_no_other_beside_it() {
         let state = state(&[]);
         let passage = |id| {
-            let primary = Primary::new(NamespaceId::DEFAULT, "z");
+            let primary = Primary::new(SpaceId::DEFAULT, "z");
             Passage::new(
                 TxnId::new(id),
                 primary,
@@ -876,11 +876,11 @@ mod tests {
         );
         assert_eq!(took, Ok(Vec::new()));
         let gives_at = |given: Span, now: u64| {
-            let nothing = Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT);
+            let nothing = Draft::new(Version::ZERO).into_part(SpaceId::DEFAULT);
             let handing = Handing::new(Way::Give, given, Contents::new([0; 32]));
             let prepare = Prepare::alone(
                 TxnId::new(1),
-                Primary::new(NamespaceId::DEFAULT, "z"),
+                Primary::new(SpaceId::DEFAULT, "z"),
                 Deadline::from_millis(9),
                 nothing.handing(handing),
             );

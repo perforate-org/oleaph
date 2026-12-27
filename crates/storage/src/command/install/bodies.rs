@@ -30,7 +30,7 @@ pub struct Bodies {
 pub struct BadBodies;
 
 impl Bodies {
-    /// A namespace's until it says others: 2 MiB of request and 4 MiB of
+    /// A space's until it says others: 2 MiB of request and 4 MiB of
     /// response. An app in JavaScript burned 680 million of the billion
     /// that [`Fuel::DEFAULT`](super::Fuel::DEFAULT) lets it to read 2 MiB
     /// of JSON, and could not read 4.
@@ -39,7 +39,7 @@ impl Bodies {
         response: 4,
     };
 
-    /// The most a namespace may say, 32 MiB of each: half of what one
+    /// The most a space may say, 32 MiB of each: half of what one
     /// command of the log holds.
     pub const MOST: Self = Self {
         request: 32,

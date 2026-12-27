@@ -1,4 +1,4 @@
-//! What a namespace lets an app spend: the bytes its space may store, and
+//! What a space lets an app spend: the bytes its space may store, and
 //! the fuel its calls may burn in a day.
 
 use std::fmt;
@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader};
 
 use super::Curb;
 
-/// What a namespace lets an app spend, on all its shards together: the
+/// What a space lets an app spend, on all its shards together: the
 /// bytes its space may store, and the fuel its calls may burn in a day,
 /// each unlimited unless set.
 ///

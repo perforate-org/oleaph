@@ -38,7 +38,7 @@ def _key(*args: str) -> str:
 class Node:
     """A cluster of one node.
 
-    Its namespace ``ledger`` is Byzantine fault tolerant.
+    Its space ``ledger`` is Byzantine fault tolerant.
     """
 
     def __init__(self) -> None:
@@ -51,7 +51,7 @@ class Node:
         self.peer = f"1={listen},{transport}"
         vote = _key(str(home), "--vote", "40")
         member = f"member 1 {listen} {transport} {vote} alice"
-        self.charter.write_text(f"shard 40\nnamespace 7 ledger\n{member}\n", "utf-8")
+        self.charter.write_text(f"shard 40\nspace 7 ledger\n{member}\n", "utf-8")
         args = ["--id", "1", "--dir", str(home), "--listen", listen]
         args += ["--client", oleaph.client_key(self.client)]
         args += ["--bft", str(self.charter), "--found"]
@@ -92,10 +92,10 @@ class Node:
 
 
 @asynccontextmanager
-async def opened(node: Node, name: str = "default") -> AsyncGenerator[oleaph.Namespace]:
-    """The namespace ``name`` of ``node``, to a client of its own."""
+async def opened(node: Node, name: str = "default") -> AsyncGenerator[oleaph.Space]:
+    """The space ``name`` of ``node``, to a client of its own."""
     async with node.connect() as cluster:
-        yield await cluster.namespace(name)
+        yield await cluster.space(name)
 
 
 async def until(holds: Callable[[], Awaitable[bool]]) -> None:

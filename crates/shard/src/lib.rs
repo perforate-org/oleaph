@@ -1,12 +1,12 @@
 //! Shards for Oleaph DB: the keys split into spans, each held by its own
 //! Raft group, in the manner of `TiKV`'s regions.
 //!
-//! A [`Shard`] is the [`NamespaceId`] of the key space it belongs to, an
+//! A [`Shard`] is the [`SpaceId`] of the key space it belongs to, an
 //! id, a [`Span`](oleaph_storage::Span) of keys `[start, end)` of that
-//! namespace, and an [`Epoch`] that counts how often the span changed.
-//! Each namespace is a key space of its own: the same key in two
-//! namespaces is two keys, and a shard and both halves of its splits stay
-//! in its namespace. A [`ShardMap`] tiles every key of one namespace with
+//! space, and an [`Epoch`] that counts how often the span changed.
+//! Each space is a key space of its own: the same key in two
+//! spaces is two keys, and a shard and both halves of its splits stay
+//! in its space. A [`ShardMap`] tiles every key of one space with
 //! shards, so a client finds the shard of any key. A [`ShardState`] is what one shard's replicas
 //! hold: the shard and the [`KvState`](oleaph_storage::KvState) of its
 //! keys.
@@ -50,7 +50,7 @@ mod weight;
 
 pub use ceiling::{BadCeiling, Ceiling};
 
-pub use id::{Epoch, NamespaceId, ShardId};
+pub use id::{Epoch, ShardId, SpaceId};
 pub use joined::{Unjoined, settle};
 pub use manifest::{Cutting, Manifest, Missing};
 pub use map::{ShardMap, Stale};

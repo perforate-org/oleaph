@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_net::{BftReplica, Replica, Store};
 use oleaph_raft::{Archive, Audit, Broken, Checkup, Deadline, Sent, Trim};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::Command;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 
@@ -104,7 +104,7 @@ struct Trims {
     going: Option<JoinHandle<Result<(), Broken>>>,
 }
 
-/// What a node trims, by the namespaces whose bodies it sees to: the node
+/// What a node trims, by the spaces whose bodies it sees to: the node
 /// that leads the meta shard trims what the other shards sent too. The
 /// record of a BFT shard, whoever keeps it trims ([`Lines`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,14 +214,10 @@ impl Archiving {
         let committees = committees.clone();
         let going = tokio::spawn(async move {
             let _ticked = tokio::join!(ticked(idle), lines::ticked(resting));
-            let namespaces = replicas.iter().map(|replica| replica.shard().namespace());
-            let namespaces = namespaces.chain(of_all(&committees)).collect();
+            let spaces = replicas.iter().map(|replica| replica.shard().space());
+            let spaces = spaces.chain(of_all(&committees)).collect();
             let bodies = match bodies {
-                Some(bodies) => {
-                    bodies
-                        .send(archive.clone(), (node, namespaces), reach)
-                        .await
-                }
+                Some(bodies) => bodies.send(archive.clone(), (node, spaces), reach).await,
                 None => Ok(()),
             };
             // What the shards applied goes whether the bodies did or not.
@@ -453,9 +449,9 @@ fn unsent(replicas: &[Arc<Replica>], committees: &Committees) -> u64 {
     applied.chain(decided).max().unwrap_or_default()
 }
 
-/// The namespaces of the shards of `committees`.
-fn of_all(committees: &Committees) -> BTreeSet<NamespaceId> {
-    let of = |replica: &Arc<BftReplica>| replica.shard().namespace();
+/// The spaces of the shards of `committees`.
+fn of_all(committees: &Committees) -> BTreeSet<SpaceId> {
+    let of = |replica: &Arc<BftReplica>| replica.shard().space();
     committees.values().map(of).collect()
 }
 
@@ -476,9 +472,9 @@ async fn recorded(
 }
 
 impl Trimming {
-    /// What a node that leads `led`, and holds BFT shards of the namespaces
+    /// What a node that leads `led`, and holds BFT shards of the spaces
     /// `ours`, trims, if anything.
-    fn of(led: &BTreeSet<ShardId>, ours: &BTreeSet<NamespaceId>) -> Option<Self> {
+    fn of(led: &BTreeSet<ShardId>, ours: &BTreeSet<SpaceId>) -> Option<Self> {
         if led.contains(&ShardId::META) {
             Some(Self(Those::Every(ours.clone())))
         } else if ours.is_empty() {
@@ -543,7 +539,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use oleaph_raft::{Archive, Broken, Check, Checkup, Deadline, Sent, Verdict};
-    use oleaph_shard::{NamespaceId, ShardId};
+    use oleaph_shard::{ShardId, SpaceId};
 
     use super::{
         Archiving, Checks, Duty, Health, KEPT, Lines, MUCH, Pace, Reach, Round, TRIMMED, Tally,
@@ -726,7 +722,7 @@ mod tests {
     #[test]
     fn a_node_trims_the_archive_or_its_committees_bodies() {
         let (meta, first) = ([ShardId::META].into(), [ShardId::FIRST].into());
-        let (none, ours) = (BTreeSet::new(), BTreeSet::from([NamespaceId::new(7)]));
+        let (none, ours) = (BTreeSet::new(), BTreeSet::from([SpaceId::new(7)]));
         let every = |own: &BTreeSet<_>| Some(Trimming(Those::Every(own.clone())));
         assert_eq!(Trimming::of(&meta, &none), every(&none));
         assert_eq!(Trimming::of(&meta, &ours), every(&ours));

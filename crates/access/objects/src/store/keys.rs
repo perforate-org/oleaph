@@ -1,16 +1,16 @@
-//! A namespace's keys, reached through a client, as a catalog's store.
+//! A space's keys, reached through a client, as a catalog's store.
 
 use oleaph_client::{Chunk, ChunkName, Direct, Error, Shards, Snapshot};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, End, Failure, Op, Script, Span, When as Writing};
 
 use crate::store::{Failed, Found, Put, Store, When};
 
-/// The keys of one namespace that a client reaches.
+/// The keys of one space that a client reaches.
 #[derive(Debug)]
 pub struct Keys<'shards, S> {
     shards: &'shards S,
-    namespace: NamespaceId,
+    space: SpaceId,
     scans: Scans,
 }
 
@@ -26,12 +26,12 @@ enum Scans {
 }
 
 impl<'shards, S: Shards> Keys<'shards, S> {
-    /// The keys of `namespace` that `shards` reaches.
+    /// The keys of `space` that `shards` reaches.
     #[must_use]
-    pub const fn of(shards: &'shards S, namespace: NamespaceId) -> Self {
+    pub const fn of(shards: &'shards S, space: SpaceId) -> Self {
         Self {
             shards,
-            namespace,
+            space,
             scans: Scans::Newest,
         }
     }
@@ -40,10 +40,10 @@ impl<'shards, S: Shards> Keys<'shards, S> {
     /// that was there when it began. An idle Byzantine fault tolerant shard
     /// makes a height for it.
     #[must_use]
-    pub const fn current(shards: &'shards S, namespace: NamespaceId) -> Self {
+    pub const fn current(shards: &'shards S, space: SpaceId) -> Self {
         Self {
             shards,
-            namespace,
+            space,
             scans: Scans::Current,
         }
     }
@@ -56,7 +56,7 @@ impl<'shards, S: Shards> Keys<'shards, S> {
 impl<S: Shards + Sync> Store for Keys<'_, S> {
     async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
         self.direct()
-            .get(self.namespace, key)
+            .get(self.space, key)
             .await
             .map_err(|error| failed(&error))
     }
@@ -67,14 +67,14 @@ impl<S: Shards + Sync> Store for Keys<'_, S> {
             let Some(span) = Span::new(start, End::Before(end.to_vec())) else {
                 return Ok(Found::new());
             };
-            let now = Snapshot::now(self.shards, self.namespace);
+            let now = Snapshot::now(self.shards, self.space);
             let found = now.entries(span, most).await;
             return found.map_err(|error| failed(&error));
         }
         let mut found = Found::new();
         let mut from = start.to_vec();
         while found.len() < most && from.as_slice() < end {
-            let page = self.direct().page(self.namespace, &from).await;
+            let page = self.direct().page(self.space, &from).await;
             let (entries, next) = page.map_err(|error| failed(&error))?.into_parts();
             let room = most.saturating_sub(found.len());
             found.extend(
@@ -97,7 +97,7 @@ impl<S: Shards + Sync> Store for Keys<'_, S> {
             When::Absent => Script::default().then(Op::Refuse { key: key.clone() }),
         };
         let script = script.put(key, value, Writing::Always);
-        match self.direct().run(self.namespace, script).await {
+        match self.direct().run(self.space, script).await {
             Ok(_answers) => Ok(Put::Stored),
             Err(Error::Refused(Abort::Failed(Failure::Taken(_)))) => Ok(Put::Present),
             Err(error) => Err(failed(&error)),
@@ -107,7 +107,7 @@ impl<S: Shards + Sync> Store for Keys<'_, S> {
     async fn hold(&self, key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
         let _name = self
             .direct()
-            .hold(self.namespace, key, chunk)
+            .hold(self.space, key, chunk)
             .await
             .map_err(|error| failed(&error))?;
         Ok(())
@@ -115,7 +115,7 @@ impl<S: Shards + Sync> Store for Keys<'_, S> {
 
     async fn chunk(&self, key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
         self.direct()
-            .chunk(self.namespace, Some(key), name)
+            .chunk(self.space, Some(key), name)
             .await
             .map_err(|error| failed(&error))
     }
@@ -124,7 +124,7 @@ impl<S: Shards + Sync> Store for Keys<'_, S> {
         let script = Script::default().take(key);
         let _answers = self
             .direct()
-            .run(self.namespace, script)
+            .run(self.space, script)
             .await
             .map_err(|error| failed(&error))?;
         Ok(())

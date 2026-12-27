@@ -13,7 +13,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{AppName, Spent};
 
 use super::{limits_key, named_key, spelled};
@@ -69,18 +69,18 @@ impl Day {
 /// day: see [`Spent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spending {
-    namespace: NamespaceId,
+    space: SpaceId,
     shard: ShardId,
     day: Day,
     apps: Vec<(AppName, Spent)>,
 }
 
 impl Spending {
-    /// What `apps` spent on `shard` of `namespace`, each named once, as
+    /// What `apps` spent on `shard` of `space`, each named once, as
     /// reported on `day`.
     #[must_use]
     pub fn new(
-        (namespace, shard): (NamespaceId, ShardId),
+        (space, shard): (SpaceId, ShardId),
         day: Day,
         apps: impl IntoIterator<Item = (AppName, Spent)>,
     ) -> Self {
@@ -88,7 +88,7 @@ impl Spending {
         apps.sort_by(|(one, _), (other, _)| one.cmp(other));
         apps.dedup_by(|(one, _), (other, _)| one == other);
         Self {
-            namespace,
+            space,
             shard,
             day,
             apps,
@@ -101,10 +101,10 @@ impl Spending {
         self.day
     }
 
-    /// The namespace of the shard.
+    /// The space of the shard.
     #[must_use]
-    pub const fn namespace(&self) -> NamespaceId {
-        self.namespace
+    pub const fn space(&self) -> SpaceId {
+        self.space
     }
 
     /// The shard.
@@ -118,14 +118,14 @@ impl Spending {
         self.apps.iter().map(|(app, spent)| (app, *spent))
     }
 
-    /// Writes `namespace u32 | shard u64 | day u64 | count u32 | (name |
+    /// Writes `space u32 | shard u64 | day u64 | count u32 | (name |
     /// fuel u64 | stored u64)*`, the names in order.
     ///
     /// # Errors
     ///
     /// When a name or the count is too long for its prefix.
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        out.extend_from_slice(&self.namespace.get().to_le_bytes());
+        out.extend_from_slice(&self.space.get().to_le_bytes());
         out.extend_from_slice(&self.shard.get().to_le_bytes());
         out.extend_from_slice(&self.day.get().to_le_bytes());
         let count = u32::try_from(self.apps.len()).map_err(io::Error::other)?;
@@ -145,7 +145,7 @@ impl Spending {
     /// When it is cut short, a name is no app's, or the names are out
     /// of order.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let namespace = NamespaceId::new(reader.read()?);
+        let space = SpaceId::new(reader.read()?);
         let shard = ShardId::new(reader.read()?);
         let day = Day::new(reader.read()?);
         let mut apps: Vec<(AppName, Spent)> = Vec::new();
@@ -158,7 +158,7 @@ impl Spending {
             apps.push((app, spent));
         }
         Ok(Self {
-            namespace,
+            space,
             shard,
             day,
             apps,
@@ -166,7 +166,7 @@ impl Spending {
     }
 }
 
-/// The fuel an app had burned on all its namespace's shards when the day
+/// The fuel an app had burned on all its space's shards when the day
 /// of its latest report began: what it burned that day is what it burned
 /// since.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -215,7 +215,7 @@ pub(crate) fn spend(
     spending: &Spending,
 ) -> oleaph_consensus::Result<bool> {
     let rolled = roll(txn, spending)?;
-    let shard = shard_prefix(spending.namespace(), spending.shard());
+    let shard = shard_prefix(spending.space(), spending.shard());
     let past = [shard.as_slice(), &[0xFF]].concat();
     let before = txn.range(Bound::Included(&shard), Bound::Excluded(&past))?;
     let after: Vec<(Vec<u8>, Vec<u8>)> = spending
@@ -240,35 +240,35 @@ pub(crate) fn spend(
 
 /// Begins the day of `spending` for each app it names that has limits
 /// and whose window is of an earlier day, from the fuel the app burned on
-/// all the namespace's shards before: whether any began.
+/// all the space's shards before: whether any began.
 fn roll(txn: &mut impl Transaction, spending: &Spending) -> oleaph_consensus::Result<bool> {
-    let (namespace, day) = (spending.namespace(), spending.day());
+    let (space, day) = (spending.space(), spending.day());
     let mut rolled = false;
     for (app, _) in spending.apps() {
-        if txn.get(&limits_key(namespace, app))?.is_none() {
+        if txn.get(&limits_key(space, app))?.is_none() {
             continue;
         }
-        let key = window_key(namespace, app);
+        let key = window_key(space, app);
         let window = txn.get(&key)?.and_then(|value| Window::decode(&value).ok());
         if window.is_some_and(|window| window.day == day) {
             continue;
         }
-        let base = burned(txn, namespace, app)?;
+        let base = burned(txn, space, app)?;
         txn.put(key, Window { day, base }.encode());
         rolled = true;
     }
     Ok(rolled)
 }
 
-/// The fuel `app` burned on all the shards of `namespace`, as their
+/// The fuel `app` burned on all the shards of `space`, as their
 /// leaders last reported.
 fn burned(
     txn: &mut impl Transaction,
-    namespace: NamespaceId,
+    space: SpaceId,
     app: &AppName,
 ) -> oleaph_consensus::Result<u64> {
-    let first = [SPENT, &namespace.get().to_be_bytes()].concat();
-    let past = namespace.get().checked_add(1).map_or_else(
+    let first = [SPENT, &space.get().to_be_bytes()].concat();
+    let past = space.get().checked_add(1).map_or_else(
         || SPENT_END.to_vec(),
         |next| [SPENT, &next.to_be_bytes()].concat(),
     );
@@ -285,28 +285,28 @@ fn burned(
     Ok(burned)
 }
 
-/// The key of the window of the app `app` of the namespace `namespace`.
-pub(super) fn window_key(namespace: NamespaceId, app: &AppName) -> Vec<u8> {
-    named_key(WINDOWS, namespace, app)
+/// The key of the window of the app `app` of the space `space`.
+pub(super) fn window_key(space: SpaceId, app: &AppName) -> Vec<u8> {
+    named_key(WINDOWS, space, app)
 }
 
-/// The prefix of the keys of what the apps of `namespace` spent on
+/// The prefix of the keys of what the apps of `space` spent on
 /// `shard`.
-fn shard_prefix(namespace: NamespaceId, shard: ShardId) -> Vec<u8> {
+fn shard_prefix(space: SpaceId, shard: ShardId) -> Vec<u8> {
     [
         SPENT,
-        &namespace.get().to_be_bytes(),
+        &space.get().to_be_bytes(),
         &shard.get().to_be_bytes(),
     ]
     .concat()
 }
 
-/// The namespace and the app whose spending's key is `key`.
-pub(super) fn spent_by(key: &[u8]) -> Result<(NamespaceId, AppName), DecodeError> {
+/// The space and the app whose spending's key is `key`.
+pub(super) fn spent_by(key: &[u8]) -> Result<(SpaceId, AppName), DecodeError> {
     let rest = key.strip_prefix(SPENT).ok_or(DecodeError::Invalid)?;
     let (id, rest) = rest.split_first_chunk::<4>().ok_or(DecodeError::Invalid)?;
     let (_shard, app) = rest.split_first_chunk::<8>().ok_or(DecodeError::Invalid)?;
-    Ok((NamespaceId::new(u32::from_be_bytes(*id)), spelled(app)?))
+    Ok((SpaceId::new(u32::from_be_bytes(*id)), spelled(app)?))
 }
 
 /// What a spending record holds.
@@ -322,7 +322,7 @@ pub(super) fn spent_of(value: &[u8]) -> Result<Spent, DecodeError> {
 #[cfg(test)]
 mod tests {
     use oleaph_codec::DecodeError;
-    use oleaph_shard::{NamespaceId, ShardId};
+    use oleaph_shard::{ShardId, SpaceId};
 
     use super::{Day, Spending, Window};
 
@@ -354,7 +354,7 @@ mod tests {
         let spent = |fuel| oleaph_storage::Spent::new(fuel, 0);
         let named = |name: &str| name.parse::<oleaph_storage::AppName>().unwrap();
         let spending = Spending::new(
-            (NamespaceId::new(2), ShardId::new(3)),
+            (SpaceId::new(2), ShardId::new(3)),
             Day::new(4),
             [
                 (named("shop"), spent(1)),

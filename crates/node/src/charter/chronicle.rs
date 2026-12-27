@@ -15,7 +15,7 @@
 //!                                                   subtree at a time
 //! <archive>/bft/<line>/epoch/<epoch>                how an epoch began
 //! <archive>/bft/<line>/first/vouchers               of a shard a split made:
-//!                                                   its namespace, and who
+//!                                                   its space, and who
 //!                                                   decided its first epoch
 //! <archive>/bft/<line>/first/state                  what the split handed it,
 //!                                                   while its first heights
@@ -32,7 +32,7 @@
 //! they apply the same heights, and a [`Rewind`] passes over those it
 //! played. Whoever reads it believes only the shard's charter: the
 //! committee's certificates show the rest ([`oleaph_bft::dag::Replay`]). A
-//! shard a split made has no charter: another shard of the namespace, once
+//! shard a split made has no charter: another shard of the space, once
 //! shown, tells who decides it ([`Told::is_of`]).
 
 use std::collections::BTreeSet;
@@ -44,7 +44,7 @@ use oleaph_bft::dag::{Inventory, Lineage, Picture, Replay, Rewind, Stretch, Unfo
 use oleaph_bft::{ChunkHash, Domain, Epoch, Height, Ledger, Parted, Succession, Time, Vouchers};
 use oleaph_codec::{DecodeError, Format, Reader};
 use oleaph_raft::{Archive, Broken, Last, Trimmed};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_vault::{Excerpt, Proof};
 
 const PAGE: Format = Format::new(*b"OLHP", 1);
@@ -84,24 +84,21 @@ pub enum Untold {
 /// it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Told {
-    namespace: NamespaceId,
+    space: SpaceId,
     vouchers: Vouchers,
 }
 
 impl Told {
-    /// That a shard of `namespace` started with `vouchers`.
+    /// That a shard of `space` started with `vouchers`.
     #[must_use]
-    pub const fn new(namespace: NamespaceId, vouchers: Vouchers) -> Self {
-        Self {
-            namespace,
-            vouchers,
-        }
+    pub const fn new(space: SpaceId, vouchers: Vouchers) -> Self {
+        Self { space, vouchers }
     }
 
-    /// The namespace.
+    /// The space.
     #[must_use]
-    pub const fn namespace(&self) -> NamespaceId {
-        self.namespace
+    pub const fn space(&self) -> SpaceId {
+        self.space
     }
 
     /// Who decided its first epoch.
@@ -417,7 +414,7 @@ impl Chronicle {
         }
         if lacks(VOUCHERS)? {
             let framed = FIRST.write(Vec::new(), |out| {
-                out.write_all(&told.namespace.get().to_le_bytes())?;
+                out.write_all(&told.space.get().to_le_bytes())?;
                 told.vouchers.encode(out)
             })?;
             put(VOUCHERS, &framed)?;
@@ -432,8 +429,8 @@ impl Chronicle {
     /// When it cannot be read.
     pub fn told(&self) -> Result<Option<Told>, Broken> {
         self.maybe(VOUCHERS, FIRST, |reader| {
-            let namespace = NamespaceId::new(reader.read()?);
-            Ok(Told::new(namespace, Vouchers::decode(reader)?))
+            let space = SpaceId::new(reader.read()?);
+            Ok(Told::new(space, Vouchers::decode(reader)?))
         })
     }
 
@@ -673,7 +670,7 @@ mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_raft::Archive;
-    use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
+    use oleaph_shard::{Shard, ShardId, ShardState, SpaceId};
     use oleaph_storage::KvState;
 
     use oleaph_vault::Excerpt;
@@ -921,14 +918,14 @@ mod tests {
                 Domain::of(chronicle.shard(), committee),
             )
         };
-        let namespace = NamespaceId::new(7);
-        let told = Told::new(namespace, of(&one));
-        assert_eq!((told.namespace(), told.vouchers()), (namespace, &of(&one)));
+        let space = SpaceId::new(7);
+        let told = Told::new(space, of(&one));
+        assert_eq!((told.space(), told.vouchers()), (space, &of(&one)));
         chronicle.begin(&told, None).unwrap();
         assert_eq!(chronicle.told().unwrap().as_ref(), Some(&told));
         assert_eq!(chronicle.born().unwrap(), None, "one that was adopted");
 
-        let whole = |id| Shard::whole(namespace, ShardId::new(id));
+        let whole = |id| Shard::whole(space, ShardId::new(id));
         let born = |id| {
             let state = ShardState::new(whole(id), KvState::default());
             Parted::new(state.into_medium(), Terms::first())
@@ -958,6 +955,6 @@ mod tests {
         assert!(is_of(&told, &of(&one)));
         assert!(!is_of(&told, &of(&other)), "another committee");
         let posing = Vouchers::new(oleaph_bft::Epoch::FIRST, other, of(&one).domain());
-        assert!(!is_of(&Told::new(namespace, posing.clone()), &posing));
+        assert!(!is_of(&Told::new(space, posing.clone()), &posing));
     }
 }

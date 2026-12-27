@@ -605,7 +605,7 @@ fn a_new_column_numbers_what_is_there_and_counts_anew_each_time() {
     });
 }
 
-/// How many columns the namespace keeps how far they counted.
+/// How many columns the space keeps how far they counted.
 async fn counts_kept(cluster: &Cluster) -> usize {
     // They lie apart, by the first three bytes of each.
     let called = group::numbers(&[]).split_off(3);

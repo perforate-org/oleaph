@@ -17,7 +17,7 @@ use crate::graph::HERE;
 /// What asks each engine for whoever made the call.
 const FOR_CALLER: [&str; 2] = ["linked for the caller", "carried for the caller"];
 
-/// Asserts that the app tells `caller` what the namespace tells them.
+/// Asserts that the app tells `caller` what the space tells them.
 async fn agree(cluster: &Cluster, queries: &Queries<'_, Cluster>, caller: Caller) {
     let none = BTreeMap::new();
     let principal = match &caller {
@@ -73,7 +73,7 @@ fn an_app_tells_its_caller_what_they_may_see() {
                 agree(&cluster, &queries, caller).await;
             }
         }
-        // The app itself sees what the namespace grants it.
+        // The app itself sees what the space grants it.
         let text = "MATCH (n:Item) RETURN COUNT(*) AS n";
         let whole = queries.read(HERE, Text::gql(text), &none).await.unwrap();
         let whole = Interpreted::Replied(frame::answer(&whole).unwrap());

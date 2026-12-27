@@ -6,7 +6,7 @@ from oleaph import (
     Batch,
     Cluster,
     Map,
-    Namespace,
+    Space,
     connect,
     errors,
     t,
@@ -163,13 +163,13 @@ async def test_many_calls_at_once_are_each_answered_their_own(node: Node) -> Non
         assert await asyncio.gather(*reads) == [*range(300), None]
 
 
-async def test_a_namespace_made_after_the_client_joined_is_found(node: Node) -> None:
+async def test_a_space_made_after_the_client_joined_is_found(node: Node) -> None:
     async with node.connect() as cluster:
-        node.ask("namespace later cft", "ok")
-        later = await cluster.namespace("later")
+        node.ask("space later cft", "ok")
+        later = await cluster.space("later")
         await later.put(notes, "first", "here")
         assert await later.get(notes, "first") == "here"
-        assert await (await cluster.namespace()).get(notes, "first") is None
+        assert await (await cluster.space()).get(notes, "first") is None
 
 
 async def test_a_call_given_up_leaves_the_others_be(node: Node) -> None:
@@ -192,24 +192,24 @@ async def test_a_call_given_up_leaves_the_others_be(node: Node) -> None:
 async def test_what_cannot_be_reached_says_why(node: Node) -> None:
     peers = [node.peer]
     async with node.connect() as cluster:
-        with pytest.raises(errors.NamespaceNotFoundError) as failure:
-            await cluster.namespace("nowhere")
-        assert failure.value.code == "namespace-not-found"
+        with pytest.raises(errors.SpaceNotFoundError) as failure:
+            await cluster.space("nowhere")
+        assert failure.value.code == "space-not-found"
         assert "nowhere" in str(failure.value)
         with pytest.raises(errors.InvalidArgumentError):
-            await cluster.namespace("no name")
+            await cluster.space("no name")
     with pytest.raises(errors.InvalidArgumentError, match="nobody: not a peer"):
         await connect(key_dir=node.client, peers=["nobody"])
     with pytest.raises(errors.InvalidArgumentError):
         await connect(key_dir=node.client, peers=peers, charters=["/none"])
     async with connect(key_dir=node.client, peers=peers) as cluster:
-        # The node records the namespaces of its charters soon after it starts.
+        # The node records the spaces of its charters soon after it starts.
         async def recorded() -> bool:
             try:
-                await cluster.namespace("ledger")
+                await cluster.space("ledger")
             except errors.MissingCharterError:
                 return True
-            except errors.NamespaceNotFoundError:
+            except errors.SpaceNotFoundError:
                 return False
             raise AssertionError
 
@@ -220,7 +220,7 @@ async def test_a_cluster_left_ends_what_is_under_way_and_takes_no_more(
     node: Node,
 ) -> None:
     cluster = await node.connect()
-    db = await cluster.namespace()
+    db = await cluster.space()
     begun = asyncio.gather(*[db.get(everything, b"started") for _ in range(10)])
     await asyncio.sleep(0)
     cluster.close()
@@ -230,15 +230,15 @@ async def test_a_cluster_left_ends_what_is_under_way_and_takes_no_more(
         with pytest.raises(errors.ClosedError):
             await db.get(everything, b"started")
     with pytest.raises(errors.ClosedError):
-        await cluster.namespace()
+        await cluster.space()
 
 
 def test_a_cluster_answers_on_its_own_event_loop_alone(node: Node) -> None:
-    async def joined() -> tuple[Cluster, Namespace]:
+    async def joined() -> tuple[Cluster, Space]:
         cluster = await node.connect()
-        return cluster, await cluster.namespace()
+        return cluster, await cluster.space()
 
-    async def read(db: Namespace) -> None:
+    async def read(db: Space) -> None:
         with pytest.raises(RuntimeError):
             await db.get(everything, b"started")
 
@@ -252,7 +252,7 @@ def test_a_cluster_answers_on_its_own_event_loop_alone(node: Node) -> None:
 
 async def test_a_cluster_joined_stays_until_it_is_closed(node: Node) -> None:
     cluster = await node.connect()
-    db = await cluster.namespace()
+    db = await cluster.space()
     assert await db.get(everything, b"started") == b"yes"
     cluster.close()
 

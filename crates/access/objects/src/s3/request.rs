@@ -56,7 +56,7 @@ impl Range {
     }
 }
 
-/// What a request asks of the namespace its key opens.
+/// What a request asks of the space its key opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Asked {
     /// `GET /`.

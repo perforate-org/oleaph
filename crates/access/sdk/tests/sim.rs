@@ -1,4 +1,4 @@
-//! Typed maps (`oleaph-sdk`) on a simulated cluster whose namespace is
+//! Typed maps (`oleaph-sdk`) on a simulated cluster whose space is
 //! split in two: batches that span the shards, ranges read across the
 //! split, guarded writes whose conditions the shard checks, and a
 //! counter Redis-style keys see.
@@ -11,13 +11,13 @@
 use oleaph_client::Error as ClientError;
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sdk::{Batch, Change, Db, Error, Guarded, Map, Raw};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::{Abort, Bounds, Failure};
 use openraft_rt_sim::SimRuntime;
 
 fn scores() -> Map<(String, u32), i64> {
-    Map::named(NamespaceId::DEFAULT, "scores")
+    Map::named(SpaceId::DEFAULT, "scores")
 }
 
 fn player(name: &str, round: u32) -> (String, u32) {
@@ -142,10 +142,10 @@ async fn changes(db: Db<'_, Cluster>, map: &Map<(String, u32), i64>) {
         "removed"
     );
 
-    let raw: Map<Raw, i64> = Map::whole(NamespaceId::DEFAULT);
+    let raw: Map<Raw, i64> = Map::whole(SpaceId::DEFAULT);
     let sums = db.run(Guarded::new().add(&raw, &Raw::new("hits"), 3)).await;
     assert_eq!(sums.unwrap(), [3], "from none");
-    let hits: Map<Raw, String> = Map::whole(NamespaceId::DEFAULT);
+    let hits: Map<Raw, String> = Map::whole(SpaceId::DEFAULT);
     assert_eq!(
         db.get(&hits, &Raw::new("hits")).await.unwrap().as_deref(),
         Some("3"),

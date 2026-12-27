@@ -10,7 +10,7 @@ loses whatever is only in memory.
 
 The model covers elections with a pre-vote, leases for reads, changes of members, learners,
 snapshots, handing the lead to another replica, and starting a shard from one replica. It also
-covers namespaces kept in memory, where a write counts once a majority has it in memory.
+covers spaces kept in memory, where a write counts once a majority has it in memory.
 
 ## What it checks
 
@@ -20,7 +20,7 @@ covers namespaces kept in memory, where a write counts once a majority has it in
 | `logMatching` | two logs with the same entry at one position are the same up to there |
 | `stateMachineSafety` | no position is committed with two different entries |
 | `leaderCompleteness` | a leader has every entry committed before its term |
-| `durability` | a majority has every committed entry on disk, or in memory where the namespace allows that |
+| `durability` | a majority has every committed entry on disk, or in memory where the space allows that |
 | `snapshotted` | a snapshot holds only committed entries and is on disk |
 | `leaseSafety` | while a leader holds its lease, no other replica leads a later term |
 

@@ -1,16 +1,16 @@
 # Redis clients
 
-Redis clients, `redis-cli` among them, reach the keys of one namespace over RESP2 or RESP3. There
+Redis clients, `redis-cli` among them, reach the keys of one space over RESP2 or RESP3. There
 are three ways in:
 
 | Command | What it does |
 | --- | --- |
-| `oleaph run … --redis <addr>` | the node serves `default`; `--redis-db <n>=<name>` adds other namespaces, for `SELECT <n>` |
+| `oleaph run … --redis <addr>` | the node serves `default`; `--redis-db <n>=<name>` adds other spaces, for `SELECT <n>` |
 | `oleaph run … --redis-cluster <addr>` | the node is one of a Redis Cluster, and sends clients to the leader of each slot |
-| `oleaph redis …` | a gateway outside the nodes, which joins as a client and serves `--namespace` |
+| `oleaph redis …` | a gateway outside the nodes, which joins as a client and serves `--space` |
 
 ```sh
-$K redis --dir client --peer $P1 --namespace default --listen 127.0.0.1:6379 &
+$K redis --dir client --peer $P1 --space default --listen 127.0.0.1:6379 &
 redis-cli set apple red
 redis-cli get apple
 ```
@@ -53,7 +53,7 @@ have. If the sum would leave the bounds, nothing is written and the answer is ni
 `DECRBY stamina 10 MIN 0` spends only what is there, in one round trip, with neither `WATCH` nor
 Lua. Inside `MULTI`, a sum out of bounds fails the whole `EXEC`.
 
-## Byzantine fault tolerant namespaces
+## Byzantine fault tolerant spaces
 
 The gateway signs its writes with its caller key. A `GET` is answered by one member of the committee
 with a proof that the gateway checks. The state it proves is at most 20 seconds old. It always
@@ -71,7 +71,7 @@ passes the command on. The console's `split slot <n>` cuts `default` where slot 
 
 ## How keys are stored
 
-A Redis key is stored under a longer key in the namespace. That key is made of the byte `0xFF`, the
+A Redis key is stored under a longer key in the space. That key is made of the byte `0xFF`, the
 slot (two bytes, computed as in Redis Cluster, `{tag}` included), the name, and which part of the
 value it holds. Shards of such keys split only between slots, so keys of one slot always share a
 shard.

@@ -26,7 +26,7 @@ use oleaph_meta::global::{
     OperatorCertificate, Place, Refusal, Region, RegionCertificate, Registry, Requirements,
     RequirementsCertificate, Share, Shortfall, Side, Standby, Standing,
 };
-use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
+use oleaph_shard::{Applied, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{Command, KvState, Outcome, Version, WriteBatch};
 use oleaph_storage::{End, Span};
 use proptest::prelude::*;
@@ -39,18 +39,18 @@ use self::fixture::{
 mod conveying;
 #[path = "global/fixture.rs"]
 mod fixture;
-#[path = "global/namespaces.rs"]
-mod namespaces;
 #[path = "global/pledges.rs"]
 mod pledges;
 #[path = "global/renewing.rs"]
 mod renewing;
+#[path = "global/spaces.rs"]
+mod spaces;
 #[path = "global/tenants.rs"]
 mod tenants;
 
 /// The meta shard, which holds every key.
 fn meta_shard() -> Shard {
-    Shard::whole(NamespaceId::DEFAULT, ShardId::META)
+    Shard::whole(SpaceId::DEFAULT, ShardId::META)
 }
 
 /// The meta shard's first committee, nodes 1 to 4, in its domain.
@@ -233,24 +233,20 @@ fn listening_in(domain: Domain, node: u64, serial: u64, signer: &Operator) -> Mu
     Mutation::Listen(ListeningCertificate::new(listening, signature))
 }
 
-/// Namespace `id`, named `name`.
+/// Space `id`, named `name`.
 fn named(id: u32, name: &str) -> Named {
-    Named::new(NamespaceId::new(id), name.parse().unwrap())
+    Named::new(SpaceId::new(id), name.parse().unwrap())
 }
 
-/// `operator`'s claim of `namespace`, named `ns<namespace>`, signed by
+/// `operator`'s claim of `space`, named `sp<space>`, signed by
 /// `signer`.
-fn claiming(namespace: u32, operator: &Operator, signer: &Operator) -> Mutation {
-    claiming_as(
-        named(namespace, &format!("ns{namespace}")),
-        operator,
-        signer,
-    )
+fn claiming(space: u32, operator: &Operator, signer: &Operator) -> Mutation {
+    claiming_as(named(space, &format!("sp{space}")), operator, signer)
 }
 
-/// `operator`'s claim of `namespace`, signed by `signer`.
-fn claiming_as(namespace: Named, operator: &Operator, signer: &Operator) -> Mutation {
-    let claim = Claim::new(namespace, operator.principal());
+/// `operator`'s claim of `space`, signed by `signer`.
+fn claiming_as(space: Named, operator: &Operator, signer: &Operator) -> Mutation {
+    let claim = Claim::new(space, operator.principal());
     let signature = signer.sign(&claim.statement(meta().domain()));
     Mutation::Claim(ClaimCertificate::new(claim, signature))
 }
@@ -269,16 +265,16 @@ fn locating(operator: &Operator, serial: u64, members: &[u64], signer: &Operator
 }
 
 /// Leave for `shard`, whose committee signs in `domain`, to take
-/// `namespace`'s word, signed by `by_committee` and by `operator` in the
+/// `space`'s word, signed by `by_committee` and by `operator` in the
 /// meta shard's domain.
 fn leaving(
     shard: u64,
     domain: Domain,
-    namespace: u32,
+    space: u32,
     by_committee: &[u64],
     operator: &Operator,
 ) -> Mutation {
-    let leave = Leave::new(ShardId::new(shard), NamespaceId::new(namespace));
+    let leave = Leave::new(ShardId::new(shard), SpaceId::new(space));
     Mutation::Leave(LeaveCertificate::new(
         leave,
         signed(by_committee, &leave.statement(domain)),
@@ -286,16 +282,16 @@ fn leaving(
     ))
 }
 
-/// Leave for `operator` to import `namespace`'s keys into the keys of
+/// Leave for `operator` to import `space`'s keys into the keys of
 /// `shard` from `start` on, signed by `by_committee` in `domain`.
 fn feeding(
     shard: u64,
     domain: Domain,
-    (operator, namespace): (&Operator, u32),
+    (operator, space): (&Operator, u32),
     start: &str,
     by_committee: &[u64],
 ) -> Mutation {
-    let feeding = Feeding::new(ShardId::new(shard), fed(operator, namespace, start));
+    let feeding = Feeding::new(ShardId::new(shard), fed(operator, space, start));
     let statement = feeding.statement(domain);
     let signatures = signed(by_committee, &statement);
     Mutation::Feed(FeedingCertificate::new(
@@ -305,11 +301,11 @@ fn feeding(
     ))
 }
 
-/// The feed of `operator` from `namespace` into the keys from `start` on.
-fn fed(operator: &Operator, namespace: u32, start: &str) -> Feed {
+/// The feed of `operator` from `space` into the keys from `start` on.
+fn fed(operator: &Operator, space: u32, start: &str) -> Feed {
     Feed::new(
         operator.principal(),
-        NamespaceId::new(namespace),
+        SpaceId::new(space),
         Span::new(start, End::Unbounded).unwrap(),
     )
 }
@@ -1412,21 +1408,17 @@ fn what_is_signed_names_whom_it_admits_and_where() {
     assert_ne!(recording, admission, "an admission");
     let claim = |id: u32, name: &str| Claim::new(named(id, name), alice.principal());
     let claimed = claim(3, "logs").statement(domain);
-    assert_ne!(
-        claimed,
-        claim(4, "logs").statement(domain),
-        "another namespace"
-    );
+    assert_ne!(claimed, claim(4, "logs").statement(domain), "another space");
     assert_ne!(claimed, claim(3, "sink").statement(domain), "another name");
     assert_ne!(
         claimed,
         claim(3, "logs").statement(elsewhere),
         "another domain"
     );
-    let leave = |shard: u64, id: u32| Leave::new(ShardId::new(shard), NamespaceId::new(id));
+    let leave = |shard: u64, id: u32| Leave::new(ShardId::new(shard), SpaceId::new(id));
     let left = leave(7, 3).statement(domain);
     assert_ne!(left, leave(8, 3).statement(domain), "another shard");
-    assert_ne!(left, leave(7, 4).statement(domain), "another namespace");
+    assert_ne!(left, leave(7, 4).statement(domain), "another space");
     assert_ne!(left, leave(7, 3).statement(elsewhere), "another domain");
     assert_ne!(left, claimed, "a claim");
     let region = |operator: &oleaph_crypto::DualKey, serial: u64, members: &[u64]| {
@@ -1568,7 +1560,7 @@ fn a_region_lists_one_to_sixteen_members_in_order() {
 }
 
 /// The meta shard, with s7 chartered by nodes 11 to 14 to keep the
-/// namespace `ledger`, take namespace 5's word, and let its operator
+/// space `ledger`, take space 5's word, and let its operator
 /// import from it into the keys from `q` on, and s9 chartered to keep
 /// none; and s7's domain.
 fn ledger_to_split() -> (Meta, Domain) {
@@ -1581,11 +1573,11 @@ fn ledger_to_split() -> (Meta, Domain) {
     let own = signed(&members, &ledger.statement(ledger.vouchers().domain()));
     let chartered = Mutation::Charter(CharterCertificate::new(ledger, by_meta, own));
     assert_eq!(meta.make(&chartered), meta.applied(1), "chartered");
-    let (shard, namespace) = (ShardId::new(7), NamespaceId::new(3));
+    let (shard, space) = (ShardId::new(7), SpaceId::new(3));
     assert_eq!(
         Registry::span(meta.ledger.kv(), shard).unwrap(),
-        Some(Shard::whole(namespace, shard)),
-        "the whole namespace, as chartered"
+        Some(Shard::whole(space, shard)),
+        "the whole space, as chartered"
     );
     let alice = operator(5);
     let domain = domain_of(7, &members);
@@ -1616,7 +1608,7 @@ fn a_split_needs_its_committee_and_a_key_inside_its_span() {
         (
             splitting(9, 0, "m", domain_of(9, &[21, 22, 23, 24]), &[21, 22, 23]),
             Refusal::Unspanned(ShardId::new(9)),
-            "a shard that keeps no namespace",
+            "a shard that keeps no space",
         ),
         (
             splitting(0, 0, "m", self::meta().domain(), &[1, 2, 3]),
@@ -1678,7 +1670,7 @@ fn a_split_needs_its_committee_and_a_key_inside_its_span() {
 #[test]
 fn a_committee_splits_its_shard_s_span_into_a_new_shard() {
     let (mut meta, domain) = ledger_to_split();
-    let (shard, namespace, members) = (ShardId::new(7), NamespaceId::new(3), [11, 12, 13, 14]);
+    let (shard, space, members) = (ShardId::new(7), SpaceId::new(3), [11, 12, 13, 14]);
     let split = splitting(7, 0, "m", domain, &[11, 12, 13]);
     assert_eq!(
         Mutation::decode(&split.encode().unwrap()),
@@ -1693,7 +1685,7 @@ fn a_committee_splits_its_shard_s_span_into_a_new_shard() {
     assert_eq!(
         Registry::span(kv, shard).unwrap(),
         Some(Shard::new(
-            namespace,
+            space,
             shard,
             Span::new("", End::Before(b"m".to_vec())).unwrap(),
             next
@@ -1703,7 +1695,7 @@ fn a_committee_splits_its_shard_s_span_into_a_new_shard() {
     assert_eq!(
         Registry::span(kv, right).unwrap(),
         Some(Shard::new(
-            namespace,
+            space,
             right,
             Span::new("m", End::Unbounded).unwrap(),
             next
@@ -1726,7 +1718,7 @@ fn a_committee_splits_its_shard_s_span_into_a_new_shard() {
     );
     assert_eq!(
         Registry::leaves(kv, right).unwrap(),
-        BTreeSet::from([NamespaceId::new(5)]),
+        BTreeSet::from([SpaceId::new(5)]),
         "taking the word the shard takes"
     );
     assert_eq!(
@@ -1757,7 +1749,7 @@ fn a_shard_s_committee_alone_withdraws_a_feed() {
     let (mut meta, domain) = ledger_to_split();
     let (shard, alice) = (ShardId::new(7), operator(5));
     let withdrawal = |by_committee: &[u64]| {
-        let feed = Feed::withdrawn(alice.principal(), NamespaceId::new(5));
+        let feed = Feed::withdrawn(alice.principal(), SpaceId::new(5));
         let feeding = Feeding::new(shard, feed);
         let signatures = signed(by_committee, &feeding.statement(domain));
         Mutation::Feed(FeedingCertificate::new(feeding, signatures, None))
@@ -1806,13 +1798,9 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
         meta.make(&feeding(7, domain, (&alice, 3), "a", &[11, 12, 13])),
         meta.applied(4)
     );
-    let shard = Shard::whole(NamespaceId::new(1), ShardId::new(7));
+    let shard = Shard::whole(SpaceId::new(1), ShardId::new(7));
     let terms = Terms::first()
-        .with(Setting::Peer(
-            ShardId::META,
-            NamespaceId::DEFAULT,
-            self::meta(),
-        ))
+        .with(Setting::Peer(ShardId::META, SpaceId::DEFAULT, self::meta()))
         .with(Setting::Follow(ShardId::META));
     let mut follower = Ledger::new(ShardState::new(shard, KvState::default()))
         .on(terms)
@@ -1828,8 +1816,8 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
     let feed = fed(&alice, 3, "a");
     assert_eq!(
         follower.terms().to_string(),
-        format!("0: on word, peer s0, peer s7, mix ns3, follow s0 at {version}, feed {feed}"),
-        "the meta shard, the shard itself, the namespace it takes the word of, and who feeds it"
+        format!("0: on word, peer s0, peer s7, mix sp3, follow s0 at {version}, feed {feed}"),
+        "the meta shard, the shard itself, the space it takes the word of, and who feeds it"
     );
     let other = listed(&meta, 8).order().unwrap().encode();
     assert!(
@@ -1847,7 +1835,7 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
 #[test]
 fn a_shard_that_follows_the_registry_splits_as_it_records() {
     let (mut meta, domain) = ledger_to_split();
-    let (shard, namespace) = (ShardId::new(7), NamespaceId::new(3));
+    let (shard, space) = (ShardId::new(7), SpaceId::new(3));
     let version = meta.version();
     assert_eq!(
         meta.make(&splitting(7, 0, "m", domain, &[11, 12, 13])),
@@ -1861,13 +1849,9 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
         )
         .unwrap();
     let terms = Terms::first()
-        .with(Setting::Peer(
-            ShardId::META,
-            NamespaceId::DEFAULT,
-            self::meta(),
-        ))
+        .with(Setting::Peer(ShardId::META, SpaceId::DEFAULT, self::meta()))
         .with(Setting::Follow(ShardId::META));
-    let mut follower = Ledger::new(ShardState::new(Shard::whole(namespace, shard), kv))
+    let mut follower = Ledger::new(ShardState::new(Shard::whole(space, shard), kv))
         .on(terms)
         .listed(Arc::new(Listings::new()));
     let listing = listed(&meta, 7).order().unwrap().encode();

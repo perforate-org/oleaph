@@ -1,9 +1,9 @@
-//! Queries over what a namespace holds: its graph, and the keys beside it.
+//! Queries over what a space holds: its graph, and the keys beside it.
 //!
 //! `oleaph-gql` takes a query from its text to its answer over any graph.
-//! This crate asks it of a namespace, whichever shards hold it:
-//! [`Catalogs`] keeps the names of the namespace's labels and properties in
-//! the namespace itself, and [`Queries`] answers GQL and SQL as of one
+//! This crate asks it of a space, whichever shards hold it:
+//! [`Catalogs`] keeps the names of the space's labels and properties in
+//! the space itself, and [`Queries`] answers GQL and SQL as of one
 //! moment.
 
 mod catalogs;

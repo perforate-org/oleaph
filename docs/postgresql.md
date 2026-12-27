@@ -1,7 +1,7 @@
 # PostgreSQL clients
 
 With `--postgres <addr>` a node answers `psql` and PostgreSQL drivers in SQL. The name of the
-database is the name of the namespace, `default` unless given. [Tables](tables.md) describes the
+database is the name of the space, `default` unless given. [Tables](tables.md) describes the
 declarations.
 
 ## Try it alone
@@ -33,8 +33,8 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
   unless given, seven days at most). The node checks the signature, so there is no table of
   passwords. A connection stays open after its pass expires. Only post-quantum keys are taken.
 - The user name is your principal. `public` shows no pass, and reads what `PUBLIC` was granted.
-- A `--postgres-writer` reads and writes every namespace, hidden parts included. Others read the
-  namespaces that `--postgres-open` names, and see what [`GRANT`](queries.md#permissions) lets
+- A `--postgres-writer` reads and writes every space, hidden parts included. Others read the
+  spaces that `--postgres-open` names, and see what [`GRANT`](queries.md#permissions) lets
   them, or everything if nobody ever granted anything. Hidden tables and columns are missing from
   `pg_catalog` too.
 - Passes are taken over TLS or from the same machine only. Use `sslmode=verify-full`: with

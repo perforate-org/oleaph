@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use oleaph_crypto::Principal;
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 use oleaph_postgres::{Guests, Known};
 
 use super::{Certificate, UsageError, addr, read};
@@ -75,7 +75,7 @@ impl Asked {
                 self.writers.extend([writer]);
             }
             OPEN => {
-                let name: NamespaceName = read(OPEN, &value(OPEN)?, |text| text.parse().ok())?;
+                let name: SpaceName = read(OPEN, &value(OPEN)?, |text| text.parse().ok())?;
                 self.open.extend([name.to_string()]);
             }
             CERTIFICATE => self.chain = Some(value(CERTIFICATE)?.into()),

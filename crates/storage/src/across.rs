@@ -6,7 +6,7 @@ use std::{fmt, io};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use crate::span::{NamespaceId, Spans};
+use crate::span::{SpaceId, Spans};
 use crate::version::Version;
 
 /// A transaction across shards, named by its coordinator. Ids must not
@@ -236,28 +236,28 @@ impl Stamp {
 }
 
 /// Where a transaction across shards is decided: its primary key, and the
-/// namespace that key is a key of. A transaction may span namespaces, so
+/// space that key is a key of. A transaction may span spaces, so
 /// the key alone does not say which shard holds it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Primary {
-    namespace: NamespaceId,
+    space: SpaceId,
     key: Vec<u8>,
 }
 
 impl Primary {
-    /// `key` of `namespace`.
+    /// `key` of `space`.
     #[must_use]
-    pub fn new(namespace: NamespaceId, key: impl Into<Vec<u8>>) -> Self {
+    pub fn new(space: SpaceId, key: impl Into<Vec<u8>>) -> Self {
         Self {
-            namespace,
+            space,
             key: key.into(),
         }
     }
 
-    /// The namespace.
+    /// The space.
     #[must_use]
-    pub const fn namespace(&self) -> NamespaceId {
-        self.namespace
+    pub const fn space(&self) -> SpaceId {
+        self.space
     }
 
     /// The key.
@@ -266,13 +266,13 @@ impl Primary {
         &self.key
     }
 
-    /// The namespace, unless the shard of `namespace` that holds the keys in
+    /// The space, unless the shard of `space` that holds the keys in
     /// `held` holds the key too: whose shard it is that decides, where that
     /// one does not.
     #[must_use]
-    pub fn elsewhere(&self, namespace: NamespaceId, held: &Spans) -> Option<NamespaceId> {
-        let here = self.namespace == namespace && held.contains(&self.key);
-        (!here).then_some(self.namespace)
+    pub fn elsewhere(&self, space: SpaceId, held: &Spans) -> Option<SpaceId> {
+        let here = self.space == space && held.contains(&self.key);
+        (!here).then_some(self.space)
     }
 
     /// Whether the key is at or after `at`: which half of a split at `at`
@@ -281,13 +281,13 @@ impl Primary {
         self.key.as_slice() >= at
     }
 
-    /// Appends `namespace u32 | key`, the key length prefixed.
+    /// Appends `space u32 | key`, the key length prefixed.
     ///
     /// # Errors
     ///
     /// When the key is too long for its prefix.
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        out.extend_from_slice(&self.namespace.get().to_le_bytes());
+        out.extend_from_slice(&self.space.get().to_le_bytes());
         put_bytes(out, &self.key)
     }
 
@@ -297,8 +297,8 @@ impl Primary {
     ///
     /// When the input is not one.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let namespace = NamespaceId::new(reader.read()?);
-        Ok(Self::new(namespace, reader.bytes()?))
+        let space = SpaceId::new(reader.read()?);
+        Ok(Self::new(space, reader.bytes()?))
     }
 }
 
@@ -307,16 +307,16 @@ mod tests {
     use std::time::Duration;
 
     use super::{Deadline, Primary};
-    use crate::span::{End, NamespaceId, Span, Spans};
+    use crate::span::{End, SpaceId, Span, Spans};
 
     #[test]
     fn a_primary_is_elsewhere_unless_the_shard_holds_its_key() {
-        let [ours, theirs] = [5, 9].map(NamespaceId::new);
+        let [ours, theirs] = [5, 9].map(SpaceId::new);
         let held = Spans::from(Span::new("a", End::Before(b"m".to_vec())).unwrap());
         let decided = |of, key: &str| Primary::new(of, key).elsewhere(ours, &held);
         assert_eq!(decided(ours, "a"), None, "here");
         assert_eq!(decided(ours, "z"), Some(ours), "on a shard beside it");
-        assert_eq!(decided(theirs, "a"), Some(theirs), "in another namespace");
+        assert_eq!(decided(theirs, "a"), Some(theirs), "in another space");
     }
 
     #[test]

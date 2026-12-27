@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The checks of tenants.qnt, many namespaces on one shard. Run through
+# The checks of tenants.qnt, many spaces on one shard. Run through
 # specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -13,7 +13,7 @@ if runs mutants; then
 
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a neighbour that used up its share, or what was
-  # paid for it, a namespace on its way, back where it was, on a shard it
+  # paid for it, a space on its way, back where it was, on a shard it
   # has to itself, and erased.
   step "scenarios"
   quint test "${backend[@]}" --main s2n3 "$spec"
@@ -21,10 +21,10 @@ if runs mutants; then
   mutants=(
     "anyone writes|s/else if \(h.tenants.get\(number\).owner != w.by\) h\n    //"
     "a claim taken for a signature|s/w.signer == w.by,\n//"
-    "a write put in another namespace|s/w.number == number,\n//"
+    "a write put in another space|s/w.number == number,\n//"
     "a write signed for another shard|s/w.shard == s,\n//"
     "a write taken twice|s/else if \(h.receipts.contains\(id\)\) h\n    //"
-    "receipts leave with the namespace|s/given: h.given.put\(n, errand.serial\) \}\)/given: h.given.put(n, errand.serial), receipts: Set() })/"
+    "receipts leave with the space|s/given: h.given.put\(n, errand.serial\) \}\)/given: h.given.put(n, errand.serial), receipts: Set() })/"
     "a forged write charged|s/\(genuine\(w, s, number\)\)\) h/(genuine(w, s, number))) charged(h, number)/"
     "no limit past the share|s/else if \(h.tenants.get\(number\).left == 0 and h.spare == 0\) h\n    //"
     "written to without pay|s/else if \(not\(affords\(h.tenants.get\(number\), w.key\)\)\) h\n    //"
@@ -41,7 +41,7 @@ if runs mutants; then
     "good again though it owes|s/if \(owes\(after\)\) after else \{ ...after, standing/{ ...after, standing/"
     "erased though it did not end|s/over.ended.contains\(\{ shard: directory.get\(number\).shard, number: number \}\),\n//"
     "the allowance used first|s/if \(tenant.left > 0\)/if (h.spare == 0)/"
-    "any copy of the namespace lands|s/h.expected.get\(number\) == serial,\n      shards/shards/"
+    "any copy of the space lands|s/h.expected.get\(number\) == serial,\n      shards/shards/"
     "two moves at once|s/entry.stage == \"open\",\n      not\(isKept/not(isKept/"
     "erased while it moves|s/entry.stage == \"open\",\n      directory' = directory.set\(number, \{\n        ...entry, stage: \"erasing\"/directory' = directory.set(number, {\n        ...entry, stage: \"erasing\"/"
     "moved on while the giver keeps it|s/taker != entry.shard,\n      entry.behind == Nowhere,/taker != entry.shard,/"
@@ -57,7 +57,7 @@ if runs mutants; then
     "cleared before the giver erased it|s/shards.get\(entry.behind.shard\).ran > entry.behind.place,\n//"
     "gone while the giver keeps it|s/entry.stage == \"erasing\",\n      entry.behind == Nowhere,/entry.stage == \"erasing\",/"
     "gone before it is erased|s/shards.get\(entry.shard\).ran > entry.place,\n//"
-    "a namespace moved to another's own shard|s/not\(isKept\(taker, number\)\),\n//"
+    "a space moved to another's own shard|s/not\(isKept\(taker, number\)\),\n//"
     "a name given twice|s/directory.keys\(\).forall\(n => directory.get\(n\).name == name implies directory.get\(n\).stage == \"gone\"\),\n//"
     "a number given twice|s/val number = directory.keys\(\).size\(\) \+ 1/val number = directory.keys().filter(n => directory.get(n).stage != \"gone\").size() + 1/"
   )
@@ -66,7 +66,7 @@ fi
 
 if runs simulate; then
   simulate "$spec" s2n3
-  step "simulation of s2n3 as its namespaces roam: safety"
+  step "simulation of s2n3 as its spaces roam: safety"
   quint run "${backend[@]}" --main s2n3 --step roam --invariant safety \
     --max-samples "$samples" --max-steps "$steps" "$spec"
   # The runs above say little unless they reach these.

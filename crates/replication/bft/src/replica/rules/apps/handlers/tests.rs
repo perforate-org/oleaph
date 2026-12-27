@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, MessageId, NamespaceId,
-    OutcallId, Outcalled, Outcome, Primary, Scout, Span, Spans, Stamp, TxnId, Version,
+    Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, MessageId, OutcallId,
+    Outcalled, Outcome, Primary, Scout, SpaceId, Span, Spans, Stamp, TxnId, Version,
 };
 
 use super::{Due, Handler, Handlers};
@@ -32,7 +32,7 @@ const fn txn() -> TxnId {
 }
 
 fn primary() -> Primary {
-    Primary::new(NamespaceId::DEFAULT, "app/shop/count")
+    Primary::new(SpaceId::DEFAULT, "app/shop/count")
 }
 
 /// Has the app on shard 1 set a timer, which is due already and whose
@@ -103,7 +103,7 @@ fn parts(call: &Call, moment: u64) -> [Command; 2] {
 
 /// The same, of a transaction decided at `primary`.
 fn parts_at(primary: &Primary, call: &Call, moment: u64) -> [Command; 2] {
-    let made = (NamespaceId::DEFAULT, call.clone());
+    let made = (SpaceId::DEFAULT, call.clone());
     let ran = (Digest::component(b"asks"), Deadline::from_millis(moment));
     let mut read = Scout::default();
     read.read(b"app/shop/count".to_vec(), None);
@@ -212,7 +212,7 @@ fn a_proof_of_another_shard_s_part_shows_nothing_of_the_first() {
     let forged = vouched(&here, 2, here.prove_txn(txn()).unwrap());
     assert_eq!(tells(&mut there, 2, &second, &[forged], 2), unheard);
     // Its part is decided elsewhere.
-    let aside = Primary::new(NamespaceId::DEFAULT, "app/shop/other");
+    let aside = Primary::new(SpaceId::DEFAULT, "app/shop/other");
     let [_, stray] = parts_at(&aside, &call, 0);
     let proof = standing(&here, 1);
     assert_eq!(tells(&mut there, 2, &stray, &[proof], 3), unheard);
@@ -326,7 +326,7 @@ fn brought(arg: &str) -> ([Ledger; 2], MessageId, Carried) {
 fn taken(ledger: &Ledger, id: MessageId) -> Option<(String, Carried)> {
     let certified = vouched(ledger, 1, ledger.prove(&Shown::Taken([id].into())).unwrap());
     let terms = proving();
-    let Taking::Proven(peers) = terms.taking(NamespaceId::DEFAULT) else {
+    let Taking::Proven(peers) = terms.taking(SpaceId::DEFAULT) else {
         panic!("proven");
     };
     let shown = grounds::open(peers, &certified).map(|open| open.taken(id));
@@ -531,7 +531,7 @@ fn a_handler_whose_answer_no_app_awaits_is_owed_nothing() {
 
 #[test]
 fn a_handlers_part_tells_whether_another_shard_decides_it() {
-    let (ours, theirs) = (NamespaceId::DEFAULT, NamespaceId::new(9));
+    let (ours, theirs) = (SpaceId::DEFAULT, SpaceId::new(9));
     let held = Spans::from(Span::FULL);
     assert_eq!(Command::Tick.decided_elsewhere(ours, &held), None);
     let args = vec![b"0 count said".to_vec()];

@@ -1,4 +1,4 @@
-//! How a namespace stands with the shard it pays: whether it owes for what it
+//! How a space stands with the shard it pays: whether it owes for what it
 //! holds there.
 
 use std::io::{self, Write};
@@ -9,7 +9,7 @@ const GOOD: u8 = 0;
 const OWING: u8 = 1;
 const ENDED: u8 = 2;
 
-/// How a namespace stands with the shard it pays, as the shard wrote it down.
+/// How a space stands with the shard it pays, as the shard wrote it down.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Standing {

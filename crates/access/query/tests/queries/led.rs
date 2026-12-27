@@ -12,7 +12,7 @@ use oleaph_graph::Vgp;
 use oleaph_meta::Assurance;
 use oleaph_query::{Answer, Broken, Queries, Statement, Text, Transaction, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::Cluster;
 use oleaph_storage::{Deadline, TxnId};
 use openraft_rt_sim::SimRuntime;
@@ -90,16 +90,16 @@ impl<'cluster> Led<'cluster> {
 }
 
 impl Shards for Led<'_> {
-    fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
-        self.cluster.locate(namespace, key)
+    fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
+        self.cluster.locate(space, key)
     }
 
-    fn partitions(&self, namespace: NamespaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
-        self.cluster.partitions(namespace)
+    fn partitions(&self, space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
+        self.cluster.partitions(space)
     }
 
-    fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
-        self.cluster.assurance(namespace)
+    fn assurance(&self, space: SpaceId) -> Option<Assurance> {
+        self.cluster.assurance(space)
     }
 
     async fn refresh(&self) -> Vec<Shard> {

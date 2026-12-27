@@ -20,7 +20,7 @@ class Suggested:
 
 async def main() -> None:
     async with join() as cluster:
-        db = await cluster.namespace("default")
+        db = await cluster.space("default")
         graph = db.graph
 
         # What an earlier run left.
