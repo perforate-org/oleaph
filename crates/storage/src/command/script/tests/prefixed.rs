@@ -17,7 +17,7 @@ use crate::command::two_phase::{Part, Whole};
 use crate::command::txn::{KeyRange, ReadSet, Transaction, WriteBatch};
 use crate::lifetime::Parcel;
 use crate::outcome::{Abort, Failure, Outcome, Stale};
-use crate::span::{End, NamespaceId, Span, Spans};
+use crate::span::{End, SpaceId, Span, Spans};
 use crate::version::Version;
 use crate::{Deadline, Digest, Primary, TxnId};
 
@@ -222,9 +222,9 @@ fn a_watch_and_reads_move_into_the_area() {
 fn a_transaction_decided_in_one_command_moves_as_one_the_shard_keeps_no_decision_of() {
     let writes = WriteBatch::new().put("a", "1");
     let transaction = Transaction::new(Version::new(7), ReadSet::default(), writes);
-    let part = Part::new(NamespaceId::DEFAULT, transaction.clone());
+    let part = Part::new(SpaceId::DEFAULT, transaction.clone());
     let whole = |piece| {
-        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let primary = Primary::new(SpaceId::DEFAULT, "a");
         let whole = Whole::new(TxnId::new(1), primary, Deadline::from_millis(9), piece);
         Command::Whole(whole.unwrap().unwrap())
     };

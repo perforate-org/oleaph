@@ -1,13 +1,13 @@
-//! Feeds in the registry: leave for a crash fault tolerant namespace's
+//! Feeds in the registry: leave for a crash fault tolerant space's
 //! operator to import its keys into a span of a BFT shard.
 //!
 //! The shard cannot check the keys an import hands it, so it takes them
 //! on the operator's word; the risk is the shard's, so a quorum of its
-//! committee of today consents. The namespace's operator, whose keys are
+//! committee of today consents. The space's operator, whose keys are
 //! kept apart from its nodes, names in the feed the caller that imports
 //! for it, one of its nodes, and signs the feed with both of its keys;
 //! that caller then signs each import. A later feed of the same caller
-//! from the same namespace into the same shard takes the place of the
+//! from the same space into the same shard takes the place of the
 //! one before, and a withdrawn one, which needs the committee alone,
 //! takes it away.
 
@@ -18,7 +18,7 @@ use oleaph_codec::{DecodeError, Reader};
 
 use crate::whole;
 use oleaph_crypto::{DualKey, DualSignature, Principal};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Span, WriteBatch};
 
 /// What a signature on a feeding is over, after the domain.
@@ -76,7 +76,7 @@ impl Feeding {
 /// A [`Feeding`] with the consent of those who bear its risk.
 ///
 /// A quorum of the shard's committee of today signs it, and, for a feed
-/// that grants a span, the namespace's operator, each on
+/// that grants a span, the space's operator, each on
 /// [`Feeding::statement`] in the shard's domain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedingCertificate {
@@ -92,7 +92,7 @@ const SIGNED: u8 = 1;
 
 impl FeedingCertificate {
     /// `feeding`, with the signatures of the shard's committee and, if
-    /// any, of the namespace's operator.
+    /// any, of the space's operator.
     #[must_use]
     pub const fn new(
         feeding: Feeding,
@@ -186,8 +186,8 @@ pub(super) fn recorded(
 }
 
 /// Where the registry keeps a shard's feeds: under the shard, `u64`, the
-/// namespace, `u32`, both big-endian, and the operator's bytes, so that a
-/// shard's feeds sort together, by namespace and operator.
+/// space, `u32`, both big-endian, and the operator's bytes, so that a
+/// shard's feeds sort together, by space and operator.
 fn feed_key(prefix: &[u8], shard: ShardId, feed: &Feed) -> Vec<u8> {
     [
         prefix,
@@ -207,7 +207,7 @@ pub(super) fn feed_of(prefix: &[u8], key: &[u8], bytes: &[u8]) -> Option<(ShardI
     let span = whole(bytes, Span::decode).ok()?;
     let feed = Feed::new(
         Principal::from_bytes(operator)?,
-        NamespaceId::new(u32::from_be_bytes(*source)),
+        SpaceId::new(u32::from_be_bytes(*source)),
         span,
     );
     Some((ShardId::new(u64::from_be_bytes(*shard)), feed))
@@ -217,7 +217,7 @@ pub(super) fn feed_of(prefix: &[u8], key: &[u8], bytes: &[u8]) -> Option<(ShardI
 mod tests {
     use oleaph_bft::Feed;
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
-    use oleaph_shard::{NamespaceId, ShardId};
+    use oleaph_shard::{ShardId, SpaceId};
     use oleaph_storage::{End, Span};
 
     use oleaph_storage::{KvOp, Lifetime, WriteBatch};
@@ -229,7 +229,7 @@ mod tests {
         let operator =
             Principal::of(&SigningKey::from_seed(Algorithm::Ed25519, [7; 32]).verifying_key());
         let span = Span::new("a", End::Before(b"m".to_vec())).unwrap();
-        let feed = Feed::new(operator, NamespaceId::new(3), span.clone());
+        let feed = Feed::new(operator, SpaceId::new(3), span.clone());
         let key = feed_key(b"feed/", ShardId::new(9), &feed);
         let mut bytes = Vec::new();
         span.encode(&mut bytes).unwrap();
@@ -248,7 +248,7 @@ mod tests {
             "too long an operator"
         );
         let put = recorded(WriteBatch::new(), b"feed/", ShardId::new(9), &feed);
-        let withdrawn = Feed::withdrawn(operator, NamespaceId::new(3));
+        let withdrawn = Feed::withdrawn(operator, SpaceId::new(3));
         let gone = recorded(WriteBatch::new(), b"feed/", ShardId::new(9), &withdrawn);
         assert_eq!(
             put.ops(),

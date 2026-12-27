@@ -12,10 +12,10 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-use oleaph_meta::{Assurance, NamespaceName, Placement, Registry, Unread};
+use oleaph_meta::{Assurance, Placement, Registry, SpaceName, Unread};
 use oleaph_objects::Depot;
 use oleaph_raft::{Archive, Audit, Backup, Broken, Check, Deadline, Held, NodeId, Peer, Verdict};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 
 use crate::args::moment::Moment;
 use crate::bodies::{self, CHUNKS, Source, Uncarried};
@@ -34,19 +34,19 @@ pub enum Unrestored {
     /// The records of the old cluster do not decode.
     #[error("the old cluster's meta shard: {0}")]
     Registry(String),
-    /// The bodies of a namespace's objects do not come back.
+    /// The bodies of a space's objects do not come back.
     #[error("the objects of {0}: {1}")]
-    Bodies(NamespaceId, Uncarried),
+    Bodies(SpaceId, Uncarried),
     /// A record cannot be encoded.
     #[error(transparent)]
     Io(#[from] io::Error),
     /// The archive lacks the meta shard, or a part of the keys of a
-    /// namespace.
+    /// space.
     #[error(
         "the archive does not hold every shard of {} at that moment: it began too late, or a shard was just being split; ask for another moment",
         .0.as_ref().map_or_else(|| "the cluster".to_owned(), ToString::to_string)
     )]
-    Partial(Option<NamespaceName>),
+    Partial(Option<SpaceName>),
 }
 
 /// Plants the backup in `from` in the node directory `dir`, with `node`,
@@ -117,7 +117,7 @@ async fn bodies(
 ) -> Result<usize, Unrestored> {
     let depot = Depot::open(dir.join(CHUNKS))?;
     let gathered = bodies::gathered(backup, source, &depot).await;
-    gathered.map_err(|(namespace, error)| Unrestored::Bodies(namespace, error))
+    gathered.map_err(|(space, error)| Unrestored::Bodies(space, error))
 }
 
 /// The moments `archive` gives back, in words, and those its
@@ -186,30 +186,27 @@ pub fn unsound(check: &Check) -> Option<String> {
 /// says, for `node` to hold every shard alone.
 fn reconciled(mut backup: Backup, node: NodeId) -> Result<Backup, Unrestored> {
     let registry = registry(&backup)?;
-    let known: BTreeSet<NamespaceId> = registry
-        .namespaces()
-        .map(|(_, namespace)| namespace.id())
-        .collect();
+    let known: BTreeSet<SpaceId> = registry.spaces().map(|(_, space)| space.id()).collect();
     let mut planted = Vec::new();
     let mut strange = Vec::new();
     for (shard, last) in backup.planting() {
         if shard.id() == ShardId::META {
             continue;
         }
-        if known.contains(&shard.namespace()) {
+        if known.contains(&shard.space()) {
             planted.push(Placement::new(shard.clone(), BTreeSet::from([node]), last));
         } else {
             strange.push(shard.id());
         }
     }
-    // Its namespace was only being made: nothing was written to it.
+    // Its space was only being made: nothing was written to it.
     for shard in strange {
         backup.leave_out(shard);
     }
     backup.amend(ShardId::META, registry.reconcile(&planted)?)?;
     let righted = self::registry(&backup)?;
-    for (name, namespace) in righted.namespaces() {
-        if namespace.assurance() == Assurance::Cft && righted.map(namespace.id()).is_none() {
+    for (name, space) in righted.spaces() {
+        if space.assurance() == Assurance::Cft && righted.map(space.id()).is_none() {
             return Err(Unrestored::Partial(Some(name.clone())));
         }
     }
@@ -231,7 +228,7 @@ mod tests {
 
     use oleaph_consensus::NodeId;
     use oleaph_raft::{Archive, Backup, Check, Deadline, Verdict};
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
+    use oleaph_shard::{Epoch, Shard, ShardId, ShardState, SpaceId, Split};
     use oleaph_storage::{Command, KvState, Memory, Sure as _, Version, WriteBatch};
 
     use super::{Unrestored, reconciled, registry};
@@ -277,14 +274,14 @@ mod tests {
 
     /// The meta shard, which recorded nothing.
     fn meta() -> (ShardState, u64) {
-        let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::META);
+        let shard = Shard::whole(SpaceId::DEFAULT, ShardId::META);
         (ShardState::new(shard, KvState::default()), 3)
     }
 
     #[test]
     fn the_records_are_put_right_for_the_shards_that_came_back() {
         let [left, right] = halves();
-        let strange = Shard::whole(NamespaceId::new(9), ShardId::new(5));
+        let strange = Shard::whole(SpaceId::new(9), ShardId::new(5));
         let strange = (ShardState::new(strange, KvState::default()), 7);
         let backup = Backup::new([meta(), left, right, strange]);
         let righted = reconciled(backup, NodeId::new(4)).unwrap();
@@ -294,12 +291,12 @@ mod tests {
             let placement = registry.placement(shard).unwrap();
             assert_eq!(placement.replicas(), &BTreeSet::from([NodeId::new(4)]));
         }
-        assert!(registry.map(NamespaceId::DEFAULT).is_some(), "whole");
+        assert!(registry.map(SpaceId::DEFAULT).is_some(), "whole");
         let shards: Vec<ShardId> = righted.planting().map(|(shard, _)| shard.id()).collect();
         assert_eq!(
             shards,
             [ShardId::META, ShardId::FIRST, ShardId::new(2)],
-            "none of a namespace nobody made"
+            "none of a space nobody made"
         );
     }
 

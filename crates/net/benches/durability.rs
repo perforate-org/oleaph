@@ -1,4 +1,4 @@
-//! What a namespace's durability buys: writes through three replicas on
+//! What a space's durability buys: writes through three replicas on
 //! loopback QUIC whose logs sync each append, or only every so often.
 //!
 //! One writer measures the latency of a write, many writers the

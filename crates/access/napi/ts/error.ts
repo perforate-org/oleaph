@@ -13,7 +13,7 @@ export type ErrorCode =
   | "closed"
   | "io"
   | "unavailable"
-  | "namespace-not-found"
+  | "space-not-found"
   | "missing-charter"
   | "already-exists"
   | "not-an-integer"

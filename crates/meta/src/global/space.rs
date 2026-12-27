@@ -1,12 +1,12 @@
-//! Namespaces in the registry: who holds each, by its id and its name,
-//! and the BFT shards that take a crash fault tolerant namespace's word.
+//! Spaces in the registry: who holds each, by its id and its name,
+//! and the BFT shards that take a crash fault tolerant space's word.
 //!
-//! A BFT namespace is held by the shard its charter names; a crash fault
+//! A BFT space is held by the shard its charter names; a crash fault
 //! tolerant one by the operator that claims it. Names and ids are one
 //! space for both, each handed out once.
 //!
 //! A transaction that spans a BFT shard and a crash fault tolerant
-//! namespace takes the namespace's coordinator at its word, so its
+//! space takes the space's coordinator at its word, so its
 //! operator can lose or forge its part. The shard takes that risk only
 //! with a quorum of its committee and the operator's consent: a leave.
 
@@ -15,44 +15,44 @@ use std::io::{self, Write};
 use oleaph_bft::{Domain, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::{DualKey, DualSignature, Principal};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 
 use super::enrolment::Dissent;
-use crate::NamespaceName;
+use crate::SpaceName;
 
-/// What a signature on a namespace's claim is over, after the domain.
-const CLAIM: &[u8] = b"oleaph-registry namespace";
+/// What a signature on a space's claim is over, after the domain.
+const CLAIM: &[u8] = b"oleaph-registry space";
 /// What a signature on a leave is over, after the domain.
 const LEAVE: &[u8] = b"oleaph-registry leave";
 
-/// The tag of a namespace a crash fault tolerant operator holds.
+/// The tag of a space a crash fault tolerant operator holds.
 const OPERATOR_TAG: u8 = 0;
-/// The tag of a namespace a BFT shard holds.
+/// The tag of a space a BFT shard holds.
 const SHARD_TAG: u8 = 1;
 
-/// A namespace's id and the name it goes by.
+/// A space's id and the name it goes by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
-    id: NamespaceId,
-    name: NamespaceName,
+    id: SpaceId,
+    name: SpaceName,
 }
 
 impl Named {
-    /// Namespace `id`, named `name`.
+    /// Space `id`, named `name`.
     #[must_use]
-    pub const fn new(id: NamespaceId, name: NamespaceName) -> Self {
+    pub const fn new(id: SpaceId, name: SpaceName) -> Self {
         Self { id, name }
     }
 
     /// Its id.
     #[must_use]
-    pub const fn id(&self) -> NamespaceId {
+    pub const fn id(&self) -> SpaceId {
         self.id
     }
 
     /// Its name.
     #[must_use]
-    pub const fn name(&self) -> &NamespaceName {
+    pub const fn name(&self) -> &SpaceName {
         &self.name
     }
 
@@ -64,17 +64,17 @@ impl Named {
 
     /// Reads what [`Named::encode`] wrote.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let id = NamespaceId::new(reader.read()?);
-        let name = NamespaceName::from_bytes(reader.bytes()?)?;
+        let id = SpaceId::new(reader.read()?);
+        let name = SpaceName::from_bytes(reader.bytes()?)?;
         Ok(Self::new(id, name))
     }
 }
 
-/// Who holds a namespace, as the registry records it.
+/// Who holds a space, as the registry records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Holder {
-    /// The operator that claims a crash fault tolerant namespace.
+    /// The operator that claims a crash fault tolerant space.
     Operator(Principal),
     /// The BFT shard a charter keeps it in.
     Shard(ShardId),
@@ -111,27 +111,24 @@ impl Holder {
     }
 }
 
-/// A crash fault tolerant namespace, and the operator that runs it.
+/// A crash fault tolerant space, and the operator that runs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claim {
-    namespace: Named,
+    space: Named,
     operator: Principal,
 }
 
 impl Claim {
-    /// `namespace`, run by `operator`.
+    /// `space`, run by `operator`.
     #[must_use]
-    pub const fn new(namespace: Named, operator: Principal) -> Self {
-        Self {
-            namespace,
-            operator,
-        }
+    pub const fn new(space: Named, operator: Principal) -> Self {
+        Self { space, operator }
     }
 
-    /// The namespace.
+    /// The space.
     #[must_use]
-    pub const fn namespace(&self) -> &Named {
-        &self.namespace
+    pub const fn space(&self) -> &Named {
+        &self.space
     }
 
     /// Who runs it.
@@ -149,17 +146,17 @@ impl Claim {
         bytes
     }
 
-    /// Writes the namespace, then the operator with its length.
+    /// Writes the space, then the operator with its length.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        self.namespace.encode(out)?;
+        self.space.encode(out)?;
         put_bytes(out, self.operator.as_bytes())
     }
 
     /// Reads what [`Claim::encode`] wrote.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let namespace = Named::decode(reader)?;
+        let space = Named::decode(reader)?;
         let operator = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
-        Ok(Self::new(namespace, operator))
+        Ok(Self::new(space, operator))
     }
 }
 
@@ -184,9 +181,9 @@ impl ClaimCertificate {
         &self.claim
     }
 
-    /// The namespace, and the operator that claims it.
+    /// The space, and the operator that claims it.
     pub(super) const fn subject(&self) -> (&Named, Principal) {
-        (&self.claim.namespace, self.claim.operator)
+        (&self.claim.space, self.claim.operator)
     }
 
     /// Whether the operator, whose key is `key`, signed it in `domain`.
@@ -206,19 +203,19 @@ impl ClaimCertificate {
     }
 }
 
-/// Leave for a BFT shard to take a crash fault tolerant namespace's
+/// Leave for a BFT shard to take a crash fault tolerant space's
 /// coordinator at its word, in transactions that span both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Leave {
     shard: ShardId,
-    namespace: NamespaceId,
+    space: SpaceId,
 }
 
 impl Leave {
-    /// Leave for `shard` to take `namespace`'s word.
+    /// Leave for `shard` to take `space`'s word.
     #[must_use]
-    pub const fn new(shard: ShardId, namespace: NamespaceId) -> Self {
-        Self { shard, namespace }
+    pub const fn new(shard: ShardId, space: SpaceId) -> Self {
+        Self { shard, space }
     }
 
     /// The shard.
@@ -227,13 +224,13 @@ impl Leave {
         self.shard
     }
 
-    /// The namespace.
+    /// The space.
     #[must_use]
-    pub const fn namespace(&self) -> NamespaceId {
-        self.namespace
+    pub const fn space(&self) -> SpaceId {
+        self.space
     }
 
-    /// What the shard's committee, and the namespace's operator, sign to
+    /// What the shard's committee, and the space's operator, sign to
     /// consent to it, each in its own domain.
     #[must_use]
     pub fn statement(&self, domain: Domain) -> Vec<u8> {
@@ -243,22 +240,22 @@ impl Leave {
         bytes
     }
 
-    /// Writes the shard, `u64`, then the namespace, `u32`.
+    /// Writes the shard, `u64`, then the space, `u32`.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.shard.get().to_le_bytes())?;
-        out.write_all(&self.namespace.get().to_le_bytes())
+        out.write_all(&self.space.get().to_le_bytes())
     }
 
     /// Reads what [`Leave::encode`] wrote.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let shard = ShardId::new(reader.read()?);
-        Ok(Self::new(shard, NamespaceId::new(reader.read()?)))
+        Ok(Self::new(shard, SpaceId::new(reader.read()?)))
     }
 }
 
 /// A [`Leave`] with the consent of both sides that bear its risk: a
 /// quorum of the shard's committee of today, in the shard's domain, and
-/// the namespace's operator, in the meta shard's.
+/// the space's operator, in the meta shard's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeaveCertificate {
     leave: Leave,
@@ -268,7 +265,7 @@ pub struct LeaveCertificate {
 
 impl LeaveCertificate {
     /// `leave`, with the signatures of the shard's committee and of the
-    /// namespace's operator on [`Leave::statement`].
+    /// space's operator on [`Leave::statement`].
     #[must_use]
     pub const fn new(leave: Leave, by_committee: Signatures, by_operator: DualSignature) -> Self {
         Self {
@@ -284,9 +281,9 @@ impl LeaveCertificate {
         &self.leave
     }
 
-    /// The shard, and the namespace whose word it takes.
-    pub(super) const fn subject(&self) -> (ShardId, NamespaceId) {
-        (self.leave.shard, self.leave.namespace)
+    /// The shard, and the space whose word it takes.
+    pub(super) const fn subject(&self) -> (ShardId, SpaceId) {
+        (self.leave.shard, self.leave.space)
     }
 
     /// Whether a quorum of `committee`, the shard's of today, and the

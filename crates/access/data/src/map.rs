@@ -64,7 +64,7 @@ impl<K: Key, V: Value> Map<K, V> {
     }
 
     /// The part of the map in the plot `plot`: its keys lie next to the
-    /// other keys of the plot, which a namespace never splits between
+    /// other keys of the plot, which a space never splits between
     /// shards. A call that reaches one plot runs on one shard, however far
     /// the app's keys spread.
     #[must_use]

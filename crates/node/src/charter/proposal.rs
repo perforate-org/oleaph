@@ -271,7 +271,7 @@ mod tests {
             ("epoch x".to_owned(), line(1, Problem::Unreadable)),
             ("epoch 1\nepoch 2".to_owned(), line(2, Problem::SecondEpoch)),
             (
-                "namespace 7 ledger".to_owned(),
+                "space 7 ledger".to_owned(),
                 line(1, Problem::Unknown(Form::Proposal)),
             ),
             ("endorsement 1 x".to_owned(), line(1, Problem::Unreadable)),

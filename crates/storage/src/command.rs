@@ -28,7 +28,7 @@ use crate::command::two_phase::{Collect, Decide, Prepare, Whole};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
-use crate::span::{NamespaceId, Reach, Spans};
+use crate::span::{Reach, SpaceId, Spans};
 
 /// Everything that can be written to the log.
 ///
@@ -208,15 +208,15 @@ impl Command {
         }
     }
 
-    /// The namespace whose shard decides the transaction that it prepares a
-    /// part of on the shard of `namespace` that holds the keys in `held`:
+    /// The space whose shard decides the transaction that it prepares a
+    /// part of on the shard of `space` that holds the keys in `held`:
     /// `None` if it prepares none, or this shard decides it itself.
     #[must_use]
-    pub fn decided_elsewhere(&self, namespace: NamespaceId, held: &Spans) -> Option<NamespaceId> {
+    pub fn decided_elsewhere(&self, space: SpaceId, held: &Spans) -> Option<SpaceId> {
         if let Self::Prepare(prepare) = self {
-            prepare.primary().elsewhere(namespace, held)
+            prepare.primary().elsewhere(space, held)
         } else if let Self::Ahead(ahead) = self {
-            ahead.decided_elsewhere(namespace, held)
+            ahead.decided_elsewhere(space, held)
         } else {
             None
         }
@@ -259,18 +259,18 @@ impl Command {
     }
 
     /// Whether everything the command reads or writes is in `held` of
-    /// `namespace`, so a state that holds only `held` can apply it. A
+    /// `space`, so a state that holds only `held` can apply it. A
     /// decision touches no key: the shard that prepared the transaction
     /// decides it, and neither does collecting, nor installing: every
-    /// shard of a namespace installs its apps alike.
+    /// shard of a space installs its apps alike.
     #[must_use]
-    pub fn fits(&self, namespace: NamespaceId, held: &Spans) -> bool {
+    pub fn fits(&self, space: SpaceId, held: &Spans) -> bool {
         match self {
             Self::Kv(batch) => batch.fits(held),
             Self::Txn(transaction) => transaction.fits(held),
-            Self::Prepare(prepare) => prepare.fits(namespace, held),
-            Self::Whole(whole) => whole.fits(namespace, held),
-            Self::Ahead(ahead) => ahead.fits(namespace, held),
+            Self::Prepare(prepare) => prepare.fits(space, held),
+            Self::Whole(whole) => whole.fits(space, held),
+            Self::Ahead(ahead) => ahead.fits(space, held),
             Self::Script(script) => script.fits(held),
             Self::Call(call) => call.fits(held),
             // An answer runs on the shard that awaits it, which holds the
@@ -509,7 +509,7 @@ mod tests {
     use crate::command::txn::{KeyRange, KvOp, ReadSet, Transaction, WriteBatch};
     use crate::error::Error;
     use crate::lifetime::Lifetime;
-    use crate::span::NamespaceId;
+    use crate::span::SpaceId;
     use crate::version::Version;
     use oleaph_codec::DecodeError;
 
@@ -517,7 +517,7 @@ mod tests {
     fn a_command_of_keys_changes_nothing_else() {
         assert!(Command::Kv(WriteBatch::new()).is_of_keys());
         assert!(Command::Script(Script::new()).is_of_keys());
-        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let primary = Primary::new(SpaceId::DEFAULT, "a");
         let decide = Decide::new(
             TxnId::new(1),
             primary,
@@ -758,15 +758,15 @@ mod tests {
         let left = Span::new("", End::Before(middle.clone())).unwrap();
         let right = Span::new(middle, End::Unbounded).unwrap();
         assert!(
-            edge.fits(NamespaceId::DEFAULT, &Spans::from(Span::FULL)),
+            edge.fits(SpaceId::DEFAULT, &Spans::from(Span::FULL)),
             "whole"
         );
         assert!(
-            !edge.fits(NamespaceId::DEFAULT, &Spans::from(&left)),
+            !edge.fits(SpaceId::DEFAULT, &Spans::from(&left)),
             "an end on the right"
         );
         assert!(
-            !edge.fits(NamespaceId::DEFAULT, &Spans::from(&right)),
+            !edge.fits(SpaceId::DEFAULT, &Spans::from(&right)),
             "an end on the left"
         );
         let past = Command::Graph(Change::AddNode {
@@ -774,14 +774,14 @@ mod tests {
             labels: Vec::new(),
         });
         assert!(
-            !past.fits(NamespaceId::DEFAULT, &Spans::from(Span::FULL)),
+            !past.fits(SpaceId::DEFAULT, &Spans::from(Span::FULL)),
             "no slot"
         );
         let placed = |near: u16, otherwise| {
             let place = Place::near([Vgp::new(near)], Vgp::new(otherwise));
             let labels = Vec::new();
             let command = Command::Graph(Change::PlaceNode { place, labels });
-            command.fits(NamespaceId::DEFAULT, &Spans::from(&left))
+            command.fits(SpaceId::DEFAULT, &Spans::from(&left))
         };
         assert!(placed(1, 2), "wherever it goes");
         assert!(!placed(9000, 2), "beside a neighbor on the right");
@@ -794,7 +794,7 @@ mod tests {
         assert_eq!(encoded.payload(), [super::VERSION, super::KIND_TICK]);
         assert_eq!(Command::decode(encoded.payload()), Ok(Command::Tick));
         let one = crate::Span::new("a", crate::End::Before(b"b".to_vec())).unwrap();
-        assert!(Command::Tick.fits(NamespaceId::DEFAULT, &crate::Spans::from(one)));
+        assert!(Command::Tick.fits(SpaceId::DEFAULT, &crate::Spans::from(one)));
         assert!(Command::Tick.reach().is_none(), "no key");
     }
 
@@ -817,16 +817,16 @@ mod tests {
         #[test]
         fn both_phases_roundtrip(
             id in any::<u128>(),
-            namespace in any::<u32>(),
+            space in any::<u32>(),
             key in bytes(),
             transaction in transaction(),
             deadline in any::<u64>(),
             decision in decision(),
         ) {
-            let primary = Primary::new(NamespaceId::new(namespace), key.clone());
+            let primary = Primary::new(SpaceId::new(space), key.clone());
             for command in [
-                Command::Prepare(Prepare::alone(TxnId::new(id), primary.clone(), Deadline::from_millis(deadline), Part::new(NamespaceId::new(namespace), transaction.clone())).unwrap()),
-                Command::Whole(Whole::new(TxnId::new(id), primary.clone(), Deadline::from_millis(deadline), Part::new(NamespaceId::new(namespace), transaction)).unwrap().unwrap()),
+                Command::Prepare(Prepare::alone(TxnId::new(id), primary.clone(), Deadline::from_millis(deadline), Part::new(SpaceId::new(space), transaction.clone())).unwrap()),
+                Command::Whole(Whole::new(TxnId::new(id), primary.clone(), Deadline::from_millis(deadline), Part::new(SpaceId::new(space), transaction)).unwrap().unwrap()),
                 Command::Decide(Decide::new(TxnId::new(id), primary, Deadline::from_millis(deadline), decision)),
                 Command::Collect(Collect::Fence(Deadline::from_millis(deadline))),
                 Command::Collect(Collect::Forget(Deadline::from_millis(deadline))),

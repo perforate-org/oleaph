@@ -1,5 +1,5 @@
 //! Messages from one app to another: a call of a procedure of an app in
-//! the same namespace, which may lie on another shard, sent through the
+//! the same space, which may lie on another shard, sent through the
 //! outbox and delivered exactly once.
 //!
 //! A message waits in its sender's outbox as an outcall does, stamped as

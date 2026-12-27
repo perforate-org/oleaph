@@ -1,4 +1,4 @@
-//! What Python sees: a cluster joined, its namespaces, and what a key held as
+//! What Python sees: a cluster joined, its spaces, and what a key held as
 //! it was looked at. `oleaph/` wraps each; programs use those.
 //!
 //! A call copies what it was handed, starts the work on Tokio's threads, and
@@ -61,13 +61,12 @@ pub struct Cluster {
 
 #[pymethods]
 impl Cluster {
-    /// The namespace named `name`.
-    pub fn namespace<'py>(&self, py: Python<'py>, name: String) -> Future<'py> {
+    /// The space named `name`.
+    pub fn space<'py>(&self, py: Python<'py>, name: String) -> Future<'py> {
         let answers = self.answers.clone();
-        let work = self.joined.namespace(name);
-        self.answers.answer(py, work, |py, here| {
-            Namespace { here, answers }.into_py_any(py)
-        })
+        let work = self.joined.space(name);
+        self.answers
+            .answer(py, work, |py, here| Space { here, answers }.into_py_any(py))
     }
 
     /// Leaves the cluster once what is under way is done.
@@ -79,17 +78,17 @@ impl Cluster {
     }
 }
 
-/// A namespace of a cluster joined, whose keys and values are bytes: each
-/// call is as `oleaph_driver::Namespace` says.
+/// A space of a cluster joined, whose keys and values are bytes: each
+/// call is as `oleaph_driver::Space` says.
 #[pyclass(frozen, module = "oleaph._native")]
 #[derive(Debug)]
-pub struct Namespace {
-    here: oleaph_driver::Namespace,
+pub struct Space {
+    here: oleaph_driver::Space,
     answers: Answers,
 }
 
 #[pymethods]
-impl Namespace {
+impl Space {
     /// The value `key` holds, or nothing.
     pub fn get<'py>(&self, py: Python<'py>, key: &[u8]) -> Future<'py> {
         self.answers.bytes(py, self.here.get(key))
@@ -105,7 +104,7 @@ impl Namespace {
         self.answers.bytes(py, self.here.range(asked))
     }
 
-    /// The first of the entries [`Namespace::range`] reads, and the frame
+    /// The first of the entries [`Space::range`] reads, and the frame
     /// to ask for the next page with.
     pub fn page<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
         self.answers.bytes(py, self.here.page(asked))
@@ -141,7 +140,7 @@ impl Namespace {
     }
 }
 
-/// The graph of a namespace as of one moment.
+/// The graph of a space as of one moment.
 #[pyclass(frozen, module = "oleaph._native")]
 #[derive(Debug)]
 pub struct Snapshot {

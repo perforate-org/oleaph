@@ -446,16 +446,16 @@ pub(super) fn prepare(
 ) -> Outcome {
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::two_phase::{Part, Prepare};
-    use crate::span::NamespaceId;
+    use crate::span::SpaceId;
 
     let first = writes.ops().first().map(|op| op.key().to_vec()).unwrap();
     let transaction = Transaction::new(Version::new(2), ReadSet::default(), writes);
-    let part = Part::new(NamespaceId::DEFAULT, transaction);
+    let part = Part::new(SpaceId::DEFAULT, transaction);
     let part = match by {
         Some(digest) => part.by(shop(), digest),
         None => part,
     };
-    let primary = Primary::new(NamespaceId::DEFAULT, first);
+    let primary = Primary::new(SpaceId::DEFAULT, first);
     let txn = TxnId::new(u128::from(version));
     let prepared = Prepare::alone(txn, primary, Deadline::from_millis(100), part).unwrap();
     command(state, version, Command::Prepare(prepared))
@@ -510,7 +510,7 @@ fn an_answer_awaits_the_transaction_that_holds_its_handlers_keys() {
     use crate::across::{Primary, TxnId};
     use crate::command::outcall::{OutcallId, Outcalled, Response};
     use crate::command::two_phase::Decide;
-    use crate::span::NamespaceId;
+    use crate::span::SpaceId;
 
     interpreting();
     let mut state = KvState::default();
@@ -539,7 +539,7 @@ fn an_answer_awaits_the_transaction_that_holds_its_handlers_keys() {
     assert_eq!(state.outbox().count(), 1, "awaited still");
     let decided = Decide::new(
         TxnId::new(3),
-        Primary::new(NamespaceId::DEFAULT, in_shop(b"n")),
+        Primary::new(SpaceId::DEFAULT, in_shop(b"n")),
         Deadline::from_millis(100),
         Decision::Abort,
     );

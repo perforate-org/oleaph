@@ -1,12 +1,12 @@
 //! Where a map lies: in the app's area, as a procedure names keys, or
-//! outside it, among the keys the namespace grants the app.
+//! outside it, among the keys the space grants the app.
 
 use oleaph_data::{Key, Map, Value};
 
 use crate::__bindings::oleaph::db::{keys, shared};
 
 /// A map a procedure reads and writes: a [`Map`] lies in its app's
-/// area; a [`Shared`] one lies outside it, among the keys the namespace
+/// area; a [`Shared`] one lies outside it, among the keys the space
 /// grants the app, which a call must declare.
 pub trait Placed {
     /// Its keys.
@@ -42,7 +42,7 @@ impl<K: Key, V: Value> Placed for Map<K, V> {
 }
 
 /// A map that lies outside the app's area, its keys named as they are:
-/// the namespace must grant the app its keys, and a call must declare
+/// the space must grant the app its keys, and a call must declare
 /// them.
 #[derive(Debug, Clone, Copy)]
 pub struct Shared<'map, K, V>(&'map Map<K, V>);

@@ -1,5 +1,5 @@
 //! Where a node routes a question asked in words: to a call of a
-//! procedure of the namespace's apps whose card answers it, to one that
+//! procedure of the space's apps whose card answers it, to one that
 //! needs more from the asker, or to none, when search answers it.
 //!
 //! ```text

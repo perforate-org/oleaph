@@ -125,7 +125,7 @@ mod tests {
 
     use futures_util::FutureExt as _;
     use oleaph_meta::Assurance;
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Shard, ShardId, SpaceId};
     use oleaph_storage::{
         Abort, Collect, Command, Deadline, Decision, Outcome, Primary, TxnId, Version,
     };
@@ -179,11 +179,11 @@ mod tests {
     }
 
     impl Shards for Split {
-        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
             Some(ShardId::FIRST)
         }
 
-        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
             Some(Assurance::Cft)
         }
 
@@ -195,7 +195,7 @@ mod tests {
             };
             let shards = if first { 2 } else { 3 };
             (1..=shards)
-                .map(|id| Shard::whole(NamespaceId::DEFAULT, ShardId::new(id)))
+                .map(|id| Shard::whole(SpaceId::DEFAULT, ShardId::new(id)))
                 .collect()
         }
 
@@ -207,7 +207,7 @@ mod tests {
                 Command::Collect(Collect::Fence(at)) if self.holds(shard) => {
                     let held = Abort::Held {
                         by: TxnId::new(4),
-                        primary: Primary::new(NamespaceId::DEFAULT, "a"),
+                        primary: Primary::new(SpaceId::DEFAULT, "a"),
                         deadline: Deadline::from_millis(1),
                     };
                     (

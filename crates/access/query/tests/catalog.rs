@@ -1,4 +1,4 @@
-//! The catalog of a namespace on a simulated cluster: names given numbers
+//! The catalog of a space on a simulated cluster: names given numbers
 //! by two writers at once, and a graph that one program writes by number
 //! and another finds by name.
 
@@ -12,12 +12,12 @@ use oleaph_data::{Beside, NodeId, PropertyId, Record, Value as _};
 use oleaph_query::{Catalogs, Error, Name, Named, Unnamed};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sdk::{Db, EdgeLabel, NodeLabel};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults};
 use oleaph_storage::WriteBatch;
 use openraft_rt_sim::SimRuntime;
 
-const HERE: NamespaceId = NamespaceId::DEFAULT;
+const HERE: SpaceId = SpaceId::DEFAULT;
 /// The label a program gave its edges, by a number of its own.
 const FOLLOWS: EdgeLabel = EdgeLabel::new(3);
 
@@ -111,7 +111,7 @@ async fn by_name_and_by_number(cluster: &Cluster, catalogs: Catalogs<'_, Cluster
 }
 
 #[test]
-fn a_namespace_keeps_the_names_of_its_graph() {
+fn a_space_keeps_the_names_of_its_graph() {
     SimRuntime::with_seed(7).block_on(async {
         let mut cluster = Cluster::start(7, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();

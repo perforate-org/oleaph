@@ -113,7 +113,7 @@ type SimClient<'committee> = Client<&'committee Committee, SimClock>;
 /// Runs `steps` on the committee's shard, recording what it saw.
 async fn run_plan(client: &SimClient<'_>, committee: &Committee, steps: Vec<Step>) -> (Txn, Fate) {
     let mut seen = Txn::new();
-    let mut txn = Coordinator::new(client).begin(committee.namespace());
+    let mut txn = Coordinator::new(client).begin(committee.space());
     for step in steps {
         let (index, appended) = match step {
             Step::Read(index) => (index, None),
@@ -158,7 +158,7 @@ async fn concurrently(
 /// Reads every list as of now, while others write: a transaction that only
 /// reads, which commits whenever it is answered.
 async fn look(client: &SimClient<'_>, committee: &Committee) -> Option<Txn> {
-    let snapshot = Snapshot::now(client, committee.namespace());
+    let snapshot = Snapshot::now(client, committee.space());
     let lists = snapshot.values((KEYS.0..=KEYS.1).map(key)).await.ok()?;
     let mut seen = Txn::new();
     for (index, value) in (KEYS.0..=KEYS.1).zip(lists) {

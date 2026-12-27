@@ -15,7 +15,7 @@ use oleaph_client::{
 };
 use oleaph_consensus::Transaction as _;
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome};
 use oleaph_storage::{
     Answer, Command, Deadline, Decide, Decision, Draft, Outcome as Applied, Outline, Prepare,
@@ -41,7 +41,7 @@ async fn cluster(seed: u64) -> Cluster {
 
 /// Writes `value` to `a` and `z` in one transaction across both shards.
 async fn put_both(cluster: &Cluster, value: &str) -> Transacted {
-    let mut txn = Coordinator::new(cluster).begin(NamespaceId::DEFAULT);
+    let mut txn = Coordinator::new(cluster).begin(SpaceId::DEFAULT);
     for key in [b"a", b"z"] {
         if txn.put(key, value).await.is_err() {
             return Transacted::Rejected;
@@ -52,7 +52,7 @@ async fn put_both(cluster: &Cluster, value: &str) -> Transacted {
 
 /// Reads `a` and writes `z` in one transaction across both shards.
 async fn read_a_write_z(cluster: &Cluster) -> Transacted {
-    let mut txn = Coordinator::new(cluster).begin(NamespaceId::DEFAULT);
+    let mut txn = Coordinator::new(cluster).begin(SpaceId::DEFAULT);
     if txn.get(b"a").await.is_err() || txn.put(b"z", "3").await.is_err() {
         return Transacted::Rejected;
     }
@@ -156,14 +156,14 @@ fn a_command_on_one_shard_waits_a_lock_out_and_resolves_it() {
         abandon(&cluster).await;
         let direct = Direct::new(&cluster);
         let written = direct
-            .write(NamespaceId::DEFAULT, WriteBatch::new().put("a", "3"))
+            .write(SpaceId::DEFAULT, WriteBatch::new().put("a", "3"))
             .await;
         assert!(written.is_ok(), "a write waits it out: {written:?}");
         assert!(cluster.unlocked(), "and resolves it");
 
         abandon(&cluster).await;
         let changed = direct
-            .change(NamespaceId::DEFAULT, b"a", |held| {
+            .change(SpaceId::DEFAULT, b"a", |held| {
                 (Next::Put(b"4".to_vec()), held.map(<[u8]>::to_vec))
             })
             .await;
@@ -172,7 +172,7 @@ fn a_command_on_one_shard_waits_a_lock_out_and_resolves_it() {
 
         abandon(&cluster).await;
         let ran = direct
-            .run(NamespaceId::DEFAULT, Script::new().append("a", "5"))
+            .run(SpaceId::DEFAULT, Script::new().append("a", "5"))
             .await;
         assert_eq!(ran, Ok(vec![Answer::Integer(2)]), "a script waits it out");
         assert!(cluster.unlocked(), "and resolves it");
@@ -263,7 +263,7 @@ async fn prepares(cluster: &Cluster) -> Vec<(ShardId, Prepare)> {
         };
         let mut draft = Draft::new(at);
         draft.put(key, "2");
-        parts.push((shard, draft.into_part(NamespaceId::DEFAULT)));
+        parts.push((shard, draft.into_part(SpaceId::DEFAULT)));
     }
     let outline = Outline::of(
         parts
@@ -272,7 +272,7 @@ async fn prepares(cluster: &Cluster) -> Vec<(ShardId, Prepare)> {
     )
     .expect("some parts");
     let prepare = |part| {
-        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let primary = Primary::new(SpaceId::DEFAULT, "a");
         Prepare::new(id, primary, deadline, outline.clone(), part)
     };
     parts
@@ -305,7 +305,7 @@ async fn commit_on_the_primary_only(cluster: &Cluster) {
     }
     let decide = Decide::new(
         id,
-        Primary::new(NamespaceId::DEFAULT, "a"),
+        Primary::new(SpaceId::DEFAULT, "a"),
         deadline,
         Decision::Commit(past),
     );
@@ -320,7 +320,7 @@ fn a_read_only_transaction_does_not_see_half_of_one_across_shards() {
         commit_on_the_primary_only(&cluster).await;
         // A second transaction reads what the first wrote on the first
         // shard, and writes `y` on the second.
-        let mut txn = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
+        let mut txn = Coordinator::new(&cluster).begin(SpaceId::DEFAULT);
         assert_eq!(txn.get(b"a").await.expect("a"), Some(b"2".to_vec()), "a");
         txn.put(b"y", "after").await.expect("y");
         let after = txn.commit().await;

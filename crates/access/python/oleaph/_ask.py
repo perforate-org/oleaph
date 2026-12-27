@@ -1,4 +1,4 @@
-"""What may be asked of a namespace's graph, each as the frame that asks it.
+"""What may be asked of a space's graph, each as the frame that asks it.
 
 ``crates/access/gql/src/query/statement/frame.rs`` is the other side.
 """

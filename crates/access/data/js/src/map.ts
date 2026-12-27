@@ -76,7 +76,7 @@ function past(start: Uint8Array): Uint8Array | undefined {
 /**
  * Keys of type `K`, each holding a value of type `V`: what
  * {@link defineMap} defines. It holds no data itself; it says where a
- * namespace keeps them.
+ * space keeps them.
  */
 export class TypedMap<K, V> {
   readonly #prefix: Uint8Array;

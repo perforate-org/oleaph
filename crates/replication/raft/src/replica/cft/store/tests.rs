@@ -12,7 +12,7 @@ use oleaph_cft::{Hard, Journal, Record, Term};
 use oleaph_consensus::{Replicated as _, Role, Route};
 use oleaph_crypto::NodeSecret;
 use oleaph_graph::{Change, Partitions, Vgp};
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
+use oleaph_shard::{Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{Command, Deadline, KvState, WriteBatch};
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
@@ -372,7 +372,7 @@ fn a_store_founds_a_shard_once() {
         let root = tempfile::tempdir().unwrap();
         let posts = Posts::default();
         let stores = open(&root, &posts, &[1]);
-        let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+        let shard = Shard::whole(SpaceId::new(4), ShardId::new(9));
         let store = stores.first().unwrap();
         store
             .found_shard(shard.clone(), [(id(1), peer(1))])
@@ -429,7 +429,7 @@ fn a_replica_that_crashes_while_it_syncs_every_so_often_comes_back_forgetful() {
         let root = tempfile::tempdir().unwrap();
         let posts = Posts::default();
         let mut stores = open(&root, &posts, &[1]);
-        let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+        let shard = Shard::whole(SpaceId::new(4), ShardId::new(9));
         let store = stores.remove(0);
         store
             .found_shard(shard.clone(), [(id(1), peer(1))])

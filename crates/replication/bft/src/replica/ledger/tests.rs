@@ -10,8 +10,8 @@ mod threads;
 use crate::rejection::Faulty as _;
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Barred, Command, Deadline, Draft, Finished, NamespaceId, Outcome, Prepare, Primary, TxnId,
-    Version, WriteBatch,
+    Barred, Command, Deadline, Draft, Finished, Outcome, Prepare, Primary, SpaceId, TxnId, Version,
+    WriteBatch,
 };
 
 use super::super::receipts::{Lookup, Receipt};
@@ -139,8 +139,8 @@ fn a_command_that_wrote_nothing_is_told_a_version_there_is() {
     let prepare = |key: &str, nonce: u8| {
         let mut draft = Draft::new(Version::ZERO);
         draft.put(key, "2");
-        let part = draft.into_part(NamespaceId::DEFAULT);
-        let primary = Primary::new(NamespaceId::DEFAULT, key);
+        let part = draft.into_part(SpaceId::DEFAULT);
+        let primary = Primary::new(SpaceId::DEFAULT, key);
         let expires = Deadline::from_millis(1_000);
         let prepare = Prepare::alone(TxnId::new(nonce.into()), primary, expires, part);
         let command = Command::Prepare(prepare.unwrap()).encode();

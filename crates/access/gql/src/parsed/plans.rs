@@ -11,7 +11,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::catalog::Catalog;
 
-/// The most plans that are kept of a text. Many namespaces may be asked the same, and
+/// The most plans that are kept of a text. Many spaces may be asked the same, and
 /// few of them are alike.
 const MOST: usize = 8;
 

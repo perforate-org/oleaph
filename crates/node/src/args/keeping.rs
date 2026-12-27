@@ -52,7 +52,7 @@ impl Assigning {
         })
     }
 
-    /// How it joins its cluster, and the namespace of the bucket.
+    /// How it joins its cluster, and the space of the bucket.
     #[must_use]
     pub const fn joining(&self) -> &Joining {
         &self.joining
@@ -219,13 +219,13 @@ impl Archived {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Copied {
-    /// The buckets of a namespace, of the cluster it joins like this.
+    /// The buckets of a space, of the cluster it joins like this.
     Buckets(Joining),
     /// An archive, called by a name.
     Archive(archival::Place, String),
 }
 
-/// A keeper of the buckets of a namespace, or of an archive.
+/// A keeper of the buckets of a space, or of an archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rounds {
     copied: Copied,
@@ -377,7 +377,7 @@ impl Showing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Target {
-    /// A bucket of the namespace, and of the cluster, it joins like this.
+    /// A bucket of the space, and of the cluster, it joins like this.
     Bucket(Joining, BucketName),
     /// An archive.
     Archive(archival::Place),
@@ -454,7 +454,7 @@ mod tests {
     use crate::args::archival;
 
     /// What a client names to join.
-    const JOINS: &str = " --dir d --charter c --namespace app";
+    const JOINS: &str = " --dir d --charter c --space app";
 
     fn words(line: &str) -> impl Iterator<Item = String> {
         line.split(' ')
@@ -472,7 +472,7 @@ mod tests {
         };
         let kept = keep("photos at b2 at fil-one").unwrap();
         assert_eq!(kept.bucket().to_string(), "photos");
-        assert_eq!(kept.joining().namespace().to_string(), "app");
+        assert_eq!(kept.joining().space().to_string(), "app");
         assert_eq!(
             names(kept),
             Some(vec!["b2".to_owned(), "fil-one".to_owned()])
@@ -495,7 +495,7 @@ mod tests {
             let Copied::Buckets(joining) = rounds.copied() else {
                 panic!("it copies buckets: {rounds:?}");
             };
-            assert_eq!(joining.namespace().to_string(), "app");
+            assert_eq!(joining.space().to_string(), "app");
             Ok::<_, UsageError>(rounds.pace())
         };
         let every = |minutes: u64| Ok(Pace::Every(Duration::from_secs(60 * minutes)));
@@ -531,7 +531,7 @@ mod tests {
             panic!("it goes to a bucket: {bringing:?}");
         };
         assert_eq!((bringing.copy(), &*bucket.to_string()), ("0a", "photos"));
-        assert_eq!(joining.namespace().to_string(), "app");
+        assert_eq!(joining.space().to_string(), "app");
         for missing in [
             "0a from places --seal keys",
             "0a --seal keys to photos",
@@ -570,7 +570,7 @@ mod tests {
         let to = Bringing::parse(words(&format!("{bring} to photos")));
         assert_eq!(to, Err(both("to")));
         let key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
-        for option in ["--peer", "--charter", "--namespace"] {
+        for option in ["--peer", "--charter", "--space"] {
             let value = match option {
                 "--peer" => &*format!("1=127.0.0.1:1,{key}"),
                 _ => "app",

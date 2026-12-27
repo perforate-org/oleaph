@@ -8,7 +8,7 @@ use std::time::Duration;
 use futures_util::FutureExt as _;
 use oleaph_consensus::{Replicated, Route};
 use oleaph_meta::Assurance;
-use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Command, Deadline, Draft, End, Outline, Prepare, Primary, Span, TxnId, Version,
 };
@@ -22,7 +22,7 @@ use crate::remote::{Call, Reply, answer};
 use crate::shards::Shards;
 use crate::shards::untold::{Changed, MOST_UNTOLD, Task, Untold};
 
-pub(in crate::across) const SPACE: NamespaceId = NamespaceId::DEFAULT;
+pub(in crate::across) const SPACE: SpaceId = SpaceId::DEFAULT;
 pub(in crate::across) const SECOND: ShardId = ShardId::new(2);
 
 /// What a client's runtime does with what is to run apart.
@@ -135,7 +135,7 @@ impl Late {
 }
 
 impl Shards for Late {
-    fn locate(&self, _namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+    fn locate(&self, _space: SpaceId, key: &[u8]) -> Option<ShardId> {
         Some(if key < b"m".as_slice() {
             ShardId::FIRST
         } else {
@@ -143,7 +143,7 @@ impl Shards for Late {
         })
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         Some(Assurance::Cft)
     }
 
@@ -174,9 +174,9 @@ impl Shards for Late {
         }
     }
 
-    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+    fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
         let [first, second] = self.shards.each_ref().map(Replicated::shard);
-        let shard = self.locate(namespace, key)?;
+        let shard = self.locate(space, key)?;
         Some(if shard == SECOND { second } else { first })
     }
 

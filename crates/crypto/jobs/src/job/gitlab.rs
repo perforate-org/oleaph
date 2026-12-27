@@ -12,7 +12,7 @@ struct Claims {
     /// not be the one the job runs in.
     project_id: String,
     project_path: String,
-    namespace_id: String,
+    space_id: String,
     /// The project the job runs in, since GitLab 18.4.
     job_project_id: String,
     pipeline_source: String,
@@ -61,7 +61,7 @@ pub(super) fn job(claims: &[u8]) -> Result<Job, Untold> {
             repository: Repository {
                 id: number(&claims.project_id)
                     .filter(|_same| claims.job_project_id == claims.project_id)?,
-                owner: number(&claims.namespace_id)?,
+                owner: number(&claims.space_id)?,
                 name: claims.project_path,
             },
             trigger: trigger?,

@@ -451,7 +451,7 @@ pub(super) fn reads(plans: &[Plan]) -> Option<Vec<Vec<u8>>> {
 
 /// The writes `plans` make in turn, if all they do is set strings,
 /// whatever their keys held, to values that last, and answer `OK`: they
-/// need no script, which reads the keys first, so a namespace that takes
+/// need no script, which reads the keys first, so a space that takes
 /// writes on the fast path takes them in one round trip.
 pub(super) fn writes(plans: &[Plan]) -> Option<WriteBatch> {
     plans.iter().try_fold(WriteBatch::new(), |batch, plan| {

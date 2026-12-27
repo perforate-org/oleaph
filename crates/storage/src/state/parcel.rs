@@ -1,5 +1,5 @@
 //! Parcels: the values a span of keys held at one version, cut by what
-//! the keys are, to carry them into another namespace.
+//! the keys are, to carry them into another space.
 //!
 //! ```text
 //! parcel  entries u64 | (key | value)*

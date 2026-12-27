@@ -192,7 +192,7 @@ fn an_app_names_its_keys_from_its_area_and_reaches_all_of_it_by_default() {
 }
 
 #[test]
-fn an_app_reaches_keys_outside_its_area_as_its_namespace_grants() {
+fn an_app_reaches_keys_outside_its_area_as_its_space_grants() {
     use oleaph_storage::{Abort, AppName, Grants, WriteBatch};
     let shop: AppName = "shop".parse().unwrap();
     let mut state = KvState::default();
@@ -1038,7 +1038,7 @@ mod objects;
 mod web;
 
 #[test]
-fn only_a_component_within_its_namespaces_sizes_is_admitted() {
+fn only_a_component_within_its_spaces_sizes_is_admitted() {
     interpreting();
     let sizes = oleaph_storage::Sizes::DEFAULT;
     assert_eq!(oleaph_storage::admit(Language::Wasm, GUEST, &sizes), Ok(()));

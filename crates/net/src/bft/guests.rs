@@ -46,7 +46,7 @@ const LONGEST: usize = 8 << 20;
 /// How many bytes of requests and answers all guests hold together.
 const ROOM: usize = 512 << 20;
 
-/// How many of those the guests from one place do: more than a namespace
+/// How many of those the guests from one place do: more than a space
 /// holds, all of which one answer may tell.
 const ROOM_EACH: usize = 64 << 20;
 

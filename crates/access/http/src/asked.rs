@@ -1,4 +1,4 @@
-//! What a request asks: the call of an app's procedure on a namespace,
+//! What a request asks: the call of an app's procedure on a space,
 //! a search of its passages, a question, or a query.
 
 mod body;
@@ -11,7 +11,7 @@ use hyper::{HeaderMap, Method, Uri};
 use oleaph_client::{Error, Faced, Quality, Search};
 use oleaph_edge::target_of;
 use oleaph_query::json::Request;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Call, Face, Shown};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
@@ -24,29 +24,29 @@ use crate::fetched::sent;
 use crate::signed::{Signing, Witness};
 use crate::{Apps, Standing};
 
-/// What a request asks of the namespace it names.
+/// What a request asks of the space it names.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Asked {
     /// A call of an app's procedure.
     Call {
-        /// The namespace's name.
-        namespace: String,
+        /// The space's name.
+        space: String,
         /// The call.
         call: Call,
     },
-    /// A search of the namespace's passages.
+    /// A search of the space's passages.
     Search {
-        /// The namespace's name.
-        namespace: String,
+        /// The space's name.
+        space: String,
         /// The search.
         search: Search,
         /// How it ranks what it finds.
         quality: Quality,
     },
-    /// A question in words about what the namespace holds.
+    /// A question in words about what the space holds.
     Ask {
-        /// The namespace's name.
-        namespace: String,
+        /// The space's name.
+        space: String,
         /// The question.
         question: String,
         /// How a search for it ranks what it finds.
@@ -54,23 +54,23 @@ pub(crate) enum Asked {
     },
     /// A query of its graph.
     Query {
-        /// The namespace's name.
-        namespace: String,
+        /// The space's name.
+        space: String,
         /// The query and its parameters.
         request: Request,
     },
 }
 
-/// What a path that names no app asks of its namespace.
+/// What a path that names no app asks of its space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Named {
-    /// `/<namespace>/_search`: a search, by GET.
+    /// `/<space>/_search`: a search, by GET.
     Search,
-    /// `/<namespace>/_ask`: a question, by POST, the body.
+    /// `/<space>/_ask`: a question, by POST, the body.
     Ask,
-    /// `/<namespace>/_gql`: a query in GQL, by POST, the body.
+    /// `/<space>/_gql`: a query in GQL, by POST, the body.
     Gql,
-    /// `/<namespace>/_sql`: a query in SQL, by POST, the body.
+    /// `/<space>/_sql`: a query in SQL, by POST, the body.
     Sql,
 }
 
@@ -97,45 +97,41 @@ impl Asked {
     ///
     /// As [`Unasked`] says.
     pub(crate) fn new(method: &Method, uri: &Uri, body: Vec<u8>) -> Result<Self, Unasked> {
-        if let Some((namespace, named)) = named(uri.path()) {
-            let namespace = text(namespace).ok_or(Unasked::Unnamed)?;
+        if let Some((space, named)) = named(uri.path()) {
+            let space = text(space).ok_or(Unasked::Unnamed)?;
             return match named {
                 Named::Search if method == Method::GET => {
                     let (search, quality) = search(uri.query().unwrap_or_default())?;
                     Ok(Self::Search {
-                        namespace,
+                        space,
                         search,
                         quality,
                     })
                 }
                 Named::Ask if method == Method::POST => Ok(Self::Ask {
-                    namespace,
+                    space,
                     question: String::from_utf8(body)
                         .ok()
                         .filter(|question| !question.trim().is_empty())
                         .ok_or(Unasked::Malformed)?,
                     quality: ranked(uri.query().unwrap_or_default())?,
                 }),
-                Named::Gql if method == Method::POST => {
-                    queried(namespace, uri, Request::gql(&body))
-                }
-                Named::Sql if method == Method::POST => {
-                    queried(namespace, uri, Request::sql(&body))
-                }
+                Named::Gql if method == Method::POST => queried(space, uri, Request::gql(&body)),
+                Named::Sql if method == Method::POST => queried(space, uri, Request::sql(&body)),
                 Named::Search | Named::Ask | Named::Gql | Named::Sql => Err(Unasked::Method),
             };
         }
         let target = target_of(uri);
-        let (namespace, call) = asked(method.as_str(), target, body)?;
-        Ok(Self::Call { namespace, call })
+        let (space, call) = asked(method.as_str(), target, body)?;
+        Ok(Self::Call { space, call })
     }
 }
 
-/// A request under an app's path, `/<namespace>/<app>/<rest>`, which the
+/// A request under an app's path, `/<space>/<app>/<rest>`, which the
 /// app's HTTP handler answers if it has one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Visit {
-    namespace: String,
+    space: String,
     shown: Shown,
     /// What it asks for of the app, where it is mounted.
     mounted: Mounted,
@@ -150,38 +146,38 @@ pub(crate) struct Kind<'visit> {
     depth: usize,
 }
 
-/// A channel of one app, as a namespace installed it: no other app's
+/// A channel of one app, as a space installed it: no other app's
 /// connections hear it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Channel {
-    namespace: NamespaceId,
+    space: SpaceId,
     app: AppName,
     name: Box<str>,
 }
 
 impl Channel {
-    /// The channel `name` of `app`, as `namespace` installed it.
-    pub(crate) fn new(namespace: NamespaceId, app: AppName, name: &str) -> Self {
+    /// The channel `name` of `app`, as `space` installed it.
+    pub(crate) fn new(space: SpaceId, app: AppName, name: &str) -> Self {
         Self {
-            namespace,
+            space,
             app,
             name: name.into(),
         }
     }
 
-    /// The namespace that installed its app.
-    pub(crate) const fn namespace(&self) -> NamespaceId {
-        self.namespace
+    /// The space that installed its app.
+    pub(crate) const fn space(&self) -> SpaceId {
+        self.space
     }
 
-    /// The channel as nodes name it to each other: the namespace, four
+    /// The channel as nodes name it to each other: the space, four
     /// bytes little-endian, the app's name, length prefixed the same way,
     /// then the channel's name.
     pub(crate) fn encode(&self) -> Vec<u8> {
         let app = self.app.as_str().as_bytes();
         let mut encoded =
             Vec::with_capacity(app.len().saturating_add(self.name.len()).saturating_add(8));
-        encoded.extend_from_slice(&self.namespace.get().to_le_bytes());
+        encoded.extend_from_slice(&self.space.get().to_le_bytes());
         // An app's name is short, far from four bytes of length.
         let length = u32::try_from(app.len()).unwrap_or(u32::MAX);
         encoded.extend_from_slice(&length.to_le_bytes());
@@ -192,12 +188,12 @@ impl Channel {
 
     /// The channel `encoded` names, if it names one.
     pub(crate) fn decode(encoded: &[u8]) -> Option<Self> {
-        let (namespace, rest) = encoded.split_first_chunk::<4>()?;
+        let (space, rest) = encoded.split_first_chunk::<4>()?;
         let (length, rest) = rest.split_first_chunk::<4>()?;
         let length = usize::try_from(u32::from_le_bytes(*length)).ok()?;
         let (app, name) = rest.split_at_checked(length)?;
         Some(Self {
-            namespace: NamespaceId::new(u32::from_le_bytes(*namespace)),
+            space: SpaceId::new(u32::from_le_bytes(*space)),
             app: std::str::from_utf8(app).ok()?.parse().ok()?,
             name: std::str::from_utf8(name).ok()?.into(),
         })
@@ -206,22 +202,22 @@ impl Channel {
 
 impl Visit {
     /// The visit `uri` would be of an app with a handler, if its path
-    /// names a namespace and an app.
+    /// names a space and an app.
     pub(crate) fn of(uri: &Uri) -> Option<Self> {
-        let (namespace, app, mounted) = Mounted::below(target_of(uri))?;
+        let (space, app, mounted) = Mounted::below(target_of(uri))?;
         Some(Self {
-            namespace,
+            space,
             shown: app.into(),
             mounted,
         })
     }
 
     /// The visit of a request to `uri` at the origin of `shown` of
-    /// `namespace` ([`Hosting`]): the app is mounted at
+    /// `space` ([`Hosting`]): the app is mounted at
     /// `/`, and asked for the whole path.
-    pub(crate) fn hosted(namespace: String, shown: Shown, uri: &Uri) -> Self {
+    pub(crate) fn hosted(space: String, shown: Shown, uri: &Uri) -> Self {
         Self {
-            namespace,
+            space,
             shown,
             mounted: Mounted::hosted(target_of(uri)),
         }
@@ -233,7 +229,7 @@ impl Visit {
         self.shown.edition().is_some()
     }
 
-    /// What stands of the app it visits on `namespace`: the version
+    /// What stands of the app it visits on `space`: the version
     /// installed, and what `keys` of the app's area hold, as `apps` tells
     /// now.
     ///
@@ -243,26 +239,26 @@ impl Visit {
     pub(crate) async fn standing(
         &self,
         apps: &impl Apps,
-        namespace: NamespaceId,
+        space: SpaceId,
         keys: impl Iterator<Item = &[u8]> + Send,
     ) -> Result<Standing, Error> {
         let area = self.shown.app().area();
         let keys = keys.map(|key| [area.as_slice(), key].concat()).collect();
-        apps.standing(namespace, self.shown.app(), keys).await
+        apps.standing(space, self.shown.app(), keys).await
     }
 
-    /// What `answer`, of the app's handler on `namespace` to a request of
+    /// What `answer`, of the app's handler on `space` to a request of
     /// `head`, comes to, once an object it points to stands in it
     /// ([`POINTER`](crate::POINTER)).
     pub(crate) async fn sent<A: Apps>(
         &self,
         apps: &A,
-        namespace: NamespaceId,
+        space: SpaceId,
         head: (&Method, &HeaderMap),
         answer: Answer,
     ) -> Answer {
         sent(
-            (apps.objects(namespace), self.shown.app(), apps.now()),
+            (apps.objects(space), self.shown.app(), apps.now()),
             head,
             answer,
         )
@@ -274,7 +270,7 @@ impl Visit {
         self.mounted.target()
     }
 
-    /// Tells `hasher` which app of its namespace it visits.
+    /// Tells `hasher` which app of its space it visits.
     pub(crate) fn hash_app(&self, hasher: &mut impl Hasher) {
         self.shown.app().hash(hasher);
     }
@@ -292,24 +288,24 @@ impl Visit {
         }
     }
 
-    /// The channel `name` of the app it visits on `namespace`, which its
+    /// The channel `name` of the app it visits on `space`, which its
     /// `WebSockets` listen and publish on.
-    pub(crate) fn channel(&self, namespace: NamespaceId, name: &str) -> Channel {
-        Channel::new(namespace, self.shown.app().clone(), name)
+    pub(crate) fn channel(&self, space: SpaceId, name: &str) -> Channel {
+        Channel::new(space, self.shown.app().clone(), name)
     }
 
     /// Where the same request goes at the origin `hosting` gives its app:
     /// what the handler is asked for, below it.
     pub(crate) fn moved(&self, hosting: &Hosting) -> String {
-        let origin = hosting.origin(&self.namespace, &self.shown);
+        let origin = hosting.origin(&self.space, &self.shown);
         format!("{origin}{}", self.mounted.target())
     }
 
-    /// The namespace it is to, as `apps` knows it, and how its app meets
+    /// The space it is to, as `apps` knows it, and how its app meets
     /// the web there.
-    pub(crate) async fn met(&self, apps: &impl Apps) -> Option<(NamespaceId, Faced)> {
-        let namespace = apps.namespace(&self.namespace).await?;
-        Some((namespace, apps.face(namespace, &self.shown).await))
+    pub(crate) async fn met(&self, apps: &impl Apps) -> Option<(SpaceId, Faced)> {
+        let space = apps.space(&self.space).await?;
+        Some((space, apps.face(space, &self.shown).await))
     }
 
     /// The call of the app's handler with the request of `method`, with
@@ -335,7 +331,7 @@ impl Visit {
     }
 
     /// As [`Visit::call`], by whoever `signing` says signed the request, if
-    /// anyone, for a namespace that believes `witness` about it.
+    /// anyone, for a space that believes `witness` about it.
     ///
     /// # Errors
     ///
@@ -346,32 +342,32 @@ impl Visit {
         body: Vec<u8>,
         (signing, witness): (Option<Signing>, Witness),
     ) -> Result<Call, Unasked> {
-        let namespace = self.namespace.clone();
+        let space = self.space.clone();
         let call = self.call(method, headers, body)?;
         match signing {
-            Some(signing) => signing.sign(call, (&namespace, Face::Handler), witness),
+            Some(signing) => signing.sign(call, (&space, Face::Handler), witness),
             None => Ok(call),
         }
     }
 }
 
 /// What a request to `uri` whose body holds `request`, if it does, asks of
-/// the graph of `namespace`.
-fn queried(namespace: String, uri: &Uri, request: Option<Request>) -> Result<Asked, Unasked> {
+/// the graph of `space`.
+fn queried(space: String, uri: &Uri, request: Option<Request>) -> Result<Asked, Unasked> {
     let request = request.filter(|_| uri.query().is_none());
     let request = request.ok_or(Unasked::Malformed)?;
-    Ok(Asked::Query { namespace, request })
+    Ok(Asked::Query { space, request })
 }
 
-/// The namespace `path` names and what it asks of it, if `path` is
-/// `/<namespace>/_search`, or `_ask`, `_gql` or `_sql` in its place.
+/// The space `path` names and what it asks of it, if `path` is
+/// `/<space>/_search`, or `_ask`, `_gql` or `_sql` in its place.
 fn named(path: &str) -> Option<(&str, Named)> {
     let mut parts = path.split('/');
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
-        (Some(""), Some(namespace), Some(SEARCH), None) => Some((namespace, Named::Search)),
-        (Some(""), Some(namespace), Some(ASK), None) => Some((namespace, Named::Ask)),
-        (Some(""), Some(namespace), Some(GQL), None) => Some((namespace, Named::Gql)),
-        (Some(""), Some(namespace), Some(SQL), None) => Some((namespace, Named::Sql)),
+        (Some(""), Some(space), Some(SEARCH), None) => Some((space, Named::Search)),
+        (Some(""), Some(space), Some(ASK), None) => Some((space, Named::Ask)),
+        (Some(""), Some(space), Some(GQL), None) => Some((space, Named::Gql)),
+        (Some(""), Some(space), Some(SQL), None) => Some((space, Named::Sql)),
         _ => None,
     }
 }
@@ -446,9 +442,9 @@ mod tests {
         )
     }
 
-    fn called(namespace: &str, call: Call) -> Asked {
+    fn called(space: &str, call: Call) -> Asked {
         Asked::Call {
-            namespace: namespace.to_owned(),
+            space: space.to_owned(),
             call,
         }
     }
@@ -484,8 +480,8 @@ mod tests {
 
     #[test]
     fn a_get_of_search_asks_for_a_search() {
-        let searched = |namespace: &str, query: &str, most| Asked::Search {
-            namespace: namespace.to_owned(),
+        let searched = |space: &str, query: &str, most| Asked::Search {
+            space: space.to_owned(),
             search: Search::new(query, most),
             quality: Quality::Declared,
         };
@@ -501,7 +497,7 @@ mod tests {
         assert_eq!(
             asked(&Method::GET, "/notes/_search?quality=judged&q=tea", b""),
             Ok(Asked::Search {
-                namespace: "notes".to_owned(),
+                space: "notes".to_owned(),
                 search: Search::new("tea", MOST),
                 quality: Quality::Judged,
             })
@@ -539,7 +535,7 @@ mod tests {
         assert_eq!(
             asked(&Method::POST, "/notes/_ask", "緑茶の淹れ方は？".as_bytes()),
             Ok(Asked::Ask {
-                namespace: "notes".to_owned(),
+                space: "notes".to_owned(),
                 question: "緑茶の淹れ方は？".to_owned(),
                 quality: Quality::Declared,
             })
@@ -547,7 +543,7 @@ mod tests {
         assert_eq!(
             asked(&Method::POST, "/notes/_ask?quality=judged", b"tea?"),
             Ok(Asked::Ask {
-                namespace: "notes".to_owned(),
+                space: "notes".to_owned(),
                 question: "tea?".to_owned(),
                 quality: Quality::Judged,
             })

@@ -1,14 +1,14 @@
 //! Oleaph DB's Redis-compatible entry point.
 //!
-//! A Redis client, `redis-cli` among them, reaches one namespace's keys
+//! A Redis client, `redis-cli` among them, reaches one space's keys
 //! through it, over RESP2 or RESP3:
 //!
 //! - [`frame`] reads requests as clients send them, and [`Reply`] writes
 //!   replies in the version a connection speaks.
 //! - [`Command`] is what a request asks, typed, as [`read`] finds it;
 //!   [`Refusal`] why it fails, in Redis's words.
-//! - [`Connection`] runs commands on a [`Keyspace`]: one namespace of a
-//!   cluster, as [`Namespaced`] reaches it, each command touching one
+//! - [`Connection`] runs commands on a [`Keyspace`]: one space of a
+//!   cluster, as [`OneSpace`] reaches it, each command touching one
 //!   shard where it can.
 //! - [`serve`] answers clients over TCP, and sends each what it hears on
 //!   the channels it listens on as it hears it.
@@ -51,7 +51,7 @@ pub use command::{
 };
 pub use connection::{After, Connection, Databases, Local, Relay, Server};
 pub use grammar::read;
-pub use keyspace::{Cluster, Keyspace, Namespaced, Topology};
+pub use keyspace::{Cluster, Keyspace, OneSpace, Topology};
 pub use pattern::Pattern;
 pub use refusal::Refusal;
 pub use reply::{Protocol, Reply};

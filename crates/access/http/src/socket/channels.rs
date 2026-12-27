@@ -8,7 +8,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Published};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
@@ -86,32 +86,32 @@ impl Channels {
         }
     }
 
-    /// Hands `published`, which `app` of `namespace` published as a call
+    /// Hands `published`, which `app` of `space` published as a call
     /// of it applied, to each connection that listens on its channel,
     /// here and through the relay.
-    pub fn announce(&self, namespace: NamespaceId, app: &AppName, published: &Published) {
-        let channel = Channel::new(namespace, app.clone(), published.channel());
+    pub fn announce(&self, space: SpaceId, app: &AppName, published: &Published) {
+        let channel = Channel::new(space, app.clone(), published.channel());
         self.publish(&channel, &Arc::new(Event::from(published.said())));
     }
 
-    /// What `published`, by `app` of `namespace`, is to other nodes: the
+    /// What `published`, by `app` of `space`, is to other nodes: the
     /// channel and the message, as [`Channels::hear`] takes them.
     #[must_use]
     pub fn told(
-        namespace: NamespaceId,
+        space: SpaceId,
         app: &AppName,
         published: &Published,
     ) -> Option<(Vec<u8>, Vec<u8>)> {
-        let channel = Channel::new(namespace, app.clone(), published.channel());
+        let channel = Channel::new(space, app.clone(), published.channel());
         let message = Event::from(published.said()).published()?;
         Some((channel.encode(), message))
     }
 
-    /// The namespace of the app whose channel nodes name `channel` to
+    /// The space of the app whose channel nodes name `channel` to
     /// each other, if it names one.
     #[must_use]
-    pub fn namespace(channel: &[u8]) -> Option<NamespaceId> {
-        Channel::decode(channel).map(|channel| channel.namespace())
+    pub fn space(channel: &[u8]) -> Option<SpaceId> {
+        Channel::decode(channel).map(|channel| channel.space())
     }
 
     /// Hands `message` to each connection that listens on `channel`, here
@@ -264,7 +264,7 @@ fn forget(listening: &mut HashMap<Channel, HashMap<u64, Inbox>>, channel: &Chann
 mod tests {
     use std::sync::Arc;
 
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
     use oleaph_storage::{Published, Said};
 
     use super::{Channel, Channels, Ears, Heard, MOST_WAITING};
@@ -279,12 +279,12 @@ mod tests {
     }
 
     fn room(name: &str) -> Channel {
-        in_room(NamespaceId::new(1), name)
+        in_room(SpaceId::new(1), name)
     }
 
-    fn in_room(namespace: NamespaceId, name: &str) -> Channel {
+    fn in_room(space: SpaceId, name: &str) -> Channel {
         let visit = Visit::of(&"/games/chat/room".parse().unwrap()).unwrap();
-        visit.channel(namespace, name)
+        visit.channel(space, name)
     }
 
     #[tokio::test]
@@ -297,8 +297,8 @@ mod tests {
         channels.publish(&room("b"), &said);
         channels.publish(&room("a"), &said);
         assert_eq!(heard(&mut ears).await, Heard::Message(Arc::clone(&said)));
-        let other = in_room(NamespaceId::new(2), "a");
-        assert_ne!(other, room("a"), "another namespace's app");
+        let other = in_room(SpaceId::new(2), "a");
+        assert_ne!(other, room("a"), "another space's app");
         ears.leave(&room("a"));
         assert!(channels.listening.lock().is_empty(), "forgotten");
         ears.listen(room("c"));
@@ -326,10 +326,10 @@ mod tests {
         assert_eq!(Event::Open.published(), None, "only messages");
         assert_eq!(Event::of_published(&[2, 0]), None);
         assert_eq!(Event::of_published(&[]), None);
-        assert_eq!(Channels::namespace(&encoded), Some(NamespaceId::new(1)));
-        assert_eq!(Channels::namespace(b"no channel"), None);
+        assert_eq!(Channels::space(&encoded), Some(SpaceId::new(1)));
+        assert_eq!(Channels::space(b"no channel"), None);
         let published = Published::new("a", Said::Text("hi".into()));
-        let told = Channels::told(NamespaceId::new(1), &"chat".parse().unwrap(), &published);
+        let told = Channels::told(SpaceId::new(1), &"chat".parse().unwrap(), &published);
         assert_eq!(told, Some((encoded.clone(), b"\0hi".to_vec())));
         let channels = Channels::default();
         channels.hear(b"no channel", &[0]);
@@ -343,12 +343,12 @@ mod tests {
         let mut ears = channels.ears();
         ears.listen(room("a"));
         let app = "chat".parse().unwrap();
-        let announce = |namespace: u32, name: &str, said: Said| {
-            let namespace = NamespaceId::new(namespace);
-            channels.announce(namespace, &app, &Published::new(name, said));
+        let announce = |space: u32, name: &str, said: Said| {
+            let space = SpaceId::new(space);
+            channels.announce(space, &app, &Published::new(name, said));
         };
         announce(1, "b", Said::Text("elsewhere".into()));
-        announce(2, "a", Said::Text("another namespace".into()));
+        announce(2, "a", Said::Text("another space".into()));
         announce(1, "a", Said::Text("hi".into()));
         announce(1, "a", Said::Bytes([0, 1].into()));
         for said in [Event::Text(b"hi".to_vec()), Event::Binary(vec![0, 1])] {

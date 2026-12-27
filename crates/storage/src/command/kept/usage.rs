@@ -7,7 +7,7 @@
 //! counted. The fuel is what the app's calls that came to a reply burned,
 //! failed or not. A split recounts the bytes each half holds, and leaves
 //! the fuel burned so far with the lower half: a shard's fuel is what its
-//! calls burned since it began, so the shards of a namespace together
+//! calls burned since it began, so the shards of a space together
 //! hold what all of them burned.
 
 use std::collections::BTreeMap;

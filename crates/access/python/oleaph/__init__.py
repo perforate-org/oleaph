@@ -7,7 +7,7 @@ It reads and writes in as few round trips as each operation allows. See
 from . import errors, nodes, t, temporal
 from ._json import Json
 from .batch import Batch
-from .client import Cluster, Namespace, client_key, connect
+from .client import Cluster, Space, client_key, connect
 from .errors import DecodeError, OleaphError
 from .graph import Direction, Graph, Snapshot, Step
 from .maps import Bounds, Map, RangeOptions
@@ -24,7 +24,7 @@ __all__ = [
     "Graph",
     "Json",
     "Map",
-    "Namespace",
+    "Space",
     "Node",
     "NodeId",
     "OleaphError",

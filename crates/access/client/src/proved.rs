@@ -385,7 +385,7 @@ mod tests {
     use oleaph_bft::dag::Weight;
     use oleaph_bft::{Claim, Domain, Time, Vouchers};
     use oleaph_consensus::NodeId;
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{Abort, Command, End, Outcome, Span, Unreadable, Version, WriteBatch};
     use oleaph_storage::{Deadline, Stamp};
 
@@ -401,7 +401,7 @@ mod tests {
     /// The keys before `m`.
     fn left() -> Shard {
         let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
-        Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::new(1))
+        Shard::new(SpaceId::DEFAULT, ShardId::FIRST, span, Epoch::new(1))
     }
 
     fn get(at: u64, key: &str) -> Call {

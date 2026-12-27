@@ -54,7 +54,7 @@ const AREA: &[u8] = crate::group::APPS;
 ///
 /// A label is 1 to 63 lowercase ASCII letters, digits and hyphens,
 /// starting with a letter and not ending with a hyphen. App names follow
-/// this rule, as do the names of namespaces and of the places nodes stand
+/// this rule, as do the names of spaces and of the places nodes stand
 /// in.
 #[must_use]
 pub fn is_label(bytes: &[u8]) -> bool {
@@ -68,7 +68,7 @@ pub fn is_label(bytes: &[u8]) -> bool {
         && bytes.iter().all(allowed)
 }
 
-/// The name an app goes by within its namespace: a DNS label, as
+/// The name an app goes by within its space: a DNS label, as
 /// [`is_label`] tells.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AppName(Box<str>);
@@ -230,7 +230,7 @@ impl Writers {
 pub struct Fuel(u64);
 
 impl Fuel {
-    /// A billion, a shard's fuel until its namespace says another: some
+    /// A billion, a shard's fuel until its space says another: some
     /// quarter of a second of a processor. An Express app burned 370
     /// million to read 1 MiB of JSON, and 680 to read 2 MiB.
     pub const DEFAULT: Self = Self(1_000_000_000);
@@ -305,11 +305,11 @@ impl fmt::Display for Fuel {
 pub struct ReadFuel(Fuel);
 
 impl ReadFuel {
-    /// Five billion, until a shard's namespace says another: a second and a
+    /// Five billion, until a shard's space says another: a second and a
     /// quarter of a processor, as the queries of an ICP canister may take.
     pub const DEFAULT: Self = Self(Fuel::new(5_000_000_000));
 
-    /// The most a namespace may say, [`Fuel::MOST`].
+    /// The most a space may say, [`Fuel::MOST`].
     pub const MOST: Self = Self(Fuel::MOST);
 
     /// `fuel`, if a call that only reads may be let burn as much.
@@ -404,14 +404,14 @@ pub enum Install {
         grants: Grants,
     },
     /// What curbs the app from now on, for what it spent beyond what its
-    /// namespace lets it.
+    /// space lets it.
     Curb {
         /// The app.
         app: AppName,
         /// What curbs it.
         curb: Curb,
     },
-    /// What the app's namespace lets it spend from now on. The meta shard
+    /// What the app's space lets it spend from now on. The meta shard
     /// records it, and judges by it what the app spent: a shard takes no
     /// notice.
     Limits {
@@ -420,7 +420,7 @@ pub enum Install {
         /// What it may spend.
         limits: Limits,
     },
-    /// How large the namespace lets the body of an app be from now on.
+    /// How large the space lets the body of an app be from now on.
     /// The meta shard records it, and admits by it each app's version it
     /// is asked to install: a shard takes no notice.
     Sizes(Sizes),

@@ -1,5 +1,5 @@
 //! The host side of the `objects` interface: the catalog of Oleaph
-//! Storage, which lies among the namespace's keys, reached as a call
+//! Storage, which lies among the space's keys, reached as a call
 //! reaches the keys outside its app's area.
 
 use std::sync::{Arc, Mutex, PoisonError};

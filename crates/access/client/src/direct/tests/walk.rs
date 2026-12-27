@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use futures_util::FutureExt as _;
 use lara_graph::Direction;
 use oleaph_graph::{GlobalVertexId, Step, Vgp};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -27,7 +27,7 @@ fn follow(
     directions: &[Direction],
 ) -> Vec<GlobalVertexId> {
     let steps: Vec<_> = directions.iter().map(|way| step(halves, *way)).collect();
-    let snapshot = Snapshot::now(halves, NamespaceId::DEFAULT);
+    let snapshot = Snapshot::now(halves, SpaceId::DEFAULT);
     let reached = snapshot.follow(starts.iter().copied(), &steps);
     let reached = reached.now_or_never().unwrap().unwrap().unwrap();
     reached.into_iter().collect()
@@ -35,7 +35,7 @@ fn follow(
 
 /// What both of `of` have edges to in `direction`.
 fn common(halves: &Halves, of: [GlobalVertexId; 2], direction: Direction) -> Vec<GlobalVertexId> {
-    let snapshot = Snapshot::now(halves, NamespaceId::DEFAULT);
+    let snapshot = Snapshot::now(halves, SpaceId::DEFAULT);
     let shared = snapshot.common(Common::new(of, step(halves, direction)));
     shared.now_or_never().unwrap().unwrap().unwrap()
 }
@@ -108,7 +108,7 @@ fn a_vertex_that_is_not_there_stops_a_walk() {
     let here = halves.node(1, 0);
     let gone = GlobalVertexId::new(Vgp::new(1), lara_graph::NodeId::new(9));
     halves.pass();
-    let snapshot = Snapshot::now(&halves, NamespaceId::DEFAULT);
+    let snapshot = Snapshot::now(&halves, SpaceId::DEFAULT);
     let out = step(&halves, OUT);
     let walked = snapshot.follow([here, gone], &[out, out]).now_or_never();
     assert!(matches!(walked, Some(Ok(Err(_)))), "{walked:?}");
@@ -165,7 +165,7 @@ fn an_answer_that_shares_nothing_fails() {
         Sight::Vertex(Ok(oleaph_graph::Found::Degree(1))),
     ] {
         let shards = Scripted::new([Reply::AsOf(vec![sight])]);
-        let snapshot = Snapshot::now(&shards, NamespaceId::DEFAULT);
+        let snapshot = Snapshot::now(&shards, SpaceId::DEFAULT);
         let shared = snapshot.common(common).now_or_never().unwrap();
         assert!(matches!(shared, Err(Error::Failed(_))), "{shared:?}");
     }

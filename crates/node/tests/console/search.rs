@@ -1,4 +1,4 @@
-//! Namespaces the operator declares searchable, searched from the console.
+//! Spaces the operator declares searchable, searched from the console.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -21,13 +21,13 @@ fn indexed(console: &mut Console, search: &str, expected: &str) -> String {
 }
 
 #[test]
-fn a_searchable_namespace_finds_what_it_holds_and_forgets_what_it_lost() {
+fn a_searchable_space_finds_what_it_holds_and_forgets_what_it_lost() {
     let dir = tempfile::tempdir().unwrap();
     let mut console = Console::start(
         &["--id", "1", "--listen", "127.0.0.1:0", "--found"],
         dir.path(),
     );
-    drop(ask_for(&mut console, "namespace notes cft", 1, "ok"));
+    drop(ask_for(&mut console, "space notes cft", 1, "ok"));
     drop(ask_for(
         &mut console,
         "put tea {\"title\":\"緑茶の淹れ方\"} in notes",
@@ -71,8 +71,8 @@ fn a_searchable_namespace_finds_what_it_holds_and_forgets_what_it_lost() {
     );
     assert_eq!(
         console.ask("search diary tea", 1),
-        "error: there is no namespace diary",
-        "no such namespace"
+        "error: there is no space diary",
+        "no such space"
     );
     // Once it is no longer searchable, the node drops its index.
     drop(ask_for(&mut console, "searchable notes none", 1, "ok"));
@@ -108,7 +108,7 @@ fn a_node_that_starts_again_opens_the_indexes_it_saved() {
     let first = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];
     let started = |args: &[&str]| Console::start(args, dir.path());
     let mut console = started(&first);
-    drop(ask_for(&mut console, "namespace notes cft", 1, "ok"));
+    drop(ask_for(&mut console, "space notes cft", 1, "ok"));
     drop(ask_for(&mut console, "searchable notes text", 1, "ok"));
     drop(ask_for(
         &mut console,
@@ -163,7 +163,7 @@ fn a_node_with_an_embedder_searches_with_it() {
         ],
         dir.path(),
     );
-    drop(ask_for(&mut console, "namespace notes cft", 1, "ok"));
+    drop(ask_for(&mut console, "space notes cft", 1, "ok"));
     drop(ask_for(&mut console, "searchable notes text", 1, "ok"));
     drop(ask_for(
         &mut console,
@@ -180,7 +180,7 @@ fn a_node_with_an_embedder_searches_with_it() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// Has the default namespace, split at `m`, indexed, and searches it
+/// Has the default space, split at `m`, indexed, and searches it
 /// through `oleaph client` with the key in `dir`: the client asks the
 /// leader of each half, and merges what they found.
 pub(super) fn clients_search_across_shards(console: &mut Console, dir: &str, peer: &str) {
@@ -254,7 +254,7 @@ fn a_node_answers_searches_over_http() {
         .strip_prefix("calling apps over HTTP at http://")
         .unwrap_or_else(|| panic!("calling: {calling:?}"))
         .to_owned();
-    drop(ask_for(&mut console, "namespace notes cft", 1, "ok"));
+    drop(ask_for(&mut console, "space notes cft", 1, "ok"));
     drop(ask_for(&mut console, "searchable notes text", 1, "ok"));
     drop(ask_for(
         &mut console,
@@ -285,7 +285,7 @@ fn a_node_answers_searches_over_http() {
         "{closed}"
     );
     let missing = super::apps::http(&addr, "GET", "/diary/_search?q=green", "");
-    assert!(missing.contains("no namespace diary"), "{missing}");
+    assert!(missing.contains("no space diary"), "{missing}");
     let unjudged = super::apps::http(&addr, "GET", "/notes/_search?q=green&quality=judged", "");
     assert!(unjudged.contains("no judge answered"), "{unjudged}");
     let unread = super::apps::http(&addr, "GET", "/notes/_search?q=green&quality=reranked", "");
@@ -322,7 +322,7 @@ fn a_node_with_a_reranker_reads_what_a_reranked_search_found() {
         .strip_prefix("calling apps over HTTP at http://")
         .unwrap_or_else(|| panic!("calling: {calling:?}"))
         .to_owned();
-    drop(ask_for(&mut console, "namespace notes cft", 1, "ok"));
+    drop(ask_for(&mut console, "space notes cft", 1, "ok"));
     drop(ask_for(&mut console, "searchable notes text", 1, "ok"));
     drop(ask_for(
         &mut console,
@@ -344,7 +344,7 @@ fn a_node_with_a_reranker_reads_what_a_reranked_search_found() {
     let reranked = super::apps::http(&addr, "GET", asked, "");
     assert!(reranked.contains(r#""key":"tea""#), "{reranked}");
     assert!(!reranked.contains(best), "{reranked}");
-    // Once the namespace is searchable as reranked, so is a search that does
+    // Once the space is searchable as reranked, so is a search that does
     // not say how to rank.
     drop(ask_for(&mut console, "searchable notes reranked", 1, "ok"));
     let mut declared = String::new();
@@ -424,7 +424,7 @@ fn a_node_with_a_judge_orders_what_a_judged_search_found() {
         .strip_prefix("calling apps over HTTP at http://")
         .unwrap_or_else(|| panic!("calling: {calling:?}"))
         .to_owned();
-    drop(ask_for(&mut console, "namespace notes cft", 1, "ok"));
+    drop(ask_for(&mut console, "space notes cft", 1, "ok"));
     drop(ask_for(&mut console, "searchable notes text", 1, "ok"));
     for (key, title) in [("tea", "緑茶の淹れ方、緑茶"), ("scone", "抹茶のスコーン")]
     {
@@ -466,7 +466,7 @@ fn a_node_with_a_judge_orders_what_a_judged_search_found() {
         judged.contains(r#"{"hits":[{"key":"scone","passage":0,"score":14050918"#),
         "{judged}"
     );
-    // Once the namespace is searchable as judged, a search that does not
+    // Once the space is searchable as judged, a search that does not
     // say how to rank is judged, and one that asks for fast is not.
     drop(ask_for(&mut console, "searchable notes judged", 1, "ok"));
     let mut declared = String::new();

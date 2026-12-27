@@ -202,7 +202,7 @@ fn a_response_at_the_limit_is_answered() {
 }
 
 #[test]
-fn a_response_larger_than_its_namespace_lets_it_be_fails() {
+fn a_response_larger_than_its_space_lets_it_be_fails() {
     let mut state = installed();
     let mut letting = |version, mebibytes| {
         let bodies = Install::Bodies(Bodies::new(1, mebibytes).unwrap());

@@ -34,6 +34,6 @@ The code is `Imports`, `Feeds` and `Ledger::import` in `crates/replication/bft`.
 
 - **Whether the data is right.** The committee cannot check what the sender's own cluster held. An
   import is worth as much as the sender's word.
-- The namespace the keys come from. A feed is checked when an import opens, and not again.
+- The space the keys come from. A feed is checked when an import opens, and not again.
 
 Instance `s2k3` has two senders and three keys. Runs are not replayed against the code.
