@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::args::archival::{Archival, Place};
-use crate::args::installation::Installation;
+use crate::args::installation::{Inquiry, Installation};
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
 use oleaph_bft::Credits;
@@ -591,7 +591,10 @@ fn a_line_changes_the_apps_of_a_namespace() {
     assert_eq!(joining.namespace().as_str(), "ledger", "namespace");
     assert_eq!(
         installation,
-        Installation::App("shop".parse().unwrap(), "shop.wasm".into())
+        Inquiry::Change(Installation::App(
+            "shop".parse().unwrap(),
+            "shop.wasm".into()
+        ))
     );
     for (bad, error) in [
         (

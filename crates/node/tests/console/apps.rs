@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 
 use oleaph_node::chores::outcall::{EVERY, PATIENCE};
+use oleaph_storage::{Digest, Edition};
 
 use super::{
     ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, key_of, once, principal_of, split_ledger,
@@ -738,10 +739,10 @@ fn an_app_larger_than_a_command_of_the_log_installs() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-#[test]
-fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut console = Console::start(
+/// A node that serves the apps it installs below `apps.test`, each at an
+/// origin of its own, and the address it answers HTTP at.
+fn at_origins(dir: &std::path::Path) -> (Console, String) {
+    let console = Console::start(
         &[
             "--id",
             "1",
@@ -753,13 +754,20 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
             "http://apps.test",
             "--found",
         ],
-        dir.path(),
+        dir,
     );
     let calling = console.read(1);
     let addr = calling
         .strip_prefix("calling apps over HTTP at http://")
         .unwrap_or_else(|| panic!("calling: {calling:?}"))
         .to_owned();
+    (console, addr)
+}
+
+#[test]
+fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut console, addr) = at_origins(dir.path());
     let addr = addr.as_str();
     drop(ask_for(
         &mut console,
@@ -790,6 +798,102 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
     );
     let added = http(addr, "POST", "/default/site/count", "");
     assert!(added.ends_with("\r\n\r\n1"), "calls are not moved: {added}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// The version of an app whose body `file` holds.
+fn edition_of(file: &str) -> Edition {
+    Edition::of(Digest::component(&std::fs::read(file).unwrap()))
+}
+
+#[test]
+fn a_version_is_tried_beside_the_one_that_runs_then_switched_to_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut console, addr) = at_origins(dir.path());
+    let addr = addr.as_str();
+    let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
+    let early = ask_for(
+        &mut console,
+        &format!("try default site {WEB_GUEST}"),
+        1,
+        "error: default",
+    );
+    assert!(early.contains("keeps no such"), "no app yet: {early}");
+    drop(ask_for(
+        &mut console,
+        &format!("install default site {GUEST}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    let runs = "/default/site/echo?arg=a";
+    let echoed = http_until(&mut console, (addr, "GET", runs), "HTTP/1.1 200 ");
+    assert!(echoed.ends_with("\r\n\r\na"), "{echoed}");
+    let tried = ask_for(
+        &mut console,
+        &format!("try default site {WEB_GUEST}"),
+        1,
+        "ok: default's shards install it",
+    );
+    assert!(
+        tried.ends_with(&format!(": version {new} of site")),
+        "{tried}"
+    );
+    let preview = format!("0{new}-site.default.apps.test");
+    let mut hello = String::new();
+    assert!(
+        console.rounds_until("keep", |_| {
+            hello = http_to(addr, &preview, ("GET", "/"), "");
+            hello.ends_with("\r\n\r\nhello")
+        }),
+        "{hello}"
+    );
+    assert!(hello.contains("x-robots-tag: noindex\r\n"), "{hello}");
+    let refused = http_to(addr, &preview, ("POST", "/count"), "");
+    assert!(refused.starts_with("HTTP/1.1 403 "), "{refused}");
+    let lost = http_to(
+        addr,
+        "0123456789abc-site.default.apps.test",
+        ("GET", "/"),
+        "",
+    );
+    assert!(lost.starts_with("HTTP/1.1 404 "), "{lost}");
+    let still = http(addr, "GET", runs, "");
+    assert!(still.ends_with("\r\n\r\na"), "it runs as it did: {still}");
+    let shown = console.ask("apps", 1);
+    assert!(shown.contains(&format!(" tried {new}")), "{shown}");
+
+    drop(ask_for(
+        &mut console,
+        &format!("switch default site {new}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    let home = "site.default.apps.test";
+    assert!(
+        console.rounds_until("keep", |_| {
+            hello = http_to(addr, home, ("GET", "/"), "");
+            hello.ends_with("\r\n\r\nhello")
+        }),
+        "{hello}"
+    );
+    assert!(!hello.contains("x-robots-tag"), "{hello}");
+    let added = http_to(addr, home, ("POST", "/count"), "");
+    assert!(added.ends_with("\r\n\r\n1"), "it writes now: {added}");
+    let back = ask_for(&mut console, "rollback default site", 1, "ok: ");
+    assert!(
+        back.ends_with(&format!(": version {old} of site")),
+        "{back}"
+    );
+    let again = http_until(&mut console, (addr, "GET", runs), "HTTP/1.1 200 ");
+    assert!(again.ends_with("\r\n\r\na"), "{again}");
+    // It went back, and what the other wrote stays.
+    let kept = http_to(addr, &preview, ("GET", "/count"), "");
+    assert!(kept.ends_with("\r\n\r\n1"), "{kept}");
+    let further = console.ask("rollback default site", 1);
+    assert!(
+        further.contains("no version of site from before"),
+        "{further}"
+    );
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -1057,6 +1161,13 @@ pub(super) fn on_ledger(
     once(command, &[common.as_slice(), rest].concat())
 }
 
+/// What `oleaph apps` says once `ledger` installed `file` as `app`.
+fn took(app: &str, file: &str) -> (bool, String) {
+    let version = edition_of(file);
+    let done = format!("ok: ledger's shards installed it: version {version} of {app}");
+    (true, done)
+}
+
 #[test]
 fn an_app_on_a_bft_namespace_calls_out_and_takes_the_answer() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -1066,7 +1177,10 @@ fn an_app_on_a_bft_namespace_calls_out_and_takes_the_answer() {
     let place = format!("127.0.0.1:{port}");
     let ours = ("apps", client_dir.path(), charter.as_str());
     let installed = (true, "ok: ledger's shards installed it".to_owned());
-    assert_eq!(on_ledger(ours, &["install", "shop", GUEST]), installed);
+    assert_eq!(
+        on_ledger(ours, &["install", "shop", GUEST]),
+        took("shop", GUEST)
+    );
     assert_eq!(on_ledger(ours, &["outcalls", &place]), installed);
     let target = format!("/ledger/shop/fetch?key=k&arg=http://{place}/price");
     let asked = http(&addr, "POST", &target, "");
@@ -1092,8 +1206,10 @@ fn what_an_app_on_a_bft_namespace_publishes_reaches_the_websockets_of_every_node
     let keys = (client_dir.path(), client_dir.path());
     let (mut console, addr, charter) = committee_of_one(dir.path(), keys);
     let ours = ("apps", client_dir.path(), charter.as_str());
-    let installed = (true, "ok: ledger's shards installed it".to_owned());
-    assert_eq!(on_ledger(ours, &["install", "site", WEB_GUEST]), installed);
+    assert_eq!(
+        on_ledger(ours, &["install", "site", WEB_GUEST]),
+        took("site", WEB_GUEST)
+    );
 
     let written = std::fs::read_to_string(&charter).unwrap();
     let member = written
@@ -1162,6 +1278,48 @@ fn what_an_app_on_a_bft_namespace_publishes_reaches_the_websockets_of_every_node
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// Tries, switches to and goes back from another version of `shop`, an app
+/// of `ledger` that the node of `console` answers for at `addr`, by what
+/// `apps` changes.
+///
+/// The versions meet the web in different ways, which a node asks the shards
+/// of now and then, so it answers as before until it asks again.
+fn turned_on_ledger(
+    (console, addr): (&mut Console, &str),
+    apps: impl Fn(&[&str]) -> (bool, String),
+) {
+    let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
+    let of = |version: Edition| {
+        let done = format!("ok: ledger's shards installed it: version {version} of shop");
+        (true, done)
+    };
+    let kept = (true, format!("live {old}\ntried {new}"));
+    let echoed = || http(addr, "GET", "/ledger/shop/echo?arg=a", "");
+    let runs = |answer: &str| answer.ends_with("\r\n\r\na");
+    assert_eq!(apps(&["try", "shop", WEB_GUEST]), of(new), "tried");
+    assert_eq!(apps(&["versions", "shop"]), kept, "beside");
+    let as_it_was = echoed();
+    assert!(runs(&as_it_was), "{as_it_was}");
+    assert_eq!(apps(&["switch", "shop", &new.to_string()]), of(new), "on");
+    let other = echoed();
+    assert!(!runs(&other), "{other}");
+    assert_eq!(apps(&["rollback", "shop"]), of(old), "back");
+    let mut again = String::new();
+    let turned = console.rounds_within("send", 100, |_| {
+        again = echoed();
+        runs(&again)
+    });
+    assert!(turned, "{again}");
+    assert_eq!(apps(&["versions", "shop"]), kept, "as before");
+    let refused = |rest: &[&str], says: &str| {
+        let (done, why) = apps(rest);
+        assert!(!done && why.contains(says), "{rest:?}: {why}");
+    };
+    refused(&["rollback", "shop"], "no version of shop from before");
+    refused(&["versions", "lost"], "lost is not installed");
+    refused(&["try", "lost", WEB_GUEST], "no app of that name");
+}
+
 #[test]
 fn a_controller_installs_on_a_bft_namespace() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -1182,7 +1340,8 @@ fn a_controller_installs_on_a_bft_namespace() {
     let ours = client_dir.path();
 
     let installed = (true, "ok: ledger's shards installed it".to_owned());
-    assert_eq!(ledger("apps", ours, &["install", "shop", GUEST]), installed);
+    let install = |app: &str, file: &str| ledger("apps", ours, &["install", app, file]);
+    assert_eq!(install("shop", GUEST), took("shop", GUEST));
     let refused = |command: &str, joins: &std::path::Path, rest: &[&str], says: &str| {
         let (done, why) = ledger(command, joins, rest);
         assert!(!done && why.contains(says), "{rest:?}: {why}");
@@ -1191,10 +1350,7 @@ fn a_controller_installs_on_a_bft_namespace() {
     assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
     let echoed = http(&addr, "GET", "/ledger/shop/echo?arg=a&arg=b", "");
     assert!(echoed.ends_with("\r\n\r\nab"), "{echoed}");
-    assert_eq!(
-        ledger("apps", ours, &["install", "web", WEB_GUEST]),
-        installed
-    );
+    assert_eq!(install("web", WEB_GUEST), took("web", WEB_GUEST));
     let counted = http(&addr, "POST", "/ledger/web/count", "");
     assert!(counted.ends_with("\r\n\r\n1"), "{counted}");
     let count = http(&addr, "GET", "/ledger/web/count", "");
@@ -1215,6 +1371,7 @@ fn a_controller_installs_on_a_bft_namespace() {
     });
     assert!(twice, "a second apart");
     drop(http(&addr, "DELETE", "/ledger/web/every", ""));
+    turned_on_ledger((&mut console, &addr), |rest| ledger("apps", ours, rest));
     refused("apps", ours, &["install", "shop", charter], "no such app");
     let module = dir.path().join("module.wasm");
     std::fs::write(&module, b"\0asm\x01\0\0\0").unwrap();
@@ -1316,7 +1473,10 @@ fn an_app_on_a_bft_namespace_runs_across_the_shards_a_split_made() {
         on_ledger((command, client_dir.path(), registry.as_str()), rest)
     };
     let installed = (true, "ok: ledger's shards installed it".to_owned());
-    assert_eq!(ours("apps", &["install", "shop", GUEST]), installed);
+    assert_eq!(
+        ours("apps", &["install", "shop", GUEST]),
+        took("shop", GUEST)
+    );
     let grant = ["grant", "shop", "read:users/", "write:users/"];
     assert_eq!(ours("apps", &grant), installed);
     for (key, value) in [("users/1", "one"), ("users/1z", "last")] {
@@ -1367,17 +1527,19 @@ fn an_app_on_a_bft_namespace_hands_messages_and_answers_on_after_a_split() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let keeps = (dir.path(), client_dir.path());
     let (mut console, addr, [registry, file]) = registered_committee(keeps);
-    let installed = (true, "ok: ledger's shards installed it".to_owned());
     let ours = ("apps", client_dir.path(), registry.as_str());
     for app in ["cart", "shop"] {
-        assert_eq!(on_ledger(ours, &["install", app, GUEST]), installed);
+        assert_eq!(on_ledger(ours, &["install", app, GUEST]), took(app, GUEST));
         let target = format!("/ledger/{app}/set-get?key=k&arg=v");
         let set = http(&addr, "POST", &target, "");
         assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
     }
     split_ledger(&mut console, dir.path(), (&file, "app/shop/k"));
 
-    assert_eq!(on_ledger(ours, &["install", "till", GUEST]), installed);
+    assert_eq!(
+        on_ledger(ours, &["install", "till", GUEST]),
+        took("till", GUEST)
+    );
 
     let mut told = |from: &str, to: &str, keys: &str| {
         let target = format!("/ledger/{from}/tell?{keys}&arg={to}&arg=echo&arg=hi");
@@ -1483,8 +1645,10 @@ fn an_app_on_a_bft_namespace_is_told_who_speaks_on_a_websocket() {
     let keys = (client_dir.path(), client_dir.path());
     let (console, addr, charter) = committee_of_one(dir.path(), keys);
     let ours = ("apps", client_dir.path(), charter.as_str());
-    let installed = (true, "ok: ledger's shards installed it".to_owned());
-    assert_eq!(on_ledger(ours, &["install", "web", WEB_GUEST]), installed);
+    assert_eq!(
+        on_ledger(ours, &["install", "web", WEB_GUEST]),
+        took("web", WEB_GUEST)
+    );
 
     let target = "/ledger/web/room";
     let protocol = format!("sec-websocket-protocol: {}\r\n", oleaph_http::SIGNED);
@@ -1512,9 +1676,14 @@ fn an_app_on_a_bft_namespace_is_told_who_signed_a_request() {
     let keys = (client_dir.path(), client_dir.path());
     let (console, addr, charter) = committee_of_one(dir.path(), keys);
     let ours = ("apps", client_dir.path(), charter.as_str());
-    let installed = (true, "ok: ledger's shards installed it".to_owned());
-    assert_eq!(on_ledger(ours, &["install", "shop", GUEST]), installed);
-    assert_eq!(on_ledger(ours, &["install", "web", WEB_GUEST]), installed);
+    assert_eq!(
+        on_ledger(ours, &["install", "shop", GUEST]),
+        took("shop", GUEST)
+    );
+    assert_eq!(
+        on_ledger(ours, &["install", "web", WEB_GUEST]),
+        took("web", WEB_GUEST)
+    );
 
     let unsigned = http(&addr, "GET", "/ledger/shop/caller", "");
     assert!(unsigned.ends_with("\r\n\r\nanonymous"), "{unsigned}");

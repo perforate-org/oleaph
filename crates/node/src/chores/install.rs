@@ -26,8 +26,8 @@ use oleaph_meta::{Day, Installing, NamespaceName, Registry, module};
 use oleaph_net::{Replica, Store};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Allowance, AppName, Command, Curb, Destinations, Digest, Grants, Install, Outcome, Readiness,
-    Searchable, Unadmitted, Writers,
+    Allowance, AppName, Command, Curb, Destinations, Digest, Editions, Grants, Install, Outcome,
+    Readiness, Searchable, Unadmitted, Writers,
 };
 
 use crate::namespace::KEPT_EVERY;
@@ -45,6 +45,10 @@ pub enum Unrecorded {
     /// The namespace lets no app be so.
     #[error("{0} takes no such app: {1}")]
     Unadmitted(NamespaceName, Unadmitted),
+    /// The app is not installed, or the namespace keeps no such version of
+    /// it.
+    #[error("{0} has no such app, or keeps no such version of it: `versions` tells those it keeps")]
+    Unkept(NamespaceName),
     /// Whoever asked is no controller of the namespace.
     #[error("this client is no controller of {0}: its operator names them with `controllers`")]
     Uncontrolled(NamespaceName),
@@ -72,6 +76,7 @@ pub fn told(name: &NamespaceName, installing: Installing) -> Result<String, Unre
         Installing::Uninstalled(_) => Err(Unrecorded::Chartered(name)),
         Installing::Unknown(unknown) => Err(Unrecorded::Unknown(unknown)),
         Installing::Unadmitted(_, unadmitted) => Err(Unrecorded::Unadmitted(name, unadmitted)),
+        Installing::Unkept(_) => Err(Unrecorded::Unkept(name)),
         Installing::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
         Installing::Reserved(_) => Err(Unrecorded::Reserved(name)),
         other @ (Installing::Lacking(_) | _) => Err(Unrecorded::Unexpected(format!("{other:?}"))),
@@ -143,7 +148,7 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
         let installed = Shape {
             apps: kv
                 .apps()
-                .map(|(app, digest)| (app.clone(), digest))
+                .map(|(app, editions)| (app.clone(), editions.clone()))
                 .collect(),
             writers: kv.writers(),
             allowance: kv.allowance(),
@@ -160,7 +165,7 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
     let recorded = Shape {
         apps: registry
             .apps(namespace)
-            .map(|(app, digest)| (app.clone(), digest))
+            .map(|(app, editions)| (app.clone(), editions.clone()))
             .collect(),
         writers: registry.writers(namespace),
         allowance: registry.allowance(namespace),
@@ -182,8 +187,8 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
 /// should.
 #[derive(Debug, Clone, Default)]
 struct Shape {
-    /// The apps, each with the digest of its version.
-    apps: BTreeMap<AppName, Digest>,
+    /// The apps, each with the versions of it kept.
+    apps: BTreeMap<AppName, Editions>,
     /// Who may write the shard.
     writers: Writers,
     /// What a call may use.
@@ -199,16 +204,27 @@ struct Shape {
 }
 
 /// What makes a shard that is as `installed` says as `recorded` says,
-/// with each version that is `ready`: one that is not is left for a later
-/// round.
+/// with each version that is `ready`: an app whose version to run is not is
+/// left for a later round.
 fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -> Vec<Install> {
     let mut changes: Vec<Install> = recorded
         .apps
         .iter()
-        .filter(|&(app, digest)| installed.apps.get(app) != Some(digest) && ready(*digest))
-        .map(|(app, &digest)| Install::Version {
+        .filter(|(app, editions)| {
+            if installed.apps.get(*app) == Some(*editions) {
+                return false;
+            }
+            // One only tried may be no app at all, and holds nothing up: it
+            // begins to be made ready.
+            let _tried = editions
+                .tried()
+                .first()
+                .is_some_and(|digest| ready(*digest));
+            ready(editions.live())
+        })
+        .map(|(app, editions)| Install::Versions {
             app: app.clone(),
-            digest,
+            editions: editions.clone(),
         })
         .collect();
     changes.extend(
@@ -267,5 +283,6 @@ fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -
     changes
 }
 
+pub(crate) mod asked;
 #[cfg(test)]
 mod tests;
