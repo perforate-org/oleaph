@@ -2,7 +2,7 @@
 //!
 //! A [charter](oleaph_charter) names a shard and its first
 //! committee: a [`Seat`] starts the node's replica of it, and [`Kin`]
-//! those of the shards its splits make. Later the committee changes by
+//! those of the shards its splits make, or its committee founds beside it. Later the committee changes by
 //! [proposals](proposal), and its terms by [amendments](amendment). The
 //! registry learns of both by [registrations](registration). What a cluster
 //! left founds a new one by a [restore], and a shard starts anew from its own
@@ -15,10 +15,9 @@ use std::sync::Arc;
 
 use oleaph_bft::dag::{Cadence, Config, Member, Voter};
 use oleaph_bft::{Epoch, KeysIn, Ledger, Pace, Parted, Vouchers, Writers};
-use oleaph_charter::{Charter, CharterError, Problem};
+use oleaph_charter::{Charter, CharterError, Keeps, Problem};
 use oleaph_crypto::{Signature, Trust};
 use oleaph_meta::SpaceName;
-use oleaph_meta::global::Listings;
 use oleaph_net::{BftReplica, Birth, Quic, Tidings, Wiring};
 use oleaph_raft::{NodeId, Peer};
 use oleaph_shard::ShardId;
@@ -116,6 +115,7 @@ impl Seat {
         }
         let kin = Kin {
             credentials: self.credentials,
+            keeps: charter.keeps().clone(),
             writers: charter.writers().clone(),
             trust: charter.trust().clone(),
             name: charter.space().map(|(_, name)| name.clone()),
@@ -164,15 +164,16 @@ pub(crate) fn endorsement(signer: NodeId, signature: &Signature) -> String {
 }
 
 /// How a node starts its replicas of the shards a chartered shard's
-/// splits make.
+/// splits make, or its committee founds beside it.
 ///
-/// Each votes with keys of its own, lets the same writers write,
+/// Each votes with keys of its own, keeps the same kind of thing, lets the same writers write,
 /// trusts the same keys, is of the same space and follows the registry, reaches its committee
 /// through the same transport, and hands on the shards its own splits
 /// make in the same way.
 #[derive(Debug, Clone)]
 pub struct Kin {
     credentials: Credentials,
+    keeps: Keeps,
     writers: Writers,
     trust: Trust,
     name: Option<SpaceName>,
@@ -184,6 +185,12 @@ pub struct Kin {
 }
 
 impl Kin {
+    /// What each of the shards keeps, as the chartered one does.
+    #[must_use]
+    pub const fn keeps(&self) -> &Keeps {
+        &self.keeps
+    }
+
     /// Starts the node's replica of the shard `birth` names, with its
     /// journal in `dir`, reaching the members of its first committee at
     /// `peers`. A replica that ran before goes on from what its journal
@@ -248,8 +255,8 @@ impl Kin {
         let ledger = ledger
             .writers(self.writers.clone())
             .trust(self.trust.clone())
-            .keeping_in(self.keys_in)
-            .listed(Arc::new(Listings::new()));
+            .keeping_in(self.keys_in);
+        let ledger = founding::following(ledger, &self.keeps);
         let ledger = founding::named(ledger, self.name.as_ref());
         let member = open_member(dir, Voter::new(config, keyring), ledger, self.pace)?;
         let member = trailing(member, self.trail);

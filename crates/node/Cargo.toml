@@ -48,6 +48,7 @@ oleaph-resp.workspace = true
 oleaph-http.workspace = true
 oleaph-objects.workspace = true
 oleaph-postgres.workspace = true
+oleaph-publish.workspace = true
 oleaph-mcp.workspace = true
 oleaph-index.workspace = true
 oleaph-infer.workspace = true
@@ -65,6 +66,7 @@ oleaph-wal.workspace = true
 serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 futures-util.workspace = true
+hyper.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "io-util", "net", "signal"] }

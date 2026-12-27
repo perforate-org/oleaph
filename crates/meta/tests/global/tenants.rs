@@ -22,6 +22,8 @@ use oleaph_storage::{
 use super::fixture::{attested_at, change, committee, key, listing, voting};
 use super::{closed, domain_of};
 
+mod founding;
+
 const DIRECTORY: ShardId = ShardId::new(2);
 const EAST: ShardId = ShardId::new(3);
 const WEST: ShardId = ShardId::new(4);

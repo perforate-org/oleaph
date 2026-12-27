@@ -47,8 +47,12 @@
 //!
 //! It also keeps where each shard stands, which a steward says first and
 //! proofs carry on ([`standings`]): so whoever has the directory's charter
-//! finds the committee of any shard it places spaces on.
+//! finds the committee of any shard it places spaces on. A steward has it
+//! ask the committee of one of those for another shard ([`founding`]), which
+//! then takes all, or one space alone.
 
+pub mod founding;
+pub(crate) mod listing;
 pub mod standings;
 
 use std::collections::BTreeSet;
@@ -56,7 +60,7 @@ use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_bft::{
-    Admit, Burden, Disallowed, Errand, Fault, Move, Proofs, Rejection, Residence, Rules,
+    Admit, Burden, Consented, Disallowed, Errand, Fault, Move, Proofs, Rejection, Residence, Rules,
     Succession, Tenancy, Tenant, Undone, Writers, second_of,
 };
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -64,6 +68,7 @@ use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Command, Deadline, FieldedState, PagedError, Span, WriteBatch};
 
+use self::founding::Purpose;
 use crate::SpaceName;
 use crate::nodes::standing::Standing;
 use crate::whole;
@@ -88,6 +93,9 @@ const OPEN_FOR: u8 = 10;
 const RESERVE: u8 = 11;
 const STAND: u8 = 12;
 const SUCCEED: u8 = 13;
+const FOUND: u8 = 14;
+const BEAR: u8 = 15;
+const START: u8 = 16;
 
 /// From which percent of what its spaces may hold on a shard none is
 /// opened there or moved there to relieve another: those on it are to have
@@ -168,13 +176,23 @@ pub enum Ask {
     /// [`Tenant::record`], if the one is about to be full and the other has
     /// ample room for it: anyone's to ask.
     Unload(Tenant, ShardId),
+    /// To have the committee of the first shard found the second, which no
+    /// shard is yet, for this purpose, instead of any other it was asked for:
+    /// a steward's to ask.
+    Found(ShardId, ShardId, Purpose),
+    /// To tell of the shard that the committee of this one consented to found,
+    /// as it was asked: anyone's to ask.
+    Bear(ShardId, Box<Consented>),
+    /// To place on the shard that was born beside this one whom it was asked
+    /// for, on a proof that it runs: anyone's to ask.
+    Start(ShardId),
 }
 
 impl Ask {
     /// The command that asks it: a tag, 1 share, 2 open, 3 erase, 4 learn,
     /// 5 move, 6 relieve, 7 lapse, 8 weigh, 9 unload, 10 open for another,
-    /// 11 reserve, 12 stand or 13 succeed, then the shard's id,
-    /// `u64`, the name with its length, or the number, `u64`, and of a move, a
+    /// 11 reserve, 12 stand, 13 succeed, 14 found, 15 bear or 16 start, then
+    /// the shard's id, `u64`, the name with its length, or the number, `u64`, and of a move, a
     /// relief, an unloading or a reservation the id of the shard it is to, and of an opening for
     /// another who that is, with their length.
     ///
@@ -243,6 +261,21 @@ impl Ask {
                 out.extend_from_slice(&shard.get().to_le_bytes());
                 succession.encode(&mut out)?;
             }
+            Self::Found(beside, shard, purpose) => {
+                out.push(FOUND);
+                out.extend_from_slice(&beside.get().to_le_bytes());
+                out.extend_from_slice(&shard.get().to_le_bytes());
+                purpose.put(&mut out);
+            }
+            Self::Bear(beside, consented) => {
+                out.push(BEAR);
+                out.extend_from_slice(&beside.get().to_le_bytes());
+                consented.encode(&mut out)?;
+            }
+            Self::Start(beside) => {
+                out.push(START);
+                out.extend_from_slice(&beside.get().to_le_bytes());
+            }
         }
         Ok(out)
     }
@@ -282,6 +315,15 @@ impl Ask {
                 let shard = ShardId::new(reader.read()?);
                 Ok(Self::Succeed(shard, Box::new(Succession::decode(reader)?)))
             }
+            FOUND => {
+                let (beside, shard) = (ShardId::new(reader.read()?), ShardId::new(reader.read()?));
+                Ok(Self::Found(beside, shard, Purpose::decode(reader)?))
+            }
+            BEAR => {
+                let beside = ShardId::new(reader.read()?);
+                Ok(Self::Bear(beside, Box::new(Consented::decode(reader)?)))
+            }
+            START => Ok(Self::Start(ShardId::new(reader.read()?))),
             tag => Err(DecodeError::Tag(tag)),
         }
     }
@@ -689,6 +731,20 @@ pub enum Unlistable {
     /// A shard nobody said where it stands.
     #[error("nobody said where {0} stands")]
     Unplaced(ShardId),
+    /// A shard asked for that is there already, or is asked for beside
+    /// another.
+    #[error("{0} is there already, or is to be")]
+    Founded(ShardId),
+    /// A shard beside which the directory waits for no other, or not for what
+    /// it was told of that.
+    #[error("nothing is awaited beside {0}")]
+    Unasked(ShardId),
+    /// A shard whose committee did not consent to found the one asked for.
+    #[error("the committee of {0} did not consent to found that")]
+    Unconsented(ShardId),
+    /// A shard of which nothing proves that it runs.
+    #[error("no proof shows that {0} runs")]
+    Unborn(ShardId),
     /// A committee that the one before did not hand its shard on to.
     #[error("the committee before did not hand {0} on so: {1}")]
     Unsucceeded(ShardId, Rejection),
@@ -1035,6 +1091,14 @@ impl Tenants {
             Ask::Reserve(tenant, to) => self.reserve(kv, sender, (tenant, to)),
             Ask::Stand(shard, standing) => self.place(kv, sender, (shard, &standing)),
             Ask::Succeed(shard, succession) => standings::succeed(kv, shard, &succession),
+            Ask::Found(beside, shard, purpose) => {
+                self.found(kv, sender, ((beside, shard), purpose))
+            }
+            Ask::Bear(beside, consented) => founding::bear(kv, beside, *consented),
+            Ask::Start(beside) => Err(founding::of(kv, beside)?
+                .map_or(Unlistable::Unasked(beside), |wanted| {
+                    Unlistable::Unborn(wanted.shard())
+                })),
             Ask::Learn(tenant) => Err(Unlistable::Unproved(tenant)),
             Ask::Relieve(from, to) => Err(Unlistable::Unstrained(from, to)),
             Ask::Lapse(tenant) => Err(Unlistable::Unended(tenant)),
@@ -1102,9 +1166,18 @@ impl Tenants {
         (tenant, to): (Tenant, ShardId),
     ) -> Result<WriteBatch, Unlistable> {
         self.entrusted(sender)?;
+        Self::placed(kv, to)?;
+        Self::devote(kv, (tenant, to))
+    }
+
+    /// Has the shard `to` hold `tenant` alone, and the one that holds it give
+    /// it there, if that is another.
+    fn devote(
+        kv: &FieldedState,
+        (tenant, to): (Tenant, ShardId),
+    ) -> Result<WriteBatch, Unlistable> {
         let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
         entry.stays(tenant)?;
-        Self::placed(kv, to)?;
         let load = Self::load(kv, to)?.unwrap_or_default();
         let is_there = entry.shard == to;
         if load.held != u64::from(is_there) {
@@ -1116,6 +1189,52 @@ impl Tenants {
         }
         let giver = Self::sharing(kv, entry.shard)?;
         Self::rehouse(kv, (tenant, entry), giver, (to, own))
+    }
+
+    /// Asks the committee of `beside` at the word of `sender` to found `shard`
+    /// for `purpose`.
+    fn found(
+        &self,
+        kv: &FieldedState,
+        sender: Principal,
+        ((beside, shard), purpose): ((ShardId, ShardId), Purpose),
+    ) -> Result<WriteBatch, Unlistable> {
+        self.entrusted(sender)?;
+        Self::placed(kv, beside)?;
+        if let Purpose::Only(tenant) = purpose {
+            let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
+            entry.stays(tenant)?;
+        }
+        founding::ask(kv, (beside, shard), purpose)
+    }
+
+    /// Places on the shard that was born beside `beside` whom it was asked for,
+    /// if `proofs` show that it runs.
+    ///
+    /// A steward may have placed others there since, or the space it was
+    /// for be gone or going: then it stays as it is, for a steward to say what
+    /// becomes of it.
+    fn start(
+        kv: &FieldedState,
+        proofs: &Proofs<'_>,
+        beside: ShardId,
+    ) -> Result<WriteBatch, Unlistable> {
+        let wanted = founding::running(kv, proofs, beside)?;
+        let shard = wanted.shard();
+        let placed = if Self::load(kv, shard)?.is_some() {
+            WriteBatch::new()
+        } else {
+            match wanted.purpose() {
+                Purpose::Shared => {
+                    WriteBatch::new().put(numbered(SHARED, shard.get()), Load::default().to_bytes())
+                }
+                Purpose::Only(tenant) => match Self::devote(kv, (tenant, shard)) {
+                    Err(Unlistable::Unlisted(_) | Unlistable::Erasing(_)) => WriteBatch::new(),
+                    devoted => devoted?,
+                },
+            }
+        };
+        Ok(placed.delete(founding::key(beside)))
     }
 
     /// Opens a space by `name` for `owner`, at the word of `sender`, at `now`.
@@ -1495,7 +1614,7 @@ impl Rules for Tenants {
     }
 
     /// What `command`, an [`Ask::Learn`], [`Ask::Relieve`], [`Ask::Lapse`],
-    /// [`Ask::Weigh`] or [`Ask::Unload`], changes on `proofs` of what shards
+    /// [`Ask::Weigh`], [`Ask::Unload`] or [`Ask::Start`], changes on `proofs` of what shards
     /// hold. Nothing else is asked on proofs.
     fn shown(
         &self,
@@ -1509,6 +1628,7 @@ impl Rules for Tenants {
             Ask::Lapse(tenant) => Self::lapse(kv, proofs, tenant),
             Ask::Weigh(shard) => Self::weigh(kv, proofs, shard),
             Ask::Unload(tenant, to) => Self::unload(kv, proofs, (tenant, to)),
+            Ask::Start(beside) => Self::start(kv, proofs, beside),
             Ask::Share(_)
             | Ask::Open(_)
             | Ask::OpenFor(..)
@@ -1516,7 +1636,9 @@ impl Rules for Tenants {
             | Ask::Move(..)
             | Ask::Reserve(..)
             | Ask::Stand(..)
-            | Ask::Succeed(..) => Err(Unlistable::Needless),
+            | Ask::Succeed(..)
+            | Ask::Found(..)
+            | Ask::Bear(..) => Err(Unlistable::Needless),
         }))
     }
 }
@@ -1535,6 +1657,7 @@ mod tests {
     use oleaph_shard::ShardId;
     use oleaph_storage::{Deadline, FieldedState, Span, Version};
 
+    use super::founding::Purpose;
     use super::{Ask, Phase, Tenants};
     use crate::SpaceName;
     use crate::nodes::standing::Standing;
@@ -1744,7 +1867,11 @@ mod tests {
         let rules = Tenants::new([principal("sam")]);
         let mut long = Ask::Erase(FIRST).to_bytes().unwrap();
         long.push(0);
-        for bytes in [vec![], vec![9], long] {
+        let founding = Ask::Found(EAST, WEST, Purpose::Shared).to_bytes();
+        let mut strange = founding.unwrap();
+        assert_eq!(strange.pop(), Some(0), "for all");
+        strange.push(2);
+        for bytes in [vec![], vec![9], long, strange] {
             let read = rules.read(&directory(), (principal("sam"), Deadline::ZERO), &bytes);
             assert!(read.is_err(), "{bytes:?}");
         }

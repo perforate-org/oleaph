@@ -671,6 +671,24 @@ impl<R: Reach, T: Time> Client<R, T> {
         Lodging::new(self).reserve(name, to).await
     }
 
+    /// Has the directory ask the committee of the shard `beside` to found the
+    /// shard `new` on its nodes, for the space named `name` alone, as this
+    /// client's signer, a steward of the directory. The space moves there
+    /// once the nodes, whose operators have to let them, founded it, which this
+    /// does not wait for.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`].
+    #[cfg(feature = "bft")]
+    pub async fn found_for(
+        &self,
+        name: &SpaceName,
+        (new, beside): (ShardId, ShardId),
+    ) -> Result<(), Unopened> {
+        Lodging::new(self).found_for(name, (new, beside)).await
+    }
+
     /// Brings `tenant`, which `directory` is moving, to where it goes, with
     /// all it holds, whoever asked for the move. The shard there holds it once
     /// this returns; one that moves nowhere stays.

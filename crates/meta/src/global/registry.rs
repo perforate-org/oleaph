@@ -70,7 +70,7 @@ use super::space::{ClaimCertificate, Holder, LeaveCertificate, Named};
 
 use crate::SpaceName;
 use crate::nodes::standing::Standing;
-use crate::space::tenants::standings;
+use crate::space::tenants::listing;
 
 /// The key of the count of mutations recorded.
 const VERSION: &[u8] = b"registry/version";
@@ -1493,13 +1493,13 @@ impl Directory for Listings {
             under(&conveyance_key(here)),
         ];
         own.into_iter()
-            .chain(standings::spans())
+            .chain(listing::spans(here))
             .flatten()
             .collect()
     }
 
     fn list(&self, here: ShardId, entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Listing, Disallowed> {
-        if let Some(listing) = standings::listing(entries).map_err(Disallowed::new)? {
+        if let Some(listing) = listing::read(entries).map_err(Disallowed::new)? {
             return Ok(listing);
         }
         let mut version = 0;

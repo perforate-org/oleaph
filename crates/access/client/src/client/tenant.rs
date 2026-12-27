@@ -38,6 +38,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::Principal;
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
+use oleaph_meta::tenants::founding::Purpose;
 use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants, standings};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Span, Version, Window};
@@ -726,6 +727,21 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let at = self.ask_directory(directory, &asked).await?;
         let at = at.ok_or(Unopened::Refused)?;
         self.convey(directory, tenant, Some(at)).await
+    }
+
+    /// Has a shard founded for the space named `name`, as the client's own
+    /// `found_for` tells.
+    pub(super) async fn found_for(
+        &self,
+        name: &SpaceName,
+        (new, beside): (ShardId, ShardId),
+    ) -> Result<(), Unopened> {
+        let (directory, _) = self.owned()?;
+        let listed = self.looked_up(name, None).await?;
+        let (tenant, _) = listed.ok_or(Unopened::Unnamed)?;
+        let asked = Ask::Found(beside, new, Purpose::Only(tenant));
+        let at = self.ask_directory(directory, &asked).await?;
+        at.map(drop).ok_or(Unopened::Refused)
     }
 
     /// Brings `tenant` to where `directory` moves it, at version `at` or now,
