@@ -288,9 +288,10 @@ impl Definition {
             {
                 Pace::Staged
             }
-            SchemaChange::DropTable(_) | SchemaChange::DropIndex(_) => Pace::AtOnce,
+            SchemaChange::DropTable(_)
+            | SchemaChange::DropIndex(_)
             // What it counts begins or ends with the sequence itself.
-            SchemaChange::CreateSequence(_)
+            | SchemaChange::CreateSequence(_)
             | SchemaChange::AlterSequence(_)
             | SchemaChange::DropSequence(_)
             | SchemaChange::CreateView(_)

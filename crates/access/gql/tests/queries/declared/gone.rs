@@ -11,7 +11,8 @@ fn there(asked: &Asked) -> Vec<String> {
         .iter()
         .map(|(_, index)| index.name().clone());
     let sequences = catalog.separate().map(|(name, _)| name.clone());
-    let all = tables.chain(indexes).chain(sequences);
+    let views = catalog.views().map(|(name, _)| name.clone());
+    let all = tables.chain(indexes).chain(sequences).chain(views);
     all.map(|name| name.to_string()).collect()
 }
 
@@ -39,7 +40,6 @@ fn having() -> Asked {
 fn all_of_it_goes_whatever_it_needs_of_each_other() {
     let mut asked = having();
     asked.does("DROP VIEW teams, TEAMS, few");
-    asked.sql_fails("SELECT no FROM teams", "teams");
     asked.does("DROP TABLE team, person CASCADE");
     asked.does("DROP SEQUENCE two, one");
     asked.does("DROP TYPE size, mood");
