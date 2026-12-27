@@ -17,7 +17,7 @@ use crate::replica::terms::{Setting, Terms};
 use crate::view::Time;
 
 const NOW: Time = Time::new(5);
-const PART: usize = Install::PART;
+const PART: usize = Packed::PART;
 
 fn shop() -> AppName {
     "shop".parse().unwrap()

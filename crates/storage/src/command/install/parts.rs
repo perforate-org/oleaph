@@ -18,15 +18,13 @@ use std::sync::Arc;
 
 use brotli::Decompressor;
 use brotli::enc::BrotliEncoderParams;
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::Reader;
 
 mod manifest;
 
-pub use manifest::Manifest;
+pub use manifest::{Manifest, Unmade};
 
-use super::Install;
 use crate::command::body::Digest;
-use crate::error::{Error, Result};
 
 /// The least a section holds that a body is cut around: less would cost a
 /// part of its own about what sharing it spares.
@@ -59,7 +57,7 @@ const PLAIN: u8 = 0;
 /// The tag of a part packed with Brotli.
 const BROTLI: u8 = 1;
 
-/// The parts of `body`, in their order, each of 1 to [`Install::PART`]
+/// The parts of `body`, in their order, each of 1 to [`Packed::PART`]
 /// bytes: together they are the body.
 fn parts(body: &[u8]) -> Vec<&[u8]> {
     let mut seams = Vec::new();
@@ -69,7 +67,7 @@ fn parts(body: &[u8]) -> Vec<&[u8]> {
     let mut from = 0;
     for seam in seams {
         let run = body.get(from..seam).unwrap_or_default();
-        parts.extend(run.chunks(Install::PART));
+        parts.extend(run.chunks(Packed::PART));
         from = from.max(seam);
     }
     parts
@@ -135,11 +133,14 @@ pub struct Packed(Arc<[u8]>);
 #[non_exhaustive]
 #[error(
     "a part of an app's body holds 1 to {} bytes, packed with Brotli or not",
-    Install::PART
+    Packed::PART
 )]
 pub struct BadPart;
 
 impl Packed {
+    /// The most bytes a part holds, unpacked.
+    pub const PART: usize = 1_048_576;
+
     /// `part`, packed smaller if it packs.
     #[must_use]
     pub fn new(part: &[u8]) -> Self {
@@ -193,12 +194,9 @@ impl Packed {
     }
 
     /// How many bytes the part holds, as it says: one that unpacks at all
-    /// holds as many.
-    ///
-    /// # Errors
-    ///
-    /// When it says none, or more than [`Install::PART`].
-    pub fn length(&self) -> Result<usize, BadPart> {
+    /// holds as many. It is a bad one that says none, or more than
+    /// [`Packed::PART`].
+    fn length(&self) -> Result<usize, BadPart> {
         self.read().map(|(_, length, _)| length)
     }
 
@@ -208,7 +206,7 @@ impl Packed {
         let way = reader.read().map_err(|_| BadPart)?;
         let length = reader.read::<u32>().map_err(|_| BadPart)?;
         let length = usize::try_from(length).map_err(|_| BadPart)?;
-        if !(1..=Install::PART).contains(&length) {
+        if !(1..=Self::PART).contains(&length) {
             return Err(BadPart);
         }
         Ok((way, length, reader.rest()))
@@ -234,13 +232,9 @@ impl Packed {
         }
     }
 
-    /// The body that `parts` make in their order, unpacked on some of the
-    /// machine's cores.
-    ///
-    /// # Errors
-    ///
-    /// When one unpacks to no part.
-    pub fn whole(parts: Vec<Self>) -> Result<Vec<u8>, BadPart> {
+    /// What `parts` make in their order, unpacked on some of the machine's
+    /// cores.
+    fn whole(parts: Vec<Self>) -> Result<Vec<u8>, BadPart> {
         let hands = hands(parts.len());
         let unpacked = oleaph_hands::split(parts, hands, |part| part.unpack())?;
         Ok(unpacked.concat())
@@ -250,25 +244,6 @@ impl Packed {
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.0
-    }
-
-    /// Appends its bytes, length prefixed.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::BatchTooLarge`] when they are too many to prefix.
-    pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        put_bytes(out, &self.0).map_err(Error::too_large)
-    }
-
-    /// Reads what [`Packed::encode`] wrote off the front of `reader`: it
-    /// may unpack to nothing.
-    ///
-    /// # Errors
-    ///
-    /// When the bytes end too soon.
-    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self::kept(reader.bytes()?))
     }
 }
 

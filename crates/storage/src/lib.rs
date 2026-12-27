@@ -64,7 +64,7 @@ pub use command::install::{
     Allowance, AppName, BadAppName, BadBodies, BadCurb, BadDestination, BadFuel, BadGrant, BadHeap,
     BadLimits, BadPart, BadSearchable, BadSizes, BadWriters, Bodies, Caller, Curb, Destination,
     Destinations, Exceeds, Fuel, Grant, Grants, Heap, Install, Limits, Manifest, Measure, Packed,
-    ReadFuel, Searchable, Sizes, Writers, is_label,
+    ReadFuel, Searchable, Sizes, Unmade, Writers, is_label,
 };
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::leaving::Leaving;

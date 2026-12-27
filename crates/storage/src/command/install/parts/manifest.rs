@@ -2,9 +2,25 @@
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::{digests, parts};
+use super::{BadPart, Packed, digests, parts};
 use crate::command::body::Digest;
+use crate::command::install::sizes::{Exceeds, Measure, Sizes};
 use crate::error::{Error, Result};
+
+/// Why parts make no body of a manifest's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unmade {
+    /// One is none.
+    #[error(transparent)]
+    Part(#[from] BadPart),
+    /// The body would hold more than one may.
+    #[error(transparent)]
+    Large(#[from] Exceeds),
+    /// They make another body than the one of this digest.
+    #[error("the parts make another body than {}", .0.hex())]
+    Other(Digest),
+}
 
 /// What the body of an app is made of: the digest of the whole, and that of
 /// each of its parts, in their order. Both are read without any part.
@@ -39,6 +55,28 @@ impl Manifest {
     #[must_use]
     pub fn parts(&self) -> &[Digest] {
         &self.parts
+    }
+
+    /// The body, which `parts` make in this order if `sizes` lets one hold
+    /// as much: they are measured before any is unpacked, since one may come
+    /// many times.
+    ///
+    /// # Errors
+    ///
+    /// Why they make none, or another.
+    pub fn make(&self, parts: Vec<Packed>, sizes: &Sizes) -> Result<Vec<u8>, Unmade> {
+        let mut length = 0_u64;
+        for part in &parts {
+            let more = u64::try_from(part.length()?).unwrap_or(u64::MAX);
+            length = length.saturating_add(more);
+            sizes.admit(Measure::Body(length))?;
+        }
+        let body = Packed::whole(parts)?;
+        if self.body.names_component(&body) {
+            Ok(body)
+        } else {
+            Err(Unmade::Other(self.body))
+        }
     }
 
     /// Appends `body | count u32 | digest*`.

@@ -1,11 +1,10 @@
-use oleaph_codec::Reader;
 use proptest::prelude::*;
 
 use super::{
     BROTLI, BadPart, COMPONENT, CORE_MODULE, Manifest, NESTED, PLAIN, Packed, SECTION, parts,
 };
 use crate::command::body::Digest;
-use crate::command::install::Install;
+use crate::command::install::{Sizes, Unmade};
 
 /// What a module starts with.
 const MODULE: &[u8] = b"\0asm\x01\0\0\0";
@@ -49,10 +48,10 @@ fn app(engine: &[u8], image: &[u8], within: Option<()>) -> Vec<u8> {
 
 #[test]
 fn apps_of_one_engine_share_its_parts_wherever_it_lies() {
-    let engine = noise(1, Install::PART + SECTION);
+    let engine = noise(1, Packed::PART + SECTION);
     let one = app(&engine, &noise(2, 100), None);
     let other = app(&engine, &noise(3, 3 * SECTION), Some(()));
-    let engine: Vec<&[u8]> = engine.chunks(Install::PART).collect();
+    let engine: Vec<&[u8]> = engine.chunks(Packed::PART).collect();
     for app in [&one, &other] {
         let parts = parts(app);
         assert_eq!(parts.concat(), *app, "together the body");
@@ -72,13 +71,33 @@ fn a_manifest_names_a_body_and_its_parts() {
 }
 
 #[test]
+fn a_manifest_makes_its_own_body_of_no_more_than_one_may_hold() {
+    let body = vec![1; 2 * Packed::PART];
+    let (manifest, parts) = Manifest::of(&body);
+    let packed = Packed::each(&parts);
+    let make = |chosen: &[Packed], most: usize| {
+        let sizes: Sizes = format!("body {most} code 1 functions 1 globals 1")
+            .parse()
+            .unwrap();
+        manifest.make(chosen.to_vec(), &sizes)
+    };
+    let whole = body.len();
+    assert!(make(&packed, whole) == Ok(body), "at most");
+    assert!(matches!(make(&packed, whole - 1), Err(Unmade::Large(_))));
+    let other = Err(Unmade::Other(manifest.body()));
+    assert!(make(&packed[1..], whole) == other, "a part short");
+    let bad = [Packed::kept(b"")];
+    assert_eq!(make(&bad, whole), Err(Unmade::Part(BadPart)));
+}
+
+#[test]
 fn a_body_is_cut_around_the_sections_that_are_large_enough() {
     let cut = |length| {
         let body = app(&noise(1, length), b"image", None);
         parts(&body).len()
     };
     // The module is large enough itself, unless it is smaller by far.
-    assert_eq!(cut(SECTION / 2), 1, "all in one");
+    assert_eq!(cut(32_768), 1, "all in one");
     // Ahead of the module, ahead of its code, the code, and past it.
     assert_eq!(cut(SECTION), 4);
     // With no more ahead of the code than of the module.
@@ -106,7 +125,7 @@ fn what_lies_too_deep_or_in_no_component_is_not_cut_around() {
 
 #[test]
 fn a_part_packs_smaller_or_goes_as_it_is() {
-    let like = vec![7; Install::PART];
+    let like = vec![7; Packed::PART];
     let packed = Packed::new(&like);
     assert!(packed.bytes().len() < 100, "{packed:?}");
     assert_eq!(packed.bytes()[0], BROTLI);
@@ -120,15 +139,12 @@ fn a_part_packs_smaller_or_goes_as_it_is() {
     );
     assert_eq!(kept.unpack(), Ok(noisy));
     assert_eq!(format!("{kept:?}"), "Packed(69 bytes)");
-    assert_eq!(
-        (kept.length(), packed.length()),
-        (Ok(64), Ok(Install::PART))
-    );
+    assert_eq!((kept.length(), packed.length()), (Ok(64), Ok(Packed::PART)));
 }
 
 #[test]
 fn what_unpacks_to_no_part_is_told() {
-    let long = vec![0; Install::PART + 1];
+    let long = vec![0; Packed::PART + 1];
     let whole = Packed::new(&[7; 100]);
     let cut_short = whole.bytes()[..8].to_vec();
     let says = |length: u8| {
@@ -177,20 +193,13 @@ proptest! {
     ) {
         let body = [head, &bytes, &section(CORE_MODULE, &noise(9, length)), &bytes].concat();
         let parts = parts(&body);
-        prop_assert!(parts.iter().all(|part| (1..=Install::PART).contains(&part.len())));
+        prop_assert!(parts.iter().all(|part| (1..=Packed::PART).contains(&part.len())));
         prop_assert_eq!(parts.concat(), body);
     }
 
     #[test]
-    fn a_part_survives_packing_and_its_encoding(
-        part in prop::collection::vec(0..4_u8, 1..500),
-    ) {
-        let packed = Packed::new(&part);
-        let mut bytes = Vec::new();
-        packed.encode(&mut bytes).unwrap();
-        let mut reader = Reader::new(&bytes);
-        let decoded = Packed::decode(&mut reader).unwrap();
-        prop_assert_eq!(reader.finish(), Ok(()));
-        prop_assert_eq!(decoded.unpack(), Ok(part));
+    fn a_part_survives_packing(part in prop::collection::vec(0..4_u8, 1..500)) {
+        let packed = Packed::kept(Packed::new(&part).bytes());
+        prop_assert_eq!(packed.unpack(), Ok(part));
     }
 }

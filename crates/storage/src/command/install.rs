@@ -37,7 +37,7 @@ pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
-pub use parts::{BadPart, Manifest, Packed};
+pub use parts::{BadPart, Manifest, Packed, Unmade};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
 pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
@@ -424,7 +424,7 @@ pub enum Install {
     Sizes(Sizes),
     /// A part of the body of an app to come, which a Byzantine fault
     /// tolerant shard holds until an [`Install::Assembly`] names it:
-    /// [`Install::PART`] bytes at most, once unpacked. Any other shard
+    /// [`Packed::PART`] bytes at most, once unpacked. Any other shard
     /// takes a body whole, and no notice of this.
     Part(Packed),
     /// The app is, from now on, the Wasm component that a manifest says the
@@ -494,9 +494,6 @@ const VERSION: u8 = 15;
 const READ_FUEL: u8 = 16;
 
 impl Install {
-    /// The most bytes an [`Install::Part`] holds, unpacked.
-    pub const PART: usize = 1_048_576;
-
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
     /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
     /// may run, `4 | destinations` for where apps may call out to, or
@@ -576,7 +573,7 @@ impl Install {
             }
             Self::Part(part) => {
                 out.push(PART);
-                part.encode(out)?;
+                put_bytes(out, part.bytes()).map_err(Error::too_large)?;
             }
             Self::Assembly { app, manifest } => {
                 out.push(ASSEMBLY);
@@ -628,7 +625,7 @@ impl Install {
                 limits: Limits::decode(reader)?,
             }),
             SIZES => Ok(Self::Sizes(Sizes::decode(reader)?)),
-            PART => Ok(Self::Part(Packed::decode(reader)?)),
+            PART => Ok(Self::Part(Packed::kept(reader.bytes()?))),
             ASSEMBLY => Ok(Self::Assembly {
                 app: AppName::decode(reader)?,
                 manifest: Manifest::decode(reader)?,

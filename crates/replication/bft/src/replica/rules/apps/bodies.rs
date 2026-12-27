@@ -149,7 +149,7 @@ impl Bodies {
                 self.keep(&body);
                 Command::Install(Install::App { app, body })
             }
-            other => Command::Install(other),
+            other @ (Install::Removal(_) | _) => Command::Install(other),
         })
     }
 
@@ -160,7 +160,7 @@ impl Bodies {
             let held = self
                 .loose
                 .keys()
-                .filter_map(|digest| self.parts.get(digest))
+                .filter_map(|loose| self.parts.get(loose))
                 .map(|part| part.packed.bytes().len())
                 .fold(packed.bytes().len(), usize::saturating_add);
             if held > LOOSE {
@@ -187,31 +187,14 @@ impl Bodies {
 
     /// The body `manifest` says the parts of, if they make it.
     fn whole(&self, manifest: &Manifest) -> Result<Vec<u8>, Disallowed> {
-        // The parts are found and measured before any is unpacked: a list
-        // may name one many times over.
-        let mut found = Vec::new();
-        let mut length = 0_u64;
-        for digest in manifest.parts() {
-            let part = self
-                .parts
-                .get(digest)
-                .ok_or_else(|| Disallowed::new(format_args!("no part {} is held", digest.hex())))?;
-            let more = part.packed.length().map_err(Disallowed::new)?;
-            length = length.saturating_add(u64::try_from(more).unwrap_or(u64::MAX));
-            Sizes::DEFAULT
-                .admit(Measure::Body(length))
-                .map_err(Disallowed::new)?;
-            found.push(part.packed.clone());
-        }
-        let body = Packed::whole(found).map_err(Disallowed::new)?;
-        if manifest.body().names_component(&body) {
-            Ok(body)
-        } else {
-            let named = manifest.body().hex();
-            Err(Disallowed::new(format_args!(
-                "the parts make another body than {named}"
-            )))
-        }
+        let found = manifest.parts().iter().map(|digest| {
+            let part = self.parts.get(digest);
+            part.map(|part| part.packed.clone())
+                .ok_or_else(|| Disallowed::new(format_args!("no part {} is held", digest.hex())))
+        });
+        manifest
+            .make(found.collect::<Result<_, _>>()?, &Sizes::DEFAULT)
+            .map_err(Disallowed::new)
     }
 
     /// Keeps `body`, unless it has it, in parts packed as every member

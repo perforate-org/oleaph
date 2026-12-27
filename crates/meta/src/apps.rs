@@ -788,7 +788,7 @@ fn part_key(part: &[u8]) -> Vec<u8> {
 
 /// The digest of each part of `body`, in order.
 fn parts_of(body: &[u8]) -> Vec<u8> {
-    body.chunks(Install::PART)
+    body.chunks(oleaph_storage::Packed::PART)
         .flat_map(|part| Digest::component(part).bytes().to_vec())
         .collect()
 }
@@ -1138,7 +1138,10 @@ mod tests {
 
     #[test]
     fn a_long_body_is_kept_in_parts_that_versions_share() {
-        let (first, second) = (vec![1; Install::PART], vec![2; Install::PART]);
+        let (first, second) = (
+            vec![1; oleaph_storage::Packed::PART],
+            vec![2; oleaph_storage::Packed::PART],
+        );
         let mut kv = KvState::default();
         for last in [b"one".as_slice(), b"two"] {
             let body = [&first, &second, last].concat();

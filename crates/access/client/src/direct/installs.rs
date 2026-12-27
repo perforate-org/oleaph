@@ -63,7 +63,7 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         }
         let mut shipment = match install {
             Install::App { app, body } => Some((app, Shipment::of(body))),
-            _ => None,
+            Install::Removal(_) | _ => None,
         };
         let mut told = BTreeSet::new();
         // A shard that split meanwhile may have done so before it was told:

@@ -58,14 +58,14 @@ fn installing(
 #[test]
 fn a_body_goes_to_every_shard_in_parts() {
     let app = || "shop".parse().unwrap();
-    let body: Vec<u8> = [vec![1; Install::PART], vec![2; 3]].concat();
+    let body: Vec<u8> = [vec![1; Packed::PART], vec![2; 3]].concat();
     let parts = vec![
-        Digest::component(&vec![1; Install::PART]),
+        Digest::component(&vec![1; Packed::PART]),
         Digest::component(&[2; 3]),
     ];
     let manifest = Manifest::new(Digest::component(&body), parts);
     let steps = [
-        Install::Part(Packed::new(&vec![1; Install::PART])),
+        Install::Part(Packed::new(&vec![1; Packed::PART])),
         Install::Part(Packed::new(&[2; 3])),
         Install::Preparation(manifest.clone()),
         Install::Assembly {
@@ -140,49 +140,50 @@ fn sparing(says: &[Reply], replies: Vec<Reply>) -> (Result<(), Error>, Vec<Insta
     (ended, told.into_iter().map(|(_, step)| step).collect())
 }
 
-const ONE: &[u8] = &[1; Install::PART];
-const TWO: &[u8] = &[2; Install::PART];
+const ONE: &[u8] = &[1; Packed::PART];
+const TWO: &[u8] = &[2; Packed::PART];
 
 #[test]
 fn a_shard_is_sent_only_the_parts_it_lacks() {
-    let parts = &[ONE, TWO, ONE];
+    let body = &[ONE, TWO, ONE];
     let lacks = |parts: &[&[u8]]| Reply::Lacking(digests(parts));
     let told = |says: &[Reply]| {
         let (ended, told) = sparing(says, vec![applied(); 5]);
         assert_eq!(ended, Ok(()));
         told
     };
-    assert!(told(&[lacks(&[TWO])]) == steps_of::<3>(parts, &[TWO]));
-    assert!(told(&[lacks(&[])]) == steps_of::<2>(parts, &[]), "none");
-    let every = steps_of::<4>(parts, &[ONE, TWO]);
-    assert!(told(&[lacks(parts)]) == every, "each once");
-    assert!(told(&[]) == every, "when none answers");
-    assert!(
-        told(&[Reply::NoReplica, lacks(&[TWO])]) == steps_of::<3>(parts, &[TWO]),
+    assert_eq!(told(&[lacks(&[TWO])]), steps_of::<3>(body, &[TWO]));
+    assert_eq!(told(&[lacks(&[])]), steps_of::<2>(body, &[]), "none");
+    let every = steps_of::<4>(body, &[ONE, TWO]);
+    assert_eq!(told(&[lacks(body)]), every, "each once");
+    assert_eq!(told(&[]), every, "when none answers");
+    assert_eq!(
+        told(&[Reply::NoReplica, lacks(&[TWO])]),
+        steps_of::<3>(body, &[TWO]),
         "as the next member says"
     );
 }
 
 #[test]
 fn a_shard_that_lacks_more_than_a_member_says_is_sent_the_rest() {
-    let parts = &[ONE, TWO, ONE];
+    let body = &[ONE, TWO, ONE];
     let refused = || Reply::Failed("no part is held".to_owned());
-    let says = [Reply::Lacking(digests(&[TWO]))];
-    let [two, ready, assembly] = steps_of(parts, &[TWO]);
-    let [one, _, _] = steps_of(parts, &[ONE]);
-    let replies = vec![applied(), refused(), applied(), applied(), applied()];
-    let (ended, told) = sparing(&says, replies);
-    assert_eq!(ended, Ok(()));
-    let again = [two, ready.clone(), one, ready.clone(), assembly];
-    assert!(told == again, "{} steps", told.len());
-    let replies = vec![applied(), refused(), applied(), refused()];
-    let (ended, told) = sparing(&says, replies);
-    assert!(matches!(ended, Err(Error::Failed(_))), "{ended:?}");
-    assert!(told == again[..4], "once only");
-    let every = [Reply::Lacking(digests(parts))];
-    let (ended, told) = sparing(&every, vec![applied(), applied(), refused()]);
-    assert!(matches!(ended, Err(Error::Failed(_))), "{ended:?}");
-    assert_eq!(told.len(), 3, "nothing more to send");
+    let says = |parts: &[&[u8]]| [Reply::Lacking(digests(parts))];
+    let [two, ready, assembly] = steps_of(body, &[TWO]);
+    let [one, _, _] = steps_of(body, &[ONE]);
+    let again = [two, ready.clone(), one, ready, assembly];
+    let taken = vec![applied(), refused(), applied(), applied(), applied()];
+    assert_eq!(sparing(&says(&[TWO]), taken), (Ok(()), again.to_vec()));
+    // How many steps go before it gives up.
+    let given_up = |lacked: &[&[u8]], replies: Vec<Reply>| {
+        let (ended, told) = sparing(&says(lacked), replies);
+        assert!(matches!(ended, Err(Error::Failed(_))), "{ended:?}");
+        told.len()
+    };
+    let twice = vec![applied(), refused(), applied(), refused()];
+    assert_eq!(given_up(&[TWO], twice), 4, "sent the rest once only");
+    let refusing = vec![applied(), applied(), refused()];
+    assert_eq!(given_up(body, refusing), 3, "nothing more to send");
 }
 
 /// A member's answer to how ready it is.

@@ -342,7 +342,7 @@ async fn try_install(
             Ok(()) | Err(Unadmitted::Uninterpreted) => {}
             Err(unadmitted) => return Ok(Installing::Unadmitted(namespace, unadmitted)),
         }
-        for part in body.chunks(Install::PART) {
+        for part in body.chunks(oleaph_storage::Packed::PART) {
             retried(|| keep_part(meta, part)).await?;
         }
     }
@@ -680,7 +680,7 @@ mod tests {
     #[test]
     fn an_app_installs_with_every_part_of_its_body() {
         let meta = Alone::empty();
-        let body = vec![7; Install::PART + 1];
+        let body = vec![7; oleaph_storage::Packed::PART + 1];
         let digest = Digest::component(&body);
         let app = Install::App {
             app: "shop".parse().unwrap(),
