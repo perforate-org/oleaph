@@ -76,10 +76,12 @@ mod space;
 
 pub use apps::bodies::{Consignment, Module, module};
 pub use apps::controllers::{BadControllers, Controllers};
+pub use apps::publishers::{BadEnrolment, Enrolling, Enrolment, Publishers};
 pub use apps::{Day, Installing, Spending};
 pub use client::{
-    Controlling, Created, Keeping, Mixing, Protecting, allocate, announce, charter, control,
-    controllers, create, install, keep, mix, protect, registry, report, seat, spend,
+    Controlling, Created, Enrolled, Keeping, Mixing, Protecting, allocate, announce, charter,
+    control, controllers, create, enrol, install, keep, mix, protect, registry, report, seat,
+    spend,
 };
 pub use moving::operator::{Handover, Operating, Unhanded};
 pub use moving::{

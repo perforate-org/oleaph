@@ -12,8 +12,8 @@ use std::time::Duration;
 use oleaph_keeper::{Files, Place};
 use oleaph_objects::{BucketName, PlaceName};
 
+use crate::args::archival::moment::Moment;
 use crate::args::archival::{self, Opening, key};
-use crate::args::moment::Moment;
 use crate::args::{Joining, Joins, Taken, UsageError, read};
 
 /// Which places a bucket is copied to.

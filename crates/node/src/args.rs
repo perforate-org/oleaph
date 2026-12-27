@@ -46,7 +46,9 @@
 //! `install <app> <file>`, `try <app> <file>`, `rollback <app>`,
 //! `uninstall <app>` or `writers apps`; `versions <app>` changes nothing, and
 //! tells which versions of an app the space keeps, a line each: `live`,
-//! `before` or `tried`, and the 12 digits that `switch` takes. A BFT
+//! `before` or `tried`, and the 12 digits that `switch` takes. `publishers`
+//! tells which jobs of CI services may put versions of a CFT space's apps,
+//! `publishers add` and `publishers remove` change that. A BFT
 //! space's controllers are those its [charter](oleaph_charter) names:
 //! one signs with its caller key. A CFT space's are the clients its
 //! operator names with the console's `controllers`, by the keys they join
@@ -352,11 +354,11 @@ use oleaph_raft::{NodeId, Peer, Waiting};
 use oleaph_shard::{Ceiling, Reading, ShardId};
 use oleaph_storage::{End, Keeping, Medium, Span};
 
+use crate::args::archival::moment::Moment;
 use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::{Deploying, Inquiry};
 use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
-use crate::args::moment::Moment;
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
 use crate::args::tending::{Carrying, Checking, Pruning};
@@ -366,7 +368,6 @@ mod doors;
 pub mod installation;
 mod inviting;
 pub mod keeping;
-pub mod moment;
 mod offer;
 pub mod platform;
 pub mod seating;
