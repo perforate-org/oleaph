@@ -68,6 +68,14 @@ pub const POINTER: &str = "x-accel-redirect";
 /// with that, and tells caches so.
 pub const PACKED: &str = "oleaph-packed";
 
+/// The header by which a handler says of a `404` that a version of the app
+/// that ran before may have what was asked for: `ask`.
+///
+/// The server then asks those that the space keeps, the last first, and
+/// answers with what the first to respond `200` gives. A page that is open as
+/// another version takes its place still finds its scripts so.
+pub const EARLIER: &str = "oleaph-earlier";
+
 impl Answer {
     /// The answer to a call that came to `called`.
     pub(crate) fn of(called: Result<Interpreted, Error>) -> Self {
@@ -126,6 +134,23 @@ impl Answer {
             status,
             body: Body::Visited(headers, body.into()),
         }
+    }
+
+    /// Whether an app's handler says that an earlier version may have what it
+    /// did not find ([`EARLIER`]).
+    pub(crate) fn defers(&self) -> bool {
+        let Body::Visited(headers, _) = &self.body else {
+            return false;
+        };
+        self.status == StatusCode::NOT_FOUND
+            && headers
+                .iter()
+                .any(|(name, value)| name.eq_ignore_ascii_case(EARLIER) && value == b"ask")
+    }
+
+    /// Whether an app's handler found what it was asked for.
+    pub(crate) fn succeeds(&self) -> bool {
+        self.status == StatusCode::OK && matches!(self.body, Body::Visited(..))
     }
 
     /// The status, headers and body an app's handler responded.
@@ -359,7 +384,14 @@ impl Answer {
 /// asked: not those of the handler's connection, nor those that speak to the
 /// node.
 fn goes_on(name: &str) -> bool {
-    let ours = [CDN_CACHE_CONTROL, KEPT_WHILE, DRAWN_BY, POINTER, PACKED];
+    let ours = [
+        CDN_CACHE_CONTROL,
+        KEPT_WHILE,
+        DRAWN_BY,
+        POINTER,
+        PACKED,
+        EARLIER,
+    ];
     let mut kept_back = HOP_BY_HOP.iter().chain(&ours);
     !kept_back.any(|kept| name.eq_ignore_ascii_case(kept))
 }

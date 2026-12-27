@@ -32,7 +32,7 @@ use futures_util::future::{OptionFuture, join_all};
 use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
-    Across, Client, Coordinator, Direct, Faced, Shards as _, Time as _, Transacted,
+    Across, Client, Controller, Coordinator, Direct, Faced, Shards as _, Time as _, Transacted,
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
@@ -52,7 +52,7 @@ use oleaph_resp::{Cluster, Databases, OneSpace, Relay, Server, Topology, serve};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Body, Deadline, Digest, Face, Language, Published, Shown,
+    Allowance, AppName, Bodies, Body, Deadline, Digest, Edition, Face, Language, Published, Shown,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -732,6 +732,19 @@ impl oleaph_http::Apps for Apps {
         };
         let face = self.read_face(digest, allowance).await;
         Faced::new(face, allowance.bodies())
+    }
+
+    async fn earlier(&self, space: SpaceId, app: &AppName) -> Vec<Edition> {
+        let kept = match self.client.installed(space, app) {
+            Some((kept, _)) => kept,
+            // The shards of Byzantine fault tolerant spaces tell of theirs.
+            None => match Controller::new(&self.client).versions(space, app).await {
+                Ok(kept) => kept,
+                Err(_) => return Vec::new(),
+            },
+        };
+        // The one it runs, which has it not, is the first.
+        kept.all().skip(1).map(Edition::of).collect()
     }
 
     fn witness(&self, space: SpaceId) -> oleaph_http::Witness {

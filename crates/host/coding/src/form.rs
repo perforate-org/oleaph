@@ -65,3 +65,22 @@ impl Form {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Form;
+    use crate::Coding;
+
+    #[test]
+    fn a_form_lies_beside_the_file_and_says_its_coding() {
+        let since = Form::since_hash(&[0x0a, 0xff]);
+        let coded = Some(Coding::DictionaryZstandard);
+        for (form, key, coding) in [
+            (Form::Whole, "a.js", None),
+            (Form::Brotli, "a.js.br", Some(Coding::Brotli)),
+            (since, "a.js.0aff.dcz", coded),
+        ] {
+            assert_eq!((form.at("a.js").as_str(), form.coding()), (key, coding));
+        }
+    }
+}

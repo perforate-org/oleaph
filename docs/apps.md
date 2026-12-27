@@ -147,6 +147,11 @@ first, and sends the best one that the browser reads:
 
 A form that is not there is passed over. `oleaph deploy` [puts them there](#deploy-a-site).
 
+An app that answers `404` with the header `oleaph-earlier: ask` has the node ask the other versions
+that the space keeps, those that ran before first, and answer with what the first to have it gives.
+So a page that is open while a new version takes over still finds the scripts it loads later. The
+Astro adapter says so of files whose names hold their hash.
+
 ## Watch an app
 
 Ask the console of a node why an app's HTTP handler failed there, and how its pages are answered:

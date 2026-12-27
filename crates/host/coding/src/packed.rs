@@ -10,13 +10,6 @@ use bytes::Bytes;
 /// 25.6% in a quarter more time, and 9 leaves 25.4% in nine times that of 5.
 const QUALITY: i32 = 5;
 
-/// How hard to try with what is packed once and read many times: the most
-/// there is, some fifty times the work.
-const BEST: i32 = 11;
-
-/// The widest window that a browser reads, as the power of two that it is.
-const WINDOW: i32 = 24;
-
 /// A body in Brotli that takes less than it did, and how long it was.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Packed {
@@ -48,15 +41,8 @@ impl Packed {
     #[must_use]
     pub fn best(body: &[u8]) -> Option<Self> {
         let _shrinks = Self::of(body)?;
-        Self::with(
-            body,
-            &BrotliEncoderParams {
-                quality: BEST,
-                lgwin: WINDOW,
-                size_hint: body.len(),
-                ..BrotliEncoderParams::default()
-            },
-        )
+        // By default it tries as hard as it can, some fifty times the work.
+        Self::with(body, &BrotliEncoderParams::default())
     }
 
     fn with(body: &[u8], parameters: &BrotliEncoderParams) -> Option<Self> {
