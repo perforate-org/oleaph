@@ -11,7 +11,8 @@ use oleaph_query::{
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Access, AppName, Bodies, Call, Delivery, Face, Incoming, Interpreted, Method, Response, Shown,
+    Access, AppName, Bodies, Call, Delivery, Edition, Face, Incoming, Interpreted, Method,
+    Response, Shown,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -124,6 +125,10 @@ impl Apps for Echo {
         self.hosting.get()
     }
 
+    fn views(&self) -> Option<&super::Views> {
+        None
+    }
+
     fn witness(&self, _space: SpaceId) -> super::Witness {
         *self.witness.get().unwrap_or(&super::Witness::Node)
     }
@@ -156,13 +161,23 @@ impl Apps for Echo {
         }
     }
 
+    async fn earlier(&self, _space: SpaceId, _app: &AppName) -> Vec<Edition> {
+        objects::earlier().to_vec()
+    }
+
     async fn standing(
         &self,
-        _space: SpaceId,
-        _app: &AppName,
-        _keys: Vec<Vec<u8>>,
+        space: SpaceId,
+        shown: &Shown,
+        keys: Vec<Vec<u8>>,
     ) -> Result<Standing, Error> {
-        Ok(Standing::new(hosted::running(), Vec::new()))
+        // `site` stands on `games` alone, with one version beside the one
+        // that runs, and holds nothing.
+        let stands = [site().into(), hosted::tried()].contains(shown);
+        if stands && space == GAMES && keys.is_empty() {
+            return Ok(Standing::new(hosted::running(), Vec::new()));
+        }
+        Err(Error::Unanswered)
     }
 
     async fn call(&self, space: SpaceId, call: Call) -> Result<Interpreted, Error> {
@@ -179,6 +194,7 @@ impl Apps for Echo {
                 return Err(Error::Unanswered);
             }
             if let Some(response) = domains::listing(&args)
+                .or_else(|| objects::left(call.edition(), &args))
                 .or_else(|| objects::pointing(&args))
                 .or_else(|| hosted::keepable(&args))
             {

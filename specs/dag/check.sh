@@ -6,6 +6,8 @@ cd "$(dirname "$0")"
 # shellcheck source=../common.sh
 . ../common.sh
 spec=dag.qnt
+# Each takes minutes: CI gives it a job of its own (specs/parts.sh).
+own_jobs="mutants simulate"
 # A round takes a step of each correct member to propose and one to take
 # the others' blocks in, between the faulty ones' and the commits: forty
 # steps seldom reach the fourth round, where the first anchor is.

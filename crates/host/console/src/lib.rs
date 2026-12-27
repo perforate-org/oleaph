@@ -6,6 +6,10 @@
 //! while a shard has no leader, which is when an operator needs it most:
 //! nothing here waits for a majority of anything.
 //!
+//! The web app is in the crate itself: `web/build.sh` makes it, and
+//! `build.rs` builds in what that left. Without it, the crate builds as
+//! well, and a page says so.
+//!
 //! There are no passwords. Whoever has a shell on the node's machine makes
 //! an [`Invitation`], a secret that is good once and for ten minutes, and
 //! opens it as a link. The browser makes a key of its own, signs its request
@@ -16,6 +20,9 @@
 //! GET  /<path>          the web app
 //! POST /api/operators   signed by the new key, whose body is the secret
 //! GET  /api/overview    signed by an operator: what the node sees, in JSON
+//! GET  /api/history/<space>
+//!                       signed by an operator: what the node served of it, each
+//!                       minute of the last day, in JSON
 //! ```
 //!
 //! | Status | Why |
@@ -24,6 +31,7 @@
 //! | 403 | whoever signed it is no operator, or the invitation is not good |
 //! | 404 | there is no such page |
 //! | 405 | another method |
+//! | 406 | the file is there only packed, as every browser takes it |
 //! | 413 | the body is longer than a secret |
 //! | 500 | the node's directory could not be read or written |
 //!
@@ -34,12 +42,14 @@
 
 mod answer;
 mod folder;
+mod history;
 mod invitation;
 mod origin;
+mod site;
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::{Bytes, Incoming};
@@ -47,15 +57,23 @@ use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use oleaph_storage::Deadline;
+use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::net::TcpListener;
 
 pub use folder::{Folder, Unenrolled};
+pub use history::{Measure, Measures};
 pub use invitation::{BadInvitation, Invitation, LASTS};
 pub use origin::{BadOrigin, Origin};
 
+use crate::history::Minute;
+use crate::site::Site;
+
 /// The most bytes the body of a request may hold: a secret, and some.
 const MOST_BODY: usize = 256;
+
+/// How often the node is measured.
+const MEASURED: Duration = Duration::from_secs(10);
 
 /// What a console shows: a node, as it sees itself and its cluster.
 pub trait Watched: Send + Sync + 'static {
@@ -65,6 +83,10 @@ pub trait Watched: Send + Sync + 'static {
     /// What the node sees now. It answers from what the node holds, and
     /// waits for no other node.
     fn overview(&self) -> Self::Overview;
+
+    /// What the node serves now of each space that it leads a shard of,
+    /// averaged over the ten seconds before.
+    fn measures(&self) -> Measures;
 }
 
 /// A console: who may open it, and what it shows them.
@@ -72,13 +94,29 @@ pub trait Watched: Send + Sync + 'static {
 struct Console<W> {
     folder: Folder,
     watched: W,
+    site: Site,
+    /// What this minute comes to so far.
+    minute: Mutex<Minute>,
 }
 
 /// Serves the console of the node `watched` to the operators `folder`
 /// keeps, over each connection to `listener`, until the task that runs it is
 /// dropped.
 pub async fn serve<W: Watched>(listener: TcpListener, folder: Folder, watched: W) {
-    let console = Arc::new(Console { folder, watched });
+    let console = Arc::new(Console {
+        folder,
+        watched,
+        site: Site::BUILT,
+        minute: Mutex::default(),
+    });
+    let _never = tokio::join!(
+        accept(listener, Arc::clone(&console)),
+        record(console, MEASURED, || Deadline::of(SystemTime::now()))
+    );
+}
+
+/// Answers each connection to `listener` with `console`.
+async fn accept<W: Watched>(listener: TcpListener, console: Arc<Console<W>>) -> Infallible {
     loop {
         let stream = oleaph_doors::next(&listener).await;
         let console = Arc::clone(&console);
@@ -89,6 +127,27 @@ pub async fn serve<W: Watched>(listener: TcpListener, folder: Folder, watched: W
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
         }));
+    }
+}
+
+/// Measures what `console` watches, `every` so often, and keeps what each
+/// minute of `clock` came to.
+async fn record<W, C>(console: Arc<Console<W>>, every: Duration, clock: C) -> Infallible
+where
+    W: Watched,
+    C: Fn() -> Deadline + Send,
+{
+    let mut rounds = tokio::time::interval(every);
+    loop {
+        let _now = rounds.tick().await;
+        let measures = console.watched.measures();
+        let past = console.minute.lock().add(measures, clock());
+        let Some(point) = past else {
+            continue;
+        };
+        let history = console.folder.history();
+        // A minute that the disk does not take is missing, and no more.
+        let _kept = tokio::task::spawn_blocking(move || history.keep(&point)).await;
     }
 }
 

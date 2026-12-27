@@ -390,6 +390,7 @@ mod tests {
             (SqlError::Position(some()), State::BadPosition),
             (SqlError::Plan(planned()), State::Unsupported),
             (SqlError::SchemaStatement, State::Syntax),
+            (SqlError::Ties, State::Syntax),
         ]);
     }
 

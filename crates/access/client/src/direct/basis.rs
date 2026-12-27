@@ -16,8 +16,10 @@ mod tries;
 use std::collections::BTreeMap;
 
 use lara_graph::NodeLabel;
+use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{
     Carrying, Changes, Graph, Listing, Newcomers, Numbers, Page, Paged, RecordOf, Settled, Stretch,
+    Uuids,
 };
 use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster};
 use oleaph_shard::{Shard, SpaceId};
@@ -397,6 +399,10 @@ impl<S: Shards> Graph for Basis<'_, S> {
         let entries = self.graph.paged(pages).await?;
         self.noted.lock().entries(&entries)?;
         entries.paged(pages)
+    }
+
+    fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {
+        self.graph.uuids(uuids, count)
     }
 }
 

@@ -26,7 +26,8 @@ its answer after one round trip (after CURP).
 earlier ones, and which blocks commit follows from those references. With `3f + 1` members, the
 shard stays correct even if `f` of them fail or lie. Members sign what their state holds, so a
 client can check an answer against `f + 1` signatures. Vote keys change every epoch and the old ones
-are deleted.
+are deleted. A client signs each write for the committee it checks answers against, so a write
+signed for one cluster applies in no other.
 
 Signatures carry the name of their algorithm, and nodes sign with post-quantum ones (ML-DSA-65 with
 Ed25519, unless told otherwise). Nodes talk over QUIC with TLS 1.3, know each other by their public
@@ -140,14 +141,16 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `driver`, `napi`, `python` | the clients for TypeScript and Python, and what they share |
 | `gql`, `query`, `system` | GQL and SQL, their execution across shards, and `pg_catalog`; parsing and planning come from [leaph](https://github.com/perforate-org/leaph) |
 | `doors/resp`, `doors/postgres`, `http`, `objects` | the Redis, PostgreSQL, HTTP and S3 servers |
+| `doors/search` | the HTTP server of [Oleaph Search](search-engine.md), and its clients in `js` and `python` |
 | `mcp` | an MCP server over one space, for AI assistants |
 | `lenticel` | the state of [daemons](daemons.md) |
 
-`crates/procedures`, what runs inside a shard:
+`crates/procedures`, what runs inside a shard, and how it gets there:
 
 | Crate | What it does |
 | --- | --- |
 | `wasm`, `web`, `lua` | running [apps](apps.md), telling which call an HTTP request is, and Lua scripts |
+| `deploy` | putting what a build left in place, an app and its files |
 | `guest`, `js`, `engine` | writing apps in Rust and JavaScript, and the GQL engine that a JavaScript app carries |
 
 `crates/search` holds the [search](search.md) index and its models, and `crates/host` what a

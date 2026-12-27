@@ -302,7 +302,7 @@ mod tests {
     };
 
     use super::{Grounds, Ungrounded, hears};
-    use crate::fixture::{caller, ingress, vouchers};
+    use crate::fixture::{caller, ingress, kept, vouchers};
     use crate::order::{Order, SignedIngress};
     use crate::replica::rules::fixture::{
         apply, controlling, install, proving, shop, side, signed_for, vouched,
@@ -643,7 +643,7 @@ mod tests {
     }
 
     fn signed() -> SignedIngress {
-        SignedIngress::sign(&caller(), &shard(2), ingress(100, 1, Vec::new()))
+        SignedIngress::sign(&caller(), &kept(&shard(2)), ingress(100, 1, Vec::new()))
     }
 
     /// Shard `id`, on which the tests' client installed the app.

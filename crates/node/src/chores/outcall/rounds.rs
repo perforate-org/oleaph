@@ -43,11 +43,6 @@ impl Rounds {
         Self { task, ended }
     }
 
-    /// Has [`Rounds::ended`] tell only of rounds that end from now on.
-    pub fn skip(&mut self) {
-        self.ended.mark_unchanged();
-    }
-
     /// Waits for the end of the next round over every shard.
     pub async fn ended(&mut self) {
         if self.ended.changed().await.is_err() {
@@ -163,7 +158,7 @@ mod tests {
     use super::{Moves, Rounds};
 
     #[tokio::test]
-    async fn rounds_tell_of_those_that_end_after_the_ask_and_stop_when_dropped() {
+    async fn rounds_tell_of_each_that_ends_and_stop_when_dropped() {
         let (ends, ended) = watch::channel(());
         let (held, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
@@ -171,11 +166,10 @@ mod tests {
             pending::<()>().await;
         });
         let mut rounds = Rounds { task, ended };
-        ends.send_replace(());
-        rounds.skip();
-        assert_eq!(rounds.ended().now_or_never(), None, "one before");
+        assert_eq!(rounds.ended().now_or_never(), None, "none ended");
         ends.send_replace(());
         assert_eq!(rounds.ended().now_or_never(), Some(()));
+        assert_eq!(rounds.ended().now_or_never(), None, "told once");
         drop(rounds);
         let soon = tokio::time::timeout(Duration::from_secs(5), stopped).await;
         assert!(matches!(soon, Ok(Err(_))), "the looks stopped");

@@ -462,7 +462,7 @@ mod tests {
         Credits, Deposit, Errand, Prices, Quota, Residence, Shared, Tenancy, Tenant, Till,
     };
     use crate::Docket;
-    use crate::fixture::{Tick, caller, ingress, order, vouchers};
+    use crate::fixture::{Tick, caller, ingress, kept, order, vouchers};
     use crate::order::SignedIngress;
     use crate::rejection::Undone;
     use crate::replica::rules::fixture::{apply, proving, side, vouched};
@@ -874,7 +874,7 @@ mod tests {
         let mut nonces = 0..;
         let mut order = |command: &[u8], grounds: &Grounds| {
             let ingress = ingress(SECOND, nonces.next().unwrap(), command.to_vec());
-            let signed = SignedIngress::sign(&key, &side(b"m", 1), ingress);
+            let signed = SignedIngress::sign(&key, &kept(&side(b"m", 1)), ingress);
             grounds.order(signed).unwrap().encode()
         };
         let none = Grounds::default();
@@ -951,7 +951,7 @@ mod tests {
         let mut nonces = 0..;
         let mut bring = |command: &[u8], grounds: &Grounds| {
             let ingress = ingress(100, nonces.next().unwrap(), command.to_vec());
-            let signed = SignedIngress::sign(&key, &side(b"m", 1), ingress);
+            let signed = SignedIngress::sign(&key, &kept(&side(b"m", 1)), ingress);
             let settled = apply(&mut here, grounds.order(signed).unwrap().encode());
             let ran = Errand::ran(here.kv()).unwrap();
             let there = Residence::tenancy(here.kv(), SHOP).unwrap().is_some();
@@ -983,7 +983,7 @@ mod tests {
         long.push(0);
         for garbled in [b"?".to_vec(), long] {
             let ingress = ingress(100, 0, vec![]);
-            let signed = SignedIngress::sign(&caller(), &side(b"m", 1), ingress);
+            let signed = SignedIngress::sign(&caller(), &kept(&side(b"m", 1)), ingress);
             let shown = proof(&directory(&[garbled]), 0, 2);
             let order = shown.order(signed).unwrap().encode();
             let Settled::Disallowed(why) = apply(&mut empty(), order) else {

@@ -35,6 +35,67 @@ kept once, and only the parts that the space does not have yet are sent, packed 
 Where the version before has another part in the same place, the new one is packed over it, so that
 a version that changes little is little to send and to keep.
 
+## Deploy a site
+
+A site is an app and the files it answers from. A framework's build leaves both in one folder, as
+the [Astro adapter](https://github.com/perforate-org/oleaph-front) does, and one command puts them
+in place, from any machine whose key controls the space's apps:
+
+```sh
+astro build
+oleaph deploy shop --dir me --charter ledger.charter --space ledger
+oleaph deploy shop --preview --dir me --charter ledger.charter --space ledger
+```
+
+- The files go to a bucket of [Oleaph Storage](storage.md) first, which is made if it is not there,
+  and only then does the app change. Files that are there already are not sent again. It needs no
+  access key of S3.
+- Files that compress are kept in Brotli too, and next to a script or a style that replaces one of
+  the last four versions, what changed since that one. Browsers get the smallest form they read.
+- `--preview` leaves the version that runs, and keeps the new one beside it to [try](#try-a-version-and-go-back).
+- The files of a version stay while the space keeps it, and for a day more. Then the next
+  deploy removes them.
+- Several deploys may go to one bucket at once.
+
+The folder is `dist/oleaph`, or the one that `--from` names. Another framework can leave the same:
+
+| Path | What it holds |
+| --- | --- |
+| `app.wasm` | the app |
+| `files/<sha256><extension>` | the files, each named by the SHA-256 of its content in lowercase hexadecimal, and an extension such as `.js` |
+| `app.json` | `{"format": 1, "bucket": "site", "families": {"/page.*.js": ["<file>"]}}` |
+
+`bucket` is the one that the app [answers from](#files-from-oleaph-storage). `families` is optional:
+it says which files take each other's place from one version to the next. Every file is checked
+against its name before anything is sent, and links are not followed.
+
+## Let a CI service publish an app
+
+In a `cft` space, the operator or a controller says which jobs of GitHub Actions or GitLab CI may put
+versions of an app. The jobs need no key: the service signs a token that says which job it is.
+
+```text
+publishers default                    # who may, a line each: the number, the app and the publisher
+publishers default add shop github https://token.actions.githubusercontent.com 1296269 583231 .github/workflows/deploy.yml live branch:main
+publishers default remove 8d5e…       # by the number
+```
+
+A publisher is the service, the URL that its tokens name, the numbers of the repository and of its
+owner, the workflow's file, and what its jobs may do:
+
+| Right | What its jobs may do |
+| --- | --- |
+| `pr` | show the version of a pull request, on data of its own |
+| `candidate <source>` | put a version next to the live one, for a controller to make live |
+| `live <source>` | make a version live |
+
+`<source>` is the code that counts: `branch:<name>`, `tags` or `environment:<name>`. The numbers do
+not change when a repository is renamed, and nobody gets them by taking a name that has become free:
+`gh api repos/<owner>/<repository> --jq '.id, .owner.id'` prints both.
+
+Uninstalling an app removes its publishers. Nodes do not take versions from publishers yet: this
+says who will be allowed to.
+
 ## Try a version, and go back
 
 Of each app a space keeps the version that runs, the last three that ran before it, and the
@@ -101,6 +162,41 @@ node checks that the data and the app are still the same, so a change shows on t
 Pages are kept in Brotli, in memory and in files that outlast a restart. `--http-pages 64,1024`
 gives them 64 MiB of memory and 1024 MiB of disk, which is the default; a disk of `0` keeps them in
 memory only.
+
+### Files from Oleaph Storage
+
+An app that answers with the header `x-accel-redirect: /_objects/<bucket>/<key>` has the node send
+that object of [Oleaph Storage](storage.md) in its place, so images and scripts need not be part of
+the app. With `oleaph-packed: br, dcz` beside it, the node looks for smaller forms of the object
+first, and sends the best one that the browser reads:
+
+- `<key>.<sha256>.dcz` holds what changed since the file with that hash, which the browser still has
+  from an earlier version ([RFC 9842](https://www.rfc-editor.org/rfc/rfc9842)).
+- `<key>.br` holds the object in Brotli.
+
+A form that is not there is passed over. `oleaph deploy` [puts them there](#deploy-a-site).
+
+An app that answers `404` with the header `oleaph-earlier: ask` has the node ask the other versions
+that the space keeps, those that ran before first, and answer with what the first to have it gives.
+So a page that is open while a new version takes over still finds the scripts it loads later. The
+Astro adapter says so of files whose names hold their hash.
+
+## Watch an app
+
+Ask the console of a node why an app's HTTP handler failed there, and how its pages are answered:
+
+```text
+errors default shop    # what each failure printed and why it happened, how often, and the path
+pages default shop     # how many requests a kept page answered, and how long the drawing takes
+```
+
+- Whoever visits sees a `500`; the reason is the operator's alone. It holds what the handler printed
+  last, so log an error before you answer with your own page for it.
+- An app names the kind of page it draws with the response header `oleaph-route: /items/[id]`, and
+  `pages` times each kind apart. The Astro adapter names the site's routes.
+- `--metrics` has the same as `oleaph_app_failures_total`, `oleaph_app_page_seconds` and
+  `oleaph_app_views_total`.
+- Each node tells what it answered itself, since it started.
 
 ## Who calls
 

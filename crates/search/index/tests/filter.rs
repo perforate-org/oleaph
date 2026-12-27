@@ -5,7 +5,10 @@ use std::error::Error;
 
 use leaph_gql::Value;
 use leaph_gql::ast::CmpOp;
-use oleaph_index::{Encoder, Filter, Index, MAX_FACT_BYTES};
+use oleaph_index::{
+    BadFilter, Encoder, Filter, Index, MAX_FACT_BYTES, MAX_FILTER_BYTES, Misread, Query,
+    read_filter,
+};
 use oleaph_storage::Version;
 use proptest::prelude::*;
 use serde_json::{Value as Json, json};
@@ -26,8 +29,8 @@ fn put(index: &Index, at: u64, documents: &[(u32, Json)]) -> Tried {
 
 /// The numbers of the documents with the word `ship` that `filter` holds of.
 fn found(index: &Index, filter: &Filter) -> Tried<BTreeSet<u32>> {
-    let hits = index.search_where("ship", filter, 1000)?;
-    let keys = hits.iter().map(|hit| hit.key().try_into());
+    let hits = index.find(&Query::new("ship", 1000).among(filter.clone()), None)?;
+    let keys = hits.hits().iter().map(|hit| hit.key().try_into());
     Ok(keys
         .map(|key| key.map(u32::from_be_bytes))
         .collect::<Result<_, _>>()?)
@@ -116,8 +119,147 @@ fn as_many_are_found_as_asked_however_few_the_filter_leaves() {
         .collect();
     put(&index, 1, &documents).unwrap();
     let filter = Filter::compare("n", CmpOp::Eq, &Value::Int64(0)).unwrap();
-    let hits = index.search_where("ship", &filter, 4).unwrap();
-    assert_eq!(hits.len(), 4, "though 1,996 others rank higher or as high");
+    let hits = index
+        .find(&Query::new("ship", 4).among(filter), None)
+        .unwrap();
+    assert_eq!(
+        hits.hits().len(),
+        4,
+        "though 1,996 others rank higher or as high"
+    );
+}
+
+#[test]
+fn a_filter_is_read_as_sql_writes_it() {
+    let index = six().unwrap();
+    let cases: [(&str, &[u32]); 24] = [
+        ("price = 100", &[0]),
+        ("price<>100", &[1, 4]),
+        ("price != 1e2", &[1, 4]),
+        ("price < 99.5", &[4]),
+        ("price<=99.5", &[1, 4]),
+        ("price > -7", &[0, 1]),
+        ("price >= -7", &[0, 1, 4]),
+        ("price = '100'", &[2]),
+        ("on = true", &[0]),
+        ("on = FALSE", &[1]),
+        ("price = null", &[]),
+        ("price is null", &[3]),
+        ("price IS NOT NULL", &[0, 1, 2, 4]),
+        ("brand in ('foo', 'bar')", &[0, 1]),
+        ("brand NOT IN ('foo','bar')", &[2]),
+        ("price BETWEEN -7 AND 99.5 AND on = false", &[1]),
+        ("price NOT BETWEEN 0 AND 99.5", &[0, 4]),
+        ("brand LIKE 'foo%'", &[0, 2]),
+        ("brand NOT LIKE 'foo%'", &[1]),
+        ("brand LIKE '%'", &[0, 1, 2]),
+        ("size.w = 3 OR \"size\".\"w\" = 4", &[2]),
+        ("on = true OR on = false AND price > 99.5", &[0]),
+        ("(on = true OR on = false) AND price > 99.5", &[0]),
+        ("NOT (tags = 'a' OR on = false)", &[]),
+    ];
+    for (filter, expected) in cases {
+        let read = read_filter(filter).unwrap();
+        let expected = expected.iter().copied().collect();
+        assert_eq!(found(&index, &read).unwrap(), expected, "{filter}");
+    }
+}
+
+#[test]
+fn names_and_texts_are_quoted_as_in_sql() {
+    let index = Index::new(Encoder::Lexical);
+    let documents = [
+        json!({"t": "ship", "a \"b\"": "it's", "在庫": 1, "_x1": "100%"}),
+        json!({"t": "ship", "a \"b\"": "its", "在庫": 2, "_x1": "1000"}),
+    ];
+    let documents: Vec<_> = (0..).zip(documents).collect();
+    put(&index, 1, &documents).unwrap();
+    for (filter, expected) in [
+        ("\"a \"\"b\"\"\" = 'it''s'", 0),
+        ("在庫 = 2", 1),
+        ("_x1 LIKE '100\\%%'", 0),
+        ("_x1 = '1000'", 1),
+    ] {
+        let filter = read_filter(filter).unwrap();
+        let expected = BTreeSet::from([expected]);
+        assert_eq!(found(&index, &filter).unwrap(), expected, "{filter:?}");
+    }
+}
+
+#[test]
+fn what_is_no_filter_says_where_and_why() {
+    let bad = |text: &str| -> BadFilter { read_filter(text).unwrap_err() };
+    let told = |text: &str| bad(text).to_string();
+    for (text, expected) in [
+        ("", "at character 1: a field is expected here"),
+        (
+            "price",
+            "at character 6: a comparison, IN, BETWEEN, LIKE or IS is expected here",
+        ),
+        ("price <", "at character 8: a value is expected here"),
+        ("price < brand", "at character 9: a value is expected here"),
+        (
+            "price < 1 2",
+            "at character 11: AND, OR or the end is expected here",
+        ),
+        ("price < 1.2.3", "at character 9: a number is expected here"),
+        ("size. = 1", "at character 7: a field is expected here"),
+        (
+            "在庫 = 1 AND ; 2",
+            "at character 12: a field, a value or an operator is expected here",
+        ),
+        (
+            "a ! 2",
+            "at character 3: a field, a value or an operator is expected here",
+        ),
+        ("a = 'b", "at character 5: this quote does not close"),
+        (
+            "(a = 1",
+            "at character 7: a closing parenthesis is expected here",
+        ),
+        (
+            "a IN 1",
+            "at character 6: an opening parenthesis is expected here",
+        ),
+        (
+            "a IN (1 2)",
+            "at character 9: a comma or a closing parenthesis is expected here",
+        ),
+        ("a IS 1", "at character 6: NULL is expected here"),
+        ("a BETWEEN 1 OR 2", "at character 13: AND is expected here"),
+        (
+            "a LIKE 1",
+            "at character 8: a pattern in quotes is expected here",
+        ),
+        ("a < true", "at character 5: this value has no order"),
+    ] {
+        assert_eq!(told(text), expected, "{text}");
+    }
+    for pattern in ["foo", "%foo%", "f_o%", "foo\\%"] {
+        let bad = bad(&format!("a LIKE '{pattern}'"));
+        assert_eq!((bad.at(), bad.why()), (8, &Misread::Pattern), "{pattern}");
+    }
+}
+
+#[test]
+fn a_filter_is_as_long_and_as_deep_as_it_may_be_and_no_more() {
+    let deep = |depth: usize| format!("{}a = 1{}", "(".repeat(depth), ")".repeat(depth));
+    assert!(read_filter(&deep(63)).is_ok());
+    let deeper = read_filter(&deep(64)).unwrap_err();
+    assert_eq!((deeper.at(), deeper.why()), (64, &Misread::Deep));
+    let nots = format!("{}a = 1", "NOT ".repeat(1000));
+    assert_eq!(*read_filter(&nots).unwrap_err().why(), Misread::Deep);
+
+    let long = |bytes: usize| format!("a = 1{}", " ".repeat(bytes - 5));
+    assert!(read_filter(&long(MAX_FILTER_BYTES)).is_ok());
+    let longer = read_filter(&long(MAX_FILTER_BYTES + 1)).unwrap_err();
+    assert_eq!((longer.at(), longer.why()), (1, &Misread::Long));
+
+    // As many values as there is room for do not stand in each other.
+    let index = six().unwrap();
+    let many = format!("price IN (100{})", ",1".repeat(30_000));
+    let many = read_filter(&many).unwrap();
+    assert_eq!(found(&index, &many).unwrap(), BTreeSet::from([0]));
 }
 
 /// A document as the model has it: a number, a text, or neither.

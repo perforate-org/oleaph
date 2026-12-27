@@ -17,13 +17,12 @@ use std::mem::take;
 
 use futures_channel::oneshot;
 use oleaph_crypto::SigningKey;
-use oleaph_shard::Shard;
 use parking_lot::Mutex;
 
 use super::foresight::Foresight;
 use super::intake::{Charge, Handed, Waiter};
 use crate::dag::{Given, Lane, Laned};
-use crate::order::{Asked, Gist, Ingress, Order, SignedBatch, SignedIngress};
+use crate::order::{Addressee, Asked, Gist, Ingress, Order, SignedBatch, SignedIngress};
 use crate::replica::Settled;
 
 /// An ingress to sign, with whoever waits for it to run.
@@ -65,37 +64,33 @@ impl Desk {
 
     /// Takes all that wait and signs them by `key`, whose principal is
     /// their sender, as few times as it can: what to give the member that
-    /// `foresight` is of, whose shard is `shard`.
-    pub(super) fn sign(
-        &self,
-        key: &SigningKey,
-        shard: &Shard,
-        foresight: &Foresight,
-    ) -> Vec<Handed> {
+    /// `foresight` is of.
+    pub(super) fn sign(&self, key: &SigningKey, foresight: &Foresight) -> Vec<Handed> {
         let mut drafts = take(&mut *self.drafts.lock());
+        let whom = foresight.addressee();
         let mut handed = Vec::new();
         while let Some(first) = drafts.pop_front() {
             let each = std::iter::once(&first).chain(&drafts);
             let lengths = each.map(|draft| foresight.length(&draft.ingress, &draft.asked));
             let count = SignedBatch::share(lengths);
             let others = drafts.drain(..count.saturating_sub(1));
-            let signed = signed(key, shard, first, others);
+            let signed = signed(key, &whom, first, others);
             handed.extend(signed.and_then(|(gist, waiter)| hand(gist, waiter, foresight)));
         }
         handed
     }
 }
 
-/// `first` and `others`, signed together, or `first` alone when there are
+/// `first` and `others`, signed together for `whom`, or `first` alone when there are
 /// no others: a batch of one is longer than the ingress.
 fn signed(
     key: &SigningKey,
-    shard: &Shard,
+    whom: &Addressee,
     first: Draft,
     others: impl ExactSizeIterator<Item = Draft>,
 ) -> Option<(Gist, Waiter)> {
     if others.len() == 0 {
-        let order = Order::Command(SignedIngress::sign(key, shard, first.ingress));
+        let order = Order::Command(SignedIngress::sign(key, whom, first.ingress));
         let gist = Gist::known(order, vec![first.asked]);
         return Some((gist, Waiter::One(first.sender)));
     }
@@ -103,7 +98,7 @@ fn signed(
     let (ingresses, (asked, senders)): (_, (_, Vec<_>)) = drafts
         .map(|draft| (draft.ingress, (draft.asked, draft.sender)))
         .unzip();
-    let batch = SignedBatch::sign(key, shard, ingresses)?;
+    let batch = SignedBatch::sign(key, whom, ingresses)?;
     let gist = Gist::known(Order::Batch(batch), asked);
     Some((gist, Waiter::Each(senders)))
 }

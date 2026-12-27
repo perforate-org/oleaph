@@ -14,7 +14,7 @@ use oleaph_storage::{Outline, PartDigest};
 
 use super::{Asking, ImportId, ImportStep, Imports, Joining, Landing, Opening, Unimported};
 use crate::fixture::Tick;
-use crate::fixture::{caller, client, vouchers};
+use crate::fixture::{caller, client, kept, vouchers};
 use crate::order::{Ingress, Nonce, Order, SignedIngress};
 use crate::replica::Annals;
 use crate::replica::feeds::Feed;
@@ -91,7 +91,7 @@ fn signed_bytes(shard: &Shard, signer: u64, nonce: u8, command: Vec<u8>) -> Vec<
     };
     let sender = Principal::of(&by.verifying_key());
     let ingress = Ingress::new(EXPIRY, Nonce::new([nonce; 16]), sender, command);
-    Order::Import(SignedIngress::sign(&by, shard, ingress), Vec::new()).encode()
+    Order::Import(SignedIngress::sign(&by, &kept(shard), ingress), Vec::new()).encode()
 }
 
 /// The tests' client's `steps`, one block, at `time`.
@@ -740,7 +740,7 @@ fn command_by(shard: &Shard, signer: u64, nonce: u8, command: &Command) -> Vec<u
     let sender = Principal::of(&by.verifying_key());
     let bytes = command.clone().encode().unwrap().payload().to_vec();
     let ingress = Ingress::new(EXPIRY, Nonce::new([nonce; 16]), sender, bytes);
-    Order::Command(SignedIngress::sign(&by, shard, ingress)).encode()
+    Order::Command(SignedIngress::sign(&by, &kept(shard), ingress)).encode()
 }
 
 /// The decision `decision` on the tests' transaction `txn`, decided in
@@ -837,7 +837,7 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
         let ingress = Ingress::new(EXPIRY, Nonce::new([nonce; 16]), caller, bytes);
         Order::Command(SignedIngress::sign(
             &crate::fixture::caller(),
-            &shard,
+            &kept(&shard),
             ingress,
         ))
         .encode()

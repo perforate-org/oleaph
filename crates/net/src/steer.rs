@@ -1,7 +1,8 @@
 //! What one node asks another about the shards it leads, which the meta
 //! shard's leader asks to balance their leaders across nodes: how busy
 //! they are and where each would split evenly, to hand one's lead to
-//! another node, and to split one so that a half can move.
+//! another node, and to split one so that a half can move. And how the
+//! other fares, which a node asks to show it to its operators.
 
 use std::io;
 use std::sync::Arc;
@@ -17,11 +18,13 @@ use crate::Replica;
 const BUSY: u8 = 1;
 const LEAD: u8 = 2;
 const SPLIT: u8 = 3;
+const LOOK: u8 = 4;
 
 const LEADING: u8 = 1;
 const LED: u8 = 2;
 const FAILED: u8 = 3;
 const HALVED: u8 = 4;
+const SEEN: u8 = 5;
 
 const UNEVEN: u8 = 0;
 const EVEN: u8 = 1;
@@ -38,6 +41,8 @@ pub enum Steer {
     /// Split a shard it leads at a key, the keys from it on going to a new
     /// shard: a [`Steered::Halved`] once the split applied.
     Split(ShardId, Vec<u8>, ShardId),
+    /// How the node fares: a [`Steered::Seen`].
+    Look,
 }
 
 /// What a node answers a [`Steer`].
@@ -50,6 +55,8 @@ pub enum Steered {
     Led,
     /// The shard split.
     Halved,
+    /// How the node fares, as [`Telling`](crate::Telling) says it.
+    Seen(Vec<u8>),
     /// It could not do what it was asked.
     Failed(String),
 }
@@ -142,6 +149,7 @@ impl Steer {
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         match self {
             Self::Busy => Ok(vec![BUSY]),
+            Self::Look => Ok(vec![LOOK]),
             Self::Lead(shard, to) => {
                 let mut out = vec![LEAD];
                 out.extend_from_slice(&shard.get().to_le_bytes());
@@ -167,6 +175,7 @@ impl Steer {
         let mut reader = Reader::new(bytes);
         let steer = match reader.read::<u8>()? {
             BUSY => Self::Busy,
+            LOOK => Self::Look,
             LEAD => Self::Lead(ShardId::new(reader.read()?), NodeId::new(reader.read()?)),
             SPLIT => {
                 let shard = ShardId::new(reader.read()?);
@@ -199,6 +208,10 @@ impl Steered {
             }
             Self::Led => out.push(LED),
             Self::Halved => out.push(HALVED),
+            Self::Seen(told) => {
+                out.push(SEEN);
+                put_bytes(&mut out, told)?;
+            }
             Self::Failed(why) => {
                 out.push(FAILED);
                 put_bytes(&mut out, why.as_bytes())?;
@@ -225,6 +238,7 @@ impl Steered {
             }
             LED => Self::Led,
             HALVED => Self::Halved,
+            SEEN => Self::Seen(reader.bytes()?.to_vec()),
             FAILED => Self::Failed(String::from_utf8_lossy(reader.bytes()?).into_owned()),
             other => return Err(DecodeError::Tag(other)),
         };
@@ -246,6 +260,7 @@ mod tests {
     fn steers_and_answers_decode_as_they_were() {
         for steer in [
             Steer::Busy,
+            Steer::Look,
             Steer::Lead(ShardId::new(7), NodeId::new(3)),
             Steer::Split(ShardId::new(7), b"m".to_vec(), ShardId::new(9)),
         ] {
@@ -258,6 +273,7 @@ mod tests {
         for steered in [
             Steered::Leading(leading),
             Steered::Leading(Vec::new()),
+            Steered::Seen(b"well".to_vec()),
             Steered::Led,
             Steered::Halved,
             Steered::Failed("not the leader".to_owned()),

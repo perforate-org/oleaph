@@ -16,6 +16,7 @@ use parking_lot::Mutex;
 use super::foresight::Foresight;
 use crate::dag::{Laned, Member};
 use crate::replica::Settled;
+use crate::view::Time;
 
 /// Whoever waits for a command to run.
 #[derive(Debug)]
@@ -91,11 +92,11 @@ pub(super) struct Intake {
 }
 
 impl Intake {
-    /// None yet, for `member`.
-    pub(super) fn of(member: &Member) -> Self {
+    /// None yet, for `member`, at `now`.
+    pub(super) fn of(member: &Member, now: Time) -> Self {
         Self {
             handed: Mutex::default(),
-            foresight: Mutex::new(Arc::new(Foresight::of(member))),
+            foresight: Mutex::new(Arc::new(Foresight::of(member, now))),
         }
     }
 
@@ -115,9 +116,10 @@ impl Intake {
         }
     }
 
-    /// All that were handed in, in that order, for `member` to take in.
-    pub(super) fn take(&self, member: &Member) -> Vec<Handed> {
-        *self.foresight.lock() = Arc::new(Foresight::of(member));
+    /// All that were handed in, in that order, for `member` to take in
+    /// at `now`.
+    pub(super) fn take(&self, member: &Member, now: Time) -> Vec<Handed> {
+        *self.foresight.lock() = Arc::new(Foresight::of(member, now));
         take(&mut self.handed.lock())
     }
 }

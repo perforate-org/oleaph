@@ -1,0 +1,104 @@
+/** The console in a browser, against a node that was built with it. */
+
+import assert from "node:assert/strict";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { after, before, test } from "node:test";
+
+import { type Browser, chromium } from "playwright-core";
+
+const OLEAPH = join(import.meta.dirname, "../../../../../target/debug/oleaph");
+const CONSOLE = "the console at ";
+
+let dir: string;
+let node: ChildProcess;
+let browser: Browser;
+let address: string;
+
+before(async () => {
+  dir = await mkdtemp(join(tmpdir(), "oleaph-console-"));
+  const listens = ["--listen", "127.0.0.1:0", "--console", "127.0.0.1:0", "--redis", "127.0.0.1:0"];
+  node = spawn(OLEAPH, ["run", "--id", "1", "--dir", join(dir, "n1"), ...listens, "--found"], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  assert(node.stdout);
+  for await (const line of createInterface(node.stdout)) {
+    if (line.startsWith(CONSOLE)) {
+      address = line.slice(CONSOLE.length).replace("127.0.0.1", "localhost");
+      break;
+    }
+  }
+  assert(address, "the node serves a console");
+  const program = process.env["CHROME_BIN"];
+  browser = await chromium.launch(program === undefined ? {} : { executablePath: program });
+});
+
+after(async () => {
+  await browser?.close();
+  node?.kill();
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("a link lets a browser in, which stays signed in until it signs out", async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const wrong: string[] = [];
+  page.on("pageerror", (error) => wrong.push(error.message));
+  page.on("console", (message) => {
+    // The browser logs each refusal, which the console expects.
+    if (message.type() === "error" && !message.text().includes("status of 403")) {
+      wrong.push(message.text());
+    }
+  });
+  const shown = (text: string) => page.getByText(text, { exact: true }).first().waitFor();
+
+  await page.goto(address);
+  await shown("Sign in");
+
+  const [link = ""] = execFileSync(OLEAPH, ["console", join(dir, "n1")], { encoding: "utf8" }).split("\n");
+  assert(link.startsWith(`${address}/#invite=`), link);
+  await page.goto("about:blank");
+  await page.goto(link);
+  await shown("default");
+  await shown("Shard 1");
+  await page.getByText("Led by this node", { exact: false }).first().waitFor();
+  await page.getByRole("tab", { name: "Redis" }).waitFor();
+  assert(!page.url().includes("invite"), "the secret leaves the address");
+
+  // Each page has an address of its own, which stays over a reload and which the browser goes back from.
+  await page.getByRole("link", { name: "Nodes" }).click();
+  await shown("Node 1");
+  await shown("Holds 2");
+  await page.getByRole("link", { name: "Shards" }).click();
+  await shown("Keys: All");
+  await page.reload();
+  await shown("Keys: All");
+  await page.goBack();
+  await shown("Holds 2");
+  await page.goBack();
+  await shown("Shard 1");
+
+  // The link is spent: another browser gets nowhere with it.
+  const other = await (await browser.newContext()).newPage();
+  await other.goto(link);
+  await other.getByText("Sign in", { exact: true }).waitFor();
+  await other.getByText("was used", { exact: false }).waitFor();
+
+  await page.getByRole("button", { name: /^Operator/ }).click();
+  await page.getByText("Sign out", { exact: true }).click();
+  await shown("Sign in");
+  assert.deepEqual(wrong, []);
+});
+
+test("what was seen stays while the node is away", async () => {
+  const page = await browser.newPage();
+  const [link = ""] = execFileSync(OLEAPH, ["console", join(dir, "n1")], { encoding: "utf8" }).split("\n");
+  await page.goto(link);
+  await page.getByText("Shard 1", { exact: true }).waitFor();
+  node.kill("SIGKILL");
+  await page.getByText("No response", { exact: false }).waitFor();
+  await page.getByText("Shard 1", { exact: true }).waitFor();
+});

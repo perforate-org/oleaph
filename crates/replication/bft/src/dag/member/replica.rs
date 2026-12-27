@@ -42,7 +42,8 @@ use crate::dag::{
     Certificate, Given, Lane, Laned, Message, Picture, Presence, Round, Standing, Supply, Trailed,
     Wait, Weight, Words,
 };
-use crate::order::{Docket, Gist, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
+use crate::order::{Addressee, Docket, Gist, Ingress, IngressId, Nonce, Order};
+use crate::order::{SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
@@ -276,7 +277,7 @@ impl<H: Host> Replica<H> {
         let audience = Arc::<Listeners>::clone(&listeners);
         let member = member.applying(host.applying(), audience);
         let holding = member.holding().clone();
-        let intake = Intake::of(&member);
+        let intake = Intake::of(&member, host.now());
         let usher = Usher::of(&holding);
         let inner = Inner {
             member,
@@ -332,12 +333,12 @@ impl<H: Host> Replica<H> {
             // checked again: a member that catches up is sent the same
             // blocks by each of the others.
             let mut checked = Foresight::named(messages.iter().map(|(_, message)| message));
+            let now = self.host.now();
             let foresight = {
                 let inner = self.inner.lock();
                 checked.retain(|id| inner.member.knows(*id));
-                Foresight::of(&inner.member)
+                Foresight::of(&inner.member, now)
             };
-            let now = self.host.now();
             let mut due = Vec::new();
             for (_, message) in &messages {
                 foresight.gather(message, now, &mut checked, &mut due);
@@ -404,6 +405,19 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn standing(&self) -> Standing {
         self.inner.lock().member.standing()
+    }
+
+    /// The votes `member` gave in the epoch so far ([`Member::votes`]).
+    #[must_use]
+    pub fn votes(&self, member: NodeId) -> u64 {
+        self.inner.lock().member.votes(member)
+    }
+
+    /// When the epoch began, by the time that the heights tell
+    /// ([`Member::opened`]).
+    #[must_use]
+    pub fn opened(&self) -> Option<Time> {
+        self.inner.lock().member.opened()
     }
 
     /// The epoch the replica follows.
@@ -1100,8 +1114,8 @@ impl<H: Host> Replica<H> {
             return;
         }
         // The first that comes to the desk from here on draws again.
-        let (shard, foresight) = (inner.member.shard(), Foresight::of(&inner.member));
-        let signed = self.desk.sign(self.host.caller(), &shard, &foresight);
+        let foresight = Foresight::of(&inner.member, self.host.now());
+        let signed = self.desk.sign(self.host.caller(), &foresight);
         if good && !signed.is_empty() {
             self.give(inner, signed);
         }
@@ -1119,11 +1133,17 @@ impl<H: Host> Replica<H> {
             .await
     }
 
+    /// Whom a client that believes what this member does signs an ingress for.
+    #[must_use]
+    pub fn addressee(&self) -> Addressee {
+        self.inner.lock().member.addressee()
+    }
+
     /// `command` as an ingress of this node's caller.
     fn sign(&self, command: Vec<u8>) -> SignedIngress {
         let ingress = self.draft(command);
-        let shard = self.inner.lock().member.shard();
-        SignedIngress::sign(self.host.caller(), &shard, ingress)
+        let whom = self.addressee();
+        SignedIngress::sign(self.host.caller(), &whom, ingress)
     }
 
     /// `command` as an ingress of this node's caller, yet to be signed.
@@ -1285,7 +1305,7 @@ impl<H: Host> Replica<H> {
     /// Gives the member every command handed in by now. Whoever waits for
     /// one hears no more if it takes none.
     fn take_in(&self, inner: &mut Inner) {
-        let handed = self.intake.take(&inner.member);
+        let handed = self.intake.take(&inner.member, self.host.now());
         if inner.check().is_err() {
             return;
         }

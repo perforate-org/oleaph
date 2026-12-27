@@ -40,6 +40,7 @@ use crate::command::install::{
     Writers,
 };
 use crate::command::outcall::cause::Once;
+use crate::command::outcall::journal::{Journal, Told};
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
@@ -75,6 +76,8 @@ pub(crate) struct Procedures {
     /// How the apps that do not keep within what their space lets
     /// them spend stand.
     curbs: BTreeMap<AppName, Curb>,
+    /// What the apps answered HTTP requests in this process.
+    journal: Journal,
 }
 
 impl Procedures {
@@ -110,7 +113,12 @@ impl Procedures {
             return Err(Abort::Ungranted);
         }
         let kept = Kept::installed(modules::body(digest), self.allowance(), digest);
-        Ok(kept.reaching(grants.graph()))
+        Ok(kept.reaching(grants.graph()).noted(self.journal.of(app)))
+    }
+
+    /// What `app` answered HTTP requests in this process.
+    pub(crate) fn told(&self, app: &AppName) -> Told {
+        self.journal.told(app)
     }
 
     /// `call` as it runs on a shard of `held`: the call of an HTTP
@@ -399,6 +407,7 @@ impl Procedures {
                 let _was = self.apps.remove(&app);
                 let _granted = self.grants.remove(&app);
                 let _stood = self.curbs.remove(&app);
+                self.journal.forget(&app);
             }
             Install::Curb {
                 app,
@@ -499,6 +508,7 @@ impl Procedures {
             outbox: moved.into_iter().collect(),
             received: self.received.split_off(at),
             usage: self.usage.split_off(held),
+            journal: Journal::default(),
             ..self.clone()
         }
     }
@@ -753,6 +763,7 @@ impl Procedures {
             received,
             usage,
             curbs,
+            journal: Journal::default(),
         })
     }
 }

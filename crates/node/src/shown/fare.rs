@@ -1,0 +1,356 @@
+//! How a node fares, as it says it to the nodes that ask and to its own
+//! console: written in JSON, whose readers pass over what they do not know,
+//! so that nodes of two builds understand each other.
+//!
+//! An id is a decimal string, as JavaScript's numbers do not hold them all;
+//! a moment is in milliseconds since the Unix epoch.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use oleaph_bft::dag::Standing;
+use oleaph_consensus::{Members, NodeId, Peer, Replicated as _, Role};
+use oleaph_console::{Measure, Measures};
+use oleaph_net::{BftReplica, Inbox, Replica, Replicas, Telling};
+use oleaph_shard::{Shard, ShardId};
+use oleaph_storage::Deadline;
+use serde::{Deserialize, Serialize};
+
+use super::cluster::Cluster;
+
+/// What sees how this node fares.
+#[derive(Debug, Clone)]
+pub struct Witness {
+    me: NodeId,
+    started: Deadline,
+    dir: PathBuf,
+    inbox: Inbox,
+    committees: Replicas,
+}
+
+impl Witness {
+    /// That of the node `me`, which starts now, keeps its files in `dir`, and holds
+    /// the CFT replicas that `inbox` reaches and the BFT replicas
+    /// `committees`.
+    #[must_use]
+    pub fn new((me, dir): (NodeId, &Path), inbox: Inbox, committees: Replicas) -> Self {
+        Self {
+            me,
+            started: now(),
+            dir: dir.to_owned(),
+            inbox,
+            committees,
+        }
+    }
+
+    /// How the node fares now.
+    pub(super) fn look(&self) -> Fare {
+        let held = self.inbox.replicas().into_iter();
+        let held = held.filter(|replica| replica.is_initialized());
+        let kept = self.committees.all().into_values();
+        let shards = held
+            .map(|replica| HeldShard::of_cft(&replica))
+            .chain(kept.map(|replica| HeldShard::of_bft(&replica)));
+        Fare {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            started: self.started.millis(),
+            room: room(&self.dir),
+            shards: shards.collect(),
+        }
+    }
+
+    /// The other nodes of the shards it holds replicas of, and where it
+    /// reaches them.
+    pub(super) fn others(&self) -> BTreeMap<NodeId, Peer> {
+        let mut others = self.inbox.memberships().nodes();
+        for replica in self.committees.all().into_values() {
+            let members = replica.members();
+            others.extend(members.peers().map(|(id, peer)| (id, peer.clone())));
+        }
+        let _me = others.remove(&self.me);
+        others
+    }
+
+    /// The cluster, if it holds a replica of the meta shard.
+    pub(super) fn cluster(&self) -> Option<Cluster> {
+        Cluster::seen(&self.inbox)
+    }
+
+    /// What it serves of each space as a leader.
+    pub(super) fn measures(&self) -> Measures {
+        let mut measures = Measures::new();
+        for replica in self.inbox.replicas() {
+            if !serves(replica.shard().id(), replica.status().role()) {
+                continue;
+            }
+            let rate = replica.busy().rate();
+            let measure = Measure::new(rate.reads(), rate.writes(), bytes(&replica).unwrap_or(0));
+            let space = replica.shard().space().get().into();
+            let sum = measures.entry(space).or_default();
+            *sum = sum.plus(measure);
+        }
+        measures
+    }
+}
+
+impl Telling for Witness {
+    fn tell(&self) -> Vec<u8> {
+        serde_json::to_vec(&self.look()).unwrap_or_default()
+    }
+}
+
+/// The moment it is.
+pub(super) fn now() -> Deadline {
+    Deadline::of(SystemTime::now())
+}
+
+/// How a node fares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fare {
+    version: String,
+    started: u64,
+    /// That of the disk it keeps its files on, if the system tells.
+    room: Option<Room>,
+    /// The shards it holds a replica of.
+    shards: Vec<HeldShard>,
+}
+
+/// How many bytes a disk has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Room {
+    /// Those the node may still fill.
+    free: u64,
+    total: u64,
+}
+
+/// The room of the disk that `dir` is on, if this is Unix.
+#[cfg_attr(
+    not(unix),
+    expect(unused_variables, reason = "only Unix is asked for it")
+)]
+fn room(dir: &Path) -> Option<Room> {
+    #[cfg(unix)]
+    {
+        let disk = rustix::fs::statvfs(dir).ok()?;
+        Some(Room {
+            free: disk.f_bavail.saturating_mul(disk.f_frsize),
+            total: disk.f_blocks.saturating_mul(disk.f_frsize),
+        })
+    }
+    #[cfg(not(unix))]
+    None
+}
+
+/// A shard the node holds a replica of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldShard {
+    id: String,
+    /// The space it is a shard of.
+    space: String,
+    members: Vec<Seat>,
+    replica: Stand,
+}
+
+/// Where the node's replica of a shard stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "assurance",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+enum Stand {
+    /// One of a shard that tolerates nodes that stop.
+    Cft {
+        role: Part,
+        term: u64,
+        /// Whom it knows to lead: nobody, while no majority elected one.
+        leader: Option<String>,
+        /// The last entry of its log, and the last it applied.
+        last: Option<u64>,
+        applied: Option<u64>,
+        /// The bytes that the shard's keys and graph take, if they were read.
+        bytes: Option<u64>,
+        load: Load,
+    },
+    /// One of a shard that tolerates nodes that lie.
+    Bft {
+        epoch: u64,
+        height: u64,
+        /// Whether it keeps up with the others.
+        standing: Pace,
+        /// How many members may fail while the others go on.
+        tolerates: usize,
+        /// When the epoch began.
+        since: Option<u64>,
+    },
+}
+
+/// The requests a second a replica served as the leader, over the ten
+/// seconds before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Load {
+    reads: u64,
+    writes: u64,
+    bytes: u64,
+}
+
+/// A member of a shard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Seat {
+    id: String,
+    addr: String,
+    votes: Votes,
+    /// How many of the entries that the node committed as the leader the
+    /// member lacks yet, as far as the node heard.
+    behind: Option<u64>,
+    /// The votes it gave in the committee's epoch so far.
+    given: Option<u64>,
+}
+
+/// What the node's replica is to a shard that elects a leader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Part {
+    Learner,
+    Follower,
+    Candidate,
+    Leader,
+    Stopped,
+}
+
+/// Whether the node's replica of a BFT shard keeps up with the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Pace {
+    Abreast,
+    Behind,
+}
+
+/// What a member does as the shard decides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Votes {
+    /// It votes.
+    Voter,
+    /// It only learns what was decided.
+    Learner,
+}
+
+impl HeldShard {
+    /// `shard` of `members`, for each of which `tells` what it lacks and the
+    /// votes it gave.
+    fn of(
+        shard: &Shard,
+        members: &Members,
+        replica: Stand,
+        tells: impl Fn(NodeId) -> (Option<u64>, Option<u64>),
+    ) -> Self {
+        let seat = |(id, peer): (NodeId, &Peer)| {
+            let (behind, given) = tells(id);
+            Seat {
+                id: id.get().to_string(),
+                addr: peer.addr().to_string(),
+                votes: if members.votes(id) {
+                    Votes::Voter
+                } else {
+                    Votes::Learner
+                },
+                behind,
+                given,
+            }
+        };
+        Self {
+            id: shard.id().get().to_string(),
+            space: shard.space().get().to_string(),
+            members: members.peers().map(seat).collect(),
+            replica,
+        }
+    }
+
+    /// The shard of `replica`.
+    fn of_cft(replica: &Replica) -> Self {
+        let status = replica.status();
+        let rate = replica.busy().rate();
+        let stand = Stand::Cft {
+            role: status.role().into(),
+            term: status.term(),
+            leader: status.leader().map(|leader| leader.get().to_string()),
+            last: status.last_log(),
+            applied: status.applied(),
+            bytes: bytes(replica),
+            load: Load {
+                reads: rate.reads(),
+                writes: rate.writes(),
+                bytes: rate.bytes(),
+            },
+        };
+        Self::of(&replica.shard(), &replica.members(), stand, |member| {
+            (replica.behind(member), None)
+        })
+    }
+
+    /// The shard of `replica`.
+    fn of_bft(replica: &BftReplica) -> Self {
+        let stand = Stand::Bft {
+            epoch: replica.epoch().get(),
+            height: replica.height().get(),
+            standing: match replica.standing() {
+                Standing::Abreast => Pace::Abreast,
+                Standing::Behind | _ => Pace::Behind,
+            },
+            tolerates: replica.vouchers().committee().faults(),
+            since: replica.opened().map(|since| since.moment().millis()),
+        };
+        Self::of(&replica.shard(), &replica.members(), stand, |member| {
+            (None, Some(replica.votes(member)))
+        })
+    }
+}
+
+/// Whether a replica of `shard` whose part is `role` serves the data of a
+/// space: the meta shard counts as `default`'s, but serves the cluster.
+fn serves(shard: ShardId, role: Role) -> bool {
+    shard != ShardId::META && role == Role::Leader
+}
+
+/// The bytes that the keys and the graph of the shard of `replica` take, if
+/// they can be read.
+fn bytes(replica: &Replica) -> Option<u64> {
+    replica.read_local(|state| {
+        let reading: oleaph_shard::Reading<'_, _> = state.into();
+        let footprint = reading.footprint().ok();
+        footprint.map(oleaph_storage::Footprint::bytes)
+    })
+}
+
+impl From<Role> for Part {
+    fn from(role: Role) -> Self {
+        match role {
+            Role::Learner => Self::Learner,
+            Role::Follower => Self::Follower,
+            Role::Candidate => Self::Candidate,
+            Role::Leader => Self::Leader,
+            Role::Stopped | _ => Self::Stopped,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_consensus::Role;
+    use oleaph_shard::ShardId;
+
+    use super::serves;
+
+    #[test]
+    fn only_the_leader_of_a_shard_of_data_serves_it() {
+        let data = ShardId::new(1);
+        assert!(serves(data, Role::Leader));
+        assert!(!serves(data, Role::Follower));
+        assert!(!serves(ShardId::META, Role::Leader));
+        assert!(!serves(ShardId::META, Role::Follower));
+    }
+}

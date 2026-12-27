@@ -41,6 +41,11 @@ ael.Component("tls") {
     statement = "Encrypts the connections of clients, by certificates that change while a node runs; nothing of a client that left is kept."
 }
 
+ael.Component("acme") {
+    title = "Certificates by ACME"
+    statement = "Has the certificates of the names a node serves made and renewed by an authority. One is made for a name that is served alone, as its first client asks for it, and proved in the handshake itself, so that nothing but port 443 has to lead to the node."
+}
+
 ael.Component("edge") {
     title = "Entrance for HTTP"
     statement = "Takes the clients that speak HTTP, as they are behind a proxy or over TLS as the edge itself. At the edge a request says whom it comes from as the server saw, never as the client claims, and has the same shape in HTTP/2 as in HTTP/1.1."
@@ -63,7 +68,7 @@ ael.Component("aside") {
 
 ael.Component("coding") {
     title = "Codings of a response"
-    statement = "Chooses the coding a client is sent a body in, of those there are, and keeps a body in Brotli."
+    statement = "Chooses the form a client is sent a body in, of those there are, and makes the smaller ones: in Brotli, or by what changed since an older file."
 }
 
 # --- Disk -------------------------------------------------------------------
@@ -173,9 +178,19 @@ ael.Component("resp") {
     statement = "RESP2 and RESP3 and the Redis commands on one space's keys."
 }
 
+ael.Component("deploy") {
+    title = "Deploying an app"
+    statement = "Puts what a build left, an app and its files, where it is to run: first a record of which files the version has, so that no other deploy removes them, then those the bucket lacks, each with the smaller forms that pay, and then the version, so that no page names a file that is not there."
+}
+
 ael.Component("http") {
     title = "HTTP entry point"
     statement = "A request calls a procedure of an app a space installed: GET is a query, the other methods are updates."
+}
+
+ael.Component("search") {
+    title = "Search engine entry point"
+    statement = "HTTP requests that put JSON documents into named indexes and search them, over whatever shelf keeps them. A server that asks for keys has each request do no more than its key was made for, and a key can be narrowed by whoever holds it."
 }
 
 ael.Component("console") {
@@ -408,6 +423,7 @@ impl.Bind(ref.component("crypto")) {
 }
 impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/metrics/**")] }
 impl.Bind(ref.component("doors")) { owns = [impl.glob("crates/host/doors/**")] }
+impl.Bind(ref.component("acme")) { owns = [impl.glob("crates/host/acme/**")] }
 impl.Bind(ref.component("tls")) { owns = [impl.glob("crates/host/tls/**")] }
 impl.Bind(ref.component("edge")) { owns = [impl.glob("crates/host/edge/**")] }
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
@@ -429,6 +445,8 @@ impl.Bind(ref.component("bft")) { owns = [impl.glob("crates/replication/bft/**")
 impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
 impl.Bind(ref.component("client")) { owns = [impl.glob("crates/access/client/**")] }
 impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/access/doors/resp/**")] }
+impl.Bind(ref.component("deploy")) { owns = [impl.glob("crates/procedures/deploy/**")] }
+impl.Bind(ref.component("search")) { owns = [impl.glob("crates/access/doors/search/**")] }
 impl.Bind(ref.component("http")) { owns = [impl.glob("crates/access/http/**")] }
 impl.Bind(ref.component("mcp")) { owns = [impl.glob("crates/access/mcp/**")] }
 impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")] }

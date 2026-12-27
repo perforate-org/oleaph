@@ -9,8 +9,8 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Command, Deadline, Face, Forged, RequestHead, SpaceId, WriteBatch};
 use oleaph_web::Unproven;
 
-use super::{Asked, Docket, Gist, Illegible};
-use crate::fixture::{caller, ingress, key, shard};
+use super::{Asked, Docket, Gist, Illegible, Signed};
+use crate::fixture::{caller, ingress, kept, key, shard, vouchers, whom};
 use crate::order::callers::Callers;
 use crate::order::{Forgery, Ingress, Nonce, Order, SignedBatch, SignedIngress};
 use crate::view::Time;
@@ -18,7 +18,7 @@ use crate::view::Time;
 const KEYS: Trust = Trust::keys_only();
 
 fn signed(ingress: Ingress) -> Order {
-    Order::Command(SignedIngress::sign(&caller(), &shard(), ingress))
+    Order::Command(SignedIngress::sign(&caller(), &whom(), ingress))
 }
 
 /// An ingress whose command is a call that `by` signed the request for, to
@@ -78,18 +78,19 @@ fn what_was_read_counts_only_while_the_shard_keeps_the_same_chains() {
     assert!(Arc::ptr_eq(&first, &docket.read(&alike).unwrap()));
     // The number stands for another's chain there.
     let mut others = Callers::default();
-    let other = SignedIngress::sign(&key(2), &shard(), ingress(1, 1, Vec::new()));
+    let other = SignedIngress::sign(&key(2), &whom(), ingress(1, 1, Vec::new()));
     others.hear(&other.chain(), Time::ZERO);
+    others.sit(&vouchers(), Time::ZERO);
     let theirs = docket.read(&others).unwrap();
     assert_ne!(**theirs, order);
-    let spoken = theirs.spoken(&shard(), Time::ZERO, &KEYS);
+    let spoken = theirs.spoken((&shard(), &others), Time::ZERO, &KEYS);
     assert_eq!(spoken.map(|_| ()), Err(Forgery::Sender), "a forgery");
 }
 
 #[test]
 fn an_order_whose_writer_is_kept_as_a_user_alone_travels_whole() {
     let request = asking(&key(1));
-    let order = SignedIngress::sign(&key(1), &shard(), by_itself(&request));
+    let order = SignedIngress::sign(&key(1), &whom(), by_itself(&request));
     let mut callers = Callers::default();
     callers.hear_user(&order.chain(), Time::ZERO);
     let order = Order::Command(order);
@@ -113,14 +114,16 @@ fn whether_an_order_speaks_is_asked_of_the_time_and_the_shard_each_time() {
         ingress(1, 1, b"put".to_vec()),
         ingress(1, 2, b"put".to_vec()),
     ];
-    let one = SignedIngress::delegated(chain.clone(), &key(2), &shard(), many[0].clone());
-    let batch = SignedBatch::delegated(chain, &key(2), &shard(), many.clone()).unwrap();
+    let one = SignedIngress::delegated(chain.clone(), &key(2), &whom(), many[0].clone());
+    let batch = SignedBatch::delegated(chain, &key(2), &whom(), many.clone()).unwrap();
     for (order, count) in [(Order::Command(one), 1), (Order::Batch(batch), 2)] {
         let gist = Docket::new(order.encode())
             .read(&Callers::default())
             .unwrap();
+        let mut callers = Callers::default();
+        callers.sit(&vouchers(), Time::ZERO);
         let spoken = |shard: &Shard, time| {
-            let spoken = gist.spoken(shard, Time::new(time), &KEYS)?;
+            let spoken = gist.spoken((shard, &callers), Time::new(time), &KEYS)?;
             Ok(spoken.map(|(ingress, _)| ingress.clone()).collect())
         };
         let late = Err(Forgery::Delegation(Broken::Expired(0)));
@@ -182,4 +185,21 @@ fn dockets_are_told_apart_by_their_bytes() {
     assert_eq!(hash(&one), hash(&same));
     assert_ne!(hash(&one), hash(&other));
     assert_eq!(format!("{one:?}"), "Docket([1])");
+}
+
+#[test]
+fn whom_an_order_is_signed_for_is_found_once_as_long_as_it_may_be_for_the_same() {
+    let order = signed(ingress(1, 1, b"put".to_vec()));
+    let elsewhere = kept(&Shard::whole(SpaceId::new(9), shard().id()));
+    let found = Signed::of(&order, &[elsewhere, whom()]);
+    assert_eq!(found, Signed::For(Some(whom())));
+    assert!(found.answers(&[whom()]), "still for it");
+    assert!(!found.answers(&[elsewhere]), "no more");
+    let forged = Signed::of(&order, &[elsewhere]);
+    assert_eq!(forged, Signed::Forged(vec![elsewhere], Forgery::Signature));
+    assert!(forged.answers(&[elsewhere]), "still for none of them");
+    assert!(!forged.answers(&[elsewhere, whom()]), "one more");
+    let unsigned = Signed::of(&Order::Tick, &[]);
+    assert_eq!(unsigned, Signed::For(None));
+    assert!(unsigned.answers(&[whom()]), "whoever it is");
 }
