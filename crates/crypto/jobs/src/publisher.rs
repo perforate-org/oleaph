@@ -4,13 +4,17 @@
 
 use crate::{Issuer, Job, Protection, Trigger};
 
+mod text;
+
+pub use self::text::BadPublisher;
+
 /// What a job asks to do with a version of an app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Right {
-    /// Put it in the app's stand-in for a pull request, which has data of its
-    /// own.
-    PullRequest,
+    /// Put it in the app's stand-in for the pull request with this number,
+    /// which has data of its own.
+    PullRequest(u64),
     /// Put it next to the live one, for a controller to make live.
     Candidate,
     /// Make it live.
@@ -79,6 +83,9 @@ pub enum Refused {
     /// change, so it makes nothing live.
     #[error("a job of a branch or tag that is not protected")]
     Unprotected,
+    /// It is of another pull request than it asks for.
+    #[error("a job of another pull request")]
+    PullRequest,
     /// The publisher may not do that.
     #[error("the publisher has no right to that")]
     Right,
@@ -119,10 +126,20 @@ impl Grant {
     /// Whether this holds `right`.
     const fn holds(&self, right: Right) -> bool {
         match self {
-            Self::PullRequests => matches!(right, Right::PullRequest),
+            Self::PullRequests => matches!(right, Right::PullRequest(_)),
             Self::Candidates(_) => matches!(right, Right::Candidate),
             Self::Live(_) => matches!(right, Right::Candidate | Right::Live),
         }
+    }
+}
+
+/// Whether `job` is known to be of another pull request than `right` names.
+/// Where its service does not say which it is of, the job's word is taken: it
+/// could as well be one of a pull request that its author opened besides.
+const fn of_another(job: &Job, right: Right) -> bool {
+    match (job.trigger(), right) {
+        (Trigger::PullRequest(Some(of)), Right::PullRequest(named)) => *of != named,
+        _ => false,
     }
 }
 
@@ -186,6 +203,7 @@ impl Publisher {
             (job.workflow() == self.workflow, Refused::Workflow),
             (self.grant.is_for(job), Refused::Source),
             (self.grant.holds(right), Refused::Right),
+            (!of_another(job, right), Refused::PullRequest),
             (!(right == Right::Live && open), Refused::Unprotected),
         ];
         checks

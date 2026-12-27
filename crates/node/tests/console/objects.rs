@@ -14,6 +14,11 @@ use super::{
     principal_of,
 };
 
+#[path = "objects/kept.rs"]
+mod kept;
+#[path = "objects/pieces.rs"]
+mod pieces;
+
 /// The access key the node takes, and its secret.
 pub(super) const KEY: &str = "NODETESTKEY";
 /// Another it may take, for another space, with the same secret.

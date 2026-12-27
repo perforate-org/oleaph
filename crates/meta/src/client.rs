@@ -11,6 +11,7 @@ use oleaph_wal::Protection;
 use crate::apps::Spending;
 use crate::apps::bodies::{self, Consignment, Weighed};
 use crate::apps::controllers::{self, Controllers, Installer, Leave};
+use crate::apps::publishers::{self, Enrolling, Entry, Publishers};
 use crate::apps::{self, Installing};
 use crate::nodes::announcement::Announcement;
 use crate::nodes::keepers::{LAYOUTS, Layouts};
@@ -492,6 +493,72 @@ fn crash_tolerant(
         Some(space) if space.assurance() == Assurance::Cft => Ok(space),
         Some(space) => Err(Controlling::Chartered(space)),
     })
+}
+
+/// What [`enrol`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Enrolled {
+    /// These are the space's publishers from now on.
+    Enrolled(Space, Publishers),
+    /// Another publisher of the space has the number. Nothing changed.
+    Taken(Space),
+    /// Whoever asked is no controller of the space. Nothing changed.
+    Uncontrolled(Space),
+    /// A Byzantine fault tolerant space's publishers are not recorded here.
+    /// Nothing changed.
+    Unrecorded(Space),
+    /// There is no space of this name. Nothing changed.
+    Unknown(SpaceName),
+}
+
+/// Does what `enrolling` says to the publishers of the space called `name`,
+/// through `meta`, the meta shard's leader. Doing it twice changes nothing.
+///
+/// # Errors
+///
+/// As [`create`].
+pub async fn enrol(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    enrolling: &Enrolling,
+) -> Result<Enrolled> {
+    enrol_as(meta, name, enrolling, Installer::Operator).await
+}
+
+/// As [`enrol`], for `installer`, which may be no controller of the space.
+pub(crate) async fn enrol_as(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    enrolling: &Enrolling,
+    installer: Installer<'_>,
+) -> Result<Enrolled> {
+    retried(|| try_enrol(meta, name, enrolling, installer)).await
+}
+
+async fn try_enrol(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    enrolling: &Enrolling,
+    installer: Installer<'_>,
+) -> Result<Enrolled> {
+    let mut txn = meta.begin().await?;
+    let space = match recorded(&mut txn, name)? {
+        None => return Ok(Enrolled::Unknown(name.clone())),
+        Some(space) if space.assurance() == Assurance::Cft => space,
+        Some(space) => return Ok(Enrolled::Unrecorded(space)),
+    };
+    if !installer.controls(&mut txn, space.id())? {
+        return Ok(Enrolled::Uncontrolled(space));
+    }
+    if publishers::record(&mut txn, space.id(), enrolling)? == Entry::Taken {
+        return Ok(Enrolled::Taken(space));
+    }
+    let publishers = publishers::read(&mut txn, space.id())?;
+    if *enrolling != Enrolling::List {
+        let _version = txn.commit().await?;
+    }
+    Ok(Enrolled::Enrolled(space, publishers))
 }
 
 /// What [`protect`] did.

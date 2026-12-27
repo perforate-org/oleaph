@@ -42,6 +42,15 @@
 //!                          let the clients of these keys, and no others, install a cft space's apps from afar with
 //!                          `oleaph apps`, remove them, and say their grants and who writes the space; `none` for no one
 //!                          (the default). A bft space's are those its charter names. Without a key, who they are
+//! publishers <name>        who may put versions of a cft space's apps from a CI service, without a key: a line each,
+//!                          the number, the app and the publisher
+//! publishers <name> add <app> github|gitlab <issuer> <repository> <owner> <workflow> <right>
+//!                          let the jobs of this workflow put versions of the app: <issuer> is the service's URL, as its
+//!                          tokens name it, <repository> and <owner> are numbers, and <right> is `pr` for stand-ins of
+//!                          pull requests, `candidate <source>` or `live <source>`; <source> is `branch:<name>`, `tags`
+//!                          or `environment:<name>`. A space in a name is written `%20`
+//! publishers <name> remove <number>
+//!                          let one put them no more; one also goes when its app is uninstalled
 //! writers <name> apps|anyone
 //!                          have only the space's apps write its keys, or anyone (the default)
 //! fuel <name> <n>          let each call of a script or an app in the space that may write run at most <n> instructions
@@ -188,6 +197,7 @@ use oleaph_storage::{AppName, FieldedState, Outcome, WriteBatch};
 
 use crate::Net;
 use crate::args::installation::Installation;
+use crate::args::installation::publishing::Publishing;
 use crate::args::{addr, key};
 use crate::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
@@ -282,6 +292,9 @@ pub enum Command {
     Control(SpaceName, Controllers),
     /// Shows who controls a space.
     Controllers(SpaceName),
+    /// Asks or changes who may put versions of a space's apps from a CI
+    /// service.
+    Publishers(SpaceName, Publishing),
     /// Lists the apps of each space, and who may write it.
     Apps,
     /// Shows how an app answered requests on this node.
@@ -391,7 +404,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | space <name> cft | spaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | controllers <name> [<key>…|none] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
@@ -486,6 +499,9 @@ impl Command {
             ["controllers", name, keys @ ..] => {
                 Self::Control(name.parse().ok()?, keys.join(" ").parse().ok()?)
             }
+            ["publishers", name, words @ ..] => {
+                Self::Publishers(name.parse().ok()?, Publishing::parse(words)?)
+            }
             [verb, name, words @ ..] => {
                 Self::Install(name.parse().ok()?, Installation::parse(verb, words)?)
             }
@@ -546,10 +562,8 @@ pub async fn execute(
         },
         Command::Control(name, controllers) => control(store, ask, name, controllers).await,
         Command::Controllers(name) => controllers(store, ask, name).await,
-        Command::Apps => match meta(store).await {
-            Some(meta) => asked::apps(&Meta::new(&meta, ask)).await,
-            None => no_meta(),
-        },
+        Command::Publishers(name, publishing) => publishers(store, ask, name, publishing).await,
+        Command::Apps => apps(store, ask).await,
         Command::Watch(watch, name, app) => {
             Box::pin(watch.show((net, committees), views, (&name, &app))).await
         }
@@ -602,6 +616,22 @@ pub async fn execute(
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
+}
+
+/// Does what `publishing` says of who publishes the apps of `space`.
+async fn publishers(store: &Store, ask: &Quic, space: SpaceName, publishing: Publishing) -> String {
+    match meta(store).await {
+        Some(meta) => asked::publishers(&Meta::new(&meta, ask), space, publishing).await,
+        None => no_meta(),
+    }
+}
+
+/// Lists the installed apps.
+async fn apps(store: &Store, ask: &Quic) -> String {
+    match meta(store).await {
+        Some(meta) => asked::apps(&Meta::new(&meta, ask)).await,
+        None => no_meta(),
+    }
 }
 
 /// Makes `id` a voter of every shard this node holds.

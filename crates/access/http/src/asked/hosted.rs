@@ -101,7 +101,12 @@ impl Hosting {
     /// `<shown>.<space>.<base>`.
     pub(crate) fn hosted(&self, uri: &Uri, headers: &HeaderMap) -> Option<(String, Shown)> {
         let host = host(uri, headers)?.to_ascii_lowercase();
-        let name = host.split(':').next()?;
+        self.site(host.split(':').next()?)
+    }
+
+    /// The space and the version of an app whose origin is at `name`, in
+    /// lowercase, if it is `<shown>.<space>.<base>`.
+    pub(crate) fn site(&self, name: &str) -> Option<(String, Shown)> {
         let labels = name.strip_suffix(&self.base)?.strip_suffix('.')?;
         let (shown, space) = labels.split_once('.')?;
         if !is_label(space.as_bytes()) {
@@ -132,6 +137,11 @@ impl Hosting {
     #[must_use]
     pub const fn port(&self) -> Option<u16> {
         self.port
+    }
+
+    /// Whether `name`, in lowercase, is the base domain.
+    pub(crate) fn is_base(&self, name: &str) -> bool {
+        self.base == name
     }
 
     /// Whether `name`, in lowercase, is the base domain or one below it.
