@@ -561,6 +561,7 @@ fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
             Lodges::OpenFor("2vxsx-fae".parse().unwrap()),
         ),
         ("move", " 92", there),
+        ("reserve", " 93", Lodges::Reserve(ShardId::new(93))),
         ("pay", " 70", Lodges::Pay(Credits::new(70))),
         ("balance", "", Lodges::Balance),
         ("erase", "", Lodges::Erase),
@@ -577,7 +578,9 @@ fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
     for (bad, error) in [
         (
             "",
-            UsageError::Missing("namespace (open | open-for | move | pay | balance | erase)"),
+            UsageError::Missing(
+                "namespace (open | open-for | move | reserve | pay | balance | erase)",
+            ),
         ),
         ("open", UsageError::Missing("open")),
         ("erase", UsageError::Missing("erase")),
@@ -593,6 +596,15 @@ fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
         ),
         ("pay shop", UsageError::Missing("pay <name>")),
         ("move shop", UsageError::Missing("move <name>")),
+        ("reserve", UsageError::Missing("reserve")),
+        ("reserve shop", UsageError::Missing("reserve <name>")),
+        (
+            "reserve shop west",
+            UsageError::Value {
+                option: "reserve",
+                value: "west".to_owned(),
+            },
+        ),
         (
             "move shop west",
             UsageError::Value {

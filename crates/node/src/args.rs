@@ -13,7 +13,7 @@
 //! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
-//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
+//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
 //! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
 //! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
@@ -626,6 +626,8 @@ pub enum Lodges {
     OpenFor(Principal),
     /// It is moved to this shard, which others share too.
     Move(ShardId),
+    /// It is moved to this shard, which holds it alone from then on.
+    Reserve(ShardId),
     /// Its shard is told that so much was paid for it in all.
     Pay(Credits),
     /// What is left of that is shown.
@@ -1015,7 +1017,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1398,6 +1400,13 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
                 let to = args.next().ok_or(UsageError::Missing("move <name>"))?;
                 Lodges::Move(read("move", &to, |to| to.parse().ok().map(ShardId::new))?)
             }
+            "reserve" => {
+                joins.name("reserve", args.next())?;
+                let to = args.next().ok_or(UsageError::Missing("reserve <name>"))?;
+                Lodges::Reserve(read("reserve", &to, |to| {
+                    to.parse().ok().map(ShardId::new)
+                })?)
+            }
             "pay" => {
                 joins.name("pay", args.next())?;
                 let paid = args.next().ok_or(UsageError::Missing("pay <name>"))?;
@@ -1416,7 +1425,7 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
     }
     Ok(Lodger {
         lodges: told.ok_or(UsageError::Missing(
-            "namespace (open | open-for | move | pay | balance | erase)",
+            "namespace (open | open-for | move | reserve | pay | balance | erase)",
         ))?,
         joining: joins.joining()?,
     })

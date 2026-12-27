@@ -154,6 +154,10 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
             client.rehouse(name, to).await?;
             Ok(format!("ok: {name} is on {to}"))
         }
+        Lodges::Reserve(to) => {
+            client.reserve(name, to).await?;
+            Ok(format!("ok: {name} has {to} to itself"))
+        }
         Lodges::Pay(paid) => {
             client.pay(name, paid).await?;
             Ok(format!("ok: {paid} credits were paid for {name} in all"))

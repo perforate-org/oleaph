@@ -289,7 +289,9 @@ impl Indexed {
         // A replica that starts again holds less than was put, until its
         // shard has a leader, which reads only once it applied the log.
         let replicas = self.replicas(namespace);
-        let starts = replicas.iter().map(|replica| replica.shard().start().to_vec());
+        let starts = replicas
+            .iter()
+            .map(|replica| replica.shard().start().to_vec());
         let starts: Vec<Vec<u8>> = starts.collect();
         let read = Direct::new(&self.client).get_all(namespace, &starts).await;
         let _values = read.map_err(|error| unread(&error))?;
