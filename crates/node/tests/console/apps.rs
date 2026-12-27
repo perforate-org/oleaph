@@ -332,6 +332,17 @@ fn an_app_the_operator_installs_answers_http_requests() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// What a client joins the one node of a cluster by, whose key is `node_key`.
+pub(super) fn peer_of(console: &mut Console, node_key: &str) -> String {
+    let members = console.ask("members", 4);
+    let addr = members
+        .lines()
+        .nth(1)
+        .and_then(|voter| voter.split_whitespace().nth(2))
+        .unwrap_or_else(|| panic!("an address: {members}"));
+    format!("1={addr},{node_key}")
+}
+
 /// A node that founds a cluster in `dir` which the key of `afar` may join,
 /// and whose space no key controls yet: its console, where it answers
 /// HTTP, and what a client joins it by.
@@ -361,13 +372,7 @@ pub(super) fn controlled_from(
         1,
         "ok: sp0 cft's controllers are none",
     ));
-    let members = console.ask("members", 4);
-    let addr = members
-        .lines()
-        .nth(1)
-        .and_then(|voter| voter.split_whitespace().nth(2))
-        .unwrap_or_else(|| panic!("an address: {members}"));
-    let peer = format!("1={addr},{node_key}");
+    let peer = peer_of(&mut console, &node_key);
     (console, web.to_owned(), peer)
 }
 

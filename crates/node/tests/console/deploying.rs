@@ -7,8 +7,9 @@ use std::path::Path;
 use sha2::{Digest as _, Sha256};
 
 use super::apps::{
-    GUEST, WEB_GUEST, committee_of_one, controlled_from, edition_of, http, on_ledger,
+    GUEST, WEB_GUEST, committee_of_one, controlled_from, edition_of, http, on_ledger, peer_of,
 };
+use super::objects::{SECRET, keeping, s3};
 use super::{Console, ask_for, key_of, once};
 
 /// Waits, through rounds of the node's `chore`, until the app under the path
@@ -193,4 +194,50 @@ fn a_controller_deploys_on_a_bft_space() {
         },
     );
     assert!(console.into_inner().quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_deploy_removes_the_files_of_a_version_long_gone() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let client_key = key_of(afar.path());
+    let node_key = key_of(&dir.path().join("node"));
+    let (mut console, addr) = keeping(dir.path(), &["--client", &client_key]);
+    drop(ask_for(
+        &mut console,
+        &format!("controllers default {client_key}"),
+        1,
+        "ok: ",
+    ));
+    let peer = peer_of(&mut console, &node_key);
+    let file = "0a".repeat(32);
+    let gone = format!(r#"{{"names":["{file}"],"families":{{}},"recorded":1,"replaced":2}}"#);
+    let of_gone = "/pages/versions/site/0123456789ab.json";
+    for (path, body) in [
+        ("/pages", ""),
+        (&format!("/pages/{file}"), "gone"),
+        (&format!("/pages/{file}.br"), "gone"),
+        (of_gone, &gone),
+    ] {
+        let put = s3(&addr, ("PUT", path), SECRET, body);
+        assert!(put.starts_with("HTTP/1.1 200 "), "{path}: {put}");
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let name = built(folder.path(), GUEST, "// one");
+    let from = folder.path().to_str().unwrap();
+    let joins = ["--dir", afar.path().to_str().unwrap(), "--peer", &peer];
+    let (done, told) = once(
+        "deploy",
+        &[["site", "--from", from].as_slice(), &joins].concat(),
+    );
+    assert!(done, "{told}");
+    assert!(
+        told.contains("\nfiles of older versions removed: 2\nok: "),
+        "{told}"
+    );
+    let listed = s3(&addr, ("GET", "/pages"), SECRET, "");
+    assert!(
+        listed.contains(&name) && !listed.contains(&file) && !listed.contains("0123456789ab"),
+        "{listed}"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
 }
