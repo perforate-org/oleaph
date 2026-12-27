@@ -9,8 +9,8 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Command, Deadline, Face, Forged, NamespaceId, RequestHead, WriteBatch};
 use oleaph_web::Unproven;
 
-use super::{Asked, Docket, Gist, Illegible};
-use crate::fixture::{caller, ingress, key, shard, vouchers, whom};
+use super::{Asked, Docket, Gist, Illegible, Signed};
+use crate::fixture::{caller, ingress, kept, key, shard, vouchers, whom};
 use crate::order::callers::Callers;
 use crate::order::{Forgery, Ingress, Nonce, Order, SignedBatch, SignedIngress};
 use crate::view::Time;
@@ -185,4 +185,21 @@ fn dockets_are_told_apart_by_their_bytes() {
     assert_eq!(hash(&one), hash(&same));
     assert_ne!(hash(&one), hash(&other));
     assert_eq!(format!("{one:?}"), "Docket([1])");
+}
+
+#[test]
+fn whom_an_order_is_signed_for_is_found_once_as_long_as_it_may_be_for_the_same() {
+    let order = signed(ingress(1, 1, b"put".to_vec()));
+    let elsewhere = kept(&Shard::whole(NamespaceId::new(9), shard().id()));
+    let found = Signed::of(&order, &[elsewhere, whom()]);
+    assert_eq!(found, Signed::For(Some(whom())));
+    assert!(found.answers(&[whom()]), "still for it");
+    assert!(!found.answers(&[elsewhere]), "no more");
+    let forged = Signed::of(&order, &[elsewhere]);
+    assert_eq!(forged, Signed::Forged(vec![elsewhere], Forgery::Signature));
+    assert!(forged.answers(&[elsewhere]), "still for none of them");
+    assert!(!forged.answers(&[elsewhere, whom()]), "one more");
+    let unsigned = Signed::of(&Order::Tick, &[]);
+    assert_eq!(unsigned, Signed::For(None));
+    assert!(unsigned.answers(&[whom()]), "whoever it is");
 }
