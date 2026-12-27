@@ -71,8 +71,10 @@ mod tests {
         let block = Block::sign(&key(1), DOMAIN, header, none);
         let mut burst = Burst::default();
         let mut full = [false; 2];
-        while burst.takes(block.vertex()) {
-            full = [burst.is_full(), full[0]];
+        for _ in 0..=BURST {
+            if burst.takes(block.vertex()) {
+                full = [burst.is_full(), full[0]];
+            }
         }
         (burst.blocks, full)
     }

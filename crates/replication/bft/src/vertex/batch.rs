@@ -212,6 +212,11 @@ impl Batch {
     /// machine had cores for.
     pub const LIMIT: usize = 1_048_576;
 
+    /// More sections than an author makes of one batch: two next to each
+    /// other come to more than [`Section::FULL`], as a section is shorter
+    /// only when the command after it is long.
+    pub(super) const SECTIONS: usize = 40;
+
     /// No commands.
     pub const EMPTY: Self = Self {
         sections: Vec::new(),

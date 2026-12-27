@@ -134,11 +134,14 @@ impl Lanes {
     /// the next block that carries commands has room for them. None are
     /// sealed while a parcel is to go first.
     pub(crate) fn seal(&mut self) {
-        while self.loose >= Section::FULL
-            && self.sealed.room() >= Section::LIMIT
-            && self.turn(u64::MAX) == Turn::Commands
-            && self.pack()
-        {}
+        for _ in 0..Batch::SECTIONS {
+            let ready = self.loose >= Section::FULL
+                && self.sealed.room() >= Section::LIMIT
+                && self.turn(u64::MAX) == Turn::Commands;
+            if !ready || !self.pack() {
+                break;
+            }
+        }
     }
 
     /// The sections sealed since it was last asked, in order: to send to the
@@ -174,7 +177,7 @@ impl Lanes {
             return Load::Along(Batch::EMPTY);
         }
         if turn == Turn::Commands {
-            while self.pack() {}
+            let _sealed = (0..Batch::SECTIONS).take_while(|_| self.pack()).count();
         }
         Load::Along(std::mem::take(&mut self.sealed))
     }

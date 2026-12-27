@@ -667,7 +667,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Applied, Attested, Block, BlockHeader, Claims, HEADER_LEN, Origin, Unsound};
-    use super::{Batch, Carried, Command, Parcel, Payload};
+    use super::{Batch, Carried, Command, Lean, Parcel, Payload};
     use crate::committee::{Committee, Domain};
     use crate::fixture::{DOMAIN, committee, key};
     use crate::header::{BlockId, Cited, Claim, Round};
@@ -885,6 +885,20 @@ mod tests {
         let read = Block::decode(&mut reader)?;
         reader.finish()?;
         Ok(read)
+    }
+
+    #[test]
+    fn a_block_without_its_commands_is_still_its_authors() {
+        let good = block(2, &[1, 2, 3]);
+        assert_eq!(Lean::of(&good).check(&committee(), DOMAIN), Ok(()));
+        let others = Block::sign(
+            &key(3),
+            DOMAIN,
+            header(2, good.cited()),
+            good.cited().clone(),
+        );
+        let checked = Lean::of(&others).check(&committee(), DOMAIN);
+        assert!(checked.is_err(), "another signed it");
     }
 
     #[test]
