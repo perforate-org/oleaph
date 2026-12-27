@@ -3,6 +3,8 @@
 
 mod beside;
 pub(crate) mod changed;
+pub(crate) mod deeds;
+pub(crate) mod glimpse;
 pub(crate) mod held;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +23,8 @@ use oleaph_graph::{
 
 use self::beside::Beside;
 use self::changed::{Changed, Changes, Keeping, is_new};
+use self::deeds::{Deed, Deeds};
+use self::glimpse::Glimpsed;
 use self::held::{Properties, Read, Want};
 use super::Broken;
 use super::fault::Fault;
@@ -73,6 +77,8 @@ pub(crate) struct Facts {
     lore: Option<Arc<dyn Lore>>,
     /// What is known of the graph at another time, if the query looks at two.
     beside: Beside<Self>,
+    /// What the query did.
+    deeds: Deeds,
 }
 
 /// What a vertex is: its labels, and what it keeps.
@@ -123,6 +129,31 @@ impl Facts {
         }
     }
 
+    /// These, where what is done from here on is noted.
+    pub(crate) fn noting(self) -> Self {
+        let deeds = Deeds::Noted(Vec::new());
+        Self { deeds, ..self }
+    }
+
+    /// Whether it is.
+    pub(super) const fn are_noted(&self) -> bool {
+        matches!(self.deeds, Deeds::Noted(_))
+    }
+
+    /// Notes `deed`, if anyone wants to know.
+    pub(super) fn note(&mut self, deed: impl FnOnce() -> Deed) {
+        self.deeds.note(deed);
+    }
+
+    /// What was done since this was [noting](Self::noting).
+    pub(crate) fn into_deeds(mut self) -> Vec<Deed> {
+        self.move_on();
+        match self.deeds {
+            Deeds::Unnoted => Vec::new(),
+            Deeds::Noted(deeds) => deeds,
+        }
+    }
+
     /// What `function` of the system is for `arguments`.
     pub(super) fn tell(
         &self,
@@ -150,7 +181,7 @@ impl Facts {
 
     /// Nothing, where changes keep the entries of the indexes in `catalog`
     /// and keep to its tables.
-    pub(super) fn keeping(catalog: &Catalog) -> Self {
+    pub(crate) fn keeping(catalog: &Catalog) -> Self {
         Self {
             indexes: catalog.indexes().clone(),
             tables: catalog.tables().clone(),
@@ -614,7 +645,7 @@ impl Facts {
     }
 
     /// Whether there is such a vertex as `vertex`, if that is known.
-    pub(super) fn has(&self, vertex: GlobalVertexId) -> Option<bool> {
+    pub(crate) fn has(&self, vertex: GlobalVertexId) -> Option<bool> {
         if self.changed.is_gone(vertex) || self.absent.contains(&vertex) {
             Some(false)
         } else {
@@ -623,7 +654,7 @@ impl Facts {
     }
 
     /// The labels of `vertex`, if they are known.
-    pub(super) fn labels(&self, vertex: GlobalVertexId) -> Option<&[NodeLabel]> {
+    pub(crate) fn labels(&self, vertex: GlobalVertexId) -> Option<&[NodeLabel]> {
         self.labels.get(&vertex).map(Vec::as_slice)
     }
 
@@ -781,6 +812,66 @@ impl Facts {
             edges.entry(*ends).or_default().extend(linked);
         }
         Ok(edges)
+    }
+
+    /// The vertices and the edges that were changed and are there, and the ends
+    /// of these: whether those are seen says what is seen of the changes.
+    pub(crate) fn changing(&self) -> (BTreeSet<GlobalVertexId>, BTreeSet<Edge>) {
+        let edges = self.changed.written_edges();
+        let edges: BTreeSet<_> = edges.filter(|edge| self.is_linked(*edge).is_ok()).collect();
+        let ends = edges.iter().flat_map(|edge| [edge.from(), edge.to()]);
+        let mut vertices: BTreeSet<_> = self.changed.met().into_iter().chain(ends).collect();
+        vertices.retain(|vertex| self.is_there(*vertex).is_ok());
+        (vertices, edges)
+    }
+
+    /// Whether nothing was changed yet.
+    pub(crate) fn is_unchanged(&self) -> bool {
+        self.changed.is_nothing()
+    }
+
+    /// Whether `owner` is still there, as far as that is known.
+    pub(crate) fn is_left(&self, owner: Owner) -> bool {
+        match owner {
+            Owner::Node(vertex) => self.has(vertex) != Some(false),
+            Owner::Edge(edge) => self.is_linked(edge).is_ok(),
+        }
+    }
+
+    /// What is left of the changes to whoever goes by `catalog` and sees what
+    /// is `glimpsed`: what is not is not there. Whatever they add goes by the
+    /// numbers by which it would here.
+    pub(crate) fn seen_by(&self, catalog: &Catalog, glimpsed: &impl Glimpsed) -> Self {
+        let is_seen = |owner: &Owner| match owner {
+            Owner::Node(vertex) => glimpsed.labels(*vertex).is_some(),
+            Owner::Edge(edge) => glimpsed.has(*edge),
+        };
+        let mut seen = Self {
+            changed: self
+                .changed
+                .only(is_seen, |owner, record| glimpsed.record(owner, record)),
+            numbers: self.numbers.clone(),
+            mark: self.mark,
+            ..Self::keeping(catalog)
+        };
+        let (vertices, edges) = self.changing();
+        for vertex in vertices {
+            if let Some(labels) = glimpsed.labels(vertex) {
+                let _none = seen.labels.insert(vertex, labels);
+                seen.know(self, Owner::Node(vertex), glimpsed);
+            }
+        }
+        for edge in edges.into_iter().filter(|edge| glimpsed.has(*edge)) {
+            seen.know(self, Owner::Edge(edge), glimpsed);
+        }
+        seen
+    }
+
+    /// Knows what is seen of what `whole` knows that `owner` has.
+    fn know(&mut self, whole: &Self, owner: Owner, glimpsed: &impl Glimpsed) {
+        if let Some(record) = whole.record(owner) {
+            self.properties.write(owner, glimpsed.record(owner, record));
+        }
     }
 }
 

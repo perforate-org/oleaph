@@ -1,8 +1,10 @@
 //! What someone is allowed, by name.
 
+mod by_label;
 pub(crate) mod condition;
 pub(crate) mod rule;
 pub(crate) mod visible;
+pub(crate) mod writable;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -11,12 +13,11 @@ use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
 use self::condition::{Kept, Proviso, Unconditional};
+use super::Named;
 use super::name::Name;
 
-/// What says to see, to read all and to read one property, of whatever is
-/// selected; and the same where there is a condition.
-const ALWAYS: [u8; 3] = [0, 1, 2];
-const WHEN: [u8; 3] = [3, 4, 5];
+/// What is added to the byte that says a right, where there is a condition.
+const WHEN: u8 = 8;
 
 /// What a permit is of.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -50,6 +51,51 @@ pub enum Right {
     See,
     /// Read what it has for properties, where one sees that it is there.
     Read(Extent),
+    /// Have there be one that has no other properties than these, or give a
+    /// vertex that is there the label.
+    Create(Extent),
+    /// Write these of its properties.
+    Update(Extent),
+    /// Have it be gone, or take the label off it.
+    Delete,
+}
+
+impl Right {
+    /// Appends `u8 (name)?`, the byte greater by `more`.
+    fn encode(&self, more: u8, out: &mut Vec<u8>) -> std::io::Result<()> {
+        let (tag, one): (u8, _) = match self {
+            Self::See => (0, None),
+            Self::Read(Extent::All) => (1, None),
+            Self::Read(Extent::Property(name)) => (2, Some(name)),
+            Self::Create(Extent::All) => (3, None),
+            Self::Create(Extent::Property(name)) => (4, Some(name)),
+            Self::Update(Extent::All) => (5, None),
+            Self::Update(Extent::Property(name)) => (6, Some(name)),
+            Self::Delete => (7, None),
+        };
+        match one {
+            None => out.push(tag.saturating_add(more)),
+            Some(name) => put(out, tag.saturating_add(more), name)?,
+        }
+        Ok(())
+    }
+
+    /// What `tag`, which says nothing of a condition, and what is ahead in
+    /// `reader` say.
+    fn decode(tag: u8, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut one = || name(reader).map(Extent::Property);
+        Ok(match tag {
+            0 => Self::See,
+            1 => Self::Read(Extent::All),
+            2 => Self::Read(one()?),
+            3 => Self::Create(Extent::All),
+            4 => Self::Create(one()?),
+            5 => Self::Update(Extent::All),
+            6 => Self::Update(one()?),
+            7 => Self::Delete,
+            other => return Err(DecodeError::Tag(other)),
+        })
+    }
 }
 
 /// One thing that someone may do.
@@ -75,11 +121,17 @@ impl Permit {
     /// # Errors
     ///
     /// [`Unconditional::Misplaced`], for what is not of one label alone, for
-    /// the properties of edges, and where edges are to lead on from an edge.
+    /// the properties of edges, where edges are to lead on from an edge, and
+    /// where the ends of an edge are to be something for it to be seen.
     pub fn when(self, condition: Proviso) -> Result<Self, Unconditional> {
         let is_apt = match (&self.of, &self.right) {
-            (Selected::Nodes(_), Right::See | Right::Read(_)) => true,
-            (Selected::Edges(_), Right::See) => condition.trail().is_none(),
+            (Selected::Nodes(_), _) => !condition.is_of_ends(),
+            (Selected::Edges(_), Right::See) => {
+                condition.trail().is_none() && !condition.is_of_ends()
+            }
+            (Selected::Edges(_), Right::Create(_) | Right::Update(_) | Right::Delete) => {
+                condition.trail().is_none()
+            }
             (Selected::Edges(_), Right::Read(_)) | (Selected::AllNodes | Selected::AllEdges, _) => {
                 false
             }
@@ -107,6 +159,52 @@ impl Permit {
     #[must_use]
     pub const fn condition(&self) -> Option<&Proviso> {
         self.when.as_ref()
+    }
+
+    /// The names that whoever has it writes by, which nothing may go by yet:
+    /// its label, and its property.
+    pub(crate) fn written(&self) -> impl Iterator<Item = Named> {
+        let extent = match &self.right {
+            Right::See | Right::Read(_) => None,
+            Right::Create(extent) | Right::Update(extent) => Some(extent),
+            Right::Delete => Some(&Extent::All),
+        };
+        let label = match &self.of {
+            Selected::AllNodes | Selected::AllEdges => None,
+            Selected::Nodes(name) => Some(Named::NodeLabel(name.clone())),
+            Selected::Edges(name) => Some(Named::EdgeLabel(name.clone())),
+        };
+        let property = match extent {
+            Some(Extent::Property(name)) => Some(Named::Property(name.clone())),
+            Some(Extent::All) | None => None,
+        };
+        let names = extent.map(|_| label.into_iter().chain(property));
+        names.into_iter().flatten()
+    }
+
+    /// Whether whoever has it may write by `named`, be it that nothing goes by
+    /// that yet.
+    fn names(&self, named: &Named) -> bool {
+        let extent = match &self.right {
+            Right::Create(extent) | Right::Update(extent) => extent,
+            Right::See | Right::Read(_) | Right::Delete => return false,
+        };
+        match named {
+            Named::Property(name) => match extent {
+                Extent::All => true,
+                Extent::Property(property) => property == name,
+            },
+            Named::NodeLabel(name) => match &self.of {
+                Selected::AllNodes => true,
+                Selected::Nodes(label) => label == name,
+                Selected::AllEdges | Selected::Edges(_) => false,
+            },
+            Named::EdgeLabel(name) => match &self.of {
+                Selected::AllEdges => true,
+                Selected::Edges(label) => label == name,
+                Selected::AllNodes | Selected::Nodes(_) => false,
+            },
+        }
     }
 
     /// It for the one who goes by `names`.
@@ -150,6 +248,33 @@ impl Allowed {
         self.0.iter()
     }
 
+    /// To see and read all there is, and change nothing.
+    #[must_use]
+    pub fn to_read() -> Self {
+        let all = [Selected::AllNodes, Selected::AllEdges].into_iter();
+        let rights = |of: Selected| {
+            let rights = [Right::See, Right::Read(Extent::All)];
+            rights.map(|right| Permit::new(of.clone(), right))
+        };
+        all.flat_map(rights).collect()
+    }
+
+    /// Whether it lets change anything.
+    #[must_use]
+    pub fn may_write(&self) -> bool {
+        self.iter().any(|permit| match permit.right() {
+            Right::See | Right::Read(_) => false,
+            Right::Create(_) | Right::Update(_) | Right::Delete => true,
+        })
+    }
+
+    /// Whether it lets create or update something by the name of `named`, which
+    /// nothing may go by yet.
+    #[must_use]
+    pub fn names(&self, named: &Named) -> bool {
+        self.iter().any(|permit| permit.names(named))
+    }
+
     /// What it is where the one who asks may be called by any of `names`. What
     /// is allowed to whoever a property says is allowed to nobody before.
     #[must_use]
@@ -184,12 +309,7 @@ impl Allowed {
                 Selected::AllEdges => out.push(2),
                 Selected::Edges(name) => put(out, 3, name)?,
             }
-            let [see, all, one] = if when.is_some() { WHEN } else { ALWAYS };
-            match right {
-                Right::See => out.push(see),
-                Right::Read(Extent::All) => out.push(all),
-                Right::Read(Extent::Property(name)) => put(out, one, name)?,
-            }
+            right.encode(if when.is_some() { WHEN } else { 0 }, out)?;
             when.iter().try_for_each(|when| when.encode(out))?;
         }
         Ok(())
@@ -211,14 +331,8 @@ impl Allowed {
                 other => return Err(DecodeError::Tag(other)),
             };
             let tag = reader.read::<u8>()?;
-            let right = match tag {
-                0 | 3 => Right::See,
-                1 | 4 => Right::Read(Extent::All),
-                2 | 5 => Right::Read(Extent::Property(name(reader)?)),
-                other => return Err(DecodeError::Tag(other)),
-            };
-            let mut permit = Permit::new(of, right);
-            if WHEN.contains(&tag) {
+            let mut permit = Permit::new(of, Right::decode(tag & !WHEN, reader)?);
+            if tag & WHEN != 0 {
                 let when = Proviso::decode(reader)?;
                 permit = permit.when(when).map_err(|_| DecodeError::Invalid)?;
             }
@@ -266,10 +380,15 @@ mod tests {
     use super::condition::tests::conditions;
     use super::condition::{Proviso, Test};
     use super::{Allowed, Extent, Permit, Right, Selected, Value};
+    use crate::catalog::Named;
     use crate::catalog::name::Name;
 
     fn names() -> impl Strategy<Value = Name> {
         "[ab]{1,2}".prop_map(|text| Name::new(&text).unwrap())
+    }
+
+    fn extents() -> impl Strategy<Value = Extent> {
+        prop_oneof![Just(Extent::All), names().prop_map(Extent::Property)]
     }
 
     fn permits() -> impl Strategy<Value = Permit> {
@@ -281,8 +400,10 @@ mod tests {
         ];
         let right = prop_oneof![
             Just(Right::See),
-            Just(Right::Read(Extent::All)),
-            names().prop_map(|name| Right::Read(Extent::Property(name))),
+            extents().prop_map(Right::Read),
+            extents().prop_map(Right::Create),
+            extents().prop_map(Right::Update),
+            Just(Right::Delete),
         ];
         let when = prop::option::of(conditions());
         (of, right, when).prop_map(|(of, right, when)| {
@@ -304,7 +425,7 @@ mod tests {
         }
 
         #[test]
-        fn any_bytes_are_permits_or_none(bytes in vec(0_u8..6, 0..48)) {
+        fn any_bytes_are_permits_or_none(bytes in vec(0_u8..16, 0..48)) {
             let mut reader = Reader::new(&bytes);
             if let Ok(allowed) = Allowed::decode(&mut reader) {
                 let mut again = Vec::new();
@@ -327,6 +448,49 @@ mod tests {
         assert_eq!(allowed, Allowed::default());
         allowed.extend([see.clone(), see.clone()]);
         assert_eq!(allowed, Allowed::from_iter([see]));
+    }
+
+    #[test]
+    fn who_may_write_may_do_so_by_what_their_permits_name() {
+        let name = |text| Name::new(text).unwrap();
+        let one = |text| Extent::Property(name(text));
+        let [nodes, edges] = [Selected::Nodes(name("a")), Selected::Edges(name("a"))];
+        let every = [
+            Named::NodeLabel(name("a")),
+            Named::NodeLabel(name("b")),
+            Named::EdgeLabel(name("a")),
+            Named::EdgeLabel(name("b")),
+            Named::Property(name("a")),
+            Named::Property(name("b")),
+        ];
+        let of = |of: &Selected, right| Allowed::from_iter([Permit::new(of.clone(), right)]);
+        let all = || Extent::All;
+        for (allowed, may_write, names) in [
+            (Allowed::to_read(), false, vec![]),
+            (of(&nodes, Right::Delete), true, vec![]),
+            (of(&nodes, Right::Create(one("a"))), true, vec![0, 4]),
+            (of(&edges, Right::Update(one("b"))), true, vec![2, 5]),
+            (
+                of(&Selected::AllNodes, Right::Update(all())),
+                true,
+                vec![0, 1, 4, 5],
+            ),
+            (
+                of(&Selected::AllEdges, Right::Create(all())),
+                true,
+                vec![2, 3, 4, 5],
+            ),
+        ] {
+            assert_eq!(allowed.may_write(), may_write, "{allowed:?}");
+            let named = every.iter().enumerate();
+            let named = named.filter(|(_, named)| allowed.names(named));
+            let named: Vec<_> = named.map(|(place, _)| place).collect();
+            assert_eq!(named, names, "{allowed:?}");
+        }
+        let read = Allowed::to_read();
+        assert_eq!(read.iter().count(), 4);
+        let is_all = |right| read.iter().filter(|held| *held.right() == right).count() == 2;
+        assert!(is_all(Right::See) && is_all(Right::Read(all())));
     }
 
     #[test]

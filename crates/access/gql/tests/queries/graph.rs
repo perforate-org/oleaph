@@ -342,6 +342,17 @@ impl Held {
         Ok(edited::edit(self, texts, &BTreeMap::new())?.0)
     }
 
+    /// Carries out the edits `texts` at once, as someone who may do what is
+    /// `allowed`.
+    pub(crate) fn edits_as(
+        &mut self,
+        allowed: &Allowed,
+        texts: &[Text],
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<(Vec<Answer>, Changes), Failed> {
+        edited::edit_as(self, allowed, texts, parameters)
+    }
+
     /// What `outline` comes to over this graph.
     pub(crate) fn told(&self, outline: &Outline) -> Result<Changes, Broken<Infallible>> {
         self.told_by(self, outline)

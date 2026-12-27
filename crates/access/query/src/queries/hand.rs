@@ -1,0 +1,137 @@
+//! Who changes the graph, and what of it they may.
+
+use std::sync::Arc;
+
+use oleaph_client::Error;
+use oleaph_gql::{Allowed, Broken, Catalog, Draft, Graph, Mark, Named, Writer};
+use oleaph_grants::Grants;
+
+use crate::asker::Asker;
+use crate::unanswered::Unanswered;
+
+/// Who changes the graph of a space, and by what names.
+#[derive(Debug, Clone)]
+pub(crate) struct Hand {
+    /// All of the names.
+    catalog: Arc<Catalog>,
+    /// `None` for one whom the space is open to.
+    caller: Option<Caller>,
+}
+
+/// One who does what they were granted to.
+#[derive(Debug, Clone)]
+struct Caller {
+    grants: Arc<Grants>,
+    allowed: Arc<Allowed>,
+    /// The names that they wrote by and may, but that they do not see.
+    heard: Vec<Named>,
+    writer: Arc<Writer>,
+}
+
+impl Caller {
+    fn new(
+        (grants, allowed): (Arc<Grants>, Arc<Allowed>),
+        heard: Vec<Named>,
+        catalog: &Catalog,
+    ) -> Self {
+        Self {
+            writer: Arc::new(Writer::new(&allowed, catalog, &heard)),
+            grants,
+            allowed,
+            heard,
+        }
+    }
+}
+
+impl Hand {
+    /// That of `asker`, who may do what `grants` say, in a graph whose names are
+    /// those in `catalog`.
+    pub(super) fn new(asker: &Asker, grants: &Arc<Grants>, catalog: Arc<Catalog>) -> Self {
+        let caller = asker.may(grants).map(|allowed| {
+            let allowed = Arc::new(allowed);
+            Caller::new((Arc::clone(grants), allowed), Vec::new(), &catalog)
+        });
+        Self { catalog, caller }
+    }
+
+    /// The version of all of the names.
+    pub(crate) fn version(&self) -> u64 {
+        self.catalog.version()
+    }
+
+    /// How far they know the tables and indexes.
+    pub(crate) fn mark(&self) -> Mark {
+        self.catalog.mark()
+    }
+
+    /// Whether all of the names are those in `catalog`.
+    pub(super) fn goes_by(&self, catalog: &Catalog) -> bool {
+        *self.catalog == *catalog
+    }
+
+    /// The `graph`, of which they changed nothing yet.
+    pub(crate) fn draft<'run, G: Graph>(&self, graph: &'run G) -> Draft<'run, G> {
+        Draft::of(graph, &self.catalog)
+    }
+
+    /// The names that they know.
+    pub(super) fn names(&self) -> &Catalog {
+        let caller = self.caller.as_ref();
+        caller.map_or(&self.catalog, |caller| caller.writer.catalog())
+    }
+
+    /// The same where the names are those in `newer`.
+    pub(super) fn by(&self, newer: Arc<Catalog>) -> Self {
+        self.hearing(&[], newer)
+    }
+
+    /// The same once something goes by each of `names` in `newer`, that they
+    /// wrote by.
+    pub(super) fn hearing(&self, names: &[Named], newer: Arc<Catalog>) -> Self {
+        let caller = self.caller.as_ref().map(|caller| {
+            let heard = [&caller.heard, names].concat();
+            let may = (Arc::clone(&caller.grants), Arc::clone(&caller.allowed));
+            Caller::new(may, heard, &newer)
+        });
+        Self {
+            catalog: newer,
+            caller,
+        }
+    }
+
+    /// Whether they may have something go by each of `names`.
+    pub(super) fn may_name(&self, names: &[Named]) -> bool {
+        let caller = self.caller.as_ref();
+        caller.is_none_or(|caller| names.iter().all(|name| caller.allowed.names(name)))
+    }
+
+    /// Whether they may change anything at all.
+    pub(super) fn may_write(&self) -> bool {
+        let caller = self.caller.as_ref();
+        caller.is_none_or(|caller| caller.allowed.may_write())
+    }
+
+    /// Who may do what, as far as it is they who do that.
+    pub(super) fn grants(&self) -> Option<&Arc<Grants>> {
+        self.caller.as_ref().map(|caller| &caller.grants)
+    }
+
+    /// Whoever does no more than they were granted to; `None` for one whom the
+    /// space is open to.
+    pub(super) fn writer(&self) -> Option<&Writer> {
+        self.caller.as_ref().map(|caller| &*caller.writer)
+    }
+
+    /// `broken`, which is for them to know, as they are told of it.
+    pub(super) fn told(&self, broken: Broken<Error>) -> Unanswered {
+        Unanswered::from(broken).told(&self.catalog)
+    }
+
+    /// `broken`, why what they did cannot be done, as far as they may know it.
+    pub(super) fn heard(&self, broken: Broken<Error>) -> Broken<Error> {
+        match &self.caller {
+            None => broken,
+            Some(caller) => caller.writer.heard(broken),
+        }
+    }
+}

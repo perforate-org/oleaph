@@ -21,7 +21,7 @@ pub(crate) enum Change {
         /// Its labels.
         labels: Vec<NodeLabel>,
         /// Its properties.
-        properties: Vec<(PropertyId, Expr)>,
+        properties: Fresh,
     },
     /// A new edge for each row.
     Edge {
@@ -34,12 +34,21 @@ pub(crate) enum Change {
         /// The vertex it enters.
         to: Slot,
         /// Its properties.
-        properties: Vec<(PropertyId, Expr)>,
+        properties: Fresh,
     },
     /// Other labels or properties for the vertices and edges in these places.
     Rewrite(Vec<(Slot, Rewrite)>),
     /// The vertices and edges in these places are gone.
     Delete(Vec<(Slot, Leaving)>),
+}
+
+/// The properties of something new.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Fresh {
+    /// Those that the query says.
+    pub said: Vec<(PropertyId, Expr)>,
+    /// The defaults of columns that it says nothing of.
+    pub presets: Vec<(PropertyId, Expr)>,
 }
 
 /// What becomes of rows that were each matched with a pattern: it is made for
@@ -92,6 +101,9 @@ pub(crate) enum Met {
 pub(crate) enum Rewrite {
     /// A property; NULL takes it away.
     Property(PropertyId, Expr),
+    /// The default of a column for what gets its label, or what is there: the
+    /// query says nothing of it.
+    Preset(PropertyId, Expr),
     /// All of its properties: it keeps no others.
     Properties(Vec<(PropertyId, Expr)>),
     /// A label it has from now on.
@@ -101,6 +113,17 @@ pub(crate) enum Rewrite {
     Enlist(NodeLabel),
     /// A label it no longer has.
     Unlabel(NodeLabel),
+}
+
+impl Rewrite {
+    /// Whether it says what is to be under `property`.
+    pub(super) fn says(&self, property: PropertyId) -> bool {
+        match self {
+            Self::Property(given, _) | Self::Preset(given, _) => *given == property,
+            Self::Properties(all) => all.iter().any(|(given, _)| *given == property),
+            Self::Label(_) | Self::Enlist(_) | Self::Unlabel(_) => false,
+        }
+    }
 }
 
 impl Change {

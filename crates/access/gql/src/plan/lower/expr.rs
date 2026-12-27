@@ -608,11 +608,43 @@ impl<'q> Terms<'q> {
 
 /// What a row is to have in a column that it says nothing of.
 #[derive(Debug)]
-pub(super) enum Filler {
+pub(crate) enum Filler {
     /// What this is.
     Value(Expr),
     /// What is made for the row, whether or not it may say another.
     Mint(Mint, Giving),
+}
+
+impl Filler {
+    /// What makes it, if it is made for the row.
+    pub(crate) const fn mint(&self) -> Option<Mint> {
+        match self {
+            Self::Value(_) => None,
+            Self::Mint(mint, _) => Some(*mint),
+        }
+    }
+}
+
+/// The defaults of the columns in `catalog` that whoever goes by `seen`, what
+/// they see of it, knows nothing of.
+pub(crate) fn unseen_presets(
+    (catalog, seen): (&Catalog, &Catalog),
+    parameters: &BTreeMap<String, Value>,
+) -> Result<BTreeMap<Rows, Vec<(PropertyId, Filler)>>, Refused> {
+    let terms = Terms::new(catalog, parameters)?;
+    let mut unseen = BTreeMap::new();
+    for (rows, _) in catalog.tables().iter() {
+        let is_seen = |property| {
+            let column = seen.table(rows).and_then(|table| table.column(property));
+            column.is_some_and(|column| column.filling().is_some())
+        };
+        let mut presets = terms.presets(rows)?;
+        presets.retain(|(property, _)| !is_seen(*property));
+        if !presets.is_empty() {
+            let _none = unseen.insert(rows, presets);
+        }
+    }
+    Ok(unseen)
 }
 
 /// What `preset`, the default of a column, is for any row, by the names in

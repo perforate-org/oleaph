@@ -38,8 +38,9 @@ pub use catalog::layout::Unlaid;
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
 pub use catalog::permit::condition::{
-    Comparison, Heading, Leg, Proviso, Test, Trail, Unconditional,
+    Comparison, Heading, Leg, Proviso, Test, Tip, Trail, Unconditional,
 };
+pub use catalog::permit::writable::Act;
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
 pub use catalog::table::alteration::Alteration;
@@ -75,6 +76,7 @@ pub use query::frame;
 pub use query::json;
 pub use query::statement::{Hop, Misread, Missing, Statement, Way};
 pub use query::system::tell;
+pub use query::writer::{Ran, Writer};
 pub use query::{Found, Query};
 pub use run::Broken;
 pub use run::change::adapt::{Adapted, Part, adapt, ends_from};

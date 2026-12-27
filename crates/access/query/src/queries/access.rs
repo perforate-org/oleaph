@@ -1,0 +1,284 @@
+//! The spaces on some shards, for whoever asks.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::future::try_join;
+use leaph_gql::type_check::Type;
+use oleaph_client::Error::{self, Contended};
+use oleaph_client::{Basis, Shards, Snapshot, Unmade};
+use oleaph_gql::{Answer, Catalog, Mark, Named, Parsed, Shape, SystemQuery, Unfit, Value, tell};
+use oleaph_grants::Grants;
+use oleaph_shard::SpaceId;
+use oleaph_storage::{Deadline, group};
+use oleaph_system::Told;
+
+use super::TRIES;
+use super::sight::{Sight, When};
+use crate::asker::Asker;
+use crate::catalogs::{self, Catalogs};
+use crate::grants::Ungranted;
+use crate::known::Known;
+use crate::numbers::Numbering;
+use crate::site::Live;
+use crate::unanswered::Unanswered;
+
+/// The spaces on some shards, what is known of them, and who asks.
+#[derive(Debug)]
+pub(crate) struct Access<'shards, S> {
+    shards: &'shards S,
+    known: Arc<Known>,
+    asker: Asker,
+}
+
+impl<'shards, S: Shards> Access<'shards, S> {
+    /// That of one whom the spaces are open to.
+    pub(super) const fn new(shards: &'shards S, known: Arc<Known>) -> Self {
+        Self {
+            shards,
+            known,
+            asker: Asker::Trusted,
+        }
+    }
+
+    /// The same, for `asker`.
+    pub(super) fn of(&self, asker: Asker) -> Self {
+        Self {
+            shards: self.shards,
+            known: Arc::clone(&self.known),
+            asker,
+        }
+    }
+
+    /// The same, for as long as the shards.
+    pub(super) fn again(&self) -> Self {
+        self.of(self.asker)
+    }
+
+    /// Where the spaces are.
+    pub(super) const fn shards(&self) -> &'shards S {
+        self.shards
+    }
+
+    /// Who asks.
+    pub(super) const fn asker(&self) -> &Asker {
+        &self.asker
+    }
+
+    /// Whether that is one whom the space is open to.
+    pub(crate) fn is_trusted(&self) -> bool {
+        self.asker == Asker::Trusted
+    }
+
+    /// What time it is, since the Unix epoch.
+    pub(crate) fn now(&self) -> Duration {
+        Duration::from_nanos(self.shards.now().nanos())
+    }
+
+    /// `space`, whose tables and indexes are changed as it goes on.
+    pub(crate) const fn live(&self, space: SpaceId) -> Live<'shards, S> {
+        Live::new(self.shards, space)
+    }
+
+    /// The graph of `space` as it is now, for changes to be made to it.
+    pub(crate) fn basis(&self, space: SpaceId) -> Basis<'shards, S> {
+        Basis::now(self.shards, space)
+    }
+
+    /// The graph of `basis`, which gives new rows their numbers.
+    pub(crate) fn numbering<'a>(
+        &'a self,
+        basis: &'a Basis<'shards, S>,
+    ) -> Numbering<'a, 'shards, S> {
+        self.known.numbering(self.shards, basis)
+    }
+
+    /// The names known of `space`.
+    pub(super) fn latest(&self, space: SpaceId) -> Arc<Catalog> {
+        self.known.get(space)
+    }
+
+    /// The catalog of `space` as it is now.
+    pub(crate) async fn catalog(&self, space: SpaceId) -> Result<Arc<Catalog>, catalogs::Error> {
+        let catalog = Arc::new(Catalogs::new(self.shards).read(space).await?);
+        self.known.keep(space, &catalog);
+        Ok(catalog)
+    }
+
+    /// The same once something in `space` goes by each of `names`.
+    pub(super) async fn learn(
+        &self,
+        space: SpaceId,
+        names: &[Named],
+    ) -> Result<Arc<Catalog>, catalogs::Error> {
+        let learned = Catalogs::new(self.shards).learn(space, names).await?;
+        let catalog = Arc::new(learned);
+        self.known.keep(space, &catalog);
+        Ok(catalog)
+    }
+
+    /// `catalog` is the newest of `space`.
+    pub(super) fn keep(&self, space: SpaceId, catalog: &Arc<Catalog>) {
+        self.known.keep(space, catalog);
+    }
+
+    /// Has the next queries of `space` go by its newest indexes, when one
+    /// that knew them up to `known` met the `mark` of a newer one.
+    pub(super) async fn heed(&self, space: SpaceId, mark: Option<Mark>, known: Mark) {
+        if mark > Some(known) {
+            // This one is as right without them.
+            let _newer = self.catalog(space).await;
+        }
+    }
+
+    /// What `parsed` takes and gives, as [`Queries::shape`] says.
+    ///
+    /// [`Queries::shape`]: super::Queries::shape
+    pub(crate) async fn shape(&self, space: SpaceId, parsed: &Parsed) -> Result<Shape, Unanswered> {
+        let grants = self.settled(space).await?;
+        let shape = |catalog| parsed.shape(Sight::of(&self.asker, &grants, catalog).names());
+        let known = shape(self.latest(space));
+        // What was declared since may tell more. It is looked at once for
+        // each statement: what is not declared is so for good, mostly.
+        let is_whole = known.as_ref().is_ok_and(is_whole);
+        if is_whole || (known.is_ok() && self.known.is_shaped(space, parsed.text())) {
+            return Ok(known?);
+        }
+        let newest = self.catalog(space).await?;
+        self.known.shaped(space, parsed.text());
+        Ok(shape(newest)?)
+    }
+
+    /// What was `answered`, unless that is that the system is asked: then it
+    /// tells what `space` declares now, as far as whoever asks sees it by
+    /// `grants`, to one of whom `parameters` tell.
+    pub(crate) async fn or_system(
+        &self,
+        (space, grants): (SpaceId, &Grants),
+        answered: Result<Answer, Unanswered>,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let Err(Unanswered::Unfit(Unfit::System(query))) = answered else {
+            return answered;
+        };
+        let catalog = self.catalog(space).await?;
+        let seen = Sight::of(&self.asker, grants, catalog);
+        told(seen.names(), &query, parameters).await
+    }
+
+    /// Who might do what in `space` when that was read last.
+    pub(super) fn last_granted(&self, space: SpaceId) -> Arc<Grants> {
+        self.known.granted(space)
+    }
+
+    /// Who may do what in `space` now, if that is anything to whoever asks.
+    pub(super) async fn settled(&self, space: SpaceId) -> Result<Arc<Grants>, Ungranted> {
+        if self.is_trusted() {
+            return Ok(Arc::default());
+        }
+        for _ in 0..TRIES {
+            match self.granted(space, self.shards.now()).await {
+                Err(Ungranted::Client(Error::Unsettled(_))) => {}
+                granted => return granted,
+            }
+        }
+        Err(Contended.into())
+    }
+
+    /// Who sees what of `space` as it was at `moment`.
+    ///
+    /// Of the past they are told what they might see then and may still see:
+    /// that is known where nothing changed about it since, and where it did,
+    /// the past is not told (`specs/grants`).
+    pub(super) async fn granted_when(
+        &self,
+        space: SpaceId,
+        (when, moment): (When, Deadline),
+    ) -> Result<Arc<Grants>, Ungranted> {
+        match when {
+            When::Now => self.granted(space, moment).await,
+            When::Then(_) => {
+                let then = self.granted_at(space, moment);
+                let now = self.settled(space);
+                let (then, now) = try_join(then, now).await?;
+                if then == *now {
+                    Ok(now)
+                } else {
+                    Err(Contended.into())
+                }
+            }
+        }
+    }
+
+    /// Who may do what in the graph of `basis`. Changes to it are made only
+    /// while that holds.
+    pub(crate) async fn granted_in(
+        &self,
+        basis: &Basis<'shards, S>,
+    ) -> Result<Result<Arc<Grants>, Unmade>, Unanswered> {
+        let key = group::grants();
+        let held = basis.value(&key).await;
+        let held = match held.and_then(|held| basis.rely(&key).map(|()| held)) {
+            Ok(held) => held,
+            Err(error) => return Ok(Err(error.into())),
+        };
+        let grants = Grants::decode(held.as_deref()).map_err(Ungranted::from)?;
+        let grants = Arc::new(grants);
+        self.known.grant(basis.space(), &grants);
+        Ok(Ok(grants))
+    }
+
+    /// Who saw what of `space` at `moment`, about now, which is what is
+    /// known of it from then on.
+    async fn granted(&self, space: SpaceId, moment: Deadline) -> Result<Arc<Grants>, Ungranted> {
+        let grants = Arc::new(self.granted_at(space, moment).await?);
+        self.known.grant(space, &grants);
+        Ok(grants)
+    }
+
+    /// Who saw what of `space` at `moment`.
+    async fn granted_at(&self, space: SpaceId, moment: Deadline) -> Result<Grants, Ungranted> {
+        let snapshot = Snapshot::at(self.shards, space, moment);
+        let held = snapshot.values([group::grants()]).await?;
+        Ok(Grants::decode(
+            held.into_iter().next().flatten().as_deref(),
+        )?)
+    }
+}
+
+/// What the system answers to `query` with `parameters` of the tables in
+/// `catalog`.
+pub(crate) async fn told(
+    catalog: &Catalog,
+    query: &SystemQuery,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Answer, Unanswered> {
+    let told = Arc::new(Told::new(catalog, parameters));
+    let answer = Box::pin(tell(query, told)).await;
+    Ok(answer.map_err(oleaph_gql::Broken::anywhere)?)
+}
+
+/// Whether every type in `shape` is known.
+fn is_whole(shape: &Shape) -> bool {
+    let columns = shape.columns.iter().map(|column| &column.value_type);
+    let mut types = shape.parameters.values().chain(columns);
+    types.all(|ty| *ty != Type::Unknown)
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_gql::{Catalog, Parsed};
+
+    use super::is_whole;
+
+    #[test]
+    fn a_shape_is_whole_when_each_type_is_known() {
+        let shape = |text: &str| {
+            let parsed = Parsed::sql(text).unwrap();
+            parsed.shape(&Catalog::default()).unwrap()
+        };
+        assert!(is_whole(&shape("SELECT 1 AS one, 'a' AS a")));
+        assert!(!is_whole(&shape("SELECT 1 AS one, $1 AS other")));
+    }
+}

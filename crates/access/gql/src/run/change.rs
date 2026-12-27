@@ -10,6 +10,7 @@ pub(crate) mod fill;
 mod meet;
 pub(crate) mod outline;
 pub(super) mod refer;
+pub(crate) mod replay;
 mod seek;
 pub(crate) mod settled;
 pub(crate) mod within;
@@ -26,6 +27,7 @@ use oleaph_graph::{Ends, GlobalVertexId};
 use super::branch::filled;
 use super::eval::Sight;
 use super::facts::Facts;
+use super::facts::deeds::{Asked, Deed};
 use super::fault::Fault;
 use super::graph::Graph;
 use super::known::Known;
@@ -34,7 +36,7 @@ use crate::catalog::index::entry::Seen;
 use crate::catalog::numbers::Form;
 use crate::catalog::table::Orphan;
 use crate::catalog::table::preset::Mint;
-use crate::plan::change::{Apart, Change, Leaving, Merge, Met, Rewrite};
+use crate::plan::change::{Apart, Change, Fresh, Leaving, Merge, Met, Rewrite};
 use crate::plan::expr::{Expr, Labels};
 use crate::plan::{Along, Slot, Taken};
 use crate::row::Row;
@@ -53,6 +55,10 @@ struct Rewriting {
     whole: Option<Assigned>,
     /// Some of them.
     properties: Assigned,
+    /// Which of these are defaults.
+    presets: BTreeSet<PropertyId>,
+    /// What it has where it would have nothing.
+    fill: Assigned,
     given: BTreeSet<NodeLabel>,
     taken: BTreeSet<NodeLabel>,
 }
@@ -64,6 +70,8 @@ struct Outcome {
     /// Of a vertex.
     labels: Option<Vec<NodeLabel>>,
     record: Option<Record>,
+    /// What was asked for, if that is noted.
+    asked: Option<Asked>,
 }
 
 /// What `rows` come to after `change` of the graph `known`.
@@ -273,17 +281,26 @@ async fn rewrite<G: Graph>(
     known: &mut Known<'_, G>,
     all: &[Written<'_>],
 ) -> Result<(), Broken<G::Error>> {
-    for outcome in known.settle(|sight| outcomes(sight, all)).await? {
+    let mut noted = Vec::new();
+    for mut outcome in known.settle(|sight| outcomes(sight, all)).await? {
+        noted.extend(outcome.asked.take().map(|asked| (outcome.owner, asked)));
         outcome.write(known.facts_mut());
     }
+    known.facts_mut().note(|| Deed::Rewrite(noted));
     Ok(())
+}
+
+/// The vertices that `row` holds, near which a new one of it is best.
+fn beside(row: &Row) -> impl Iterator<Item = GlobalVertexId> {
+    let elements = row.filled().flat_map(|(_, held)| held.elements());
+    elements.filter_map(Element::vertex)
 }
 
 /// A new vertex in `slot` of each of `rows`, of these labels and properties.
 async fn add_nodes<G: Graph>(
     known: &mut Known<'_, G>,
     slot: Slot,
-    (labels, properties): (&[NodeLabel], &[(PropertyId, Expr)]),
+    (labels, properties): (&[NodeLabel], &Fresh),
     mut rows: Vec<Row>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let labels: BTreeSet<_> = labels.iter().copied().collect();
@@ -291,18 +308,28 @@ async fn add_nodes<G: Graph>(
     let records = known
         .settle(|sight| {
             let record = |row| {
-                let record = recorded(assigned(sight, properties, row)?)?;
+                let record = recorded(fresh(sight, properties, row)?)?;
                 let typed = sight.facts().typed(None, Seen::Node(&carried, &record));
                 Ok(typed?.unwrap_or(record))
             };
             rows.iter().map(record).collect::<Result<Vec<_>, _>>()
         })
         .await?;
+    let presets = preset(properties);
+    let facts = known.facts_mut();
     for (row, record) in rows.iter_mut().zip(records) {
-        let elements = row.filled().flat_map(|(_, held)| held.elements());
-        let near = elements.filter_map(Element::vertex);
-        let vertex = known.facts_mut().add_vertex(carried.clone(), record, near);
+        let to_note = facts.are_noted().then(|| record.clone());
+        let vertex = facts.add_vertex(carried.clone(), record, beside(row));
         let vertex = vertex.ok_or(Broken::TooMany)?;
+        if let Some(noted) = to_note {
+            facts.note(|| Deed::Node {
+                vertex,
+                labels: carried.clone(),
+                record: noted,
+                presets: presets.clone(),
+                near: beside(row).collect(),
+            });
+        }
         row.put(slot, Element::Node(vertex));
     }
     Ok(rows)
@@ -314,19 +341,20 @@ async fn add_edges<G: Graph>(
     known: &mut Known<'_, G>,
     slot: Slot,
     (from, label, to): (Slot, EdgeLabel, Slot),
-    properties: &[(PropertyId, Expr)],
+    properties: &Fresh,
     mut rows: Vec<Row>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let records = known
         .settle(|sight| {
             let record = |row| {
-                let record = recorded(assigned(sight, properties, row)?)?;
+                let record = recorded(fresh(sight, properties, row)?)?;
                 let typed = sight.facts().typed(None, Seen::Edge(label, &record));
                 of_edge(label, typed?.unwrap_or(record))
             };
             rows.iter().map(record).collect::<Result<Vec<_>, _>>()
         })
         .await?;
+    let presets = preset(properties);
     let facts = known.facts_mut();
     for (row, record) in rows.iter_mut().zip(records) {
         let end = |place| {
@@ -334,7 +362,16 @@ async fn add_edges<G: Graph>(
             facts.is_there(vertex).map(|()| vertex)
         };
         let ends = Ends::new(end(from)?, label, end(to)?);
+        let to_note = facts.are_noted().then(|| record.clone());
         let edge = facts.add_edge(ends, record);
+        if let Some(noted) = to_note {
+            let presets = presets.clone();
+            facts.note(|| Deed::Edge {
+                edge,
+                record: noted,
+                presets,
+            });
+        }
         row.put(slot, Element::Edge(edge));
     }
     Ok(rows)
@@ -423,12 +460,13 @@ impl Doomed {
             return Err(Fault::HasEdges.into());
         }
         know(known, &edges).await?;
-        for edge in edges {
-            known.facts_mut().remove_edge(edge);
+        for edge in &edges {
+            known.facts_mut().remove_edge(*edge);
         }
-        for vertex in vertices {
-            known.facts_mut().remove_vertex(vertex);
+        for vertex in &vertices {
+            known.facts_mut().remove_vertex(*vertex);
         }
+        known.facts_mut().note(|| Deed::Delete { vertices, edges });
         Ok(())
     }
 }
@@ -520,9 +558,12 @@ impl Rewriting {
     /// Adds what `rewrite` writes for `row`.
     fn add(&mut self, sight: &Sight<'_>, rewrite: &Rewrite, row: &Row) -> Result<(), Fault> {
         match rewrite {
-            Rewrite::Property(property, value) => {
+            Rewrite::Property(property, value) | Rewrite::Preset(property, value) => {
                 let value = kept(&sight.eval(value, row)?)?;
                 assign(&mut self.properties, *property, value)?;
+                if matches!(rewrite, Rewrite::Preset(..)) {
+                    let _new = self.presets.insert(*property);
+                }
             }
             Rewrite::Properties(all) => {
                 let whole = assigned(sight, all, row)?;
@@ -543,6 +584,8 @@ impl Rewriting {
     /// What `owner` is to be.
     fn outcome(self, sight: &Sight<'_>, owner: Owner) -> Result<Outcome, Fault> {
         sight.keep(owner)?;
+        let noted = sight.facts().are_noted();
+        let asked = noted.then(|| self.asked(sight, owner)).transpose()?;
         let is_labeled = !(self.given.is_empty() && self.taken.is_empty());
         let labels = match owner {
             Owner::Node(vertex) if is_labeled => {
@@ -552,7 +595,7 @@ impl Rewriting {
             }
             Owner::Node(_) | Owner::Edge(_) => None,
         };
-        let is_kept = self.whole.is_some() || !self.properties.is_empty();
+        let is_kept = self.whole.is_some() || !(self.properties.is_empty() && self.fill.is_empty());
         let record = is_kept.then(|| -> Result<_, Fault> {
             // What it kept is wanted even if none of it stays: a change says
             // what it changes from.
@@ -560,7 +603,8 @@ impl Rewriting {
             let before = before.map(|(id, value)| (id, Some(value.to_vec())));
             let before: Assigned = before.collect();
             let Some(mut whole) = self.whole else {
-                return recorded(before.into_iter().chain(self.properties).collect());
+                let all = before.into_iter().chain(self.properties).collect();
+                return recorded(completed(all, self.fill));
             };
             for (property, value) in self.properties {
                 assign(&mut whole, property, value)?;
@@ -577,6 +621,33 @@ impl Rewriting {
             owner,
             labels,
             record: record.transpose()?,
+            asked,
+        })
+    }
+
+    /// What it asks for of `owner`.
+    fn asked(&self, sight: &Sight<'_>, owner: Owner) -> Result<Asked, Fault> {
+        let mut properties = Assigned::new();
+        if let Some(whole) = &self.whole {
+            let before = sight.properties(owner)?;
+            properties.extend(before.map(|(property, _)| (property, None)));
+            properties.extend(whole.clone());
+        }
+        properties.extend(self.properties.clone());
+        // A label that it does not have here is none to take off it elsewhere.
+        let had = match owner {
+            Owner::Node(vertex) if !self.taken.is_empty() => sight.labels(vertex)?,
+            Owner::Node(_) | Owner::Edge(_) => &[],
+        };
+        let taken = self.taken.iter().copied();
+        let taken = taken.filter(|label| had.contains(label) || self.given.contains(label));
+        let presets = self.presets.iter();
+        let presets = presets.filter_map(|property| properties.remove_entry(property));
+        Ok(Asked {
+            presets: presets.collect(),
+            given: self.given.clone(),
+            taken: taken.collect(),
+            properties,
         })
     }
 }
@@ -601,6 +672,28 @@ fn typed(
         Seen::Edge(label, holds) => Seen::Edge(label, record.unwrap_or(holds)),
     };
     Ok(facts.typed(Some(now), after)?)
+}
+
+/// `all`, and what `fill` has where that has nothing.
+fn completed(mut all: Assigned, fill: Assigned) -> Assigned {
+    for (property, value) in fill {
+        let held = all.entry(property).or_default();
+        *held = held.take().or(value);
+    }
+    all
+}
+
+/// What `properties` of something new are for `row`.
+fn fresh(sight: &Sight<'_>, properties: &Fresh, row: &Row) -> Result<Assigned, Fault> {
+    let mut all = assigned(sight, &properties.said, row)?;
+    all.extend(assigned(sight, &properties.presets, row)?);
+    Ok(all)
+}
+
+/// Those of `properties` that it has by default.
+fn preset(properties: &Fresh) -> BTreeSet<PropertyId> {
+    let presets = properties.presets.iter();
+    presets.map(|(property, _)| *property).collect()
 }
 
 /// What `properties` are for `row`.

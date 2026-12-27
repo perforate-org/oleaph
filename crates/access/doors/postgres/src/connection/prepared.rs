@@ -6,10 +6,9 @@ use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Session, Set, SetTo, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Parsed, Shape, Unfit};
-use oleaph_query::{Text, Transaction, Unanswered, Value};
+use oleaph_query::{Queries, Text, Transaction, Unanswered, Value};
 use oleaph_shard::SpaceId;
 
-use super::block::Client;
 use crate::frame::{Format, Formats};
 use crate::kind::{Kind, precision};
 use crate::refusal::{Refusal, State};
@@ -103,7 +102,7 @@ impl Data {
 #[derive(Debug)]
 pub(super) enum Tables<'b, 'a, S> {
     /// A space, as far as the client sees it.
-    Of(&'b Client<'a, S>, SpaceId),
+    Of(&'b Queries<'a, S>, SpaceId),
     /// A transaction, which may have declared some itself.
     Within(&'b Transaction<'a, S>),
 }

@@ -32,11 +32,11 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 - The password is a **pass**: a text that your key signed, for one database and for a time (an hour
   unless given, seven days at most). The node checks the signature, so there is no table of
   passwords. A connection stays open after its pass expires. Only post-quantum keys are taken.
-- The user name is your principal. `public` shows no pass, and reads what `PUBLIC` was granted.
+- The user name is your principal. `public` shows no pass, and may do what `PUBLIC` was granted.
 - A `--postgres-writer` reads and writes every space, hidden parts included. Others read the
-  spaces that `--postgres-open` names, and see what [`GRANT`](queries.md#permissions) lets
-  them, or everything if nobody ever granted anything. Hidden tables and columns are missing from
-  `pg_catalog` too.
+  spaces that `--postgres-open` names, and see and change what [`GRANT`](queries.md#permissions)
+  lets them. If nobody ever granted anything, they see everything and change nothing. What was not
+  granted fails with `42501`. Hidden tables and columns are missing from `pg_catalog` too.
 - Passes are taken over TLS or from the same machine only. Use `sslmode=verify-full`: with
   `require` the client hands its pass to whoever answers.
 - The node looks at the certificate files every ten seconds, so a renewed one needs no restart. The
@@ -47,7 +47,7 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 - Every transaction is serializable, whatever `SET TRANSACTION` asks for. One that lost to another
   fails with `40001`: run it again from the start.
 - A `READ ONLY` transaction reads one moment, and does not fail because of other writes. If
-  permissions change while someone who may only read has one open, it fails with `40001`.
+  permissions change while someone other than a writer has one open, it fails with `40001`.
 - A single statement takes no more round trips than it does through the other clients. `SAVEPOINT`
   works.
 - Inside a transaction, a duplicate key (`23505`) is reported at `COMMIT`.

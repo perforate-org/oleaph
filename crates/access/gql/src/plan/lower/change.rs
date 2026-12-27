@@ -17,7 +17,7 @@ use super::expr::{Filler, Terms};
 use super::names::Scope;
 use crate::catalog::table::Rows;
 use crate::catalog::table::preset::{Giving, Mint};
-use crate::plan::change::{Apart, Change, Leaving, Merge, Met, Rewrite};
+use crate::plan::change::{Apart, Change, Fresh, Leaving, Merge, Met, Rewrite};
 use crate::plan::expr::{Expr, Property};
 use crate::plan::{Landing, Slot, Step};
 
@@ -261,23 +261,24 @@ fn added(
 /// nothing of, of the first table that has one, with the mints for them.
 fn with_presets(
     terms: &Terms<'_>,
-    mut properties: Vec<(PropertyId, Expr)>,
+    said: Vec<(PropertyId, Expr)>,
     tables: &[Rows],
     scope: &mut Scope,
-) -> Result<(Vec<(PropertyId, Expr)>, Mints), Refused> {
+) -> Result<(Fresh, Mints), Refused> {
     let mut mints = Mints::new();
+    let mut presets: Vec<(PropertyId, Expr)> = Vec::new();
     // Of a column that two tables have, the second has what the first gives.
-    let said: BTreeSet<_> = properties.iter().map(|(given, _)| *given).collect();
+    let given: BTreeSet<_> = said.iter().map(|(given, _)| *given).collect();
     for table in tables {
         for (property, filler) in terms.presets(*table)? {
-            if said.contains(&property) {
+            if given.contains(&property) {
                 may_be_given(terms, property, &filler)?;
-            } else if properties.iter().all(|(given, _)| *given != property) {
-                properties.push((property, filled(filler, &mut mints, scope)));
+            } else if presets.iter().all(|(other, _)| *other != property) {
+                presets.push((property, filled(filler, &mut mints, scope)));
             }
         }
     }
-    Ok((properties, mints))
+    Ok((Fresh { said, presets }, mints))
 }
 
 /// What `filler` is of a row that has `mints`, which get what it needs.
@@ -331,14 +332,7 @@ fn presets(
             continue;
         };
         for (property, filler) in terms.presets(Rows::Nodes(*label))? {
-            let says = |(place, other): &(Slot, Rewrite)| {
-                place == slot
-                    && match other {
-                        Rewrite::Property(given, _) => *given == property,
-                        Rewrite::Properties(all) => all.iter().any(|(given, _)| *given == property),
-                        Rewrite::Label(_) | Rewrite::Enlist(_) | Rewrite::Unlabel(_) => false,
-                    }
-            };
+            let says = |(place, other): &(Slot, Rewrite)| place == slot && other.says(property);
             let is_whole = |(place, other): &(Slot, Rewrite)| {
                 place == slot && matches!(other, Rewrite::Properties(_))
             };
@@ -361,7 +355,7 @@ fn presets(
                 let held = Expr::Property(Box::new(Expr::Bound(*slot)), held);
                 Expr::Coalesce(vec![held, preset])
             };
-            presets.push((*slot, Rewrite::Property(property, value)));
+            presets.push((*slot, Rewrite::Preset(property, value)));
         }
     }
     Ok((presets, mints))

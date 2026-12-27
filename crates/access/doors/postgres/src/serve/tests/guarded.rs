@@ -216,6 +216,65 @@ fn a_reader_changes_nothing() {
 }
 
 #[test]
+fn someone_changes_the_rows_that_are_their_own() {
+    over(40, async |server| {
+        let mut writer = let_in(server, 1).await;
+        let table = "CREATE TABLE note (k INT PRIMARY KEY, owner TEXT, v INT)";
+        assert_eq!(writer.sql(table).await, "CREATE TABLE, idle");
+        let me = who(2);
+        let own = "FOR (n:note) WHERE n.owner = MSG_CALLER()";
+        for (what, of) in [
+            ("MATCH", ""),
+            ("READ", "{k, owner, v}"),
+            ("CREATE", "{k, owner, v}"),
+            ("UPDATE", "{v}"),
+            ("DELETE", ""),
+        ] {
+            let own = if what == "MATCH" || what == "READ" {
+                ""
+            } else {
+                own
+            };
+            let on = format!("ON GRAPH CURRENT_GRAPH NODES note {of} {own}");
+            server.gql(&format!("GRANT {what} {on} TO PUBLIC")).await;
+        }
+        let _others = writer.sql("INSERT INTO note VALUES (1, 'you', 1)").await;
+
+        let mut mine = let_in(server, 2).await;
+        let row = |k: u8| format!("INSERT INTO note (k, owner, v) VALUES ({k}, '{me}', 0)");
+        assert_eq!(mine.sql(&row(2)).await, "INSERT 0 1, idle");
+        let (all, one) = ("UPDATE note SET v = 5", "UPDATE note SET v = 5 WHERE k = 2");
+        assert_eq!(mine.sql(all).await, "error 42501, idle");
+        assert_eq!(mine.sql(one).await, "UPDATE 1, idle");
+        assert_eq!(mine.sql(&row(1)).await, "error 23505, idle");
+        let declared = mine.sql("CREATE TABLE u (k INT PRIMARY KEY)").await;
+        assert_eq!(declared, "error 42501, idle");
+        let mut public = anyone(server).await;
+        assert_eq!(public.sql(&row(9)).await, "error 42501, idle");
+
+        // Several at once, all or none.
+        assert_eq!(mine.sql("BEGIN").await, "BEGIN, within");
+        assert_eq!(mine.sql(&row(3)).await, "INSERT 0 1, within");
+        let gone = mine.sql("DELETE FROM note WHERE k = 2").await;
+        assert_eq!(gone, "DELETE 1, within");
+        assert_eq!(mine.sql("COMMIT").await, "COMMIT, idle");
+        assert_eq!(mine.sql("BEGIN").await, "BEGIN, within");
+        assert_eq!(mine.sql(&row(4)).await, "INSERT 0 1, within");
+        let revoked = format!("ON GRAPH CURRENT_GRAPH NODES note {{k, owner, v}} {own}");
+        server
+            .gql(&format!("REVOKE CREATE {revoked} FROM PUBLIC"))
+            .await;
+        assert_eq!(mine.sql("COMMIT").await, "error 40001, idle");
+        assert_eq!(mine.sql("BEGIN READ ONLY").await, "BEGIN, within");
+        let read_only = mine.sql("DELETE FROM note").await;
+        assert_eq!(read_only, "error 25006, failed");
+        assert_eq!(mine.sql("ROLLBACK").await, "ROLLBACK, idle");
+        let left = writer.sql("SELECT k, v FROM note ORDER BY k").await;
+        assert_eq!(left, "gives [k:23 v:23], (1 1), (3 0), SELECT 2, idle");
+    });
+}
+
+#[test]
 fn a_transaction_tells_of_no_time_when_one_saw_something_else() {
     over(36, async |server| {
         let mut writer = let_in(server, 1).await;

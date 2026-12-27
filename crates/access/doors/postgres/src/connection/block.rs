@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 
 use leaph_sql::{Access, Session, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Answer, Parsed, Shape};
-use oleaph_query::{Queries, Reads, Saved, Text, Transaction, Unanswered, Value};
+use oleaph_gql::Answer;
+use oleaph_query::{Denial, Queries, Saved, Text, Transaction, Unanswered, Value};
 use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
 use oleaph_system::SETTINGS;
@@ -36,43 +36,13 @@ pub(super) enum Company {
 #[derive(Debug)]
 pub(super) struct Block<'a, S> {
     shards: &'a S,
-    client: Client<'a, S>,
+    /// Asked by the client: as one who is trusted, or by what they were
+    /// granted.
+    queries: Queries<'a, S>,
     space: SpaceId,
     /// What statements are told that ask about the connection.
     session: BTreeMap<String, Value>,
     open: Option<Open<'a, S>>,
-}
-
-/// The queries that a client may ask.
-#[derive(Debug)]
-pub(super) enum Client<'a, S> {
-    /// Any.
-    Whole(Queries<'a, S>),
-    /// Those that change nothing, of what it was granted to see.
-    Reads(Reads<'a, S>),
-}
-
-impl<S: Shards> Client<'_, S> {
-    /// As [`Queries::shape`], as far as the client sees what is declared.
-    pub(super) async fn shape(&self, space: SpaceId, parsed: &Parsed) -> Result<Shape, Unanswered> {
-        match self {
-            Self::Whole(queries) => queries.shape(space, parsed).await,
-            Self::Reads(reads) => reads.shape(space, parsed).await,
-        }
-    }
-
-    /// The answer to `text`, which only reads, as of a moment.
-    async fn read_at(
-        &self,
-        at: (SpaceId, Deadline),
-        text: Text,
-        parameters: &BTreeMap<String, Value>,
-    ) -> Result<Answer, Unanswered> {
-        match self {
-            Self::Whole(queries) => queries.read_at(at, text, parameters).await,
-            Self::Reads(reads) => reads.read_at(at, text, parameters).await,
-        }
-    }
 }
 
 /// A transaction that is not over.
@@ -100,8 +70,8 @@ enum Begun {
 enum Work<'a, S> {
     /// Nothing, and this is what it may do.
     Nothing(Access),
-    /// It reads, all of it as of one moment.
-    Reads(Deadline),
+    /// It reads, all of it as of one moment, and changes nothing: this is why.
+    Reads(Deadline, State),
     /// It reads, and it may change what it reads.
     Changes(Box<Transaction<'a, S>>),
 }
@@ -117,9 +87,9 @@ impl<'a, S: Shards> Block<'a, S> {
     ) -> Self {
         Self {
             shards,
-            client: match rights {
-                Rights::Whole => Client::Whole(queries),
-                Rights::Reads(who) => Client::Reads(Reads::new(queries, who)),
+            queries: match rights {
+                Rights::Whole => queries,
+                Rights::Granted(who) => queries.by(who),
             },
             space,
             session,
@@ -135,7 +105,9 @@ impl<'a, S: Shards> Block<'a, S> {
     pub(super) async fn prepare(&self, text: &str, told: &[u32]) -> Result<Prepared, Refusal> {
         let tables = match self.open.as_ref().map(|open| &open.work) {
             Some(Work::Changes(transaction)) => Tables::Within(transaction),
-            None | Some(Work::Nothing(_) | Work::Reads(_)) => Tables::Of(&self.client, self.space),
+            None | Some(Work::Nothing(_) | Work::Reads(..)) => {
+                Tables::Of(&self.queries, self.space)
+            }
         };
         Prepared::of(tables, text, told).await
     }
@@ -192,37 +164,26 @@ impl<'a, S: Shards> Block<'a, S> {
     ) -> Result<Answer, Refusal> {
         self.check()?;
         let parameters = &*settings.placed(self.told(text, parameters, settings));
-        if verb != Verb::Select && matches!(self.client, Client::Reads(_)) {
-            let said =
-                format!("permission denied: you may read here, and {verb} changes something");
-            return Err(Refusal::new(State::Forbidden, said));
-        }
+        let queries = &self.queries;
         if self.open.is_none() && company == Company::Alone {
-            return match &self.client {
-                Client::Whole(queries) if verb != Verb::Select => {
-                    let asked = queries.ask(self.space, text.clone(), parameters);
-                    Ok(asked.await?)
-                }
-                Client::Whole(queries) => {
-                    // It may change something on the way to its rows.
-                    let asked = queries.ask(self.space, text.clone(), parameters);
-                    entry.unless_stopped(asked).await
-                }
-                Client::Reads(reads) => {
-                    let asked = reads.read(self.space, text.clone(), parameters);
-                    entry.unless_stopped(asked).await
-                }
+            let asked = queries.ask(self.space, text.clone(), parameters);
+            return if verb == Verb::Select {
+                // It may change something on the way to its rows.
+                entry.unless_stopped(asked).await
+            } else {
+                Ok(asked.await?)
             };
         }
         let open = self
             .open
             .get_or_insert_with(|| Open::new(Begun::Unsaid, Access::Unsaid));
         if let Work::Nothing(access) = open.work {
-            open.work = match &self.client {
-                Client::Whole(queries) if access != Access::ReadOnly => {
-                    Work::Changes(Box::new(Transaction::new(queries, self.space)))
-                }
-                Client::Whole(_) | Client::Reads(_) => Work::Reads(self.shards.now()),
+            open.work = if access == Access::ReadOnly {
+                Work::Reads(self.shards.now(), State::ReadOnly)
+            } else if queries.may_write(self.space).await? {
+                Work::Changes(Box::new(Transaction::new(queries, self.space)))
+            } else {
+                Work::Reads(self.shards.now(), State::Forbidden)
             };
         }
         match &mut open.work {
@@ -230,12 +191,13 @@ impl<'a, S: Shards> Block<'a, S> {
                 let asked = transaction.ask(text.clone(), parameters);
                 entry.unless_stopped(asked).await
             }
-            Work::Reads(moment) if verb == Verb::Select => {
+            Work::Reads(moment, _) if verb == Verb::Select => {
                 let at = (self.space, *moment);
-                let asked = self.client.read_at(at, text.clone(), parameters);
+                let asked = queries.read_at(at, text.clone(), parameters);
                 entry.unless_stopped(asked).await
             }
-            Work::Reads(_) | Work::Nothing(_) => {
+            Work::Reads(_, State::Forbidden) => Err(Unanswered::from(Denial::Writing).into()),
+            Work::Reads(..) | Work::Nothing(_) => {
                 let said = format!("cannot execute {verb} in a read-only transaction");
                 Err(Refusal::new(State::ReadOnly, said))
             }
@@ -278,7 +240,7 @@ impl<'a, S: Shards> Block<'a, S> {
                 let saved = match &mut open.work {
                     Work::Changes(transaction) => transaction.save(),
                     // It is where a transaction begins.
-                    Work::Nothing(_) | Work::Reads(_) => Saved::default(),
+                    Work::Nothing(_) | Work::Reads(..) => Saved::default(),
                 };
                 open.saves.push((name.clone(), saved));
                 Ok(("SAVEPOINT", None))
@@ -362,13 +324,13 @@ impl<'a, S: Shards> Block<'a, S> {
         };
         match (&mut open.work, asked) {
             (_, Access::Unsaid)
-            | (Work::Reads(_), Access::ReadOnly)
+            | (Work::Reads(..), Access::ReadOnly)
             | (Work::Changes(_), Access::ReadWrite) => Ok(None),
             (Work::Nothing(access), _) => {
                 *access = asked;
                 Ok(None)
             }
-            (Work::Reads(_) | Work::Changes(_), _) => {
+            (Work::Reads(..) | Work::Changes(_), _) => {
                 let said = "what a transaction may do is to be said before any query";
                 Err(Refusal::new(State::Within, said))
             }
@@ -424,7 +386,7 @@ impl<S: Shards> Open<'_, S> {
     async fn commit(self) -> Result<(), Refusal> {
         match self.work {
             Work::Changes(transaction) => Ok(transaction.commit().await?),
-            Work::Nothing(_) | Work::Reads(_) => Ok(()),
+            Work::Nothing(_) | Work::Reads(..) => Ok(()),
         }
     }
 }

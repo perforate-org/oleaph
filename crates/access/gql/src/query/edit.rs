@@ -95,9 +95,17 @@ impl Edit {
         &'q self,
         draft: Draft<'run, G>,
     ) -> Result<Edited<'q, 'run, G>, Broken<G::Error>> {
-        let mut found = Found::of(&self.lowered.plan, &self.columns, draft.run).await?;
+        let mut found = self.found(draft.run).await?;
         found.conform().await?;
         Ok(Edited { found })
+    }
+
+    /// What it finds in the graph as `run` knows it, which it changes there.
+    pub(crate) async fn found<'q, 'run, G: Graph>(
+        &'q self,
+        run: Run<'run, G>,
+    ) -> Result<Found<'q, 'run, G>, Broken<G::Error>> {
+        Found::of(&self.lowered.plan, &self.columns, run).await
     }
 }
 
@@ -125,6 +133,16 @@ impl<'q, G: Graph> Draft<'q, G> {
         Self {
             run: Run::resumed(graph, written.facts),
         }
+    }
+
+    /// The graph as `run` left it.
+    pub(crate) const fn from_run(run: Run<'q, G>) -> Self {
+        Self { run }
+    }
+
+    /// The graph as it leaves it.
+    pub(crate) fn into_run(self) -> Run<'q, G> {
+        self.run
     }
 
     /// It from here on by `catalog`, a newer one than it went by.

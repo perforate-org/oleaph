@@ -16,8 +16,8 @@ use oleaph_crypto::Principal;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    AppName, CDN_CACHE_CONTROL, Call, DRAWN_BY, Digest, Header, Incoming, Interpreted, KEPT_WHILE,
-    Response, drawn_by,
+    AppName, CDN_CACHE_CONTROL, Call, DRAWN_BY, Delivery, Digest, Header, Incoming, Interpreted,
+    KEPT_WHILE, Response, drawn_by,
 };
 use parking_lot::Mutex;
 use tempfile::TempDir;
@@ -226,7 +226,7 @@ impl Apps for Shop {
     async fn query(
         &self,
         _space: SpaceId,
-        _caller: Option<&Principal>,
+        _signed: Option<(Principal, Delivery)>,
         _query: Query,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
         Err(oleaph_query::Error::Client(Error::Unanswered).into())

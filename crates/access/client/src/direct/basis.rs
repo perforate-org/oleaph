@@ -22,7 +22,7 @@ use oleaph_gql::{
 use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster};
 use oleaph_shard::{Shard, SpaceId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{Abort, Settling, Span, Version};
+use oleaph_storage::{Abort, Lifetime, Settling, Span, Version};
 use parking_lot::Mutex;
 
 pub use self::errand::{Errand, Fate, Returned};
@@ -47,7 +47,12 @@ pub struct Basis<'shards, S> {
     noted: Mutex<Noted>,
     /// The vertices that have a number before they are added.
     placed: Mutex<Placed>,
+    /// What the changes leave under keys that are no part of the graph.
+    left: Mutex<Vec<Left>>,
 }
+
+/// A key, and what it holds for how long.
+type Left = (Vec<u8>, Vec<u8>, Lifetime);
 
 impl<'shards, S: Shards> Basis<'shards, S> {
     /// The graph of `space` on `shards` as it is now.
@@ -59,6 +64,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
             graph: Snapshot::now(shards, space),
             noted: Mutex::default(),
             placed: Mutex::default(),
+            left: Mutex::default(),
         }
     }
 
@@ -89,6 +95,14 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         self.noted.lock().key(key)
     }
 
+    /// Has the space hold `value` under `key`, which is no part of the
+    /// graph, for `lifetime`, from when changes are made on, and with them:
+    /// also when there are none, which then depend on what was read as others
+    /// do.
+    pub fn leave(&self, key: Vec<u8>, value: Vec<u8>, lifetime: Lifetime) {
+        self.left.lock().push((key, value, lifetime));
+    }
+
     /// The number that each vertex `changes` adds is to get, by what it goes
     /// by there: once somebody was told it, it gets no other.
     ///
@@ -101,6 +115,20 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         tries: &Tries,
     ) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Error> {
         self.place(changes, (draw(self.shards), tries.settling()))
+            .await
+    }
+
+    /// As [`Self::number`], for `errand` to make the changes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`].
+    pub async fn number_as(
+        &self,
+        changes: &Changes,
+        errand: &Errand,
+    ) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Error> {
+        self.place(changes, (errand.home(), errand.settling()))
             .await
     }
 
@@ -121,7 +149,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         changes: &Changes,
         tries: &Tries,
     ) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Unmade> {
-        if changes.is_empty() {
+        if changes.is_empty() && self.left.lock().is_empty() {
             return Ok(BTreeMap::new());
         }
         let numbers = self.number(changes, tries).await?;
@@ -172,12 +200,10 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         changes: &Changes,
         errand: &Errand,
     ) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Unmade> {
-        if changes.is_empty() {
+        if changes.is_empty() && self.left.lock().is_empty() {
             return Ok(BTreeMap::new());
         }
-        let numbers = self
-            .place(changes, (errand.home(), errand.settling()))
-            .await?;
+        let numbers = self.number_as(changes, errand).await?;
         let read = self.read_so_far()?;
         let changes = (changes, errand.carrying());
         let across = self.across(changes, &numbers, &read).await?;
@@ -221,11 +247,18 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         touched.extend(writes.iter().map(|(key, _)| key.clone()));
         touched.extend(keys.iter().cloned().chain(indexed.touched()));
         touched.extend(spans.iter().map(|span| span.start().to_vec()));
+        let left = self.left.lock().clone();
+        touched.extend(left.iter().map(|(key, ..)| key.clone()));
         let found = self.graph.starts(touched, doubted.iter().cloned()).await;
         let (starts, held) = found.map_err(unsent)?;
         writes.extend(indexed.writes(&doubted.into_iter().zip(held).collect())?);
         let across = self.begun(starts, (keys, spans, writes), &drawn).await;
-        across.map_err(unsent)
+        let mut across = across.map_err(unsent)?;
+        for (key, value, lifetime) in left {
+            let put = across.put_in_for(self.space, &key, value, lifetime);
+            put.await.map_err(unsent)?;
+        }
+        Ok(across)
     }
 
     /// A transaction from `starts` on that read `keys` and `spans`, makes
