@@ -4,7 +4,9 @@
 //! committee: a [`Seat`] starts the node's replica of it, and [`Kin`]
 //! those of the shards its splits make. Later the committee changes by
 //! [proposals](proposal), and its terms by [amendments](amendment). The
-//! registry learns of both by [registrations](registration).
+//! registry learns of both by [registrations](registration). What a cluster
+//! left founds a new one by a [restore], and a shard starts anew from its own
+//! past by a [rewind].
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
@@ -31,6 +33,7 @@ pub mod founding;
 pub mod lineage;
 pub mod proposal;
 pub mod registration;
+pub mod restore;
 pub mod rewind;
 pub mod votes;
 

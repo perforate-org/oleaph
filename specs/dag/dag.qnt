@@ -1,13 +1,13 @@
 // -*- mode: Bluespec; -*-
 
-/// The BFT consensus on an uncertified DAG that replaces the rounds of
-/// ranked proposers (`rounds/rounds.qnt`): the sparse DAG of Bluestreak
+/// The BFT consensus on an uncertified DAG
+/// (`crates/replication/bft/src/dag`): the sparse DAG of Bluestreak
 /// (Polyanskii, Vorobyev, Müller, "Bluestreak: Uncertified DAG BFT with
 /// Sparse Metadata", IACR ePrint 2026/898) with the two-round fast path of
 /// FinWhale (Ladelsky, Friedman, "FinWhale: An Optimally Resilient
 /// Two-Round Terminating DAG Protocol", DISC 2026), over the commit rule
-/// of Mysticeti (Babel et al., NDSS 2025). No code follows it yet: the
-/// core that will names it, and runs of it will replay against that core.
+/// of Mysticeti (Babel et al., NDSS 2025). Runs of it replay against the
+/// code (`trace.rs` there).
 ///
 /// Every member makes one block in each round. Each round has `Ranks`
 /// leader slots, each with a member the schedule names.
@@ -84,8 +84,8 @@
 ///   boundary of an epoch only, as a function of what the epoch before
 ///   committed, which all members agree on: within an epoch the
 ///   schedule is fixed, as the model's is (`Rota::of_the_best`).
-/// - The payload, the headers' attested state and the rule a member
-///   stops by when idle are left out here.
+/// - Of the payload there is only whether a block carries commands, and
+///   of the state only the ledger that its author had applied.
 /// - The model runs one epoch; changes of the committee come later.
 module dag {
   // ------------------------------------------------------------------

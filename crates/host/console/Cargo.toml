@@ -1,0 +1,35 @@
+[package]
+name = "oleaph-console"
+description = "Oleaph's console in the browser: a node serves it to its operators, who sign in with a link made on the node's machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+base64.workspace = true
+getrandom.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+oleaph-crypto.workspace = true
+oleaph-doors.workspace = true
+oleaph-http.workspace = true
+oleaph-storage.workspace = true
+oleaph-wal.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "rt"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
+
+[lints]
+workspace = true
