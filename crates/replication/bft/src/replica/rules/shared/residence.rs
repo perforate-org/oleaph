@@ -2,89 +2,48 @@
 //! to another, or on its way from one.
 //!
 //! The directory moves a space by an errand to each of the two shards,
-//! which know the move by its number. The giver takes no write to it from
-//! then on, so that what it holds of it stays as it is until it erases it.
-//! Anyone brings that to the taker, a [chunk](Awaited::chunk) at a time, in
-//! the order of the keys, each with a proof that the giver held it. The
-//! taker keeps how far it came. It holds the space once the giver's fence
-//! came, which is the last of its keys, and lets no one write to it before.
+//! which know the move by its number. Anyone brings what the giver holds to
+//! the taker, a [chunk](Awaited::chunk) at a time, in the order of the keys,
+//! each with a proof that the giver held it. The taker keeps how far it came.
+//!
+//! The giver takes writes to it meanwhile, and keeps what changes in a
+//! [trail](Leaving) past the space's keys, which so comes after them.
+//! Once the taker has nearly all, which anyone proves to the giver, that lets
+//! it go: it takes no more writes, and ends the trail. The taker holds the
+//! space once that end came, and lets no one write to it before. So
+//! nobody writes to it only while the last chunk is brought. The giver keeps
+//! what it held until it erases it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Command, End, FieldedState, KvOp, Limit, Order, Span, Version, Window, WriteBatch,
+    Command, FieldedState, Lifetime, Limit, Order, Span, Version, Window, WriteBatch,
 };
 
-use super::{Account, Disallowed, Proofs, Roll, Standing, Stored, Tenancy, Tenant, Usage};
+use super::trail::Change;
+use super::{
+    Account, Disallowed, Leaving, Move, Proofs, Roll, Standing, Stored, Tenancy, Tenant, Usage,
+};
 use crate::rejection::{Faulty as _, Undone};
 
 const HERE: u8 = 1;
 const GIVEN: u8 = 2;
 const AWAITED: u8 = 3;
+const LEAVING: u8 = 4;
 
 /// The most keys of a space on its way that one command brings, and how
 /// many bytes of them are enough: more would keep the shard from the writes
 /// of its other spaces for too long, or not fit in a command.
 const CHUNK: Limit = Limit::entries(1024).within(1 << 20);
 
-/// A move of a space, as one of its two shards knows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Move {
-    number: u64,
-    other: ShardId,
-}
-
-impl Move {
-    /// The directory's move `number`, of which `other` is the other shard.
-    /// No two moves have the same number, and none has zero.
-    #[must_use]
-    pub const fn new(number: u64, other: ShardId) -> Self {
-        Self { number, other }
-    }
-
-    /// Its number.
-    #[must_use]
-    pub const fn number(self) -> u64 {
-        self.number
-    }
-
-    /// The other shard.
-    #[must_use]
-    pub const fn other(self) -> ShardId {
-        self.other
-    }
-
-    /// Writes its number, then the other shard's id, `u64` each.
-    ///
-    /// # Errors
-    ///
-    /// When `out` fails.
-    pub fn encode(self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&self.number.to_le_bytes())?;
-        out.write_all(&self.other.get().to_le_bytes())
-    }
-
-    /// Reads what [`Move::encode`] wrote off the front of `reader`.
-    ///
-    /// # Errors
-    ///
-    /// When the bytes end early.
-    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            number: reader.read()?,
-            other: ShardId::new(reader.read()?),
-        })
-    }
-}
-
 /// How far a space on its way came.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Came {
-    /// The giver's version the first of it was read at: it gave the
-    /// space away by then.
+    /// The giver's version the first of it was read at: the space was
+    /// leaving by then.
     since: Version,
     /// The last key that came.
     last: Vec<u8>,
@@ -116,12 +75,35 @@ impl Awaited {
             || tenant.record(),
             |came| [came.last.as_slice(), &[0]].concat(),
         );
-        let past = End::Before([tenant.fence().as_slice(), &[0]].concat());
         Some(Window::new(
-            Span::new(first, past)?,
+            Span::new(first, tenant.end())?,
             Order::Ascending,
             CHUNK,
         ))
+    }
+
+    /// How many changes of the trail of `tenant` came; `None` while its keys
+    /// did not all come.
+    fn read(&self, tenant: Tenant) -> Option<u64> {
+        let last = self.came.as_ref()?.last.as_slice();
+        if last == tenant.fence() {
+            return Some(0);
+        }
+        tenant.trailed(last)?.checked_add(1)
+    }
+
+    /// Whether all the keys of `tenant` came, and only what changed since is
+    /// left to bring.
+    #[must_use]
+    pub fn is_copied(&self, tenant: Tenant) -> bool {
+        self.read(tenant).is_some()
+    }
+
+    /// Whether nearly all of `tenant` came, which is `leaving` its giver: that
+    /// lets it go then.
+    #[must_use]
+    pub fn is_near(&self, tenant: Tenant, leaving: &Leaving) -> bool {
+        self.read(tenant).is_some_and(|read| leaving.is_near(read))
     }
 
     /// The spaces on their way to the shard whose state is `kv`, by their
@@ -161,6 +143,9 @@ pub enum Residence {
         /// What the shard keeps of it.
         tenancy: Tenancy,
     },
+    /// It is on the shard, which its writers write to, but is about to be
+    /// given to another.
+    Leaving(Leaving, Tenancy),
     /// The shard gave it to another by this move, and keeps what it held of
     /// it, as it was, until the directory has it erase that.
     Given(Move, Tenancy),
@@ -174,11 +159,32 @@ impl Residence {
         Self::Here { since: 0, tenancy }
     }
 
+    /// What the shard keeps of it, if it is there: its writers write to it.
+    #[must_use]
+    pub const fn there(&self) -> Option<&Tenancy> {
+        match self {
+            Self::Here { tenancy, .. } | Self::Leaving(_, tenancy) => Some(tenancy),
+            Self::Given(..) | Self::Awaited(_) => None,
+        }
+    }
+
+    /// The same, but that the shard keeps `tenancy` of it: of one on its way,
+    /// nothing.
+    pub(super) fn keeping(self, tenancy: Tenancy) -> Self {
+        match self {
+            Self::Here { since, .. } => Self::Here { since, tenancy },
+            Self::Leaving(leaving, _) => Self::Leaving(leaving, tenancy),
+            Self::Given(to, _) => Self::Given(to, tenancy),
+            awaited @ Self::Awaited(_) => awaited,
+        }
+    }
+
     /// What the shard knows of whose it is: nothing before the first of it
     /// came.
     pub(crate) fn whose(&self) -> Option<&Tenancy> {
         match self {
-            Self::Here { tenancy, .. } | Self::Given(_, tenancy) => Some(tenancy),
+            Self::Here { .. } | Self::Leaving(..) => self.there(),
+            Self::Given(_, tenancy) => Some(tenancy),
             Self::Awaited(awaited) => awaited.came.as_ref().map(|came| &came.tenancy),
         }
     }
@@ -206,18 +212,17 @@ impl Residence {
         kv: &FieldedState,
         tenant: Tenant,
     ) -> Result<Option<Tenancy>, Undone<Disallowed>> {
-        Ok(match Self::of(kv, tenant)? {
-            Some(Self::Here { tenancy, .. }) => Some(tenancy),
-            Some(Self::Given(..) | Self::Awaited(_)) | None => None,
-        })
+        let residence = Self::of(kv, tenant)?;
+        Ok(residence.and_then(|residence| residence.there().cloned()))
     }
 
     /// What a shard kept of a space, if `record`, its record of that,
-    /// says that it gave it away by `to`.
+    /// says that it leaves by `to`, or did.
     fn kept(record: &[u8], to: Move) -> Option<Tenancy> {
         match Self::from_bytes(record).ok()? {
+            Self::Leaving(leaving, tenancy) if leaving.to() == to => Some(tenancy),
             Self::Given(by, tenancy) if by == to => Some(tenancy),
-            Self::Given(..) | Self::Here { .. } | Self::Awaited(_) => None,
+            Self::Leaving(..) | Self::Given(..) | Self::Here { .. } | Self::Awaited(_) => None,
         }
     }
 
@@ -263,10 +268,8 @@ impl Residence {
     /// it, says that it is there.
     #[must_use]
     pub fn holding(record: &[u8]) -> Option<Stored> {
-        match Self::from_bytes(record).ok()? {
-            Self::Here { tenancy, .. } => Some(tenancy.usage().stored()),
-            Self::Given(..) | Self::Awaited(_) => None,
-        }
+        let residence = Self::from_bytes(record).ok()?;
+        residence.there().map(|tenancy| tenancy.usage().stored())
     }
 
     /// The same, of `tenant` on `shard`, as `proofs` show it.
@@ -278,13 +281,14 @@ impl Residence {
     /// The same, once the space used `usage`, and was billed as `billed`
     /// is: of one on its way, nothing.
     pub(super) fn having_used(self, usage: Usage, billed: Account) -> Self {
-        match self {
-            Self::Here { since, tenancy } => Self::Here {
-                since,
-                tenancy: tenancy.having_used(usage, billed),
-            },
-            Self::Given(to, tenancy) => Self::Given(to, tenancy.having_used(usage, billed)),
-            awaited @ Self::Awaited(_) => awaited,
+        let kept = match &self {
+            Self::Given(_, tenancy) => Some(tenancy),
+            Self::Here { .. } | Self::Leaving(..) | Self::Awaited(_) => self.there(),
+        };
+        let used = kept.map(|tenancy| tenancy.clone().having_used(usage, billed));
+        match used {
+            Some(tenancy) => self.keeping(tenancy),
+            None => self,
         }
     }
 
@@ -304,15 +308,57 @@ impl Residence {
         Ok(batch.put(tenant.record(), record))
     }
 
+    /// `batch`, which also makes this the record of `tenant` at the end of a
+    /// height that wrote `keys` of it, as `kv` holds them by then. One that
+    /// nobody copies as fast as it is written to does not leave a trail of
+    /// more than `most` bytes: it is let go then.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read, or something does not encode.
+    pub(super) fn close(
+        self,
+        (kv, tenant): (&FieldedState, Tenant),
+        (keys, most): (BTreeSet<Vec<u8>>, u64),
+        batch: WriteBatch,
+    ) -> Result<WriteBatch, Undone<Disallowed>> {
+        let Self::Leaving(leaving, tenancy) = self else {
+            return self.put(tenant, batch);
+        };
+        let (left, noted) = leaving.wrote((kv, tenant), keys, batch)?;
+        if left.is_past(most) {
+            Self::gone(left, (tenant, tenancy), noted)
+        } else {
+            Self::Leaving(left, tenancy).put(tenant, noted)
+        }
+    }
+
+    /// `batch`, which also lets `tenant` go, which is `leaving`.
+    fn gone(
+        leaving: Leaving,
+        (tenant, tenancy): (Tenant, Tenancy),
+        batch: WriteBatch,
+    ) -> Result<WriteBatch, Undone<Disallowed>> {
+        let to = leaving.to();
+        let ended = leaving.end((tenant, &tenancy), batch)?;
+        Self::Given(to, tenancy).put(tenant, ended)
+    }
+
     /// Writes a tag, then: 1 here, the number of the move that brought it,
     /// `u64`, and its tenancy; 2 given, the move and its tenancy; 3 awaited,
     /// the move, then 0, or 1, the giver's version, `u64`, the last key
-    /// that came, with its length, and its tenancy.
+    /// that came, with its length, and its tenancy; 4 leaving, as
+    /// [`Leaving::encode`].
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         match self {
             Self::Here { since, tenancy } => {
                 out.write_all(&[HERE])?;
                 out.write_all(&since.to_le_bytes())?;
+                tenancy.encode(out)
+            }
+            Self::Leaving(leaving, tenancy) => {
+                out.write_all(&[LEAVING])?;
+                leaving.encode(out)?;
                 tenancy.encode(out)
             }
             Self::Given(to, tenancy) => {
@@ -342,6 +388,10 @@ impl Residence {
                 tenancy: Tenancy::decode(reader)?,
             }),
             GIVEN => Ok(Self::Given(Move::decode(reader)?, Tenancy::decode(reader)?)),
+            LEAVING => Ok(Self::Leaving(
+                Leaving::decode(reader)?,
+                Tenancy::decode(reader)?,
+            )),
             AWAITED => {
                 let by = Move::decode(reader)?;
                 let came = match reader.read::<u8>()? {
@@ -360,31 +410,109 @@ impl Residence {
     }
 }
 
-/// What brings to `kv` the next chunk of `tenant`, which is on its way
-/// there, as `proofs` show its giver held it.
+/// What takes the move of `tenant` further on `kv`: brings the next chunk of
+/// it, if it is on its way there, or lets it go, if it leaves.
 ///
 /// # Errors
 ///
-/// When it is on its way no more, no proof shows the chunk, or `kv` cannot
+/// When it does neither, `proofs` do not show what it takes, or `kv` cannot
 /// be read.
-pub(super) fn land(
+pub(super) fn go_on(
     kv: &FieldedState,
     proofs: &Proofs<'_>,
     tenant: Tenant,
 ) -> Result<Command, Undone<Disallowed>> {
-    let Some(Residence::Awaited(awaited)) = Residence::of(kv, tenant)? else {
-        let why = format_args!("{tenant} is not on its way to the shard");
-        return Err(Disallowed::new(why).into());
+    let batch = match Residence::of(kv, tenant)? {
+        Some(Residence::Awaited(awaited)) => land(kv, proofs, (tenant, awaited))?,
+        Some(Residence::Leaving(leaving, tenancy)) => let_go(proofs, leaving, (tenant, tenancy))?,
+        Some(Residence::Here { .. } | Residence::Given(..)) | None => {
+            let why = format_args!("{tenant} is not on its way to the shard");
+            return Err(Disallowed::new(why).into());
+        }
     };
-    let Move { number, other } = awaited.by;
+    Ok(Command::Kv(batch))
+}
+
+/// What lets `tenant` go, which is `leaving`, once `proofs` show that the
+/// shard it goes to has nearly all of it. It has no less later, so an old
+/// proof is as good.
+fn let_go(
+    proofs: &Proofs<'_>,
+    leaving: Leaving,
+    (tenant, tenancy): (Tenant, Tenancy),
+) -> Result<WriteBatch, Undone<Disallowed>> {
+    let to = leaving.to();
+    let by = Move::new(to.number(), proofs.here());
+    let record = proofs.value(to.other(), &tenant.record());
+    let is_near = record.is_some_and(|record| {
+        matches!(
+            Residence::from_bytes(&record),
+            Ok(Residence::Awaited(awaited))
+                if awaited.by == by && awaited.is_near(tenant, &leaving)
+        )
+    });
+    if !is_near {
+        let why = format_args!(
+            "no proof shows that {} has nearly all of {tenant}",
+            to.other()
+        );
+        return Err(Disallowed::new(why).into());
+    }
+    Residence::gone(leaving, (tenant, tenancy), WriteBatch::new())
+}
+
+/// What a chunk of a space on its way has its keys hold, each once, and
+/// its tenancy if the chunk is the last.
+#[derive(Default)]
+struct Chunk {
+    held: BTreeMap<Vec<u8>, Option<(Vec<u8>, Lifetime)>>,
+    left: Option<Tenancy>,
+}
+
+impl Chunk {
+    /// Takes `held`, which lives for `lives`, that the giver of `tenant`
+    /// held under `key`: past the space's keys, a change of them.
+    fn take(
+        &mut self,
+        tenant: Tenant,
+        (key, held, lives): (Vec<u8>, Vec<u8>, Lifetime),
+    ) -> Result<(), DecodeError> {
+        if tenant.trailed(&key).is_none() {
+            let _before = self.held.insert(key, Some((held, lives)));
+            return Ok(());
+        }
+        let (own, now) = match Change::from_bytes(&held)? {
+            Change::Removed(own) => (own, None),
+            Change::Written(own, value, lifetime) => (own, Some((value, lifetime))),
+            Change::Left(tenancy) => {
+                self.left = Some(tenancy);
+                return Ok(());
+            }
+        };
+        let _before = self.held.insert(tenant.key(&own), now);
+        Ok(())
+    }
+}
+
+/// What brings to `kv` the next chunk of `tenant`, which is `awaited` there,
+/// as `proofs` show its giver held it.
+fn land(
+    kv: &FieldedState,
+    proofs: &Proofs<'_>,
+    (tenant, awaited): (Tenant, Awaited),
+) -> Result<WriteBatch, Undone<Disallowed>> {
+    let by = awaited.by;
+    let (number, other) = (by.number(), by.other());
     let unshown = || Disallowed::new(format_args!("no proof shows what {other} gave of {tenant}"));
-    let chunk = awaited.chunk(tenant);
-    let (at, entries) = chunk
-        .and_then(|chunk| proofs.stored(other, &chunk))
+    let window = awaited.chunk(tenant);
+    let (at, entries) = window
+        .and_then(|window| proofs.stored(other, &window))
         .ok_or_else(unshown)?;
+    // As far as the giver's changes go already: that is not to come twice.
+    let last = entries.last().ok_or_else(unshown)?.0.clone();
     let mut entries = entries.into_iter();
-    let (since, tenancy) = match awaited.came {
-        // Its record comes first, and says whether it was given.
+    let (since, kept) = match awaited.came {
+        // Its record comes first, and says whether it leaves.
         None => {
             let to = Move::new(number, proofs.here());
             let record = entries.next();
@@ -392,36 +520,39 @@ pub(super) fn land(
             (at, gave.ok_or_else(unshown)?)
         }
         Some(came) if came.since <= at => (came.since, came.tenancy),
-        // The giver had not given it away yet.
+        // It did not leave yet: what changed since is in no trail.
         Some(_) => return Err(unshown().into()),
     };
-    let batch = entries.fold(WriteBatch::new(), |batch, (key, value, lifetime)| {
-        batch.put_for(key, value, lifetime)
-    });
-    let last = batch.ops().last().map(KvOp::key);
-    let last = last.map_or_else(|| tenant.record(), <[u8]>::to_vec);
-    let batch = if last == tenant.fence() {
-        let batch = Roll::AWAITED.without(kv, tenant, batch)?;
-        let batch = if tenancy.standing() == Standing::Ended {
-            Roll::ENDED.with(kv, tenant, batch)?
-        } else {
-            batch
-        };
-        let here = Residence::Here {
-            since: number,
-            tenancy,
-        };
-        here.put(tenant, batch)?
-    } else {
+    let mut chunk = Chunk::default();
+    entries
+        .try_for_each(|entry| chunk.take(tenant, entry))
+        .map_err(|_| Disallowed::new(format_args!("the trail of {tenant} is garbled")))?;
+    let Chunk { held, left } = chunk;
+    let batch = held
+        .into_iter()
+        .fold(WriteBatch::new(), |batch, (key, held)| match held {
+            Some((value, lifetime)) => batch.put_for(key, value, lifetime),
+            None => batch.delete(key),
+        });
+    let Some(tenancy) = left else {
         let came = Some(Came {
             since,
             last,
-            tenancy,
+            tenancy: kept,
         });
-        let by = awaited.by;
-        Residence::Awaited(Awaited { by, came }).put(tenant, batch)?
+        return Residence::Awaited(Awaited { by, came }).put(tenant, batch);
     };
-    Ok(Command::Kv(batch))
+    let batch = Roll::AWAITED.without(kv, tenant, batch)?;
+    let batch = if tenancy.standing() == Standing::Ended {
+        Roll::ENDED.with(kv, tenant, batch)?
+    } else {
+        batch
+    };
+    let here = Residence::Here {
+        since: number,
+        tenancy,
+    };
+    here.put(tenant, batch)
 }
 
 #[cfg(test)]
@@ -432,7 +563,7 @@ mod tests {
     use oleaph_storage::{Command, FieldedState, Version, WriteBatch};
     use proptest::prelude::*;
 
-    use super::{Awaited, Came, Move, Residence, Tenancy, Tenant, expect};
+    use super::{Awaited, Came, Leaving, Move, Residence, Tenancy, Tenant, expect};
 
     const SHOP: Tenant = Tenant::new(7);
     const GAME: Tenant = Tenant::new(8);
@@ -456,11 +587,12 @@ mod tests {
         });
         let by = any::<(u64, u64)>().prop_map(|(number, to)| Move::new(number, ShardId::new(to)));
         let last = prop::collection::vec(any::<u8>(), 0..20);
-        (0..4, by, any::<u64>(), last, tenancy).prop_map(|(kind, by, since, last, tenancy)| {
+        (0..5, by, any::<u64>(), last, tenancy).prop_map(|(kind, by, since, last, tenancy)| {
             match kind {
                 0 => Residence::Here { since, tenancy },
                 1 => Residence::Given(by, tenancy),
                 2 => Residence::Awaited(Awaited { by, came: None }),
+                3 => Residence::Leaving(Leaving::new(by), tenancy),
                 _ => {
                     let since = Version::new(since);
                     let came = Some(Came {
@@ -488,11 +620,24 @@ mod tests {
     #[test]
     fn what_is_no_residence_does_not_decode() {
         let awaited = encoded(&Residence::Awaited(Awaited { by: BY, came: None }));
-        for (place, tag) in [(0, 0), (0, 4), (awaited.len() - 1, 2)] {
+        for (place, tag) in [(0, 0), (0, 5), (awaited.len() - 1, 2)] {
             let mut bytes = awaited.clone();
             bytes[place] = tag;
             let read = Residence::decode(&mut Reader::new(&bytes));
             assert!(read.is_err(), "{place} {tag}");
+        }
+    }
+
+    #[test]
+    fn a_shard_shows_what_it_keeps_only_for_the_move_that_takes_it() {
+        let tenancy = Tenancy::new([]);
+        let leaving = Residence::Leaving(Leaving::new(BY), tenancy.clone());
+        let given = Residence::Given(BY, tenancy.clone());
+        let again = Move::new(4, BY.other());
+        for residence in [leaving, given] {
+            let record = encoded(&residence);
+            assert_eq!(Residence::kept(&record, BY), Some(tenancy.clone()));
+            assert_eq!(Residence::kept(&record, again), None);
         }
     }
 
