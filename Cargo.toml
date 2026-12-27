@@ -125,6 +125,8 @@ crc32c = "0.6.9"
 blake3 = "1.8.7"
 # LZ4 in safe Rust: what a BFT member writes down is packed with it.
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
+# Brotli in safe Rust: the parts of an app's body are packed with it.
+brotli = { version = "8.0.4", default-features = false, features = ["std"] }
 # Finds a caller's keys in an order that carries them.
 memchr = "2.8"
 ed25519-dalek = "3.0.0"

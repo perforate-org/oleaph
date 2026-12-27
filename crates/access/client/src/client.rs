@@ -1398,6 +1398,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Query(_)
             | Call::Face(_)
             | Call::Readiness(_)
+            | Call::Lacking(_)
             | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Share(_)

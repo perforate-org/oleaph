@@ -3,14 +3,20 @@
 //! signs, since its committee trusts no meta shard's record.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{Command, Digest, Install, Outcome};
+use oleaph_storage::{AppName, Command, Digest, Install, Outcome};
 
-use super::{pauses, readying};
+use super::pauses;
 use crate::remote::{Call, Reply};
 use crate::shards::{Error, Shards};
+
+mod readying;
+mod shipment;
+
+use self::shipment::Shipment;
 
 /// Changes what Byzantine fault tolerant namespaces install, through the
 /// shards `S` reaches, as the controller that signs its writes.
@@ -28,8 +34,8 @@ impl<'shards, S: Shards> Controller<'shards, S> {
 
     /// Has every shard of the Byzantine fault tolerant `namespace` install
     /// `install`, an app's version, its removal, or what else a controller
-    /// tells of apps. A body goes in parts ([`Install::in_parts`]), and
-    /// each shard runs the version before until its members are ready to
+    /// tells of apps. A body goes in parts
+    /// ([`oleaph_storage::Manifest`]), of which a shard is sent those it lacks, and it runs the version before until its members are ready to
     /// run this one.
     /// Installing it twice changes nothing, so one that failed on the way
     /// is made again.
@@ -55,11 +61,18 @@ impl<'shards, S: Shards> Controller<'shards, S> {
                 "a byzantine fault tolerant namespace takes no limits or sizes".to_owned(),
             ));
         }
+        let mut shipment = match install {
+            Install::App { app, body } => Some((app, Shipment::of(body))),
+            _ => None,
+        };
         let mut told = BTreeSet::new();
         // A shard that split meanwhile may have done so before it was told:
         // the shards are learned until none is new.
         while let Some(shard) = self.untold(namespace, &told).await {
-            self.tell(shard, install).await?;
+            match &mut shipment {
+                Some((app, shipment)) => self.ship(shard, app, shipment).await?,
+                None => self.tell(shard, install).await?,
+            }
             let _first = told.insert(shard);
         }
         if told.is_empty() {
@@ -79,34 +92,81 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             .find(|shard| !told.contains(shard))
     }
 
-    /// Has `shard` install `install`. When the client did not learn what
-    /// became of a command, it starts over with the first part: a list
-    /// that applied took the parts off.
+    /// Has `shard` apply `install`, again when the client did not learn
+    /// what became of it.
     async fn tell(&self, shard: ShardId, install: &Install) -> Result<(), Error> {
         let mut pauses = pauses();
         loop {
-            let error = match self.apply(shard, install).await {
-                Err(error @ Error::Uncertain) => error,
+            match self.propose(shard, install.clone()).await {
+                Err(Error::Uncertain) => self.pause(&mut pauses).await?,
                 ended => return ended,
-            };
-            let Some(pause) = pauses.next() else {
-                return Err(error);
-            };
-            self.shards.pause(pause).await;
+            }
         }
     }
 
-    /// Has `shard` apply `install`: an app's in its steps, the last of
-    /// them once its members are ready for it.
-    async fn apply(&self, shard: ShardId, install: &Install) -> Result<(), Error> {
-        let Install::App { app, body } = install else {
-            return self.propose(shard, install.clone()).await;
-        };
-        for step in Install::in_parts(app.clone(), body) {
-            let prepares = matches!(step, Install::Preparation(_));
-            self.propose(shard, step).await?;
-            if prepares {
-                readying::readied(self.shards, shard, Digest::component(body)).await?;
+    /// Has `shard` install the body of `shipment` as `app`. When the client
+    /// did not learn what became of a command, it starts over with the first
+    /// part: a list that applied took the parts off.
+    async fn ship(
+        &self,
+        shard: ShardId,
+        app: &AppName,
+        shipment: &mut Shipment<'_>,
+    ) -> Result<(), Error> {
+        let mut pauses = pauses();
+        loop {
+            match self.apply(shard, app, shipment).await {
+                Err(Error::Uncertain) => self.pause(&mut pauses).await?,
+                ended => return ended,
+            }
+        }
+    }
+
+    /// Waits the next of `pauses`, or gives up once they ran out.
+    async fn pause(&self, pauses: &mut impl Iterator<Item = Duration>) -> Result<(), Error> {
+        let pause = pauses.next().ok_or(Error::Uncertain)?;
+        self.shards.pause(pause).await;
+        Ok(())
+    }
+
+    /// Has `shard` install the body of `shipment` as `app` in its steps, the
+    /// last of them once its members are ready for it.
+    async fn apply(
+        &self,
+        shard: ShardId,
+        app: &AppName,
+        shipment: &mut Shipment<'_>,
+    ) -> Result<(), Error> {
+        let manifest = shipment.manifest().clone();
+        let every: BTreeSet<_> = manifest.parts().iter().copied().collect();
+        let lacked = shipment.lacked(self.shards, shard).await;
+        self.send(shard, shipment, &lacked).await?;
+        let preparation = Install::Preparation(manifest.clone());
+        let mut prepared = self.propose(shard, preparation.clone()).await;
+        let spared: BTreeSet<_> = every.difference(&lacked).copied().collect();
+        // The member asked may have been behind or lied, or the app that had
+        // the part is gone since.
+        if matches!(prepared, Err(Error::Failed(_))) && !spared.is_empty() {
+            self.send(shard, shipment, &spared).await?;
+            prepared = self.propose(shard, preparation).await;
+        }
+        prepared?;
+        readying::readied(self.shards, shard, manifest.body()).await?;
+        let app = app.clone();
+        self.propose(shard, Install::Assembly { app, manifest })
+            .await
+    }
+
+    /// Sends `shard` the parts of `shipment` that `wanted` names.
+    async fn send(
+        &self,
+        shard: ShardId,
+        shipment: &mut Shipment<'_>,
+        wanted: &BTreeSet<Digest>,
+    ) -> Result<(), Error> {
+        for batch in shipment.batches(wanted) {
+            for part in shipment.pack(&batch) {
+                self.propose(shard, Install::Part(part)).await?;
             }
         }
         Ok(())

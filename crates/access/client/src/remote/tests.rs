@@ -1284,6 +1284,21 @@ fn a_replica_tells_how_ready_its_process_is_to_run_a_body() {
 }
 
 #[test]
+fn a_replica_tells_which_parts_no_app_installed_has() {
+    let replica = with_app(Fake::whole(Route::Here), b"handler");
+    let [has, lacks] = [b"handler".as_slice(), b"another"].map(oleaph_storage::Digest::component);
+    assert_eq!(
+        ask(&replica, Call::Lacking(vec![lacks, has])),
+        Reply::Lacking(vec![lacks])
+    );
+    assert_eq!(
+        ask(&Fake::whole(Route::Here), Call::Lacking(vec![has])),
+        Reply::Lacking(vec![has]),
+        "what another shard installed"
+    );
+}
+
+#[test]
 fn a_replica_alone_keeps_no_index_to_search() {
     let replica = Fake::new(Route::Here);
     assert_eq!(

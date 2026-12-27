@@ -4,11 +4,16 @@ use proptest::prelude::*;
 
 use super::{
     AppName, BadAppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Fuel, Grant, Grants, Heap,
-    Install, Limits, ReadFuel, Searchable, Sizes, Writers, is_label,
+    Install, Limits, Manifest, Packed, ReadFuel, Searchable, Sizes, Writers, is_label,
 };
 
 fn names() -> impl Strategy<Value = AppName> {
     "[a-z]([a-z0-9-]{0,61}[a-z0-9])?".prop_map(|name| name.parse().unwrap())
+}
+
+fn manifests() -> impl Strategy<Value = Manifest> {
+    let parts = prop::collection::vec(any::<[u8; 20]>().prop_map(Digest::new), 0..4);
+    (any::<[u8; 20]>(), parts).prop_map(|(body, parts)| Manifest::new(Digest::new(body), parts))
 }
 
 fn installs() -> impl Strategy<Value = Install> {
@@ -75,13 +80,10 @@ fn installs() -> impl Strategy<Value = Install> {
                         .unwrap();
                 Install::Sizes(sizes)
             }),
-        prop::collection::vec(any::<u8>(), 0..32).prop_map(Install::Part),
-        (names(), prop::collection::vec(any::<[u8; 20]>(), 0..4)).prop_map(|(app, parts)| {
-            let parts = parts.into_iter().map(Digest::new).collect();
-            Install::Assembly { app, parts }
-        }),
-        prop::collection::vec(any::<[u8; 20]>(), 0..4)
-            .prop_map(|parts| Install::Preparation(parts.into_iter().map(Digest::new).collect())),
+        prop::collection::vec(any::<u8>(), 0..32)
+            .prop_map(|bytes| Install::Part(Packed::kept(&bytes))),
+        (names(), manifests()).prop_map(|(app, manifest)| Install::Assembly { app, manifest }),
+        manifests().prop_map(Install::Preparation),
         (names(), any::<[u8; 20]>()).prop_map(|(app, digest)| Install::Version {
             app,
             digest: Digest::new(digest),
@@ -196,26 +198,4 @@ fn the_fuel_of_reads_is_the_most_of_any_at_most() {
     encoded.extend_from_slice(&beyond.get().to_le_bytes());
     let decoded = Install::decode(&mut Reader::new(&encoded));
     assert_eq!(decoded, Err(DecodeError::Invalid), "from a writer");
-}
-
-#[test]
-fn a_body_goes_in_parts_then_is_made_ready_then_put_together() {
-    let app: AppName = "shop".parse().unwrap();
-    let (full, rest) = (vec![1; Install::PART], vec![2; 3]);
-    let list = |parts: &[&[u8]]| {
-        let parts: Vec<_> = parts.iter().map(|part| Digest::component(part)).collect();
-        let app = app.clone();
-        [
-            Install::Preparation(parts.clone()),
-            Install::Assembly { app, parts },
-        ]
-    };
-    let parted = Install::in_parts(app.clone(), &[full.clone(), rest.clone()].concat());
-    let [ready, listed] = list(&[&full, &rest]);
-    assert!(
-        parted == [Install::Part(full), Install::Part(rest), ready, listed],
-        "{} steps",
-        parted.len()
-    );
-    assert_eq!(Install::in_parts(app.clone(), b"").as_slice(), list(&[]));
 }

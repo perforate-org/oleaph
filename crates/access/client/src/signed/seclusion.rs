@@ -60,6 +60,7 @@ impl Tells {
             | Call::Query(_)
             | Call::Face(_)
             | Call::Readiness(_)
+            | Call::Lacking(_)
             | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Share(_)
