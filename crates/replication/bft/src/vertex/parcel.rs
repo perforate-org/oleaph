@@ -79,10 +79,8 @@ pub struct Parcel {
 }
 
 impl Parcel {
-    /// How many bytes a parcel is at most before it is packed: 4 MiB, the
-    /// bytes of commands a member may have waiting to commit by default, so
-    /// that the largest goes when none of its others wait. It holds a chunk
-    /// of keys a shard hands another, with what proves it.
+    /// How many bytes a parcel is at most before it is packed: 4 MiB. It
+    /// holds a chunk of keys a shard hands another, with what proves it.
     pub const LIMIT: usize = 4 * 1024 * 1024;
 
     /// The parcel of `bytes`.
@@ -154,7 +152,7 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::{Given, NoParcel, Parcel};
-    use crate::vertex::{Batch, Command, Payload};
+    use crate::vertex::{Batch, Command, Payload, Section};
 
     #[test]
     fn a_parcel_is_longer_than_a_batch_and_four_mebibytes_at_most() {
@@ -186,10 +184,10 @@ mod tests {
     fn a_command_travels_with_a_block_or_apart_by_its_length() {
         let short = Given::new(vec![7; Command::LIMIT]).unwrap();
         let Given::Short(command) = short else {
-            panic!("it fills a batch and no more");
+            panic!("it fills a section and no more");
         };
         let batch = Batch::fill(&mut VecDeque::from([command]));
-        let limit = u32::try_from(Batch::LIMIT).unwrap();
+        let limit = u32::try_from(Section::LIMIT).unwrap();
         assert!(matches!(batch.payload(), Payload::Inline(all) if all.size() == limit));
         let long = Given::new(vec![7; Command::LIMIT + 1]).unwrap();
         assert_eq!(

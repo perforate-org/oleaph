@@ -6,8 +6,8 @@ cd "$(dirname "$0")"
 # shellcheck source=../common.sh
 . ../common.sh
 spec=publish.qnt
-# A scenario leaves nothing to chance but what is drawn from one-element
-# sets, so each run of one is the same.
+# The scenarios name each step and leave nothing to chance: each run of one
+# is the same.
 scenario_samples="${QUINT_SCENARIO_SAMPLES:-1}"
 
 if runs mutants; then

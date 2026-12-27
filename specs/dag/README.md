@@ -94,7 +94,7 @@ The last two conditions were added after runs got stuck without them:
 ### How many commands may wait
 
 Commands use memory until they commit. So each author may have only `Window` blocks with commands
-waiting (16 in the code, and at most 4 MiB). Every member must count alike, or some would accept a
+waiting (16 in the code, and at most 16 MiB). Every member must count alike, or some would accept a
 block that others refuse. The count therefore uses only what is written in the author's own blocks,
 and never what a member has committed itself.
 
@@ -134,6 +134,9 @@ that rule, a slot whose leader made two blocks could wait for its vote for ever.
   old state may be deleted.
 - **Large commands.** One that is too long for a block travels apart from it, and a member accepts
   the block only once it has the command. In the model, that block has simply not arrived.
+- **Sending the commands ahead of their block.** A member sends the commands that wait in sections of
+  64 KiB, before it makes the block, and the block then only names them. The others put the block
+  together again before the protocol sees it. A section on its own promises nothing.
 - **The limit in bytes** on waiting commands. The model counts blocks only.
 
 The safety of the combination itself is not proved. Each paper proves its own protocol, and none
