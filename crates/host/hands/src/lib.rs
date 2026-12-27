@@ -14,6 +14,10 @@ use std::thread;
 
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
+pub use self::turns::Turns;
+
+mod turns;
+
 /// How many threads one piece of work is split among at most, however many
 /// cores there are.
 const MOST: usize = 4;

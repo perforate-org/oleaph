@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use crate::graph::asked::Asked;
+use leaph_gql::Value;
 
-const PAY: &str = "CREATE TABLE pay (no INTEGER PRIMARY KEY, dept TEXT, who TEXT, sum INTEGER, \
+use crate::graph::asked::{Asked, listed};
+
+pub(super) const PAY: &str = "CREATE TABLE pay (no INTEGER PRIMARY KEY, dept TEXT, who TEXT, sum INTEGER, \
                    made DATE, rate DOUBLE PRECISION)";
 
-const PAYS: &str = "INSERT INTO pay VALUES
+pub(super) const PAYS: &str = "INSERT INTO pay VALUES
     (1, 'a', 'ann', 100, '2026-01-01', 1.5),
     (2, 'a', 'bob', 200, '2026-01-03', 2.5),
     (3, 'a', 'cid', 200, '2026-01-04', NULL),
@@ -136,12 +138,169 @@ const ANSWERS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Queries that ask for some rows of a query within them, and what
+/// `PostgreSQL` 16 answers to each.
+const ASKED: &[(&str, &str)] = &[
+    (
+        "SELECT no, r FROM (SELECT no, rank() OVER (PARTITION BY dept ORDER BY sum DESC) AS r FROM pay) t WHERE r <= 1 ORDER BY no",
+        "2 | 1 ; 3 | 1 ; 5 | 1 ; 6 | 1",
+    ),
+    (
+        "SELECT no, r FROM (SELECT no, dense_rank() OVER (PARTITION BY dept ORDER BY sum DESC) AS r FROM pay) t WHERE r < 3 ORDER BY no",
+        "1 | 2 ; 2 | 1 ; 3 | 1 ; 5 | 1 ; 6 | 1 ; 7 | 2",
+    ),
+    (
+        "SELECT no, r, s FROM (SELECT no, row_number() OVER (PARTITION BY dept ORDER BY sum DESC, no) AS r, sum(sum) OVER (PARTITION BY dept) AS s FROM pay) t WHERE 2 >= r ORDER BY no",
+        "2 | 1 | 500 ; 3 | 2 | 500 ; 5 | 1 | 125 ; 6 | 1 | 300 ; 7 | 2 | 125",
+    ),
+    (
+        "SELECT no, r, l FROM (SELECT no, row_number() OVER (PARTITION BY dept ORDER BY sum DESC, no) AS r, lead(no) OVER (PARTITION BY dept ORDER BY sum DESC, no) AS l FROM pay) t WHERE r = 1 ORDER BY no",
+        "2 | 1 | 3 ; 5 | 1 | 7 ; 6 | 1 | NULL",
+    ),
+    (
+        "SELECT no, r, l FROM (SELECT no, row_number() OVER (PARTITION BY dept ORDER BY sum DESC, no) AS r, lag(no) OVER (PARTITION BY dept ORDER BY sum DESC, no) AS l FROM pay) t WHERE r = 2 ORDER BY no",
+        "3 | 2 | 2 ; 7 | 2 | 5",
+    ),
+    (
+        "SELECT no, r FROM (SELECT no, row_number() OVER (ORDER BY rate DESC NULLS LAST) AS r FROM pay) t WHERE r BETWEEN 2 AND 3 ORDER BY no",
+        "5 | 3 ; 6 | 2",
+    ),
+    (
+        "SELECT no, r FROM (SELECT no, rank() OVER (ORDER BY sum) AS r FROM pay) t WHERE r <= 4 ORDER BY no",
+        "1 | 3 ; 2 | 4 ; 3 | 4 ; 4 | 1 ; 7 | 2",
+    ),
+    (
+        "SELECT no FROM (SELECT no, row_number() OVER (ORDER BY no) AS r FROM pay) t WHERE r <= 0",
+        "",
+    ),
+    (
+        "SELECT no, r FROM (SELECT no, dept, row_number() OVER (ORDER BY no DESC) AS r FROM pay) t WHERE r <= 5 AND dept = 'a'",
+        "3 | 5",
+    ),
+    (
+        "SELECT no, r FROM (SELECT no, dept, row_number() OVER (PARTITION BY dept ORDER BY no DESC) AS r FROM pay) t WHERE r <= 2 AND dept = 'a' ORDER BY no",
+        "2 | 2 ; 3 | 1",
+    ),
+    (
+        "SELECT dept, n FROM (SELECT dept, count(*) AS n FROM pay WHERE sum IS NOT NULL GROUP BY dept) t WHERE dept = 'b' AND n > 1",
+        "b | 2",
+    ),
+    (
+        "SELECT k, n FROM (SELECT dept AS k, count(*) AS n FROM pay GROUP BY ROLLUP (dept)) t WHERE k IS NULL ORDER BY n",
+        "NULL | 1 ; NULL | 7",
+    ),
+    (
+        "SELECT who FROM (SELECT who, dept FROM pay UNION ALL SELECT upper(who), dept FROM pay EXCEPT SELECT 'gus', 'b') t WHERE dept = 'b' ORDER BY who",
+        "DAN ; EVE ; GUS ; dan ; eve",
+    ),
+    (
+        "SELECT no FROM (SELECT no, sum FROM pay ORDER BY no LIMIT 3) t WHERE sum = 200 ORDER BY no",
+        "2 ; 3",
+    ),
+    (
+        "SELECT p.no, t.no FROM pay p LEFT JOIN (SELECT no, dept, sum FROM pay) t ON t.no = p.no + 1 AND t.sum > 60 WHERE t.dept IS NULL ORDER BY p.no",
+        "3 | NULL ; 4 | NULL ; 5 | 6 ; 7 | NULL",
+    ),
+    (
+        "WITH t AS (SELECT no, 300 / nullif(sum - 100, 0) AS d FROM pay), u AS (SELECT * FROM t WHERE d <> 0) SELECT no FROM u WHERE 3 / d >= 1 ORDER BY no",
+        "2 ; 3 ; 6",
+    ),
+    (
+        "SELECT no FROM (SELECT DISTINCT ON (dept) no, dept, sum FROM pay ORDER BY dept, sum DESC NULLS LAST, no) t WHERE sum > 100 ORDER BY no",
+        "2 ; 6",
+    ),
+];
+
+/// Queries that keep the first row of several, and what `PostgreSQL` 16 answers.
+const FIRSTS: &[(&str, &str)] = &[
+    (
+        "SELECT DISTINCT ON (dept) dept, who AS w, sum FROM pay ORDER BY dept DESC, sum DESC, w DESC",
+        "NULL | fay | 300 ; b | eve | NULL ; a | cid | 200",
+    ),
+    (
+        "SELECT DISTINCT ON (dept, sum > 100) no, dept FROM pay WHERE no <> 5 ORDER BY dept, sum > 100, no DESC LIMIT 3",
+        "1 | a ; 3 | a ; 7 | b",
+    ),
+    (
+        "SELECT DISTINCT ON (dept) no, count(*) OVER (PARTITION BY dept) AS n, rank() OVER (ORDER BY no) AS r FROM pay ORDER BY dept, no DESC",
+        "3 | 3 | 3 ; 7 | 3 | 7 ; 6 | 1 | 6",
+    ),
+    (
+        "SELECT DISTINCT ON (d) lower(dept) || 'x' AS d, no FROM pay ORDER BY d, no DESC OFFSET 1",
+        "bx | 7 ; NULL | 6",
+    ),
+    (
+        "SELECT t.no FROM (SELECT DISTINCT ON (dept) no, dept FROM pay ORDER BY dept, no DESC) t WHERE t.dept = 'b'",
+        "7",
+    ),
+    (
+        "SELECT o.no, i.no FROM pay o JOIN LATERAL (SELECT DISTINCT ON (dept) no, dept FROM pay p WHERE p.no > o.no ORDER BY dept, no) i ON true WHERE o.no > 4 ORDER BY o.no, i.no",
+        "5 | 6 ; 5 | 7 ; 6 | 7",
+    ),
+];
+
 #[test]
 fn windows_are_what_postgresql_makes_of_them() {
     let mut asked = Asked::default();
     asked.does(PAY);
     asked.changes(PAYS);
     asked.agrees(ANSWERS);
+    asked.agrees(ASKED);
+}
+
+#[test]
+fn the_first_row_of_several_is_what_postgresql_keeps() {
+    let mut asked = Asked::default();
+    asked.does(PAY);
+    asked.changes(PAYS);
+    asked.agrees(FIRSTS);
+}
+
+#[test]
+fn a_row_is_changed_by_those_beside_it_as_they_were() {
+    for (text, wanted) in [
+        (
+            "UPDATE pay p SET sum = c.sum + 1 FROM pay c WHERE c.no = p.no + 1 RETURNING p.no, p.sum, c.sum, c.who",
+            "1 | 201 | 200 | bob ; 2 | 201 | 200 | cid ; 3 | 51 | 50 | dan ; 4 | NULL | NULL | eve ; 5 | 301 | 300 | fay ; 6 | 76 | 75 | gus",
+        ),
+        (
+            "DELETE FROM pay p USING pay c WHERE c.no = p.no + 1 AND c.dept = 'a' RETURNING p.who, c.who, c.sum",
+            "ann | bob | 200 ; bob | cid | 200",
+        ),
+    ] {
+        let mut asked = Asked::default();
+        asked.does(PAY);
+        asked.changes(PAYS);
+        let mut rows = listed(&asked.returned(text));
+        rows.sort();
+        assert_eq!(rows.join(" ; "), wanted, "{text}");
+    }
+}
+
+#[test]
+fn how_many_rows_of_a_part_are_asked_for_may_be_given() {
+    let mut asked = Asked::default();
+    asked.does(PAY);
+    asked.changes(PAYS);
+    let windows = ["", "PARTITION BY dept "];
+    let rows = windows.map(|parted| {
+        let text = format!(
+            "SELECT no FROM (SELECT no, row_number() OVER ({parted}ORDER BY no) AS r FROM pay) t \
+             WHERE r <= $1 ORDER BY no"
+        );
+        [-1, 0, 2, 9].map(|most| {
+            let given = BTreeMap::from([("1".to_owned(), Value::Int64(most))]);
+            asked
+                .held()
+                .sql(&text, &given)
+                .unwrap()
+                .map(|answer| answer.rows().len())
+        })
+    });
+    assert_eq!(
+        rows,
+        [[0, 0, 2, 7], [0, 0, 5, 7]].map(|counts| counts.map(|count| [count; 2]))
+    );
 }
 
 #[test]

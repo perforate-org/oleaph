@@ -14,7 +14,7 @@ use super::Disallowed;
 /// it applies the height, so this bounds how long a height takes them:
 /// with the last call's own fuel, which is this at most too, about a
 /// second.
-const HEIGHT_FUEL: u64 = 1_000_000_000;
+pub(crate) const HEIGHT_FUEL: u64 = 1_000_000_000;
 
 /// The largest body of a request a controller may let the shard's apps
 /// take, 3 MiB: the request travels in one order, which holds 4 MiB with
@@ -101,16 +101,25 @@ pub(super) fn call(
     sender: Principal,
     vouched: impl FnOnce(&Call) -> Result<(), Disallowed>,
 ) -> Result<Command, Disallowed> {
+    may(&call, sender, vouched).map(|()| Command::Call(call))
+}
+
+/// Whether [`call`] lets `sender` ask `call` of the shard.
+pub(crate) fn may(
+    call: &Call,
+    sender: Principal,
+    vouched: impl FnOnce(&Call) -> Result<(), Disallowed>,
+) -> Result<(), Disallowed> {
     let refused = if call.app_name().is_none() || call.body().is_some() {
         "a call runs an app the shard has installed"
     } else if !call.is_its_to_tell() {
         NOT_OWNED
     } else if call.proof().is_some() || call.cause().is_some() {
-        return vouched(&call).map(|()| Command::Call(call));
-    } else if !is_made_by(&call, sender) {
+        return vouched(call);
+    } else if !is_made_by(call, sender) {
         ANOTHER_S
     } else {
-        return Ok(Command::Call(call));
+        return Ok(());
     };
     Err(Disallowed::new(refused))
 }

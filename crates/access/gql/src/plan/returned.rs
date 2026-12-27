@@ -106,6 +106,7 @@ mod tests {
             let window = Step::Window(Box::new(Window {
                 by: vec![Expr::Bound(a)],
                 order: Vec::new(),
+                first: None,
                 made: vec![(c, Made { function, frame })],
             }));
             before(&[window], BTreeSet::from([after]))

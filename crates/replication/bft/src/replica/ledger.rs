@@ -11,10 +11,11 @@ use std::sync::Arc;
 use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, Principal, Trust};
 
-use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState, Split, Unsplit};
+use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{
     Abort, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, MessageId,
-    NamespaceId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Request, Span, TxnId, Version,
+    NamespaceId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Request, Span, Tried, TxnId,
+    Version,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
@@ -25,11 +26,13 @@ use oleaph_storage::{
 
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group};
+use self::parting::part;
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
 pub use self::settled::Settled;
 pub use self::slack::{KeysIn, Slack};
+use self::tries::Tries;
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
@@ -38,9 +41,9 @@ use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    self, Apps, Brought, Handler, Incoming, Letter, Posted, Runs, Shown, Sitting, Spent, Turn,
-    Unbrought,
+    self, Apps, Brought, Handler, Incoming, Letter, Posted, Shown, Sitting, Turn, Unbrought,
 };
+use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::shared::{Grown, Meter, Quota, second_of};
 use super::rules::writers::{Admit, Writers};
@@ -52,16 +55,19 @@ use crate::committee::{Committee, Endorsement, Passing, Vouchers};
 use crate::order::Order;
 use crate::order::callers::Callers;
 use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId};
-use crate::rejection::{Fault, Faulty as _, Rejection, Undone};
+use crate::rejection::{Fault, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
 
 mod course;
 mod group;
+mod parting;
 mod rehearsal;
 mod reunion;
+mod runs;
 mod settled;
 mod slack;
+mod tries;
 
 /// A shard's state as of the last decided block: each block's commands
 /// applied in order.
@@ -117,6 +123,9 @@ pub struct Ledger {
     /// The commands of the height it is applying that wait to apply
     /// together: empty between heights.
     group: Group,
+    /// The calls of the height it is applying that ran before their turn:
+    /// empty between heights.
+    tries: Tries,
     /// How many threads it applies a height in, at most.
     hands: NonZeroUsize,
     /// What the namespaces that share it used in the height it is applying:
@@ -182,6 +191,7 @@ impl Ledger {
             touched: Touched::default(),
             grown: Grown::default(),
             group: Group::default(),
+            tries: Tries::default(),
             hands: oleaph_hands::most(),
             meter: None,
             taken: None,
@@ -452,6 +462,8 @@ impl Ledger {
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
         self.run_errands(vouchers.committee())?;
+        let dockets: Vec<&Docket> = dockets.into_iter().collect();
+        self.tries = self.try_calls(&dockets, time);
         let becoming = dockets
             .into_iter()
             .map(|docket| self.settle(docket, time, vouchers))
@@ -461,6 +473,7 @@ impl Ledger {
         let settled = self.group.settle(becoming);
         self.run_errands(vouchers.committee())?;
         self.taken = None;
+        self.tries = Tries::default();
         self.forget_owed()?;
         Ok(settled)
     }
@@ -1520,9 +1533,10 @@ impl Ledger {
         let held_back = self
             .unheard(&whole)
             .or_else(|| self.apps.holds_back(&whole));
+        let tried = self.tries.take(id);
         let applied = if let Some(abort) = held_back {
             Applied::Data(Outcome::Aborted(abort))
-        } else if let Some(applied) = self.write(whole)? {
+        } else if let Some(applied) = self.write_tried(whole, tried)? {
             applied
         } else {
             return Ok(Settled::Exhausted);
@@ -1742,6 +1756,46 @@ impl Ledger {
         Ok(())
     }
 
+    /// Runs the calls that `dockets`, those of a height in a block made at
+    /// `time`, ask of apps, before their turn: nothing changes.
+    fn try_calls(&self, dockets: &[&Docket], time: Time) -> Tries {
+        if self.hands == NonZeroUsize::MIN || self.commands != Commands::KeyValue {
+            return Tries::default();
+        }
+        let gists = dockets.iter().filter_map(|docket| {
+            let gist = docket.read(&self.callers).ok()?;
+            matches!(**gist, Order::Command(_) | Order::Batch(_)).then_some(gist)
+        });
+        let gists: Vec<_> = gists.collect();
+        let spoken = gists.iter().filter_map(|gist| {
+            let spoken = gist.spoken(self.state.shard(), time, &self.trust);
+            spoken.ok()
+        });
+        let asks: Vec<_> = spoken
+            .flatten()
+            .filter_map(|(ingress, asked)| Some((ingress, asked, asked.call()?)))
+            .collect();
+        let calls = asks.iter().map(|(ingress, _, call)| (ingress.id(), *call));
+        let trials = self.state.kv().trials(moment(self.receipts.now()));
+        Tries::of(&calls.collect::<Vec<_>>(), self.hands, |place| {
+            let (ingress, asked, call) = asks.get(place)?;
+            let open = self.is_open_to((ingress, asked), call);
+            open.then(|| self.state.try_call(&trials, call))?
+        })
+    }
+
+    /// Whether `call`, which `ingress` carries, which asks `asked`, is likely
+    /// to run in its turn: it did not before, and its sender may ask it.
+    fn is_open_to(&self, (ingress, asked): (&Ingress, &Asked), call: &Call) -> bool {
+        let sender = ingress.sender();
+        let now = moment(self.receipts.now());
+        let credence = self.credence(asked).owing(self.shard(), &self.apps);
+        let vouched = |asks: &Call| credence.vouches(self.state.kv(), asks, now);
+        self.writers.admit(sender) != Admit::Forbidden
+            && self.fresh(ingress).is_ok()
+            && may(call, sender, vouched).is_ok()
+    }
+
     /// Applies `command` at the version after the last command's, with the
     /// tree kept to match, but owes what it is to forget to the height's
     /// end; `None` when the shard used every version there is.
@@ -1750,6 +1804,16 @@ impl Ledger {
     ///
     /// As [`Ledger::advance`].
     fn write(&mut self, command: Command) -> Result<Option<Applied>, Fault> {
+        self.write_tried(command, None)
+    }
+
+    /// Applies `command` as [`Ledger::write`] does, which `tried` ran before
+    /// its turn, if it did.
+    fn write_tried(
+        &mut self,
+        command: Command,
+        tried: Option<Tried>,
+    ) -> Result<Option<Applied>, Fault> {
         let Some(next) = self.allot() else {
             return Ok(None);
         };
@@ -1768,19 +1832,19 @@ impl Ledger {
             ..
         } = self;
         let mut burned = 0_u64;
-        let applied = self
-            .state
-            .apply_owing((next, now), command, |change| match change {
-                Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
-                Noted::Published(app, published) => apps.publish(*height, app, published),
-                Noted::Took(..) => grown.note(change),
-                Noted::Key(..)
-                | Noted::Txn(_)
-                | Noted::Moment(_)
-                | Noted::Partition(_)
-                | Noted::Handed(_)
-                | _ => touched.note(change),
-            })?;
+        let applied =
+            self.state
+                .apply_tried((next, now), (command, tried), |change| match change {
+                    Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
+                    Noted::Published(app, published) => apps.publish(*height, app, published),
+                    Noted::Took(..) => grown.note(change),
+                    Noted::Key(..)
+                    | Noted::Txn(_)
+                    | Noted::Moment(_)
+                    | Noted::Partition(_)
+                    | Noted::Handed(_)
+                    | _ => touched.note(change),
+                })?;
         self.apps.burn(burned);
         if let Applied::Data(Outcome::Called { reply, .. }) = &applied {
             self.apps.reply(reply.bytes().len());
@@ -1858,69 +1922,6 @@ enum Received {
     Ran(Applied),
     /// It reaches other shards too: members are to run it across them.
     Apart,
-}
-
-impl Runs for Ledger {
-    fn carry_out(&mut self, command: Command) -> Result<Applied, Undone<Spent>> {
-        if self.apps.rests() {
-            return Err(Spent.into());
-        }
-        let applied = self.write(command).map_err(Undone::Fault)?;
-        applied.ok_or_else(|| Spent.into())
-    }
-
-    fn hand(&mut self, outcalled: Outcalled) -> Result<(), Undone<Spent>> {
-        if self.apps.rests() {
-            return Err(Spent.into());
-        }
-        let told = self.tell(outcalled).map_err(Undone::Fault)?;
-        told.ok_or_else(|| Spent.into())
-    }
-
-    fn deliver(&mut self, id: OutcallId, call: Box<Call>) -> Result<(), Undone<Spent>> {
-        if self.apps.rests() {
-            return Err(Spent.into());
-        }
-        let received = self.receive(&call).map_err(Undone::Fault)?;
-        match received.ok_or(Spent)? {
-            Received::Apart => {
-                self.apps.owe_message(id, call);
-                Ok(())
-            }
-            Received::Ran(applied) => {
-                let reply = apps::replied(applied);
-                reply.map_or(Ok(()), |reply| self.hand(Outcalled::replied(id, reply)))
-            }
-        }
-    }
-}
-
-/// Splits `state` as `split` says, if its span is in the split's epoch,
-/// with the leaves it changes in `touched`, and returns the keys it hands
-/// on; a split made already, or not of this shard, changes nothing.
-fn part(
-    state: &mut FieldedShard,
-    touched: &mut Touched,
-    split: &Split,
-) -> Result<Option<FieldedShard>, Undone<Unlisted>> {
-    match state.split(split, Fielded::default()).faulty()? {
-        Ok((_halves, right)) => {
-            if state.kv().fields().is_some() {
-                touched.refiled();
-            }
-            for record in right.kv().all_versions() {
-                let (key, _) = record.faulty()?;
-                touched.key(&key, None);
-            }
-            // The partitions the right half took are gone from this one.
-            for vgp in right.graph().held() {
-                touched.partition(vgp);
-            }
-            Ok(Some(right))
-        }
-        Err(Unsplit::Locked) => Err(Unlisted::Locked.into()),
-        Err(Unsplit::Misfit(_) | _) => Ok(None),
-    }
 }
 
 #[cfg(test)]
