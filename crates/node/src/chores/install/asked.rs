@@ -8,8 +8,8 @@ use oleaph_net::{Quic, Replica};
 use oleaph_storage::{AppName, Curb, Digest, Edition, Editions, Grants, Limits, Spent};
 
 use super::{enlisted, told};
+use crate::args::installation::publishing::Publishing;
 use crate::args::installation::{Installation, naming};
-use crate::args::publishing::Publishing;
 
 /// Has the shards of the space `name` install `installation`.
 pub(crate) async fn install(

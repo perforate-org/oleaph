@@ -115,37 +115,40 @@ fn source(word: &str) -> Option<Source> {
     name(word.strip_prefix(ENVIRONMENT)?).map(Source::Environment)
 }
 
-fn publisher(text: &str) -> Option<Publisher> {
-    let words: Vec<&str> = text.split(' ').collect();
-    let [service, issuer, repository, owner, workflow, ref grant @ ..] = *words else {
-        return None;
-    };
+fn grant(words: &[&str]) -> Option<Grant> {
+    match *words {
+        [PULL_REQUESTS] => Some(Grant::PullRequests),
+        [CANDIDATE, code] => source(code).map(Grant::Candidates),
+        [LIVE, code] => source(code).map(Grant::Live),
+        _ => None,
+    }
+}
+
+fn issuer(service: &str, url: &str) -> Option<Issuer> {
     let service = match service {
         GITHUB => Service::GitHub,
         GITLAB => Service::GitLab,
         _ => return None,
     };
-    let grant = match *grant {
-        [PULL_REQUESTS] => Grant::PullRequests,
-        [CANDIDATE, code] => Grant::Candidates(source(code)?),
-        [LIVE, code] => Grant::Live(source(code)?),
-        _ => return None,
-    };
-    Publisher::new(
-        Issuer::new(issuer, service).ok()?,
-        crate::job::number(repository)?,
-        crate::job::number(owner)?,
-        name(workflow)?,
-        grant,
-    )
-    .ok()
+    Issuer::new(url, service).ok()
 }
 
 impl FromStr for Publisher {
     type Err = BadPublisher;
 
     fn from_str(text: &str) -> Result<Self, BadPublisher> {
-        publisher(text).ok_or(BadPublisher)
+        let words: Vec<&str> = text.split(' ').collect();
+        let [service, url, repository, owner, workflow, ref rights @ ..] = *words else {
+            return Err(BadPublisher);
+        };
+        Self::new(
+            issuer(service, url).ok_or(BadPublisher)?,
+            crate::job::number(repository).ok_or(BadPublisher)?,
+            crate::job::number(owner).ok_or(BadPublisher)?,
+            name(workflow).ok_or(BadPublisher)?,
+            grant(rights).ok_or(BadPublisher)?,
+        )
+        .map_err(|_incomplete| BadPublisher)
     }
 }
 

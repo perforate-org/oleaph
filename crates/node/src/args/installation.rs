@@ -9,7 +9,9 @@ use oleaph_storage::{
     ReadFuel, Searchable, Sizes, Writers,
 };
 
-use super::publishing::Publishing;
+use self::publishing::Publishing;
+
+pub mod publishing;
 
 /// What to install could not be told from what an installation says.
 #[derive(Debug, thiserror::Error)]

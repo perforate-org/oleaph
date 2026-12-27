@@ -191,7 +191,7 @@ use oleaph_storage::{FieldedState, Outcome, WriteBatch};
 
 use crate::Net;
 use crate::args::installation::Installation;
-use crate::args::publishing::Publishing;
+use crate::args::installation::publishing::Publishing;
 use crate::args::{addr, key};
 use crate::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::amendment::{AmendmentFile, peer_lines};

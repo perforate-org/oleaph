@@ -13,8 +13,8 @@ use oleaph_raft::Deadline;
 use tokio::time::MissedTickBehavior;
 
 use crate::NodeError;
+use crate::args::archival::moment::Moment;
 use crate::args::keeping::{Assigning, Bringing, Copied, Pace, Rounds, Showing, Target};
-use crate::args::moment::Moment;
 use crate::charter::restore;
 use crate::client::keeping::archivist::{Archivist, off};
 
@@ -345,8 +345,8 @@ mod tests {
     use super::archivist::Archivist;
     use super::{SOON, Told, objects_moment, told, turn, unpaid};
     use crate::NodeError;
+    use crate::args::archival::moment::Moment;
     use crate::args::keeping::Pace;
-    use crate::args::moment::Moment;
 
     /// A minute into 2027, and how it reads.
     const NOW: Duration = Duration::from_secs(1_798_761_660);

@@ -336,11 +336,11 @@ use oleaph_raft::{NodeId, Peer, Waiting};
 use oleaph_shard::{Ceiling, Reading, ShardId};
 use oleaph_storage::{End, Keeping, Medium, Span};
 
+use crate::args::archival::moment::Moment;
 use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Inquiry;
 use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
-use crate::args::moment::Moment;
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
 use crate::args::tending::{Carrying, Checking, Pruning};
@@ -351,12 +351,10 @@ mod http;
 pub mod installation;
 mod inviting;
 pub mod keeping;
-pub mod moment;
 mod offer;
 mod passing;
 pub mod platform;
 mod postgres;
-pub mod publishing;
 pub mod seating;
 pub mod tending;
 
