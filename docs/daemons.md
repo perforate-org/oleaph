@@ -3,7 +3,7 @@
 `oleaph daemon` runs a program that stays up, such as a Discord bot, and keeps its state in a `cft`
 namespace. The program needs no changes. Start the same daemon, by the same name, on every machine
 that may run it: one of them runs the program and the others wait. When that machine dies, another
-goes on from where it was within seconds.
+continues from the same point within seconds.
 
 ```sh
 $K daemon support-bot --dir client --peer $P1 --discord-token token.txt -- node bot.js

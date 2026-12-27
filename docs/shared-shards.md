@@ -39,8 +39,8 @@ oleaph namespace --dir me --charter directory --charter shared erase shop
   deletes everything in it for good.
 - It holds keys and values, and transactions within the namespace. Graphs, apps and transactions
   with other namespaces do not work in one yet.
-- A value with an expiry can no longer be read once it is over. It counts as stored until the
-  members delete it, and the deletion is free.
+- A value with an expiry cannot be read after it expires. It counts as stored until the members
+  delete it, and that deletion is free.
 
 ## Limits
 
@@ -98,8 +98,8 @@ oleaph namespace --dir me --charter directory --charter shared balance shop
 
 - `pay` names the total that was ever paid, so telling it twice does not count twice.
 - When what is left covers only `<days>` more of storing what is there, writes are refused. Reading
-  and deleting go on, so the owner can take the data out or pay. A namespace that never paid cannot
-  be written.
+  and deleting still work, so the owner can take the data out or pay. A namespace that never paid
+  cannot be written.
 - Each namespace counts as 2 KiB even when empty. Use the same prices on all shards of a directory.
 - A namespace that stopped paying stays, unless the line ends with one more number: that many days
   after the balance reached zero, the nodes delete it (`… 43 90` for 90 days). `balance` shows how

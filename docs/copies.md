@@ -5,7 +5,7 @@ it: S3 buckets (Backblaze B2, Storj, Fil One and others), Filecoin, or a directo
 and a key file are enough to get everything back after the cluster is gone.
 
 The keeper is a program of its own that the owner of the buckets runs. The operators of the nodes
-need neither the contract with the place, nor its access keys, nor the encryption key.
+need no account at the place, no access keys and no encryption key.
 
 ## Copy buckets
 
@@ -30,8 +30,8 @@ oleaph keeper places --seal keep.seal --every 30 --dir client --peer 1=127.0.0.1
 - With every round the keeper reads some of each copy back and repairs what is missing or damaged.
   It reads a copy of up to 480 MiB in full every 30 days. Of a larger one it samples 480 places in
   30 days, which finds a loss of 1% with a probability of 99%.
-- A copy is not a snapshot of one moment. What changes while it is made is in it as it was before
-  or after.
+- A copy is not a snapshot of one moment. If an object changes while the copy is made, the copy has
+  either the old or the new version of it.
 - Old copies stay, and take space, until you [remove them](#remove-old-copies).
 - Files that are mostly outdated, and small ones, are read from the cluster and packed again from
   time to time, at least every 30 days.
@@ -124,8 +124,9 @@ are listed. If it stops half way, run it again.
 
 ## Copy the whole database
 
-An [archive](backup.md) goes back seven days, and is lost with the place it lies in. The keeper can
-copy the archive too: all keys, graphs and buckets of the cluster, for as many years as you like.
+An [archive](backup.md) goes back seven days, and is lost if the place that holds it is lost. The
+keeper can copy the archive too: all keys, graphs and buckets of the cluster, for as many years as
+you like.
 
 ```sh
 # Copy what restoring the archive's last moment takes, once a day unless told. This talks to no cluster.

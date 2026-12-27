@@ -43,7 +43,8 @@ oleaph archive /backup/oleaph --archive-seal archive.seal
 ```
 
 - **Without the key file the archive cannot be restored, ever.** Make a recovery key, below.
-- Start sealing with an empty archive. An archive that began unsealed cannot go on sealed.
+- Start sealing with an empty archive. An archive that was started without a seal cannot be sealed
+  later.
 - The sizes, the number and the times of the files, and the ids of shards, still show. Sealing does
   not stop anyone from deleting files or putting old ones back: have the place forbid both.
 
@@ -72,7 +73,7 @@ line from `archive.seal`, and change the sealing key too.
 
 ### Change the sealing key
 
-The archive goes on through every step.
+The nodes keep archiving during every step.
 
 1. Run `oleaph seal archive.seal` again. It adds a new key at the end.
 2. Copy the file to all nodes, and restart them one by one.
@@ -83,7 +84,7 @@ The archive goes on through every step.
 
 ## Watch the archive
 
-The database goes on when the archive fails. Watch it on the `--metrics` page:
+The database keeps running when the archive fails. Watch it on the `--metrics` page:
 
 | Metric | Meaning |
 | --- | --- |

@@ -12,8 +12,8 @@ search default red apples         # the passages that match best
   node needs `--reranker <sha256>=<path>` for. `judged` does so with a decision model, `--judge`.
 - `--embedder <sha256>=<path>` gives a node the model that finds passages by meaning. Without it,
   search matches words alone.
-- The index lies beside each replica and is built from the data. It is not part of consensus, so a
-  new value is found a moment after it was written.
+- Each replica builds its own index from the data. The index is not part of consensus, so a new
+  value is found a moment after it was written.
 - Properties of the graph's nodes and edges are not searched.
 
 ## Over HTTP

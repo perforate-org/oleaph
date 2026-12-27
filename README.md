@@ -18,9 +18,9 @@ of them cheat. Both kinds live in the same database, side by side.
 ## What it offers
 
 - **Trust chosen per namespace.** Decide for each part of your data whether you trust one operator
-  or need a committee that watches itself.
-- **One graph, two languages.** Write a row in SQL and walk to it in GQL. Both read the same data,
-  and each query answers as of one moment.
+  or need a committee whose members check each other.
+- **One graph, two languages.** Write a row in SQL and follow its edges in GQL. Both read the same
+  data, and each query sees the data as it was at one moment.
 - **Clients you already have.** Redis and PostgreSQL clients connect directly. Buckets speak S3.
 - **Serializable transactions**, across shards too.
 - **Code next to the data.** Apps in JavaScript or Rust run inside the database as Wasm.
@@ -98,7 +98,7 @@ Oleaph DB is the base. The services keep their state in its namespaces.
 | --- | --- | --- |
 | **Oleaph DB** | the database | works |
 | [**Oleaph Apps**](docs/apps.md) | backends in JavaScript or Rust, called over HTTP and WebSocket | works |
-| [**Oleaph Daemons**](docs/daemons.md) | unmodified Discord, Slack, Telegram and Twitch bots that go on when a machine dies | works, on `cft` |
+| [**Oleaph Daemons**](docs/daemons.md) | unmodified Discord, Slack, Telegram and Twitch bots that keep running when a machine dies | works, on `cft` |
 | [**Oleaph Storage**](docs/storage.md) | files over the S3 protocol | works |
 | **Oleaph Search** | text search in Japanese and English | works [inside the database](docs/search.md); running it alone is in progress |
 | **Oleaph Front** | web sites drawn next to their data, with Astro | in progress |
@@ -138,8 +138,8 @@ agents. Run `.github/before-push.sh` before you push.
 
 ## The name
 
-Oleaph is [Gleaph](https://github.com/perforate-org/gleaph) with its G closed into a circle: the
-ring of nodes, and one shape around every kind of data.
+Oleaph is [Gleaph](https://github.com/perforate-org/gleaph) with its G closed into a circle. The
+circle stands for the ring of nodes, and for one database that holds every kind of data.
 
 ## License
 

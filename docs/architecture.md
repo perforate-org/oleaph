@@ -23,9 +23,10 @@ majority of the disks hold it. New nodes catch up as learners before they vote. 
 its answer after one round trip (after CURP).
 
 **`bft`** orders writes on a DAG of blocks. Every member makes a block each round that refers to
-earlier ones, and which blocks commit follows from those references. With `3f + 1` members, `f` may
-do anything. Members sign what their state holds, so a client can check an answer against `f + 1`
-signatures. Vote keys change every epoch and the old ones are deleted.
+earlier ones, and which blocks commit follows from those references. With `3f + 1` members, the
+shard stays correct even if `f` of them fail or lie. Members sign what their state holds, so a
+client can check an answer against `f + 1` signatures. Vote keys change every epoch and the old ones
+are deleted.
 
 Signatures carry the name of their algorithm, and nodes sign with post-quantum ones (ML-DSA-65 with
 Ed25519, unless told otherwise). Nodes talk over QUIC with TLS 1.3, know each other by their public
@@ -52,14 +53,16 @@ Across shards the client coordinates a two-phase commit, after Percolator:
    moment the transaction commits.
 3. The other shards learn the decision.
 
-Locks carry a deadline. Whoever meets one past its deadline asks the primary for the outcome, and
-has it abort the transaction if there is none, so a client that dies blocks nobody for long. Shards
-never read a clock for this. Clocks that differ make it happen sooner or later, and change no
-result.
+Every lock has a deadline. A client that finds a lock past its deadline asks the primary for the
+outcome. If there is no decision yet, the primary aborts the transaction. So a client that dies does
+not block others for long. Clients compare deadlines with their own clocks, and shards never read a
+clock for this. A clock that is wrong only makes a client step in too early or too late. It cannot
+make shards decide differently.
 
-A decision is forgotten in two steps. First all shards raise a fence: from then on they refuse to
-prepare any transaction with a deadline before it. Once every shard has, they delete the decisions
-behind it, and nothing that arrives late can bring a lock back.
+Old decisions are deleted in two steps. First every shard is told a point in time, and from then on
+refuses to prepare any transaction whose deadline is before it. Once all shards refuse, they delete
+the decisions from before that point. A `Prepare` that arrives late is refused, so it cannot bring a
+lock back.
 
 ## Isolation
 
@@ -72,8 +75,8 @@ Not guaranteed:
   from before it (that would be strict serializability).
 - **What an aborted transaction read.** Across shards, reads come from different versions and may
   not fit together. The transaction then aborts when it tries to commit.
-- **The `bft` guarantee across kinds.** A transaction over a `cft` and a `bft` namespace is only as
-  safe as the `cft` operator is honest.
+- **The `bft` guarantee across kinds.** A transaction over a `cft` and a `bft` namespace is only
+  safe if the `cft` operator is honest.
 
 ## How it is checked
 
@@ -86,7 +89,7 @@ Not guaranteed:
 | Proofs in Verus ([`verus`](../verus/README.md)) and Kani | small functions, such as counting quorums, for all inputs or for bounded ones |
 | Property tests and mutation tests | codecs and the database against a model; every pull request is tested with mutated code |
 
-This is evidence, not a proof that the whole is right. The history checks do not cover real-time
+None of this proves that the whole system is correct. The history checks do not cover real-time
 order, anomalies of range reads, or transactions across namespaces. Nobody outside the project has
 audited Oleaph.
 
@@ -132,7 +135,7 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | Crate | What it does |
 | --- | --- |
 | `client`, `join`, `charter` | the Rust client and the coordinator of transactions; how a client joins and whom it believes |
-| `data`, `sdk` | how typed keys and values lie; typed maps and the typed graph |
+| `data`, `sdk` | how typed keys and values are stored; typed maps and the typed graph |
 | `driver`, `napi`, `python` | the clients for TypeScript and Python, and what they share |
 | `gql`, `query`, `system` | GQL and SQL, their execution across shards, and `pg_catalog`; parsing and planning come from [leaph](https://github.com/perforate-org/leaph) |
 | `doors/resp`, `doors/postgres`, `http`, `objects` | the Redis, PostgreSQL, HTTP and S3 servers |

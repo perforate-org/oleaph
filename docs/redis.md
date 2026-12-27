@@ -36,7 +36,7 @@ A write to one shard is one command in its log. Commands that read before they w
 
 - An `MSET` over several shards commits all of its keys or none. A `DEL` over several shards
   removes each key on its own.
-- `EXEC` and `WATCH` answer `CROSSSLOT` when their keys lie on several shards.
+- `EXEC` and `WATCH` answer `CROSSSLOT` when their keys are on several shards.
 - When a command inside `MULTI` fails, such as `INCR` on a value that is no number, `EXEC` fails
   and writes nothing. In Redis the other commands still take effect.
 - `MULTI` takes only commands on keys. `HGETALL`, `ZRANGE` and others that read a range cannot be
@@ -55,11 +55,11 @@ Lua. Inside `MULTI`, a sum out of bounds fails the whole `EXEC`.
 
 ## Byzantine fault tolerant namespaces
 
-The gateway signs its writes with its caller key. A `GET` is answered by one member of the
-committee with a proof that the gateway checks. The state it proves is at most 20 seconds old. It
-always includes what went through the same gateway, and never goes back behind what the gateway
-showed before, but a write that someone else just made may be missing. To read the newest value,
-use `SET … GET`, or a `MULTI` that also writes.
+The gateway signs its writes with its caller key. A `GET` is answered by one member of the committee
+with a proof that the gateway checks. The state it proves is at most 20 seconds old. It always
+includes writes that went through the same gateway, and is never older than what the gateway
+returned before. A write that someone else just made may be missing. To read the newest value, use
+`SET … GET`, or a `MULTI` that also writes.
 
 ## Redis Cluster
 
@@ -69,8 +69,9 @@ slots. For a key that another node leads it answers `MOVED <slot> <addr>`, so cl
 Redis Cluster go straight to the leader. If the leader serves no Redis, the node that was asked
 passes the command on. The console's `split slot <n>` cuts `default` where slot `<n>` begins.
 
-## Where the keys lie
+## How keys are stored
 
-A Redis key is not a key of the namespace as it stands. It lies under the mark `0xFF`, its slot
-(two bytes, computed as in Redis Cluster, `{tag}` included), its name, and the part of the value.
-Shards of such keys split only between slots, so keys of one slot always share a shard.
+A Redis key is stored under a longer key in the namespace. That key is made of the byte `0xFF`, the
+slot (two bytes, computed as in Redis Cluster, `{tag}` included), the name, and which part of the
+value it holds. Shards of such keys split only between slots, so keys of one slot always share a
+shard.

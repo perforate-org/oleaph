@@ -55,8 +55,8 @@ DROP INDEX ages
 DROP CONSTRAINT names
 ```
 
-- The statement returns once the index is complete. Others read and write the graph meanwhile. If
-  it is cut short, run it again and it goes on from there.
+- The statement returns once the index is complete. Others read and write the graph meanwhile. If it
+  is cut short, run it again and it continues from there.
 - Queries use an index for conditions such as `n.age = 30` or `n.age >= $low AND n.age < $high`.
 - An index on edges finds the edges and both of their ends, whichever way the arrow points.
 - An index `ON (n, e.at)` keeps the edges of each node in order, on the node's shard. It serves

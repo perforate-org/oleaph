@@ -57,18 +57,19 @@ promote 4
 
 ## Namespaces
 
-A namespace is a separate space of keys, and the unit at which you choose whom to trust. The choice
-is made when the namespace is created. A shard belongs to one namespace, and splits stay inside it.
-The same key, such as `user/1`, is different data in another namespace. A key without a namespace
-is one of `default`, which every cluster starts with.
+A namespace is a separate set of keys. When you create one, you choose whom to trust with it. A
+shard belongs to one namespace, and splits stay inside it. The same key, such as `user/1`, is
+different data in another namespace. A key without a namespace is one of `default`, which every
+cluster starts with.
 
-The two choices are named after the faults they survive:
+There are two choices, named after the faults they survive:
 
-- `cft` (crash fault tolerant) is for speed. One operator runs all replicas. A shard goes on while
-  a majority of them run, but a replica that lies is not caught.
-- `bft` (Byzantine fault tolerant) is for operators that do not trust each other. Each operator
-  runs one replica, and fewer than a third of them may do anything at all. It is made from a file
-  its members agree on, not from the console: see [Byzantine fault tolerant namespaces](bft.md).
+- `cft` (crash fault tolerant) is for speed. One operator runs all replicas. A shard keeps working
+  while a majority of them run, but nothing detects a replica that lies.
+- `bft` (Byzantine fault tolerant) is for operators that do not trust each other. Each operator runs
+  one replica, and the data stays correct even if fewer than a third of them fail or lie. It is made
+  from a file its members agree on, not from the console: see [Byzantine fault tolerant
+  namespaces](bft.md).
 
 ```text
 namespace payments cft       # make the namespace payments, on the voters of the meta shard

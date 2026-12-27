@@ -1,8 +1,8 @@
 # Byzantine fault tolerant namespaces
 
 A `bft` namespace is kept by a committee of operators who need not trust each other. With `3f + 1`
-members, up to `f` of them may stop, lie or sign two things at once, and the others still agree and
-keep the data right. This part of Oleaph DB is a prototype: no independent operators run it yet.
+members, the data stays correct and available even if up to `f` of them stop, lie or sign two
+different things. This part of Oleaph DB is a prototype: no independent operators run it yet.
 
 | Page | About |
 | --- | --- |
