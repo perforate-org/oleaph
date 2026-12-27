@@ -9,8 +9,8 @@ use proptest::prelude::*;
 use super::{AUTHORS, BURST, Held, Message, Reach, Reply, Waits, asks};
 use crate::checkpoint::{Height, Manifest, Part};
 use crate::dag::{
-    Applied, Batch, Block, BlockId, Carried, Certificate, Command, Config, Core, Event, Parcel,
-    Payload, Round, Stated,
+    Applied, Batch, Block, BlockId, Carried, Certificate, Command, Config, Core, Event, Lean,
+    Parcel, Payload, Round, Stated,
 };
 use crate::fixture::{closed_to, key, vouchers};
 use crate::replica::Ledger;
@@ -145,7 +145,9 @@ impl Table {
             Message::Parcel(parcel) => {
                 self.tell(to, from, Event::Delivered(node(from), parcel), among);
             }
-            Message::Want(_)
+            Message::Section(_)
+            | Message::Lean(_)
+            | Message::Want(_)
             | Message::Round(..)
             | Message::All(_)
             | Message::Holds(..)
@@ -467,6 +469,11 @@ fn a_message_reads_as_it_was_written() {
     let (_, ways) = Twig::unfold(&twigs).unwrap();
     let way = ways[8].clone();
     let height = Height::new(u64::MAX);
+    let commands = [vec![1; 9], Vec::new()].map(|bytes| Command::new(bytes).unwrap());
+    let batch = Batch::fill(&mut commands.into());
+    let laden = block_of(&table.cores[0], 0, Round::new(1)).cloned();
+    let laden = laden.unwrap().carrying(batch.clone());
+    let section = batch.sections()[0].clone();
     for message in [
         Message::State(Box::new(Stated::new(certificate, outline))),
         Message::Part(height, Part::Manifest),
@@ -488,6 +495,8 @@ fn a_message_reads_as_it_was_written() {
         Message::holds(&table.cores[0]),
         Message::All(Round::new(7)),
         Message::Holds(Round::new(u64::MAX), BTreeMap::new()),
+        Message::Section(section),
+        Message::Lean(Box::new(Lean::of(&laden))),
         Message::Parcel(load(1)),
         Message::Parcel(Parcel::new(&vec![9; Parcel::LIMIT]).unwrap()),
         Message::Need(load(1).named()),
@@ -502,7 +511,7 @@ fn a_message_reads_as_it_was_written() {
         bytes.truncate(bytes.len() - 2);
         assert!(Message::decode(&bytes).is_err());
     }
-    assert!(Message::decode(&[16]).is_err(), "no such message");
+    assert!(Message::decode(&[19]).is_err(), "no such message");
     // A part is the manifest, a chunk or some of the keys.
     let mut part = Vec::new();
     let asked = Message::Part(Height::new(1), Part::Manifest);

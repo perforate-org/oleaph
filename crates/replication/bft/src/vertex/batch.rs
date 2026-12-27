@@ -1,24 +1,37 @@
 //! The commands a block carries with it.
 //!
-//! A batch travels with its block when it is short, [`Batch::LIMIT`] bytes
-//! at most: the block is then whole as soon as it comes, and its commands
-//! are committed with it. Longer loads travel apart, named by their hash
-//! ([`Payload::External`](super::Payload::External)).
+//! A batch is made of sections, [`Batch::LIMIT`] bytes at most in all, and
+//! its block is whole only with every one of them: its commands are
+//! committed with it. Their author sends each [`Section`] as soon as the
+//! commands that wait fill one, before the block that is to carry it, so
+//! that the others have read and checked most of a batch by the time its
+//! block comes. A single command longer than a section travels apart, named
+//! by its hash ([`Payload::External`](super::Payload::External)).
+//!
+//! That the commands go ahead of the block is the way of Narwhal (Danezis
+//! et al., 2022) and of Raptr (2025), but a block here promises no more than
+//! before: no member takes it in until it holds all of it.
 //!
 //! To the consensus a command is bytes: what they mean is the ledger's.
 
 use std::collections::VecDeque;
+use std::io::{self, Write};
+use std::sync::Arc;
 
-use oleaph_codec::DecodeError;
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::Digest;
 
 use crate::order::Docket;
+use crate::wire::{put_count, read_count};
 
 use super::packed::{pack, unpack};
 use super::payload::{Carried, Payload};
 
-/// Derives the hash of a batch from its bytes.
+/// Derives the hash of a batch from those of its sections.
 const BATCH_CONTEXT: &str = "oleaph 2026-12 bft dag batch";
+
+/// Derives the hash of a section from its bytes.
+const SECTION_CONTEXT: &str = "oleaph 2026-12 bft dag section";
 
 /// How many bytes the length before each command is.
 const PREFIX: usize = 4;
@@ -34,16 +47,16 @@ pub struct TooLong(usize);
 pub struct Command(Docket);
 
 impl Command {
-    /// How many bytes a command is at most: what a batch holds of one
+    /// How many bytes a command is at most: what a section holds of one
     /// command alone.
-    pub const LIMIT: usize = Batch::LIMIT.saturating_sub(PREFIX);
+    pub const LIMIT: usize = Section::LIMIT.saturating_sub(PREFIX);
 
     /// The command of `bytes`.
     ///
     /// # Errors
     ///
-    /// When a batch of this command alone were longer than
-    /// [`Batch::LIMIT`].
+    /// When a section of this command alone were longer than
+    /// [`Section::LIMIT`].
     pub fn new(bytes: Vec<u8>) -> Result<Self, TooLong> {
         Self::of(Docket::new(bytes))
     }
@@ -55,7 +68,7 @@ impl Command {
     /// As for [`Command::new`].
     pub(crate) fn of(docket: Docket) -> Result<Self, TooLong> {
         let command = Self(docket);
-        if command.framed() > Batch::LIMIT {
+        if command.framed() > Section::LIMIT {
             return Err(TooLong(command.as_bytes().len()));
         }
         Ok(command)
@@ -78,89 +91,92 @@ impl Command {
     }
 }
 
-/// The commands of one block, in the order to apply them, with the bytes
-/// its author packed them in: none for no commands.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Batch {
+/// Some of the commands of a block, in the order to apply them, with the
+/// bytes its author packed them in: one at least.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section(Arc<Packed>);
+
+/// What a [`Section`] holds.
+#[derive(Debug, PartialEq, Eq)]
+struct Packed {
     commands: Vec<Command>,
-    packed: Vec<u8>,
+    /// How many bytes they are before they are packed.
+    len: usize,
+    bytes: Vec<u8>,
+    name: Digest,
 }
 
-impl Batch {
-    /// How many bytes a batch is at most before it is packed: 256 KiB. A batch of 64 KiB
-    /// held a member's share of a round's writes only while its peers
-    /// were near: with 25 ms between them, 3,200 clients filled blocks
-    /// of 64 KiB and waited rounds for room (4,700 writes a second), while
-    /// blocks of 256 KiB carried 7,200 a second, and of 1 MiB no more.
+impl Section {
+    /// How many bytes a section is at most before it is packed: 256 KiB.
     pub const LIMIT: usize = 256 * 1024;
 
-    /// No commands.
-    pub const EMPTY: Self = Self {
-        commands: Vec::new(),
-        packed: Vec::new(),
-    };
+    /// How many bytes its author fills a section to, if there are as many:
+    /// 64 KiB, as far back as LZ4 looks. Shorter ones would go sooner, and
+    /// cost more messages.
+    pub(super) const FULL: usize = 64 * 1024;
 
-    /// The batch of the first commands of `waiting` that fit, which it
-    /// takes from there.
-    #[must_use]
-    pub fn fill(waiting: &mut VecDeque<Command>) -> Self {
-        Self::gather(|room| fitting(waiting, room))
-    }
-
-    /// The batch of the commands `next` gives, one after another until it
-    /// gives none: each time one that takes no more than the bytes left,
-    /// which it is told.
-    pub(super) fn gather(mut next: impl FnMut(usize) -> Option<Command>) -> Self {
-        let mut room = Self::LIMIT;
+    /// The section of the commands `next` gives, one after another until it
+    /// is full or `next` gives none: each time one that takes no more than
+    /// the bytes left of `most`, or of [`Section::LIMIT`], which it is told.
+    pub(super) fn gather(
+        most: usize,
+        mut next: impl FnMut(usize) -> Option<Command>,
+    ) -> Option<Self> {
+        let most = most.min(Self::LIMIT);
+        let mut len = 0_usize;
         let mut commands = Vec::new();
-        while let Some(command) = next(room) {
-            room = room.saturating_sub(command.framed());
+        while len < Self::FULL
+            && let Some(command) = next(most.saturating_sub(len))
+        {
+            len = len.saturating_add(command.framed());
             commands.push(command);
         }
-        if commands.is_empty() {
-            return Self::EMPTY;
-        }
-        let packed = pack(&plain(&commands));
-        Self { commands, packed }
+        let bytes = pack(&plain(&commands));
+        (!commands.is_empty()).then(|| Self::of(commands, len, bytes))
+    }
+
+    /// The section of `commands`, `len` bytes packed in `bytes`.
+    fn of(commands: Vec<Command>, len: usize, bytes: Vec<u8>) -> Self {
+        let name = Digest::new(blake3::derive_key(SECTION_CONTEXT, &bytes));
+        Self(Arc::new(Packed {
+            commands,
+            len,
+            bytes,
+            name,
+        }))
     }
 
     /// The commands.
     #[must_use]
     pub fn commands(&self) -> &[Command] {
-        &self.commands
+        &self.0.commands
     }
 
-    /// What a header says of this batch: its length before it is packed and
-    /// the hash of its packed bytes, or that there is none.
+    /// The hash of its packed bytes.
     #[must_use]
-    pub fn payload(&self) -> Payload {
-        if self.commands.is_empty() {
-            return Payload::Empty;
-        }
-        let digest = Digest::new(blake3::derive_key(BATCH_CONTEXT, &self.packed));
-        let len = self.commands.iter().map(Command::framed);
-        // A batch is no longer than `LIMIT`, which a `u32` holds.
-        let len = u32::try_from(len.sum::<usize>()).unwrap_or(u32::MAX);
-        Payload::Inline(Carried::new(len, digest))
+    pub fn name(&self) -> Digest {
+        self.0.name
+    }
+
+    /// How many bytes its commands are before they are packed.
+    pub(crate) fn size(&self) -> usize {
+        self.0.len
     }
 
     /// Its bytes as its author packed them: the commands one after
     /// another, the length of each, `u32`, before it.
     #[must_use]
     pub fn packed(&self) -> &[u8] {
-        &self.packed
+        &self.0.bytes
     }
 
-    /// The batch of the bytes `packed`, all of them.
+    /// The section of the bytes `packed`, all of them.
     ///
     /// # Errors
     ///
-    /// When they hold more than [`Batch::LIMIT`], or no command, or end
+    /// When they hold more than [`Section::LIMIT`], or no command, or end
     /// within one.
     pub fn unpack(packed: &[u8]) -> Result<Self, DecodeError> {
-        if packed.is_empty() {
-            return Ok(Self::EMPTY);
-        }
         let bytes = unpack(packed, Self::LIMIT)?;
         if bytes.is_empty() {
             return Err(DecodeError::Truncated);
@@ -176,10 +192,121 @@ impl Batch {
             commands.push(Command(command.into()));
             rest = after;
         }
-        Ok(Self {
-            commands,
-            packed: packed.to_vec(),
-        })
+        Ok(Self::of(commands, bytes.len(), packed.to_vec()))
+    }
+}
+
+/// The commands of one block, in the order to apply them, as the sections
+/// its author packed them in: none for no commands.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Batch {
+    sections: Vec<Section>,
+}
+
+impl Batch {
+    /// How many bytes a batch is at most before it is packed: 1 MiB. With 40
+    /// ms between the members, 4,096 clients filled blocks of 256 KiB (3,500
+    /// writes a second), and waited rounds for room. Blocks of 1 MiB took
+    /// three times as long to come and be checked, until their sections went
+    /// ahead of them: they carry 4,700 a second then, as many as the
+    /// machine had cores for.
+    pub const LIMIT: usize = 1024 * 1024;
+
+    /// No commands.
+    pub const EMPTY: Self = Self {
+        sections: Vec::new(),
+    };
+
+    /// The batch of the first commands of `waiting` that fit, which it
+    /// takes from there.
+    #[must_use]
+    pub fn fill(waiting: &mut VecDeque<Command>) -> Self {
+        let mut batch = Self::EMPTY;
+        while let Some(section) = Section::gather(batch.room(), |room| fitting(waiting, room)) {
+            batch.sections.push(section);
+        }
+        batch
+    }
+
+    /// The batch of `sections`: none, if they come to more than
+    /// [`Batch::LIMIT`].
+    pub(super) fn of(sections: Vec<Section>) -> Option<Self> {
+        let batch = Self { sections };
+        (batch.size() <= Self::LIMIT).then_some(batch)
+    }
+
+    /// Adds `section`, which has room, after the others.
+    pub(super) fn push(&mut self, section: Section) {
+        self.sections.push(section);
+    }
+
+    /// Its sections.
+    #[must_use]
+    pub fn sections(&self) -> &[Section] {
+        &self.sections
+    }
+
+    /// The commands.
+    pub fn commands(&self) -> impl DoubleEndedIterator<Item = &Command> {
+        self.sections.iter().flat_map(Section::commands)
+    }
+
+    /// How many bytes its commands are before they are packed.
+    fn size(&self) -> usize {
+        self.sections.iter().map(Section::size).sum()
+    }
+
+    /// How many bytes of commands it has room for.
+    pub(super) fn room(&self) -> usize {
+        Self::LIMIT.saturating_sub(self.size())
+    }
+
+    /// What a header says of this batch: its length before it is packed and
+    /// the hash of its sections' names, or that there is none.
+    #[must_use]
+    pub fn payload(&self) -> Payload {
+        if self.sections.is_empty() {
+            return Payload::Empty;
+        }
+        let mut hasher = blake3::Hasher::new_derive_key(BATCH_CONTEXT);
+        for section in &self.sections {
+            let _named = hasher.update(section.name().as_bytes());
+        }
+        let digest = Digest::new(*hasher.finalize().as_bytes());
+        // A batch is no longer than `LIMIT`, which a `u32` holds.
+        let len = u32::try_from(self.size()).unwrap_or(u32::MAX);
+        Payload::Inline(Carried::new(len, digest))
+    }
+
+    /// Writes the count of its sections, `u32`, then each as its author
+    /// packed it ([`Section::packed`]), its length, `u32`, before it.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_count(out, self.sections.len())?;
+        self.sections
+            .iter()
+            .try_for_each(|section| put_bytes(out, section.packed()))
+    }
+
+    /// Reads a batch written by [`Batch::encode`].
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, a section is none, or they come to more
+    /// than [`Batch::LIMIT`].
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut batch = Self::EMPTY;
+        for _ in 0..read_count(reader)? {
+            let section = Section::unpack(reader.bytes()?)?;
+            if section.size() > batch.room() {
+                return Err(DecodeError::Invalid);
+            }
+            batch.push(section);
+        }
+        Ok(batch)
     }
 }
 
@@ -195,7 +322,7 @@ fn plain(commands: &[Command]) -> Vec<u8> {
     out
 }
 
-/// The first command of `waiting`, which it takes from there, if a batch
+/// The first command of `waiting`, which it takes from there, if a section
 /// with `room` bytes left has room for it.
 pub(super) fn fitting(waiting: &mut VecDeque<Command>, room: usize) -> Option<Command> {
     let _fits = waiting.front().filter(|command| command.framed() <= room)?;
@@ -214,41 +341,88 @@ fn framed(bytes: &[u8]) -> Option<usize> {
 mod tests {
     use std::collections::VecDeque;
 
+    use oleaph_codec::{DecodeError, Reader};
     use proptest::prelude::*;
 
-    use super::{Batch, Command, PREFIX, TooLong, pack, plain};
+    use super::{Batch, Command, PREFIX, Section, TooLong, fitting, pack, plain};
     use crate::vertex::Payload;
+
+    impl Batch {
+        /// The batch of `sections`, however long.
+        pub(crate) const fn over(sections: Vec<Section>) -> Self {
+            Self { sections }
+        }
+    }
 
     fn command(len: usize, fill: u8) -> Command {
         Command::new(vec![fill; len]).unwrap()
     }
 
+    fn written(batch: &Batch) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        batch.encode(&mut bytes).unwrap();
+        bytes
+    }
+
+    fn read(bytes: &[u8]) -> Result<Batch, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let batch = Batch::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(batch)
+    }
+
     #[test]
-    fn a_command_is_as_long_as_a_batch_holds_at_most() {
-        assert_eq!(Batch::LIMIT, 262_144, "256 KiB");
-        let most = Batch::LIMIT - PREFIX;
+    fn a_command_is_as_long_as_a_section_holds_at_most() {
+        assert_eq!(Section::LIMIT, 262_144, "256 KiB");
+        let most = Section::LIMIT - PREFIX;
         assert_eq!(command(most, 1).as_bytes().len(), most);
         assert_eq!(Command::new(vec![1; most + 1]), Err(TooLong(most + 1)));
     }
 
     #[test]
     fn a_batch_takes_the_first_commands_that_fit_and_leaves_the_rest() {
-        let half = (Batch::LIMIT >> 1) - PREFIX;
-        let mut waiting: VecDeque<Command> = [
-            command(half, 1),
-            command(half, 2),
-            command(1, 3),
-            command(0, 4),
-        ]
-        .into();
+        assert_eq!(Batch::LIMIT, 1_048_576, "1 MiB");
+        let half = (Batch::LIMIT >> 3) - PREFIX;
+        let given: Vec<Command> = (0..8).map(|tag| command(half, tag)).collect();
+        let mut waiting: VecDeque<Command> = given.clone().into();
+        waiting.extend([command(1, 8), command(0, 9)]);
         let first = Batch::fill(&mut waiting);
-        assert_eq!(first.commands(), [command(half, 1), command(half, 2)]);
-        let bytes = plain(first.commands()).len();
-        assert_eq!(bytes, Batch::LIMIT, "full to the last byte");
+        assert!(first.commands().eq(&given));
+        assert_eq!(first.room(), 0, "full to the last byte");
+        let Payload::Inline(carried) = first.payload() else {
+            panic!("a full batch is carried");
+        };
+        assert_eq!(usize::try_from(carried.size()), Ok(Batch::LIMIT));
         let second = Batch::fill(&mut waiting);
-        assert_eq!(second.commands(), [command(1, 3), command(0, 4)]);
+        assert!(second.commands().eq(&[command(1, 8), command(0, 9)]));
+        assert_eq!(second.room(), Batch::LIMIT - 9);
         assert!(waiting.is_empty());
         assert_eq!(Batch::fill(&mut waiting), Batch::EMPTY);
+    }
+
+    #[test]
+    fn a_section_ends_once_it_is_full_and_not_before() {
+        let sizes = |lens: &[usize]| {
+            let commands = lens.iter().map(|len| command(len - PREFIX, 1));
+            let batch = Batch::fill(&mut commands.collect());
+            batch
+                .sections()
+                .iter()
+                .map(Section::size)
+                .collect::<Vec<_>>()
+        };
+        let full = Section::FULL;
+        assert_eq!(sizes(&[full, 9]), [full, 9]);
+        assert_eq!(sizes(&[full - 1, 9, 9]), [full + 8, 9]);
+        // One that a section has no room left for starts the next.
+        let most = Section::LIMIT;
+        assert_eq!(sizes(&[9, most - 9, 9]), [most, 9]);
+        assert_eq!(sizes(&[9, most - 8, 9]), [9, most - 8, 9]);
+        // A section takes no more than there is room for in the batch.
+        let mut waiting: VecDeque<Command> = [command(5, 1), command(5, 2)].into();
+        let section = Section::gather(17, |room| fitting(&mut waiting, room)).unwrap();
+        assert_eq!(section.commands(), [command(5, 1)]);
+        assert_eq!(waiting.len(), 1);
     }
 
     #[test]
@@ -261,20 +435,24 @@ mod tests {
         };
         assert_eq!(carried.size(), 7);
         assert_ne!(one.payload(), other.payload());
-        assert_eq!(
-            one.payload(),
-            Batch::unpack(one.packed()).unwrap().payload()
-        );
+        assert_eq!(one.payload(), read(&written(&one)).unwrap().payload());
         assert_eq!(Batch::EMPTY.payload(), Payload::Empty);
         // An empty command is a command.
         let mut empty: VecDeque<Command> = [command(0, 0)].into();
         assert_ne!(Batch::fill(&mut empty).payload(), Payload::Empty);
+        // And so are the order of the sections, and how many there are.
+        let both = |sections: [&Batch; 2]| {
+            let sections = sections.iter().flat_map(|batch| batch.sections().to_vec());
+            Batch::of(sections.collect()).unwrap().payload()
+        };
+        assert_ne!(both([&one, &other]), both([&other, &one]));
+        assert_ne!(both([&one, &Batch::EMPTY]), both([&one, &one]));
     }
 
     #[test]
-    fn bytes_that_are_no_batch_are_refused() {
-        let read = |bytes: &[u8]| Batch::unpack(&pack(bytes));
-        assert_eq!(Batch::unpack(&[]).unwrap(), Batch::EMPTY);
+    fn bytes_that_are_no_section_are_refused() {
+        let read = |bytes: &[u8]| Section::unpack(&pack(bytes));
+        assert!(Section::unpack(&[]).is_err());
         assert!(read(&[]).is_err(), "no commands take no bytes");
         assert!(read(&[1, 0, 0]).is_err(), "half a length");
         assert!(read(&[2, 0, 0, 0, 9]).is_err(), "half a command");
@@ -283,8 +461,22 @@ mod tests {
             two.commands(),
             [command(1, 7), Command::new(vec![8, 9]).unwrap()]
         );
-        assert!(read(&vec![0; Batch::LIMIT]).is_ok());
-        assert!(read(&vec![0; Batch::LIMIT + PREFIX]).is_err());
+        assert!(read(&vec![0; Section::LIMIT]).is_ok());
+        assert!(read(&vec![0; Section::LIMIT + PREFIX]).is_err());
+    }
+
+    #[test]
+    fn a_batch_of_more_than_it_holds_is_none() {
+        let long = |len: usize| Section::unpack(&pack(&plain(&[command(len, 1)]))).unwrap();
+        let mut sections = vec![long(Command::LIMIT); 4];
+        let full = Batch::of(sections.clone()).unwrap();
+        assert_eq!(read(&written(&full)), Ok(full));
+        sections.push(long(0));
+        assert_eq!(Batch::of(sections.clone()), None);
+        assert_eq!(
+            read(&written(&Batch::over(sections))),
+            Err(DecodeError::Invalid)
+        );
     }
 
     proptest! {
@@ -292,23 +484,26 @@ mod tests {
         fn a_batch_reads_as_written(
             commands in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..40), 0..8),
         ) {
-            let mut waiting: VecDeque<Command> = commands
+            let given: Vec<Command> = commands
                 .into_iter()
                 .map(|bytes| Command::new(bytes).unwrap())
                 .collect();
-            let batch = Batch::fill(&mut waiting);
-            prop_assert!(waiting.is_empty());
-            prop_assert_eq!(Batch::unpack(batch.packed()).unwrap(), batch);
+            let batch = Batch::fill(&mut given.clone().into());
+            prop_assert!(batch.commands().eq(&given));
+            prop_assert_eq!(read(&written(&batch)), Ok(batch));
         }
 
         #[test]
         fn decoding_any_bytes_is_total_and_exact(bytes in prop::collection::vec(any::<u8>(), 0..64)) {
-            if let Ok(batch) = Batch::unpack(&bytes) {
-                prop_assert_eq!(batch.packed(), &bytes);
+            if let Ok(section) = Section::unpack(&bytes) {
+                prop_assert_eq!(section.packed(), &bytes);
+            }
+            if let Ok(batch) = read(&bytes) {
+                prop_assert_eq!(written(&batch), bytes.clone());
             }
             // What is packed well may be no commands all the same.
-            if let Ok(batch) = Batch::unpack(&pack(&bytes)) {
-                prop_assert_eq!(plain(batch.commands()), bytes);
+            if let Ok(section) = Section::unpack(&pack(&bytes)) {
+                prop_assert_eq!(plain(section.commands()), bytes);
             }
         }
     }

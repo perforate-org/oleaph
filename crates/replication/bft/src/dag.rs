@@ -62,7 +62,7 @@ pub use crate::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
 pub use crate::vertex::attest::Certificate;
 pub use crate::vertex::{
     Applied, Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Given, HEADER_LEN,
-    Lane, Laned, NoParcel, Origin, Parcel, Payload, TooLong, Unsound, Vertex,
+    Lane, Laned, Lean, NoParcel, Origin, Parcel, Payload, Section, TooLong, Unsound, Vertex,
 };
 use crate::view::Rank;
 
