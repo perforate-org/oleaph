@@ -24,7 +24,7 @@ use self::types::Relabelling;
 use super::Unfit;
 use super::indexing::{Dependents, IndexChange, Otherwise};
 use super::tables::Named as Schema;
-use super::views::{by, is_typed};
+use super::views::by;
 use crate::catalog::layout::{Layout, Unlaid};
 use crate::catalog::name::Name;
 use crate::catalog::table::alteration::Alteration;
@@ -221,7 +221,9 @@ impl Definition {
     ///
     /// [`SqlError`].
     pub fn of(defining: &Defining, catalog: &Catalog) -> Result<Self, SqlError> {
-        let typed = is_typed(&defining.parsed).then(|| by(&defining.text, catalog));
+        // What it means may be for the enumerated types of the catalog to say.
+        let mut types = defining.parsed.mentions().types();
+        let typed = types.next().map(|_| by(&defining.text, catalog));
         let typed = typed.transpose()?;
         let parsed = typed.as_ref().unwrap_or(&defining.parsed);
         if let Lowered::Schema(change) = parsed.lower(&Schema::new(catalog))? {

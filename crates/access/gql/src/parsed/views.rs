@@ -80,11 +80,6 @@ pub(crate) fn types(parsed: &Parsed) -> BTreeSet<Name> {
     types.filter_map(|name| Name::new(name).ok()).collect()
 }
 
-/// Whether what `parsed` means is for the enumerated types of a catalog to say.
-pub(super) fn is_typed(parsed: &Parsed) -> bool {
-    parsed.mentions().types().next().is_some()
-}
-
 /// What `text`, which [reads](read) as `parsed`, means by the views and the
 /// enumerated types of `catalog`; `None` when it names none of them.
 pub(super) fn opened(
@@ -94,7 +89,8 @@ pub(super) fn opened(
 ) -> Result<Option<Parsed>, SqlError> {
     let sources = sources(parsed);
     let is_there = |name| catalog.view(name).is_some();
-    if !is_typed(parsed) && !sources.iter().any(is_there) {
+    let is_typed = parsed.mentions().types().next().is_some();
+    if !is_typed && !sources.iter().any(is_there) {
         return Ok(None);
     }
     let opened = by(text.as_str(), catalog)?;

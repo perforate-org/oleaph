@@ -1,6 +1,9 @@
 //! Queries that are read by a name.
 
-use oleaph_gql::Value;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use oleaph_gql::{Asks, NOW, Parsed, Text, Value};
 
 use crate::graph::asked::Asked;
 
@@ -230,4 +233,68 @@ fn a_view_that_looks_for_one_value_goes_by_the_index() {
         "Ann ; Dee",
     )]);
     assert!(asked.held().looks() > looks, "the index is there to go by");
+}
+
+#[test]
+fn whoever_goes_by_a_name_hears_that_a_view_takes_it() {
+    let mut asked = there();
+    asked.writes("INSERT (:loose)-[:tied]->(:loose)");
+    for (statement, is_heard) in [
+        ("CREATE VIEW fresh AS SELECT id FROM team", false),
+        (
+            "CREATE OR REPLACE VIEW fresh AS SELECT id FROM team WHERE id > 1",
+            true,
+        ),
+        ("CREATE VIEW loose AS SELECT id FROM team", true),
+        ("CREATE VIEW tied AS SELECT id FROM team", true),
+        ("DROP VIEW tied", true),
+    ] {
+        let before = asked.held().catalog().clone();
+        asked.does(statement);
+        let after = asked.held().catalog();
+        assert_eq!(after.mark() > before.mark(), is_heard, "{statement}");
+        assert_eq!(
+            after.version(),
+            before.version().checked_add(1).unwrap(),
+            "{statement}"
+        );
+    }
+}
+
+#[test]
+fn a_query_asks_what_its_views_may_ask() {
+    let mut asked = there();
+    asked.does("CREATE VIEW about AS SELECT version() AS v");
+    let catalog = asked.held().catalog();
+    for (text, asks) in [
+        ("SELECT 1 AS one", Asks::Nothing),
+        ("SELECT id FROM team", Asks::Nothing),
+        ("SELECT id FROM grown", Asks::Nothing),
+        ("SELECT version()", Asks::Session),
+        ("SELECT v FROM about", Asks::Session),
+    ] {
+        let parsed = Parsed::of(Text::sql(text)).unwrap();
+        assert_eq!(parsed.shape(catalog).unwrap().asks, asks, "{text}");
+    }
+}
+
+#[test]
+fn what_may_ask_for_the_time_is_told_it() {
+    let given = BTreeMap::new();
+    let is_told = |text| {
+        let parsed = Parsed::of(text).unwrap();
+        let timed = parsed.timed(&given, || Duration::from_secs(1));
+        timed.contains_key(NOW)
+    };
+    for (text, wanted) in [
+        ("SELECT 1 AS one", false),
+        ("SELECT now()", true),
+        // It may be a view that asks, and a column may have the time by default.
+        ("SELECT id FROM team", true),
+        ("INSERT INTO team VALUES (1, 'a')", true),
+    ] {
+        assert_eq!(is_told(Text::sql(text)), wanted, "{text}");
+    }
+    assert!(!is_told(Text::gql("MATCH (n) RETURN n.id")));
+    assert!(is_told(Text::gql("INSERT (:team {id: 1})")));
 }

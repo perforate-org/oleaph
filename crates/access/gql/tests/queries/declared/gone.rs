@@ -69,3 +69,19 @@ fn none_of_it_goes_where_one_of_it_is_needed_or_is_not_there() {
     asked.does("DROP TABLE IF EXISTS person, none, note, team");
     assert_eq!(there(&asked), ["one", "two"]);
 }
+
+#[test]
+fn a_table_goes_after_the_edges_that_go_with_it() {
+    let mut asked = Asked::default();
+    for text in [
+        "CREATE TABLE person (no INT PRIMARY KEY)",
+        "CREATE TABLE pet (no INT PRIMARY KEY)",
+        "CREATE EDGE TABLE knows (FROM person TO person)",
+        "CREATE EDGE TABLE owns (FROM person TO pet)",
+    ] {
+        asked.does(text);
+    }
+    asked.sql_fails("DROP TABLE person, knows, pet", "owns");
+    asked.does("DROP TABLE person, knows, owns");
+    assert_eq!(there(&asked), ["pet", "pet_pkey"]);
+}

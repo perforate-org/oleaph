@@ -5,6 +5,7 @@
 
 mod altered;
 mod columns;
+mod comments;
 mod conditions;
 mod enums;
 mod gone;

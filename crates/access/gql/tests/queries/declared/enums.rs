@@ -131,6 +131,18 @@ fn a_type_may_have_another_name() {
         ("SELECT id FROM person WHERE m > 'sad'", "1"),
     ]);
     asked.sql_fails("DROP TYPE feeling", "person");
+    let types = asked.held().catalog().types();
+    let types: Vec<_> = types.map(|(name, _)| name.to_string()).collect();
+    assert_eq!(types, ["feeling", "other"]);
+}
+
+#[test]
+fn a_type_keeps_the_name_that_a_condition_says() {
+    let mut asked = there();
+    asked.does("ALTER TABLE person ADD CONSTRAINT fine CHECK (id > 0 OR m > 'sad'::mood)");
+    asked.sql_fails("ALTER TYPE mood RENAME TO feeling", "fine");
+    asked.does("ALTER TABLE person DROP CONSTRAINT fine");
+    asked.does("ALTER TYPE mood RENAME TO feeling");
 }
 
 #[test]
