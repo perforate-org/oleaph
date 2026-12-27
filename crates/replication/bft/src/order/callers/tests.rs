@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, Delegation, Principal, SignedDelegation, SigningKey};
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{Command, Deadline, Face, RequestHead};
 
 use super::shelf::{IDLE, Number};
@@ -19,7 +19,7 @@ fn at(seconds: u64) -> Time {
 }
 
 fn shard() -> Shard {
-    Shard::whole(NamespaceId::new(7), ShardId::new(40))
+    Shard::whole(SpaceId::new(7), ShardId::new(40))
 }
 
 /// An ingress of [`key`] 1 that expires at `expiry`, with `command`.

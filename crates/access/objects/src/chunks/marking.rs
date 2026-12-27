@@ -1,4 +1,4 @@
-//! What a namespace's chunks are still held for: the mark of a mark and
+//! What a space's chunks are still held for: the mark of a mark and
 //! sweep. A chunk is held before the catalog names it, so a chunk the
 //! catalog does not name may be one a put is still holding: only one
 //! held more than [`GRACE`] ago and named by nothing is swept.
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use oleaph_client::{ChunkName, Shards};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 use crate::catalog::{Catalog, Refused, keys_of, uploads_of};
 use crate::entry::{Body, Entry, Moment};
@@ -103,16 +103,16 @@ impl FromIterator<(ChunkName, Vec<u8>)> for Marks {
     }
 }
 
-/// The chunks that the catalog of a namespace named at a moment.
+/// The chunks that the catalog of a space named at a moment.
 #[derive(Debug, Clone)]
 pub struct Marked {
-    namespace: NamespaceId,
+    space: SpaceId,
     marks: Arc<Marks>,
     at: SystemTime,
 }
 
 impl Marked {
-    /// Those that the catalog of `namespace`, reached through `shards`, names
+    /// Those that the catalog of `space`, reached through `shards`, names
     /// at `now`, marked as [`Marking::mark`] says. It is read as it is now,
     /// even by one that lags behind: what an old catalog does not name yet
     /// would be swept.
@@ -122,22 +122,22 @@ impl Marked {
     /// Those of [`Marking::mark`].
     pub async fn read(
         shards: &impl Shards,
-        namespace: NamespaceId,
+        space: SpaceId,
         now: SystemTime,
     ) -> Result<Self, Refused> {
-        let catalog = Catalog::new(Keys::current(shards, namespace));
+        let catalog = Catalog::new(Keys::current(shards, space));
         let marks = Marking::of(&catalog).mark(now).await?;
         Ok(Self {
-            namespace,
+            space,
             marks: Arc::new(marks),
             at: now,
         })
     }
 
-    /// The namespace.
+    /// The space.
     #[must_use]
-    pub const fn namespace(&self) -> NamespaceId {
-        self.namespace
+    pub const fn space(&self) -> SpaceId {
+        self.space
     }
 
     /// The chunks.

@@ -16,7 +16,7 @@ use std::time::Duration;
 use oleaph_client::{Coordinator, Direct, Transacted};
 use oleaph_history::Element;
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults, Rng, each_seed};
 use openraft_rt_sim::SimRuntime;
 
@@ -30,7 +30,7 @@ const MAX_GAP_MS: u64 = 200;
 
 /// Appends `element` to each list, in one transaction.
 async fn append(cluster: &Arc<Cluster>, element: Element) -> Transacted {
-    let mut txn = Coordinator::new(cluster).begin(NamespaceId::DEFAULT);
+    let mut txn = Coordinator::new(cluster).begin(SpaceId::DEFAULT);
     for list in LISTS.map(key) {
         let Ok(value) = txn.get(&list).await else {
             return Transacted::Rejected;
@@ -47,7 +47,7 @@ async fn append(cluster: &Arc<Cluster>, element: Element) -> Transacted {
 /// Reads each list, which `element` was appended to.
 async fn reads_back(cluster: &Cluster, element: Element) {
     for list in LISTS.map(key) {
-        let read = Direct::new(cluster).get(NamespaceId::DEFAULT, &list);
+        let read = Direct::new(cluster).get(SpaceId::DEFAULT, &list);
         // A shard without a leader answers nobody.
         if let Ok(value) = read.await {
             let found = decode(value.as_deref());

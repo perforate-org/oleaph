@@ -11,7 +11,7 @@
 //! what is measured: have its nodes run with `--split-busier` and
 //! `--split-above` out of reach.
 //!
-//! It adds a graph of people to the default namespace, which is to be empty
+//! It adds a graph of people to the default space, which is to be empty
 //! at first; `load=0` asks the one that an earlier run added. Everyone
 //! follows `degree` others by edges without properties, and knows as many by
 //! edges with one. One client then asks one query after another, each of
@@ -54,7 +54,7 @@ use oleaph_meta::Assurance;
 use oleaph_net::{Quic, Wall};
 use oleaph_query::{Catalog, Catalogs, Name, Queries, Value};
 use oleaph_sdk::{Direction, EdgeLabel, Graph, NodeId, Step};
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{Deadline, TxnId};
 
 use {
@@ -63,7 +63,7 @@ use {
     thiserror as _, wasm_encoder as _,
 };
 
-const HERE: NamespaceId = NamespaceId::DEFAULT;
+const HERE: SpaceId = SpaceId::DEFAULT;
 
 /// How many nodes, or edges with properties, one query adds.
 const AT_ONCE: usize = 500;
@@ -160,16 +160,16 @@ impl Noted {
 }
 
 impl Shards for Noted {
-    fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
-        self.shards.locate(namespace, key)
+    fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
+        self.shards.locate(space, key)
     }
 
-    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
-        self.shards.located(namespace, key)
+    fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
+        self.shards.located(space, key)
     }
 
-    fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
-        self.shards.assurance(namespace)
+    fn assurance(&self, space: SpaceId) -> Option<Assurance> {
+        self.shards.assurance(space)
     }
 
     async fn refresh(&self) -> Vec<Shard> {

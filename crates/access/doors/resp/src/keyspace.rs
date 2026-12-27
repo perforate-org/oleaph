@@ -1,4 +1,4 @@
-//! The keys the commands act on: one namespace of a cluster, reached as a
+//! The keys the commands act on: one space of a cluster, reached as a
 //! client reaches it.
 
 use std::future::Future;
@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_client::{Direct, Error, Indexed, Indexing, Page, Ranked, Ranking, Shards, Watched};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Answer, Call, Interpreted, KeyValue, Script, Span, WriteBatch};
 
 mod cluster;
@@ -15,7 +15,7 @@ pub(crate) mod memory;
 
 pub use self::cluster::{Cluster, Topology};
 
-/// The keys of one namespace, as the commands need them. Each method
+/// The keys of one space, as the commands need them. Each method
 /// touches one shard where it can.
 pub trait Keyspace: Sync {
     /// The value of `key`, as of the newest version its shard applied.
@@ -102,21 +102,21 @@ pub trait Keyspace: Sync {
     fn time(&self) -> Duration;
 }
 
-/// A namespace of the shards `S` reaches.
+/// A space of the shards `S` reaches.
 #[derive(Debug)]
-pub struct Namespaced<S> {
+pub struct OneSpace<S> {
     shards: S,
-    namespace: NamespaceId,
+    space: SpaceId,
     topology: Option<Arc<Topology>>,
 }
 
-impl<S: Shards> Namespaced<S> {
-    /// The keys of `namespace` of `shards`.
+impl<S: Shards> OneSpace<S> {
+    /// The keys of `space` of `shards`.
     #[must_use]
-    pub const fn new(shards: S, namespace: NamespaceId) -> Self {
+    pub const fn new(shards: S, space: SpaceId) -> Self {
         Self {
             shards,
-            namespace,
+            space,
             topology: None,
         }
     }
@@ -148,56 +148,56 @@ impl<S: Shards> Namespaced<S> {
     }
 }
 
-impl<S: Shards> Keyspace for Namespaced<S> {
+impl<S: Shards> Keyspace for OneSpace<S> {
     async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        self.direct().get(self.namespace, key).await
+        self.direct().get(self.space, key).await
     }
 
     async fn get_all(&self, keys: &[Vec<u8>]) -> Result<Vec<Option<Vec<u8>>>, Error> {
-        self.direct().get_all(self.namespace, keys).await
+        self.direct().get_all(self.space, keys).await
     }
 
     async fn write(&self, batch: WriteBatch) -> Result<(), Error> {
-        self.direct().store(self.namespace, batch).await
+        self.direct().store(self.space, batch).await
     }
 
     async fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {
-        self.direct().run(self.namespace, script).await
+        self.direct().run(self.space, script).await
     }
 
     async fn run_watching(&self, script: Script, watched: Watched) -> Result<Vec<Answer>, Error> {
         self.direct()
-            .run_watching(self.namespace, script, watched)
+            .run_watching(self.space, script, watched)
             .await
     }
 
     async fn watch(&self, keys: &[Vec<u8>]) -> Result<Watched, Error> {
-        self.direct().watch(self.namespace, keys).await
+        self.direct().watch(self.space, keys).await
     }
 
     async fn blocked(&self, keys: &[Vec<u8>], within: Duration) -> Result<(), Error> {
-        self.direct().wait(self.namespace, keys, within).await
+        self.direct().wait(self.space, keys, within).await
     }
 
     async fn page(&self, start: &[u8]) -> Result<Page, Error> {
-        self.direct().page(self.namespace, start).await
+        self.direct().page(self.space, start).await
     }
 
     async fn range(&self, span: &Span) -> Result<Vec<KeyValue>, Error> {
-        self.direct().range(self.namespace, span).await
+        self.direct().range(self.space, span).await
     }
 
     async fn rank(&self, ranking: &Ranking) -> Result<Ranked, Error> {
-        self.direct().rank(self.namespace, ranking).await
+        self.direct().rank(self.space, ranking).await
     }
 
     async fn index(&self, indexing: &Indexing) -> Result<Indexed, Error> {
-        self.direct().index(self.namespace, indexing).await
+        self.direct().index(self.space, indexing).await
     }
 
     async fn call(&self, call: Call) -> Result<Vec<u8>, Error> {
         self.direct()
-            .run_call(self.namespace, &call)
+            .run_call(self.space, &call)
             .await
             .map(Interpreted::into_bytes)
     }
@@ -209,7 +209,7 @@ impl<S: Shards> Keyspace for Namespaced<S> {
     }
 
     fn shard(&self, key: &[u8]) -> Option<ShardId> {
-        self.shards.locate(self.namespace, key)
+        self.shards.locate(self.space, key)
     }
 
     fn cluster(&self) -> Option<Arc<Cluster>> {
@@ -223,20 +223,20 @@ mod tests {
 
     use oleaph_client::{Call, Reply, Shards};
     use oleaph_meta::Assurance;
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Shard, ShardId, SpaceId};
     use oleaph_storage::{Deadline, TxnId};
 
-    use super::{Keyspace as _, Namespaced};
+    use super::{Keyspace as _, OneSpace};
 
     /// No shards.
     struct Nowhere;
 
     impl Shards for Nowhere {
-        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
             None
         }
 
-        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
             None
         }
 
@@ -258,16 +258,16 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_tells_the_time_of_the_machine() {
+    fn a_space_tells_the_time_of_the_machine() {
         // In November 2023, which every machine's clock is past.
         let past = Duration::from_secs(1_700_000_000);
-        let time = Namespaced::new(Nowhere, NamespaceId::DEFAULT).time();
+        let time = OneSpace::new(Nowhere, SpaceId::DEFAULT).time();
         assert!(time > past, "{time:?}");
     }
 
     #[tokio::test]
     async fn a_key_no_shard_holds_is_no_missing_one() {
-        let keys = Namespaced::new(Nowhere, NamespaceId::DEFAULT);
+        let keys = OneSpace::new(Nowhere, SpaceId::DEFAULT);
         let found = tokio::time::timeout(Duration::from_secs(60), keys.get(b"k")).await;
         assert!(!matches!(found, Ok(Ok(_))), "{found:?}");
     }

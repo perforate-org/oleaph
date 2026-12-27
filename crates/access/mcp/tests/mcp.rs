@@ -1,4 +1,4 @@
-//! The server against a namespace held in memory: what each era of
+//! The server against a space held in memory: what each era of
 //! client sees, and what each tool does.
 
 use std::collections::BTreeMap;
@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 
 use oleaph_client::{Call, Hit, Procedure, Reply, Routed, Shards};
 use oleaph_meta::Assurance;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Access, Card, Command, Deadline, Interpreted, Kind, KvOp, Need, Outcome, Parameter, Stamp,
     TxnId, Version,
@@ -28,7 +28,7 @@ impl Held {
 }
 
 impl Shards for Held {
-    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+    fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
         Some(ShardId::FIRST)
     }
 
@@ -39,7 +39,7 @@ impl Shards for Held {
             .collect()
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         Some(Assurance::Cft)
     }
 
@@ -52,7 +52,7 @@ impl Shards for Held {
         reason = "the server makes no other call"
     )]
     async fn call(&self, _shard: ShardId, call: Call) -> Option<Reply> {
-        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST);
+        let whole = Shard::whole(SpaceId::DEFAULT, ShardId::FIRST);
         match call {
             Call::Propose(Command::Kv(batch)) => {
                 self.values()
@@ -138,7 +138,7 @@ async fn exchange(held: &Held, requests: &[Value]) -> Result<Vec<Value>, Box<dyn
         .flat_map(|request| [request.to_string(), "\n".to_owned()])
         .collect();
     let mut output = Vec::new();
-    let served = oleaph_mcp::Served::new(oleaph_client::Direct::new(held), NamespaceId::DEFAULT);
+    let served = oleaph_mcp::Served::new(oleaph_client::Direct::new(held), SpaceId::DEFAULT);
     oleaph_mcp::serve(served, input.as_bytes(), &mut output).await?;
     Ok(String::from_utf8(output)?
         .lines()
@@ -365,7 +365,7 @@ async fn bad_requests_answer_why() {
 async fn a_line_that_is_not_json_answers_a_parse_error() {
     let held = Held::default();
     let mut output = Vec::new();
-    let served = oleaph_mcp::Served::new(oleaph_client::Direct::new(&held), NamespaceId::DEFAULT);
+    let served = oleaph_mcp::Served::new(oleaph_client::Direct::new(&held), SpaceId::DEFAULT);
     oleaph_mcp::serve(served, b"{not json\n".as_slice(), &mut output)
         .await
         .unwrap();

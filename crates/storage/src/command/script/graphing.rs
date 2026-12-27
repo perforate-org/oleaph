@@ -82,7 +82,7 @@ pub trait Graphing {
         Ok(is_within.then_some(found))
     }
 
-    /// The vertices of the namespace, ascending: those that carry `label`,
+    /// The vertices of the space, ascending: those that carry `label`,
     /// or all of them without one. `None` when they are more than
     /// [`MOST_LISTED`].
     ///

@@ -20,7 +20,7 @@ use oleaph_client::{
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 use oleaph_meta::{
-    Answer, Ask as _, Call, Meta, MetaError, NamespaceName, Placement, Registry, Reported,
+    Answer, Ask as _, Call, Meta, MetaError, Placement, Registry, Reported, SpaceName,
 };
 use oleaph_net::{
     Endpoint, Holding as _, Leading, Offer, Quic, Replica, Server, Steer, Steered, Store,
@@ -30,7 +30,7 @@ use oleaph_raft::{
     Card, Compaction, Connection as _, Failure, Member, Message, NodeId, Peer, Progress, Refusal,
     Request, Response, Role, Settings, Transport as _,
 };
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Command, Outcome, Version, WriteBatch};
 
 const LOOPBACK: &str = "127.0.0.1:0";
@@ -779,10 +779,10 @@ async fn a_leader_runs_the_queries_sent_to_it(client: &Quic, nodes: &BTreeMap<u6
     assert_eq!(after, none, "nothing runs them any more");
 }
 
-/// Parts of chunks kept in memory, by namespace and chunk.
+/// Parts of chunks kept in memory, by space and chunk.
 #[derive(Debug)]
 struct Kept {
-    kept: std::sync::Mutex<BTreeMap<(NamespaceId, ChunkName), Share>>,
+    kept: std::sync::Mutex<BTreeMap<(SpaceId, ChunkName), Share>>,
     offer: Offer,
 }
 
@@ -800,50 +800,45 @@ impl oleaph_net::Holding for Kept {
         self.offer
     }
 
-    fn hold(&self, namespace: NamespaceId, share: &Share) -> std::io::Result<()> {
+    fn hold(&self, space: SpaceId, share: &Share) -> std::io::Result<()> {
         let mut kept = self
             .kept
             .lock()
             .map_err(|_| std::io::Error::other("poisoned"))?;
-        drop(kept.insert((namespace, share.chunk()), share.clone()));
+        drop(kept.insert((space, share.chunk()), share.clone()));
         drop(kept);
         Ok(())
     }
 
-    fn give(
-        &self,
-        namespace: NamespaceId,
-        name: ChunkName,
-        part: Part,
-    ) -> std::io::Result<Option<Share>> {
-        let shares = self.shares(namespace, name)?;
+    fn give(&self, space: SpaceId, name: ChunkName, part: Part) -> std::io::Result<Option<Share>> {
+        let shares = self.shares(space, name)?;
         Ok(shares.into_iter().find(|share| share.part() == part))
     }
 
-    fn shares(&self, namespace: NamespaceId, name: ChunkName) -> std::io::Result<Vec<Share>> {
+    fn shares(&self, space: SpaceId, name: ChunkName) -> std::io::Result<Vec<Share>> {
         let kept = self
             .kept
             .lock()
             .map_err(|_| std::io::Error::other("poisoned"))?;
-        Ok(kept.get(&(namespace, name)).cloned().into_iter().collect())
+        Ok(kept.get(&(space, name)).cloned().into_iter().collect())
     }
 
     fn affirm(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         name: ChunkName,
         part: Part,
     ) -> std::io::Result<Option<ChunkName>> {
-        let given = self.give(namespace, name, part)?;
+        let given = self.give(space, name, part)?;
         Ok(given.map(|share| share.chunk()))
     }
 }
 
-/// A client asks the meta shard who controls a namespace, but nothing a
+/// A client asks the meta shard who controls a space, but nothing a
 /// node asks it, and takes no part in replication.
 async fn a_client_makes_no_call_of_a_node(client: &Quic, nodes: &BTreeMap<u64, Node>) {
     let (first, peer) = (NodeId::new(1), &nodes[&1].peer);
-    let controls = Call::Controllers(NamespaceName::default_name());
+    let controls = Call::Controllers(SpaceName::default_name());
     let told = client.ask(first, peer, &controls).await.unwrap();
     assert!(
         matches!(told, Answer::Controlling(_) | Answer::NotLeader(_)),
@@ -886,7 +881,7 @@ async fn nodes_keep_chunks_once_given_a_place(
     let direct = Direct::new(routed);
     let chunk = Chunk::new(vec![7; 3000]).unwrap();
     assert_eq!(
-        direct.hold(NamespaceId::DEFAULT, b"k", &chunk).await,
+        direct.hold(SpaceId::DEFAULT, b"k", &chunk).await,
         Err(ClientError::Unheld { held: 0, needed: 2 }),
         "no node keeps chunks yet"
     );
@@ -894,7 +889,7 @@ async fn nodes_keep_chunks_once_given_a_place(
     let keeps = Arc::clone(&first);
     nodes[&1].server.hold_with(keeps);
     assert_eq!(
-        direct.hold(NamespaceId::DEFAULT, b"k", &chunk).await,
+        direct.hold(SpaceId::DEFAULT, b"k", &chunk).await,
         Err(ClientError::Unheld { held: 1, needed: 2 }),
         "one of three"
     );
@@ -902,24 +897,20 @@ async fn nodes_keep_chunks_once_given_a_place(
     let also = Arc::clone(&second);
     nodes[&2].server.hold_with(also);
     assert_eq!(
-        direct.hold(NamespaceId::DEFAULT, b"k", &chunk).await,
+        direct.hold(SpaceId::DEFAULT, b"k", &chunk).await,
         Ok(chunk.name()),
         "two of three"
     );
     assert_eq!(
         direct
-            .chunk(NamespaceId::DEFAULT, Some(b"k"), chunk.name())
+            .chunk(SpaceId::DEFAULT, Some(b"k"), chunk.name())
             .await,
         Ok(Some(chunk.clone())),
         "fetched back"
     );
     assert_eq!(
         direct
-            .chunk(
-                NamespaceId::DEFAULT,
-                Some(b"k"),
-                ChunkName::of(b"never held")
-            )
+            .chunk(SpaceId::DEFAULT, Some(b"k"), ChunkName::of(b"never held"))
             .await,
         Ok(None),
         "one never held"
@@ -929,21 +920,21 @@ async fn nodes_keep_chunks_once_given_a_place(
             .kept
             .lock()
             .unwrap()
-            .contains_key(&(NamespaceId::DEFAULT, chunk.name())),
-        "kept under the shard's namespace"
+            .contains_key(&(SpaceId::DEFAULT, chunk.name())),
+        "kept under the shard's space"
     );
     // A replica that lost what it held is handed it again once a read
     // finds it lacking.
     first.kept.lock().unwrap().clear();
     assert_eq!(
         direct
-            .chunk(NamespaceId::DEFAULT, Some(b"k"), chunk.name())
+            .chunk(SpaceId::DEFAULT, Some(b"k"), chunk.name())
             .await,
         Ok(Some(chunk.clone())),
         "fetched from another"
     );
     assert_eq!(
-        first.shares(NamespaceId::DEFAULT, chunk.name()).unwrap(),
+        first.shares(SpaceId::DEFAULT, chunk.name()).unwrap(),
         [Share::Whole(chunk.clone())],
         "held again"
     );
@@ -955,17 +946,17 @@ async fn nodes_keep_chunks_once_given_a_place(
             .kept
             .lock()
             .unwrap()
-            .insert((NamespaceId::DEFAULT, chunk.name()), Share::Whole(other)),
+            .insert((SpaceId::DEFAULT, chunk.name()), Share::Whole(other)),
     );
     assert_eq!(
         direct
-            .chunk(NamespaceId::DEFAULT, Some(b"k"), chunk.name())
+            .chunk(SpaceId::DEFAULT, Some(b"k"), chunk.name())
             .await,
         Ok(Some(chunk.clone())),
         "the bytes of the name"
     );
     assert_eq!(
-        first.shares(NamespaceId::DEFAULT, chunk.name()).unwrap(),
+        first.shares(SpaceId::DEFAULT, chunk.name()).unwrap(),
         [Share::Whole(chunk.clone())],
         "set right"
     );
@@ -983,41 +974,33 @@ async fn replicas_say_whether_they_have_a_chunk(
     second.kept.lock().unwrap().clear();
     let name = chunk.name();
     let direct = Direct::new(routed);
-    let affirm = |whole| {
-        direct.affirm(
-            NamespaceId::DEFAULT,
-            (b"k", name),
-            std::future::ready(whole),
-        )
-    };
+    let affirm = |whole| direct.affirm(SpaceId::DEFAULT, (b"k", name), std::future::ready(whole));
     let unsaid = affirm(Some(chunk.clone())).await;
     assert_eq!(unsaid, Err(ClientError::Unanswered), "the third");
     nodes[&3].server.hold_with(Arc::new(Kept::new(Offer::Room)));
     assert_eq!(affirm(Some(chunk.clone())).await, Ok(()), "handed");
     assert_eq!(affirm(None).await, Ok(()), "none lacks it");
     let own = [Share::Whole(chunk.clone())];
-    let seats = direct
-        .seats(NamespaceId::DEFAULT, Some(b"k"), name)
-        .unwrap();
+    let seats = direct.seats(SpaceId::DEFAULT, Some(b"k"), name).unwrap();
     let audit = |id, draw| direct.audit(&seats, &own, (NodeId::new(id), draw));
     assert_eq!(audit(2, 1).await, Some(Audited::Kept), "it shows a leaf");
     second.kept.lock().unwrap().clear();
     assert_eq!(audit(2, 1).await, Some(Audited::Lacking), "it has none");
-    // Any node gives a chunk of a namespace it holds no shard of, which is
-    // that namespace's alone, and takes one only if it offers room.
-    let (left, whole) = (NamespaceId::new(9), Share::Whole(chunk.clone()));
+    // Any node gives a chunk of a space it holds no shard of, which is
+    // that space's alone, and takes one only if it offers room.
+    let (left, whole) = (SpaceId::new(9), Share::Whole(chunk.clone()));
     second.hold(left, &whole).unwrap();
-    let ask = |id, namespace, sharing| {
+    let ask = |id, space, sharing| {
         routed.ask_one(
             NodeId::new(id),
-            oleaph_client::Request::Share(namespace, sharing),
+            oleaph_client::Request::Share(space, sharing),
         )
     };
     let kept = Some(Reply::Shares(vec![whole.clone()]));
     assert_eq!(ask(2, left, Sharing::Any(name)).await, kept, "kept still");
     let give = Sharing::Give(name, Part::Whole);
     assert_eq!(ask(2, left, give).await, kept, "by its part");
-    let nowhere = ask(2, NamespaceId::new(10), Sharing::Any(name)).await;
+    let nowhere = ask(2, SpaceId::new(10), Sharing::Any(name)).await;
     assert_eq!(nowhere, Some(Reply::Shares(Vec::new())), "another's");
     let hold = Sharing::Hold(whole);
     let refused = ask(2, left, hold.clone()).await;
@@ -1081,7 +1064,7 @@ async fn client_requests() {
     // decision.
     let routed = Client::new(client.clone(), Wall::default(), peers.clone(), 1);
     assert!(routed.learn().await, "learned the shards");
-    let mut txn = Coordinator::new(&routed).begin(NamespaceId::DEFAULT);
+    let mut txn = Coordinator::new(&routed).begin(SpaceId::DEFAULT);
     assert_eq!(txn.get(b"k").await.unwrap(), Some(b"v".to_vec()), "read");
     txn.put(b"k", "w").await.unwrap();
     txn.put(b"l", "x").await.unwrap();

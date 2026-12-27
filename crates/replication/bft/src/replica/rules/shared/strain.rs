@@ -1,8 +1,8 @@
-//! How busy a shard that many namespaces share was, a minute at a time: what
-//! its directory moves a namespace to another by.
+//! How busy a shard that many spaces share was, a minute at a time: what
+//! its directory moves a space to another by.
 //!
-//! What counts is what the namespaces used past their shares. A share is
-//! there for its namespace whatever the others do; the allowance past them is
+//! What counts is what the spaces used past their shares. A share is
+//! there for its space whatever the others do; the allowance past them is
 //! what they compete for.
 //!
 //! It says what they hold, too, which its directory goes by when it opens one.
@@ -29,7 +29,7 @@ pub(super) fn minute(second: u64) -> u64 {
     second.checked_div(MINUTE).unwrap_or_default()
 }
 
-/// What the namespaces of a shard used past their shares in a minute.
+/// What the spaces of a shard used past their shares in a minute.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Strain {
     units: u64,
@@ -44,13 +44,13 @@ impl Strain {
         self.units
     }
 
-    /// The namespace that used the most, and how much of it.
+    /// The space that used the most, and how much of it.
     #[must_use]
     pub const fn most(self) -> Option<(Tenant, u64)> {
         self.most
     }
 
-    /// Writes the units, `u64`, then 0, or 1, the number of the namespace
+    /// Writes the units, `u64`, then 0, or 1, the number of the space
     /// that used the most and its units, `u64` each.
     fn encode(self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.units.to_le_bytes())?;
@@ -75,7 +75,7 @@ impl Strain {
     }
 }
 
-/// What a shard that namespaces share says of what it carries for them all.
+/// What a shard that spaces share says of what it carries for them all.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Burden {
     minute: u64,
@@ -87,10 +87,10 @@ pub struct Burden {
 
 impl Burden {
     /// The key a shard keeps it under, for [`Burden::shown`]: it holds nothing
-    /// before a namespace used any of the shard.
+    /// before a space used any of the shard.
     pub const KEY: &'static [u8] = SPARE_USED;
 
-    /// From which percent of what all namespaces may hold on a shard it is
+    /// From which percent of what all spaces may hold on a shard it is
     /// about to be full: its directory moves some away, and what each may hold
     /// shrinks with the room that is left.
     pub const LADEN: u8 = 90;
@@ -109,7 +109,7 @@ impl Burden {
     pub fn read(held: Option<&[u8]>, said: Time) -> Option<Self> {
         let minute = said.get().checked_div(NANOS)?.checked_sub(1)?;
         let Some(bytes) = held else {
-            // No namespace used anything there yet.
+            // No space used anything there yet.
             return Some(Self {
                 minute,
                 ..Self::default()
@@ -137,13 +137,13 @@ impl Burden {
         self.minute
     }
 
-    /// What its namespaces used in that minute.
+    /// What its spaces used in that minute.
     #[must_use]
     pub const fn strain(self) -> Strain {
         self.strain
     }
 
-    /// The bytes its namespaces hold there, as each is counted those it holds:
+    /// The bytes its spaces hold there, as each is counted those it holds:
     /// what is left of one that moved away, and what came of one on its way,
     /// too.
     #[must_use]
@@ -151,7 +151,7 @@ impl Burden {
         self.room.held
     }
 
-    /// The same, once a namespace that holds `bytes` left it.
+    /// The same, once a space that holds `bytes` left it.
     #[must_use]
     pub const fn without(self, bytes: u64) -> Self {
         let Room { held, most } = self.room;
@@ -162,7 +162,7 @@ impl Burden {
         }
     }
 
-    /// The same, once a namespace that holds `bytes` came from a shard that
+    /// The same, once a space that holds `bytes` came from a shard that
     /// carries `giver`. One where nothing was ever held does not say how much
     /// may be: then it is taken to be as much as there.
     #[must_use]
@@ -197,7 +197,7 @@ fn reaches(part: u64, percent: u8, whole: u64) -> bool {
     part > 0 && part.saturating_mul(100) >= whole.saturating_mul(percent.into())
 }
 
-/// What the namespaces of a shard hold there, and how much that may be.
+/// What the spaces of a shard hold there, and how much that may be.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Room {
     /// As [`Burden::held`].
@@ -206,7 +206,7 @@ struct Room {
 }
 
 impl Room {
-    /// How much a namespace may hold that may hold `each` where there is room:
+    /// How much a space may hold that may hold `each` where there is room:
     /// of that, as large a part as is left of what there is past
     /// [`Burden::LADEN`].
     fn part(self, each: u64) -> u64 {
@@ -221,7 +221,7 @@ impl Room {
     }
 }
 
-/// What a shard keeps of what its namespaces used past their shares, and of
+/// What a shard keeps of what its spaces used past their shares, and of
 /// what they hold.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Tally {
@@ -238,7 +238,7 @@ pub(super) struct Tally {
 }
 
 impl Tally {
-    /// As of `second`, when the namespaces may use `each` units past their
+    /// As of `second`, when the spaces may use `each` units past their
     /// shares in each.
     pub(super) fn at(self, second: u64, each: u64) -> Self {
         // A clock that stands or goes back begins no minute anew.
@@ -277,7 +277,7 @@ impl Tally {
         }
     }
 
-    /// How much a namespace may hold there now that may hold `each` where there
+    /// How much a space may hold there now that may hold `each` where there
     /// is room.
     pub(super) fn part(self, each: u64) -> u64 {
         self.room.part(each)

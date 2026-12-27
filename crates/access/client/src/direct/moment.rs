@@ -1,29 +1,29 @@
-//! A namespace's graph as a query reads it.
+//! A space's graph as a query reads it.
 
 use lara_graph::NodeLabel;
 use oleaph_gql::{Carried, Fragment, Graph, Listing, Page, Paged, Parted, RecordOf, Stretch};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
 
 use super::Snapshot;
 use crate::shards::{Error, Shards};
 
-/// The graph of a namespace as of one moment, for a query to run over.
+/// The graph of a space as of one moment, for a query to run over.
 #[derive(Debug)]
 pub struct Moment<'shards, S>(Snapshot<'shards, S>);
 
 impl<'shards, S: Shards> Moment<'shards, S> {
-    /// The graph of `namespace` on `shards` as it is now.
+    /// The graph of `space` on `shards` as it is now.
     #[must_use]
-    pub fn now(shards: &'shards S, namespace: NamespaceId) -> Self {
-        Self(Snapshot::now(shards, namespace))
+    pub fn now(shards: &'shards S, space: SpaceId) -> Self {
+        Self(Snapshot::now(shards, space))
     }
 
-    /// The graph of `namespace` on `shards` as it was at `moment`.
+    /// The graph of `space` on `shards` as it was at `moment`.
     #[must_use]
-    pub const fn at(shards: &'shards S, namespace: NamespaceId, moment: Deadline) -> Self {
-        Self(Snapshot::at(shards, namespace, moment))
+    pub const fn at(shards: &'shards S, space: SpaceId, moment: Deadline) -> Self {
+        Self(Snapshot::at(shards, space, moment))
     }
 }
 

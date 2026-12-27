@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-route"
-description = "Routes a question asked in words to the procedure of a namespace whose card answers it, with its arguments taken from the question"
+description = "Routes a question asked in words to the procedure of a space whose card answers it, with its arguments taken from the question"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

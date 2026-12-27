@@ -1,4 +1,4 @@
-//! What a namespace used of the shard it shares, and holds there.
+//! What a space used of the shard it shares, and holds there.
 
 use std::io::{self, Write};
 
@@ -56,7 +56,7 @@ impl Spent {
     }
 }
 
-/// What a namespace used of the shard it shares.
+/// What a space used of the shard it shares.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {
     /// Of its share, in a second.
@@ -68,7 +68,7 @@ pub struct Usage {
 }
 
 impl Usage {
-    /// That of a namespace opened in `second`: it holds nothing since then.
+    /// That of a space opened in `second`: it holds nothing since then.
     pub(super) fn opened(second: u64) -> Self {
         let stored = Stored {
             second,
@@ -145,7 +145,7 @@ impl Usage {
     }
 }
 
-/// The bytes a namespace holds, and held: of each of its keys, as the shard
+/// The bytes a space holds, and held: of each of its keys, as the shard
 /// keeps it, and its newest value.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stored {
@@ -202,7 +202,7 @@ impl Stored {
     }
 }
 
-/// The bytes put in the keys of a namespace, and those that went from them.
+/// The bytes put in the keys of a space, and those that went from them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Growth {
     put: u64,

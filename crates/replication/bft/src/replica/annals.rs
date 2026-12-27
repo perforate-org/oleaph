@@ -339,7 +339,7 @@ mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_crypto::SigningKey;
     use oleaph_shard::{Shard, ShardId};
-    use oleaph_storage::{Deadline, End, NamespaceId, Span};
+    use oleaph_storage::{Deadline, End, SpaceId, Span};
 
     use super::Annals;
     use crate::committee::{
@@ -372,7 +372,7 @@ mod tests {
 
     /// Shard 7, whole, in its first span.
     fn seven() -> Shard {
-        Shard::whole(NamespaceId::DEFAULT, ShardId::new(7))
+        Shard::whole(SpaceId::DEFAULT, ShardId::new(7))
     }
 
     /// Shard 7, in its first span, split at `at`.
@@ -496,10 +496,10 @@ mod tests {
             .clone();
         assert_eq!(annals.reshaped(&committee(), &split), [], "made");
         assert_eq!(annals.division(&split, |_| true), None, "none to join");
-        let other = Shard::whole(NamespaceId::DEFAULT, ShardId::new(9));
+        let other = Shard::whole(SpaceId::DEFAULT, ShardId::new(9));
         assert_eq!(annals.division(&other, |_| true), None, "another shard's");
         let narrow = Shard::new(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             ShardId::new(7),
             Span::new(b"a".to_vec(), End::Before(b"m".to_vec())).expect("a span"),
             oleaph_shard::Epoch::ZERO,

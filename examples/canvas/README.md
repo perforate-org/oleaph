@@ -44,7 +44,7 @@ machine does, not what four servers would.
   database runs it on each of the four nodes, which agree on the order of the strokes. It keeps the
   cells in a map and publishes each stroke to the browsers that listen.
 - [`cluster.ts`](cluster.ts) runs the four nodes, the *members* of a
-  [Byzantine fault tolerant](../../docs/bft.md) namespace, and a fifth node that is no member. The
+  [Byzantine fault tolerant](../../docs/bft.md) space, and a fifth node that is no member. The
   fifth stands for your own: it serves the big picture, and shows only what two members say alike.
 - To lie, a node runs a program that its operator altered on its disk. The database is the same: it
   is the other nodes that do not believe it. To stop, its process is killed at once, as by a power

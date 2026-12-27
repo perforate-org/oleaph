@@ -131,7 +131,7 @@ struct Me {
 #[serde(rename_all = "camelCase")]
 struct HeldShard {
     id: String,
-    namespace: String,
+    space: String,
     members: Vec<Seat>,
     replica: Stand,
 }
@@ -206,7 +206,7 @@ impl HeldShard {
         };
         Self {
             id: shard.id().get().to_string(),
-            namespace: shard.namespace().get().to_string(),
+            space: shard.space().get().to_string(),
             members: members.peers().map(seat).collect(),
             replica,
         }
@@ -267,11 +267,11 @@ const fn role(role: Role) -> &'static str {
 /// The cluster, as the node's replica of the meta shard applied it.
 #[derive(Debug, Serialize)]
 struct Cluster {
-    namespaces: Vec<Named>,
+    spaces: Vec<Named>,
     shards: Vec<Placed>,
 }
 
-/// A namespace.
+/// A space.
 #[derive(Debug, Serialize)]
 struct Named {
     id: String,
@@ -283,7 +283,7 @@ struct Named {
 #[derive(Debug, Serialize)]
 struct Placed {
     id: String,
-    namespace: String,
+    space: String,
     nodes: Vec<String>,
 }
 
@@ -293,14 +293,14 @@ impl Cluster {
     fn seen(inbox: &Inbox) -> Option<Self> {
         let meta = inbox.replica(ShardId::META)?;
         let registry = meta.read_local(|state| Registry::read(state.kv())).ok()?;
-        let named = registry.namespaces().map(|(name, namespace)| Named {
-            id: namespace.id().get().to_string(),
+        let named = registry.spaces().map(|(name, space)| Named {
+            id: space.id().get().to_string(),
             name: name.to_string(),
-            assurance: namespace.assurance().to_string(),
+            assurance: space.assurance().to_string(),
         });
         let placed = registry.placements().map(|placement| Placed {
             id: placement.id().get().to_string(),
-            namespace: placement.shard().namespace().get().to_string(),
+            space: placement.shard().space().get().to_string(),
             nodes: placement
                 .replicas()
                 .iter()
@@ -308,7 +308,7 @@ impl Cluster {
                 .collect(),
         });
         Some(Self {
-            namespaces: named.collect(),
+            spaces: named.collect(),
             shards: placed.collect(),
         })
     }

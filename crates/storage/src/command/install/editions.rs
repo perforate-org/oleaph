@@ -1,4 +1,4 @@
-//! The versions of an app a namespace keeps: the one it runs, those it ran
+//! The versions of an app a space keeps: the one it runs, those it ran
 //! before, and those it is only tried with.
 //!
 //! A version kept beside the one that runs is shown at an address of its
@@ -166,7 +166,7 @@ impl FromStr for Shown {
     }
 }
 
-/// How a version of an app comes to its namespace.
+/// How a version of an app comes to its space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,

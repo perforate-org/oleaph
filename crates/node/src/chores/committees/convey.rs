@@ -1,4 +1,4 @@
-//! Handing keys over between two BFT shards of a namespace.
+//! Handing keys over between two BFT shards of a space.
 //!
 //! The operators of both committees agree on a span, the shard to take it,
 //! and the moment it is to have changed hands by, and each has its node
@@ -19,7 +19,7 @@ use oleaph_bft::{Conveyance, Reshaping};
 use oleaph_client::{Coordinator, Signer};
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::SigningKey;
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 use oleaph_meta::global::Between;
 use oleaph_shard::ShardId;
 use oleaph_storage::group::Slot;
@@ -173,9 +173,9 @@ pub enum Uncarried {
     /// as the shard followed it.
     #[error("{0} is to hand over nothing")]
     Nothing(ShardId),
-    /// No charter this node has leads to the namespace.
+    /// No charter this node has leads to the space.
     #[error("{0} is not found")]
-    Unfound(NamespaceName),
+    Unfound(SpaceName),
     /// The node did not start its client.
     #[error("no client here: {0}")]
     Unstarted(String),
@@ -184,7 +184,7 @@ pub enum Uncarried {
     Failed(oleaph_client::Error),
 }
 
-/// Carries the keys of the handover that `shard`, of the namespace
+/// Carries the keys of the handover that `shard`, of the space
 /// `name`, knows the registry holds open, as `caller`, and returns the
 /// handover and the version of the giver at which it gave them.
 ///
@@ -194,7 +194,7 @@ pub enum Uncarried {
 pub async fn carry(
     (net, committees): (Net<'_>, &Committees),
     caller: &SigningKey,
-    (name, shard): (&NamespaceName, ShardId),
+    (name, shard): (&SpaceName, ShardId),
 ) -> Result<(Conveyance, Version), Uncarried> {
     let replica = committees.get(&shard).ok_or(Uncarried::NoReplica(shard))?;
     let terms = replica.terms();
@@ -202,11 +202,11 @@ pub async fn carry(
     let client = transacting(net)
         .map_err(|error| Uncarried::Unstarted(error.to_string()))?
         .signing(Signer::key(caller.clone()));
-    let namespace = client
+    let space = client
         .learn_named(name)
         .await
         .ok_or_else(|| Uncarried::Unfound(name.clone()))?;
-    let carried = Coordinator::new(&client).convey(namespace, conveyance);
+    let carried = Coordinator::new(&client).convey(space, conveyance);
     let at = carried.await.map_err(Uncarried::Failed)?;
     Ok((conveyance.clone(), at))
 }

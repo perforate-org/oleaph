@@ -1,7 +1,7 @@
 //! A Byzantine fault tolerant shard on the simulator: the replicas of its
 //! committee, one of which may lie, and how a client reaches them.
 //!
-//! The committee keeps the one shard of a namespace that a cluster's meta
+//! The committee keeps the one shard of a space that a cluster's meta
 //! shard charters, on the meta shard's voters. Its members are real
 //! [`oleaph_bft::dag::Replica`]s that journal to a temporary directory, and
 //! their messages cross a [`Network`] of their own, with its losses,
@@ -27,9 +27,9 @@ use oleaph_client::{
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
 use oleaph_meta::global::Standing;
-use oleaph_meta::{Created, NamespaceName, Registry};
+use oleaph_meta::{Created, Registry, SpaceName};
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::{Ceiling, NamespaceId, Shard, ShardId, ShardState};
+use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{Command, KvState, Outcome, Span, Version, WriteBatch};
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
@@ -39,13 +39,13 @@ use crate::cluster::{drawn, member, peer, signing_key};
 use crate::network::{Faults, Network, Passage};
 use crate::{Cluster, Rng, SimError};
 
-/// The name of the namespace the committee keeps.
+/// The name of the space the committee keeps.
 const NAME: &str = "ledger";
 
-/// The id the charter gives the namespace.
-const NAMESPACE: NamespaceId = NamespaceId::new(7);
+/// The id the charter gives the space.
+const SPACE: SpaceId = SpaceId::new(7);
 
-/// The id the charter gives the namespace's one shard.
+/// The id the charter gives the space's one shard.
 const SHARD: ShardId = ShardId::new(40);
 
 /// The key of the write a liar forges in the client's name.
@@ -93,7 +93,7 @@ pub enum Lie {
 #[derive(Debug)]
 pub struct Committee {
     _root: tempfile::TempDir,
-    name: NamespaceName,
+    name: SpaceName,
     shard: Shard,
     network: Network,
     members: BTreeMap<NodeId, Arc<SimReplica>>,
@@ -113,24 +113,22 @@ pub struct Committee {
 }
 
 impl Committee {
-    /// Charters a Byzantine fault tolerant namespace on `cluster`'s meta
+    /// Charters a Byzantine fault tolerant space on `cluster`'s meta
     /// shard, kept by the meta shard's voters, and starts their replicas
     /// of its shard. `liar` lies as its lie says. Network faults are
     /// drawn from `seed`.
     ///
     /// # Errors
     ///
-    /// When the meta shard does not record the namespace, or a replica
+    /// When the meta shard does not record the space, or a replica
     /// cannot start.
     pub async fn charter(
         cluster: &Cluster,
         seed: u64,
         liar: Option<(NodeId, Lie)>,
     ) -> Result<Self, SimError> {
-        let name: NamespaceName = NAME.parse().map_err(|_named| SimError::Uncharted)?;
-        let Some(Created::Founded(shard)) =
-            cluster.charter_namespace(&name, NAMESPACE, SHARD).await
-        else {
+        let name: SpaceName = NAME.parse().map_err(|_named| SimError::Uncharted)?;
+        let Some(Created::Founded(shard)) = cluster.charter_space(&name, SPACE, SHARD).await else {
             return Err(SimError::Uncharted);
         };
         let registry = cluster.registry().await.ok_or(SimError::Uncharted)?;
@@ -201,10 +199,10 @@ impl Committee {
         })
     }
 
-    /// The namespace the committee keeps.
+    /// The space the committee keeps.
     #[must_use]
-    pub const fn namespace(&self) -> NamespaceId {
-        self.shard.namespace()
+    pub const fn space(&self) -> SpaceId {
+        self.shard.space()
     }
 
     /// The members, in order.
@@ -240,29 +238,29 @@ impl Committee {
 
     /// `client`, given the committee's charter.
     fn trusting<R: Reach>(&self, client: Client<R, SimClock>) -> Client<R, SimClock> {
-        let at = (self.shard.namespace(), self.shard.id());
+        let at = (self.shard.space(), self.shard.id());
         client.anchored(&self.name, at, self.charter.clone())
     }
 
     /// Amends the committee's terms so that its clients import the keys
-    /// of the namespace `from` into all of its shard: what the serial of
+    /// of the space `from` into all of its shard: what the serial of
     /// the terms it made is.
     ///
     /// # Errors
     ///
     /// When the committee does not take the amendment.
-    pub async fn feed(&self, from: NamespaceId) -> Result<u64, SimError> {
+    pub async fn feed(&self, from: SpaceId) -> Result<u64, SimError> {
         let operator = Principal::of(&self.writer.verifying_key());
         self.amend_feed(Feed::new(operator, from, Span::FULL)).await
     }
 
     /// Amends the committee's terms so that its clients import the keys
-    /// of the namespace `from` no more, as [`Committee::feed`] let them.
+    /// of the space `from` no more, as [`Committee::feed`] let them.
     ///
     /// # Errors
     ///
     /// When the committee does not take the amendment.
-    pub async fn unfeed(&self, from: NamespaceId) -> Result<u64, SimError> {
+    pub async fn unfeed(&self, from: SpaceId) -> Result<u64, SimError> {
         let operator = Principal::of(&self.writer.verifying_key());
         self.amend_feed(Feed::withdrawn(operator, from)).await
     }
@@ -709,7 +707,7 @@ impl Host for Wire {
     }
 
     /// No one listens there to what its apps publish.
-    fn post(&self, _namespace: NamespaceId, _posted: &oleaph_bft::Posted) {}
+    fn post(&self, _space: SpaceId, _posted: &oleaph_bft::Posted) {}
 
     fn now(&self) -> Time {
         replica_now()
@@ -732,13 +730,13 @@ mod tests {
 
     use oleaph_storage::{Deadline, Span};
 
-    use super::{Committee, FORGED, Lie, NAMESPACE, SHARD, forge, tamper};
+    use super::{Committee, FORGED, Lie, SHARD, SPACE, forge, tamper};
     use crate::{Cluster, Faults, Rng, SimClock};
 
     /// Writes `key` through `client`, waiting at most a minute: whether
     /// it committed.
     async fn write(client: &Client<&Committee, SimClock>, key: &[u8]) -> bool {
-        let mut txn = Coordinator::new(client).begin(NAMESPACE);
+        let mut txn = Coordinator::new(client).begin(SPACE);
         txn.put(key, "v").await.unwrap();
         let ended = SimRuntime::timeout(Duration::from_secs(60), Box::pin(txn.commit())).await;
         matches!(ended, Ok(Transacted::Committed(_)))

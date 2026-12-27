@@ -1,4 +1,4 @@
-//! A namespace of a shared shard, from its opening to the end of its name:
+//! A space of a shared shard, from its opening to the end of its name:
 //! the directory and the shard each act on proofs of what the other holds.
 
 use std::iter;
@@ -14,7 +14,7 @@ use oleaph_bft::{
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_meta::global::{Listings, Standing};
 use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants, standings};
-use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
+use oleaph_shard::{Applied, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{
     Command, Deadline, End, KvState, Lifetime, Outcome, Span, Window, WriteBatch,
 };
@@ -57,7 +57,7 @@ fn steward() -> SigningKey {
     key(98)
 }
 
-/// An owner of namespaces.
+/// An owner of spaces.
 fn owner() -> SigningKey {
     key(99)
 }
@@ -74,9 +74,9 @@ impl Side {
     fn new(here: ShardId, peers: &[ShardId], rules: Arc<dyn Rules>) -> Self {
         let proving = Terms::first().with(Setting::Prove);
         let terms = peers.iter().fold(proving, |terms, peer| {
-            terms.with(Setting::Peer(*peer, NamespaceId::DEFAULT, vouchers(*peer)))
+            terms.with(Setting::Peer(*peer, SpaceId::DEFAULT, vouchers(*peer)))
         });
-        let state = ShardState::new(Shard::whole(NamespaceId::DEFAULT, here), KvState::default());
+        let state = ShardState::new(Shard::whole(SpaceId::DEFAULT, here), KvState::default());
         Self {
             ledger: Ledger::new(state).on(terms).ruled(rules),
             nonce: 0,
@@ -163,13 +163,13 @@ fn done(settled: &Settled) {
     assert!(committed, "{settled:?}");
 }
 
-/// Shard `here`, which namespaces share, and which believes `other`, another.
+/// Shard `here`, which spaces share, and which believes `other`, another.
 fn sharing(here: ShardId, other: ShardId) -> Side {
     let shared = Shared::new(DIRECTORY);
     Side::new(here, &[DIRECTORY, other], Arc::new(shared))
 }
 
-/// The directory, which places namespaces on `EAST` alone, and `EAST`.
+/// The directory, which places spaces on `EAST` alone, and `EAST`.
 fn sides() -> (Side, Side) {
     let steward = steward();
     let rules = Tenants::new([Principal::of(&steward.verifying_key())]);
@@ -237,7 +237,7 @@ fn a_name_is_free_again_once_its_shard_is_proved_to_have_erased_it() {
 }
 
 #[test]
-fn a_namespace_past_its_share_writes_again_the_next_second() {
+fn a_space_past_its_share_writes_again_the_next_second() {
     let (mut directory, mut east) = sides();
     let shared = Shared::new(DIRECTORY).on(Quota::new(1, 1));
     east.ledger = east.ledger.ruled(Arc::new(shared));
@@ -289,7 +289,7 @@ fn a_namespace_past_its_share_writes_again_the_next_second() {
 }
 
 #[test]
-fn a_full_namespace_writes_again_once_it_made_room() {
+fn a_full_space_writes_again_once_it_made_room() {
     let (mut directory, mut east) = sides();
     let shared = Shared::new(DIRECTORY).on(Quota::DEFAULT.holding(20));
     east.ledger = east.ledger.ruled(Arc::new(shared));
@@ -344,7 +344,7 @@ fn only_what_a_shard_did_is_asked_on_proofs() {
 }
 
 /// The directory, `EAST`, where the owner opened `SHOP`, and `WEST`, which
-/// takes namespaces too.
+/// takes spaces too.
 fn three() -> (Side, Side, Side) {
     let (mut directory, mut east) = sides();
     let open = Ask::Open("shop".parse().unwrap());
@@ -413,7 +413,7 @@ fn held(side: &Side) -> Vec<(Vec<u8>, Vec<u8>)> {
 }
 
 #[test]
-fn a_namespace_moves_with_all_it_holds_and_back() {
+fn a_space_moves_with_all_it_holds_and_back() {
     let (mut directory, mut east, mut west) = three();
     // More than one chunk brings.
     let many = (0..1500_u16).fold(WriteBatch::new(), |batch, number| {
@@ -516,7 +516,7 @@ fn a_namespace_moves_with_all_it_holds_and_back() {
 }
 
 #[test]
-fn a_chunk_from_before_the_namespace_was_given_brings_nothing() {
+fn a_chunk_from_before_the_space_was_given_brings_nothing() {
     let (mut directory, mut east, mut west) = three();
     let many = (0..1500_u16).fold(WriteBatch::new(), |batch, number| {
         batch.put(SHOP.key(&number.to_be_bytes()), "v")
@@ -541,7 +541,7 @@ fn a_chunk_from_before_the_namespace_was_given_brings_nothing() {
 }
 
 #[test]
-fn only_a_steward_moves_a_namespace_and_only_to_a_shared_shard() {
+fn only_a_steward_moves_a_space_and_only_to_a_shared_shard() {
     let (mut directory, mut east, mut west) = three();
     let mine = Ask::Move(SHOP, WEST);
     assert!(refusal(&ask(&mut directory, &mine, None)).contains("no steward"));
@@ -594,7 +594,7 @@ fn strain(side: &mut Side, minute: u64, uses: [(Tenant, usize); 2]) {
     side.clock = seconds(minutes(minute.saturating_add(1)));
 }
 
-/// The directory, `EAST`, which holds three namespaces, on which `SHOP` and
+/// The directory, `EAST`, which holds three spaces, on which `SHOP` and
 /// `GAME` wrote so often in the second minute of its clock, all past their
 /// shares, of 60 times they might have, and `WEST`, which holds none.
 fn strained(shop: usize, game: usize) -> (Side, Side, Side) {
@@ -634,7 +634,7 @@ fn unrelieved(settled: &Settled) {
 }
 
 #[test]
-fn the_busiest_namespace_of_a_busy_shard_moves_to_an_idle_one() {
+fn the_busiest_space_of_a_busy_shard_moves_to_an_idle_one() {
     let (mut directory, mut east, mut west) = strained(30, 18);
     unrelieved(&relieve(&mut directory, &west, &east));
     let without = Ask::Relieve(EAST, WEST);
@@ -732,7 +732,7 @@ fn lapse(directory: &mut Side, side: &Side) -> Settled {
 }
 
 #[test]
-fn a_namespace_that_nobody_pays_for_is_erased_where_it_is() {
+fn a_space_that_nobody_pays_for_is_erased_where_it_is() {
     let (mut directory, _, _) = three();
     // A credit a second for each byte, and for each of the 2048 it counts as
     // itself, and a day to pay what is owed.
@@ -807,7 +807,7 @@ fn is_old(settled: &Settled) {
     );
 }
 
-/// Where the directory opens the next namespace, by this name.
+/// Where the directory opens the next space, by this name.
 fn opens(directory: &mut Side, name: &str) -> ShardId {
     let name = name.parse().unwrap();
     done(&ask(directory, &Ask::Open(name), None));
@@ -816,7 +816,7 @@ fn opens(directory: &mut Side, name: &str) -> ShardId {
     listed.shard()
 }
 
-/// The directory and the shards it opens namespaces on, `EAST`, where `SHOP`
+/// The directory and the shards it opens spaces on, `EAST`, where `SHOP`
 /// is, and `WEST`, which hold 1000 bytes each.
 fn small() -> [Side; 3] {
     let (mut directory, _, _) = three();
@@ -843,7 +843,7 @@ fn fill(side: &mut Side, tenant: Tenant, (bytes, minute): (u64, u64)) {
 }
 
 #[test]
-fn a_namespace_opens_on_no_shard_that_is_nearly_full() {
+fn a_space_opens_on_no_shard_that_is_nearly_full() {
     let [mut directory, mut east, mut west] = small();
     fill(&mut east, SHOP, (100, 1));
     let roomy = east.proof(Burden::KEY);
@@ -869,7 +869,7 @@ fn a_namespace_opens_on_no_shard_that_is_nearly_full() {
     done(&weigh(&mut directory, &west));
     let open = Ask::Open("wiki".parse().unwrap());
     let crowded = refusal(&ask(&mut directory, &open, None));
-    assert_eq!(crowded, "every shard that takes namespaces is nearly full");
+    assert_eq!(crowded, "every shard that takes spaces is nearly full");
 
     fill(&mut east, SHOP, (799, 6));
     done(&weigh(&mut directory, &east));
@@ -880,7 +880,7 @@ fn a_namespace_opens_on_no_shard_that_is_nearly_full() {
 }
 
 #[test]
-fn a_namespace_opens_on_a_busy_shard_only_while_the_others_are_too() {
+fn a_space_opens_on_a_busy_shard_only_while_the_others_are_too() {
     // Of 60 units a minute.
     for (used, is_busy) in [(47, false), (48, true)] {
         let (mut directory, east, _) = strained(used, 0);
@@ -979,7 +979,7 @@ fn laden() -> [Side; 3] {
 const NEWS: Tenant = Tenant::new(5);
 
 #[test]
-fn a_namespace_moves_off_a_shard_that_is_about_to_be_full() {
+fn a_space_moves_off_a_shard_that_is_about_to_be_full() {
     let [mut directory, mut east, mut west] = laden();
     let between = Tenants::unloading(&burdens(&east, &west)).unwrap();
     assert_eq!(<[_; 2]>::from(between), burdens(&east, &west));
@@ -1069,7 +1069,7 @@ fn reserve(directory: &mut Side, tenant: Tenant, to: ShardId) -> Settled {
     directory.settle(&steward(), ask, None)
 }
 
-/// Has the directory place namespaces on `shard`, of which it is told where
+/// Has the directory place spaces on `shard`, of which it is told where
 /// it stands if it was not.
 fn share(directory: &mut Side, shard: ShardId) -> Settled {
     if stands(directory, shard).is_none() {
@@ -1080,7 +1080,7 @@ fn share(directory: &mut Side, shard: ShardId) -> Settled {
 }
 
 #[test]
-fn a_namespace_has_the_shard_reserved_for_it_to_itself() {
+fn a_space_has_the_shard_reserved_for_it_to_itself() {
     let (mut directory, mut east) = sides();
     let mut west = sharing(WEST, EAST);
     assert_eq!(opens(&mut directory, "shop"), EAST);
@@ -1117,7 +1117,7 @@ fn a_namespace_has_the_shard_reserved_for_it_to_itself() {
     let moved = directory.settle(&steward(), moved, None);
     assert_eq!(refusal(&moved), "s4 is reserved for t1");
     let taken = reserve(&mut directory, GAME, WEST);
-    assert_eq!(refusal(&taken), "s4 holds other namespaces");
+    assert_eq!(refusal(&taken), "s4 holds other spaces");
     assert_eq!(
         refusal(&share(&mut directory, WEST)),
         "s4 is reserved for t1"
@@ -1128,7 +1128,7 @@ fn a_namespace_has_the_shard_reserved_for_it_to_itself() {
     done(&learn(&mut directory, &east));
     done(&shift(&mut directory, EAST));
     let leaving = reserve(&mut directory, GAME, WEST);
-    assert_eq!(refusal(&leaving), "s4 holds other namespaces");
+    assert_eq!(refusal(&leaving), "s4 holds other spaces");
     for place in 3..=5 {
         run(&directory, &mut east, place);
     }
@@ -1148,7 +1148,7 @@ fn a_namespace_has_the_shard_reserved_for_it_to_itself() {
 }
 
 #[test]
-fn a_shard_is_reserved_where_no_other_namespace_is_or_is_to_be() {
+fn a_shard_is_reserved_where_no_other_space_is_or_is_to_be() {
     let (mut directory, _, _) = three();
     let unlisted = reserve(&mut directory, GAME, WEST);
     assert_eq!(refusal(&unlisted), "t2 is not listed");
@@ -1165,12 +1165,12 @@ fn a_shard_is_reserved_where_no_other_namespace_is_or_is_to_be() {
     assert_eq!(opens(&mut directory, "game"), WEST);
     for (tenant, to) in [(SHOP, WEST), (GAME, EAST)] {
         let taken = reserve(&mut directory, tenant, to);
-        assert!(refusal(&taken).contains("holds other namespaces"));
+        assert!(refusal(&taken).contains("holds other spaces"));
     }
     // One on its way there is to be there.
     done(&shift(&mut directory, WEST));
     let expected = reserve(&mut directory, GAME, WEST);
-    assert_eq!(refusal(&expected), "s4 holds other namespaces");
+    assert_eq!(refusal(&expected), "s4 holds other spaces");
 }
 
 #[test]
@@ -1180,7 +1180,7 @@ fn none_opens_where_every_shard_is_reserved() {
     done(&reserve(&mut directory, SHOP, EAST));
     let open = Ask::Open("game".parse().unwrap());
     let homeless = ask(&mut directory, &open, None);
-    assert_eq!(refusal(&homeless), "no shard takes namespaces");
+    assert_eq!(refusal(&homeless), "no shard takes spaces");
 }
 
 #[test]
@@ -1193,7 +1193,7 @@ fn a_reserved_shard_neither_relieves_others_nor_is_relieved() {
 }
 
 #[test]
-fn a_reserved_shard_that_is_full_keeps_its_namespace() {
+fn a_reserved_shard_that_is_full_keeps_its_space() {
     // WEST has room for all SHOP holds, which fills its own shard.
     let (mut directory, _, _) = three();
     let [small, large] = [1000, 9000].map(|bytes| {
@@ -1286,7 +1286,7 @@ fn a_directory_tells_where_a_shard_stands_as_its_committees_hand_it_on() {
 }
 
 #[test]
-fn no_steward_puts_another_committee_under_namespaces_that_are_there() {
+fn no_steward_puts_another_committee_under_spaces_that_are_there() {
     let (mut directory, _, _) = three();
     let [first, other] = [&MEMBERS, &[21, 22, 23, 24]].map(|members| standing(EAST, 0, members));
     let stranger = Ask::Stand(NORTH, Box::new(first.clone()));
@@ -1294,13 +1294,13 @@ fn no_steward_puts_another_committee_under_namespaces_that_are_there() {
     assert_eq!(stands(&directory, NORTH), None, "{stranger:?}");
     // SHOP is on EAST.
     let taken = stand(&mut directory, EAST, &other);
-    let why = "s3 stands somewhere already, and holds namespaces";
+    let why = "s3 stands somewhere already, and holds spaces";
     assert_eq!(refusal(&taken), why);
     assert_eq!(stands(&directory, EAST), Some(first));
 }
 
 #[test]
-fn a_steward_corrects_where_a_shard_stands_until_a_namespace_is_on_its_way() {
+fn a_steward_corrects_where_a_shard_stands_until_a_space_is_on_its_way() {
     let (mut directory, _, _) = three();
     let [first, other] = [&MEMBERS, &[21, 22, 23, 24]].map(|members| standing(WEST, 0, members));
     done(&stand(&mut directory, WEST, &other));
@@ -1308,7 +1308,7 @@ fn a_steward_corrects_where_a_shard_stands_until_a_namespace_is_on_its_way() {
     // One on its way there is as good as there.
     done(&shift(&mut directory, WEST));
     let taken = stand(&mut directory, WEST, &other);
-    assert!(refusal(&taken).ends_with("holds namespaces"));
+    assert!(refusal(&taken).ends_with("holds spaces"));
     assert_eq!(stands(&directory, WEST), Some(first));
 }
 

@@ -10,9 +10,9 @@ import { blake3 } from "@noble/hashes/blake3.js";
 
 const run = promisify(execFile);
 
-/** The shard and the namespace that keep the picture. */
+/** The shard and the space that keep the picture. */
 const SHARD = 40;
-const NAMESPACE = "wall";
+const SPACE = "wall";
 const APP = "canvas";
 
 /** What a node does. */
@@ -38,7 +38,7 @@ export class Node {
 
   /** Where its app answers. */
   get app(): string {
-    return `http://127.0.0.1:${8100 + this.id}/${NAMESPACE}/${APP}/`;
+    return `http://127.0.0.1:${8100 + this.id}/${SPACE}/${APP}/`;
   }
 
   start(binary: string, args: string[]): void {
@@ -89,12 +89,12 @@ export class Cluster {
     });
     writeFileSync(
       this.#charter,
-      `shard ${SHARD}\nnamespace 7 ${NAMESPACE}\n${members.join("")}controller ${this.#key(client, "--caller")}\n`,
+      `shard ${SHARD}\nspace 7 ${SPACE}\n${members.join("")}controller ${this.#key(client, "--caller")}\n`,
     );
     for (const node of [...this.members, this.watcher]) {
       this.#start(node, node.id === 1 ? ["--found"] : []);
     }
-    const install = ["--charter", this.#charter, "--namespace", NAMESPACE, "install", APP, app];
+    const install = ["--charter", this.#charter, "--space", SPACE, "install", APP, app];
     await until(async () => run(this.#binary, ["apps", "--dir", client, ...install]), 120);
     for (const node of [...this.members, this.watcher]) {
       await until(async () => (await fetch(new URL("picture", node.app))).ok || Promise.reject(new Error("not yet")), 60);

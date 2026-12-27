@@ -1,4 +1,4 @@
-//! The catalog of a namespace's buckets and objects, in its keys.
+//! The catalog of a space's buckets and objects, in its keys.
 
 use std::num::NonZeroU16;
 use std::ops::Range;
@@ -36,7 +36,7 @@ pub(crate) const PLACES: &[u8] = b"/c/";
 /// Where the keys that say what its last copies hold start, after its name.
 pub(crate) const COPIED: &[u8] = b"/r/";
 
-/// The most buckets a namespace lists.
+/// The most buckets a space lists.
 const MOST_BUCKETS: usize = 10_000;
 
 /// The most objects and common prefixes one listing returns, as S3
@@ -248,7 +248,7 @@ impl Listed {
     }
 }
 
-/// The buckets and objects of a namespace, whose records lie in its
+/// The buckets and objects of a space, whose records lie in its
 /// keys:
 ///
 /// | Key | Holds |

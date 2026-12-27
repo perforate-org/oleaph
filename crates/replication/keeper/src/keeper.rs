@@ -38,7 +38,7 @@ pub struct Report {
     pub found: Vec<Finding>,
 }
 
-/// Copies the buckets of a namespace to the places its catalog names for each
+/// Copies the buckets of a space to the places its catalog names for each
 /// ([`Copying::keep`]), those it knows.
 ///
 /// Any number may run, for the same buckets too: no file of one has the name
@@ -53,18 +53,18 @@ pub struct Report {
 #[derive(Debug)]
 pub struct Keeper<S> {
     catalog: Catalog<S>,
-    namespace: String,
+    space: String,
     rack: Rack,
 }
 
 impl<S: Store> Keeper<S> {
-    /// A keeper of the buckets of `catalog`, that of the namespace called
-    /// `namespace`, which knows `places`. One set of keys seals all it puts:
+    /// A keeper of the buckets of `catalog`, that of the space called
+    /// `space`, which knows `places`. One set of keys seals all it puts:
     /// what is at one place goes to another as it is.
-    pub fn new(catalog: Catalog<S>, namespace: String, places: Vec<Place>) -> Self {
+    pub fn new(catalog: Catalog<S>, space: String, places: Vec<Place>) -> Self {
         Self {
             catalog,
-            namespace,
+            space,
             rack: Rack::new(places),
         }
     }
@@ -161,7 +161,7 @@ impl<S: Store> Keeper<S> {
         let unknown = places.iter().filter(|name| self.rack.place(name).is_none());
         let unknown: Vec<_> = unknown.map(|it| (it.clone(), Trouble::Unknown)).collect();
         let of = Identity::Bucket {
-            namespace: self.namespace.clone(),
+            space: self.space.clone(),
             bucket: bucket.clone(),
             created,
         };

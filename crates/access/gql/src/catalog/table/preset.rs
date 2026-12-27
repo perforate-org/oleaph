@@ -210,7 +210,7 @@ impl Sequence {
         self.ahead
     }
 
-    /// What tells it from every other of the namespace.
+    /// What tells it from every other of the space.
     #[must_use]
     pub fn name(&self) -> Vec<u8> {
         let mut name = vec![self.rows.tag()];

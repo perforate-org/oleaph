@@ -6,7 +6,7 @@ use std::time::Duration;
 use oleaph_client::Shards;
 use oleaph_crypto::Principal;
 use oleaph_gql::{Answer, Parsed, Shape, Text, Value};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
 
 use super::Queries;
@@ -41,16 +41,16 @@ impl<'shards, S: Shards> Reads<'shards, S> {
     /// As [`Queries::read_as`].
     pub async fn read(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let caller = self.caller.as_ref();
-        let answer = self.queries.read_as(namespace, caller, text, parameters);
+        let answer = self.queries.read_as(space, caller, text, parameters);
         answer.await
     }
 
-    /// As [`Self::read`], of `namespace` as it was at `moment`: each query of
+    /// As [`Self::read`], of `space` as it was at `moment`: each query of
     /// one moment sees the same, whatever changes meanwhile.
     ///
     /// # Errors
@@ -61,14 +61,14 @@ impl<'shards, S: Shards> Reads<'shards, S> {
     /// told, nor what they may not see any more.
     pub async fn read_at(
         &self,
-        (namespace, moment): (NamespaceId, Deadline),
+        (space, moment): (SpaceId, Deadline),
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
         let parameters = &*parsed.timed(parameters, || Duration::from_nanos(moment.nanos()));
         let reader = (self.reader(), When::Then(moment));
-        let answer = self.queries.look(namespace, (&parsed, parameters), reader);
+        let answer = self.queries.look(space, (&parsed, parameters), reader);
         Box::pin(answer).await
     }
 
@@ -77,12 +77,8 @@ impl<'shards, S: Shards> Reads<'shards, S> {
     /// # Errors
     ///
     /// As [`Queries::shape`].
-    pub async fn shape(
-        &self,
-        namespace: NamespaceId,
-        parsed: &Parsed,
-    ) -> Result<Shape, Unanswered> {
-        let shape = self.queries.shape_for(namespace, parsed, self.reader());
+    pub async fn shape(&self, space: SpaceId, parsed: &Parsed) -> Result<Shape, Unanswered> {
+        let shape = self.queries.shape_for(space, parsed, self.reader());
         shape.await
     }
 }
