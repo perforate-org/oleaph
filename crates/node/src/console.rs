@@ -66,6 +66,8 @@
 //!                          have the namespace's replicas index the text of its values for search, or not (the default);
 //!                          `reranked` and `judged` also say how a search ranks unless it says so itself
 //! search <name> <query…>  the passages of the namespace that best match the query, as this node indexed them
+//! gql <name> <statement…>  what the namespace's graph answers to the statement, in JSON: this is how an operator makes the
+//!                          indexes of an app's queries, as with `CREATE INDEX ages FOR (n:Person) ON (n.age)`
 //! apps                     every namespace with who writes it, the fuel and the memory of a call, the bodies of its requests and responses, where its apps call out to,
 //!                          what its replicas index, and its apps with the digests of their versions, their grants,
 //!                          the fuel they burned and the bytes their spaces store, as the shards' leaders last reported,
@@ -181,6 +183,7 @@ use crate::chores::committees::follow;
 use crate::chores::index::{self, Indexes};
 use crate::chores::install::told;
 use crate::chores::report;
+use crate::client::gql;
 use crate::namespace::{self, Region};
 use crate::restore::Unrestored;
 use oleaph_charter::Charter;
@@ -264,6 +267,8 @@ pub enum Command {
     Apps,
     /// Searches the passages this node indexed in a namespace.
     Search(NamespaceName, String),
+    /// Asks a statement in GQL of a namespace's graph.
+    Gql(NamespaceName, String),
     /// Hands the region over, moves a span of its keys, or shows its
     /// moves, signed by this node's caller as the region's operator.
     Region(Region),
@@ -367,7 +372,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | protection <name> checksummed|signed|signed-ed25519 \
                     | install <name> <app> <file> | uninstall <name> <app> | controllers <name> [<key>…|none] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
-                    | searchable <name> text|reranked|judged|none | search <name> <query…> | apps \
+                    | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
@@ -412,6 +417,7 @@ impl Command {
             ["search", name, query @ ..] if !query.is_empty() => {
                 Self::Search(name.parse().ok()?, query.join(" "))
             }
+            ["gql", name, ..] => Self::Gql(name.parse().ok()?, gql::statement(line)?),
             ["operator" | "move" | "flush" | "stop" | "moves", ..] => {
                 Self::Region(Region::parse(&words)?)
             }
@@ -514,6 +520,7 @@ pub async fn execute(
         Command::Controllers(name) => controllers(store, ask, name).await,
         Command::Apps => apps(store, ask).await,
         Command::Search(name, query) => search(store, ask, indexes, &name, &query).await,
+        Command::Gql(name, statement) => Box::pin(gql::ask(net, &name, &statement)).await,
         Command::Region(region) => match meta(store).await {
             Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller, net)).await,
             None => no_meta(),

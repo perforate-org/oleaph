@@ -555,7 +555,9 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
 - 書き込める人(ドライバのクライアントと、PostgreSQL の入口の `--postgres-writer`)には効かない。`_search` と `_ask` は、だれにも
   グラフの中身を見せない。応答の時間から、隠したものがあると推し量られることもある。
 
-書けるクライアント(ドライバと `oleaph-query`)からは、索引を作り、消せる。
+書けるクライアント(ドライバと `oleaph-query`)と、ノードの console の
+`gql <名前空間> <文>` からは、索引を作り、消せる。App の問い合わせが使う索引は、App を入れるときに
+ここで作る。
 
 ```text
 CREATE INDEX ages FOR (n:Person) ON (n.age)
