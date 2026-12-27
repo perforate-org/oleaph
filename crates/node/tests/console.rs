@@ -38,6 +38,8 @@ mod objects;
 mod pieces;
 #[path = "console/doors/postgres.rs"]
 mod postgres;
+#[path = "console/quorum.rs"]
+mod quorum;
 #[path = "console/doors/redis.rs"]
 mod redis;
 #[path = "console/search.rs"]
