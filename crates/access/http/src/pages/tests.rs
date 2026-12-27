@@ -896,6 +896,23 @@ async fn a_page_comes_back_from_its_bytes_as_old_as_it_is() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_page_takes_what_its_body_does_and_more() {
+    let shop = Shop::new();
+    shop.say(&[(CDN_CACHE_CONTROL, "max-age=60")]);
+    let mut sizes = Vec::new();
+    for more in ["", "12345", &"<li>lamp</li>".repeat(200)] {
+        more.clone_into(&mut shop.state.lock().more);
+        sizes.push(drawn(&shop).await.size());
+    }
+    assert_eq!(sizes[1], sizes[0] + 5);
+    // The long one is packed.
+    assert!(
+        (sizes[0] + 10..sizes[0] + 200).contains(&sizes[2]),
+        "{sizes:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn files_take_no_more_than_there_is_room_for() {
     let dir = TempDir::new().unwrap();
     let shop = Shop::new();
@@ -935,6 +952,22 @@ async fn files_take_no_more_than_there_is_room_for() {
     let nowhere = Folder::new(app.join("notes"), ROOMY);
     nowhere.write(&name(0), &page);
     assert_eq!((nowhere.find(&name(0)), nowhere.size()), (false, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn files_nobody_asks_for_in_a_day_go_first() {
+    for (hours, kept) in [(23, true), (24, false)] {
+        let dir = TempDir::new().unwrap();
+        let page = drawn(&Shop::new()).await;
+        let folder = Folder::new(dir.path().join("pages"), 3 * 4096);
+        folder.write(&name_of("quiet", 0), &page);
+        tokio::time::advance(Duration::from_secs(hours * 3600)).await;
+        for number in 0..3 {
+            folder.write(&name_of("asked", number), &page);
+        }
+        assert_eq!(folder.find(&name_of("quiet", 0)), kept, "{hours}");
+        assert_eq!(folder.size(), 3 * 4096);
+    }
 }
 
 #[tokio::test(start_paused = true)]
