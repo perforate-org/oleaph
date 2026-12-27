@@ -316,12 +316,12 @@ impl Apps {
         let mut apps = kv.apps();
         let installed = apps.find(|(name, _)| *name == app);
         self.bodies
-            .lacked(parts, installed.map(|(_, version)| version))
+            .lacked(parts, installed.map(|(_, kept)| kept.live()))
     }
 
-    /// Drops the bodies of none of the apps `kv` has installed.
+    /// Drops the bodies of no version of an app that `kv` keeps.
     pub(crate) fn installed(&mut self, kv: &FieldedState) {
-        let versions: Vec<_> = kv.apps().map(|(_, version)| version).collect();
+        let versions: Vec<_> = kv.apps().flat_map(|(_, kept)| kept.all()).collect();
         self.bodies.clear_but(&versions);
     }
 

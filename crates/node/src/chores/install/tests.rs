@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Destinations, Digest, Fuel, Heap, Install, ReadFuel, Searchable,
-    Writers,
+    Allowance, AppName, Bodies, Debut, Destinations, Digest, Editions, Fuel, Heap, Install,
+    ReadFuel, Searchable, Writers,
 };
 
 use super::{Shape, changes};
@@ -11,9 +11,9 @@ fn app(name: &str) -> AppName {
     name.parse().unwrap()
 }
 
-fn these(apps: &[(&str, &[u8])]) -> BTreeMap<AppName, Digest> {
+fn these(apps: &[(&str, &[u8])]) -> BTreeMap<AppName, Editions> {
     apps.iter()
-        .map(|&(name, body)| (app(name), Digest::component(body)))
+        .map(|&(name, body)| (app(name), Editions::new(Digest::component(body))))
         .collect()
 }
 
@@ -49,13 +49,13 @@ fn a_missing_or_older_app_is_installed_and_an_unrecorded_one_removed() {
     assert_eq!(
         changes(recorded, &installed, ready),
         [
-            Install::Version {
+            Install::Versions {
                 app: app("cart"),
-                digest: Digest::component(b"cart"),
+                editions: Editions::new(Digest::component(b"cart")),
             },
-            Install::Version {
+            Install::Versions {
                 app: app("shop"),
-                digest: Digest::component(b"shop 2"),
+                editions: Editions::new(Digest::component(b"shop 2")),
             },
             Install::Removal(app("old")),
         ]
@@ -81,9 +81,9 @@ fn other_writers_fuel_destinations_and_search_follow_the_apps() {
     assert_eq!(
         changes(recorded, &with(&[]), ready),
         [
-            Install::Version {
+            Install::Versions {
                 app: app("shop"),
-                digest: Digest::component(b"shop 1"),
+                editions: Editions::new(Digest::component(b"shop 1")),
             },
             Install::Writers(Writers::Apps),
             Install::Fuel(Fuel::new(7)),
@@ -157,5 +157,29 @@ fn curbs_follow_the_meta_shards_judgement_and_none_frees() {
                 curb: Curb::Free,
             },
         ]
+    );
+}
+
+#[test]
+fn a_version_tried_goes_with_the_one_that_runs_and_holds_it_up_for_nothing() {
+    let mut recorded = with(&[("shop", b"shop 1")]);
+    let installed = recorded.clone();
+    let shop = recorded.apps.get_mut(&app("shop")).unwrap();
+    shop.take(Digest::component(b"lost"), Debut::Trial);
+    let asked = std::cell::RefCell::new(Vec::new());
+    let made = changes(recorded.clone(), &installed, |digest| {
+        asked.borrow_mut().push(digest);
+        ready(digest)
+    });
+    assert_eq!(
+        made,
+        [Install::Versions {
+            app: app("shop"),
+            editions: recorded.apps[&app("shop")].clone(),
+        }]
+    );
+    assert!(
+        asked.borrow().contains(&Digest::component(b"lost")),
+        "though it begins to be made ready"
     );
 }

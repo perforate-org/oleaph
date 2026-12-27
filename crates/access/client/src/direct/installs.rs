@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{AppName, Command, Install, Lacked, Outcome};
+use oleaph_storage::{AppName, Command, Debut, Editions, Install, Lacked, Outcome};
 
-use super::pauses;
+use super::{Direct, pauses};
 use crate::remote::{Call, Reply};
 use crate::shards::{Error, Shards};
 
@@ -33,9 +33,9 @@ impl<'shards, S: Shards> Controller<'shards, S> {
 
     /// Has every shard of the Byzantine fault tolerant `namespace` install
     /// `install`, an app's version, its removal, or what else a controller
-    /// tells of apps. A body goes in parts
-    /// ([`oleaph_storage::Manifest`]), of which a shard is sent those it lacks, and it runs the version before until its members are ready to
-    /// run this one.
+    /// tells of apps. A body goes in parts ([`oleaph_storage::Manifest`]), of
+    /// which a shard is sent those it lacks, and it runs the version before
+    /// until its members are ready to run this one.
     /// Installing it twice changes nothing, so one that failed on the way
     /// is made again.
     ///
@@ -61,7 +61,8 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             ));
         }
         let mut shipment = match install {
-            Install::App { app, body } => Some((app, Shipment::of(body))),
+            Install::App { app, body } => Some(((app, Debut::Live), Shipment::of(body))),
+            Install::Trial { app, body } => Some(((app, Debut::Trial), Shipment::of(body))),
             Install::Removal(_) | _ => None,
         };
         let mut told = BTreeSet::new();
@@ -69,7 +70,7 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         // the shards are learned until none is new.
         while let Some(shard) = self.untold(namespace, &told).await {
             match &mut shipment {
-                Some((app, shipment)) => self.ship(shard, app, shipment).await?,
+                Some((version, shipment)) => self.ship(shard, *version, shipment).await?,
                 None => self.tell(shard, install).await?,
             }
             let _first = told.insert(shard);
@@ -78,6 +79,25 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             return Err(Error::Unmapped(namespace));
         }
         Ok(())
+    }
+
+    /// The versions of `app` that the shards of `namespace` keep, as they
+    /// tell.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] with
+    /// [`Abort::Uninstalled`](oleaph_storage::Abort::Uninstalled) when they
+    /// have not installed it, and as [`Direct::get`].
+    pub async fn versions(&self, namespace: NamespaceId, app: &AppName) -> Result<Editions, Error> {
+        let direct = Direct::new(self.shards);
+        let shard = direct.locate(namespace, &[])?;
+        let reply = direct.call(shard, Call::Editions(app.clone())).await?;
+        if let Reply::Editions(editions) = reply {
+            Ok(editions)
+        } else {
+            Err(Error::of(reply))
+        }
     }
 
     /// A shard of `namespace` that is not among `told`, as learned afresh.
@@ -98,16 +118,17 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             .await
     }
 
-    /// Has `shard` install the body of `shipment` as `app`. When the client
-    /// did not learn what became of a command, it starts over with the first
-    /// part: a list that applied took the parts off.
+    /// Has `shard` install the body of `shipment` as a version of the app
+    /// that `debut` says. When the client did not learn what became of a
+    /// command, it starts over with the first part: a list that applied took
+    /// the parts off.
     async fn ship(
         &self,
         shard: ShardId,
-        app: &AppName,
+        (app, debut): (&AppName, Debut),
         shipment: &mut Shipment<'_>,
     ) -> Result<(), Error> {
-        self.insist(async || self.apply(shard, app, shipment).await)
+        self.insist(async || self.apply(shard, (app, debut), shipment).await)
             .await
     }
 
@@ -128,12 +149,12 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         ended
     }
 
-    /// Has `shard` install the body of `shipment` as `app` in its steps, the
-    /// last of them once its members are ready for it.
+    /// Has `shard` install the body of `shipment`, as [`Controller::ship`]
+    /// says, in its steps, the last of them once its members are ready for it.
     async fn apply(
         &self,
         shard: ShardId,
-        app: &AppName,
+        (app, debut): (&AppName, Debut),
         shipment: &mut Shipment<'_>,
     ) -> Result<(), Error> {
         let manifest = shipment.manifest().clone();
@@ -149,8 +170,15 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         prepared?;
         readying::readied(self.shards, shard, manifest.body()).await?;
         let app = app.clone();
-        self.propose(shard, Install::Assembly { app, manifest })
-            .await
+        self.propose(
+            shard,
+            Install::Assembly {
+                app,
+                debut,
+                manifest,
+            },
+        )
+        .await
     }
 
     /// Sends `shard` the parts of `shipment` that `wanted` names, and has its

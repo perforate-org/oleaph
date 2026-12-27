@@ -430,6 +430,7 @@ mod tests {
                 | Call::Procedures
                 | Call::Query(_)
                 | Call::Face(_)
+                | Call::Editions(_)
                 | Call::Readiness(_)
                 | Call::Parting(_)
                 | Call::Run(_)

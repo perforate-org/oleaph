@@ -11,6 +11,9 @@ In a `cft` namespace the operator installs apps from the console:
 
 ```text
 install default shop shop.wasm    # install, or replace with another version
+try default shop new.wasm         # keep another version beside the one that runs
+switch default shop 1a2b3c4d5e6f  # run a version that is kept, by the 12 digits `try` and `apps` show
+rollback default shop             # run the version before
 uninstall default shop
 apps                              # what every namespace has installed, with its limits
 ```
@@ -31,6 +34,23 @@ Apps built on the same engine, as all JavaScript apps are, share the parts that 
 kept once, and only the parts that the namespace does not have yet are sent, packed with Brotli.
 Where the version before has another part in the same place, the new one is packed over it, so that
 a version that changes little is little to send and to keep.
+
+## Try a version, and go back
+
+Of each app a namespace keeps the version that runs, the last three that ran before it, and the
+last three that were tried. `oleaph apps` has `try`, `switch`, `rollback` and `versions` too.
+
+A node with `--http-apps https://apps.example` shows each version that is kept at
+`https://0<version>-<app>.<namespace>.apps.example/`. One that does not run reads the app's real
+data and writes nothing:
+
+- `GET`, `HEAD`, `OPTIONS` and `QUERY` are answered, any other method gets a `403`, and no WebSocket
+  opens. To try writes as well, install the version as an app of another name.
+- Search engines are told not to index it, by `x-robots-tag: noindex`. Whoever knows the address
+  can open it.
+
+`rollback` changes the version alone. What the app wrote stays, so when the shape of its data
+changes, keep it one that the version before can read.
 
 ## Limits
 

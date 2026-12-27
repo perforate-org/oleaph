@@ -40,7 +40,10 @@
 //! `oleaph apps` changes what a namespace installs, `--namespace` or else
 //! `default`, as one of its controllers. The change is a line of the
 //! [console](crate::console)'s without the namespace, such as
-//! `install <app> <file>`, `uninstall <app>` or `writers apps`. A BFT
+//! `install <app> <file>`, `try <app> <file>`, `rollback <app>`,
+//! `uninstall <app>` or `writers apps`; `versions <app>` changes nothing, and
+//! tells which versions of an app the namespace keeps, a line each: `live`,
+//! `before` or `tried`, and the 12 digits that `switch` takes. A BFT
 //! namespace's controllers are those its [charter](oleaph_charter) names:
 //! one signs with its caller key. A CFT namespace's are the clients its
 //! operator names with the console's `controllers`, by the keys they join
@@ -323,7 +326,7 @@ use oleaph_storage::{End, Keeping, Medium, Span};
 
 use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
-use crate::args::installation::Installation;
+use crate::args::installation::Inquiry;
 use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::moment::Moment;
 use crate::args::platform::Platform;
@@ -582,14 +585,14 @@ impl Session {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installing {
     joining: Joining,
-    installation: Installation,
+    inquiry: Inquiry,
 }
 
 impl Installing {
-    /// How the controller joins its cluster, and what it changes.
+    /// How the controller joins its cluster, and what it asks.
     #[must_use]
-    pub fn into_parts(self) -> (Joining, Installation) {
-        (self.joining, self.installation)
+    pub fn into_parts(self) -> (Joining, Inquiry) {
+        (self.joining, self.inquiry)
     }
 }
 
@@ -1345,12 +1348,12 @@ fn apps(mut args: impl Iterator<Item = String>) -> Result<Installing, UsageError
         }
         let words: Vec<String> = args.collect();
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        let installation = Installation::parse(&verb, &words).ok_or_else(|| {
+        let inquiry = Inquiry::parse(&verb, &words).ok_or_else(|| {
             UsageError::Option([&[verb.as_str()], words.as_slice()].concat().join(" "))
         })?;
         return Ok(Installing {
             joining: joins.joining()?,
-            installation,
+            inquiry,
         });
     }
     Err(UsageError::Missing("apps <change>"))

@@ -163,6 +163,7 @@ const UNADMITTED: u8 = 4;
 const UNCONTROLLED: u8 = 5;
 const RESERVED: u8 = 6;
 const LACKING: u8 = 7;
+const MISSING: u8 = 8;
 
 const CONTROLLED: u8 = 1;
 const CHARTERED: u8 = 2;
@@ -358,6 +359,10 @@ fn put_installing(out: &mut Vec<u8>, installing: &Installing) -> io::Result<()> 
             out.extend_from_slice(&[INSTALLING, UNADMITTED]);
             put_namespace(out, *namespace)?;
             unadmitted.encode(out).map_err(io::Error::other)?;
+        }
+        Installing::Unkept(namespace) => {
+            out.extend_from_slice(&[INSTALLING, MISSING]);
+            put_namespace(out, *namespace)?;
         }
         Installing::Uncontrolled(namespace) => {
             out.extend_from_slice(&[INSTALLING, UNCONTROLLED]);
@@ -794,6 +799,7 @@ impl Answer {
                     Namespace::decode(reader.bytes()?)?,
                     Unadmitted::decode(&mut reader)?,
                 ),
+                MISSING => Installing::Unkept(Namespace::decode(reader.bytes()?)?),
                 UNCONTROLLED => Installing::Uncontrolled(Namespace::decode(reader.bytes()?)?),
                 RESERVED => Installing::Reserved(Namespace::decode(reader.bytes()?)?),
                 LACKING => Installing::Lacking(read_lacking(&mut reader)?),
@@ -1205,7 +1211,7 @@ async fn install_by<F>(
 where
     F: Future<Output = Result<Answer>> + Send,
 {
-    if let Install::App { app, body } = &install {
+    if let Some(version) = Consignment::version(&install) {
         let send = |sent| {
             let asked = ask(Call::Deliver(name.clone(), sent));
             async move { asked.await.and_then(installing) }
@@ -1214,7 +1220,7 @@ where
             let asked = ask(Call::Part(name.clone(), digest));
             async move { asked.await.and_then(parted) }
         };
-        return Consignment::send(app, body, send, fetch).await;
+        return Consignment::send(version, send, fetch).await;
     }
     ask(Call::Install(name, install)).await.and_then(installing)
 }
@@ -1593,6 +1599,7 @@ mod tests {
             namespaces()
                 .prop_map(|namespace| Answer::Installing(Installing::Uncontrolled(namespace))),
             namespaces().prop_map(|namespace| Answer::Installing(Installing::Reserved(namespace))),
+            namespaces().prop_map(|namespace| Answer::Installing(Installing::Unkept(namespace))),
             crate::apps::bodies::tests::lacked()
                 .prop_map(|parts| Answer::Installing(Installing::Lacking(parts))),
             Just(Answer::Parted(None)),
@@ -1742,8 +1749,8 @@ mod tests {
         );
         assert_eq!(Answer::decode(&[18]), Err(DecodeError::Tag(18)), "answer");
         assert_eq!(
-            Answer::decode(&[15, 8]),
-            Err(DecodeError::Tag(8)),
+            Answer::decode(&[15, 9]),
+            Err(DecodeError::Tag(9)),
             "installing"
         );
         assert_eq!(

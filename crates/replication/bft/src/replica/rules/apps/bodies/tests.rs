@@ -5,7 +5,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardState;
 use oleaph_storage::{
-    AppName, Command, Digest, Install, Lacked, Manifest, Outcome, Packed, Version,
+    AppName, Command, Debut, Digest, Install, Lacked, Manifest, Outcome, Packed, Version,
 };
 
 use super::{Bodies, LOOSE_FOR};
@@ -39,6 +39,7 @@ fn manifest(parts: &[&[u8]]) -> Manifest {
 fn assembly(parts: &[&[u8]]) -> Command {
     Command::Install(Install::Assembly {
         app: shop(),
+        debut: Debut::Live,
         manifest: manifest(parts),
     })
 }
@@ -122,6 +123,7 @@ fn parts_that_make_another_body_than_said_are_not_put_together() {
     let manifest = Manifest::new(Digest::component(b"ba"), parts);
     let assembly = Command::Install(Install::Assembly {
         app: shop(),
+        debut: Debut::Live,
         manifest: manifest.clone(),
     });
     refused(&mut bodies, assembly.clone(), "another body");
@@ -223,7 +225,11 @@ fn an_engine_goes_with_the_last_app_of_it() {
     let app = |name: &str, own: &[u8]| {
         let app = name.parse().unwrap();
         let manifest = manifest(&[b"engine", own]);
-        Command::Install(Install::Assembly { app, manifest })
+        Command::Install(Install::Assembly {
+            app,
+            debut: Debut::Live,
+            manifest,
+        })
     };
     let [one, two] = [b"engine, one", b"engine, two"].map(|body| Digest::component(body));
     let mut bodies = holding(&[b"engine", b", one", b", two"]);
@@ -341,7 +347,7 @@ fn a_controller_installs_an_app_in_parts_and_a_state_taken_brings_its_body() {
     let installed: Vec<_> = ledger
         .kv()
         .apps()
-        .map(|(app, digest)| (app.clone(), digest))
+        .map(|(app, editions)| (app.clone(), editions.live()))
         .collect();
     assert_eq!(installed, [(shop(), version)]);
     let [has, lacks] = [b"first half, ".as_slice(), b"a third"].map(Digest::component);
@@ -449,4 +455,57 @@ fn a_controller_is_told_what_is_lacking_and_what_to_pack_it_over() {
         next,
         "over one whole"
     );
+}
+
+#[test]
+fn a_version_tried_keeps_its_body_until_the_namespace_keeps_it_no_more() {
+    let me = Principal::of(&caller().verifying_key());
+    let mut ledger =
+        Ledger::new(ShardState::default()).on(Terms::first().with(Setting::Control(me)));
+    let version = |body: &[u8]| Digest::component(body);
+    let trying = |body: &[u8]| {
+        Command::Install(Install::Assembly {
+            app: shop(),
+            debut: Debut::Trial,
+            manifest: manifest(&[body]),
+        })
+    };
+    let early = ledger.apply(&tick(1, vec![part(b"0"), trying(b"0")]), &vouchers());
+    assert!(
+        matches!(
+            early.as_slice(),
+            [
+                Settled::Applied(_),
+                Settled::Applied(oleaph_shard::Applied::Data(Outcome::Aborted(_)))
+            ]
+        ),
+        "no app to try it of: {early:?}"
+    );
+    let _live = ledger.apply(&tick(2, vec![whole(b"live")]), &vouchers());
+    let bodies = |of: &Ledger| {
+        of.apps()
+            .bodies
+            .kept
+            .keys()
+            .copied()
+            .collect::<BTreeSet<_>>()
+    };
+    for (at, body) in (3..).zip([b"1", b"2", b"3", b"4"]) {
+        let _tried = ledger.apply(&tick(at, vec![part(body), trying(body)]), &vouchers());
+    }
+    let last = [
+        version(b"live"),
+        version(b"2"),
+        version(b"3"),
+        version(b"4"),
+    ];
+    assert_eq!(bodies(&ledger), BTreeSet::from(last), "the last three");
+    let switch = Command::Install(Install::Switch {
+        app: shop(),
+        digest: version(b"3"),
+    });
+    let _switched = ledger.apply(&tick(8, vec![switch]), &vouchers());
+    assert_eq!(bodies(&ledger), BTreeSet::from(last), "none is dropped");
+    let live = ledger.kv().apps().map(|(_, editions)| editions.live());
+    assert_eq!(live.collect::<Vec<_>>(), [version(b"3")]);
 }

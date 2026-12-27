@@ -21,8 +21,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
-    AppName, Backed, Digest, KvStateOn, Lacked, Language, Manifest, Medium, Packed, Sizes,
-    Unadmitted, Unmade,
+    AppName, Backed, Debut, Digest, Install, KvStateOn, Lacked, Language, Manifest, Medium, Packed,
+    Sizes, Unadmitted, Unmade,
 };
 
 use super::Installing;
@@ -41,22 +41,32 @@ const SENDS: usize = 4;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Consignment {
     app: AppName,
+    debut: Debut,
     manifest: Manifest,
     parts: Vec<Packed>,
 }
 
 impl Consignment {
-    /// Sends `body`, as the version of `app`, through `send`: first what it
-    /// is made of, then the parts that are lacking, packed over those that
-    /// `fetch` finds recorded.
+    /// The version that `install` gives an app, if it does: the app, the
+    /// body, and whether the app runs it.
+    pub(crate) fn version(install: &Install) -> Option<(&AppName, &[u8], Debut)> {
+        match install {
+            Install::App { app, body } => Some((app, body, Debut::Live)),
+            Install::Trial { app, body } => Some((app, body, Debut::Trial)),
+            Install::Removal(_) | _ => None,
+        }
+    }
+
+    /// Sends `body`, as a version of `app` that `debut` says, through `send`:
+    /// first what it is made of, then the parts that are lacking, packed over
+    /// those that `fetch` finds recorded.
     ///
     /// # Errors
     ///
     /// Those of `send` and `fetch`, and [`MetaError::Contended`] when parts were lacking
     /// to the last.
     pub(crate) async fn send<F, G>(
-        app: &AppName,
-        body: &[u8],
+        (app, body, debut): (&AppName, &[u8], Debut),
         mut send: impl FnMut(Self) -> F + Send,
         fetch: impl Fn(Digest) -> G + Send + Sync,
     ) -> Result<Installing>
@@ -78,6 +88,7 @@ impl Consignment {
             bases.extend(try_join_all(fetched).await?.into_iter().flatten());
             let answer = send(Self {
                 app: app.clone(),
+                debut,
                 manifest: manifest.clone(),
                 parts: Packed::each(&manifest.pick(&parts, &lacking, &bases)),
             });
@@ -140,23 +151,28 @@ impl Consignment {
         })
     }
 
-    /// Records in `txn` that the app of `namespace` is of its version, whose
-    /// parts [`keep_part`] kept.
+    /// Records in `txn` that the app of `namespace` has this version, whose
+    /// parts [`keep_part`] kept: whether it does.
     ///
     /// # Errors
     ///
-    /// As [`record`].
-    pub(crate) fn record(&self, txn: &mut impl Transaction, namespace: NamespaceId) -> Result<()> {
-        super::record_version(txn, namespace, &self.app, &self.manifest)
+    /// As [`record_version`](super::record_version).
+    pub(crate) fn record(
+        &self,
+        txn: &mut impl Transaction,
+        namespace: NamespaceId,
+    ) -> Result<bool> {
+        super::record_version(txn, (namespace, &self.app), &self.manifest, self.debut)
     }
 
-    /// Appends `bytes(app) | manifest | count u32 | bytes(part)*`.
+    /// Appends `bytes(app) | debut u8 | manifest | count u32 | bytes(part)*`.
     ///
     /// # Errors
     ///
     /// When it is too long for its length to be written.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_bytes(out, self.app.as_str().as_bytes())?;
+        self.debut.encode(out);
         self.manifest.encode(out).map_err(io::Error::other)?;
         let count = u32::try_from(self.parts.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&count.to_le_bytes());
@@ -169,6 +185,7 @@ impl Consignment {
     /// Reads what [`Consignment::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
         let app = super::spelled(reader.bytes()?)?;
+        let debut = Debut::decode(reader)?;
         let manifest = Manifest::decode(reader)?;
         let mut parts = Vec::new();
         for _ in 0..reader.read::<u32>()? {
@@ -176,6 +193,7 @@ impl Consignment {
         }
         Ok(Self {
             app,
+            debut,
             manifest,
             parts,
         })

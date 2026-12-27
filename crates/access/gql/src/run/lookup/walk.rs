@@ -9,8 +9,8 @@ use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
 use crate::catalog::mark::Mark;
 use crate::plan::{Along, Hop, Landing, Reach, Repeats, Slot, Taken, Walks};
-use crate::row::Row;
 use crate::row::element::{Edge, Element, Walk};
+use crate::row::{Held, Row};
 use crate::run::facts::Facts;
 use crate::run::facts::changed::is_nowhere;
 use crate::run::graph::{Graph, Page};
@@ -33,7 +33,7 @@ pub(in crate::run) async fn hop<G: Graph>(
     // A row whose vertex is NULL leads nowhere.
     let starts = rows
         .iter()
-        .filter_map(|row| Some((row, Element::node(row.get(hop.from))?)));
+        .filter_map(|row| Some((row, row.held(hop.from).vertex()?)));
     let starts: Vec<_> = starts.collect();
     let near: BTreeSet<_> = starts.iter().map(|(_, start)| start.vgp()).collect();
     let landed = match &hop.reach {
@@ -117,7 +117,7 @@ fn ways(along: Along, edge: Edge) -> impl Iterator<Item = (GlobalVertexId, Globa
 /// sets out from then.
 pub(super) fn by_edge(hop: &Hop, row: &Row, edge: Edge) -> impl Iterator<Item = Row> {
     ways(hop.along, edge).filter_map(move |(start, end)| {
-        let row = row.with([(hop.from, Element::Node(start).into_value())]);
+        let row = row.with([(hop.from, Element::Node(start))]);
         landed(hop, &row, (edge, end))
     })
 }
@@ -140,7 +140,7 @@ async fn across<G: Graph>(
     starts: Vec<(&Row, GlobalVertexId)>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let aims = starts.into_iter().filter_map(|(row, start)| {
-        let to = Element::node(row.get(to))?;
+        let to = row.held(to).vertex()?;
         Some((row, Ends::new(start, label, to)))
     });
     let aims: Vec<_> = aims.collect();
@@ -206,18 +206,18 @@ async fn longer<'r, G: Graph>(
 
 /// Whether `row` may have `value` where `landing` says: it has that there, or
 /// nothing yet.
-fn is_met(row: &Row, landing: Landing, value: impl FnOnce() -> Value) -> bool {
+fn is_met(row: &Row, landing: Landing, held: impl FnOnce() -> Held) -> bool {
     match landing {
         Landing::Fill(_) => true,
-        Landing::Meet(slot) => *row.get(slot) == value(),
+        Landing::Meet(slot) => *row.held(slot) == held(),
     }
 }
 
 /// `row` once `hop` took `edge` from it, to `end`; `None` when that is not
 /// what the row wants.
 fn landed(hop: &Hop, row: &Row, (edge, end): (Edge, GlobalVertexId)) -> Option<Row> {
-    let node = || Element::Node(end).into_value();
-    let edge = || Element::Edge(edge).into_value();
+    let node = || Held::from(Element::Node(end));
+    let edge = || Held::from(Element::Edge(edge));
     let is_there = is_met(row, hop.to, node) && hop.edge.is_none_or(|to| is_met(row, to, edge));
     is_there.then(|| {
         let to = hop.to.filled().map(|slot| (slot, node()));
@@ -230,30 +230,31 @@ fn landed(hop: &Hop, row: &Row, (edge, end): (Edge, GlobalVertexId)) -> Option<R
 /// `row` once `hop` took `walk`, one of `many`, from it; `None` when that is
 /// not what the row wants.
 fn walked(hop: &Hop, many: &Walks, row: &Row, walk: &Walk) -> Option<Row> {
-    let node = || Element::Node(walk.end()).into_value();
+    let node = || Held::from(Element::Node(walk.end()));
     let edges = || {
         let edges = walk.edges();
-        Value::List(edges.map(|edge| Element::Edge(edge).into_value()).collect())
+        let edges = edges.map(|edge| Element::Edge(edge).into_value());
+        Held::from(Value::List(edges.collect()))
     };
     let is_there = is_met(row, hop.to, node) && hop.edge.is_none_or(|to| is_met(row, to, edges));
     if !is_there {
         return None;
     }
-    let nodes: Vec<_> = walk
-        .vertices()
-        .map(|vertex| Element::Node(vertex).into_value())
-        .collect();
-    let near = nodes.iter().take(walk.len()).cloned().collect();
-    let far = nodes.into_iter().skip(1).collect();
+    let nodes = || {
+        let vertices = walk.vertices();
+        vertices.map(|vertex| Element::Node(vertex).into_value())
+    };
+    let near = || Value::List(nodes().take(walk.len()).collect());
+    let far = || Value::List(nodes().skip(1).collect());
     let to = hop.to.filled().map(|slot| (slot, node()));
     let taken = hop.edge.and_then(Landing::filled);
     let values = [
         to,
         taken.map(|slot| (slot, edges())),
-        many.near.map(|slot| (slot, Value::List(near))),
-        many.far.map(|slot| (slot, Value::List(far))),
+        many.near.map(|slot| (slot, near().into())),
+        many.far.map(|slot| (slot, far().into())),
         many.walk
-            .map(|slot| (slot, Element::Walk(Arc::new(walk.clone())).into_value())),
+            .map(|slot| (slot, Element::Walk(Arc::new(walk.clone())).into())),
     ];
     Some(row.with(values.into_iter().flatten()))
 }

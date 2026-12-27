@@ -314,10 +314,10 @@ pub(crate) async fn install_as(
     install: &Install,
     installer: Installer<'_>,
 ) -> Result<Installing> {
-    if let Install::App { app, body } = install {
+    if let Some(version) = Consignment::version(install) {
         let send = |sent| async move { deliver(meta, name, &sent, installer).await };
         let fetch = |digest| part(meta, name, digest, installer);
-        return Consignment::send(app, body, send, fetch).await;
+        return Consignment::send(version, send, fetch).await;
     }
     retried(|| try_install(meta, name, install, installer)).await
 }
@@ -338,7 +338,9 @@ async fn try_install(
         Leave::Uncontrolled => return Ok(Installing::Uncontrolled(namespace)),
         Leave::Reserved => return Ok(Installing::Reserved(namespace)),
     }
-    apps::record(&mut txn, namespace.id(), install);
+    if !apps::record(&mut txn, namespace.id(), install)? {
+        return Ok(Installing::Unkept(namespace));
+    }
     let _version = txn.commit().await?;
     Ok(Installing::Installed(namespace))
 }
@@ -381,7 +383,9 @@ async fn try_deliver(
     for (digest, part) in &fresh {
         retried(|| keep_part(meta, *digest, part)).await?;
     }
-    consignment.record(&mut txn, namespace.id())?;
+    if !consignment.record(&mut txn, namespace.id())? {
+        return Ok(Installing::Unkept(namespace));
+    }
     let _version = txn.commit().await?;
     Ok(Installing::Installed(namespace))
 }

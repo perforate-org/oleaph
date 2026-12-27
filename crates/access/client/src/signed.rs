@@ -425,6 +425,7 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Route(_)
         | Call::Procedures
         | Call::Face(_)
+        | Call::Editions(_)
         | Call::Readiness(_)
         | Call::Run(_)
         | Call::Rehearse(_)

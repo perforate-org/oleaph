@@ -6,8 +6,8 @@ use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Command, Digest, Fuel, Install, Lacked, Limits, Manifest, Outcome, Packed, Readiness, Sizes,
-    Version, Writers,
+    Abort, Command, Debut, Digest, Editions, Fuel, Install, Lacked, Limits, Manifest, Outcome,
+    Packed, Readiness, Sizes, Version, Writers,
 };
 use parking_lot::Mutex;
 
@@ -70,6 +70,7 @@ fn a_body_goes_to_every_shard_in_parts() {
         Install::Preparation(manifest.clone()),
         Install::Assembly {
             app: app(),
+            debut: Debut::Live,
             manifest,
         },
     ];
@@ -97,6 +98,29 @@ fn an_install_whose_end_is_not_told_starts_over() {
     assert_eq!(steps, [part, ready, part, ready, assembly]);
 }
 
+#[test]
+fn a_version_to_try_goes_in_parts_too_and_is_told_as_such() {
+    let install = Install::Trial {
+        app: "shop".parse().unwrap(),
+        body: b"body".to_vec(),
+    };
+    let shards = committees(&[&[1], &[1]], vec![applied(); 3]);
+    let (ended, told) = installing(&shards, &install);
+    assert_eq!(ended, Ok(()));
+    let steps = told.into_iter().map(|(_, step)| step).collect::<Vec<_>>();
+    let [part, ready, assembly] = steps_of(&[b"body"], &[b"body"]);
+    let Install::Assembly { app, manifest, .. } = assembly else {
+        panic!("{assembly:?}");
+    };
+    let debut = Debut::Trial;
+    let tried = Install::Assembly {
+        app,
+        debut,
+        manifest,
+    };
+    assert_eq!(steps, [part, ready, tried]);
+}
+
 /// The digest of each of `parts`.
 fn digests(parts: &[&[u8]]) -> Vec<Digest> {
     parts.iter().map(|part| Digest::component(part)).collect()
@@ -116,7 +140,11 @@ fn steps_of<const N: usize>(parts: &[&[u8]], sent: &[&[u8]]) -> [Install; N] {
     let app = "shop".parse().unwrap();
     let ends = [
         Install::Preparation(manifest.clone()),
-        Install::Assembly { app, manifest },
+        Install::Assembly {
+            app,
+            debut: Debut::Live,
+            manifest,
+        },
     ];
     let steps: Vec<_> = sent.chain(ends).collect();
     steps.try_into().unwrap()
@@ -375,4 +403,24 @@ fn what_a_bft_shard_would_not_heed_is_not_told() {
         assert!(matches!(ended, Err(Error::Failed(_))), "{ended:?}");
         assert_eq!(told, [], "{install:?}");
     }
+}
+
+#[test]
+fn a_controller_learns_which_versions_of_an_app_are_kept() {
+    let app = crate::fixture::shop();
+    let kept = |reply: Reply| {
+        let shards = Scripted::new([reply]);
+        let kept = Controller::new(&shards)
+            .versions(NamespaceId::DEFAULT, &app)
+            .now_or_never()
+            .expect("ready");
+        assert_eq!(*shards.calls.lock(), vec![Call::Editions(app.clone())]);
+        kept
+    };
+    let editions = Editions::new(Digest::component(b"shop 1"));
+    assert_eq!(kept(Reply::Editions(editions.clone())), Ok(editions));
+    assert_eq!(
+        kept(Reply::Refused(Abort::Uninstalled)),
+        Err(Error::Refused(Abort::Uninstalled))
+    );
 }

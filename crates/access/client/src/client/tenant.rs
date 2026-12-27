@@ -312,6 +312,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Procedures
         | Call::Query(_)
         | Call::Face(_)
+        | Call::Editions(_)
         | Call::Readiness(_)
         | Call::Parting(_)
         | Call::Rehearse(_)
@@ -365,6 +366,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Routed(_)
         | Reply::Procedures(_)
         | Reply::Face(..)
+        | Reply::Editions(_)
         | Reply::Readiness(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)

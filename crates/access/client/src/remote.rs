@@ -57,9 +57,9 @@ use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Access, AppName, Command, Deadline, Digest, End, Fate, Hit, KeyValue, Lock, MAX_PARTS,
-    MessageId, Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version,
-    Window, WriteBatch,
+    Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
+    MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Readiness, Shown, Span, Stage, TxnId,
+    Unsettled, Version, Window, WriteBatch,
 };
 
 mod answering;
@@ -141,6 +141,7 @@ const LATEST_SLICE: u8 = 37;
 const RUN: u8 = 38;
 const FATE: u8 = 39;
 const PARTING: u8 = 41;
+const EDITIONS: u8 = 42;
 pub(in crate::remote) const LOCKED: u8 = 40;
 
 const MAPPED: u8 = 1;
@@ -188,6 +189,7 @@ const FATED: u8 = 43;
 pub(in crate::remote) const LOCKS: u8 = 44;
 const PROOF: u8 = 45;
 const PARTED: u8 = 46;
+const KEPT: u8 = 47;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -446,7 +448,9 @@ pub enum Call {
     Query(Box<Query>),
     /// Which version of an app the shard installed, and how it meets the web: a
     /// [`Reply::Face`].
-    Face(AppName),
+    Face(Shown),
+    /// Which versions of an app the shard keeps: a [`Reply::Editions`].
+    Editions(AppName),
     /// How ready the node is to run the app's body of a digest, which a
     /// controller asks each member of a Byzantine fault tolerant shard
     /// before it switches the app to it: a [`Reply::Readiness`]. Any
@@ -619,6 +623,8 @@ pub enum Reply {
     Procedures(Vec<Procedure>),
     /// The answer to [`Call::Face`]: the digest of the app's body, too.
     Face(Digest, Faced),
+    /// The answer to [`Call::Editions`].
+    Editions(Editions),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
@@ -818,6 +824,7 @@ impl Call {
             | Self::Procedures
             | Self::Query(_)
             | Self::Face(_)
+            | Self::Editions(_)
             | Self::Readiness(_)
             | Self::Parting(_)
             | Self::Run(_)
@@ -887,7 +894,8 @@ impl Call {
             Self::Procedures => out.push(CARDS),
             Self::Query(query) => query.encode(out)?,
             Self::Rehearse(asked) => asked.encode(out)?,
-            Self::Face(app) => put_tagged(out, FACE, app.as_str().as_bytes())?,
+            Self::Editions(app) => put_tagged(out, EDITIONS, app.as_str().as_bytes())?,
+            Self::Face(app) => put_tagged(out, FACE, app.to_string().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
             Self::Parting(asked) => asked.encode(out)?,
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
@@ -991,6 +999,7 @@ impl Call {
             | Self::Procedures
             | Self::Query(_)
             | Self::Face(_)
+            | Self::Editions(_)
             | Self::Readiness(_)
             | Self::Parting(_)
             | Self::Run(_)
@@ -1028,7 +1037,11 @@ impl Call {
             CARDS => Ok(Self::Procedures),
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
-            FACE => query::read_app(reader).map(Self::Face),
+            EDITIONS => procedure::utf8(reader)?
+                .parse()
+                .map(Self::Editions)
+                .map_err(|_| DecodeError::Invalid),
+            FACE => query::read_shown(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
             PARTING => Parting::decode(reader).map(Self::Parting),
             RUN => Ok(Self::Run(reader.bytes()?.to_vec())),
@@ -1138,6 +1151,7 @@ impl Reply {
             | Self::Routed(_)
             | Self::Procedures(_)
             | Self::Face(..)
+            | Self::Editions(_)
             | Self::Readiness(_)
             | Self::Parted(_)
             | Self::Ran(_)
@@ -1251,6 +1265,7 @@ impl Reply {
             Self::Judged(placed) => search::put_judged(&mut out, placed)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
+            Self::Editions(editions) => query::put_editions(&mut out, KEPT, editions),
             Self::Face(digest, face) => query::put_face(&mut out, *digest, *face),
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Parted(told) => told.encode(&mut out)?,
@@ -1343,6 +1358,7 @@ impl Reply {
             JUDGED => Self::Judged(search::read_judged(&mut reader)?),
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
             REHEARSED => Self::Rehearsed(Box::new(Rehearsed::decode(&mut reader)?)),
+            KEPT => Self::Editions(Editions::decode(&mut reader)?),
             FACED => {
                 let (digest, face) = query::read_face(&mut reader)?;
                 Self::Face(digest, face)

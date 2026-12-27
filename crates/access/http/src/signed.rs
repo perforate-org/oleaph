@@ -235,10 +235,9 @@ impl Signing {
         (namespace, face): (&str, Face),
         witness: Witness,
     ) -> Result<Call, Unasked> {
-        match (witness, call.app_name()) {
-            (Witness::Caller, Some(app)) => {
-                let app = app.clone();
-                proven(self.request, &self.body, (namespace, &app), face)
+        match (witness, call.shown()) {
+            (Witness::Caller, Some(shown)) => {
+                proven(self.request, &self.body, (namespace, &shown), face)
             }
             (Witness::Node | Witness::Caller, _) => {
                 called_by(&self.request, &self.body, call).map_err(|_| Unasked::Malformed)

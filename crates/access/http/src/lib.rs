@@ -49,6 +49,18 @@
 //! asked. At an app's origin, `/_objects/<bucket>/<key>` fetches an
 //! object of its namespace as below.
 //!
+//! A version of an app that its namespace keeps beside the one that runs is
+//! tried at an origin of its own ([`Shown`]):
+//!
+//! ```text
+//! GET <scheme>://0<version>-<app>.<namespace>.<base>/<path>?<query>
+//! ```
+//!
+//! It reads what the app keeps and writes nothing: `GET`, `HEAD`, `OPTIONS`
+//! and `QUERY` are answered, and any other method, as well as a
+//! `WebSocket`, is refused (`403`). `x-robots-tag: noindex` goes with each
+//! answer, and the node keeps none of its pages.
+//!
 //! Such a server may serve apps at domains of their owners' own too
 //! ([`Apps::texts`]). The domain names its app, `<app>.<namespace>`, in the
 //! one `TXT` record of `_oleaph.<domain>`, and the app names the domain on a
@@ -308,6 +320,7 @@ use std::time::SystemTime;
 
 use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
+use hyper::header::HeaderValue;
 use hyper::http::request::Parts;
 use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Response};
@@ -319,7 +332,7 @@ use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::NamespaceId;
 pub use oleaph_storage::MOST_AHEAD;
-use oleaph_storage::{AppName, Bodies, Call, Deadline, Digest, Face, Interpreted};
+use oleaph_storage::{AppName, Bodies, Call, Deadline, Digest, Face, Interpreted, Shown};
 pub use oleaph_web::MOUNTED;
 
 use crate::answer::Answer;
@@ -436,10 +449,10 @@ pub trait Apps: Send + Sync + 'static {
     /// The namespace called `name`, if there is one.
     fn namespace(&self, name: &str) -> impl Future<Output = Option<NamespaceId>> + Send;
 
-    /// How `app`, as `namespace` installed it, meets the web: by its
+    /// How `shown`, as `namespace` keeps it, meets the web: by its
     /// procedures, within [`Bodies::DEFAULT`], unless the server learns
     /// otherwise.
-    fn face(&self, _namespace: NamespaceId, _app: &AppName) -> impl Future<Output = Faced> + Send {
+    fn face(&self, _namespace: NamespaceId, _shown: &Shown) -> impl Future<Output = Faced> + Send {
         async { Faced::new(Face::Procedures, Bodies::DEFAULT) }
     }
 
@@ -551,6 +564,29 @@ async fn answer<A: Apps>(
     (apps, kept): (Arc<A>, Kept),
     request: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
+    let hosted = apps
+        .hosting()
+        .and_then(|hosting| hosting.hosted(request.uri(), request.headers()));
+    let tries = hosted.is_some_and(|(_, shown)| shown.edition().is_some());
+    let refused = tries.then(|| Answer::unwritten(request.method()));
+    let mut response = match refused.flatten() {
+        Some(refused) => refused.into_response(),
+        None => answered((apps, kept), request).await?,
+    };
+    if tries {
+        // What is tried is for whoever is told of it.
+        let hidden = HeaderValue::from_static("noindex");
+        let _was = response.headers_mut().insert("x-robots-tag", hidden);
+    }
+    Ok(response)
+}
+
+/// The answer to `request`, which only reads if it is to a version of an app
+/// that is tried.
+async fn answered<A: Apps>(
+    (apps, kept): (Arc<A>, Kept),
+    request: Request<Incoming>,
+) -> Result<Response<Full<Bytes>>, Infallible> {
     let (mut parts, body) = request.into_parts();
     if let Some(answer) = kept.domains.come(&apps, &mut parts).await {
         return Ok(answer.into_response());
@@ -566,7 +602,7 @@ async fn answer<A: Apps>(
     };
     let visit = match (&fetch, hosted) {
         (Some(_), _) => None,
-        (None, Some((namespace, app))) => Some(Visit::hosted(namespace, app, &parts.uri)),
+        (None, Some((namespace, shown))) => Some(Visit::hosted(namespace, shown, &parts.uri)),
         (None, None) => Visit::of(&parts.uri),
     };
     let met = match &visit {
@@ -597,6 +633,9 @@ async fn answer<A: Apps>(
     let handled = met
         .filter(|(_, faced)| faced.face() == Face::Handler)
         .map(|(namespace, _)| namespace);
+    if handled.is_none() && visit.as_ref().is_some_and(Visit::tries) {
+        return Ok(Answer::untried().into_response());
+    }
     if let (Some(visit), Some(namespace)) = (visit, handled) {
         if socket::claims_events(&parts.headers) {
             return Ok(Answer::claimed_events().into_response());
@@ -612,13 +651,18 @@ async fn answer<A: Apps>(
             )
         });
         if let Some(opening) = opening {
+            if visit.tries() {
+                // What comes over it would be the app's to write.
+                return Ok(Answer::refused_socket().into_response());
+            }
             return Ok(opening.open(shared, &kept.channels).await);
         }
-        let address = match signing {
-            Some(_) => None,
-            None => Address::of((namespace, &visit), &parts.method, &parts.headers)
-                .map(|address| address.at(parts.extensions.get())),
-        };
+        // Pages are kept of the version that runs alone.
+        let keeps = signing.is_none() && !visit.tries();
+        let address = keeps
+            .then(|| Address::of((namespace, &visit), &parts.method, &parts.headers))
+            .flatten()
+            .map(|address| address.at(parts.extensions.get()));
         let head = (&parts.method, &parts.headers);
         let told = (signing, apps.witness(namespace));
         let own = async {

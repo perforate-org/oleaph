@@ -3,8 +3,9 @@ use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
 use super::{
-    AppName, BadAppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Fuel, Grant, Grants, Heap,
-    Install, Limits, Manifest, Packed, ReadFuel, Searchable, Sizes, Writers, is_label,
+    AppName, BadAppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Debut, Editions, Fuel, Grant,
+    Grants, Heap, Install, Limits, Manifest, Packed, ReadFuel, Searchable, Sizes, Writers,
+    is_label,
 };
 
 fn names() -> impl Strategy<Value = AppName> {
@@ -82,9 +83,26 @@ fn installs() -> impl Strategy<Value = Install> {
             }),
         prop::collection::vec(any::<u8>(), 0..32)
             .prop_map(|bytes| Install::Part(Packed::kept(&bytes))),
-        (names(), manifests()).prop_map(|(app, manifest)| Install::Assembly { app, manifest }),
+        (names(), manifests(), any::<bool>()).prop_map(|(app, manifest, tried)| {
+            let debut = if tried { Debut::Trial } else { Debut::Live };
+            Install::Assembly {
+                app,
+                debut,
+                manifest,
+            }
+        }),
         manifests().prop_map(Install::Preparation),
-        (names(), any::<[u8; 20]>()).prop_map(|(app, digest)| Install::Version {
+        (names(), prop::collection::vec(any::<[u8; 20]>(), 1..6)).prop_map(|(app, digests)| {
+            let mut digests = digests.into_iter().map(Digest::new);
+            let mut editions = Editions::new(digests.next().unwrap());
+            for (digest, debut) in digests.zip([Debut::Live, Debut::Trial].into_iter().cycle()) {
+                editions.take(digest, debut);
+            }
+            Install::Versions { app, editions }
+        }),
+        (names(), prop::collection::vec(any::<u8>(), 0..32))
+            .prop_map(|(app, body)| Install::Trial { app, body }),
+        (names(), any::<[u8; 20]>()).prop_map(|(app, digest)| Install::Switch {
             app,
             digest: Digest::new(digest),
         }),

@@ -136,6 +136,8 @@ impl Installer<'_> {
         let controls = matches!(
             install,
             Install::App { .. }
+                | Install::Trial { .. }
+                | Install::Switch { .. }
                 | Install::Removal(_)
                 | Install::Grants { .. }
                 | Install::Writers(_)
