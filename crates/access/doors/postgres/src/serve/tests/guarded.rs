@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use oleaph_client::Shards as _;
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
+use oleaph_tls::{Spoken, Tls};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
@@ -14,7 +15,7 @@ use super::client::{Asks, Client, Server, over};
 use crate::guard::Guard;
 use crate::guests::{Guests, Known};
 use crate::pass::Pass;
-use crate::tls::{Privacy, Tls};
+use crate::privacy::Privacy;
 
 /// What a client sends to ask for encryption.
 const ENCRYPT: u32 = 80_877_103;
@@ -259,7 +260,9 @@ fn certificate() -> CertifiedKey<rcgen::KeyPair> {
 
 fn tls(certificate: &CertifiedKey<rcgen::KeyPair>) -> Tls {
     let key = certificate.signing_key.serialize_pem();
-    Tls::new(certificate.cert.pem().as_bytes(), key.as_bytes()).unwrap()
+    let certificate = certificate.cert.pem();
+    let pair = (certificate.as_bytes(), key.as_bytes());
+    Tls::new(pair, &[Spoken::Postgres]).unwrap()
 }
 
 /// A client that trusts `certificate` alone, and says that it speaks

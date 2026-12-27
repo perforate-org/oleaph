@@ -20,6 +20,7 @@ use crate::catalog::name::Name;
 use crate::catalog::table::{Rows, Table};
 
 /// SQL that has a plan.
+#[derive(Debug)]
 pub(super) struct Planned {
     /// The GQL that does the same.
     pub block: StatementBlock,

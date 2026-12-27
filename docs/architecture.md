@@ -151,4 +151,4 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `guest`, `js`, `engine` | writing apps in Rust and JavaScript, and the GQL engine that a JavaScript app carries |
 
 `crates/search` holds the [search](search.md) index and its models, and `crates/host` what a
-process needs: threads, metrics, outgoing HTTP.
+process needs: threads, metrics, outgoing HTTP, and [HTTPS](https.md) for clients.

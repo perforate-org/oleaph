@@ -4,6 +4,7 @@ pub(crate) mod defining;
 pub(crate) mod granting;
 pub(crate) mod indexing;
 mod kept;
+mod plans;
 mod returned;
 mod said;
 mod tables;
@@ -27,6 +28,7 @@ use self::defining::Defining;
 use self::granting::Granting;
 use self::indexing::IndexChange;
 use self::kept::Kept;
+use self::plans::Plans;
 use self::returned::Scales;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
@@ -95,10 +97,41 @@ enum Body {
     /// GQL that says what comes of what is there already by a unique property,
     /// and how it ends. Which properties are unique is for a catalog to say,
     /// and only then is there a plan. It changes the graph.
-    Keyed(Box<StatementBlock>, Ending),
+    Keyed(Box<Keyed>),
     /// SQL. Whether a table's rows are vertices or edges is for a catalog
     /// to say, and only then is there a plan.
-    Sql(Box<leaph_sql::Parsed>),
+    Sql(Box<Sql>),
+}
+
+/// GQL that has a plan by what is unique.
+#[derive(Debug)]
+struct Keyed {
+    block: StatementBlock,
+    ending: Ending,
+    plans: Plans<PhysicalPlan>,
+}
+
+/// SQL that has a plan by the tables that there are.
+#[derive(Debug)]
+struct Sql {
+    parsed: leaph_sql::Parsed,
+    plans: Plans<tables::Planned>,
+}
+
+impl Keyed {
+    /// Its plan by the names in `catalog`.
+    fn planned(&self, catalog: &Catalog) -> Result<Arc<PhysicalPlan>, PlannerError> {
+        self.plans
+            .by(catalog, || tables::keyed(&self.block, catalog))
+    }
+}
+
+impl Sql {
+    /// Its plan by the names in `catalog`.
+    fn planned(&self, catalog: &Catalog) -> Result<Arc<tables::Planned>, Unfit> {
+        self.plans
+            .by(catalog, || tables::plan(&self.parsed, catalog))
+    }
 }
 
 /// GQL that has a plan.
@@ -171,7 +204,7 @@ impl Parsed {
     pub fn verb(&self) -> Option<Verb> {
         match &self.0.body {
             Body::Planned(..) | Body::Keyed(..) => None,
-            Body::Sql(sql) => Some(sql.verb()),
+            Body::Sql(sql) => Some(sql.parsed.verb()),
         }
     }
 
@@ -181,7 +214,7 @@ impl Parsed {
     pub fn sets(&self) -> &[Set] {
         match &self.0.body {
             Body::Planned(..) | Body::Keyed(..) => &[],
-            Body::Sql(sql) => sql.sets(),
+            Body::Sql(sql) => sql.parsed.sets(),
         }
     }
 
@@ -215,7 +248,7 @@ impl Parsed {
     pub fn shape(&self, catalog: &Catalog) -> Result<Shape, Unfit> {
         match &self.0.body {
             Body::Planned(..) | Body::Keyed(..) => Ok(Shape::default()),
-            Body::Sql(sql) => Ok(tables::shape(sql, catalog)?),
+            Body::Sql(sql) => Ok(tables::shape(&sql.parsed, catalog)?),
         }
     }
 
@@ -223,8 +256,8 @@ impl Parsed {
     pub(crate) fn ending(&self) -> Ending {
         match &self.0.body {
             Body::Planned(gql) => gql.ending,
-            Body::Keyed(_, ending) => *ending,
-            Body::Sql(sql) if sql.returns() => Ending::Result,
+            Body::Keyed(gql) => gql.ending,
+            Body::Sql(sql) if sql.parsed.returns() => Ending::Result,
             Body::Sql(_) if self.0.text.language() == Language::Counted => Ending::Counted,
             Body::Sql(_) => Ending::Silent,
         }
@@ -240,12 +273,12 @@ impl Parsed {
     ) -> Result<Lowered, Unfit> {
         Ok(match &self.0.body {
             Body::Planned(gql) => lower::lower(&gql.plan, purpose, catalog, parameters)?,
-            Body::Keyed(block, _) => {
-                let plan = tables::keyed(block, catalog)?;
+            Body::Keyed(gql) => {
+                let plan = gql.planned(catalog)?;
                 lower::lower(&plan, purpose, catalog, parameters)?
             }
             Body::Sql(sql) => {
-                let sql = tables::plan(sql, catalog)?;
+                let sql = sql.planned(catalog)?;
                 listed(&sql, purpose, catalog, parameters)?
             }
         })
@@ -266,19 +299,19 @@ impl Parsed {
                 let columns = scales.columns(&lowered.plan);
                 (lowered, columns)
             }
-            Body::Keyed(block, _) => {
-                let plan = tables::keyed(block, catalog)?;
+            Body::Keyed(gql) => {
+                let plan = gql.planned(catalog)?;
                 let lowered = lower::lower(&plan, purpose, catalog, parameters)?;
-                let scales = Scales::of(block, catalog, parameters);
+                let scales = Scales::of(&gql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan);
                 (lowered, columns)
             }
             Body::Sql(sql) => {
-                let sql = tables::plan(sql, catalog)?;
+                let sql = sql.planned(catalog)?;
                 let lowered = listed(&sql, purpose, catalog, parameters)?;
                 let scales = Scales::of(&sql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan).into_iter();
-                let columns = columns.zip(sql.columns);
+                let columns = columns.zip(sql.columns.iter().cloned());
                 let columns = columns.map(|(column, name)| column.called(name)).collect();
                 (lowered, columns)
             }
@@ -302,7 +335,7 @@ impl Body {
     /// It, where a change in SQL ends in a row for each that it changed.
     fn by_row(self) -> Self {
         match self {
-            Self::Sql(sql) => Self::Sql(Box::new(sql.by_row())),
+            Self::Sql(sql) => Self::over_tables(sql.parsed.by_row()),
             body @ (Self::Planned(..) | Self::Keyed(..)) => body,
         }
     }
@@ -313,7 +346,15 @@ impl Body {
         if parsed.effect() == Effect::Defines {
             return Err(Unfit::Defining(Defining::new(Box::new(parsed))));
         }
-        Ok(Self::Sql(Box::new(parsed)))
+        Ok(Self::over_tables(parsed))
+    }
+
+    /// `parsed`, which has no plan yet.
+    fn over_tables(parsed: leaph_sql::Parsed) -> Self {
+        Self::Sql(Box::new(Sql {
+            parsed,
+            plans: Plans::default(),
+        }))
     }
 
     /// `text`, which is GQL.
@@ -360,7 +401,11 @@ impl Body {
         }
         let ending = ending(&block);
         let planned = if is_keyed(&block) {
-            Self::Keyed(Box::new(block), ending)
+            Self::Keyed(Box::new(Keyed {
+                block,
+                ending,
+                plans: Plans::default(),
+            }))
         } else {
             Self::Planned(Box::new(Planned {
                 ending,
@@ -379,7 +424,7 @@ impl Body {
         match self {
             Self::Planned(gql) => gql.plan.has_dml(),
             Self::Keyed(..) => true,
-            Self::Sql(sql) => sql.effect() == Effect::Writes,
+            Self::Sql(sql) => sql.parsed.effect() == Effect::Writes,
         }
     }
 }

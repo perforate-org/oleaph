@@ -28,6 +28,10 @@ const JOINED: &[(&str, &str)] = &[
         "1 | NULL ; 2 | NULL ; 3 | NULL ; 4 | 4 ; 5 | NULL ; 6 | NULL ; 7 | 7",
     ),
     (
+        "SELECT t.no, r.no FROM (SELECT q.no FROM pay p JOIN pay q ON q.no = p.no WHERE p.no > 5) t FULL JOIN pay r ON r.no = t.no ORDER BY t.no, r.no",
+        "6 | 6 ; 7 | 7 ; NULL | 1 ; NULL | 2 ; NULL | 3 ; NULL | 4 ; NULL | 5",
+    ),
+    (
         "SELECT p.no, q.no FROM pay p FULL JOIN pay q ON p.sum = q.no * 50 AND q.no < 4 ORDER BY p.no, q.no",
         "1 | 2 ; 2 | NULL ; 3 | NULL ; 4 | 1 ; 5 | NULL ; 6 | NULL ; 7 | NULL ; NULL | 3 ; NULL | 4 ; NULL | 5 ; NULL | 6 ; NULL | 7",
     ),

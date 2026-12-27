@@ -27,6 +27,7 @@ Start with the [quick start](../README.md#quick-start), then
 
 | Page | About |
 | --- | --- |
+| [HTTPS](https.md) | taking browsers with or without a proxy in front |
 | [Backup and restore](backup.md) | going back to any moment of the last days |
 | [Copies outside the cluster](copies.md) | long-term copies on S3, Filecoin or a disk |
 | [Byzantine fault tolerant namespaces](bft.md) | committees of operators, and the registry |

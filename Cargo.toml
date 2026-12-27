@@ -81,6 +81,8 @@ oleaph-web = { path = "crates/procedures/web" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-pieces = { path = "crates/disk/pieces" }
 oleaph-doors = { path = "crates/host/doors" }
+oleaph-edge = { path = "crates/host/edge" }
+oleaph-tls = { path = "crates/host/tls" }
 oleaph-hands = { path = "crates/host/hands" }
 oleaph-cow = { path = "crates/host/cow" }
 oleaph-aside = { path = "crates/host/aside" }
@@ -109,11 +111,11 @@ concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "bc38
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
 # adds what Cypher has and GQL lacks: MERGE, `SET +=`. `gleaph` adds what neither
 # has: indexes, GRANT and REVOKE.
-leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "1cc04d2b3a9ef48595701fb3006bc95b79d49a88", default-features = false, features = ["cypher", "format", "gleaph"] }
-leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "1cc04d2b3a9ef48595701fb3006bc95b79d49a88", default-features = false, features = ["cypher", "zones"] }
-leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "1cc04d2b3a9ef48595701fb3006bc95b79d49a88", default-features = false, features = ["cypher"] }
+leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "ccf72a79df44e2bf34b98f2e34e878edf72c03b6", default-features = false, features = ["cypher", "format", "gleaph"] }
+leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "ccf72a79df44e2bf34b98f2e34e878edf72c03b6", default-features = false, features = ["cypher", "zones"] }
+leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "ccf72a79df44e2bf34b98f2e34e878edf72c03b6", default-features = false, features = ["cypher"] }
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
-leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "1cc04d2b3a9ef48595701fb3006bc95b79d49a88", default-features = false, features = ["cypher"] }
+leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "ccf72a79df44e2bf34b98f2e34e878edf72c03b6", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "b1889aaa69ec95a14fdf28f569705d2f1a3224b9", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "a178fcb258f6c2e18fb62459351cb62ffb469058" }
@@ -169,9 +171,9 @@ bls12_381 = { version = "0.9.2", default-features = false, features = [
     "pairings",
 ] }
 parking_lot = "0.12"
-# The HTTP/1.1 server of `oleaph-http`.
 hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio"] }
-hyper = { version = "1.8", default-features = false, features = ["client", "http1", "server"] }
+# The HTTP server of `oleaph-http`, and its clients.
+hyper = { version = "1.8", default-features = false, features = ["client", "http1", "http2", "server"] }
 # Pooled connections to an S3 server elsewhere, over TLS.
 # Certificates for tests.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

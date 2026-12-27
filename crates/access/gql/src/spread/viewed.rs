@@ -102,7 +102,7 @@ enum Names<'v> {
 
 impl Names<'_> {
     /// A mark of indexes that nobody knows who goes by these names.
-    const fn unknown(self) -> Mark {
+    fn unknown(self) -> Mark {
         match self {
             Self::Seen(catalog) => catalog.mark(),
             Self::Part(known) => known.mark,

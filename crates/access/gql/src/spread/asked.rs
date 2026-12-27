@@ -43,7 +43,7 @@ impl Asked {
     }
 
     /// The mark of the indexes that its plan may go by.
-    pub(crate) const fn mark(&self) -> Mark {
+    pub(crate) fn mark(&self) -> Mark {
         self.names.mark()
     }
 
