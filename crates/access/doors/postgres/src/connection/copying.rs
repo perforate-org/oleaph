@@ -356,7 +356,7 @@ impl Arriving {
         stage: Stage,
         zone: Option<&SessionZone>,
     ) -> Result<Load, Refusal> {
-        while self.rows < MOST_ROWS && self.bytes < MOST_BYTES {
+        loop {
             let names = &self.columns;
             let next = self.reader.next(stage, names);
             let Some(row) = next.map_err(|why| why.at(self.place(None)))? else {
@@ -364,8 +364,11 @@ impl Arriving {
             };
             let done = self.row(&row, zone);
             done.map_err(|(value, why)| why.at(self.place(value)))?;
+            // Each load has a row, so that whoever goes on comes to an end.
+            if self.rows >= MOST_ROWS || self.bytes >= MOST_BYTES {
+                return Ok(Load::Full);
+            }
         }
-        Ok(Load::Full)
     }
 
     /// Where the last row that was read is, and which `value` of it.

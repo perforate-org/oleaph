@@ -1,6 +1,5 @@
 //! How what a catalog declares becomes what `PostgreSQL` would keep.
 
-use lara_graph::NodeLabel;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
     Action, Actions, By, Carriers, Catalog, Checked, Column as Declared, Condition, Direction, End,
@@ -56,13 +55,7 @@ pub(super) fn made(catalog: &Catalog) -> (Vec<Relation>, Vec<Constraint>) {
 fn counting(catalog: &Catalog, name: &Name, separate: &Separate) -> Option<Relation> {
     let sequence = separate.sequence();
     let owner = separate.owner().and_then(|(rows, property)| {
-        let mut standing = catalog.standing();
-        let (_, table) = standing.find(|(other, _)| *other == rows)?;
-        let source = Source {
-            catalog,
-            rows,
-            table,
-        };
+        let source = Source::of(catalog, rows)?;
         let column = source.found(std::iter::once(property))?.pop()?;
         Some(((source.id()?, column.number()), Tie::Loose))
     });
@@ -76,9 +69,8 @@ fn counting(catalog: &Catalog, name: &Name, separate: &Separate) -> Option<Relat
 }
 
 impl<'c> Source<'c> {
-    /// The table of the vertices that carry `label`.
-    fn of(catalog: &'c Catalog, label: NodeLabel) -> Option<Self> {
-        let rows = Rows::Nodes(label);
+    /// The table of `rows`.
+    fn of(catalog: &'c Catalog, rows: Rows) -> Option<Self> {
         let mut standing = catalog.standing();
         let (_, table) = standing.find(|(other, _)| *other == rows)?;
         Some(Self {
@@ -120,7 +112,8 @@ impl<'c> Source<'c> {
         let [(from, to)] = self.table.ends() else {
             return None;
         };
-        Some([Self::of(self.catalog, *from)?, Self::of(self.catalog, *to)?])
+        let of = |label| Self::of(self.catalog, Rows::Nodes(label));
+        Some([of(*from)?, of(*to)?])
     }
 
     /// The columns that tell its rows apart.
@@ -324,7 +317,7 @@ impl<'c> Source<'c> {
 
     /// What `reference`, the `nth` that it has, has its rows name.
     fn reference(&self, (nth, reference): (usize, &Reference)) -> Option<Constraint> {
-        let other = Self::of(self.catalog, reference.to())?;
+        let other = Self::of(self.catalog, Rows::Nodes(reference.to()))?;
         let mut keys = other.table.keys().iter();
         let by = keys.find(|key| key.by().has_all_of(reference.key()))?;
         let places = reference.key().properties().map(|property| {

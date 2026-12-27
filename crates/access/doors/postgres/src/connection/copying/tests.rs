@@ -255,3 +255,55 @@ proptest! {
         let _rows = read("FORMAT binary", &[&binary]);
     }
 }
+
+/// Rows of one column `a` that are arriving, none so far.
+fn arriving() -> Arriving {
+    let copy = CopyStatement::of("COPY t FROM STDIN").unwrap().unwrap();
+    let columns = vec![Column {
+        name: "a".to_owned(),
+        kind: None,
+    }];
+    let layout = Layout::of(copy.layout(), &["a".to_owned()]).unwrap();
+    Arriving {
+        table: "t".to_owned(),
+        reader: Reader::new(layout),
+        waiting: vec![Vec::new()],
+        columns,
+        insert: Text::sql("INSERT INTO t VALUES ($1)".to_owned()),
+        format: Format::Text,
+        rows: 0,
+        bytes: 0,
+        added: Added::No,
+        company: Company::Alone,
+        then: Then::Heed,
+    }
+}
+
+#[test]
+fn as_many_rows_are_added_at_once_as_one_statement_takes() {
+    let loads = |lengths: &[usize]| {
+        let mut arriving = arriving();
+        for length in lengths {
+            arriving.push(format!("{}\n", "x".repeat(*length)).as_bytes());
+        }
+        // One after the other, up to where there are no more to be read.
+        let mut loads = Vec::new();
+        for _ in 0..=lengths.len() {
+            let load = arriving.load(Stage::Over, None).unwrap();
+            loads.push(arriving.rows);
+            let _asked = arriving.add(load);
+            if load == Load::Part {
+                break;
+            }
+        }
+        loads
+    };
+    assert_eq!(loads(&[]), [0]);
+    assert_eq!(loads(&[1; MOST_ROWS - 1]), [MOST_ROWS - 1]);
+    assert_eq!(loads(&[1; MOST_ROWS]), [MOST_ROWS, 0]);
+    assert_eq!(loads(&[1; MOST_ROWS + 1]), [MOST_ROWS, 1]);
+    // Rows that are long are fewer.
+    assert_eq!(loads(&[MOST_BYTES - 1, 1, 1]), [2, 1]);
+    assert_eq!(loads(&[MOST_BYTES - 2, 1, 1]), [3, 0]);
+    assert_eq!(loads(&[MOST_BYTES, MOST_BYTES + 1, 1]), [1, 1, 1]);
+}
