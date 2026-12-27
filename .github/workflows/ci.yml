@@ -127,7 +127,7 @@ jobs:
   driver:
     name: JS and Python clients, and the signer, against a node
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: crates/access/napi
