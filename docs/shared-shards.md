@@ -15,15 +15,18 @@ You need two kinds of shards, each with a charter:
 
 Then:
 
-1. Have the two committees accept each other's `vouchers`, with `amend` in the console.
+1. Have the shared shard's committee accept the directory's `vouchers`, with `amend` in the
+   console. Once is enough, even if a committee changes later.
 2. If they run on different nodes, give each node the other side's charter with `--charter`, and
    the keys of the other side's nodes with `--client`.
 3. The steward runs `tenant 90 share 91` in the console of a node of the directory, here shard 90.
    New namespaces can now go to shard 91.
 
 The directory then also records the committee of shard 91 and its addresses, and follows it when it
-changes. So clients need only the directory's charter. `tenant 90 shards` lists the shards that the
-directory may use, with their epochs.
+changes. So clients need only the directory's charter. The shared shards learn each other's
+committees from the directory too: every ten seconds, or every second while a namespace is on its
+way. So whoever runs the directory also decides which committees they believe.
+`tenant 90 shards` lists the shards that the directory may use, with their epochs.
 
 If you ran `share` with the wrong charter, correct it with `tenant 90 stand 91` before the shard
 holds a namespace. Once it holds one, not even the steward can replace its committee. Also run

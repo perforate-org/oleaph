@@ -183,7 +183,15 @@ impl Shards for Pair {
         let replica = self.replica(shard);
         Some(match call {
             Call::Txn(..) => Reply::Certified(vec![1]),
-            Call::Query(asked) => asked.answer(replica, Deadline::from_millis(NOW)).await,
+            Call::Query(asked) => {
+                asked
+                    .answer(
+                        replica,
+                        oleaph_storage::Searched::NONE,
+                        Deadline::from_millis(NOW),
+                    )
+                    .await
+            }
             Call::Rehearse(asked) => {
                 self.count_rehearsal();
                 asked.answer(replica, Deadline::from_millis(NOW)).await

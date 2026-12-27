@@ -703,7 +703,7 @@ impl Charter {
     #[must_use]
     pub fn standing(&self) -> Standing {
         let vouchers = Vouchers::first(self.shard, &self.first);
-        Standing::new(self.first.epoch(), vouchers, self.first.peers().clone())
+        Standing::new(vouchers, self.first.peers().clone())
     }
 
     /// The namespace the shard holds all of, and its name, if the charter
@@ -742,13 +742,28 @@ impl Charter {
 
     /// The terms the shard starts on: proven grounds, its apps controlled
     /// by whom the charter names.
+    ///
+    /// A shard many namespaces share follows their directory, once it
+    /// believes the directory's committee. A directory follows itself, as it
+    /// acts on what its shards prove.
     #[must_use]
     pub fn terms(&self) -> Terms {
-        self.controllers
+        let terms = self
+            .controllers
             .iter()
             .fold(Terms::first().with(Setting::Prove), |terms, controller| {
                 terms.with(Setting::Control(*controller))
-            })
+            });
+        match &self.keeps {
+            Keeps::Shared(rules) => terms.with(Setting::Follow(rules.directory())),
+            Keeps::Directory(_) => {
+                let own = Vouchers::first(self.shard, &self.first);
+                terms
+                    .with(Setting::Peer(self.shard, NamespaceId::DEFAULT, own))
+                    .with(Setting::Follow(self.shard))
+            }
+            Keeps::Data | Keeps::Registry => terms,
+        }
     }
 
     /// The hash of the state the shard starts from, when that is another's.

@@ -30,7 +30,9 @@
 //!
 //! The numbers, booleans and short strings in the fields of a JSON object
 //! are its facts, kept by value beside the words, and a search may keep to
-//! the documents a [`Filter`] on them holds of ([`Index::search_where`]).
+//! the documents a [`Filter`] on them holds of ([`Index::search_where`]). One
+//! may also be of the keys of a span alone, and tell nothing of what the
+//! index holds beside them ([`Index::search_alone`]).
 //!
 //! [`Version`]: oleaph_storage::Version
 //! [`Embedder`]: oleaph_infer::Embedder

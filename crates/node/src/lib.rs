@@ -605,7 +605,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             _ = looks.tick(), if !shared.is_empty() => {
-                movers.look(&replicas.all(), shared.keys());
+                let kept = replicas.all();
+                movers.look(&kept, shared.keys());
+                follow::follow_awaiting((&store, &quic, &anchors), &kept, shared.keys()).await;
                 continue;
             }
             _ = indexings.tick() => {

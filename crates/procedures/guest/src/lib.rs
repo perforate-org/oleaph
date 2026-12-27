@@ -103,6 +103,20 @@
 //! records and indexes queries and statements keep. A node that it removes
 //! takes all of its own with it.
 //!
+//! # Search
+//!
+//! Where an operator made the namespace searchable, a procedure or a handler
+//! that only reads searches the values of its app's maps with
+//! [`Query::search`]: by their words, and by their meaning on a node that has
+//! a model. It is answered as if the map had no keys but those asked for, so
+//! an app may search what one of its users keeps and tell them nothing of
+//! the others:
+//!
+//! ```ignore
+//! let theirs = (account, 0)..=(account, u64::MAX);
+//! let hits = handling().search(&notes(), "green tea", &theirs, 20)?;
+//! ```
+//!
 //! # An HTTP handler
 //!
 //! An app may answer HTTP requests instead, with any framework that
@@ -158,6 +172,7 @@ mod objects;
 mod outcall;
 mod place;
 mod said;
+mod search;
 
 #[doc(hidden)]
 #[expect(
@@ -196,6 +211,7 @@ pub use outcall::{
 };
 pub use place::{Placed, Shared};
 pub use said::Said;
+pub use search::Hit;
 
 /// A component's procedures: each call runs [`Procedures::call`] in a new
 /// instance, so it keeps nothing between calls but what it writes.

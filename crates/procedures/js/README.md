@@ -161,6 +161,28 @@ app.get("/following/:name", (c) => {
   `db.gql`, `db.sql` or `db.graph`. So every replica runs the same one, and what it does counts
   against the call's fuel.
 
+## Search
+
+Where an operator made the namespace searchable (`searchable <namespace>
+text`), a `GET` handler or a query searches the values of the app's maps, by
+their words, and by their meaning on a node that has a model:
+
+```ts
+app.get("/notes", (c) => {
+  const hits = db.search(notes, c.req.query("q") ?? "", { prefix: [account], limit: 20 });
+  return c.json(hits.map(({ key, text }) => ({ id: key[1], text })));
+});
+```
+
+It is answered as if the map had no keys but those asked for: an app may
+search what one of its users keeps, and neither the hits nor their order tell
+anything of the others. The index follows the map a moment behind (about half
+a second), so `db.get` a key before showing what must be so now.
+
+A call that may write is refused with `writing`, and one that finds no index
+with `unindexed`: the namespace is not searchable, or its shards are
+Byzantine fault tolerant, or the call reaches for more than one shard.
+
 ## Objects
 
 `db.bucket` names a bucket of the namespace's objects (Oleaph Storage),
