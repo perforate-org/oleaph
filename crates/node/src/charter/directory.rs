@@ -46,7 +46,7 @@ pub enum Asking {
 impl Asking {
     /// What `verb` and the console's `words` after it ask: `tenants <id>`,
     /// or `tenant <id>` and `share <shard id>`, `open <name> [<owner>]`, `erase
-    /// <number>` or `move <number> <shard id>`.
+    /// <number>`, `move <number> <shard id>` or `reserve <number> <shard id>`.
     #[must_use]
     pub fn read(verb: &str, words: &[&str]) -> Option<Self> {
         let shard = |id: &str| Some(ShardId::new(id.parse().ok()?));
@@ -61,6 +61,9 @@ impl Asking {
             ("tenant", [id, "erase", number]) => (id, Ask::Erase(tenant(number)?)),
             ("tenant", [id, "move", number, taker]) => {
                 (id, Ask::Move(tenant(number)?, shard(taker)?))
+            }
+            ("tenant", [id, "reserve", number, taker]) => {
+                (id, Ask::Reserve(tenant(number)?, shard(taker)?))
             }
             _ => return None,
         };
@@ -161,6 +164,11 @@ mod tests {
                 "tenant 90 move 1 92",
                 asks(Ask::Move(Tenant::new(1), ShardId::new(92))),
             ),
+            (
+                "tenant 90 reserve 1 92",
+                asks(Ask::Reserve(Tenant::new(1), ShardId::new(92))),
+            ),
+            ("tenant 90 reserve 1", None),
             ("tenant 90 move 1", None),
             ("tenant 90 move shop 92", None),
             ("tenants", None),

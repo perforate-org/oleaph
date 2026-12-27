@@ -164,7 +164,8 @@ fn alone(key: &[u8], shard: ShardId) -> Result<Window, Unbrought> {
 /// What a shard of a directory says of the namespaces it holds.
 struct Seen {
     shard: ShardId,
-    /// What it carries, as of late.
+    /// What it carries, as of late, unless it is reserved for one namespace:
+    /// then others neither open there nor are moved for it.
     burden: Option<Burden>,
     /// Those that ended there.
     ended: BTreeSet<Tenant>,
@@ -297,7 +298,7 @@ impl Bringing<'_> {
         let now = Time::of(SystemTime::now());
         let read = self.replica.read(|state| Tenants::sharers(state.kv()));
         let mut seen = Vec::new();
-        for shard in read.await??.into_iter().take(MOST) {
+        for (shard, only) in read.await??.into_iter().take(MOST) {
             let windows = [alone(Burden::KEY, shard)?, alone(Roll::ENDED.key(), shard)?];
             let Ok((_, held)) = self.proven(shard, &windows, Deadline::ZERO).await else {
                 continue;
@@ -308,7 +309,7 @@ impl Bringing<'_> {
             };
             seen.push(Seen {
                 shard,
-                burden: Burden::read(value(Burden::KEY), now),
+                burden: Burden::read(value(Burden::KEY), now).filter(|_| only.is_none()),
                 ended: Roll::read(value(Roll::ENDED.key())).unwrap_or_default(),
             });
         }

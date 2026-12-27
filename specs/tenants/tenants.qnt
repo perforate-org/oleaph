@@ -1,14 +1,13 @@
 // -*- mode: Bluespec; -*-
 
 /// Many namespaces on one shard: how one is opened, written to within its
-/// share, moved to another shard or to one of its own, and erased, while
+/// share, moved to another shard or to one it has to itself, and erased, while
 /// its neighbours on the shard go on. Of it, the code has how a namespace's
 /// keys lie on the shard (`oleaph_bft::Tenant`) and that only its
 /// writers write to it, and only to it (`oleaph_bft::Shared`), how the
 /// directory opens one, has it moved and has it erased
 /// (`oleaph_meta::tenants::Tenants`), and how a shard runs the errands for
-/// that (`oleaph_bft::Errand`), on a proof that the directory asks it;
-/// carving one out is a design. The code erases one in as many steps as its
+/// that (`oleaph_bft::Errand`), on a proof that the directory asks it. The code erases one in as many steps as its
 /// keys need, and no one writes to it after the first. The directory forgets
 /// it, and its name, on a proof of how many errands the shard ran.
 ///
@@ -38,8 +37,11 @@
 ///   the word of a steward, or on proofs that the one shard is busy and the
 ///   other is not; here whenever it likes, so nothing that is checked rests
 ///   on what such a proof says or on how old it is.
-/// - Carved out: the giver splits, and the namespace is the only one of a
-///   new shard on the same nodes. No other is ever placed there.
+/// - Reserved: the directory notes that a shard is one namespace's alone,
+///   and has the namespace moved there unless it is there. It asks so of a
+///   shard that holds no other and is to hold none, and places none there
+///   after, until the namespace left and the shard is shared, or reserved
+///   for another.
 /// - Erased: the shard drops the namespace's keys and record. The directory
 ///   says it is gone once no shard holds any of it, nor what it gave.
 ///
@@ -135,8 +137,8 @@ module tenancies {
   }
 
   /// What the directory asks of a shard: to `open` the namespace `number`
-  /// for `owner`, to `give` it to shard `to` or `carve` it out as shard
-  /// `to` by the move `serial`, to `expect` it by that move, or to `erase` it.
+  /// for `owner`, to `give` it to shard `to` by the move `serial`, to
+  /// `expect` it by that move, or to `erase` it.
   type Errand = {
     kind: str, number: int, owner: str, serial: int, to: int,
   }
@@ -178,6 +180,8 @@ module tenancies {
   var errands: int -> List[Errand]
   /// How many moves the directory asked for.
   var moves: int
+  /// The namespace that the directory holds each reserved shard for.
+  var reserved: int -> int
   var shards: int -> Shard
   /// What anyone may prove was given, by the move, also once the giver
   /// erased it.
@@ -220,6 +224,18 @@ module tenancies {
     if (lists.keys().contains(shard)) lists.get(shard).length() else 0
 
   pure val Nowhere: { shard: int, place: int } = { shard: 0, place: 0 }
+
+  /// Whether the directory has a namespace on shard `s`, or on its way there
+  /// or from there, but for the one `number`.
+  def isOthers(s: int, number: int): bool = directory.keys().exists(n => and {
+    n != number,
+    directory.get(n).stage != "gone",
+    directory.get(n).shard == s or (directory.get(n).stage == "moving" and directory.get(n).to == s),
+  })
+
+  /// Whether shard `s` is reserved for another namespace than `number`.
+  def isKept(s: int, number: int): bool =
+    reserved.keys().contains(s) and reserved.get(s) != number
 
   /// The next errand of shard `s`, if there is one: a list of at most one.
   def ahead(s: int): List[Errand] =
@@ -286,7 +302,7 @@ module tenancies {
     val number = directory.keys().size() + 1
     all {
       number <= MostNamespaces,
-      Commons.contains(s),
+      not(reserved.keys().contains(s)),
       directory.keys().forall(n => directory.get(n).name == name implies directory.get(n).stage == "gone"),
       directory' = directory.put(number, {
         name: name, owner: owner, shard: s, stage: "open", serial: 0, to: 0, place: 0,
@@ -295,7 +311,7 @@ module tenancies {
       errands' = errands.asked(s, {
         kind: "open", number: number, owner: owner, serial: 0, to: 0,
       }),
-      moves' = moves,
+      reserved' = reserved, moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
       taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
@@ -309,39 +325,54 @@ module tenancies {
     all {
       moves < MostMoves,
       entry.stage == "open",
-      Commons.contains(taker),
+      not(isKept(taker, number)),
       taker != entry.shard,
       entry.behind == Nowhere,
       directory' = directory.set(number, { ...entry, stage: "moving", serial: moves + 1, to: taker }),
       errands' = errands.asked(entry.shard, errand).asked(taker, { ...errand, kind: "expect" }),
-      moves' = moves + 1,
+      reserved' = reserved, moves' = moves + 1,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
       taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
 
-  /// It asks for the namespace `number` to have a shard of its own, whose
-  /// id is new.
-  action carve(number: int): bool =
+  /// It reserves shard `s` for the namespace `number`, and asks for that to
+  /// move there, unless it is there.
+  action reserve(number: int, s: int): bool =
     val entry = directory.get(number)
-    val fresh = Shared + moves + 1
+    val errand = {
+      kind: "give", number: number, owner: entry.owner, serial: moves + 1, to: s,
+    }
+    val moving = { ...entry, stage: "moving", serial: moves + 1, to: s }
     all {
-      moves < MostMoves,
       entry.stage == "open",
-      Commons.contains(entry.shard),
-      entry.behind == Nowhere,
-      directory' = directory.set(number, { ...entry, stage: "moving", serial: moves + 1, to: fresh }),
-      errands' = errands.asked(entry.shard, {
-        kind: "carve", number: number, owner: entry.owner,
-        serial: moves + 1, to: fresh,
-      }),
-      moves' = moves + 1,
+      not(isOthers(s, number)),
+      reserved' = reserved.put(s, number),
+      if (entry.shard == s) all {
+        directory' = directory, errands' = errands, moves' = moves,
+      } else all {
+        moves < MostMoves,
+        entry.behind == Nowhere,
+        directory' = directory.set(number, moving),
+        errands' = errands.asked(entry.shard, errand).asked(s, { ...errand, kind: "expect" }),
+        moves' = moves + 1,
+      },
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
       taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
+
+  /// It places namespaces again on shard `s`, which was reserved, once it has
+  /// none there.
+  action share(s: int): bool = all {
+    reserved.keys().contains(s),
+    not(isOthers(s, 0)),
+    reserved' = without(reserved, s),
+    directory' = directory, errands' = errands, moves' = moves,
+    shards' = shards, copies' = copies, shown' = shown, sent' = sent,
+    taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
+  }
 
   /// It learns that the namespace `number` is where it asked for it to move,
-  /// and has the shard that gave it erase what it kept. One that carved it
-  /// out kept nothing.
+  /// and has the shard that gave it erase what it kept.
   action settle(number: int): bool =
     val entry = directory.get(number)
     val there = { ...entry, shard: entry.to, stage: "open" }
@@ -352,18 +383,13 @@ module tenancies {
         p.number == number,
         p.since == entry.serial,
       }),
-      if (Commons.contains(entry.to)) all {
-        directory' = directory.set(number, {
-          ...there, behind: { shard: entry.shard, place: errands.placed(entry.shard) },
-        }),
-        errands' = errands.asked(entry.shard, {
-          kind: "erase", number: number, owner: entry.owner, serial: 0, to: 0,
-        }),
-      } else all {
-        directory' = directory.set(number, there),
-        errands' = errands,
-      },
-      moves' = moves,
+      directory' = directory.set(number, {
+        ...there, behind: { shard: entry.shard, place: errands.placed(entry.shard) },
+      }),
+      errands' = errands.asked(entry.shard, {
+        kind: "erase", number: number, owner: entry.owner, serial: 0, to: 0,
+      }),
+      reserved' = reserved, moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
       taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
@@ -376,7 +402,7 @@ module tenancies {
       entry.behind != Nowhere,
       shards.get(entry.behind.shard).ran > entry.behind.place,
       directory' = directory.set(number, { ...entry, behind: Nowhere }),
-      errands' = errands, moves' = moves,
+      errands' = errands, reserved' = reserved, moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
       taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
@@ -392,7 +418,7 @@ module tenancies {
       errands' = errands.asked(entry.shard, {
         kind: "erase", number: number, owner: entry.owner, serial: 0, to: 0,
       }),
-      moves' = moves,
+      reserved' = reserved, moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
       taken' = taken, paid' = paid, erased' = erased, till' = till,
     }
@@ -420,7 +446,7 @@ module tenancies {
       entry.behind == Nowhere,
       shards.get(entry.shard).ran > entry.place,
       directory' = directory.set(number, { ...entry, stage: "gone" }),
-      errands' = errands, moves' = moves,
+      errands' = errands, reserved' = reserved, moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
       taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
@@ -456,21 +482,12 @@ module tenancies {
       shown' = shown, copies' = copies, paid' = paid,
       erased' = if (h.tenants.keys().contains(n)) erased.union(Set(n)) else erased,
     }
-    else if (errand.kind == "give") all {
+    else all {
       shards' = shards.set(s, { ...h, tenants: rest, given: h.given.put(n, errand.serial) }),
       copies' = copies.put(errand.serial, { number: n, tenant: h.tenants.get(n) }),
       shown' = shown, paid' = paid, erased' = erased,
-    }
-    else all {
-      shards' = shards
-        .set(s, { ...h, tenants: rest })
-        .put(errand.to, {
-          ...Empty, tenants: Map(n -> { ...h.tenants.get(n), since: errand.serial }),
-        }),
-      shown' = shown.union(Set({ shard: errand.to, number: n, since: errand.serial })),
-      copies' = copies, paid' = paid, erased' = erased,
     },
-    directory' = directory, errands' = errands, moves' = moves,
+    directory' = directory, errands' = errands, reserved' = reserved, moves' = moves,
     sent' = sent, taken' = taken, till' = till, over' = over,
   }
 
@@ -489,7 +506,7 @@ module tenancies {
         expected: without(h.expected, number),
       }),
       shown' = shown.union(Set({ shard: s, number: number, since: serial })),
-      directory' = directory, errands' = errands, moves' = moves, copies' = copies,
+      directory' = directory, errands' = errands, reserved' = reserved, moves' = moves, copies' = copies,
       sent' = sent, taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
 
@@ -505,7 +522,7 @@ module tenancies {
         id: id, number: number, since: h.tenants.get(number).since,
       }) else taken,
       paid' = if (own) paid.setBy(number, p => p + 1) else paid,
-      directory' = directory, errands' = errands, moves' = moves, copies' = copies, shown' = shown,
+      directory' = directory, errands' = errands, reserved' = reserved, moves' = moves, copies' = copies, shown' = shown,
       sent' = sent, erased' = erased, till' = till, over' = over,
     }
 
@@ -524,7 +541,7 @@ module tenancies {
         signed: till.signed.union(Set({ number: number, sum: sum })),
         took: till.took.put(number, if (sum > took(number)) sum else took(number)),
       },
-      directory' = directory, errands' = errands, moves' = moves, copies' = copies, shown' = shown,
+      directory' = directory, errands' = errands, reserved' = reserved, moves' = moves, copies' = copies, shown' = shown,
       sent' = sent, taken' = taken, paid' = paid, erased' = erased, over' = over,
     }
 
@@ -544,7 +561,7 @@ module tenancies {
       }) }),
       over' = if (ends) { ...over, ended: over.ended.union(Set({ shard: s, number: number })) }
         else over,
-      directory' = directory, errands' = errands, moves' = moves, copies' = copies, shown' = shown,
+      directory' = directory, errands' = errands, reserved' = reserved, moves' = moves, copies' = copies, shown' = shown,
       sent' = sent, taken' = taken, paid' = paid, erased' = erased, till' = till,
     }
 
@@ -565,7 +582,7 @@ module tenancies {
           }),
       }),
       paid' = paid.keys().mapBy(n => if (h.tenants.keys().contains(n)) 0 else paid.get(n)),
-      directory' = directory, errands' = errands, moves' = moves, copies' = copies, shown' = shown,
+      directory' = directory, errands' = errands, reserved' = reserved, moves' = moves, copies' = copies, shown' = shown,
       sent' = sent, taken' = taken, erased' = erased, till' = till, over' = over,
     }
 
@@ -573,7 +590,7 @@ module tenancies {
   action send(w: Write): bool = all {
     sent.length() < MostWrites,
     sent' = sent.append(w),
-    directory' = directory, errands' = errands, moves' = moves, copies' = copies, shown' = shown,
+    directory' = directory, errands' = errands, reserved' = reserved, moves' = moves, copies' = copies, shown' = shown,
     shards' = shards, taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
   }
 
@@ -581,6 +598,7 @@ module tenancies {
     directory' = Map(),
     errands' = Map(),
     moves' = 0,
+    reserved' = Map(),
     shards' = Commons.mapBy(_ => Empty),
     copies' = Map(),
     shown' = Set(),
@@ -590,6 +608,52 @@ module tenancies {
     erased' = Set(),
     till' = { signed: Set(), took: Map() },
     over' = { ended: Set(), asked: Set() },
+  }
+
+  /// Steps in which namespaces move, are written to by their owners and are
+  /// asked nothing else, so that random runs see many move, and move back.
+  action roam = any {
+    nondet name = Names.oneOf()
+    nondet owner = Owners.oneOf()
+    nondet s = Commons.oneOf()
+    open(name, owner, s),
+    all {
+      directory != Map(),
+      nondet number = directory.keys().oneOf()
+      nondet taker = Commons.oneOf()
+      any { move(number, taker), reserve(number, taker) },
+    },
+    all {
+      directory != Map(),
+      nondet number = directory.keys().oneOf()
+      any { settle(number), clear(number) },
+    },
+    all {
+      directory != Map(),
+      nondet number = directory.keys().oneOf()
+      nondet sum = Sums.oneOf()
+      deposit(directory.get(number).shard, number, sum),
+    },
+    nondet s = shards.keys().oneOf()
+    any { runs(s), share(s) },
+    all {
+      copies != Map(),
+      nondet serial = copies.keys().oneOf()
+      val number = copies.get(serial).number
+      land(directory.get(number).to, number, serial),
+    },
+    all {
+      directory != Map(),
+      nondet number = directory.keys().oneOf()
+      nondet key = Keys.oneOf()
+      val entry = directory.get(number)
+      send({ by: entry.owner, signer: entry.owner, shard: entry.shard, number: number, key: key }),
+    },
+    all {
+      sent.length() > 0,
+      nondet id = sent.indices().oneOf()
+      all { shards.keys().contains(sent[id].shard), take(sent[id].shard, id, sent[id].number) },
+    },
   }
 
   action step = any {
@@ -602,15 +666,18 @@ module tenancies {
       nondet number = directory.keys().oneOf()
       nondet taker = Commons.oneOf()
       any {
-        move(number, taker), carve(number), settle(number), clear(number), bury(number),
-        lapse(number),
+        move(number, taker), settle(number), clear(number), bury(number), lapse(number),
         // Seldom, so that most live long enough to be written to.
         nondet mood = 1.to(8).oneOf()
-        all { mood == 1, erase(number) },
+        any {
+          all { mood == 1, erase(number) },
+          all { mood == 2, reserve(number, taker) },
+        },
       },
     },
     nondet s = shards.keys().oneOf()
-    runs(s),
+    nondet mood = 1.to(8).oneOf()
+    if (mood == 1) share(s) else runs(s),
     all {
       copies != Map(),
       nondet serial = copies.keys().oneOf()
@@ -756,12 +823,10 @@ module tenancies {
       h.expected.keys().intersect(h.given.keys()) == Set(),
     })
 
-  /// A shard carved out holds no other namespace than the one it was made
-  /// for, nor ever will.
-  val alone: bool = shards.keys().exclude(Commons).forall(s => and {
-    shards.get(s).tenants.keys().union(shards.get(s).expected.keys()).size() <= 1,
-    directory.keys().filter(n => directory.get(n).shard == s and directory.get(n).stage != "gone").size() <= 1,
-  })
+  /// A shard that is reserved holds no other namespace, and expects none.
+  val alone: bool = reserved.keys().forall(s =>
+    val h = shards.get(s)
+    h.tenants.keys().union(h.expected.keys()).subseteq(Set(reserved.get(s))))
 
   /// The writes past the shares never take more than there is for all.
   val within: bool = shards.keys().forall(s => and {
@@ -842,6 +907,11 @@ module tenancies {
     tenants.keys().exists(n =>
       val t = tenants.get(n)
       and { t.data != Map(), Keys.forall(key => not(affords(t, key))) })))
+
+  /// False once a namespace moved to the shard it has to itself.
+  val noneReserved: bool = not(reserved.keys().exists(s =>
+    val tenants = shards.get(s).tenants
+    tenants.keys().contains(reserved.get(s)) and tenants.get(reserved.get(s)).since > 0))
 
   val safety: bool = and {
     kept, asOwnersAsked, gone, single, alone, within, credited, lasting, warned,
@@ -1098,7 +1168,8 @@ module s2n3 {
   run oldProofTest = movedTest.then(move(1, 1)).then(settle(1)).fail()
 
   /// Nothing else is asked of a namespace on its way.
-  run oneMoveAtATimeTest = sharedTest.then(move(1, 2)).then(carve(1)).fail()
+  run oneMoveAtATimeTest = sharedTest.then(move(1, 2)).then(move(1, 2)).fail()
+  run notReservedOnTheWayTest = sharedTest.then(move(1, 2)).then(reserve(1, 2)).fail()
   run noEraseOnTheWayTest = sharedTest.then(move(1, 2)).then(erase(1)).fail()
 
   /// It is there only once it landed.
@@ -1118,7 +1189,10 @@ module s2n3 {
   /// It does not move on, but may be erased, which is not done while shard 1
   /// keeps it.
   run movesOnLaterTest = keptBehindTest.then(move(1, 1)).fail()
-  run carvedLaterTest = keptBehindTest.then(carve(1)).fail()
+  run reservedLaterTest = keptBehindTest.then(erase(2)).then(runs(1)).then(runs(1)).then(bury(2))
+    .then(clear(1)).then(reserve(1, 1)).expect(directory.get(1).stage == "moving" and safety)
+  run reservedTooSoonTest = keptBehindTest.then(erase(2)).then(runs(1)).then(runs(1)).then(bury(2))
+    .then(reserve(1, 1)).fail()
   run clearWaitsTest = keptBehindTest.then(clear(1)).fail()
   run buryWaitsTest = keptBehindTest.then(erase(1)).then(runs(2)).then(bury(1)).fail()
   run erasedBothTest =
@@ -1130,29 +1204,53 @@ module s2n3 {
       .then(bury(1))
       .expect(directory.get(1).stage == "gone" and safety)
 
-  /// Ann's namespace gets a shard of its own, and Bob's stays.
-  run carvedTest =
+  /// Ann's namespace gets shard 2 to itself, and Bob's stays.
+  run reservedTest =
     sharedTest
       .then(send(write("ann", 1, 1, 1)))
       .then(take(1, 0, 1))
-      .then(carve(1))
+      .then(reserve(1, 2))
       .then(runs(1))
+      .then(runs(2))
+      .then(land(2, 1, 1))
       .then(settle(1))
-      .expect(directory.get(1).shard == 3 and shards.get(3).tenants.get(1).data == Map(1 -> 0))
+      .expect(directory.get(1).shard == 2 and shards.get(2).tenants.get(1).data == Map(1 -> 0))
       .expect(holders(2) == Set(1) and safety)
 
-  /// The shard it was carved out of may see its write again, and so may
-  /// the new one: neither takes it.
-  run carvedOnceTest =
-    carvedTest
-      .then(take(1, 0, 1))
-      .then(tick(3))
-      .then(take(3, 0, 1))
-      .expect(taken.length() == 1 and safety)
+  /// What the shard it left took is not taken again by the one it has.
+  run reservedOnceTest = reservedTest.then(take(2, 0, 1))
+    .expect(taken.length() == 1 and safety)
 
-  /// Nobody else is placed on the new shard.
-  run nobodyMovesInTest = carvedTest.then(move(2, 3)).fail()
-  run nobodyOpensThereTest = carvedTest.then(open("z", "bob", 3)).fail()
+  /// One that is alone on its shard already has it reserved as it is.
+  run reservedInPlaceTest =
+    init
+      .then(open("x", "ann", 1))
+      .then(reserve(1, 1))
+      .then(runs(1))
+      .expect(directory.get(1).stage == "open" and moves == 0 and safety)
+
+  /// Nobody else is placed on the shard, from when it is reserved, nor is it
+  /// anyone's where others are or are to be.
+  run nobodyMovesInTest = reservedTest.then(move(2, 2)).fail()
+  run nobodyOpensThereTest = reservedTest.then(open("z", "bob", 2)).fail()
+  run nobodyTakesItTest = reservedTest.then(reserve(2, 2)).fail()
+  run notSharedYetTest = reservedTest.then(share(2)).fail()
+  run othersAreThereTest = sharedTest.then(reserve(1, 1)).fail()
+  run othersAreToBeThereTest = sharedTest.then(move(1, 2)).then(reserve(2, 2)).fail()
+
+  /// Once it left, others are placed there again.
+  run sharedAgainTest =
+    init
+      .then(open("x", "ann", 1))
+      .then(runs(1))
+      .then(reserve(1, 1))
+      .then(erase(1))
+      .then(runs(1))
+      .then(bury(1))
+      .then(share(1))
+      .then(open("y", "bob", 1))
+      .then(runs(1))
+      .expect(shards.get(1).tenants.keys() == Set(2) and safety)
 
   /// An erased namespace is gone, and its name is free, with a new number.
   run erasedTest =

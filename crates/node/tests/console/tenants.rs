@@ -446,6 +446,37 @@ fn a_steward_who_moves_a_namespace_brings_it_there_at_once() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+#[test]
+fn a_steward_gives_a_namespace_a_shard_to_itself() {
+    let [node, ann, agent] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let keys = [&ann, &agent].map(|dir| key_of(dir.path()));
+    let steward = principal_of(agent.path());
+    let (mut console, charters) = landlord(node.path(), &keys, Some(&steward));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let opens = |name| assert!(lodge(ann.path(), &charters, &["open", name]).0, "{name}");
+    opens("shop");
+    let ask = |ops: &[&str]| ask(ann.path(), &charters, ("shop", ops)).1;
+    let put = ask(&["put", "a", "apple"]);
+    assert!(put.starts_with("committed at"), "{put}");
+    // Nobody shared 92, and nobody is to.
+    let reserved = lodge(agent.path(), &charters, &["reserve", "shop", "92"]);
+    assert_eq!(reserved, (true, "ok: shop has s92 to itself".to_owned()));
+    for name in ["game", "blog"] {
+        opens(name);
+    }
+    let owner = principal_of(ann.path());
+    let homes = [("t1 shop", 92), ("t2 game", 91), ("t3 blog", 91)];
+    let homes = homes.map(|(name, shard)| format!("{name} s{shard} open {owner}"));
+    assert_eq!(console.ask("tenants 90", 3), homes.join("\n"));
+    let refused = console.ask("tenant 90 reserve 2 92", 1);
+    assert!(refused.contains("s92 holds other namespaces"), "{refused}");
+    let changed = ask(&["put", "b", "pear"]);
+    assert!(changed.starts_with("committed at"), "{changed}");
+    let both = ask(&["get", "a", "get", "b"]);
+    assert!(both.starts_with("a = apple\nb = pear\n"), "{both}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 /// How many of a node's shortest rounds, of a second, it may take to bring a
 /// namespace to where it goes: less than there is between two rounds of
 /// errands.

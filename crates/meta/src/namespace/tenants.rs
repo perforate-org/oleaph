@@ -7,8 +7,9 @@
 //! goes by, for themselves or for another, whose it is to erase; whoever proves that
 //! it [ended](oleaph_bft::Standing::Ended), as nobody paid its shard for it,
 //! has it erased too. A steward of the
-//! directory moves one to another shard, and whoever proves that one shard is
-//! busy, or about to be full, and another is not has it move one from there. The directory gives it a
+//! directory moves one to another shard, or to one it has to itself from then
+//! on, and whoever proves that one shard is busy, or about to be full, and
+//! another is not has it move one from there. The directory gives it a
 //! number none had before and places it where the fewest are. It tells the
 //! shard by an [`Errand`], which it keeps under a key of its
 //! own, so that a proof of that key alone shows the shard what to do.
@@ -25,7 +26,8 @@
 //!                                  errands it was asked, how many
 //!                                  namespaces it has, the minute until
 //!                                  which it is not relieved again, and
-//!                                  whether it is busy or full
+//!                                  whether it is busy or full, or whose
+//!                                  alone it is
 //! tenants/pending/<number>         empty: the directory waits for a proof
 //!                                  of what a shard did about this one
 //! tenants/errand/<shard><place>    an errand of a shard, in its order
@@ -75,6 +77,7 @@ const LAPSE: u8 = 7;
 const WEIGH: u8 = 8;
 const UNLOAD: u8 = 9;
 const OPEN_FOR: u8 = 10;
+const RESERVE: u8 = 11;
 
 /// From which percent of what its namespaces may hold on a shard none is
 /// opened there or moved there to relieve another: those on it are to have
@@ -105,7 +108,8 @@ fn numbered(prefix: &[u8], number: u64) -> Vec<u8> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Ask {
-    /// To place namespaces on this shard from now on: a steward's to ask.
+    /// To place namespaces on this shard from now on: a steward's to ask. One
+    /// that was reserved is to hold none by then.
     Share(ShardId),
     /// To open a namespace by this name, which is then the sender's.
     Open(NamespaceName),
@@ -120,6 +124,11 @@ pub enum Ask {
     Learn(Tenant),
     /// To move this namespace to this shard: a steward's to ask.
     Move(Tenant, ShardId),
+    /// To have this shard hold this namespace alone from now on, and move it
+    /// there unless it is: a steward's to ask, of a shard that holds no other.
+    /// None opens there, and what else the directory asks of namespaces to
+    /// relieve or unload shards passes it over.
+    Reserve(Tenant, ShardId),
     /// To move the busiest namespace of the first shard to the second, on
     /// proofs of the [`Burden`] of both, if that relieves the first: anyone's
     /// to ask.
@@ -140,9 +149,10 @@ pub enum Ask {
 
 impl Ask {
     /// The command that asks it: a tag, 1 share, 2 open, 3 erase, 4 learn,
-    /// 5 move, 6 relieve, 7 lapse, 8 weigh, 9 unload or 10 open for another, then the shard's id,
+    /// 5 move, 6 relieve, 7 lapse, 8 weigh, 9 unload, 10 open for another or
+    /// 11 reserve, then the shard's id,
     /// `u64`, the name with its length, or the number, `u64`, and of a move, a
-    /// relief or an unloading the id of the shard it is to, and of an opening for
+    /// relief, an unloading or a reservation the id of the shard it is to, and of an opening for
     /// another who that is, with their length.
     ///
     /// # Errors
@@ -195,6 +205,11 @@ impl Ask {
                 out.extend_from_slice(&tenant.get().to_le_bytes());
                 out.extend_from_slice(&shard.get().to_le_bytes());
             }
+            Self::Reserve(tenant, shard) => {
+                out.push(RESERVE);
+                out.extend_from_slice(&tenant.get().to_le_bytes());
+                out.extend_from_slice(&shard.get().to_le_bytes());
+            }
         }
         Ok(out)
     }
@@ -221,6 +236,10 @@ impl Ask {
                 let name = NamespaceName::from_bytes(reader.bytes()?)?;
                 let owner = Principal::from_bytes(reader.bytes()?);
                 Ok(Self::OpenFor(name, owner.ok_or(DecodeError::Invalid)?))
+            }
+            RESERVE => {
+                let tenant = tenant(reader)?;
+                Ok(Self::Reserve(tenant, ShardId::new(reader.read()?)))
             }
             tag => Err(DecodeError::Tag(tag)),
         }
@@ -434,13 +453,17 @@ enum Door {
     Busy,
     /// It is nearly full: none does.
     Full,
+    /// It is this one's alone: none does.
+    Only(Tenant),
 }
 
 impl Door {
     /// What it is of a shard that carries `burden`: it takes less for one to
     /// stay busy or full than to become so, or it would be told of each write.
+    /// One's alone stays so, whatever it carries.
     fn after(self, burden: Burden) -> Self {
         let (full, busy) = match self {
+            Self::Only(_) => return self,
             Self::Open => (FULL, BUSY),
             Self::Busy => (FULL, CALM),
             Self::Full => (ROOMY, BUSY),
@@ -454,11 +477,25 @@ impl Door {
         }
     }
 
-    const fn tag(self) -> u8 {
+    /// The one it is alone for, if it is.
+    const fn only(self) -> Option<Tenant> {
         match self {
-            Self::Open => 0,
-            Self::Busy => 1,
-            Self::Full => 2,
+            Self::Only(tenant) => Some(tenant),
+            Self::Open | Self::Busy | Self::Full => None,
+        }
+    }
+
+    /// Writes 0 open, 1 busy, 2 full, or 3 and the number of the one it is
+    /// alone for, `u64`.
+    fn put(self, out: &mut Vec<u8>) {
+        match self {
+            Self::Open => out.push(0),
+            Self::Busy => out.push(1),
+            Self::Full => out.push(2),
+            Self::Only(tenant) => {
+                out.push(3);
+                out.extend_from_slice(&tenant.get().to_le_bytes());
+            }
         }
     }
 
@@ -467,6 +504,7 @@ impl Door {
             0 => Ok(Self::Open),
             1 => Ok(Self::Busy),
             2 => Ok(Self::Full),
+            3 => tenant(reader).map(Self::Only),
             tag => Err(DecodeError::Tag(tag)),
         }
     }
@@ -475,7 +513,7 @@ impl Door {
 /// A shard that takes namespaces: how many errands it was asked, how many
 /// namespaces it has, the last minute that says nothing of how busy it is
 /// with those, as one came or went, and whether it is busy or full, as it
-/// proved of the minute `weighed`.
+/// proved of the minute `weighed`, or whose alone it is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Load {
     asked: u64,
@@ -489,7 +527,7 @@ impl Load {
     fn to_bytes(self) -> Vec<u8> {
         let counts = [self.asked, self.held, self.settles, self.weighed];
         let mut bytes = counts.map(u64::to_le_bytes).concat();
-        bytes.push(self.door.tag());
+        self.door.put(&mut bytes);
         bytes
     }
 
@@ -521,6 +559,16 @@ impl Load {
             settles: minute,
             ..self
         }
+    }
+
+    /// The one the shard is reserved for, if it is.
+    const fn only(self) -> Option<Tenant> {
+        self.door.only()
+    }
+
+    /// The same, of a shard whose `door` that is.
+    const fn behind(self, door: Door) -> Self {
+        Self { door, ..self }
     }
 
     /// The same, with a namespace less.
@@ -588,6 +636,12 @@ pub enum Unlistable {
     /// A shard shared before.
     #[error("{0} is shared already")]
     Shared(ShardId),
+    /// A shard that is another namespace's alone.
+    #[error("{0} is reserved for {1}")]
+    Reserved(ShardId, Tenant),
+    /// A shard reserved for a namespace while it holds another, or is to.
+    #[error("{0} holds other namespaces")]
+    Occupied(ShardId),
     /// A namespace opened while no shard takes any.
     #[error("no shard takes namespaces")]
     Homeless,
@@ -776,14 +830,15 @@ impl Tenants {
         held(kv, &numbered(SHARED, shard.get()), Load::decode)
     }
 
-    /// The shards that take namespaces, by their ids.
+    /// The shards that take namespaces, by their ids, each with the one it is
+    /// reserved for, if it is.
     ///
     /// # Errors
     ///
     /// When what `kv` holds of them does not read.
-    pub fn sharers(kv: &FieldedState) -> Result<Vec<ShardId>, Unlistable> {
-        let loads = Self::loads(kv)?;
-        Ok(loads.into_iter().map(|(shard, _)| shard).collect())
+    pub fn sharers(kv: &FieldedState) -> Result<Vec<(ShardId, Option<Tenant>)>, Unlistable> {
+        let loads = Self::loads(kv)?.into_iter();
+        Ok(loads.map(|(shard, load)| (shard, load.only())).collect())
     }
 
     /// Between which of the shards of `burdens`, each with what it carries, an
@@ -873,7 +928,8 @@ impl Tenants {
     /// carry is told late, and all that open in between would go to the one
     /// that had carried the least.
     fn emptiest(kv: &FieldedState) -> Result<(ShardId, Load), Unlistable> {
-        let loads = Self::loads(kv)?;
+        let mut loads = Self::loads(kv)?;
+        loads.retain(|(_, load)| load.only().is_none());
         let none = if loads.is_empty() {
             Unlistable::Homeless
         } else {
@@ -928,6 +984,7 @@ impl Tenants {
             Ask::OpenFor(name, owner) => self.open(kv, (sender, now), (name, owner)),
             Ask::Erase(tenant) => Self::erase(kv, sender, tenant),
             Ask::Move(tenant, to) => self.shift(kv, sender, (tenant, to)),
+            Ask::Reserve(tenant, to) => self.reserve(kv, sender, (tenant, to)),
             Ask::Learn(tenant) => Err(Unlistable::Unproved(tenant)),
             Ask::Relieve(from, to) => Err(Unlistable::Unstrained(from, to)),
             Ask::Lapse(tenant) => Err(Unlistable::Unended(tenant)),
@@ -952,11 +1009,39 @@ impl Tenants {
         shard: ShardId,
     ) -> Result<WriteBatch, Unlistable> {
         self.entrusted(sender)?;
-        if Self::load(kv, shard)?.is_some() {
-            return Err(Unlistable::Shared(shard));
+        let load = match Self::load(kv, shard)? {
+            None => Load::default(),
+            Some(load) => match load.only() {
+                Some(_) if load.held == 0 => load.behind(Door::Open),
+                Some(tenant) => return Err(Unlistable::Reserved(shard, tenant)),
+                None => return Err(Unlistable::Shared(shard)),
+            },
+        };
+        Ok(WriteBatch::new().put(numbered(SHARED, shard.get()), load.to_bytes()))
+    }
+
+    /// Has the shard `to` hold `tenant` alone, at the word of `sender`, and the
+    /// one that holds it give it there, if that is another.
+    fn reserve(
+        &self,
+        kv: &FieldedState,
+        sender: Principal,
+        (tenant, to): (Tenant, ShardId),
+    ) -> Result<WriteBatch, Unlistable> {
+        self.entrusted(sender)?;
+        let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
+        entry.stays(tenant)?;
+        let load = Self::load(kv, to)?.unwrap_or_default();
+        let is_there = entry.shard == to;
+        if load.held != u64::from(is_there) {
+            return Err(Unlistable::Occupied(to));
         }
-        let load = Load::default().to_bytes();
-        Ok(WriteBatch::new().put(numbered(SHARED, shard.get()), load))
+        let own = load.behind(Door::Only(tenant));
+        if is_there {
+            return Ok(WriteBatch::new().put(numbered(SHARED, to.get()), own.to_bytes()));
+        }
+        let giver = Self::sharing(kv, entry.shard)?;
+        Self::rehouse(kv, (tenant, entry), giver, (to, own))
     }
 
     /// Opens a namespace by `name` for `owner`, at the word of `sender`, at `now`.
@@ -1045,6 +1130,9 @@ impl Tenants {
             return Err(Unlistable::Settled(tenant, to));
         }
         let taker = Self::load(kv, to)?.ok_or(Unlistable::Unshared(to))?;
+        if let Some(other) = taker.only().filter(|only| *only != tenant) {
+            return Err(Unlistable::Reserved(to, other));
+        }
         let giver = Self::sharing(kv, entry.shard)?;
         Self::rehouse(kv, (tenant, entry), giver, (to, taker))
     }
@@ -1124,7 +1212,7 @@ impl Tenants {
     /// What `proofs` show that the shards `from` and `to` carry, of about the
     /// same minute, after one that was moved from or to either settled; with
     /// each, how loaded it is, once one moves between them. `None` when they
-    /// do not show it.
+    /// do not show it, or when either is reserved for one namespace.
     fn settled(
         kv: &FieldedState,
         proofs: &Proofs<'_>,
@@ -1137,6 +1225,9 @@ impl Tenants {
             let (minute, then) = (burden.minute(), idler.minute());
             minute.abs_diff(then) <= 1 && giver.settles < minute && taker.settles < then
         };
+        if giver.only().is_some() || taker.only().is_some() {
+            return Ok(None);
+        }
         Ok(shown.filter(are_of_now).map(|(burden, idler)| {
             let last = burden.minute().max(idler.minute());
             let until = last.saturating_add(SETTLES);
@@ -1344,9 +1435,12 @@ impl Rules for Tenants {
             Ask::Lapse(tenant) => Self::lapse(kv, proofs, tenant),
             Ask::Weigh(shard) => Self::weigh(kv, proofs, shard),
             Ask::Unload(tenant, to) => Self::unload(kv, proofs, (tenant, to)),
-            Ask::Share(_) | Ask::Open(_) | Ask::OpenFor(..) | Ask::Erase(_) | Ask::Move(..) => {
-                Err(Unlistable::Needless)
-            }
+            Ask::Share(_)
+            | Ask::Open(_)
+            | Ask::OpenFor(..)
+            | Ask::Erase(_)
+            | Ask::Move(..)
+            | Ask::Reserve(..) => Err(Unlistable::Needless),
         }))
     }
 }

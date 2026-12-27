@@ -671,6 +671,22 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         self.convey(directory, tenant, at).await
     }
 
+    /// Has the shard `to` hold the namespace named `name` alone, as the
+    /// client's own `reserve` tells.
+    pub(super) async fn reserve(&self, name: &NamespaceName, to: ShardId) -> Result<(), Unopened> {
+        let (directory, _) = self.owned()?;
+        let listed = self.looked_up(name, None).await?;
+        let (tenant, listed) = listed.ok_or(Unopened::Unnamed)?;
+        if matches!(listed.phase(), Phase::Moving(_)) {
+            // The directory asks nothing more of one that is on its way.
+            self.convey(directory, tenant, None).await?;
+        }
+        let asked = Ask::Reserve(tenant, to);
+        let at = self.ask_directory(directory, &asked).await?;
+        let at = at.ok_or(Unopened::Refused)?;
+        self.convey(directory, tenant, Some(at)).await
+    }
+
     /// Brings `tenant` to where `directory` moves it, at version `at` or now,
     /// as the client's own `convey` tells.
     pub(super) async fn convey(

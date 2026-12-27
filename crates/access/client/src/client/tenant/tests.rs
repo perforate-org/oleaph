@@ -922,6 +922,46 @@ fn only_a_steward_moves_a_namespace_and_only_where_some_share() {
 }
 
 #[test]
+fn a_steward_reserves_a_shard_for_a_namespace_at_once() {
+    let town = Town::new();
+    let ann = client(&town, 1);
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    put(&ann, shop, "a", "apple").unwrap();
+    let reserved = |by: &Client<_, _>, called, to| ready(by.reserve(&name(called), to));
+    assert_eq!(reserved(&ann, "shop", WEST), Err(Unopened::Refused), "hers");
+    let steward = steward(&town);
+    assert_eq!(reserved(&steward, "game", WEST), Err(Unopened::Unnamed));
+    // The second time it is there, and stays.
+    for _ in 0..2 {
+        assert_eq!(reserved(&steward, "shop", WEST), Ok(()));
+    }
+    put(&ann, shop, "b", "pear").unwrap();
+    assert_eq!(get(&ann, shop, b"a"), Some(b"apple".to_vec()), "all of it");
+    let homes = ["shop", "game", "blog"].map(|called| {
+        let _open = ready(ann.open(&name(called))).unwrap();
+        ready(ann.tenancy(&name(called))).unwrap().0
+    });
+    assert_eq!(homes, [WEST, EAST, EAST], "no other is there");
+    assert_eq!(reserved(&steward, "game", WEST), Err(Unopened::Refused));
+}
+
+#[test]
+fn a_shard_is_reserved_for_a_namespace_that_is_on_its_way_there() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    let ann = client(&town, 1);
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    asked(&town, &Ask::Move(SHOP, WEST));
+    let steward = steward(&town);
+    assert_eq!(ready(steward.reserve(&name("shop"), WEST)), Ok(()));
+    put(&ann, shop, "a", "apple").unwrap();
+    let refused = ready(steward.rehouse(&name("shop"), WEST));
+    assert_eq!(refused, Ok(()), "there already");
+    let sharers = Tenants::sharers(town.ledgers.lock()[&DIRECTORY].kv()).unwrap();
+    assert_eq!(sharers, [(EAST, None), (WEST, Some(SHOP))]);
+}
+
+#[test]
 fn what_began_before_a_namespace_moved_does_not_commit_after() {
     let town = Town::new();
     asked(&town, &Ask::Share(WEST));

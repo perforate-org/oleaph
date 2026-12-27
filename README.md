@@ -962,6 +962,19 @@ oleaph namespace --dir steward --charter directory --charter shared --charter ro
 `tenants 90` で見える番号)。移すと決めた台帳のノードが、その場で最後まで運ぶ。途中で止まっても、
 打ち直せば続きから進み、打ち直さなくても、ほかのノードが見回りで終わらせる。
 
+大きくなった名前空間には、1 つのシャードを丸ごと使わせることができる。ほかの名前空間が載っていない
+シャードを選び、steward が予約する。
+
+```sh
+oleaph namespace --dir steward --charter directory --charter shared --charter own reserve shop 93
+```
+
+名前空間は `move` と同じように移り、そのあと 93 には、ほかの名前空間を開くことも移すこともできない。
+混雑や空きを理由に、ひとりでに移すこともない。93 は先に `share` しておかなくてよい。台帳のノードの
+コンソールで `tenant 90 reserve 3 93` と打っても同じ。どれだけ書けて置けるかは、いつもどおり
+93 の charter の `shared` 行で決める。予約をやめるには、名前空間を共有のシャードへ `move` してから、
+`tenant 90 share 93` と打つ。
+
 ### 全体の登録簿(s0)とクライアントの振り分け
 
 BFT を使う構成では、全体の登録簿を持つ BFT シャード(全体 s0)を 1 つ立てる。登録簿には
