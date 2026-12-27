@@ -34,6 +34,9 @@ pub struct Tried {
     call: Call,
     now: Deadline,
     kept: Kept,
+    /// The keys its shard held, if it may be told: one that may reach for the
+    /// graph is, where it reads beside that.
+    held: Option<Spans>,
     /// What it found in the keys, in the order it asked.
     found: Vec<Found>,
     ran: Ran,
@@ -94,9 +97,10 @@ impl Tried {
         self.ran.burned()
     }
 
-    /// What `call` comes to at `now` with `kept` on `holding`, if that is the
-    /// call that was tried, and it would find what it found: `None` when it
-    /// is to run.
+    /// What `call` comes to at `now` with `kept` on `holding`, of a shard
+    /// whose keys are `held`, as far as is known there, if that is the call
+    /// that was tried, and it would find what it found: `None` when it is to
+    /// run.
     ///
     /// # Errors
     ///
@@ -105,9 +109,12 @@ impl Tried {
         self,
         (call, now): (&Call, Deadline),
         kept: &Kept,
-        holding: &mut H,
+        (holding, held): (&mut H, Option<&Spans>),
     ) -> Result<Option<Ran>, H::Error> {
         if self.now != now || !self.kept.is(kept) || self.call != *call {
+            return Ok(None);
+        }
+        if self.held.is_some() && self.held.as_ref() != held {
             return Ok(None);
         }
         for found in &self.found {
@@ -149,10 +156,11 @@ impl<H: Holding + Copy + Send> Trials<H> {
         self.holding
     }
 
-    /// Runs `call` with `kept`, whose body has to be kept: `None` when it may
+    /// Runs `call` with `kept`, whose body has to be kept, on the shard whose
+    /// keys are `held`: `None` when it may
     /// come to something else in its turn, whatever the calls that did not run
     /// here before it do.
-    fn run(&self, call: Call, kept: Kept) -> Option<Tried>
+    fn run(&self, (call, kept): (Call, Kept), held: &Spans) -> Option<Tried>
     where
         H: Sync,
     {
@@ -162,10 +170,10 @@ impl<H: Holding + Copy + Send> Trials<H> {
             written: &self.written,
             found: Vec::new(),
         };
-        let mut graph = Unmet::default();
+        let mut graph = Unmet::new(held);
         let ran = call.run_beside(now, (&mut asking, &mut graph), &kept);
         let found = asking.found;
-        let ran = ran.ok()?.ok().filter(|_| graph.0.is_none())?;
+        let ran = ran.ok()?.ok().filter(|_| graph.stopped.is_none())?;
         if let Some(writes) = ran.written().filter(|writes| !writes.is_empty()) {
             let mut written = self.written.write().unwrap_or_else(PoisonError::into_inner);
             for op in writes.ops() {
@@ -181,6 +189,7 @@ impl<H: Holding + Copy + Send> Trials<H> {
         Some(Tried {
             call,
             now,
+            held: kept.granted().map(|_access| held.clone()),
             kept,
             found,
             ran,
@@ -215,7 +224,7 @@ where
         let state = self.holding();
         let kept = state.resolve(call).ok()?;
         let opened = state.opened(call, held).into_owned();
-        self.run(opened, kept)
+        self.run((opened, kept), held)
     }
 }
 
@@ -305,17 +314,30 @@ impl<H: Holding> Holding for Asking<'_, H> {
 }
 
 /// A graph that is there in the call's turn alone: one that reaches for it
-/// is to run then. It holds why such a call stopped.
-#[derive(Debug, Default)]
-struct Unmet(Option<Abort>);
+/// is to run then.
+#[derive(Debug)]
+struct Unmet<'shard> {
+    /// The keys of the shard.
+    held: &'shard Spans,
+    /// Why a call that reached for the graph stopped.
+    stopped: Option<Abort>,
+}
 
-impl Unmet {
+impl<'shard> Unmet<'shard> {
+    /// The graph of a shard whose keys are `held`.
+    const fn new(held: &'shard Spans) -> Self {
+        Self {
+            held,
+            stopped: None,
+        }
+    }
+
     fn stop<T>(&mut self) -> Result<T, Abort> {
-        Err(self.0.insert(Abort::Ungraphed).clone())
+        Err(self.stopped.insert(Abort::Ungraphed).clone())
     }
 }
 
-impl Graphing for Unmet {
+impl Graphing for Unmet<'_> {
     fn read(&mut self, _read: &GraphRead) -> Result<Finding, Abort> {
         self.stop()
     }
@@ -335,6 +357,10 @@ impl Graphing for Unmet {
     fn touched(&self) -> &Touched {
         Graphless.touched()
     }
+
+    fn keys(&self) -> Option<&Spans> {
+        Some(self.held)
+    }
 }
 
 #[cfg(test)]
@@ -343,10 +369,13 @@ mod tests {
     use std::ops::Bound::{Excluded, Included, Unbounded};
     use std::sync::RwLock;
 
-    use super::{Asking, Found};
+    use super::{Asking, Found, Unmet};
     use crate::command::Command;
     use crate::command::script::Holding as _;
+    use crate::command::script::graphing::Graphing as _;
     use crate::command::txn::WriteBatch;
+    use crate::outcome::Abort;
+    use crate::span::Spans;
     use crate::state::KvState;
     use crate::version::Version;
 
@@ -392,6 +421,14 @@ mod tests {
             found.as_slice(),
             [Found::Count(..), Found::Nth(..), ..]
         ));
+    }
+
+    #[test]
+    fn a_call_that_lists_the_graph_stops() {
+        let held = Spans::default();
+        let mut graph = Unmet::new(&held);
+        assert_eq!(graph.list(None), Err(Abort::Ungraphed));
+        assert_eq!(graph.stopped, Some(Abort::Ungraphed));
     }
 
     /// What a call wrote is in no range yet, so ranges over it are not told.

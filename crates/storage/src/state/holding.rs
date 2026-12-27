@@ -424,7 +424,7 @@ impl<M: Medium> KvStateOn<M> {
         let mut holding = &*self;
         let now = self.clock.now();
         let known = match tried {
-            Some(tried) => tried.come_to((call, now), &kept, &mut holding)?,
+            Some(tried) => tried.come_to((call, now), &kept, (&mut holding, graph.keys()))?,
             None => None,
         };
         let ran = match known.map_or_else(

@@ -7,11 +7,11 @@ use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::body::Digest;
 use crate::command::call::Call;
-use crate::command::install::{Fuel, Install};
+use crate::command::install::{AppName, Fuel, Install};
 use crate::command::script::graphing::Graphless;
 use crate::command::txn::WriteBatch;
-use crate::outcome::{Interpreted, Outcome};
-use crate::span::{Span, Spans};
+use crate::outcome::{Abort, Interpreted, Outcome};
+use crate::span::{End, Span, Spans};
 use crate::state::{KvState, Tried};
 use crate::version::Version;
 
@@ -64,7 +64,9 @@ fn tried(state: &KvState, call: &Call) -> Tried {
 /// Whether what `tried` came to is what `call` comes to at `now`.
 fn stands(state: &KvState, tried: &Tried, (call, now): (&Call, Deadline)) -> bool {
     let kept = state.resolve(call).unwrap();
-    let ran = tried.clone().come_to((call, now), &kept, &mut { state });
+    let whole = Spans::from(Span::FULL);
+    let on = (&mut { state }, Some(&whole));
+    let ran = tried.clone().come_to((call, now), &kept, on);
     ran.unwrap_or_else(|never| match never {}).is_some()
 }
 
@@ -147,6 +149,54 @@ fn a_call_that_is_to_be_told_in_its_turn_alone_is_not_tried() {
     assert_eq!(trying(&state, &[script]), [None], "its body is a key");
     let unknown = lines("read b");
     assert_eq!(trying(&state, &[unknown]), [None], "no one has its body");
+}
+
+/// One that may reach for the graph reads beside it what its shard holds, and
+/// stops at what it does not: it is told which that is, so it stands there
+/// alone.
+#[test]
+fn a_call_that_may_reach_for_the_graph_stands_where_its_shard_holds_the_same() {
+    interpreting();
+    let shop: AppName = "shop".parse().unwrap();
+    let call = Call::app(shop.clone(), Vec::new(), Vec::new(), Vec::new());
+    let before_m = Spans::from(Span::new("", End::Before(b"m".to_vec())).unwrap());
+    let whole = Spans::from(Span::FULL);
+    let mut state = KvState::default();
+    let body = b"beside n".to_vec();
+    let app = shop.clone();
+    let _app = turn(
+        &mut state,
+        Command::Install(Install::App { app, body }),
+        None,
+    );
+    let come_to = |state: &KvState, tried: &Tried, held: &Spans| {
+        let kept = state.resolve(&call).unwrap();
+        let on = (&mut { state }, Some(held));
+        let ran = tried.clone().come_to((&call, NOW), &kept, on);
+        ran.unwrap_or_else(|never| match never {})
+            .map(|ran| ran.into_parts().3)
+    };
+    let on = |state: &KvState, held: &Spans| state.trials(NOW).try_call(&call, held).unwrap();
+
+    let ungranted = on(&state, &before_m);
+    let refused = Some(Some(Abort::Ungranted));
+    assert_eq!(come_to(&state, &ungranted, &before_m), refused);
+    assert_eq!(come_to(&state, &ungranted, &whole), refused, "all the same");
+
+    let grants = "read-graph".parse().unwrap();
+    let app = shop;
+    let _granted = turn(
+        &mut state,
+        Command::Install(Install::Grants { app, grants }),
+        None,
+    );
+    let short = on(&state, &before_m);
+    let stopped = Some(Some(Abort::Ungraphed));
+    assert_eq!(come_to(&state, &short, &before_m), stopped);
+    assert_eq!(come_to(&state, &short, &whole), None);
+    let all = on(&state, &whole);
+    assert_eq!(come_to(&state, &all, &whole), Some(None));
+    assert_eq!(come_to(&state, &all, &before_m), None);
 }
 
 proptest! {

@@ -963,9 +963,9 @@ impl Ran {
         reads.add(&self.beside);
     }
 
-    /// What it writes, if that is to be written.
+    /// What it writes, unless it stopped.
     pub(crate) fn written(&self) -> Option<&WriteBatch> {
-        (self.is_done() && self.stopped.is_none()).then_some(&self.writes)
+        self.stopped.is_none().then_some(&self.writes)
     }
 
     /// Whether what it did is done: one that failed changes nothing.
@@ -1559,6 +1559,11 @@ pub struct Kept {
 }
 
 impl Kept {
+    /// What the call may do in the graph, if anything.
+    pub(crate) const fn granted(&self) -> Option<Access> {
+        self.graph
+    }
+
     /// Whether a call comes to the same with `other`: of a body both hold,
     /// that is looked at by where it lies, as it may be megabytes.
     pub(crate) fn is(&self, other: &Self) -> bool {
