@@ -5,6 +5,7 @@ mod hold;
 mod route;
 mod run;
 mod search;
+mod tell;
 
 pub(crate) use self::hold::shared;
 pub use self::hold::{Holding, Offer};
@@ -12,3 +13,4 @@ pub use self::route::Routing;
 pub use self::run::Running;
 pub(crate) use self::run::ran;
 pub use self::search::{Judges, Searching, Unsearched};
+pub use self::tell::Telling;

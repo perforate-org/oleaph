@@ -5,7 +5,7 @@
 
 import { forget, keep, recall, SessionKey, Signer } from "@oleaph/signer";
 
-import type { Answer, Overview } from "../features/api.ts";
+import type { Answer, Overview, Track } from "../features/api.ts";
 
 /** What this browser's key is kept as. */
 const OPERATOR = "operator";
@@ -59,6 +59,10 @@ class Session {
         return refused;
       }
       const answer = await signer.fetch("/api/overview");
+      if (answer.status === 403) {
+        // It is no operator's, as the page to sign in says by itself.
+        return { state: "out", why: "" };
+      }
       if (!answer.ok) {
         return await refusal(answer);
       }
@@ -66,7 +70,19 @@ class Session {
       return { state: "in", operator: signer.principal, overview };
     } catch {
       // What `fetch` throws says no more than that nothing answered.
-      return { state: "away", why: "the node does not answer" };
+      return { state: "away", why: "" };
+    }
+  }
+
+  /** What the node served of the space `id` in the last day: nothing if it does not say. */
+  async history(id: string): Promise<Track | null> {
+    this.#signer ??= remembered();
+    const signer = await this.#signer;
+    try {
+      const answer = await signer.fetch(`/api/history/${encodeURIComponent(id)}`);
+      return answer.ok ? ((await answer.json()) as Track) : null;
+    } catch {
+      return null;
     }
   }
 
@@ -93,19 +109,20 @@ class Session {
 }
 
 /** What the app may call. */
-export function createHost(): { call(name: string): Promise<unknown> } {
+export function createHost(): { call(name: string, data?: unknown): Promise<unknown> } {
   const session = new Session();
-  const functions = new Map<string, () => Promise<unknown>>([
+  const functions = new Map<string, (data: unknown) => Promise<unknown>>([
     ["overview", () => session.overview()],
+    ["history", (space) => session.history(String(space))],
     ["leave", () => session.leave()],
   ]);
   return {
-    async call(name) {
+    async call(name, data) {
       const asked = functions.get(name);
       if (asked === undefined) {
         throw new Error(`the page has no function ${name}`);
       }
-      return await asked();
+      return await asked(data);
     },
   };
 }
