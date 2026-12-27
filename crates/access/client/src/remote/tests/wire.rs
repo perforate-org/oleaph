@@ -9,8 +9,8 @@ use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::Registry;
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Deadline, End, KvState, Limit, Order, Outcome, ParcelDigest, Scout, Span,
-    Stamp, Unsettled, Version, Window, WriteBatch,
+    Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Limit, Order, Outcome,
+    ParcelDigest, Scout, Shown, Span, Stamp, Unsettled, Version, Window, WriteBatch,
 };
 use proptest::prelude::*;
 
@@ -179,7 +179,7 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
         any::<bool>(),
     )
         .prop_map(|(told, read, written, failed)| {
-            let digest = oleaph_storage::Digest::component(&told);
+            let digest = Digest::component(&told);
             let reply = if failed {
                 oleaph_storage::Interpreted::Failed(told)
             } else {
@@ -255,6 +255,18 @@ fn watching() -> impl Strategy<Value = Call> {
         })
 }
 
+/// What is asked of the apps installed.
+fn of_apps() -> impl Strategy<Value = Call> {
+    prop_oneof![
+        Just(Call::Face(crate::fixture::shop().into())),
+        Just(Call::Face(Shown::beside(
+            crate::fixture::shop(),
+            Edition::of(Digest::component(b"tried")),
+        ))),
+        Just(Call::Editions(crate::fixture::shop())),
+    ]
+}
+
 fn call() -> impl Strategy<Value = Call> {
     let read = prop_oneof![
         Just(Call::Begin),
@@ -328,8 +340,8 @@ fn call() -> impl Strategy<Value = Call> {
         Just(Call::Reshaped),
         query(),
         rehearse(),
-        Just(Call::Face(crate::fixture::shop())),
-        any::<[u8; 20]>().prop_map(|digest| Call::Readiness(oleaph_storage::Digest::new(digest))),
+        of_apps(),
+        any::<[u8; 20]>().prop_map(|digest| Call::Readiness(Digest::new(digest))),
         app_parts().prop_map(Call::Lacking),
         bytes().prop_map(Call::Run),
         any::<u64>().prop_map(|at| Call::Parcel {
@@ -489,8 +501,9 @@ fn reply() -> impl Strategy<Value = Reply> {
         bytes().prop_map(Reply::Listed),
         bytes().prop_map(Reply::Successions),
         bytes().prop_map(Reply::Reshaped),
+        any::<[u8; 20]>().prop_map(|digest| Reply::Editions(Editions::new(Digest::new(digest)))),
         (any::<[u8; 20]>(), faced())
-            .prop_map(|(digest, faced)| Reply::Face(oleaph_storage::Digest::new(digest), faced)),
+            .prop_map(|(digest, faced)| Reply::Face(Digest::new(digest), faced)),
         proptest::option::of(prop_oneof![
             Just(oleaph_storage::Readiness::Ready),
             Just(oleaph_storage::Readiness::Preparing),
@@ -799,9 +812,6 @@ proptest! {
 }
 
 /// The digests of parts of apps' bodies.
-fn app_parts() -> impl Strategy<Value = Vec<oleaph_storage::Digest>> {
-    proptest::collection::vec(
-        any::<[u8; 20]>().prop_map(oleaph_storage::Digest::new),
-        0..4,
-    )
+fn app_parts() -> impl Strategy<Value = Vec<Digest>> {
+    proptest::collection::vec(any::<[u8; 20]>().prop_map(Digest::new), 0..4)
 }

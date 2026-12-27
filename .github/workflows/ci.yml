@@ -64,7 +64,7 @@ jobs:
     name: build the tests
     runs-on: ubuntu-latest
     # Without a cache it takes about twice as long as with one.
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -165,7 +165,7 @@ jobs:
   gql-app:
     name: An app that asks GQL
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -190,7 +190,8 @@ jobs:
   driver:
     name: JS and Python clients, and the signer, against a node
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # It builds three times over, about 30 minutes without a cache.
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: crates/access/napi

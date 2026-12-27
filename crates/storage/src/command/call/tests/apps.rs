@@ -4,6 +4,7 @@ use oleaph_codec::Reader;
 use oleaph_crypto::Principal;
 
 use super::{apply, called, interpreting};
+use crate::Editions;
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::body::Digest;
@@ -83,7 +84,7 @@ fn an_app_runs_the_version_installed_as_it_applies() {
     );
     assert_eq!(
         state.apps().collect::<Vec<_>>(),
-        [(&shop(), Digest::component(b"echo"))]
+        [(&shop(), &Editions::new(Digest::component(b"echo")))]
     );
     let _new = install(&mut state, 4, version("set n v"));
     assert_eq!(
@@ -214,9 +215,9 @@ fn a_caller_that_is_no_principal_does_not_decode() {
 fn a_call_of_an_app_that_is_no_procedure_does_not_decode() {
     let mut out = vec![1];
     shop().encode(&mut out).unwrap();
-    // No keys, no arguments, no shared prefixes, no delivery, no caller,
+    // No keys, no arguments, the version it runs, no shared prefixes, no delivery, no caller,
     // no proof, no body, a script, which may write.
-    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(
         Call::decode(&mut Reader::new(&out)),
         Err(oleaph_codec::DecodeError::Invalid)
@@ -312,7 +313,7 @@ fn apps_and_writers_outlive_encoding_reopening_and_splits() {
     for kept in [&state, &right, &decoded, &reopened] {
         assert_eq!(
             kept.apps().collect::<Vec<_>>(),
-            [(&shop(), Digest::component(b"echo"))]
+            [(&shop(), &Editions::new(Digest::component(b"echo")))]
         );
         assert_eq!(kept.writers(), Writers::Apps);
         assert_eq!(kept.grants().collect::<Vec<_>>(), [(&shop(), &grants)]);

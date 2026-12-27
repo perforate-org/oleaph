@@ -61,6 +61,7 @@ oleaph-net = { path = "crates/net" }
 oleaph-resp = { path = "crates/access/doors/resp" }
 oleaph-postgres = { path = "crates/access/doors/postgres" }
 oleaph-http = { path = "crates/access/http" }
+oleaph-console = { path = "crates/host/console" }
 oleaph-driver = { path = "crates/access/driver" }
 oleaph-charter = { path = "crates/access/charter" }
 oleaph-jobs = { path = "crates/crypto/jobs" }

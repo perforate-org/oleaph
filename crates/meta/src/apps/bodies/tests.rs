@@ -3,13 +3,13 @@ use std::cell::RefCell;
 use futures_util::FutureExt as _;
 use oleaph_codec::Reader;
 use oleaph_consensus::{Replicated as _, Transaction as _};
-use oleaph_storage::{Digest, Manifest, Packed, Unadmitted};
+use oleaph_storage::{Debut, Digest, Manifest, Packed, Unadmitted};
 use proptest::prelude::*;
 
 use super::{Consignment, SENDS, module, part_key};
 use crate::alone::Alone;
-use crate::apps::Installing;
 use crate::apps::controllers::Installer;
+use crate::apps::{Apps, Installing};
 use crate::client::{deliver, install};
 use crate::namespace::{Namespace, NamespaceName};
 use crate::{MetaError, Result};
@@ -29,8 +29,10 @@ pub(crate) fn digests() -> impl Strategy<Value = Vec<Digest>> {
 /// Consignments, whatever their parts are.
 pub(crate) fn consignments() -> impl Strategy<Value = Consignment> {
     let parts = proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..8), 0..4);
-    ("[a-z]{1,8}", digests(), parts).prop_map(|(app, digests, parts)| Consignment {
+    let debuts = prop_oneof![Just(Debut::Live), Just(Debut::Trial)];
+    ("[a-z]{1,8}", debuts, digests(), parts).prop_map(|(app, debut, digests, parts)| Consignment {
         app: app.parse().expect("a name"),
+        debut,
         manifest: Manifest::new(Digest::component(app.as_bytes()), digests),
         parts: parts.iter().map(|part| Packed::kept(part)).collect(),
     })
@@ -40,6 +42,7 @@ pub(crate) fn consignments() -> impl Strategy<Value = Consignment> {
 fn consignment(body: &[u8], sent: &[&[u8]]) -> Consignment {
     Consignment {
         app: "shop".parse().unwrap(),
+        debut: Debut::Live,
         manifest: Manifest::of(body).0,
         parts: sent.iter().map(|part| Packed::new(part)).collect(),
     }
@@ -96,6 +99,27 @@ fn a_version_is_recorded_once_all_its_parts_are_there() {
 }
 
 #[test]
+fn a_version_to_try_is_recorded_beside_that_of_an_app_installed() {
+    let meta = Alone::empty();
+    let tried = Consignment {
+        debut: Debut::Trial,
+        ..consignment(b"new", &[b"new"])
+    };
+    let unkept = Installing::Unkept(Namespace::founding());
+    assert_eq!(delivered(&meta, &tried), unkept, "no app to try it of");
+    let old = consignment(b"old", &[b"old"]);
+    assert_eq!(delivered(&meta, &old), installed());
+    assert_eq!(delivered(&meta, &tried), installed());
+    let read = meta.read(|state| Apps::read(state.kv(), Ok).unwrap());
+    let apps = read.now_or_never().unwrap().unwrap();
+    let (_, editions) = apps.of(Namespace::founding().id()).next().unwrap();
+    assert_eq!(editions.live(), old.manifest.body(), "it runs as before");
+    assert_eq!(editions.tried(), [tried.manifest.body()]);
+    let body = kept(&meta, tried.manifest.body());
+    assert_eq!(body.as_deref(), Some(b"new".as_slice()));
+}
+
+#[test]
 fn parts_that_make_no_body_are_not_admitted() {
     let meta = Alone::empty();
     let manifest = Manifest::new(
@@ -129,7 +153,7 @@ fn sending(body: &[u8], answers: Vec<Installing>) -> (Result<Installing>, Vec<us
     let answers = RefCell::new(answers.into_iter());
     let went = RefCell::new(Vec::new());
     let app = "shop".parse().unwrap();
-    let ended = Consignment::send(&app, body, |sent| {
+    let ended = Consignment::send((&app, body, Debut::Live), |sent| {
         assert_eq!(sent.manifest.body(), Digest::component(body));
         went.borrow_mut().push(sent.parts.len());
         std::future::ready(Ok(answers.borrow_mut().next().unwrap()))

@@ -21,15 +21,15 @@
 //! Apps built with one SDK have the parts of its engines in common
 //! ([`Manifest::of`]), so the ledger keeps each part once,
 //! packed as it came, however many bodies it is of, and a controller sends
-//! only those the shard lacks. A part stays while it is of the body of an
-//! app installed, or until [`LOOSE_FOR`] after a controller last sent it or
+//! only those the shard lacks. A part stays while it is of the body of a
+//! version an app keeps, or until [`LOOSE_FOR`] after a controller last sent it or
 //! had a body of it made ready: an engine goes with the last app of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_storage::{Command, Digest, Install, Manifest, Measure, Packed, Sizes};
+use oleaph_storage::{Command, Debut, Digest, Install, Manifest, Measure, Packed, Sizes};
 
 use super::super::Disallowed;
 use crate::replica::pieces::{Handed, Piece};
@@ -121,14 +121,21 @@ impl Bodies {
                 self.take(packed, now)?;
                 Command::Tick
             }
-            Install::Assembly { app, manifest } => {
+            Install::Assembly {
+                app,
+                debut,
+                manifest,
+            } => {
                 let body = self.whole(&manifest)?;
                 for digest in manifest.parts() {
                     let _until = self.loose.remove(digest);
                 }
                 self.list(&manifest);
                 self.sweep();
-                Command::Install(Install::App { app, body })
+                Command::Install(match debut {
+                    Debut::Live => Install::App { app, body },
+                    Debut::Trial => Install::Trial { app, body },
+                })
             }
             Install::Preparation(manifest) => {
                 let body = self.whole(&manifest)?;
@@ -141,13 +148,13 @@ impl Bodies {
                 let _begun = oleaph_storage::prepare(manifest.body(), body.into());
                 Command::Tick
             }
-            Install::App { app, body } => {
+            Install::App { ref body, .. } | Install::Trial { ref body, .. } => {
                 let length = u64::try_from(body.len()).unwrap_or(u64::MAX);
                 Sizes::DEFAULT
                     .admit(Measure::Body(length))
                     .map_err(Disallowed::new)?;
-                self.keep(&body);
-                Command::Install(Install::App { app, body })
+                self.keep(body);
+                Command::Install(install)
             }
             other @ (Install::Removal(_) | _) => Command::Install(other),
         })
@@ -210,8 +217,8 @@ impl Bodies {
         self.list(&manifest);
     }
 
-    /// Drops the bodies of none of `installed`, the versions of the
-    /// shard's apps.
+    /// Drops the bodies of none of `installed`, the versions the shard's
+    /// apps keep.
     pub(super) fn clear_but(&mut self, installed: &[Digest]) {
         self.kept.retain(|digest, _| installed.contains(digest));
         self.sweep();
