@@ -10,6 +10,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
+use leaph_gql_eval::postgres::SessionZone;
 use oleaph_data::PropertyId;
 
 use super::Slot;
@@ -199,6 +200,8 @@ pub(crate) enum Expr {
     Apply(Function, Vec<Self>),
     /// `CAST`.
     Cast(Box<Self>, ValueType),
+    /// A function of values or a `CAST`, by clocks that are those of a zone.
+    Local(Arc<SessionZone>, Box<Self>),
     /// What goes with the first condition that is true, or the last.
     Case(Vec<(Self, Self)>, Box<Self>),
     /// The first that is not NULL.
@@ -217,7 +220,12 @@ impl Expr {
     pub(crate) fn children(&mut self) -> Vec<&mut Self> {
         match self {
             Self::Constant(_) | Self::Bound(_) => Vec::new(),
-            Self::Property(of, _) | Self::Labeled(of, _) | Self::Cast(of, _) => vec![of],
+            Self::Property(of, _)
+            | Self::Labeled(of, _)
+            | Self::Cast(of, _)
+            | Self::Local(_, of) => {
+                vec![of]
+            }
             Self::And(both) | Self::Or(both) | Self::Let(_, both) | Self::Each(_, _, both) => {
                 both.iter_mut().collect()
             }

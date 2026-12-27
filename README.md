@@ -648,7 +648,16 @@ INSERT INTO person (id, name) VALUES (1, 'Anna')
   ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE person.age < 30 RETURNING *;
 ```
 
-GQL でも同じように書ける。値は `excluded` でなく、足すときに使った式で書く。
+`WITH` の一番外側には `INSERT`・`UPDATE`・`DELETE` も書け、返した行を後の文で使える。どの文も、
+始まる前のデータを読む。ほかの文が変えたことは、`RETURNING` の行からだけ分かる。返した行を
+読まなくても、変更は 1 度ずつ全部される。どれかが失敗すれば、何も変わらない。
+
+```sql
+WITH gone AS (DELETE FROM task WHERE done RETURNING *)
+INSERT INTO archive SELECT * FROM gone;
+```
+
+`ON CONFLICT` は GQL でも同じように書ける。値は `excluded` でなく、足すときに使った式で書く。
 
 ```gql
 FOR p IN $people INSERT (n:person {id: p.id, name: p.name})
@@ -716,7 +725,14 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
   1 つもされないかになる。`ALTER COLUMN` では型・`NOT NULL`・`DEFAULT` を変えられる。型を変えると、
   入っている値は `CAST` と同じように変わる(`USING` はまだない)。列の型を変える文と、変更を並べた
   文は、入っている行が多い表(約 6 万行から)ではできない。
-- `now()` と `current_date` などは、取引の始まりの時刻を UTC で答える。列の `DEFAULT` にも書ける。
+- `now()` と `current_date` などは、取引の始まりの時刻を答える。列の `DEFAULT` にも書ける。
+- `SET TimeZone = 'Asia/Tokyo'` で、接続の時計を合わせられる(初めは `UTC`)。`timestamptz` の表示、
+  日付や文字との変換、`extract` などが、その時計で答える。保存する時刻と索引は UTC のままで、
+  変えても答えの行は変わらない。`CHECK` の中と、`DEFAULT` に文字で書いた日時は、いつも UTC で読む。
+- `AT TIME ZONE 'Asia/Tokyo'`・`timezone(…)` と、`date_trunc` の 3 つめの引数で、よその時刻に直せる。
+  タイムゾーンの規則は Oleaph DB に組み込んだものを使うので、どのノードも同じ答えになる。
+- 期間は「1 日」と「24 時間」を区別しない。`timestamptz` に足すと丸 1 日ごとに日付が進み、夏時間の
+  変わり目でも時刻は同じになる(PostgreSQL の `interval '1 day'` と同じ)。
 - 使える型は、整数、`real`、`double precision`、`numeric`、`text`、`boolean`、`bytea`、`uuid`、
   `jsonb`、日付と時刻、`interval` と、それらの配列。
 - `json` と `jsonb` は同じ型で、キーの順と余分な空白は残らない。`->`、`->>`、`#>`、`@>`、`?` などの
@@ -815,6 +831,12 @@ ID を払い出す(使用中の ID より大きい値を選ぶ)。断られた�
 メモリに持つ。メモリに載りきらない大きさのシャードのためのもので、読むときにファイルを読む分だけ
 遅くなる。行がなければ全部をメモリに置く(どちらも再起動で失われない)。メンバーごとに違っていて
 よく、起動し直すときに変えられる。
+
+`archive <日数>` 行があると、`--archive` の記録をその日数より長く残す設定(`--archive-days`)の
+ノードは起動しない。シャードから消したデータが、記録からもその日数で消えるようにするためのもので、
+実際に消えるのは最大で約 1 日あとになる。行がなければ、何日残すかはメンバーごとに決める。
+確かめるのは各ノード自身で、ほかのメンバーが写しを残していないことまでは保証しない。委員会を抜けた
+ノードと、`--archive` を付けずに起動し直したノードの古い記録は自動では消えないので、手で消す。
 
 ### 委員会を変える
 

@@ -37,12 +37,15 @@ pub(super) fn filled(row: &Row, fills: &[Slot], other: &Row) -> Row {
     row
 }
 
-/// A list of `rows`, a record of `columns` for each, which it holds in the
-/// second place of each column.
-pub(super) fn listed(columns: &[(String, [Slot; 2])], rows: &[Row]) -> Value {
+/// A list of `rows`, a record for each of what it holds in the places of
+/// `columns`.
+pub(super) fn listed<'c>(
+    columns: &(impl Iterator<Item = (&'c String, Slot)> + Clone),
+    rows: &[Row],
+) -> Value {
     let record = |row: &Row| {
-        let fields = columns.iter();
-        let fields = fields.map(|(name, [_, slot])| (name.clone(), row.get(*slot).clone()));
+        let fields = columns.clone();
+        let fields = fields.map(|(name, slot)| (name.clone(), row.get(slot).clone()));
         Value::Record(fields.collect())
     };
     Value::List(rows.iter().map(record).collect())

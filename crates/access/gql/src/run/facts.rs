@@ -1,10 +1,12 @@
 //! What a query has read of the graph so far, all as of one moment, so that
 //! nothing is read twice.
 
+mod beside;
 pub(crate) mod changed;
 pub(crate) mod held;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::sync::Arc;
 
 use futures_util::future::try_join;
@@ -17,6 +19,7 @@ use oleaph_graph::{
     EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors,
 };
 
+use self::beside::Beside;
 use self::changed::{Changed, Changes, Keeping, is_new};
 use self::held::{Properties, Read, Want};
 use super::Broken;
@@ -68,6 +71,8 @@ pub(crate) struct Facts {
     numbers: Numbers,
     /// What to ask of the system, for a query of its tables.
     lore: Option<Arc<dyn Lore>>,
+    /// What is known of the graph at another time, if the query looks at two.
+    beside: Beside<Self>,
 }
 
 /// What a vertex is: its labels, and what it keeps.
@@ -156,16 +161,16 @@ impl Facts {
     /// Has the changes keep the entries of the indexes in `catalog` from here
     /// on, and keep to its tables, whatever they went by before.
     pub(crate) fn go_by(&mut self, catalog: &Catalog) {
-        let before = std::mem::replace(&mut self.tables, catalog.tables().clone());
+        let before = mem::replace(&mut self.tables, catalog.tables().clone());
         let now = |(rows, place): Through| {
             let was = before.get(rows)?.references().get(place)?;
             let mut all = self.tables.get(rows)?.references().iter();
             Some((rows, all.position(|reference| reference == was)?))
         };
-        self.owed = std::mem::take(&mut self.owed).moved(now);
+        self.owed = mem::take(&mut self.owed).moved(now);
         self.indexes = catalog.indexes().clone();
         let had = |owner| self.changed.had(owner);
-        self.properties = std::mem::take(&mut self.properties).laid_anew(catalog.layouts(), had);
+        self.properties = mem::take(&mut self.properties).laid_anew(catalog.layouts(), had);
     }
 
     /// Has index `id`, which the graph knows nothing of, have its entry of each
@@ -280,7 +285,7 @@ impl Facts {
     /// The new edges among what was written since this was last asked, whose
     /// ends are still to be looked at.
     pub(super) fn added(&mut self) -> BTreeSet<Edge> {
-        let owners = std::mem::take(&mut self.touched).owners.into_iter();
+        let owners = mem::take(&mut self.touched).owners.into_iter();
         let edges = owners.filter_map(|owner| {
             let (before, _) = self.shift(owner)?;
             if let (Owner::Edge(edge), None) = (owner, before) {
@@ -342,7 +347,7 @@ impl Facts {
 
     /// The vertices that were written since this was last asked.
     pub(super) fn turned(&mut self) -> Vec<Turned> {
-        let began = std::mem::take(&mut self.began).into_iter();
+        let began = mem::take(&mut self.began).into_iter();
         let turned = began.map(|(vertex, was)| Turned {
             was,
             is: self.held(vertex),
@@ -403,7 +408,7 @@ impl Facts {
 
     /// What is owed, all being over.
     pub(super) fn due(&mut self) -> Vec<(Through, Party, Same)> {
-        std::mem::take(&mut self.owed).all().collect()
+        mem::take(&mut self.owed).all().collect()
     }
 
     /// What `owner` was before any change, if it was there, and what it is,
@@ -655,6 +660,33 @@ impl Facts {
             }
         }
         Ok(())
+    }
+
+    /// Goes by the graph as it was when this was first asked, since
+    /// [`Self::move_on`] was.
+    pub(super) fn look_back(&mut self) {
+        self.beside = mem::take(&mut self.beside).look_back(self);
+    }
+
+    /// Goes by the graph as it was changed.
+    pub(super) fn catch_up(&mut self) {
+        self.beside = mem::take(&mut self.beside).catch_up(self, Self::take_in);
+    }
+
+    /// Goes by the graph as it was changed from here on, whatever is asked
+    /// next.
+    pub(super) fn move_on(&mut self) {
+        self.catch_up();
+        self.beside = Beside::Nothing;
+    }
+
+    /// Knows what was read by `before`, which is of the same graph before some
+    /// of what was changed here.
+    fn take_in(&mut self, before: &Self) {
+        held::add_unknown(&mut self.labels, &before.labels);
+        self.absent.extend(&before.absent);
+        self.properties.take_in(&before.properties);
+        self.meet(before.mark);
     }
 
     /// What is not known of `vertices` and has to be, for the entries of

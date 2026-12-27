@@ -1,9 +1,11 @@
 //! What a connection is set to.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Access, Setting};
-use oleaph_query::{USER, Value};
+use oleaph_query::{USER, Value, ZONE};
 
 use crate::refusal::{Refusal, State};
 use crate::startup::Startup;
@@ -34,7 +36,7 @@ const TOLD: [(&str, &str); 11] = [
     ("server_encoding", "UTF8"),
     ("client_encoding", "UTF8"),
     ("DateStyle", "ISO, MDY"),
-    ("TimeZone", "UTC"),
+    (TIME_ZONE, "UTC"),
     ("IntervalStyle", "postgres"),
     ("integer_datetimes", "on"),
     ("standard_conforming_strings", "on"),
@@ -70,6 +72,9 @@ const IDLE: [&str; 6] = [
 pub(super) struct Settings {
     /// Those that the client set, by their names in lower case.
     set: BTreeMap<String, String>,
+    /// The zone that its clocks are set to; `None` when that is UTC, by
+    /// whatever name.
+    zone: Option<SessionZone>,
 }
 
 /// What a client is told once it set something.
@@ -138,6 +143,10 @@ impl Settings {
             return Ok(match name.as_str() {
                 APPLICATION => Heard::Changed(APPLICATION, String::new()),
                 READ_ONLY => Heard::Changed(READ_ONLY, OFF.to_owned()),
+                CLOCKS => {
+                    self.zone = None;
+                    Heard::Changed(TIME_ZONE, "UTC".to_owned())
+                }
                 _ => Heard::Quiet,
             });
         };
@@ -152,15 +161,24 @@ impl Settings {
             let _was = self.set.insert(name, value.to_owned());
             return Ok(Heard::Changed(READ_ONLY, value.to_owned()));
         }
+        if name == CLOCKS {
+            let zone = SessionZone::named(&value).ok_or_else(|| {
+                let said = format!("invalid value for parameter \"{TIME_ZONE}\": \"{value}\"");
+                Refusal::new(State::BadSetting, said)
+            })?;
+            let called = zone.name().to_owned();
+            self.zone = Some(zone).filter(|zone| !zone.is_utc());
+            let _was = self.set.insert(name, called.clone());
+            return Ok(Heard::Changed(TIME_ZONE, called));
+        }
         let mut fixed = TOLD.iter().chain(&ASKED);
         if let Some((called, only)) = fixed.find(|(known, _)| known.eq_ignore_ascii_case(&name)) {
             if is_same(&name, &value, only) {
                 return Ok(Heard::Quiet);
             }
             let said = format!("{called} is always {only}");
-            // Times say their zone, so a client reads them right in any, and
-            // what is compiled is as fast as it is.
-            return if matches!(name.as_str(), "timezone" | "jit") {
+            // What is compiled is as fast as it is.
+            return if name == "jit" {
                 Ok(Heard::Idle(Refusal::notice(said)))
             } else {
                 Err(Refusal::new(State::BadSetting, said))
@@ -181,6 +199,25 @@ impl Settings {
     /// Sets everything back to what it is at first.
     pub(super) fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// The zone that its clocks are set to, unless that is UTC.
+    pub(super) const fn zone(&self) -> Option<&SessionZone> {
+        self.zone.as_ref()
+    }
+
+    /// `parameters`, and the zone that a statement is to go by.
+    pub(super) fn placed<'p>(
+        &self,
+        parameters: Cow<'p, BTreeMap<String, Value>>,
+    ) -> Cow<'p, BTreeMap<String, Value>> {
+        let Some(zone) = &self.zone else {
+            return parameters;
+        };
+        let mut placed = parameters.into_owned();
+        let zone = Value::Text(zone.name().to_owned());
+        let _own = placed.insert(ZONE.to_owned(), zone);
+        Cow::Owned(placed)
     }
 
     /// What a transaction may do that says `access` of itself.
@@ -206,6 +243,10 @@ impl Settings {
 
 const APPLICATION: &str = "application_name";
 
+/// The zone of the clocks, as a client is told of it and as it is kept.
+const TIME_ZONE: &str = "TimeZone";
+const CLOCKS: &str = "timezone";
+
 /// Whether transactions that do not say only read.
 const READ_ONLY: &str = "default_transaction_read_only";
 const ON: &str = "on";
@@ -224,10 +265,6 @@ fn is_same(name: &str, value: &str, only: &str) -> bool {
         "client_encoding" => matches!(value.as_str(), "utf8" | "unicode"),
         // The order of day and month is that of dates which are not ISO.
         "datestyle" => value.starts_with("iso"),
-        "timezone" => matches!(
-            value.as_str(),
-            "utc" | "gmt" | "etc/utc" | "0" | "z" | "<+00>00"
-        ),
         _ => {
             let is_on = matches!(value.as_str(), "on" | "true" | "1" | "yes");
             let is_off = matches!(value.as_str(), "off" | "false" | "0" | "no");
@@ -238,7 +275,11 @@ fn is_same(name: &str, value: &str, only: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+
     use leaph_sql::Access;
+    use oleaph_query::{Value, ZONE};
 
     use super::{Heard, Settings};
 
@@ -281,7 +322,6 @@ mod tests {
             ("client_encoding", "utf-8"),
             ("client_encoding", "UNICODE"),
             ("datestyle", "ISO"),
-            ("timezone", "Etc/UTC"),
             ("standard_conforming_strings", "true"),
             ("transaction_isolation", "SERIALIZABLE"),
         ] {
@@ -299,12 +339,39 @@ mod tests {
         ] {
             assert_eq!(set(&mut settings, name, value), None, "{name}");
         }
-        let zone = set(&mut settings, "TimeZone", "Asia/Tokyo");
-        assert!(matches!(zone, Some(Heard::Idle(_))));
-        assert_eq!(settings.get("timezone"), Ok("UTC"));
         let strange = set(&mut settings, "statement_timeout", "5s");
         assert!(matches!(strange, Some(Heard::Idle(_))));
         assert_eq!(settings.get("statement_timeout"), Ok("5s"));
+    }
+
+    #[test]
+    fn the_clocks_are_set_to_a_zone() {
+        let mut settings = Settings::default();
+        let nothing = BTreeMap::new();
+        let placed = |of: &Settings| {
+            let placed = of.placed(Cow::Borrowed(&nothing));
+            placed.get(ZONE).cloned()
+        };
+        assert_eq!(settings.get("TimeZone"), Ok("UTC"));
+        assert_eq!(placed(&settings), None);
+        for (spelt, name) in [("asia/tokyo", "Asia/Tokyo"), ("-3", "<-03>+03")] {
+            let heard = Heard::Changed("TimeZone", name.to_owned());
+            assert_eq!(set(&mut settings, "TIMEZONE", spelt), Some(heard));
+            assert_eq!(settings.get("timezone"), Ok(name));
+            assert_eq!(placed(&settings), Some(Value::Text(name.to_owned())));
+        }
+        assert_eq!(set(&mut settings, "timezone", "Mars/One"), None);
+        assert_eq!(settings.get("timezone"), Ok("<-03>+03"));
+        let heard = Heard::Changed("TimeZone", "Etc/UTC".to_owned());
+        assert_eq!(set(&mut settings, "timezone", "Etc/UTC"), Some(heard));
+        assert_eq!(placed(&settings), None);
+        let _tokyo = set(&mut settings, "timezone", "Asia/Tokyo");
+        let back = Heard::Changed("TimeZone", "UTC".to_owned());
+        assert_eq!(settings.set("TimeZone", None), Ok(back));
+        assert_eq!(placed(&settings), None);
+        let _again = set(&mut settings, "timezone", "Asia/Tokyo");
+        settings.reset();
+        assert_eq!(settings.zone(), None);
     }
 
     #[test]
