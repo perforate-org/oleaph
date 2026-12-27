@@ -8,6 +8,9 @@ use super::*;
 
 const NAMES: [&str; 3] = ["a", "b", "c"];
 
+/// More rows than any of these tests writes.
+const MOST: usize = 10_000;
+
 /// How the rows of columns called [`NAMES`] are written with `options`, of
 /// which one is for those that are sent alone.
 fn layout(options: &str) -> Layout {
@@ -35,6 +38,9 @@ fn read(options: &str, pieces: &[&[u8]]) -> Result<Vec<Row>, (String, usize)> {
         reader.push(piece);
         loop {
             match reader.next(stage, &columns) {
+                Ok(Some(_)) if rows.len() == MOST => {
+                    return Err(("there is no end of rows".to_owned(), MOST));
+                }
                 Ok(Some(row)) => rows.push(row),
                 Ok(None) => break,
                 Err(why) => return Err((format!("{why:?}"), reader.count())),

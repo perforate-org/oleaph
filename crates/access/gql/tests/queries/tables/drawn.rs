@@ -1,7 +1,10 @@
 //! What `PostgreSQL` answers about values that nobody can tell before: how many of them there are,
 //! and where the same one is read again.
 
+use oleaph_gql::Broken;
+
 use super::people;
+use crate::graph::Failed;
 use crate::graph::asked::listed;
 
 /// Queries, and what `PostgreSQL` 16 answers to each.
@@ -252,6 +255,11 @@ fn a_sequence_is_named_the_same_for_all_rows_and_by_whoever_may_write() {
     let none = "SELECT nextval(NULL), nextval(pg_get_serial_sequence('t'::text, NULL::text)), \
                 nextval(pg_get_serial_sequence('t', 'name'))";
     assert_eq!(listed(&asked.returned(none)), ["NULL | NULL | NULL"]);
+    let named = "SELECT nextval(pg_get_serial_sequence('t'::text, 'id'::text))";
+    assert_eq!(listed(&asked.returned(named)), ["1"]);
+    let numbered =
+        "SELECT setval(pg_get_serial_sequence('t', 'id'), 5, false), setval('t_id_seq', 6)";
+    assert_eq!(listed(&asked.returned(numbered)), ["5 | 6"]);
     for (text, why) in [
         ("SELECT nextval('x')", "the sequence x does not exist"),
         (
@@ -284,4 +292,14 @@ fn a_query_may_make_ids_of_either_kind() {
     let mut asked = people();
     let made = asked.returned("SELECT uuidv4() = uuidv7(), pg_typeof(uuidv7())");
     assert_eq!(listed(&made), ["f | uuid"]);
+}
+
+#[test]
+fn a_graph_that_gives_too_few_numbers_is_found_out() {
+    let mut asked = people();
+    asked.does("CREATE SEQUENCE s");
+    let mut idle = asked.held().clone().idle();
+    let error = idle.sql_edit("SELECT nextval('s')").err();
+    let lost = matches!(error, Some(Failed::Broken(Broken::Lost)));
+    assert!(lost, "{error:?}");
 }
