@@ -73,10 +73,10 @@ use oleaph_meta::{
     Flow, Flushing, Meta, MetaError, Moves, Noted, Operating, Ordered, Registry, Space, SpaceName,
     Stage, Unhanded, Unordered,
 };
-use oleaph_net::{Quic, Replica, Store, Wall};
+use oleaph_net::{Inbox, Quic, Replica, Store, Wall};
 use oleaph_objects::{Following, Refused};
 use oleaph_raft::{Flush, NodeId, Peer, Protection};
-use oleaph_shard::{Shard, ShardId, SpaceId};
+use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Footprint, Restrata, Span, Spans};
 
 use oleaph_join::Anchors;
@@ -124,7 +124,7 @@ pub enum Uncreated {
 ///
 /// As [`Uncreated`] says.
 pub async fn create(
-    store: &Store,
+    inbox: &Inbox,
     ask: &Quic,
     name: &SpaceName,
     assurance: Assurance,
@@ -132,30 +132,80 @@ pub async fn create(
     if assurance != Assurance::Cft {
         return Err(Uncreated::Chartered);
     }
-    let meta = store
-        .inbox()
-        .replica(ShardId::META)
-        .ok_or(Uncreated::NoMeta)?;
+    let meta = inbox.replica(ShardId::META).ok_or(Uncreated::NoMeta)?;
     let members = meta.members();
-    if !members.votes(store.id()) {
+    if !members.votes(inbox.id()) {
         return Err(Uncreated::NotVoter);
     }
-    let voters: BTreeMap<NodeId, Peer> = members
-        .peers()
-        .filter(|(id, _)| members.votes(*id))
-        .map(|(id, peer)| (id, peer.clone()))
-        .collect();
+    let voters = voters(&meta);
     let replicas: BTreeSet<NodeId> = voters.keys().copied().collect();
     // The shard's seed is the first entry of its log.
     let creation = Creation::new(name.clone(), replicas, 0);
     let shard = made(Meta::new(&meta, ask).create(creation).await?)?;
-    store
+    inbox
         .found_shard(shard.clone(), voters)
         .map_err(|error| Uncreated::Unstarted {
             shard: shard.clone(),
             error: Box::new(error),
         })?;
     Ok(shard)
+}
+
+/// The voters of the meta shard, as `meta` knows them.
+fn voters(meta: &Replica) -> BTreeMap<NodeId, Peer> {
+    let members = meta.members();
+    members
+        .peers()
+        .filter(|(id, _)| members.votes(*id))
+        .map(|(id, peer)| (id, peer.clone()))
+        .collect()
+}
+
+/// Starts the shards that `registry` records of `space` and this node
+/// does not hold.
+///
+/// [`create`] recorded them just before the node stopped. Only for a node
+/// that votes alone, as no other may have started them then.
+///
+/// # Errors
+///
+/// As [`Uncreated`] says.
+pub fn found_again(inbox: &Inbox, registry: &Registry, space: SpaceId) -> Result<(), Uncreated> {
+    let meta = inbox.replica(ShardId::META).ok_or(Uncreated::NoMeta)?;
+    let map = registry.map(space);
+    for shard in map.iter().flat_map(ShardMap::iter) {
+        if inbox.replica(shard.id()).is_none() {
+            let founded = inbox.found_shard(shard.clone(), voters(&meta));
+            founded.map_err(|error| Uncreated::Unstarted {
+                shard: shard.clone(),
+                error: Box::new(error),
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Has the keys of the space so called be kept in pages, through `meta`,
+/// signed by `caller`, who claims the region if nobody has.
+///
+/// # Errors
+///
+/// When the meta shard did not record it: why.
+pub(crate) async fn keep_in_pages(
+    meta: &Meta<'_, Replica, Quic>,
+    caller: &SigningKey,
+    space: &SpaceName,
+) -> Result<(), String> {
+    let moves = meta.moves().await.map_err(|error| error.to_string())?;
+    if moves.paged(space) == Spans::from(Span::FULL) {
+        return Ok(());
+    }
+    if !moves.operated() {
+        let _claimed = operate(meta, caller, None).await?;
+    }
+    let to = Destination::Medium(oleaph_meta::Medium::Pages);
+    let asked = Asked::new(space.clone(), Span::FULL, to);
+    order(meta, caller, asked).await.map(drop)
 }
 
 /// Records the space `chartered` names in the meta shard, through
@@ -586,7 +636,9 @@ impl Region {
         (store, quic, anchors): (&Store, &Quic, &Anchors),
     ) -> String {
         match self {
-            Self::Operator(to) => operate(meta, caller, to).await,
+            Self::Operator(to) => operate(meta, caller, to)
+                .await
+                .unwrap_or_else(|unhanded| unhanded),
             Self::Move(asked) => {
                 let into = match &asked.to {
                     Destination::Space(name) => Some(name.clone()),
@@ -655,22 +707,23 @@ impl Asked {
 }
 
 /// Hands the region to `to`, or to `caller`'s own key, signed with
-/// `caller`: the operator's key, or the new one's when there is none.
+/// `caller`: the operator's key, or the new one's when there is none. What came of it, or
+/// why not.
 async fn operate(
     meta: &Meta<'_, Replica, Quic>,
     caller: &SigningKey,
     to: Option<VerifyingKey>,
-) -> String {
+) -> Result<String, String> {
     let handover = match meta.moves().await {
         Ok(moves) => moves.hand_over(to, caller),
-        Err(error) => return format!("error: {error}"),
+        Err(error) => return Err(format!("error: {error}")),
     };
     let Some(handover) = handover else {
-        return "error: the region was handed over as often as it can be".to_owned();
+        return Err("error: the region was handed over as often as it can be".to_owned());
     };
     let shown = handover.to_string();
-    match meta.operate(handover).await {
-        Ok(Operating::Handed) => format!("ok: {shown}"),
+    Err(match meta.operate(handover).await {
+        Ok(Operating::Handed) => return Ok(format!("ok: {shown}")),
         Ok(Operating::Unhanded(Unhanded::Forged)) => {
             "error: only the region's operator hands it over".to_owned()
         }
@@ -679,7 +732,7 @@ async fn operate(
         }
         Ok(other) => format!("error: unexpected {other:?}"),
         Err(error) => format!("error: {error}"),
-    }
+    })
 }
 
 /// Signs the move `asked` with `caller`, the operator's key, under the

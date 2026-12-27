@@ -141,6 +141,7 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `driver`, `napi`, `python` | the clients for TypeScript and Python, and what they share |
 | `gql`, `query`, `system` | GQL and SQL, their execution across shards, and `pg_catalog`; parsing and planning come from [leaph](https://github.com/perforate-org/leaph) |
 | `doors/resp`, `doors/postgres`, `http`, `objects` | the Redis, PostgreSQL, HTTP and S3 servers |
+| `doors/search` | the HTTP server of [Oleaph Search](search-engine.md), and its clients in `js` and `python` |
 | `mcp` | an MCP server over one space, for AI assistants |
 | `lenticel` | the state of [daemons](daemons.md) |
 
