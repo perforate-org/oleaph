@@ -153,6 +153,7 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `deploy` | putting what a build left in place, an app and its files |
 | `guest`, `js`, `engine` | writing apps in Rust and JavaScript, and the GQL engine that a JavaScript app carries |
 
-`crates/search` holds the [search](search.md) index and its models, and `crates/host` what a
-process needs: threads, metrics, outgoing HTTP, [HTTPS](https.md) for clients, and the console
-that a node shows its operators in a browser.
+`crates/search` holds the [search](search.md) index, its models, and what follows a table of
+[PostgreSQL](search-engine.md#from-postgresql). `crates/host` holds what a process needs: threads,
+metrics, outgoing HTTP, [HTTPS](https.md) for clients, and the console that a node shows its
+operators in a browser.

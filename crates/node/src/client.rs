@@ -14,13 +14,12 @@ pub(crate) mod gql;
 pub mod installing;
 pub mod keeping;
 mod names;
-pub mod standalone;
 pub mod tending;
 pub mod watch;
 
 pub(crate) use self::doors::Scheme;
 use self::doors::Sealed;
-pub use doors::{Doors, Sql};
+pub use doors::{Doors, Engine, Indexed, Sql};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
