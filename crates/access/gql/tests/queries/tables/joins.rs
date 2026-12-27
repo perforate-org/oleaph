@@ -1,6 +1,8 @@
 //! What `PostgreSQL` answers to joins that keep the rows of either side.
 
 use super::people;
+use super::windows::{PAY, PAYS};
+use crate::graph::asked::Asked;
 
 /// Queries, and what `PostgreSQL` 16 answers to each, where the edges are a table of `src` and
 /// `dst`.
@@ -166,4 +168,65 @@ const ANSWERS: &[(&str, &str)] = &[
 #[test]
 fn joins_keep_the_rows_that_postgresql_does() {
     people().agrees(ANSWERS);
+}
+
+/// Joins that keep rows without another, of which the query drops some or all,
+/// and what `PostgreSQL` 16 answers.
+const DROPPED: &[(&str, &str)] = &[
+    (
+        "SELECT p.no, c.no FROM pay p LEFT JOIN pay c ON c.no = p.no + 1 WHERE c.sum > 60 ORDER BY p.no",
+        "1 | 2 ; 2 | 3 ; 5 | 6 ; 6 | 7",
+    ),
+    (
+        "SELECT p.no, c.no FROM pay p LEFT JOIN pay c ON c.no = p.no + 1 AND c.dept = 'b' WHERE c.sum > 60 OR p.no = 7 ORDER BY p.no",
+        "6 | 7 ; 7 | NULL",
+    ),
+    (
+        "SELECT p.no, c.no FROM pay p RIGHT JOIN pay c ON c.no = p.no + 1 WHERE p.dept = 'a' ORDER BY c.no",
+        "1 | 2 ; 2 | 3 ; 3 | 4",
+    ),
+    (
+        "SELECT p.no, c.no FROM pay p FULL JOIN pay c ON c.no = p.no + 5 WHERE p.no < 4 ORDER BY p.no",
+        "1 | 6 ; 2 | 7 ; 3 | NULL",
+    ),
+    (
+        "SELECT p.no, c.no FROM pay p FULL JOIN pay c ON c.no = p.no + 5 WHERE c.no > 5 ORDER BY c.no",
+        "1 | 6 ; 2 | 7",
+    ),
+    (
+        "SELECT p.no, c.no FROM pay p FULL JOIN pay c ON c.no = p.no + 5 WHERE c.no > p.no ORDER BY c.no",
+        "1 | 6 ; 2 | 7",
+    ),
+    (
+        "SELECT p.no, c.no, d.no FROM pay p LEFT JOIN pay c ON c.no = p.no + 1 LEFT JOIN pay d ON d.no = c.no + 1 WHERE d.dept = 'b' ORDER BY p.no",
+        "2 | 3 | 4 ; 3 | 4 | 5 ; 5 | 6 | 7",
+    ),
+    (
+        "SELECT p.no, c.no, d.no FROM pay p LEFT JOIN (pay c LEFT JOIN pay d ON d.sum = c.sum AND d.no <> c.no) ON p.no = d.no ORDER BY p.no",
+        "1 | NULL | NULL ; 2 | 3 | 2 ; 3 | 2 | 3 ; 4 | NULL | NULL ; 5 | NULL | NULL ; 6 | NULL | NULL ; 7 | NULL | NULL",
+    ),
+    (
+        "SELECT p.no, d.no FROM pay p LEFT JOIN pay c ON c.sum = p.sum AND c.no <> p.no JOIN pay d ON d.no = c.no + 1 ORDER BY p.no",
+        "2 | 4 ; 3 | 3",
+    ),
+    (
+        "SELECT p.no, c.no FROM pay p LEFT JOIN pay c ON c.no = p.no + 1 WHERE NOT (c.dept = 'b') ORDER BY p.no",
+        "1 | 2 ; 2 | 3",
+    ),
+    (
+        "SELECT p.no, c.no FROM pay p LEFT JOIN pay c ON c.no = p.no + 1 WHERE (c.dept = 'b') IS NOT TRUE ORDER BY p.no",
+        "1 | 2 ; 2 | 3 ; 5 | 6 ; 7 | NULL",
+    ),
+    (
+        "SELECT p.no, l.no FROM pay p LEFT JOIN LATERAL (SELECT no, sum FROM pay q WHERE q.dept = p.dept ORDER BY sum DESC NULLS LAST, no LIMIT 1) l ON true WHERE l.sum = 200 ORDER BY p.no",
+        "1 | 2 ; 2 | 2 ; 3 | 2",
+    ),
+];
+
+#[test]
+fn a_join_keeps_only_what_the_query_does() {
+    let mut asked = Asked::default();
+    asked.does(PAY);
+    asked.changes(PAYS);
+    asked.agrees(DROPPED);
 }

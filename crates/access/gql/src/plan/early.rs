@@ -453,6 +453,7 @@ mod tests {
         Step::Window(Box::new(Window {
             by: Vec::new(),
             order: vec![(read(Slot::FIRST), Order::default())],
+            first: None,
             made: vec![(to, made)],
         }))
     }

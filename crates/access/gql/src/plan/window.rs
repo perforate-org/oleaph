@@ -1,6 +1,6 @@
 //! What is made of each row and of those around it.
 
-use leaph_gql::ast::{WindowFrame, WindowFunction};
+use leaph_gql::ast::{Ranking, WindowFrame, WindowFunction};
 
 use super::Slot;
 use super::expr::{Expr, Fold, Order};
@@ -12,8 +12,20 @@ pub(crate) struct Window {
     pub by: Vec<Expr>,
     /// The order of the rows of a part.
     pub order: Vec<(Expr, Order)>,
+    /// The rows of a part that anyone asks for, if not all.
+    pub first: Option<First>,
     /// The values, and where they are put.
     pub made: Vec<(Slot, Made)>,
+}
+
+/// The rows of a part that are numbered no higher than some number.
+#[derive(Debug, Clone)]
+pub(crate) struct First {
+    /// How they are numbered.
+    pub by: Ranking,
+    /// The number, which is the same for all rows; all are asked for where it
+    /// is none.
+    pub most: Expr,
 }
 
 /// What is made of a row.
@@ -34,7 +46,8 @@ impl Window {
     )]
     pub(super) fn exprs(&mut self) -> Vec<&mut Expr> {
         let keys = self.order.iter_mut().map(|(key, _)| key);
-        let mut exprs: Vec<_> = self.by.iter_mut().chain(keys).collect();
+        let most = self.first.iter_mut().map(|first| &mut first.most);
+        let mut exprs: Vec<_> = self.by.iter_mut().chain(keys).chain(most).collect();
         for (_, made) in &mut self.made {
             match &mut made.function {
                 WindowFunction::Aggregate(fold) => exprs.extend(fold.exprs()),

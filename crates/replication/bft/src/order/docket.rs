@@ -297,6 +297,11 @@ impl Asked {
         self.command.clone()
     }
 
+    /// The call it makes, if it is one.
+    pub(crate) fn call(&self) -> Option<&Call> {
+        self.command.as_ref()?.call()
+    }
+
     /// Whether it changes what the shard has installed.
     pub(crate) const fn installs(&self) -> bool {
         matches!(self.command, Some(Command::Install(_)))
@@ -330,8 +335,7 @@ impl Asked {
 
     /// The call it makes with a request that a user signed, if it does.
     pub(crate) fn request(&self) -> Option<&Call> {
-        let call = self.command.as_ref()?.call()?;
-        call.proof().map(|_| call)
+        self.call().filter(|call| call.proof().is_some())
     }
 
     /// Whether it carries a request that a user signed for its very call, as

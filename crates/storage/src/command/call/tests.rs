@@ -44,7 +44,8 @@ fn prepared(digest: Digest) -> bool {
 /// moment: the same lines run on as its handler, given more. `after PREFIX`
 /// sets one too, whose handler declares the prefix, and `tell PREFIX` sends
 /// the app a message, whose reply goes to such a handler; `say TEXT`
-/// publishes on `room`, and `node` adds a vertex to the partition 1.
+/// publishes on `room`, `node` adds a vertex to the partition 1, and `beside
+/// KEY` reads a key beside the graph.
 struct Lines;
 
 /// The values of every key of the space of the app `call` asks, one after
@@ -68,6 +69,7 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
                 .change_graph(Change::AddNode { vgp, labels })
                 .is_ok();
         }
+        [b"beside", key] => return session.read_beside(&[key.to_vec()]).is_ok(),
         [b"say", text] => {
             let text = String::from_utf8_lossy(text).into_owned();
             session.publish(Published::new("room", Said::Text(text.into())));
@@ -790,6 +792,7 @@ fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
 
 mod ahead;
 mod apps;
+mod tried;
 mod web;
 
 #[test]

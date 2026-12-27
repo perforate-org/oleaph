@@ -15,11 +15,11 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Cut, Deadline, Fielded, Footprint, Freezing, Gathered, Gathering,
-    Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Lanes, Layering, Medium, Memory,
-    Noted, Notes, Outcome, PagedCheckpoint, PagedError, PagesError, Passage, Piece, Restrata,
-    Shelf, Shelved, Shelving, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut,
-    Unhanded, Version, Way, WriteBatch, Writers,
+    Abort, AnyMedium, Call, Command, Cut, Deadline, Fielded, Footprint, Freezing, Gathered,
+    Gathering, Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Lanes, Layering,
+    Medium, Memory, Noted, Notes, Outcome, PagedCheckpoint, PagedError, PagesError, Passage, Piece,
+    Restrata, Shelf, Shelved, Shelving, Span, Spans, Stratified, Sure as _, TreeError, Trials,
+    Tried, TxnId, Uncut, Unhanded, Version, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -468,6 +468,25 @@ impl<M: Keys> ShardStateOn<M> {
         &mut self,
         stamp: (Version, Deadline),
         command: Command,
+        noted: impl FnMut(Noted<'_>),
+    ) -> Result<Applied, M::Error>
+    where
+        M: Medium,
+    {
+        self.apply_tried(stamp, (command, None), noted)
+    }
+
+    /// Applies `command` as [`ShardState::apply_owing`] does: a call that was
+    /// `tried` ([`ShardState::try_call`]) does not run again if that still
+    /// tells what it comes to.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, as [`KvStateOn::apply`] says.
+    pub fn apply_tried(
+        &mut self,
+        stamp: (Version, Deadline),
+        (command, tried): (Command, Option<Tried>),
         mut noted: impl FnMut(Noted<'_>),
     ) -> Result<Applied, M::Error>
     where
@@ -505,7 +524,7 @@ impl<M: Keys> ShardStateOn<M> {
             let mut sketch = Sketch::new((self.shard.keys(), &self.graph), promised, version);
             let ran = self
                 .kv
-                .apply_owing_beside(stamp, command, &mut sketch, &mut noted)?;
+                .apply_tried(stamp, (command, tried), &mut sketch, &mut noted)?;
             (work.drafted(sketch.into_drafted()), ran)
         } else {
             let outcome = self.kv.apply_owing(stamp, command, &mut noted)?;
@@ -574,6 +593,19 @@ impl<M: Keys> ShardStateOn<M> {
             }
             (_, outcome) => outcome,
         }))
+    }
+
+    /// Runs `call` in `trials`, those of the calls that run before their turn
+    /// on the keys of this shard ([`KvStateOn::trials`]): `None` when what it
+    /// comes to is not to be told before.
+    pub fn try_call(&self, trials: &Trials<&KvStateOn<M>>, call: &Call) -> Option<Tried>
+    where
+        M: Keys + Sync,
+        KvStateOn<M>: Sync,
+    {
+        let fits = call.fits(self.shard.keys());
+        fits.then(|| trials.try_call(call, self.shard.keys()))
+            .flatten()
     }
 
     /// Applies `commands`, each at its version, which grow from above the
