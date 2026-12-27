@@ -18,6 +18,8 @@ mod archive;
 mod browser;
 #[path = "console/daemon.rs"]
 mod daemon;
+#[path = "console/deploying.rs"]
+mod deploying;
 #[path = "console/doors/edge.rs"]
 mod edge;
 #[path = "console/doors/engine.rs"]
@@ -36,6 +38,8 @@ mod objects;
 mod pieces;
 #[path = "console/doors/postgres.rs"]
 mod postgres;
+#[path = "console/quorum.rs"]
+mod quorum;
 #[path = "console/doors/redis.rs"]
 mod redis;
 #[path = "console/search.rs"]

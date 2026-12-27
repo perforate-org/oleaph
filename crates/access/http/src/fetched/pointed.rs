@@ -8,7 +8,7 @@ use hyper::{Method, StatusCode};
 use oleaph_objects::{Access, BucketName, Catalog, Claimant, ObjectKey, Refused, Store, Vouchers};
 use oleaph_storage::{AppName, Header};
 
-use super::forms::{Form, varies};
+use super::forms::{header, varies, wanted};
 use super::{Asked, OBJECTS, asked, object, read, told, unfetched};
 use crate::answer::{Answer, PACKED, POINTER};
 
@@ -29,7 +29,7 @@ pub(crate) async fn sent(
         Ok(visited) => visited,
         Err(answer) => return answer,
     };
-    let Some((_, pointer)) = given.iter().find(|header| named(header, POINTER)) else {
+    let Some((_, pointer)) = given.iter().find(|one| named(one, POINTER)) else {
         return Answer::responded(status, given, body);
     };
     if status != StatusCode::OK {
@@ -54,13 +54,15 @@ pub(crate) async fn sent(
         Ok(Asked::Write { .. }) => return Answer::responded(status, given, body),
         Err(why) => return unfetched(why),
     };
-    let offered = given.iter().find(|header| named(header, PACKED));
+    let offered = given.iter().find(|one| named(one, PACKED));
     let offered = offered.map(|(_, forms)| forms.clone());
     let catalog = Catalog::new(objects);
     let vouchers = Vouchers::of(&catalog);
     let mut missing = Refused::NoSuchKey;
-    for form in Form::wanted(offered.as_deref().unwrap_or_default(), headers) {
-        let Some(at) = form.of(&key) else { continue };
+    for form in wanted(offered.as_deref().unwrap_or_default(), headers) {
+        let Ok(at) = form.at(key.as_str()).parse() else {
+            continue;
+        };
         let redeemed = vouchers
             .redeem((&bucket, &at), Access::Read, Claimant::App(app), now)
             .await;
@@ -70,8 +72,8 @@ pub(crate) async fn sent(
         };
         match object {
             Ok(object) => {
-                given.retain(|header| !OF_THE_OBJECT.iter().any(|name| named(header, name)));
-                given.extend(form.header());
+                given.retain(|one| !OF_THE_OBJECT.iter().any(|name| named(one, name)));
+                given.extend(header(&form));
                 given.extend(offered.is_some().then(varies));
                 return object.given(given);
             }

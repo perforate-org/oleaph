@@ -11,9 +11,8 @@ mod keys;
 mod references;
 mod together;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{Answer, Edit, Parsed, ResultColumn, Text, Value};
 
 use crate::graph::asked::Asked;
@@ -393,8 +392,6 @@ fn a_uuid_is_kept_as_one_or_as_the_text_that_shows_it() {
     let mut asked = Asked::default();
     let shown = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
     let given = Value::Uuid(shown.parse().unwrap());
-    // This graph makes but this one.
-    let made = Value::Uuid(Uuid::from_bytes([0; 16]));
     asked.writes("INSERT (:item {no: 0}), (:other)");
     asked.does(
         "CREATE TABLE item (no INTEGER, id UUID DEFAULT gen_random_uuid(), \
@@ -404,15 +401,21 @@ fn a_uuid_is_kept_as_one_or_as_the_text_that_shows_it() {
     asked.changes(&format!(
         "INSERT INTO item (no, id, also, name) VALUES (2, '{shown}', NULL, uuid '{shown}')"
     ));
-    let spelt = text(&made.to_string());
-    let all = asked.sql("SELECT id, also, name FROM item ORDER BY no");
-    let anew = [made.clone(), made, spelt];
+    let mut all = asked.sql("SELECT id, also, name FROM item ORDER BY no");
     let as_given = [given.clone(), Value::Null, text(shown)];
-    assert_eq!(all, [anew.clone(), anew, as_given]);
+    assert_eq!(all.pop().unwrap(), as_given);
+    let anew: BTreeSet<_> = all.iter().flatten().map(ToString::to_string).collect();
+    assert_eq!(anew.len(), 6, "{all:?}");
+    for row in &all {
+        assert!(matches!(
+            row[..],
+            [Value::Uuid(_), Value::Uuid(_), Value::Text(_)]
+        ));
+    }
     for found in [
         format!("SELECT id FROM item WHERE id = '{}'", shown.to_uppercase()),
         format!(
-            "SELECT id FROM item WHERE id > '{}'",
+            "SELECT id FROM item WHERE no = 2 AND id > '{}'",
             shown.replace("a0", "90")
         ),
     ] {

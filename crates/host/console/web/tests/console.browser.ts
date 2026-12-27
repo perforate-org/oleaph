@@ -68,7 +68,17 @@ test("a link lets a browser in, which stays signed in until it signs out", async
   await page.getByRole("tab", { name: "Redis" }).waitFor();
   assert(!page.url().includes("invite"), "the secret leaves the address");
 
+  // Each page has an address of its own, which stays over a reload and which the browser goes back from.
+  await page.getByRole("link", { name: "Nodes" }).click();
+  await shown("Node 1");
+  await shown("Holds 2");
+  await page.getByRole("link", { name: "Shards" }).click();
+  await shown("Keys: All");
   await page.reload();
+  await shown("Keys: All");
+  await page.goBack();
+  await shown("Holds 2");
+  await page.goBack();
   await shown("Shard 1");
 
   // The link is spent: another browser gets nowhere with it.
@@ -89,6 +99,6 @@ test("what was seen stays while the node is away", async () => {
   await page.goto(link);
   await page.getByText("Shard 1", { exact: true }).waitFor();
   node.kill("SIGKILL");
-  await page.getByText("does not answer", { exact: false }).waitFor();
+  await page.getByText("No response", { exact: false }).waitFor();
   await page.getByText("Shard 1", { exact: true }).waitFor();
 });

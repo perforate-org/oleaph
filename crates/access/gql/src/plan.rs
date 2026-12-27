@@ -23,6 +23,7 @@ use std::collections::BTreeSet;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::{CmpOp, SetOp};
+use leaph_gql::postgres::Drawn;
 
 use self::change::{Change, Merge};
 use self::column::ResultColumn;
@@ -477,6 +478,8 @@ pub(crate) enum Step {
         /// The place of each column here and there.
         columns: Vec<(Slot, Slot)>,
     },
+    /// The same rows, each with a value that nobody can tell before.
+    Draw(Slot, Drawn),
     /// The same rows, after a change of the graph.
     Change(Change),
     /// A row for each match of a branch, or the row itself with what is made
@@ -488,7 +491,7 @@ impl Step {
     /// Whether each row may go through it apart from the others, and rows of
     /// several origins together. The rows of one stay in their order, if
     /// they go through one after another.
-    pub(crate) const fn is_by_row(&self) -> bool {
+    pub(crate) fn is_by_row(&self) -> bool {
         match self {
             Self::Scan(..)
             | Self::Seek(..)
@@ -501,12 +504,12 @@ impl Step {
             | Self::Let(..)
             | Self::Unnest { .. }
             | Self::DistinctEdges(_)
-            | Self::Optional(_)
-            | Self::Pair { .. }
-            | Self::Each { .. }
-            | Self::Fixpoint(_)
             | Self::Alike { .. }
             | Self::Project(_, Repeats::Kept) => true,
+            // What they draw is for each row, though others be like it.
+            Self::Optional(_) | Self::Pair { .. } | Self::Each { .. } | Self::Fixpoint(_) => {
+                !self.draws()
+            }
             Self::Fold { .. }
             | Self::Beside(_)
             | Self::Leading(_)
@@ -517,8 +520,43 @@ impl Step {
             | Self::Combine { .. }
             | Self::Aside(_)
             | Self::Current
+            | Self::Draw(..)
             | Self::Change(_)
             | Self::Merge(..) => false,
+        }
+    }
+
+    /// Whether it, or a step within it, gives rows values that nobody can tell before.
+    pub(crate) fn draws(&self) -> bool {
+        let any = |steps: &[Self]| steps.iter().any(Self::draws);
+        match self {
+            Self::Draw(..) => true,
+            Self::Optional(branch) | Self::Merge(branch, _) => any(&branch.steps),
+            Self::Pair { left, right, .. } => any(&left.steps) || any(&right.steps),
+            Self::Each { steps, .. } | Self::Combine { with: steps, .. } => any(steps),
+            Self::Beside(beside) => any(&beside.steps) || any(&beside.then),
+            Self::Fixpoint(fixpoint) => any(&fixpoint.first) || any(&fixpoint.step),
+            Self::Aside(aside) => any(&aside.steps),
+            Self::Leading(leading) => any(&leading.more) || any(&leading.steps),
+            Self::Scan(..)
+            | Self::Seek(..)
+            | Self::Lookup(..)
+            | Self::Hop(_)
+            | Self::Along(..)
+            | Self::Near(..)
+            | Self::Page(..)
+            | Self::Filter(_)
+            | Self::Let(..)
+            | Self::Unnest { .. }
+            | Self::DistinctEdges(_)
+            | Self::Fold { .. }
+            | Self::Alike { .. }
+            | Self::Project(..)
+            | Self::Window(_)
+            | Self::Sort(_)
+            | Self::Slice { .. }
+            | Self::Current
+            | Self::Change(_) => false,
         }
     }
 
@@ -572,6 +610,7 @@ impl Step {
             | Self::Combine { .. }
             | Self::Aside(_)
             | Self::Current
+            | Self::Draw(..)
             | Self::Change(_)
             | Self::Merge(..) => Vec::new(),
         }
@@ -612,6 +651,7 @@ impl Step {
             | Self::Sort(_)
             | Self::Slice { .. }
             | Self::Current
+            | Self::Draw(..)
             | Self::Change(_) => Vec::new(),
         }
     }
@@ -638,7 +678,8 @@ impl Step {
             Self::Scan(slot, _)
             | Self::Seek(slot, _)
             | Self::Lookup(slot, ..)
-            | Self::Let(slot, _) => vec![*slot],
+            | Self::Let(slot, _)
+            | Self::Draw(slot, _) => vec![*slot],
             Self::Hop(hop) | Self::Along(hop, _) | Self::Near(hop, _) | Self::Page(hop, ..) => {
                 let mut places = vec![hop.from, landed(hop.to)];
                 places.extend(hop.edge.map(landed));
@@ -699,7 +740,68 @@ impl Step {
 
 #[cfg(test)]
 mod tests {
-    use super::{Listed, Repeats, Slot, Step};
+    use leaph_gql::postgres::Drawn;
+
+    use super::{
+        Around, Beside, Branch, Fixpoint, Leading, Listed, Repeats, Slot, Step, Unmatched,
+    };
+
+    /// What makes a step of the steps of its two parts.
+    type Parted = fn([Vec<Step>; 2]) -> Step;
+
+    /// One for each kind of step that has two.
+    const PARTED: [Parted; 4] = [
+        |[left, right]| Step::Pair {
+            left: branch(left),
+            right: branch(right),
+            fills: Vec::new(),
+        },
+        |[steps, then]| {
+            Step::Beside(Box::new(Beside {
+                around: Around::Nothing,
+                steps,
+                fills: Vec::new(),
+                on: Vec::new(),
+                then,
+                unmatched: Unmatched::Dropped,
+            }))
+        },
+        |[first, step]| {
+            Step::Fixpoint(Box::new(Fixpoint {
+                first,
+                newest: Slot(0),
+                step,
+                columns: Vec::new(),
+                repeats: Repeats::Kept,
+            }))
+        },
+        |[more, steps]| {
+            Step::Leading(Box::new(Leading {
+                more,
+                rest: Slot(0),
+                steps,
+                by: Vec::new(),
+                most: 1,
+            }))
+        },
+    ];
+
+    const fn branch(steps: Vec<Step>) -> Branch {
+        Branch {
+            mark: Slot(0),
+            steps,
+        }
+    }
+
+    #[test]
+    fn a_step_draws_if_either_of_its_parts_does() {
+        let drawing = || vec![Step::Draw(Slot(1), Drawn::Random)];
+        for of in PARTED {
+            assert!(of([drawing(), Vec::new()]).draws());
+            assert!(of([Vec::new(), drawing()]).draws());
+            assert!(!of([Vec::new(), Vec::new()]).draws());
+        }
+    }
 
     #[test]
     fn a_step_that_looks_at_all_rows_at_once_is_not_by_row() {

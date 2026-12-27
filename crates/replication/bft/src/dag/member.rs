@@ -669,6 +669,19 @@ impl Member {
         self.handover.iter().flat_map(Handover::peers)
     }
 
+    /// When its epoch began, by the time that the heights tell
+    /// ([`Core::opened`]).
+    #[must_use]
+    pub fn opened(&self) -> Option<Time> {
+        self.core.opened()
+    }
+
+    /// The votes `member` gave in the epoch so far ([`Core::votes`]).
+    #[must_use]
+    pub fn votes(&self, member: NodeId) -> u64 {
+        self.core.votes(member)
+    }
+
     /// The epoch it follows.
     #[must_use]
     pub const fn epoch(&self) -> Epoch {

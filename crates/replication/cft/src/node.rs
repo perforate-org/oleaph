@@ -324,8 +324,9 @@ pub enum Outcome<O = ()> {
     Declined(ChangeError),
     /// This replica founded no shard.
     NotFounded(FoundError),
-    /// This replica stopped leading, left out of the members or about to
-    /// be, before it learned what became of it: it may commit or not.
+    /// This replica stopped leading before it learned what became of it,
+    /// and may never learn it: it was left out of the members, or knew of
+    /// no leader for long. It may commit or not.
     Unknown,
     /// The leader appended the command at this place in its log, in its
     /// term, in memory: see [`Handle::append`].
@@ -1847,10 +1848,11 @@ impl<L: Link, M: Machine> Driver<L, M> {
         lose(&mut self.holding, write);
     }
 
-    /// Once it stepped down, left out of the members, it may learn of no
-    /// more commits: its proposals' outcomes are unknown.
+    /// Once it stepped down, and was left out of the members or finds no
+    /// quorum to elect a leader, it may learn of no more commits: its
+    /// proposals' outcomes are unknown.
     fn orphan(&mut self) {
-        if self.waiting.is_empty() || !self.core.left_out() {
+        if self.waiting.is_empty() || !(self.core.left_out() || self.core.forsaken()) {
             return;
         }
         for (_, answer) in std::mem::take(&mut self.waiting).into_values() {

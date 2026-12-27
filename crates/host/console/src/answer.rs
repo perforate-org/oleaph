@@ -19,6 +19,9 @@ use crate::{Console, Folder, Invitation, Unenrolled, Watched};
 const OPERATORS: &str = "/api/operators";
 /// Where an operator asks what the node sees.
 const OVERVIEW: &str = "/api/overview";
+/// Where an operator reads what a node served of a space, whose id
+/// follows.
+const HISTORY: &str = "/api/history/";
 
 /// Where a page that signs asks whether its requests are for another host
 /// than its own, as an app's at a domain of its own are. A console's never
@@ -65,7 +68,9 @@ impl<W: Watched> Console<W> {
     ) -> Response<Full<Bytes>> {
         let allowed = match parts.uri.path() {
             OPERATORS => Method::POST,
-            path if path == OVERVIEW || !path.starts_with("/api/") => Method::GET,
+            path if path == OVERVIEW || space(path).is_some() || !path.starts_with("/api/") => {
+                Method::GET
+            }
             _ => return refused(StatusCode::NOT_FOUND, "there is no such page"),
         };
         let is_read = allowed == Method::GET && parts.method == Method::HEAD;
@@ -79,11 +84,27 @@ impl<W: Watched> Console<W> {
             if parts.uri.path() == OPERATORS {
                 enrolled(&self.folder, &signer, body, now)
             } else {
-                admitted(&self.folder, &signer).map(|()| told(&self.watched.overview()))
+                admitted(&self.folder, &signer).map(|()| self.tell(parts.uri.path(), now))
             }
         });
         answered.unwrap_or_else(|refusal| refusal)
     }
+
+    /// What an operator reads at `path`.
+    fn tell(&self, path: &str, now: Deadline) -> Response<Full<Bytes>> {
+        let Some(space) = space(path) else {
+            return told(&self.watched.overview());
+        };
+        match self.folder.history().of(space, now) {
+            Ok(track) => told(&track.with(space, self.minute.lock().so_far())),
+            Err(error) => failed(&error),
+        }
+    }
+}
+
+/// The space whose history `path` asks for.
+fn space(path: &str) -> Option<u64> {
+    path.strip_prefix(HISTORY)?.parse().ok()
 }
 
 /// Who signed the request of `parts` and `body`, or the refusal of one that
