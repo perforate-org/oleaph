@@ -133,8 +133,10 @@ impl Copying {
         let layout = self.layout()?;
         let (format, width) = (self.format(), self.columns.len());
         replies.copies_out(format, width);
+        // Clients read it with the row after it, as one.
+        let mut lead = Vec::new();
         match &layout {
-            Layout::Binary => replies.copied(binary::begin),
+            Layout::Binary => binary::begin(&mut lead),
             lines if lines.header() != CopyHeader::Absent => replies.copied(|out| {
                 let names = self
                     .columns
@@ -159,12 +161,16 @@ impl Copying {
                 values.push((filled == Filled::Value).then_some(written));
             }
             replies.copied(|out| {
+                out.append(&mut lead);
                 let values = values.iter().map(Option::as_deref);
                 layout.write(values, width, out);
             });
         }
         if matches!(layout, Layout::Binary) {
-            replies.copied(binary::end);
+            replies.copied(|out| {
+                out.append(&mut lead);
+                binary::end(out);
+            });
         }
         replies.copied_all();
         Ok(())
@@ -233,6 +239,17 @@ impl Layout {
         }
         out.push(b'\n');
     }
+}
+
+/// `bytes` as a text, as much of them as fits a line.
+fn shortened(bytes: &[u8]) -> String {
+    const MOST: usize = 100;
+    let text = String::from_utf8_lossy(bytes);
+    let mut short: String = text.chars().take(MOST).collect();
+    if short.len() < text.len() {
+        short.push_str("...");
+    }
+    short
 }
 
 /// Whether the column `name` is called `said`.
@@ -346,20 +363,19 @@ impl Arriving {
                 return Ok(Load::Part);
             };
             let done = self.row(&row, zone);
-            done.map_err(|(column, why)| why.at(self.place(column.as_deref())))?;
+            done.map_err(|(value, why)| why.at(self.place(value)))?;
         }
         Ok(Load::Full)
     }
 
-    /// Where the last row that was read is, and its value of `column`.
-    fn place(&self, column: Option<&str>) -> String {
-        let column = column.map(|name| format!(", column {name}"));
+    /// Where the last row that was read is, and which `value` of it.
+    fn place(&self, value: Option<String>) -> String {
         let (table, line) = (&self.table, self.reader.count());
-        format!("COPY {table}, line {line}{}", column.unwrap_or_default())
+        format!("COPY {table}, line {line}{}", value.unwrap_or_default())
     }
 
     /// Has `row` wait to be added, or says why it does not and because of
-    /// which column.
+    /// which value, if it is one's.
     fn row(
         &mut self,
         row: &Row,
@@ -384,7 +400,12 @@ impl Arriving {
                 self.bytes = self.bytes.saturating_add(bytes.len());
                 value::read((kind, Some(kind)), self.format, bytes, zone)
             });
-            waiting.push(value.map_err(|why| (Some(column.name.clone()), why))?);
+            waiting.push(value.map_err(|why| {
+                let given = given.as_ref().filter(|_| self.format == Format::Text);
+                let spelt = given.map(|bytes| format!(": \"{}\"", shortened(bytes)));
+                let place = format!(", column {}{}", column.name, spelt.unwrap_or_default());
+                (Some(place), why)
+            })?);
         }
         self.rows = self.rows.saturating_add(1);
         Ok(())

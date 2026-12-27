@@ -124,7 +124,7 @@ fn a_row_that_is_none_is_told_of_with_its_place() {
             (
                 "COPY t FROM STDIN",
                 "3\tx\n4\ty\nfive\tz\n",
-                r#"22P02 "invalid input syntax for type integer: "five"" at COPY t, line 3, column k"#,
+                r#"22P02 "invalid input syntax for type integer: "five"" at COPY t, line 3, column k: "five""#,
             ),
             (
                 "COPY t FROM STDIN (FORMAT csv, HEADER MATCH)",
@@ -230,15 +230,24 @@ fn rows_come_to_a_statement_that_was_prepared() {
         assert_eq!(client.until(b'G').await, told);
         let mut rows = b"PGCOPY\n\xFF\r\n\0\0\0\0\0\0\0\0\0".to_vec();
         rows.extend(b"\0\x02\0\0\0\x04\0\0\0\x03\0\0\0\x01c\xFF\xFF");
-        let first = r#""PGCOPY\n�\r\n\0\0\0\0\0\0\0\0\0""#;
-        let row = r#""\0\u{2}\0\0\0\u{1}c\0\0\0\u{4}\0\0\0\u{3}""#;
-        let sent = format!("out 1 [1, 1], {first}, {row}, \"��\", all, COPY 1");
+        let row = r#""PGCOPY\n�\r\n\0\0\0\0\0\0\0\0\0\0\u{2}\0\0\0\u{1}c\0\0\0\u{4}\0\0\0\u{3}""#;
+        let sent = format!("out 1 [1, 1], {row}, \"��\", all, COPY 1");
         let out = "COPY (SELECT v, k FROM t WHERE k = 3) TO STDOUT (FORMAT binary)";
-        let why = r#""invalid input syntax for type integer: "x"" at COPY t, line 1, column k"#;
+        let why =
+            r#""invalid input syntax for type integer: "x"" at COPY t, line 1, column k: "x""#;
         let asks = [
             (
                 Asks::default().copied(&rows).copied_all().sync(),
                 "COPY 1, idle",
+            ),
+            (
+                Asks::default()
+                    .run(
+                        "COPY (SELECT 1 AS a WHERE false) TO STDOUT (FORMAT binary)",
+                        &[],
+                    )
+                    .sync(),
+                r#"parsed, bound, out 1 [1], "PGCOPY\n�\r\n\0\0\0\0\0\0\0\0\0��", all, COPY 0, idle"#,
             ),
             (
                 Asks::default().run(out, &[]).sync(),

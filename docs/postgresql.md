@@ -96,7 +96,21 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 - A statement takes a lock as a column of a query of one row: `SELECT pg_advisory_lock(7)`, not
   `SELECT pg_advisory_lock(id) FROM job`.
 
+## COPY
+
+- `COPY … FROM STDIN` and `COPY … TO STDOUT` take a table, some of its columns or, to read, a query,
+  as `text`, `csv` or `binary`. `psql`'s `\copy`, psycopg's `copy` and asyncpg's
+  `copy_records_to_table` work.
+- All rows that a `COPY` brings are added, or none. The error for a bad row names its line and
+  column.
+- What a transaction writes to one shard is 64 MiB at most: about 500,000 rows of three short
+  columns, or 55,000 of 1 kB. More fails with `54000`: bring the rows by several `COPY`s.
+- `WHERE`, `HEADER`, `DELIMITER`, `NULL`, `QUOTE`, `ESCAPE` and the `FORCE_` options are there.
+  `ON_ERROR`, `DEFAULT` and encodings other than UTF-8 are not.
+- `src` and `dst` of an edge table are given as the primary keys of the rows at the ends.
+- Files on the server are not read or written.
+
 ## Not supported yet
 
-`COPY`, `LISTEN` and `DECLARE CURSOR`. (`UNLISTEN` and `CLOSE ALL`, which connection pools send, are
+`LISTEN` and `DECLARE CURSOR`. (`UNLISTEN` and `CLOSE ALL`, which connection pools send, are
 accepted and do nothing.)
