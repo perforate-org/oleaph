@@ -9,17 +9,20 @@
 //! A body lies here in the parts its [`Manifest`] names, so what apps have
 //! in common, such as the engine of their language, is kept once. Whoever
 //! installs one sends only the parts the records lack: it names them all
-//! first, and the meta shard's leader answers with those it is to send.
+//! first, and the meta shard's leader answers with those it is to send. One
+//! that replaces a part of the version before goes packed over that, which
+//! the sender asks for if it is not at hand.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
+use futures_util::future::try_join_all;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    AppName, Debut, Digest, Install, KvStateOn, Language, Manifest, Medium, Packed, Sizes,
-    Unadmitted, Unmade,
+    AppName, Backed, Debut, Digest, Install, KvStateOn, Lacked, Language, Manifest, Medium, Packed,
+    Sizes, Unadmitted, Unmade,
 };
 
 use super::Installing;
@@ -55,68 +58,92 @@ impl Consignment {
     }
 
     /// Sends `body`, as a version of `app` that `debut` says, through `send`:
-    /// first what it is made of, then the parts that are lacking.
+    /// first what it is made of, then the parts that are lacking, packed over
+    /// those that `fetch` finds recorded.
     ///
     /// # Errors
     ///
-    /// Those of `send`, and [`MetaError::Contended`] when parts were lacking
+    /// Those of `send` and `fetch`, and [`MetaError::Contended`] when parts were lacking
     /// to the last.
-    pub(crate) async fn send<F>(
+    pub(crate) async fn send<F, G>(
         (app, body, debut): (&AppName, &[u8], Debut),
-        mut send: impl FnMut(Self) -> F,
+        mut send: impl FnMut(Self) -> F + Send,
+        fetch: impl Fn(Digest) -> G + Send + Sync,
     ) -> Result<Installing>
     where
-        F: Future<Output = Result<Installing>>,
+        F: Future<Output = Result<Installing>> + Send,
+        G: Future<Output = Result<Option<Packed>>> + Send,
     {
         let (manifest, parts) = Manifest::of(body);
-        let mut lacking = BTreeSet::new();
+        let mut lacking = Vec::new();
+        let mut bases = BTreeMap::new();
         for _ in 0..SENDS {
-            let picked = manifest.pick(&parts, &lacking);
-            let picked: Vec<&[u8]> = picked.into_iter().map(|(_, part)| part).collect();
+            let named: BTreeSet<_> = lacking.iter().copied().filter_map(Lacked::base).collect();
+            let unknown = named.into_iter().filter(|base| !bases.contains_key(base));
+            let fetch = &fetch;
+            let fetched = unknown.map(|base| async move {
+                let part = fetch(base).await?;
+                Result::Ok(part.map(|part| (base, part)))
+            });
+            bases.extend(try_join_all(fetched).await?.into_iter().flatten());
             let answer = send(Self {
                 app: app.clone(),
                 debut,
                 manifest: manifest.clone(),
-                parts: Packed::each(&picked),
+                parts: Packed::each(&manifest.pick(&parts, &lacking, &bases)),
             });
             match answer.await? {
-                Installing::Lacking(digests) => lacking = digests.into_iter().collect(),
+                Installing::Lacking(unkept) => lacking = unkept,
                 ended @ (Installing::Installed(_) | _) => return Ok(ended),
             }
         }
         Err(MetaError::Contended)
     }
 
-    /// What it comes to in a space whose sizes are `sizes`, by the records
-    /// `txn` reads.
+    /// What it comes to in `space`, whose sizes are `sizes`, by the
+    /// records `txn` reads.
     ///
     /// # Errors
     ///
     /// When the medium fails.
-    pub(crate) fn weigh(&self, txn: &mut impl Transaction, sizes: &Sizes) -> Result<Weighed> {
+    pub(crate) fn weigh(
+        &self,
+        txn: &mut impl Transaction,
+        space: SpaceId,
+        sizes: &Sizes,
+    ) -> Result<Weighed> {
         let mut sent = BTreeMap::new();
         for part in &self.parts {
-            // One that is none is of no manifest, so it is lacking still.
-            if let Ok(unpacked) = part.unpack() {
-                let _twice = sent.insert(Digest::component(&unpacked), part.clone());
+            // One that is none, or over none that is kept, is of no manifest,
+            // so it is lacking still.
+            if let Some(backed) = backed(txn, part.clone())?
+                && let Ok(unpacked) = backed.unpack()
+            {
+                let _twice = sent.insert(Digest::component(&unpacked), (part.clone(), backed));
             }
         }
         let mut parts = Vec::new();
         let mut fresh = BTreeMap::new();
-        let mut unkept = BTreeSet::new();
+        let mut kept = BTreeSet::new();
         for digest in self.manifest.parts() {
-            if let Some(kept) = txn.get(&part_key(*digest))? {
-                parts.push(Packed::kept(&kept));
-                continue;
-            }
-            let _unkept = unkept.insert(*digest);
-            if let Some(part) = sent.get(digest) {
-                parts.push(part.clone());
+            if let Some(part) = part(txn, *digest)? {
+                let _twice = kept.insert(*digest);
+                parts.extend(backed(txn, part)?);
+            } else if let Some((part, backed)) = sent.get(digest) {
+                parts.push(backed.clone());
                 let _twice = fresh.insert(*digest, part.clone());
             }
         }
-        if fresh.len() < unkept.len() {
-            return Ok(Weighed::Lacking(unkept.into_iter().collect()));
+        if parts.len() < self.manifest.parts().len() {
+            let before = super::installed(txn, space, &self.app)?;
+            let before = before.map_or_else(Vec::new, |manifest| manifest.parts().to_vec());
+            let whole = whole(txn, &before)?;
+            return Ok(Weighed::Lacking(Lacked::of(
+                self.manifest.parts(),
+                &before,
+                |part| kept.contains(&part),
+                |part| whole.get(&part).copied(),
+            )));
         }
         Ok(match admit(&self.manifest, parts, sizes) {
             Ok(()) => Weighed::Fit(fresh),
@@ -174,7 +201,7 @@ impl Consignment {
 pub(crate) enum Weighed {
     /// These parts are neither sent nor recorded, or were sent with too few
     /// others: none of them is recorded.
-    Lacking(Vec<Digest>),
+    Lacking(Vec<Lacked>),
     /// The parts make no body that may be installed there.
     Unadmitted(Unadmitted),
     /// They do. These are not recorded yet.
@@ -185,7 +212,7 @@ pub(crate) enum Weighed {
 /// sizes are `sizes`.
 fn admit(
     manifest: &Manifest,
-    parts: Vec<Packed>,
+    parts: Vec<Backed>,
     sizes: &Sizes,
 ) -> std::result::Result<(), Unadmitted> {
     let body = manifest.make(parts, sizes).map_err(|unmade| match unmade {
@@ -205,7 +232,7 @@ fn admit(
 #[derive(Debug)]
 pub struct Module {
     manifest: Manifest,
-    parts: Vec<Packed>,
+    parts: Vec<Backed>,
 }
 
 impl Module {
@@ -234,12 +261,53 @@ pub fn module<M: Medium>(
     };
     let mut parts = Vec::new();
     for part in manifest.parts() {
-        let Some(part) = kv.get(&part_key(*part))? else {
+        let find = |named| Ok(kv.get(&part_key(named))?.map(|kept| Packed::kept(&kept)));
+        let Some(packed) = find(*part)? else {
             return Ok(None);
         };
-        parts.push(Packed::kept(&part));
+        let Some(backed) = Backed::found(packed, find)? else {
+            return Ok(None);
+        };
+        parts.push(backed);
     }
     Ok(Some(Module { manifest, parts }))
+}
+
+/// The part of `digest`, packed as `txn` reads it recorded.
+///
+/// # Errors
+///
+/// When the medium fails.
+pub(crate) fn part(txn: &mut impl Transaction, digest: Digest) -> Result<Option<Packed>> {
+    let kept = txn.get(&part_key(digest))?;
+    Ok(kept.map(|part| Packed::kept(&part)))
+}
+
+/// `packed`, with what it is packed over, if `txn` reads that recorded.
+fn backed(txn: &mut impl Transaction, packed: Packed) -> Result<Option<Backed>> {
+    Backed::found(packed, |base| part(txn, base))
+}
+
+/// Which part each of `parts` lies whole in, as `txn` reads them recorded:
+/// itself, or the one it is packed over.
+fn whole(txn: &mut impl Transaction, parts: &[Digest]) -> Result<BTreeMap<Digest, Digest>> {
+    let mut whole = BTreeMap::new();
+    for digest in parts {
+        if let Some(part) = part(txn, *digest)? {
+            let _twice = whole.insert(*digest, part.base().unwrap_or(*digest));
+        }
+    }
+    Ok(whole)
+}
+
+/// What the body of `digest` is made of, as `txn` reads it recorded.
+///
+/// # Errors
+///
+/// When the medium fails.
+pub(crate) fn manifest(txn: &mut impl Transaction, digest: Digest) -> Result<Option<Manifest>> {
+    let record = txn.get(&module_key(digest))?;
+    Ok(record.and_then(|record| Manifest::decode(&mut Reader::new(&record)).ok()))
 }
 
 /// Keeps `part`, of `digest`, in `txn`, if it is not kept yet. Each goes in

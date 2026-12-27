@@ -37,6 +37,11 @@ impl Incoming {
         (self.method, self.target, self.headers, self.body)
     }
 
+    /// The path and query it asks for, under the app's mount.
+    pub(crate) fn target(&self) -> &str {
+        &self.target
+    }
+
     /// What it asks the app to do.
     pub(crate) const fn method(&self) -> Method {
         self.method

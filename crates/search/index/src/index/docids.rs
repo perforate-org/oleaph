@@ -28,15 +28,39 @@ impl Docids {
         }
     }
 
+    /// Takes `docid` out.
+    pub(super) fn remove(&mut self, docid: u32) {
+        let (at, bit) = place(docid);
+        if let Some(word) = self.words.get_mut(at) {
+            *word &= !bit;
+        }
+    }
+
     /// It without the passages in `runs`.
     pub(super) fn without(mut self, runs: &[Range<u32>]) -> Self {
         for docid in runs.iter().cloned().flatten() {
-            let (at, bit) = place(docid);
-            if let Some(word) = self.words.get_mut(at) {
-                *word &= !bit;
-            }
+            self.remove(docid);
         }
         self
+    }
+
+    /// None of the passages that may be in this set.
+    pub(super) fn emptied(&self) -> Self {
+        Self {
+            words: vec![0; self.words.len()],
+        }
+    }
+
+    /// How many it has.
+    pub(super) fn len(&self) -> u64 {
+        let ones = self.words.iter().map(|word| u64::from(word.count_ones()));
+        ones.sum()
+    }
+
+    /// Those it has, in order.
+    pub(super) fn iter(&self) -> impl Iterator<Item = u32> {
+        let next = |docid: &u32| self.next(docid.checked_add(1)?, |word| word);
+        std::iter::successors(self.next(0, |word| word), next)
     }
 
     /// Each passage that `keep` keeps, given whether this and `other` have

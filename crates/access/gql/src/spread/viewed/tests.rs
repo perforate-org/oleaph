@@ -1,10 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
 use std::sync::Mutex;
 
 use futures_util::FutureExt as _;
 use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel};
+use leaph_gql::Value;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_graph::{
@@ -17,12 +18,14 @@ use crate::catalog::index::entry::Stretch;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
+use crate::catalog::numbers::Form;
+use crate::catalog::permit::condition::{Comparison, Heading, Leg, Proviso, Test, Trail};
 use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::tests::done;
 use crate::catalog::{Catalog, Named};
-use crate::run::graph::{Counted, Graph, Listing, Page, Paged, RecordOf};
+use crate::run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf};
 use crate::spread::apart::Apart;
 
 #[test]
@@ -45,10 +48,11 @@ fn a_vertex_is_hidden_unless_it_is_known_to_be_seen() {
         vgp,
         failure: Failure::Declined,
     };
+    let node = |carried| visible.node(&[carried], BTreeSet::new());
     let mut met = Met {
         nodes: BTreeMap::from([
-            (vertex(1), Ok(vec![label])),
-            (vertex(2), Ok(vec![NodeLabel::new(label.id() + 1)])),
+            (vertex(1), Ok(node(label))),
+            (vertex(2), Ok(node(NodeLabel::new(label.id() + 1)))),
             (vertex(3), Err(absent)),
             (vertex(4), Err(declined)),
         ]),
@@ -64,9 +68,11 @@ fn a_vertex_is_hidden_unless_it_is_known_to_be_seen() {
 #[test]
 fn neighbours_are_read_to_be_counted_only_where_some_are_hidden() {
     let [person, knows] = ["Person", "KNOWS"].map(|text| Name::new(text).unwrap());
+    let since = Name::new("since").unwrap();
     let named = [
         Named::NodeLabel(person.clone()),
         Named::EdgeLabel(knows.clone()),
+        Named::Property(since.clone()),
     ];
     let catalog = Catalog::default().learn(&named).unwrap();
     let label = catalog.edge_label(&knows).unwrap();
@@ -77,12 +83,65 @@ fn neighbours_are_read_to_be_counted_only_where_some_are_hidden() {
         let permits = permits.map(|of| Permit::new(of, Right::See));
         super::wanted(&catalog.visible(&permits.collect()), GraphRead::Degree(out))
     };
+    let late = Test::new(since, Comparison::Equal, &Value::Int64(1)).unwrap();
+    let late = Proviso::new(vec![late], None).unwrap();
+    let some = Permit::new(Selected::Edges(knows.clone()), Right::See).when(late);
+    let some = [some.unwrap(), Permit::new(Selected::AllNodes, Right::See)];
+    let some = catalog.visible(&some.into_iter().collect());
     let knows = Selected::Edges(knows);
     let count = Some(GraphRead::Degree(out));
     let each = Some(GraphRead::Neighbors(out));
     assert_eq!(wanted(&[Selected::AllNodes, knows.clone()]), count);
     assert_eq!(wanted(&[Selected::Nodes(person), knows]), each);
     assert_eq!(wanted(&[Selected::AllNodes]), None);
+    let numbered = Form::Numbered.label(label).unwrap();
+    let dated = Neighbors::new(vertex, numbered, Direction::Outgoing);
+    let edges = Some(GraphRead::Edges(dated));
+    for read in [GraphRead::Degree(dated), GraphRead::Neighbors(dated)] {
+        assert_eq!(super::wanted(&some, read), edges, "each says whether it is");
+    }
+}
+
+#[test]
+fn a_few_rules_are_looked_at_before_the_labels_of_what_is_far() {
+    let [person, knows, age] = ["Person", "KNOWS", "age"].map(|text| Name::new(text).unwrap());
+    let named = [
+        Named::NodeLabel(person.clone()),
+        Named::EdgeLabel(knows.clone()),
+        Named::Property(age.clone()),
+    ];
+    let catalog = Catalog::default().learn(&named).unwrap();
+    let is = |of| Test::new(age.clone(), Comparison::Equal, &Value::Int64(of)).unwrap();
+    let see = |when| {
+        let permit = Permit::new(Selected::Nodes(person.clone()), Right::See);
+        permit.when(when).unwrap()
+    };
+    let likely = |permits: Vec<Permit>, distance| {
+        let visible = catalog.visible(&permits.into_iter().collect());
+        super::likely(&visible, distance).len()
+    };
+    let own = |count| -> Vec<_> {
+        let each = (0..count).map(|of| Proviso::new(vec![is(of)], None).unwrap());
+        each.map(see).collect()
+    };
+    assert_eq!(
+        [1, 4, 5].map(|count| likely(own(count), Distance::Far)),
+        [1, 4, 0]
+    );
+    assert_eq!(likely(own(1), Distance::Near), 0, "labels cost nothing");
+    let leg = Leg {
+        edge: knows,
+        heading: Heading::Onward,
+        to: person.clone(),
+    };
+    let trail = Trail::new(vec![leg], vec![is(0)]).unwrap();
+    let led = see(Proviso::new(Vec::new(), Some(trail)).unwrap());
+    let all = own(1).into_iter().chain([led]).collect();
+    assert_eq!(
+        likely(all, Distance::Far),
+        1,
+        "where edges lead takes longer"
+    );
 }
 
 /// Where the graph keeps properties of vertices, the first of them that of a

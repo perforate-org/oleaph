@@ -1,0 +1,20 @@
+{
+  "name": "Oleaph console",
+  "id": "dev.oleaph.console",
+  "version": "0.0.1",
+  "build": 1,
+  "icon": "./icon.svg",
+  "theme": "./theme.json",
+  "resolve": {
+    "alias": {
+      "@": "./"
+    }
+  },
+  "capabilities": {
+    "host": ["overview", "leave"]
+  },
+  "web": {
+    "host": "./host.js",
+    "base": "/"
+  }
+}

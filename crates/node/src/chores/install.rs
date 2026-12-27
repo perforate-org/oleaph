@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{Day, Installing, Registry, SpaceName, module};
-use oleaph_net::{Replica, Store};
+use oleaph_net::{Inbox, Replica};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
     Allowance, AppName, Command, Curb, Destinations, Digest, Editions, Grants, Install, Outcome,
@@ -88,8 +88,8 @@ pub fn told(name: &SpaceName, installing: Installing) -> Result<String, Unrecord
 ///
 /// How many changes applied; `None` when this node holds no replica of
 /// the meta shard, or its records do not read.
-pub async fn install(store: &Store) -> Option<usize> {
-    let meta = store.inbox().replica(ShardId::META)?;
+pub async fn install(inbox: &Inbox) -> Option<usize> {
+    let meta = inbox.replica(ShardId::META)?;
     let registry = meta.read_local(|state| Registry::read(state.kv())).ok()?;
     // Whether each version recorded is ready to run here.
     let ready = |digest| {
@@ -102,7 +102,7 @@ pub async fn install(store: &Store) -> Option<usize> {
         readiness == Some(Readiness::Ready)
     };
     let mut applied = 0_usize;
-    for replica in store
+    for replica in inbox
         .replicas()
         .into_iter()
         .filter(|replica| installs(replica))
