@@ -137,6 +137,8 @@ fn a_sequence_stays_as_long_as_a_column_counts_by_it() {
     );
     asked.sql_fails("DROP SEQUENCE r", "there is no sequence called r");
     asked.does("DROP SEQUENCE IF EXISTS r");
+    let uncounted = "CREATE TABLE v (day DATE DEFAULT nextval('s'))";
+    asked.sql_fails(uncounted, "a default that is");
     asked.does("DROP SEQUENCE s CASCADE");
     asked.changes("INSERT INTO t (a) VALUES ('z')");
     let after = asked.sql("SELECT id FROM t ORDER BY id NULLS FIRST");
@@ -246,4 +248,36 @@ fn a_session_recalls_the_numbers_it_had_last() {
     assert_eq!(has(&memory), (Some(50), Some(7), Some(7)));
     memory.forget();
     assert_eq!(has(&memory), (None, None, None));
+}
+
+#[test]
+fn a_sequence_begins_anew_from_the_first_or_from_what_is_said() {
+    let asked = having(&[
+        "CREATE SEQUENCE s START 5",
+        "CREATE TABLE t (id INTEGER GENERATED ALWAYS AS IDENTITY, also SERIAL)",
+    ]);
+    let catalog = asked.held().catalog();
+    let first = |text: &str| {
+        let definition = defined(catalog, text);
+        let piece = definition.pieces().next().unwrap();
+        piece.change(catalog).map_err(|refused| refused.to_string())
+    };
+    let [s, id] = ["s", "t_id_seq"].map(|named| sequence(catalog, named));
+    let column = "ALTER TABLE t ALTER COLUMN id RESTART";
+    for (text, wanted) in [
+        ("ALTER SEQUENCE s RESTART", (s, 5)),
+        ("ALTER SEQUENCE s RESTART WITH 9", (s, 9)),
+        (column, (id, 1)),
+        (&format!("{column} WITH 7"), (id, 7)),
+    ] {
+        let wanted = TableChange::Restart(wanted.0, wanted.1);
+        assert_eq!(first(text), Ok(wanted), "{text}");
+    }
+    for (text, why) in [
+        ("ALTER TABLE t ALTER COLUMN also RESTART", "identity"),
+        ("ALTER SEQUENCE t_id_seq OWNED BY NONE", "another owner"),
+    ] {
+        let refused = first(text).unwrap_err();
+        assert!(refused.contains(why), "{text}: {refused}");
+    }
 }
