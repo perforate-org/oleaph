@@ -164,6 +164,14 @@ impl Told {
         }
     }
 
+    /// What is said of the column of this number, or 0, of what `of` is known
+    /// by, in the table of the system called `among` if there is one.
+    fn comment(&self, of: &Value, column: i64, among: Option<&str>) -> Result<Value, Untold> {
+        let on = (object(of)?, column);
+        let mut comments = self.schema.comments().iter();
+        Ok(comments.find_map(|comment| comment.says(on, among)).cell())
+    }
+
     /// What `function` says of the definition of something.
     fn defined(&self, function: CatalogFunction, arguments: &[Value]) -> Result<Value, Untold> {
         match (function, arguments) {
@@ -187,6 +195,13 @@ impl Told {
             }
             (CatalogFunction::SerialSequence, [table, Value::Text(column)]) => {
                 Ok(self.sequence(table, column)?.cell())
+            }
+            (CatalogFunction::ObjectDescription, [id]) => self.comment(id, 0, None),
+            (CatalogFunction::ObjectDescription, [id, Value::Text(among)]) => {
+                self.comment(id, 0, Some(among))
+            }
+            (CatalogFunction::ColumnDescription, [table, column]) if *column != Value::Null => {
+                self.comment(table, integer(column)?, Some("pg_class"))
             }
             // Also of what a table is a part of: there is no such, and a list
             // that is NULL has no rows.

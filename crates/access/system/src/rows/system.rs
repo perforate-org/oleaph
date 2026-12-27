@@ -6,6 +6,7 @@ use super::OWNER;
 use crate::cell::Cell as _;
 use crate::kind::Kind;
 use crate::object::Oid;
+use crate::schema::comment::Comment;
 use crate::schema::constraint::Constraint;
 use crate::schema::relation::{Company, Relation, Shape};
 use crate::schema::{Home, Schema};
@@ -53,6 +54,7 @@ pub(super) fn rows(table: &str, schema: &Schema) -> Option<Sheet> {
         "pg_sequence" => sequences(schema, |id, sequence| Some(sequence.row(id))),
         "pg_depend" => sequences(schema, |id, sequence| sequence.dependency(id, CLASSES)),
         "pg_constraint" => schema.constraints().iter().map(Constraint::row).collect(),
+        "pg_description" => schema.comments().iter().map(Comment::row).collect(),
         "pg_type" => types(schema),
         _ => return None,
     })

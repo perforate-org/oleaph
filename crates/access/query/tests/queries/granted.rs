@@ -116,6 +116,9 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
         for table in [
             "CREATE TABLE person (name TEXT, ill TEXT)",
             "CREATE TABLE doctor (name TEXT)",
+            "COMMENT ON TABLE person IS 'of anyone'",
+            "COMMENT ON COLUMN person.ill IS 'of illness'",
+            "COMMENT ON TABLE doctor IS 'of doctors'",
         ] {
             let _made = queries.sql(HERE, table, &[]).await.unwrap();
         }
@@ -138,6 +141,9 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
             assert!(all.contains(name), "{all}");
             assert_eq!(seen.contains(name), there == "is", "{seen}");
         }
+        let said = "SELECT description FROM pg_description";
+        let comments = queries.read_as(HERE, None, Text::sql(said), &none).await;
+        assert_eq!(comments.unwrap().rows(), [[Value::from("of anyone")]]);
     });
 }
 

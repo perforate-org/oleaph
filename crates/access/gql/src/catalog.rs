@@ -36,6 +36,7 @@ use self::name::Name;
 use self::numbers::{Form, Kind, Numbers, as_named, is_given};
 use self::permit::Allowed;
 use self::table::alteration::Alteration;
+use self::table::comment::{Comments, Subject};
 use self::table::condition::Condition;
 use self::table::key::Key;
 use self::table::reference::Reference;
@@ -72,6 +73,7 @@ pub struct Catalog {
     indexes: Arc<Indexes>,
     tables: Arc<Tables>,
     layouts: Arc<Layouts>,
+    comments: Arc<Comments>,
 }
 
 /// A label or a property by its name, as a query writes it.
@@ -118,6 +120,7 @@ impl Default for Catalog {
             indexes: Arc::default(),
             tables: Arc::default(),
             layouts: Arc::default(),
+            comments: Arc::default(),
         }
     }
 }
@@ -567,6 +570,59 @@ impl Catalog {
             version: self.version.saturating_add(1),
             tables: Arc::new(tables),
             ..self.clone()
+        }
+        .remarked()
+    }
+
+    /// The next catalog, in which `text` is said of `subject`, or nothing without
+    /// one: this one, when it says so.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Unsaid`] when `subject` is not there.
+    pub fn remark(&self, subject: &Subject, text: Option<&str>) -> Result<Self, Undeclared> {
+        if !self.is_there(subject) {
+            return Err(Undeclared::Unsaid);
+        }
+        let comments = self.comments.with(subject, text);
+        if comments == *self.comments {
+            return Ok(self.clone());
+        }
+        Ok(Self {
+            version: self.version.saturating_add(1),
+            comments: Arc::new(comments),
+            ..self.clone()
+        })
+    }
+
+    /// What is said of what is declared, and of what.
+    pub fn comments(&self) -> impl Iterator<Item = (&Subject, &str)> {
+        self.comments.iter()
+    }
+
+    /// Whether there is what `subject` is.
+    fn is_there(&self, subject: &Subject) -> bool {
+        match subject {
+            Subject::Table(rows) => self.table(*rows).is_some(),
+            Subject::Column(rows, property) => {
+                let table = self.table(*rows);
+                table.is_some_and(|table| table.column(*property).is_some())
+            }
+            Subject::Rule(rows, name) => self.table(*rows).is_some_and(|table| table.keeps(name)),
+            Subject::Index(id) => self.indexes.get(*id).is_some(),
+            Subject::Sequence(name) => self.sequence(name.as_str()).is_some(),
+        }
+    }
+
+    /// It, without what is said of what is not there any more.
+    fn remarked(self) -> Self {
+        let left = self.comments.only(|subject| self.is_there(subject));
+        match left {
+            Some(left) => Self {
+                comments: Arc::new(left),
+                ..self
+            },
+            None => self,
         }
     }
 
@@ -1028,6 +1084,7 @@ impl Catalog {
             tables: Arc::new(tables),
             ..self.clone()
         }
+        .remarked()
     }
 
     /// The next catalog, with `indexes`: this one, when it has them.
@@ -1040,6 +1097,7 @@ impl Catalog {
             indexes: Arc::new(indexes),
             ..self.clone()
         }
+        .remarked()
     }
 
     /// This catalog after `change`, a version later if that says it
@@ -1097,7 +1155,9 @@ impl Catalog {
             indexes: Arc::new(self.indexes.seen(visible)),
             layouts: Arc::new(self.layouts.seen(visible)),
             tables: Arc::new(self.tables.seen(visible)),
+            comments: Arc::clone(&self.comments),
         }
+        .remarked()
     }
 
     /// Whether all of `stretch` lies among the entries of one of its indexes.
@@ -1128,7 +1188,7 @@ impl Catalog {
         }
     }
 
-    /// What it says of `names`, but for tables, and nothing of the others.
+    /// What it says of `names`, but for tables and comments, and nothing of the others.
     pub(crate) fn only(&self, names: &BTreeSet<Name>) -> Self {
         Self {
             version: self.version,
@@ -1138,11 +1198,12 @@ impl Catalog {
             indexes: Arc::clone(&self.indexes),
             tables: Arc::default(),
             layouts: Arc::clone(&self.layouts),
+            comments: Arc::default(),
         }
     }
 
     /// Its bytes: `version u64 | node labels | edge labels | properties |
-    /// indexes | tables | layouts`.
+    /// indexes | tables | layouts | comments`.
     ///
     /// # Errors
     ///
@@ -1165,6 +1226,7 @@ impl Catalog {
         self.indexes.encode(&mut out)?;
         self.tables.encode(&mut out)?;
         self.layouts.encode(&mut out)?;
+        self.comments.encode(&mut out)?;
         Ok(out)
     }
 
@@ -1183,6 +1245,7 @@ impl Catalog {
             indexes: Arc::new(Indexes::decode(&mut reader)?),
             tables: Arc::new(Tables::decode(&mut reader)?),
             layouts: Arc::new(Layouts::decode(&mut reader)?),
+            comments: Arc::new(Comments::decode(&mut reader)?),
         };
         reader.finish()?;
         Ok(catalog)
@@ -1501,8 +1564,8 @@ mod tests {
                 oleaph_codec::put_bytes(&mut bytes, name.as_bytes()).unwrap();
             }
             // No edge labels, no properties, no index was ever made, no
-            // tables, no sequences, no layouts, no columns.
-            bytes.extend_from_slice(&[0; 44]);
+            // tables, no sequences, no layouts, no columns, no comments.
+            bytes.extend_from_slice(&[0; 48]);
             Catalog::decode(&bytes).map(|catalog| catalog.node_labels().count())
         };
         assert_eq!(labels(&[(1, "a"), (2, "b"), (0xFFFE, "c")]), Ok(3));

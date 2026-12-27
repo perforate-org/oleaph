@@ -135,9 +135,10 @@ impl From<&Undeclared> for State {
     fn from(why: &Undeclared) -> Self {
         match why {
             Undeclared::Exists(_) | Undeclared::SequenceExists(_) => Self::DuplicateTable,
-            Undeclared::Missing(_) | Undeclared::NoSequence(_) | Undeclared::Unnumbered => {
-                Self::UndefinedTable
-            }
+            Undeclared::Missing(_)
+            | Undeclared::NoSequence(_)
+            | Undeclared::NoIndex(_)
+            | Undeclared::Unnumbered => Self::UndefinedTable,
             Undeclared::ColumnExists(_) => Self::DuplicateColumn,
             Undeclared::NoColumn(_) => Self::UndefinedColumn,
             Undeclared::Kept(_)

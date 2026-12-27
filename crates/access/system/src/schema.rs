@@ -2,6 +2,7 @@
 
 pub(crate) mod class;
 pub(crate) mod column;
+pub(crate) mod comment;
 pub(crate) mod constraint;
 pub(crate) mod index;
 pub(crate) mod made;
@@ -11,13 +12,14 @@ pub(crate) mod sequence;
 use std::sync::LazyLock;
 
 use leaph_sql::catalog::{Namespace, SystemTable, tables};
-use oleaph_gql::Catalog;
+use oleaph_gql::{Catalog, Rows, Subject};
 
 use self::column::Column;
+use self::comment::{Comment, Shelf};
 use self::constraint::Constraint;
 use self::relation::{Relation, Shape};
 use crate::kind::Kind;
-use crate::object::Oid;
+use crate::object::{Oid, Sort};
 
 /// The schema that something is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,16 +164,58 @@ fn own(number: u32, table: &SystemTable) -> Relation {
 pub(crate) struct Schema {
     declared: Vec<Relation>,
     constraints: Vec<Constraint>,
+    comments: Vec<Comment>,
 }
 
 impl Schema {
     /// What `catalog` declares.
     pub(crate) fn of(catalog: &Catalog) -> Self {
         let (declared, constraints) = made::made(catalog);
-        Self {
+        let mut made = Self {
             declared,
             constraints,
+            comments: Vec::new(),
+        };
+        let comments = catalog.comments();
+        let comments = comments.filter_map(|(subject, text)| {
+            let (shelf, on) = made.place(subject, catalog)?;
+            Some(Comment::new(shelf, on, text))
+        });
+        made.comments = comments.collect();
+        made
+    }
+
+    /// Where the system tells of `subject`, which `catalog` declares, and which
+    /// column it is, or 0; `None` when it does not.
+    fn place(&self, subject: &Subject, catalog: &Catalog) -> Option<(Shelf, (Oid, i16))> {
+        let table = |rows: Rows| Oid::of(Sort::Table, rows, 0);
+        let relation = |id: Option<Oid>| Some((Shelf::Relations, (self.relation(id?)?.id(), 0)));
+        match subject {
+            Subject::Table(rows) => relation(table(*rows)),
+            Subject::Column(rows, property) => {
+                let table = self.relation(table(*rows)?)?;
+                let name = catalog.property_called(*property);
+                let mut columns = table.columns().iter();
+                let column = columns.find(|column| column.name() == name.as_str())?;
+                Some((Shelf::Relations, (table.id(), column.number())))
+            }
+            Subject::Rule(rows, name) => {
+                let table = table(*rows)?;
+                let mut constraints = self.constraints.iter();
+                let id = constraints.find_map(|one| one.found(table, name.as_str()))?;
+                Some((Shelf::Constraints, (id, 0)))
+            }
+            Subject::Index(id) => relation(Oid::of_index(*id)),
+            Subject::Sequence(name) => {
+                let sequence = self.named(Some(Home::Public), name.as_str());
+                relation(sequence.map(Relation::id))
+            }
         }
+    }
+
+    /// What is said of what is declared.
+    pub(crate) fn comments(&self) -> &[Comment] {
+        &self.comments
     }
 
     /// What is declared.

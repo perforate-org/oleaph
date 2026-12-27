@@ -7,6 +7,7 @@
 //! looked through before the table is settled.
 
 pub(crate) mod alteration;
+pub(crate) mod comment;
 pub(crate) mod condition;
 pub(crate) mod key;
 pub(crate) mod naming;
@@ -740,6 +741,14 @@ impl Table {
         conditions.find(|condition| condition.name() == name)
     }
 
+    /// Whether it has a key, a reference or a condition called `name`.
+    pub(crate) fn keeps(&self, name: &Name) -> bool {
+        let mut references = self.references.iter();
+        self.key(name).is_some()
+            || self.condition(name).is_some()
+            || references.any(|reference| reference.name() == name)
+    }
+
     /// Whether it has a key of the columns `by`.
     fn is_told_by(&self, by: &By) -> bool {
         self.keys.iter().any(|key| key.by().has_all_of(by))
@@ -812,6 +821,12 @@ pub enum Undeclared {
     /// A column has the next number of the sequence as its default.
     #[error("the default of a column needs the sequence {0}")]
     Numbering(Name),
+    /// There is no index of that name.
+    #[error("there is no index called {0}")]
+    NoIndex(Name),
+    /// What a comment is to be on is gone.
+    #[error("what the comment is on is not there any more")]
+    Unsaid,
     /// The sequence that a column is to have numbers of is gone, or the column
     /// that is to own one.
     #[error("a sequence or the column that it goes with is not there any more")]

@@ -54,6 +54,7 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
         | TableChange::Own(..)
         | TableChange::Restart(..)
         | TableChange::Uncount(..)
+        | TableChange::Remark(..)
         | TableChange::Astray(..) => panic!("{sql} is of no table"),
     }
 }

@@ -43,6 +43,11 @@ impl IndexId {
     pub const fn get(self) -> u32 {
         self.0
     }
+
+    /// Takes the bytes of one off the front of `reader`.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        reader.read().map(Self)
+    }
 }
 
 impl fmt::Display for IndexId {
@@ -656,7 +661,7 @@ impl Indexes {
             held: BTreeMap::new(),
         };
         for _ in 0..reader.read::<u32>()? {
-            let id = IndexId(reader.read()?);
+            let id = IndexId::decode(reader)?;
             let index = Index {
                 name: Name::decode(reader)?,
                 of: Carriers::of(reader.read()?, reader.read()?).ok_or(DecodeError::Invalid)?,

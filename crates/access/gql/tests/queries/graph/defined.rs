@@ -92,6 +92,10 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
         TableChange::Uncount(name, _, otherwise) => {
             (turn(held, |catalog| catalog.uncount(name)), *otherwise)
         }
+        TableChange::Remark(subject, text) => {
+            let next = turn(held, |catalog| catalog.remark(subject, text.as_deref()));
+            (next, Otherwise::Fails)
+        }
         TableChange::Astray(error, otherwise) => (Err(error.clone().into()), *otherwise),
     };
     match (done, otherwise) {

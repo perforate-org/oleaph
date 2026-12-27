@@ -106,6 +106,12 @@ impl Constraint {
         self.id
     }
 
+    /// What it is known by, if the table that is `of` has it and calls it
+    /// `name`.
+    pub(crate) fn found(&self, of: Oid, name: &str) -> Option<Oid> {
+        (self.of.0 == of && self.name == name).then_some(self.id)
+    }
+
     /// Whether it has rows of `table` be referred to, or refer to others.
     pub(crate) fn ties(&self, table: Oid) -> bool {
         match &self.rule {

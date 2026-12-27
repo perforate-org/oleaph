@@ -1,6 +1,7 @@
 //! The statements that declare tables, change them and drop them.
 
 mod column;
+mod comments;
 mod conditions;
 mod keys;
 mod references;
@@ -22,6 +23,7 @@ use super::tables::Named as Schema;
 use crate::catalog::layout::{Layout, Unlaid};
 use crate::catalog::name::Name;
 use crate::catalog::table::alteration::Alteration;
+use crate::catalog::table::comment::Subject;
 use crate::catalog::table::condition::Condition;
 use crate::catalog::table::key::Key;
 use crate::catalog::table::reference::Reference;
@@ -93,6 +95,8 @@ pub enum TableChange {
     Restart(Sequence, i64),
     /// There is to be no sequence of this name any more.
     Uncount(Name, Dependents, Otherwise),
+    /// This is to be said of that, or nothing.
+    Remark(Subject, Option<Box<str>>),
     /// It is of something that is not there.
     Astray(Undeclared, Otherwise),
 }
@@ -136,6 +140,7 @@ impl TableChange {
             | Self::Count(..)
             | Self::Own(..)
             | Self::Restart(..)
+            | Self::Remark(..)
             | Self::Astray(..) => Dependents::Hold,
         }
     }
@@ -227,7 +232,8 @@ impl Definition {
             // What it counts begins or ends with the sequence itself.
             SchemaChange::CreateSequence(_)
             | SchemaChange::AlterSequence(_)
-            | SchemaChange::DropSequence(_) => Pace::AtOnce,
+            | SchemaChange::DropSequence(_)
+            | SchemaChange::Comment(_) => Pace::AtOnce,
             _ => Pace::Staged,
         }
     }
@@ -299,6 +305,7 @@ impl Piece<'_> {
             SchemaChange::CreateSequence(create) => sequences::made(create, catalog),
             SchemaChange::AlterSequence(alter) => sequences::altered(alter, self.place, catalog),
             SchemaChange::DropSequence(drop) => sequences::dropped(drop, catalog),
+            SchemaChange::Comment(comment) => comments::made(comment, catalog),
             _ => Err(refused("this change of a table").into()),
         }
     }

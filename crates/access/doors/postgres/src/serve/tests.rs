@@ -1,6 +1,7 @@
 //! Clients of a server over a simulated cluster, and what they are told.
 
 mod client;
+mod comments;
 mod copying;
 mod guarded;
 mod locks;

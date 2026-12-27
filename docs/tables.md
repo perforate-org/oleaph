@@ -61,6 +61,12 @@ index that starts with `src` or `dst` keeps the edges of each node in order.
   the shards, which suits the primary key of a table with many writes. `uuidv7()` puts them in
   order of time. In GQL write `CAST('…' AS UUID)`.
 
+## Comments
+
+`COMMENT ON TABLE person IS 'who signed up'` says something of a table, a column, a constraint, an
+index or a sequence, and `IS NULL` takes it back. `\d+`, `obj_description` and `pg_description`
+show it to those who may see what it is on.
+
 ## Columns inside the edge
 
 `met_at TIMESTAMP STORAGE INLINE` keeps a column in the edge itself. Walking the edge from either

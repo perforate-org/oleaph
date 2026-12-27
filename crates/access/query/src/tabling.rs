@@ -133,6 +133,11 @@ impl<L: Site> Tabling<L> {
                 held(gone.map(|_| ()), *otherwise)?;
                 self.forget(&before).await
             }
+            TableChange::Remark(subject, text) => {
+                let remark = |held: &Catalog| held.remark(subject, text.as_deref());
+                let _latest = self.with(remark).await?;
+                Ok(())
+            }
             TableChange::Astray(error, otherwise) => held(Err(error.clone().into()), *otherwise),
         }
     }

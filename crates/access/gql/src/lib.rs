@@ -40,6 +40,7 @@ pub use catalog::name::{BadName, Name};
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
 pub use catalog::table::alteration::Alteration;
+pub use catalog::table::comment::Subject;
 pub use catalog::table::condition::{Clause, Condition};
 pub use catalog::table::key::{Key, Rank};
 pub use catalog::table::preset::{Filling, Giving, Uuids};
