@@ -3,6 +3,7 @@
 Only the standard library: the wire format of Protocol Buffers is a list of
 (field number, wire type, value), and an index is made of few messages.
 """
+
 from collections import namedtuple
 
 Occurrence = namedtuple("Occurrence", "start end symbol is_definition body")

@@ -4,6 +4,9 @@
     rust-analyzer scip <repository> --output index.scip
     extract.py index.scip <repository> > graph.jsonl
 
+The repository is to stand as it did when the index was written: the commit it
+stands at goes in as well, for `git diff` to begin at.
+
 A node is an item: a function, a type, a constant. An edge says that a change
 of where it leads may be felt where it leaves:
 
@@ -15,20 +18,40 @@ of where it leads may be felt where it leaves:
 
 so what a change may affect is all that leads to it, any number of edges back.
 """
+
 import bisect
 import collections
+import hashlib
 import itertools
 import json
 import pathlib
 import re
+import subprocess
 import sys
 
 import scip
 
 # `SymbolInformation.Kind` of SCIP.
-FUNCTIONS = {17: "Function", 26: "Function", 80: "Function", 70: "Function", 66: "Function"}
-OTHERS = {11: "Type", 49: "Type", 53: "Trait", 55: "Type", 59: "Type", 8: "Constant", 82: "Constant", 25: "Macro"}
+FUNCTIONS = {
+    17: "Function",
+    26: "Function",
+    80: "Function",
+    70: "Function",
+    66: "Function",
+}
+OTHERS = {
+    11: "Type",
+    49: "Type",
+    53: "Trait",
+    55: "Type",
+    59: "Type",
+    8: "Constant",
+    82: "Constant",
+    25: "Macro",
+}
 LABELS = FUNCTIONS | OTHERS
+# How much of an item is searched for words: what it is for is said at its start.
+MOST_TEXT = 4000
 TEST = re.compile(r"#\[(?:\w+::)*test\b|#\[test_case")
 # `…/impl#[Type][Trait]method().`, each part in backticks when it is no plain name.
 PART = r"\[(`(?:[^`]|``)*`|[^\]]*)\]"
@@ -61,7 +84,11 @@ def bodies_of(document):
     What one call of a macro defines, such as the tests in a `proptest!`, is
     said to be as large as the call: each then goes on until the next begins.
     """
-    defined = [found for found in document.occurrences if found.is_definition and not found.symbol.startswith("local ")]
+    defined = [
+        found
+        for found in document.occurrences
+        if found.is_definition and not found.symbol.startswith("local ")
+    ]
     alike = collections.defaultdict(list)
     for found in defined:
         alike[found.body or (found.start, found.end)].append(found)
@@ -74,9 +101,13 @@ def bodies_of(document):
 
 def nearest(symbol, types):
     """Those of `types` whose modules `symbol`'s have the most in common with."""
+
     def shared(other):
         pairs = zip(re.split("[/ ]", symbol), re.split("[/ ]", other))
-        return sum(1 for _ in itertools.takewhile(lambda pair: pair[0] == pair[1], pairs))
+        return sum(
+            1 for _ in itertools.takewhile(lambda pair: pair[0] == pair[1], pairs)
+        )
+
     most = max(map(shared, types), default=0)
     return [other for other in types if shared(other) == most]
 
@@ -96,23 +127,34 @@ def main(index, root):
             above = first
             while above > 0 and text[above - 1].lstrip().startswith(("#[", "//")):
                 above -= 1
-            if label == "Function" and TEST.search("\n".join(text[above : found.start[0] + 1])):
+            if label == "Function" and TEST.search(
+                "\n".join(text[above : found.start[0] + 1])
+            ):
                 labels.append("Test")
-            items.setdefault(found.symbol, {
-                "labels": labels,
-                "name": text[found.start[0]][found.start[1] : found.end[1]],
-                "path": f"{crate_of(found.symbol)} {found.symbol.split(' ', 4)[4]}",
-                "crate": crate_of(found.symbol),
-                "file": document.path,
-                "line": found.start[0] + 1,
-                "last": last + 1,
-            })
+            body = "\n".join(text[above : last + 1])
+            items.setdefault(
+                found.symbol,
+                {
+                    "labels": labels,
+                    "name": text[found.start[0]][found.start[1] : found.end[1]],
+                    "path": f"{crate_of(found.symbol)} {found.symbol.split(' ', 4)[4]}",
+                    "crate": crate_of(found.symbol),
+                    "file": document.path,
+                    "line": found.start[0] + 1,
+                    "first": above + 1,
+                    "last": last + 1,
+                    "digest": hashlib.sha256(body.encode()).hexdigest()[:16],
+                    "text": body[:MOST_TEXT],
+                },
+            )
 
     edges = set()
     outside = collections.Counter()
     for document in documents:
         bodies = sorted(
-            (begin, end, found.symbol) for found, begin, end in bodies_of(document) if found.symbol in items
+            (begin, end, found.symbol)
+            for found, begin, end in bodies_of(document)
+            if found.symbol in items
         )
         starts = [body[0] for body in bodies]
         for found in document.occurrences:
@@ -146,12 +188,27 @@ def main(index, root):
             edges.update((caller, "MAY_RUN", symbol) for caller in callers)
 
     numbers = {symbol: number for number, symbol in enumerate(items)}
+    commit = subprocess.run(
+        ["git", "-C", root, "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    print(json.dumps({"commit": commit}))
     for item in items.values():
         print(json.dumps({"node": item}))
     for source, label, target in sorted(edges):
         print(json.dumps({"edge": [numbers[source], label, numbers[target]]}))
-    count = collections.Counter(label for item in items.values() for label in item["labels"])
-    print(dict(count), dict(collections.Counter(edge[1] for edge in edges)), "outside any item:", dict(outside), file=sys.stderr)
+    count = collections.Counter(
+        label for item in items.values() for label in item["labels"]
+    )
+    print(
+        dict(count),
+        dict(collections.Counter(edge[1] for edge in edges)),
+        "outside any item:",
+        dict(outside),
+        file=sys.stderr,
+    )
 
 
 main(*sys.argv[1:])
