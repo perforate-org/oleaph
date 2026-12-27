@@ -780,9 +780,10 @@ async fn on_disk(dir: &TempDir, memory: usize, disk: usize) -> Arc<Pages> {
     pages
 }
 
-/// The files of pages below `dir`, once there are `count`.
+/// The files of pages below `dir`, once there are `count`: within some ten
+/// seconds.
 async fn files(dir: &TempDir, count: usize) -> Vec<PathBuf> {
-    loop {
+    for _ in 0..10_000 {
         let below = |parent: PathBuf| {
             let entries = std::fs::read_dir(parent).into_iter().flatten();
             entries.map(|entry| entry.unwrap().path())
@@ -794,6 +795,7 @@ async fn files(dir: &TempDir, count: usize) -> Vec<PathBuf> {
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
+    panic!("there are not {count} files")
 }
 
 const ROOMY: usize = 1 << 20;

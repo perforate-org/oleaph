@@ -98,7 +98,9 @@ mod tests {
         assert!((1..100).contains(&packed.coded().len()));
         let shown = format!("Packed {{ coded: {}, whole: 1300 }}", packed.coded().len());
         assert_eq!(format!("{packed:?}"), shown);
+        assert_eq!(packed.whole_len(), 1300);
         assert_eq!(packed.whole().unwrap(), page.as_bytes());
+        assert_eq!(Packed::again(packed.coded(), 1300), packed);
     }
 
     #[test]
