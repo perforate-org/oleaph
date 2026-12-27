@@ -97,8 +97,8 @@ fn of_github() -> Value {
 /// The claims of GitLab's own example, with those added since.
 fn of_gitlab() -> Value {
     json!({
-        "space_id": "72",
-        "space_path": "my-group",
+        "namespace_id": "72",
+        "namespace_path": "my-group",
         "project_id": "20",
         "project_path": "my-group/my-project",
         "job_project_id": "20",
@@ -419,7 +419,7 @@ fn gitlab_tells_all_of_a_job() {
         json!({"project_id": "21", "pipeline_source": "merge_request_event"}),
         json!({"job_project_id": "21"}),
         json!({"job_project_id": null}),
-        json!({"space_id": "x"}),
+        json!({"namespace_id": "x"}),
         json!({"pipeline_id": "x"}),
         json!({"user_id": "x"}),
         json!({"ref_path": "main"}),
@@ -456,7 +456,7 @@ fn publisher(grant: Grant) -> Publisher {
 /// What of the three rights a job has with `grant`.
 fn rights(grant: Grant, job: &Job) -> [Result<(), Refused>; 3] {
     let publisher = publisher(grant);
-    [Right::PullRequest, Right::Candidate, Right::Live]
+    [Right::PullRequest(12), Right::Candidate, Right::Live]
         .map(|right| publisher.admits(&Issuer::github(), job, right))
 }
 
@@ -488,6 +488,12 @@ fn a_publisher_has_the_rights_it_was_given() {
         rights(Grant::PullRequests, &of_pull_request()),
         [Ok(()), no, no]
     );
+    let other = publisher(Grant::PullRequests).admits(
+        &Issuer::github(),
+        &of_pull_request(),
+        Right::PullRequest(13),
+    );
+    assert_eq!(other, Err(Refused::PullRequest));
 }
 
 #[test]
@@ -556,6 +562,18 @@ fn only_what_is_protected_goes_live() {
         assert_eq!(publisher.admits(&gitlab(), &job, Right::Live), live);
         assert_eq!(publisher.admits(&gitlab(), &job, Right::Candidate), Ok(()));
     }
+}
+
+/// GitLab does not say which merge request a job is of.
+#[test]
+fn a_job_s_word_is_taken_for_its_merge_request() {
+    let grant = Grant::PullRequests;
+    let publisher = Publisher::new(gitlab(), 20, 72, ".gitlab-ci.yml".to_owned(), grant).unwrap();
+    let job = gitlab_job(&json!({"pipeline_source": "merge_request_event"})).unwrap();
+    assert_eq!(
+        publisher.admits(&gitlab(), &job, Right::PullRequest(5)),
+        Ok(())
+    );
 }
 
 #[test]

@@ -41,6 +41,11 @@ ael.Component("tls") {
     statement = "Encrypts the connections of clients, by certificates that change while a node runs; nothing of a client that left is kept."
 }
 
+ael.Component("acme") {
+    title = "Certificates by ACME"
+    statement = "Has the certificates of the names a node serves made and renewed by an authority. One is made for a name that is served alone, as its first client asks for it, and proved in the handshake itself, so that nothing but port 443 has to lead to the node."
+}
+
 ael.Component("edge") {
     title = "Entrance for HTTP"
     statement = "Takes the clients that speak HTTP, as they are behind a proxy or over TLS as the edge itself. At the edge a request says whom it comes from as the server saw, never as the client claims, and has the same shape in HTTP/2 as in HTTP/1.1."
@@ -418,6 +423,7 @@ impl.Bind(ref.component("crypto")) {
 }
 impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/metrics/**")] }
 impl.Bind(ref.component("doors")) { owns = [impl.glob("crates/host/doors/**")] }
+impl.Bind(ref.component("acme")) { owns = [impl.glob("crates/host/acme/**")] }
 impl.Bind(ref.component("tls")) { owns = [impl.glob("crates/host/tls/**")] }
 impl.Bind(ref.component("edge")) { owns = [impl.glob("crates/host/edge/**")] }
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }

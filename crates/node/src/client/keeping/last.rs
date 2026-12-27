@@ -7,7 +7,7 @@ use oleaph_raft::{Archive, Audit, Check, Deadline, Held};
 use oleaph_shard::ShardId;
 use oleaph_vault::Excerpt;
 
-use crate::args::moment::Moment;
+use crate::args::archival::moment::Moment;
 use crate::charter::chronicle::{Chronicle, Joined, Lasting};
 use crate::charter::restore::{Unrestored, unsound};
 
