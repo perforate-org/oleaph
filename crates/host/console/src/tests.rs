@@ -5,7 +5,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use http_body_util::BodyExt as _;
-use hyper::header::{ALLOW, CONTENT_SECURITY_POLICY};
+use hyper::header::{
+    ACCEPT_ENCODING, ALLOW, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
+    VARY,
+};
 use hyper::http::request::Parts;
 use hyper::{Method, Request, StatusCode};
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
@@ -14,10 +17,25 @@ use oleaph_storage::Deadline;
 use serde::Serialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use super::site::{Coding, File, Site};
 use super::{Console, Folder, Invitation, LASTS, MOST_BODY, Unenrolled, Watched, serve};
 
 /// The host the tests open the console at.
 const HOST: &str = "localhost:7500";
+
+/// The web app of the tests.
+const FILES: &[File] = &[
+    File::new(
+        "app.1f.js",
+        "text/javascript",
+        &[(Coding::Brotli, b"brotli"), (Coding::Gzip, b"gzip")],
+    ),
+    File::new(
+        "index.html",
+        "text/html",
+        &[(Coding::Gzip, b"packed"), (Coding::Plain, b"<html>")],
+    ),
+];
 
 /// A node that says how often it was looked at.
 #[derive(Debug, Default)]
@@ -80,6 +98,7 @@ fn console(dir: &Path) -> Console<Counted> {
     Console {
         folder: Folder::of(dir),
         watched: Counted::default(),
+        site: Site::of(FILES),
     }
 }
 
@@ -171,12 +190,70 @@ async fn nothing_but_a_page_is_told_to_who_did_not_sign() {
         "a quantum computer signs so"
     );
 
+    let host = plain(Method::GET, "/.well-known/oleaph-host");
+    let host = answer(&console, &host, "", NOW).await;
+    assert_eq!(host, (StatusCode::OK, String::new()), "its own");
     let page = console.answer(&plain(Method::GET, "/"), b"", NOW);
     assert_eq!(page.status(), StatusCode::OK);
     let policy = page.headers().get(CONTENT_SECURITY_POLICY).unwrap();
     assert!(policy.to_str().unwrap().starts_with("default-src 'none'"));
     let head = console.answer(&plain(Method::HEAD, "/"), b"", NOW);
     assert_eq!(head.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_browser_gets_the_smallest_copy_it_takes_of_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let console = console(dir.path());
+    for (path, taken, coding, body) in [
+        ("/", "", None, "<html>"),
+        ("/", "br", None, "<html>"),
+        ("/", "br, gzip", Some("gzip"), "packed"),
+        ("/index.html", "gzip;q=0", None, "<html>"),
+        (
+            "/app.1f.js",
+            "gzip, deflate, br, zstd",
+            Some("br"),
+            "brotli",
+        ),
+        ("/app.1f.js", "br;q=0, GZIP;q=0.5", Some("gzip"), "gzip"),
+    ] {
+        let mut parts = plain(Method::GET, path);
+        parts
+            .headers
+            .extend([(ACCEPT_ENCODING, taken.parse().unwrap())]);
+        let response = console.answer(&parts, b"", NOW);
+        assert_eq!(response.status(), StatusCode::OK, "{path} {taken}");
+        let headers = response.headers();
+        assert_eq!(headers.get(VARY).unwrap(), "accept-encoding");
+        let is_named_by_content = path.starts_with("/app.");
+        let kind = if is_named_by_content {
+            "text/javascript"
+        } else {
+            "text/html"
+        };
+        assert_eq!(headers.get(CONTENT_TYPE).unwrap(), kind, "{path}");
+        let named = headers.get(CONTENT_ENCODING).map(|it| it.to_str().unwrap());
+        assert_eq!(named, coding, "{path} {taken}");
+        let kept = headers.get(CACHE_CONTROL).unwrap().to_str().unwrap();
+        assert_eq!(kept.contains("immutable"), is_named_by_content, "{path}");
+        let told = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(told, body, "{path} {taken}");
+    }
+    let packed = console.answer(&plain(Method::GET, "/app.1f.js"), b"", NOW);
+    assert_eq!(packed.status(), StatusCode::NOT_ACCEPTABLE);
+}
+
+#[tokio::test]
+async fn a_node_built_without_the_web_app_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let console = Console {
+        site: Site::of(&[]),
+        ..console(dir.path())
+    };
+    let (status, page) = answer(&console, &plain(Method::GET, "/"), "", NOW).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("without the web app"), "{page}");
 }
 
 #[tokio::test]
@@ -301,7 +378,7 @@ async fn a_console_is_served_over_tcp() {
     };
     let page = ask("GET / HTTP/1.1", b"").await;
     assert!(page.starts_with("HTTP/1.1 200 "), "{page}");
-    assert!(page.contains("<h1>Oleaph console</h1>"), "{page}");
+    assert!(page.contains("Oleaph console"), "{page}");
     let whole = ask("POST /api/operators HTTP/1.1", &[b'a'; MOST_BODY]).await;
     assert!(whole.starts_with("HTTP/1.1 401 "), "{whole}");
     let long = ask("POST /api/operators HTTP/1.1", &[b'a'; MOST_BODY + 1]).await;

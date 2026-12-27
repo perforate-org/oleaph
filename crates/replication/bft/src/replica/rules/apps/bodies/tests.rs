@@ -5,7 +5,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardState;
 use oleaph_storage::{
-    AppName, Command, Debut, Digest, Install, Manifest, Outcome, Packed, Version,
+    AppName, Command, Debut, Digest, Install, Lacked, Manifest, Outcome, Packed, Version,
 };
 
 use super::{Bodies, LOOSE_FOR};
@@ -121,17 +121,16 @@ fn parts_that_make_another_body_than_said_are_not_put_together() {
     let mut bodies = holding(&[b"a", b"b"]);
     let parts = manifest(&[b"a", b"b"]).parts().to_vec();
     let manifest = Manifest::new(Digest::component(b"ba"), parts);
-    let app = shop();
-    for install in [
-        Install::Preparation(manifest.clone()),
-        Install::Assembly {
-            app,
-            debut: Debut::Live,
-            manifest,
-        },
-    ] {
-        refused(&mut bodies, Command::Install(install), "another body");
-    }
+    let assembly = Command::Install(Install::Assembly {
+        app: shop(),
+        debut: Debut::Live,
+        manifest: manifest.clone(),
+    });
+    refused(&mut bodies, assembly.clone(), "another body");
+    // Told to make it ready, no member says at once that it cannot.
+    let ready = Command::Install(Install::Preparation(manifest));
+    assert_eq!(bodies.read(ready, NOW), Ok(Command::Tick));
+    refused(&mut bodies, assembly, "another body");
 }
 
 #[test]
@@ -144,10 +143,16 @@ fn a_body_is_made_ready_before_it_is_put_together() {
     assert_eq!(bodies.read(ready, later), Ok(Command::Tick), "no app's yet");
     bodies.advance(Time::new(NOW.get() + LOOSE_FOR));
     assert_eq!(bodies.loose.len(), 2, "the parts stay, as if sent again");
-    assert!(prepared(b"to be ready"), "begun on");
+    bodies.making.wait();
+    assert!(prepared(b"to be ready"), "apart from the ledger");
     assert_eq!(
         bodies.read(assembly(&[b"to be ", b"ready"]), NOW),
         Ok(whole(b"to be ready"))
+    );
+    assert_eq!(
+        bodies.making.body(&manifest(&[b"to be ", b"ready"])),
+        None,
+        "held for no longer"
     );
 }
 
@@ -199,6 +204,7 @@ fn parts_and_bodies_are_bounded() {
     let most: Vec<&[u8]> = vec![&parts[0]; 64];
     let over: Vec<&[u8]> = vec![&parts[0]; 65];
     refused(&mut bodies, assembly(&over), "body");
+    refused(&mut bodies, preparation(&over), "body");
     assert!(bodies.read(assembly(&most), NOW).is_ok());
     refused(&mut bodies, whole(&vec![0; 64 * PART + 1]), "body");
 }
@@ -344,6 +350,15 @@ fn a_controller_installs_an_app_in_parts_and_a_state_taken_brings_its_body() {
         .map(|(app, editions)| (app.clone(), editions.live()))
         .collect();
     assert_eq!(installed, [(shop(), version)]);
+    let [has, lacks] = [b"first half, ".as_slice(), b"a third"].map(Digest::component);
+    let packed = Some(Packed::plain(b"first half, "));
+    assert_eq!((ledger.part(has), ledger.part(lacks)), (packed, None));
+    let over = Some(Digest::component(b"second half"));
+    let told = [Lacked::new(lacks, over)];
+    assert_eq!(ledger.lacked(&shop(), &[has, lacks]), told);
+    let another = "another".parse().unwrap();
+    let first = [Lacked::new(lacks, None)];
+    assert_eq!(ledger.lacked(&another, &[has, lacks]), first);
     let encoded = ledger.encoded();
     let snapshot = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
     let mut fresh = on();
@@ -362,6 +377,83 @@ fn a_controller_installs_an_app_in_parts_and_a_state_taken_brings_its_body() {
         Ledger::born(parted).unwrap().apps().bodies.kept,
         ledger.apps().bodies.kept,
         "a split hands the body on"
+    );
+}
+
+/// Bytes that pack badly.
+fn noise(length: usize) -> Vec<u8> {
+    let mut state = 1_u32;
+    std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state.to_be_bytes()[0]
+    })
+    .take(length)
+    .collect()
+}
+
+/// `part` packed over `base`.
+fn over(part: &[u8], base: &[u8]) -> Command {
+    let named = Digest::component(base);
+    let (manifest, cut) = Manifest::of(part);
+    let lacked = [Lacked::new(Digest::component(part), Some(named))];
+    let bases = [(named, Packed::new(base))].into();
+    let packed = Packed::each(&manifest.pick(&cut, &lacked, &bases)).remove(0);
+    assert_eq!(packed.base(), Some(named));
+    Command::Install(Install::Part(packed))
+}
+
+#[test]
+fn what_a_part_is_packed_over_stays_as_long_as_it() {
+    let one = noise(500);
+    let [two, three] = [1, 2].map(|at| [&one[at..], b"next"].concat());
+    let [first, second, third] = [&one, &two, &three].map(|part| Digest::component(part));
+    let mut bodies = Bodies::new();
+    refused(&mut bodies, over(&two, &one), "is not held");
+    let _whole = bodies.read(whole(&one), NOW).unwrap();
+    assert_eq!(bodies.read(over(&two, &one), NOW), Ok(Command::Tick));
+    refused(&mut bodies, over(&three, &two), "1 to");
+    assert_eq!(bodies.part(second).unwrap().base(), Some(first));
+    assert_eq!(bodies.part(third), None);
+    // The first goes, but for what the second is over.
+    bodies.clear_but(&[]);
+    assert_eq!(bodies.parts.len(), 2, "loose, and what it is over");
+    assert_eq!(bodies.read(assembly(&[&two]), NOW), Ok(whole(&two)));
+    bodies.clear_but(&[second]);
+    assert_eq!((bodies.parts.len(), bodies.kept.len()), (2, 1));
+    let (own, chunks) = cut(&bodies);
+    assert_eq!(decoded(&own, &chunks), Ok(bodies.clone()));
+    let mut joined = Bodies::new();
+    joined.join(bodies.split_off());
+    assert_eq!(joined.parts.len(), 2, "both go with a split");
+    bodies.clear_but(&[]);
+    assert_eq!(bodies, Bodies::new());
+    // Loose, it is read back as well.
+    let mut loose = holding(&[&one]);
+    assert!(loose.read(over(&two, &one), NOW).is_ok());
+    let (listing, pieces) = cut(&loose);
+    assert_eq!(decoded(&listing, &pieces), Ok(loose));
+}
+
+#[test]
+fn a_controller_is_told_what_is_lacking_and_what_to_pack_it_over() {
+    let one = noise(500);
+    let [two, three] = [1, 2].map(|at| [&one[at..], b"next"].concat());
+    let [first, second, third] = [&one, &two, &three].map(|part| Digest::component(part));
+    let mut bodies = Bodies::new();
+    let none = |part| Lacked::new(part, None);
+    assert_eq!(bodies.lacked(&[first], None), [none(first)]);
+    let _whole = bodies.read(whole(&one), NOW).unwrap();
+    assert_eq!(bodies.lacked(&[first], None), []);
+    assert_eq!(bodies.lacked(&[second], None), [none(second)], "no app's");
+    let told = [Lacked::new(second, Some(first))];
+    assert_eq!(bodies.lacked(&[second], Some(first)), told);
+    assert!(bodies.read(over(&two, &one), NOW).is_ok());
+    assert!(bodies.read(assembly(&[&two]), NOW).is_ok());
+    let next = [Lacked::new(third, Some(first))];
+    assert_eq!(
+        bodies.lacked(&[third], Some(second)),
+        next,
+        "over one whole"
     );
 }
 

@@ -32,6 +32,8 @@ height. The old version answers until then.
 An app is sent and kept in parts, cut where its large sections start and end and at every 1 MiB.
 Apps built on the same engine, as all JavaScript apps are, share the parts that hold it: they are
 kept once, and only the parts that the space does not have yet are sent, packed with Brotli.
+Where the version before has another part in the same place, the new one is packed over it, so that
+a version that changes little is little to send and to keep.
 
 ## Try a version, and go back
 

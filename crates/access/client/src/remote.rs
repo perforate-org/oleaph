@@ -11,7 +11,8 @@
 //!         | 14 parcel version span | 15 digests span
 //!         | 30 graph as-of (as `remote/as_of.rs` writes them)
 //!         | 27 share sharing (as `remote/chunk/share.rs` writes it)
-//!         | 38 run bytes(queries)
+//!         | 38 run bytes(queries) | 41 lacking bytes(app) count u32 digest[20]*
+//!         | 42 part digest[20]
 //! reply   = 1 map registry count u32 (node u64 peer)*
 //!         | 2 begun shard version | 3 value option(bytes)
 //!         | 4 entries count u32 (bytes bytes)* | 5 applied outcome
@@ -25,7 +26,8 @@
 //!         | 31 held name[32] | 32 shares
 //!         | 34 graph found | 35 unsettled | 41 ran bytes(report)
 //!         | 45 proof (as `remote/chunk/sample.rs` writes it)
-//!         | 46 lacking count u32 digest[20]*
+//!         | 46 lacking count u32 lacked*
+//!         | 47 part option(bytes)
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
 //!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten | 7 ungrounded
 //! option(x) = 0 | 1 x
@@ -89,6 +91,7 @@ pub use self::places::{
     Ask, Indexed, Indexing, Known, MOST_RANKED, Place, Ranked, Ranking, Slice, Sliced, Slicing,
     Sorted, Standing,
 };
+pub use self::procedure::parting::{Parted, Parting};
 pub use self::procedure::{Asking, Chosen, MOST_PROCEDURES, Procedure, Routed};
 pub use self::search::{
     ASKED_PASSAGES, Answered, Depth, JUDGE_PATIENCE, Judging, MOST_JUDGED, Placed, Quality, Search,
@@ -137,7 +140,7 @@ const READINESS: u8 = 36;
 const LATEST_SLICE: u8 = 37;
 const RUN: u8 = 38;
 const FATE: u8 = 39;
-const LACKING: u8 = 41;
+const PARTING: u8 = 41;
 const EDITIONS: u8 = 42;
 pub(in crate::remote) const LOCKED: u8 = 40;
 
@@ -185,7 +188,7 @@ const BESIDE: u8 = 42;
 const FATED: u8 = 43;
 pub(in crate::remote) const LOCKS: u8 = 44;
 const PROOF: u8 = 45;
-const LACKED: u8 = 46;
+const PARTED: u8 = 46;
 const KEPT: u8 = 47;
 
 /// The tag of [`Wait::Appended`].
@@ -453,12 +456,11 @@ pub enum Call {
     /// before it switches the app to it: a [`Reply::Readiness`]. Any
     /// replica answers, outside the shard's history.
     Readiness(Digest),
-    /// Which of the parts of these digests lie in no body of an app the
-    /// shard installed: a [`Reply::Lacking`]. A controller asks before it
-    /// sends a body, and sends those alone. Any replica answers, outside
-    /// the shard's history, as far as its node has the bodies: the shard
-    /// itself says when a part is missing.
-    Lacking(Vec<Digest>),
+    /// What the shard holds of the parts of apps' bodies, as a controller
+    /// that installs one asks: a [`Reply::Parted`]. A member of a Byzantine
+    /// fault tolerant shard answers, by its state: the shard itself says when
+    /// a part is missing.
+    Parting(Parting),
     /// Runs a query that changes the shard's space, once, inside the
     /// node of the shard's leader, near what it reads: a [`Reply::Ran`].
     /// The query, as `oleaph-query` writes it, is run outside the shard's
@@ -626,8 +628,8 @@ pub enum Reply {
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
-    /// The answer to [`Call::Lacking`].
-    Lacking(Vec<Digest>),
+    /// The answer to [`Call::Parting`].
+    Parted(Parted),
     /// The answer to [`Call::Run`]: what became of the query, as
     /// `oleaph-query` writes it.
     Ran(Vec<u8>),
@@ -821,7 +823,7 @@ impl Call {
             | Self::Face(_)
             | Self::Editions(_)
             | Self::Readiness(_)
-            | Self::Lacking(_)
+            | Self::Parting(_)
             | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Share(_)
@@ -892,7 +894,7 @@ impl Call {
             Self::Editions(app) => put_tagged(out, EDITIONS, app.as_str().as_bytes())?,
             Self::Face(app) => put_tagged(out, FACE, app.to_string().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
-            Self::Lacking(parts) => query::put_digests(out, LACKING, parts)?,
+            Self::Parting(asked) => asked.encode(out)?,
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Share(sharing) => {
                 out.push(SHARED);
@@ -996,7 +998,7 @@ impl Call {
             | Self::Face(_)
             | Self::Editions(_)
             | Self::Readiness(_)
-            | Self::Lacking(_)
+            | Self::Parting(_)
             | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Share(_)
@@ -1038,7 +1040,7 @@ impl Call {
                 .map_err(|_| DecodeError::Invalid),
             FACE => query::read_shown(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
-            LACKING => query::read_digests(reader).map(Self::Lacking),
+            PARTING => Parting::decode(reader).map(Self::Parting),
             RUN => Ok(Self::Run(reader.bytes()?.to_vec())),
             SHARED => Ok(Self::Share(Sharing::decode(reader)?)),
             SCAN => Ok(Self::Scan {
@@ -1148,7 +1150,7 @@ impl Reply {
             | Self::Face(..)
             | Self::Editions(_)
             | Self::Readiness(_)
-            | Self::Lacking(_)
+            | Self::Parted(_)
             | Self::Ran(_)
             | Self::Rehearsed(_)
             | Self::Held(_)
@@ -1263,7 +1265,7 @@ impl Reply {
             Self::Editions(editions) => query::put_editions(&mut out, KEPT, editions),
             Self::Face(digest, face) => query::put_face(&mut out, *digest, *face),
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
-            Self::Lacking(parts) => query::put_digests(&mut out, LACKED, parts)?,
+            Self::Parted(told) => told.encode(&mut out)?,
             Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
@@ -1359,7 +1361,7 @@ impl Reply {
                 Self::Face(digest, face)
             }
             READIED => Self::Readiness(query::read_readiness(&mut reader)?),
-            LACKED => Self::Lacking(query::read_digests(&mut reader)?),
+            PARTED => Self::Parted(Parted::decode(&mut reader)?),
             RAN => Self::Ran(reader.bytes()?.to_vec()),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),

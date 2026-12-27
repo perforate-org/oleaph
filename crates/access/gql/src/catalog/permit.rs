@@ -1,10 +1,22 @@
 //! What someone is allowed, by name.
 
+pub(crate) mod condition;
+pub(crate) mod rule;
+pub(crate) mod visible;
+
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
+use self::condition::{Kept, Proviso, Unconditional};
 use super::name::Name;
+
+/// What says to see, to read all and to read one property, of whatever is
+/// selected; and the same where there is a condition.
+const ALWAYS: [u8; 3] = [0, 1, 2];
+const WHEN: [u8; 3] = [3, 4, 5];
 
 /// What a permit is of.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -45,13 +57,38 @@ pub enum Right {
 pub struct Permit {
     of: Selected,
     right: Right,
+    /// Of which of them; of all without one.
+    when: Option<Proviso>,
 }
 
 impl Permit {
     /// To do as `right` says with what is selected by `of`.
     #[must_use]
     pub const fn new(of: Selected, right: Right) -> Self {
-        Self { of, right }
+        let when = None;
+        Self { of, right, when }
+    }
+
+    /// It, of nothing but that for which `condition` is true. Another permit
+    /// may allow the same of what it is not true for.
+    ///
+    /// # Errors
+    ///
+    /// [`Unconditional::Misplaced`], for what is not of one label alone, for
+    /// the properties of edges, and where edges are to lead on from an edge.
+    pub fn when(self, condition: Proviso) -> Result<Self, Unconditional> {
+        let is_apt = match (&self.of, &self.right) {
+            (Selected::Nodes(_), Right::See | Right::Read(_)) => true,
+            (Selected::Edges(_), Right::See) => condition.trail().is_none(),
+            (Selected::Edges(_), Right::Read(_)) | (Selected::AllNodes | Selected::AllEdges, _) => {
+                false
+            }
+        };
+        if !is_apt {
+            return Err(Unconditional::Misplaced);
+        }
+        let when = Some(condition);
+        Ok(Self { when, ..self })
     }
 
     /// What it is of.
@@ -64,6 +101,24 @@ impl Permit {
     #[must_use]
     pub const fn right(&self) -> &Right {
         &self.right
+    }
+
+    /// What has to be so of that.
+    #[must_use]
+    pub const fn condition(&self) -> Option<&Proviso> {
+        self.when.as_ref()
+    }
+
+    /// It for the one who goes by `names`.
+    fn asked_by(&self, names: &[Kept]) -> Cow<'_, Self> {
+        match self.when.as_ref().map(|when| when.asked_by(names)) {
+            None | Some(Cow::Borrowed(_)) => Cow::Borrowed(self),
+            Some(Cow::Owned(when)) => Cow::Owned(Self {
+                of: self.of.clone(),
+                right: self.right.clone(),
+                when: Some(when),
+            }),
+        }
     }
 }
 
@@ -95,26 +150,47 @@ impl Allowed {
         self.0.iter()
     }
 
-    /// Appends `count u32 | (of u8 (name)? | right u8 (name)?)*`, the permits
-    /// ascending.
+    /// What it is where the one who asks may be called by any of `names`. What
+    /// is allowed to whoever a property says is allowed to nobody before.
+    #[must_use]
+    pub fn asked_by(&self, names: &[Value]) -> Cow<'_, Self> {
+        let names: Vec<_> = names.iter().filter_map(Kept::of).collect();
+        let asked: Vec<_> = self
+            .0
+            .iter()
+            .map(|permit| permit.asked_by(&names))
+            .collect();
+        if asked
+            .iter()
+            .all(|permit| matches!(permit, Cow::Borrowed(_)))
+        {
+            return Cow::Borrowed(self);
+        }
+        Cow::Owned(asked.into_iter().map(Cow::into_owned).collect())
+    }
+
+    /// Appends `count u32 | (of u8 (name)? | right u8 (name)? | condition?)*`,
+    /// the permits ascending. That there is a condition, `right` says.
     ///
     /// # Errors
     ///
     /// When there are more than a length can say.
     pub fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_count(out, self.0.len())?;
-        for Permit { of, right } in &self.0 {
+        for Permit { of, right, when } in &self.0 {
             match of {
                 Selected::AllNodes => out.push(0),
                 Selected::Nodes(name) => put(out, 1, name)?,
                 Selected::AllEdges => out.push(2),
                 Selected::Edges(name) => put(out, 3, name)?,
             }
+            let [see, all, one] = if when.is_some() { WHEN } else { ALWAYS };
             match right {
-                Right::See => out.push(0),
-                Right::Read(Extent::All) => out.push(1),
-                Right::Read(Extent::Property(name)) => put(out, 2, name)?,
+                Right::See => out.push(see),
+                Right::Read(Extent::All) => out.push(all),
+                Right::Read(Extent::Property(name)) => put(out, one, name)?,
             }
+            when.iter().try_for_each(|when| when.encode(out))?;
         }
         Ok(())
     }
@@ -134,13 +210,18 @@ impl Allowed {
                 3 => Selected::Edges(name(reader)?),
                 other => return Err(DecodeError::Tag(other)),
             };
-            let right = match reader.read::<u8>()? {
-                0 => Right::See,
-                1 => Right::Read(Extent::All),
-                2 => Right::Read(Extent::Property(name(reader)?)),
+            let tag = reader.read::<u8>()?;
+            let right = match tag {
+                0 | 3 => Right::See,
+                1 | 4 => Right::Read(Extent::All),
+                2 | 5 => Right::Read(Extent::Property(name(reader)?)),
                 other => return Err(DecodeError::Tag(other)),
             };
-            let permit = Permit { of, right };
+            let mut permit = Permit::new(of, right);
+            if WHEN.contains(&tag) {
+                let when = Proviso::decode(reader)?;
+                permit = permit.when(when).map_err(|_| DecodeError::Invalid)?;
+            }
             if allowed.last().is_some_and(|last| *last >= permit) {
                 return Err(DecodeError::Invalid);
             }
@@ -164,6 +245,10 @@ impl FromIterator<Permit> for Allowed {
 
 fn put(out: &mut Vec<u8>, tag: u8, name: &Name) -> std::io::Result<()> {
     out.push(tag);
+    put_name(out, name)
+}
+
+fn put_name(out: &mut Vec<u8>, name: &Name) -> std::io::Result<()> {
     put_bytes(out, name.as_str().as_bytes())
 }
 
@@ -178,7 +263,9 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::{Allowed, Extent, Permit, Right, Selected};
+    use super::condition::tests::conditions;
+    use super::condition::{Proviso, Test};
+    use super::{Allowed, Extent, Permit, Right, Selected, Value};
     use crate::catalog::name::Name;
 
     fn names() -> impl Strategy<Value = Name> {
@@ -197,7 +284,12 @@ mod tests {
             Just(Right::Read(Extent::All)),
             names().prop_map(|name| Right::Read(Extent::Property(name))),
         ];
-        (of, right).prop_map(|(of, right)| Permit::new(of, right))
+        let when = prop::option::of(conditions());
+        (of, right, when).prop_map(|(of, right, when)| {
+            let permit = Permit::new(of, right);
+            let given = when.and_then(|when| permit.clone().when(when).ok());
+            given.unwrap_or(permit)
+        })
     }
 
     proptest! {
@@ -212,7 +304,7 @@ mod tests {
         }
 
         #[test]
-        fn any_bytes_are_permits_or_none(bytes in vec(0_u8..5, 0..48)) {
+        fn any_bytes_are_permits_or_none(bytes in vec(0_u8..6, 0..48)) {
             let mut reader = Reader::new(&bytes);
             if let Ok(allowed) = Allowed::decode(&mut reader) {
                 let mut again = Vec::new();
@@ -235,6 +327,48 @@ mod tests {
         assert_eq!(allowed, Allowed::default());
         allowed.extend([see.clone(), see.clone()]);
         assert_eq!(allowed, Allowed::from_iter([see]));
+    }
+
+    #[test]
+    fn a_condition_is_of_what_a_label_tells_apart() {
+        let name = |text| Name::new(text).unwrap();
+        let mine = || Proviso::new(vec![Test::asker(name("a"))], None).unwrap();
+        let leads = {
+            let leg = super::condition::Leg {
+                edge: name("e"),
+                heading: super::condition::Heading::Onward,
+                to: name("b"),
+            };
+            let trail = super::condition::Trail::new(vec![leg], vec![Test::asker(name("a"))]);
+            Proviso::new(Vec::new(), Some(trail.unwrap())).unwrap()
+        };
+        let read = || Right::Read(Extent::All);
+        let [nodes, edges] = [Selected::Nodes(name("a")), Selected::Edges(name("a"))];
+        for (of, right, fit) in [
+            (nodes.clone(), Right::See, [true, true]),
+            (nodes, read(), [true, true]),
+            (edges.clone(), Right::See, [true, false]),
+            (edges, read(), [false, false]),
+            (Selected::AllNodes, Right::See, [false, false]),
+            (Selected::AllEdges, Right::See, [false, false]),
+        ] {
+            let is_fit = |when| Permit::new(of.clone(), right.clone()).when(when).is_ok();
+            assert_eq!([mine(), leads.clone()].map(is_fit), fit, "{of:?} {right:?}");
+        }
+    }
+
+    #[test]
+    fn whoever_asks_is_put_in_the_place_that_is_theirs() {
+        let name = |text| Name::new(text).unwrap();
+        let of = || Permit::new(Selected::Nodes(name("a")), Right::See);
+        let mine = Proviso::new(vec![Test::asker(name("a"))], None).unwrap();
+        let allowed = Allowed::from_iter([of().when(mine).unwrap()]);
+        let asked = |by: &str| allowed.asked_by(&[Value::Text(by.into())]).into_owned();
+        assert_ne!(asked("ann"), allowed);
+        assert_ne!(asked("ann"), asked("bob"));
+        let everyone = Allowed::from_iter([of()]);
+        let same = everyone.asked_by(&[Value::Text("ann".into())]);
+        assert!(matches!(same, std::borrow::Cow::Borrowed(_)));
     }
 
     #[test]

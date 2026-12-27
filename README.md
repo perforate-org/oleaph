@@ -17,8 +17,9 @@ of them cheat. Both kinds live in the same database, side by side.
 
 ## What it offers
 
-- **Trust chosen per space.** Decide for each part of your data whether you trust one operator
-  or need a committee whose members check each other.
+- **Trust chosen per space.** A _space_ is where an app keeps its data and code. Most apps need
+  only one. For each space, you decide whether you trust one operator or need a committee whose
+  members check each other.
 - **One graph, two languages.** Write a row in SQL and follow its edges in GQL. Both read the same
   data, and each query sees the data as it was at one moment.
 - **Clients you already have.** Redis and PostgreSQL clients connect directly. Buckets speak S3.

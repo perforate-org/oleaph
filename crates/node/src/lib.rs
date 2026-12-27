@@ -54,6 +54,7 @@ use crate::chores::committees::{self, errand, follow};
 use crate::chores::install::Unrecorded;
 use crate::chores::{Chore, archive, balance, index, install, outcall, reap, report, split, sweep};
 use crate::console::{Reply, execute};
+use crate::shown::overview::{Desk, Doors, Protocol, View};
 use crate::space::Uncreated;
 use oleaph_charter::{Charter, Keeps};
 use oleaph_join::Anchors;
@@ -325,6 +326,13 @@ pub(crate) fn speak_wasm(dir: &Path) -> Result<(), NodeError> {
 #[cfg(not(feature = "wasm"))]
 pub(crate) const fn speak_wasm(_dir: &Path) -> Result<(), NodeError> {
     Ok(())
+}
+
+/// Runs what this node is built to run in this process's states, keeping
+/// what it compiles under `dir`.
+fn speak(dir: &Path) -> Result<(), NodeError> {
+    speak_lua();
+    speak_wasm(dir)
 }
 
 /// Whether `body` may be sent to a shard to install as an app, as far as a
@@ -732,7 +740,7 @@ struct Serving {
     http: Option<client::Web>,
     postgres: Option<client::Sql>,
     s3: Option<client::Buckets>,
-    desk: Option<shown::overview::Desk>,
+    desk: Option<Desk>,
     /// Keeps its chunks whole, and where their shards are.
     #[expect(dead_code, reason = "held for its drop, which stops the mending")]
     tidying: client::chunks::Tidying,
@@ -745,6 +753,25 @@ struct Serving {
 }
 
 impl Serving {
+    /// Where it takes the requests of each protocol besides its own.
+    fn doors(&self) -> Doors {
+        let open = [
+            (Protocol::Redis, self.redis()),
+            (
+                Protocol::Postgres,
+                self.postgres.as_ref().map(client::Sql::addr),
+            ),
+            (Protocol::S3, self.s3.as_ref().map(client::Buckets::addr)),
+        ];
+        let open = open.into_iter().filter_map(|(by, at)| Some((by, at?)));
+        let web = self.http.as_ref().map(client::Web::door);
+        let web = web.map(|(scheme, at)| match scheme {
+            client::Scheme::Http => (Protocol::Http, at),
+            client::Scheme::Https => (Protocol::Https, at),
+        });
+        open.chain(web).collect()
+    }
+
     /// Where it serves Redis clients, if it does.
     fn redis(&self) -> Option<std::net::SocketAddr> {
         self.redis.as_ref().map(client::Inside::addr)
@@ -1009,15 +1036,19 @@ async fn s3(
 /// Starts serving the node's console to browsers, if `settings` ask for it.
 async fn desk(
     settings: &Settings,
-    store: &Store,
-    committees: &Replicas,
-) -> io::Result<Option<shown::overview::Desk>> {
+    (me, doors): (&Peer, Doors),
+    (store, committees): (&Store, &Replicas),
+) -> io::Result<Option<Desk>> {
     let Some(addr) = settings.console() else {
         return Ok(None);
     };
     let listener = TcpListener::bind(addr).await?;
-    let view = shown::overview::View::new(settings.id(), store.inbox(), committees.clone());
-    shown::overview::Desk::start(listener, settings.dir(), view).map(Some)
+    let view = View::new(
+        (settings.id(), me),
+        doors,
+        (store.inbox(), committees.clone()),
+    );
+    Desk::start(listener, settings.dir(), view).map(Some)
 }
 
 /// Has each shard follow its registry, and finds the shards node `me`
@@ -1136,8 +1167,7 @@ async fn open(
     secret: NodeSecret,
     credentials: &Credentials,
 ) -> Result<Opened, NodeError> {
-    speak_lua();
-    speak_wasm(settings.dir())?;
+    speak(settings.dir())?;
     let member = Member::new(settings.id(), secret);
     let peers = settings.peers().iter();
     let bootstrap = peers.map(|(id, peer)| (*id, peer.key().clone()));
@@ -1211,21 +1241,22 @@ async fn open(
     let postgres = postgres(settings, (me.clone(), &anchors), &server).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
     begin(settings, &store, me.clone())?;
-    let desk = desk(settings, &store, &replicas).await?;
+    let mut server = Serving {
+        server,
+        redis,
+        http,
+        postgres,
+        s3,
+        desk: None,
+        tidying,
+        aiming,
+        runs,
+    };
+    server.desk = desk(settings, (&me, server.doors()), (&store, &replicas)).await?;
     Ok(Opened {
         store,
         quic,
-        server: Serving {
-            server,
-            redis,
-            http,
-            postgres,
-            s3,
-            desk,
-            tidying,
-            aiming,
-            runs,
-        },
+        server,
         replicas,
         lineage,
         born,

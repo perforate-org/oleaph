@@ -1,7 +1,9 @@
 //! Where the clients of a node's HTTP server come in, and what it shows them
 //! that it is who they mean.
 
+use std::fmt;
 use std::io::{self, Write as _};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -23,6 +25,22 @@ pub struct Doors {
     listener: TcpListener,
     /// What it encrypts with, if it does.
     secure: Option<Secure>,
+}
+
+/// Whether HTTP requests come over TLS, as a URL says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scheme {
+    Http,
+    Https,
+}
+
+impl fmt::Display for Scheme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Http => "http",
+            Self::Https => "https",
+        })
+    }
 }
 
 /// What a server encrypts with.
@@ -75,17 +93,22 @@ impl Doors {
     /// The origin that a server answers at who comes in here, by its address,
     /// and that whose visitors it sends there, if there is one.
     pub(super) fn origin(&self) -> io::Result<String> {
-        let addr = self.listener.local_addr()?;
-        let Some(secure) = &self.secure else {
-            return Ok(format!("http://{addr}"));
+        let (scheme, addr) = self.door()?;
+        let mut origin = format!("{scheme}://{addr}");
+        if let Some(plain) = self.secure.as_ref().and_then(|own| own.plain.as_ref()) {
+            let sent = plain.local_addr()?;
+            origin = format!("{origin}, and sending those there who ask http://{sent}");
+        }
+        Ok(origin)
+    }
+
+    /// The scheme of that origin, and where the server listens.
+    pub(super) fn door(&self) -> io::Result<(Scheme, SocketAddr)> {
+        let scheme = match self.secure {
+            Some(_) => Scheme::Https,
+            None => Scheme::Http,
         };
-        let Some(plain) = &secure.plain else {
-            return Ok(format!("https://{addr}"));
-        };
-        let sent = plain.local_addr()?;
-        Ok(format!(
-            "https://{addr}, and sending those there who ask http://{sent}"
-        ))
+        Ok((scheme, self.listener.local_addr()?))
     }
 
     /// Where the clients come in of a server that begins to serve `apps`, and
