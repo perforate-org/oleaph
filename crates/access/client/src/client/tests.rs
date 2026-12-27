@@ -13,8 +13,8 @@ use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 #[cfg(feature = "bft")]
 use oleaph_storage::{Abort, Draft, Outcome, Prepare, Primary, Unreadable};
 use oleaph_storage::{
-    Access, Allowance, AppName, Bodies, Command, Deadline, Digest, End, Fuel, Heap, ReadFuel, Span,
-    TxnId, Version, WriteBatch,
+    Access, Allowance, AppName, Bodies, Command, Deadline, Digest, Editions, End, Fuel, Heap,
+    ReadFuel, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -158,7 +158,7 @@ fn laid_with(
         out.extend_from_slice(&default);
         out.extend_from_slice(&1_u32.to_le_bytes());
         put_bytes(&mut out, app.as_bytes()).unwrap();
-        digest.encode(&mut out);
+        Editions::new(digest).encode(&mut out);
         out.extend_from_slice(&0_u32.to_le_bytes());
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
@@ -858,7 +858,6 @@ fn value(byte: u8) -> Reply {
 #[cfg(feature = "bft")]
 fn anchored(client: Client<Nodes, Stopped>) -> Client<Nodes, Stopped> {
     let charter = oleaph_meta::global::Standing::new(
-        oleaph_bft::Epoch::FIRST,
         crate::proved::fixture::vouchers(),
         peers(&[1, 2, 3, 4]),
     );
@@ -1433,7 +1432,7 @@ fn a_shard_s_standing_is_proved_with_no_trace_of_the_transaction_asked_for() {
         (4, Node::Proves(shows.clone())),
     ]);
     let peers = client.known.lock().peers.clone();
-    let standing = oleaph_meta::global::Standing::new(oleaph_bft::Epoch::FIRST, vouchers(), peers);
+    let standing = oleaph_meta::global::Standing::new(vouchers(), peers);
     let stands = |shard| client.stands(shard, &standing, id).now_or_never().unwrap();
     let told = stands(ledger().id()).unwrap();
     assert_eq!(encoded(&told), shows);
@@ -1619,7 +1618,7 @@ fn a_client_knows_the_version_and_allowance_of_each_app_installed() {
     let shop: AppName = "shop".parse().unwrap();
     assert_eq!(
         client.installed(NamespaceId::DEFAULT, &shop),
-        Some((digest, allowance))
+        Some((Editions::new(digest), allowance))
     );
     let other: AppName = "other".parse().unwrap();
     assert_eq!(
@@ -1639,7 +1638,7 @@ fn a_client_knows_the_version_and_allowance_of_each_app_installed() {
             NamespaceId::DEFAULT,
             &shop
         ),
-        Some((digest, allowance)),
+        Some((Editions::new(digest), allowance)),
         "shared, as the HTTP entry holds it"
     );
 }

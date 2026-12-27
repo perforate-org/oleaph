@@ -1,6 +1,7 @@
 //! What patterns within a pattern find: ones that need not match, and ones
 //! that match side by side.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::Value;
@@ -19,12 +20,19 @@ pub(super) fn mark(mark: Slot, rows: &[Row]) -> Vec<Row> {
 
 /// `row` with each of `found`, whose `fills` it takes, or what becomes of
 /// it when there are none.
-pub(super) fn beside(row: Row, found: &[Row], fills: &[Slot], unmatched: Unmatched) -> Vec<Row> {
+pub(super) fn beside(
+    row: Row,
+    found: &[impl Borrow<Row>],
+    fills: &[Slot],
+    unmatched: Unmatched,
+) -> Vec<Row> {
     if found.is_empty() && unmatched == Unmatched::Kept {
         vec![row]
     } else {
         let found = found.iter();
-        found.map(|other| filled(&row, fills, other)).collect()
+        found
+            .map(|other| filled(&row, fills, other.borrow()))
+            .collect()
     }
 }
 
@@ -32,7 +40,7 @@ pub(super) fn beside(row: Row, found: &[Row], fills: &[Slot], unmatched: Unmatch
 pub(super) fn filled(row: &Row, fills: &[Slot], other: &Row) -> Row {
     let mut row = row.clone();
     for slot in fills {
-        row.put(*slot, other.get(*slot).clone());
+        row.put(*slot, other.held(*slot).clone());
     }
     row
 }
@@ -45,7 +53,7 @@ pub(super) fn listed<'c>(
 ) -> Value {
     let record = |row: &Row| {
         let fields = columns.clone();
-        let fields = fields.map(|(name, slot)| (name.clone(), row.get(slot).clone()));
+        let fields = fields.map(|(name, slot)| (name.clone(), row.held(slot).value().into_owned()));
         Value::Record(fields.collect())
     };
     Value::List(rows.iter().map(record).collect())
@@ -65,7 +73,7 @@ impl Marked {
 
     /// The place that `row` came of.
     fn origin(&self, row: &Row) -> Option<u64> {
-        if let Value::Uint64(mark) = row.get(self.mark) {
+        if let Value::Uint64(mark) = &*row.held(self.mark).value() {
             Some(*mark)
         } else {
             None

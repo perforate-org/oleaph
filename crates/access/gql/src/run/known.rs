@@ -10,7 +10,7 @@ use oleaph_graph::GlobalVertexId;
 use super::Broken;
 use super::eval::Sight;
 use super::facts::Facts;
-use super::facts::held::{Read, Want};
+use super::facts::held::Read;
 use super::fault::Fault;
 use super::graph::Graph;
 use crate::catalog::layout::Layouts;
@@ -127,14 +127,6 @@ pub(super) fn kept(rows: Cow<'_, [Row]>, are_kept: Vec<bool>) -> Vec<Row> {
         Cow::Borrowed(rows) => rows.iter().filter(|row| is_kept(row)).cloned().collect(),
         Cow::Owned(rows) => rows.into_iter().filter(is_kept).collect(),
     }
-}
-
-/// All that `work` looks at of a graph of which nothing is known.
-pub(crate) fn looks<T>(work: impl FnOnce(&Sight<'_>) -> T) -> BTreeSet<Want> {
-    let nothing = Facts::default();
-    let sight = Sight::new(&nothing);
-    let _of_nothing = work(&sight);
-    sight.into_missing()
 }
 
 /// What `expr` is for `row`, unless the graph says it.

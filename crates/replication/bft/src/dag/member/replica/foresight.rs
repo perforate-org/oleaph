@@ -22,7 +22,7 @@ use crate::dag::{BlockId, Lane, Member, Message};
 use crate::order::callers::Callers;
 use crate::order::{Asked, Docket, Gist, Ingress, Order};
 use crate::replica::moment;
-use crate::vertex::Block;
+use crate::vertex::{Block, Lean};
 use crate::view::Time;
 
 /// What a replica checks signatures with: who signs its epoch's blocks,
@@ -51,14 +51,19 @@ impl Foresight {
 
     /// Whether `message` carries signatures to check.
     pub(super) const fn signed(message: &Message) -> bool {
-        matches!(message, Message::Blocks(_) | Message::Parcel(_))
+        matches!(
+            message,
+            Message::Blocks(_) | Message::Section(_) | Message::Lean(_) | Message::Parcel(_)
+        )
     }
 
     /// The names of the blocks `messages` carry.
     pub(super) fn named<'m>(messages: impl IntoIterator<Item = &'m Message>) -> BTreeSet<BlockId> {
-        let blocks = messages.into_iter().filter_map(|message| match message {
-            Message::Blocks(blocks) => Some(blocks),
-            Message::Parcel(_)
+        let vertices = messages.into_iter().flat_map(|message| match message {
+            Message::Blocks(blocks) => blocks.iter().map(Block::vertex).collect(),
+            Message::Lean(lean) => vec![lean.vertex()],
+            Message::Section(_)
+            | Message::Parcel(_)
             | Message::Want(_)
             | Message::Round(..)
             | Message::All(_)
@@ -73,15 +78,15 @@ impl Foresight {
             | Message::Leaves(..)
             | Message::Sits(_)
             | Message::Succeeded(_)
-            | Message::Awaits => None,
+            | Message::Awaits => Vec::new(),
         });
-        blocks.flatten().map(|block| block.header().id()).collect()
+        vertices.map(|vertex| vertex.header().id()).collect()
     }
 
     /// Adds to `due` the signatures `message` carries to check: of its
     /// blocks, and of the orders they or it carry, but for the blocks in
-    /// `checked`, to which it adds those it takes. A parcel's orders are
-    /// checked as of `now`, a block's as of the time it says it was made.
+    /// `checked`, to which it adds those it takes. The orders of a parcel or a
+    /// section are checked as of `now`, a block's as of the time it says it was made.
     pub(super) fn gather<'m>(
         &self,
         message: &'m Message,
@@ -93,9 +98,16 @@ impl Foresight {
             let new = blocks.iter();
             for block in new.filter(|block| checked.insert(block.header().id())) {
                 let made = block.header().proposed_at();
-                let commands = block.batch().commands().iter();
+                let commands = block.batch().commands();
                 due.push(Due::Block(block));
                 due.extend(commands.flat_map(|command| self.carried(command.docket(), made)));
+            }
+        } else if let Message::Section(section) = message {
+            let commands = section.commands().iter();
+            due.extend(commands.flat_map(|command| self.carried(command.docket(), now)));
+        } else if let Message::Lean(lean) = message {
+            if checked.insert(lean.header().id()) {
+                due.push(Due::Lean(lean));
             }
         } else if let Message::Parcel(parcel) = message {
             due.extend(self.carried(&Docket::new(parcel.bytes()), now));
@@ -115,6 +127,10 @@ impl Foresight {
             Due::Block(block) => {
                 let committee = self.vouchers.committee();
                 usize::from(block.verify(committee, self.vouchers.domain()).is_ok())
+            }
+            Due::Lean(lean) => {
+                let committee = self.vouchers.committee();
+                usize::from(lean.check(committee, self.vouchers.domain()).is_ok())
             }
             Due::Order(gist, time) => {
                 let spoken = gist.spoken(&self.shard, *time, &self.trust);
@@ -190,6 +206,8 @@ impl Foresight {
 pub(super) enum Due<'m> {
     /// A block's own.
     Block(&'m Block),
+    /// That of one without its commands.
+    Lean(&'m Lean),
     /// That of the ingress or ingresses of an order, as of a time.
     Order(Arc<Gist>, Time),
     /// That of the request that the call of the ingress at a place in an
@@ -242,7 +260,7 @@ mod tests {
     use crate::order::callers::Callers;
     use crate::order::{Asked, Docket, Ingress, Order, SignedBatch, SignedIngress};
     use crate::replica::Ledger;
-    use crate::view::{Epoch, Time};
+    use crate::view::Time;
 
     /// The time of a clock that starts with the shard.
     const START: Time = Time::ZERO;
@@ -367,7 +385,7 @@ mod tests {
     fn a_member_checks_requests_ahead_for_the_name_its_ledger_goes_by() {
         let good = |ledger: Ledger| {
             let dir = tempfile::tempdir().unwrap();
-            let config = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
+            let config = Config::new(NodeId::new(1), key(1), vouchers());
             let voter = Voter::new(config, keyring(dir.path(), 1));
             let beat = Duration::from_millis(1);
             let member = Member::open(dir.path(), Options::default(), voter, ledger, beat).unwrap();

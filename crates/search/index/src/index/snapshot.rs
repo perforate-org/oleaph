@@ -9,7 +9,7 @@ use blake3::Hash;
 use concorde_rank::Bm25Params;
 use concorde_segment::{CorruptSegment, FieldPart, Run, View, best_in_runs, search_fields};
 use oleaph_codec::DecodeError;
-use oleaph_storage::Version;
+use oleaph_storage::{Span, Version};
 use sextant_index::{F32Row, U4Query};
 
 use super::asked::Asked;
@@ -57,6 +57,27 @@ const LIKE: usize = 5;
 /// The documents of each part a search looks among: `None` for all that are
 /// live.
 type Within = Vec<Option<Among>>;
+
+/// The documents a search is of.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Scope<'a> {
+    Everything,
+    /// Those the filter holds of. The others still tell how rare a word is.
+    Matching(&'a Filter),
+    /// Those whose keys lie in the span, as if there were no others.
+    Alone(&'a Span),
+}
+
+impl Scope<'_> {
+    /// What of `held` to look among.
+    fn within(self, held: &Held) -> Result<Option<Among>, IndexError> {
+        Ok(match self {
+            Self::Everything => None,
+            Self::Matching(filter) => Some(held.matching(filter)?),
+            Self::Alone(span) => Some(held.alone(span)?),
+        })
+    }
+}
 
 /// The parts of the index at a version. A document is live in one part at
 /// most.
@@ -230,10 +251,10 @@ impl Snapshot {
     pub(super) fn search(
         &self,
         encoder: &Encoder,
-        (query, filter): (&str, Option<&Filter>),
+        (query, scope): (&str, Scope<'_>),
         k: usize,
     ) -> Result<Vec<Hit>, IndexError> {
-        self.hits(&self.ranked(encoder, (query, filter), k)?)
+        self.hits(&self.ranked(encoder, (query, scope), k)?)
     }
 
     /// See [`super::Index::search_reranked`].
@@ -244,7 +265,7 @@ impl Snapshot {
         k: usize,
         reader: &Reader,
     ) -> Result<Vec<Hit>, IndexError> {
-        let mut read = self.ranked(encoder, (query, None), k.max(READ))?;
+        let mut read = self.ranked(encoder, (query, Scope::Everything), k.max(READ))?;
         let unread = read.split_off(read.len().min(READ));
         // Passages of one document with the same around them are read once.
         let mut texts = BTreeMap::new();
@@ -270,13 +291,13 @@ impl Snapshot {
     fn ranked(
         &self,
         encoder: &Encoder,
-        (query, filter): (&str, Option<&Filter>),
+        (query, scope): (&str, Scope<'_>),
         k: usize,
     ) -> Result<Vec<Scored<Spot>>, IndexError> {
         let within = self
             .parts
             .iter()
-            .map(|held| filter.map(|filter| held.matching(filter)).transpose())
+            .map(|held| scope.within(held))
             .collect::<Result<Within, _>>()?;
         let wanted = CANDIDATES.max(k);
         let documents: Vec<View<'_, Section>> = self
@@ -289,7 +310,7 @@ impl Snapshot {
             let picked = self.picked(probe.embedding(), &within, wanted)?;
             let fused = |at: &[f32], most| {
                 let nearest = self.nearest(&picked, at, wanted)?;
-                let lexical = self.passages(&lexical, &asked, &nearest)?;
+                let lexical = self.passages(&lexical, (&asked, &within), &nearest)?;
                 let near = self.beside(nearest, &lexical, at)?;
                 Ok::<_, IndexError>(fuse::hybrid(&lexical, &near, most))
             };
@@ -299,7 +320,7 @@ impl Snapshot {
         } else {
             let mut best = fuse::alone(&lexical);
             best.truncate(k);
-            self.passages(&best, &asked, &[])?
+            self.passages(&best, (&asked, &within), &[])?
         };
         ranked.truncate(k);
         Ok(ranked)
@@ -370,7 +391,7 @@ impl Snapshot {
     fn passages(
         &self,
         documents: &[Scored<Spot>],
-        asked: &Asked,
+        (asked, within): (&Asked, &Within),
         nearest: &[Scored<Spot>],
     ) -> Result<Vec<Scored<Spot>>, CorruptSegment> {
         let mut near: BTreeMap<&[u8], Vec<u32>> = BTreeMap::new();
@@ -393,7 +414,10 @@ impl Snapshot {
             .iter()
             .filter_map(|(spot, _)| choice(spot))
             .collect();
-        let views: Vec<View<'_, Section>> = self.parts.iter().map(Held::words).collect();
+        let views: Vec<View<'_, Section>> = self
+            .each(within)
+            .map(|(held, among)| held.words_among(among))
+            .collect();
         let params = Bm25Params::default();
         let mut best = best_in_runs(&views, STEMS, &asked.terms(), params, &runs)?.into_iter();
         let mut passages = Vec::with_capacity(documents.len());
@@ -560,7 +584,7 @@ mod tests {
 
     use oleaph_storage::Version;
 
-    use super::{LIKE, Snapshot, first};
+    use super::{LIKE, Scope, Snapshot, first};
     use crate::facts::Facts;
     use crate::index::Hit;
     use crate::index::dense::tests::tiny;
@@ -583,7 +607,7 @@ mod tests {
 
     fn found(snapshot: &Snapshot, query: &str) -> Vec<String> {
         let mut found: Vec<String> = snapshot
-            .search(&Encoder::Lexical, (query, None), 100)
+            .search(&Encoder::Lexical, (query, Scope::Everything), 100)
             .unwrap()
             .iter()
             .map(|hit| {
@@ -721,7 +745,9 @@ mod tests {
         let snapshot = Snapshot::default()
             .after(Version::new(1), &BTreeSet::new(), part)
             .unwrap();
-        let hits = snapshot.search(&encoder, ("tea", None), 10).unwrap();
+        let hits = snapshot
+            .search(&encoder, ("tea", Scope::Everything), 10)
+            .unwrap();
         let texts: Vec<&str> = hits.iter().skip(LIKE).map(Hit::text).collect();
         assert_eq!(texts, ["like", "unlike"], "though farther from the query");
     }
@@ -760,7 +786,11 @@ mod tests {
         let snapshot = after(&Snapshot::default(), 1, &documents);
         let read = |word: &str| {
             let ranked = snapshot
-                .ranked(&Encoder::Lexical, (&format!("{word} "), None), 1)
+                .ranked(
+                    &Encoder::Lexical,
+                    (&format!("{word} "), Scope::Everything),
+                    1,
+                )
                 .unwrap();
             let [(spot, _)] = &ranked[..] else {
                 panic!("one is found: {ranked:?}");

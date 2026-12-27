@@ -26,9 +26,9 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Interpreted,
-    KeyValue, KvOp, Order, Outcome, Parcel, Script, Settling, Span, Stamp, Version, Window,
-    WriteBatch,
+    Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
+    Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Script, Settling, Shown, Span, Stamp,
+    Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -43,9 +43,8 @@ use crate::across::resolve::clear;
 use crate::across::telling::caught_up_on;
 use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Call, Faced, Hit, Indexed, Indexing, Judging, MOST_JUDGED,
-    MOST_LATEST, Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing,
-    is_told,
+    ASKED_PASSAGES, Answered, Call, Faced, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
+    Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
 };
 use crate::shards::pauses::pauses;
 use crate::shards::untold::Changed;
@@ -1413,20 +1412,20 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self.call(held.id(), Call::Query(Box::new(query))).await
     }
 
-    /// The digest of the body of `app` that the shards of `namespace`
-    /// installed, and how it meets the web, as they tell.
+    /// The digest of the body of the version `shown` of an app that the
+    /// shards of `namespace` keep, and how it meets the web, as they tell.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] with [`Abort::Uninstalled`] when they have not,
+    /// [`Error::Refused`] with [`Abort::Uninstalled`] when they keep none,
     /// and as [`Direct::get`].
     pub async fn face(
         self,
         namespace: NamespaceId,
-        app: &AppName,
+        shown: &Shown,
     ) -> Result<(Digest, Faced), Error> {
         let shard = self.locate(namespace, &[])?;
-        let reply = self.call(shard, Call::Face(app.clone())).await?;
+        let reply = self.call(shard, Call::Face(shown.clone())).await?;
         if let Reply::Face(digest, faced) = reply {
             Ok((digest, faced))
         } else {
@@ -1451,7 +1450,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         };
         let kept = || {
             let installed = self.shards.installed(namespace, app);
-            let (digest, allowance) = installed.ok_or(Error::Refused(Abort::Uninstalled))?;
+            let (digest, allowance) = installed
+                .and_then(|(kept, allowance)| Some((kept.shown(call.edition())?, allowance)))
+                .ok_or(Error::Refused(Abort::Uninstalled))?;
             let body = oleaph_storage::module(digest);
             Ok(oleaph_storage::Kept::installed(body, allowance, digest))
         };
@@ -1983,7 +1984,6 @@ mod fast;
 mod held;
 pub(crate) mod installs;
 mod moment;
-mod readying;
 mod removing;
 mod snapshot;
 mod swept;

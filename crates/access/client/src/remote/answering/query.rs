@@ -14,13 +14,13 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
 use oleaph_shard::Reading;
 use oleaph_storage::{
-    Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Face, Language,
-    Medium, Outcome, Readiness, Stamp, Unreadable, Version,
+    Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions, Face,
+    Language, Medium, Outcome, Readiness, Searched, Shown, Stamp, Unreadable, Version,
 };
 
 use super::{answering, held_apart};
 use crate::remote::procedure::utf8;
-use crate::remote::{FACED, QUERY, READIED, READINESS, Reply, failed};
+use crate::remote::{FACED, QUERY, READIED, READINESS, Reply, failed, put_count};
 
 const PROCEDURES: u8 = 0;
 const HANDLER: u8 = 1;
@@ -125,8 +125,14 @@ impl Query {
 
     /// The answer of `replica`: what the call comes to on its state as of
     /// the version, as a call it applied would have, unless the client's
-    /// moment is far from `clock`, the replica's.
-    pub(crate) async fn answer(self, replica: &impl Replicated, clock: Deadline) -> Reply {
+    /// moment is far from `clock`, the replica's. It may search `index`, which
+    /// the node keeps of the shard.
+    pub(crate) async fn answer(
+        self,
+        replica: &impl Replicated,
+        index: Searched,
+        clock: Deadline,
+    ) -> Reply {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
@@ -143,7 +149,7 @@ impl Query {
             },
             move |state| {
                 let opened = state.kv().opened(&query.call, state.shard().keys());
-                query.run(state, &opened)
+                query.run(state, index, &opened)
             },
         )
         .await
@@ -154,6 +160,7 @@ impl Query {
     fn run<M: Medium>(
         &self,
         state: Reading<'_, M>,
+        index: Searched,
         call: &oleaph_storage::Call,
     ) -> Result<Result<Option<Outcome>, Unreadable>, M::Error> {
         let (kv, mut look) = (state.kv(), state.look(self.at));
@@ -162,7 +169,7 @@ impl Query {
             Err(unreadable) => return Ok(Err(unreadable)),
         };
         let kept = match kv.resolve(call) {
-            Ok(kept) => answering(state, kept, call),
+            Ok(kept) => answering(state, index, kept, call),
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
         let now = self.now.max(view.moment());
@@ -188,13 +195,14 @@ pub(crate) fn is_told(call: &oleaph_storage::Call) -> bool {
     call.caller() == Caller::Anonymous || call.proof().is_some()
 }
 
-/// The answer of `replica` to how `app`, as it installed it, meets the
-/// web.
-pub(in crate::remote) async fn face(replica: &impl Replicated, app: &AppName) -> Reply {
+/// The answer of `replica` to how the version `shown` of an app, which it
+/// keeps, meets the web.
+pub(in crate::remote) async fn face(replica: &impl Replicated, shown: &Shown) -> Reply {
     let installed = replica
         .read(|state| {
             let kv = state.kv();
-            let digest = kv.apps().find(|(name, _)| *name == app)?.1;
+            let (_, editions) = kv.apps().find(|(name, _)| *name == shown.app())?;
+            let digest = editions.shown(shown.edition())?;
             Some((digest, kv.procedure(digest), kv.allowance()))
         })
         .await;
@@ -210,8 +218,24 @@ pub(in crate::remote) async fn face(replica: &impl Replicated, app: &AppName) ->
     }
 }
 
-/// Reads the name of an app.
-pub(in crate::remote) fn read_app(reader: &mut Reader<'_>) -> Result<AppName, DecodeError> {
+/// The answer of `replica` to which versions of `app` its shard keeps.
+pub(in crate::remote) async fn editions(replica: &impl Replicated, app: AppName) -> Reply {
+    let kept = replica
+        .read(|state| {
+            let kept = state.kv().apps().find(|(name, _)| **name == app);
+            kept.map(|(_, editions)| editions.clone())
+        })
+        .await;
+    match kept {
+        Ok(Some(editions)) => Reply::Editions(editions),
+        Ok(None) => Reply::Refused(Abort::Uninstalled),
+        Err(error) => failed(error),
+    }
+}
+
+/// Reads the name of an app and the version of it, as [`Shown`] spells
+/// them.
+pub(in crate::remote) fn read_shown(reader: &mut Reader<'_>) -> Result<Shown, DecodeError> {
     utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)
 }
 
@@ -232,6 +256,51 @@ pub(in crate::remote) fn put_face(out: &mut Vec<u8>, digest: Digest, faced: Face
 pub(in crate::remote) fn put_asked(out: &mut Vec<u8>, digest: Digest) {
     out.push(READINESS);
     digest.encode(out);
+}
+
+/// Appends `tag | count u32 | digest*`: the parts of bodies `digests` name.
+pub(in crate::remote) fn put_digests(
+    out: &mut Vec<u8>,
+    tag: u8,
+    digests: &[Digest],
+) -> io::Result<()> {
+    out.push(tag);
+    put_count(out, digests.len())?;
+    for digest in digests {
+        digest.encode(out);
+    }
+    Ok(())
+}
+
+/// Reads what [`put_digests`] wrote past its tag.
+pub(in crate::remote) fn read_digests(reader: &mut Reader<'_>) -> Result<Vec<Digest>, DecodeError> {
+    let mut digests = Vec::new();
+    for _ in 0..reader.read::<u32>()? {
+        digests.push(Digest::decode(reader)?);
+    }
+    Ok(digests)
+}
+
+/// Which of `parts` lie in no body of a version the apps of the shard of
+/// `replica` keep.
+pub(super) async fn lacking(replica: &impl Replicated, parts: &[Digest]) -> Reply {
+    let versions = replica
+        .read(|state| {
+            let apps = state.kv().apps();
+            apps.flat_map(|(_, editions)| editions.all())
+                .collect::<Vec<_>>()
+        })
+        .await;
+    match versions {
+        Ok(versions) => Reply::Lacking(oleaph_storage::lacking_parts(versions, parts)),
+        Err(error) => failed(error),
+    }
+}
+
+/// Appends the versions of an app after `tag`.
+pub(in crate::remote) fn put_editions(out: &mut Vec<u8>, tag: u8, editions: &Editions) {
+    out.push(tag);
+    editions.encode(out);
 }
 
 /// Appends how ready an app's body is, tagged.

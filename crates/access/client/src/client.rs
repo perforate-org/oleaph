@@ -24,7 +24,7 @@ use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 #[cfg(feature = "bft")]
 use oleaph_storage::Version;
 use oleaph_storage::group::Slots;
-use oleaph_storage::{Allowance, AppName, Deadline, Digest, Searchable, Span, TxnId};
+use oleaph_storage::{Allowance, AppName, Deadline, Editions, Searchable, Span, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
@@ -55,7 +55,8 @@ use crate::signed::{STATUS_PAUSE, Signer, moment};
 use crate::terms::claim;
 #[cfg(feature = "bft")]
 use oleaph_bft::{
-    Certified, Credits, Grounds, Listed, Onward, Succession, Tenancy, Tenant, Vouched, dag::Weight,
+    Certified, Credits, Grounds, Listed, Onward, Succession, Tenancy, Tenant, Vouched, Vouchers,
+    dag::Weight,
 };
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
@@ -167,7 +168,7 @@ struct Known {
     maps: BTreeMap<NamespaceId, ShardMap>,
     /// The digest of the version of each app installed, and what a
     /// call may use, by namespace.
-    apps: BTreeMap<NamespaceId, (BTreeMap<AppName, Digest>, Allowance)>,
+    apps: BTreeMap<NamespaceId, (BTreeMap<AppName, Editions>, Allowance)>,
     peers: BTreeMap<NodeId, Peer>,
     /// The node that last answered for each shard.
     leaders: BTreeMap<ShardId, NodeId>,
@@ -1077,25 +1078,32 @@ impl<R: Reach, T: Time> Client<R, T> {
         )
     }
 
-    /// How `shard`, which `standing` says where it stands, went on past
-    /// that epoch: the successions one of its members there tells, each
-    /// checked against the committee before it. It asks one member after
-    /// another until one tells a chain that checks, and returns none when
-    /// none does, or the shard went on no further.
+    /// How `shard` went on past the epoch `vouchers` decide: the successions
+    /// one of their members tells, each checked against the committee before
+    /// it. It asks one member after another, where `peers` says it listens
+    /// or else where this client knows it to, until one tells a chain that
+    /// checks, and returns none when none does, or the shard went on no
+    /// further.
     #[cfg(feature = "bft")]
-    pub async fn successions(&self, shard: ShardId, standing: &Standing) -> Vec<Succession> {
-        let request = Request::Shard(shard, Call::Successions(standing.epoch().get()));
-        for (id, peer) in standing.peers() {
-            let Some(Reply::Successions(bytes)) =
-                self.ask_member(*id, peer.clone(), &request).await
-            else {
+    pub async fn successions(
+        &self,
+        shard: ShardId,
+        vouchers: &Vouchers,
+        peers: &BTreeMap<NodeId, Peer>,
+    ) -> Vec<Succession> {
+        let request = Request::Shard(shard, Call::Successions(vouchers.epoch().get()));
+        for id in vouchers.committee().members() {
+            let known = || self.reached(id).map(|(_, peer)| peer);
+            let Some(peer) = peers.get(&id).cloned().or_else(known) else {
+                continue;
+            };
+            let Some(Reply::Successions(bytes)) = self.ask_member(id, peer, &request).await else {
                 continue;
             };
             let Ok(successions) = Onward::decode(&bytes).map(Onward::into_successions) else {
                 continue;
             };
-            let chained =
-                Succession::chain(standing.vouchers(), standing.epoch(), &successions).is_ok();
+            let chained = Succession::chain(vouchers, &successions).is_ok();
             if chained && !successions.is_empty() {
                 return successions;
             }
@@ -1197,7 +1205,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 let id = namespace.id();
                 let apps = registry
                     .apps(id)
-                    .map(|(app, digest)| (app.clone(), digest))
+                    .map(|(app, editions)| (app.clone(), editions.clone()))
                     .collect();
                 (id, (apps, registry.allowance(id)))
             })
@@ -1410,7 +1418,9 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Procedures
             | Call::Query(_)
             | Call::Face(_)
+            | Call::Editions(_)
             | Call::Readiness(_)
+            | Call::Lacking(_)
             | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Share(_)
@@ -1908,12 +1918,12 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         self.known.lock().everyone().into_keys().collect()
     }
 
-    fn installed(&self, namespace: NamespaceId, app: &AppName) -> Option<(Digest, Allowance)> {
+    fn installed(&self, namespace: NamespaceId, app: &AppName) -> Option<(Editions, Allowance)> {
         let known = self.known.lock();
         let installed = known
             .apps
             .get(&namespace)
-            .and_then(|(apps, allowance)| Some((*apps.get(app)?, *allowance)));
+            .and_then(|(apps, allowance)| Some((apps.get(app)?.clone(), *allowance)));
         drop(known);
         installed
     }

@@ -445,7 +445,7 @@ pub enum Abort {
     /// it again fails the same way until the app is installed.
     ///
     /// [`Command::Call`]: crate::Command::Call
-    #[error("the shard has no app of that name installed")]
+    #[error("the shard has no app of that name installed, or keeps no such version of it")]
     Uninstalled,
     /// Only the apps installed on the shard may write its keys, and the
     /// command is not a call of one: it wrote nothing. Running it again

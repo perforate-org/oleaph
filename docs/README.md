@@ -27,6 +27,7 @@ Start with the [quick start](../README.md#quick-start), then
 
 | Page | About |
 | --- | --- |
+| [HTTPS](https.md) | taking browsers with or without a proxy in front |
 | [Backup and restore](backup.md) | going back to any moment of the last days |
 | [Copies outside the cluster](copies.md) | long-term copies on S3, Filecoin or a disk |
 | [Byzantine fault tolerant namespaces](bft.md) | committees of operators, and the registry |
@@ -37,6 +38,6 @@ Start with the [quick start](../README.md#quick-start), then
 | Page | About |
 | --- | --- |
 | [Architecture](architecture.md) | consensus, transactions, guarantees, checks, and where the code is |
-| [Specifications](../specs/README.md) | the protocols in Quint (in Japanese) |
+| [Specifications](../specs/README.md) | models of the protocols, in Quint |
 | [Proofs](../verus/README.md) | what Verus proves |
 | [Breaking real nodes](../outside/README.md) | tests from outside |

@@ -308,27 +308,38 @@ impl Terms {
 
     /// Follows `version` of the registry they follow, which lists `peers`
     /// and `granted`, in place of the peers, namespaces and feeds they
-    /// held. A registry that lists no committee of its own keeps the one
-    /// the terms believe, which certified the listing. Nothing changes
-    /// when they follow no registry.
+    /// held, but for the registry's own committee: they go on believing the
+    /// one that certified the listing, as the registry learns of its own
+    /// change only after it, and may list the one before
+    /// ([`Terms::succeed`]). Nothing changes when they follow no registry.
     pub(crate) fn follow(&mut self, version: u64, mut peers: Peers, granted: Granted) {
         let Some(following) = self.following.as_mut() else {
             return;
         };
-        if peers.of(following.registry).is_none()
-            && let Some(registry) = self.peers.committees.get(&following.registry)
-        {
-            drop(
-                peers
-                    .committees
-                    .insert(following.registry, registry.clone()),
-            );
+        if let Some(believed) = self.peers.committees.remove(&following.registry) {
+            let listed = peers.committees.remove(&following.registry);
+            let keeps = listed.map_or(believed.keeps, |listed| listed.keeps);
+            let registry = Peer { keeps, ..believed };
+            drop(peers.committees.insert(following.registry, registry));
         }
         following.version = version;
         self.peers = peers;
         self.mixed = granted.mixed;
         self.feeds = granted.feeds;
         self.conveyance = granted.conveyance;
+    }
+
+    /// Has them believe `vouchers` of the registry they follow, in place of
+    /// those they believed of it, which handed it on to them.
+    ///
+    /// The registry cannot list its new committee to a shard that believes
+    /// only the old one: the new one certifies what it lists.
+    pub(crate) fn succeed(&mut self, vouchers: Vouchers) {
+        let registry = self.following.map(|following| following.registry);
+        let peer = registry.and_then(|registry| self.peers.committees.get_mut(&registry));
+        if let Some(peer) = peer {
+            peer.vouchers = vouchers;
+        }
     }
 
     /// How it takes a decision on a transaction decided in `namespace`.
@@ -796,6 +807,7 @@ mod tests {
     use crate::replica::Annals;
     use crate::replica::feeds::{Feed, Feeds};
     use crate::replica::ledger::{Ledger, Settled};
+    use crate::view::Epoch;
 
     /// `amendment`, signed by `signers` in `domain`.
     fn signed(amendment: &Amendment, domain: Domain, signers: &[u64]) -> AmendmentCertificate {
@@ -827,7 +839,7 @@ mod tests {
         Setting::Peer(
             ShardId::new(shard),
             NamespaceId::DEFAULT,
-            Vouchers::new(committee(), Domain::new([2; 32])),
+            Vouchers::new(Epoch::FIRST, committee(), Domain::new([2; 32])),
         )
     }
 
@@ -908,7 +920,7 @@ mod tests {
         let replaced = Terms::first().with(peer(2)).with(Setting::Peer(
             ShardId::new(2),
             NamespaceId::DEFAULT,
-            Vouchers::new(committee(), Domain::new([4; 32])),
+            Vouchers::new(Epoch::FIRST, committee(), Domain::new([4; 32])),
         ));
         assert_eq!(
             replaced.peers.of(ShardId::new(2)).map(Vouchers::domain),
@@ -920,7 +932,7 @@ mod tests {
             Peers::none()
                 .with(
                     ShardId::new(2),
-                    Vouchers::new(committee(), Domain::new([4; 32]))
+                    Vouchers::new(Epoch::FIRST, committee(), Domain::new([4; 32]))
                 )
                 .keeping(ShardId::new(2), NamespaceId::DEFAULT)
         );

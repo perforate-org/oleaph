@@ -61,15 +61,16 @@ pub use command::call::{
 };
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
-    Allowance, AppName, BadAppName, BadBodies, BadCurb, BadDestination, BadFuel, BadGrant, BadHeap,
-    BadLimits, BadSearchable, BadSizes, BadWriters, Bodies, Caller, Curb, Destination,
-    Destinations, Exceeds, Fuel, Grant, Grants, Heap, Install, Limits, Measure, ReadFuel,
-    Searchable, Sizes, Writers, is_label,
+    Allowance, AppName, BadAppName, BadBodies, BadCurb, BadDestination, BadEdition, BadFuel,
+    BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes, BadWriters, Bodies,
+    Caller, Curb, Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel, Grant,
+    Grants, Heap, Install, Limits, Manifest, Measure, Packed, ReadFuel, Searchable, Shown, Sizes,
+    Unmade, Writers, is_label,
 };
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::leaving::Leaving;
 pub use command::kept::modules::{
-    Modules, body as module, fetch_modules_with, keep as keep_module,
+    Modules, body as module, fetch_modules_with, keep as keep_module, lacking as lacking_parts,
 };
 pub use command::kept::usage::Spent;
 pub use command::outcall::cause::Cause;
@@ -106,6 +107,7 @@ pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, Unhanded};
 
+pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
 pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
 pub use span::{End, Limit, NamespaceId, Reach, Span, Spans, Window};

@@ -49,13 +49,11 @@ use oleaph_bft::{
 };
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::whole;
+use crate::{alone, under, whole};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{DualKey, Principal, VerifyingKey};
 use oleaph_shard::{NamespaceId, Shard, ShardId, Split};
-use oleaph_storage::{
-    Command, Deadline, End, Entry, FieldedState, PagedError, Span, Stage, WriteBatch,
-};
+use oleaph_storage::{Command, Deadline, Entry, FieldedState, PagedError, Span, Stage, WriteBatch};
 
 use super::anchor::{Anchor, AnchorCertificate};
 use super::conveying::{ConveyanceCertificate, Turn, parties};
@@ -71,6 +69,7 @@ use super::region::{Region, RegionCertificate};
 use super::requirement::{Requirements, RequirementsCertificate, Shortfall};
 
 use crate::NamespaceName;
+use crate::namespace::tenants::standings;
 use crate::nodes::standing::Standing;
 
 /// The key of the count of mutations recorded.
@@ -390,11 +389,7 @@ impl Registry {
     pub fn new(meta: ShardId, first: &Change) -> Self {
         Self {
             meta,
-            first: Standing::new(
-                first.epoch(),
-                Vouchers::first(meta, first),
-                first.peers().clone(),
-            ),
+            first: Standing::new(Vouchers::first(meta, first), first.peers().clone()),
         }
     }
 
@@ -774,11 +769,7 @@ impl Registry {
             .ok_or(Refusal::Astray(shard))?;
         let first = Change::new(Epoch::FIRST, heirs.clone(), today.peers().clone())
             .ok_or(Refusal::Unreadable(DecodeError::Invalid))?;
-        let standing = Standing::new(
-            Epoch::FIRST,
-            Vouchers::first(right, &first),
-            first.peers().clone(),
-        );
+        let standing = Standing::new(Vouchers::first(right, &first), first.peers().clone());
         let split = Turn::Split(Split::new(halves.right().start(), right, kept.epoch()));
         let feeds = Self::feeds(kv, shard)?;
         let batch = Self::leaves(kv, shard)?.into_iter().fold(
@@ -1283,10 +1274,7 @@ impl Registry {
                 return Err(Refusal::Unseated(node.id()));
             }
         }
-        Ok((
-            shard,
-            Standing::new(first.epoch(), vouchers, first.peers().clone()),
-        ))
+        Ok((shard, Standing::new(vouchers, first.peers().clone())))
     }
 
     /// `batch`, with where the meta shard stands as its charter names
@@ -1440,28 +1428,6 @@ pub(super) fn pledging_spans(pledge: &Pledge) -> Vec<Span> {
         .collect()
 }
 
-/// The span of `key` alone.
-fn alone(key: Vec<u8>) -> Option<Span> {
-    let end = End::Before([key.as_slice(), &[0]].concat());
-    Span::new(key, end)
-}
-
-/// The span of every key that starts with `prefix`.
-fn under(prefix: &[u8]) -> Option<Span> {
-    let mut end = prefix.to_vec();
-    // The first key after every one under the prefix: its last byte that
-    // can grow, grown, and what follows it dropped.
-    while end.pop_if(|last| *last == u8::MAX).is_some() {}
-    let end = match end.last_mut() {
-        Some(last) => {
-            *last = last.checked_add(1)?;
-            End::Before(end)
-        }
-        None => End::Unbounded,
-    };
-    Span::new(prefix, end)
-}
-
 /// Reads a namespace's id, as a name's key holds it.
 pub(super) fn read_id(reader: &mut Reader<'_>) -> Result<NamespaceId, DecodeError> {
     Ok(NamespaceId::new(reader.read()?))
@@ -1497,9 +1463,12 @@ fn fit(kv: &FieldedState, committee: &Committee) -> Result<Vec<Node>, Refusal> {
 /// gained since the split, so every shard's leaves are proved, not the
 /// shard's alone.
 ///
-/// The meta shard's own committee is listed once anything is recorded;
-/// until then, a follower goes on believing the first, which it believed
-/// to follow.
+/// Whatever is listed of the meta shard's own committee, a follower goes on
+/// believing the one it believed, until that hands the shard to another.
+///
+/// A shard may follow a directory of namespaces instead of the registry: then
+/// it believes the shards that the directory says where they stand. No shard
+/// is both, so the keys tell which it follows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Listings;
@@ -1514,24 +1483,25 @@ impl Listings {
 
 impl Directory for Listings {
     fn spans(&self, here: ShardId) -> Vec<Span> {
-        // The version is one key, which no other key starts with but a
-        // longer one, which the registry never writes.
-        let version = Span::new(VERSION, End::Before([VERSION, &[0]].concat()));
-        [
-            version,
+        let own = [
+            alone(VERSION.to_vec()),
             under(SHARDS),
             under(SPANS),
             under(LEAVES),
             under(FEEDS),
             under(&splits_key(here)),
             under(&conveyance_key(here)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        ];
+        own.into_iter()
+            .chain(standings::spans())
+            .flatten()
+            .collect()
     }
 
     fn list(&self, here: ShardId, entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Listing, Disallowed> {
+        if let Some(listing) = standings::listing(entries).map_err(Disallowed::new)? {
+            return Ok(listing);
+        }
         let mut version = 0;
         let mut shards = BTreeMap::new();
         let mut kept = Vec::new();

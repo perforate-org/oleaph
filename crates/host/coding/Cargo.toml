@@ -1,0 +1,21 @@
+[package]
+name = "oleaph-coding"
+description = "The codings a response body is sent in: which of them a client takes, and Brotli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+brotli.workspace = true
+bytes = "1"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

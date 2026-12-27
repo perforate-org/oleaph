@@ -9,8 +9,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{
-    Allowance, AppName, Curb, Destinations, Digest, Grants, KvStateOn, Limits, Medium, Searchable,
-    Spent, WriteBatch, Writers,
+    Allowance, AppName, Curb, Destinations, Editions, Grants, KvStateOn, Limits, Medium,
+    Searchable, Spent, WriteBatch, Writers,
 };
 use oleaph_wal::{Protection, Signer};
 
@@ -386,9 +386,9 @@ impl Registry {
         }
     }
 
-    /// The apps installed in `namespace`, each with the digest of its
-    /// version, in order of their names.
-    pub fn apps(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, Digest)> {
+    /// The apps installed in `namespace`, each with the versions of it
+    /// kept, in order of their names.
+    pub fn apps(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, &Editions)> {
         self.apps.of(namespace)
     }
 

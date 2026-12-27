@@ -74,8 +74,9 @@ mod nodes;
 mod registry;
 mod remote;
 
+pub use apps::bodies::{Consignment, Module, module};
 pub use apps::controllers::{BadControllers, Controllers};
-pub use apps::{Day, Installing, Spending, module};
+pub use apps::{Day, Installing, Spending};
 pub use client::{
     Controlling, Created, Keeping, Mixing, Protecting, allocate, announce, charter, control,
     controllers, create, install, keep, mix, protect, registry, report, seat, spend,
@@ -154,6 +155,30 @@ fn whole<T>(
     let value = decode(&mut reader)?;
     reader.finish()?;
     Ok(value)
+}
+
+/// The span of `key` alone.
+#[cfg(feature = "bft")]
+fn alone(key: Vec<u8>) -> Option<oleaph_storage::Span> {
+    let end = oleaph_storage::End::Before([key.as_slice(), &[0]].concat());
+    oleaph_storage::Span::new(key, end)
+}
+
+/// The span of every key that starts with `prefix`.
+#[cfg(feature = "bft")]
+fn under(prefix: &[u8]) -> Option<oleaph_storage::Span> {
+    let mut end = prefix.to_vec();
+    // The first key after every one under the prefix: its last byte that
+    // can grow, grown, and what follows it dropped.
+    while end.pop_if(|last| *last == u8::MAX).is_some() {}
+    let end = match end.last_mut() {
+        Some(last) => {
+            *last = last.checked_add(1)?;
+            oleaph_storage::End::Before(end)
+        }
+        None => oleaph_storage::End::Unbounded,
+    };
+    oleaph_storage::Span::new(prefix, end)
 }
 
 /// Why records could not be read from a meta shard's state kept on a

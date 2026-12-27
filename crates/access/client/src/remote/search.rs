@@ -9,12 +9,9 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use oleaph_shard::Shard;
-use oleaph_storage::{Interpreted, Searchable};
+use oleaph_storage::{Hit, Interpreted, MOST_HITS, Searchable};
 
 use super::{Asking, Chosen, FOUND, JUDGED, SEARCH, put_count};
-
-/// The most hits a [`Search`] asks one shard for.
-pub const MOST_HITS: u16 = 100;
 
 /// How a [`Search`] ranks the passages it found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -319,56 +316,6 @@ pub enum Answered {
     NeedsInput(Asking),
 }
 
-/// A passage a [`Search`] found: of which document, which of its
-/// passages, the passage's text and how well it matched.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hit {
-    key: Vec<u8>,
-    passage: u16,
-    text: String,
-    score: u64,
-}
-
-impl Hit {
-    /// Passage number `passage` of the value at `key`, which reads `text`
-    /// and scored `score`.
-    #[must_use]
-    pub const fn new(key: Vec<u8>, passage: u16, text: String, score: u64) -> Self {
-        Self {
-            key,
-            passage,
-            text,
-            score,
-        }
-    }
-
-    /// The key of the document it is a passage of.
-    #[must_use]
-    pub fn key(&self) -> &[u8] {
-        &self.key
-    }
-
-    /// Which of the document's passages it is, from 0.
-    #[must_use]
-    pub const fn passage(&self) -> u16 {
-        self.passage
-    }
-
-    /// Its text.
-    #[must_use]
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    /// How well it matched: the higher, the better. Scores of one search
-    /// compare across shards, as every index fuses its rankings alike, and
-    /// every judge scores how likely a passage answers alike.
-    #[must_use]
-    pub const fn score(&self) -> u64 {
-        self.score
-    }
-}
-
 /// Writes [`Reply::Found`](super::Reply::Found): its tag, the shard, and `count u32
 /// (bytes(key) u16(passage) bytes(text) u64(score))*`.
 pub(super) fn put_found(out: &mut Vec<u8>, shard: &Shard, hits: &[Hit]) -> io::Result<()> {
@@ -376,10 +323,10 @@ pub(super) fn put_found(out: &mut Vec<u8>, shard: &Shard, hits: &[Hit]) -> io::R
     shard.encode(out)?;
     put_count(out, hits.len())?;
     for hit in hits {
-        put_bytes(out, &hit.key)?;
-        out.extend_from_slice(&hit.passage.to_le_bytes());
-        put_bytes(out, hit.text.as_bytes())?;
-        out.extend_from_slice(&hit.score.to_le_bytes());
+        put_bytes(out, hit.key())?;
+        out.extend_from_slice(&hit.passage().to_le_bytes());
+        put_bytes(out, hit.text().as_bytes())?;
+        out.extend_from_slice(&hit.score().to_le_bytes());
     }
     Ok(())
 }
@@ -393,12 +340,8 @@ pub(super) fn read_found(reader: &mut Reader<'_>) -> Result<(Shard, Vec<Hit>), D
     }
     let hits = (0..count)
         .map(|_| {
-            Ok(Hit {
-                key: reader.bytes()?.to_vec(),
-                passage: reader.read()?,
-                text: utf8(reader)?,
-                score: reader.read()?,
-            })
+            let key = reader.bytes()?.to_vec();
+            Ok(Hit::new(key, reader.read()?, utf8(reader)?, reader.read()?))
         })
         .collect::<Result<_, DecodeError>>()?;
     Ok((shard, hits))

@@ -1041,7 +1041,12 @@ fn a_call_that_only_reads_burns_more_where_only_its_caller_waits() {
     assert_eq!(applied(&replica), logged, "neither writes");
     let on_the_state = replica.read(|state| {
         let call = runs(Access::Read);
-        super::answering::unwritten_call(state, &call, Deadline::ZERO)
+        super::answering::unwritten_call(
+            state,
+            oleaph_storage::Searched::NONE,
+            &call,
+            Deadline::ZERO,
+        )
     });
     let outcome = on_the_state.now_or_never().unwrap().unwrap();
     let outcome = outcome.sure().unwrap();
@@ -1089,8 +1094,14 @@ fn a_call_that_only_reads_is_answered_beside_a_prepared_transaction() {
     assert_eq!(applied(&replica), held, "neither wrote");
     let is_answered = |access| {
         let call = script_call("get", &["{k}free"]).with_access(access);
-        let on_the_state = replica
-            .read(move |state| super::answering::unwritten_call(state, &call, Deadline::ZERO));
+        let on_the_state = replica.read(move |state| {
+            super::answering::unwritten_call(
+                state,
+                oleaph_storage::Searched::NONE,
+                &call,
+                Deadline::ZERO,
+            )
+        });
         let outcome = on_the_state.now_or_never().unwrap().unwrap();
         outcome.sure().is_some()
     };
@@ -1125,7 +1136,11 @@ fn queried(replica: &Fake, at: Version, now: u64, (name, args): (&str, &[&str]))
     let call = crate::fixture::call(name, args).with_access(oleaph_storage::Access::Read);
     let query = Query::new(at, Deadline::from_millis(now), call).unwrap();
     query
-        .answer(replica, Deadline::from_millis(NOW))
+        .answer(
+            replica,
+            oleaph_storage::Searched::NONE,
+            Deadline::from_millis(NOW),
+        )
         .now_or_never()
         .unwrap()
 }
@@ -1249,7 +1264,7 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
     use oleaph_storage::{Bodies, Face};
     // The process knows how to run the app from here on.
     let _known = crate::fixture::call("get", &[]);
-    let faced = |replica: &Fake| ask(replica, Call::Face(crate::fixture::shop()));
+    let faced = |replica: &Fake| ask(replica, Call::Face(crate::fixture::shop().into()));
     let bare = Fake::whole(Route::Here);
     assert_eq!(faced(&bare), Reply::Refused(Abort::Uninstalled));
     assert_eq!(
@@ -1270,6 +1285,18 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
 }
 
 #[test]
+fn a_replica_tells_which_versions_of_an_app_it_keeps() {
+    let kept = |replica: &Fake| ask(replica, Call::Editions(crate::fixture::shop()));
+    let bare = Fake::whole(Route::Here);
+    assert_eq!(kept(&bare), Reply::Refused(Abort::Uninstalled));
+    let body = oleaph_storage::Digest::component(b"procedures");
+    assert_eq!(
+        kept(&with_app(bare, b"procedures")),
+        Reply::Editions(oleaph_storage::Editions::new(body))
+    );
+}
+
+#[test]
 fn a_replica_tells_how_ready_its_process_is_to_run_a_body() {
     // The process knows how to run apps from here on.
     let _known = crate::fixture::call("get", &[]);
@@ -1281,6 +1308,21 @@ fn a_replica_tells_how_ready_its_process_is_to_run_a_body() {
     let ready = Some(oleaph_storage::Readiness::Ready);
     assert_eq!(readiness(b"procedures"), Reply::Readiness(ready));
     assert_eq!(readiness(crate::fixture::UNTOLD), Reply::Readiness(None));
+}
+
+#[test]
+fn a_replica_tells_which_parts_no_app_installed_has() {
+    let replica = with_app(Fake::whole(Route::Here), b"handler");
+    let [has, lacks] = [b"handler".as_slice(), b"another"].map(oleaph_storage::Digest::component);
+    assert_eq!(
+        ask(&replica, Call::Lacking(vec![lacks, has])),
+        Reply::Lacking(vec![lacks])
+    );
+    assert_eq!(
+        ask(&Fake::whole(Route::Here), Call::Lacking(vec![has])),
+        Reply::Lacking(vec![has]),
+        "what another shard installed"
+    );
 }
 
 #[test]

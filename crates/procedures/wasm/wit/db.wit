@@ -346,6 +346,45 @@ interface gql {
   query: func(asked: list<u8>, eyes: eyes) -> result<list<u8>, failure>;
 }
 
+/// Searches of the values at the app's keys, by their words and, where the
+/// node has a model for it, by their meaning.
+///
+/// The namespace has to be searchable, and the call one that only reads,
+/// answered by one node from the index that it keeps of the shard. The index
+/// follows the keys a moment behind: an app that must not show what is no
+/// longer so gets the keys it finds.
+interface search {
+  /// A passage of a value.
+  record hit {
+    key: list<u8>,
+    /// Which of the value's passages it is, from 0.
+    passage: u16,
+    /// Its text.
+    text: string,
+    /// How well it matched, the higher the better: of use only beside
+    /// those of the same search.
+    score: u64,
+  }
+
+  /// Why a search found nothing.
+  enum refusal {
+    /// A key of the range begins with no prefix the call declares.
+    undeclared,
+    /// The call may write: only one that only reads searches.
+    writing,
+    /// There is no index where the call runs: the namespace is not
+    /// searchable, or was not a moment ago, or has Byzantine fault
+    /// tolerant shards, or the call reaches for more than one shard.
+    unindexed,
+  }
+
+  /// The best passages for `query`, at most `limit` and 100, best first and
+  /// one of each value, of the values at the keys from `start` up to `end`,
+  /// or past every key of the area. The range lies within one declared
+  /// prefix's keys. What other keys hold tells in nothing it answers.
+  find: func(query: string, start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<hit>, refusal>;
+}
+
 /// The buckets and objects of the namespace (Oleaph Storage), as a call
 /// of an app reaches them.
 ///
@@ -677,6 +716,7 @@ world procedures {
   import shared;
   import graph;
   import engine;
+  import search;
   import objects;
   import clock;
   import caller;
@@ -710,6 +750,7 @@ world handler {
   import shared;
   import graph;
   import engine;
+  import search;
   import objects;
   import clock;
   import caller;

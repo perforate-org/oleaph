@@ -22,7 +22,7 @@ use crate::dag::Certificate;
 use crate::dag::Scores;
 use crate::dag::sync::{BURST, Namer, Supply, Transfer};
 use crate::dag::{
-    Applied, Base, Block, BlockId, Closing, Command, Config, Message, Parcel, Round, Wait,
+    Applied, Base, Block, BlockId, Closing, Command, Config, Message, Parcel, Round, Vertex, Wait,
 };
 use crate::dag::{Stated, Weight};
 use crate::fixture::{
@@ -33,6 +33,7 @@ use crate::rejection::Rejection;
 use crate::replica::{Claim, KeysIn, Ledger, Parted, Settled, Slack};
 use crate::view::{Epoch, Time};
 use oleaph_codec::Reader;
+use oleaph_crypto::merkle::Digest;
 
 mod presence;
 mod record;
@@ -112,7 +113,7 @@ impl When {
 }
 
 fn open(dir: &TempDir, node: u64, ledger: Ledger, shape: fn(Config) -> Config) -> Member {
-    let config = Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST);
+    let config = Config::new(NodeId::new(node), key(node), vouchers());
     let config = shape(config);
     let voter = Voter::new(config, keyring(dir.path(), node));
     let member = Member::open(dir.path(), Options::default(), voter, ledger, BEAT);
@@ -154,12 +155,12 @@ fn read(table: &Table, seat: usize, key: &str) -> Option<Vec<u8>> {
     read(&table.members[seat].holding().ledger())
 }
 
-/// The block that `message` shows its member, after those before it.
-fn shown((_, message): &(NodeId, Message)) -> Option<Block> {
-    let Message::Blocks(blocks) = message else {
+/// The block that `message` shows its member, which its sender just made.
+fn shown((_, message): &(NodeId, Message)) -> Option<Vertex> {
+    let Message::Lean(lean) = message else {
         return None;
     };
-    blocks.last().cloned()
+    Some(lean.vertex().clone())
 }
 
 /// The signed order that puts `value` at `key`, the client's `nonce`th.
@@ -239,8 +240,8 @@ impl Table {
         self.settled[seat].extend(done.settled().iter().cloned());
         self.ledgers.push(self.members[seat].applied());
         // A member's blocks say it applied a ledger it did apply.
-        let blocks: Vec<Block> = done.sends().iter().filter_map(shown).collect();
-        let own = blocks.iter().map(Block::header);
+        let blocks: Vec<Vertex> = done.sends().iter().filter_map(shown).collect();
+        let own = blocks.iter().map(Vertex::header);
         for header in own.filter(|header| header.author() == from) {
             assert!(self.ledgers.contains(&header.attested().latest()));
             let pinned = header.attested().into_iter().last().unwrap();
@@ -591,9 +592,11 @@ fn a_member_brought_blocks_at_once_asks_each_sender_for_what_its_own_refers_to()
         let to_it = table.lost.iter();
         let to_it = to_it.filter(|(from, to, _)| from.get() == sender && to.get() == 4);
         let blocks = to_it.filter_map(|(_, _, message)| message.clone().supply().ok());
-        let blocks = blocks.filter_map(|load| match load {
-            Supply::Blocks(several) => Some(several),
-            Supply::Parcel(_) => None,
+        let blocks = blocks.map(|load| match load {
+            Supply::Blocks(several) => several,
+            // One that carries commands lacks them here.
+            Supply::Lean(lean) => lean.whole(|_| None).into_iter().collect(),
+            Supply::Section(_) | Supply::Parcel(_) => Vec::new(),
         });
         blocks.flatten().collect()
     };
@@ -633,8 +636,10 @@ fn a_member_brought_all_it_lacks_at_once_makes_one_block_and_asks_for_none() {
         .filter(|(_, to, _)| to.get() == 4)
         .filter_map(|(from, _, message)| Some((*from, message.clone().supply().ok()?)))
         .collect();
-    // Those that others refer to come after them.
+    // Those that others refer to come after them, but none before the
+    // commands it carries.
     brought.reverse();
+    brought.sort_by_key(|(_, load)| !matches!(load, Supply::Section(_)));
     let far = table.members[0].core.round();
     let now = table.now();
     let member = &mut table.members[3];
@@ -644,19 +649,11 @@ fn a_member_brought_all_it_lacks_at_once_makes_one_block_and_asks_for_none() {
     if let Some(wait) = done.timer().filter(|_| member.core.round() == before) {
         done = member.handle(now, Told::Expired(wait.round())).unwrap();
     }
-    let shown = |(to, message): &(NodeId, Message)| {
-        if let Message::Blocks(blocks) = message
-            && to.get() == 1
-        {
-            blocks.clone()
-        } else {
-            Vec::new()
-        }
-    };
     let made: Vec<Round> = done
         .sends()
         .iter()
-        .flat_map(shown)
+        .filter(|(to, _)| to.get() == 1)
+        .filter_map(shown)
         .map(|block| block.header().round())
         .filter(|round| *round > before)
         .collect();
@@ -672,9 +669,13 @@ fn a_member_asks_again_for_the_blocks_it_lacks_when_no_answer_comes() {
     table.carry();
     // One block that member 4 was not sent the blocks before.
     let alone = |(_, to, message): &&(NodeId, NodeId, Message)| {
-        to.get() == 4 && matches!(message, Message::Blocks(blocks) if blocks.len() == 1)
+        to.get() == 4 && matches!(message, Message::Lean(lean) if lean.names().is_empty())
     };
-    let (from, _, block) = table.lost.iter().rev().find(alone).unwrap().clone();
+    let (from, _, bare) = table.lost.iter().rev().find(alone).unwrap().clone();
+    let Message::Lean(lean) = bare else {
+        panic!("a block without commands");
+    };
+    let block = Message::Blocks(vec![lean.whole(|_| None).unwrap()]);
     let now = table.now();
     let done = table.members[3]
         .handle(now, Told::Heard(from, block.clone()))
@@ -731,6 +732,44 @@ fn the_members_wait_for_a_leader_no_longer_than_they_are_to() {
         assert_eq!(table.ledger(seat), table.ledger(0));
         assert_eq!(applied(&table.ran(seat)), 1);
     }
+}
+
+#[test]
+fn a_block_whose_commands_were_lost_is_asked_for_whole() {
+    let mut table = Table::new();
+    table.drops = |message| matches!(message, Message::Section(_));
+    table.submit(0, put(1, "a", b"1"));
+    table.carry();
+    assert!(!table.lost.is_empty(), "its author sent them ahead");
+    for seat in 0..4 {
+        assert_eq!(table.ledger(seat).0, Height::new(1), "seat {seat}");
+        assert_eq!(read(&table, seat, "a"), Some(b"1".to_vec()));
+    }
+}
+
+#[test]
+fn commands_go_to_each_member_once_and_before_the_block_that_names_them() {
+    let mut table = Table::new();
+    table.submit(0, put(1, "a", b"1"));
+    let mut ahead: Vec<(NodeId, NodeId, Digest)> = Vec::new();
+    let mut carried = 0_usize;
+    while let Some((from, to, message)) = table.flights.pop_front() {
+        assert!(!matches!(message, Message::Want(_)), "nothing was lost");
+        if let Message::Section(section) = &message {
+            ahead.push((from, to, section.name()));
+        } else if let Message::Lean(lean) = &message {
+            let mut names = lean.names().iter();
+            assert!(names.all(|name| ahead.contains(&(from, to, *name))));
+            carried = carried.saturating_add(lean.names().len());
+        }
+        table.hand(from, to, message);
+    }
+    assert_eq!(
+        (ahead.len(), carried),
+        (3, 3),
+        "one section to three others"
+    );
+    assert_eq!(read(&table, 3, "a"), Some(b"1".to_vec()));
 }
 
 /// The heights of the states the member at `seat` keeps, once on disk.
@@ -1057,7 +1096,7 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
         )),
         1
     );
-    let namers = [Namer::new(Epoch::FIRST, vouchers(), NodeId::new(1))];
+    let namers = [Namer::new(vouchers(), NodeId::new(1))];
     let mut transfer = Transfer::default();
     let asked = |asks: Vec<(NodeId, Message)>| -> Vec<Message> {
         asks.into_iter().map(|(_, ask)| ask).collect()
@@ -1444,9 +1483,7 @@ fn a_member_that_went_on_shows_one_that_knows_less_how() {
         assert_eq!(told.len(), 1, "seat {seat}");
         let (to, whole) = &told[0];
         assert_eq!(*to, from);
-        let first = vouchers();
-        let quorum = whole.verify(first.committee(), first.domain(), Epoch::FIRST);
-        assert_eq!(quorum, Ok(()));
+        assert_eq!(whole.verify(&vouchers()), Ok(()));
         assert_eq!(
             shown(seat, Message::Sits(Epoch::FIRST)),
             told,
@@ -1528,7 +1565,7 @@ fn crossed(ledger: fn() -> Ledger, after: u8) -> (Table, Height) {
     let ended = Height::new(table.ledger(0).0.get().saturating_sub(1));
     assert_eq!(table.succeeded[..3], [Some(Epoch::new(1)); 3]);
     // The members voted in the epoch that ended.
-    let first = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
+    let first = Config::new(NodeId::new(1), key(1), vouchers());
     let closed = end(&table, &[1, 2, 3, 4], &[1, 2, 3]);
     let unled = Handover::after(&first, &[], &closed, Scores::default()).ok();
     assert_ne!(table.members[0].handover, unled);

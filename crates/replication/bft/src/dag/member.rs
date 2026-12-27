@@ -46,11 +46,11 @@ use oleaph_wal::Options;
 use super::past::trail::Trail;
 use super::past::{Passed, Trailed};
 use super::picture::Picture;
-use super::sync::{Asked, Holders, Namer, Supply, Taken, Transfer};
+use super::sync::{Asked, Holders, Namer, Stash, Supply, Taken, Transfer};
 use super::{
     Applied, Attested, Base, Block, BlockId, Closing, Config, Core, Event, Given, Handover,
-    Journal, Lane, Laned, Message, Presence, Reach, Reply, Round, Standing, Step, Subdag, Wait,
-    Waits, Weight, Words, asks,
+    Journal, Lane, Laned, Lean, Message, Presence, Reach, Reply, Round, Standing, Step, Subdag,
+    Wait, Waits, Weight, Words, asks,
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{Change, Domain, Tenure, Vouchers};
@@ -321,6 +321,8 @@ pub struct Member {
     others: Vec<NodeId>,
     /// What it knows each of them to hold.
     reach: Reach,
+    /// The sections of blocks to come that they sent.
+    stash: Stash,
     /// The rounds it was sent a block of and may lack others of.
     waits: Waits,
     /// The ledger it applied that every member says it applied, at
@@ -457,6 +459,7 @@ impl Member {
             holding,
             vouchers,
             reach,
+            stash: Stash::default(),
             waits: Waits::default(),
             pinned: Applied::NONE,
             beat,
@@ -794,6 +797,12 @@ impl Member {
             Told::Heard(from, Message::Parcel(parcel)) => {
                 self.take_in(vec![(from, Supply::Parcel(parcel))], &mut done)?;
             }
+            Told::Heard(from, Message::Section(section)) => {
+                self.take_in(vec![(from, Supply::Section(section))], &mut done)?;
+            }
+            Told::Heard(from, Message::Lean(lean)) => {
+                self.take_in(vec![(from, Supply::Lean(lean))], &mut done)?;
+            }
             Told::Supplied(brought) => self.take_in(brought, &mut done)?,
             Told::Heard(
                 from,
@@ -916,6 +925,16 @@ impl Member {
         for (from, load) in brought {
             let blocks = match load {
                 Supply::Blocks(blocks) => blocks,
+                Supply::Section(section) => {
+                    self.stash.keep(&self.others, from, section);
+                    continue;
+                }
+                Supply::Lean(lean) => {
+                    holders.note(from, lean.vertex());
+                    shown.push((from, lean.vertex().clone()));
+                    done.sends.extend(self.complete(from, *lean));
+                    continue;
+                }
                 Supply::Parcel(parcel) => {
                     self.due.push_back(Event::Delivered(from, parcel));
                     continue;
@@ -943,13 +962,27 @@ impl Member {
         Ok(())
     }
 
+    /// Has the consensus learn of the block that `from` showed as `lean`, or
+    /// asks for it whole if some of it did not come.
+    fn complete(&mut self, from: NodeId, lean: Lean) -> Vec<(NodeId, Message)> {
+        let name = lean.header().id();
+        if self.core.knows(name) {
+            return Vec::new();
+        }
+        if let Some(block) = self.stash.whole(from, lean) {
+            self.due.push_back(Event::Received(Box::new(block)));
+            return Vec::new();
+        }
+        let asks = self.asked.of(from, &BTreeSet::from([name]));
+        asks.into_iter().map(|ask| (from, ask)).collect()
+    }
+
     /// The committees on whose word it takes a state: its own, then
     /// that of the last epoch it was shown the shard went on to.
     fn naming(&self) -> Vec<Namer> {
         let node = self.core.node();
-        let own = (self.epoch(), &self.vouchers);
-        let named = iter::once(own).chain(self.ahead.last());
-        let named = named.map(|(epoch, vouchers)| Namer::new(epoch, vouchers.clone(), node));
+        let named = iter::once(&self.vouchers).chain(self.ahead.last());
+        let named = named.map(|vouchers| Namer::new(vouchers.clone(), node));
         named.collect()
     }
 
@@ -1272,7 +1305,7 @@ impl Member {
     pub fn says(&self) -> Vec<(NodeId, Message)> {
         let ahead = self.ahead.last();
         // It asks how the last epoch it knows of ended.
-        let sits = Message::Sits(ahead.map_or_else(|| self.config.epoch(), |(epoch, _)| epoch));
+        let sits = Message::Sits(ahead.unwrap_or(&self.vouchers).epoch());
         // One that closed its epoch lacks no block of it, and one that
         // awaits its state takes none.
         let blocks = self.closing.is_none() && !self.awaits();
@@ -1288,7 +1321,7 @@ impl Member {
         };
         let others: BTreeSet<NodeId> = self.others.iter().copied().collect();
         let next = ahead.into_iter();
-        let next = next.flat_map(|(_, vouchers)| vouchers.committee().members());
+        let next = next.flat_map(|vouchers| vouchers.committee().members());
         let next = next.filter(|other| *other != self.node() && !others.contains(other));
         let whom: Vec<NodeId> = self.others.iter().copied().chain(next).collect();
         whom.iter().flat_map(to).collect()
@@ -1323,6 +1356,11 @@ impl Member {
             }
             let step = self.core.handle_all(learned);
             self.journal.keep(&self.core, &step)?;
+            for section in step.sealed() {
+                let ahead = self.others.iter().copied();
+                let ahead = ahead.map(|other| (other, Message::Section(section.clone())));
+                done.sends.extend(ahead);
+            }
             let (held, rest) = holders.of(step.wanted());
             let other = rest.first().and_then(|_| self.next());
             for (holder, names) in held.into_iter().chain(other.zip(Some(rest))) {
@@ -1547,6 +1585,7 @@ impl Member {
         let node = self.core.node();
         let others = self.vouchers.committee().members();
         self.others = others.filter(|other| other.ne(&node)).collect();
+        self.stash.only(&self.others);
         self.reach = Reach::default();
         self.waits = Waits::default();
         self.transfer = Transfer::default();
@@ -1595,12 +1634,13 @@ impl Member {
         let apart = Message::parcel(&self.core, block);
         for other in &self.others {
             let shown = self.reach.show(&self.core, *other, name);
-            let Some(blocks) = self.filled(shown)? else {
+            let Some(shown) = shown else {
                 continue;
             };
-            done.sends
-                .extend(apart.iter().cloned().map(|apart| (*other, apart)));
-            done.sends.push((*other, blocks));
+            let (before, last) = shown.lean(&self.core, name);
+            let before = self.filled(before)?;
+            let news = apart.iter().cloned().chain(before).chain(last);
+            done.sends.extend(news.map(|news| (*other, news)));
         }
         Ok(())
     }

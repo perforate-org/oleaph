@@ -251,12 +251,16 @@ impl Assembly {
             .map(|id| (*id, vote(*id, Epoch::FIRST).verifying_key()))
             .collect();
         let committee = Committee::new(keys).map_err(|_unfit| Discord::NoCommittee(members))?;
-        let vouchers = Vouchers::new(committee.clone(), Domain::of(SHARD, &committee));
+        let vouchers = Vouchers::new(
+            Epoch::FIRST,
+            committee.clone(),
+            Domain::of(SHARD, &committee),
+        );
         let seats: Vec<Seat> = ids
             .iter()
             .map(|id| {
                 let key = vote(*id, Epoch::FIRST);
-                let config = conduct(Config::new(*id, key, vouchers.clone(), Epoch::FIRST));
+                let config = conduct(Config::new(*id, key, vouchers.clone()));
                 let mut others = ids.clone();
                 let _own = others.remove(id);
                 Seat::new(config, others, vouchers.clone())
@@ -376,7 +380,7 @@ impl Assembly {
         let keys: Vec<SigningKey> = members.iter().map(|id| vote(*id, now)).collect();
         let signers = members.iter().copied().zip(&keys);
         let succession = Succession::sign(change, Milestone::NONE, self.vouchers.domain(), signers);
-        if let Ok(vouchers) = succession.follow(&self.vouchers, now) {
+        if let Ok(vouchers) = succession.follow(&self.vouchers) {
             self.vouchers = vouchers;
         }
         self.record.ends(command.clone(), succession);
@@ -445,7 +449,7 @@ impl Assembly {
             .flat_map(Subdag::blocks)
             .filter_map(|id| self.seats.iter().find_map(|seat| seat.holds(*id)))
             .filter(|block| whose(block.header().author()))
-            .flat_map(|block| block.batch().commands().iter().cloned())
+            .flat_map(|block| block.batch().commands().cloned())
             .collect()
     }
 

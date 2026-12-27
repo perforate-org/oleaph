@@ -8,7 +8,7 @@
 
 use oleaph_crypto::Trust;
 use oleaph_storage::{
-    Access, AppName, Call, Caller, Clock, Deadline, Error, Face, Forged, Header, Incoming,
+    Access, AppName, Call, Caller, Clock, Deadline, Error, Face, Forged, Header, Incoming, Shown,
     SignedRequest,
 };
 
@@ -88,7 +88,7 @@ impl Mounted {
         &self.target
     }
 
-    /// The call of the handler of `app`, which is mounted here, with the
+    /// The call of the handler of `shown`, which is mounted here, with the
     /// request of `method`, with `headers` and `body`, and [`MOUNTED`] in
     /// place of any it has.
     ///
@@ -99,7 +99,7 @@ impl Mounted {
     /// with.
     pub fn visit(
         self,
-        app: AppName,
+        shown: Shown,
         method: &str,
         headers: impl IntoIterator<Item = Header>,
         body: Vec<u8>,
@@ -111,7 +111,7 @@ impl Mounted {
             .chain([(MOUNTED.into(), self.mount.into_bytes())])
             .collect();
         let incoming = Incoming::new(method, &self.target, headers, body);
-        Call::web(app, &incoming).map_err(|_| Unasked::Malformed)
+        Call::web(shown, &incoming).map_err(|_| Unasked::Malformed)
     }
 }
 
@@ -220,7 +220,7 @@ pub fn called_by(request: &SignedRequest, body: &[u8], call: Call) -> Result<Cal
     })
 }
 
-/// The call that `request` with `body` asks for of `app`, which meets the
+/// The call that `request` with `body` asks for of `shown`, which meets the
 /// web as `face`, on the namespace called `namespace`.
 ///
 /// It is as [`called_by`] the request's caller, and carries the request as
@@ -234,18 +234,18 @@ pub fn called_by(request: &SignedRequest, body: &[u8], call: Call) -> Result<Cal
 pub fn proven(
     request: SignedRequest,
     body: &[u8],
-    (namespace, app): (&str, &AppName),
+    (namespace, shown): (&str, &Shown),
     face: Face,
 ) -> Result<Call, Unasked> {
     let (method, host, target, headers) = request.parts();
-    let mounted = mounted(&request, (namespace, app)).ok_or(Unasked::Unnamed)?;
+    let mounted = mounted(&request, (namespace, shown)).ok_or(Unasked::Unnamed)?;
     let call = if face == Face::Handler {
         let host = ("host".into(), host.as_bytes().to_vec());
-        let shown = headers.iter().cloned().chain([host]);
-        mounted.visit(app.clone(), method, shown, body.to_vec())?
+        let told = headers.iter().cloned().chain([host]);
+        mounted.visit(shown.clone(), method, told, body.to_vec())?
     } else {
         let (named, call) = asked(method, target, body.to_vec())?;
-        if named != namespace || call.app_name() != Some(app) {
+        if named != namespace || call.shown().as_ref() != Some(shown) {
             return Err(Unasked::Unnamed);
         }
         call
@@ -293,14 +293,14 @@ pub fn stands(call: &Call, now: Deadline, trust: &Trust) -> Result<(), Unproven>
 ///
 /// As [`Unproven`] says.
 pub fn asks(call: &Call, namespace: &str, face: Face) -> Result<(), Unproven> {
-    let (Some(request), Some(app)) = (call.proof(), call.app_name()) else {
+    let (Some(request), Some(shown)) = (call.proof(), call.shown()) else {
         return Err(Unproven::Unsigned);
     };
     let body = body_of(request, call, face).ok_or(Unproven::Another)?;
     if !request.is_signed(&body) {
         return Err(Unproven::Forged(Forged::Signature));
     }
-    let asked = proven(request.clone(), &body, (namespace, app), face);
+    let asked = proven(request.clone(), &body, (namespace, &shown), face);
     if asked.as_ref() == Ok(call) {
         Ok(())
     } else {
@@ -323,23 +323,26 @@ fn body_of(request: &SignedRequest, call: &Call, face: Face) -> Option<Vec<u8>> 
     }
 }
 
-/// Where `request` finds `app` of the namespace called `namespace`: at the
-/// app's origin, when its host names one as `<app>.<namespace>.<base>`, or
-/// else below its path. `None` when it is to another.
-fn mounted(request: &SignedRequest, (namespace, app): (&str, &AppName)) -> Option<Mounted> {
+/// Where `request` finds `shown` of the namespace called `namespace`: at its
+/// origin, when its host names one as `<shown>.<namespace>.<base>`, or else
+/// below its path, where only the version of an app that runs is. `None`
+/// when it is to another.
+fn mounted(request: &SignedRequest, (namespace, shown): (&str, &Shown)) -> Option<Mounted> {
     let (_, host, target, _) = request.parts();
     let mut labels = host.splitn(3, '.');
     let hosted = match (labels.next(), labels.next(), labels.next()) {
         (Some(first), Some(second), Some(_base)) if second == namespace => {
-            first.parse::<AppName>().ok()
+            first.parse::<Shown>().ok()
         }
         _ => None,
     };
-    let (named, to, mounted) = match hosted {
-        Some(hosted) => (namespace.to_owned(), hosted, Mounted::hosted(target)),
-        None => Mounted::below(target)?,
+    let (named, to, mounted) = if let Some(hosted) = hosted {
+        (namespace.to_owned(), hosted, Mounted::hosted(target))
+    } else {
+        let (named, app, mounted) = Mounted::below(target)?;
+        (named, app.into(), mounted)
     };
-    (named == namespace && to == *app).then_some(mounted)
+    (named == namespace && to == *shown).then_some(mounted)
 }
 
 /// The path and the query of `target`.

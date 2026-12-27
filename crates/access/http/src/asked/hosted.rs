@@ -5,7 +5,9 @@
 //! A server given a [`Hosting`] serves the HTTP handler of the app `app`
 //! of the namespace `namespace` at `<app>.<namespace>.<base>`, mounted at
 //! `/`, as the Internet Computer serves each canister at a subdomain of
-//! its own. Namespace and app names are DNS labels already, so they need
+//! its own. A version of it kept beside the one it runs is served at an
+//! origin of its own too, `0<version>-<app>.<namespace>.<base>`
+//! ([`Shown`]), where it only reads. Namespace and app names are DNS labels already, so they need
 //! no encoding.
 //!
 //! An operator serves `*.<namespace>.<base>` with a wildcard certificate
@@ -20,9 +22,8 @@ use std::str::FromStr;
 
 use hyper::Uri;
 use hyper::header::HeaderMap;
-use oleaph_storage::{AppName, is_label};
-
-use crate::signed::host;
+use oleaph_edge::host;
+use oleaph_storage::{Shown, is_label};
 
 /// Where a server serves each app at an origin of its own: a scheme, a
 /// base domain and a port, as the origin `<scheme>://<base>[:<port>]`
@@ -39,7 +40,7 @@ pub struct Hosting {
 enum Scheme {
     /// Plain HTTP, as for `localhost`.
     Http,
-    /// HTTP over TLS, as a reverse proxy in front of the server ends it.
+    /// HTTP over TLS, which the server ends, or a reverse proxy in front.
     Https,
 }
 
@@ -95,29 +96,42 @@ impl fmt::Display for Hosting {
 }
 
 impl Hosting {
-    /// The namespace and app whose origin a request to `uri` with
-    /// `headers` is to, if its host is `<app>.<namespace>.<base>`.
-    pub(crate) fn hosted(&self, uri: &Uri, headers: &HeaderMap) -> Option<(String, AppName)> {
+    /// The namespace and the version of an app whose origin a request to
+    /// `uri` with `headers` is to, if its host is
+    /// `<shown>.<namespace>.<base>`.
+    pub(crate) fn hosted(&self, uri: &Uri, headers: &HeaderMap) -> Option<(String, Shown)> {
         let host = host(uri, headers)?.to_ascii_lowercase();
         let name = host.split(':').next()?;
         let labels = name.strip_suffix(&self.base)?.strip_suffix('.')?;
-        let (app, namespace) = labels.split_once('.')?;
+        let (shown, namespace) = labels.split_once('.')?;
         if !is_label(namespace.as_bytes()) {
             return None;
         }
-        Some((namespace.to_owned(), app.parse().ok()?))
+        Some((namespace.to_owned(), shown.parse().ok()?))
     }
 
-    /// The origin of the app `app` of `namespace`.
-    pub(crate) fn origin(&self, namespace: &str, app: &AppName) -> String {
-        format!("{}://{}", self.scheme.as_str(), self.host(namespace, app))
+    /// The origin of `shown` of `namespace`.
+    pub(crate) fn origin(&self, namespace: &str, shown: &Shown) -> String {
+        format!("{}://{}", self.scheme.as_str(), self.host(namespace, shown))
     }
 
-    /// The host of the origin of the app `app` of `namespace`, with its
-    /// port if it has one.
-    pub(crate) fn host(&self, namespace: &str, app: &AppName) -> String {
+    /// The host of the origin of `shown` of `namespace`, with its port if
+    /// it has one.
+    pub(crate) fn host(&self, namespace: &str, shown: &Shown) -> String {
         let port = self.port.map(|port| format!(":{port}")).unwrap_or_default();
-        format!("{}.{namespace}.{}{port}", app.as_str(), self.base)
+        format!("{shown}.{namespace}.{}{port}", self.base)
+    }
+
+    /// Whether browsers reach the origins over TLS alone.
+    #[must_use]
+    pub const fn is_secure(&self) -> bool {
+        matches!(self.scheme, Scheme::Https)
+    }
+
+    /// The port the origins name, if they name one.
+    #[must_use]
+    pub const fn port(&self) -> Option<u16> {
+        self.port
     }
 
     /// Whether `name`, in lowercase, is the base domain or one below it.
@@ -177,7 +191,7 @@ mod tests {
         let uri = Uri::from_static("/notes/1");
         let hosted = hosting.hosted(&uri, &asked("notes.default.localhost:18480"));
         assert_eq!(
-            hosted.map(|(namespace, app)| (namespace, app.as_str().to_owned())),
+            hosted.map(|(namespace, app)| (namespace, app.to_string())),
             Some(("default".to_owned(), "notes".to_owned()))
         );
         let shouted = hosting.hosted(&uri, &asked("Notes.Default.LOCALHOST"));

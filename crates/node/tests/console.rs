@@ -14,8 +14,12 @@ use std::time::Duration;
 mod apps;
 #[path = "console/archive.rs"]
 mod archive;
+#[path = "console/browser.rs"]
+mod browser;
 #[path = "console/daemon.rs"]
 mod daemon;
+#[path = "console/edge.rs"]
+mod edge;
 #[path = "console/gql.rs"]
 mod gql;
 #[path = "console/kept.rs"]

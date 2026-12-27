@@ -21,6 +21,11 @@ ael.Component("crypto") {
     statement = "Signature keys and signatures, each tagged with the algorithm that made it."
 }
 
+ael.Component("jobs") {
+    title = "The tokens of CI jobs"
+    statement = "Reads and checks the tokens that GitHub Actions and GitLab CI sign for their jobs, by the token, its issuer and the key alone, so that every member of a shard comes to the same answer. A repository is known by its number, never by its name. A publisher says which jobs may put versions of an app, and none of a pull request's may but of the app's stand-in."
+}
+
 ael.Component("metrics") {
     title = "Metrics"
     statement = "Lock-free latency histograms and the Prometheus text exposition."
@@ -29,6 +34,16 @@ ael.Component("metrics") {
 ael.Component("doors") {
     title = "Doors for clients"
     statement = "Takes the clients that connect over TCP, and no more at once than leave the process the files it needs open for itself."
+}
+
+ael.Component("tls") {
+    title = "TLS for clients"
+    statement = "Encrypts the connections of clients, by certificates that change while a node runs; nothing of a client that left is kept."
+}
+
+ael.Component("edge") {
+    title = "Entrance for HTTP"
+    statement = "Takes the clients that speak HTTP, as they are behind a proxy or over TLS as the edge itself. At the edge a request says whom it comes from as the server saw, never as the client claims, and has the same shape in HTTP/2 as in HTTP/1.1."
 }
 
 ael.Component("hands") {
@@ -44,6 +59,11 @@ ael.Component("cow") {
 ael.Component("aside") {
     title = "Threads for long reads"
     statement = "Does work that takes long, such as running an app's call that only reads, off the threads a node answers on."
+}
+
+ael.Component("coding") {
+    title = "Codings of a response"
+    statement = "Chooses the coding a client is sent a body in, of those there are, and keeps a body in Brotli."
 }
 
 # --- Disk -------------------------------------------------------------------
@@ -156,6 +176,11 @@ ael.Component("resp") {
 ael.Component("http") {
     title = "HTTP entry point"
     statement = "A request calls a procedure of an app a namespace installed: GET is a query, the other methods are updates."
+}
+
+ael.Component("console") {
+    title = "Console in the browser"
+    statement = "A node shows its operators what it sees of itself and its cluster, waiting for no other node. A browser's key becomes an operator's by a link made on the node's machine, good once; who is one is a file in the node's directory."
 }
 
 ael.Component("entries") {
@@ -364,12 +389,14 @@ ael.Decision("crypto_agility") {
 # The parents own their directories, so a new crate beside the others is
 # owned on the day it appears; the children's longer globs win.
 impl.Bind(ref.component("entries")) { owns = [impl.glob("crates/access/doors/**")] }
+impl.Bind(ref.component("console")) { owns = [impl.glob("crates/host/console/**")] }
 impl.Bind(ref.component("postgres")) { owns = [impl.glob("crates/access/doors/postgres/**")] }
 impl.Bind(ref.component("disk")) { owns = [impl.glob("crates/disk/**")] }
 impl.Bind(ref.component("replication")) { owns = [impl.glob("crates/replication/**")] }
 impl.Bind(ref.component("checks")) { owns = [impl.glob("crates/checks/**")] }
 impl.Bind(ref.component("outside")) { owns = [impl.glob("outside/**")] }
 impl.Bind(ref.component("codec")) { owns = [impl.glob("crates/codec/**")] }
+impl.Bind(ref.component("jobs")) { owns = [impl.glob("crates/crypto/jobs/**")] }
 impl.Bind(ref.component("crypto")) {
     owns = [impl.glob("crates/crypto/**")]
     code = [
@@ -381,9 +408,12 @@ impl.Bind(ref.component("crypto")) {
 }
 impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/metrics/**")] }
 impl.Bind(ref.component("doors")) { owns = [impl.glob("crates/host/doors/**")] }
+impl.Bind(ref.component("tls")) { owns = [impl.glob("crates/host/tls/**")] }
+impl.Bind(ref.component("edge")) { owns = [impl.glob("crates/host/edge/**")] }
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
 impl.Bind(ref.component("cow")) { owns = [impl.glob("crates/host/cow/**")] }
 impl.Bind(ref.component("aside")) { owns = [impl.glob("crates/host/aside/**")] }
+impl.Bind(ref.component("coding")) { owns = [impl.glob("crates/host/coding/**")] }
 impl.Bind(ref.component("seal")) { owns = [impl.glob("crates/disk/seal/**")] }
 impl.Bind(ref.component("vault")) { owns = [impl.glob("crates/disk/vault/**")] }
 impl.Bind(ref.component("wal")) { owns = [impl.glob("crates/disk/wal/**")] }

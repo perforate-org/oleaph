@@ -110,6 +110,7 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `crates/shard`, `crates/storage` | the state of a shard, splits, versions, transactions |
 | `crates/consensus` | the interface of a replicated shard |
 | `crates/crypto`, `crates/codec` | keys and signatures; the binary encoding of files and messages |
+| `crates/crypto/jobs` | the tokens that GitHub Actions and GitLab CI sign for their jobs, and which of those jobs may put versions of an app |
 
 `crates/replication`:
 
@@ -150,4 +151,5 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `guest`, `js`, `engine` | writing apps in Rust and JavaScript, and the GQL engine that a JavaScript app carries |
 
 `crates/search` holds the [search](search.md) index and its models, and `crates/host` what a
-process needs: threads, metrics, outgoing HTTP.
+process needs: threads, metrics, outgoing HTTP, [HTTPS](https.md) for clients, and the console
+that a node shows its operators in a browser.

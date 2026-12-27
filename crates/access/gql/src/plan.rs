@@ -5,6 +5,7 @@
 //! be run. It borrows nothing and may cross threads.
 
 mod access;
+mod beside;
 pub(crate) mod change;
 pub(crate) mod column;
 mod early;
@@ -293,6 +294,33 @@ pub(crate) struct Fixpoint {
     pub repeats: Repeats,
 }
 
+/// What steps for rows around them begin with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Around {
+    /// One row that holds nothing: what they find is the same for all.
+    Nothing,
+    /// The rows, each with its place among them in this slot.
+    Marked(Slot),
+}
+
+/// Rows that are found for many rows around them at once, and which of them go on
+/// together.
+#[derive(Debug, Clone)]
+pub(crate) struct Beside {
+    /// What finds them, and of what.
+    pub around: Around,
+    pub steps: Vec<Step>,
+    /// Places that they fill.
+    pub fills: Vec<Slot>,
+    /// Where a row, and one of these, hold what is equal in both.
+    pub on: Vec<[Slot; 2]>,
+    /// What becomes of those that a row is joined to, once for all rows that are
+    /// joined by the same.
+    pub then: Vec<Step>,
+    /// What becomes of a row where nothing is found.
+    pub unmatched: Unmatched,
+}
+
 /// A change that is made beside the rest of a query.
 #[derive(Debug, Clone)]
 pub(crate) struct Aside {
@@ -394,6 +422,8 @@ pub(crate) enum Step {
         /// What becomes of a row for which it finds none.
         unmatched: Unmatched,
     },
+    /// Each row with those that are found beside it.
+    Beside(Box<Beside>),
     /// A row for each row that a query within finds of a row, or of those
     /// that it found of it before.
     Fixpoint(Box<Fixpoint>),
@@ -478,6 +508,7 @@ impl Step {
             | Self::Alike { .. }
             | Self::Project(_, Repeats::Kept) => true,
             Self::Fold { .. }
+            | Self::Beside(_)
             | Self::Leading(_)
             | Self::Project(_, Repeats::Dropped)
             | Self::Window(_)
@@ -535,6 +566,7 @@ impl Step {
             | Self::Optional(_)
             | Self::Pair { .. }
             | Self::Each { .. }
+            | Self::Beside(_)
             | Self::Fixpoint(_)
             | Self::Alike { .. }
             | Self::Combine { .. }
@@ -556,6 +588,7 @@ impl Step {
             Self::Optional(branch) => vec![&mut branch.steps],
             Self::Pair { left, right, .. } => vec![&mut left.steps, &mut right.steps],
             Self::Each { steps, .. } => vec![steps],
+            Self::Beside(beside) => vec![&mut beside.steps, &mut beside.then],
             Self::Fixpoint(fixpoint) => vec![&mut fixpoint.first, &mut fixpoint.step],
             Self::Aside(aside) => vec![&mut aside.steps],
             Self::Leading(leading) => vec![&mut leading.more, &mut leading.steps],
@@ -580,6 +613,18 @@ impl Step {
             | Self::Slice { .. }
             | Self::Current
             | Self::Change(_) => Vec::new(),
+        }
+    }
+
+    /// Has `held`, the places that the rows before it have something in, be those
+    /// of the rows after it, but for what a branch of it finds.
+    fn holds(&self, held: &mut BTreeSet<Slot>) {
+        if let Self::Project(columns, _) = self {
+            *held = columns.iter().map(|(slot, _)| *slot).collect();
+        } else if let Self::Combine { columns, .. } = self {
+            *held = columns.iter().map(|(here, _)| *here).collect();
+        } else {
+            held.extend(self.places());
         }
     }
 
@@ -615,6 +660,10 @@ impl Step {
                 [&[left.mark, right.mark], fills.as_slice()].concat()
             }
             Self::Each { fills, .. } => fills.clone(),
+            Self::Beside(beside) => {
+                let on = beside.on.iter().flatten();
+                beside.fills.iter().chain(on).copied().collect()
+            }
             Self::Fixpoint(fixpoint) => {
                 let columns = fixpoint.columns.iter().flat_map(|(_, places)| *places);
                 columns.chain([fixpoint.newest]).collect()

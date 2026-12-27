@@ -23,8 +23,10 @@ mod bodies;
 mod caller;
 mod curb;
 mod destinations;
+mod editions;
 mod grants;
 mod limits;
+mod parts;
 mod searchable;
 mod settings;
 mod sizes;
@@ -34,8 +36,10 @@ pub use bodies::{BadBodies, Bodies};
 pub use caller::Caller;
 pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
+pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown};
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
+pub use parts::{BadPart, Manifest, Packed, Unmade};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
 pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
@@ -422,33 +426,52 @@ pub enum Install {
     Sizes(Sizes),
     /// A part of the body of an app to come, which a Byzantine fault
     /// tolerant shard holds until an [`Install::Assembly`] names it:
-    /// [`Install::PART`] bytes at most. Any
-    /// other shard takes a body whole, and no notice of this.
-    Part(Vec<u8>),
-    /// The app is, from now on, the Wasm component that the parts of these
-    /// digests make in this order: what a Byzantine fault tolerant shard
-    /// that holds them reads as [`Install::App`]. Any other shard takes no
-    /// notice.
+    /// [`Packed::PART`] bytes at most, once unpacked. Any other shard
+    /// takes a body whole, and no notice of this.
+    Part(Packed),
+    /// The app has, from now on, the version that a manifest says the parts
+    /// of: what a Byzantine fault tolerant shard that holds them, from this
+    /// controller or of another app, reads as [`Install::App`] or
+    /// [`Install::Trial`]. Any
+    /// other shard takes no notice.
     Assembly {
         /// Its name.
         app: AppName,
-        /// The digest of each part of the body, in order.
-        parts: Vec<Digest>,
+        /// Whether the app runs it.
+        debut: Debut,
+        /// What its body is made of.
+        manifest: Manifest,
     },
     /// Each member of a Byzantine fault tolerant shard is to make ready
-    /// the body the parts of these digests make in this order, which it
-    /// holds and goes on holding: an [`Install::Assembly`] of them then
-    /// switches to a body that runs at once. It changes no app. Any other
-    /// shard takes no notice.
-    Preparation(Vec<Digest>),
-    /// The app is, from now on, the Wasm component of this digest, which
-    /// every replica's process finds for itself where it fetches the
-    /// bodies it lacks ([`fetch_modules_with`](crate::fetch_modules_with)):
-    /// the log carries no body. It is for a crash fault tolerant shard,
-    /// proposed once the meta shard records the body; a Byzantine fault
-    /// tolerant one, whose members trust no such record, takes it from no
-    /// one.
-    Version {
+    /// the body this says the parts of, which it holds and goes on holding
+    /// for as long as a part just sent: an [`Install::Assembly`] of them
+    /// then switches to a body that runs at once. It changes no app. Any
+    /// other shard takes no notice.
+    Preparation(Manifest),
+    /// The app has, from now on, these versions, which every replica's
+    /// process finds for itself where it fetches the bodies it lacks
+    /// ([`fetch_modules_with`](crate::fetch_modules_with)): the log carries
+    /// no body. It is for a crash fault tolerant shard, proposed once the
+    /// meta shard records the bodies; a Byzantine fault tolerant one, whose
+    /// members trust no such record, takes it from no one.
+    Versions {
+        /// Its name.
+        app: AppName,
+        /// The versions.
+        editions: Editions,
+    },
+    /// The app, which is installed, keeps this Wasm component beside the
+    /// one it is, to be tried: a shard that has no such app takes no notice.
+    Trial {
+        /// Its name.
+        app: AppName,
+        /// The component.
+        body: Vec<u8>,
+    },
+    /// The app is, from now on, the version of this digest, which it keeps
+    /// ([`Editions::switch`]): a shard that keeps no such version of it takes
+    /// no notice.
+    Switch {
         /// Its name.
         app: AppName,
         /// The digest of its body.
@@ -486,30 +509,16 @@ const PREPARATION: u8 = 12;
 const HEAP: u8 = 13;
 /// The tag of [`Install::Bodies`].
 const BODIES: u8 = 14;
-/// The tag of [`Install::Version`].
-const VERSION: u8 = 15;
+/// The tag of [`Install::Versions`].
+const VERSIONS: u8 = 15;
 /// The tag of [`Install::ReadFuel`].
 const READ_FUEL: u8 = 16;
+/// The tag of [`Install::Trial`].
+const TRIAL: u8 = 17;
+/// The tag of [`Install::Switch`].
+const SWITCH: u8 = 18;
 
 impl Install {
-    /// The most bytes an [`Install::Part`] holds.
-    pub const PART: usize = 1_048_576;
-
-    /// What makes `body` the app's on a Byzantine fault tolerant shard:
-    /// each part of it, then what has the members make it ready, then what
-    /// puts it together, to be applied in this order.
-    #[must_use]
-    pub fn in_parts(app: AppName, body: &[u8]) -> Vec<Self> {
-        let parts: Vec<_> = body.chunks(Self::PART).map(Digest::component).collect();
-        body.chunks(Self::PART)
-            .map(|part| Self::Part(part.to_vec()))
-            .chain([
-                Self::Preparation(parts.clone()),
-                Self::Assembly { app, parts },
-            ])
-            .collect()
-    }
-
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
     /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
     /// may run, `4 | destinations` for where apps may call out to, or
@@ -517,13 +526,14 @@ impl Install {
     /// `6 | name | grants` for what an app may reach outside its area,
     /// `7 | name | curb` for what curbs it, `8 | name | stored u64 |
     /// burned u64` for what it may spend, `9 | sizes` for how large
-    /// a body may be, `10 | part` for a part of a body,
-    /// `11 | name | count u32 | digest*` for a body put together,
-    /// `12 | count u32 | digest*` for one to make ready, `13 | MiB u16`
+    /// a body may be, `10 | part` for a part of a body, packed,
+    /// `11 | name | debut u8 | manifest` for a body put together,
+    /// `12 | manifest` for one to make ready, `13 | MiB u16`
     /// for how much memory a call may hold, `14 | bodies` for how large the
-    /// bodies of requests and responses may be, `15 | name | digest` for
-    /// an app whose body the log does not carry, or `16 | fuel u64` for how
-    /// much a call that only reads may run, the name and the body length
+    /// bodies of requests and responses may be, `15 | name | versions` for
+    /// an app whose bodies the log does not carry, `16 | fuel u64` for how
+    /// much a call that only reads may run, `17 | name | body` for a version
+    /// to try, or `18 | name | digest` for one to switch to, the name and the body length
     /// prefixed.
     ///
     /// # Errors
@@ -589,19 +599,34 @@ impl Install {
             }
             Self::Part(part) => {
                 out.push(PART);
-                put_bytes(out, part).map_err(Error::too_large)?;
+                put_bytes(out, part.bytes()).map_err(Error::too_large)?;
             }
-            Self::Assembly { app, parts } => {
+            Self::Assembly {
+                app,
+                debut,
+                manifest,
+            } => {
                 out.push(ASSEMBLY);
                 app.encode(out)?;
-                put_parts(out, parts)?;
+                debut.encode(out);
+                manifest.encode(out)?;
             }
-            Self::Preparation(parts) => {
+            Self::Preparation(manifest) => {
                 out.push(PREPARATION);
-                put_parts(out, parts)?;
+                manifest.encode(out)?;
             }
-            Self::Version { app, digest } => {
-                out.push(VERSION);
+            Self::Versions { app, editions } => {
+                out.push(VERSIONS);
+                app.encode(out)?;
+                editions.encode(out);
+            }
+            Self::Trial { app, body } => {
+                out.push(TRIAL);
+                app.encode(out)?;
+                put_bytes(out, body).map_err(Error::too_large)?;
+            }
+            Self::Switch { app, digest } => {
+                out.push(SWITCH);
                 app.encode(out)?;
                 digest.encode(out);
             }
@@ -641,41 +666,28 @@ impl Install {
                 limits: Limits::decode(reader)?,
             }),
             SIZES => Ok(Self::Sizes(Sizes::decode(reader)?)),
-            PART => Ok(Self::Part(reader.bytes()?.to_vec())),
+            PART => Ok(Self::Part(Packed::kept(reader.bytes()?))),
             ASSEMBLY => Ok(Self::Assembly {
                 app: AppName::decode(reader)?,
-                parts: read_parts(reader)?,
+                debut: Debut::decode(reader)?,
+                manifest: Manifest::decode(reader)?,
             }),
-            PREPARATION => Ok(Self::Preparation(read_parts(reader)?)),
-            VERSION => Ok(Self::Version {
+            PREPARATION => Ok(Self::Preparation(Manifest::decode(reader)?)),
+            VERSIONS => Ok(Self::Versions {
+                app: AppName::decode(reader)?,
+                editions: Editions::decode(reader)?,
+            }),
+            TRIAL => Ok(Self::Trial {
+                app: AppName::decode(reader)?,
+                body: reader.bytes()?.to_vec(),
+            }),
+            SWITCH => Ok(Self::Switch {
                 app: AppName::decode(reader)?,
                 digest: Digest::decode(reader)?,
             }),
             other => Err(DecodeError::Tag(other)),
         }
     }
-}
-
-/// Appends `count u32 | digest*`.
-fn put_parts(out: &mut Vec<u8>, parts: &[Digest]) -> Result<()> {
-    let count = u32::try_from(parts.len()).map_err(|_| Error::BatchTooLarge)?;
-    out.extend_from_slice(&count.to_le_bytes());
-    for part in parts {
-        part.encode(out);
-    }
-    Ok(())
-}
-
-/// Reads what [`put_parts`] wrote.
-fn read_parts(reader: &mut Reader<'_>) -> Result<Vec<Digest>, DecodeError> {
-    let count = reader.read::<u32>()?;
-    // Nothing is set aside for the count: one past the bytes left ends at
-    // the first digest that is not there.
-    let mut parts = Vec::new();
-    for _ in 0..count {
-        parts.push(Digest::decode(reader)?);
-    }
-    Ok(parts)
 }
 
 #[cfg(test)]

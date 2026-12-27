@@ -17,7 +17,7 @@ use crate::command::ahead::Ahead;
 use crate::command::body::Digest;
 use crate::command::call::{Call, Kept, Ran};
 use crate::command::install::{Allowance, AppName, Grants, Writers};
-use crate::command::install::{Curb, Destinations, Searchable};
+use crate::command::install::{Curb, Destinations, Editions, Searchable};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
 use crate::command::kept::usage::{Spent, Usage};
@@ -257,8 +257,8 @@ impl<M> KvStateOn<M> {
         self.procedures.get(digest)
     }
 
-    /// The apps installed here, each with the digest of its version.
-    pub fn apps(&self) -> impl Iterator<Item = (&AppName, Digest)> {
+    /// The apps installed here, each with the versions of it kept.
+    pub fn apps(&self) -> impl Iterator<Item = (&AppName, &Editions)> {
         self.procedures.apps()
     }
 

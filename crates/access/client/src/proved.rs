@@ -102,7 +102,9 @@ pub(crate) fn answer(
         | Call::Procedures
         | Call::Query(_)
         | Call::Face(_)
+        | Call::Editions(_)
         | Call::Readiness(_)
+        | Call::Lacking(_)
         | Call::Run(_)
         | Call::Rehearse(_)
         | Call::Share(_)
@@ -303,7 +305,7 @@ pub(crate) mod fixture {
         let members: BTreeMap<NodeId, _> = (1..=4)
             .map(|member| (NodeId::new(u64::from(member)), key(member).verifying_key()))
             .collect();
-        Vouchers::new(Committee::new(members).unwrap(), DOMAIN)
+        Vouchers::new(Epoch::FIRST, Committee::new(members).unwrap(), DOMAIN)
     }
 
     /// `shard`'s ledger, which keeps one version behind its newest: `a`
@@ -578,7 +580,11 @@ mod tests {
         assert_eq!(decode(&bytes), Some(certified.clone()), "round trip");
         assert_eq!(decode(&[bytes.clone(), vec![0]].concat()), None, "trailing");
         assert_eq!(decode(&bytes[..bytes.len() - 1]), None, "cut short");
-        let others = Vouchers::new(vouchers().committee().clone(), Domain::new([4; 32]));
+        let others = Vouchers::new(
+            oleaph_bft::Epoch::FIRST,
+            vouchers().committee().clone(),
+            Domain::new([4; 32]),
+        );
         assert!(
             certified.open(&others, Weight::OneHonest).is_err(),
             "another domain"

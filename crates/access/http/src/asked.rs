@@ -1,22 +1,27 @@
 //! What a request asks: the call of an app's procedure on a namespace,
 //! a search of its passages, a question, or a query.
 
+mod body;
 mod domains;
 mod hosted;
 
+use std::hash::{Hash as _, Hasher};
+
 use hyper::{HeaderMap, Method, Uri};
 use oleaph_client::{Error, Faced, Quality, Search};
+use oleaph_edge::target_of;
 use oleaph_query::json::Request;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{AppName, Call, Face};
+use oleaph_storage::{AppName, Call, Face, Shown};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
+pub(crate) use self::body::whole;
 pub use self::domains::LISTED;
 pub(crate) use self::domains::{Domain, Domains, FORWARDED};
 pub use self::hosted::{Hosting, NotHosting};
 use crate::answer::Answer;
 use crate::fetched::sent;
-use crate::signed::{Signing, Witness, target_of};
+use crate::signed::{Signing, Witness};
 use crate::{Apps, Standing};
 
 /// What a request asks of the namespace it names.
@@ -131,9 +136,18 @@ impl Asked {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Visit {
     namespace: String,
-    app: AppName,
+    shown: Shown,
     /// What it asks for of the app, where it is mounted.
     mounted: Mounted,
+}
+
+/// What visits of one app have in common that it likely answers alike: how
+/// deep their paths lie, and what those begin with, as `/item/<id>` do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Kind<'visit> {
+    app: &'visit AppName,
+    begins: &'visit str,
+    depth: usize,
 }
 
 /// A channel of one app, as a namespace installed it: no other app's
@@ -197,20 +211,26 @@ impl Visit {
         let (namespace, app, mounted) = Mounted::below(target_of(uri))?;
         Some(Self {
             namespace,
-            app,
+            shown: app.into(),
             mounted,
         })
     }
 
-    /// The visit of a request to `uri` at the origin of the app `app` of
+    /// The visit of a request to `uri` at the origin of `shown` of
     /// `namespace` ([`Hosting`]): the app is mounted at
     /// `/`, and asked for the whole path.
-    pub(crate) fn hosted(namespace: String, app: AppName, uri: &Uri) -> Self {
+    pub(crate) fn hosted(namespace: String, shown: Shown, uri: &Uri) -> Self {
         Self {
             namespace,
-            app,
+            shown,
             mounted: Mounted::hosted(target_of(uri)),
         }
+    }
+
+    /// Whether it is to a version kept beside the one its app runs, to try
+    /// it.
+    pub(crate) const fn tries(&self) -> bool {
+        self.shown.edition().is_some()
     }
 
     /// What stands of the app it visits on `namespace`: the version
@@ -226,9 +246,9 @@ impl Visit {
         namespace: NamespaceId,
         keys: impl Iterator<Item = &[u8]> + Send,
     ) -> Result<Standing, Error> {
-        let area = self.app.area();
+        let area = self.shown.app().area();
         let keys = keys.map(|key| [area.as_slice(), key].concat()).collect();
-        apps.standing(namespace, &self.app, keys).await
+        apps.standing(namespace, self.shown.app(), keys).await
     }
 
     /// What `answer`, of the app's handler on `namespace` to a request of
@@ -242,7 +262,7 @@ impl Visit {
         answer: Answer,
     ) -> Answer {
         sent(
-            (apps.objects(namespace), &self.app, apps.now()),
+            (apps.objects(namespace), self.shown.app(), apps.now()),
             head,
             answer,
         )
@@ -254,16 +274,34 @@ impl Visit {
         self.mounted.target()
     }
 
+    /// Tells `hasher` which app of its namespace it visits.
+    pub(crate) fn hash_app(&self, hasher: &mut impl Hasher) {
+        self.shown.app().hash(hasher);
+    }
+
+    /// What kind of thing of the app it asks for.
+    pub(crate) fn kind(&self) -> Kind<'_> {
+        let target = self.target();
+        let path = target.split_once('?').map_or(target, |(path, _)| path);
+        let mut parts = path.split('/').filter(|part| !part.is_empty());
+        let begins = parts.next().unwrap_or_default();
+        Kind {
+            app: self.shown.app(),
+            begins,
+            depth: parts.count(),
+        }
+    }
+
     /// The channel `name` of the app it visits on `namespace`, which its
     /// `WebSockets` listen and publish on.
     pub(crate) fn channel(&self, namespace: NamespaceId, name: &str) -> Channel {
-        Channel::new(namespace, self.app.clone(), name)
+        Channel::new(namespace, self.shown.app().clone(), name)
     }
 
     /// Where the same request goes at the origin `hosting` gives its app:
     /// what the handler is asked for, below it.
     pub(crate) fn moved(&self, hosting: &Hosting) -> String {
-        let origin = hosting.origin(&self.namespace, &self.app);
+        let origin = hosting.origin(&self.namespace, &self.shown);
         format!("{origin}{}", self.mounted.target())
     }
 
@@ -271,7 +309,7 @@ impl Visit {
     /// the web there.
     pub(crate) async fn met(&self, apps: &impl Apps) -> Option<(NamespaceId, Faced)> {
         let namespace = apps.namespace(&self.namespace).await?;
-        Some((namespace, apps.face(namespace, &self.app).await))
+        Some((namespace, apps.face(namespace, &self.shown).await))
     }
 
     /// The call of the app's handler with the request of `method`, with
@@ -292,7 +330,8 @@ impl Visit {
         let headers = headers
             .iter()
             .map(|(name, value)| (name.as_str().into(), value.as_bytes().to_vec()));
-        self.mounted.visit(self.app, method.as_str(), headers, body)
+        self.mounted
+            .visit(self.shown, method.as_str(), headers, body)
     }
 
     /// As [`Visit::call`], by whoever `signing` says signed the request, if

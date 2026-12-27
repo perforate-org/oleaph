@@ -5,6 +5,7 @@
 //! or serves one namespace to Redis clients, answering RESP over TCP
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
+mod certified;
 pub mod chunks;
 pub mod copies;
 pub mod daemon;
@@ -25,7 +26,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use futures_util::future::join_all;
+use futures_util::future::{OptionFuture, join_all};
 use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
@@ -33,6 +34,7 @@ use oleaph_client::{
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
+use oleaph_edge::{Entrance, Moved};
 use oleaph_http::{Channels, Door};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
@@ -48,15 +50,19 @@ use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Body, Deadline, Digest, Face, Install, Language, Published,
+    Abort, Allowance, AppName, Bodies, Body, Deadline, Digest, Editions, Face, Install, Language,
+    Published, Shown,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+use self::certified::Certified;
 use self::faces::{Faces, Named};
 use self::names::Names;
 use crate::NodeError;
+use crate::args::installation::{Inquiry, Untold, listed, naming};
+use crate::args::{Certificate, Entrances};
 use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
 use crate::chores::install::told;
 
@@ -107,26 +113,56 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
 /// it, as one does whose terms name this client no controller, or the
 /// meta shard records it not.
 pub async fn install(installing: Installing) -> Result<String, NodeError> {
-    let (joining, installation) = installing.into_parts();
-    let install = installation.read()?;
-    if let Install::App { body, .. } = &install {
+    let (joining, inquiry) = installing.into_parts();
+    let (endpoint, client) = joining.entry().join().await?;
+    let namespace = resolve(&client, joining.namespace()).await?;
+    let installation = match inquiry {
+        Inquiry::Change(installation) => installation,
+        Inquiry::Versions(app) => {
+            let kept = editions(&client, namespace, &app).await?;
+            return Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?));
+        }
+    };
+    let kept = match installation.turns() {
+        Some(app) => editions(&client, namespace, app).await?,
+        None => None,
+    };
+    let install = installation.read(kept.as_ref())?;
+    let named = naming(&install, "");
+    if let Install::App { body, .. } | Install::Trial { body, .. } = &install {
         // Its members compile it, and say whether it runs.
         crate::weigh_app(body)?;
     }
-    let (endpoint, client) = joining.entry().join().await?;
-    let namespace = resolve(&client, joining.namespace()).await?;
     if client.assurance(namespace) == Some(Assurance::Cft) {
         let name = joining.namespace();
         let (nodes, ask) = (client.peers(), endpoint.transport());
         let recorded = Outside::new(&nodes, &ask)
             .install(name.clone(), install)
             .await?;
-        return Ok(told(name, recorded)?);
+        return Ok(format!("{}{named}", told(name, recorded)?));
     }
     Controller::new(&client)
         .install(namespace, &install)
         .await?;
-    Ok(format!("ok: {}'s shards installed it", joining.namespace()))
+    let name = joining.namespace();
+    Ok(format!("ok: {name}'s shards installed it{named}"))
+}
+
+/// The versions of `app` that `namespace` keeps, if it installed it: as the
+/// registry tells of a CFT one, and the shards of a BFT one.
+async fn editions(
+    client: &Client<Quic, Wall>,
+    namespace: NamespaceId,
+    app: &AppName,
+) -> Result<Option<Editions>, NodeError> {
+    if client.assurance(namespace) == Some(Assurance::Cft) {
+        return Ok(client.installed(namespace, app).map(|(kept, _)| kept));
+    }
+    match Controller::new(client).versions(namespace, app).await {
+        Ok(kept) => Ok(Some(kept)),
+        Err(oleaph_client::Error::Refused(Abort::Uninstalled)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Opens, moves, pays for or erases the namespace `lodger` names, which shares
@@ -344,40 +380,127 @@ impl Inside {
 #[derive(Debug)]
 pub struct Web {
     task: tokio::task::JoinHandle<()>,
-    addr: SocketAddr,
+    origin: String,
 }
 
-impl Web {
-    /// Starts answering the HTTP requests of the connections to
-    /// `listener` through `client`, as `serving` says.
+/// Where the clients of a node's HTTP server come in.
+#[derive(Debug)]
+pub struct Doors {
+    listener: TcpListener,
+    /// What it encrypts with, if it does, and where those come in then who do
+    /// not, to be sent to the other door.
+    secure: Option<(Certificate, Option<TcpListener>)>,
+}
+
+/// The [`Doors`] of a server that has begun.
+struct Opened {
+    addr: SocketAddr,
+    entrance: Entrance,
+    certified: Option<Certified>,
+    /// Those who come in by the other door, and where they are sent.
+    moving: Option<(Moved, TcpListener)>,
+}
+
+impl Doors {
+    /// Those that `entrances` say.
     ///
     /// # Errors
     ///
-    /// When the listener has no address.
+    /// When another listens there.
+    pub async fn at(entrances: &Entrances) -> std::io::Result<Self> {
+        let (addr, secure) = match entrances {
+            Entrances::Plain(addr) => (addr, None),
+            Entrances::Edge {
+                addr,
+                certificate,
+                plain,
+            } => {
+                let plain = match plain {
+                    Some(plain) => Some(TcpListener::bind(plain).await?),
+                    None => None,
+                };
+                (addr, Some((certificate.clone(), plain)))
+            }
+        };
+        let listener = TcpListener::bind(addr).await?;
+        Ok(Self { listener, secure })
+    }
+
+    /// The same, of a server that gives apps their origins by `hosting`.
+    fn opened(self, hosting: Option<&oleaph_http::Hosting>) -> std::io::Result<Opened> {
+        let addr = self.listener.local_addr()?;
+        let Some((certificate, plain)) = self.secure else {
+            return Ok(Opened {
+                addr,
+                entrance: Entrance::plain(self.listener),
+                certified: None,
+                moving: None,
+            });
+        };
+        let spoken = Entrance::SPOKEN;
+        let certified = Certified::of(certificate, ("HTTP", spoken))?;
+        let port = hosting.map_or_else(|| Some(addr.port()), oleaph_http::Hosting::port);
+        let moved = Moved::to(port);
+        Ok(Opened {
+            addr,
+            entrance: Entrance::edge(self.listener, certified.tls().clone()),
+            certified: Some(certified),
+            moving: plain.map(|plain| (moved, plain)),
+        })
+    }
+}
+
+impl Web {
+    /// Starts answering the HTTP requests of those who come in by `doors`
+    /// through `client`, as `serving` says, with the pages of the apps kept
+    /// as `pages` says.
+    ///
+    /// # Errors
+    ///
+    /// When a door has no address, or its certificate is of no use.
     pub fn start(
-        listener: TcpListener,
+        doors: Doors,
         client: Client<Near, Wall>,
-        serving: Serving,
+        (serving, pages): (Serving, oleaph_http::Keeping),
         broadcasting: Arc<Broadcasting>,
     ) -> std::io::Result<Self> {
-        let addr = listener.local_addr()?;
+        let hosting = serving.hosting.clone();
+        let Opened {
+            addr,
+            entrance,
+            certified,
+            moving,
+        } = doors.opened(hosting.as_ref())?;
+        let scheme = if certified.is_some() { "https" } else { "http" };
+        let mut origin = format!("{scheme}://{addr}");
+        if let Some((_, plain)) = &moving {
+            write!(
+                origin,
+                ", and sending those there who ask http://{}",
+                plain.local_addr()?
+            )
+            .map_err(std::io::Error::other)?;
+        }
         let apps = Arc::new(Apps::new(client, serving));
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
-                () = broadcasting.serve(listener, apps) => {}
+                () = broadcasting.serve(entrance, apps, pages) => {}
+                Some(()) = OptionFuture::from(certified.map(Certified::renew)) => {}
+                Some(()) = OptionFuture::from(moving.map(|(moved, plain)| moved.serve(plain))) => {}
                 () = look(&looks.client, |_| {}) => {}
                 () = looks.keep_faces() => {}
                 () = broadcasting.believing(&looks.client) => {}
             }
         });
-        Ok(Self { task, addr })
+        Ok(Self { task, origin })
     }
 
-    /// Where it listens.
+    /// The origin it answers at, by its address, and that whose visitors it
+    /// sends there, if there is one.
     #[must_use]
-    pub const fn addr(&self) -> SocketAddr {
-        self.addr
+    pub fn origin(&self) -> &str {
+        &self.origin
     }
 }
 
@@ -648,16 +771,19 @@ impl oleaph_http::Apps for Apps {
         }
     }
 
-    async fn face(&self, namespace: NamespaceId, app: &AppName) -> Faced {
-        let Some((digest, allowance)) = self.client.installed(namespace, app) else {
+    async fn face(&self, namespace: NamespaceId, shown: &Shown) -> Faced {
+        let unknown = Faced::new(Face::Procedures, Bodies::DEFAULT);
+        let Some((editions, allowance)) = self.client.installed(namespace, shown.app()) else {
             // The registry tells of the apps of crash fault tolerant
             // namespaces: the shards of others tell of theirs.
-            let app = (namespace, app.clone());
+            let app = (namespace, shown.clone());
             if let Some(faced) = self.told.get(&app, Wall::default().now()) {
                 return faced;
             }
-            let unknown = Faced::new(Face::Procedures, Bodies::DEFAULT);
             return self.ask_face(app).await.unwrap_or(unknown);
+        };
+        let Some(digest) = editions.shown(shown.edition()) else {
+            return unknown;
         };
         let face = self.read_face(digest, allowance).await;
         Faced::new(face, allowance.bodies())
@@ -678,7 +804,8 @@ impl oleaph_http::Apps for Apps {
         keys: Vec<Vec<u8>>,
     ) -> Result<oleaph_http::Standing, oleaph_client::Error> {
         let direct = Direct::new(&self.client);
-        let installed = direct.face(namespace, app);
+        let shown = app.clone().into();
+        let installed = direct.face(namespace, &shown);
         let ((digest, _face), values) =
             futures_util::try_join!(installed, direct.get_all(namespace, &keys))?;
         Ok(oleaph_http::Standing::new(digest, values))
@@ -1076,10 +1203,11 @@ impl Broadcasting {
         }
     }
 
-    /// Answers the HTTP requests of every connection to `listener` with
-    /// the calls they ask `apps` for, their `WebSockets` on its channels.
-    async fn serve(&self, listener: TcpListener, apps: Arc<Apps>) {
-        oleaph_http::serve_with(listener, apps, Arc::clone(&self.channels)).await;
+    /// Answers the HTTP requests of whoever comes in by `entrance` with
+    /// the calls they ask `apps` for, their `WebSockets` on its channels, and
+    /// their pages kept as `pages` says.
+    async fn serve(&self, entrance: Entrance, apps: Arc<Apps>, pages: oleaph_http::Keeping) {
+        oleaph_http::serve_with(entrance, apps, (Arc::clone(&self.channels), pages)).await;
     }
 
     /// Spreads to the other nodes `client` learns of from now on, until
@@ -1468,8 +1596,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (task, let_go) = holding(listener);
-        let web = Web { task, addr };
-        assert_eq!(web.addr(), addr, "where it listens");
+        let origin = format!("http://{addr}");
+        let web = Web { task, origin };
+        assert_eq!(web.origin(), format!("http://{addr}"), "where it listens");
         drop(web);
         assert!(refused_once(addr, let_go).await, "stopped");
     }

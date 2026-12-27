@@ -19,6 +19,7 @@ pub(crate) mod wanted;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -27,6 +28,7 @@ use leaph_gql::ast::SetOp;
 use oleaph_graph::GlobalVertexId;
 
 use self::branch::Marked;
+use self::eval::Sight;
 use self::facts::Facts;
 use self::facts::changed::Changes;
 use self::fault::Fault;
@@ -39,13 +41,20 @@ use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::system::Lore;
 use crate::plan::change::Merge;
-use crate::plan::expr::{Expr, Order};
+use crate::plan::expr::{Expr, Fold, Order};
 use crate::plan::ranked::first_of;
-use crate::plan::{Aside, Branch, Fixpoint, Leading, Listed, Repeats, Slot, Step, Unnested};
+use crate::plan::{
+    Around, Aside, Beside, Branch, Fixpoint, Leading, Listed, Repeats, Sets, Slot, Step, Unmatched,
+    Unnested,
+};
 use crate::row::Row;
 use crate::row::element::Element;
 use crate::run::graph::Graph;
+use crate::run::group::joined::Joined;
 use crate::run::group::{Alike, Groups, Seen};
+
+/// The most rows for which a query within another is asked at once.
+const MOST_AROUND: usize = 4096;
 
 /// The most rows a query may have at once.
 const MOST_ROWS: usize = 1 << 20;
@@ -317,6 +326,7 @@ impl<'run, G: Graph> Run<'run, G> {
                 let beside = |row, found: &[Row]| branch::beside(row, found, fills, *unmatched);
                 self.each(within, steps, rows.into_owned(), beside).await
             }
+            Step::Beside(beside) => self.beside(within, beside, rows.into_owned()).await,
             Step::Fixpoint(fixpoint) => self.fixpoint(within, fixpoint, rows.into_owned()).await,
             Step::Fold {
                 by,
@@ -324,12 +334,14 @@ impl<'run, G: Graph> Run<'run, G> {
                 folds,
                 times,
             } => {
-                if !is_within_bounds(group::held((folds, sets), *times, &rows)?) {
-                    return Err(Broken::TooMany);
-                }
-                self.known
-                    .settle(|sight| group::fold(sight, (by, sets), folds, *times, &rows))
-                    .await
+                let folded = self.fold((by, sets), folds, *times, &rows).await?;
+                Ok(match began.first() {
+                    // What is made of no rows is still of the one that these are for.
+                    Some(row) if rows.is_empty() => {
+                        branch::beside(row.clone(), &folded, &step.places(), Unmatched::Dropped)
+                    }
+                    _ => folded,
+                })
             }
             Step::Window(window) => group::window::window(&mut self.known, window, &rows).await,
             Step::Alike { of, times } => Ok(Alike::all(of, *times, &rows)),
@@ -392,6 +404,81 @@ impl<'run, G: Graph> Run<'run, G> {
         let marked = branch::mark(branch.mark, rows);
         let found = within.steps(self, nth, &branch.steps, marked).await?;
         Ok(Marked::new(branch.mark, found))
+    }
+
+    /// What `folds` make of each group of `rows`, as [`group::fold`] does.
+    async fn fold(
+        &mut self,
+        (by, sets): (&[Expr], &Option<Sets>),
+        folds: &[(Slot, Fold)],
+        times: Slot,
+        rows: &[Row],
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        if !is_within_bounds(group::held((folds, sets), times, rows)?) {
+            return Err(Broken::TooMany);
+        }
+        self.known
+            .settle(|sight| group::fold(sight, (by, sets), folds, times, rows))
+            .await
+    }
+
+    /// Each of `rows` with what `beside` finds that is joined to it. Nothing is looked
+    /// for if there are none.
+    async fn beside(
+        &mut self,
+        within: &impl Within<G>,
+        beside: &Beside,
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let Around::Marked(slot) = beside.around else {
+            let began = vec![Row::default()];
+            return self.beside_all(within, beside, (rows, began)).await;
+        };
+        let mut out = Vec::new();
+        let mut left = rows.as_slice();
+        let mut most = MOST_AROUND;
+        while !left.is_empty() {
+            let (now, later) = left.split_at(most.min(left.len()));
+            let marked = branch::mark(slot, now);
+            let made = self.beside_all(within, beside, (marked.clone(), marked));
+            match made.await {
+                Err(Broken::TooMany) => {
+                    // Fewer find less together.
+                    let fewer = NonZeroUsize::new(now.len().div_euclid(2));
+                    most = fewer.ok_or(Broken::TooMany)?.get();
+                }
+                made => {
+                    out.extend(made?);
+                    out = within_bounds(out)?;
+                    left = later;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Each of `rows` with what `beside` finds of the rows `began` that is joined to it.
+    /// Nothing is looked for if there are none.
+    async fn beside_all(
+        &mut self,
+        within: &impl Within<G>,
+        beside: &Beside,
+        (rows, began): (Vec<Row>, Vec<Row>),
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        if rows.is_empty() {
+            return Ok(rows);
+        }
+        let found = within.steps(self, 0, &beside.steps, began).await?;
+        let joined = Joined::of(beside, rows, &found)?;
+        if beside.then.is_empty() {
+            return joined.all(beside);
+        }
+        let mut others = joined.others();
+        for alike in others.values_mut() {
+            let these = std::mem::take(alike);
+            *alike = within.steps(self, 1, &beside.then, these).await?;
+        }
+        joined.to(&others).all(beside)
     }
 
     /// What `beside` makes of each of `rows` and what `steps` finds for it
@@ -470,7 +557,7 @@ impl<'run, G: Graph> Run<'run, G> {
         let first = within.steps(self, 0, &fixpoint.first, vec![row.clone()]);
         let first = first.await?.into_iter().map(|found| {
             let columns = fixpoint.columns.iter();
-            Row::of(columns.map(|(_, [from, to])| (*to, found.get(*from).clone())))
+            Row::of(columns.map(|(_, [from, to])| (*to, found.held(*from).clone())))
         });
         let mut newest = kept(first.collect());
         let mut out = Vec::new();
@@ -539,9 +626,7 @@ impl<'run, G: Graph> Run<'run, G> {
         let mut found = Vec::new();
         for row in rows {
             let vertices = vertices.iter();
-            found.extend(
-                vertices.map(|vertex| row.with([(slot, Element::Node(*vertex).into_value())])),
-            );
+            found.extend(vertices.map(|vertex| row.with([(slot, Element::Node(*vertex))])));
             found = within_bounds(found)?;
         }
         Ok(found)
@@ -564,9 +649,7 @@ impl<'run, G: Graph> Run<'run, G> {
             .await?;
         let rows = rows.into_iter().zip(found);
         Ok(rows
-            .filter_map(|(row, vertex)| {
-                Some(row.with([(slot, Element::Node(vertex?).into_value())]))
-            })
+            .filter_map(|(row, vertex)| Some(row.with([(slot, Element::Node(vertex?))])))
             .collect())
     }
 
@@ -580,12 +663,8 @@ impl<'run, G: Graph> Run<'run, G> {
         let projected = self
             .known
             .settle(|sight| {
-                let project = |row: &Row| {
-                    let columns = columns.iter();
-                    let values = columns.map(|(slot, value)| Ok((*slot, sight.eval(value, row)?)));
-                    Ok(Row::of(values.collect::<Result<Vec<_>, Fault>>()?))
-                };
-                rows.iter().map(project).collect::<Result<Vec<_>, Fault>>()
+                let rows = rows.iter().map(|row| projected(sight, columns, row));
+                rows.collect::<Result<Vec<_>, _>>()
             })
             .await?;
         Ok(match repeats {
@@ -636,6 +715,19 @@ impl<'run, G: Graph> Run<'run, G> {
     }
 }
 
+/// The row of `columns` alone, for `row`.
+fn projected(sight: &Sight<'_>, columns: &[(Slot, Expr)], row: &Row) -> Result<Row, Fault> {
+    let mut projected = Row::default();
+    // The last place first, for the row to ask for its memory once.
+    if let Some(last) = columns.iter().map(|(slot, _)| *slot).max() {
+        projected.put(last, Value::Null);
+    }
+    for (slot, value) in columns {
+        projected.put(*slot, sight.eval(value, row)?);
+    }
+    Ok(projected)
+}
+
 /// The entries of `value`, if it is a list.
 const fn entries(value: &Value) -> Option<&[Value]> {
     if let Value::List(entries) = value {
@@ -650,7 +742,7 @@ const fn entries(value: &Value) -> Option<&[Value]> {
 fn combined(how: SetOp, columns: &[(Slot, Slot)], rows: Vec<Row>, others: &[Row]) -> Vec<Row> {
     let others = others.iter().map(|other| {
         let columns = columns.iter();
-        Row::of(columns.map(|(here, there)| (*here, other.get(*there).clone())))
+        Row::of(columns.map(|(here, there)| (*here, other.held(*there).clone())))
     });
     let slots: Vec<_> = columns.iter().map(|(here, _)| *here).collect();
     group::combine(how, &slots, rows, others.collect())
@@ -700,11 +792,8 @@ fn trails(rows: Cow<'_, [Row]>, slots: &[Slot]) -> Vec<Row> {
 /// Whether no edge comes twice among those that `row` has in `slots`.
 fn is_trail(row: &Row, slots: &[Slot]) -> bool {
     let mut taken = BTreeSet::new();
-    let edges = slots.iter().flat_map(|slot| {
-        let held = row.get(*slot);
-        entries(held).unwrap_or_else(|| std::slice::from_ref(held))
-    });
-    edges.filter_map(Element::of).all(|edge| taken.insert(edge))
+    let mut edges = slots.iter().flat_map(|slot| row.held(*slot).elements());
+    edges.all(|edge| taken.insert(edge))
 }
 
 #[cfg(test)]

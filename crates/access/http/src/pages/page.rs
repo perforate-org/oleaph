@@ -1,5 +1,7 @@
 //! A page that may be served again, and what it was drawn from.
 
+mod stored;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,9 +9,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::StatusCode;
 use hyper::body::Bytes;
+use hyper::header::{ACCEPT_ENCODING, HeaderMap, IF_NONE_MATCH};
+use oleaph_coding::{Accepted, Coding, Packed};
 use oleaph_storage::{CDN_CACHE_CONTROL, DRAWN_BY, Digest, Header, KEPT_WHILE, drawn_by};
 use tokio::time::Instant;
 
+pub(crate) use self::stored::{decode, encode};
 use super::Address;
 use crate::Apps;
 use crate::answer::{Answer, names};
@@ -18,12 +23,47 @@ use crate::answer::{Answer, names};
 /// page is served again.
 const MOST_KEYS: usize = 128;
 
+/// The least a body takes to be packed: one that goes in one packet with its
+/// headers comes no sooner in fewer bytes.
+const PACKED: usize = 1024;
+
+/// What a request says of how it is to be answered with a page.
+#[derive(Debug, Clone)]
+pub(crate) struct Reader<'headers> {
+    /// Its `If-None-Match`: what the browser has.
+    unless: Option<&'headers str>,
+    accepted: Accepted<'headers>,
+}
+
+impl<'headers> Reader<'headers> {
+    /// What `headers` say.
+    pub(super) fn of(headers: &'headers HeaderMap) -> Self {
+        let unless = headers.get(IF_NONE_MATCH);
+        let accepted = headers.get_all(ACCEPT_ENCODING).iter();
+        Self {
+            unless: unless.and_then(|unless| unless.to_str().ok()),
+            accepted: Accepted::of(accepted.filter_map(|value| value.to_str().ok())),
+        }
+    }
+}
+
+/// The body of a page.
+#[derive(Debug, PartialEq, Eq)]
+enum Body {
+    /// As it was drawn.
+    Plain(Bytes),
+    /// In Brotli, which nearly every browser takes. For one that does not it
+    /// is read back each time, in about a hundredth of the time it takes to
+    /// draw.
+    Packed(Packed),
+}
+
 /// A page an app drew, and said may be kept.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Page {
     status: StatusCode,
     headers: Vec<Header>,
-    body: Bytes,
+    body: Body,
     /// Its `ETag`.
     tag: String,
     /// The version of the app that drew it.
@@ -31,6 +71,8 @@ pub(crate) struct Page {
     /// The keys of the app that are to hold what they held.
     while_: Vec<Held>,
     lasts: Lasts,
+    /// How old it was at `drawn`: none, unless it was read from disk then.
+    before: Duration,
     drawn: Instant,
 }
 
@@ -78,6 +120,24 @@ pub(crate) enum Drawn {
 }
 
 impl Drawn {
+    /// Whether [`Drawn::packed`] may take a while.
+    pub(crate) fn is_long(&self) -> bool {
+        match self {
+            Self::Page(page) => page.is_packable(),
+            Self::Passing(_) | Self::Failed(_) => false,
+        }
+    }
+
+    /// The same, a page that may be kept in fewer bytes, if it shrinks.
+    pub(crate) fn packed(self) -> Self {
+        match self {
+            Self::Page(page) => Self::Page(
+                Arc::try_unwrap(page).map_or_else(|shared| shared, |page| Arc::new(page.packed())),
+            ),
+            other @ (Self::Passing(_) | Self::Failed(_)) => other,
+        }
+    }
+
     /// What `answer`, of a handler asked for a page now, is.
     pub(crate) fn of(answer: Answer) -> Self {
         let (status, headers, body) = match answer.into_visited() {
@@ -153,11 +213,12 @@ impl Saying {
         Page {
             status,
             headers,
-            body,
+            body: Body::Plain(body),
             tag,
             by: self.by,
             while_: self.while_,
             lasts: self.lasts,
+            before: Duration::ZERO,
             drawn: Instant::now(),
         }
     }
@@ -186,6 +247,48 @@ impl Lasts {
 }
 
 impl Page {
+    /// Whether it is worth trying to pack: it is of some length, and the app
+    /// neither chose a coding of its own nor forbade any.
+    fn is_packable(&self) -> bool {
+        let Body::Plain(body) = &self.body else {
+            return false;
+        };
+        let kept_so = |(name, value): &Header| {
+            let forbids = name.eq_ignore_ascii_case("cache-control")
+                && String::from_utf8_lossy(value)
+                    .to_ascii_lowercase()
+                    .contains("no-transform");
+            forbids || name.eq_ignore_ascii_case("content-encoding")
+        };
+        body.len() >= PACKED && !self.headers.iter().any(kept_so)
+    }
+
+    /// The same page in fewer bytes, if it shrinks. Its `ETag` is weak then:
+    /// it names the page, in whatever coding it is sent.
+    fn packed(mut self) -> Self {
+        let Body::Plain(body) = &self.body else {
+            return self;
+        };
+        let Some(packed) = self.is_packable().then(|| Packed::of(body)).flatten() else {
+            return self;
+        };
+        self.body = Body::Packed(packed);
+        if !self.tag.starts_with("W/") {
+            self.tag.insert_str(0, "W/");
+        }
+        self.headers.retain(|(name, _)| {
+            !["etag", "vary"]
+                .iter()
+                .any(|said| name.eq_ignore_ascii_case(said))
+        });
+        self.headers
+            .push(("etag".into(), self.tag.as_bytes().to_vec()));
+        // A page kept varies by nothing else.
+        self.headers
+            .push(("vary".into(), b"accept-encoding".to_vec()));
+        self
+    }
+
     /// Whether the version of the app that drew the page is installed, and
     /// the keys it names hold what they held, as `apps` tells now.
     pub(super) async fn check(&self, apps: &impl Apps, address: &Address) -> Holds {
@@ -205,7 +308,7 @@ impl Page {
         let Lasts::For { fresh, stale } = self.lasts else {
             return Fit::Good;
         };
-        let age = self.drawn.elapsed();
+        let age = self.age();
         if age < fresh {
             Fit::Good
         } else if age < fresh.saturating_add(stale) {
@@ -215,17 +318,39 @@ impl Page {
         }
     }
 
-    /// The page as an answer to a request, with `status` as its
-    /// `Cache-Status`; that it is what the browser has when `unless`, the
-    /// request's `If-None-Match`, names it.
-    pub(super) fn answer(&self, unless: Option<&str>, status: &str) -> Answer {
+    /// The page as an answer to what `reader` asked, with `status` as its
+    /// `Cache-Status`; that it is what the browser has when that names it.
+    pub(super) fn answer(&self, reader: &Reader<'_>, status: &str) -> Answer {
         let mut headers = self.headers.clone();
         headers.push(("cache-status".into(), status.as_bytes().to_vec()));
-        if self.status == StatusCode::OK && unless.is_some_and(|unless| names(unless, &self.tag)) {
+        if self.status == StatusCode::OK
+            && reader.unless.is_some_and(|unless| names(unless, &self.tag))
+        {
             headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
             return Answer::responded(StatusCode::NOT_MODIFIED, headers, Bytes::new());
         }
-        Answer::responded(self.status, headers, self.body.clone())
+        let body = match &self.body {
+            Body::Plain(body) => body.clone(),
+            Body::Packed(packed) => match reader.accepted.best([Coding::Brotli]) {
+                Some(coding) => {
+                    let coding = coding.name().as_bytes().to_vec();
+                    headers.push(("content-encoding".into(), coding));
+                    packed.coded()
+                }
+                None => match packed.whole() {
+                    Ok(whole) => whole.into(),
+                    Err(error) => {
+                        return Answer::why(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
+                    }
+                },
+            },
+        };
+        Answer::responded(self.status, headers, body)
+    }
+
+    /// How long ago it was drawn.
+    fn age(&self) -> Duration {
+        self.before.saturating_add(self.drawn.elapsed())
     }
 
     /// About how many bytes it takes.
@@ -239,7 +364,17 @@ impl Page {
         });
         headers
             .chain(held)
-            .fold(self.body.len(), usize::saturating_add)
+            .fold(self.body.size(), usize::saturating_add)
+    }
+}
+
+impl Body {
+    /// How many bytes it takes.
+    fn size(&self) -> usize {
+        match self {
+            Self::Plain(body) => body.len(),
+            Self::Packed(packed) => packed.coded().len(),
+        }
     }
 }
 
