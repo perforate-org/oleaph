@@ -1,0 +1,1184 @@
+# The text this library says itself: what a component shows, and what it announces to a screen
+# reader, in a language the app does not write.
+#
+# `bun run registry:build` ships this file as the registry's `i18n` item, which installs it at
+# `locales/ui.yml` beside the app's `nsh.json`; the apps of this repository get it from `bun install`
+# (`scripts/locales.ts`: a symlink, or a copy on Windows), ignored by git. Keys are `ui.<component>.<what it says>`
+# (`ui.editor.next` is the find bar's next-match button), and the words more than one component
+# says are the `ui.` keys above (`ui.close`, `ui.more`). Arguments are `%{name}` patterns; no key
+# is a sentence that changes with a count, so no language needs plurals: what counts is written
+# `<noun>: %{count}`.
+#
+# Every language carries every key: `nsh check` warns about a key one of them lacks, and about
+# `%{name}` patterns that differ between them.
+#
+# A numbered family folds its number into the last part, as a key is at most three parts:
+# `ui.x.step1`, `ui.x.step2` (`scripts/lint/boundary.test.ts` checks the shape). Month and weekday names
+# are not here: they come from `Intl` (`lib/date-format.ts`).
+_version: 2
+
+# The words more than one component says.
+
+ui.clear:
+  en: Clear
+  zh: 清除
+  zh-Hant: 清除
+  ja: 消去
+  ko: 지우기
+  de: Leeren
+  fr: Effacer
+  es: Borrar
+
+ui.close:
+  en: Close
+  zh: 关闭
+  zh-Hant: 關閉
+  ja: 閉じる
+  ko: 닫기
+  de: Schließen
+  fr: Fermer
+  es: Cerrar
+
+ui.closeNamed:
+  en: Close %{name}
+  zh: 关闭%{name}
+  zh-Hant: 關閉%{name}
+  ja: "%{name}を閉じる"
+  ko: "%{name} 닫기"
+  de: "%{name} schließen"
+  fr: Fermer %{name}
+  es: Cerrar %{name}
+
+ui.more:
+  en: More
+  zh: 更多
+  zh-Hant: 更多
+  ja: その他
+  ko: 더 보기
+  de: Mehr
+  fr: Plus
+  es: Más
+
+ui.noResults:
+  en: No results
+  zh: 无结果
+  zh-Hant: 無結果
+  ja: 該当なし
+  ko: 결과 없음
+  de: Keine Ergebnisse
+  fr: Aucun résultat
+  es: Sin resultados
+
+ui.moveUp:
+  en: Move up
+  zh: 上移
+  zh-Hant: 上移
+  ja: 上へ移動
+  ko: 위로 이동
+  de: Nach oben
+  fr: Monter
+  es: Subir
+
+ui.moveDown:
+  en: Move down
+  zh: 下移
+  zh-Hant: 下移
+  ja: 下へ移動
+  ko: 아래로 이동
+  de: Nach unten
+  fr: Descendre
+  es: Bajar
+
+ui.copy:
+  en: Copy
+  zh: 拷贝
+  zh-Hant: 拷貝
+  ja: コピー
+  ko: 복사
+  de: Kopieren
+  fr: Copier
+  es: Copiar
+
+ui.copied:
+  en: Copied
+  zh: 已拷贝
+  zh-Hant: 已拷貝
+  ja: コピーしました
+  ko: 복사됨
+  de: Kopiert
+  fr: Copié
+  es: Copiado
+
+ui.breadcrumb.label:
+  en: Breadcrumb
+  zh: 面包屑导航
+  zh-Hant: 麵包屑導覽
+  ja: パンくずリスト
+  ko: 이동 경로
+  de: Navigationspfad
+  fr: Fil d'Ariane
+  es: Ruta de navegación
+
+ui.calendar.previousMonth:
+  en: Previous month
+  zh: 上个月
+  zh-Hant: 上個月
+  ja: 前の月
+  ko: 이전 달
+  de: Vorheriger Monat
+  fr: Mois précédent
+  es: Mes anterior
+
+ui.calendar.nextMonth:
+  en: Next month
+  zh: 下个月
+  zh-Hant: 下個月
+  ja: 次の月
+  ko: 다음 달
+  de: Nächster Monat
+  fr: Mois suivant
+  es: Mes siguiente
+
+ui.carousel.previous:
+  en: Previous slide
+  zh: 上一张幻灯片
+  zh-Hant: 上一張投影片
+  ja: 前のスライド
+  ko: 이전 슬라이드
+  de: Vorherige Folie
+  fr: Diapositive précédente
+  es: Diapositiva anterior
+
+ui.carousel.next:
+  en: Next slide
+  zh: 下一张幻灯片
+  zh-Hant: 下一張投影片
+  ja: 次のスライド
+  ko: 다음 슬라이드
+  de: Nächste Folie
+  fr: Diapositive suivante
+  es: Diapositiva siguiente
+
+ui.carousel.choose:
+  en: Choose a slide
+  zh: 选择幻灯片
+  zh-Hant: 選擇投影片
+  ja: スライドを選択
+  ko: 슬라이드 선택
+  de: Folie auswählen
+  fr: Choisir une diapositive
+  es: Elegir diapositiva
+
+ui.carousel.slide:
+  en: Slide %{index}
+  zh: 幻灯片 %{index}
+  zh-Hant: 投影片 %{index}
+  ja: スライド %{index}
+  ko: "%{index}번 슬라이드"
+  de: Folie %{index}
+  fr: Diapositive %{index}
+  es: Diapositiva %{index}
+
+ui.codeBlock.label:
+  en: Code
+  zh: 代码
+  zh-Hant: 程式碼
+  ja: コード
+  ko: 코드
+  de: Code
+  fr: Code
+  es: Código
+
+ui.colorPicker.format:
+  en: "%{name} format, %{format}"
+  zh: "%{name}格式，%{format}"
+  zh-Hant: "%{name}格式，%{format}"
+  ja: "%{name}の形式、%{format}"
+  ko: "%{name} 형식, %{format}"
+  de: "%{name}-Format, %{format}"
+  fr: "Format %{name}, %{format}"
+  es: "Formato %{name}, %{format}"
+
+ui.colorPicker.hex:
+  en: "%{name} hex"
+  zh: "%{name}十六进制值"
+  zh-Hant: "%{name}十六進位值"
+  ja: "%{name}の16進数"
+  ko: "%{name} 16진수"
+  de: "%{name} als Hexadezimalwert"
+  fr: "%{name} en hexadécimal"
+  es: "%{name} en hexadecimal"
+
+ui.colorPicker.channel:
+  en: "%{name} %{channel} value"
+  zh: "%{name}%{channel}值"
+  zh-Hant: "%{name}%{channel}值"
+  ja: "%{name}の%{channel}の値"
+  ko: "%{name} %{channel} 값"
+  de: "%{name}: Wert für %{channel}"
+  fr: "Valeur %{channel} de %{name}"
+  es: "Valor de %{channel} de %{name}"
+
+ui.colorPicker.opacity:
+  en: "%{name} opacity value"
+  zh: "%{name}不透明度值"
+  zh-Hant: "%{name}不透明度值"
+  ja: "%{name}の不透明度の値"
+  ko: "%{name} 불투명도 값"
+  de: "%{name}: Wert für Deckkraft"
+  fr: "Valeur d'opacité de %{name}"
+  es: "Valor de opacidad de %{name}"
+
+ui.colorPicker.copy:
+  en: Copy %{name}
+  zh: 拷贝%{name}
+  zh-Hant: 拷貝%{name}
+  ja: "%{name}をコピー"
+  ko: "%{name} 복사"
+  de: "%{name} kopieren"
+  fr: Copier %{name}
+  es: Copiar %{name}
+
+ui.colorPicker.dropper:
+  en: Pick %{name} from the screen
+  zh: 从屏幕上拾取%{name}
+  zh-Hant: 從螢幕上拾取%{name}
+  ja: "画面から%{name}を取得"
+  ko: "화면에서 %{name} 추출"
+  de: "%{name} vom Bildschirm aufnehmen"
+  fr: "Prélever %{name} à l'écran"
+  es: "Capturar %{name} de la pantalla"
+
+ui.colorPicker.area:
+  en: "%{name} saturation and brightness"
+  zh: "%{name}饱和度与亮度"
+  zh-Hant: "%{name}飽和度與亮度"
+  ja: "%{name}の彩度と明度"
+  ko: "%{name} 채도 및 명도"
+  de: "%{name}: Sättigung und Helligkeit"
+  fr: "Saturation et luminosité de %{name}"
+  es: "Saturación y brillo de %{name}"
+
+ui.colorPicker.hue:
+  en: "%{name} hue"
+  zh: "%{name}色相"
+  zh-Hant: "%{name}色相"
+  ja: "%{name}の色相"
+  ko: "%{name} 색조"
+  de: "%{name}: Farbton"
+  fr: "Teinte de %{name}"
+  es: "Tono de %{name}"
+
+ui.colorPicker.alpha:
+  en: "%{name} opacity"
+  zh: "%{name}不透明度"
+  zh-Hant: "%{name}不透明度"
+  ja: "%{name}の不透明度"
+  ko: "%{name} 불투명도"
+  de: "%{name}: Deckkraft"
+  fr: "Opacité de %{name}"
+  es: "Opacidad de %{name}"
+
+ui.colorPicker.trigger:
+  en: "%{label}, %{color}"
+  zh: "%{label}，%{color}"
+  zh-Hant: "%{label}，%{color}"
+  ja: "%{label}、%{color}"
+  ko: "%{label}, %{color}"
+  de: "%{label}, %{color}"
+  fr: "%{label}, %{color}"
+  es: "%{label}, %{color}"
+
+# A colour's format, as its menu names it: the letters name the format in every language.
+
+ui.colorPicker.formatHex:
+  en: HEX
+  zh: HEX
+  zh-Hant: HEX
+  ja: HEX
+  ko: HEX
+  de: HEX
+  fr: HEX
+  es: HEX
+
+ui.colorPicker.formatRgb:
+  en: RGB
+  zh: RGB
+  zh-Hant: RGB
+  ja: RGB
+  ko: RGB
+  de: RGB
+  fr: RGB
+  es: RGB
+
+ui.colorPicker.formatHsl:
+  en: HSL
+  zh: HSL
+  zh-Hant: HSL
+  ja: HSL
+  ko: HSL
+  de: HSL
+  fr: HSL
+  es: HSL
+
+ui.colorPicker.formatHsb:
+  en: HSB
+  zh: HSB
+  zh-Hant: HSB
+  ja: HSB
+  ko: HSB
+  de: HSB
+  fr: HSB
+  es: HSB
+
+ui.colorPicker.formatOklch:
+  en: OKLCH
+  zh: OKLCH
+  zh-Hant: OKLCH
+  ja: OKLCH
+  ko: OKLCH
+  de: OKLCH
+  fr: OKLCH
+  es: OKLCH
+
+# A colour's channels, as its fields name them.
+
+ui.colorPicker.channelRed:
+  en: Red
+  zh: 红
+  zh-Hant: 紅
+  ja: 赤
+  ko: 빨강
+  de: Rot
+  fr: Rouge
+  es: Rojo
+
+ui.colorPicker.channelGreen:
+  en: Green
+  zh: 绿
+  zh-Hant: 綠
+  ja: 緑
+  ko: 초록
+  de: Grün
+  fr: Vert
+  es: Verde
+
+ui.colorPicker.channelBlue:
+  en: Blue
+  zh: 蓝
+  zh-Hant: 藍
+  ja: 青
+  ko: 파랑
+  de: Blau
+  fr: Bleu
+  es: Azul
+
+ui.colorPicker.channelHue:
+  en: Hue
+  zh: 色相
+  zh-Hant: 色相
+  ja: 色相
+  ko: 색조
+  de: Farbton
+  fr: Teinte
+  es: Tono
+
+ui.colorPicker.channelSaturation:
+  en: Saturation
+  zh: 饱和度
+  zh-Hant: 飽和度
+  ja: 彩度
+  ko: 채도
+  de: Sättigung
+  fr: Saturation
+  es: Saturación
+
+ui.colorPicker.channelLightness:
+  en: Lightness
+  zh: 明度
+  zh-Hant: 明度
+  ja: 明度
+  ko: 명도
+  de: Helligkeit
+  fr: Luminosité
+  es: Luminosidad
+
+ui.colorPicker.channelBrightness:
+  en: Brightness
+  zh: 亮度
+  zh-Hant: 亮度
+  ja: 明るさ
+  ko: 밝기
+  de: Helligkeit
+  fr: Luminosité
+  es: Brillo
+
+ui.colorPicker.channelChroma:
+  en: Chroma
+  zh: 彩度
+  zh-Hant: 彩度
+  ja: クロマ
+  ko: 채도
+  de: Chroma
+  fr: Chroma
+  es: Croma
+
+ui.combobox.remove:
+  en: Remove %{title}
+  zh: 移除%{title}
+  zh-Hant: 移除%{title}
+  ja: "%{title}を削除"
+  ko: "%{title} 제거"
+  de: "%{title} entfernen"
+  fr: Retirer %{title}
+  es: Quitar %{title}
+
+ui.combobox.loading:
+  en: Searching…
+  zh: 正在搜索…
+  zh-Hant: 正在搜尋…
+  ja: 検索中…
+  ko: 검색 중…
+  de: Suche läuft…
+  fr: Recherche…
+  es: Buscando…
+
+ui.combobox.placeholder:
+  en: Select…
+  zh: 选择…
+  zh-Hant: 選擇…
+  ja: 選択…
+  ko: 선택…
+  de: Auswählen…
+  fr: Sélectionner…
+  es: Seleccionar…
+
+ui.command.placeholder:
+  en: Type a command or search…
+  zh: 输入命令或搜索…
+  zh-Hant: 輸入指令或搜尋…
+  ja: コマンドを入力または検索…
+  ko: 명령을 입력하거나 검색…
+  de: Befehl eingeben oder suchen…
+  fr: Saisissez une commande ou recherchez…
+  es: Escribe un comando o busca…
+
+ui.datePicker.placeholder:
+  en: Pick a date…
+  zh: 选择日期…
+  zh-Hant: 選擇日期…
+  ja: 日付を選択…
+  ko: 날짜 선택…
+  de: Datum wählen…
+  fr: Choisir une date…
+  es: Elegir una fecha…
+
+ui.diffView.revert:
+  en: Revert
+  zh: 还原
+  zh-Hant: 還原
+  ja: 元に戻す
+  ko: 되돌리기
+  de: Zurücksetzen
+  fr: Rétablir
+  es: Revertir
+
+ui.diffView.keep:
+  en: Keep
+  zh: 保留
+  zh-Hant: 保留
+  ja: 保持
+  ko: 유지
+  de: Behalten
+  fr: Conserver
+  es: Conservar
+
+ui.diffView.change:
+  en: "Change %{index}: %{label}"
+  zh: "更改 %{index}：%{label}"
+  zh-Hant: "變更 %{index}：%{label}"
+  ja: "%{label}変更 %{index}"
+  ko: "%{label} 변경 %{index}"
+  de: "%{label}: Änderung %{index}"
+  fr: "Modification %{index} : %{label}"
+  es: "Cambio %{index}: %{label}"
+
+ui.editor.find:
+  en: Find
+  zh: 查找
+  zh-Hant: 尋找
+  ja: 検索
+  ko: 찾기
+  de: Suchen
+  fr: Rechercher
+  es: Buscar
+
+ui.editor.replace:
+  en: Replace
+  zh: 替换
+  zh-Hant: 取代
+  ja: 置換
+  ko: 바꾸기
+  de: Ersetzen
+  fr: Remplacer
+  es: Reemplazar
+
+ui.editor.matchCase:
+  en: Match case
+  zh: 区分大小写
+  zh-Hant: 區分大小寫
+  ja: 大文字と小文字を区別
+  ko: 대소문자 구분
+  de: Groß-/Kleinschreibung beachten
+  fr: Respecter la casse
+  es: Distinguir mayúsculas
+
+ui.editor.wholeWord:
+  en: Whole word
+  zh: 全字匹配
+  zh-Hant: 全字拼寫
+  ja: 単語単位
+  ko: 단어 단위
+  de: Ganzes Wort
+  fr: Mot entier
+  es: Palabra completa
+
+ui.editor.regex:
+  en: Regular expression
+  zh: 正则表达式
+  zh-Hant: 正規表示式
+  ja: 正規表現
+  ko: 정규식
+  de: Regulärer Ausdruck
+  fr: Expression régulière
+  es: Expresión regular
+
+ui.editor.previous:
+  en: Previous match
+  zh: 上一个匹配
+  zh-Hant: 上一個符合項
+  ja: 前の一致
+  ko: 이전 일치
+  de: Vorheriger Treffer
+  fr: Correspondance précédente
+  es: Coincidencia anterior
+
+ui.editor.next:
+  en: Next match
+  zh: 下一个匹配
+  zh-Hant: 下一個符合項
+  ja: 次の一致
+  ko: 다음 일치
+  de: Nächster Treffer
+  fr: Correspondance suivante
+  es: Siguiente coincidencia
+
+ui.editor.close:
+  en: Close the find bar
+  zh: 关闭查找栏
+  zh-Hant: 關閉尋找列
+  ja: 検索バーを閉じる
+  ko: 찾기 막대 닫기
+  de: Suchleiste schließen
+  fr: Fermer la barre de recherche
+  es: Cerrar la barra de búsqueda
+
+ui.editor.replaceThis:
+  en: Replace this match
+  zh: 替换此匹配
+  zh-Hant: 取代此符合項
+  ja: この一致を置換
+  ko: 이 일치 항목 바꾸기
+  de: Diesen Treffer ersetzen
+  fr: Remplacer cette correspondance
+  es: Reemplazar esta coincidencia
+
+ui.editor.replaceAll:
+  en: Replace all matches
+  zh: 替换所有匹配
+  zh-Hant: 取代所有符合項
+  ja: すべて置換
+  ko: 모두 바꾸기
+  de: Alle Treffer ersetzen
+  fr: Tout remplacer
+  es: Reemplazar todo
+
+ui.editor.invalidPattern:
+  en: Invalid regular expression
+  zh: 无效的正则表达式
+  zh-Hant: 無效的正規表示式
+  ja: 無効な正規表現
+  ko: 잘못된 정규식
+  de: Ungültiger regulärer Ausdruck
+  fr: Expression régulière non valide
+  es: Expresión regular no válida
+
+ui.editor.position:
+  en: "%{current} of %{total}"
+  zh: "%{current}/%{total}"
+  zh-Hant: "%{current}/%{total}"
+  ja: "%{current}/%{total}"
+  ko: "%{current}/%{total}"
+  de: "%{current} von %{total}"
+  fr: "%{current} sur %{total}"
+  es: "%{current} de %{total}"
+
+ui.editor.matches:
+  en: "Matches: %{count}"
+  zh: "匹配：%{count}"
+  zh-Hant: "符合項：%{count}"
+  ja: "一致: %{count}"
+  ko: "일치: %{count}"
+  de: "Treffer: %{count}"
+  fr: "Correspondances : %{count}"
+  es: "Coincidencias: %{count}"
+
+ui.editor.replaced:
+  en: "Replaced: %{count}"
+  zh: "已替换：%{count}"
+  zh-Hant: "已取代：%{count}"
+  ja: "置換済み: %{count}"
+  ko: "바꾼 개수: %{count}"
+  de: "Ersetzt: %{count}"
+  fr: "Remplacées : %{count}"
+  es: "Reemplazadas: %{count}"
+
+ui.emojiPicker.search:
+  en: Search emoji
+  zh: 搜索表情符号
+  zh-Hant: 搜尋表情符號
+  ja: 絵文字を検索
+  ko: 이모지 검색
+  de: Emoji suchen
+  fr: Rechercher un emoji
+  es: Buscar emoji
+
+ui.emojiPicker.label:
+  en: Emoji
+  zh: 表情符号
+  zh-Hant: 表情符號
+  ja: 絵文字
+  ko: 이모지
+  de: Emoji
+  fr: Emoji
+  es: Emoji
+
+ui.emojiPicker.hint:
+  en: Pick an emoji
+  zh: 选择表情符号
+  zh-Hant: 選擇表情符號
+  ja: 絵文字を選択
+  ko: 이모지 선택
+  de: Emoji auswählen
+  fr: Choisir un emoji
+  es: Elegir un emoji
+
+ui.emojiPicker.empty:
+  en: No emoji found
+  zh: 未找到表情符号
+  zh-Hant: 找不到表情符號
+  ja: 絵文字が見つかりません
+  ko: 이모지를 찾을 수 없음
+  de: Keine Emoji gefunden
+  fr: Aucun emoji trouvé
+  es: No se encontraron emoji
+
+ui.emojiPicker.loading:
+  en: Loading emoji…
+  zh: 正在加载表情符号…
+  zh-Hant: 正在載入表情符號…
+  ja: 絵文字を読み込み中…
+  ko: 이모지 불러오는 중…
+  de: Emoji werden geladen…
+  fr: Chargement des emoji…
+  es: Cargando emoji…
+
+ui.emojiPicker.frequentlyUsed:
+  en: Frequently used
+  zh: 常用
+  zh-Hant: 常用
+  ja: よく使う
+  ko: 자주 사용
+  de: Häufig verwendet
+  fr: Fréquemment utilisés
+  es: Usados frecuentemente
+
+ui.emojiPicker.smileysEmotion:
+  en: Smileys & emotion
+  zh: 表情与情绪
+  zh-Hant: 表情與情緒
+  ja: スマイリーと感情
+  ko: 스마일리 및 감정
+  de: Smileys und Emotionen
+  fr: Smileys et émotions
+  es: Emoticonos y emociones
+
+ui.emojiPicker.peopleBody:
+  en: People & body
+  zh: 人物与身体
+  zh-Hant: 人物與身體
+  ja: 人と体
+  ko: 사람 및 신체
+  de: Personen und Körper
+  fr: Personnes et corps
+  es: Personas y cuerpos
+
+ui.emojiPicker.animalsNature:
+  en: Animals & nature
+  zh: 动物与自然
+  zh-Hant: 動物與自然
+  ja: 動物と自然
+  ko: 동물 및 자연
+  de: Tiere und Natur
+  fr: Animaux et nature
+  es: Animales y naturaleza
+
+ui.emojiPicker.foodDrink:
+  en: Food & drink
+  zh: 食物与饮品
+  zh-Hant: 食物與飲品
+  ja: 食べ物と飲み物
+  ko: 음식 및 음료
+  de: Essen und Trinken
+  fr: Nourriture et boissons
+  es: Comida y bebida
+
+ui.emojiPicker.travelPlaces:
+  en: Travel & places
+  zh: 旅行与地点
+  zh-Hant: 旅遊與地點
+  ja: 旅行と場所
+  ko: 여행 및 장소
+  de: Reisen und Orte
+  fr: Voyages et lieux
+  es: Viajes y lugares
+
+ui.emojiPicker.activities:
+  en: Activities
+  zh: 活动
+  zh-Hant: 活動
+  ja: アクティビティ
+  ko: 활동
+  de: Aktivitäten
+  fr: Activités
+  es: Actividades
+
+ui.emojiPicker.objects:
+  en: Objects
+  zh: 物品
+  zh-Hant: 物品
+  ja: オブジェクト
+  ko: 사물
+  de: Objekte
+  fr: Objets
+  es: Objetos
+
+ui.emojiPicker.symbols:
+  en: Symbols
+  zh: 符号
+  zh-Hant: 符號
+  ja: 記号
+  ko: 기호
+  de: Symbole
+  fr: Symboles
+  es: Símbolos
+
+ui.emojiPicker.flags:
+  en: Flags
+  zh: 旗帜
+  zh-Hant: 旗幟
+  ja: 旗
+  ko: 깃발
+  de: Flaggen
+  fr: Drapeaux
+  es: Banderas
+
+ui.emojiPicker.toneDefault:
+  en: Default skin tone
+  zh: 默认肤色
+  zh-Hant: 預設膚色
+  ja: デフォルトの肌の色
+  ko: 기본 피부색
+  de: Standard-Hautfarbe
+  fr: Teint par défaut
+  es: Tono de piel predeterminado
+
+ui.emojiPicker.toneLight:
+  en: Light skin tone
+  zh: 浅肤色
+  zh-Hant: 淺膚色
+  ja: 明るい肌の色
+  ko: 밝은 피부색
+  de: Helle Hautfarbe
+  fr: Teint clair
+  es: Tono de piel claro
+
+ui.emojiPicker.toneMediumLight:
+  en: Medium-light skin tone
+  zh: 中浅肤色
+  zh-Hant: 中淺膚色
+  ja: やや明るい肌の色
+  ko: 약간 밝은 피부색
+  de: Mittlere helle Hautfarbe
+  fr: Teint moyennement clair
+  es: Tono de piel medio claro
+
+ui.emojiPicker.toneMedium:
+  en: Medium skin tone
+  zh: 中等肤色
+  zh-Hant: 中等膚色
+  ja: 中間の肌の色
+  ko: 중간 피부색
+  de: Mittlere Hautfarbe
+  fr: Teint moyen
+  es: Tono de piel medio
+
+ui.emojiPicker.toneMediumDark:
+  en: Medium-dark skin tone
+  zh: 中深肤色
+  zh-Hant: 中深膚色
+  ja: やや暗い肌の色
+  ko: 약간 어두운 피부색
+  de: Mittlere dunkle Hautfarbe
+  fr: Teint moyennement foncé
+  es: Tono de piel medio oscuro
+
+ui.emojiPicker.toneDark:
+  en: Dark skin tone
+  zh: 深肤色
+  zh-Hant: 深膚色
+  ja: 暗い肌の色
+  ko: 어두운 피부색
+  de: Dunkle Hautfarbe
+  fr: Teint foncé
+  es: Tono de piel oscuro
+
+ui.fileInput.files:
+  en: Files
+  zh: 文件
+  zh-Hant: 檔案
+  ja: ファイル
+  ko: 파일
+  de: Dateien
+  fr: Fichiers
+  es: Archivos
+
+ui.fileInput.chooseFile:
+  en: Choose file
+  zh: 选择文件
+  zh-Hant: 選擇檔案
+  ja: ファイルを選択
+  ko: 파일 선택
+  de: Datei auswählen
+  fr: Choisir un fichier
+  es: Elegir archivo
+
+ui.fileInput.chooseFiles:
+  en: Choose files
+  zh: 选择文件
+  zh-Hant: 選擇檔案
+  ja: ファイルを選択
+  ko: 파일 선택
+  de: Dateien auswählen
+  fr: Choisir des fichiers
+  es: Elegir archivos
+
+ui.fileInput.dropHere:
+  en: Drop files here
+  zh: 把文件拖到这里
+  zh-Hant: 把檔案拖到這裡
+  ja: ファイルをここにドロップ
+  ko: 파일을 여기에 놓으세요
+  de: Dateien hier ablegen
+  fr: Déposez les fichiers ici
+  es: Suelta los archivos aquí
+
+ui.fileInput.removeNamed:
+  en: Remove %{name}
+  zh: 移除%{name}
+  zh-Hant: 移除%{name}
+  ja: "%{name}を削除"
+  ko: "%{name} 제거"
+  de: "%{name} entfernen"
+  fr: Retirer %{name}
+  es: Quitar %{name}
+
+ui.imageViewer.label:
+  en: Image
+  zh: 图片
+  zh-Hant: 圖片
+  ja: 画像
+  ko: 이미지
+  de: Bild
+  fr: Image
+  es: Imagen
+
+ui.imageViewer.resetZoom:
+  en: Reset zoom
+  zh: 重置缩放
+  zh-Hant: 重設縮放
+  ja: ズームをリセット
+  ko: 확대/축소 초기화
+  de: Zoom zurücksetzen
+  fr: Réinitialiser le zoom
+  es: Restablecer zoom
+
+ui.imageViewer.zoomIn:
+  en: Zoom in
+  zh: 放大
+  zh-Hant: 放大
+  ja: 拡大
+  ko: 확대
+  de: Vergrößern
+  fr: Zoom avant
+  es: Acercar
+
+ui.imageViewer.zoomOut:
+  en: Zoom out
+  zh: 缩小
+  zh-Hant: 縮小
+  ja: 縮小
+  ko: 축소
+  de: Verkleinern
+  fr: Zoom arrière
+  es: Alejar
+
+ui.messageScroller.toEnd:
+  en: Scroll to end
+  zh: 滚动到末尾
+  zh-Hant: 捲動至結尾
+  ja: 最後までスクロール
+  ko: 끝으로 스크롤
+  de: Ans Ende scrollen
+  fr: Aller à la fin
+  es: Ir al final
+
+ui.messageScroller.toStart:
+  en: Scroll to start
+  zh: 滚动到开头
+  zh-Hant: 捲動至開頭
+  ja: 先頭までスクロール
+  ko: 처음으로 스크롤
+  de: An den Anfang scrollen
+  fr: Aller au début
+  es: Ir al principio
+
+ui.navDrawer.label:
+  en: Navigation
+  zh: 导航
+  zh-Hant: 導覽
+  ja: ナビゲーション
+  ko: 탐색
+  de: Navigation
+  fr: Navigation
+  es: Navegación
+
+ui.navDrawer.open:
+  en: Open menu
+  zh: 打开菜单
+  zh-Hant: 打開選單
+  ja: メニューを開く
+  ko: 메뉴 열기
+  de: Menü öffnen
+  fr: Ouvrir le menu
+  es: Abrir menú
+
+ui.navStack.back:
+  en: Back
+  zh: 返回
+  zh-Hant: 返回
+  ja: 戻る
+  ko: 뒤로
+  de: Zurück
+  fr: Retour
+  es: Atrás
+
+ui.passwordInput.hide:
+  en: Hide password
+  zh: 隐藏密码
+  zh-Hant: 隱藏密碼
+  ja: パスワードを非表示
+  ko: 비밀번호 숨기기
+  de: Passwort verbergen
+  fr: Masquer le mot de passe
+  es: Ocultar contraseña
+
+ui.passwordInput.show:
+  en: Show password
+  zh: 显示密码
+  zh-Hant: 顯示密碼
+  ja: パスワードを表示
+  ko: 비밀번호 표시
+  de: Passwort anzeigen
+  fr: Afficher le mot de passe
+  es: Mostrar contraseña
+
+ui.progress.stepLabel:
+  en: "%{label}, %{state}"
+  zh: "%{label}，%{state}"
+  zh-Hant: "%{label}，%{state}"
+  ja: "%{label}、%{state}"
+  ko: "%{label}, %{state}"
+  de: "%{label}, %{state}"
+  fr: "%{label}, %{state}"
+  es: "%{label}, %{state}"
+
+ui.progress.stepUpcoming:
+  en: upcoming
+  zh: 待开始
+  zh-Hant: 待開始
+  ja: 予定
+  ko: 예정
+  de: anstehend
+  fr: à venir
+  es: pendiente
+
+ui.progress.stepCurrent:
+  en: current
+  zh: 进行中
+  zh-Hant: 進行中
+  ja: 現在
+  ko: 현재
+  de: aktuell
+  fr: en cours
+  es: actual
+
+ui.progress.stepDone:
+  en: done
+  zh: 已完成
+  zh-Hant: 已完成
+  ja: 完了
+  ko: 완료
+  de: abgeschlossen
+  fr: terminé
+  es: completado
+
+ui.rating.score:
+  en: "%{value} of %{total}"
+  zh: "%{total} 星中的第 %{value} 星"
+  zh-Hant: "%{total} 星中的第 %{value} 星"
+  ja: "%{total} 個中 %{value} 個"
+  ko: "%{total}개 중 %{value}개"
+  de: "%{value} von %{total}"
+  fr: "%{value} sur %{total}"
+  es: "%{value} de %{total}"
+
+ui.rating.star:
+  en: "Star %{index} of %{total}"
+  zh: "第 %{index} 星，共 %{total} 星"
+  zh-Hant: "第 %{index} 星，共 %{total} 星"
+  ja: "%{total} 個中 %{index} 個目の星"
+  ko: "%{total}개 중 %{index}번째 별"
+  de: "Stern %{index} von %{total}"
+  fr: "Étoile %{index} sur %{total}"
+  es: "Estrella %{index} de %{total}"
+
+ui.resizable.handle:
+  en: Resize
+  zh: 调整大小
+  zh-Hant: 調整大小
+  ja: サイズ変更
+  ko: 크기 조정
+  de: Größe ändern
+  fr: Redimensionner
+  es: Cambiar tamaño
+
+ui.select.placeholder:
+  en: Select…
+  zh: 选择…
+  zh-Hant: 選擇…
+  ja: 選択…
+  ko: 선택…
+  de: Auswählen…
+  fr: Sélectionner…
+  es: Seleccionar…
+
+ui.shortcutInput.placeholder:
+  en: Record shortcut
+  zh: 录制快捷键
+  zh-Hant: 錄製快速鍵
+  ja: ショートカットを記録
+  ko: 단축키 기록
+  de: Tastenkürzel aufnehmen
+  fr: Enregistrer un raccourci
+  es: Grabar atajo
+
+ui.shortcutInput.recording:
+  en: Press keys…
+  zh: 请按键…
+  zh-Hant: 請按鍵…
+  ja: キーを押してください…
+  ko: 키를 누르세요…
+  de: Tasten drücken…
+  fr: Appuyez sur les touches…
+  es: Pulsa las teclas…
+
+ui.sheet.grabber:
+  en: Resize sheet
+  zh: 调整面板大小
+  zh-Hant: 調整面板大小
+  ja: シートのサイズを変更
+  ko: 시트 크기 조정
+  de: Blattgröße ändern
+  fr: Redimensionner la feuille
+  es: Cambiar el tamaño de la hoja
+
+ui.splitView.sidebar:
+  en: Sidebar
+  zh: 侧边栏
+  zh-Hant: 側邊欄
+  ja: サイドバー
+  ko: 사이드바
+  de: Seitenleiste
+  fr: Barre latérale
+  es: Barra lateral
+
+ui.toast.notifications:
+  en: Notifications
+  zh: 通知
+  zh-Hant: 通知
+  ja: 通知
+  ko: 알림
+  de: Benachrichtigungen
+  fr: Notifications
+  es: Notificaciones
+
+ui.titleBar.close:
+  en: Close
+  zh: 关闭
+  zh-Hant: 關閉
+  ja: 閉じる
+  ko: 닫기
+  de: Schließen
+  fr: Fermer
+  es: Cerrar
+
+ui.titleBar.minimize:
+  en: Minimize
+  zh: 最小化
+  zh-Hant: 最小化
+  ja: 最小化
+  ko: 최소화
+  de: Minimieren
+  fr: Réduire
+  es: Minimizar
+
+ui.titleBar.zoom:
+  en: Zoom
+  zh: 缩放
+  zh-Hant: 縮放
+  ja: 拡大
+  ko: 확대
+  de: Zoomen
+  fr: Zoom
+  es: Zoom
+
+ui.titleBar.maximize:
+  en: Maximize
+  zh: 最大化
+  zh-Hant: 最大化
+  ja: 最大化
+  ko: 최대화
+  de: Maximieren
+  fr: Agrandir
+  es: Maximizar

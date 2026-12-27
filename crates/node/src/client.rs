@@ -379,6 +379,23 @@ impl Inside {
 pub struct Web {
     task: tokio::task::JoinHandle<()>,
     origin: String,
+    door: (Scheme, SocketAddr),
+}
+
+/// Whether HTTP requests come over TLS, as a URL says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scheme {
+    Http,
+    Https,
+}
+
+impl std::fmt::Display for Scheme {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Http => "http",
+            Self::Https => "https",
+        })
+    }
 }
 
 /// Where the clients of a node's HTTP server come in.
@@ -469,7 +486,11 @@ impl Web {
             certified,
             moving,
         } = doors.opened(hosting.as_ref())?;
-        let scheme = if certified.is_some() { "https" } else { "http" };
+        let scheme = if certified.is_some() {
+            Scheme::Https
+        } else {
+            Scheme::Http
+        };
         let mut origin = format!("{scheme}://{addr}");
         if let Some((_, plain)) = &moving {
             write!(
@@ -491,7 +512,11 @@ impl Web {
                 () = broadcasting.believing(&looks.client) => {}
             }
         });
-        Ok(Self { task, origin })
+        Ok(Self {
+            task,
+            origin,
+            door: (scheme, addr),
+        })
     }
 
     /// The origin it answers at, by its address, and that whose visitors it
@@ -499,6 +524,11 @@ impl Web {
     #[must_use]
     pub fn origin(&self) -> &str {
         &self.origin
+    }
+
+    /// The scheme of its origin, and where it listens.
+    pub(crate) const fn door(&self) -> (Scheme, SocketAddr) {
+        self.door
     }
 }
 
@@ -1354,7 +1384,7 @@ mod tests {
 
     use super::{
         Aiming, Broadcasting, Buckets, Channels, Credits, Duration, Hearers, Inside, Notice, Plane,
-        Published, Spread, Standing, Till, Web, mpsc, outlook, seen, stays, writes,
+        Published, Scheme, Spread, Standing, Till, Web, mpsc, outlook, seen, stays, writes,
     };
 
     #[test]
@@ -1576,8 +1606,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (task, let_go) = holding(listener);
         let origin = format!("http://{addr}");
-        let web = Web { task, origin };
+        let door = (Scheme::Http, addr);
+        let web = Web { task, origin, door };
         assert_eq!(web.origin(), format!("http://{addr}"), "where it listens");
+        assert_eq!(web.door(), door);
         drop(web);
         assert!(refused_once(addr, let_go).await, "stopped");
     }

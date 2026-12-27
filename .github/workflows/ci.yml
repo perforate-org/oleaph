@@ -208,6 +208,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Check the console's web app, and make it for the node to carry
+        working-directory: .
+        run: crates/host/console/web/build.sh
       - name: Build the node, and the client's native half
         run: |
           npm ci --no-audit --no-fund --prefix ../data/js
@@ -246,6 +249,9 @@ jobs:
         run: |
           npx playwright-core install --with-deps --only-shell chromium
           npm run test:browser
+      - name: The console in a browser, against the node
+        working-directory: crates/host/console/web
+        run: npm run test:browser
 
   deslop:
     name: deslop-please
