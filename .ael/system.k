@@ -31,6 +31,16 @@ ael.Component("doors") {
     statement = "Takes the clients that connect over TCP, and no more at once than leave the process the files it needs open for itself."
 }
 
+ael.Component("tls") {
+    title = "TLS for clients"
+    statement = "Encrypts the connections of clients, by certificates that change while a node runs; nothing of a client that left is kept."
+}
+
+ael.Component("edge") {
+    title = "Entrance for HTTP"
+    statement = "Takes the clients that speak HTTP, as they are behind a proxy or over TLS as the edge itself. At the edge a request says whom it comes from as the server saw, never as the client claims, and has the same shape in HTTP/2 as in HTTP/1.1."
+}
+
 ael.Component("hands") {
     title = "Threads to split work among"
     statement = "The threads that wait to take part of a piece of the database's own work, such as applying a height, when one takes too long."
@@ -381,6 +391,8 @@ impl.Bind(ref.component("crypto")) {
 }
 impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/metrics/**")] }
 impl.Bind(ref.component("doors")) { owns = [impl.glob("crates/host/doors/**")] }
+impl.Bind(ref.component("tls")) { owns = [impl.glob("crates/host/tls/**")] }
+impl.Bind(ref.component("edge")) { owns = [impl.glob("crates/host/edge/**")] }
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
 impl.Bind(ref.component("cow")) { owns = [impl.glob("crates/host/cow/**")] }
 impl.Bind(ref.component("aside")) { owns = [impl.glob("crates/host/aside/**")] }

@@ -1,22 +1,25 @@
 //! What a request asks: the call of an app's procedure on a namespace,
 //! a search of its passages, a question, or a query.
 
+mod body;
 mod domains;
 mod hosted;
 
 use hyper::{HeaderMap, Method, Uri};
 use oleaph_client::{Error, Faced, Quality, Search};
+use oleaph_edge::target_of;
 use oleaph_query::json::Request;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{AppName, Call, Face};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
+pub(crate) use self::body::whole;
 pub use self::domains::LISTED;
 pub(crate) use self::domains::{Domain, Domains, FORWARDED};
 pub use self::hosted::{Hosting, NotHosting};
 use crate::answer::Answer;
 use crate::fetched::sent;
-use crate::signed::{Signing, Witness, target_of};
+use crate::signed::{Signing, Witness};
 use crate::{Apps, Standing};
 
 /// What a request asks of the namespace it names.

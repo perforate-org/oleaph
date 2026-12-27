@@ -496,6 +496,21 @@ curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'swo
 1 つのシャードに収まる呼び出しより合意の回数が多く、返事は遅くなる。またぐ呼び出しから外部への
 HTTP(outcall)と publish はまだできない。
 
+### HTTPS で直接受ける
+
+ノードは `--https <addr>` で、前段のプロキシなしにブラウザーから HTTPS を受ける。HTTP/2 と HTTP/1.1 を話し、
+証明書と鍵は PEM のファイルで渡す。ファイルは 10 秒ごとに見直すので、更新しても再起動は要らない。
+
+```sh
+oleaph run --id 1 --dir node1 --listen 0.0.0.0:7001 \
+  --https '[::]:443' --https-cert cert.pem --https-key key.pem --http '[::]:80' \
+  --http-apps https://apps.example
+```
+
+`--https` と並べた `--http` は、自分では答えず、来た人を HTTPS の方へ送る(308)。`--https` で受けた要求の
+`x-forwarded-for` と `x-forwarded-proto` はノードが見たとおりに書き、相手が自分で書いてきたものは捨てる。
+前段に Caddy や Cloudflare を置くときは、これまでどおり `--http` だけで受ける。
+
 ### 文章を HTTP で検索する
 
 ノードは `--http <addr> --http-search <名前空間>` で、その名前空間の検索(`GET /<名前空間>/_search?q=…`)と

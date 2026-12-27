@@ -303,23 +303,21 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use http_body_util::{BodyExt as _, Full, Limited};
+use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
 use hyper::http::request::Parts;
-use hyper::service::service_fn;
 use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Response};
-use hyper_util::rt::TokioIo;
 use oleaph_client::Error;
 use oleaph_client::{Answered, Faced, Hit, Quality, Search};
 use oleaph_crypto::{Principal, Trust};
+use oleaph_edge::Entrance;
 use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::NamespaceId;
 pub use oleaph_storage::MOST_AHEAD;
 use oleaph_storage::{AppName, Bodies, Call, Deadline, Digest, Face, Interpreted};
 pub use oleaph_web::MOUNTED;
-use tokio::net::TcpListener;
 
 use crate::answer::Answer;
 use crate::asked::{Asked, Domains, Visit};
@@ -512,34 +510,23 @@ pub trait Apps: Send + Sync + 'static {
     ) -> impl Future<Output = Result<oleaph_query::Answer, Unanswered>> + Send;
 }
 
-/// Answers the HTTP/1.1 requests of every connection to `listener` with
-/// the calls they ask `apps` for, until the task that runs it is
+/// Answers the requests of every connection that comes in by `entrance`
+/// with the calls they ask `apps` for, until the task that runs it is
 /// dropped.
-pub async fn serve<A: Apps>(listener: TcpListener, apps: Arc<A>) {
-    serve_with(listener, apps, Arc::new(Channels::default())).await;
+pub async fn serve<A: Apps>(entrance: Entrance, apps: Arc<A>) {
+    serve_with(entrance, apps, Arc::new(Channels::default())).await;
 }
 
 /// Serves as [`serve`] does, with the apps' `WebSockets` listening and
 /// publishing on `channels`.
-pub async fn serve_with<A: Apps>(listener: TcpListener, apps: Arc<A>, channels: Arc<Channels>) {
+pub async fn serve_with<A: Apps>(entrance: Entrance, apps: Arc<A>, channels: Arc<Channels>) {
     let kept = Kept {
         channels,
         pages: Arc::default(),
         domains: Arc::default(),
     };
-    loop {
-        let stream = oleaph_doors::next(&listener).await;
-        let apps = Arc::clone(&apps);
-        let kept = kept.clone();
-        let service = service_fn(move |request| answer((Arc::clone(&apps), kept.clone()), request));
-        drop(tokio::spawn(async move {
-            // A connection that breaks ends; the others go on.
-            let _ended = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .with_upgrades()
-                .await;
-        }));
-    }
+    let answered = move |request| answer((Arc::clone(&apps), kept.clone()), request);
+    entrance.each(answered).await;
 }
 
 /// What the connections to one server share.
@@ -578,10 +565,10 @@ async fn answer<A: Apps>(
         None => None,
     };
     let bodies = met.map_or(Bodies::DEFAULT, |(_, faced)| faced.bodies());
-    let Ok(body) = Limited::new(body, bodies.request()).collect().await else {
-        return Ok(Answer::too_long(bodies).into_response());
+    let body = match asked::whole(body, bodies).await {
+        Ok(body) => body,
+        Err(unread) => return Ok(unread.into_response()),
     };
-    let body = body.to_bytes().to_vec();
     let asking = (&parts.method, &parts.uri);
     let checking = (Deadline::of(apps.now()), apps.trust());
     let signing = match Signing::of(asking, &parts.headers, &body, checking) {

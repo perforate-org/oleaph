@@ -3119,6 +3119,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-edge"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "oleaph-doors",
+ "oleaph-tls",
+ "rcgen",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "oleaph-engine"
 version = "0.0.1"
 dependencies = [
@@ -3247,6 +3262,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-crypto",
  "oleaph-doors",
+ "oleaph-edge",
  "oleaph-fetch",
  "oleaph-objects",
  "oleaph-query",
@@ -3499,6 +3515,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-doors",
+ "oleaph-edge",
  "oleaph-filecoin",
  "oleaph-http",
  "oleaph-index",
@@ -3521,6 +3538,7 @@ dependencies = [
  "oleaph-seal",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-tls",
  "oleaph-vault",
  "oleaph-wal",
  "oleaph-wasm",
@@ -3611,6 +3629,7 @@ dependencies = [
  "oleaph-sim",
  "oleaph-storage",
  "oleaph-system",
+ "oleaph-tls",
  "openraft-rt-sim",
  "parking_lot",
  "proptest",
@@ -3845,6 +3864,17 @@ dependencies = [
  "leaph-sql",
  "oleaph-data",
  "oleaph-gql",
+]
+
+[[package]]
+name = "oleaph-tls"
+version = "0.0.1"
+dependencies = [
+ "parking_lot",
+ "rcgen",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
