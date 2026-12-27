@@ -69,6 +69,33 @@ The folder is `dist/oleaph`, or the one that `--from` names. Another framework c
 it says which files take each other's place from one version to the next. Every file is checked
 against its name before anything is sent, and links are not followed.
 
+## Let a CI service publish an app
+
+In a `cft` space, the operator or a controller says which jobs of GitHub Actions or GitLab CI may put
+versions of an app. The jobs need no key: the service signs a token that says which job it is.
+
+```text
+publishers default                    # who may, a line each: the number, the app and the publisher
+publishers default add shop github https://token.actions.githubusercontent.com 1296269 583231 .github/workflows/deploy.yml live branch:main
+publishers default remove 8d5e…       # by the number
+```
+
+A publisher is the service, the URL that its tokens name, the numbers of the repository and of its
+owner, the workflow's file, and what its jobs may do:
+
+| Right | What its jobs may do |
+| --- | --- |
+| `pr` | show the version of a pull request, on data of its own |
+| `candidate <source>` | put a version next to the live one, for a controller to make live |
+| `live <source>` | make a version live |
+
+`<source>` is the code that counts: `branch:<name>`, `tags` or `environment:<name>`. The numbers do
+not change when a repository is renamed, and nobody gets them by taking a name that has become free:
+`gh api repos/<owner>/<repository> --jq '.id, .owner.id'` prints both.
+
+Uninstalling an app removes its publishers. Nodes do not take versions from publishers yet: this
+says who will be allowed to.
+
 ## Try a version, and go back
 
 Of each app a space keeps the version that runs, the last three that ran before it, and the

@@ -15,9 +15,10 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, AppName, Debut, Digest, Edition, Editions, Install};
 
 use crate::NodeError;
+use crate::args::installation::publishing::Publishing;
 use crate::args::installation::{Deploying, Inquiry, Untold, listed, naming};
 use crate::args::{Installing, Joining};
-use crate::chores::install::told;
+use crate::chores::install::{enlisted, told};
 use crate::space::KEPT_EVERY;
 
 /// A space whose cluster a controller joined.
@@ -64,6 +65,15 @@ impl<'a> Joined<'a> {
         Ok(format!("ok: {}'s shards installed it{named}", self.name))
     }
 
+    /// Does with its publishers what `publishing` says, and tells of it.
+    async fn enrol(&self, publishing: Publishing) -> Result<String, NodeError> {
+        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+        let enrolled = Outside::new(&nodes, &ask)
+            .enrol(self.name.clone(), publishing.numbered()?)
+            .await?;
+        Ok(enlisted(self.name, enrolled)?)
+    }
+
     /// Its buckets, which whoever joined writes as any key.
     const fn catalog(&self) -> Catalog<Keys<'_, Client<Quic, Wall>>> {
         // What a bucket lacks is sent: it has to tell of all it has now.
@@ -103,6 +113,7 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
             let kept = joined.editions(&app).await?;
             return Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?));
         }
+        Inquiry::Publishers(publishing) => return joined.enrol(publishing).await,
     };
     let kept = match installation.turns() {
         Some(app) => joined.editions(app).await?,

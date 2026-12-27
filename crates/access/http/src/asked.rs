@@ -5,6 +5,7 @@ mod body;
 mod domains;
 pub(crate) mod earlier;
 mod hosted;
+mod names;
 
 use std::hash::{Hash as _, Hasher};
 
@@ -20,6 +21,7 @@ pub(crate) use self::body::whole;
 pub use self::domains::LISTED;
 pub(crate) use self::domains::{Domain, Domains, FORWARDED};
 pub use self::hosted::{Hosting, NotHosting};
+pub use self::names::Names;
 use crate::answer::Answer;
 use crate::fetched::sent;
 use crate::signed::{Signing, Witness};
@@ -250,7 +252,7 @@ impl Visit {
     ) -> Result<Standing, Error> {
         let area = self.shown.app().area();
         let keys = keys.map(|key| [area.as_slice(), key].concat()).collect();
-        apps.standing(space, self.shown.app(), keys).await
+        apps.standing(space, &self.shown, keys).await
     }
 
     /// What `answer`, of the app's handler on `space` to a request of

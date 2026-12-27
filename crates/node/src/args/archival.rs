@@ -21,6 +21,7 @@ use crate::args::UsageError;
 use self::sealed::Sealed;
 
 pub mod key;
+pub mod moment;
 pub mod recovery;
 mod sealed;
 
