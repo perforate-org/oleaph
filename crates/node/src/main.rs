@@ -49,7 +49,7 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
             return Ok(None);
         }
         Invocation::Apps(installing) => client::install(installing).await?,
-        Invocation::Namespace(lodger) => client::lodge(&lodger).await?,
+        Invocation::Space(lodger) => client::lodge(&lodger).await?,
         Invocation::Mcp(joining) => {
             client::mcp(&joining).await?;
             return Ok(None);

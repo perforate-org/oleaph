@@ -8,7 +8,7 @@ import {
   defineMap,
   type Edge,
   type Graph,
-  type Namespace,
+  type Space,
   NodeId,
   OleaphError,
   t,
@@ -19,14 +19,14 @@ const FOLLOWS = { label: "FOLLOWS" } as const;
 
 let node: Node;
 let cluster: Cluster;
-const spaces: Partial<Record<"plain" | "ledger", Namespace>> = {};
+const spaces: Partial<Record<"plain" | "ledger", Space>> = {};
 
 before(async () => {
   node = await Node.start();
   cluster = await connect({ keyDir: node.client, peers: [node.peer], charters: [node.charter] });
   [spaces.plain, spaces.ledger] = await Promise.all([
-    cluster.namespace(),
-    cluster.namespace("ledger"),
+    cluster.space(),
+    cluster.space("ledger"),
   ]);
 });
 
@@ -50,7 +50,7 @@ async function people(graph: Graph, count: number): Promise<NodeId[]> {
 const ascending = (nodes: readonly NodeId[]) => nodes.toSorted((a, b) => a - b);
 
 for (const kind of ["plain", "ledger"] as const) {
-  const here = () => spaces[kind] as Namespace;
+  const here = () => spaces[kind] as Space;
 
   test(`${kind}: a node is what it was made`, async () => {
     const graph = here().graph;
@@ -173,7 +173,7 @@ for (const kind of ["plain", "ledger"] as const) {
 
 test("what a program keeps about a node is a map of them", async () => {
   const names = defineMap("names", t.nodeId, t.text);
-  const plain = spaces.plain as Namespace;
+  const plain = spaces.plain as Space;
   const alice = await plain.graph.addNode();
   await plain.put(names, alice, "Alice");
   assert.deepEqual(await plain.range(names), [[alice, "Alice"]]);
@@ -181,7 +181,7 @@ test("what a program keeps about a node is a map of them", async () => {
 
 test("a graph cannot be read once the client left", async () => {
   const brief = await connect({ keyDir: node.client, peers: [node.peer] });
-  const graph = (await brief.namespace()).graph;
+  const graph = (await brief.space()).graph;
   const then = graph.snapshot();
   brief.close();
   await assert.rejects(graph.addNode(), failing("closed"));

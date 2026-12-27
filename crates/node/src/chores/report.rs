@@ -69,7 +69,7 @@ pub async fn heartbeat(store: &Store, ask: &Quic, beats: &mut Beats) -> Result<(
         let spending = replica.read_local(|state| {
             let kv = state.kv();
             let apps = kv.usage().map(|(app, spent)| (app.clone(), spent));
-            Spending::new((state.shard().namespace(), shard), today, apps)
+            Spending::new((state.shard().space(), shard), today, apps)
         });
         if beats.spent.get(&shard) != Some(&spending) {
             let _spent = meta.spend(spending.clone()).await?;

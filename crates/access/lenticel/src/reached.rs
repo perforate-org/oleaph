@@ -5,15 +5,15 @@ use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 
 use oleaph_client::{Direct, Error, Page, Shards, Slice, Slicing};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Answer, Deadline, KeyValue, Script, Span};
 use tokio::runtime::Handle;
 
-/// A namespace, reached through tasks of a runtime.
+/// A space, reached through tasks of a runtime.
 #[derive(Debug)]
 pub(crate) struct Reached<S> {
     shards: Arc<S>,
-    namespace: NamespaceId,
+    space: SpaceId,
     runtime: Handle,
 }
 
@@ -21,50 +21,46 @@ impl<S> Clone for Reached<S> {
     fn clone(&self) -> Self {
         Self {
             shards: Arc::clone(&self.shards),
-            namespace: self.namespace,
+            space: self.space,
             runtime: self.runtime.clone(),
         }
     }
 }
 
 impl<S: Shards + Send + 'static> Reached<S> {
-    pub(crate) const fn new(shards: Arc<S>, namespace: NamespaceId, runtime: Handle) -> Self {
+    pub(crate) const fn new(shards: Arc<S>, space: SpaceId, runtime: Handle) -> Self {
         Self {
             shards,
-            namespace,
+            space,
             runtime,
         }
     }
 
     pub(crate) fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {
-        let (shards, namespace) = (Arc::clone(&self.shards), self.namespace);
-        self.wait(async move { Direct::new(&*shards).run(namespace, script).await })
+        let (shards, space) = (Arc::clone(&self.shards), self.space);
+        self.wait(async move { Direct::new(&*shards).run(space, script).await })
     }
 
     pub(crate) fn range(&self, span: Span) -> Result<Vec<KeyValue>, Error> {
-        let (shards, namespace) = (Arc::clone(&self.shards), self.namespace);
-        self.wait(async move { Direct::new(&*shards).range(namespace, &span).await })
+        let (shards, space) = (Arc::clone(&self.shards), self.space);
+        self.wait(async move { Direct::new(&*shards).range(space, &span).await })
     }
 
     pub(crate) fn slice(&self, span: Span, slicing: Slicing) -> Result<Slice, Error> {
-        let (shards, namespace) = (Arc::clone(&self.shards), self.namespace);
-        self.wait(async move {
-            Direct::new(&*shards)
-                .slice(namespace, &span, &slicing)
-                .await
-        })
+        let (shards, space) = (Arc::clone(&self.shards), self.space);
+        self.wait(async move { Direct::new(&*shards).slice(space, &span, &slicing).await })
     }
 
     pub(crate) fn get(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, Error> {
-        let (shards, namespace) = (Arc::clone(&self.shards), self.namespace);
-        self.wait(async move { Direct::new(&*shards).get(namespace, &key).await })
+        let (shards, space) = (Arc::clone(&self.shards), self.space);
+        self.wait(async move { Direct::new(&*shards).get(space, &key).await })
     }
 
     /// The entries from `start` on, a page of them, and where the next page
     /// starts.
     pub(crate) fn page(&self, start: Vec<u8>) -> Result<Page, Error> {
-        let (shards, namespace) = (Arc::clone(&self.shards), self.namespace);
-        self.wait(async move { Direct::new(&*shards).page(namespace, &start).await })
+        let (shards, space) = (Arc::clone(&self.shards), self.space);
+        self.wait(async move { Direct::new(&*shards).page(space, &start).await })
     }
 
     /// The moment it is by the cluster's clock.

@@ -49,7 +49,7 @@ use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::Result;
 use crate::group::{Slot, holds_partition, holds_reached, roster};
 use crate::outcome::Abort;
-use crate::span::{NamespaceId, Spans};
+use crate::span::{SpaceId, Spans};
 use crate::version::Version;
 
 /// The keys a call runs on away from their shards, with a [`Scout`] that
@@ -274,7 +274,7 @@ where
 /// from which shards, and when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claim {
-    namespace: NamespaceId,
+    space: SpaceId,
     call: Call,
     /// The version of the app it ran.
     digest: Digest,
@@ -288,14 +288,14 @@ pub struct Claim {
 }
 
 impl Claim {
-    /// That `call`, of an app of `namespace` at the version of `digest`, ran
+    /// That `call`, of an app of `space` at the version of `digest`, ran
     /// at `now` on what `read` holds, read from `shards`. `None` when the
     /// call is no app's or carries a body, or when there
     /// are no shards, more than [`MAX_PARTS`] of them, or some that hold no
     /// keys or the same.
     #[must_use]
     pub fn new(
-        (namespace, call): (NamespaceId, Call),
+        (space, call): (SpaceId, Call),
         (digest, now): (Digest, Deadline),
         read: Scout,
         mut shards: Vec<(Spans, Version)>,
@@ -310,7 +310,7 @@ impl Claim {
         let runs = call.app_name().is_some() && call.body().is_none();
         let stands = runs && apart && (1..=MAX_PARTS).contains(&shards.len());
         stands.then_some(Self {
-            namespace,
+            space,
             call,
             digest,
             now,
@@ -356,7 +356,7 @@ impl Claim {
         let part = |(keys, at): &(Spans, Version)| {
             let reads = self.read.within(keys).reads();
             let transaction = Transaction::new(*at, reads, writes.within(keys));
-            Part::new(self.namespace, transaction)
+            Part::new(self.space, transaction)
                 .changing(drawn.share(|vgp| holds_partition(keys, vgp)))
                 .claimed(app.clone(), self.digest, claim)
                 .leaving(left.within(keys))
@@ -371,10 +371,10 @@ impl Claim {
         Ok(ClaimDigest::of(&encoded))
     }
 
-    /// Appends `namespace u32 | call | digest | now u64 | read | count u32 |
+    /// Appends `space u32 | call | digest | now u64 | read | count u32 |
     /// (keys | version u64)*`, the keys as [`Spans::encode`] writes them.
     fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        out.extend_from_slice(&self.namespace.get().to_le_bytes());
+        out.extend_from_slice(&self.space.get().to_le_bytes());
         self.call.encode(out)?;
         self.digest.encode(out);
         self.now.encode(out);
@@ -389,7 +389,7 @@ impl Claim {
 
     /// Reads what [`Claim::encode`] wrote.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let namespace = NamespaceId::new(reader.read()?);
+        let space = SpaceId::new(reader.read()?);
         let call = Call::decode(reader)?;
         let digest = Digest::decode(reader)?;
         let now = Deadline::decode(reader)?;
@@ -399,7 +399,7 @@ impl Claim {
             let keys = Spans::decode(reader)?;
             shards.push((keys, Version::new(reader.read()?)));
         }
-        Self::new((namespace, call), (digest, now), read, shards).ok_or(DecodeError::Invalid)
+        Self::new((space, call), (digest, now), read, shards).ok_or(DecodeError::Invalid)
     }
 }
 
@@ -461,14 +461,10 @@ impl Ahead {
         self.id
     }
 
-    /// The namespace whose shard decides it, unless that is the one of
-    /// `namespace` that holds the keys in `held`.
-    pub(crate) fn decided_elsewhere(
-        &self,
-        namespace: NamespaceId,
-        held: &Spans,
-    ) -> Option<NamespaceId> {
-        self.primary.elsewhere(namespace, held)
+    /// The space whose shard decides it, unless that is the one of
+    /// `space` that holds the keys in `held`.
+    pub(crate) fn decided_elsewhere(&self, space: SpaceId, held: &Spans) -> Option<SpaceId> {
+        self.primary.elsewhere(space, held)
     }
 
     /// By when its coordinator means to have decided it.
@@ -488,11 +484,11 @@ impl Ahead {
         self.claim.shards.get(self.place).map(|(keys, _)| keys)
     }
 
-    /// Whether a shard of `namespace` that holds `held` is the one it is
+    /// Whether a shard of `space` that holds `held` is the one it is
     /// for.
-    pub(crate) fn fits(&self, namespace: NamespaceId, held: &Spans) -> bool {
+    pub(crate) fn fits(&self, space: SpaceId, held: &Spans) -> bool {
         let keys = self.keys();
-        self.claim.namespace == namespace && keys.is_some_and(|own| own.without(held).is_empty())
+        self.claim.space == space && keys.is_some_and(|own| own.without(held).is_empty())
     }
 
     /// Runs the call on what the claim says it read, on a shard whose clock
@@ -658,11 +654,11 @@ mod tests {
         assert_eq!(told, lacks(&many[..1024]));
     }
 
-    /// A part a shard prepares of a transaction tells which namespace's
+    /// A part a shard prepares of a transaction tells which space's
     /// shard decides it, where that is another.
     #[test]
     fn a_part_tells_whether_another_shard_decides_it() {
-        let [ours, theirs] = [1, 2].map(NamespaceId::new);
+        let [ours, theirs] = [1, 2].map(SpaceId::new);
         let [held, beside] = [("", End::Before(b"m".to_vec())), ("m", End::Unbounded)]
             .map(|(start, end)| Spans::from(Span::new(start, end).unwrap()));
         let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
@@ -743,7 +739,7 @@ mod tests {
                 EdgeIntent::link(Ends::new(vertex(0), EdgeLabel::new(2), vertex(1)))
             });
             let claim = Claim::new(
-                (NamespaceId::DEFAULT, made.clone()),
+                (SpaceId::DEFAULT, made.clone()),
                 (Digest::component(b"shop"), Deadline::ZERO),
                 scout,
                 vec![(Spans::from(held.clone()), Version::ZERO)],

@@ -1,4 +1,4 @@
-//! The namespace's graph, as a procedure reads and changes it.
+//! The space's graph, as a procedure reads and changes it.
 
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -9,7 +9,7 @@ use oleaph_data::NodeId;
 use crate::__bindings::oleaph::db::graph as host;
 use crate::error::{Error, Refusal};
 
-/// The graph of the app's namespace, to read: nodes, and labeled, directed
+/// The graph of the app's space, to read: nodes, and labeled, directed
 /// edges between them.
 ///
 /// It works as a `lara_graph::Graph` does, under the same names, and takes the
@@ -24,7 +24,7 @@ pub struct Graph<'call> {
     _call: PhantomData<&'call ()>,
 }
 
-/// The graph of the app's namespace, to read and to change: its changes
+/// The graph of the app's space, to read and to change: its changes
 /// apply with the call's writes, when it replies, and none of them when it
 /// fails.
 ///

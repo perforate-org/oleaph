@@ -8,7 +8,7 @@ use crate::args::platform::Platform;
 use crate::args::seating::Seating;
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 use oleaph_raft::{NodeId, Waiting};
 
 use std::num::NonZeroU64;
@@ -229,7 +229,7 @@ fn a_node_judges_with_the_model_its_digest_names() {
 }
 
 #[test]
-fn a_node_serves_namespaces_as_numbered_databases() {
+fn a_node_serves_spaces_as_numbered_databases() {
     let whole = "run --id 4 --dir d --listen [::1]:1 --redis-db 3=cache --redis 127.0.0.1:7000 --redis-db 1=games";
     let Ok(Invocation::Run(settings)) = parse(args(whole)) else {
         panic!("parses");
@@ -392,7 +392,7 @@ fn a_client_line_parses() {
     };
     assert_eq!(session.joining().entry().dir().to_str(), Some("c"), "dir");
     assert_eq!(session.joining().entry().peers().len(), 1, "peer");
-    let default = NamespaceName::default_name();
+    let default = SpaceName::default_name();
     let ops = [
         Op::Get(b"a".to_vec()),
         Op::Put(b"b".to_vec(), b"1".to_vec()),
@@ -402,30 +402,21 @@ fn a_client_line_parses() {
         session.ops().eq(ops.iter().map(|op| (&default, op))),
         "ops in order"
     );
-    assert_eq!(
-        session.joining().namespace(),
-        &default,
-        "the default namespace"
-    );
-    let named =
-        format!("client --dir c --peer 2=127.0.0.1:7002,{peer_key} --namespace payments get a");
+    assert_eq!(session.joining().space(), &default, "the default space");
+    let named = format!("client --dir c --peer 2=127.0.0.1:7002,{peer_key} --space payments get a");
     let Ok(Invocation::Client(named)) = parse(args(&named)) else {
         panic!("parses");
     };
-    assert_eq!(
-        named.joining().namespace().as_str(),
-        "payments",
-        "a namespace"
-    );
+    assert_eq!(named.joining().space().as_str(), "payments", "a space");
     let within = format!(
-        "client --dir c --peer 2=127.0.0.1:7002,{peer_key} --namespace payments get a in ledger put b 1"
+        "client --dir c --peer 2=127.0.0.1:7002,{peer_key} --space payments get a in ledger put b 1"
     );
     let Ok(Invocation::Client(within)) = parse(args(&within)) else {
         panic!("parses");
     };
     let routed: Vec<_> = within
         .ops()
-        .map(|(namespace, op)| (namespace.as_str(), op))
+        .map(|(space, op)| (space.as_str(), op))
         .collect();
     let get = Op::Get(b"a".to_vec());
     let put = Op::Put(b"b".to_vec(), b"1".to_vec());
@@ -459,9 +450,9 @@ fn a_client_line_parses() {
             UsageError::Option("scan".to_owned()),
         ),
         (
-            format!("client --dir c {peer} --namespace Payments get a"),
+            format!("client --dir c {peer} --space Payments get a"),
             UsageError::Value {
-                option: "--namespace",
+                option: "--space",
                 value: "Payments".to_owned(),
             },
         ),
@@ -487,11 +478,10 @@ fn a_client_line_parses() {
 
 #[test]
 fn an_mcp_line_parses() {
-    let Ok(Invocation::Mcp(joining)) = parse(args("mcp --dir c --charter r --namespace memory"))
-    else {
+    let Ok(Invocation::Mcp(joining)) = parse(args("mcp --dir c --charter r --space memory")) else {
         panic!("parses");
     };
-    assert_eq!(joining.namespace().as_str(), "memory", "namespace");
+    assert_eq!(joining.space().as_str(), "memory", "space");
     assert_eq!(
         parse(args("mcp --dir c --charter r --listen x")),
         Err(UsageError::Option("--listen".to_owned())),
@@ -504,7 +494,7 @@ fn an_mcp_line_parses() {
 }
 
 #[test]
-fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
+fn a_line_opens_moves_or_erases_a_space_that_shares_a_shard() {
     let there = Lodges::Move(ShardId::new(92));
     for (verb, to, lodges) in [
         ("open", "", Lodges::Open),
@@ -519,21 +509,19 @@ fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
         ("balance", "", Lodges::Balance),
         ("erase", "", Lodges::Erase),
     ] {
-        let line = format!("namespace --dir c --charter d {verb} shop{to} --charter s");
-        let Ok(Invocation::Namespace(lodger)) = parse(args(&line)) else {
+        let line = format!("space --dir c --charter d {verb} shop{to} --charter s");
+        let Ok(Invocation::Space(lodger)) = parse(args(&line)) else {
             panic!("parses");
         };
         assert_eq!(lodger.lodges(), lodges, "{verb}");
-        assert_eq!(lodger.joining().namespace().as_str(), "shop", "{verb}");
+        assert_eq!(lodger.joining().space().as_str(), "shop", "{verb}");
         assert_eq!(lodger.joining().entry().charters().len(), 2, "{verb}");
     }
     let extra = |line: &str| UsageError::Option(line.to_owned());
     for (bad, error) in [
         (
             "",
-            UsageError::Missing(
-                "namespace (open | open-for | move | reserve | pay | balance | erase)",
-            ),
+            UsageError::Missing("space (open | open-for | move | reserve | pay | balance | erase)"),
         ),
         ("open", UsageError::Missing("open")),
         ("erase", UsageError::Missing("erase")),
@@ -567,7 +555,7 @@ fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
         ),
         ("close shop", extra("close")),
         ("open shop open game", extra("open game")),
-        ("--namespace shop erase shop", extra("erase shop")),
+        ("--space shop erase shop", extra("erase shop")),
         (
             "open Shop",
             UsageError::Value {
@@ -576,19 +564,19 @@ fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
             },
         ),
     ] {
-        let line = format!("namespace --dir c --charter d {bad}");
+        let line = format!("space --dir c --charter d {bad}");
         assert_eq!(parse(args(&line)), Err(error), "{bad}");
     }
 }
 
 #[test]
-fn a_line_changes_the_apps_of_a_namespace() {
-    let line = "apps --dir c --charter r --namespace ledger install shop shop.wasm";
+fn a_line_changes_the_apps_of_a_space() {
+    let line = "apps --dir c --charter r --space ledger install shop shop.wasm";
     let Ok(Invocation::Apps(installing)) = parse(args(line)) else {
         panic!("parses");
     };
     let (joining, installation) = installing.into_parts();
-    assert_eq!(joining.namespace().as_str(), "ledger", "namespace");
+    assert_eq!(joining.space().as_str(), "ledger", "space");
     assert_eq!(
         installation,
         Installation::App("shop".parse().unwrap(), "shop.wasm".into())
@@ -610,13 +598,13 @@ fn a_line_changes_the_apps_of_a_namespace() {
 
 #[test]
 fn a_daemon_line_parses() {
-    let line = "daemon bot --dir c --charter r --namespace bots --discord-token t";
+    let line = "daemon bot --dir c --charter r --space bots --discord-token t";
     let run = format!("{line} --discord ws://g,http://a --redis 127.0.0.1:0 -- node --dir bot.js");
     let Ok(Invocation::Daemon(resident)) = parse(args(&run)) else {
         panic!("parses");
     };
     assert_eq!(resident.daemon().to_string(), "bot", "daemon");
-    assert_eq!(resident.joining().namespace().as_str(), "bots", "namespace");
+    assert_eq!(resident.joining().space().as_str(), "bots", "space");
     let redis = Some("127.0.0.1:0".parse().unwrap());
     assert_eq!(resident.redis(), redis, "redis");
     let Platform::Discord(discord) = resident.platform() else {
@@ -743,12 +731,12 @@ fn a_daemon_line_for_twitch_parses() {
 fn a_redis_line_parses() {
     let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
     let line = format!(
-        "redis --dir c --peer 2=127.0.0.1:7002,{peer_key} --namespace cache --listen 127.0.0.1:6380"
+        "redis --dir c --peer 2=127.0.0.1:7002,{peer_key} --space cache --listen 127.0.0.1:6380"
     );
     let Ok(Invocation::Redis(gateway)) = parse(args(&line)) else {
         panic!("parses");
     };
-    assert_eq!(gateway.joining().namespace().as_str(), "cache", "namespace");
+    assert_eq!(gateway.joining().space().as_str(), "cache", "space");
     assert_eq!(gateway.joining().entry().peers().len(), 1, "peer");
     assert_eq!(
         gateway.listen(),
@@ -760,9 +748,9 @@ fn a_redis_line_parses() {
     };
     assert_eq!(plain.listen(), Gateway::DEFAULT_LISTEN, "the default port");
     assert_eq!(
-        plain.joining().namespace(),
-        &NamespaceName::default_name(),
-        "the default namespace"
+        plain.joining().space(),
+        &SpaceName::default_name(),
+        "the default space"
     );
     for (bad, error) in [
         ("redis --dir c", UsageError::Missing("--peer")),

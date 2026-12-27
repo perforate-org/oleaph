@@ -20,7 +20,7 @@ use oleaph_gql::{
     Carrying, Changes, Graph, Listing, Newcomers, Numbers, Page, Paged, RecordOf, Settled, Stretch,
 };
 use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster};
-use oleaph_shard::{NamespaceId, Shard};
+use oleaph_shard::{Shard, SpaceId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{Abort, Settling, Span, Version};
 use parking_lot::Mutex;
@@ -34,7 +34,7 @@ use super::{Snapshot, answer_to, misrouted, outrun};
 use crate::across::{Across, Coordinator, Ending, Transacted, partition_start};
 use crate::shards::{Error, Shards};
 
-/// The graph of a namespace as of one moment, for a query to run over that
+/// The graph of a space as of one moment, for a query to run over that
 /// may change it.
 ///
 /// It is good for one run: what the query comes to depends on all that was
@@ -42,7 +42,7 @@ use crate::shards::{Error, Shards};
 #[derive(Debug)]
 pub struct Basis<'shards, S> {
     shards: &'shards S,
-    namespace: NamespaceId,
+    space: SpaceId,
     graph: Snapshot<'shards, S>,
     noted: Mutex<Noted>,
     /// The vertices that have a number before they are added.
@@ -50,25 +50,25 @@ pub struct Basis<'shards, S> {
 }
 
 impl<'shards, S: Shards> Basis<'shards, S> {
-    /// The graph of `namespace` on `shards` as it is now.
+    /// The graph of `space` on `shards` as it is now.
     #[must_use]
-    pub fn now(shards: &'shards S, namespace: NamespaceId) -> Self {
+    pub fn now(shards: &'shards S, space: SpaceId) -> Self {
         Self {
             shards,
-            namespace,
-            graph: Snapshot::now(shards, namespace),
+            space,
+            graph: Snapshot::now(shards, space),
             noted: Mutex::default(),
             placed: Mutex::default(),
         }
     }
 
-    /// The namespace whose graph it is.
+    /// The space whose graph it is.
     #[must_use]
-    pub const fn namespace(&self) -> NamespaceId {
-        self.namespace
+    pub const fn space(&self) -> SpaceId {
+        self.space
     }
 
-    /// What the namespace holds under `key`, which is no part of the graph.
+    /// What the space holds under `key`, which is no part of the graph.
     /// Whoever goes by it to the end says so with [`Self::rely`].
     ///
     /// # Errors
@@ -79,7 +79,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         Ok(values.pop().flatten())
     }
 
-    /// Has changes be made only while the namespace holds under `key` what it
+    /// Has changes be made only while the space holds under `key` what it
     /// does.
     ///
     /// # Errors
@@ -236,23 +236,23 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         (keys, spans, writes): (Vec<Vec<u8>>, &[Span], Vec<Write>),
         drawn: &EdgeIntents,
     ) -> Result<Across<'shards, S>, Error> {
-        let mut across = Coordinator::new(self.shards).begin(self.namespace);
+        let mut across = Coordinator::new(self.shards).begin(self.space);
         for (shard, at) in starts {
             across.start(shard, at)?;
         }
         for key in keys {
-            across.note_read(self.namespace, &key).await?;
+            across.note_read(self.space, &key).await?;
         }
         for span in spans {
-            across.note_span(self.namespace, span).await?;
+            across.note_span(self.space, span).await?;
         }
         for (key, bytes) in writes {
             match bytes {
-                Some(bytes) => across.put_in(self.namespace, &key, bytes).await?,
-                None => across.delete_in(self.namespace, &key).await?,
+                Some(bytes) => across.put_in(self.space, &key, bytes).await?,
+                None => across.delete_in(self.space, &key).await?,
             }
         }
-        across.draw_in(self.namespace, drawn).await?;
+        across.draw_in(self.space, drawn).await?;
         Ok(across)
     }
 
@@ -266,7 +266,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         let newcomers = Newcomers::of(changes);
         let mut placed = self.placed.lock().clone();
         loop {
-            let sites = (self.shards, self.namespace);
+            let sites = (self.shards, self.space);
             let unknown = match placed.with(&newcomers, sites, (drawn, settling))? {
                 Ok(all) => {
                     let added = changes.added.iter().map(|added| added.vertex);

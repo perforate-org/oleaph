@@ -8,7 +8,7 @@ use oleaph_consensus::{
     Transaction, Wait, Witnessed,
 };
 use oleaph_graph::Partitions;
-use oleaph_shard::{Applied, Epoch, Manifest, Missing, NamespaceId, Shard, ShardId, ShardState};
+use oleaph_shard::{Applied, Epoch, Manifest, Missing, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{
     Abort, Command, Deadline, End, KeyValue, KvState, Limit, Order, Outcome, Span, Stamp,
     Unreadable, Unsettled, Version, Window, WriteBatch,
@@ -66,7 +66,7 @@ impl Transaction for None_ {
 
 fn left() -> Shard {
     let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
-    Shard::new(NamespaceId::DEFAULT, ShardId::new(5), span, Epoch::new(1))
+    Shard::new(SpaceId::DEFAULT, ShardId::new(5), span, Epoch::new(1))
 }
 
 impl Fake {
@@ -76,7 +76,7 @@ impl Fake {
 
     /// A replica of every key.
     fn whole(route: Route) -> Self {
-        Self::of(Shard::whole(NamespaceId::DEFAULT, ShardId::new(5)), route)
+        Self::of(Shard::whole(SpaceId::DEFAULT, ShardId::new(5)), route)
     }
 
     pub(crate) fn of(shard: Shard, route: Route) -> Self {
@@ -566,7 +566,7 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
             Sight::Value(value.map(Into::into)),
             Sight::Vertices(listed),
             Sight::Start {
-                shard: Shard::whole(NamespaceId::DEFAULT, ShardId::new(5)),
+                shard: Shard::whole(SpaceId::DEFAULT, ShardId::new(5)),
                 at: Version::new(at),
             },
         ])
@@ -638,12 +638,12 @@ fn a_read_as_of_a_moment_names_the_transaction_in_its_way() {
     replica.tick(10);
     let (id, primary) = (
         oleaph_storage::TxnId::new(3),
-        oleaph_storage::Primary::new(NamespaceId::DEFAULT, "z"),
+        oleaph_storage::Primary::new(SpaceId::DEFAULT, "z"),
     );
     let deadline = Deadline::from_millis(50);
     let mut draft = oleaph_storage::Draft::new(Version::ZERO);
     draft.put("z", "1");
-    let part = draft.into_part(NamespaceId::DEFAULT);
+    let part = draft.into_part(SpaceId::DEFAULT);
     let prepare = oleaph_storage::Prepare::alone(id, primary.clone(), deadline, part).unwrap();
     let _prepared = replica.apply(Command::Prepare(prepare));
     replica.tick(20);
@@ -884,8 +884,8 @@ fn a_script_meeting_a_prepared_transaction_or_another_shard_is_proposed() {
     );
     let mut draft = Draft::new(applied(&replica));
     draft.put("j", "x");
-    let part = draft.into_part(NamespaceId::DEFAULT);
-    let primary = Primary::new(NamespaceId::DEFAULT, "j");
+    let part = draft.into_part(SpaceId::DEFAULT);
+    let primary = Primary::new(SpaceId::DEFAULT, "j");
     let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::MAX, part).unwrap();
     let _prepared = ask(&replica, Call::Propose(Command::Prepare(prepare)));
     let held = applied(&replica);
@@ -1076,8 +1076,8 @@ fn a_call_that_only_reads_is_answered_beside_a_prepared_transaction() {
     let key = oleaph_storage::group::key(b"{k}held", b"");
     let mut draft = Draft::new(applied(&replica));
     draft.put(key, "x");
-    let part = draft.into_part(NamespaceId::DEFAULT);
-    let primary = Primary::new(NamespaceId::DEFAULT, "{k}held");
+    let part = draft.into_part(SpaceId::DEFAULT);
+    let primary = Primary::new(SpaceId::DEFAULT, "{k}held");
     let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::MAX, part).unwrap();
     let _prepared = ask(&replica, Call::Propose(Command::Prepare(prepare)));
     let held = applied(&replica);
@@ -1249,7 +1249,7 @@ fn a_query_asks_for_nothing_and_strays_nowhere() {
         Reply::Applied(Outcome::Aborted(Abort::Undeclared(b"elsewhere".to_vec())))
     );
     let start = Span::new("", End::Before(b"app/shop/m".to_vec())).unwrap();
-    let half = Shard::new(NamespaceId::DEFAULT, ShardId::new(5), start, Epoch::new(1));
+    let half = Shard::new(SpaceId::DEFAULT, ShardId::new(5), start, Epoch::new(1));
     let half = with_app(Fake::of(half, Route::Here), b"shop");
     assert_eq!(
         queried(&half, applied(&half), NOW, get),

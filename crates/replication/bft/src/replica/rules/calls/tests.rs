@@ -5,8 +5,8 @@ use oleaph_crypto::{Chain, Principal};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Ahead, Barred, Bodies, Call, Caller, Claim, Command, Deadline, Delivery, Digest, Face,
-    Fuel, Incoming, Install, Interpreted, MessageId, Method, NamespaceId, Outcall, OutcallId,
-    Outcalled, Outcome, Primary, Recipient, RequestHead, Scout, Sent, Span, Stamp, TxnId, Version,
+    Fuel, Incoming, Install, Interpreted, MessageId, Method, Outcall, OutcallId, Outcalled,
+    Outcome, Primary, Recipient, RequestHead, Scout, Sent, SpaceId, Span, Stamp, TxnId, Version,
 };
 
 use super::super::fixture::{called, installed, shop};
@@ -107,11 +107,11 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
 /// The first phase of `call` on the ledger, its only shard, which it runs on
 /// having read nothing.
 fn ahead(call: Call) -> Command {
-    let made = (NamespaceId::DEFAULT, call);
+    let made = (SpaceId::DEFAULT, call);
     let ran = (Digest::component(b"asks"), Deadline::from_millis(1));
     let shards = vec![(Span::FULL.into(), Version::new(1))];
     let claim = Claim::new(made, ran, Scout::default(), shards).unwrap();
-    let primary = Primary::new(NamespaceId::DEFAULT, "app/shop/n");
+    let primary = Primary::new(SpaceId::DEFAULT, "app/shop/n");
     let txn = (TxnId::new(7), primary, Deadline::from_millis(1_000));
     Command::Ahead(Box::new(Ahead::new(txn, claim, 0).unwrap()))
 }
@@ -258,7 +258,7 @@ fn a_reply_burns_of_its_height_by_the_whole_kibibyte() {
 }
 
 /// The call that the client of `seed` signed a request of `method` for, to
-/// the app of the namespace `games`, telling the app to burn `fuel`.
+/// the app of the space `games`, telling the app to burn `fuel`.
 fn requested(seed: u64, method: &str, fuel: u64) -> Call {
     requested_of(Face::Procedures, (seed, method, fuel))
 }
@@ -332,7 +332,7 @@ fn only_its_owner_speaks_on_a_websocket_whoever_hands_it_over() {
 }
 
 #[test]
-fn a_request_for_another_call_or_namespace_proves_nothing() {
+fn a_request_for_another_call_or_space_proves_nothing() {
     let other = Caller::Principal(Principal::of(&client(6).verifying_key()));
     let changed = || requested(5, "GET", 1).by(other);
     let claimed = || vec![Command::Call(changed()), ahead(changed())];

@@ -1,4 +1,4 @@
-//! Where a Redis key lies among the namespace's keys: each part it holds
+//! Where a Redis key lies among the space's keys: each part it holds
 //! is a key grouped under its name ([`group`]), so a shard never splits
 //! one Redis key, and the parts of names lie apart from keys written
 //! other ways.

@@ -6,7 +6,7 @@ use oleaph_client::Error::Refused;
 use oleaph_data::Malformed;
 use oleaph_graph::{Refusal, Unkept};
 use oleaph_query::{Broken, Unanswered};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::Abort;
 
 /// Why a typed operation did not happen, or may not have.
@@ -33,10 +33,10 @@ pub enum Error {
     /// A property or an edge keeps no values as wide. Nothing was sent.
     #[error(transparent)]
     Unkept(#[from] Unkept),
-    /// A batch acts on maps of two namespaces, and a batch applies to
+    /// A batch acts on maps of two spaces, and a batch applies to
     /// one.
-    #[error("a batch acts on {0} and {1}, and applies to one namespace")]
-    TwoNamespaces(NamespaceId, NamespaceId),
+    #[error("a batch acts on {0} and {1}, and applies to one space")]
+    TwoSpaces(SpaceId, SpaceId),
 }
 
 impl From<Unanswered> for Error {

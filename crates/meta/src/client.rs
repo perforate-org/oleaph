@@ -4,23 +4,21 @@ use std::collections::BTreeSet;
 use std::future::Future;
 
 use oleaph_consensus::{NodeId, Replicated, Transaction};
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{Install, Language, Unadmitted};
 use oleaph_wal::Protection;
 
 use crate::apps::Spending;
 use crate::apps::controllers::{self, Controllers, Installer, Leave};
 use crate::apps::{self, Installing};
-use crate::namespace::durability::Durability;
-use crate::namespace::mix::Mix;
-use crate::namespace::signing;
-use crate::namespace::{Assurance, Namespace, NamespaceName};
 use crate::nodes::announcement::Announcement;
 use crate::nodes::keepers::{LAYOUTS, Layouts};
 use crate::nodes::placement::{Placement, Reported};
-use crate::registry::{
-    NEXT, NEXT_NAMESPACE, Registry, namespace_key, next_id, next_namespace, shard_key,
-};
+use crate::registry::{NEXT, NEXT_SPACE, Registry, next_id, next_space, shard_key, space_key};
+use crate::space::durability::Durability;
+use crate::space::mix::Mix;
+use crate::space::signing;
+use crate::space::{Assurance, Space, SpaceName};
 use crate::{MetaError, Result};
 
 /// How many times a transaction that another one overtook is run again.
@@ -74,21 +72,21 @@ fn take_id(txn: &mut impl Transaction) -> Result<ShardId> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Created {
-    /// The namespace is new, and this is its first shard, recorded on the
+    /// The space is new, and this is its first shard, recorded on the
     /// replicas asked for: they are to start it.
     Founded(Shard),
-    /// A namespace of that name is there already: this one. Nothing
+    /// A space of that name is there already: this one. Nothing
     /// changed.
-    Taken(Namespace),
-    /// The namespace's id or its shard's, as a charter names them, was
+    Taken(Space),
+    /// The space's id or its shard's, as a charter names them, was
     /// handed out already, or is the default's. Nothing changed.
     Spent,
 }
 
-/// Makes a crash fault tolerant namespace called `name` through `meta`,
+/// Makes a crash fault tolerant space called `name` through `meta`,
 /// the meta shard's leader.
 ///
-/// It takes an id for the namespace and one for its first shard, which
+/// It takes an id for the space and one for its first shard, which
 /// holds every key of it, and records that shard on `replicas` at
 /// membership `membership`. The replicas are then to start the shard,
 /// which [`Created::Founded`] names; until they do, its keys cannot be
@@ -100,7 +98,7 @@ pub enum Created {
 /// not decode.
 pub async fn create(
     meta: &impl Replicated,
-    name: &NamespaceName,
+    name: &SpaceName,
     replicas: &BTreeSet<NodeId>,
     membership: u64,
 ) -> Result<Created> {
@@ -109,7 +107,7 @@ pub async fn create(
 
 async fn try_create(
     meta: &impl Replicated,
-    name: &NamespaceName,
+    name: &SpaceName,
     replicas: &BTreeSet<NodeId>,
     membership: u64,
 ) -> Result<Created> {
@@ -117,12 +115,12 @@ async fn try_create(
     if let Some(recorded) = recorded(&mut txn, name)? {
         return Ok(Created::Taken(recorded));
     }
-    let id = next_namespace(txn.get(NEXT_NAMESPACE)?.as_deref())?;
+    let id = next_space(txn.get(NEXT_SPACE)?.as_deref())?;
     let after = id.get().checked_add(1).ok_or(MetaError::Exhausted)?;
-    txn.put(NEXT_NAMESPACE, after.to_le_bytes());
+    txn.put(NEXT_SPACE, after.to_le_bytes());
     let mut record = Vec::new();
-    Namespace::new(id, Assurance::Cft).encode(&mut record)?;
-    txn.put(namespace_key(name), record);
+    Space::new(id, Assurance::Cft).encode(&mut record)?;
+    txn.put(space_key(name), record);
     let shard = Shard::whole(id, take_id(&mut txn)?);
     let mut placement = Vec::new();
     Placement::new(shard.clone(), replicas.clone(), membership).encode(&mut placement)?;
@@ -131,15 +129,15 @@ async fn try_create(
     Ok(Created::Founded(shard))
 }
 
-/// Records a Byzantine fault tolerant namespace that a charter names,
+/// Records a Byzantine fault tolerant space that a charter names,
 /// through `meta`, the meta shard's leader, so that clients find it.
 ///
-/// The namespace is called `name` and has id `namespace`; the committee
+/// The space is called `name` and has id `space`; the committee
 /// of `members` decides its one shard, `shard`.
 ///
 /// A charter fixes the ids, so the registry takes them only if it never
 /// handed them out, and hands out only later ones from then on. Recording
-/// the same namespace again changes nothing, and answers as the first
+/// the same space again changes nothing, and answers as the first
 /// time did.
 ///
 /// # Errors
@@ -147,23 +145,23 @@ async fn try_create(
 /// As [`create`].
 pub async fn charter(
     meta: &impl Replicated,
-    name: &NamespaceName,
-    namespace: NamespaceId,
+    name: &SpaceName,
+    space: SpaceId,
     shard: ShardId,
     members: &BTreeSet<NodeId>,
 ) -> Result<Created> {
-    retried(|| try_charter(meta, name, namespace, shard, members)).await
+    retried(|| try_charter(meta, name, space, shard, members)).await
 }
 
 async fn try_charter(
     meta: &impl Replicated,
-    name: &NamespaceName,
-    namespace: NamespaceId,
+    name: &SpaceName,
+    space: SpaceId,
     shard: ShardId,
     members: &BTreeSet<NodeId>,
 ) -> Result<Created> {
-    let chartered = Namespace::new(namespace, Assurance::Bft);
-    let whole = Shard::whole(namespace, shard);
+    let chartered = Space::new(space, Assurance::Bft);
+    let whole = Shard::whole(space, shard);
     let mut txn = meta.begin().await?;
     if let Some(recorded) = recorded(&mut txn, name)? {
         return Ok(if recorded == chartered {
@@ -172,18 +170,18 @@ async fn try_charter(
             Created::Taken(recorded)
         });
     }
-    let next = next_namespace(txn.get(NEXT_NAMESPACE)?.as_deref())?;
+    let next = next_space(txn.get(NEXT_SPACE)?.as_deref())?;
     let next_shard = next_id(txn.get(NEXT)?.as_deref())?;
-    if namespace < next || shard < next_shard {
+    if space < next || shard < next_shard {
         return Ok(Created::Spent);
     }
-    let after = namespace.get().checked_add(1).ok_or(MetaError::Exhausted)?;
+    let after = space.get().checked_add(1).ok_or(MetaError::Exhausted)?;
     let after_shard = shard.get().checked_add(1).ok_or(MetaError::Exhausted)?;
-    txn.put(NEXT_NAMESPACE, after.to_le_bytes());
+    txn.put(NEXT_SPACE, after.to_le_bytes());
     txn.put(NEXT, after_shard.to_le_bytes());
     let mut record = Vec::new();
     chartered.encode(&mut record)?;
-    txn.put(namespace_key(name), record);
+    txn.put(space_key(name), record);
     let mut placement = Vec::new();
     Placement::new(whole.clone(), members.clone(), 0).encode(&mut placement)?;
     txn.put(shard_key(shard), placement);
@@ -195,35 +193,27 @@ async fn try_charter(
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mixing {
-    /// One transaction may span the two namespaces from now on.
+    /// One transaction may span the two spaces from now on.
     Allowed(Mix),
-    /// They are one namespace, or alike in assurance: a transaction may
+    /// They are one space, or alike in assurance: a transaction may
     /// span them without leave. Nothing changed.
     Alike,
-    /// There is no namespace of this name. Nothing changed.
-    Unknown(NamespaceName),
+    /// There is no space of this name. Nothing changed.
+    Unknown(SpaceName),
 }
 
-/// Gives one transaction leave to span the namespaces called `one` and
+/// Gives one transaction leave to span the spaces called `one` and
 /// `other`, of different assurances, through `meta`, the meta shard's
 /// leader. Giving it twice changes nothing.
 ///
 /// # Errors
 ///
 /// As [`create`].
-pub async fn mix(
-    meta: &impl Replicated,
-    one: &NamespaceName,
-    other: &NamespaceName,
-) -> Result<Mixing> {
+pub async fn mix(meta: &impl Replicated, one: &SpaceName, other: &SpaceName) -> Result<Mixing> {
     retried(|| try_mix(meta, one, other)).await
 }
 
-async fn try_mix(
-    meta: &impl Replicated,
-    one: &NamespaceName,
-    other: &NamespaceName,
-) -> Result<Mixing> {
+async fn try_mix(meta: &impl Replicated, one: &SpaceName, other: &SpaceName) -> Result<Mixing> {
     let mut txn = meta.begin().await?;
     let Some(first) = recorded(&mut txn, one)? else {
         return Ok(Mixing::Unknown(one.clone()));
@@ -244,17 +234,17 @@ async fn try_mix(
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Keeping {
-    /// The namespace's replicas keep its writes so from now on, as each
+    /// The space's replicas keep its writes so from now on, as each
     /// node learns of it.
-    Kept(Namespace, Durability),
-    /// A Byzantine fault tolerant namespace syncs each write: its members
+    Kept(Space, Durability),
+    /// A Byzantine fault tolerant space syncs each write: its members
     /// answer for what they acknowledged. Nothing changed.
-    Unkept(Namespace),
-    /// There is no namespace of this name. Nothing changed.
-    Unknown(NamespaceName),
+    Unkept(Space),
+    /// There is no space of this name. Nothing changed.
+    Unknown(SpaceName),
 }
 
-/// Has the replicas of the namespace called `name` keep its writes as
+/// Has the replicas of the space called `name` keep its writes as
 /// `durability` says, through `meta`, the meta shard's leader. Keeping it
 /// so twice changes nothing.
 ///
@@ -263,7 +253,7 @@ pub enum Keeping {
 /// As [`create`].
 pub async fn keep(
     meta: &impl Replicated,
-    name: &NamespaceName,
+    name: &SpaceName,
     durability: Durability,
 ) -> Result<Keeping> {
     retried(|| try_keep(meta, name, durability)).await
@@ -271,26 +261,26 @@ pub async fn keep(
 
 async fn try_keep(
     meta: &impl Replicated,
-    name: &NamespaceName,
+    name: &SpaceName,
     durability: Durability,
 ) -> Result<Keeping> {
     let mut txn = meta.begin().await?;
-    let Some(namespace) = recorded(&mut txn, name)? else {
+    let Some(space) = recorded(&mut txn, name)? else {
         return Ok(Keeping::Unknown(name.clone()));
     };
-    if namespace.assurance() != Assurance::Cft && durability != Durability::Sync {
-        return Ok(Keeping::Unkept(namespace));
+    if space.assurance() != Assurance::Cft && durability != Durability::Sync {
+        return Ok(Keeping::Unkept(space));
     }
-    let key = Durability::key(namespace.id());
+    let key = Durability::key(space.id());
     match durability.record() {
         Some(record) => txn.put(key, record),
         None => txn.delete(key),
     }
     let _version = txn.commit().await?;
-    Ok(Keeping::Kept(namespace, durability))
+    Ok(Keeping::Kept(space, durability))
 }
 
-/// Has the shards of the namespace called `name` install `install`, an
+/// Has the shards of the space called `name` install `install`, an
 /// app's version, its removal or who may write it, through `meta`, the
 /// meta shard's leader. Installing it twice changes nothing.
 ///
@@ -299,17 +289,17 @@ async fn try_keep(
 /// As [`create`].
 pub async fn install(
     meta: &impl Replicated,
-    name: &NamespaceName,
+    name: &SpaceName,
     install: &Install,
 ) -> Result<Installing> {
     install_as(meta, name, install, Installer::Operator).await
 }
 
 /// As [`install`], for `installer`, which may be no controller of the
-/// namespace.
+/// space.
 pub(crate) async fn install_as(
     meta: &impl Replicated,
-    name: &NamespaceName,
+    name: &SpaceName,
     install: &Install,
     installer: Installer<'_>,
 ) -> Result<Installing> {
@@ -318,37 +308,37 @@ pub(crate) async fn install_as(
 
 async fn try_install(
     meta: &impl Replicated,
-    name: &NamespaceName,
+    name: &SpaceName,
     install: &Install,
     installer: Installer<'_>,
 ) -> Result<Installing> {
     let mut txn = meta.begin().await?;
-    let Some(namespace) = recorded(&mut txn, name)? else {
+    let Some(space) = recorded(&mut txn, name)? else {
         return Ok(Installing::Unknown(name.clone()));
     };
-    if namespace.assurance() != Assurance::Cft {
-        return Ok(Installing::Uninstalled(namespace));
+    if space.assurance() != Assurance::Cft {
+        return Ok(Installing::Uninstalled(space));
     }
-    match installer.leave(&mut txn, namespace.id(), install)? {
+    match installer.leave(&mut txn, space.id(), install)? {
         Leave::Given => {}
-        Leave::Uncontrolled => return Ok(Installing::Uncontrolled(namespace)),
-        Leave::Reserved => return Ok(Installing::Reserved(namespace)),
+        Leave::Uncontrolled => return Ok(Installing::Uncontrolled(space)),
+        Leave::Reserved => return Ok(Installing::Reserved(space)),
     }
     if let Install::App { body, .. } = install {
-        let sizes = apps::sizes(&mut txn, namespace.id())?;
+        let sizes = apps::sizes(&mut txn, space.id())?;
         match oleaph_storage::admit(Language::Wasm, body, &sizes) {
             // A process that reads no Wasm measures only the body: the
             // shards, which do, refuse to run what is no app.
             Ok(()) | Err(Unadmitted::Uninterpreted) => {}
-            Err(unadmitted) => return Ok(Installing::Unadmitted(namespace, unadmitted)),
+            Err(unadmitted) => return Ok(Installing::Unadmitted(space, unadmitted)),
         }
         for part in body.chunks(Install::PART) {
             retried(|| keep_part(meta, part)).await?;
         }
     }
-    apps::record(&mut txn, namespace.id(), install);
+    apps::record(&mut txn, space.id(), install);
     let _version = txn.commit().await?;
-    Ok(Installing::Installed(namespace))
+    Ok(Installing::Installed(space))
 }
 
 /// Has `meta` keep `part` of an app's body.
@@ -363,16 +353,16 @@ async fn keep_part(meta: &impl Replicated, part: &[u8]) -> Result<()> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Controlling {
-    /// These are the namespace's controllers from now on.
-    Controlled(Namespace, Controllers),
-    /// A Byzantine fault tolerant namespace's controllers are those its
+    /// These are the space's controllers from now on.
+    Controlled(Space, Controllers),
+    /// A Byzantine fault tolerant space's controllers are those its
     /// charter names. Nothing changed.
-    Chartered(Namespace),
-    /// There is no namespace of this name. Nothing changed.
-    Unknown(NamespaceName),
+    Chartered(Space),
+    /// There is no space of this name. Nothing changed.
+    Unknown(SpaceName),
 }
 
-/// Has `them`, and no one else, control the namespace called
+/// Has `them`, and no one else, control the space called
 /// `name`, through `meta`, the meta shard's leader.
 ///
 /// # Errors
@@ -380,7 +370,7 @@ pub enum Controlling {
 /// As [`create`].
 pub async fn control(
     meta: &impl Replicated,
-    name: &NamespaceName,
+    name: &SpaceName,
     them: &Controllers,
 ) -> Result<Controlling> {
     retried(|| try_control(meta, name, them)).await
@@ -388,45 +378,45 @@ pub async fn control(
 
 async fn try_control(
     meta: &impl Replicated,
-    name: &NamespaceName,
+    name: &SpaceName,
     them: &Controllers,
 ) -> Result<Controlling> {
     let mut txn = meta.begin().await?;
-    let namespace = match crash_tolerant(&mut txn, name)? {
-        Ok(namespace) => namespace,
+    let space = match crash_tolerant(&mut txn, name)? {
+        Ok(space) => space,
         Err(other) => return Ok(other),
     };
-    controllers::record(&mut txn, namespace.id(), them);
+    controllers::record(&mut txn, space.id(), them);
     let _version = txn.commit().await?;
-    Ok(Controlling::Controlled(namespace, them.clone()))
+    Ok(Controlling::Controlled(space, them.clone()))
 }
 
-/// The controllers of the namespace called `name`, as `meta`, the meta
+/// The controllers of the space called `name`, as `meta`, the meta
 /// shard's leader, records them.
 ///
 /// # Errors
 ///
 /// As [`create`].
-pub async fn controllers(meta: &impl Replicated, name: &NamespaceName) -> Result<Controlling> {
+pub async fn controllers(meta: &impl Replicated, name: &SpaceName) -> Result<Controlling> {
     let mut txn = meta.begin().await?;
-    let namespace = match crash_tolerant(&mut txn, name)? {
-        Ok(namespace) => namespace,
+    let space = match crash_tolerant(&mut txn, name)? {
+        Ok(space) => space,
         Err(other) => return Ok(other),
     };
-    let them = controllers::read(&mut txn, namespace.id())?;
-    Ok(Controlling::Controlled(namespace, them))
+    let them = controllers::read(&mut txn, space.id())?;
+    Ok(Controlling::Controlled(space, them))
 }
 
-/// The crash fault tolerant namespace called `name`, or why its
+/// The crash fault tolerant space called `name`, or why its
 /// controllers are not recorded here.
 fn crash_tolerant(
     txn: &mut impl Transaction,
-    name: &NamespaceName,
-) -> Result<std::result::Result<Namespace, Controlling>> {
+    name: &SpaceName,
+) -> Result<std::result::Result<Space, Controlling>> {
     Ok(match recorded(txn, name)? {
         None => Err(Controlling::Unknown(name.clone())),
-        Some(namespace) if namespace.assurance() == Assurance::Cft => Ok(namespace),
-        Some(namespace) => Err(Controlling::Chartered(namespace)),
+        Some(space) if space.assurance() == Assurance::Cft => Ok(space),
+        Some(space) => Err(Controlling::Chartered(space)),
     })
 }
 
@@ -434,17 +424,17 @@ fn crash_tolerant(
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Protecting {
-    /// The namespace's replicas protect their logs so from now on, as
+    /// The space's replicas protect their logs so from now on, as
     /// each node learns of it.
-    Protected(Namespace, Protection),
-    /// A Byzantine fault tolerant namespace's members always sign what
+    Protected(Space, Protection),
+    /// A Byzantine fault tolerant space's members always sign what
     /// they vote for. Nothing changed.
-    Unprotected(Namespace),
-    /// There is no namespace of this name. Nothing changed.
-    Unknown(NamespaceName),
+    Unprotected(Space),
+    /// There is no space of this name. Nothing changed.
+    Unknown(SpaceName),
 }
 
-/// Has the replicas of the namespace called `name` protect the entries
+/// Has the replicas of the space called `name` protect the entries
 /// their logs hold as `protection` says, through `meta`, the meta shard's
 /// leader. Protecting them so twice changes nothing.
 ///
@@ -453,7 +443,7 @@ pub enum Protecting {
 /// As [`create`].
 pub async fn protect(
     meta: &impl Replicated,
-    name: &NamespaceName,
+    name: &SpaceName,
     protection: Protection,
 ) -> Result<Protecting> {
     retried(|| try_protect(meta, name, protection)).await
@@ -461,17 +451,17 @@ pub async fn protect(
 
 async fn try_protect(
     meta: &impl Replicated,
-    name: &NamespaceName,
+    name: &SpaceName,
     protection: Protection,
 ) -> Result<Protecting> {
     let mut txn = meta.begin().await?;
-    let Some(namespace) = recorded(&mut txn, name)? else {
+    let Some(space) = recorded(&mut txn, name)? else {
         return Ok(Protecting::Unknown(name.clone()));
     };
-    if namespace.assurance() != Assurance::Cft {
-        return Ok(Protecting::Unprotected(namespace));
+    if space.assurance() != Assurance::Cft {
+        return Ok(Protecting::Unprotected(space));
     }
-    let key = signing::key(namespace.id());
+    let key = signing::key(space.id());
     match protection {
         Protection::Signature(signer) => {
             let mut record = Vec::new();
@@ -481,19 +471,16 @@ async fn try_protect(
         Protection::Checksum | _ => txn.delete(key),
     }
     let _version = txn.commit().await?;
-    Ok(Protecting::Protected(namespace, protection))
+    Ok(Protecting::Protected(space, protection))
 }
 
-/// The namespace called `name`, as `txn` reads its record.
-pub(crate) fn recorded(
-    txn: &mut impl Transaction,
-    name: &NamespaceName,
-) -> Result<Option<Namespace>> {
-    if *name == NamespaceName::default_name() {
-        return Ok(Some(Namespace::founding()));
+/// The space called `name`, as `txn` reads its record.
+pub(crate) fn recorded(txn: &mut impl Transaction, name: &SpaceName) -> Result<Option<Space>> {
+    if *name == SpaceName::default_name() {
+        return Ok(Some(Space::founding()));
     }
-    let record = txn.get(&namespace_key(name))?;
-    Ok(record.map(|bytes| Namespace::decode(&bytes)).transpose()?)
+    let record = txn.get(&space_key(name))?;
+    Ok(record.map(|bytes| Space::decode(&bytes)).transpose()?)
 }
 
 /// Records `placement` through `meta`, the meta shard's leader, unless the
@@ -617,7 +604,7 @@ mod tests {
     use crate::alone::Alone;
     use crate::apps::{Installing, module};
     use crate::keepers::{Keeper, Layouts, Room};
-    use crate::namespace::{Namespace, NamespaceName};
+    use crate::space::{Space, SpaceName};
     use crate::{Announcement, MetaError, Result};
 
     #[test]
@@ -686,10 +673,10 @@ mod tests {
             app: "shop".parse().unwrap(),
             body: body.clone(),
         };
-        let installed = install(&meta, &NamespaceName::default_name(), &app).now_or_never();
+        let installed = install(&meta, &SpaceName::default_name(), &app).now_or_never();
         assert_eq!(
             installed.unwrap().unwrap(),
-            Installing::Installed(Namespace::founding())
+            Installing::Installed(Space::founding())
         );
         let kept = meta.read(|state| module(state.kv(), digest)).now_or_never();
         assert_eq!(kept.unwrap().unwrap().unwrap(), Some(body));

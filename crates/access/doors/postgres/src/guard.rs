@@ -109,7 +109,7 @@ fn holder(
 /// is one for others, they are not told.
 pub(crate) fn no_database(startup: &Startup) -> Refusal {
     let said = format!(
-        "database \"{}\" does not exist, or is not open to you: a namespace is one",
+        "database \"{}\" does not exist, or is not open to you: a space is one",
         startup.database
     );
     Refusal::new(State::NoDatabase, said)

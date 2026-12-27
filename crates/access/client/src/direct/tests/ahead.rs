@@ -5,7 +5,7 @@ use futures_util::FutureExt as _;
 use oleaph_consensus::{Replicated as _, Route};
 use oleaph_graph::{Answer, Applied, Change, Vgp};
 use oleaph_meta::Assurance;
-use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, Access, Allowance, Command, Deadline, Decide, Decision, Delivery, Digest, Draft, End,
@@ -64,7 +64,7 @@ impl Pair {
         let mut ids = [ShardId::FIRST, ShardId::new(2)].into_iter();
         let shards = spans.map(|span| {
             let id = ids.next().unwrap();
-            let shard = Shard::new(NamespaceId::DEFAULT, id, span.unwrap(), Epoch::new(1));
+            let shard = Shard::new(SpaceId::DEFAULT, id, span.unwrap(), Epoch::new(1));
             let replica = Fake::of(shard, Route::Here);
             replica.tick(NOW);
             let held = replica.shard();
@@ -105,7 +105,7 @@ impl Pair {
 
     fn run_call(&self, call: &oleaph_storage::Call) -> Result<Interpreted, Error> {
         Direct::new(self)
-            .run_call(NamespaceId::DEFAULT, call)
+            .run_call(SpaceId::DEFAULT, call)
             .now_or_never()
             .expect("ready")
     }
@@ -114,7 +114,7 @@ impl Pair {
     /// when it has none.
     fn value(&self, name: &str) -> Vec<u8> {
         let key = format!("app/shop/{name}").into_bytes();
-        let shard = self.locate(NamespaceId::DEFAULT, &key).unwrap();
+        let shard = self.locate(SpaceId::DEFAULT, &key).unwrap();
         let read = answer(self.replica(shard), Call::Latest(vec![key]));
         let Reply::Values(_, values) = read.now_or_never().unwrap() else {
             panic!("no value");
@@ -146,7 +146,7 @@ impl Pair {
 }
 
 impl Shards for Pair {
-    fn locate(&self, _namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+    fn locate(&self, _space: SpaceId, key: &[u8]) -> Option<ShardId> {
         if let Some(moved) = &*self.moved.lock() {
             return Some(moved.id());
         }
@@ -157,21 +157,21 @@ impl Shards for Pair {
         }))
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         Some(self.assurance)
     }
 
     fn installed(
         &self,
-        _namespace: NamespaceId,
+        _space: SpaceId,
         app: &oleaph_storage::AppName,
     ) -> Option<(Digest, Allowance)> {
         (*app == crate::fixture::shop()).then(|| (Digest::component(b"shop"), Allowance::DEFAULT))
     }
 
-    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+    fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
         let moved = self.moved.lock().clone();
-        moved.or_else(|| Some(self.replica(self.locate(namespace, key)?).shard()))
+        moved.or_else(|| Some(self.replica(self.locate(space, key)?).shard()))
     }
 
     async fn refresh(&self) -> Vec<Shard> {
@@ -286,7 +286,7 @@ fn a_call_across_shards_leaves_each_timer_with_its_handler() {
 fn a_call_that_finds_its_keys_moved_learns_where_they_are() {
     let pair = Pair::new();
     let start = Span::new("", End::Before(HALF.to_vec())).unwrap();
-    let stale = Shard::new(NamespaceId::DEFAULT, ShardId::new(2), start, Epoch::new(1));
+    let stale = Shard::new(SpaceId::DEFAULT, ShardId::new(2), start, Epoch::new(1));
     *pair.moved.lock() = Some(stale);
     assert_eq!(pair.run("put", &["app/shop/b"]), Ok(replied("ok")));
     assert_eq!(*pair.moved.lock(), None, "it learned the shards afresh");
@@ -315,11 +315,11 @@ fn a_call_whose_reads_changed_runs_again() {
 fn hold(pair: &Pair, name: &str) {
     let mut draft = Draft::new(Version::ZERO);
     draft.put(format!("app/shop/{name}"), "9");
-    let part = draft.into_part(NamespaceId::DEFAULT);
+    let part = draft.into_part(SpaceId::DEFAULT);
     let part = part.by(crate::fixture::shop(), Digest::component(b"shop"));
     let outline = Outline::of([part.digest().unwrap()]).unwrap();
     let (id, deadline) = (TxnId::new(99), Deadline::from_millis(NOW + 10_000));
-    let primary = Primary::new(NamespaceId::DEFAULT, b"app/shop/a".to_vec());
+    let primary = Primary::new(SpaceId::DEFAULT, b"app/shop/a".to_vec());
     let prepare = Prepare::new(id, primary.clone(), deadline, outline, part);
     let replica = pair.replica(ShardId::new(2));
     let prepared = replica.apply(Command::Prepare(prepare));
@@ -610,14 +610,14 @@ fn a_message_is_taken_once_across_shards() {
 fn a_message_across_shards_tells_the_clock_of_its_first_key() {
     let pair = Pair::halved(HALF, Assurance::Cft);
     let message = delivering(crate::fixture::call("copy", &["app/shop/z", "app/shop/b"]));
-    let home = pair.locate(NamespaceId::DEFAULT, b"app/shop/z").unwrap();
+    let home = pair.locate(SpaceId::DEFAULT, b"app/shop/z").unwrap();
     // It commits after the shards prepared it, and being told of it again
     // moves no clock.
     let shown = Deadline::from_millis(NOW.checked_add(5).unwrap()).next();
     for after in [5, 9] {
         let clock = NOW.checked_add(after).unwrap();
         pair.replica(home).tick(clock);
-        let ran = Direct::new(&pair).run_seen(NamespaceId::DEFAULT, &message);
+        let ran = Direct::new(&pair).run_seen(SpaceId::DEFAULT, &message);
         let seen = ran.now_or_never().expect("ready");
         assert_eq!(seen, Ok((replied("26"), shown)));
     }
@@ -701,8 +701,8 @@ fn a_handler_runs_across_shards_once() {
 #[test]
 fn a_transaction_scans_a_span_that_crosses_shards() {
     let pair = Pair::halved(HALF, Assurance::Cft);
-    let mut txn = Coordinator::new(&pair).begin(NamespaceId::DEFAULT);
-    let here = NamespaceId::DEFAULT;
+    let mut txn = Coordinator::new(&pair).begin(SpaceId::DEFAULT);
+    let here = SpaceId::DEFAULT;
     let span = Span::new("app/shop/", End::Before(b"app/shop/zz".to_vec())).unwrap();
     let scanned = async {
         txn.put_in(here, b"app/shop/n", "own").await?;

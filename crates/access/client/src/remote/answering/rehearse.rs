@@ -561,7 +561,7 @@ mod tests {
 
     use futures_util::FutureExt as _;
     use oleaph_consensus::{Replicated as _, Route};
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{
         Abort, Call, Command, Deadline, Delivery, Digest, End, Holding as _, Interpreted, Limit,
         MessageId, Missing, Outcome, Scout, Span, Version, Window, WriteBatch,
@@ -580,7 +580,7 @@ mod tests {
     /// 1.
     fn home() -> Fake {
         let start = Span::new("", End::Before(b"app/shop/m".to_vec())).unwrap();
-        let shard = Shard::new(NamespaceId::DEFAULT, ShardId::new(5), start, Epoch::new(1));
+        let shard = Shard::new(SpaceId::DEFAULT, ShardId::new(5), start, Epoch::new(1));
         let replica = Fake::of(shard, Route::Here);
         let put = Command::Kv(WriteBatch::new().put("app/shop/a", "1"));
         assert!(matches!(replica.apply(put), Outcome::Committed(_)));
@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn a_window_reads_no_more_of_the_shard_than_it_asks_for() {
         let held = Span::new("", End::Before(b"app/shop/m".to_vec())).unwrap();
-        let shard = Shard::new(NamespaceId::DEFAULT, ShardId::new(5), held, Epoch::new(1));
+        let shard = Shard::new(SpaceId::DEFAULT, ShardId::new(5), held, Epoch::new(1));
         let replica = Fake::of(shard, Route::Here);
         let batch = ["a", "b", "c", "d"]
             .into_iter()
@@ -806,7 +806,7 @@ mod tests {
     }
 
     fn replica_shard() -> Shard {
-        Shard::whole(NamespaceId::DEFAULT, ShardId::new(5))
+        Shard::whole(SpaceId::DEFAULT, ShardId::new(5))
     }
 
     #[test]

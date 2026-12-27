@@ -6,9 +6,9 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use crate::namespace::is_label;
+use crate::space::is_label;
 
-/// The name of a region or a data center: a DNS label, as a namespace
+/// The name of a region or a data center: a DNS label, as a space
 /// name is, such as `ap-northeast-1` or `tokyo-2`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Label(String);

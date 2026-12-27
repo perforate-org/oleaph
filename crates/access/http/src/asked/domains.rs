@@ -3,7 +3,7 @@
 //! An app's owner says so twice, as a custom domain of the Internet
 //! Computer is claimed, and no one keeps a table of it:
 //!
-//! - the domain names the app, `<app>.<namespace>`, in the one `TXT` record
+//! - the domain names the app, `<app>.<space>`, in the one `TXT` record
 //!   of `_oleaph.<domain>` ([`Apps::texts`]), so that no one but who runs
 //!   the domain has it served;
 //! - the app names the domain, on a line of what its handler answers to a
@@ -81,7 +81,7 @@ impl Domain {
     }
 }
 
-/// An app, by its namespace's name and its own.
+/// An app, by its space's name and its own.
 type Site = (String, AppName);
 
 /// The domains one server knows the apps of.
@@ -199,11 +199,11 @@ impl Domains {
         // Only a domain found to be an app's own is told of.
         let _claimed = parts.headers.remove(FORWARDED);
         self.settle(apps, hosting, parts).await;
-        let Some((namespace, app)) = hosting.hosted(&parts.uri, &parts.headers) else {
+        let Some((space, app)) = hosting.hosted(&parts.uri, &parts.headers) else {
             return self.served(apps, hosting, parts).await;
         };
         (parts.method == Method::GET && parts.uri.path() == SIGNED_FOR)
-            .then(|| Answer::why(StatusCode::OK, hosting.host(&namespace, &app)))
+            .then(|| Answer::why(StatusCode::OK, hosting.host(&space, &app)))
     }
 
     /// Makes the request of `parts`, if it is to a domain of an app's own,
@@ -215,11 +215,11 @@ impl Domains {
         let Some(domain) = domain(&named, hosting) else {
             return;
         };
-        let Some((namespace, app)) = self.site(apps, domain).await else {
+        let Some((space, app)) = self.site(apps, domain).await else {
             return;
         };
         let (Ok(host), Ok(named), Ok(target)) = (
-            HeaderValue::from_str(&hosting.host(&namespace, &app)),
+            HeaderValue::from_str(&hosting.host(&space, &app)),
             HeaderValue::from_str(&named),
             target_of(&parts.uri).parse::<Uri>(),
         ) else {
@@ -251,9 +251,7 @@ impl Domains {
             None => None,
         };
         Some(match site {
-            Some((namespace, app)) => {
-                Answer::why(StatusCode::OK, format!("{}.{namespace}", app.as_str()))
-            }
+            Some((space, app)) => Answer::why(StatusCode::OK, format!("{}.{space}", app.as_str())),
             None => Answer::why(
                 StatusCode::NOT_FOUND,
                 "no app is served at that domain".to_owned(),
@@ -294,27 +292,27 @@ async fn site_of(apps: &impl Apps, domain: &str) -> Result<Option<Site>, Untold>
     let [text] = texts.as_slice() else {
         return Ok(None);
     };
-    let Some((app, namespace)) = text.trim().split_once('.') else {
+    let Some((app, space)) = text.trim().split_once('.') else {
         return Ok(None);
     };
     let Ok(app) = app.parse::<AppName>() else {
         return Ok(None);
     };
-    if !is_label(namespace.as_bytes()) {
+    if !is_label(space.as_bytes()) {
         return Ok(None);
     }
-    let listed = listed(apps, (namespace, &app)).await?;
+    let listed = listed(apps, (space, &app)).await?;
     let agrees = listed
         .lines()
         .any(|line| line.trim().eq_ignore_ascii_case(domain));
-    Ok(agrees.then(|| (namespace.to_owned(), app)))
+    Ok(agrees.then(|| (space.to_owned(), app)))
 }
 
-/// What `app` of `namespace` answers to a `GET` of [`LISTED`], in lines:
+/// What `app` of `space` answers to a `GET` of [`LISTED`], in lines:
 /// none when it lists nothing, or has no handler to ask.
-async fn listed(apps: &impl Apps, (namespace, app): (&str, &AppName)) -> Result<String, Untold> {
+async fn listed(apps: &impl Apps, (space, app): (&str, &AppName)) -> Result<String, Untold> {
     let uri = Uri::from_static(LISTED);
-    let visit = Visit::hosted(namespace.to_owned(), app.clone(), &uri);
+    let visit = Visit::hosted(space.to_owned(), app.clone(), &uri);
     let id = match visit.met(apps).await {
         Some((id, faced)) if faced.face() == Face::Handler => id,
         _ => return Ok(String::new()),

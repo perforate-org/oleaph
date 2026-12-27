@@ -3,7 +3,7 @@
 Signs what a web page sends to Oleaph Apps, so that an app is told which
 user sends it (`db.caller()` in JavaScript, `caller()` in Rust). No server
 in between can change a signed request or make one up: on a Byzantine
-fault tolerant namespace, the shard's members check each signature
+fault tolerant space, the shard's members check each signature
 themselves.
 
 ```ts
@@ -26,7 +26,7 @@ room.send("hello");
 
 - `signer.fetch` takes what the browser's `fetch` does. It signs the
   method, the host, the path and query, the body and every header a script
-  can set. An app on a Byzantine fault tolerant namespace sees no others.
+  can set. An app on a Byzantine fault tolerant space sees no others.
 - A signed request is taken for two and a half minutes, and one that
   writes is run once. It gets an `idempotency-key` header, unless it has
   one, so that two requests alike are not taken for one.
@@ -41,7 +41,7 @@ The page and the app share an origin. A node answers no cross-origin
 preflight, which signed requests to another origin need.
 
 At a domain of the app's own, a request is signed for the app's origin,
-`<app>.<namespace>.<base>`, as the shard's members know the app by no other
+`<app>.<space>.<base>`, as the shard's members know the app by no other
 host. The signer asks the node for that host once a page, at
 `/.well-known/oleaph-host`.
 
@@ -87,7 +87,7 @@ button.addEventListener("click", async () => {
   window or refuses.
 - The node has to trust the Internet Computer. Run it with
   `--http-callers classical --http-ic-root-key mainnet`; the charter of a
-  Byzantine fault tolerant namespace has the lines `callers classical` and
+  Byzantine fault tolerant space has the lines `callers classical` and
   `ic-root-key mainnet`. A quantum computer could forge what the Internet
   Computer signs, though not what the page's session key does.
 - Only signing in needs the Internet Computer to be up. A node checks what

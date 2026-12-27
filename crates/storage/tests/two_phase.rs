@@ -14,14 +14,13 @@ use criterion as _;
 use oleaph_codec::Reader;
 use oleaph_storage::{
     Abort, Collect, Command, Contents, Deadline, Decide, Decided, Decision, Draft, End, Fate,
-    Finished, Handing, KvState, Lock, NamespaceId, Noted, Outcome, Outline, Prepare, Primary,
-    Sought, Span, Spans, Stage, Stamp, Standing, Transaction, TxnId, Version, Versions, Way,
-    WriteBatch,
+    Finished, Handing, KvState, Lock, Noted, Outcome, Outline, Prepare, Primary, Sought, SpaceId,
+    Span, Spans, Stage, Stamp, Standing, Transaction, TxnId, Version, Versions, Way, WriteBatch,
 };
 
-/// `key` of the default namespace, as a primary.
+/// `key` of the default space, as a primary.
 fn primary(key: &str) -> Primary {
-    Primary::new(NamespaceId::DEFAULT, key)
+    Primary::new(SpaceId::DEFAULT, key)
 }
 use proptest as _;
 use tempfile as _;
@@ -53,7 +52,7 @@ fn part(state: &KvState, id: u128) -> Prepare {
         TxnId::new(id),
         primary("a"),
         DEADLINE,
-        draft.into_part(NamespaceId::DEFAULT),
+        draft.into_part(SpaceId::DEFAULT),
     )
     .unwrap()
 }
@@ -205,7 +204,7 @@ fn a_split_hands_each_prepared_part_to_the_half_of_its_primary_key() {
         TxnId::new(9),
         primary("z"),
         DEADLINE,
-        draft.into_part(NamespaceId::DEFAULT),
+        draft.into_part(SpaceId::DEFAULT),
     )
     .unwrap();
     let _far = state.apply(Version::new(3), Command::Prepare(far)).sure();
@@ -387,7 +386,7 @@ fn commands_of_both_phases_roundtrip() {
                 TxnId::new(1),
                 primary(""),
                 Deadline::MAX,
-                Draft::new(state.version()).into_part(NamespaceId::DEFAULT),
+                Draft::new(state.version()).into_part(SpaceId::DEFAULT),
             )
             .unwrap(),
         ),
@@ -494,7 +493,7 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
             TxnId::new(id),
             primary("c"),
             Deadline::from_millis(2_000),
-            draft.into_part(NamespaceId::DEFAULT),
+            draft.into_part(SpaceId::DEFAULT),
         )
         .unwrap()
     };
@@ -612,10 +611,10 @@ fn a_shard_prepares_only_a_part_its_outline_names() {
     let mut state = state();
     let mut draft = Draft::new(state.version());
     draft.put("b", "3");
-    let piece = draft.into_part(NamespaceId::DEFAULT);
+    let piece = draft.into_part(SpaceId::DEFAULT);
     let mut other = Draft::new(state.version());
     other.put("c", "3");
-    let elsewhere = other.into_part(NamespaceId::DEFAULT).digest().unwrap();
+    let elsewhere = other.into_part(SpaceId::DEFAULT).digest().unwrap();
     let outline = Outline::of([elsewhere]).unwrap();
     let unlisted = Prepare::new(TxnId::new(1), primary("b"), DEADLINE, outline, piece);
     assert_eq!(
@@ -637,7 +636,7 @@ fn a_shard_prepares_only_a_part_its_outline_names() {
     );
     let mut listed = Draft::new(state.version());
     listed.put("b", "5");
-    let listed = listed.into_part(NamespaceId::DEFAULT);
+    let listed = listed.into_part(SpaceId::DEFAULT);
     let both = Outline::of([elsewhere, listed.digest().unwrap()]).unwrap();
     let listed = Prepare::new(TxnId::new(2), primary("b"), DEADLINE, both, listed);
     assert_eq!(
@@ -650,16 +649,16 @@ fn a_shard_prepares_only_a_part_its_outline_names() {
 }
 
 #[test]
-fn a_part_fits_only_a_shard_of_its_namespace() {
+fn a_part_fits_only_a_shard_of_its_space() {
     let state = state();
     let span = Span::new("", End::Unbounded).unwrap();
     let prepare = Command::Prepare(part(&state, 1));
     assert!(
-        prepare.fits(NamespaceId::DEFAULT, &Spans::from(&span)),
-        "its namespace"
+        prepare.fits(SpaceId::DEFAULT, &Spans::from(&span)),
+        "its space"
     );
     assert!(
-        !prepare.fits(NamespaceId::new(1), &Spans::from(&span)),
+        !prepare.fits(SpaceId::new(1), &Spans::from(&span)),
         "another"
     );
 }
@@ -835,7 +834,7 @@ fn a_shard_that_gives_the_primary_key_away_does_not_tell() {
     let mut state = state();
     let span = Span::new("a", End::Before(b"b".to_vec())).unwrap();
     let giving = Draft::new(state.version())
-        .into_part(NamespaceId::DEFAULT)
+        .into_part(SpaceId::DEFAULT)
         .handing(Handing::new(Way::Give, span, Contents::new([7; 32])));
     let giving = Prepare::alone(TxnId::new(3), primary("z"), DEADLINE, giving).unwrap();
     let prepared = state

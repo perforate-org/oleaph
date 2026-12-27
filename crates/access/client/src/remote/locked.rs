@@ -65,7 +65,7 @@ pub(super) async fn answer(replica: &impl Replicated, spans: &[Span]) -> Reply {
 mod tests {
     use futures_util::FutureExt as _;
     use oleaph_consensus::Route;
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Shard, ShardId, SpaceId};
     use oleaph_storage::{
         Command, Deadline, Draft, End, Lock, Prepare, Primary, Span, TxnId, Version,
     };
@@ -76,14 +76,14 @@ mod tests {
     /// A hint names a bounded number of keys, however many are locked.
     #[test]
     fn a_replica_hints_at_some_of_the_locked_keys() {
-        let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST);
+        let shard = Shard::whole(SpaceId::DEFAULT, ShardId::FIRST);
         let replica = Fake::of(shard, Route::Here);
         let mut draft = Draft::new(Version::ZERO);
         for key in 0..1_030 {
             draft.put(format!("{key:04}"), "new");
         }
-        let part = draft.into_part(NamespaceId::DEFAULT);
-        let primary = Primary::new(NamespaceId::DEFAULT, "0000");
+        let part = draft.into_part(SpaceId::DEFAULT);
+        let primary = Primary::new(SpaceId::DEFAULT, "0000");
         let (id, deadline) = (TxnId::new(7), Deadline::from_millis(1_000));
         let prepare = Prepare::alone(id, primary.clone(), deadline, part).unwrap();
         let _prepared = replica.apply(Command::Prepare(prepare));

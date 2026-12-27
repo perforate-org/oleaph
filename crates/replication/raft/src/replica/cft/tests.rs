@@ -18,7 +18,7 @@ use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Replicated, Role, Route, Wait, Witnessed,
 };
 use oleaph_crypto::NodeSecret;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_shard::{Applied, ShardId, Source};
 use oleaph_storage::{Command, Deadline, Draft, KvStateOn, Prepare, Primary, TxnId, WriteBatch};
 use openraft_rt::AsyncRuntime as _;
@@ -547,9 +547,9 @@ fn a_split_starts_the_new_shard_on_the_same_members() {
 fn prepare(at: oleaph_storage::Version, key: &str) -> Command {
     let mut draft = Draft::new(at);
     draft.put(key, "locked");
-    let primary = Primary::new(NamespaceId::DEFAULT, key);
+    let primary = Primary::new(SpaceId::DEFAULT, key);
     let deadline = Deadline::from_millis(1 << 62);
-    let part = draft.into_part(NamespaceId::DEFAULT);
+    let part = draft.into_part(SpaceId::DEFAULT);
     Command::Prepare(Prepare::alone(TxnId::new(1), primary, deadline, part).unwrap())
 }
 

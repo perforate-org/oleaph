@@ -1,5 +1,5 @@
 //! Lists of the vertices of a graph, for a call that runs ahead on a crash
-//! fault tolerant namespace.
+//! fault tolerant space.
 
 use oleaph_graph::{GlobalVertexId, Roster};
 use oleaph_shard::ShardId;

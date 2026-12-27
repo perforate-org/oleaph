@@ -9,7 +9,7 @@ use oleaph_query::json::Request as Query;
 use oleaph_query::{
     Answer, Broken, Fault, Refused, ResultColumn, Unanswered, Unfit, Ungranted, Value,
 };
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Access, AppName, Bodies, Call, Face, Incoming, Interpreted, Method, Response,
 };
@@ -18,22 +18,22 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::{Apps, Door, MOST_AHEAD, MOUNTED, Signer, Standing, serve};
 
-/// One namespace, `games`, whose app answers each call with what it was
+/// One space, `games`, whose app answers each call with what it was
 /// given, and remembers the calls.
 #[derive(Debug, Default)]
 struct Echo {
-    calls: Mutex<Vec<(NamespaceId, Call)>>,
+    calls: Mutex<Vec<(SpaceId, Call)>>,
     objects: Kept,
     /// Where it serves each app at an origin of its own, once a test says.
     hosting: std::sync::OnceLock<super::Hosting>,
-    /// Whom the namespace believes, once a test says: the server until
+    /// Whom the space believes, once a test says: the server until
     /// then.
     witness: std::sync::OnceLock<super::Witness>,
     /// The `TXT` records of domain names, and how often each was asked for.
     names: domains::Names,
 }
 
-/// Keys in memory, as a namespace holds them, reached by `app`'s calls
+/// Keys in memory, as a space holds them, reached by `app`'s calls
 /// or from outside the apps.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Kept {
@@ -107,16 +107,16 @@ fn site() -> AppName {
 /// into the Unix epoch.
 const NOW: u64 = 1_800_000_000_000;
 
-/// The namespace of `games`, the one that anyone may search.
-const GAMES: NamespaceId = NamespaceId::new(7);
+/// The space of `games`, the one that anyone may search.
+const GAMES: SpaceId = SpaceId::new(7);
 
-/// The namespace of `open`, the one that anyone may query.
-const OPEN: NamespaceId = NamespaceId::new(8);
+/// The space of `open`, the one that anyone may query.
+const OPEN: SpaceId = SpaceId::new(8);
 
 impl Apps for Echo {
     type Objects<'apps> = Kept;
 
-    fn objects(&self, _namespace: NamespaceId) -> Kept {
+    fn objects(&self, _space: SpaceId) -> Kept {
         self.objects.clone()
     }
 
@@ -124,7 +124,7 @@ impl Apps for Echo {
         self.hosting.get()
     }
 
-    fn witness(&self, _namespace: NamespaceId) -> super::Witness {
+    fn witness(&self, _space: SpaceId) -> super::Witness {
         *self.witness.get().unwrap_or(&super::Witness::Node)
     }
 
@@ -140,7 +140,7 @@ impl Apps for Echo {
         self.names.texts(name)
     }
 
-    async fn namespace(&self, name: &str) -> Option<NamespaceId> {
+    async fn space(&self, name: &str) -> Option<SpaceId> {
         match name {
             "games" => Some(GAMES),
             "open" => Some(OPEN),
@@ -148,7 +148,7 @@ impl Apps for Echo {
         }
     }
 
-    async fn face(&self, _namespace: NamespaceId, app: &AppName) -> Faced {
+    async fn face(&self, _space: SpaceId, app: &AppName) -> Faced {
         if *app == site() || *app == socket::chat() {
             Faced::new(Face::Handler, Bodies::new(3, 1).unwrap())
         } else {
@@ -158,18 +158,18 @@ impl Apps for Echo {
 
     async fn standing(
         &self,
-        _namespace: NamespaceId,
+        _space: SpaceId,
         _app: &AppName,
         _keys: Vec<Vec<u8>>,
     ) -> Result<Standing, Error> {
         Err(Error::Unanswered)
     }
 
-    async fn call(&self, namespace: NamespaceId, call: Call) -> Result<Interpreted, Error> {
+    async fn call(&self, space: SpaceId, call: Call) -> Result<Interpreted, Error> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((namespace, call.clone()));
+            .push((space, call.clone()));
         let args: Vec<u8> = call.args().concat();
         if call.home() == b"app/chat/" {
             return Ok(socket::chatted(&args));
@@ -206,7 +206,7 @@ impl Apps for Echo {
 
     async fn search(
         &self,
-        _namespace: NamespaceId,
+        _space: SpaceId,
         search: Search,
         quality: Quality,
     ) -> Result<Vec<Hit>, Error> {
@@ -227,18 +227,18 @@ impl Apps for Echo {
 
     async fn ask(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         question: String,
         quality: Quality,
     ) -> Result<Answered, Error> {
         let hits = self
-            .search(namespace, Search::new(question, 1), quality)
+            .search(space, Search::new(question, 1), quality)
             .await?;
         Ok(Answered::Passages(hits))
     }
 
-    fn is_open(&self, namespace: NamespaceId, door: Door) -> bool {
-        namespace
+    fn is_open(&self, space: SpaceId, door: Door) -> bool {
+        space
             == match door {
                 Door::Queries => OPEN,
                 Door::Searches => GAMES,
@@ -248,7 +248,7 @@ impl Apps for Echo {
     /// The query, its parameters and who signed it, or why there is no answer.
     async fn query(
         &self,
-        _namespace: NamespaceId,
+        _space: SpaceId,
         caller: Option<&Principal>,
         query: Query,
     ) -> Result<Answer, Unanswered> {
@@ -318,7 +318,7 @@ async fn a_get_calls_a_query_and_answers_its_reply() {
         vec![b"7".to_vec()],
     )
     .with_access(Access::Read);
-    assert_eq!(calls, [(NamespaceId::new(7), expected)]);
+    assert_eq!(calls, [(SpaceId::new(7), expected)]);
 }
 
 #[tokio::test]
@@ -393,7 +393,7 @@ async fn a_post_to_ask_answers_the_question() {
 }
 
 #[tokio::test]
-async fn a_post_answers_the_query_of_an_open_namespace() {
+async fn a_post_answers_the_query_of_an_open_space() {
     let apps = Arc::new(Echo::default());
     let body = r#"{"query": "RETURN $a", "parameters": {"a": 1}}"#;
     let response = exchange(&apps, &request("POST", "/open/_gql", body)).await;
@@ -517,13 +517,13 @@ async fn an_app_with_a_handler_answers_every_path_under_it() {
         calls,
         [
             (
-                NamespaceId::new(7),
+                SpaceId::new(7),
                 incoming(Method::Post, "/notes/1?x=2", b"hi")
             ),
-            (NamespaceId::new(7), incoming(Method::Get, "/", b"")),
-            (NamespaceId::new(7), incoming(Method::Head, "/", b"")),
+            (SpaceId::new(7), incoming(Method::Get, "/", b"")),
+            (SpaceId::new(7), incoming(Method::Head, "/", b"")),
             (
-                NamespaceId::new(7),
+                SpaceId::new(7),
                 incoming(Method::Query, "/preview", b"= hi")
             ),
         ],

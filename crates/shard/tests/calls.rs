@@ -16,7 +16,7 @@ use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, Finding, Found,
     GlobalVertexId, GraphRead, Neighbors, Place, Vgp,
 };
-use oleaph_shard::{Applied, NamespaceId, Reading, Shard, ShardId, ShardState, Split};
+use oleaph_shard::{Applied, Reading, Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::group::{Slot, reserved};
 use oleaph_storage::{
     Abort, Access, AppName, Body, Call, Calling, Command, Curb, Deadline, Digest, Draft,
@@ -31,7 +31,7 @@ use thiserror as _;
 #[path = "calls/across.rs"]
 mod across;
 
-const SPACE: NamespaceId = NamespaceId::DEFAULT;
+const SPACE: SpaceId = SpaceId::DEFAULT;
 const FOLLOWS: EdgeLabel = EdgeLabel::new(3);
 
 /// What a call does on its session: its reply, or how it fails.

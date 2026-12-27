@@ -38,7 +38,7 @@ use oleaph_graph::{Answer as GraphAnswer, Refusal as GraphRefusal};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::lifetime::Lifetime;
-use crate::span::NamespaceId;
+use crate::span::SpaceId;
 use crate::version::{Unreadable, Version};
 
 const COMMITTED: u8 = 1;
@@ -462,7 +462,7 @@ pub enum Abort {
     #[error("the shard awaits no such outcall")]
     Unawaited,
     /// A call of an app declared, or wrote, keys outside the app's space
-    /// that its namespace does not grant it: it wrote nothing. Running it
+    /// that its space does not grant it: it wrote nothing. Running it
     /// again fails the same way until the operator grants them.
     /// So does one that reached for the graph, or changed it, without a
     /// grant that lets it.
@@ -494,15 +494,15 @@ pub enum Abort {
     /// it is due at: the timer stays, and fires on a later try.
     #[error("the timer is not due yet")]
     Early,
-    /// A call of an app whose space stores more than its namespace lets it
+    /// A call of an app whose space stores more than its space lets it
     /// wrote: it wrote nothing. Running it again fails the same way until
     /// the app deletes keys or the operator lets it store more.
-    #[error("the app stores more than its namespace lets it")]
+    #[error("the app stores more than its space lets it")]
     Full,
-    /// A call of an app that burned the fuel its namespace gives it for
+    /// A call of an app that burned the fuel its space gives it for
     /// the period: it ran nothing. Running it again fails the same way
     /// until the next period, or until the operator gives it more.
-    #[error("the app burned the fuel its namespace gives it for the period")]
+    #[error("the app burned the fuel its space gives it for the period")]
     Exhausted,
     /// A call delivering a message came so long after the message's
     /// moment that the shard no longer remembers whether it took it: it
@@ -514,13 +514,13 @@ pub enum Abort {
     /// again answers with what that one replied.
     #[error("the shard took the message before")]
     Delivered,
-    /// The transaction across shards is decided in this namespace, of
+    /// The transaction across shards is decided in this space, of
     /// which the shard believes no proof, so it could never tell how the
     /// transaction ended: it locked nothing. Running it again fails the
     /// same way until the shard's committee believes a shard of the
-    /// namespace.
+    /// space.
     #[error("the shard believes no proof from {0}, where the transaction would be decided")]
-    Unheard(NamespaceId),
+    Unheard(SpaceId),
     /// A transaction across shards commits at a moment too far past the
     /// shard's clock to move it there: the shard keeps the part prepared.
     /// Deciding it again once the clock is closer may succeed.
@@ -670,9 +670,9 @@ impl Abort {
                 out.push(BARRED);
                 why.encode(out);
             }
-            Self::Unheard(namespace) => {
+            Self::Unheard(space) => {
                 out.push(UNHEARD);
-                out.extend_from_slice(&namespace.get().to_le_bytes());
+                out.extend_from_slice(&space.get().to_le_bytes());
             }
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
@@ -740,7 +740,7 @@ impl Abort {
             UNRECALLED => Self::Unrecalled,
             DELIVERED => Self::Delivered,
             BARRED => Self::Barred(Barred::decode(reader)?),
-            UNHEARD => Self::Unheard(NamespaceId::new(reader.read()?)),
+            UNHEARD => Self::Unheard(SpaceId::new(reader.read()?)),
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -950,21 +950,21 @@ pub enum Barred {
     /// the same way while the shard's terms and rules stay as they are.
     #[error("the shard does not let the sender do this")]
     Unallowed,
-    /// Its namespace used its share of the shard for the second, and what
+    /// Its space used its share of the shard for the second, and what
     /// is left for all is used too. Sending it again a second later may
     /// succeed.
-    #[error("the namespace used its share of the shard for this second")]
+    #[error("the space used its share of the shard for this second")]
     Spent,
-    /// Its namespace holds as much as the shard lets it, which is less where
+    /// Its space holds as much as the shard lets it, which is less where
     /// the shard is about to be full. Sending it again fails the same way until
-    /// the namespace removes some of that, which it still may, or the shard has
+    /// the space removes some of that, which it still may, or the shard has
     /// more room.
-    #[error("the namespace holds as much as the shard lets it")]
+    #[error("the space holds as much as the shard lets it")]
     Full,
-    /// Too little is left of what was paid for its namespace: it only
+    /// Too little is left of what was paid for its space: it only
     /// reads and removes until more is paid. Sending it again then may
     /// succeed.
-    #[error("too little is left of what was paid for the namespace")]
+    #[error("too little is left of what was paid for the space")]
     Unpaid,
 }
 
@@ -1042,7 +1042,7 @@ mod tests {
     use super::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, Unhanded};
     use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::lifetime::Lifetime;
-    use crate::span::NamespaceId;
+    use crate::span::SpaceId;
     use crate::version::Unreadable;
     use crate::version::Version;
 
@@ -1052,7 +1052,7 @@ mod tests {
         let txn = any::<u128>().prop_map(TxnId::new);
         let deadline = any::<u64>().prop_map(Deadline::from_millis);
         let primary = (any::<u32>(), key.clone())
-            .prop_map(|(namespace, key)| Primary::new(NamespaceId::new(namespace), key));
+            .prop_map(|(space, key)| Primary::new(SpaceId::new(space), key));
         prop_oneof![
             (key.clone(), version.clone())
                 .prop_map(|(key, version)| Abort::Conflict { key, version }),
@@ -1126,7 +1126,7 @@ mod tests {
             Just(Abort::Barred(Barred::Spent)),
             Just(Abort::Barred(Barred::Full)),
             Just(Abort::Barred(Barred::Unpaid)),
-            any::<u32>().prop_map(|id| Abort::Unheard(NamespaceId::new(id))),
+            any::<u32>().prop_map(|id| Abort::Unheard(SpaceId::new(id))),
         ]
     }
 

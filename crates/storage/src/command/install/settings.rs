@@ -1,4 +1,4 @@
-//! What a namespace sets on each of its shards besides its apps.
+//! What a space sets on each of its shards besides its apps.
 
 use oleaph_codec::{DecodeError, Reader};
 

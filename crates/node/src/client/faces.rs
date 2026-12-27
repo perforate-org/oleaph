@@ -1,4 +1,4 @@
-//! How the apps of Byzantine fault tolerant namespaces meet the web, as
+//! How the apps of Byzantine fault tolerant spaces meet the web, as
 //! their shards told lately.
 //!
 //! Every HTTP request for an app asks this first, and asking its shards
@@ -10,7 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use oleaph_client::Faced;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Deadline};
 
 /// How long what the shards told stands, if they do not answer again.
@@ -20,8 +20,8 @@ const STANDS: Duration = Duration::from_secs(5);
 /// it.
 const KEPT: Duration = Duration::from_secs(60);
 
-/// An app of a namespace.
-pub(super) type Named = (NamespaceId, AppName);
+/// An app of a space.
+pub(super) type Named = (SpaceId, AppName);
 
 /// The faces told, by app.
 #[derive(Debug, Default)]
@@ -77,7 +77,7 @@ impl Faces {
 #[cfg(test)]
 mod tests {
     use oleaph_client::Faced;
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
     use oleaph_storage::{Bodies, Deadline, Face};
 
     use super::{Faces, KEPT, Named, STANDS};
@@ -89,7 +89,7 @@ mod tests {
     const PROCEDURES: Faced = Faced::new(Face::Procedures, Bodies::DEFAULT);
 
     fn app(name: &str) -> Named {
-        (NamespaceId::new(3), name.parse().expect("a name"))
+        (SpaceId::new(3), name.parse().expect("a name"))
     }
 
     #[test]

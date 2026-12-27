@@ -31,7 +31,7 @@ use oleaph_client::{Call, Collector, Coordinator, Reply, Shards as _, Transacted
 use oleaph_consensus::Transaction as _;
 use oleaph_history::{Checked, Dependency, Element, Fate, History, Key, Txn, check};
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_sim::{Cluster, Faults, Outcome, Rng, each_seed};
 use oleaph_storage::{
     Command, Deadline, Decide, Decision, Draft, Outcome as Applied, Outline, Part, Prepare, Primary,
@@ -175,7 +175,7 @@ async fn local(cluster: &Cluster, shard: ShardId, steps: &[Step]) -> (Txn, Fate)
 /// stops after `patience` cannot tell how it ended.
 async fn across(cluster: &Cluster, steps: &[Step], patience: Option<Duration>) -> (Txn, Fate) {
     let mut seen = Txn::new();
-    let mut txn = Coordinator::new(cluster).begin(NamespaceId::DEFAULT);
+    let mut txn = Coordinator::new(cluster).begin(SpaceId::DEFAULT);
     for step in steps {
         let (index, appended) = match *step {
             Step::Read(index) => (index, None),
@@ -229,7 +229,7 @@ async fn stranded(cluster: &Cluster, steps: &[Step]) -> (Txn, Fate) {
     }
     let Some((primary, primary_key)) = parts.iter().find_map(|(shard, draft)| {
         let key = draft.first_write()?;
-        Some((*shard, Primary::new(NamespaceId::DEFAULT, key)))
+        Some((*shard, Primary::new(SpaceId::DEFAULT, key)))
     }) else {
         return (seen, Fate::Aborted);
     };
@@ -237,7 +237,7 @@ async fn stranded(cluster: &Cluster, steps: &[Step]) -> (Txn, Fate) {
     let deadline = Deadline::from_millis(cluster.now().millis().saturating_add(5_000));
     let parts: Vec<(ShardId, Part)> = parts
         .into_iter()
-        .map(|(shard, draft)| (shard, draft.into_part(NamespaceId::DEFAULT)))
+        .map(|(shard, draft)| (shard, draft.into_part(SpaceId::DEFAULT)))
         .collect();
     let outline = Outline::of(
         parts
@@ -270,7 +270,7 @@ async fn part<'parts>(
     parts: &'parts mut BTreeMap<ShardId, Draft>,
     index: u64,
 ) -> Option<&'parts mut Draft> {
-    let shard = cluster.locate(NamespaceId::DEFAULT, &key(index))?;
+    let shard = cluster.locate(SpaceId::DEFAULT, &key(index))?;
     if let Entry::Vacant(vacant) = parts.entry(shard) {
         let Some(Reply::Begun { at, .. }) = cluster.call(shard, Call::Begin).await else {
             return None;
@@ -287,7 +287,7 @@ async fn read(cluster: &Cluster, draft: &mut Draft, index: u64) -> Option<Option
     if let Some(written) = draft.written(&key) {
         return Some(written.map(<[u8]>::to_vec));
     }
-    let shard = cluster.locate(NamespaceId::DEFAULT, &key)?;
+    let shard = cluster.locate(SpaceId::DEFAULT, &key)?;
     let call = Call::Get {
         at: draft.read_at(),
         key: key.clone(),

@@ -302,8 +302,8 @@ mod tests {
 
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_meta::global::{Finding, Found, Region, Standing, Step};
-    use oleaph_meta::{Assurance, Namespace, NamespaceName, Registry};
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_meta::{Assurance, Registry, Space, SpaceName};
+    use oleaph_shard::{Shard, ShardId, SpaceId};
     use oleaph_storage::{Deadline, Version};
     use parking_lot::Mutex;
 
@@ -497,7 +497,7 @@ mod tests {
         }
     }
 
-    /// A registry in which the crash fault tolerant namespace `logs`, 4,
+    /// A registry in which the crash fault tolerant space `logs`, 4,
     /// is `operator`'s, whose region meta is nowhere yet.
     fn registry(operator: Principal) -> BTreeMap<Vec<u8>, Vec<u8>> {
         let finding = Finding::new(name("logs"));
@@ -510,7 +510,7 @@ mod tests {
         BTreeMap::from([(finding.key(), id), (holder.key(), runs)])
     }
 
-    fn name(text: &str) -> NamespaceName {
+    fn name(text: &str) -> SpaceName {
         text.parse().unwrap()
     }
 
@@ -552,11 +552,11 @@ mod tests {
         assert_eq!(
             found(&client, "logs"),
             Found::Region {
-                namespace: NamespaceId::new(4),
+                space: SpaceId::new(4),
                 operator,
                 region: None,
             },
-            "a crash fault tolerant namespace"
+            "a crash fault tolerant space"
         );
         let global = client.anchor(GLOBAL).unwrap();
         assert_eq!(
@@ -695,7 +695,7 @@ mod tests {
             down: (1..=3).map(NodeId::new).collect(),
             ..Members::default()
         };
-        let ledger = NamespaceId::new(5);
+        let ledger = SpaceId::new(5);
         let start = |members, standing| {
             Client::new(members, Now, BTreeMap::new(), 7).anchored(
                 &name("ledger"),
@@ -907,7 +907,7 @@ mod tests {
     }
 
     #[test]
-    fn a_client_routes_a_bft_namespace_it_found_to_its_shard() {
+    fn a_client_routes_a_bft_space_it_found_to_its_shard() {
         let shard = ShardId::new(90);
         let standing = Standing::new(
             Vouchers::first(shard, &change(0, &[11, 12, 13, 14])),
@@ -923,12 +923,12 @@ mod tests {
             ..Members::default()
         };
         let client = client(members);
-        let ledger = NamespaceId::new(5);
+        let ledger = SpaceId::new(5);
         assert_eq!(
             client.learn_named(&name("ledger")).now_or_never(),
             Some(Some(ledger))
         );
-        assert_eq!(client.namespace(&name("ledger")), Some(ledger), "by name");
+        assert_eq!(client.space(&name("ledger")), Some(ledger), "by name");
         assert_eq!(client.locate(ledger, b"k"), Some(shard), "to its shard");
         assert_eq!(client.assurance(ledger), Some(Assurance::Bft), "BFT");
         assert_eq!(
@@ -952,7 +952,7 @@ mod tests {
         );
     }
 
-    /// A client that found the namespace `ledger`, 5, on shard 90, which
+    /// A client that found the space `ledger`, 5, on shard 90, which
     /// split off shard 91 since.
     fn split_since() -> Client<Members, Now> {
         let (shard, right) = (SPLIT, RIGHT);
@@ -976,7 +976,7 @@ mod tests {
             registry: registry(&found),
             ..Members::default()
         });
-        let ledger = NamespaceId::new(5);
+        let ledger = SpaceId::new(5);
         assert_eq!(
             client.learn_named(&name("ledger")).now_or_never(),
             Some(Some(ledger))
@@ -991,9 +991,9 @@ mod tests {
     }
 
     #[test]
-    fn a_client_learns_the_committees_of_its_namespaces_shards_again() {
+    fn a_client_learns_the_committees_of_its_spaces_shards_again() {
         let split_client = split_since();
-        let ledger = NamespaceId::new(5);
+        let ledger = SpaceId::new(5);
         let committee: BTreeSet<_> = (11..=14).map(NodeId::new).collect();
         let kept = |shard| (ShardId::new(shard), (ledger, committee.clone()));
         assert_eq!(split_client.committees(), [kept(90)].into(), "before");
@@ -1016,7 +1016,7 @@ mod tests {
     #[test]
     fn a_message_for_keys_that_moved_goes_to_the_shard_that_holds_them_now() {
         let delivers = |client: &Client<Members, Now>, home: &[u8]| {
-            let to = (NamespaceId::new(5), home);
+            let to = (SpaceId::new(5), home);
             let id = oleaph_storage::MessageId::new([1; 20]);
             let came = client.deliver(to, &[id].into(), vec![9]).now_or_never();
             assert_eq!(came, Some(None), "these members prove nothing");
@@ -1040,10 +1040,10 @@ mod tests {
     }
 
     #[test]
-    fn a_client_finds_a_bft_namespace_again_once_a_shard_of_it_split() {
+    fn a_client_finds_a_bft_space_again_once_a_shard_of_it_split() {
         let split_client = split_since();
         let (shard, right) = (SPLIT, RIGHT);
-        let ledger = NamespaceId::new(5);
+        let ledger = SpaceId::new(5);
         let held = Shard::whole(ledger, shard);
         assert_eq!(split_client.locate(ledger, b"z"), Some(shard), "before");
         assert_eq!(
@@ -1057,7 +1057,7 @@ mod tests {
             split_client.committee(right).is_some(),
             "the new shard's committee"
         );
-        let other = Shard::whole(NamespaceId::new(6), shard);
+        let other = Shard::whole(SpaceId::new(6), shard);
         assert_eq!(
             split_client.found_again(&other).now_or_never(),
             Some(false),
@@ -1066,7 +1066,7 @@ mod tests {
     }
 
     #[test]
-    fn a_client_routes_a_cft_namespace_it_found_as_its_operator_s_region_meta_maps_it() {
+    fn a_client_routes_a_cft_space_it_found_as_its_operator_s_region_meta_maps_it() {
         let operator = Principal::of(&key(9).verifying_key());
         let entries = change(0, &[20]).peers().clone();
         let region = Region::new(operator, 1, entries).unwrap();
@@ -1074,12 +1074,12 @@ mod tests {
         region.encode(&mut bytes).unwrap();
         let mut holder = vec![0];
         put_bytes(&mut holder, operator.as_bytes()).unwrap();
-        let logs = NamespaceId::new(4);
+        let logs = SpaceId::new(4);
         let shard = Shard::whole(logs, ShardId::new(40));
         let mapped = placed(
             &[shard],
             &[20],
-            &[(name("logs"), Namespace::new(logs, Assurance::Cft))],
+            &[(name("logs"), Space::new(logs, Assurance::Cft))],
             &[],
         );
         let members = Members {

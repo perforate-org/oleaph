@@ -1,10 +1,10 @@
 //! Where the shards of a directory stand: the committee each is in the hands
 //! of, and where its members listen.
 //!
-//! A steward says so of a shard before any namespace is there, and may say
+//! A steward says so of a shard before any space is there, and may say
 //! otherwise until one is. From then on the shard's own committees alone
 //! take it on, each handing it to the next ([`Succession`]): no steward puts
-//! another committee under namespaces that are there.
+//! another committee under spaces that are there.
 //!
 //! The shards follow the directory by it ([`Listings`]): each believes the
 //! others' committees as the directory tells of them, with a count of how
@@ -17,7 +17,7 @@ use std::ops::Bound;
 use oleaph_bft::{Granted, Listing, Peers, Succession};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
-use oleaph_storage::{FieldedState, NamespaceId, Span, WriteBatch};
+use oleaph_storage::{FieldedState, SpaceId, Span, WriteBatch};
 
 use super::{Unlistable, held, numbered, shard_of};
 use crate::nodes::standing::Standing;
@@ -78,7 +78,7 @@ pub(crate) fn listing(entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Option<Listing>,
             let standing = whole(bytes, Standing::decode).map_err(Unlistable::Unreadable)?;
             peers = peers
                 .with(shard, standing.vouchers().clone())
-                .keeping(shard, NamespaceId::DEFAULT);
+                .keeping(shard, SpaceId::DEFAULT);
         }
     }
     Ok(said.map(|said| Listing::new(said, peers, Granted::default())))

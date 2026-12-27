@@ -1,33 +1,33 @@
 //! Oleaph DB's HTTP entry point: a request calls a procedure of an app a
-//! namespace installed.
+//! space installed.
 //!
-//! A request names the namespace, the app and the procedure in its path,
+//! A request names the space, the app and the procedure in its path,
 //! and the key prefixes the call may touch and its arguments in its
 //! query:
 //!
 //! ```text
-//! GET  /<namespace>/<app>/<procedure>?key=<prefix>&arg=<argument>
-//! POST /<namespace>/<app>/<procedure>?key=<prefix>&arg=<argument>
+//! GET  /<space>/<app>/<procedure>?key=<prefix>&arg=<argument>
+//! POST /<space>/<app>/<procedure>?key=<prefix>&arg=<argument>
 //! ```
 //!
 //! The prefixes are named from the app's space, `app/<app>/`, as its
 //! procedures name keys; a request that names none lets the call touch the
 //! whole space. A `shared=<prefix>` field declares keys outside the space,
-//! named as they are, which the namespace must grant the app (`403`
+//! named as they are, which the space must grant the app (`403`
 //! otherwise).
 //!
 //! An app that exports an HTTP handler (`wasi:http/incoming-handler`)
-//! answers every request under its path instead, as the namespace
+//! answers every request under its path instead, as the space
 //! installed it ([`Apps::face`]):
 //!
 //! ```text
-//! <any method> /<namespace>/<app>/<rest>?<query>
+//! <any method> /<space>/<app>/<rest>?<query>
 //! ```
 //!
 //! Its handler is asked for `/<rest>?<query>`, with the request's method,
 //! headers and body, and its response is the answer: its status, its
 //! headers but those of the connection, and its body. The header
-//! [`MOUNTED`], `x-forwarded-prefix: /<namespace>/<app>`, tells it where
+//! [`MOUNTED`], `x-forwarded-prefix: /<space>/<app>`, tells it where
 //! it is mounted, so that a page it serves can link there; the node sets
 //! it in place of any the client sent. `GET`, `HEAD` and `QUERY` (a
 //! read that carries what it asks in its body) are queries; `POST`,
@@ -40,17 +40,17 @@
 //! cookies, keys) is no other app's:
 //!
 //! ```text
-//! <any method> <scheme>://<app>.<namespace>.<base>/<path>?<query>
+//! <any method> <scheme>://<app>.<space>.<base>/<path>?<query>
 //! ```
 //!
 //! Its handler is asked for the whole path, and [`MOUNTED`] says `/`. A
-//! `GET` or `HEAD` of `/<namespace>/<app>/<rest>` is sent there (`308`);
+//! `GET` or `HEAD` of `/<space>/<app>/<rest>` is sent there (`308`);
 //! other methods, as a client's calls make, are answered where they are
 //! asked. At an app's origin, `/_objects/<bucket>/<key>` fetches an
-//! object of its namespace as below.
+//! object of its space as below.
 //!
 //! Such a server may serve apps at domains of their owners' own too
-//! ([`Apps::texts`]). The domain names its app, `<app>.<namespace>`, in the
+//! ([`Apps::texts`]). The domain names its app, `<app>.<space>`, in the
 //! one `TXT` record of `_oleaph.<domain>`, and the app names the domain on a
 //! line of what its handler answers to a `GET` of [`LISTED`],
 //! `/.well-known/oleaph-domains`; an app of procedures alone has none. A
@@ -157,39 +157,39 @@
 //! `content-encoding` or says `cache-control: no-transform`. If a page cannot be drawn again,
 //! the one before is served.
 //!
-//! A `GET` of a namespace's `_search` searches its passages instead:
+//! A `GET` of a space's `_search` searches its passages instead:
 //!
 //! ```text
-//! GET /<namespace>/_search?q=<query>&most=<hits>&quality=<declared|fast|reranked|judged>
+//! GET /<space>/_search?q=<query>&most=<hits>&quality=<declared|fast|reranked|judged>
 //! ```
 //!
 //! It answers `200 OK` with a JSON object, `{"hits": [{"key", "passage",
 //! "text", "score"}, …]}`, best first, at most `most` of them (10 unless
 //! given, and at most [`oleaph_client::MOST_HITS`]), ranked as `quality`
-//! says ([`oleaph_client::Quality`]: unless given, as the namespace
+//! says ([`oleaph_client::Quality`]: unless given, as the space
 //! declares, `reranked` or `judged` when it is searchable as such). A key that is not
-//! UTF-8 is shown with its bad bytes replaced. The namespace must be
+//! UTF-8 is shown with its bad bytes replaced. The space must be
 //! searchable; `503` says that a shard's leader keeps no index of it.
 //! Nobody checks who asks, and a search can show any passage, so the
-//! server answers those of a namespace, and the questions below, only if
+//! server answers those of a space, and the questions below, only if
 //! it is told to ([`Apps::is_open`]), and `403` otherwise.
 //!
-//! A `POST` to a namespace's `_ask` asks the question its body holds, in
+//! A `POST` to a space's `_ask` asks the question its body holds, in
 //! UTF-8:
 //!
 //! ```text
-//! POST /<namespace>/_ask?quality=<declared|fast|reranked|judged>
+//! POST /<space>/_ask?quality=<declared|fast|reranked|judged>
 //! ```
 //!
 //! It answers `200 OK` with `{"answer": "passages", "passages": […]}`, the
 //! hits of a search for the question as above; `answer` says how it was
 //! answered.
 //!
-//! A `POST` to a namespace's `_gql` asks its graph the query in GQL that
+//! A `POST` to a space's `_gql` asks its graph the query in GQL that
 //! its body holds, in JSON (`oleaph_query::json`):
 //!
 //! ```text
-//! POST /<namespace>/_gql
+//! POST /<space>/_gql
 //! {"query": "MATCH (n:Person) WHERE n.age > $age RETURN n.name", "parameters": {"age": 30}}
 //! ```
 //!
@@ -198,23 +198,23 @@
 //! parameters, of which `$1` is the first:
 //!
 //! ```text
-//! POST /<namespace>/_sql
+//! POST /<space>/_sql
 //! {"query": "SELECT name FROM person WHERE age > $1", "parameters": [30]}
 //! ```
 //!
 //! A query only reads. It can read all of the graph, so the server answers
-//! those of a namespace only if it is told to ([`Apps::is_open`]), and
+//! those of a space only if it is told to ([`Apps::is_open`]), and
 //! `403` otherwise; `400` says that a query is not valid or not supported,
 //! `422` that it failed over the values it found.
 //!
-//! A request under a namespace's `_objects` fetches an object of one of
+//! A request under a space's `_objects` fetches an object of one of
 //! its buckets (Oleaph Storage) by a voucher the bucket's app issued
 //! (`oleaph_objects::Vouchers`):
 //!
 //! ```text
-//! GET  /<namespace>/_objects/<bucket>/<key>?voucher=<secret>
-//! HEAD /<namespace>/_objects/<bucket>/<key>
-//! PUT  /<namespace>/_objects/<bucket>/<key>
+//! GET  /<space>/_objects/<bucket>/<key>?voucher=<secret>
+//! HEAD /<space>/_objects/<bucket>/<key>
+//! PUT  /<space>/_objects/<bucket>/<key>
 //! ```
 //!
 //! The voucher's secret, in unpadded base64url, is the `voucher` field of
@@ -270,7 +270,7 @@
 //! signed, and each member checks the signature and makes the call of the
 //! request again, itself. So the app is shown only what the signature
 //! covers: of the headers, the host and those `oleaph-headers` names. A
-//! request to such an app at a host `<label>.<namespace>.<rest>` is taken
+//! request to such an app at a host `<label>.<space>.<rest>` is taken
 //! as one to the app `<label>` at its own origin.
 //!
 //! The answer is the procedure's reply, `200 OK` when it ended well and
@@ -280,17 +280,17 @@
 //! | Status | Why |
 //! |--------|-----|
 //! | 400 | the request is not of the form above, or the call touched a key under no prefix it declares |
-//! | 403 | only apps may write the namespace (not an app's call) |
-//! | 404 | there is no such namespace, or it has not installed the app |
+//! | 403 | only apps may write the space (not an app's call) |
+//! | 404 | there is no such space, or it has not installed the app |
 //! | 405 | another method |
 //! | 409 | other writes came first, every time it tried |
-//! | 413 | the body is longer than [`Bodies`] lets it be, the namespace's or, for what names no app, [`Bodies::DEFAULT`] |
-//! | 429 | the app burned the fuel its namespace gives it for the day |
+//! | 413 | the body is longer than [`Bodies`] lets it be, the space's or, for what names no app, [`Bodies::DEFAULT`] |
+//! | 429 | the app burned the fuel its space gives it for the day |
 //! | 500 | the shard failed |
 //! | 401 | the request names its caller, but its signature does not check out, or it expired ([`Signer`]) |
 //! | 503 | no leader answered: the call did not apply |
 //! | 504 | no leader answered once it was sent: the call may or may not have applied |
-//! | 507 | the app stores more than its namespace lets it, and the call writes |
+//! | 507 | the app stores more than its space lets it, and the call writes |
 
 mod answer;
 mod asked;
@@ -318,7 +318,7 @@ use oleaph_client::{Answered, Faced, Hit, Quality, Search};
 use oleaph_crypto::{Principal, Trust};
 use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 pub use oleaph_storage::MOST_AHEAD;
 use oleaph_storage::{AppName, Bodies, Call, Deadline, Digest, Face, Interpreted};
 pub use oleaph_web::MOUNTED;
@@ -345,7 +345,7 @@ pub const MOST_MESSAGE: usize = 1 << 20;
 /// requests with, unless its [`Apps`] says otherwise.
 static KEYS_ONLY: Trust = Trust::keys_only();
 
-/// Which version of an app a namespace has installed, and what keys hold
+/// Which version of an app a space has installed, and what keys hold
 /// there, at one moment: what a page kept is checked against.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing {
@@ -380,9 +380,9 @@ impl Standing {
 )]
 pub struct Untold;
 
-/// A way to read a namespace without a procedure of its apps. It can show
+/// A way to read a space without a procedure of its apps. It can show
 /// all of it to whoever asks, so that a server answers it only over the
-/// namespaces it is told to.
+/// spaces it is told to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[expect(
     clippy::exhaustive_enums,
@@ -404,7 +404,7 @@ impl fmt::Display for Door {
     }
 }
 
-/// The namespaces and the calls of their apps a server reaches.
+/// The spaces and the calls of their apps a server reaches.
 pub trait Apps: Send + Sync + 'static {
     /// What to check the chains of the callers that sign requests with:
     /// unless said otherwise, their keys alone, each of an algorithm that
@@ -414,7 +414,7 @@ pub trait Apps: Send + Sync + 'static {
     }
 
     /// Where it serves each app at an origin of its own, if it does: then
-    /// a browser that asks for an app's handler at `/<namespace>/<app>/`
+    /// a browser that asks for an app's handler at `/<space>/<app>/`
     /// is sent there.
     fn hosting(&self) -> Option<&Hosting> {
         None
@@ -425,38 +425,38 @@ pub trait Apps: Send + Sync + 'static {
         SystemTime::now()
     }
 
-    /// The keys of a namespace, as the catalog of its objects lies in
+    /// The keys of a space, as the catalog of its objects lies in
     /// them.
     type Objects<'apps>: oleaph_objects::Store
     where
         Self: 'apps;
 
-    /// The keys of `namespace`, which a request for an object reaches by
+    /// The keys of `space`, which a request for an object reaches by
     /// a voucher.
-    fn objects(&self, namespace: NamespaceId) -> Self::Objects<'_>;
+    fn objects(&self, space: SpaceId) -> Self::Objects<'_>;
 
-    /// The namespace called `name`, if there is one.
-    fn namespace(&self, name: &str) -> impl Future<Output = Option<NamespaceId>> + Send;
+    /// The space called `name`, if there is one.
+    fn space(&self, name: &str) -> impl Future<Output = Option<SpaceId>> + Send;
 
-    /// How `app`, as `namespace` installed it, meets the web: by its
+    /// How `app`, as `space` installed it, meets the web: by its
     /// procedures, within [`Bodies::DEFAULT`], unless the server learns
     /// otherwise.
-    fn face(&self, _namespace: NamespaceId, _app: &AppName) -> impl Future<Output = Faced> + Send {
+    fn face(&self, _space: SpaceId, _app: &AppName) -> impl Future<Output = Faced> + Send {
         async { Faced::new(Face::Procedures, Bodies::DEFAULT) }
     }
 
-    /// Who the shards of `namespace` believe about who made a call: unless
+    /// Who the shards of `space` believe about who made a call: unless
     /// said otherwise, the server.
-    fn witness(&self, _namespace: NamespaceId) -> Witness {
+    fn witness(&self, _space: SpaceId) -> Witness {
         Witness::Node
     }
 
-    /// The digest of the body of `app` that `namespace` has installed now,
+    /// The digest of the body of `app` that `space` has installed now,
     /// and what each of `keys` holds now, in their order: a page kept is
     /// checked against them.
     fn standing(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         app: &AppName,
         keys: Vec<Vec<u8>>,
     ) -> impl Future<Output = Result<Standing, Error>> + Send;
@@ -473,44 +473,44 @@ pub trait Apps: Send + Sync + 'static {
         std::future::ready(Ok(Vec::new()))
     }
 
-    /// Runs `call` on `namespace`: whether it ended well, and what it
+    /// Runs `call` on `space`: whether it ended well, and what it
     /// replied.
     fn call(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         call: Call,
     ) -> impl Future<Output = Result<Interpreted, Error>> + Send;
 
-    /// The passages of `namespace` that best match `search`, best first,
+    /// The passages of `space` that best match `search`, best first,
     /// ranked as `quality` says.
     fn search(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         search: Search,
         quality: Quality,
     ) -> impl Future<Output = Result<Vec<Hit>, Error>> + Send;
 
-    /// The answer to `question` from what `namespace` holds, a search
+    /// The answer to `question` from what `space` holds, a search
     /// for it ranked as `quality` says.
     fn ask(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         question: String,
         quality: Quality,
     ) -> impl Future<Output = Result<Answered, Error>> + Send;
 
-    /// Whether anyone who reaches the server may read `namespace` as
+    /// Whether anyone who reaches the server may read `space` as
     /// `door` lets them, which changes none of it. By queries they see what
     /// they were granted of its graph, or all of it where nobody ever granted
     /// anything; a search can show them all of it.
-    fn is_open(&self, namespace: NamespaceId, door: Door) -> bool;
+    fn is_open(&self, space: SpaceId, door: Door) -> bool;
 
-    /// The answer of `namespace` to `query`, which is refused if it would
+    /// The answer of `space` to `query`, which is refused if it would
     /// change the graph, for `caller`, who signed it, or `None` when nobody
     /// did: what they may not see is not there.
     fn query(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         caller: Option<&Principal>,
         query: Query,
     ) -> impl Future<Output = Result<oleaph_query::Answer, Unanswered>> + Send;
@@ -574,12 +574,12 @@ async fn answer<A: Apps>(
         .hosting()
         .and_then(|hosting| hosting.hosted(&parts.uri, &parts.headers));
     let fetch = match &hosted {
-        Some((namespace, _)) => Fetch::hosted(namespace, &parts.method, &parts.uri, &parts.headers),
+        Some((space, _)) => Fetch::hosted(space, &parts.method, &parts.uri, &parts.headers),
         None => Fetch::of(&parts.method, &parts.uri, &parts.headers),
     };
     let visit = match (&fetch, hosted) {
         (Some(_), _) => None,
-        (None, Some((namespace, app))) => Some(Visit::hosted(namespace, app, &parts.uri)),
+        (None, Some((space, app))) => Some(Visit::hosted(space, app, &parts.uri)),
         (None, None) => Visit::of(&parts.uri),
     };
     let met = match &visit {
@@ -609,8 +609,8 @@ async fn answer<A: Apps>(
     }
     let handled = met
         .filter(|(_, faced)| faced.face() == Face::Handler)
-        .map(|(namespace, _)| namespace);
-    if let (Some(visit), Some(namespace)) = (visit, handled) {
+        .map(|(space, _)| space);
+    if let (Some(visit), Some(space)) = (visit, handled) {
         if socket::claims_events(&parts.headers) {
             return Ok(Answer::claimed_events().into_response());
         }
@@ -620,7 +620,7 @@ async fn answer<A: Apps>(
         let opening = parts.extensions.remove::<OnUpgrade>().and_then(|upgrade| {
             Opening::of(
                 (&parts.method, &parts.uri, &parts.headers),
-                (namespace, &visit),
+                (space, &visit),
                 upgrade,
             )
         });
@@ -629,14 +629,14 @@ async fn answer<A: Apps>(
         }
         let address = match signing {
             Some(_) => None,
-            None => Address::of((namespace, &visit), &parts.method, &parts.headers)
+            None => Address::of((space, &visit), &parts.method, &parts.headers)
                 .map(|address| address.at(parts.extensions.get())),
         };
         let head = (&parts.method, &parts.headers);
-        let told = (signing, apps.witness(namespace));
+        let told = (signing, apps.witness(space));
         let own = async {
             match visit.clone().signed(head, body, told) {
-                Ok(call) => Answer::visited(apps.call(namespace, call).await),
+                Ok(call) => Answer::visited(apps.call(space, call).await),
                 Err(unasked) => Answer::unasked(unasked),
             }
         };
@@ -648,7 +648,7 @@ async fn answer<A: Apps>(
             }
             None => own.await,
         };
-        let answer = visit.sent(apps, namespace, head, answer).await;
+        let answer = visit.sent(apps, space, head, answer).await;
         return Ok(answer.into_response());
     }
     let answer = match Asked::new(&parts.method, &parts.uri, body) {
@@ -659,7 +659,7 @@ async fn answer<A: Apps>(
 }
 
 /// Where a browser that visits an app's handler at
-/// `/<namespace>/<app>/` with a `GET` or `HEAD` of `parts` goes instead,
+/// `/<space>/<app>/` with a `GET` or `HEAD` of `parts` goes instead,
 /// when the server serves each app at an origin of its own: there. A page
 /// the shared origin served would share what it stores with every other
 /// app's. Other methods, as a client's calls make, are answered where
@@ -677,9 +677,9 @@ fn moving(hosting: Option<&Hosting>, visit: &Visit, parts: &Parts) -> Option<Str
 /// `signing` says signed the request, if anyone.
 async fn called(apps: &impl Apps, asked: Asked, signing: Option<Signing>) -> Answer {
     match asked {
-        Asked::Call { namespace, call } => match apps.namespace(&namespace).await {
+        Asked::Call { space, call } => match apps.space(&space).await {
             Some(id) => {
-                let on = (namespace.as_str(), Face::Procedures);
+                let on = (space.as_str(), Face::Procedures);
                 let call = match signing {
                     Some(signing) => signing.sign(call, on, apps.witness(id)),
                     None => Ok(call),
@@ -689,37 +689,37 @@ async fn called(apps: &impl Apps, asked: Asked, signing: Option<Signing>) -> Ans
                     Err(unasked) => Answer::unasked(unasked),
                 }
             }
-            None => Answer::unnamed(&namespace),
+            None => Answer::unnamed(&space),
         },
         Asked::Search {
-            namespace,
+            space,
             search,
             quality,
-        } => match apps.namespace(&namespace).await {
+        } => match apps.space(&space).await {
             Some(id) if apps.is_open(id, Door::Searches) => {
                 Answer::found(apps.search(id, search, quality).await)
             }
-            Some(_) => Answer::closed(&namespace, Door::Searches),
-            None => Answer::unnamed(&namespace),
+            Some(_) => Answer::closed(&space, Door::Searches),
+            None => Answer::unnamed(&space),
         },
         Asked::Ask {
-            namespace,
+            space,
             question,
             quality,
-        } => match apps.namespace(&namespace).await {
+        } => match apps.space(&space).await {
             Some(id) if apps.is_open(id, Door::Searches) => {
                 Answer::answered(apps.ask(id, question, quality).await)
             }
-            Some(_) => Answer::closed(&namespace, Door::Searches),
-            None => Answer::unnamed(&namespace),
+            Some(_) => Answer::closed(&space, Door::Searches),
+            None => Answer::unnamed(&space),
         },
-        Asked::Query { namespace, request } => match apps.namespace(&namespace).await {
+        Asked::Query { space, request } => match apps.space(&space).await {
             Some(id) if apps.is_open(id, Door::Queries) => {
                 let caller = signing.as_ref().map(Signing::sender);
                 Answer::queried(apps.query(id, caller, request).await)
             }
-            Some(_) => Answer::closed(&namespace, Door::Queries),
-            None => Answer::unnamed(&namespace),
+            Some(_) => Answer::closed(&space, Door::Queries),
+            None => Answer::unnamed(&space),
         },
     }
 }

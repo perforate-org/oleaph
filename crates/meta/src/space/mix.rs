@@ -1,4 +1,4 @@
-//! Leave for one transaction to span two namespaces of different
+//! Leave for one transaction to span two spaces of different
 //! assurances, which the operator gives each pair explicitly.
 //!
 //! Such a transaction is only as safe as its weaker side: the crash fault
@@ -8,25 +8,25 @@
 use std::fmt;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 /// The prefix of every leave's key.
 pub(crate) const MIXES: &[u8] = b"mix/";
 /// The first key after every leave's.
 pub(crate) const MIXES_END: &[u8] = b"mix0";
 
-/// Two namespaces that one transaction may span, the lower id first.
+/// Two spaces that one transaction may span, the lower id first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Mix {
-    low: NamespaceId,
-    high: NamespaceId,
+    low: SpaceId,
+    high: SpaceId,
 }
 
 impl Mix {
     /// The pair of `one` and `other`, in either order; `None` when they
-    /// are the same namespace.
+    /// are the same space.
     #[must_use]
-    pub fn new(one: NamespaceId, other: NamespaceId) -> Option<Self> {
+    pub fn new(one: SpaceId, other: SpaceId) -> Option<Self> {
         let (low, high) = if one < other {
             (one, other)
         } else {
@@ -35,9 +35,9 @@ impl Mix {
         (low != high).then_some(Self { low, high })
     }
 
-    /// Both namespaces, the lower id first.
+    /// Both spaces, the lower id first.
     #[must_use]
-    pub const fn namespaces(self) -> (NamespaceId, NamespaceId) {
+    pub const fn spaces(self) -> (SpaceId, SpaceId) {
         (self.low, self.high)
     }
 
@@ -57,8 +57,8 @@ impl Mix {
         let (low, high) = ids.split_first_chunk::<4>().ok_or(DecodeError::Invalid)?;
         let high: [u8; 4] = high.try_into().map_err(|_| DecodeError::Invalid)?;
         Self::ordered(
-            NamespaceId::new(u32::from_be_bytes(*low)),
-            NamespaceId::new(u32::from_be_bytes(high)),
+            SpaceId::new(u32::from_be_bytes(*low)),
+            SpaceId::new(u32::from_be_bytes(high)),
         )
     }
 
@@ -70,12 +70,12 @@ impl Mix {
 
     /// Reads what [`Mix::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let low = NamespaceId::new(reader.read()?);
-        Self::ordered(low, NamespaceId::new(reader.read()?))
+        let low = SpaceId::new(reader.read()?);
+        Self::ordered(low, SpaceId::new(reader.read()?))
     }
 
     /// The pair `low` and `high`, which must be in that order.
-    fn ordered(low: NamespaceId, high: NamespaceId) -> Result<Self, DecodeError> {
+    fn ordered(low: SpaceId, high: SpaceId) -> Result<Self, DecodeError> {
         if low < high {
             Ok(Self { low, high })
         } else {
@@ -84,7 +84,7 @@ impl Mix {
     }
 }
 
-/// `ns1+ns4`.
+/// `sp1+sp4`.
 impl fmt::Display for Mix {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}+{}", self.low, self.high)
@@ -94,25 +94,25 @@ impl fmt::Display for Mix {
 #[cfg(test)]
 pub(crate) mod tests {
     use oleaph_codec::{DecodeError, Reader};
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
     use proptest::prelude::*;
 
     use super::Mix;
 
     pub(crate) fn mixes() -> impl Strategy<Value = Mix> {
-        (any::<u32>(), any::<u32>()).prop_filter_map("two namespaces", |(one, other)| {
-            Mix::new(NamespaceId::new(one), NamespaceId::new(other))
+        (any::<u32>(), any::<u32>()).prop_filter_map("two spaces", |(one, other)| {
+            Mix::new(SpaceId::new(one), SpaceId::new(other))
         })
     }
 
     #[test]
-    fn a_pair_is_two_namespaces_in_order() {
-        let (one, four) = (NamespaceId::new(1), NamespaceId::new(4));
+    fn a_pair_is_two_spaces_in_order() {
+        let (one, four) = (SpaceId::new(1), SpaceId::new(4));
         assert_eq!(Mix::new(four, one), Mix::new(one, four), "either order");
-        assert_eq!(Mix::new(one, one), None, "not one namespace");
+        assert_eq!(Mix::new(one, one), None, "not one space");
         let mix = Mix::new(four, one).unwrap();
-        assert_eq!(mix.namespaces(), (one, four), "lower first");
-        assert_eq!(mix.to_string(), "ns1+ns4", "display");
+        assert_eq!(mix.spaces(), (one, four), "lower first");
+        assert_eq!(mix.to_string(), "sp1+sp4", "display");
         assert_eq!(Mix::from_key(&mix.key()), Ok(mix), "by its key");
         let mut backwards = super::MIXES.to_vec();
         backwards.extend_from_slice(&4_u32.to_be_bytes());
@@ -133,7 +133,7 @@ pub(crate) mod tests {
         assert_eq!(
             Mix::decode(&mut Reader::new(&same)),
             Err(DecodeError::Invalid),
-            "one namespace twice"
+            "one space twice"
         );
     }
 

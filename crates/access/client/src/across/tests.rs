@@ -2,7 +2,7 @@
 
 use futures_util::FutureExt as _;
 use oleaph_meta::{Assurance, Mix};
-use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, AppName, Barred, Command, Deadline, Decide, Decision, Digest, End, KvOp, Lifetime,
     Outcome, Primary, Span, Stamp, TxnId, Version, WriteBatch,
@@ -32,14 +32,14 @@ fn held(id: ShardId) -> Shard {
     } else {
         Span::new("m", End::Unbounded)
     };
-    Shard::new(NamespaceId::DEFAULT, id, span.unwrap(), Epoch::new(1))
+    Shard::new(SpaceId::DEFAULT, id, span.unwrap(), Epoch::new(1))
 }
 
 /// Two shards that begin at version 1 and decide as told; `refusing`
 /// answers every prepare with its reply instead.
 struct Two {
     refusing: Option<(ShardId, Reply)>,
-    /// How the default namespace is kept.
+    /// How the default space is kept.
     assurance: Assurance,
     /// The deadline each prepare carried.
     deadlines: Mutex<Vec<Deadline>>,
@@ -94,8 +94,8 @@ impl Two {
 }
 
 impl Shards for Two {
-    fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
-        if namespace != NamespaceId::DEFAULT {
+    fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
+        if space != SpaceId::DEFAULT {
             return None;
         }
         Some(if key < b"m".as_slice() {
@@ -105,8 +105,8 @@ impl Shards for Two {
         })
     }
 
-    fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
-        (namespace == NamespaceId::DEFAULT).then_some(self.assurance)
+    fn assurance(&self, space: SpaceId) -> Option<Assurance> {
+        (space == SpaceId::DEFAULT).then_some(self.assurance)
     }
 
     async fn refresh(&self) -> Vec<Shard> {
@@ -187,7 +187,7 @@ impl Shards for Two {
 
 fn put_a_and_z(shards: &Two) -> Transacted {
     async {
-        let mut txn = Coordinator::new(shards).begin(NamespaceId::DEFAULT);
+        let mut txn = Coordinator::new(shards).begin(SpaceId::DEFAULT);
         txn.put(b"a", "1").await.unwrap();
         txn.put(b"z", "1").await.unwrap();
         txn.commit().await
@@ -200,7 +200,7 @@ fn put_a_and_z(shards: &Two) -> Transacted {
 fn reads_see_the_shard_and_then_the_writes() {
     let shards = Two::new(None);
     let committed = async {
-        let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
         let old = Some(b"old".to_vec());
         assert_eq!(txn.get(b"a").await.unwrap(), old, "the shard");
         txn.put(b"a", "1").await.unwrap();
@@ -235,11 +235,8 @@ fn a_call_of_an_app_run_ahead_names_the_app_in_every_part() {
         digest,
     );
     let committed = async {
-        let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
-        let reply = txn
-            .run_in(NamespaceId::DEFAULT, &call, &kept)
-            .await
-            .unwrap();
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
+        let reply = txn.run_in(SpaceId::DEFAULT, &call, &kept).await.unwrap();
         assert_eq!(
             reply,
             Ok(oleaph_storage::Interpreted::Replied(b"ok".to_vec()))
@@ -351,7 +348,7 @@ fn a_shard_whose_rules_bar_a_part_tells_why() {
             let came_out = put_a_and_z(&shards);
             assert_eq!(came_out, Transacted::Barred(why), "by {shard}");
             let batch = WriteBatch::new().put("a", "1").put("z", "1");
-            let written = Direct::new(&shards).write(NamespaceId::DEFAULT, batch);
+            let written = Direct::new(&shards).write(SpaceId::DEFAULT, batch);
             let refused = Err(Error::Refused(why.into()));
             assert_eq!(written.now_or_never(), Some(refused), "by {shard}");
         }
@@ -360,11 +357,11 @@ fn a_shard_whose_rules_bar_a_part_tells_why() {
 
 #[test]
 fn a_transaction_a_shard_could_never_hear_the_end_of_is_not_to_run_again() {
-    let abort = Abort::Unheard(NamespaceId::DEFAULT);
+    let abort = Abort::Unheard(SpaceId::DEFAULT);
     let refusal = Reply::Applied(Outcome::Aborted(abort.clone()));
     let shards = Two::new(Some((ShardId::new(2), refusal)));
     let ended = async {
-        let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
         txn.put(b"a", "1").await?;
         txn.put(b"z", "2").await?;
         txn.try_commit().await
@@ -392,9 +389,9 @@ fn a_part_prepared_beside_a_refused_one_is_told_to_abort() {
 }
 
 #[test]
-fn a_namespace_without_shards_is_refused() {
+fn a_space_without_shards_is_refused() {
     let shards = Two::new(None);
-    let other = NamespaceId::new(3);
+    let other = SpaceId::new(3);
     let refused = async {
         let mut txn = Coordinator::new(&shards).begin(other);
         txn.put(b"a", "1").await
@@ -413,11 +410,11 @@ struct Lone {
 }
 
 impl Shards for Lone {
-    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+    fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
         Some(ShardId::FIRST)
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         Some(Assurance::Cft)
     }
 
@@ -460,7 +457,7 @@ fn a_transaction_on_one_shard_commits_in_one_command() {
     };
     let shut = Abort::Held {
         by: TxnId::new(7),
-        primary: Primary::new(NamespaceId::DEFAULT, "a"),
+        primary: Primary::new(SpaceId::DEFAULT, "a"),
         deadline: Deadline::from_millis(5),
     };
     let lost = || Reply::Failed("lost".into());
@@ -525,7 +522,7 @@ fn a_transaction_on_one_shard_commits_in_one_command() {
             asked: Mutex::new(Vec::new()),
         };
         let ending = async {
-            let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+            let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
             txn.put(b"a", "1").await.unwrap();
             txn.settle().await
         };
@@ -544,31 +541,31 @@ fn a_transaction_on_one_shard_commits_in_one_command() {
 }
 
 #[test]
-fn a_shard_of_another_namespace_is_misrouted() {
+fn a_shard_of_another_space_is_misrouted() {
     let shards = Elsewhere;
     let misrouted = async {
-        let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
         txn.put(b"a", "1").await
     }
     .now_or_never()
     .unwrap();
-    let held = Shard::whole(NamespaceId::new(5), ShardId::FIRST);
+    let held = Shard::whole(SpaceId::new(5), ShardId::FIRST);
     assert_eq!(
         misrouted,
         Err(Error::Misrouted(Box::new(held))),
-        "another namespace"
+        "another space"
     );
 }
 
-/// A shard that answers a begin as a shard of another namespace.
+/// A shard that answers a begin as a shard of another space.
 struct Elsewhere;
 
 impl Shards for Elsewhere {
-    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+    fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
         Some(ShardId::FIRST)
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         Some(Assurance::Cft)
     }
 
@@ -578,7 +575,7 @@ impl Shards for Elsewhere {
 
     async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
         Some(Reply::Begun {
-            shard: Shard::whole(NamespaceId::new(5), ShardId::FIRST),
+            shard: Shard::whole(SpaceId::new(5), ShardId::FIRST),
             at: Version::new(1),
         })
     }
@@ -602,7 +599,7 @@ fn a_shard_that_did_not_answer_is_told() {
     assert_eq!(decided, [(ShardId::FIRST, abort), (second, abort)], "both");
 }
 
-/// The default namespace and `ns1`, crash fault tolerant, and `ns2`,
+/// The default space and `sp1`, crash fault tolerant, and `sp2`,
 /// Byzantine fault tolerant, each one shard: shards 1, 3 and 4. It
 /// records where each decision was told, and the primary it named.
 #[derive(Default)]
@@ -610,27 +607,27 @@ struct Spaces {
     decided: Mutex<Vec<(ShardId, Decision, Primary)>>,
 }
 
-const CFT: NamespaceId = NamespaceId::new(1);
-const BFT: NamespaceId = NamespaceId::new(2);
+const CFT: SpaceId = SpaceId::new(1);
+const BFT: SpaceId = SpaceId::new(2);
 
-fn shard_of(namespace: NamespaceId) -> Option<Shard> {
-    let id = match namespace.get() {
+fn shard_of(space: SpaceId) -> Option<Shard> {
+    let id = match space.get() {
         0 => ShardId::FIRST,
         1 => ShardId::new(3),
         2 => ShardId::new(4),
         _ => return None,
     };
-    Some(Shard::whole(namespace, id))
+    Some(Shard::whole(space, id))
 }
 
 impl Shards for Spaces {
-    fn locate(&self, namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
-        Some(shard_of(namespace)?.id())
+    fn locate(&self, space: SpaceId, _key: &[u8]) -> Option<ShardId> {
+        Some(shard_of(space)?.id())
     }
 
-    fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
-        let _known: Shard = shard_of(namespace)?;
-        Some(if namespace == BFT {
+    fn assurance(&self, space: SpaceId) -> Option<Assurance> {
+        let _known: Shard = shard_of(space)?;
+        Some(if space == BFT {
             Assurance::Bft
         } else {
             Assurance::Cft
@@ -642,14 +639,14 @@ impl Shards for Spaces {
     }
 
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
-        let namespace = NamespaceId::new(match shard.get() {
+        let space = SpaceId::new(match shard.get() {
             1 => 0,
             3 => 1,
             _ => 2,
         });
         Some(match call {
             Call::Begin => Reply::Begun {
-                shard: shard_of(namespace)?,
+                shard: shard_of(space)?,
                 at: Version::new(1),
             },
             Call::Get { .. } => Reply::Value(None),
@@ -720,10 +717,10 @@ fn primary_of(shards: &Spaces) -> Primary {
 }
 
 #[test]
-fn namespaces_alike_mix_freely() {
+fn spaces_alike_mix_freely() {
     let shards = Spaces::default();
     let committed = async {
-        let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
         txn.put(b"a", "1").await.unwrap();
         txn.put_in(CFT, b"b", "2").await.unwrap();
         txn.commit().await
@@ -732,7 +729,7 @@ fn namespaces_alike_mix_freely() {
     .unwrap();
     assert_eq!(committed, Transacted::Committed(Version::new(3)), "commits");
     assert_eq!(told(&shards), [ShardId::FIRST, ShardId::new(3)], "both");
-    let primary = Primary::new(NamespaceId::DEFAULT, "a");
+    let primary = Primary::new(SpaceId::DEFAULT, "a");
     assert_eq!(primary_of(&shards), primary, "the first write");
 }
 
@@ -740,13 +737,13 @@ fn namespaces_alike_mix_freely() {
 fn assurances_mix_only_with_leave() {
     let shards = Spaces::default();
     let refused = async {
-        let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
         txn.put(b"a", "1").await.unwrap();
         txn.put_in(BFT, b"b", "2").await
     }
     .now_or_never()
     .unwrap();
-    let mix = Mix::new(NamespaceId::DEFAULT, BFT).unwrap();
+    let mix = Mix::new(SpaceId::DEFAULT, BFT).unwrap();
     assert_eq!(refused, Err(Error::Unmixed(mix)), "no leave");
     let from_bft = async {
         let mut txn = Coordinator::new(&shards).begin(BFT);
@@ -758,7 +755,7 @@ fn assurances_mix_only_with_leave() {
     let other = Mix::new(CFT, BFT).unwrap();
     assert_eq!(from_bft, Err(Error::Unmixed(other)), "either way");
     let wrong = async {
-        let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
         txn.admit(Mixed::given(other));
         txn.put(b"a", "1").await.unwrap();
         txn.put_in(BFT, b"b", "2").await
@@ -772,9 +769,9 @@ fn assurances_mix_only_with_leave() {
 #[test]
 fn a_mixed_transaction_is_decided_on_the_cft_side() {
     let shards = Spaces::default();
-    let mixed = Mixed::given(Mix::new(NamespaceId::DEFAULT, BFT).unwrap());
+    let mixed = Mixed::given(Mix::new(SpaceId::DEFAULT, BFT).unwrap());
     let committed = async {
-        let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
         txn.admit(mixed);
         txn.put_in(BFT, b"b", "2").await.unwrap();
         txn.put(b"a", "1").await.unwrap();
@@ -790,13 +787,13 @@ fn a_mixed_transaction_is_decided_on_the_cft_side() {
     );
     assert_eq!(
         primary_of(&shards),
-        Primary::new(NamespaceId::DEFAULT, "a"),
+        Primary::new(SpaceId::DEFAULT, "a"),
         "its write"
     );
 
     let read = Spaces::default();
     let reading = async {
-        let mut txn = Coordinator::new(&read).begin(NamespaceId::DEFAULT);
+        let mut txn = Coordinator::new(&read).begin(SpaceId::DEFAULT);
         txn.admit(mixed);
         let _value = txn.get(b"a").await.unwrap();
         txn.put_in(BFT, b"b", "2").await.unwrap();
@@ -808,7 +805,7 @@ fn a_mixed_transaction_is_decided_on_the_cft_side() {
     assert_eq!(told(&read), [ShardId::FIRST, ShardId::new(4)], "cft first");
     assert_eq!(
         primary_of(&read),
-        Primary::new(NamespaceId::DEFAULT, ""),
+        Primary::new(SpaceId::DEFAULT, ""),
         "where it read"
     );
 }

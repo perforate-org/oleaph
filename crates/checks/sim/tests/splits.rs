@@ -17,7 +17,7 @@ use oleaph_client::Transacted;
 use oleaph_consensus::Transaction as _;
 use oleaph_raft::NodeId;
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::{Ceiling, NamespaceId, ShardId};
+use oleaph_shard::{Ceiling, ShardId, SpaceId};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome};
 use oleaph_storage::{Version, WriteBatch};
 use openraft_rt_sim::SimRuntime;
@@ -333,9 +333,7 @@ fn shards_split_at_their_middle_until_each_is_under_the_ceiling() {
         );
         let registry = cluster.registry().await.expect("a registry");
         assert_eq!(
-            registry
-                .map(NamespaceId::DEFAULT)
-                .map(|map| map.iter().count()),
+            registry.map(SpaceId::DEFAULT).map(|map| map.iter().count()),
             Some(4),
             "the registry tiles the keys with them"
         );

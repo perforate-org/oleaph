@@ -15,7 +15,7 @@ use std::iter::successors;
 use std::ops::Bound;
 
 use futures_util::future::join_all;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Fate, Lock, Span};
 
 use super::resolve::settle;
@@ -37,16 +37,12 @@ const TRUSTING: usize = 5;
 /// A key that is locked on a shard.
 pub(super) type Locked = (ShardId, Vec<u8>, Lock);
 
-/// The keys in `spans` of `namespace` that are locked, as a replica of each
+/// The keys in `spans` of `space` that are locked, as a replica of each
 /// shard tells.
-pub(super) async fn locked(
-    shards: &impl Shards,
-    namespace: NamespaceId,
-    spans: Vec<Span>,
-) -> Vec<Locked> {
+pub(super) async fn locked(shards: &impl Shards, space: SpaceId, spans: Vec<Span>) -> Vec<Locked> {
     let on: BTreeSet<ShardId> = spans
         .iter()
-        .flat_map(|span| holders(shards, namespace, span))
+        .flat_map(|span| holders(shards, space, span))
         .collect();
     let asked = on.into_iter().map(|shard| {
         let call = Call::Locked(spans.clone());
@@ -64,10 +60,10 @@ pub(super) async fn locked(
     .collect()
 }
 
-/// The shards of `namespace` that hold `span`, as far as the client knows.
-fn holders(shards: &impl Shards, namespace: NamespaceId, span: &Span) -> Vec<ShardId> {
+/// The shards of `space` that hold `span`, as far as the client knows.
+fn holders(shards: &impl Shards, space: SpaceId, span: &Span) -> Vec<ShardId> {
     let holds = |part: &Span| {
-        let shard = shards.located(namespace, part.start())?;
+        let shard = shards.located(space, part.start())?;
         let (_, after) = shard.keys().head(part)?;
         Some((shard.id(), after))
     };
@@ -75,9 +71,9 @@ fn holders(shards: &impl Shards, namespace: NamespaceId, span: &Span) -> Vec<Sha
     parts.map(|(id, _)| id).take(MOST_SHARDS).collect()
 }
 
-/// Waits until none of the keys of `locked`, of `namespace`, is, or for a
+/// Waits until none of the keys of `locked`, of `space`, is, or for a
 /// while.
-pub(super) async fn pass(shards: &impl Shards, namespace: NamespaceId, mut locked: Vec<Locked>) {
+pub(super) async fn pass(shards: &impl Shards, space: SpaceId, mut locked: Vec<Locked>) {
     let mut looks = 0_usize;
     for pause in pauses().take(LOOKS) {
         shards.pause(pause).await;
@@ -90,7 +86,7 @@ pub(super) async fn pass(shards: &impl Shards, namespace: NamespaceId, mut locke
         looks = looks.saturating_add(1);
         let keys = locked.iter().map(|(_, key, _)| Bound::Included(&**key));
         let keys = keys.filter_map(|key| Span::between(key, key));
-        locked = self::locked(shards, namespace, keys.collect()).await;
+        locked = self::locked(shards, space, keys.collect()).await;
         if locked.is_empty() {
             return;
         }

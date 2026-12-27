@@ -2,7 +2,7 @@
 //! from its replica of a shard.
 //!
 //! ```text
-//! request = 1 map | 2 shard u64 call | 4 share namespace u32 sharing
+//! request = 1 map | 2 shard u64 call | 4 share space u32 sharing
 //! call    = 1 begin | 2 get version bytes(key) | 3 scan version span
 //!         | 4 propose bytes(command) | 5 submit bytes(order)
 //!         | 6 status id[32] u64(expiry) | 7 certified call
@@ -52,7 +52,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, AppName, Command, Deadline, Digest, End, Fate, Hit, KeyValue, Lock, MAX_PARTS,
     MessageId, Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version,
@@ -250,11 +250,11 @@ pub enum Request {
     /// The passages of a judged search, for this node's judge to order: a
     /// [`Reply::Judged`].
     Judge(Judging),
-    /// What to do about a chunk of the namespace, whether or not the node
+    /// What to do about a chunk of the space, whether or not the node
     /// holds a replica of any shard of it: a keeper holds none, and one whose
     /// replica left may be the only one that has the chunk still. A node that
     /// keeps no chunks answers [`Reply::NoReplica`].
-    Share(NamespaceId, Sharing),
+    Share(SpaceId, Sharing),
 }
 
 /// How long a call takes where it runs.
@@ -425,12 +425,12 @@ pub enum Call {
     /// [`Reply::NoReplica`].
     Search(Search),
     /// Where this node routes a question asked in words, among the
-    /// procedures the apps of the shard's namespace say they have: a
+    /// procedures the apps of the shard's space say they have: a
     /// [`Reply::Routed`]. Any replica answers, outside the shard's
     /// history; a node that routes nothing answers
     /// [`Routed::Abstained`].
     Route(String),
-    /// The procedures of the shard's namespace's apps that only read, as
+    /// The procedures of the shard's space's apps that only read, as
     /// their cards say them: a [`Reply::Procedures`]. Any replica
     /// answers, outside the shard's history; a node that routes nothing
     /// answers none.
@@ -446,7 +446,7 @@ pub enum Call {
     /// before it switches the app to it: a [`Reply::Readiness`]. Any
     /// replica answers, outside the shard's history.
     Readiness(Digest),
-    /// Runs a query that changes the shard's namespace, once, inside the
+    /// Runs a query that changes the shard's space, once, inside the
     /// node of the shard's leader, near what it reads: a [`Reply::Ran`].
     /// The query, as `oleaph-query` writes it, is run outside the shard's
     /// history, which takes no more than the transaction it comes to. A
@@ -455,7 +455,7 @@ pub enum Call {
     /// Runs a call of an app ahead, writing nothing: a
     /// [`Reply::Rehearsed`], or a refusal of the version.
     Rehearse(Box<Rehearse>),
-    /// What to do about a chunk of the shard's namespace that the node is to
+    /// What to do about a chunk of the shard's space that the node is to
     /// keep beside its replica of the shard. A node that keeps no chunks, or
     /// holds no replica of the shard, answers [`Reply::NoReplica`].
     Share(Sharing),
@@ -684,9 +684,9 @@ impl Request {
                 out.push(JUDGE);
                 judging.encode(&mut out)?;
             }
-            Self::Share(namespace, sharing) => {
+            Self::Share(space, sharing) => {
                 out.push(SHARE);
-                out.extend_from_slice(&namespace.get().to_le_bytes());
+                out.extend_from_slice(&space.get().to_le_bytes());
                 sharing.encode(&mut out)?;
             }
         }
@@ -704,10 +704,7 @@ impl Request {
             MAP => Self::Map,
             SHARD => Self::Shard(ShardId::new(reader.read()?), Call::decode(&mut reader)?),
             JUDGE => Self::Judge(Judging::decode(&mut reader)?),
-            SHARE => Self::Share(
-                NamespaceId::new(reader.read()?),
-                Sharing::decode(&mut reader)?,
-            ),
+            SHARE => Self::Share(SpaceId::new(reader.read()?), Sharing::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;

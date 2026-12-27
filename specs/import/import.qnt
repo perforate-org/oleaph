@@ -42,7 +42,7 @@
 ///   and how is `specs/registry`'s.
 /// - A feed is the span a sender may import into, which an amendment or
 ///   the registry the terms follow sets in place of the one before; the
-///   namespace the keys come from is left out, one feed per sender. A
+///   space the keys come from is left out, one feed per sender. A
 ///   feed is checked when an import opens, not after: one taken away
 ///   leaves an open import to seal or drop.
 module imports {

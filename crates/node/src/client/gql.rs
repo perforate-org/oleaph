@@ -1,8 +1,8 @@
-//! A statement in GQL, asked of a namespace's graph from the console.
+//! A statement in GQL, asked of a space's graph from the console.
 
 use std::collections::BTreeMap;
 
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 use oleaph_query::Queries;
 
 use crate::Net;
@@ -17,20 +17,20 @@ pub(crate) fn statement(line: &str) -> Option<String> {
     after(&after(line)?).filter(|statement| !statement.is_empty())
 }
 
-/// What the graph of the namespace `name` answers to `statement`, as one
+/// What the graph of the space `name` answers to `statement`, as one
 /// line of the JSON that `--http-gql` answers with.
-pub(crate) async fn ask(net: Net<'_>, name: &NamespaceName, statement: &str) -> String {
+pub(crate) async fn ask(net: Net<'_>, name: &SpaceName, statement: &str) -> String {
     let client = match crate::transacting(net) {
         Ok(client) => client,
         Err(error) => return format!("error: {error}"),
     };
     // Its leaders may still be unknown to it.
     let _learned = client.learn().await;
-    let Some(namespace) = client.namespace(name) else {
-        return format!("error: there is no namespace {name}");
+    let Some(space) = client.space(name) else {
+        return format!("error: there is no space {name}");
     };
     let queries = Queries::new(&client);
-    match queries.gql(namespace, statement, &BTreeMap::new()).await {
+    match queries.gql(space, statement, &BTreeMap::new()).await {
         Ok(answer) => format!("ok: {}", oleaph_query::json::answer(&answer)),
         Err(error) => format!("error: {error}"),
     }

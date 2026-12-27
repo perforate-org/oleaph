@@ -1,5 +1,5 @@
-//! The keys of the namespaces that share one shard: every key of a tenant,
-//! as such a namespace is called there, starts with its number.
+//! The keys of the spaces that share one shard: every key of a tenant,
+//! as such a space is called there, starts with its number.
 //!
 //! ```text
 //! number, 8 bytes, high first | 0x00          its record
@@ -63,8 +63,8 @@ const OWN: u8 = 0x01;
 /// Follows the number in the key of the tenant's fence: above [`OWN`].
 const FENCE: u8 = 0x02;
 
-/// A namespace on a shard that many share, by the number its keys start
-/// with there. No two namespaces ever have the same.
+/// A space on a shard that many share, by the number its keys start
+/// with there. No two spaces ever have the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Tenant(u64);
 
@@ -231,7 +231,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::Tenant;
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
     use oleaph_storage::{
         Command, Deadline, Draft, Finished, Prefix, Primary, Script, Spans, TxnId, Version, When,
         Whole, WriteBatch,
@@ -318,8 +318,8 @@ mod tests {
             for key in keys {
                 draft.note_read(key);
             }
-            let part = draft.into_part(NamespaceId::DEFAULT);
-            let primary = Primary::new(NamespaceId::DEFAULT, "a");
+            let part = draft.into_part(SpaceId::DEFAULT);
+            let primary = Primary::new(SpaceId::DEFAULT, "a");
             let whole = Whole::new(TxnId::new(1), primary, Deadline::from_millis(9), part);
             // As one that shares a shard would send it, its keys as they are.
             Prefix::new("").command(Command::Whole(whole.unwrap().unwrap()))

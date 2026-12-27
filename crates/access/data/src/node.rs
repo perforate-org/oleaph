@@ -1,11 +1,11 @@
-//! What names a node of a namespace's graph.
+//! What names a node of a space's graph.
 
 use std::fmt;
 
 use crate::error::Malformed;
 use crate::key::{KeyPart, KeyReader};
 
-/// A node of a namespace's graph: the partition it lives in and its
+/// A node of a space's graph: the partition it lives in and its
 /// number there. It never changes while the node lives.
 ///
 /// It is a [`KeyPart`], so what a program keeps about its nodes is a map

@@ -643,7 +643,7 @@ impl Member {
         &self.trust
     }
 
-    /// The name of the shard's namespace, if it has one.
+    /// The name of the shard's space, if it has one.
     pub(super) const fn name(&self) -> Option<&Arc<str>> {
         self.reached.name()
     }

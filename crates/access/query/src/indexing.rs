@@ -15,7 +15,7 @@ use crate::catalogs::Error;
 use crate::site::Site;
 use crate::unanswered::{Broken, Unanswered};
 
-/// The indexes of a namespace, as they are made and dropped.
+/// The indexes of a space, as they are made and dropped.
 #[derive(Debug)]
 pub(crate) struct Indexing<L> {
     site: L,

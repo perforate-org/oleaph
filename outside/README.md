@@ -24,8 +24,8 @@ sudo /tmp/outside -prove
 ```
 
 `-assurance` chooses the cluster. `cft` is three nodes that keep the default
-namespace. `bft` is four nodes in two committees, each of which keeps a
-namespace, and one of the nodes may lie. Its clients go through the nodes'
+space. `bft` is four nodes in two committees, each of which keeps a
+space, and one of the nodes may lie. Its clients go through the nodes'
 own Redis doors and through two `oleaph redis` of their own, which believe
 no node.
 
@@ -77,7 +77,7 @@ twin of the node it wanted.
 still has it. For `power` each node keeps its files on a file system of its own
 in an image, and wakes up on what had reached the image.
 
-`-durability` has the nodes keep writes as the namespace's `durability` says.
+`-durability` has the nodes keep writes as the space's `durability` says.
 Under `interval` only one node is killed or loses power at a time: nodes hold
 the last second of writes in their processes alone, so two may lose it.
 

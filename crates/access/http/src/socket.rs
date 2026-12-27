@@ -56,7 +56,7 @@ use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper::{Method, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use oleaph_crypto::Trust;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 pub use oleaph_storage::CONNECTION_ID as ID;
 use oleaph_storage::{Call, Deadline, Interpreted};
 use tokio_tungstenite::WebSocketStream;
@@ -126,7 +126,7 @@ pub(crate) struct Opening {
 /// How each event of a connection is asked of the handler.
 #[derive(Debug, Clone)]
 struct Asking {
-    namespace: NamespaceId,
+    space: SpaceId,
     visit: Visit,
     /// The opening request's headers, but those of the upgrade, with the
     /// connection's name and the type of the body.
@@ -134,12 +134,12 @@ struct Asking {
 }
 
 impl Opening {
-    /// The opening `headers` ask for of `uri`, of `visit` on `namespace`,
+    /// The opening `headers` ask for of `uri`, of `visit` on `space`,
     /// if they ask to upgrade a `GET` to a WebSocket of the version this
     /// speaks.
     pub(crate) fn of(
         (method, uri, headers): (&Method, &Uri, &HeaderMap),
-        (namespace, visit): (NamespaceId, &Visit),
+        (space, visit): (SpaceId, &Visit),
         upgrade: OnUpgrade,
     ) -> Option<Self> {
         let says = |name: HeaderName, word: &str| {
@@ -178,7 +178,7 @@ impl Opening {
             signed,
             accept: HeaderValue::from_str(&accept).ok()?,
             asking: Asking {
-                namespace,
+                space,
                 visit: visit.clone(),
                 headers: asked,
             },
@@ -294,7 +294,7 @@ impl Asking {
     /// signed.
     async fn tell(&self, apps: &impl Apps, told: Told) -> Answered {
         let (headers, body, signing) = told.into_request(&self.headers);
-        let witness = apps.witness(self.namespace);
+        let witness = apps.witness(self.space);
         let call = self
             .visit
             .clone()
@@ -305,7 +305,7 @@ impl Asking {
 
     /// What the handler answers `call` with.
     async fn call(&self, apps: &impl Apps, call: Call) -> Answered {
-        let called = apps.call(self.namespace, call).await;
+        let called = apps.call(self.space, call).await;
         let refused = |answered| Err(Answer::visited(answered));
         let Ok(Interpreted::Replied(reply)) = &called else {
             return refused(called);
@@ -327,7 +327,7 @@ impl Asking {
 
     /// The channel `name` of the app the connection is to.
     fn channel(&self, name: &str) -> Channel {
-        self.visit.channel(self.namespace, name)
+        self.visit.channel(self.space, name)
     }
 }
 
