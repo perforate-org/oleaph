@@ -253,6 +253,35 @@ fn a_handler_reaches_the_keys_its_grants_open_on_its_shard() {
 }
 
 #[test]
+fn what_a_handler_that_answers_a_server_error_wrote_is_dropped() {
+    for (status, kept) in [
+        (200, true),
+        (409, true),
+        (499, true),
+        (500, false),
+        (503, false),
+        (599, false),
+        (600, true),
+    ] {
+        let mut state = installed("lines");
+        let lines = b"put app/shop/a 1".to_vec();
+        let asked = Incoming::new(Method::Post, &format!("/{status}"), Vec::new(), lines);
+        let Outcome::Called {
+            reply: Interpreted::Replied(reply),
+            ..
+        } = apply(&mut state, 2, Call::web(shop(), &asked).unwrap())
+        else {
+            panic!("no response");
+        };
+        let (answered_with, _, _) = Response::try_from(reply.as_slice()).unwrap().into_parts();
+        assert_eq!(answered_with, status, "the response is given either way");
+        let read = running(Method::Get, "read app/shop/a");
+        let held = answered(apply(&mut state, 3, read));
+        assert_eq!(held == b"1", kept, "{status}");
+    }
+}
+
+#[test]
 fn a_handler_writes_no_key_its_grants_only_let_it_read() {
     let mut state = granted("read:objects/");
     let put = running(Method::Post, "put objects/a 1");
