@@ -1,11 +1,11 @@
-//! [`Op::Pick`](super::Op::Pick): members drawn from a seed, the same on
+//! [`Op::Pick`](crate::command::script::Op::Pick): members drawn from a seed, the same on
 //! every replica, and taken.
 
 use std::collections::BTreeSet;
 
-use super::members::{Act, Head, Members};
-use super::{Holding, Overlay, member_ran};
+use super::{Act, Head, Members};
 use crate::across::Deadline;
+use crate::command::script::{Holding, Overlay, member_ran};
 use crate::outcome::{Answer, Failure};
 
 /// Numbers drawn from a seed, as `SplitMix64` draws them: the same seed
@@ -68,12 +68,12 @@ impl Draw {
     }
 }
 
-/// Runs [`Op::Pick`](super::Op::Pick) at `now`: takes the members at
+/// Runs [`Op::Pick`](crate::command::script::Op::Pick) at `now`: takes the members at
 /// the places `draw` picks among those the head counts.
 ///
 /// A write may leave any count in the head: no more places are drawn than
 /// there are members, or one command would have a shard fill its memory.
-pub(super) fn ran<H: Holding + ?Sized>(
+pub(in crate::command::script) fn ran<H: Holding + ?Sized>(
     members: &Members,
     draw: Draw,
     count: u64,

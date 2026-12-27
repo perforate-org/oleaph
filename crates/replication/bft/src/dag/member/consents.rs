@@ -208,8 +208,7 @@ impl Consent<'_> {
     ///
     /// As [`ChangeCertificate::verify`], for the committee of its epoch.
     pub fn admits(&self, change: &ChangeCertificate) -> Result<(), Rejection> {
-        let vouchers = self.config.vouchers();
-        change.verify(vouchers.committee(), vouchers.domain(), self.config.epoch())
+        change.verify(self.config.vouchers())
     }
 
     /// The member's signature on what `statement` makes of the domain
@@ -301,10 +300,9 @@ mod tests {
     use crate::dag::{Config, Event};
     use crate::fixture::{change_to, key, vouchers};
     use crate::order::Order;
-    use crate::view::Epoch;
 
     fn config(node: u64) -> Config {
-        Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST)
+        Config::new(NodeId::new(node), key(node), vouchers())
     }
 
     #[test]

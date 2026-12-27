@@ -82,6 +82,7 @@ oleaph-doors = { path = "crates/host/doors" }
 oleaph-hands = { path = "crates/host/hands" }
 oleaph-cow = { path = "crates/host/cow" }
 oleaph-aside = { path = "crates/host/aside" }
+oleaph-coding = { path = "crates/host/coding" }
 oleaph-graph = { path = "crates/disk/graph", default-features = false }
 oleaph-tree = { path = "crates/disk/tree" }
 oleaph-field = { path = "crates/disk/field" }
@@ -99,8 +100,8 @@ glev-student = { git = "https://github.com/perforate-org/glev", rev = "21711a79d
 glev-decide = { git = "https://github.com/perforate-org/glev", rev = "21711a79dddeba3badcab1c96212bbcbb2d69c39" }
 glev-judge = { git = "https://github.com/perforate-org/glev", rev = "21711a79dddeba3badcab1c96212bbcbb2d69c39" }
 # concorde's immutable inverted-index segments, searched with BM25.
-concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "51dd62e6c4da78fdde34d4bb2eb03706d97705df" }
-concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "51dd62e6c4da78fdde34d4bb2eb03706d97705df" }
+concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "bc38209c19951ebcb8290731272b2440ec1c7626" }
+concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "bc38209c19951ebcb8290731272b2440ec1c7626" }
 # sextant's distance kernels, the same on every target.
 # GQL's syntax, planner and value-level evaluation (crates/access/gql).
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
@@ -126,7 +127,7 @@ blake3 = "1.8.7"
 # LZ4 in safe Rust: what a BFT member writes down is packed with it.
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 # Brotli in safe Rust: the parts of an app's body are packed with it.
-brotli = { version = "8.0.4", default-features = false, features = ["std"] }
+brotli = { version = "9.1.6", default-features = false, features = ["std"] }
 # Finds a caller's keys in an order that carries them.
 memchr = "2.8"
 ed25519-dalek = "3.0.0"

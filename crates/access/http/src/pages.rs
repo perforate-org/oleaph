@@ -10,24 +10,40 @@
 //! one gets a page older than what changed before they asked.
 //!
 //! A page kept was drawn from a request that says nothing but the address:
-//! what one visitor sends shows to no other, whatever the app reads.
+//! what one visitor sends shows to no other, whatever the app reads. The
+//! first visitor of a page has their own drawn, from all they sent, and the
+//! page to keep is drawn besides; unless the app lets pages of that
+//! [`Kind`](crate::asked::Kind) be kept, as far as the node has seen
+//! ([`Habits`]): then the page to keep is drawn at once, and is theirs too.
+//!
+//! It is kept in memory ([`Shelf`]), and on disk ([`Folder`]) if the server
+//! has a directory for that: there it outlasts the server, which looks there
+//! for a page before it has one drawn.
 //!
 //! `specs/pages/pages.qnt` checks the protocol, for one [`Slot`].
 
 mod address;
+mod folder;
+mod habits;
 mod page;
+mod room;
 mod shelf;
 mod slot;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use hyper::header::{HeaderMap, IF_NONE_MATCH};
+use hyper::StatusCode;
+use hyper::header::HeaderMap;
 use tokio::sync::oneshot::Receiver;
 
 pub(crate) use self::address::Address;
-use self::page::{Drawn, Fit, Page};
+use self::address::Name;
+use self::folder::Folder;
+use self::habits::Habits;
+use self::page::{Drawn, Fit, Page, Reader};
 use self::shelf::Shelf;
-use self::slot::{Came, Checked, Next, Served, Slot, Turn};
+use self::slot::{Came, Checked, Expected, Next, Served, Slot, Turn};
 use crate::Apps;
 use crate::answer::Answer;
 
@@ -36,13 +52,67 @@ use crate::answer::Answer;
 /// drawing that began after the request came answers it.
 const LOOKS: usize = 8;
 
+/// How much a server keeps of the pages apps drew, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Keeping {
+    memory: usize,
+    disk: Option<(PathBuf, usize)>,
+}
+
+impl Keeping {
+    /// `bytes` of them at most, in memory alone.
+    #[must_use]
+    pub const fn in_memory(bytes: usize) -> Self {
+        Self {
+            memory: bytes,
+            disk: None,
+        }
+    }
+
+    /// Also `bytes` of them at most in files below `dir`, which is nobody
+    /// else's.
+    #[must_use]
+    pub fn on_disk(self, dir: PathBuf, bytes: usize) -> Self {
+        Self {
+            disk: Some((dir, bytes)),
+            ..self
+        }
+    }
+}
+
+impl Default for Keeping {
+    /// 64 MiB, in memory alone.
+    fn default() -> Self {
+        Self::in_memory(64 << 20)
+    }
+}
+
 /// The pages kept by one server.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Pages {
     shelf: Shelf,
+    folder: Option<Arc<Folder>>,
+    habits: Habits,
 }
 
 impl Pages {
+    /// The pages kept as `keeping` says. Those on disk are looked through
+    /// meanwhile.
+    pub(crate) fn new(keeping: Keeping) -> Self {
+        let folder = keeping.disk.map(|(dir, most)| {
+            let folder = Arc::new(Folder::new(dir, most));
+            let looked = Arc::clone(&folder);
+            drop(tokio::task::spawn_blocking(move || looked.look()));
+            folder
+        });
+        Self {
+            shelf: Shelf::new(keeping.memory),
+            folder,
+            habits: Habits::default(),
+        }
+    }
+
     /// The answer to a request with `headers` for the page at `address`:
     /// the page kept, once it checks out or is drawn again, or else what
     /// `own` comes to, which has the handler answer the request itself.
@@ -52,27 +122,65 @@ impl Pages {
         (address, headers): (Address, &HeaderMap),
         own: impl Future<Output = Answer> + Send,
     ) -> Answer {
-        let unless = headers.get(IF_NONE_MATCH);
-        let unless = unless.and_then(|unless| unless.to_str().ok());
+        let reader = Reader::of(headers);
+        let name = address.name();
         let address = Arc::new(address);
         let viewed = |slot| Viewed {
             pages: Arc::clone(self),
             apps: Arc::clone(apps),
             address: Arc::clone(&address),
+            name,
             slot,
         };
-        if let Some(slot) = self.shelf.find(&address)
-            && let Some((page, served)) = viewed(slot).kept().await
+        let expected = self.habits.expected(&address.kind());
+        let slot = match (self.found(&name).await, expected) {
+            (None, Expected::Kept) => Some(self.shelf.place(&name)),
+            (found, _) => found,
+        };
+        if let Some(slot) = slot
+            && let Some((page, served)) = viewed(slot).kept(expected).await
         {
-            return page.answer(unless, served.status());
+            return page.answer(&reader, served.status());
         }
         match Drawn::of(own.await) {
             Drawn::Page(page) => {
-                viewed(self.shelf.place(&address)).refresh();
-                page.answer(unless, Served::Own.status())
+                viewed(self.shelf.place(&name)).refresh();
+                page.answer(&reader, Served::Own.status())
             }
             Drawn::Passing(answer) | Drawn::Failed(answer) => answer,
         }
+    }
+
+    /// The slot of the page `name`, if there is one, or if the page is on
+    /// disk.
+    async fn found(&self, name: &Name) -> Option<Arc<Slot>> {
+        // Noted there too, for the pages asked for most to be those that stay
+        // there.
+        let folder = self.folder.as_ref().filter(|folder| folder.find(name));
+        if let Some(slot) = self.shelf.find(name) {
+            return Some(slot);
+        }
+        let (folder, name) = (Arc::clone(folder?), *name);
+        let read = tokio::task::spawn_blocking(move || folder.read(&name));
+        let page = read.await.ok()??;
+        let slot = self.shelf.place(&name);
+        let size = slot.recall(page);
+        self.shelf.weigh(&name, &slot, Some(size));
+        Some(slot)
+    }
+
+    /// Has what is on disk of the page `name` be what was `drawn`.
+    async fn store(&self, name: Name, drawn: Drawn) {
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        let stored = tokio::task::spawn_blocking(move || match drawn {
+            Drawn::Page(page) => folder.write(&name, &page),
+            Drawn::Passing(_) => folder.forget(&name),
+            Drawn::Failed(_) => {}
+        });
+        // A page that is not there is drawn again.
+        let _stored = stored.await;
     }
 }
 
@@ -81,6 +189,7 @@ struct Viewed<A> {
     pages: Arc<Pages>,
     apps: Arc<A>,
     address: Arc<Address>,
+    name: Name,
     slot: Arc<Slot>,
 }
 
@@ -90,6 +199,7 @@ impl<A> Clone for Viewed<A> {
             pages: Arc::clone(&self.pages),
             apps: Arc::clone(&self.apps),
             address: Arc::clone(&self.address),
+            name: self.name,
             slot: Arc::clone(&self.slot),
         }
     }
@@ -97,14 +207,21 @@ impl<A> Clone for Viewed<A> {
 
 impl<A: Apps> Viewed<A> {
     /// The page the slot keeps for a request that comes now, once it checks
-    /// out or is drawn again, or `None` when it keeps none, or none that
-    /// does within [`LOOKS`].
-    async fn kept(&self) -> Option<(Arc<Page>, Served)> {
+    /// out or is drawn again, or for the first time if it is `expected` to be
+    /// kept; or `None` when it keeps none, or none that does within
+    /// [`LOOKS`].
+    async fn kept(&self, mut expected: Expected) -> Option<(Arc<Page>, Served)> {
         let came = self.slot.come();
         for _ in 0..LOOKS {
-            let found = match self.slot.next(came) {
+            let next = self.slot.next(came, expected);
+            // What was expected in vain is not again.
+            expected = Expected::Unknown;
+            let found = match next {
                 Next::Own => return None,
-                Next::Drawn(drawn) => drawn.await.ok().flatten(),
+                Next::Drawn(drawn, turn) => {
+                    self.drawn_by(turn);
+                    drawn.await.ok().flatten()
+                }
                 Next::Checked(checked, turn) => self.checked(came, (checked, turn)).await,
             };
             if found.is_some() {
@@ -134,9 +251,7 @@ impl<A: Apps> Viewed<A> {
             }
             Fit::Gone => {
                 let (drawn, first) = self.slot.renew(came, &page)?;
-                if first.is_first() {
-                    drop(tokio::spawn(self.clone().draw()));
-                }
+                self.drawn_by(first);
                 drawn.await.ok()?
             }
         }
@@ -145,7 +260,12 @@ impl<A: Apps> Viewed<A> {
     /// Has the page drawn, unless it is being drawn, while nobody waits for
     /// it.
     fn refresh(&self) {
-        if self.slot.refresh().is_first() {
+        self.drawn_by(self.slot.refresh());
+    }
+
+    /// Has the page drawn if it is the `turn` of who asks.
+    fn drawn_by(&self, turn: Turn) {
+        if turn.is_first() {
             drop(tokio::spawn(self.clone().draw()));
         }
     }
@@ -175,8 +295,26 @@ impl<A: Apps> Viewed<A> {
             }
             Err(unasked) => Answer::unasked(unasked),
         };
-        let size = self.slot.drew(Drawn::of(answer));
-        self.pages.shelf.weigh(&self.address, &self.slot, size);
+        let drawn = packed(Drawn::of(answer)).await;
+        self.pages.habits.learn(&self.address.kind(), &drawn);
+        let size = self.slot.drew(&drawn);
+        self.pages.shelf.weigh(&self.name, &self.slot, size);
+        self.pages.store(self.name, drawn).await;
+    }
+}
+
+/// What was `drawn`, a page in fewer bytes, off the threads that answer: it
+/// takes a millisecond or so.
+async fn packed(drawn: Drawn) -> Drawn {
+    if !drawn.is_long() {
+        return drawn;
+    }
+    match tokio::task::spawn_blocking(|| drawn.packed()).await {
+        Ok(drawn) => drawn,
+        Err(failed) => {
+            let why = failed.to_string();
+            Drawn::Failed(Answer::why(StatusCode::INTERNAL_SERVER_ERROR, why))
+        }
     }
 }
 

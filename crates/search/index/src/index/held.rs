@@ -10,6 +10,7 @@ use std::sync::Arc;
 use blake3::Hash;
 use concorde_segment::{CorruptSegment, DeletedDocs, Deletions as _, Key, View, merge};
 use oleaph_codec::DecodeError;
+use oleaph_storage::Span;
 use sextant_index::U4Row;
 
 use super::docids::Docids;
@@ -27,12 +28,19 @@ struct Gone {
     passages: DeletedDocs,
 }
 
-/// What a search looks among in a part.
+/// What a search looks among in a part: some documents, and all of their
+/// passages.
 #[derive(Debug)]
-pub(super) struct Among {
-    documents: Docids,
-    /// All of those documents'.
-    passages: Docids,
+pub(super) enum Among {
+    /// Live documents here and there. What the others hold still tells how
+    /// rare a word is.
+    Matching { documents: Docids, passages: Docids },
+    /// Documents that follow one another, deleted ones too. The search is as
+    /// if there were no others.
+    Alone {
+        documents: Range<u32>,
+        passages: Range<u32>,
+    },
 }
 
 /// A part, what was deleted from it since it was written, and the file it is
@@ -104,16 +112,39 @@ impl Held {
     }
 
     /// The words of its live passages.
-    pub(super) fn words(&self) -> View<'_, Section> {
+    fn words(&self) -> View<'_, Section> {
         self.part.words(&self.gone.passages)
+    }
+
+    /// The words of its live passages, to choose from in a search `among` its
+    /// documents.
+    pub(super) fn words_among(&self, among: Option<&Among>) -> View<'_, Section> {
+        match among {
+            Some(Among::Alone { passages, .. }) => self.words().within(passages),
+            Some(Among::Matching { .. }) | None => self.words(),
+        }
     }
 
     /// The words of its live documents, or of those `among` them.
     pub(super) fn documents_among<'a>(&'a self, among: Option<&'a Among>) -> View<'a, Section> {
-        among.map_or_else(
-            || self.part.documents(&self.gone.documents),
-            |among| self.part.documents(&among.documents),
-        )
+        let live = self.part.documents(&self.gone.documents);
+        match among {
+            Some(Among::Matching { documents, .. }) => self.part.documents(documents),
+            Some(Among::Alone { documents, .. }) => live.within(documents),
+            None => live,
+        }
+    }
+
+    /// The documents whose keys lie in `span`, alone.
+    pub(super) fn alone(&self, span: &Span) -> Result<Among, CorruptSegment> {
+        let documents = self.part.documents_in(span)?;
+        let of = |docid| self.passages_of(docid);
+        let first = documents.clone().next().map_or(0, |first| of(first).start);
+        let end = documents.clone().last().map_or(first, |last| of(last).end);
+        Ok(Among::Alone {
+            documents,
+            passages: first..end,
+        })
     }
 
     /// The live documents `filter` holds of.
@@ -126,7 +157,7 @@ impl Held {
                 documents.insert(docid);
             }
         }
-        Ok(Among {
+        Ok(Among::Matching {
             documents,
             passages,
         })
@@ -186,11 +217,11 @@ impl Held {
         &'a self,
         among: Option<&'a Among>,
     ) -> impl Iterator<Item = (u32, U4Row<'a>)> {
-        self.part.codes().filter(move |&(docid, _)| {
-            among.map_or_else(
-                || !self.gone.passages.is_deleted(docid),
-                |among| among.passages.contains(docid),
-            )
+        let live = |docid| !self.gone.passages.is_deleted(docid);
+        self.part.codes().filter(move |&(docid, _)| match among {
+            Some(Among::Matching { passages, .. }) => passages.contains(docid),
+            Some(Among::Alone { passages, .. }) => passages.contains(&docid) && live(docid),
+            None => live(docid),
         })
     }
 
