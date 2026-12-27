@@ -339,6 +339,7 @@ mod tests {
             (breach(Why::Leaving), Code::ConstraintViolation),
             (breach(Why::Unmatched(0)), Code::ConstraintViolation),
             (breach(Why::Named(0)), Code::ConstraintViolation),
+            (breach(Why::Unmet(0)), Code::ConstraintViolation),
             (
                 breach(Why::Value(property, NotStored::Mistyped)),
                 Code::TypeMismatch,

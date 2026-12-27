@@ -1,6 +1,11 @@
 //! The graph as tables: SQL whose answers are written out.
 
+mod aggregates;
+mod documents;
+mod functions;
+mod joins;
 mod recursive;
+mod windows;
 
 use std::collections::BTreeMap;
 

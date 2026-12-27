@@ -201,7 +201,7 @@ impl<G: Parted> Trip<'_, G> {
             } else {
                 self.go(run, at, rows).await?
             };
-            is_sorted = is_kept || matches!(step, Step::Sort(_));
+            is_sorted = is_kept || step.sorts();
             at = at.saturating_add(alone.max(1));
         }
         Ok(rows)

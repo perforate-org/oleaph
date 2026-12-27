@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use super::know;
+use super::meet::meet;
 use crate::catalog::table::Orphan;
 use crate::catalog::table::rules::Breach;
 use crate::plan::expr::Labels;
@@ -35,7 +36,11 @@ pub(in crate::run) async fn conform<G: Graph>(
             known.facts_mut().remove_edge(edge);
         }
     }
-    let added = known.facts_mut().kept().map_err(Fault::from)?;
+    known.facts().keep().map_err(Fault::from)?;
+    known
+        .settle(|sight| meet(sight, sight.facts().doubted()))
+        .await?;
+    let added = known.facts_mut().added();
     let keeps = |sight: &Sight<'_>| {
         let mut added = added.iter();
         added.try_for_each(|edge| Ok(joins(sight, *edge)??))

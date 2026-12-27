@@ -8,6 +8,7 @@ use leaph_gql::Value;
 use leaph_gql_eval::store::NotStored;
 use oleaph_data::{PropertyId, Record};
 
+use super::condition::Clause;
 use super::preset::Giving;
 use super::{Column, Need, Openness, Rows, Stage, Table, Tables};
 use crate::catalog::Catalog;
@@ -44,6 +45,8 @@ pub enum Why {
     /// It is a row that rows of the table still name by the reference of this
     /// place, and is to be another or none.
     Named(usize),
+    /// It does not meet the condition of this place among those of the table.
+    Unmet(usize),
     /// The table is on its way out.
     Leaving,
 }
@@ -99,6 +102,13 @@ impl Breach {
             Why::Named(place) => {
                 let reference = self.reference(catalog, place);
                 format!("rows of the table {table} name this one by {reference}")
+            }
+            Why::Unmet(place) => {
+                let of = catalog.table(self.rows);
+                let condition = of.and_then(|of| of.conditions().get(place));
+                let condition = condition.map(|condition| condition.name().to_string());
+                let condition = condition.unwrap_or_else(|| place.to_string());
+                format!("a row of the table {table} does not meet {condition}")
             }
             Why::Leaving => format!("the table {table} is being dropped"),
         }
@@ -255,6 +265,27 @@ pub(crate) fn check(
         }
     }
     Ok(())
+}
+
+/// What a condition of a table says, which is what the first are, by its place there, and
+/// what a row of it keeps.
+pub(crate) type Doubt<'s> = ((Rows, usize), &'s Clause, &'s Record);
+
+/// Each condition that `after`, which was `before`, may not meet any more as it
+/// says something of what is another now.
+pub(crate) fn doubted<'s>(
+    tables: &'s Tables,
+    before: Option<Seen<'s>>,
+    after: Seen<'s>,
+) -> impl Iterator<Item = Doubt<'s>> {
+    rows_of(tables, before, after).flat_map(|(rows, table, was, now)| {
+        let is_new = move |property| was.is_none_or(|was| was.get(property) != now.get(property));
+        let conditions = table.conditions().iter().enumerate();
+        let conditions = conditions.filter(move |(_, condition)| {
+            was.is_none() || condition.says().properties().any(is_new)
+        });
+        conditions.map(move |(place, condition)| ((rows, place), condition.says(), now))
+    })
 }
 
 /// Nothing, unless `after` is a row of the table of `rows` that does not keep

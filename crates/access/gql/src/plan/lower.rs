@@ -6,8 +6,10 @@
 mod change;
 mod expr;
 mod names;
+mod window;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
 
 use lara_graph::EdgeLabel;
 use leaph_gql::Value;
@@ -22,7 +24,7 @@ use leaph_gql_planner::plan::{
 };
 
 use self::expr::Terms;
-pub(crate) use self::expr::preset;
+pub(crate) use self::expr::{clause, preset};
 use self::names::Scope;
 use crate::catalog::layout::Layouts;
 use crate::catalog::name::Name;
@@ -212,6 +214,21 @@ impl Lower<'_> {
         Ok(steps)
     }
 
+    /// Adds a hop for each of `edges`, which `rest` begins with, to `steps`.
+    fn sides(
+        &mut self,
+        edges: &[WcojEdge],
+        rest: &[PlanOp],
+        scope: &mut Scope,
+        steps: &mut Vec<Step>,
+    ) -> Result<(), Refused> {
+        for edge in edges {
+            steps.push(Step::Hop(self.side(edge, rest, scope)?));
+            self.filter(&edge.dst_filter, scope, steps)?;
+        }
+        Ok(())
+    }
+
     /// Adds the steps of `op`, the first of `rest`, to `steps`.
     #[expect(
         clippy::wildcard_enum_match_arm,
@@ -234,15 +251,10 @@ impl Lower<'_> {
             PlanOp::Expand { .. } | PlanOp::ExpandFilter { .. } => {
                 self.expand(op, rest, scope, steps)?;
             }
-            PlanOp::WorstCaseOptimalJoin { edges, .. } => {
-                for edge in edges {
-                    steps.push(Step::Hop(self.side(edge, rest, scope)?));
-                    self.filter(&edge.dst_filter, scope, steps)?;
-                }
-            }
+            PlanOp::WorstCaseOptimalJoin { edges, .. } => self.sides(edges, rest, scope, steps)?,
             PlanOp::PropertyFilter { predicates, .. } => self.filter(predicates, scope, steps)?,
             PlanOp::Filter { condition } => {
-                self.filter(std::slice::from_ref(condition), scope, steps)?;
+                self.filter(slice::from_ref(condition), scope, steps)?;
             }
             PlanOp::Let { bindings } => {
                 for binding in bindings {
@@ -291,6 +303,9 @@ impl Lower<'_> {
                 let columns = self.columns(op, columns, scope)?;
                 scope.close(steps);
                 steps.push(project(columns, (*distinct).into(), scope));
+            }
+            PlanOp::Window { window } => {
+                steps.push(window::window(&mut self.terms, window, scope)?);
             }
             PlanOp::Sort { order_by } => steps.push(Step::Sort(self.terms.order(order_by, scope)?)),
             PlanOp::TopK {
@@ -701,7 +716,7 @@ impl Lower<'_> {
                 .map(|(name, slot)| (name, Expr::Bound(slot)))
                 .collect());
         }
-        let named = derive_output_schema(std::slice::from_ref(op)).columns;
+        let named = derive_output_schema(slice::from_ref(op)).columns;
         let mut out = Vec::with_capacity(columns.len());
         for (column, output) in columns.iter().zip(named) {
             out.push((

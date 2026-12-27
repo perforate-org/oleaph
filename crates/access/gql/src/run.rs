@@ -7,17 +7,16 @@
 
 mod branch;
 pub(crate) mod change;
-pub(crate) mod changed;
 pub(crate) mod eval;
 pub(crate) mod facts;
 pub(crate) mod fault;
 pub(crate) mod function;
 pub(crate) mod graph;
 pub(crate) mod group;
-pub(crate) mod held;
 pub(crate) mod known;
 mod lookup;
 pub(crate) mod wanted;
+mod window;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -28,8 +27,8 @@ use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
 use self::branch::Marked;
-use self::changed::Changes;
 use self::facts::Facts;
+use self::facts::changed::Changes;
 use self::fault::Fault;
 use self::known::{Known, kept};
 use self::lookup::paged::Ahead;
@@ -317,6 +316,7 @@ impl<'run, G: Graph> Run<'run, G> {
                     .settle(|sight| group::fold(sight, by, folds, *times, &rows))
                     .await
             }
+            Step::Window(window) => window::window(&mut self.known, window, &rows).await,
             Step::Alike { of, times } => Ok(Alike::all(of, *times, &rows)),
             Step::Project(columns, repeats) => self.project(columns, *repeats, &rows).await,
             Step::Sort(keys) => self.sort(keys, rows.into_owned()).await,

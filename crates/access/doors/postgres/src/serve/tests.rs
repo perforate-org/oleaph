@@ -147,6 +147,15 @@ fn a_column_says_how_long_its_values_are() {
                     "SELECT 1 AS a, 2147483648 AS b",
                     "gives [a:23 b:20], (1 2147483648), SELECT 1, idle",
                 ),
+                (
+                    "INSERT INTO p VALUES ('it', 12.5, 'so')",
+                    "INSERT 0 1, idle",
+                ),
+                (
+                    "SELECT round(b), (b * 2)::text, concat(b, true), left(c, 1) FROM p",
+                    "gives [round:1700(2490372) text:25 concat:25 left:25], (13 25.00 12.50t s), \
+                     SELECT 1, idle",
+                ),
             ],
         )
         .await;
@@ -230,6 +239,37 @@ fn rows_name_rows_of_other_tables() {
 }
 
 #[test]
+fn rows_meet_conditions() {
+    over(23, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        follow(
+            &mut client,
+            &[
+                ("ALTER TABLE t ADD CHECK (k > 1)", "error 23514, idle"),
+                (
+                    "ALTER TABLE t ADD CONSTRAINT few CHECK (k < 9)",
+                    "ALTER TABLE, idle",
+                ),
+                ("INSERT INTO t VALUES (9, 'x')", "error 23514, idle"),
+                (
+                    "ALTER TABLE t ADD CONSTRAINT few CHECK (k < 8)",
+                    "error 42710, idle",
+                ),
+                ("ALTER TABLE t ADD CHECK (j < 8)", "error 42703, idle"),
+                ("ALTER TABLE t ADD CHECK (v < now())", "error 0A000, idle"),
+                (
+                    "BEGIN; ALTER TABLE t DROP CONSTRAINT few; INSERT INTO t VALUES (9, 'x'); \
+                     COMMIT",
+                    "BEGIN, ALTER TABLE, INSERT 0 1, COMMIT, idle",
+                ),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
 fn what_fails_says_why_and_leaves_nothing() {
     over(2, async |server| {
         let mut client = Client::of(server).await;
@@ -242,16 +282,25 @@ fn what_fails_says_why_and_leaves_nothing() {
                 ("INSERT INTO t (k) VALUES (3)", "error 23502, idle"),
                 ("INSERT INTO t VALUES ('x', 'y')", "error 42804, idle"),
                 ("SELECT nothing FROM t", "error 42703, idle"),
-                (
-                    "SELECT t.k FROM t FULL JOIN t AS other ON t.k = other.k",
-                    "error 0A000, idle",
-                ),
+                ("SELECT FROM t", "error 0A000, idle"),
                 ("SELECT k / 0 FROM t", "error 22012, idle"),
                 ("CREATE TABLE t (k INT)", "error 42P07, idle"),
                 (
                     "WITH RECURSIVE r AS (SELECT k FROM r UNION SELECT k FROM t) SELECT * FROM r",
                     "error 42P19, idle",
                 ),
+                (
+                    "SELECT k FROM t WHERE rank() OVER (ORDER BY k) = 1",
+                    "error 42P20, idle",
+                ),
+                ("SELECT upper(v) OVER () FROM t", "error 42809, idle"),
+                ("SELECT rank() OVER w FROM t", "error 42704, idle"),
+                (
+                    "SELECT sum(k) OVER (ORDER BY k ROWS -1 PRECEDING) FROM t",
+                    "error 22013, idle",
+                ),
+                ("SELECT ntile(0) OVER () FROM t", "error 22014, idle"),
+                ("SELECT nth_value(k, 0) OVER () FROM t", "error 22016, idle"),
                 ("SELECT CAST(k AS money) FROM t", "error 42704, idle"),
                 ("SHOW nothing", "error 42704, idle"),
                 // What another has is only known at the end, and then those

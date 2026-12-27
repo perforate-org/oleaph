@@ -20,8 +20,8 @@ use crate::catalog::layout::Layouts;
 use crate::row::element::Element;
 use crate::row::{put_value, read_value};
 use crate::run::Broken;
+use crate::run::facts::held::{Labels, Properties, Read, Records, Want};
 use crate::run::graph::Graph;
-use crate::run::held::{Labels, Properties, Read, Records, Want};
 use crate::spread::apart::Apart;
 use crate::spread::shown::shows;
 

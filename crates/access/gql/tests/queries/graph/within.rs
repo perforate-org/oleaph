@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use oleaph_gql::{
-    Answer, Answered, By, Carriers, Catalog, Definition, Draft, Edit, IndexChange, Key, More, Name,
+    Answer, Answered, By, Carriers, Catalog, Definition, Draft, Edit, IndexChange, Key, Name,
     Named, Parsed, Phase, Piece, Refused, Rows, Sharing, TableChange, Text, Undeclared, Unfit,
     Whereabouts, Written,
 };
@@ -92,13 +92,9 @@ impl Within<'_> {
                 self.catalog = self.catalog.declare(rows, &table)?;
                 self.settle(rows, table.keys())
             }
-            TableChange::Widen(rows, column, keys, references, _) => {
-                let more = More {
-                    keys: &keys,
-                    references: &references,
-                };
-                self.catalog = self.catalog.widen(rows, &column, more)?;
-                self.settle(rows, &keys)
+            TableChange::Widen(rows, column, more, _) => {
+                self.catalog = self.catalog.widen(rows, &column, &more)?;
+                self.settle(rows, &more.keys)
             }
             TableChange::Refer(rows, reference) => {
                 self.catalog = self.catalog.refer(rows, &reference)?;
@@ -121,6 +117,7 @@ impl Within<'_> {
             }
             TableChange::Narrow(..)
             | TableChange::Alter(..)
+            | TableChange::Require(..)
             | TableChange::Bind(..)
             | TableChange::Index(IndexChange::Drop { .. })
             | TableChange::Astray(..) => Err(Failed::Undefined),

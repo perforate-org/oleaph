@@ -54,6 +54,7 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
             | Step::DistinctEdges(_)
             | Step::Fold { .. }
             | Step::Alike { .. }
+            | Step::Window(_)
             | Step::Sort(_)
             | Step::Slice { .. }
             | Step::Combine { .. }

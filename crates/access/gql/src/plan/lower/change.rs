@@ -115,10 +115,6 @@ pub(super) fn merge(
     };
     let conditions = terms.exprs(conditions, scope)?;
     let on_match = written(terms, on_match, scope)?;
-    let is_told = |name: &str| match by {
-        MergeBy::Pattern => true,
-        MergeBy::Keys { keys, .. } => keys.iter().any(|key| &**key == name),
-    };
     let (mut ends, mut with, mut made) = (Vec::new(), Vec::new(), Vec::new());
     let is_new = |op: &&PlanOp| !matches!(op, PlanOp::SetProperties { .. });
     let (new, rest): (Vec<_>, Vec<_>) = on_create.iter().partition(is_new);
@@ -140,8 +136,7 @@ pub(super) fn merge(
         // pattern is made.
         let properties = assigned(terms, named, &mut before)?;
         let told = named.iter().zip(&properties);
-        let told = told.filter(|(property, _)| is_told(&property.name));
-        with.extend(told.map(|(_, (_, value))| value.clone()));
+        with.extend(told.map(|(property, (_, value))| (&property.name, value.clone())));
         let slot = match variable.as_deref().map(|name| scope.land(name)) {
             Some(Landing::Fill(slot) | Landing::Meet(slot)) => slot,
             None => scope.fresh(),
@@ -155,12 +150,26 @@ pub(super) fn merge(
         let mints = mints.map(|(place, of)| (place, Change::Mint(vec![(place, of)])));
         made.extend(mints.chain([(slot, change)]));
     }
-    let apart = match (by, made.last()) {
-        (MergeBy::Pattern, _) => Apart::Whole { ends, with },
-        (MergeBy::Keys { met, .. }, Some((slot, _))) if *met == OnConflict::Update => {
-            Apart::Keys(with, Met::Written(*slot, conditions))
+    let apart = match by {
+        MergeBy::Pattern => {
+            let with = with.into_iter().map(|(_, value)| value).collect();
+            Apart::Whole { ends, with }
         }
-        (MergeBy::Keys { .. }, _) => Apart::Keys(with, Met::Dropped),
+        MergeBy::Keys { keys, met } => {
+            let value = |part| {
+                let mut with = with.iter();
+                let (_, value) = with.find(|(name, _)| *name == part)?;
+                Some(value.clone())
+            };
+            let keys = keys
+                .iter()
+                .map(|key| key.iter().filter_map(value).collect());
+            let met = match (met, made.last()) {
+                (OnConflict::Update, Some((slot, _))) => Met::Written(*slot, conditions),
+                (OnConflict::Skip | OnConflict::Update, _) => Met::Dropped,
+            };
+            Apart::Keys(keys.collect(), met)
+        }
     };
     Ok(Merge {
         apart,

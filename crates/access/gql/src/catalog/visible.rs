@@ -470,4 +470,31 @@ mod tests {
             assert_eq!(shown.table(owns).unwrap().ends().len(), count, "{seen:?}");
         }
     }
+
+    #[test]
+    fn a_condition_is_seen_with_all_that_it_reads() {
+        let sql = "CREATE TABLE sale (price INTEGER, cost INTEGER, \
+                   CHECK (price > 0), CHECK (price > cost))";
+        let (all, sales) = done(&Catalog::default(), sql);
+        let of = || Selected::Nodes(name("sale"));
+        let told = |read: &[&str]| {
+            let read = read.iter().map(|column| {
+                let column = Extent::Property(name(column));
+                Permit::new(of(), Right::Read(column))
+            });
+            let whole = std::iter::once(Permit::new(of(), Right::See));
+            let allowed: Allowed = whole.chain(read).collect();
+            let seen = all.seen(&all.visible(&allowed));
+            let conditions = seen.table(sales).unwrap().conditions().iter();
+            let written = conditions.map(|condition| condition.says().written().to_owned());
+            written.collect::<Vec<_>>()
+        };
+        assert_eq!(told(&["price", "cost"]).len(), 2);
+        let less = told(&["price"]);
+        assert!(
+            less.len() == 1 && !less.concat().contains("cost"),
+            "{less:?}"
+        );
+        assert!(told(&["cost"]).is_empty());
+    }
 }

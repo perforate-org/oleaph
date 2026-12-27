@@ -7,6 +7,7 @@
 pub(crate) mod adapt;
 pub(super) mod conform;
 pub(crate) mod fill;
+mod meet;
 pub(crate) mod outline;
 pub(super) mod refer;
 mod seek;
@@ -206,12 +207,13 @@ pub(super) async fn merge<G: Graph>(
 async fn upsert<G: Graph>(
     known: &mut Known<'_, G>,
     merge: &Merge,
-    (keys, met): (&[Expr], &Met),
+    (keys, met): (&[Vec<Expr>], &Met),
     (matched, unmatched): (Vec<Row>, Vec<Row>),
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let held = known
         .settle(|sight| {
-            let held = |row| keys.iter().map(|key| sight.eval(key, row)).collect();
+            let one = |key: &Vec<Expr>, row| key.iter().map(|part| sight.eval(part, row)).collect();
+            let held = |row| keys.iter().map(|key| one(key, row)).collect();
             unmatched.iter().map(held).collect::<Result<Vec<_>, _>>()
         })
         .await?;
@@ -228,7 +230,7 @@ async fn upsert<G: Graph>(
         }
         Met::Written(slot, conditions) => {
             let matched = known.filter(conditions, matched.into()).await?;
-            let nodes = matched.iter().map(|row| vec![row.get(*slot).clone()]);
+            let nodes = matched.iter().map(|row| vec![vec![row.get(*slot).clone()]]);
             met_again |= group::unlike(nodes.collect()).len() < matched.len();
             matched
         }

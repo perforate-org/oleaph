@@ -26,6 +26,8 @@ pub(crate) enum Sort {
     Sequence,
     /// What has the ends of an edge be rows of other tables.
     Reference,
+    /// What each row of a table meets.
+    Condition,
 }
 
 impl Sort {
@@ -39,6 +41,7 @@ impl Sort {
             Self::Filling => 5,
             Self::Sequence => 6,
             Self::Reference => 7,
+            Self::Condition => 8,
         }
     }
 }

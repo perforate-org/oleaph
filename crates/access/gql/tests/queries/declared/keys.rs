@@ -47,6 +47,41 @@ fn rows_may_share_a_part_of_a_key_but_not_all_of_it() {
 }
 
 #[test]
+fn a_row_meets_another_by_all_of_a_key() {
+    let mut asked = Asked::default();
+    asked.does(LINE);
+    asked.changes("INSERT INTO line VALUES (1, 1, 'a'), (1, 2, 'a')");
+    // By one key, by the other, by one of a row beside it, and by none.
+    let kept = asked.returned(
+        "INSERT INTO line VALUES (1, 1, 'x'), (9, 1, 'a'), (3, 1, 'c'), (3, 1, 'd'), (1, 3, 'a') \
+         ON CONFLICT DO NOTHING RETURNING book, nth",
+    );
+    assert_eq!(numbers(&kept), [3, 1]);
+    let met = asked.returned(
+        "INSERT INTO line VALUES (1, 2, 'b'), (2, 2, 'e') ON CONFLICT (nth, book) \
+         DO UPDATE SET says = excluded.says RETURNING book",
+    );
+    assert_eq!(numbers(&met), [1, 2]);
+    let says = asked.sql("SELECT says FROM line WHERE book = 1 AND nth = 2");
+    assert_eq!(says, [[Value::Text("b".to_owned())]]);
+    // One that meets a row by another key than it goes by may not be added.
+    asked.change_fails(
+        "INSERT INTO line VALUES (7, 2, 'b') ON CONFLICT (book, nth) DO NOTHING",
+        "only one may",
+    );
+    // What is not known is met by nothing.
+    asked.changes("INSERT INTO line VALUES (4, 4, NULL)");
+    asked.changes("INSERT INTO line VALUES (5, 4, NULL) ON CONFLICT (says, nth) DO NOTHING");
+    asked.changes("INSERT INTO line (book, nth) VALUES (6, 4) ON CONFLICT (says, nth) DO NOTHING");
+    let books = asked.sql("SELECT book FROM line WHERE nth = 4 ORDER BY book");
+    assert_eq!(numbers(&books), [4, 5, 6]);
+    asked.change_fails(
+        "INSERT INTO line VALUES (1, 1, 'a') ON CONFLICT (book) DO NOTHING",
+        "no unique constraint on (book) of line",
+    );
+}
+
+#[test]
 fn a_key_is_called_as_said_or_after_its_columns() {
     let mut asked = Asked::default();
     asked.does(LINE);

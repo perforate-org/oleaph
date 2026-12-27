@@ -1,6 +1,9 @@
 //! What a query has read of the graph so far, all as of one moment, so that
 //! nothing is read twice.
 
+pub(crate) mod changed;
+pub(crate) mod held;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -14,9 +17,11 @@ use oleaph_graph::{
     EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors,
 };
 
+use self::changed::{Changed, Changes, Keeping, is_new};
+use self::held::{Properties, Read, Want};
 use super::Broken;
-use super::changed::{Changed, Changes, Keeping, is_new};
 use super::fault::Fault;
+use super::graph::{Graph, Listing};
 use crate::catalog::Catalog;
 use crate::catalog::bond::Numbered;
 use crate::catalog::by::By;
@@ -29,12 +34,10 @@ use crate::catalog::numbers::Form;
 use crate::catalog::system::{Lore, Untold, names};
 use crate::catalog::table::naming::{Owed, Party, Same, Through};
 use crate::catalog::table::reference::Reference;
-use crate::catalog::table::rules::{self, Breach};
+use crate::catalog::table::rules::{self, Breach, Doubt};
 use crate::catalog::table::{Orphan, Rows, Table, Tables};
 use crate::plan::{Along, Hop, Taken};
 use crate::row::element::{Edge, Owner};
-use crate::run::graph::{Graph, Listing};
-use crate::run::held::{Properties, Read, Want};
 
 /// What is known of the graph: of the vertices what was read or written, and
 /// how the rest differs from what a read finds.
@@ -245,7 +248,7 @@ impl Facts {
     }
 
     /// The vertices that lost a label that edges may be there for, since
-    /// [`Self::kept`] was last asked.
+    /// [`Self::added`] was last asked.
     pub(super) fn adrift(&self) -> BTreeSet<GlobalVertexId> {
         let stripped = self.touched.stripped.iter().copied();
         stripped
@@ -253,24 +256,55 @@ impl Facts {
             .collect()
     }
 
-    /// The new edges among what was written since this was last asked, whose
-    /// ends are still to be looked at: a [`Breach`] when any of it does not
-    /// keep to its tables.
-    pub(super) fn kept(&mut self) -> Result<BTreeSet<Edge>, Breach> {
-        let mut added = BTreeSet::new();
-        for owner in std::mem::take(&mut self.touched).owners {
-            let Some((before, after)) = self.shift(owner) else {
-                continue;
-            };
-            rules::check(&self.tables, before, after)?;
-            if let (Owner::Edge(edge), None) = (owner, before) {
-                let _new = added.insert(edge);
-            }
-        }
-        Ok(added)
+    /// Nothing, unless what was written since [`Self::added`] was last asked does
+    /// not keep to the columns of its tables.
+    pub(super) fn keep(&self) -> Result<(), Breach> {
+        let mut shifts = self.shifts();
+        shifts.try_for_each(|(before, after)| rules::check(&self.tables, before, after))
     }
 
-    /// Has what was written since [`Self::kept`] was last asked keep values of
+    /// What was written since [`Self::added`] was last asked and may not meet a
+    /// condition of its tables.
+    pub(super) fn doubted(&self) -> impl Iterator<Item = Doubt<'_>> {
+        let shifts = self.shifts();
+        shifts.flat_map(|(before, after)| rules::doubted(&self.tables, before, after))
+    }
+
+    /// Each that was written since [`Self::added`] was last asked, as by
+    /// [`Self::shift`].
+    fn shifts(&self) -> impl Iterator<Item = (Option<Seen<'_>>, Seen<'_>)> {
+        let owners = self.touched.owners.iter();
+        owners.filter_map(|owner| self.shift(*owner))
+    }
+
+    /// The new edges among what was written since this was last asked, whose
+    /// ends are still to be looked at.
+    pub(super) fn added(&mut self) -> BTreeSet<Edge> {
+        let owners = std::mem::take(&mut self.touched).owners.into_iter();
+        let edges = owners.filter_map(|owner| {
+            let (before, _) = self.shift(owner)?;
+            if let (Owner::Edge(edge), None) = (owner, before) {
+                Some(edge)
+            } else {
+                None
+            }
+        });
+        edges.collect()
+    }
+
+    /// The conditions of the table of `rows` that `record`, what a row of it
+    /// keeps that was there before them, may not meet.
+    pub(super) fn unmet<'s>(
+        &'s self,
+        rows: Rows,
+        record: &'s Record,
+    ) -> impl Iterator<Item = Doubt<'s>> {
+        let table = self.tables.get(rows).into_iter();
+        let unmet = table.flat_map(Table::unmet);
+        unmet.map(move |(place, condition)| ((rows, place), condition.says(), record))
+    }
+
+    /// Has what was written since [`Self::added`] was last asked keep values of
     /// the types that its tables declare: a [`Breach`] when it has others.
     pub(super) fn retype(&mut self) -> Result<(), Breach> {
         let mut retyped = Vec::new();

@@ -2,6 +2,7 @@
 //! to them, in either language, and what was there before is made to.
 
 mod altered;
+mod conditions;
 mod keys;
 mod references;
 mod together;

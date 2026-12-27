@@ -631,7 +631,14 @@ DROP TABLE knows;
   辿っても、値をほかの場所から読まずに済み、置く場所も減る。置けるのは幅の決まった型(数、真偽、
   日付と時刻)で、1 つの表で合わせて 8 バイトまで。両端と値が同じ辺が何本あってもよいが、2 本目からは
   値を別に置く。`TIMESTAMP` は 1677〜2262 年の値を 8 バイトで置き、その外の値も別に置く。
-- まだ支えていないもの: 頂点の表の `STORAGE INLINE`、2 列以上のキー、`CHECK`、`REFERENCES`。
+- 頂点の表の列にも `STORAGE INLINE` と書ける。値は種類ごとに詰めて並べて置き、その列だけを読む集計が
+  速くなる。
+- `PRIMARY KEY (a, b)`・`UNIQUE (a, b)`・`CREATE INDEX … (a, b)` は、いくつかの列をまとめて見る。
+  `ON CONFLICT (a, b)` は、同じ列のキー(書く順はどちらでもよい)で重なりを調べる。
+- `REFERENCES` は、指す先の行がないまま確定することを断る。
+- `CHECK (price > 0)` は、条件が偽になる行を断る。値がなくて分からない行は通す。条件には、その行の
+  列と定数だけを書ける。`ALTER TABLE … ADD CHECK` は前からある行も確かめ、合わない行があれば
+  取り消される。列の型を変えると、条件も新しい型で読み直す。その列を `DROP COLUMN` すると条件も消える。
 
 ```sql
 INSERT INTO person (id, name) VALUES (1, 'Ann'), (2, 'Bob') ON CONFLICT DO NOTHING;
@@ -712,10 +719,22 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
   `jsonb`、日付と時刻、`interval` と、それらの配列。
 - `json` と `jsonb` は同じ型で、キーの順と余分な空白は残らない。`->`、`->>`、`#>`、`@>`、`?` などの
   演算子と、`jsonb_set` や `jsonb_agg` などの関数がある。GQL では型を `JSON` と書き、中の値を
-  `n.doc.title` のように読む。`UNIQUE` と `PRIMARY KEY` にはできず、行を返す関数
-  (`jsonb_array_elements` など)と `jsonpath` はまだない。
-- まだ支えていないもの: `pg_catalog` と `information_schema`(`psql` の `\d` や ORM の
-  表の読み取りが使う)、`COPY`、`LISTEN`、SQL の `DECLARE CURSOR`。
+  `n.doc.title` のように読む。`jsonb_array_elements`・`jsonb_each`・`jsonb_to_recordset` などは
+  文書から行を作り、`row_to_json(t)` や `jsonb_agg(t)` は表 `t` の行をそのまま文書にする。
+  `UNIQUE` と `PRIMARY KEY` にはできず、`jsonpath` はまだない。
+- 数(`round`、`trunc`、`greatest` など)、文字列(`concat`、`substring`、`split_part`、
+  `regexp_replace`、`format` など)、日時(`date_trunc`、`extract`、`age`、`to_char`、`to_date`
+  など)、配列(`array_append`、`array_position` など)のよく使う関数があり、PostgreSQL と同じ
+  答えを返す。`::text` や `||` で文字列にした値の書き方も同じになる。`to_char` の数の書式の
+  `EEEE`・`RN`・`V` と、`random` などはまだない。
+- 結合は `JOIN`・`LEFT`・`RIGHT`・`FULL`・`CROSS`・`NATURAL` と、`ON`・`USING`、括弧でまとめた
+  形を書ける。
+- 集計には `count`・`sum`・`avg`・`min`・`max` のほか、`stddev`・`variance` とその仲間、`bool_and`・
+  `bit_or` などがある。整数の `stddev` と `variance` は `numeric` でなく `double precision` で返る。
+- ウィンドウ関数(`row_number`、`rank`、`lag`、`first_value`、`ntile` など)と、集計の `OVER` が
+  使える。`PARTITION BY`・`ORDER BY`・`WINDOW` 句と、`ROWS`・`RANGE`・`GROUPS` の枠を書ける。
+- `psql` の `\d` や ORM が表の形を読むシステム表(`pg_catalog` と `information_schema`)にも答える。
+- まだ支えていないもの: `COPY`、`LISTEN`、SQL の `DECLARE CURSOR`。
 
 ### アプリから外へ HTTP で呼ぶ(outcall)
 

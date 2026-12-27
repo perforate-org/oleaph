@@ -2,8 +2,9 @@
 
 use leaph_gql_eval::aggregate::AggregateError;
 use leaph_gql_eval::scalar::ExprEvaluationError;
+use leaph_gql_eval::window::WindowError;
 use leaph_gql_planner::PlannerError;
-use leaph_sql::SqlError;
+use leaph_sql::{Miswindow, SqlError};
 use oleaph_client::Error as Failure;
 use oleaph_gql::{Missed, NotStored, Refused, Undeclared, Unfit, Unindexed, Untold, Why};
 use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
@@ -104,14 +105,20 @@ impl From<&SqlError> for State {
             | SqlError::ImplicitColumn(_) => Self::DuplicateColumn,
             SqlError::ImplicitColumnWrite { .. } => Self::Generated,
             SqlError::MissingEndpoint(_) => Self::NullValue,
-            SqlError::UndirectedEdgeTable(_) | SqlError::NotLabel(_) => Self::WrongObject,
+            SqlError::UndirectedEdgeTable(_)
+            | SqlError::NotLabel(_)
+            | SqlError::Window {
+                why: Miswindow::NoFunction(_),
+                ..
+            } => Self::WrongObject,
             SqlError::Number(_) => Self::OutOfRange,
             SqlError::UngroupedColumn(_) => Self::Ungrouped,
             SqlError::Recursion { .. } => Self::Recursion,
+            SqlError::Window { .. } => Self::Window,
             SqlError::Position(_) | SqlError::NotUnique { .. } | SqlError::ColumnNames { .. } => {
                 Self::BadPosition
             }
-            SqlError::Type { .. } => Self::NoSetting,
+            SqlError::Type { .. } | SqlError::NoWindow(_) => Self::NoSetting,
             SqlError::Plan(why) => Self::from(why),
             _ => Self::Syntax,
         }
@@ -174,6 +181,7 @@ impl From<&Fault> for State {
                 | AggregateError::FractionOutOfRange
                 | AggregateError::TooManyRows,
             ) => Self::OutOfRange,
+            Fault::Window(why) => Self::from(why),
             Fault::NotACount => Self::BadSetting,
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
             Fault::Taken => Self::Unique,
@@ -183,6 +191,22 @@ impl From<&Fault> for State {
             Fault::NoId | Fault::EdgeLabels | Fault::EdgeProperties => Self::Unsupported,
             Fault::Malformed(_) => Self::Internal,
             Fault::Untold(why) => Self::from(why),
+            _ => Self::Mistyped,
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
+impl From<&WindowError> for State {
+    fn from(why: &WindowError) -> Self {
+        match why {
+            WindowError::Offset | WindowError::Range => Self::Frame,
+            WindowError::Buckets => Self::Parts,
+            WindowError::Nth => Self::Place,
+            WindowError::TooMany => Self::TooLarge,
             _ => Self::Mistyped,
         }
     }
@@ -213,6 +237,7 @@ impl From<Why> for State {
             Why::Undeclared(_) => Self::UndefinedColumn,
             Why::Fixed(_) => Self::Generated,
             Why::Ends | Why::Leaving | Why::Unmatched(_) | Why::Named(_) => Self::ForeignKey,
+            Why::Unmet(_) => Self::Check,
             _ => Self::Internal,
         }
     }
@@ -248,6 +273,7 @@ impl From<NotStored> for State {
 mod tests {
     use leaph_gql_eval::aggregate::AggregateError;
     use leaph_gql_eval::scalar::ExprEvaluationError as Wrong;
+    use leaph_gql_eval::window::WindowError;
     use leaph_gql_planner::PlannerError;
     use leaph_sql::SqlError;
     use oleaph_client::Error as Failure;
@@ -355,6 +381,7 @@ mod tests {
             (SqlError::NotLabel(some()), State::WrongObject),
             (SqlError::Number(some()), State::OutOfRange),
             (SqlError::UngroupedColumn(some()), State::Ungrouped),
+            (SqlError::NoWindow(some()), State::NoSetting),
             (SqlError::Position(some()), State::BadPosition),
             (SqlError::Plan(planned()), State::Unsupported),
             (SqlError::SchemaStatement, State::Syntax),
@@ -413,6 +440,12 @@ mod tests {
             ),
             (aggregate(AggregateError::TooManyRows), State::OutOfRange),
             (aggregate(AggregateError::NotNumeric), State::Mistyped),
+            (Fault::Window(WindowError::Offset), State::Frame),
+            (Fault::Window(WindowError::Range), State::Frame),
+            (Fault::Window(WindowError::Buckets), State::Parts),
+            (Fault::Window(WindowError::Nth), State::Place),
+            (Fault::Window(WindowError::Shift), State::Mistyped),
+            (Fault::Window(WindowError::TooMany), State::TooLarge),
             (Fault::NotACount, State::BadSetting),
             (Fault::HasEdges, State::ForeignKey),
             (Fault::NoEnd, State::ForeignKey),
@@ -445,6 +478,7 @@ mod tests {
             (Why::Fixed(property), State::Generated),
             (Why::Ends, State::ForeignKey),
             (Why::Leaving, State::ForeignKey),
+            (Why::Unmet(0), State::Check),
             (Why::Value(property, NotStored::Null), State::NullValue),
             (
                 Why::Value(property, NotStored::OutOfRange),

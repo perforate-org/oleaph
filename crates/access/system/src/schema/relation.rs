@@ -95,13 +95,13 @@ impl Relation {
         &self.shape
     }
 
-    /// Its row of `pg_class`, where it belongs to `owner` and has `indexes`
-    /// and `ties` to other tables.
+    /// Its row of `pg_class`, where it belongs to `owner` and has `indexes`,
+    /// `ties` to other tables, and so many `checks`.
     pub(crate) fn row(
         &self,
         owner: Oid,
         indexes: Company,
-        ties: Company,
+        (ties, checks): (Company, i16),
     ) -> [(&'static str, Value); 30] {
         let (kind, method, replica) = match &self.shape {
             Shape::Table(..) if self.home == Home::Public => ('r', Method::Heap.oid(), 'd'),
@@ -135,7 +135,7 @@ impl Relation {
             ("relpersistence", 'p'.cell()),
             ("relkind", kind.cell()),
             ("relnatts", columns.cell()),
-            ("relchecks", 0_i16.cell()),
+            ("relchecks", checks.cell()),
             ("relhasrules", (self.shape == Shape::View).cell()),
             ("relhastriggers", ties.cell()),
             ("relhassubclass", false.cell()),

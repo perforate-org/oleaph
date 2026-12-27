@@ -10,8 +10,9 @@
 use std::sync::Arc;
 
 use oleaph_gql::{
-    Catalog, Column, Defining, Definition, Dependents, IndexChange, Key, Mark, More, Otherwise,
-    Reference, Rows, Sharing, Table, TableChange, Undeclared, Unfit, Unindexed,
+    Alteration, Catalog, Column, Condition, Defining, Definition, Dependents, IndexChange, Key,
+    Mark, More, Name, Otherwise, Reference, Rows, Sharing, Table, TableChange, Undeclared, Unfit,
+    Unindexed,
 };
 
 use crate::catalogs::Error;
@@ -89,16 +90,16 @@ impl<L: Site> Tabling<L> {
             TableChange::Make(rows, table, otherwise) => {
                 held(self.make(*rows, table).await, *otherwise)
             }
-            TableChange::Widen(rows, column, keys, references, otherwise) => {
-                let more = More { keys, references };
+            TableChange::Widen(rows, column, more, otherwise) => {
                 held(self.widen(*rows, column, more).await, *otherwise)
             }
             TableChange::Narrow(rows, column, _, otherwise) => {
                 held(self.narrow(*rows, column).await, *otherwise)
             }
-            TableChange::Alter(rows, columns) => self.alter(*rows, columns).await,
+            TableChange::Alter(rows, altered) => self.alter(*rows, altered).await,
             TableChange::Bind(rows, key) => self.bind(*rows, key).await,
             TableChange::Refer(rows, reference) => self.refer(*rows, reference).await,
+            TableChange::Require(rows, condition) => self.require(*rows, condition).await,
             TableChange::Unbind(rows, name, _, otherwise) => {
                 let gone = self.without(*rows, |held| held.unbind(*rows, name)).await;
                 held(gone, *otherwise)
@@ -119,15 +120,10 @@ impl<L: Site> Tabling<L> {
     }
 
     /// Adds `column` to the table of `rows`, and `more` of it.
-    async fn widen(
-        &mut self,
-        rows: Rows,
-        column: &Column,
-        more: More<'_>,
-    ) -> Result<(), Unanswered> {
+    async fn widen(&mut self, rows: Rows, column: &Column, more: &More) -> Result<(), Unanswered> {
         let catalog = self.with(|held| held.widen(rows, column, more)).await?;
         let begun = since(&catalog, rows);
-        let settled = self.settle(rows, more.keys, &catalog).await;
+        let settled = self.settle(rows, &more.keys, &catalog).await;
         let back = |held: &Catalog| {
             if since(held, rows) == begun {
                 held.narrow(rows, column.property())
@@ -138,30 +134,29 @@ impl<L: Site> Tabling<L> {
         self.or_back(settled, rows, back).await
     }
 
-    /// Has the column of `rows` that is the first of two be the second. Where
-    /// that asks more of the rows, whoever writes keeps to it before those are
+    /// Has a column of `rows` be what `altered` has it be. Where that asks more of the rows, whoever writes keeps to it before those are
     /// looked at that there are.
-    async fn alter(&mut self, rows: Rows, columns: &[Column; 2]) -> Result<(), Unanswered> {
-        let [before, after] = columns;
-        let catalog = self.with(|held| held.alter(rows, [before, after])).await?;
+    async fn alter(&mut self, rows: Rows, altered: &Alteration) -> Result<(), Unanswered> {
+        let catalog = self.with(|held| held.alter(rows, altered)).await?;
         let begun = since(&catalog, rows);
-        let altered = if catalog.table(rows).is_some_and(Table::is_settled) {
+        let done = if catalog.table(rows).is_some_and(Table::is_settled) {
             self.site().mark(&catalog).await
         } else {
             self.settle(rows, &[], &catalog).await
         };
         let back = |held: &Catalog| {
             if since(held, rows) == begun {
-                held.alter(rows, [after, before])
+                held.alter(rows, &altered.back())
             } else {
                 Ok(held.clone())
             }
         };
-        self.or_back(altered, rows, back).await?;
-        if after.sequence(rows).is_some() {
+        self.or_back(done, rows, back).await?;
+        if altered.after().sequence(rows).is_some() {
             return Ok(());
         }
-        self.forget(rows, std::slice::from_ref(before)).await
+        self.forget(rows, std::slice::from_ref(altered.before()))
+            .await
     }
 
     /// Has no two of `rows` have the same in the columns of `key` from here
@@ -171,14 +166,14 @@ impl<L: Site> Tabling<L> {
         let table = catalog.table(rows);
         let lax = table.into_iter().flat_map(|table| table.lax(key));
         let lax: Vec<_> = lax
-            .map(|column| [column.clone(), column.required()])
+            .map(|column| Alteration::new([column.clone(), column.required()]))
             .collect();
         if let Err(error @ Undeclared::Keyed(_)) = catalog.bind(rows, key) {
             return Err(error.into());
         }
         let mut bound = Ok(());
-        for columns in &lax {
-            bound = self.alter(rows, columns).await;
+        for altered in &lax {
+            bound = self.alter(rows, altered).await;
             if bound.is_err() {
                 break;
             }
@@ -192,11 +187,12 @@ impl<L: Site> Tabling<L> {
         bound
     }
 
-    /// Has the columns of `rows` be the first of each of `altered` again, where
-    /// they are the second.
-    async fn unalter(&mut self, rows: Rows, altered: &[[Column; 2]]) -> Result<(), Unanswered> {
-        for [before, after] in altered {
-            let back = self.with(|held| held.alter(rows, [after, before])).await;
+    /// Has the columns of `rows` be what they were before each of `altered`, where
+    /// they are what they were to be.
+    async fn unalter(&mut self, rows: Rows, altered: &[Alteration]) -> Result<(), Unanswered> {
+        for one in altered {
+            let to = one.back();
+            let back = self.with(|held| held.alter(rows, &to)).await;
             match back {
                 // Someone else changed it meanwhile.
                 Ok(_) | Err(Unanswered::Catalog(Error::Undeclared(_))) => {}
@@ -237,18 +233,36 @@ impl<L: Site> Tabling<L> {
     /// rows are looked at that there are.
     async fn refer(&mut self, rows: Rows, reference: &Reference) -> Result<(), Unanswered> {
         let catalog = self.with(|held| held.refer(rows, reference)).await?;
-        let begun = since(&catalog, rows);
+        self.hold(rows, reference.name(), &catalog).await
+    }
+
+    /// Has no row of `rows` for which `condition` is false from here on, as
+    /// [`Self::refer`] does.
+    async fn require(&mut self, rows: Rows, condition: &Condition) -> Result<(), Unanswered> {
+        let catalog = self.with(|held| held.require(rows, condition)).await?;
+        self.hold(rows, condition.name(), &catalog).await
+    }
+
+    /// Has the constraint `name` of the table of `rows` hold, which is the last
+    /// that was declared in `catalog` and changes no row.
+    async fn hold(
+        &mut self,
+        rows: Rows,
+        name: &Name,
+        catalog: &Arc<Catalog>,
+    ) -> Result<(), Unanswered> {
+        let begun = since(catalog, rows);
         let settled = async {
-            self.site().mark(&catalog).await?;
+            self.site().mark(catalog).await?;
             self.indexing.serve().await?;
-            let _greatest = self.site().each(rows, &catalog, Pass::Look).await?;
+            let _greatest = self.site().each(rows, catalog, Pass::Look).await?;
             let _settled = self.with(|held| held.settle(rows, begun)).await?;
             Ok(())
         };
         let settled = settled.await;
         let back = |held: &Catalog| {
             if since(held, rows) == begun {
-                held.unbind(rows, reference.name())
+                held.unbind(rows, name)
             } else {
                 Ok(held.clone())
             }

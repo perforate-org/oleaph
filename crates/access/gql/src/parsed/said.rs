@@ -1,7 +1,14 @@
 //! Whether a query may ask what time it is, or who asks.
 
 /// What begins the words that ask for the time.
-const TIME: [&str; 4] = ["current_", "local", "now", "transaction_timestamp"];
+const TIME: [&str; 5] = [
+    "current_",
+    "local",
+    "now",
+    "transaction_timestamp",
+    // How long ago something was.
+    "age",
+];
 
 /// What begins the words that ask about the session.
 ///

@@ -54,8 +54,13 @@ impl<'c> Keys<'c> {
         let mut keys = Vec::new();
         let is_primary = |constraint: &&Constraint| matches!(constraint.rule(), Rule::Primary(_));
         let first = constraints.iter().filter(is_primary);
-        let is_other =
-            |one: &&Constraint| !matches!(one.rule(), Rule::Primary(_) | Rule::References(_));
+        let is_other = |one: &&Constraint| {
+            let is_not = matches!(
+                one.rule(),
+                Rule::Primary(_) | Rule::References(_) | Rule::Check(_)
+            );
+            !is_not
+        };
         let others = constraints.iter().filter(is_other);
         for constraint in first.chain(others) {
             let key = self.key(constraint)?;
@@ -73,7 +78,7 @@ impl<'c> Keys<'c> {
         let (columns, rank) = match constraint.rule() {
             Rule::Primary(columns) => (columns, Rank::Primary),
             Rule::Unique(columns) => (columns, Rank::Unique),
-            Rule::References(_) | _ => return Err(refused("this constraint")),
+            Rule::References(_) | Rule::Check(_) | _ => return Err(refused("this constraint")),
         };
         if constraint.checked() != Checked::Each {
             return Err(refused("a key that is checked when a transaction commits"));

@@ -543,3 +543,73 @@ fn clients_are_answered_as_postgresql_does() {
         panic!("{first:?} is the first that differs of\n{answers}");
     }
 }
+
+#[test]
+fn what_rows_meet_is_told_as_postgresql_does() {
+    let mut catalog = Catalog::default();
+    for table in [
+        "CREATE TABLE item (no int PRIMARY KEY, price int CHECK (price > 0), was int, \
+         CONSTRAINT less CHECK ( was > price AND no <> 3 ))",
+        "CREATE TABLE other (no int, CHECK (no > 1 -- not one\n))",
+    ] {
+        catalog = declared(&catalog, table);
+    }
+    let client = Client::of(catalog);
+    for (text, wanted) in [
+        (
+            "SELECT k.conname, k.contype, k.conkey, k.confkey, k.conindid, k.connoinherit, pg_get_constraintdef(k.oid) \
+             FROM pg_constraint k ORDER BY k.conname",
+            &[
+                "item_pkey | p | {1} | - | 805306368 | true | PRIMARY KEY (no)",
+                "item_price_check | c | {2} | - | 0 | false | CHECK ((price > 0))",
+                "less | c | {1,2,3} | - | 0 | false | CHECK ((was > price AND no <> 3))",
+                "other_no_check | c | {1} | - | 0 | false | CHECK ((no > 1 -- not one\n))",
+            ][..],
+        ),
+        (
+            "SELECT relname, relchecks FROM pg_class WHERE relname IN ('item', 'other', 'item_pkey') \
+             ORDER BY 1",
+            &["item | 2", "item_pkey | 0", "other | 1"],
+        ),
+        (
+            "SELECT constraint_name, check_clause FROM information_schema.check_constraints \
+             WHERE constraint_name NOT LIKE '%_not_null' ORDER BY 1",
+            &[
+                "item_price_check | ((price > 0))",
+                "less | ((was > price AND no <> 3))",
+                "other_no_check | ((no > 1 -- not one\n))",
+            ],
+        ),
+        (
+            "SELECT constraint_name, constraint_type FROM information_schema.table_constraints \
+             WHERE constraint_name NOT LIKE '%_not_null' ORDER BY 1",
+            &[
+                "item_pkey | PRIMARY KEY",
+                "item_price_check | CHECK",
+                "less | CHECK",
+                "other_no_check | CHECK",
+            ],
+        ),
+        (
+            "SELECT constraint_name, column_name FROM information_schema.constraint_column_usage \
+             WHERE table_name = 'item' ORDER BY 1, 2",
+            &[
+                "item_pkey | no",
+                "item_price_check | price",
+                "less | no",
+                "less | price",
+                "less | was",
+            ],
+        ),
+        (
+            "SELECT constraint_name FROM information_schema.constraint_table_usage",
+            &["item_pkey"],
+        ),
+        (
+            "SELECT constraint_name, column_name FROM information_schema.key_column_usage",
+            &["item_pkey | no"],
+        ),
+    ] {
+        assert_eq!(rows(&client, text), wanted, "{text}");
+    }
+}

@@ -47,11 +47,16 @@ pub(super) fn rows(view: &str, schema: &Schema, session: &Session) -> Option<She
         }
         "check_constraints" => {
             let needs = needed(schema).map(|needed| needed.check(database));
-            needs.collect()
+            let own = constraints.filter_map(|one| one.check(database));
+            let own = own.map(Iterator::collect::<Vec<_>>);
+            own.chain(needs.map(Iterator::collect)).collect()
         }
         "key_column_usage" => constraints.flat_map(|one| one.key(database)).collect(),
         "constraint_column_usage" => constraints.flat_map(|one| one.usage(database)).collect(),
-        "constraint_table_usage" => constraints.map(|one| one.uses(database)).collect(),
+        "constraint_table_usage" => {
+            let uses = constraints.filter_map(|one| one.uses(database));
+            uses.collect()
+        }
         "referential_constraints" => {
             let references = constraints.filter_map(|one: &Constraint| one.reference(database));
             references.collect()

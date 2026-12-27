@@ -859,6 +859,13 @@ fn the_time_and_the_user_are_given() {
         let moment = Value::ZonedDateTime(1, 500_000_000, 0);
         assert_eq!(timed.get(NOW), asks.then_some(&moment), "{text}");
     }
+    let ago = Parsed::of(Text::sql("SELECT Age(at) FROM post")).unwrap();
+    let none = BTreeMap::new();
+    let timed = ago.timed(&none, || Duration::from_secs(1));
+    assert!(
+        timed.contains_key(NOW),
+        "how long ago is by what time it is"
+    );
     assert!(Text::sql("SELECT Version()").may_ask_the_session());
     assert!(!Text::sql("SELECT now()").may_ask_the_session());
 }

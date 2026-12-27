@@ -64,14 +64,15 @@ pub(super) fn places(keys: Vec<Vec<Value>>) -> Vec<usize> {
 }
 
 /// The places of those of `rows`, each the values under some keys, that share
-/// no value of a key with one before that is here too. NULL is shared by none.
-pub(super) fn unlike(rows: Vec<Vec<Value>>) -> Vec<usize> {
+/// all values of no key with one before that is here too. NULL is shared by
+/// none.
+pub(super) fn unlike(rows: Vec<Vec<Vec<Value>>>) -> Vec<usize> {
     let mut known = HashSet::new();
     let rows = rows.into_iter().enumerate();
     let unlike = rows.filter_map(|(place, row)| {
         let held = row.into_iter().enumerate();
-        let held = held.filter(|(_, value)| *value != Value::Null);
-        let held: Vec<_> = held.map(|(key, value)| (key, Key(vec![value]))).collect();
+        let held = held.filter(|(_, values)| !values.contains(&Value::Null));
+        let held: Vec<_> = held.map(|(key, values)| (key, Key(values))).collect();
         let is_unlike = !held.iter().any(|value| known.contains(value));
         if is_unlike {
             known.extend(held);
@@ -207,7 +208,7 @@ pub(super) fn held(folds: &[(Slot, Fold)], slot: Slot, rows: &[Row]) -> Result<u
 }
 
 /// What `fold` makes of no rows yet.
-fn accumulator(fold: &Fold) -> Result<Accumulator, Fault> {
+pub(super) fn accumulator(fold: &Fold) -> Result<Accumulator, Fault> {
     let duplicates = match fold.repeats {
         Repeats::Kept => Duplicates::Keep,
         Repeats::Dropped => Duplicates::Drop,
@@ -325,11 +326,23 @@ pub(super) fn fold(
 fn fold_group(sight: &Sight<'_>, fold: &Fold, slot: Slot, group: &[Row]) -> Result<Value, Fault> {
     let mut folded = accumulator(fold)?;
     for row in group {
-        if sight.all(fold.filter.as_slice(), row)? {
-            folded.update_times(&Operand { sight, fold, row }, times(slot, row))?;
-        }
+        add(sight, fold, (row, times(slot, row)), &mut folded)?;
     }
     Ok(folded.finish()?)
+}
+
+/// Adds `row`, which stands for so many, to what is `folded` of `fold`, if it
+/// counts.
+pub(super) fn add(
+    sight: &Sight<'_>,
+    fold: &Fold,
+    (row, times): (&Row, NonZeroU64),
+    folded: &mut Accumulator,
+) -> Result<(), Fault> {
+    if sight.all(fold.filter.as_slice(), row)? {
+        folded.update_times(&Operand { sight, fold, row }, times)?;
+    }
+    Ok(())
 }
 
 /// What one row gives to a fold.

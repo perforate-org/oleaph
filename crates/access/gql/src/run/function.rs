@@ -10,7 +10,7 @@ use leaph_gql_eval::postgres::eval_postgres_function;
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
-use super::changed::is_new;
+use super::facts::changed::is_new;
 use super::fault::Fault;
 use crate::plan::expr::Function;
 use crate::row::element::Element;

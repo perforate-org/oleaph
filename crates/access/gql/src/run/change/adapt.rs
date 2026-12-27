@@ -7,6 +7,7 @@ use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{Ends, GlobalVertexId};
 
 use super::kept;
+use super::meet::meet;
 use super::refer::hold;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
@@ -16,12 +17,12 @@ use crate::plan::lower;
 use crate::plan::{Along, Taken};
 use crate::row::element::Owner;
 use crate::run::Broken;
-use crate::run::changed::Changes;
 use crate::run::eval::{Sight, constant};
 use crate::run::facts::Facts;
+use crate::run::facts::changed::Changes;
+use crate::run::facts::held::Want;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::held::Want;
 use crate::run::known::Known;
 
 /// Some of what a table may be of.
@@ -256,6 +257,7 @@ fn adapted<'p>(
         .map(|(property, value)| (property, value.to_vec()));
     let whole = Record::of(values.chain(missing.cloned())).map_err(|_| Fault::NotKept)?;
     let whole = sight.facts().adapted(rows, (now, whole))?;
+    meet(sight, sight.facts().unmet(rows, &whole))?;
     if let Owner::Edge(edge) = owner {
         super::conform::joins(sight, edge)??;
     }

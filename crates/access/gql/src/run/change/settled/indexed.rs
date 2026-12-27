@@ -10,7 +10,7 @@ use crate::catalog::bond::Numbered;
 use crate::catalog::index::Sharing;
 use crate::catalog::index::entry::Place;
 use crate::catalog::mark::Mark;
-use crate::run::changed::{Changes, Revised};
+use crate::run::facts::changed::{Changes, Revised};
 
 /// Why an index cannot have what changes give it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

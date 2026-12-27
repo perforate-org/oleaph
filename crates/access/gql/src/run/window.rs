@@ -1,0 +1,108 @@
+//! What is made of each row and of those around it.
+
+use std::num::NonZeroU64;
+
+use leaph_gql::Value;
+use leaph_gql_eval::aggregate::Accumulator;
+use leaph_gql_eval::window::{Part, Rows, WindowError, parts};
+
+use super::eval::Sight;
+use super::fault::Fault;
+use super::function;
+use super::graph::Graph;
+use super::group::{accumulator, add};
+use super::known::Known;
+use super::{Broken, MOST_ROWS};
+use crate::plan::expr::{Expr, Fold};
+use crate::plan::window::Window;
+use crate::row::Row;
+
+/// Rows as they are seen.
+struct Seen<'a> {
+    sight: &'a Sight<'a>,
+    rows: &'a [Row],
+}
+
+impl Seen<'_> {
+    /// The row `row`.
+    fn row(&self, row: usize) -> Result<&Row, Fault> {
+        self.rows.get(row).ok_or(Fault::NotAList)
+    }
+}
+
+impl Rows<Expr, Fold> for Seen<'_> {
+    type Error = Fault;
+
+    fn eval(&self, expr: &Expr, row: usize) -> Result<Value, Fault> {
+        self.sight.eval(expr, self.row(row)?)
+    }
+
+    fn empty(&self, aggregate: &Fold) -> Result<Accumulator, Fault> {
+        accumulator(aggregate)
+    }
+
+    fn fold(&self, aggregate: &Fold, row: usize, folded: &mut Accumulator) -> Result<(), Fault> {
+        let row = (self.row(row)?, NonZeroU64::MIN);
+        add(self.sight, aggregate, row, folded)
+    }
+}
+
+/// The rows of a part, and each value that is made of them, one of each row.
+type Parted = (Part, Vec<Vec<Value>>);
+
+/// `rows` with what `window` makes of them, as `known` tells of what is read.
+pub(super) async fn window<G: Graph>(
+    known: &mut Known<'_, G>,
+    window: &Window,
+    rows: &[Row],
+) -> Result<Vec<Row>, Broken<G::Error>> {
+    match known.settle(|sight| made(sight, window, rows)).await {
+        Ok(parts) => Ok(filled(window, &parts, rows)),
+        Err(Broken::Fault(Fault::Window(WindowError::TooMany))) => Err(Broken::TooMany),
+        Err(why) => Err(why),
+    }
+}
+
+/// What `window` makes of `rows`, part by part.
+fn made(sight: &Sight<'_>, window: &Window, rows: &[Row]) -> Result<Vec<Parted>, Fault> {
+    let of = |exprs: &mut dyn Iterator<Item = &Expr>, row| {
+        let values: Vec<_> = exprs
+            .map(|expr| sight.eval(expr, row))
+            .collect::<Result<_, _>>()?;
+        function::known(&values)?;
+        Ok::<_, Fault>(values)
+    };
+    let keys = rows.iter().map(|row| {
+        let by = of(&mut window.by.iter(), row)?;
+        Ok((by, of(&mut window.order.iter().map(|(key, _)| key), row)?))
+    });
+    let keys = keys.collect::<Result<Vec<_>, Fault>>()?;
+    let order: Vec<_> = window.order.iter().map(|(_, order)| *order).collect();
+    let seen = Seen { sight, rows };
+    let mut left = MOST_ROWS;
+    let parts = parts(keys, &order)?.into_iter().map(|part| {
+        let made = window.made.iter();
+        let values = made.map(|(_, made)| {
+            let function = (&made.function, &made.frame);
+            part.values(&seen, function, &mut left)
+        });
+        let values = values.collect::<Result<_, _>>()?;
+        Ok((part, values))
+    });
+    parts.collect()
+}
+
+/// `rows` in the order of `parts`, with what `window` made of them.
+fn filled(window: &Window, parts: &[Parted], rows: &[Row]) -> Vec<Row> {
+    let mut filled = Vec::with_capacity(rows.len());
+    for (part, made) in parts {
+        for (place, row) in part.rows().iter().enumerate() {
+            let mut row = rows.get(*row).cloned().unwrap_or_default();
+            for ((slot, _), values) in window.made.iter().zip(made) {
+                row.put(*slot, values.get(place).cloned().unwrap_or(Value::Null));
+            }
+            filled.push(row);
+        }
+    }
+    filled
+}
