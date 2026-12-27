@@ -724,19 +724,19 @@ impl Commands {
     /// # Errors
     ///
     /// When the system cannot tell the node so.
-    #[cfg(unix)]
+    #[cfg_attr(
+        not(unix),
+        expect(clippy::unnecessary_wraps, reason = "other systems may refuse")
+    )]
     fn none() -> io::Result<Self> {
-        Ok(Self::System {
+        #[cfg(unix)]
+        let system = Self::System {
             ended: signal(SignalKind::terminate())?,
             broken_off: signal(SignalKind::interrupt())?,
-        })
-    }
-
-    /// None but to end.
-    #[cfg(not(unix))]
-    #[expect(clippy::unnecessary_wraps, reason = "as where the system may refuse")]
-    fn none() -> io::Result<Self> {
-        Ok(Self::System)
+        };
+        #[cfg(not(unix))]
+        let system = Self::System;
+        Ok(system)
     }
 
     /// The next command, or `None` once the node is to end. A call dropped
