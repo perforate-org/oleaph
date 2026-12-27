@@ -40,7 +40,7 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
         Invocation::Reseal(place) => place.reseal()?.to_string(),
         Invocation::Rewind(rewinding) => oleaph_node::charter::rewind::rewind(&rewinding).await?,
         Invocation::Run(settings) => {
-            oleaph_node::run(*settings).await?;
+            Box::pin(oleaph_node::run(*settings)).await?;
             return Ok(None);
         }
         Invocation::Client(session) => client::session(&session).await?,

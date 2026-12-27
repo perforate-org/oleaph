@@ -41,6 +41,7 @@ faults and operations, though not their timing.
 | `MULTI` with `GET` and `APPEND` on a slot's keys, half of them after `WATCH` and reads outside it | serializable, and no acknowledged append is lost |
 | `oleaph client` transactions on keys of several shards, or of both committees | serializable |
 | the same, on two committees not introduced to each other yet (`bft`) | refused, and no key stays locked |
+| lines on the console of a node whose quorum is gone | each is answered within 40 seconds |
 | any | nodes end only when killed, and all take writes again within 30 seconds of the last fault: in a `bft` cluster, without each member in turn |
 
 What is not promised, that transactions keep to real time, is told and is no
@@ -55,6 +56,7 @@ allow for both.
 | --- | --- |
 | `kill` | `kill -9` of one, two or all nodes |
 | `pause` | `SIGSTOP`, so that a leader wakes up believing it still leads |
+| `strand` | pauses all nodes but one, until that one gave up on a write and answered its console |
 | `part` | drops packets between nodes, both ways or one way |
 | `power` | kills nodes and takes back everything they had not synced to disk (root) |
 | `split` | cuts a shard in two under load (`cft`) |
