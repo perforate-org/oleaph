@@ -4,14 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use oleaph_objects::{BucketName, Catalog, ObjectKey, Store};
-use oleaph_storage::{AppName, Debut};
+use oleaph_objects::{BucketName, Catalog, Store};
 use serde::Deserialize;
 
 use crate::bucket::{Bucket, Unrecorded};
+use crate::contents::{Contents, Families};
 use crate::name::{FileName, Misnamed};
 use crate::shape::{BACK, Shape};
-use crate::{Families, Version};
 
 /// The one shape of the folder there is so far.
 const FORMAT: u32 = 1;
@@ -59,8 +58,7 @@ struct Manifest {
 pub struct Built {
     folder: PathBuf,
     bucket: Option<BucketName>,
-    names: BTreeSet<FileName>,
-    families: Families,
+    contents: Contents,
 }
 
 impl Built {
@@ -90,23 +88,13 @@ impl Built {
         if bucket.is_none() && !names.is_empty() {
             return Err(Unbuilt::new(&at, "it names no bucket for the files"));
         }
-        if let Some(name) = families
-            .values()
-            .flatten()
-            .find(|name| !names.contains(name))
-        {
-            return Err(Unbuilt::new(
-                &at,
-                format!("it names {name}, which is not there"),
-            ));
-        }
+        let contents = Contents::new(names, families).map_err(|error| Unbuilt::new(&at, error))?;
         let built = Self {
             folder,
             bucket,
-            names,
-            families,
+            contents,
         };
-        for name in &built.names {
+        for name in built.contents.names() {
             let _whole = built.file(name)?;
         }
         Ok(built)
@@ -128,38 +116,22 @@ impl Built {
         }
     }
 
-    /// The names of its files, in order.
+    /// Its files, and which of them take the place of others in the next one.
     #[must_use]
-    pub const fn names(&self) -> &BTreeSet<FileName> {
-        &self.names
+    pub const fn contents(&self) -> &Contents {
+        &self.contents
     }
 
-    /// Whether it is the app alone, without files.
-    pub(crate) fn is_bare(&self) -> bool {
-        self.names.is_empty()
-    }
-
-    /// The app as the version of `app` that is to come as `debut` says, all
-    /// that is there for it being at `keys`.
-    pub(crate) fn version<'a>(
-        &'a self,
-        (app, debut): (&'a AppName, Debut),
-        keys: BTreeSet<ObjectKey>,
-    ) -> Result<Version<'a>, Unbuilt> {
-        Ok(Version {
-            app,
-            debut,
-            body: plain(&self.folder.join("app.wasm"))?,
-            keys,
-            families: &self.families,
-        })
+    /// The app's body.
+    pub(crate) fn body(&self) -> Result<Vec<u8>, Unbuilt> {
+        plain(&self.folder.join("app.wasm"))
     }
 
     /// The forms that each file may be in, `before` being the files of the
     /// versions before, the last one last.
     pub(crate) fn shapes(&self, before: &[Families]) -> BTreeMap<FileName, Vec<Shape>> {
         let mut olders: BTreeMap<&FileName, BTreeSet<&FileName>> = BTreeMap::new();
-        for (family, names) in &self.families {
+        for (family, names) in self.contents.families() {
             let last = before.iter().rev().take(BACK);
             let older = last.filter_map(|one| one.get(family)).flatten();
             let older: BTreeSet<&FileName> = older.collect();
@@ -168,7 +140,7 @@ impl Built {
                 olders.entry(name).or_default().extend(others);
             }
         }
-        let names = self.names.iter();
+        let names = self.contents.names().iter();
         names
             .map(|name| {
                 let olders = olders.remove(name).unwrap_or_default();

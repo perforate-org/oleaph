@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use oleaph_coding::{Packed, Since};
 use oleaph_objects::ObjectKey;
-use oleaph_storage::AppName;
+use oleaph_storage::{AppName, Edition};
 
 use crate::Destination;
 use crate::built::Built;
@@ -55,38 +55,36 @@ impl Files {
     }
 }
 
-/// Puts the files of `built`, the next version of `app`, at `to`: how they came
-/// to be there, and all that is there of them, in every form.
+/// Puts the files of `built`, the version `edition` of `app`, at `to`: how they
+/// came to be there.
 pub(crate) async fn put<D: Destination>(
     built: &Built,
     to: &D,
-    app: &AppName,
-) -> Result<(Files, BTreeSet<ObjectKey>), D::Error> {
-    let mut all = (Files::default(), BTreeSet::new());
-    if built.is_bare() {
-        return Ok(all);
+    (app, edition): (&AppName, Edition),
+) -> Result<Files, D::Error> {
+    let contents = built.contents();
+    if contents.names().is_empty() {
+        return Ok(Files::default());
     }
     let shapes = built.shapes(&to.before(app).await?);
+    to.record(app, edition, contents).await?;
     let keys = shapes.values().flatten().map(|shape| shape.key().clone());
     let lacking = to.lacking(keys.collect()).await?;
-    let mut putting = stream::iter(&shapes)
+    stream::iter(&shapes)
         .map(|(name, shapes)| one(built, to, (name, shapes), &lacking))
-        .buffer_unordered(AT_ONCE);
-    while let Some((there, files)) = putting.try_next().await? {
-        all.0 = all.0.and(files);
-        all.1.extend(there.iter().map(|shape| shape.key().clone()));
-    }
-    Ok(all)
+        .buffer_unordered(AT_ONCE)
+        .try_fold(Files::default(), |all, one| async move { Ok(all.and(one)) })
+        .await
 }
 
 /// Puts the file `name` at `to`, in those of its `shapes` that are `lacking`
-/// there and are worth it: the ones that are there then.
-async fn one<'shapes, D: Destination>(
+/// there and are worth it: how it came to be there.
+async fn one<D: Destination>(
     built: &Built,
     to: &D,
-    (name, shapes): (&FileName, &'shapes [Shape]),
+    (name, shapes): (&FileName, &[Shape]),
     lacking: &BTreeSet<ObjectKey>,
-) -> Result<(Vec<&'shapes Shape>, Files), D::Error> {
+) -> Result<Files, D::Error> {
     let lacks = |shape: &&Shape| lacking.contains(shape.key());
     let (lacks, mut there): (Vec<&Shape>, Vec<&Shape>) = shapes.iter().partition(lacks);
     if !lacks.is_empty() {
@@ -111,8 +109,7 @@ async fn one<'shapes, D: Destination>(
             }
         }
     }
-    let files = Files::one(lacking, &there);
-    Ok((there, files))
+    Ok(Files::one(lacking, &there))
 }
 
 /// What changed in `body` since the file `older`, if that is at `to` still.

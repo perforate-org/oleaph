@@ -1,26 +1,27 @@
 //! A bucket of Oleaph Storage that keeps the files of apps.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use oleaph_objects::{
     BucketName, Catalog, Listing, Moment, ObjectKey, Refused, Store, Upload, When,
 };
-use oleaph_storage::{AppName, Digest, Edition, Editions};
+use oleaph_storage::{AppName, Edition, Editions};
 use serde::{Deserialize, Serialize};
 
+use crate::contents::{Contents, Families};
 use crate::name::FileName;
-use crate::{Families, Version};
 
 /// How long the files of a version that is not kept any more stay, for pages
 /// that are open.
 const STAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Where a bucket says which files the versions put there have.
-const RECORD: &str = "versions.json";
+/// Where a bucket says which files the versions put there have, each version
+/// under a key of its own.
+const RECORDS: &str = "versions/";
 
-/// How many files are removed at once.
+/// How many objects are read, or removed, at once.
 const AT_ONCE: usize = 8;
 
 /// Why a bucket did not do what it was asked.
@@ -30,30 +31,37 @@ pub enum Unrecorded {
     /// The bucket failed.
     #[error(transparent)]
     Refused(#[from] Refused),
-    /// What it says of the versions does not read: something else wrote it.
-    #[error("the bucket's {RECORD} is not what `oleaph deploy` wrote: {0}")]
-    Illegible(#[from] serde_json::Error),
+    /// What it says of a version does not read: something else wrote it.
+    #[error("the bucket's {at} is not what `oleaph deploy` wrote: {why}")]
+    Illegible {
+        /// Where it says so.
+        at: ObjectKey,
+        /// What is wrong with it.
+        why: serde_json::Error,
+    },
 }
 
 /// A version whose files a bucket has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Recorded {
-    app: String,
-    /// As `oleaph apps` names it.
-    version: String,
-    keys: BTreeSet<String>,
-    #[serde(default)]
-    families: Families,
-    /// When it was first found to be kept no longer, in milliseconds since
-    /// 1970.
+struct Record {
+    #[serde(flatten)]
+    contents: Contents,
+    /// When it was put there last, in milliseconds since 1970.
+    recorded: u64,
+    /// When it was first found to be kept no longer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replaced: Option<u64>,
 }
 
-impl Recorded {
-    fn is(&self, app: &AppName) -> bool {
-        self.app == app.as_str()
-    }
+/// Where the records of the versions of `app` lie.
+fn records(app: &AppName) -> String {
+    format!("{RECORDS}{app}/")
+}
+
+/// Which version of its app the record at `key` is of, if it is one.
+fn recorded_at(key: &ObjectKey) -> Option<Edition> {
+    let (_app, version) = key.as_str().strip_prefix(RECORDS)?.split_once('/')?;
+    version.strip_suffix(".json")?.parse().ok()
 }
 
 /// A bucket that keeps the files of apps, and which of them each version has.
@@ -61,8 +69,11 @@ impl Recorded {
 /// Those of older versions stay while the versions are kept, and for a day
 /// more; of what else the bucket holds it removes nothing.
 ///
-/// It is told one thing at a time: of two deploys at once, one may not be
-/// recorded.
+/// Several may deploy to it at once: a version is [recorded](Self::record)
+/// before its files are sent, under a key of its own, and what a record names
+/// is not removed. A deploy that finds a file there in the very moment in
+/// which another, that cannot know of it yet, removes it with a version a day
+/// gone is left without it, until the version is deployed again.
 #[derive(Debug, Clone)]
 pub struct Bucket<S> {
     catalog: Catalog<S>,
@@ -92,17 +103,10 @@ impl<S: Store> Bucket<S> {
         &self,
         mut keys: BTreeSet<ObjectKey>,
     ) -> Result<BTreeSet<ObjectKey>, Unrecorded> {
-        let mut listing = Listing::all();
-        loop {
-            let listed = self.catalog.list(&self.name, listing).await?;
-            for (key, _) in listed.objects() {
-                let _there = keys.remove(key);
-            }
-            let Some(next) = listed.next() else {
-                return Ok(keys);
-            };
-            listing = Listing::all().resuming(next.clone());
+        for key in self.keys(&Listing::all()).await? {
+            let _there = keys.remove(&key);
         }
+        Ok(keys)
     }
 
     /// The files of the versions of `app` that it has, the last one last.
@@ -111,9 +115,11 @@ impl<S: Store> Bucket<S> {
     ///
     /// When the store fails, or what the bucket says of them does not read.
     pub async fn before(&self, app: &AppName) -> Result<Vec<Families>, Unrecorded> {
-        let recorded = self.recorded().await?.into_iter();
-        let of_it = recorded.filter(|one| one.is(app));
-        Ok(of_it.map(|one| one.families).collect())
+        let recorded = self.recorded(records(app)).await?;
+        let mut recorded: Vec<Record> = recorded.into_values().map(|(_, one)| one).collect();
+        recorded.sort_by_key(|one| one.recorded);
+        let families = recorded.iter().map(|one| one.contents.families().clone());
+        Ok(families.collect())
     }
 
     /// The file `name`, if it is there.
@@ -142,32 +148,36 @@ impl<S: Store> Bucket<S> {
         Ok(())
     }
 
-    /// Notes which files `version` has, before it is put in place: whatever
-    /// happens then, they are known to be its.
+    /// Notes that the version `edition` of `app` has the files of `contents`,
+    /// as of `now`. That comes before the files are looked for or sent, so that
+    /// nothing removes them meanwhile, and whatever happens then, they are known
+    /// to be its.
     ///
     /// # Errors
     ///
-    /// Those of [`Bucket::before`].
-    pub async fn record(&self, version: &Version<'_>) -> Result<(), Unrecorded> {
-        let edition = Edition::of(Digest::component(&version.body)).to_string();
-        let same = |one: &mut Recorded| one.is(version.app) && one.version == edition;
-        let mut recorded = self.recorded().await?;
-        // Put there again, it may have forms since versions that are gone.
-        let had = recorded.extract_if(.., same).flat_map(|one| one.keys);
-        let keys = version.keys.iter().map(|key| key.as_str().to_owned());
-        let keys = had.collect::<Vec<_>>().into_iter().chain(keys).collect();
-        recorded.push(Recorded {
-            app: version.app.to_string(),
-            version: edition,
-            keys,
-            families: version.families.clone(),
+    /// When the store fails.
+    pub async fn record(
+        &self,
+        app: &AppName,
+        edition: Edition,
+        contents: &Contents,
+        now: SystemTime,
+    ) -> Result<(), Unrecorded> {
+        let record = Record {
+            contents: contents.clone(),
+            recorded: Moment::of(now).millis(),
             replaced: None,
-        });
-        self.say(&recorded).await
+        };
+        // No name of an app is so long that there is no such key.
+        match format!("{}{edition}.json", records(app)).parse() {
+            Ok(at) => self.say(&at, &record).await,
+            Err(_) => Ok(()),
+        }
     }
 
     /// Removes the files that only versions of `app` have which are not among
-    /// `kept` and were not a day ago, as of `now`: how many.
+    /// `kept` and were not a day ago, as of `now`: how many, each form of a file
+    /// being one.
     ///
     /// # Errors
     ///
@@ -178,60 +188,110 @@ impl<S: Store> Bucket<S> {
         kept: &Editions,
         now: SystemTime,
     ) -> Result<usize, Unrecorded> {
-        let kept = kept.all().map(|digest| Edition::of(digest).to_string());
-        let kept: BTreeSet<String> = kept.collect();
+        let kept: BTreeSet<Edition> = kept.all().map(Edition::of).collect();
         let now = Moment::of(now).millis();
-        let was = self.recorded().await?;
-        let mut recorded = was.clone();
-        for one in recorded.iter_mut().filter(|one| one.is(app)) {
-            one.replaced = if kept.contains(&one.version) {
+        let stay = u64::try_from(STAY.as_millis()).unwrap_or(u64::MAX);
+        let mut gone = BTreeSet::new();
+        for (at, (edition, mut record)) in self.recorded(records(app)).await? {
+            let replaced = if kept.contains(&edition) {
                 None
             } else {
-                one.replaced.or(Some(now))
+                record.replaced.or(Some(now))
             };
+            if replaced.is_some_and(|then| now.saturating_sub(then) >= stay) {
+                let _new = gone.insert(at);
+            } else if replaced != record.replaced {
+                record.replaced = replaced;
+                self.say(&at, &record).await?;
+            }
         }
-        if recorded != was {
-            self.say(&recorded).await?;
-        }
-        let stay = u64::try_from(STAY.as_millis()).unwrap_or(u64::MAX);
-        let gone = |one: &mut Recorded| {
-            let since = one.replaced.map(|then| now.saturating_sub(then));
-            since.is_some_and(|since| since >= stay)
-        };
-        let gone: Vec<Recorded> = recorded.extract_if(.., gone).collect();
         if gone.is_empty() {
             return Ok(0);
         }
-        let used: BTreeSet<&String> = recorded.iter().flat_map(|one| &one.keys).collect();
-        let old = gone.iter().flat_map(|one| &one.keys);
-        let old = old.filter(|key| !used.contains(key));
-        let old: BTreeSet<ObjectKey> = old.filter_map(|key| key.parse().ok()).collect();
-        let removed = old.len();
-        let mut removing = stream::iter(old)
-            .map(|key| async move { self.catalog.delete(&self.name, &key).await })
-            .buffer_unordered(AT_ONCE);
-        while removing.try_next().await?.is_some() {}
-        // Said last, so that what one could not remove the next one does.
-        self.say(&recorded).await?;
+        let keys = self.keys(&Listing::all()).await?;
+        // Read last of all, to know of every deploy that began by now.
+        let recorded = self.recorded(RECORDS.to_owned()).await?;
+        let (mut old, mut used, mut done) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
+        for (at, (_, record)) in recorded {
+            let names = record.contents.names().iter().cloned();
+            if gone.contains(&at) && record.replaced.is_some() {
+                old.extend(names);
+                done.push(at);
+            } else {
+                used.extend(names);
+            }
+        }
+        let any = |of: &BTreeSet<FileName>, key: &ObjectKey| {
+            FileName::behind(key).any(|file| of.contains(&file))
+        };
+        let of_old = |key: &ObjectKey| any(&old, key) && !any(&used, key);
+        let unused: Vec<ObjectKey> = keys.into_iter().filter(of_old).collect();
+        let removed = unused.len();
+        self.remove(unused).await?;
+        // They go last, so that what one could not remove the next one does.
+        self.remove(done).await?;
         Ok(removed)
     }
 
-    /// The versions that it has the files of.
-    async fn recorded(&self) -> Result<Vec<Recorded>, Unrecorded> {
-        let Ok(key) = RECORD.parse() else {
-            return Ok(Vec::new());
-        };
-        let Some(said) = self.read(&key).await? else {
-            return Ok(Vec::new());
-        };
-        Ok(serde_json::from_slice(&said)?)
+    /// The versions whose records lie under `prefix`, by where they do.
+    async fn recorded(
+        &self,
+        prefix: String,
+    ) -> Result<BTreeMap<ObjectKey, (Edition, Record)>, Unrecorded> {
+        let keys = self.keys(&Listing::all().under(prefix)).await?;
+        let of_versions = keys.into_iter().filter_map(|at| {
+            let edition = recorded_at(&at)?;
+            Some((at, edition))
+        });
+        let mut reading = stream::iter(of_versions)
+            .map(|(at, edition)| async move {
+                let said = self.read(&at).await?;
+                Ok::<_, Unrecorded>((at, edition, said))
+            })
+            .buffer_unordered(AT_ONCE);
+        let mut recorded = BTreeMap::new();
+        while let Some((at, edition, said)) = reading.try_next().await? {
+            // One that another deploy removed meanwhile is none.
+            let Some(said) = said else { continue };
+            match serde_json::from_slice(&said) {
+                Ok(record) => drop(recorded.insert(at, (edition, record))),
+                Err(why) => return Err(Unrecorded::Illegible { at, why }),
+            }
+        }
+        Ok(recorded)
     }
 
-    async fn say(&self, recorded: &[Recorded]) -> Result<(), Unrecorded> {
-        if let Ok(key) = RECORD.parse() {
-            self.keep(&key, serde_json::to_vec(recorded)?).await?;
+    /// Writes `record` at `at`.
+    async fn say(&self, at: &ObjectKey, record: &Record) -> Result<(), Unrecorded> {
+        match serde_json::to_vec(record) {
+            Ok(said) => self.keep(at, said).await,
+            Err(why) => Err(Unrecorded::Illegible {
+                at: at.clone(),
+                why,
+            }),
         }
-        Ok(())
+    }
+
+    /// Every key that `listing` starts to list.
+    async fn keys(&self, listing: &Listing) -> Result<Vec<ObjectKey>, Refused> {
+        let mut keys = Vec::new();
+        let mut next = listing.clone();
+        loop {
+            let listed = self.catalog.list(&self.name, next).await?;
+            keys.extend(listed.objects().iter().map(|(key, _)| key.clone()));
+            let Some(resume) = listed.next() else {
+                return Ok(keys);
+            };
+            next = listing.clone().resuming(resume.clone());
+        }
+    }
+
+    async fn remove(&self, keys: Vec<ObjectKey>) -> Result<(), Refused> {
+        stream::iter(keys)
+            .map(|key| async move { self.catalog.delete(&self.name, &key).await })
+            .buffer_unordered(AT_ONCE)
+            .try_for_each(|_gone| async { Ok(()) })
+            .await
     }
 
     async fn read(&self, key: &ObjectKey) -> Result<Option<Vec<u8>>, Refused> {

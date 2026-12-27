@@ -4,13 +4,15 @@ use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use oleaph_client::{Client, Controller, Shards as _};
-use oleaph_deploy::{Bucket, Built, Deployed, Destination, Families, FileName, Files, Version};
+use oleaph_deploy::{
+    Bucket, Built, Contents, Deployed, Destination, Families, FileName, Files, Version,
+};
 use oleaph_join::resolve;
 use oleaph_meta::{Assurance, Outside, SpaceName};
 use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Abort, AppName, Debut, Digest, Editions, Install};
+use oleaph_storage::{Abort, AppName, Debut, Digest, Edition, Editions, Install};
 
 use crate::NodeError;
 use crate::args::installation::{Deploying, Inquiry, Untold, listed, naming};
@@ -193,6 +195,16 @@ impl Destination for Here<'_> {
         Ok(self.bucket()?.before(app).await?)
     }
 
+    async fn record(
+        &self,
+        app: &AppName,
+        edition: Edition,
+        contents: &Contents,
+    ) -> Result<(), NodeError> {
+        let now = SystemTime::now();
+        Ok(self.bucket()?.record(app, edition, contents, now).await?)
+    }
+
     async fn file(&self, name: &FileName) -> Result<Option<Vec<u8>>, NodeError> {
         Ok(self.bucket()?.file(name).await?)
     }
@@ -202,9 +214,6 @@ impl Destination for Here<'_> {
     }
 
     async fn place(&self, version: Version<'_>) -> Result<Editions, NodeError> {
-        if let Some(bucket) = &self.bucket {
-            bucket.record(&version).await?;
-        }
         let digest = Digest::component(&version.body);
         let (app, body) = (version.app.clone(), version.body);
         let install = match version.debut {

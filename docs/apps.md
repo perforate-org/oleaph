@@ -53,7 +53,7 @@ oleaph deploy shop --preview --dir me --charter ledger.charter --space ledger
 - `--preview` leaves the version that runs, and keeps the new one beside it to [try](#try-a-version-and-go-back).
 - The files of a version stay while the space keeps it, and for a day more. Then the next
   deploy removes them.
-- Deploy to one bucket one at a time.
+- Several deploys may go to one bucket at once.
 
 The folder is `dist/oleaph`, or the one that `--from` names. Another framework can leave the same:
 

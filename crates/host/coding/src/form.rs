@@ -55,6 +55,17 @@ impl Form {
         }
     }
 
+    /// The keys of the files that `key` may be of in some form: its own, for
+    /// [`Form::Whole`], and what [`Form::at`] may have been given.
+    pub fn files(key: &str) -> impl Iterator<Item = &str> {
+        let brotli = key.strip_suffix(".br");
+        let since = key
+            .strip_suffix(".dcz")
+            .and_then(|file| file.rsplit_once('.'));
+        let since = since.map(|(file, _older)| file);
+        [Some(key), brotli, since].into_iter().flatten()
+    }
+
     /// How the file is coded in it, if it is.
     #[must_use]
     pub const fn coding(&self) -> Option<Coding> {
@@ -81,6 +92,9 @@ mod tests {
             (since, "a.js.0aff.dcz", coded),
         ] {
             assert_eq!((form.at("a.js").as_str(), form.coding()), (key, coding));
+            let files: Vec<&str> = Form::files(key).collect();
+            assert_eq!(files.first(), Some(&key));
+            assert_eq!(files.last(), Some(&"a.js"));
         }
     }
 }

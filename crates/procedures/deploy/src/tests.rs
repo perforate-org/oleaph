@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use oleaph_coding::{Form, Since};
@@ -10,7 +11,9 @@ use oleaph_objects::{BucketName, Catalog, Listing, Memory, ObjectKey, Upload, Wh
 use oleaph_storage::{AppName, Debut, Digest, Edition, Editions};
 use tempfile::TempDir;
 
-use crate::{Bucket, Built, Deployed, Destination, Families, FileName, Unbuilt, Version, deploy};
+use crate::{
+    Bucket, Built, Contents, Deployed, Destination, Families, FileName, Unbuilt, Version, deploy,
+};
 
 /// A space that keeps the versions of one app, and its files in a bucket.
 #[derive(Debug)]
@@ -20,6 +23,8 @@ struct Space {
     kept: Mutex<Option<Editions>>,
     /// How long after 1970 it is there.
     now: Mutex<Duration>,
+    /// How many versions were recorded: each a millisecond after the other.
+    recorded: AtomicU64,
     /// What was asked of it that changes something, in order.
     log: Mutex<Vec<String>>,
 }
@@ -52,6 +57,18 @@ impl Destination for Space {
         Ok(self.bucket.before(app).await?)
     }
 
+    async fn record(
+        &self,
+        app: &AppName,
+        edition: Edition,
+        contents: &Contents,
+    ) -> Result<(), Refused> {
+        self.log.lock().unwrap().push("the record".to_owned());
+        let since = Duration::from_millis(self.recorded.fetch_add(1, Ordering::Relaxed));
+        let at = SystemTime::UNIX_EPOCH.checked_add(since).unwrap();
+        Ok(self.bucket.record(app, edition, contents, at).await?)
+    }
+
     async fn file(&self, name: &FileName) -> Result<Option<Vec<u8>>, Refused> {
         Ok(self.bucket.file(name).await?)
     }
@@ -62,7 +79,6 @@ impl Destination for Space {
     }
 
     async fn place(&self, version: Version<'_>) -> Result<Editions, Refused> {
-        self.bucket.record(&version).await?;
         if version.body == b"refused" {
             return Err(Refused("no app".to_owned()));
         }
@@ -91,6 +107,7 @@ impl Space {
             bucket: bucket.unwrap(),
             kept: Mutex::new(None),
             now: Mutex::default(),
+            recorded: AtomicU64::default(),
             log: Mutex::default(),
         }
     }
@@ -117,6 +134,12 @@ impl Space {
         let entry = self.catalog.get(&site, &key).await.unwrap();
         let read = self.catalog.read((&site, &key), &entry, 0..entry.size());
         read.await.unwrap()
+    }
+
+    /// Where the bucket says which files the version of `body` has.
+    fn record_of(body: &str) -> String {
+        let edition = Edition::of(Digest::component(body.as_bytes()));
+        format!("versions/shop/{edition}.json")
     }
 
     fn pass(&self, time: Duration) {
@@ -190,16 +213,16 @@ async fn files_go_first_and_then_the_app() {
     let long_name = name(&long, ".js");
     let packed = format!("{long_name}.br");
     let place = |said: &str| done.iter().position(|one| one == said).unwrap();
-    assert_eq!(done.len(), 4);
+    assert_eq!((done.len(), place("the record")), (5, 0));
     assert!(place(&long_name) < place(&packed));
-    assert_eq!(place("the app"), 3);
+    assert_eq!(place("the app"), 4);
     let whole = oleaph_coding::Packed::again(space.read(&packed).await.into(), long.len());
     assert_eq!(whole.whole().unwrap(), long.as_bytes());
 
     // What is there is not sent again, and what went missing is.
     let again = space.live(&build).await.files;
     assert_eq!((again.sent, again.there, again.since), (0, 2, 0));
-    assert_eq!(*space.log.lock().unwrap(), ["the app"]);
+    assert_eq!(*space.log.lock().unwrap(), ["the record", "the app"]);
     let (site, key) = ("site".parse().unwrap(), packed.parse().unwrap());
     space.catalog.delete(&site, &key).await.unwrap();
     let mended = space.live(&build).await.files;
@@ -277,11 +300,8 @@ async fn the_files_of_a_version_stay_while_it_is_kept_and_a_day_more() {
     space.pass(Duration::from_millis(1));
     assert_eq!(space.live(&build(4)).await.removed, 1);
     let mut left: BTreeSet<String> = (1..5).map(own).collect();
-    left.extend([
-        name("shared", ".js"),
-        "not-ours".into(),
-        "versions.json".into(),
-    ]);
+    left.extend([name("shared", ".js"), "not-ours".into()]);
+    left.extend((1..5).map(|at| Space::record_of(&format!("v{at}"))));
     assert_eq!(space.keys().await, left);
     // One that was put there again stays, however long ago it was replaced.
     let _fifth = space.live(&build(5)).await;
@@ -326,11 +346,22 @@ async fn an_app_that_is_refused_leaves_its_files_known() {
 #[tokio::test]
 async fn what_something_else_wrote_of_the_versions_is_told() {
     let space = Space::new().await;
-    let key = "versions.json".parse().unwrap();
+    // What names no version is none.
+    for other in ["versions/shop/a.json", "versions/shop/0123456789ab"] {
+        let key = other.parse().unwrap();
+        space.bucket.keep(&key, b"{}".to_vec()).await.unwrap();
+    }
+    let _first = space.live(&Build::of("v0", &[("a", "0")])).await;
+    let at = "versions/shop/0123456789ab.json";
+    let key = at.parse().unwrap();
     space.bucket.keep(&key, b"{}".to_vec()).await.unwrap();
     let build = Build::of("v1", &[("a", "1")]);
     let error = space.deploy(&build, Debut::Live).await.unwrap_err();
-    assert!(error.0.contains("versions.json is not what"), "{}", error.0);
+    assert!(
+        error.0.contains(&format!("{at} is not what")),
+        "{}",
+        error.0
+    );
 }
 
 #[tokio::test]
@@ -351,7 +382,12 @@ fn a_folder_that_no_build_left_is_refused() {
     let one = name("1", ".js");
     let good = left();
     let names = Built::open(good.at()).unwrap();
-    let names: Vec<String> = names.names().iter().map(ToString::to_string).collect();
+    let names: Vec<String> = names
+        .contents()
+        .names()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     assert_eq!(names, [one.as_str()]);
     for (manifest, why) in [
         ("[", "app.json"),
@@ -431,4 +467,81 @@ fn a_file_is_named_by_its_content_and_a_plain_extension() {
     ] {
         assert!(name.parse::<FileName>().is_err(), "{name}");
     }
+}
+
+#[tokio::test]
+async fn deploys_at_once_leave_each_other_their_files() {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    let space = Space::new().await;
+    let _first = space
+        .live(&Build::of("v0", &[("a", "0"), ("b", "back")]))
+        .await;
+    for at in 1..=4 {
+        let body = format!("v{at}");
+        let _next = space.live(&Build::of(&body, &[("a", &body)])).await;
+    }
+    space.pass(DAY);
+    // One that is on its way takes up a file that only the first had.
+    let app: AppName = "shop".parse().unwrap();
+    let coming = Build::of("v5", &[("a", "new"), ("b", "back")]);
+    let folder = Built::open(coming.at()).unwrap();
+    let edition = Edition::of(Digest::component(b"v5"));
+    space
+        .record(&app, edition, folder.contents())
+        .await
+        .unwrap();
+    // Another that ends meanwhile knows nothing of it.
+    let other = space.live(&Build::of("v6", &[("a", "other")])).await;
+    assert_eq!(other.removed, 1);
+    let keys = space.keys().await;
+    assert!(keys.contains(&name("back", ".js")) && !keys.contains(&name("0", ".js")));
+    assert!(keys.contains(&Space::record_of("v5")) && !keys.contains(&Space::record_of("v0")));
+    let files = space.live(&coming).await.files;
+    assert_eq!((files.sent, files.there), (1, 1));
+}
+
+#[tokio::test]
+async fn a_file_goes_in_all_its_forms_and_none_that_is_like_it() {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    let space = Space::new().await;
+    let long = script("old");
+    let (bare, script) = (name(&long, ""), name(&long, ".js"));
+    let build = |body: &str, names: &[&String]| {
+        let build = Build::of(body, &[]);
+        for name in names {
+            std::fs::write(build.at().join("files").join(name), &long).unwrap();
+        }
+        build
+    };
+    // The same content, under names of which one starts with the other.
+    let _old = space.live(&build("v0", &[&bare])).await;
+    let _new = space.live(&build("v1", &[&script])).await;
+    let mut forms = vec![script.clone(), format!("{script}.br")];
+    let there = |keys: BTreeSet<String>| -> Vec<String> {
+        let files = keys.into_iter().filter(|key| key.starts_with(&bare));
+        files.collect()
+    };
+    let old = [bare.clone(), format!("{bare}.br")];
+    assert_eq!(there(space.keys().await).len(), 4);
+    *space.kept.lock().unwrap() = None;
+    let _replaced = space.live(&build("v1", &[&script])).await;
+    space.pass(DAY);
+    assert_eq!(
+        space.live(&build("v1", &[&script])).await.removed,
+        old.len()
+    );
+    forms.sort();
+    assert_eq!(there(space.keys().await), forms);
+}
+
+#[test]
+fn contents_hold_together() {
+    let (one, other) = (name("1", ".js"), name("2", ".js"));
+    let said = format!(r#"{{"names":["{one}"],"families":{{"a":["{one}"]}}}}"#);
+    let contents: Contents = serde_json::from_str(&said).unwrap();
+    assert_eq!(contents.names().len(), 1);
+    assert_eq!(serde_json::to_string(&contents).unwrap(), said);
+    let stray = said.replace(&format!(r#"["{one}"]}}"#), &format!(r#"["{other}"]}}"#));
+    let error = serde_json::from_str::<Contents>(&stray).unwrap_err();
+    assert!(error.to_string().contains(&format!("it names {other}")));
 }

@@ -55,6 +55,11 @@ impl FileName {
         Form::Since(self.digits().to_owned())
     }
 
+    /// The files that what lies at `key` may be, in some form.
+    pub(crate) fn behind(key: &ObjectKey) -> impl Iterator<Item = Self> {
+        Form::files(key.as_str()).filter_map(|name| name.parse().ok())
+    }
+
     /// Whether it is the name of what `body` holds.
     pub(crate) fn names(&self, body: &[u8]) -> bool {
         Form::since(body) == self.since()

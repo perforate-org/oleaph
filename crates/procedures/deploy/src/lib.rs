@@ -1,42 +1,34 @@
 //! Puts an app and its files in place.
 //!
 //! Whatever built the app leaves it in a folder of one shape ([`Built`]), and
-//! [`deploy`] puts what that holds at a [`Destination`]: first the files that
-//! are not there yet, each also in Brotli where that is smaller and as what
+//! [`deploy`] puts what that holds at a [`Destination`]: first which files the
+//! version has, then those that are not there yet, each also in Brotli where that is smaller and as what
 //! changed since the versions before, and only then the app, so that no page
 //! points to a file that is not there.
 
 mod bucket;
 mod built;
+mod contents;
 mod files;
 mod name;
 mod shape;
 
 pub use bucket::{Bucket, Unrecorded};
 pub use built::{Built, Unbuilt};
+pub use contents::{Contents, Families, Stray};
 pub use files::Files;
 pub use name::{FileName, Misnamed};
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::future::Future;
 
 use oleaph_objects::ObjectKey;
 use oleaph_storage::{AppName, Debut, Digest, Edition, Editions};
 
-/// The files of a version that take the place of others in the next one, by
-/// what all of them are called.
-pub type Families = BTreeMap<String, BTreeSet<FileName>>;
-
 /// Where an app and its files go.
 pub trait Destination: Sync {
     /// Why it did not do what it was asked.
     type Error: From<Unbuilt> + Send;
-
-    /// Those of `keys` that it does not have.
-    fn lacking(
-        &self,
-        keys: BTreeSet<ObjectKey>,
-    ) -> impl Future<Output = Result<BTreeSet<ObjectKey>, Self::Error>> + Send;
 
     /// The files of the versions of `app` before, of which browsers may still
     /// have some.
@@ -44,6 +36,21 @@ pub trait Destination: Sync {
         &self,
         app: &AppName,
     ) -> impl Future<Output = Result<Vec<Families>, Self::Error>> + Send;
+
+    /// Notes that the version `edition` of `app`, which is to come, has the
+    /// files of `contents`, none of which it removes from then on.
+    fn record(
+        &self,
+        app: &AppName,
+        edition: Edition,
+        contents: &Contents,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// Those of `keys` that it does not have.
+    fn lacking(
+        &self,
+        keys: BTreeSet<ObjectKey>,
+    ) -> impl Future<Output = Result<BTreeSet<ObjectKey>, Self::Error>> + Send;
 
     /// The file `name`, if it is there.
     fn file(
@@ -86,11 +93,6 @@ pub struct Version<'a> {
     pub debut: Debut,
     /// Its body.
     pub body: Vec<u8>,
-    /// All that was put there for it: its files, and the smaller forms of
-    /// them.
-    pub keys: BTreeSet<ObjectKey>,
-    /// Which of its files are versions of others.
-    pub families: &'a Families,
 }
 
 /// What [`deploy`] did.
@@ -118,10 +120,10 @@ pub async fn deploy<D: Destination>(
     to: &D,
     (app, debut): (&AppName, Debut),
 ) -> Result<Deployed, D::Error> {
-    let (files, keys) = files::put(built, to, app).await?;
-    let version = built.version((app, debut), keys)?;
-    let edition = Edition::of(Digest::component(&version.body));
-    let kept = to.place(version).await?;
+    let body = built.body()?;
+    let edition = Edition::of(Digest::component(&body));
+    let files = files::put(built, to, (app, edition)).await?;
+    let kept = to.place(Version { app, debut, body }).await?;
     let removed = to.tidy(app, &kept).await?;
     Ok(Deployed {
         edition,
