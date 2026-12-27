@@ -407,6 +407,19 @@ impl<H: Host> Replica<H> {
         self.inner.lock().member.standing()
     }
 
+    /// The votes `member` gave in the epoch so far ([`Member::votes`]).
+    #[must_use]
+    pub fn votes(&self, member: NodeId) -> u64 {
+        self.inner.lock().member.votes(member)
+    }
+
+    /// When the epoch began, by the time that the heights tell
+    /// ([`Member::opened`]).
+    #[must_use]
+    pub fn opened(&self) -> Option<Time> {
+        self.inner.lock().member.opened()
+    }
+
     /// The epoch the replica follows.
     #[must_use]
     pub fn epoch(&self) -> Epoch {

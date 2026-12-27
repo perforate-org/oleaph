@@ -15,7 +15,7 @@ use lara_graph::EdgeLabel;
 use leaph_gql::Value;
 use leaph_gql::ast;
 use leaph_gql::ast::SetOp;
-use leaph_gql::postgres::PostgresFunction;
+use leaph_gql::postgres::{Drawn, PostgresFunction};
 use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_eval::postgres::eval_postgres_function;
 use leaph_gql_planner::PhysicalPlan;
@@ -291,10 +291,10 @@ impl Lower<'_> {
             PlanOp::Let { bindings } => {
                 for binding in bindings {
                     let value = self.terms.expr(&binding.value, scope)?;
-                    let slot = scope.bind(&binding.variable);
-                    steps.push(Step::Let(slot, value));
+                    steps.push(Step::Let(scope.bind(&binding.variable), value));
                 }
             }
+            PlanOp::CallProcedure { .. } => steps.extend(draws(op, scope)?),
             PlanOp::For { .. } => steps.push(self.unnest(op, scope)?),
             PlanOp::DistinctEdges { edges } => {
                 let slots = edges.iter().filter_map(|name| scope.slot(name));
@@ -931,6 +931,31 @@ const fn along(direction: EdgeDirection) -> Along {
         EdgeDirection::LeftOrRight | EdgeDirection::AnyDirection => Along::Either,
         EdgeDirection::Undirected => Along::Neither,
     }
+}
+
+/// The steps that bind what the procedure called by `op` draws, if it is one that does.
+fn draws(op: &PlanOp, scope: &mut Scope) -> Result<Vec<Step>, Refused> {
+    let PlanOp::CallProcedure {
+        name,
+        args,
+        yield_columns: Some(columns),
+        ..
+    } = op
+    else {
+        return Err(refused(op));
+    };
+    let ([name], []) = (&**name, &**args) else {
+        return Err(refused(op));
+    };
+    let drawn = Drawn::named(name).ok_or_else(|| refused(op))?;
+    let steps = columns.iter().map(|column| {
+        if &*column.name != Drawn::VALUE {
+            return Err(Refused::Unbound(column.name.to_string()));
+        }
+        let variable = column.alias.as_ref().unwrap_or(&column.name);
+        Ok(Step::Draw(scope.bind(variable), drawn))
+    });
+    steps.collect()
 }
 
 /// The refusal of `op`.

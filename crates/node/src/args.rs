@@ -14,6 +14,7 @@
 //! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
+//! oleaph deploy <app> [--preview] [--from <folder>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
 //! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
@@ -51,6 +52,14 @@
 //! operator names with the console's `controllers`, by the keys they join
 //! with; they change its apps, their grants and who writes it, and the
 //! console the rest.
+//!
+//! `oleaph deploy` puts an app in place with the files it answers from, as
+//! one of the space's controllers too: what a build left in a folder,
+//! `dist/oleaph` unless `--from` names another, whose shape
+//! [`Built`](oleaph_deploy::Built) tells. The files go to a bucket of Oleaph
+//! Storage first, those alone that are not there yet, compressed too. With
+//! `--preview` the version that runs stays, and the new one is kept beside it
+//! to be tried, as `try` does.
 //!
 //! `oleaph space` opens a space that shares its shard with others,
 //! or erases one with all it holds, as whoever owns it: it signs with its
@@ -345,7 +354,7 @@ use oleaph_storage::{End, Keeping, Medium, Span};
 
 use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
-use crate::args::installation::Inquiry;
+use crate::args::installation::{Deploying, Inquiry};
 use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::moment::Moment;
 use crate::args::platform::Platform;
@@ -414,6 +423,9 @@ pub enum Invocation {
     Client(Session),
     /// Change what a space installs, as one of its controllers.
     Apps(Installing),
+    /// Put an app and its files in place, as one of the controllers of its
+    /// space.
+    Deploy(Deploying),
     /// Open or erase a space that shares its shard with others.
     Space(Lodger),
     /// Serve a space of a cluster to Redis clients.
@@ -1167,6 +1179,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         }
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
+        Some("deploy") => Deploying::parse(args).map(Invocation::Deploy),
         Some("space") => lodger(args).map(Invocation::Space),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),

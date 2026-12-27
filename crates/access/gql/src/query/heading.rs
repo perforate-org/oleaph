@@ -61,6 +61,7 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
             | Step::Slice { .. }
             | Step::Combine { .. }
             | Step::Current
+            | Step::Draw(..)
             | Step::Change(_) => None,
         };
         if found.is_some() {

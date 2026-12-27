@@ -145,11 +145,12 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `mcp` | an MCP server over one space, for AI assistants |
 | `lenticel` | the state of [daemons](daemons.md) |
 
-`crates/procedures`, what runs inside a shard:
+`crates/procedures`, what runs inside a shard, and how it gets there:
 
 | Crate | What it does |
 | --- | --- |
 | `wasm`, `web`, `lua` | running [apps](apps.md), telling which call an HTTP request is, and Lua scripts |
+| `deploy` | putting what a build left in place, an app and its files |
 | `guest`, `js`, `engine` | writing apps in Rust and JavaScript, and the GQL engine that a JavaScript app carries |
 
 `crates/search` holds the [search](search.md) index and its models, and `crates/host` what a
