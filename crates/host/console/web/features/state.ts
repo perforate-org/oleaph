@@ -1,5 +1,5 @@
 // What the console knows and shows. One place, so that every view reads the same.
-import { computed, host, signal } from "nsh";
+import { computed, host, signal, UrlScheme } from "nsh";
 
 import type { Answer, Overview, Track } from "./api";
 import { type Space, spacesOf } from "./spaces";
@@ -45,6 +45,36 @@ export const space = computed<Space | null>(() => {
   const all = spaces();
   return all.find(({ id }) => id === chosen()) ?? all[0] ?? null;
 });
+
+/** What the console may show. */
+export const PAGES = ["overview", "committee", "nodes", "shards"] as const;
+export type Page = (typeof PAGES)[number];
+
+/** The page that the browser's address names. */
+function addressed(): Page {
+  const name = UrlScheme.url()?.split("#", 2)[1];
+  return PAGES.find((page) => page === name) ?? "overview";
+}
+
+const opened = signal<Page>(addressed());
+
+/** The page that the console shows. Only a BFT space has a committee. */
+export const page = computed<Page>(() =>
+  opened() === "committee" && space()?.assurance !== "bft" ? "overview" : opened(),
+);
+
+export function turnTo(to: Page) {
+  if (to !== opened()) {
+    opened.set(to);
+    UrlScheme.setUrl(`#${to}`, { history: "push" });
+  }
+  sidebarOpen.set(false);
+}
+
+const follow = () => opened.set(addressed());
+UrlScheme.on("change", follow);
+// So comes a step back to before the page was reloaded.
+UrlScheme.on("open", follow);
 
 export function choose(id: string) {
   chosen.set(id);

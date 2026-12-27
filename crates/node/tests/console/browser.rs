@@ -115,7 +115,8 @@ fn an_operator_s_browser_sees_the_node() {
     sign_in(&addr, dir.path());
     let seen = overview(&addr);
     assert_eq!(seen["node"]["id"], "1");
-    assert!(seen["asOf"].as_u64() >= seen["node"]["started"].as_u64());
+    assert!(seen["asOf"].as_u64() >= seen["started"].as_u64());
+    assert!(seen["room"]["total"].as_u64() > seen["room"]["free"].as_u64());
     let web = web.strip_prefix("http://").unwrap();
     assert_eq!(seen["node"]["doors"], json!({ "http": web }), "{seen}");
     let peer = seen["node"]["peer"].as_str().unwrap();
@@ -143,6 +144,93 @@ fn an_operator_s_browser_sees_the_node() {
     let held = shards.iter().find(|shard| shard["id"] == "1").unwrap();
     let held = held["replica"]["bytes"].as_u64().unwrap();
     assert!(bytes <= held, "none of the meta shard's: {bytes} of {held}");
+}
+
+#[test]
+fn a_console_tells_how_the_other_nodes_fare() {
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let nodes: Vec<_> = (1..)
+        .zip(&dirs)
+        .map(|(id, dir)| {
+            (
+                id,
+                dir,
+                super::redis::free_port(),
+                super::key_of(dir.path()),
+            )
+        })
+        .collect();
+    let start = |me: u64, more: &[&str]| {
+        let mut args = vec!["--id".to_owned(), me.to_string()];
+        for (id, _, port, key) in &nodes {
+            let addr = format!("127.0.0.1:{port}");
+            args.extend(if *id == me {
+                ["--listen".to_owned(), addr]
+            } else {
+                ["--peer".to_owned(), format!("{id}={addr},{key}")]
+            });
+        }
+        let args: Vec<&str> = args
+            .iter()
+            .map(String::as_str)
+            .chain(more.to_vec())
+            .collect();
+        let (_, dir, ..) = nodes.iter().find(|(id, ..)| *id == me).unwrap();
+        Console::start(&args, dir.path())
+    };
+    let (second, third) = (start(2, &[]), start(3, &[]));
+    let mut first = start(1, &["--found", "--console", "127.0.0.1:0"]);
+    let addr = first.read(1);
+    let addr = addr.strip_prefix("the console at http://").unwrap();
+    let (_, dir, ..) = nodes.first().unwrap();
+    sign_in(addr, dir.path());
+
+    let other = |id: &str| {
+        let seen = overview(addr);
+        let others = seen["others"].as_array().unwrap();
+        others.iter().find(|node| node["id"] == id).cloned()
+    };
+    // Each says what it holds, once it holds it.
+    for id in ["2", "3"] {
+        assert!(
+            first.rounds_until("beat", |_| {
+                let shards = other(id).and_then(|node| node["fare"]["shards"].as_array().cloned());
+                shards.is_some_and(|shards| !shards.is_empty())
+            }),
+            "node {id}: {:?}",
+            other(id)
+        );
+        assert_eq!(other(id).unwrap()["standing"], "answering");
+    }
+    // The leader tells who lacks how much of what it committed.
+    let caught_up = |seen: &Value| {
+        let shards = seen["shards"].as_array().unwrap();
+        let led = shards
+            .iter()
+            .filter(|shard| shard["replica"]["role"] == "leader");
+        let seats: Vec<Value> = led
+            .flat_map(|shard| shard["members"].as_array().unwrap().clone())
+            .collect();
+        !seats.is_empty() && seats.iter().all(|seat| seat["behind"] == 0)
+    };
+    assert!(
+        first.rounds_until("beat", |_| caught_up(&overview(addr))),
+        "{}",
+        overview(addr)
+    );
+
+    drop(third.quit());
+    assert!(
+        first.rounds_until("beat", |_| other("3").unwrap()["standing"] == "silent"),
+        "{:?}",
+        other("3")
+    );
+    let gone = other("3").unwrap();
+    assert!(gone["last"].is_u64(), "{gone}");
+    assert!(gone["fare"]["version"].is_string(), "as it was: {gone}");
+    assert_eq!(other("2").unwrap()["standing"], "answering");
+    drop(second.quit());
+    drop(first.quit());
 }
 
 #[test]

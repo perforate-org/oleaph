@@ -45,7 +45,7 @@ pub struct Folder {
 #[non_exhaustive]
 pub enum Unenrolled {
     /// It was used or it expired, or there never was one.
-    #[error("this link was used or has expired: make a new one with `oleaph console`")]
+    #[error("This link was used or has expired")]
     Spent,
     /// The node's directory could not be read or written.
     #[error(transparent)]

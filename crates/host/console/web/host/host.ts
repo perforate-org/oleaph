@@ -59,6 +59,10 @@ class Session {
         return refused;
       }
       const answer = await signer.fetch("/api/overview");
+      if (answer.status === 403) {
+        // It is no operator's, as the page to sign in says by itself.
+        return { state: "out", why: "" };
+      }
       if (!answer.ok) {
         return await refusal(answer);
       }
@@ -66,7 +70,7 @@ class Session {
       return { state: "in", operator: signer.principal, overview };
     } catch {
       // What `fetch` throws says no more than that nothing answered.
-      return { state: "away", why: "the node does not answer" };
+      return { state: "away", why: "" };
     }
   }
 

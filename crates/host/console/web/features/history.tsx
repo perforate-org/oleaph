@@ -100,7 +100,6 @@ export function History() {
   return (
     <Panel
       title="Activity"
-      note="What this node served as a leader"
       action={
         <Tabs value={range()} onValueChange={(next) => range.set(next === "day" ? "day" : "hour")}>
           <TabsList>
@@ -110,7 +109,7 @@ export function History() {
         </Tabs>
       }
     >
-      <If when={recorded()} else={<Small>Nothing yet. The node records a point each minute while it leads a shard of this space.</Small>}>
+      <If when={recorded()} else={<Small>No data yet</Small>}>
         <View class="gap-5">
           <Chart label="Reads" what="reads" />
           <Chart label="Writes" what="writes" />

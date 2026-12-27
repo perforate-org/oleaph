@@ -33,7 +33,9 @@ use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_http::Views;
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
-use oleaph_net::{Birth, Endpoint, NetError, Offer, Quic, Replicas, Server, Store, Tidings};
+use oleaph_net::{
+    Birth, Endpoint, NetError, Offer, Quic, Replicas, Server, Store, Telling, Tidings,
+};
 
 use crate::client::Publishing;
 use crate::client::standalone::{Engine, Indexed};
@@ -58,6 +60,7 @@ use crate::chores::committees::{self, errand, follow};
 use crate::chores::install::Unrecorded;
 use crate::chores::{Chore, archive, balance, index, install, outcall, reap, report, split, sweep};
 use crate::console::{Reply, execute};
+use crate::shown::fare::Witness;
 use crate::shown::overview::{Desk, Doors, Protocol, View};
 use crate::space::Uncreated;
 use oleaph_charter::{Charter, Keeps};
@@ -1123,20 +1126,29 @@ async fn s3(
     Ok(Some(client::Buckets::start(listener, client, keyring)?))
 }
 
-/// Starts serving the node's console to browsers, if `settings` ask for it.
+/// Has `serving` tell the other nodes how this one fares, and starts serving
+/// the node's console to browsers, if `settings` ask for it.
 async fn desk(
     settings: &Settings,
-    (me, doors): (&Peer, Doors),
-    (store, committees): (&Store, &Replicas),
+    (me, serving): (&Peer, &Serving),
+    (store, committees, quic): (&Store, &Replicas, &Quic),
 ) -> io::Result<Option<Desk>> {
+    let witness = Witness::new(
+        (settings.id(), settings.dir()),
+        store.inbox(),
+        committees.clone(),
+    );
+    let witness = Arc::new(witness);
+    let telling: Arc<dyn Telling> = Arc::<Witness>::clone(&witness);
+    serving.server.tell_with(telling);
     let Some(addr) = settings.console() else {
         return Ok(None);
     };
     let listener = TcpListener::bind(addr).await?;
     let view = View::new(
         (settings.id(), me),
-        doors,
-        (store.inbox(), committees.clone()),
+        serving.doors(),
+        (witness, quic.clone()),
     );
     Desk::start(listener, settings.dir(), view).map(Some)
 }
@@ -1350,7 +1362,7 @@ async fn open(
         aiming,
         runs,
     };
-    server.desk = desk(settings, (&me, server.doors()), (&store, &replicas)).await?;
+    server.desk = desk(settings, (&me, &server), (&store, &replicas, &quic)).await?;
     Ok(Opened {
         store,
         quic,
