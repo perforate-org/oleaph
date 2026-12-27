@@ -35,6 +35,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b5c1865780388bfa186411ab5f247819487fc4864c6e9c3106611fa347586e1"
+dependencies = [
+ "alloc-no-stdlib",
+]
+
+[[package]]
 name = "alloca"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -346,6 +361,27 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "brotli"
+version = "9.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f0a0059e8bade81e72d4f7f1c4a13f23b8463f325e2c847b0eb144fd795d8d2"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
+ "brotli-decompressor",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "6.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
 ]
 
 [[package]]
@@ -3026,6 +3062,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-coding"
+version = "0.0.1"
+dependencies = [
+ "brotli",
+ "bytes",
+ "proptest",
+]
+
+[[package]]
 name = "oleaph-consensus"
 version = "0.0.1"
 dependencies = [
@@ -3239,12 +3284,14 @@ name = "oleaph-http"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
+ "blake3",
  "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
  "oleaph-client",
  "oleaph-codec",
+ "oleaph-coding",
  "oleaph-crypto",
  "oleaph-doors",
  "oleaph-fetch",
@@ -3258,6 +3305,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "sha2 0.11.2",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-rustls",
