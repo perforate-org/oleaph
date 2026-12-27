@@ -1,0 +1,454 @@
+//! The calls of a state that run before their turn, in threads of their own.
+//!
+//! What a call comes to follows from the call, its moment, what the shard
+//! keeps for it and what it finds in the keys. So a shard may run a call
+//! before those ahead of it applied, on the keys as it expects them, and
+//! note what it found. In the call's turn it looks whether all of that is
+//! still so: then the call came to what it would come to now, and need not
+//! run again. Else it runs as if it never had.
+//!
+//! Block-STM ([arXiv 2203.06871](https://arxiv.org/abs/2203.06871)) runs the
+//! transactions of a block so. As a call declares the keys it touches,
+//! whoever has several run can tell which are likely to meet, and has those
+//! wait for one another: each then finds what the one before it left.
+
+use std::collections::BTreeMap;
+use std::ops::{Bound, RangeBounds as _};
+use std::sync::{PoisonError, RwLock};
+
+use lara_graph::NodeLabel;
+use oleaph_graph::{Answer, Change, Finding, GlobalVertexId, GraphRead, Place, Touched};
+
+use super::{Keys, KvStateOn};
+use crate::across::Deadline;
+use crate::command::call::{Call, Kept, Ran};
+use crate::command::script::graphing::{Graphing, Graphless};
+use crate::command::script::{Held, Holding};
+use crate::command::txn::KvOp;
+use crate::outcome::Abort;
+use crate::span::Spans;
+
+/// A call that ran before its turn, with all that went into what it came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tried {
+    call: Call,
+    now: Deadline,
+    kept: Kept,
+    /// The keys its shard held, if it may be told: one that may reach for the
+    /// graph is, where it reads beside that.
+    held: Option<Spans>,
+    /// What it found in the keys, in the order it asked.
+    found: Vec<Found>,
+    ran: Ran,
+}
+
+/// A question about the keys, and what they answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Found {
+    /// What a key holds.
+    Held(Vec<u8>, Option<Held>),
+    /// The keys of a stretch that hold a value, after some and at most some.
+    Some(Stretch, (u64, u64), Vec<Vec<u8>>),
+    /// The one at an index among them.
+    Nth(Stretch, u64, Option<Vec<u8>>),
+    /// How many they are.
+    Count(Stretch, u64),
+}
+
+/// The keys from one bound to another.
+type Stretch = (Bound<Vec<u8>>, Bound<Vec<u8>>);
+
+/// A [`Stretch`] of someone else.
+type Lent<'keys> = (Bound<&'keys [u8]>, Bound<&'keys [u8]>);
+
+/// `stretch`, borrowed.
+fn lent((start, end): &Stretch) -> Lent<'_> {
+    (
+        start.as_ref().map(Vec::as_slice),
+        end.as_ref().map(Vec::as_slice),
+    )
+}
+
+impl Found {
+    /// Whether `holding` still answers so.
+    fn stands<H: Holding>(&self, holding: &mut H) -> Result<bool, H::Error> {
+        Ok(match self {
+            Self::Held(key, held) => holding.held(key)? == *held,
+            Self::Some(stretch, (skip, take), keys) => {
+                let (start, end) = lent(stretch);
+                holding.some_between(start, end, *skip, *take)? == *keys
+            }
+            Self::Nth(stretch, index, key) => {
+                let (start, end) = lent(stretch);
+                holding.nth_between(start, end, *index)? == *key
+            }
+            Self::Count(stretch, count) => {
+                let (start, end) = lent(stretch);
+                holding.count_between(start, end)? == *count
+            }
+        })
+    }
+}
+
+impl Tried {
+    /// The fuel the interpreter burned running it.
+    #[must_use]
+    pub const fn burned(&self) -> u64 {
+        self.ran.burned()
+    }
+
+    /// What `call` comes to at `now` with `kept` on `holding`, of a shard
+    /// whose keys are `held`, as far as is known there, if that is the call
+    /// that was tried, and it would find what it found: `None` when it is to
+    /// run.
+    ///
+    /// # Errors
+    ///
+    /// When `holding` fails.
+    pub(crate) fn come_to<H: Holding>(
+        self,
+        (call, now): (&Call, Deadline),
+        kept: &Kept,
+        (holding, held): (&mut H, Option<&Spans>),
+    ) -> Result<Option<Ran>, H::Error> {
+        if self.now != now || !self.kept.is(kept) || self.call != *call {
+            return Ok(None);
+        }
+        if self.held.is_some() && self.held.as_ref() != held {
+            return Ok(None);
+        }
+        for found in &self.found {
+            if !found.stands(holding)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(self.ran))
+    }
+}
+
+/// Calls that run before their turn, side by side: each finds the keys as a
+/// state holds them, with what those that ran before it here wrote.
+#[derive(Debug)]
+pub struct Trials<H> {
+    holding: H,
+    now: Deadline,
+    /// What the calls wrote, last.
+    written: Written,
+}
+
+/// Why a call does not run before its turn: what it is to find is not known
+/// yet, or cannot be read.
+#[derive(Debug)]
+struct Untold;
+
+impl<H: Holding + Copy + Send> Trials<H> {
+    /// For calls that run at `now` on `holding`.
+    const fn new(holding: H, now: Deadline) -> Self {
+        Self {
+            holding,
+            now,
+            written: RwLock::new(BTreeMap::new()),
+        }
+    }
+
+    /// Where the calls run on.
+    const fn holding(&self) -> H {
+        self.holding
+    }
+
+    /// Runs `call` with `kept`, whose body has to be kept, on the shard whose
+    /// keys are `held`: `None` when it may
+    /// come to something else in its turn, whatever the calls that did not run
+    /// here before it do.
+    fn run(&self, (call, kept): (Call, Kept), held: &Spans) -> Option<Tried>
+    where
+        H: Sync,
+    {
+        let now = self.now;
+        let mut asking = Asking {
+            holding: self.holding,
+            written: &self.written,
+            found: Vec::new(),
+        };
+        let mut graph = Unmet::new(held);
+        let ran = call.run_beside(now, (&mut asking, &mut graph), &kept);
+        let found = asking.found;
+        let ran = ran.ok()?.ok().filter(|_| graph.stopped.is_none())?;
+        if let Some(writes) = ran.written().filter(|writes| !writes.is_empty()) {
+            let mut written = self.written.write().unwrap_or_else(PoisonError::into_inner);
+            for op in writes.ops() {
+                let left = match op {
+                    KvOp::Put {
+                        value, lifetime, ..
+                    } => Some((value.clone(), *lifetime)),
+                    KvOp::Delete { .. } => None,
+                };
+                let _before = written.insert(op.key().to_vec(), left);
+            }
+        }
+        Some(Tried {
+            call,
+            now,
+            held: kept.granted().map(|_access| held.clone()),
+            kept,
+            found,
+            ran,
+        })
+    }
+}
+
+impl<M: Keys + Sync> KvStateOn<M>
+where
+    Self: Sync,
+{
+    /// To run calls at `moment` on the keys as they are, before their turn:
+    /// nothing changes.
+    pub fn trials(&self, moment: Deadline) -> Trials<&Self> {
+        Trials::new(self, self.clock.now().max(moment))
+    }
+}
+
+impl<M: Keys + Sync> Trials<&KvStateOn<M>>
+where
+    KvStateOn<M>: Sync,
+{
+    /// Runs `call`, as it runs on the shard of the state, whose keys are
+    /// `held`, on what the calls that ran here before left: what
+    /// [`KvStateOn::apply_tried`] takes with it, or `None` when it is not to
+    /// be told before the call's turn. One that brings its body, or whose
+    /// body lies among the keys, waits for that.
+    pub fn try_call(&self, call: &Call, held: &Spans) -> Option<Tried> {
+        if !call.is_beside() || call.body().is_some() {
+            return None;
+        }
+        let state = self.holding();
+        let kept = state.resolve(call).ok()?;
+        let opened = state.opened(call, held).into_owned();
+        self.run((opened, kept), held)
+    }
+}
+
+/// What calls that ran here wrote, over the keys they found.
+type Written = RwLock<BTreeMap<Vec<u8>, Option<Held>>>;
+
+/// The keys as a call finds them, and what it found.
+struct Asking<'trials, H> {
+    holding: H,
+    written: &'trials Written,
+    found: Vec<Found>,
+}
+
+impl<H> Asking<'_, H> {
+    /// The keys of `stretch`, unless a call before wrote some of them.
+    fn among(&self, (start, end): Lent<'_>) -> Result<Stretch, Untold> {
+        let written = self.written.read().unwrap_or_else(PoisonError::into_inner);
+        if written
+            .keys()
+            .any(|key| (start, end).contains(key.as_slice()))
+        {
+            return Err(Untold);
+        }
+        drop(written);
+        Ok((start.map(<[u8]>::to_vec), end.map(<[u8]>::to_vec)))
+    }
+}
+
+impl<H: Holding> Holding for Asking<'_, H> {
+    type Error = Untold;
+
+    fn held(&mut self, key: &[u8]) -> Result<Option<Held>, Untold> {
+        let written = self.written.read().unwrap_or_else(PoisonError::into_inner);
+        let wrote = written.get(key).cloned();
+        drop(written);
+        let held = match wrote {
+            Some(wrote) => wrote,
+            None => self.holding.held(key).map_err(|_unread| Untold)?,
+        };
+        self.found.push(Found::Held(key.to_vec(), held.clone()));
+        Ok(held)
+    }
+
+    fn keys_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<Vec<Vec<u8>>, Untold> {
+        self.some_between(start, end, 0, u64::MAX)
+    }
+
+    fn nth_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        index: u64,
+    ) -> Result<Option<Vec<u8>>, Untold> {
+        let stretch = self.among((start, end))?;
+        let key = self.holding.nth_between(start, end, index);
+        let key = key.map_err(|_unread| Untold)?;
+        self.found.push(Found::Nth(stretch, index, key.clone()));
+        Ok(key)
+    }
+
+    fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, Untold> {
+        let stretch = self.among((start, end))?;
+        let count = self.holding.count_between(start, end);
+        let count = count.map_err(|_unread| Untold)?;
+        self.found.push(Found::Count(stretch, count));
+        Ok(count)
+    }
+
+    fn some_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, Untold> {
+        let stretch = self.among((start, end))?;
+        let keys = self.holding.some_between(start, end, skip, take);
+        let keys = keys.map_err(|_unread| Untold)?;
+        self.found
+            .push(Found::Some(stretch, (skip, take), keys.clone()));
+        Ok(keys)
+    }
+}
+
+/// A graph that is there in the call's turn alone: one that reaches for it
+/// is to run then.
+#[derive(Debug)]
+struct Unmet<'shard> {
+    /// The keys of the shard.
+    held: &'shard Spans,
+    /// Why a call that reached for the graph stopped.
+    stopped: Option<Abort>,
+}
+
+impl<'shard> Unmet<'shard> {
+    /// The graph of a shard whose keys are `held`.
+    const fn new(held: &'shard Spans) -> Self {
+        Self {
+            held,
+            stopped: None,
+        }
+    }
+
+    fn stop<T>(&mut self) -> Result<T, Abort> {
+        Err(self.stopped.insert(Abort::Ungraphed).clone())
+    }
+}
+
+impl Graphing for Unmet<'_> {
+    fn read(&mut self, _read: &GraphRead) -> Result<Finding, Abort> {
+        self.stop()
+    }
+
+    fn list(&mut self, _label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort> {
+        self.stop()
+    }
+
+    fn make(&mut self, _change: Change) -> Result<Answer, Abort> {
+        self.stop()
+    }
+
+    fn place(&mut self, _near: &[GlobalVertexId]) -> Result<Place, Abort> {
+        self.stop()
+    }
+
+    fn touched(&self) -> &Touched {
+        Graphless.touched()
+    }
+
+    fn keys(&self) -> Option<&Spans> {
+        Some(self.held)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    use std::sync::RwLock;
+
+    use super::{Asking, Found, Unmet};
+    use crate::command::Command;
+    use crate::command::script::Holding as _;
+    use crate::command::script::graphing::Graphing as _;
+    use crate::command::txn::WriteBatch;
+    use crate::outcome::Abort;
+    use crate::span::Spans;
+    use crate::state::KvState;
+    use crate::version::Version;
+
+    fn holding(keys: &[&str]) -> KvState {
+        let mut state = KvState::default();
+        for (version, key) in (1..).zip(keys) {
+            let put = Command::Kv(WriteBatch::new().put(*key, "1"));
+            let _put = state.apply(Version::new(version), put).unwrap();
+        }
+        state
+    }
+
+    /// Each question about a stretch stands until its own answer changes.
+    #[test]
+    fn what_was_found_stands_while_it_is_answered_so() {
+        let state = holding(&["b", "c", "e"]);
+        let written = RwLock::new(BTreeMap::new());
+        let mut asking = Asking {
+            holding: &state,
+            written: &written,
+            found: Vec::new(),
+        };
+        let (start, end) = (Included(b"b".as_slice()), Excluded(b"e".as_slice()));
+        assert_eq!(asking.count_between(start, end).unwrap(), 2);
+        assert_eq!(
+            asking.nth_between(start, end, 0).unwrap(),
+            Some(b"b".to_vec())
+        );
+        assert_eq!(asking.some_between(start, end, 1, 1).unwrap(), [b"c"]);
+        assert_eq!(asking.keys_between(Unbounded, end).unwrap(), [b"b", b"c"]);
+        let found = asking.found;
+        let stand = |keys: &[&str]| {
+            let other = holding(keys);
+            let stand = found.iter().map(|found| found.stands(&mut &other).unwrap());
+            stand.collect::<Vec<_>>()
+        };
+        assert_eq!(stand(&["b", "c"]), [true; 4], "e lies past them");
+        assert_eq!(stand(&["b", "c", "d"]), [false, true, true, false]);
+        assert_eq!(stand(&["a", "b", "c"]), [true, true, true, false]);
+        assert_eq!(stand(&["b", "d"]), [true, true, false, false]);
+        assert_eq!(stand(&["bb", "c"]), [true, false, true, false]);
+        assert!(matches!(
+            found.as_slice(),
+            [Found::Count(..), Found::Nth(..), ..]
+        ));
+    }
+
+    #[test]
+    fn a_call_that_lists_the_graph_stops() {
+        let held = Spans::default();
+        let mut graph = Unmet::new(&held);
+        assert_eq!(graph.list(None), Err(Abort::Ungraphed));
+        assert_eq!(graph.stopped, Some(Abort::Ungraphed));
+    }
+
+    /// What a call wrote is in no range yet, so ranges over it are not told.
+    #[test]
+    fn a_range_over_what_was_written_is_not_told() {
+        let state = holding(&["b"]);
+        let written = RwLock::new(BTreeMap::from([(b"c".to_vec(), None)]));
+        let mut asking = Asking {
+            holding: &state,
+            written: &written,
+            found: Vec::new(),
+        };
+        let (start, past) = (Included(b"b".as_slice()), Excluded(b"c".as_slice()));
+        assert_eq!(asking.count_between(start, past).unwrap(), 1);
+        let over = Included(b"c".as_slice());
+        assert!(asking.count_between(start, over).is_err());
+        assert!(asking.nth_between(start, over, 0).is_err());
+        assert!(asking.some_between(start, over, 0, 1).is_err());
+        assert!(asking.keys_between(start, over).is_err());
+        assert_eq!(asking.held(b"c").unwrap(), None);
+        assert_eq!(asking.found.len(), 2);
+    }
+}

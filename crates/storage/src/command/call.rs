@@ -961,6 +961,11 @@ impl Ran {
         reads.add(&self.beside);
     }
 
+    /// What it writes, unless it stopped.
+    pub(crate) fn written(&self) -> Option<&WriteBatch> {
+        self.stopped.is_none().then_some(&self.writes)
+    }
+
     /// Whether what it did is done: one that failed changes nothing.
     pub(crate) const fn is_done(&self) -> bool {
         matches!(self.reply, Interpreted::Replied(_))
@@ -1581,6 +1586,23 @@ pub struct Kept {
 }
 
 impl Kept {
+    /// What the call may do in the graph, if anything.
+    pub(crate) const fn granted(&self) -> Option<Access> {
+        self.graph
+    }
+
+    /// Whether a call comes to the same with `other`: of a body both hold,
+    /// that is looked at by where it lies, as it may be megabytes.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        let same_body = match (&self.body, &other.body) {
+            (Some(one), Some(another)) => Arc::ptr_eq(one, another),
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        let rest = |kept: &Self| (kept.allowance, kept.digest, kept.graph, kept.awaited);
+        same_body && rest(self) == rest(other)
+    }
+
     /// `body`, run within `allowance`.
     #[must_use]
     pub const fn new(body: Option<Arc<[u8]>>, allowance: Allowance) -> Self {
