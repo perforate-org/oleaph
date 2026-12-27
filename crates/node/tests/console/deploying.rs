@@ -110,7 +110,22 @@ fn deploys(
     runs("count", "0");
     assert!(holds(&first), "for the version before");
 
-    let script = folder.path().join("files").join(&second);
+    // The next one has another file, and pages still ask for that of this one.
+    let next = folder.path().join("next");
+    let (one, two) = (b"the-file-of-one", b"the-file-of-two");
+    let mut app = std::fs::read(WEB_GUEST).unwrap();
+    let at = app.windows(one.len()).position(|part| part == one).unwrap();
+    let named = app.iter_mut().skip(at).zip(two);
+    named.for_each(|(byte, other)| *byte = *other);
+    std::fs::write(&next, app).unwrap();
+    let third = built(folder.path(), next.to_str().unwrap(), "// three");
+    std::fs::remove_file(next).unwrap();
+    drop(shown(deploy(&from)));
+    for file in ["the-file-of-two", "the-file-of-one"] {
+        runs(&format!("left/{file}"), file);
+    }
+
+    let script = folder.path().join("files").join(&third);
     std::fs::write(script, "another").unwrap();
     let (done, wrong) = deploy(&from);
     assert!(
