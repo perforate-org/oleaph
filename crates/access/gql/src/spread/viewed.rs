@@ -239,7 +239,7 @@ pub struct Viewed<'v, G: Graph> {
     visible: &'v Visible,
     names: Names<'v>,
     graph: &'v G,
-    /// What was changed of the graph since, all of it, if anything was. Whoever
+    /// What was changed of the graph since, all of it, where that is told. Whoever
     /// reads what is seen here is to know what they see of that
     /// ([`Self::glimpse`]).
     since: Option<&'v Facts>,
@@ -475,9 +475,8 @@ impl<'v, G: Graph> Viewed<'v, G> {
 
     /// As [`Self::new`], where `since` was changed of the graph.
     pub(crate) fn changed(view: &'v View, graph: &'v G, since: &'v Facts) -> Self {
-        let since = (!since.is_unchanged()).then_some(since);
         Self {
-            since,
+            since: Some(since),
             ..Self::new(view, graph)
         }
     }
@@ -560,13 +559,7 @@ impl<'v, G: Graph> Viewed<'v, G> {
     }
 
     /// Of which of those that each rule is `asked` of it holds.
-    async fn held(&self, mut asked: Held) -> Result<Held, Broken<G::Error>> {
-        if let Some(since) = self.since {
-            // Nothing is so of what is gone.
-            for of_it in asked.values_mut() {
-                of_it.retain(|owner| since.is_left(*owner));
-            }
-        }
+    async fn held(&self, asked: Held) -> Result<Held, Broken<G::Error>> {
         let has_lead = |rule| {
             let rule = self.visible.rule(rule);
             rule.is_some_and(|rule| rule.lead().is_some())

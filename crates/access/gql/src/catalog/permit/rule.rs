@@ -426,3 +426,45 @@ impl Rules {
         Ok(Self { each, layouts })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::Value;
+    use oleaph_codec::Reader;
+
+    use super::super::condition::{Comparison, Proviso, Test, Tip};
+    use super::Rule;
+    use crate::catalog::name::Name;
+    use crate::catalog::numbers::{Kind, Numbers};
+
+    fn name(text: &str) -> Name {
+        Name::new(text).unwrap()
+    }
+
+    #[test]
+    fn what_is_so_of_the_ends_of_an_edge_comes_back_as_it_was() {
+        let learned = |kind, names: &[&str]| {
+            let mut numbers = Numbers::new(kind);
+            for one in names {
+                let _is_new = numbers.learn(&name(one)).unwrap();
+            }
+            numbers
+        };
+        let nodes = learned(Kind::NodeLabel, &["a", "b"]);
+        let edges = learned(Kind::EdgeLabel, &[]);
+        let properties = learned(Kind::Property, &["x"]);
+        let test = || Test::new(name("x"), Comparison::Less, &Value::Int64(3)).unwrap();
+        let tip = |label, tests| Tip {
+            label: name(label),
+            tests,
+        };
+        let ends = [Some(tip("a", Vec::new())), Some(tip("b", vec![test()]))];
+        let condition = Proviso::between(vec![test()], ends).unwrap();
+        let rule = Rule::of(&condition, [&nodes, &edges, &properties]).unwrap();
+        let mut bytes = Vec::new();
+        rule.encode(&mut bytes).unwrap();
+        let mut reader = Reader::new(&bytes);
+        assert_eq!(Rule::decode(&mut reader), Ok(rule));
+        assert_eq!(reader.finish(), Ok(()));
+    }
+}

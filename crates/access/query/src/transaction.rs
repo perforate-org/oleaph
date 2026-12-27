@@ -363,7 +363,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             Names::Own(own, counts) => {
                 let site = Within::new(graph, (written, own, counts));
                 let live = self.access.live(space);
-                let _latest = Box::pin(site.commit((&self.basis, self.tries), live)).await?;
+                Box::pin(site.commit((&self.basis, self.tries), live)).await?;
                 let _newer = self.access.catalog(space).await;
             }
         }

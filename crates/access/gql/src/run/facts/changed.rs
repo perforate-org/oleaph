@@ -405,16 +405,6 @@ impl Changed {
         edge
     }
 
-    /// Whether there is none.
-    pub(super) fn is_nothing(&self) -> bool {
-        self.added == 0
-            && self.labels.is_empty()
-            && self.records.is_empty()
-            && self.gone.is_empty()
-            && self.linked.is_empty()
-            && self.unlinked.is_empty()
-    }
-
     /// It, where only what `is_seen` is there, and what was in a record is what
     /// `shown` says. What is added next has the same number as here.
     pub(super) fn only(

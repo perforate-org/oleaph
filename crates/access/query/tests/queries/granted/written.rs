@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::pin::pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::{join, join_all, select};
@@ -9,7 +10,7 @@ use oleaph_client::Error::Contended;
 use oleaph_client::Shards;
 use oleaph_crypto::Principal;
 use oleaph_query::{
-    Answer, Broken, Denial, Fault, Queries, Text, Transaction, Unanswered, Unfit, Value,
+    Answer, Broken, Denial, Fault, Known, Queries, Text, Transaction, Unanswered, Unfit, Value,
 };
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
@@ -168,6 +169,12 @@ fn a_name_that_is_hidden_is_told_as_one_that_is_not_there() {
             let is_unlearned = matches!(refused, Err(Unanswered::Unfit(Unfit::Refused(_))));
             assert!(is_unlearned, "{refused:?}");
         }
+        // Nor is there such a name from then on.
+        let known = Arc::new(Known::nothing());
+        let late = Queries::knowing(&cluster, Arc::clone(&known));
+        let _names = ask(&late, "MATCH (n:Secret) RETURN n").await.unwrap();
+        let is_known = |name| format!("{known:?}").contains(name);
+        assert_eq!(["Secret", "Nothing"].map(is_known), [true, false]);
         // Whoever may make anything makes the names too.
         let every = "GRANT CREATE ON GRAPH CURRENT_GRAPH NODES * TO PUBLIC";
         let _granted = ask(&trusted, every).await.unwrap();
@@ -194,7 +201,17 @@ fn a_transaction_is_of_whoever_asks() {
         let changed = Text::gql("MATCH (n:Note) SET n.text = n.text || '!'");
 
         let mut transaction = Transaction::new(&theirs, HERE);
-        let _made = transaction.ask(made("a"), &none).await.unwrap();
+        let made_and_told = Text::gql(format!(
+            "INSERT (n:Note {{text: 'a', owner: '{ada}'}}) RETURN ELEMENT_ID(n) AS id"
+        ));
+        let id = transaction.ask(made_and_told, &none).await.unwrap();
+        let [Value::Uint64(id)] = id.rows()[0][..] else {
+            panic!("an id: {id:?}");
+        };
+        // What they made is there for them by the id that it was told to have.
+        let by_id = format!("MATCH (n) WHERE ELEMENT_ID(n) = {id} RETURN n.text AS text");
+        let found = transaction.ask(Text::gql(by_id), &none).await.unwrap();
+        assert_eq!(found.rows(), [[Value::Text("a".to_owned())]]);
         let _changed = transaction.ask(changed.clone(), &none).await.unwrap();
         transaction.commit().await.unwrap();
         assert_eq!(notes(&cluster).await, ["a!"]);
@@ -216,6 +233,51 @@ fn a_transaction_is_of_whoever_asks() {
         let _other = other.ask(changed, &none).await.unwrap();
         other.commit().await.unwrap();
         assert_eq!(notes(&cluster).await, ["a!!"]);
+    });
+}
+
+#[test]
+fn one_who_writes_goes_by_what_was_declared_since() {
+    SimRuntime::with_seed(168).block_on(async {
+        let cluster = cluster(168).await;
+        let trusted = Queries::new(&cluster);
+        for text in [
+            "INSERT (:Note {text: 'a'})",
+            "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES * TO PUBLIC",
+            "GRANT READ ON GRAPH CURRENT_GRAPH NODES * TO PUBLIC",
+            "GRANT UPDATE ON GRAPH CURRENT_GRAPH NODES * TO PUBLIC",
+        ] {
+            let _done = ask(&trusted, text).await.unwrap();
+        }
+        let known = Arc::new(Known::nothing());
+        let theirs = Queries::knowing(&cluster, Arc::clone(&known)).by(Some(someone(1)));
+        let set = "MATCH (n:Note) WHERE n.text = 'a' SET n.text = 'a' RETURN n";
+        let _known = ask(&theirs, set).await.unwrap();
+
+        // It is told by the names of now.
+        let _label = ask(&trusted, "MATCH (n:Note) SET n:Late").await.unwrap();
+        let told = ask(&theirs, set).await.unwrap();
+        let [Value::Record(node)] = &told.rows()[0][..] else {
+            panic!("a node: {told:?}");
+        };
+        let labels = ["Note", "Late"].map(|label| Value::Text(label.to_owned()));
+        let labels = ("labels".to_owned(), Value::List(labels.to_vec()));
+        assert!(node.contains(&labels), "{node:?}");
+
+        let is_known = |index| format!("{known:?}").contains(index);
+        let _index = ask(&trusted, "CREATE INDEX texts FOR (n:Note) ON (n.text)")
+            .await
+            .unwrap();
+        assert!(!is_known("texts"));
+        let _met = ask(&theirs, set).await.unwrap();
+        assert!(is_known("texts"));
+        // An index that finds nothing tells of a newer one as well.
+        let _other = ask(&trusted, "CREATE INDEX others FOR (n:Note) ON (n.owner)")
+            .await
+            .unwrap();
+        let nothing = "MATCH (n:Note {text: 'z'}) SET n.text = 'b'";
+        let _nothing = ask(&theirs, nothing).await.unwrap();
+        assert!(is_known("others"));
     });
 }
 

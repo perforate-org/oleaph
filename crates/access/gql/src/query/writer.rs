@@ -25,7 +25,6 @@ use leaph_gql::Value;
 
 use self::permits::Wants;
 use self::wrote::Wrote;
-use crate::catalog::mark::Mark;
 use crate::catalog::permit::Allowed;
 use crate::catalog::permit::visible::Visible;
 use crate::catalog::permit::writable::Writable;
@@ -55,17 +54,10 @@ pub struct Writer {
 #[derive(Debug)]
 pub struct Ran<'run, G> {
     answer: Answered<Unplaced>,
-    mark: Option<Mark>,
     draft: Draft<'run, G>,
 }
 
 impl<'run, G: Graph> Ran<'run, G> {
-    /// As [`Edited::mark`](crate::Edited::mark).
-    #[must_use]
-    pub const fn mark(&self) -> Option<Mark> {
-        self.mark
-    }
-
     /// What it found as an answer, and the graph as it leaves it.
     #[must_use]
     pub fn into_parts(self) -> (Answered<Unplaced>, Draft<'run, G>) {
@@ -76,7 +68,6 @@ impl<'run, G: Graph> Ran<'run, G> {
 /// What someone found in what they see, and did to it.
 struct Done {
     answer: Answered<Unplaced>,
-    mark: Option<Mark>,
     deeds: Vec<Deed>,
     /// What is to be permitted once it is done to all of the graph.
     after: Wants,
@@ -136,7 +127,6 @@ impl Writer {
         }
         Ok(Ran {
             answer: done.answer,
-            mark: done.mark.max(run.mark()),
             draft: Draft::from_run(run),
         })
     }
@@ -153,13 +143,13 @@ impl Writer {
             let seen = viewed.glimpse().await?.noting();
             let mut found = edit.found(Run::resumed(&viewed, seen)).await?;
             let answer = found.unplaced(self.catalog()).await?;
-            Ok::<_, Broken<G::Error>>((answer, found.mark(), found.into_run().into_facts()))
+            Ok::<_, Broken<G::Error>>((answer, found.into_run().into_facts()))
         };
         let found = Box::pin(found).await;
         // What was found without knowing what is hidden is nothing to go by, a
         // fault too.
         viewed.sure()?;
-        let (answer, mark, seen) = found?;
+        let (answer, seen) = found?;
         let deeds = seen.into_deeds();
         let wrote = Wrote::of(&deeds, self.catalog());
         let labels = viewed.seen_labels(wrote.old_vertices()).await?;
@@ -174,7 +164,6 @@ impl Writer {
         }
         Ok(Done {
             answer,
-            mark,
             deeds,
             after,
         })

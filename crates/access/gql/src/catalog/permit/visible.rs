@@ -381,7 +381,14 @@ mod tests {
         assert_eq!(columns(&to(knows(), since)), [None, told("since")]);
         // What is of all nodes names none of them.
         let any = Permit::new(Selected::AllNodes, Right::Create(one("name")));
-        assert_eq!(columns(&to(person(), any)), [Some(vec![]), None]);
+        let any = to(person(), any);
+        assert_eq!(columns(&any), [Some(vec![]), None]);
+        // It is a name that they know all the same.
+        let allowed: Allowed = any.into_iter().collect();
+        let writable = both.writable(&allowed, &[]);
+        let seen = both.seen(&both.visible(&allowed), Some(&writable));
+        let is_known = ["name", "age"].map(|text| seen.property(&name(text)).is_some());
+        assert_eq!(is_known, [true, false]);
     }
 
     #[test]

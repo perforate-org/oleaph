@@ -318,7 +318,7 @@ async fn add_nodes<G: Graph>(
     let presets = preset(properties);
     let facts = known.facts_mut();
     for (row, record) in rows.iter_mut().zip(records) {
-        let to_note = facts.are_noted().then(|| record.clone());
+        let to_note = facts.noted(|| record.clone());
         let vertex = facts.add_vertex(carried.clone(), record, beside(row));
         let vertex = vertex.ok_or(Broken::TooMany)?;
         if let Some(noted) = to_note {
@@ -362,7 +362,7 @@ async fn add_edges<G: Graph>(
             facts.is_there(vertex).map(|()| vertex)
         };
         let ends = Ends::new(end(from)?, label, end(to)?);
-        let to_note = facts.are_noted().then(|| record.clone());
+        let to_note = facts.noted(|| record.clone());
         let edge = facts.add_edge(ends, record);
         if let Some(noted) = to_note {
             let presets = presets.clone();
@@ -584,8 +584,8 @@ impl Rewriting {
     /// What `owner` is to be.
     fn outcome(self, sight: &Sight<'_>, owner: Owner) -> Result<Outcome, Fault> {
         sight.keep(owner)?;
-        let noted = sight.facts().are_noted();
-        let asked = noted.then(|| self.asked(sight, owner)).transpose()?;
+        let asked = sight.facts().noted(|| self.asked(sight, owner));
+        let asked = asked.transpose()?;
         let is_labeled = !(self.given.is_empty() && self.taken.is_empty());
         let labels = match owner {
             Owner::Node(vertex) if is_labeled => {
@@ -636,8 +636,8 @@ impl Rewriting {
         properties.extend(self.properties.clone());
         // A label that it does not have here is none to take off it elsewhere.
         let had = match owner {
-            Owner::Node(vertex) if !self.taken.is_empty() => sight.labels(vertex)?,
-            Owner::Node(_) | Owner::Edge(_) => &[],
+            Owner::Node(vertex) => sight.labels(vertex)?,
+            Owner::Edge(_) => &[],
         };
         let taken = self.taken.iter().copied();
         let taken = taken.filter(|label| had.contains(label) || self.given.contains(label));

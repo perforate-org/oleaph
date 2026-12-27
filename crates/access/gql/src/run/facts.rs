@@ -135,9 +135,9 @@ impl Facts {
         Self { deeds, ..self }
     }
 
-    /// Whether it is.
-    pub(super) const fn are_noted(&self) -> bool {
-        matches!(self.deeds, Deeds::Noted(_))
+    /// `what`, if it is.
+    pub(super) fn noted<T>(&self, what: impl FnOnce() -> T) -> Option<T> {
+        matches!(self.deeds, Deeds::Noted(_)).then(what)
     }
 
     /// Notes `deed`, if anyone wants to know.
@@ -823,19 +823,6 @@ impl Facts {
         let mut vertices: BTreeSet<_> = self.changed.met().into_iter().chain(ends).collect();
         vertices.retain(|vertex| self.is_there(*vertex).is_ok());
         (vertices, edges)
-    }
-
-    /// Whether nothing was changed yet.
-    pub(crate) fn is_unchanged(&self) -> bool {
-        self.changed.is_nothing()
-    }
-
-    /// Whether `owner` is still there, as far as that is known.
-    pub(crate) fn is_left(&self, owner: Owner) -> bool {
-        match owner {
-            Owner::Node(vertex) => self.has(vertex) != Some(false),
-            Owner::Edge(edge) => self.is_linked(edge).is_ok(),
-        }
     }
 
     /// What is left of the changes to whoever goes by `catalog` and sees what

@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Act, Allowed, Broken, Fault, Permit, Refused, Sharing, Text, Unfit, Value};
+use oleaph_gql::{
+    Act, Allowed, Broken, Extent, Fault, Name, Permit, Refused, Right, Selected, Sharing, Text,
+    Unfit, Value,
+};
 
 use crate::graph::asked::Asked;
 use crate::graph::{Failed, Held};
@@ -49,6 +52,13 @@ fn forbids(held: &Held, permits: &[Permit], text: &str, act: Act) {
         matches!(told, Fault::Forbidden(by) if by == act),
         "{text}: {told}"
     );
+    let what = match act {
+        Act::Create => "create",
+        Act::Update => "update",
+        Act::Delete => "delete",
+    };
+    let said = format!("no permit to {what} this");
+    assert_eq!(told.to_string(), said, "{text}");
 }
 
 /// The numbers that `text` finds in all of the graph, in order.
@@ -218,6 +228,15 @@ fn a_label_is_given_by_one_who_may_make_anything_with_it() {
     assert_eq!(all(&by_rule, count), kept);
     let of_bob = "CREATE ON NODES Vip FOR (v:Vip) WHERE v.buyer = 'bob'";
     forbids(&held, &with(of_bob), vip, Act::Create);
+    let some = "CREATE ON NODES Vip {no} FOR (v:Vip) WHERE v.buyer = MSG_CALLER()";
+    forbids(&held, &with(some), vip, Act::Create);
+    // Which only a program can say.
+    let number = Extent::Property(Name::new("no").unwrap());
+    let any = Permit::new(Selected::AllNodes, Right::Create(number));
+    let any = [own.clone(), vec![any]].concat();
+    forbids(&held, &any, vip, Act::Create);
+    let (by_any, _) = after(&held, &with("CREATE ON NODES *"), vip);
+    assert_eq!(all(&by_any, count), kept);
 
     let off = "MATCH (o:Order {no: 1}) REMOVE o:Vip";
     let sees = [
@@ -251,6 +270,8 @@ fn a_name_is_told_apart_from_none_by_nobody_who_writes() {
             Err(other) => other.to_string(),
         }
     };
+    let named_so = "INSERT (:Order {no: 1})";
+    assert_eq!(told(&named, named_so), "done", "a permit names it");
     for name in ["sum", "never"] {
         let order = format!("INSERT (:Order {{{name}: 1}})");
         assert_eq!(told(&named, &order), "1 unlearned", "{name}");
@@ -396,6 +417,9 @@ fn a_row_that_hidden_ones_name_is_not_taken_away() {
     let unwitting = Fault::Unwitting.to_string();
     assert_eq!(told(asked.held(), &staff, &gone(1)), unwitting);
     assert_eq!(told(asked.held(), &staff, &gone(2)), unwitting);
+    let whole = "MATCH (p:person {no: 2}) DELETE p";
+    let why = fault(asked.held(), &staff, &[Text::gql(whole)]);
+    assert!(matches!(why, Fault::Unwitting), "{why}");
     let sees = granted(
         &["MATCH ON NODES sale", "READ ON NODES sale {seller}"],
         None,
@@ -450,4 +474,261 @@ fn an_index_has_what_is_written_of_it() {
         all(&written, "MATCH (o:Order {sum: 30}) RETURN o.no"),
         [1, 2, 3]
     );
+}
+
+/// People, and what they owe each other.
+fn debts() -> Asked {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE person (no BIGINT)");
+    asked.does("CREATE TABLE other (no BIGINT)");
+    asked.does(
+        "CREATE EDGE TABLE owes (FROM person TO person, sum BIGINT CHECK (sum > 0), \
+         note TEXT, rate BIGINT NOT NULL DEFAULT 1)",
+    );
+    asked.writes("INSERT (a:person {no: 1})-[:owes {sum: 5}]->(b:person {no: 2})");
+    asked
+}
+
+#[test]
+fn a_column_of_edges_is_known_to_one_who_may_write_it() {
+    let asked = debts();
+    let some = granted(
+        &[
+            "MATCH ON NODES person",
+            "MATCH ON EDGES owes",
+            "READ ON EDGES owes {sum}",
+            "UPDATE ON EDGES owes {note}",
+        ],
+        None,
+    );
+    let of = |column: &str| told(asked.held(), &some, &format!("SELECT {column} FROM owes"));
+    assert_eq!(of("sum"), "[Int64(5)]");
+    assert_eq!(of("note"), "[Null]");
+    assert_eq!(of("rate"), of("none").replace("none", "rate"));
+}
+
+#[test]
+fn why_an_edge_is_refused_is_told_to_one_who_sees_all_there_may_be() {
+    let asked = debts();
+    let edges = [
+        "MATCH ON EDGES owes",
+        "READ ON EDGES owes",
+        "CREATE ON EDGES owes",
+        "READ ON NODES person",
+    ];
+    let edges = granted(&edges, None);
+    let nothing = "MATCH (p:person {no: 1}) INSERT (p)-[:owes {sum: 0}]->(p)";
+    let why = |seen: &str| {
+        let may = [edges.clone(), granted(&[seen], None)].concat();
+        fault(asked.held(), &may, &[Text::gql(nothing)])
+    };
+    let all_seen = why("MATCH ON NODES person");
+    assert!(matches!(all_seen, Fault::Breach(_)), "{all_seen}");
+    let some_seen = why("MATCH ON NODES person FOR (p:person) WHERE p.no = 1");
+    assert!(matches!(some_seen, Fault::Unfitting), "{some_seen}");
+}
+
+#[test]
+fn why_an_edge_is_refused_is_not_told_to_one_who_sees_all_there_may_be_at_one_end() {
+    let mut half = debts();
+    half.does("CREATE EDGE TABLE has (FROM person TO other, sum BIGINT CHECK (sum > 0))");
+    let has = [
+        "MATCH ON NODES person",
+        "MATCH ON NODES other FOR (o:other) WHERE o.no = 1",
+        "MATCH ON EDGES has",
+        "READ ON EDGES has",
+        "CREATE ON EDGES has",
+    ];
+    half.writes("INSERT (:other {no: 1})");
+    let nothing = "MATCH (p:person), (o:other) INSERT (p)-[:has {sum: 0}]->(o)";
+    let told = fault(half.held(), &granted(&has, None), &[Text::gql(nothing)]);
+    assert!(matches!(told, Fault::Unfitting), "{told}");
+}
+
+#[test]
+fn a_vertex_leaves_a_table_where_hidden_edges_may_hold_it_only_unwittingly() {
+    let asked = debts();
+    let may = [
+        "MATCH ON NODES person",
+        "READ ON NODES person",
+        "DELETE ON NODES person",
+        "UPDATE ON NODES person",
+    ];
+    let may = granted(&may, None);
+    let off = "MATCH (p:person {no: 2}) REMOVE p:person";
+    let why = |held, permits: &[Permit]| fault(held, permits, &[Text::gql(off)]).to_string();
+    let unwitting = Fault::Unwitting.to_string();
+    assert_eq!(why(asked.held(), &may), unwitting);
+    let sees = [may.clone(), granted(&["MATCH ON EDGES owes"], None)].concat();
+    assert_ne!(why(asked.held(), &sees), unwitting);
+    // Of a table where it can be but the one end.
+    let mut one = Asked::default();
+    one.does("CREATE TABLE person (no BIGINT)");
+    one.does("CREATE TABLE other (no BIGINT)");
+    one.does("CREATE EDGE TABLE has (FROM person TO other)");
+    one.writes("INSERT (:person {no: 2})");
+    assert_eq!(why(one.held(), &may), unwitting);
+}
+
+#[test]
+fn a_row_goes_that_hidden_ones_would_go_with_or_forget() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE person (no BIGINT PRIMARY KEY)");
+    asked.does("CREATE TABLE note (of BIGINT REFERENCES person ON DELETE CASCADE)");
+    asked.does("CREATE TABLE gift (of BIGINT REFERENCES person ON DELETE SET NULL)");
+    asked.writes("INSERT (:person {no: 1}), (:note {of: 1}), (:gift {of: 1})");
+    let staff = [
+        "MATCH ON NODES person",
+        "READ ON NODES person",
+        "DELETE ON NODES person",
+    ];
+    let mut held = asked.held().clone();
+    let gone = [Text::sql("DELETE FROM person WHERE no = 1")];
+    let _done = wrote(&mut held, &granted(&staff, None), &gone).unwrap();
+    assert_eq!(all(&held, "MATCH (n:note) RETURN count(*)"), [0]);
+    assert_eq!(
+        all(&held, "MATCH (g:gift) WHERE g.of IS NULL RETURN count(*)"),
+        [1]
+    );
+}
+
+#[test]
+fn what_is_hidden_of_a_new_edge_has_its_default() {
+    let mut held = debts().held().clone();
+    let may = [
+        "MATCH ON NODES person",
+        "MATCH ON EDGES owes",
+        "CREATE ON EDGES owes {sum}",
+    ];
+    let made = "MATCH (p:person) INSERT (p)-[:owes {sum: 7}]->(p)";
+    let _made = wrote(&mut held, &granted(&may, None), &[Text::gql(made)]).unwrap();
+    let rates = "MATCH ()-[o:owes]->() RETURN o.rate";
+    assert_eq!(all(&held, rates), [1, 1, 1]);
+}
+
+#[test]
+fn an_edge_goes_out_of_sight_with_an_end() {
+    let asked = debts();
+    let may = [
+        "MATCH ON NODES person FOR (p:person) WHERE p.no < 5",
+        "READ ON NODES person",
+        "UPDATE ON NODES person",
+        "MATCH ON EDGES owes",
+        "CREATE ON EDGES owes",
+    ];
+    let texts = [
+        "MATCH (p:person {no: 1}), (q:person {no: 2}) INSERT (p)-[:owes {sum: 7}]->(q)",
+        "MATCH (p:person {no: 2}) SET p.no = 9",
+        "MATCH (p:person)-[o:owes]->() RETURN count(*)",
+        "MATCH ()<-[o:owes]-(p:person) RETURN count(*)",
+        "MATCH ()-[o:owes]->() RETURN count(*)",
+    ];
+    let told = wrote(
+        &mut asked.held().clone(),
+        &granted(&may, None),
+        &texts.map(Text::gql),
+    );
+    assert_eq!(told.unwrap(), [0; 3].map(Value::Int64));
+}
+
+#[test]
+fn a_number_that_is_hidden_of_a_new_row_is_made_for_it() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE ticket (whose TEXT, no BIGINT GENERATED ALWAYS AS IDENTITY)");
+    let mut held = asked.held().clone();
+    let ada = granted(
+        &["MATCH ON NODES ticket", "CREATE ON NODES ticket {whose}"],
+        None,
+    );
+    let rows = "INSERT INTO ticket (whose) VALUES ('ada'), ('bob')";
+    let _made = wrote(&mut held, &ada, &[Text::sql(rows)]).unwrap();
+    assert_eq!(all(&held, "MATCH (t:ticket) RETURN t.no"), [1, 2]);
+}
+
+#[test]
+fn a_number_that_is_only_made_is_given_by_nobody() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE ticket (whose TEXT, no BIGINT GENERATED ALWAYS AS IDENTITY)");
+    asked.does(
+        "CREATE EDGE TABLE next (FROM ticket TO ticket, no BIGINT GENERATED ALWAYS AS IDENTITY)",
+    );
+    asked.writes("INSERT (:ticket {whose: 'ada'})");
+    let all = [
+        "MATCH ON NODES ticket",
+        "CREATE ON NODES ticket {whose, no}",
+        "MATCH ON EDGES next",
+        "CREATE ON EDGES next {no}",
+    ];
+    let ada = granted(&all, None);
+    let node = "INSERT (:ticket {whose: 'ada', no: 5})";
+    forbids(asked.held(), &ada, node, Act::Create);
+    let edge = "MATCH (t:ticket) INSERT (t)-[:next {no: 5}]->(t)";
+    forbids(asked.held(), &ada, edge, Act::Create);
+}
+
+#[test]
+fn a_row_that_hidden_ones_may_name_is_changed_where_none_of_them_says() {
+    let asked = sales();
+    let staff = [
+        "MATCH ON NODES person",
+        "READ ON NODES person",
+        "UPDATE ON NODES person",
+    ];
+    let staff = granted(&staff, None);
+    let name = "UPDATE person SET name = 'Eve' WHERE no = 1";
+    assert_eq!(told(asked.held(), &staff, name), "[]");
+    let number = "UPDATE person SET no = 5 WHERE no = 1";
+    let unwitting = Fault::Unwitting.to_string();
+    assert_eq!(told(asked.held(), &staff, number), unwitting);
+}
+
+#[test]
+fn an_edge_that_was_made_is_there_for_the_edits_after() {
+    let asked = debts();
+    let all = [
+        "MATCH ON NODES person",
+        "READ ON NODES person",
+        "MATCH ON EDGES owes",
+        "READ ON EDGES owes",
+        "CREATE ON EDGES owes",
+        "UPDATE ON EDGES owes",
+    ];
+    let texts = [
+        "MATCH (p:person {no: 1}) INSERT (p)-[:owes {sum: 7}]->(p)",
+        "MATCH ()-[o:owes {sum: 7}]->() SET o.sum = 8",
+        "MATCH ()-[o:owes]->() RETURN sum(o.sum)",
+    ];
+    let told = wrote(
+        &mut asked.held().clone(),
+        &granted(&all, None),
+        &texts.map(Text::gql),
+    );
+    assert_eq!(told.unwrap(), [Value::Int64(13)]);
+}
+
+#[test]
+fn an_edge_that_one_made_and_may_not_see_is_not_there() {
+    let asked = debts();
+    let may = granted(
+        &["MATCH ON NODES person", "CREATE ON EDGES owes {sum}"],
+        None,
+    );
+    let texts = [
+        "MATCH (p:person) INSERT (p)-[:owes {sum: 7}]->(p)",
+        "MATCH ()-[o:owes]->() RETURN count(*)",
+    ];
+    let told = wrote(&mut asked.held().clone(), &may, &texts.map(Text::gql));
+    assert_eq!(told.unwrap(), [Value::Int64(0)]);
+}
+
+#[test]
+fn what_is_hidden_of_a_label_that_is_given_has_its_default() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE member (rank BIGINT NOT NULL DEFAULT 3)");
+    asked.writes("INSERT (:Person {no: 1})");
+    let may = ["MATCH ON NODES Person", "CREATE ON NODES member"];
+    let mut held = asked.held().clone();
+    let given = [Text::gql("MATCH (p:Person) SET p:member")];
+    let _given = wrote(&mut held, &granted(&may, None), &given).unwrap();
+    assert_eq!(all(&held, "MATCH (m:member) RETURN m.rank"), [3]);
 }

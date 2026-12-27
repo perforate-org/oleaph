@@ -359,10 +359,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let definition = tabling.definition(defining).await?;
         Box::pin(tabling.change(&definition)).await?;
         let within = tabling.into_site();
-        let latest =
-            Box::pin(within.commit((&basis, Tries::default()), self.access.live(space))).await?;
-        self.access.keep(space, &latest);
-        Ok(())
+        let live = self.access.live(space);
+        Box::pin(within.commit((&basis, Tries::default()), live)).await
     }
 
     /// Makes `changes` to the indexes of `space`, one after another.

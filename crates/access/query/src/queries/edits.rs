@@ -9,8 +9,8 @@ use futures_util::future::{Either, join3, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, Fault, Named, Parsed, Refused, Unfit,
-    Unplaced, Value, Writer,
+    Answer, Answered, Catalog, Changes, Draft, Edit, Named, Parsed, Refused, Unfit, Unplaced,
+    Value, Writer,
 };
 use oleaph_grants::Grants;
 use oleaph_graph::{GlobalVertexId, Vgp};
@@ -116,10 +116,12 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
             self.admit(space, &hand).await?;
         }
         let mut edits = edits(asked, hand.names());
-        // One that is refused may be right by what was declared since.
-        let is_behind = edits
-            .as_ref()
-            .map_or_else(|unfit| !is_for_good(unfit), |edits| has_unknown(edits));
+        // One that is refused may be right by what was declared since, but for one
+        // that asks the system.
+        let is_behind = edits.as_ref().map_or_else(
+            |unfit| !matches!(unfit, Unfit::System(_)),
+            |edits| has_unknown(edits),
+        );
         // Names are learned only once the newest catalog lacks them: SQL
         // means a label that is there already, whatever its case.
         if is_behind {
@@ -382,10 +384,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         let mut edited = match Box::pin(edit.run(draft)).await {
             Ok(edited) => edited,
             Err(Broken::Unread(error)) => return Ok(Err(error.into())),
-            Err(broken) if is_of_tables(&broken) => {
-                return self.breached(space, broken, hand).await;
-            }
-            Err(broken) => return Err(broken.into()),
+            Err(broken) => return self.breached(space, broken, hand).await,
         };
         // It is answered before anything changes, so that nothing can go
         // wrong with that any more once it has.
@@ -415,9 +414,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
             // They may be granted something by a name that is new.
             Err(broken) => return self.breached(space, broken, hand).await,
         };
-        self.access.heed(space, ran.mark(), hand.mark()).await;
-        let known = self.access.latest(space);
-        if !hand.goes_by(&known) && !edit.0.holds_by(hand.by(known).names()) {
+        if !edit.0.holds_by(&self.access.latest(space)) {
             return Ok(Err(Unmade::Outdated));
         }
         let (answered, after) = ran.into_parts();
@@ -444,15 +441,12 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         match Box::pin(draft.conclude()).await {
             Ok(changes) => Ok(Ok(changes)),
             Err(Broken::Unread(error)) => Ok(Err(error.into())),
-            Err(broken) if is_of_tables(&broken) => {
-                self.breached(space, hand.heard(broken), hand).await
-            }
-            Err(broken) => Err(hand.heard(broken).into()),
+            Err(broken) => self.breached(space, hand.heard(broken), hand).await,
         }
     }
 
-    /// What becomes of edits by `hand` that `broken` says do not keep to a
-    /// table: they run again when it may be one that is there no more.
+    /// What becomes of edits by `hand` that cannot be done, as `broken` says:
+    /// they run again when what is declared by now may let them.
     async fn breached<T>(
         &self,
         space: SpaceId,
@@ -525,12 +519,6 @@ pub(crate) fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>,
     }
 }
 
-/// Whether no newer catalog makes a query right that is `unfit`: it asks the
-/// system.
-const fn is_for_good(unfit: &Unfit) -> bool {
-    matches!(unfit, Unfit::System(_))
-}
-
 /// The names that `unfit` says are to be learned.
 pub(crate) const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
     if let Unfit::Refused(Refused::Unlearned(names)) = unfit {
@@ -543,10 +531,4 @@ pub(crate) const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
 /// Whether one of `edits` looks for a name that its catalog lacks.
 fn has_unknown(edits: &[Edit]) -> bool {
     edits.iter().any(|edit| !edit.unknown().is_empty())
-}
-
-/// Whether `broken` says that something does not keep to the tables of a
-/// catalog, which may be old.
-const fn is_of_tables(broken: &Broken) -> bool {
-    matches!(broken, Broken::Fault(Fault::Breach(_) | Fault::Unlaid))
 }

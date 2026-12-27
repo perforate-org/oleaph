@@ -118,11 +118,6 @@ impl<'shards, S: Shards> Access<'shards, S> {
         Ok(catalog)
     }
 
-    /// `catalog` is the newest of `space`.
-    pub(super) fn keep(&self, space: SpaceId, catalog: &Arc<Catalog>) {
-        self.known.keep(space, catalog);
-    }
-
     /// Has the next queries of `space` go by its newest indexes, when one
     /// that knew them up to `known` met the `mark` of a newer one.
     pub(super) async fn heed(&self, space: SpaceId, mark: Option<Mark>, known: Mark) {

@@ -489,13 +489,10 @@ impl Proviso {
             other => Err(DecodeError::Tag(other)),
         };
         let ends = [end()?, end()?];
-        let is_led = trail.is_some();
-        let proviso = if ends.iter().any(Option::is_some) && !is_led {
-            Self::between(own, ends)
-        } else if ends.iter().all(Option::is_none) {
-            Self::new(own, trail)
-        } else {
-            Err(Unconditional::Misplaced)
+        let proviso = match (trail, &ends) {
+            (trail, [None, None]) => Self::new(own, trail),
+            (None, _) => Self::between(own, ends),
+            (Some(_), _) => Err(Unconditional::Misplaced),
         };
         proviso.map_err(|_| DecodeError::Invalid)
     }
@@ -591,6 +588,35 @@ pub(super) mod tests {
         let trail = |legs, tests| Trail::new(vec![leg(); legs], vec![test(); tests]).is_ok();
         let fit = [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1)].map(|(legs, tests)| trail(legs, tests));
         assert_eq!(fit, [false, false, true, true, false]);
+    }
+
+    #[test]
+    fn a_condition_of_an_edge_leads_nowhere_else() {
+        let test = Test::asker(Name::new("a").unwrap());
+        let name = |text| Name::new(text).unwrap();
+        let leg = Leg {
+            edge: name("e"),
+            heading: Heading::Onward,
+            to: name("b"),
+        };
+        let trail = Trail::new(vec![leg], vec![test.clone()]).unwrap();
+        let tip = Tip {
+            label: name("b"),
+            tests: vec![test.clone()],
+        };
+        let is_read = |led, ends| {
+            let when = Proviso {
+                own: vec![test.clone()],
+                trail: led,
+                ends,
+            };
+            let mut bytes = Vec::new();
+            when.encode(&mut bytes).unwrap();
+            Proviso::decode(&mut Reader::new(&bytes)) == Ok(when)
+        };
+        assert!(is_read(Some(trail.clone()), [None, None]));
+        assert!(is_read(None, [None, Some(tip.clone())]));
+        assert!(!is_read(Some(trail), [None, Some(tip)]));
     }
 
     #[test]
