@@ -7,12 +7,13 @@
 //! An id is a decimal string, as JavaScript's numbers do not hold them all;
 //! a moment is in milliseconds since the Unix epoch.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::SystemTime;
 
 use oleaph_bft::dag::Standing;
-use oleaph_consensus::{Members, NodeId, Replicated as _, Role};
+use oleaph_consensus::{Members, NodeId, Peer, Replicated as _, Role};
 use oleaph_console::{Folder, Watched};
 use oleaph_meta::Registry;
 use oleaph_net::{BftReplica, Inbox, Replica, Replicas};
@@ -57,18 +58,27 @@ impl Desk {
 #[derive(Debug)]
 pub struct View {
     id: NodeId,
+    peer: String,
+    doors: Doors,
     started: Deadline,
     inbox: Inbox,
     committees: Replicas,
 }
 
 impl View {
-    /// That of node `id`, which starts now and holds the CFT replicas that
-    /// `inbox` reaches and the BFT replicas `committees`.
+    /// That of node `id`, which starts now, is reached as `peer` and by
+    /// `doors`, and holds the CFT replicas that `inbox` reaches and the BFT
+    /// replicas `committees`.
     #[must_use]
-    pub fn new(id: NodeId, inbox: Inbox, committees: Replicas) -> Self {
+    pub fn new(
+        (id, peer): (NodeId, &Peer),
+        doors: Doors,
+        (inbox, committees): (Inbox, Replicas),
+    ) -> Self {
         Self {
             id,
+            peer: format!("{},{}", peer.addr(), peer.key()),
+            doors,
             started: now(),
             inbox,
             committees,
@@ -97,6 +107,8 @@ impl Watched for View {
                 id: self.id.get().to_string(),
                 version: env!("CARGO_PKG_VERSION"),
                 started: self.started.millis(),
+                peer: self.peer.clone(),
+                doors: self.doors.clone(),
             },
             shards: shards.collect(),
             cluster: Cluster::seen(&self.inbox),
@@ -124,7 +136,30 @@ struct Me {
     id: String,
     version: &'static str,
     started: u64,
+    /// Where other nodes and clients reach it, and the key they know it by.
+    peer: String,
+    doors: Doors,
 }
+
+/// A protocol besides its own that a node takes requests of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum Protocol {
+    /// Calls of apps, GQL, SQL and searches.
+    Http,
+    /// The same, over TLS.
+    Https,
+    /// Those of Redis clients.
+    Redis,
+    /// Those of `PostgreSQL`'s.
+    Postgres,
+    /// Those to an object storage.
+    S3,
+}
+
+/// Where a node takes the requests of each protocol that it does.
+pub type Doors = BTreeMap<Protocol, SocketAddr>;
 
 /// A shard the node holds a replica of.
 #[derive(Debug, Serialize)]
@@ -195,7 +230,7 @@ enum Votes {
 
 impl HeldShard {
     fn of(shard: &Shard, members: &Members, replica: Stand) -> Self {
-        let seat = |(id, peer): (NodeId, &oleaph_consensus::Peer)| Seat {
+        let seat = |(id, peer): (NodeId, &Peer)| Seat {
             id: id.get().to_string(),
             addr: peer.addr().to_string(),
             votes: if members.votes(id) {
@@ -271,7 +306,7 @@ struct Cluster {
     shards: Vec<Placed>,
 }
 
-/// A space.
+/// A space of the cluster.
 #[derive(Debug, Serialize)]
 struct Named {
     id: String,

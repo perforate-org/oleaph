@@ -223,6 +223,11 @@ impl Visit {
         }
     }
 
+    /// The app it is to.
+    pub(crate) const fn app(&self) -> &AppName {
+        self.shown.app()
+    }
+
     /// Whether it is to a version kept beside the one its app runs, to try
     /// it.
     pub(crate) const fn tries(&self) -> bool {
@@ -272,7 +277,7 @@ impl Visit {
 
     /// Tells `hasher` which app of its space it visits.
     pub(crate) fn hash_app(&self, hasher: &mut impl Hasher) {
-        self.shown.app().hash(hasher);
+        self.app().hash(hasher);
     }
 
     /// What kind of thing of the app it asks for.
@@ -282,7 +287,7 @@ impl Visit {
         let mut parts = path.split('/').filter(|part| !part.is_empty());
         let begins = parts.next().unwrap_or_default();
         Kind {
-            app: self.shown.app(),
+            app: self.app(),
             begins,
             depth: parts.count(),
         }

@@ -385,7 +385,7 @@ mod tests {
     fn image(words: &[u8], records: &[&[u8]], vectors: &[(u32, [f32; 2])]) -> Vec<u8> {
         let mut out = Vec::new();
         let records = records.iter().map(|record| Ok(Cow::Borrowed(*record)));
-        let terms = [Ok((b"term".to_vec(), vec![0]))];
+        let terms = [Ok((b"term".to_vec(), vec![0]).into())];
         let rows: Vec<(u32, Vec<u8>)> = vectors
             .iter()
             .map(|(docid, row)| (*docid, row.iter().flat_map(|v| v.to_le_bytes()).collect()))

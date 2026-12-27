@@ -188,7 +188,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Face(..)
         | Reply::Editions(_)
         | Reply::Readiness(_)
-        | Reply::Lacking(_)
+        | Reply::Parted(_)
         | Reply::Ran(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)
