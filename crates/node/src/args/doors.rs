@@ -6,8 +6,8 @@ pub(super) mod http;
 mod passing;
 pub(super) mod postgres;
 
-pub use certificate::Certificate;
-pub(crate) use certificate::Held;
+pub use certificate::{Certificate, Identity, Issued};
+pub(crate) use certificate::{Held, Kept};
 pub use http::{Entrances, Http, Pages};
 pub use passing::Passing;
 pub use postgres::Postgres;
