@@ -293,6 +293,11 @@ impl Apps for Echo {
 
 /// The response to `request`, sent as is to a server of `apps`.
 async fn exchange(apps: &Arc<Echo>, request: &[u8]) -> String {
+    String::from_utf8(exchanged(apps, request).await).unwrap()
+}
+
+/// The same, in bytes.
+async fn exchanged(apps: &Arc<Echo>, request: &[u8]) -> Vec<u8> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(serve(Entrance::plain(listener), Arc::clone(apps)));
@@ -301,7 +306,7 @@ async fn exchange(apps: &Arc<Echo>, request: &[u8]) -> String {
     let mut response = Vec::new();
     let _read = stream.read_to_end(&mut response).await.unwrap();
     server.abort();
-    String::from_utf8(response).unwrap()
+    response
 }
 
 /// A request of `method` to `target` with `body`, after which the
@@ -337,6 +342,24 @@ async fn a_get_calls_a_query_and_answers_its_reply() {
     )
     .with_access(Access::Read);
     assert_eq!(calls, [(SpaceId::new(7), expected)]);
+}
+
+#[tokio::test]
+async fn an_answer_that_repeats_itself_comes_in_fewer_bytes_to_who_takes_that() {
+    let apps = Arc::new(Echo::default());
+    let target = format!("/{}/shop/stock", "a".repeat(2000));
+    let answered = async |accepted: &'static str| {
+        let accepted = hyper::header::HeaderValue::from_static(accepted);
+        let headers = [(hyper::header::ACCEPT_ENCODING, accepted)];
+        let asked = request_with("GET", &target, "", &headers.into_iter().collect());
+        exchanged(&apps, &asked).await
+    };
+    let whole = answered("gzip").await;
+    let coded = answered("br, zstd").await;
+    assert!(whole.len() > 2000 && coded.len() < 500);
+    let named = b"content-encoding: zstd\r\n";
+    let is_named = |said: &[u8]| said.windows(named.len()).any(|said| said == named);
+    assert!(is_named(&coded) && !is_named(&whole));
 }
 
 #[tokio::test]
