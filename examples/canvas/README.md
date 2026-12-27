@@ -13,8 +13,8 @@ which takes a while.
 examples/canvas/start.sh
 ```
 
-Then open <http://127.0.0.1:8100/>. `Ctrl+C` ends it. Ports 7101 to 7105 and 8100 to 8105 must be
-free.
+Then open <http://127.0.0.1:8100/>. `Ctrl+C` ends it. Ports 7101 to 7105, 8100
+to 8105 and 9101 to 9105 must be free.
 
 A crowd of 32 programs paints from the start, each waiting for its stroke to be confirmed before
 the next. What you paint stays for 30 seconds before the crowd paints over it.

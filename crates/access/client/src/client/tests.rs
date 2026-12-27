@@ -414,6 +414,11 @@ pub(super) struct Stopped {
 
 #[cfg(feature = "bft")]
 impl Stopped {
+    /// How many times someone paused.
+    pub(super) fn paused(&self) -> u32 {
+        *self.pauses.lock()
+    }
+
     /// Moves the clock on by `length`.
     fn move_on(&self, length: Duration) {
         let mut moved = self.moved.lock();

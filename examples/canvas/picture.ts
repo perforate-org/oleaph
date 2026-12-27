@@ -30,12 +30,4 @@ export class Picture {
     const held = this.#cells.getUint32(cell * CELL, true);
     return { count: held >>> 8, color: held & 0xff };
   }
-
-  /** Whether it has every stroke that `other` has. */
-  has(other: Picture): boolean {
-    for (let cell = 0; cell < CELLS; cell += 1) {
-      if (this.cell(cell).count < other.cell(cell).count) return false;
-    }
-    return true;
-  }
 }
