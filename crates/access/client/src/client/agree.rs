@@ -94,8 +94,7 @@ impl Tally {
             // history: there is nothing to agree on.
             | Reply::Found(..)
             | Reply::Judged(_)
-            | Reply::Lacking(_)
-            | Reply::Part(_)
+            | Reply::Parted(_)
             | Reply::Routed(_)
             | Reply::Procedures(_)
             | Reply::Held(_)

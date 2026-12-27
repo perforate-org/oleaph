@@ -71,7 +71,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Run(_) => Reply::Failed("no queries run here".to_owned()),
         Call::Readiness(digest) => Reply::Readiness(oleaph_storage::readiness(digest)),
         // The meta shard has the bodies of a shard that tolerates only crashes.
-        Call::Lacking { .. } | Call::Part(_) => {
+        Call::Parting(_) => {
             Reply::Failed("a committee's member tells of the parts of apps".to_owned())
         }
         Call::Scan { at, window } => scan(replica, at, &window).await,

@@ -28,8 +28,8 @@ use parking_lot::Mutex;
 
 use super::{Direct, Next, Watched};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Depth, Hit, Indexed, Indexing, Place,
-    Procedure, Quality, Ranked, Ranking, Reply, Request, Routed, Search, Slicing,
+    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Depth, Hit, Indexed, Indexing, Parted,
+    Parting, Place, Procedure, Quality, Ranked, Ranking, Reply, Request, Routed, Search, Slicing,
 };
 use crate::shards::pauses::{MOST_PAUSE, TRIES};
 use crate::shards::{Ended, Error, Shards, Witnesses};
@@ -149,13 +149,15 @@ impl Shards for Scripted {
         let Request::Shard(_, call) = request else {
             return None;
         };
-        if matches!(call, Call::Lacking { .. }) {
+        if matches!(call, Call::Parting(Parting::Lacking { .. })) {
             self.calls.lock().push(call);
             return self.lacking.as_ref()?.get(&node).cloned();
         }
-        if let Call::Part(digest) = call {
+        if let Call::Parting(Parting::Held(digest)) = call {
             self.calls.lock().push(call);
-            return Some(Reply::Part(self.parts.get(&digest).cloned()));
+            return Some(Reply::Parted(Parted::Held(
+                self.parts.get(&digest).cloned(),
+            )));
         }
         if matches!(call, Call::Readiness(_)) {
             self.calls.lock().push(call);

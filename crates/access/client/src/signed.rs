@@ -31,7 +31,7 @@ use oleaph_storage::{
 
 use self::seclusion::Tells;
 use crate::proved;
-use crate::remote::{Call, Reply, Status, answer, put_count};
+use crate::remote::{Call, Parted, Parting, Reply, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
@@ -405,8 +405,10 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             Ok(()) => answer(replica, Call::Query(query)).await,
             Err(why) => Reply::Failed(why.to_string()),
         },
-        Call::Lacking { app, parts } => Reply::Lacking(replica.lacked(&app, &parts)),
-        Call::Part(digest) => Reply::Part(replica.part(digest)),
+        Call::Parting(Parting::Lacking { app, parts }) => {
+            Reply::Parted(Parted::Lacking(replica.lacked(&app, &parts)))
+        }
+        Call::Parting(Parting::Held(digest)) => Reply::Parted(Parted::Held(replica.part(digest))),
         other @ (Call::Begin
         | Call::AsOf(_)
         | Call::Get { .. }

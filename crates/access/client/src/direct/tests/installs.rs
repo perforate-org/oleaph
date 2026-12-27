@@ -13,7 +13,7 @@ use parking_lot::Mutex;
 
 use super::{Scripted, TRIES};
 use crate::direct::installs::Controller;
-use crate::remote::{Call, Reply};
+use crate::remote::{Call, Parted, Reply};
 use crate::shards::Error;
 
 /// A shard that applied an install.
@@ -152,7 +152,7 @@ const TWO: &[u8] = &[2; Packed::PART];
 #[test]
 fn a_shard_is_sent_only_the_parts_it_lacks() {
     let body = &[ONE, TWO, ONE];
-    let lacks = |parts: &[&[u8]]| Reply::Lacking(whole(parts));
+    let lacks = |parts: &[&[u8]]| Reply::Parted(Parted::Lacking(whole(parts)));
     let told = |says: &[Reply]| {
         let (ended, told) = sparing(says, vec![applied(); 5]);
         assert_eq!(ended, Ok(()));
@@ -174,7 +174,7 @@ fn a_shard_is_sent_only_the_parts_it_lacks() {
 fn a_shard_that_lacks_more_than_a_member_says_is_sent_the_rest() {
     let body = &[ONE, TWO, ONE];
     let refused = || Reply::Failed("no part is held".to_owned());
-    let says = |parts: &[&[u8]]| [Reply::Lacking(whole(parts))];
+    let says = |parts: &[&[u8]]| [Reply::Parted(Parted::Lacking(whole(parts)))];
     let [two, ready, assembly] = steps_of(body, &[TWO]);
     let [one, _, _] = steps_of(body, &[ONE]);
     let again = [two, ready.clone(), one, ready, assembly];
@@ -207,7 +207,7 @@ fn a_part_goes_over_the_one_it_replaces_if_a_member_gives_it() {
     let sent = |parts: &[(Digest, Packed)], replies: Vec<Reply>| {
         let member = NodeId::new(1);
         let ready = Reply::Readiness(Some(Readiness::Ready));
-        let lacked = Reply::Lacking(vec![Lacked::new(part, Some(base))]);
+        let lacked = Reply::Parted(Parted::Lacking(vec![Lacked::new(part, Some(base))]));
         let shards = Scripted {
             lacking: Some([(member, lacked)].into()),
             parts: parts.iter().cloned().collect(),

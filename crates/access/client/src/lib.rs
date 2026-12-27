@@ -51,10 +51,10 @@ pub use remote::{
     ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Common, Depth,
     Faced, Hit, Indexed, Indexing, JUDGE_PATIENCE, Judging, Known, Leaf, Look, MOST_CHUNK,
     MOST_HITS, MOST_JUDGED, MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving,
-    NotAChunkName, NotAPart, Part, Piece, Place, Placed, Procedure, Progress, Proof, Quality,
-    Query, Ranked, Ranking, Reach, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search,
-    Share, Sharing, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status, Swept, UnknownQuality,
-    Walk, Walked, answer,
+    NotAChunkName, NotAPart, Part, Parted, Parting, Piece, Place, Placed, Procedure, Progress,
+    Proof, Quality, Query, Ranked, Ranking, Reach, Rehearsal, Rehearse, Rehearsed, Reply, Request,
+    Routed, Search, Share, Sharing, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status, Swept,
+    UnknownQuality, Walk, Walked, answer,
 };
 pub use shards::time::Time;
 pub use shards::untold::{Task, Untold};

@@ -16,7 +16,7 @@ use futures_util::future::join_all;
 use oleaph_shard::ShardId;
 use oleaph_storage::{AppName, Digest, Lacked, Manifest, Packed, Unpacked};
 
-use crate::remote::{Call, Reply, Request};
+use crate::remote::{Call, Parted, Parting, Reply, Request};
 use crate::shards::Shards;
 
 /// How many parts are packed before they are sent: the client does nothing
@@ -63,12 +63,14 @@ impl<'body> Shipment<'body> {
     ) -> Vec<Lacked> {
         let parts = self.manifest.parts();
         for member in shards.holders(shard).unwrap_or_default() {
-            let asked = Call::Lacking {
+            let asked = Parting::Lacking {
                 app: app.clone(),
                 parts: parts.to_vec(),
             };
-            let asked = Request::Shard(shard, asked);
-            if let Some(Reply::Lacking(lacked)) = shards.ask_one(member, asked).await {
+            let asked = Request::Shard(shard, Call::Parting(asked));
+            if let Some(Reply::Parted(Parted::Lacking(lacked))) =
+                shards.ask_one(member, asked).await
+            {
                 return lacked;
             }
         }
@@ -137,8 +139,8 @@ impl<'body> Shipment<'body> {
 /// has it packed.
 async fn held<S: Shards>(shards: &S, shard: ShardId, digest: Digest) -> Option<Packed> {
     for member in shards.holders(shard)? {
-        let asked = Request::Shard(shard, Call::Part(digest));
-        if let Some(Reply::Part(Some(part))) = shards.ask_one(member, asked).await {
+        let asked = Request::Shard(shard, Call::Parting(Parting::Held(digest)));
+        if let Some(Reply::Parted(Parted::Held(Some(part)))) = shards.ask_one(member, asked).await {
             return Some(part);
         }
     }

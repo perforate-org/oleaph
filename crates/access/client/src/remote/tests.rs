@@ -22,7 +22,7 @@ use super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Reply, Request, answer,
 };
 use super::{Known, Sliced, Slicing};
-use super::{Moved, Moving};
+use super::{Moved, Moving, Parting};
 
 /// How calls and replies are encoded.
 mod wire;
@@ -1287,12 +1287,15 @@ fn a_replica_tells_how_ready_its_process_is_to_run_a_body() {
 fn a_replica_of_no_committee_tells_of_no_parts_of_apps() {
     let replica = with_app(Fake::whole(Route::Here), b"handler");
     let part = oleaph_storage::Digest::component(b"handler");
-    let lacking = Call::Lacking {
+    let lacking = Parting::Lacking {
         app: crate::fixture::shop(),
         parts: vec![part],
     };
-    for call in [lacking, Call::Part(part)] {
-        assert!(matches!(ask(&replica, call), Reply::Failed(_)));
+    for call in [lacking, Parting::Held(part)] {
+        assert!(matches!(
+            ask(&replica, Call::Parting(call)),
+            Reply::Failed(_)
+        ));
     }
 }
 
