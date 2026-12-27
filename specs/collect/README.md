@@ -31,4 +31,4 @@ The code is `Collector` in `crates/access/client`, and `Locks` and `KvState::dec
 
 Instance `three` has one transaction on three shards. The code is tested by
 [`two_phase.rs`](../../crates/storage/tests/two_phase.rs), and with failures by
-[`isolation`](../../crates/checks/sim/tests/isolation) in the simulator.
+[`isolation`](../../crates/checks/sim/tests/sim/isolation) in the simulator.
