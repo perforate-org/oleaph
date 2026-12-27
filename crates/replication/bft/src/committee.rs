@@ -122,23 +122,28 @@ impl Weight {
     }
 }
 
-/// Who vouches for a shard's state: the committee of an epoch and the
-/// domain its members sign in.
+/// Who vouches for a shard's state: the epoch, its committee, and the
+/// domain that signs in.
 ///
 /// A reader that trusts these trusts a header
 /// [`Certificate`](crate::dag::Certificate) they signed, and the proofs
 /// that check against it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vouchers {
+    epoch: Epoch,
     committee: Committee,
     domain: Domain,
 }
 
 impl Vouchers {
-    /// `committee`, signing in `domain`.
+    /// `committee`, which decides `epoch`, signing in `domain`.
     #[must_use]
-    pub const fn new(committee: Committee, domain: Domain) -> Self {
-        Self { committee, domain }
+    pub const fn new(epoch: Epoch, committee: Committee, domain: Domain) -> Self {
+        Self {
+            epoch,
+            committee,
+            domain,
+        }
     }
 
     /// Who vouches for shard `shard` in its first epoch: `first`'s
@@ -147,17 +152,21 @@ impl Vouchers {
     pub fn first(shard: ShardId, first: &Change) -> Self {
         let committee = first.committee.clone();
         let domain = Domain::of(shard, &committee);
-        Self { committee, domain }
+        Self::new(first.epoch, committee, domain)
     }
 
     /// Who vouches for the shard in the epoch `change` starts, after
     /// this one: its committee, signing in the next domain.
     #[must_use]
     pub fn after(&self, change: &Change) -> Self {
-        Self {
-            committee: change.committee.clone(),
-            domain: self.domain.next(change),
-        }
+        let domain = self.domain.next(change);
+        Self::new(change.epoch, change.committee.clone(), domain)
+    }
+
+    /// The epoch.
+    #[must_use]
+    pub const fn epoch(&self) -> Epoch {
+        self.epoch
     }
 
     /// The committee.
@@ -172,12 +181,13 @@ impl Vouchers {
         self.domain
     }
 
-    /// Writes the domain, then the committee.
+    /// Writes the epoch, `u64`, then the domain, then the committee.
     ///
     /// # Errors
     ///
     /// When `out` fails, or the committee is too large for its prefix.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.epoch.get().to_le_bytes())?;
         out.write_all(self.domain.as_bytes())?;
         self.committee.encode(out)
     }
@@ -189,9 +199,10 @@ impl Vouchers {
     /// When the bytes end early, or name no member, a member twice, or
     /// one key for two members.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let epoch = Epoch::new(reader.read()?);
         let domain = Domain::new(reader.read()?);
         let committee = Committee::decode(reader)?;
-        Ok(Self { committee, domain })
+        Ok(Self::new(epoch, committee, domain))
     }
 }
 
@@ -1397,24 +1408,18 @@ impl ChangeCertificate {
             .map(|(node, peer)| (*node, peer.clone()))
     }
 
-    /// Checks that a quorum of `committee`, which decides `epoch` in
-    /// `domain`, consents to the change, and that it is one the committee
-    /// can make.
+    /// Checks that a quorum of the committee of `now` consents to the change,
+    /// and that it is one the committee can make.
     ///
     /// # Errors
     ///
     /// As [`Change::renews`], or when a signer is not a member, a
     /// signature is not its signer's, or the signers are fewer than a
     /// quorum.
-    pub fn verify(
-        &self,
-        committee: &Committee,
-        domain: Domain,
-        epoch: Epoch,
-    ) -> Result<(), Rejection> {
-        self.change.renews(committee, epoch)?;
+    pub fn verify(&self, now: &Vouchers) -> Result<(), Rejection> {
+        self.change.renews(now.committee(), now.epoch())?;
         self.signatures
-            .verify(committee, &self.change.signed(domain))
+            .verify(now.committee(), &self.change.signed(now.domain()))
     }
 
     /// Writes the change, then its signatures.
@@ -1454,7 +1459,7 @@ mod tests {
 
     use super::{
         Change, ChangeCertificate, Committee, Conveyance, Division, Domain, Endorsement, NextKey,
-        Signatures, Tenure, Unfit,
+        Signatures, Tenure, Unfit, Vouchers,
     };
     use crate::fixture::{self, DOMAIN, change_to, key, key_in};
     use crate::rejection::Rejection;
@@ -1510,14 +1515,22 @@ mod tests {
     fn a_change_needs_a_quorum_of_the_committee_it_follows() {
         let four = fixture::committee();
         let change = change_to(1, &[1, 2, 3]);
-        assert_eq!(change.verify(&four, DOMAIN, Epoch::FIRST), Ok(()), "valid");
         assert_eq!(
-            change.verify(&four, DOMAIN, Epoch::new(1)),
+            change.verify(&Vouchers::new(Epoch::FIRST, four.clone(), DOMAIN)),
+            Ok(()),
+            "valid"
+        );
+        assert_eq!(
+            change.verify(&Vouchers::new(Epoch::new(1), four.clone(), DOMAIN)),
             Err(Rejection::OtherEpoch(Epoch::new(1), Epoch::new(1))),
             "not the epoch after"
         );
         assert_eq!(
-            change.verify(&four, Domain::new([7; 32]), Epoch::FIRST),
+            change.verify(&Vouchers::new(
+                Epoch::FIRST,
+                four.clone(),
+                Domain::new([7; 32])
+            )),
             Err(Rejection::Forged(NodeId::new(1))),
             "another domain"
         );
@@ -1526,7 +1539,7 @@ mod tests {
             .collect();
         let short = ChangeCertificate::new(change.change().clone(), two);
         assert_eq!(
-            short.verify(&four, DOMAIN, Epoch::FIRST),
+            short.verify(&Vouchers::new(Epoch::FIRST, four.clone(), DOMAIN)),
             Err(Rejection::Short { have: 2, need: 3 }),
             "two of four"
         );
@@ -1542,7 +1555,7 @@ mod tests {
         assert_eq!(endorsements[2].signer(), NodeId::new(9), "its signer");
         let stranger = ChangeCertificate::new(change.change().clone(), endorsements);
         assert_eq!(
-            stranger.verify(&four, DOMAIN, Epoch::FIRST),
+            stranger.verify(&Vouchers::new(Epoch::FIRST, four, DOMAIN)),
             Err(Rejection::Stranger(NodeId::new(9))),
             "a stranger"
         );
@@ -1769,7 +1782,10 @@ mod tests {
         let signed =
             [1, 2, 3].map(|node| Endorsement::sign(&key(node), DOMAIN, NodeId::new(node), &change));
         let certificate = ChangeCertificate::new(change, signed);
-        assert_eq!(certificate.verify(&now, DOMAIN, Epoch::FIRST), refused);
+        assert_eq!(
+            certificate.verify(&Vouchers::new(Epoch::FIRST, now.clone(), DOMAIN)),
+            refused
+        );
     }
 
     #[test]

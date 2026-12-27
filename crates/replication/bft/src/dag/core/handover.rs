@@ -46,8 +46,7 @@ impl Handover {
         succession: &Succession,
         scores: Scores,
     ) -> Result<Self, Rejection> {
-        let (epoch, vouchers) = Succession::chain(&from.vouchers, from.epoch, between)?;
-        let vouchers = succession.follow(&vouchers, epoch)?;
+        let vouchers = succession.follow(&Succession::chain(&from.vouchers, between)?)?;
         Ok(Self {
             succession: succession.clone(),
             vouchers,
@@ -91,7 +90,6 @@ impl Handover {
     pub fn seat(&self, member: Config, key: Option<SigningKey>) -> Config {
         let mut next = member;
         next.vouchers = self.vouchers.clone();
-        next.epoch = self.epoch();
         next.voting(key).led_after(&self.scores)
     }
 
@@ -137,7 +135,7 @@ mod tests {
     use crate::view::Epoch;
 
     fn member(node: u64) -> Config {
-        Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST)
+        Config::new(NodeId::new(node), key(node), vouchers())
     }
 
     #[test]
@@ -152,10 +150,7 @@ mod tests {
         let seated = handover.seat(member(2), Some(key_in(1, 2)));
         assert_eq!(seated.epoch(), Epoch::new(1));
         assert_eq!(seated.node(), NodeId::new(2));
-        assert_eq!(
-            seated.vouchers(),
-            &change.follow(&vouchers(), Epoch::FIRST).unwrap()
-        );
+        assert_eq!(seated.vouchers(), &change.follow(&vouchers()).unwrap());
         assert_ne!(seated.vouchers().domain(), vouchers().domain());
         // Not to the epoch after the next, nor on the word of another
         // domain's signers.

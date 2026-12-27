@@ -915,7 +915,11 @@ mod tests {
         let of_one = |seed| Committee::new(BTreeMap::from([(NodeId::new(1), key(seed))])).unwrap();
         let (one, other) = (of_one(1), of_one(2));
         let of = |committee: &Committee| {
-            Vouchers::new(committee.clone(), Domain::of(chronicle.shard(), committee))
+            Vouchers::new(
+                oleaph_bft::Epoch::FIRST,
+                committee.clone(),
+                Domain::of(chronicle.shard(), committee),
+            )
         };
         let namespace = NamespaceId::new(7);
         let told = Told::new(namespace, of(&one));
@@ -953,7 +957,7 @@ mod tests {
         };
         assert!(is_of(&told, &of(&one)));
         assert!(!is_of(&told, &of(&other)), "another committee");
-        let posing = Vouchers::new(other, of(&one).domain());
+        let posing = Vouchers::new(oleaph_bft::Epoch::FIRST, other, of(&one).domain());
         assert!(!is_of(&Told::new(namespace, posing.clone()), &posing));
     }
 }

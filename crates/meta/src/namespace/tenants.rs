@@ -1059,6 +1059,7 @@ impl Tenants {
         shard: ShardId,
     ) -> Result<WriteBatch, Unlistable> {
         self.entrusted(sender)?;
+        Self::placed(kv, shard)?;
         let load = match Self::load(kv, shard)? {
             None => Load::default(),
             Some(load) => match load.only() {
@@ -1078,11 +1079,18 @@ impl Tenants {
         (shard, standing): (ShardId, &Standing),
     ) -> Result<WriteBatch, Unlistable> {
         self.entrusted(sender)?;
-        let holds = Self::load(kv, shard)?.is_some_and(|load| load.held > 0);
-        if holds && standings::of(kv, shard)?.is_some() {
+        if Self::load(kv, shard)?.is_some_and(|load| load.held > 0) {
             return Err(Unlistable::Standing(shard));
         }
-        Ok(standings::say(shard, standing))
+        standings::say(kv, shard, standing)
+    }
+
+    /// That the directory was told where `shard` stands: no namespace goes to
+    /// a shard whose committee neither its owner nor the other shards could
+    /// tell.
+    fn placed(kv: &FieldedState, shard: ShardId) -> Result<(), Unlistable> {
+        let standing = standings::of(kv, shard)?;
+        standing.map(drop).ok_or(Unlistable::Unplaced(shard))
     }
 
     /// Has the shard `to` hold `tenant` alone, at the word of `sender`, and the
@@ -1096,6 +1104,7 @@ impl Tenants {
         self.entrusted(sender)?;
         let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
         entry.stays(tenant)?;
+        Self::placed(kv, to)?;
         let load = Self::load(kv, to)?.unwrap_or_default();
         let is_there = entry.shard == to;
         if load.held != u64::from(is_there) {
@@ -1514,13 +1523,21 @@ impl Rules for Tenants {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{Errand, Rules as _, Tenancy, Tenant, Undone, Writers, second_of};
-    use oleaph_crypto::Principal;
+    use std::collections::BTreeMap;
+    use std::net::SocketAddr;
+
+    use oleaph_bft::{
+        Committee, Domain, Epoch, Errand, Rules as _, Tenancy, Tenant, Undone, Vouchers, Writers,
+        second_of,
+    };
+    use oleaph_consensus::{NodeId, Peer};
+    use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::ShardId;
     use oleaph_storage::{Deadline, FieldedState, Span, Version};
 
     use super::{Ask, Phase, Tenants};
     use crate::NamespaceName;
+    use crate::nodes::standing::Standing;
 
     const EAST: ShardId = ShardId::new(3);
     const WEST: ShardId = ShardId::new(5);
@@ -1565,9 +1582,21 @@ mod tests {
     fn directory() -> FieldedState {
         let mut kv = FieldedState::default();
         for shard in [EAST, WEST] {
-            assert_eq!(ask(&mut kv, "sam", &Ask::Share(shard)), "");
+            for asked in [stand(shard), Ask::Share(shard)] {
+                assert_eq!(ask(&mut kv, "sam", &asked), "");
+            }
         }
         kv
+    }
+
+    /// Says that `shard` stands in the hands of one member.
+    fn stand(shard: ShardId) -> Ask {
+        let key = SigningKey::from_seed(Algorithm::MlDsa65, [1; 32]).verifying_key();
+        let committee = Committee::new(BTreeMap::from([(NodeId::new(1), key.clone())])).unwrap();
+        let peer = Peer::new(SocketAddr::from(([127, 0, 0, 1], 7001)), key);
+        let peers = BTreeMap::from([(NodeId::new(1), peer)]);
+        let vouchers = Vouchers::new(Epoch::FIRST, committee, Domain::new([1; 32]));
+        Ask::Stand(shard, Box::new(Standing::new(vouchers, peers)))
     }
 
     fn refused(kv: &mut FieldedState, sender: &str, asked: &Ask, why: &str) {
@@ -1699,6 +1728,13 @@ mod tests {
         let mut kv = FieldedState::default();
         refused(&mut kv, "ann", &open("shop"), "no shard takes");
         refused(&mut kv, "ann", &Ask::Share(EAST), "no steward");
+        refused(
+            &mut kv,
+            "sam",
+            &Ask::Share(EAST),
+            "nobody said where s3 stands",
+        );
+        assert_eq!(ask(&mut kv, "sam", &stand(EAST)), "");
         assert_eq!(ask(&mut kv, "sam", &Ask::Share(EAST)), "");
         refused(&mut kv, "sam", &Ask::Share(EAST), "shared already");
     }

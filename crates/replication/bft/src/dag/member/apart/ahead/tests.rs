@@ -15,7 +15,7 @@ use crate::dag::member::runner::{By, Due, Load, Naming, Rehearsing, Runner};
 use crate::dag::{BlockId, Config, Subdag};
 use crate::fixture::{key, vouchers};
 use crate::replica::{Depot, Ledger};
-use crate::view::{Epoch, Time};
+use crate::view::Time;
 
 /// How long a test waits for a thread at most.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -49,7 +49,7 @@ impl Ahead {
 /// A new ledger.
 fn holding(dir: &TempDir) -> Holding {
     let depot = Depot::open(dir.path().join("states")).unwrap();
-    let config = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
+    let config = Config::new(NodeId::new(1), key(1), vouchers());
     let ledger = Ledger::new(ShardState::default());
     let archive = Archive::new(depot, None);
     Holding::new(Runner::new(ledger, archive, Consents::default(), config))

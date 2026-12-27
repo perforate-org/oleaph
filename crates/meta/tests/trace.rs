@@ -53,8 +53,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    Change, Committee, Division, Domain, Epoch, Feed, Feeds, Height, Ledger, Milestone, Setting,
-    Settled, Succession, Terms, Time, Vouchers,
+    Change, Committee, Division, Domain, Epoch, Feed, Feeds, Height, Ledger, Milestone, Order,
+    Setting, Settled, Succession, Terms, Time, Vouchers,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
@@ -533,6 +533,12 @@ struct State {
     consented: BTreeSet<(String, Proposed)>,
     followed: BTreeMap<u64, u64>,
     believed: BTreeMap<u64, Model>,
+    /// The epoch of the committee of s0's that each shard believes. The
+    /// fixed traces recorded before the model had them have none: there,
+    /// each believes the one that decided s0 at the version it follows.
+    trusted: Option<BTreeMap<u64, u64>>,
+    /// s0's committee of each epoch.
+    seats: BTreeMap<u64, BTreeSet<String>>,
     held: BTreeMap<u64, Held>,
 }
 
@@ -551,6 +557,13 @@ impl State {
             .find(|(v, _)| nat(*v) == version)
             .map(|(_, registry)| Model::read(registry))
             .unwrap();
+        let seats = var("history").map().unwrap().map(|(_, registry)| {
+            let of_meta = |field: &str| {
+                let mut shards = registry.field(field).unwrap().map().unwrap();
+                shards.find(|(s, _)| nat(*s) == 0).unwrap().1
+            };
+            (nat(of_meta("epochs")), texts(of_meta("committees")))
+        });
         Self {
             version,
             last: log.get(&version).cloned(),
@@ -570,6 +583,8 @@ impl State {
                 .unwrap()
                 .map(|(s, registry)| (nat(s), Model::read(registry)))
                 .collect(),
+            trusted: step.var("trusted").ok().map(nats),
+            seats: seats.collect(),
             held: var("held")
                 .map()
                 .unwrap()
@@ -617,6 +632,8 @@ enum Action {
     },
     /// `follow(s, v)`.
     Follow { s: u64, v: u64 },
+    /// `succeed(s)`.
+    Succeed { s: u64 },
 }
 
 impl Action {
@@ -643,6 +660,12 @@ impl Action {
                 s: nat(step.pick("s").unwrap()),
                 v: nat(step.pick("v").unwrap()),
             },
+            "succeed" => {
+                let epochs = |state: &State| state.trusted.clone().unwrap();
+                let (before, after) = (epochs(before), epochs(after));
+                let s = after.into_iter().find(|(s, epoch)| before[s] < *epoch);
+                Self::Succeed { s: s.unwrap().0 }
+            }
             other => panic!("unknown action {other}"),
         }
     }
@@ -666,6 +689,8 @@ struct Replay {
     /// The last view of a block the replay decided.
     view: u64,
     replicas: BTreeMap<u64, Ledger>,
+    /// What each of s0's committees handed it on by, from the first.
+    handed: Vec<Succession>,
 }
 
 impl Replay {
@@ -687,6 +712,7 @@ impl Replay {
             base: 0,
             view: 0,
             replicas: BTreeMap::new(),
+            handed: Vec::new(),
         };
         let domain = replay.domain(0);
         let mut preamble = Vec::new();
@@ -1005,6 +1031,11 @@ impl Replay {
             "{}: the model records {proposed:?}, signed by {signers:?}",
             self.context()
         );
+        if let Mutation::Change { shard, succession } = mutation
+            && shard == ShardId::META
+        {
+            self.handed.push(succession);
+        }
         self.at.push(self.meta.clone());
         assert_eq!(
             self.at.len(),
@@ -1024,14 +1055,15 @@ impl Replay {
             .clone()
     }
 
-    fn follow(&mut self, s: u64, v: u64) {
-        let first = self.first();
-        let mut replica = self.replicas.remove(&s).unwrap_or_else(|| {
+    /// Takes the replica of shard `s` out: a new one, on its charter's
+    /// terms, when it has none yet.
+    fn replica(&mut self, s: u64) -> Ledger {
+        self.replicas.remove(&s).unwrap_or_else(|| {
             let terms = Terms::first()
                 .with(Setting::Peer(
                     ShardId::META,
                     NamespaceId::DEFAULT,
-                    first.clone(),
+                    self.first(),
                 ))
                 .with(Setting::Follow(ShardId::META));
             Ledger::new(ShardState::new(
@@ -1040,7 +1072,42 @@ impl Replay {
             ))
             .on(terms)
             .listed(Arc::new(Listings::new()))
+        })
+    }
+
+    /// Has shard `s` believe the committee that the one it believes of s0
+    /// handed it on to.
+    fn succeed(&mut self, s: u64) {
+        let mut replica = self.replica(s);
+        let believed = replica.terms().believes(ShardId::META).unwrap().epoch();
+        let next = &self.handed[usize::try_from(believed.get()).unwrap()];
+        let mut bytes = Vec::new();
+        next.encode(&mut bytes).unwrap();
+        let order = Order::Succeed(bytes).encode();
+        let settled = replica.advance(Time::ZERO, [order.as_slice()], &self.first());
+        assert_eq!(
+            settled.unwrap(),
+            [Settled::Succeeded(Epoch::new(believed.get() + 1))],
+            "{}: s{s} believes s0's next committee",
+            self.context()
+        );
+        drop(self.replicas.insert(s, replica));
+    }
+
+    /// Has shard `s` believe s0's committee of `epoch`.
+    fn catch_up(&mut self, s: u64, epoch: u64) {
+        let from = self.replicas.get(&s).map_or(0, |replica| {
+            let vouchers = replica.terms().believes(ShardId::META);
+            vouchers.unwrap().epoch().get()
         });
+        for _ in from..epoch {
+            self.succeed(s);
+        }
+    }
+
+    fn follow(&mut self, s: u64, v: u64) {
+        let first = self.first();
+        let mut replica = self.replica(s);
         let believed = replica.terms().believes(ShardId::META).unwrap().clone();
         // The committee the follower believes of s0 attests s0's state.
         let attesters: Vec<u64> = believed.committee().members().map(NodeId::get).collect();
@@ -1085,7 +1152,13 @@ impl Replay {
         match action {
             Action::Consent => {}
             Action::Record { proposed, signers } => self.record(proposed, signers, after.version),
-            Action::Follow { s, v } => self.follow(*s, *v),
+            Action::Follow { s, v } => {
+                if after.trusted.is_none() {
+                    self.catch_up(*s, after.believed[s].epochs[&0]);
+                }
+                self.follow(*s, *v);
+            }
+            Action::Succeed { s } => self.succeed(*s),
         }
     }
 
@@ -1223,13 +1296,28 @@ impl Replay {
         for (s, replica) in &self.replicas {
             let terms = replica.terms();
             let followed = model.followed[s];
+            let version = if followed == 0 {
+                0
+            } else {
+                self.base + followed
+            };
             assert_eq!(
                 terms.following(),
-                Some((ShardId::META, self.base + followed)),
+                Some((ShardId::META, version)),
                 "{context}: the version s{s} follows"
             );
             let believed = &model.believed[s];
-            for t in SHARDS {
+            let trusted = model
+                .trusted
+                .as_ref()
+                .map_or(believed.epochs[&0], |of| of[s]);
+            let vouchers = terms.believes(ShardId::META).unwrap();
+            assert_eq!(
+                (vouchers.epoch().get(), members(vouchers)),
+                (trusted, model.seats[&trusted].clone()),
+                "{context}: the committee s{s} believes of s0"
+            );
+            for t in SHARDS.into_iter().skip(1) {
                 assert_eq!(
                     terms.believes(ShardId::new(t)).map(members),
                     believed.committees.get(&t).cloned(),
@@ -1241,8 +1329,11 @@ impl Replay {
                 .split(", ")
                 .filter_map(|part| part.strip_prefix("mix "))
                 .collect();
-            let expected: BTreeSet<String> = believed.mixed[s]
-                .iter()
+            let expected: BTreeSet<String> = believed
+                .mixed
+                .get(s)
+                .into_iter()
+                .flatten()
                 .map(|name| namespace(name).to_string())
                 .collect();
             assert_eq!(
@@ -1254,13 +1345,6 @@ impl Replay {
                 terms.feeds(),
                 &Fed::all(believed.feeds.get(s).into_iter().flatten()),
                 "{context}: who s{s} believes feeds it"
-            );
-        }
-        for (s, followed) in &model.followed {
-            assert_eq!(
-                *followed > 0,
-                self.replicas.contains_key(s),
-                "{context}: whether s{s} follows"
             );
         }
     }

@@ -208,7 +208,8 @@ impl Bringing<'_> {
         let read = self.replica.read(|state| standings::all(state.kv()));
         let mut next = Vec::new();
         for (shard, standing) in read.await?? {
-            let went = went_on(self.committees, &self.client, (shard, &standing)).await;
+            let at = (standing.vouchers(), standing.peers());
+            let went = went_on(self.committees, &self.client, shard, at).await;
             next.extend(went.into_iter().map(|succession| (shard, succession)));
         }
         let mut brought: usize = 0;

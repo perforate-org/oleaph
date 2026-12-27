@@ -7,6 +7,11 @@ committee of every `bft` shard, and which keys each shard owns. Every change is 
 each replica checks in the same way, and gives the registry a new version. Other shards follow those
 versions, with proofs from `s0`.
 
+`s0` changes its own committee too. A shard accepts proofs only from the committee of `s0` that it
+believes, and moves on to the next one, one epoch at a time, when the old one signed that it handed
+over. It never takes this from the registry: a new committee also proves the version it found, and
+that version still names the committee before.
+
 The code is `oleaph_meta::global` in `crates/meta`, and for the shards that follow, `Listed` in
 `crates/replication/bft`. The model is [`registry.qnt`](registry.qnt).
 
@@ -41,6 +46,7 @@ it could never follow that shard again.
 | `required` | every committee met the requirements of its time |
 | `consentedTo` | every change has the consent of an honest member of the committee that had to sign, and of the operator if that one is honest |
 | `followers` | what another shard believes is a version the registry really had |
+| `trusting` | the committee of `s0` that another shard believes is one `s0` really had, and never goes back behind the version the shard follows |
 | `tiled` | the shards of a namespace cover all its keys, without overlap |
 | `inStep` | a shard that follows owns the keys the registry says, even if it skipped versions |
 | `fedByOperator` | a shard accepts imports only from the namespace's own operator |
@@ -76,7 +82,7 @@ Replay has found two differences so far:
   same version of the registry as the split (`bornMixTest`).
 
 The runs in `traces/` are replayed by `cargo test -p oleaph-meta --features bft`. Most were chosen
-because together they notice every mutant of the code that 100 random runs do. Four were made for
+because together they notice every mutant of the code that 100 random runs do. Five were chosen for
 one rule each:
 
 | Run | What happens in it |
@@ -85,6 +91,8 @@ one rule each:
 | `n4f1-born-feed` | a shard made by a split accepts imports |
 | `n4f1-unfeed` | a shard learns that it may no longer accept imports |
 | `n4f1-pledge` | a node uses its published key, publishes another, and the committee changes |
+| `n4f1-succeeded` | a shard believes the next committee of `s0`, and follows a version that names the one before |
 
 Such runs are found by giving `quint run` an invariant that says they never happen. Traces older
-than a field of the model do not have it, and the replay then skips that comparison.
+than a field of the model do not have it, and the replay then skips that comparison. For traces
+without `trusted`, it first moves the shard on to the committee that the followed version names.
