@@ -33,7 +33,7 @@
 //!
 //! The keys of one plot lie next to each other, so a call that names one
 //! plot ([`plot`]) finds them all on one shard, however the app's keys
-//! spread over its namespace. A shard splits before a plot or past it
+//! spread over its space. A shard splits before a plot or past it
 //! ([`whole`]), never inside.
 //!
 //! ```
@@ -336,7 +336,7 @@ pub fn reserved(slot: Slot, rest: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The vertices of a namespace that carry `label`, or all of them without
+/// The vertices of a space that carry `label`, or all of them without
 /// one: the first page of them.
 #[must_use]
 pub const fn roster(label: Option<NodeLabel>) -> Roster {
@@ -344,14 +344,14 @@ pub const fn roster(label: Option<NodeLabel>) -> Roster {
     Roster::new(label, all, Roster::MOST)
 }
 
-/// The key a namespace keeps the names of its graph's labels and properties
+/// The key a space keeps the names of its graph's labels and properties
 /// under.
 #[must_use]
 pub fn catalog() -> Vec<u8> {
     reserved(Slot::of(CATALOG), CATALOG)
 }
 
-/// The key a namespace keeps under who sees what of its graph. It does not
+/// The key a space keeps under who sees what of its graph. It does not
 /// lie [beside the graph](is_beside_graph): whoever is let at that is not to
 /// say, or to learn, who else sees what.
 #[must_use]
@@ -359,7 +359,7 @@ pub fn grants() -> Vec<u8> {
     reserved(Slot::of(GRANTS), GRANTS)
 }
 
-/// The key a namespace keeps how many numbers of `sequence` were given under,
+/// The key a space keeps how many numbers of `sequence` were given under,
 /// by what tells it from others.
 #[must_use]
 pub fn numbers(sequence: &[u8]) -> Vec<u8> {
@@ -376,7 +376,7 @@ fn is_numbers(key: &[u8]) -> bool {
     sequence.is_some_and(|sequence| key == numbers(sequence))
 }
 
-/// Whether `key` is one that a namespace keeps beside its graph.
+/// Whether `key` is one that a space keeps beside its graph.
 ///
 /// That is the record of a node or an edge, the mark of a partition's indexes,
 /// the names of the labels and the properties, how many numbers were given to
@@ -390,7 +390,7 @@ pub fn is_beside_graph(key: &[u8]) -> bool {
         || is_numbers(key)
 }
 
-/// Whether `key` tells of a namespace's graph: it lies [beside
+/// Whether `key` tells of a space's graph: it lies [beside
 /// it](is_beside_graph), or says [who sees what](grants) of it. What reads
 /// keys for people who may not see all of the graph passes these by.
 #[must_use]

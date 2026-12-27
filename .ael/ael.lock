@@ -1,11 +1,11 @@
 {
   "entities": {
-    "invariant.bft_namespaces_sign": {
+    "invariant.bft_spaces_sign": {
       "verifier_symbols": {
-        "crates::meta::src::registry::tests::a_crash_fault_tolerant_namespace_signs_as_its_record_says": {
+        "crates::meta::src::registry::tests::a_crash_fault_tolerant_space_signs_as_its_record_says": {
           "file": "crates/meta/src/registry.rs",
-          "signature_hash": "206bebd687d52e4166aad4157f13e8dd85ef83e184851ddbd5a2f3ab8e93f817",
-          "body_hash": "7405319f777fd8588770b113958ff99c4318fa9759967864371b9039815e22be"
+          "signature_hash": "7ee5f2ca63017ccc3d064401231a9ea869687afeca33339fe9aaba1c690688c3",
+          "body_hash": "c7e1a29a099beae116a40135b7d4feeea2aebb51796f8599077d04c9b3647a68"
         }
       }
     },
@@ -62,21 +62,21 @@
       "signatures": {
         "crates::meta::src::registry::Registry::protection": {
           "file": "crates/meta/src/registry.rs",
-          "signature_hash": "f03e973587cbed79320bceb492ead77f1a17c0cd92c0da95348a151081a064b1"
+          "signature_hash": "b1e52a0d899d51f990134a036a40ee67bba7e904929877eda789ba384659a6aa"
         }
       },
       "labels": {
-        "bft-namespaces-sign": {
+        "bft-spaces-sign": {
           "scope_hashes": [
-            "720ef3a08dd12933108685defd08b7a14fcf6a3def49ba3e2c4aedb38e85bda2"
+            "354d26faafa13a7d4e62b2c74bf6c4081366e8feba9c1fafcb223d8a9a163243"
           ]
         }
       }
     },
     "operation.node::keep": {
       "signatures": {
-        "crates::node::src::namespace::keep": {
-          "file": "crates/node/src/namespace.rs",
+        "crates::node::src::space::keep": {
+          "file": "crates/node/src/space.rs",
           "signature_hash": "1dd23c3399139ee7136c31b24093bbb4783f9aa47a9065b0e071c498856069df"
         }
       }
@@ -113,7 +113,7 @@
         }
       }
     },
-    "config.meta::namespace_protection": {
+    "config.meta::space_protection": {
       "signatures": {
         "crates::disk::wal::src::seal::Protection": {
           "file": "crates/disk/wal/src/seal.rs",

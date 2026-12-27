@@ -14,7 +14,7 @@ use oleaph_gql::{
 };
 use oleaph_graph::{Answer, Applied, Ask, Change, Ends, GlobalVertexId, Refusal, Vgp};
 use oleaph_meta::Assurance;
-use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{Command, Deadline, End, Outcome, Span, TxnId, WriteBatch};
 use parking_lot::Mutex;
@@ -59,7 +59,7 @@ impl Halves {
     pub(super) fn cut(middle: Vec<u8>) -> Self {
         let replica = |id, start: Vec<u8>, end| {
             let span = Span::new(start, end).unwrap();
-            let shard = Shard::new(NamespaceId::DEFAULT, ShardId::new(id), span, Epoch::new(1));
+            let shard = Shard::new(SpaceId::DEFAULT, ShardId::new(id), span, Epoch::new(1));
             Fake::of(shard, Route::Here)
         };
         let replicas = [
@@ -98,7 +98,7 @@ impl Halves {
 
     /// Whether `key` holds `value` now.
     pub(super) fn holds(&self, key: &[u8], value: &[u8]) -> bool {
-        let got = Direct::new(self).get(NamespaceId::DEFAULT, key);
+        let got = Direct::new(self).get(SpaceId::DEFAULT, key);
         got.now_or_never().unwrap().unwrap().as_deref() == Some(value)
     }
 
@@ -133,7 +133,7 @@ impl Halves {
     /// Adds an edge between two nodes.
     pub(super) fn edge(&self, from: GlobalVertexId, to: GlobalVertexId) {
         let edge = Change::AddEdge(Ends::new(from, self.related(), to));
-        let added = Direct::new(self).change_graph(NamespaceId::DEFAULT, edge);
+        let added = Direct::new(self).change_graph(SpaceId::DEFAULT, edge);
         let added = added.now_or_never().unwrap().unwrap();
         assert_eq!(added, Answer::Applied(Applied::Linked));
     }
@@ -173,7 +173,7 @@ impl Halves {
     /// The one value that `text` comes to.
     fn value(&self, text: &str) -> Value {
         let query = self.query(text);
-        let graph = Moment::now(self, NamespaceId::DEFAULT);
+        let graph = Moment::now(self, SpaceId::DEFAULT);
         let answered = async { query.spread(&graph).await?.answer(&self.catalog).await };
         let answered: Result<_, Broken<Error>> = answered.now_or_never().unwrap();
         let oleaph_gql::Answered::Named(answer) = answered.unwrap() else {
@@ -184,12 +184,12 @@ impl Halves {
 }
 
 impl Shards for Halves {
-    fn locate(&self, _namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+    fn locate(&self, _space: SpaceId, key: &[u8]) -> Option<ShardId> {
         let is_second = *self.known.lock() && key >= &self.middle[..];
         Some(ShardId::new(if is_second { 2 } else { 1 }))
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         Some(Assurance::Cft)
     }
 
@@ -255,7 +255,7 @@ fn rows_go_where_what_they_want_moved_to() {
     let halves = pairs();
     let fragment = sent(&halves.query(SUM), vec![1, 9]);
     halves.forget();
-    let graph = Moment::now(&halves, NamespaceId::DEFAULT);
+    let graph = Moment::now(&halves, SpaceId::DEFAULT);
     let carried = graph.carry(fragment.clone()).now_or_never().unwrap();
     let trips = [1, 1, 2].map(ShardId::new);
     assert_eq!(*halves.trips.lock(), trips, "once told");
@@ -311,7 +311,7 @@ fn an_answer_that_is_no_rows_fails_the_query() {
     let fragment = sent(&pairs().query(SUM), vec![1]);
     for sight in [Sight::Value(None), Sight::Rows(vec![9])] {
         let shards = super::Scripted::new([Reply::AsOf(vec![sight])]);
-        let graph = Moment::now(&shards, NamespaceId::DEFAULT);
+        let graph = Moment::now(&shards, SpaceId::DEFAULT);
         let carried = graph.carry(fragment.clone()).now_or_never().unwrap();
         assert!(matches!(carried, Err(Error::Failed(_))), "{carried:?}");
     }

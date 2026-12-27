@@ -21,7 +21,7 @@ def level_up(player: Any) -> Any:
 
 async def main() -> None:
     async with join() as cluster:
-        db = await cluster.namespace("default")
+        db = await cluster.space("default")
 
         # Write a value, and read it back.
         await db.put(players, "alice", {"name": "Alice", "level": 1})

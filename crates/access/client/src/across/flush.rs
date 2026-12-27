@@ -1,5 +1,5 @@
 //! How a client runs a round of a flush: it writes a span of a crash fault
-//! tolerant namespace's keys into another crash fault tolerant namespace,
+//! tolerant space's keys into another crash fault tolerant space,
 //! a parcel at a time.
 //!
 //! The client reads the span a parcel at a time, cut by
@@ -9,10 +9,10 @@
 //! it wrote in the round before, as the progress the meta shard records
 //! says: one that starts and ends where it did and has the same digest.
 //! Every other parcel it writes as one transaction across shards: each
-//! key of the parcel put into the other namespace, and, as the flow says,
+//! key of the parcel put into the other space, and, as the flow says,
 //!
 //! - for a flush that carries deletes, every other key the other
-//!   namespace holds between the parcel before and this one's last key
+//!   space holds between the parcel before and this one's last key
 //!   deleted there, and so every key it holds after the last parcel;
 //! - for a flush that evicts its keys, each deleted where it came from:
 //!   the transaction then reads the parcel's keys again, and puts and
@@ -30,7 +30,7 @@
 //! [`note`](oleaph_meta::note).
 
 use oleaph_meta::{After, Deletes, Flushing, Mark, Note, Pick};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Abort, End, KeyValue, Lifetime, Parcel, Span, Version};
 
 use crate::across::telling::caught_up_on;
@@ -83,10 +83,10 @@ impl Round {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unflushed {
-    /// The client knows no shard of the namespace, or none that holds a
+    /// The client knows no shard of the space, or none that holds a
     /// key of the span.
     #[error("no shard of {0} is known")]
-    Unmapped(NamespaceId),
+    Unmapped(SpaceId),
     /// No leader of a shard answered in time.
     #[error("no leader answered")]
     Unanswered,
@@ -102,8 +102,8 @@ pub enum Unflushed {
     Undecided,
 }
 
-/// Runs a round of `flushing`, which reads the namespace `from` and writes
-/// into the namespace `into`, on `shards`.
+/// Runs a round of `flushing`, which reads the space `from` and writes
+/// into the space `into`, on `shards`.
 ///
 /// # Errors
 ///
@@ -111,7 +111,7 @@ pub enum Unflushed {
 /// to be recorded.
 pub async fn flush<S: Shards>(
     shards: &S,
-    (from, into): (NamespaceId, NamespaceId),
+    (from, into): (SpaceId, SpaceId),
     flushing: &Flushing,
 ) -> Result<Round, Unflushed> {
     let (_, span) = flushing.source();
@@ -200,12 +200,12 @@ impl<'a> Source<'a> {
         }
     }
 
-    /// The next parcel of the span, of `namespace` on `shards`, or `None`
+    /// The next parcel of the span, of `space` on `shards`, or `None`
     /// when no key is left.
     async fn next<S: Shards>(
         &mut self,
         shards: &S,
-        namespace: NamespaceId,
+        space: SpaceId,
     ) -> Result<Option<Parcel>, Unflushed> {
         // A shard after each one with no key left, at most as many as
         // the parcels bound.
@@ -219,7 +219,7 @@ impl<'a> Source<'a> {
             };
             let (shard, at, held) = match &self.shard {
                 Some(reading) => reading.clone(),
-                None => self.begin(shards, namespace, &start).await?,
+                None => self.begin(shards, space, &start).await?,
             };
             let parcel = match Span::new(start, narrower(&held, self.span.end())) {
                 Some(span) => match shards.call(shard, Call::Parcel { at, span }).await {
@@ -244,17 +244,17 @@ impl<'a> Source<'a> {
         Ok(None)
     }
 
-    /// Starts to read the shard of `namespace` that holds `key`: it, the
+    /// Starts to read the shard of `space` that holds `key`: it, the
     /// version its leader applied last, and where its keys end.
     async fn begin<S: Shards>(
         &mut self,
         shards: &S,
-        namespace: NamespaceId,
+        space: SpaceId,
         key: &[u8],
     ) -> Result<(ShardId, Version, End), Unflushed> {
         let shard = shards
-            .locate(namespace, key)
-            .ok_or(Unflushed::Unmapped(namespace))?;
+            .locate(space, key)
+            .ok_or(Unflushed::Unmapped(space))?;
         // The version read tells of all this client committed here.
         caught_up_on(shards, shard, |_| true).await;
         let reading = match shards.call(shard, Call::Begin).await {
@@ -282,11 +282,11 @@ enum Wrote {
     Aborted,
 }
 
-/// Writes `parcel`, whose keys lie in `keys`, from the namespace `from`
+/// Writes `parcel`, whose keys lie in `keys`, from the space `from`
 /// into the one `into` on `shards`, doing with them as `after` says.
 async fn write<S: Shards>(
     shards: &S,
-    (from, into): (NamespaceId, NamespaceId),
+    (from, into): (SpaceId, SpaceId),
     (after, keys): (After, Option<&Span>),
     parcel: &Parcel,
 ) -> Result<Wrote, Unflushed> {
@@ -335,15 +335,15 @@ async fn write<S: Shards>(
     decided(txn.try_commit().await?)
 }
 
-/// The keys of `pieces` of `namespace` and their values, read by `txn`.
+/// The keys of `pieces` of `space` and their values, read by `txn`.
 async fn scan<S: Shards>(
     txn: &mut Across<'_, S>,
-    namespace: NamespaceId,
+    space: SpaceId,
     pieces: &[Span],
 ) -> Result<Vec<KeyValue>, Unflushed> {
     let mut entries = Vec::new();
     for piece in pieces {
-        entries.extend(txn.scan_in(namespace, piece).await?);
+        entries.extend(txn.scan_in(space, piece).await?);
     }
     Ok(entries)
 }
@@ -364,8 +364,8 @@ fn gaps(keys: &Span, around: &[&[u8]]) -> Vec<Span> {
     pieces
 }
 
-/// Deletes every key of `keys` the namespace `into` holds, on `shards`.
-async fn clear<S: Shards>(shards: &S, into: NamespaceId, keys: &Span) -> Result<(), Unflushed> {
+/// Deletes every key of `keys` the space `into` holds, on `shards`.
+async fn clear<S: Shards>(shards: &S, into: SpaceId, keys: &Span) -> Result<(), Unflushed> {
     let mut txn = Coordinator::new(shards).begin(into);
     for (key, _) in txn.scan_in(into, keys).await? {
         txn.delete_in(into, &key).await?;
@@ -415,7 +415,7 @@ fn successor(key: &[u8]) -> Vec<u8> {
 mod tests {
     use oleaph_storage::{End, Span};
 
-    use oleaph_meta::{Flow, Flushed, Flushing, NamespaceName};
+    use oleaph_meta::{Flow, Flushed, Flushing, SpaceName};
 
     use super::{Round, gaps, interval, narrower, successor};
 
@@ -428,8 +428,8 @@ mod tests {
     fn a_round_tells_what_it_counted() {
         let flushing = Flushing::new(
             0,
-            (NamespaceName::default_name(), span("a", None)),
-            Flow::new(NamespaceName::default_name()),
+            (SpaceName::default_name(), span("a", None)),
+            Flow::new(SpaceName::default_name()),
             Flushed::default(),
         );
         let round = Round {

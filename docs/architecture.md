@@ -4,7 +4,7 @@ How Oleaph DB works, what it guarantees, how that is checked, and where the code
 
 ## Overview
 
-- **Shards.** The keys of a [namespace](cluster.md#namespaces) are cut into ranges, and each range
+- **Shards.** The keys of a [space](cluster.md#spaces) are cut into ranges, and each range
   is a shard with its own replicas and its own consensus. A shard's state is a set of versioned
   keys and a part of the graph.
 - **The meta shard**, `s0`, gives out ids and records where every shard is. A client that asks the
@@ -75,7 +75,7 @@ Not guaranteed:
   from before it (that would be strict serializability).
 - **What an aborted transaction read.** Across shards, reads come from different versions and may
   not fit together. The transaction then aborts when it tries to commit.
-- **The `bft` guarantee across kinds.** A transaction over a `cft` and a `bft` namespace is only
+- **The `bft` guarantee across kinds.** A transaction over a `cft` and a `bft` space is only
   safe if the `cft` operator is honest.
 
 ## How it is checked
@@ -90,7 +90,7 @@ Not guaranteed:
 | Property tests and mutation tests | codecs and the database against a model; every pull request is tested with mutated code |
 
 None of this proves that the whole system is correct. The history checks do not cover real-time
-order, anomalies of range reads, or transactions across namespaces. Nobody outside the project has
+order, anomalies of range reads, or transactions across spaces. Nobody outside the project has
 audited Oleaph.
 
 The simulation runs 12 seeds by default:
@@ -141,7 +141,7 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `gql`, `query`, `system` | GQL and SQL, their execution across shards, and `pg_catalog`; parsing and planning come from [leaph](https://github.com/perforate-org/leaph) |
 | `doors/resp`, `doors/postgres`, `http`, `objects` | the Redis, PostgreSQL, HTTP and S3 servers |
 | `doors/search` | the HTTP server of [Oleaph Search](search-engine.md), and its clients in `js` and `python` |
-| `mcp` | an MCP server over one namespace, for AI assistants |
+| `mcp` | an MCP server over one space, for AI assistants |
 | `lenticel` | the state of [daemons](daemons.md) |
 
 `crates/procedures`, what runs inside a shard:

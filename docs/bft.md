@@ -1,14 +1,14 @@
-# Byzantine fault tolerant namespaces
+# Byzantine fault tolerant spaces
 
-A `bft` namespace is kept by a committee of operators who need not trust each other. With `3f + 1`
+A `bft` space is kept by a committee of operators who need not trust each other. With `3f + 1`
 members, the data stays correct and available even if up to `f` of them stop, lie or sign two
 different things. This part of Oleaph DB is a prototype: no independent operators run it yet.
 
 | Page | About |
 | --- | --- |
 | This one | starting a committee, changing it, and the registry of all committees |
-| [Sharing a shard](shared-shards.md) | many small namespaces on one committee, and charging for them |
-| [Backup and restore](backup.md#restore-a-bft-namespace) | taking a `bft` namespace back to an earlier moment |
+| [Sharing a shard](shared-shards.md) | many small spaces on one committee, and charging for them |
+| [Backup and restore](backup.md#restore-a-bft-space) | taking a `bft` space back to an earlier moment |
 
 ## Start a committee
 
@@ -17,7 +17,7 @@ with `--bft <file>` (once for each shard).
 
 ```text
 shard 40
-namespace 7 ledger
+space 7 ledger
 member 1 127.0.0.1:7001 <transport key> <vote key> alice
 member 2 127.0.0.1:7002 <transport key> <vote key> bob
 member 3 127.0.0.1:7003 <transport key> <vote key> carol
@@ -27,8 +27,8 @@ member 4 127.0.0.1:7004 <transport key> <vote key> dave
 `oleaph key <dir>` prints a node's transport key, and `oleaph key <dir> --vote 40` the key it votes
 with. The last word of a `member` line is the operator, who can have only one seat.
 
-The `namespace` line has the shard hold all keys of a namespace, here `ledger`. The members that
-have a replica of the meta shard record it there. The ids of the shard and of the namespace must be
+The `space` line has the shard hold all keys of a space, here `ledger`. The members that
+have a replica of the meta shard record it there. The ids of the shard and of the space must be
 new to the meta shard, which gives out higher ones from then on; if it refuses them, the reason is
 on standard error. Without the line, the shard is one that clients reach only by its id.
 
@@ -63,16 +63,16 @@ sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
 Clients need the charter as well:
 
 ```sh
-$K client --dir client --peer $P1 --charter ledger.charter --namespace ledger put a 1
+$K client --dir client --peer $P1 --charter ledger.charter --space ledger put a 1
 ```
 
-A client does not believe the meta shard about a `bft` namespace, because no committee signs what
+A client does not believe the meta shard about a `bft` space, because no committee signs what
 it says. It starts from the first committee in the charter, and follows the changes that each
 committee signed over to the next. How far it got is kept in `<dir>/anchors/<shard>`. Without a
-charter, reads and writes of the namespace fail.
+charter, reads and writes of the space fail.
 
 A node that serves clients itself (`--redis`, `--http`, `--s3`) knows the charters it was given
-with `--bft`. Give it those of other `bft` namespaces with `--charter <file>`. If the namespace
+with `--bft`. Give it those of other `bft` spaces with `--charter <file>`. If the space
 will split, also give the charter of the [registry](#the-registry), whose committee proves where
 the parts went.
 
@@ -100,8 +100,8 @@ member starts with the same charter and catches up from the others.
 ## The registry
 
 Setups with several committees keep one more `bft` shard, the registry, which records operators,
-nodes, the committees of all shards, names of namespaces, and where to find each. Its charter has a
-`registry` line in place of the `namespace` line:
+nodes, the committees of all shards, names of spaces, and where to find each. Its charter has a
+`registry` line in place of the `space` line:
 
 ```text
 shard 90
@@ -110,10 +110,10 @@ member 1 127.0.0.1:7001 <transport key> <vote key> alice
 ...
 ```
 
-With the registry's charter alone, a client finds every namespace by name, and needs no `--peer`:
+With the registry's charter alone, a client finds every space by name, and needs no `--peer`:
 
 ```sh
-$K client --dir client --charter registry --namespace ledger put a 1
+$K client --dir client --charter registry --space ledger put a 1
 $K client --dir client --charter registry get a in ledger
 ```
 
@@ -129,9 +129,9 @@ registry runs `register <file>`.
 | --- | --- | --- |
 | An operator | `operator <key>`, the key from `oleaph key <dir> --caller-key` | a quorum of the registry, and the operator |
 | A node | `node <id> <enrolment key> <operator> <region> <data center> <cores> <memory GiB> <Mbit/s>` | the operator |
-| A `bft` namespace | the lines `shard`, `namespace` and `member` of its charter | all of its first committee, and a quorum of the registry |
+| A `bft` space | the lines `shard`, `space` and `member` of its charter | all of its first committee, and a quorum of the registry |
 | A change of a committee | the proposal with its `endorsement` lines | those who endorsed it |
-| A `cft` namespace | `namespace <id> <name> <operator>` | the operator |
+| A `cft` space | `space <id> <name> <operator>` | the operator |
 | Where an operator's meta shard is | `region <operator> <serial>`, and 1 to 16 lines `entry <id> <addr> <transport key>` | the operator |
 | Where a node listens | `listen <node> <serial> <addr> <transport key> <operator>` | the operator |
 | What committees must meet | `requirements …`, below | a quorum of the registry |
@@ -174,10 +174,10 @@ ends. The registry's own committee is kept up like any other.
 - Give nodes that keep no replica of the registry its charter with `--charter`, and give the
   registry's nodes their keys with `--client`.
 
-`registry 90` shows the shards' committees, and `find <charter> <name>` looks a namespace up as a
+`registry 90` shows the shards' committees, and `find <charter> <name>` looks a space up as a
 client would:
 
 ```text
-find registry ledger   # ledger is ns7, kept by s40 in epoch 0 with members 1@127.0.0.1:7001
-find registry logs     # logs is ns5, run by <operator> with region meta 1@127.0.0.1:7101
+find registry ledger   # ledger is sp7, kept by s40 in epoch 0 with members 1@127.0.0.1:7001
+find registry logs     # logs is sp5, run by <operator> with region meta 1@127.0.0.1:7101
 ```

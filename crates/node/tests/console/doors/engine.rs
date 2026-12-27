@@ -238,7 +238,7 @@ fn an_index_is_removed_with_its_documents() {
     }
     engine.put("teas", &teas(30));
     engine.put("cups", r#"{"id": "cup", "note": "tea cup"}"#);
-    // A namespace of this name is there from the start.
+    // A space of this name is there from the start.
     engine.put("default", r#"{"id": "pot", "note": "tea pot"}"#);
     assert_eq!(engine.found("default", r#"{"q": "tea"}"#), ["pot"]);
     assert_eq!(engine.ask("DELETE", "/indexes/default", "").0, 204);
@@ -269,12 +269,7 @@ fn an_engine_goes_on_from_what_a_node_left() {
     let found = [NODE.as_slice(), &["--found"]].concat();
     let mut console = Console::start(&found, dir.path());
     for name in ["notes", "half"] {
-        drop(ask_for(
-            &mut console,
-            &format!("namespace {name} cft"),
-            1,
-            "ok",
-        ));
+        drop(ask_for(&mut console, &format!("space {name} cft"), 1, "ok"));
     }
     // What it holds is not in its first shard.
     drop(ask_for(&mut console, "split m in notes", 1, "ok"));
@@ -285,7 +280,7 @@ fn an_engine_goes_on_from_what_a_node_left() {
         "ok at",
     ));
     let _said = console.quit();
-    // As a node leaves it that stops once it recorded the namespace.
+    // As a node leaves it that stops once it recorded the space.
     std::fs::remove_dir_all(dir.path().join("shards/3")).unwrap();
 
     let engine = Engine::start(dir.path(), &[]);

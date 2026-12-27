@@ -5,7 +5,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_sdk::{Batch, Guarded, Map, Raw};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Bounds, KeyValue, Window};
 
 use crate::failure::Failure;
@@ -69,9 +69,9 @@ fn acts(frame: &[u8]) -> impl Iterator<Item = Result<Act, DecodeError>> {
     std::iter::from_fn(move || (reader.remaining() > 0).then(|| Act::read(&mut reader)))
 }
 
-/// Every key of `namespace`, holding bytes.
-pub(crate) const fn whole(namespace: NamespaceId) -> Map<Raw, Vec<u8>> {
-    Map::whole(namespace)
+/// Every key of `space`, holding bytes.
+pub(crate) const fn whole(space: SpaceId) -> Map<Raw, Vec<u8>> {
+    Map::whole(space)
 }
 
 /// The window `frame` holds, as [`Window::encode`] lays it.
@@ -96,40 +96,37 @@ pub(crate) enum Writes {
     Guarded(Guarded),
 }
 
-/// The writes `frame` holds, on `namespace`.
+/// The writes `frame` holds, on `space`.
 ///
 /// # Errors
 ///
 /// When the frame does not read.
-pub(crate) fn writes(namespace: NamespaceId, frame: &[u8]) -> Result<Writes, DecodeError> {
-    let map = whole(namespace);
+pub(crate) fn writes(space: SpaceId, frame: &[u8]) -> Result<Writes, DecodeError> {
+    let map = whole(space);
     let acts: Vec<Act> = acts(frame).collect::<Result<_, _>>()?;
     let plain = acts.iter().try_fold(Batch::new(), |batch, act| match act {
         Act::Put { key, value } => Some(batch.put(&map, key, value)),
         Act::Delete { key } => Some(batch.remove(&map, key)),
         Act::Insert { .. } | Act::Add { .. } => None,
     });
-    Ok(plain.map_or_else(
-        || Writes::Guarded(together(namespace, &acts)),
-        Writes::Plain,
-    ))
+    Ok(plain.map_or_else(|| Writes::Guarded(together(space, &acts)), Writes::Plain))
 }
 
-/// The writes `frame` holds, on `namespace`, for one shard to apply
+/// The writes `frame` holds, on `space`, for one shard to apply
 /// whether or not they have conditions.
 ///
 /// # Errors
 ///
 /// When the frame does not read.
-pub(crate) fn guarded(namespace: NamespaceId, frame: &[u8]) -> Result<Guarded, DecodeError> {
+pub(crate) fn guarded(space: SpaceId, frame: &[u8]) -> Result<Guarded, DecodeError> {
     let acts: Vec<Act> = acts(frame).collect::<Result<_, _>>()?;
-    Ok(together(namespace, &acts))
+    Ok(together(space, &acts))
 }
 
-/// `acts`, on `namespace`, to run as one.
-fn together(namespace: NamespaceId, acts: &[Act]) -> Guarded {
-    let map = whole(namespace);
-    let counters: Map<Raw, i64> = Map::whole(namespace);
+/// `acts`, on `space`, to run as one.
+fn together(space: SpaceId, acts: &[Act]) -> Guarded {
+    let map = whole(space);
+    let counters: Map<Raw, i64> = Map::whole(space);
     acts.iter().fold(Guarded::new(), |guarded, act| match act {
         Act::Put { key, value } => guarded.put(&map, key, value),
         Act::Delete { key } => guarded.remove(&map, key),
@@ -241,7 +238,7 @@ pub(crate) fn keys(frame: &[u8]) -> Result<Vec<Raw>, DecodeError> {
 mod tests {
     use oleaph_codec::{DecodeError, put_bytes};
     use oleaph_sdk::{Batch, Guarded, Map, Raw};
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
     use oleaph_storage::{Bounds, Span, Window};
     use proptest::collection::vec;
     use proptest::prelude::{Strategy, any, prop_oneof, proptest};
@@ -253,7 +250,7 @@ mod tests {
     };
     use crate::failure::{Code, Failure};
 
-    const HERE: NamespaceId = NamespaceId::DEFAULT;
+    const HERE: SpaceId = SpaceId::DEFAULT;
 
     /// A write, and the bytes `napi/ts/batch.ts` lays it out as.
     type Laid = (Act, Vec<u8>);

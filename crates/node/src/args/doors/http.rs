@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{Callers, Trust};
 use oleaph_http::{Door, Hosting, Keeping};
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 
 use crate::args::{Certificate, UsageError, addr, read};
 
@@ -23,7 +23,7 @@ const APPS: &str = "--http-apps";
 const DOMAINS: &str = "--http-domains";
 /// The one that says how much it keeps of the pages its apps draw.
 const PAGES: &str = "--http-pages";
-/// Those that open a namespace.
+/// Those that open a space.
 const QUERIES: &str = "--http-gql";
 const SEARCHES: &str = "--http-search";
 
@@ -99,7 +99,7 @@ pub struct Http {
     apps: Option<Hosting>,
     domains: Option<SocketAddr>,
     pages: Pages,
-    open: BTreeSet<(Door, NamespaceName)>,
+    open: BTreeSet<(Door, SpaceName)>,
 }
 
 impl Http {
@@ -134,14 +134,14 @@ impl Http {
         self.pages
     }
 
-    /// The namespaces that anyone who reaches it may read, and how.
+    /// The spaces that anyone who reaches it may read, and how.
     #[must_use]
-    pub const fn open(&self) -> &BTreeSet<(Door, NamespaceName)> {
+    pub const fn open(&self) -> &BTreeSet<(Door, SpaceName)> {
         &self.open
     }
 }
 
-/// The option that opens a namespace through a `door`.
+/// The option that opens a space through a `door`.
 const fn opening(door: Door) -> &'static str {
     match door {
         Door::Queries => QUERIES,
@@ -161,7 +161,7 @@ pub(in crate::args) struct Asked {
     apps: Option<Hosting>,
     domains: Option<SocketAddr>,
     pages: Option<Pages>,
-    open: BTreeSet<(Door, NamespaceName)>,
+    open: BTreeSet<(Door, SpaceName)>,
 }
 
 impl Asked {
@@ -197,7 +197,7 @@ impl Asked {
         Ok(())
     }
 
-    /// Takes one more namespace that the option of a `door` opens.
+    /// Takes one more space that the option of a `door` opens.
     fn open(&mut self, door: Door, text: &str) -> Result<(), UsageError> {
         let named = read(opening(door), text, |text| text.parse().ok())?;
         self.open.extend([(door, named)]);
@@ -412,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn a_node_lets_anyone_read_the_namespaces_it_is_told_as_it_is_told() {
+    fn a_node_lets_anyone_read_the_spaces_it_is_told_as_it_is_told() {
         let told = answered("--http-gql notes --http-search notes --http-gql games");
         let open: Vec<_> = told
             .open()

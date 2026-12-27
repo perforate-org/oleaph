@@ -1,4 +1,4 @@
-//! The procedures of a namespace's apps that only read, as their cards
+//! The procedures of a space's apps that only read, as their cards
 //! say them: what a client may call by name with arguments it names,
 //! as an AI does once a question left an argument out.
 //!

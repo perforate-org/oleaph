@@ -3,7 +3,7 @@
 //!
 //! Applications ask few texts, each with other parameters, and planning one
 //! costs more than all the rest of a short query. What a text comes to
-//! depends on nothing else, so one store serves every namespace.
+//! depends on nothing else, so one store serves every space.
 
 use std::collections::BTreeMap;
 use std::mem;

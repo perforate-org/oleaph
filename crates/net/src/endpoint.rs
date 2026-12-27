@@ -13,7 +13,7 @@ use oleaph_codec::DecodeError;
 use oleaph_crypto::{NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Call, Meta};
 use oleaph_raft::{Message, NodeId, Peer, Refusal, Response, Said};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use quinn::crypto::rustls::QuicServerConfig;
 use tokio::task::JoinSet;
 
@@ -617,7 +617,7 @@ fn peer_key(connection: &quinn::Connection) -> Option<VerifyingKey> {
 }
 
 /// Reads one request, handles it and writes the answer. A client may use
-/// the client channel only, but for what a controller of a namespace asks
+/// the client channel only, but for what a controller of a space asks
 /// of the meta shard, and a member of a BFT committee the BFT channel as
 /// well.
 async fn stream(
@@ -753,13 +753,11 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
         Request::Shard(shard, oleaph_client::Call::Search(search)) => {
             searched(shard, search, serving).await
         }
-        Request::Shard(shard, oleaph_client::Call::Share(sharing)) => {
-            match namespace(shard, serving) {
-                Some(namespace) => kept(namespace, serving, sharing).await,
-                None => Reply::NoReplica,
-            }
-        }
-        Request::Share(namespace, sharing) => offered(namespace, serving, sharing).await,
+        Request::Shard(shard, oleaph_client::Call::Share(sharing)) => match space(shard, serving) {
+            Some(space) => kept(space, serving, sharing).await,
+            None => Reply::NoReplica,
+        },
+        Request::Share(space, sharing) => offered(space, serving, sharing).await,
         Request::Shard(shard, oleaph_client::Call::Route(question)) => {
             let abstained = Reply::Routed(oleaph_client::Routed::Abstained);
             routing(shard, serving, abstained, move |routing, replica| {
@@ -829,24 +827,24 @@ async fn searched(shard: ShardId, search: oleaph_client::Search, serving: &Servi
 }
 
 /// The answer to [`oleaph_client::Request::Share`] of `sharing`, about a chunk
-/// of `namespace`, as [`kept`] gives it. A node that offers no room for what
+/// of `space`, as [`kept`] gives it. A node that offers no room for what
 /// is of shards it may not hold takes nothing.
-async fn offered(namespace: NamespaceId, serving: &Serving, sharing: Sharing) -> Reply {
+async fn offered(space: SpaceId, serving: &Serving, sharing: Sharing) -> Reply {
     let offer = serving.holding.get().map(|holding| holding.offer());
     if matches!(sharing, Sharing::Hold(_)) && offer != Some(Offer::Room) {
         return Reply::NoReplica;
     }
-    kept(namespace, serving, sharing).await
+    kept(space, serving, sharing).await
 }
 
-/// The answer to `sharing`, about a chunk of `namespace`, from the chunks and
+/// The answer to `sharing`, about a chunk of `space`, from the chunks and
 /// pieces this node keeps, off the runtime's threads, as it reads or writes a
 /// file. A node that keeps none answers [`Reply::NoReplica`].
-async fn kept(namespace: NamespaceId, serving: &Serving, sharing: Sharing) -> Reply {
+async fn kept(space: SpaceId, serving: &Serving, sharing: Sharing) -> Reply {
     let Some(holding) = serving.holding.get().cloned() else {
         return Reply::NoReplica;
     };
-    let answer = move || shared(holding.as_ref(), namespace, sharing);
+    let answer = move || shared(holding.as_ref(), space, sharing);
     match tokio::task::spawn_blocking(answer).await {
         Ok(Ok(reply)) => reply,
         Ok(Err(error)) => Reply::Failed(format!("the chunk failed: {error}")),
@@ -854,14 +852,14 @@ async fn kept(namespace: NamespaceId, serving: &Serving, sharing: Sharing) -> Re
     }
 }
 
-/// The namespace of `shard`, if this node holds a replica of it.
-fn namespace(shard: ShardId, serving: &Serving) -> Option<NamespaceId> {
+/// The space of `shard`, if this node holds a replica of it.
+fn space(shard: ShardId, serving: &Serving) -> Option<SpaceId> {
     if let Some(replica) = serving.inbox.replica(shard) {
-        return Some(oleaph_consensus::Replicated::shard(replica.as_ref()).namespace());
+        return Some(oleaph_consensus::Replicated::shard(replica.as_ref()).space());
     }
     #[cfg(feature = "bft")]
     if let Some(replica) = serving.committees.get(shard) {
-        return Some(oleaph_consensus::Replicated::shard(replica.as_ref()).namespace());
+        return Some(oleaph_consensus::Replicated::shard(replica.as_ref()).space());
     }
     None
 }

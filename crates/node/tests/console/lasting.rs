@@ -148,7 +148,7 @@ fn a_cluster_comes_back_from_copies_of_its_archive() {
 }
 
 #[test]
-fn a_bft_namespace_comes_back_from_copies_of_its_archive() {
+fn a_bft_space_comes_back_from_copies_of_its_archive() {
     let (lasting, old, new) = (
         Lasting::new(),
         tempfile::tempdir().unwrap(),
@@ -158,7 +158,7 @@ fn a_bft_namespace_comes_back_from_copies_of_its_archive() {
     let (ours, back) = (args(&ours), args(&back));
     let states = lasting.dir.path();
     let ledger = states.join("ledger");
-    let ledger = chartered(old.path(), &ledger, "shard 40\nnamespace 7 ledger\n");
+    let ledger = chartered(old.path(), &ledger, "shard 40\nspace 7 ledger\n");
     let sending = [&["--archive"], &ours[..]].concat();
     let (mut first, addr) = seated(old.path(), &ledger, "ledger", &sending);
     let long = "typst ".repeat(4000);
@@ -187,7 +187,7 @@ fn a_bft_namespace_comes_back_from_copies_of_its_archive() {
     assert!(then >= shown_past.as_str(), "{shown}");
     let restored = rewound(&back, &ledger.1, then, states);
     assert!(!restored.contains("lacks"), "{restored}");
-    let lines = format!("shard 41\nnamespace 8 again\n{restored}");
+    let lines = format!("shard 41\nspace 8 again\n{restored}");
     let again = chartered(new.path(), &states.join("again"), &lines);
     let (mut second, anew) = seated(new.path(), &again, "again", &[]);
     has(&mut second, &anew, &long);

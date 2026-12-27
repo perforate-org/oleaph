@@ -1,4 +1,4 @@
-"""A namespace's graph, read and changed by the names queries use."""
+"""A space's graph, read and changed by the names queries use."""
 
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Iterable
@@ -100,10 +100,10 @@ class GraphReads(ABC):
 
 
 class Graph(GraphReads):
-    """The graph of a namespace, on however many shards.
+    """The graph of a space, on however many shards.
 
     It has nodes with labels and properties, and directed edges between them,
-    each with a label and properties. It is the graph that ``Namespace.gql``
+    each with a label and properties. It is the graph that ``Space.gql``
     queries, by the same names, and each method is one small query: it sees the
     graph as of one moment, and makes all of its change or none. Reads find
     nothing at a node that is not there, and changes to it fail as
@@ -112,7 +112,7 @@ class Graph(GraphReads):
 
     __slots__ = ("_inner",)
 
-    def __init__(self, native: "_native.Namespace") -> None:
+    def __init__(self, native: "_native.Space") -> None:
         self._inner = native
 
     @override
@@ -194,7 +194,7 @@ class Graph(GraphReads):
 
 
 class Snapshot(GraphReads):
-    """A namespace's graph as of one moment, whichever shards hold it.
+    """A space's graph as of one moment, whichever shards hold it.
 
     Its reads agree with each other: a change made meanwhile is seen by all of
     them or by none. A shard remembers its graph a while back only, so take
@@ -212,12 +212,12 @@ class Snapshot(GraphReads):
         return self._inner.query(asked)
 
     async def gql(self, query: str, /, **parameters: QueryParameter) -> QueryResult:
-        """What the graph as it was answers ``query``, as ``Namespace.gql`` does.
+        """What the graph as it was answers ``query``, as ``Space.gql`` does.
 
         One that changes the graph fails as ``InvalidArgumentError``.
         """
         return await self._result(_ask.gql(query, parameters))
 
     async def sql(self, query: str, /, *parameters: QueryParameter) -> QueryResult:
-        """What the graph as it was answers ``query``, as ``Namespace.sql`` does."""
+        """What the graph as it was answers ``query``, as ``Space.sql`` does."""
         return await self._result(_ask.sql(query, parameters))

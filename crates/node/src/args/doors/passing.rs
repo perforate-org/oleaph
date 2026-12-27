@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_crypto::{Chain, KeyPurpose};
 use oleaph_join::secret;
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 use oleaph_postgres::{MOST_AHEAD, Pass};
 use oleaph_storage::Deadline;
 
@@ -22,7 +22,7 @@ const LENGTH: &str = "--for";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Passing {
     dir: PathBuf,
-    database: NamespaceName,
+    database: SpaceName,
     length: Duration,
 }
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use oleaph_cft::{
     Image as _, Imaged, Imaging as _, Index, Machine as _, Members, Position, Stage as _, Term,
 };
-use oleaph_shard::{Applied, Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
+use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::{Abort, Command, Deadline, End, Outcome, Span, Spans, WriteBatch};
 
 use super::herald::testing::{Heard, install, say};
@@ -470,7 +470,7 @@ fn a_replica_that_holds_nothing_opens_as_its_whole_shard_empty() {
     assert_eq!(machine.applied(), Index::ZERO);
     assert_eq!(
         keys(&machine),
-        crate::keys::founded(Shard::whole(NamespaceId::DEFAULT, SHARD))
+        crate::keys::founded(Shard::whole(SpaceId::DEFAULT, SHARD))
     );
 }
 

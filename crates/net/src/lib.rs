@@ -30,8 +30,8 @@
 //!   of its replicas' memberships, and before it has one, the peers it was started
 //!   with, and the client keys it was given
 //!   ([`Endpoint::with_clients`]). A client may use the client channel
-//!   only, but for a controller of a namespace, which has the meta shard
-//!   install the namespace's apps ([`oleaph_meta::answer_client`]). It may
+//!   only, but for a controller of a space, which has the meta shard
+//!   install the space's apps ([`oleaph_meta::answer_client`]). It may
 //!   take guests too, whose keys it does not know (`Endpoint::with_guests`):
 //!   they read what the rules of its BFT shards show them, by whom they
 //!   show they speak for, and what they take of the node is bounded.

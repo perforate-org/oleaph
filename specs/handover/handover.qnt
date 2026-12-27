@@ -1,7 +1,7 @@
 // -*- mode: Bluespec; -*-
 
 /// A handover of a span of a shard's keys, with the partitions of the
-/// graph that go with them, to another shard of the same namespace, which
+/// graph that go with them, to another shard of the same space, which
 /// already holds others, while both go on serving. It is one transaction
 /// across shards (`specs/txn`), decided at the shard that gives the span
 /// away: its part there says that the span is given and what it holds, its

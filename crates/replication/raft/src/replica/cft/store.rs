@@ -156,7 +156,7 @@ impl<C: Config, T: Transport> Store<C, T> {
         self.shared.plant()
     }
 
-    /// Starts `shard`, the first shard of a new namespace, holding no key
+    /// Starts `shard`, the first shard of a new space, holding no key
     /// yet, with `voters` as its first members. Call it on one of the
     /// voters, once: its replica stands, and the other voters take the
     /// shard from it once it leads.

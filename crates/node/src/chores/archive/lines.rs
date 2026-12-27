@@ -131,7 +131,7 @@ impl Lines {
         let before = now.checked_sub(kept).unwrap_or(UNIX_EPOCH);
         let mut ended = Ok(());
         // One of no height has nothing to record, and does not know its
-        // namespace yet when the node adopted it.
+        // space yet when the node adopted it.
         let begun = |(_, replica): &(&ShardId, &Arc<BftReplica>)| replica.height() > Height::ZERO;
         for (shard, replica) in committees.iter().filter(begun) {
             let recorded = self.line(*shard, replica).and_then(|line| {
@@ -152,7 +152,7 @@ impl Lines {
                 let founded = replica.founded();
                 let chronicle = Chronicle::of(self.archive.clone(), shard, founded);
                 if let Some((vouchers, born)) = lineage::origin(&self.births, shard)? {
-                    let told = Told::new(replica.shard().namespace(), vouchers);
+                    let told = Told::new(replica.shard().space(), vouchers);
                     chronicle.begin(&told, born.as_ref())?;
                 }
                 Ok(place.insert(Line::resume(chronicle)?))

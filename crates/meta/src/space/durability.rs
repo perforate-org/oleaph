@@ -1,10 +1,10 @@
-//! How durably a namespace's replicas keep the writes they acknowledge,
-//! which the operator sets for each namespace and may change at any time.
+//! How durably a space's replicas keep the writes they acknowledge,
+//! which the operator sets for each space and may change at any time.
 //!
-//! The meta shard records it apart from the namespace, under
+//! The meta shard records it apart from the space, under
 //! `durability/<id u32 BE>`, and only when it is not [`Durability::Sync`]:
-//! a namespace without a record, the default among them, syncs each
-//! write. Each node keeps the replicas it holds as their namespace's
+//! a space without a record, the default among them, syncs each
+//! write. Each node keeps the replicas it holds as their space's
 //! record says.
 
 use std::fmt;
@@ -12,14 +12,14 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 /// The prefix of every durability's key.
 pub(crate) const DURABILITIES: &[u8] = b"durability/";
 /// The first key after every durability's.
 pub(crate) const DURABILITIES_END: &[u8] = b"durability0";
 
-/// How durably the replicas of a namespace keep a write before they
+/// How durably the replicas of a space keep a write before they
 /// acknowledge it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -31,13 +31,13 @@ pub enum Durability {
     /// Each replica syncs the writes it acknowledged at most this long
     /// after: a crash or a power loss of a quorum within it loses them, as
     /// a replica may hold them in its process until then. Only a crash
-    /// fault tolerant namespace may be kept so.
+    /// fault tolerant space may be kept so.
     Interval(Period),
     /// As [`Durability::Interval`], and the leader answers a write as soon
     /// as its own log holds it, before the others do, when the shard as
     /// it applied it tells already that the write applies: a crash of the
     /// leader before the others hold the write loses it too. A read waits for the writes the leader
-    /// answered so to commit. Only a crash fault tolerant namespace may
+    /// answered so to commit. Only a crash fault tolerant space may
     /// be kept so.
     Leader(Period),
     /// As [`Durability::Sync`], and a write that only sets or removes
@@ -46,7 +46,7 @@ pub enum Durability {
     /// other voter at once, and it is done once the leader holds it and a
     /// superquorum of voters recorded it. Writes of one key from several
     /// clients at once may each go the slow way. Only a crash fault
-    /// tolerant namespace may be kept so; across regions, keep it on five
+    /// tolerant space may be kept so; across regions, keep it on five
     /// replicas, of which four make the superquorum where three would of
     /// three.
     Fast,
@@ -86,16 +86,16 @@ const LEADER: u8 = 2;
 const FAST: u8 = 3;
 
 impl Durability {
-    /// The key of the record of `namespace`'s durability.
-    pub(crate) fn key(namespace: NamespaceId) -> Vec<u8> {
-        [DURABILITIES, &namespace.get().to_be_bytes()].concat()
+    /// The key of the record of `space`'s durability.
+    pub(crate) fn key(space: SpaceId) -> Vec<u8> {
+        [DURABILITIES, &space.get().to_be_bytes()].concat()
     }
 
-    /// The namespace whose record has the key `key`.
-    pub(crate) fn namespace(key: &[u8]) -> Result<NamespaceId, DecodeError> {
+    /// The space whose record has the key `key`.
+    pub(crate) fn space(key: &[u8]) -> Result<SpaceId, DecodeError> {
         let id = key.strip_prefix(DURABILITIES).ok_or(DecodeError::Invalid)?;
         let id: [u8; 4] = id.try_into().map_err(|_| DecodeError::Invalid)?;
-        Ok(NamespaceId::new(u32::from_be_bytes(id)))
+        Ok(SpaceId::new(u32::from_be_bytes(id)))
     }
 
     /// Writes `0` for [`Durability::Sync`], `1 millis u64` for an
@@ -193,7 +193,7 @@ fn period(millis: &str) -> Result<Period, BadDurability> {
 #[cfg(test)]
 pub(crate) mod tests {
     use oleaph_codec::DecodeError;
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
     use proptest::prelude::*;
 
     use super::{BadDurability, Durability, Period};
@@ -223,9 +223,9 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn a_key_names_its_namespace(id in any::<u32>()) {
-            let namespace = NamespaceId::new(id);
-            prop_assert_eq!(Durability::namespace(&Durability::key(namespace)), Ok(namespace));
+        fn a_key_names_its_space(id in any::<u32>()) {
+            let space = SpaceId::new(id);
+            prop_assert_eq!(Durability::space(&Durability::key(space)), Ok(space));
         }
 
         #[test]
@@ -250,7 +250,7 @@ pub(crate) mod tests {
         assert_eq!(Durability::Sync.record(), None, "sync has none");
         assert_eq!(Durability::Fast.record(), Some(vec![3]), "fast");
         assert_eq!(
-            Durability::key(NamespaceId::new(2)),
+            Durability::key(SpaceId::new(2)),
             b"durability/\0\0\0\x02".to_vec()
         );
         assert_eq!(period.get(), std::time::Duration::from_millis(100));
@@ -267,7 +267,7 @@ pub(crate) mod tests {
         let long = [&[1][..], &1_u64.to_le_bytes(), &[0]].concat();
         assert!(Durability::from_record(&long).is_err(), "trailing");
         for key in [&b"durability/\0\0\x02"[..], b"durabilitY/\0\0\0\x02"] {
-            assert_eq!(Durability::namespace(key), Err(DecodeError::Invalid));
+            assert_eq!(Durability::space(key), Err(DecodeError::Invalid));
         }
     }
 

@@ -1,38 +1,38 @@
-//! Namespaces made from the console: the meta shard records the namespace
+//! Spaces made from the console: the meta shard records the space
 //! and its first shard, and this node starts that shard on the meta
 //! shard's voters.
 //!
-//! A Byzantine fault tolerant namespace is made by its committee's
+//! A Byzantine fault tolerant space is made by its committee's
 //! charter instead, which the node records in the meta shard with
 //! [`charter`].
 //!
-//! The meta shard records how durably each namespace's replicas keep its
+//! The meta shard records how durably each space's replicas keep its
 //! writes; every node reads that from its own replica of the meta shard
 //! now and then and has each replica it holds sync its log so, with
 //! [`keep`]. The meta shard itself syncs each write, whatever it records.
-//! So it reads where the operator's moves keep each namespace's keys, in
+//! So it reads where the operator's moves keep each space's keys, in
 //! memory or in pages, and moves each replica's keys there a step at a
 //! time, with [`Placing`].
 //!
-//! The meta shard takes the namespace's id and its first shard's id in
+//! The meta shard takes the space's id and its first shard's id in
 //! one transaction, which also records the shard on the voters, so that
 //! clients route to it at once. This node then seeds its own replica of
 //! the shard with that membership; it campaigns, and the other voters
 //! receive the shard from it as it leads.
 //!
 //! The region's operator, whose node signs with its caller key, moves
-//! spans of a crash fault tolerant namespace's keys from the console, a
+//! spans of a crash fault tolerant space's keys from the console, a
 //! [`Region`] command:
 //!
 //! ```text
 //! operator [<key>]                       hand the region to <key>, or to this node's caller key;
 //!                                        the first claims it with its own signature
-//! move <namespace> <start>..[<end>] to memory|pages
+//! move <space> <start>..[<end>] to memory|pages
 //!                                        keep the span's keys in that medium
-//! move <namespace> <start>..[<end>] into <namespace>
-//!                                        move the span's keys into a bft namespace
-//! move <namespace> <start>..[<end>] flush <namespace> [whole] [carry|evict] [every <ms>|above <bytes>]
-//!                                        write the span's keys into another cft namespace,
+//! move <space> <start>..[<end>] into <space>
+//!                                        move the span's keys into a bft space
+//! move <space> <start>..[<end>] flush <space> [whole] [carry|evict] [every <ms>|above <bytes>]
+//!                                        write the span's keys into another cft space,
 //!                                        now and then
 //! flush <serial>                         run a round of the flush now
 //! stop <serial>                          stop a move that is only ordered, or a flush
@@ -49,11 +49,11 @@
 //! entry goes through the log for it. A replica that keeps its keys in
 //! memory alone is given pages the first time some go into pages, which
 //! then hold every key as of each checkpoint, those in memory too. A move
-//! into a namespace
+//! into a space
 //! the node then carries out at once, as a client signing with its caller
-//! key: it locks the span, imports it into the namespace's shard, which
+//! key: it locks the span, imports it into the space's shard, which
 //! takes it only where the shard's terms feed the operator from the
-//! namespace, and clears it where it came from once the import is
+//! space, and clears it where it came from once the import is
 //! sealed. It records in the meta shard how far the move got, moved or
 //! stopped; a move stopped is ordered again to try again. A flush runs
 //! in rounds, now and then as its cadence says, on the node that leads
@@ -70,18 +70,18 @@ use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_meta::{
     Advance, Advanced, Assurance, Cadence, Chartered, Created, Creation, Destination, Durability,
-    Flow, Flushing, Meta, MetaError, Moves, Namespace, NamespaceName, Noted, Operating, Ordered,
-    Registry, Stage, Unhanded, Unordered,
+    Flow, Flushing, Meta, MetaError, Moves, Noted, Operating, Ordered, Registry, Space, SpaceName,
+    Stage, Unhanded, Unordered,
 };
 use oleaph_net::{Inbox, Quic, Replica, Store, Wall};
 use oleaph_objects::{Following, Refused};
 use oleaph_raft::{Flush, NodeId, Peer, Protection};
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
+use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Footprint, Restrata, Span, Spans};
 
 use oleaph_join::Anchors;
 
-/// Why a namespace was not made, or not started.
+/// Why a space was not made, or not started.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Uncreated {
@@ -92,20 +92,20 @@ pub enum Uncreated {
     /// voter of the new shard either, and could not start it.
     #[error("this node does not vote in the meta shard")]
     NotVoter,
-    /// A Byzantine fault tolerant namespace is made by its committee's
+    /// A Byzantine fault tolerant space is made by its committee's
     /// charter, not from the console.
-    #[error("a bft namespace is made by its committee's charter: `namespace <id> <name>`")]
+    #[error("a bft space is made by its committee's charter: `space <id> <name>`")]
     Chartered,
-    /// A namespace of that name is there already: this one.
-    #[error("there is a namespace of that name already: {0}")]
-    Taken(Namespace),
+    /// A space of that name is there already: this one.
+    #[error("there is a space of that name already: {0}")]
+    Taken(Space),
     /// The ids a charter names were handed out already.
-    #[error("the charter's namespace or shard id is taken")]
+    #[error("the charter's space or shard id is taken")]
     Spent,
-    /// The meta shard did not record the namespace.
+    /// The meta shard did not record the space.
     #[error(transparent)]
     Meta(#[from] MetaError),
-    /// The meta shard recorded the namespace, but its first shard did not
+    /// The meta shard recorded the space, but its first shard did not
     /// start on this node.
     #[error("{shard} is recorded, but did not start: {error}")]
     Unstarted {
@@ -116,7 +116,7 @@ pub enum Uncreated {
     },
 }
 
-/// Makes a namespace called `name`, kept as `assurance` says, and starts
+/// Makes a space called `name`, kept as `assurance` says, and starts
 /// its first shard on the meta shard's voters, this node among them.
 /// Returns that shard.
 ///
@@ -126,7 +126,7 @@ pub enum Uncreated {
 pub async fn create(
     inbox: &Inbox,
     ask: &Quic,
-    name: &NamespaceName,
+    name: &SpaceName,
     assurance: Assurance,
 ) -> Result<Shard, Uncreated> {
     if assurance != Assurance::Cft {
@@ -161,7 +161,7 @@ fn voters(meta: &Replica) -> BTreeMap<NodeId, Peer> {
         .collect()
 }
 
-/// Starts the shards that `registry` records of `namespace` and this node
+/// Starts the shards that `registry` records of `space` and this node
 /// does not hold.
 ///
 /// [`create`] recorded them just before the node stopped. Only for a node
@@ -170,13 +170,9 @@ fn voters(meta: &Replica) -> BTreeMap<NodeId, Peer> {
 /// # Errors
 ///
 /// As [`Uncreated`] says.
-pub fn found_again(
-    inbox: &Inbox,
-    registry: &Registry,
-    namespace: NamespaceId,
-) -> Result<(), Uncreated> {
+pub fn found_again(inbox: &Inbox, registry: &Registry, space: SpaceId) -> Result<(), Uncreated> {
     let meta = inbox.replica(ShardId::META).ok_or(Uncreated::NoMeta)?;
-    let map = registry.map(namespace);
+    let map = registry.map(space);
     for shard in map.iter().flat_map(ShardMap::iter) {
         if inbox.replica(shard.id()).is_none() {
             let founded = inbox.found_shard(shard.clone(), voters(&meta));
@@ -189,7 +185,7 @@ pub fn found_again(
     Ok(())
 }
 
-/// Has the keys of the namespace so called be kept in pages, through `meta`,
+/// Has the keys of the space so called be kept in pages, through `meta`,
 /// signed by `caller`, who claims the region if nobody has.
 ///
 /// # Errors
@@ -198,21 +194,21 @@ pub fn found_again(
 pub(crate) async fn keep_in_pages(
     meta: &Meta<'_, Replica, Quic>,
     caller: &SigningKey,
-    namespace: &NamespaceName,
+    space: &SpaceName,
 ) -> Result<(), String> {
     let moves = meta.moves().await.map_err(|error| error.to_string())?;
-    if moves.paged(namespace) == Spans::from(Span::FULL) {
+    if moves.paged(space) == Spans::from(Span::FULL) {
         return Ok(());
     }
     if !moves.operated() {
         let _claimed = operate(meta, caller, None).await?;
     }
     let to = Destination::Medium(oleaph_meta::Medium::Pages);
-    let asked = Asked::new(namespace.clone(), Span::FULL, to);
+    let asked = Asked::new(space.clone(), Span::FULL, to);
     order(meta, caller, asked).await.map(drop)
 }
 
-/// Records the namespace `chartered` names in the meta shard, through
+/// Records the space `chartered` names in the meta shard, through
 /// this node's replica of it and `ask`, so that clients find it. Returns
 /// its shard, which this node's replica of it decides already.
 ///
@@ -227,32 +223,28 @@ pub async fn charter(store: &Store, ask: &Quic, chartered: Chartered) -> Result<
     made(Meta::new(&meta, ask).charter(chartered).await?)
 }
 
-/// The shard of a namespace the meta shard made, or why it made none.
+/// The shard of a space the meta shard made, or why it made none.
 fn made(created: Created) -> Result<Shard, Uncreated> {
     match created {
         Created::Founded(shard) => Ok(shard),
-        Created::Taken(namespace) => Err(Uncreated::Taken(namespace)),
+        Created::Taken(space) => Err(Uncreated::Taken(space)),
         Created::Spent => Err(Uncreated::Spent),
         other => Err(MetaError::Remote(format!("unexpected {other:?}")).into()),
     }
 }
 
-/// The id of the namespace called `name`, as the meta shard records it,
+/// The id of the space called `name`, as the meta shard records it,
 /// asked through this node's replica of the meta shard and `ask`. The
-/// default namespace needs no asking.
+/// default space needs no asking.
 ///
 /// # Errors
 ///
 /// [`Unnamed::NoMeta`] when the node holds no replica of the meta shard,
 /// [`Unnamed::Meta`] when the registry cannot be read, and
-/// [`Unnamed::Unknown`] when there is no such namespace.
-pub async fn resolve(
-    store: &Store,
-    ask: &Quic,
-    name: &NamespaceName,
-) -> Result<NamespaceId, Unnamed> {
-    if *name == NamespaceName::default_name() {
-        return Ok(NamespaceId::DEFAULT);
+/// [`Unnamed::Unknown`] when there is no such space.
+pub async fn resolve(store: &Store, ask: &Quic, name: &SpaceName) -> Result<SpaceId, Unnamed> {
+    if *name == SpaceName::default_name() {
+        return Ok(SpaceId::DEFAULT);
     }
     let meta = store
         .inbox()
@@ -260,12 +252,12 @@ pub async fn resolve(
         .ok_or(Unnamed::NoMeta)?;
     let registry = Meta::new(&meta, ask).registry().await?;
     registry
-        .namespace(name)
-        .map(Namespace::id)
+        .space(name)
+        .map(Space::id)
         .ok_or_else(|| Unnamed::Unknown(name.clone()))
 }
 
-/// Why a namespace's name did not resolve.
+/// Why a space's name did not resolve.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unnamed {
@@ -275,9 +267,9 @@ pub enum Unnamed {
     /// The registry could not be read.
     #[error(transparent)]
     Meta(#[from] MetaError),
-    /// There is no namespace of that name.
-    #[error("there is no namespace {0}")]
-    Unknown(NamespaceName),
+    /// There is no space of that name.
+    #[error("there is no space {0}")]
+    Unknown(SpaceName),
 }
 
 /// How often the node looks at the durabilities the meta shard records,
@@ -301,12 +293,12 @@ pub enum Unkept {
 }
 
 /// Has each replica `store` holds sync and protect its log as its
-/// namespace's durability and protection say.
+/// space's durability and protection say.
 ///
 /// The records are those this node's replica of the meta shard last
 /// applied; the meta shard's own replica always syncs each write and
 /// checksums its log. A replica that holds no state yet does not
-/// know its namespace, and is kept on a later call.
+/// know its space, and is kept on a later call.
 ///
 /// # Errors
 ///
@@ -316,17 +308,17 @@ pub fn keep(store: &Store) -> Result<(), Unkept> {
     let registry = meta.read_local(|state| Registry::read(state.kv()))?;
     meta.protect(Protection::Checksum);
     for replica in held(store) {
-        let namespace = replica.read_local(|state| state.shard().namespace());
-        replica.set_flush(flush(registry.durability(namespace)));
-        replica.protect(registry.protection(namespace));
+        let space = replica.read_local(|state| state.shard().space());
+        replica.set_flush(flush(registry.durability(space)));
+        replica.protect(registry.protection(space));
     }
     Ok(())
 }
 
 /// The replicas `store` holds that hold state, of every shard but the meta
-/// shard: those a namespace's records apply to. The meta shard's own
+/// shard: those a space's records apply to. The meta shard's own
 /// replica always syncs each write and keeps its keys in memory, whatever
-/// the default namespace's records say.
+/// the default space's records say.
 fn held(store: &Store) -> impl Iterator<Item = Arc<Replica>> {
     store
         .replicas()
@@ -361,12 +353,12 @@ impl Placing {
     }
 }
 
-/// The replicas `store` holds, each with the spans of its namespace whose
+/// The replicas `store` holds, each with the spans of its space whose
 /// keys go into pages.
 ///
 /// They are as this node's replica of the meta shard last applied the
 /// operator's moves: what [`place`] moves the keys of each to. A replica
-/// that holds no state yet does not know its namespace, and is left to a
+/// that holds no state yet does not know its space, and is left to a
 /// later call.
 ///
 /// # Errors
@@ -377,15 +369,15 @@ fn layered(store: &Store) -> Result<Vec<(Arc<Replica>, Spans)>, Unkept> {
     let (registry, moves) = meta.read_local(|state| {
         Ok::<_, Unkept>((Registry::read(state.kv())?, Moves::read(state.kv())?))
     })?;
-    let names: BTreeMap<NamespaceId, &NamespaceName> = registry
-        .namespaces()
-        .map(|(name, namespace)| (namespace.id(), name))
+    let names: BTreeMap<SpaceId, &SpaceName> = registry
+        .spaces()
+        .map(|(name, space)| (space.id(), name))
         .collect();
     Ok(held(store)
         .map(|replica| {
-            let namespace = replica.read_local(|state| state.shard().namespace());
+            let space = replica.read_local(|state| state.shard().space());
             let paged = names
-                .get(&namespace)
+                .get(&space)
                 .map(|name| moves.paged(name))
                 .unwrap_or_default();
             (replica, paged)
@@ -419,9 +411,9 @@ fn place(layered: &[(Arc<Replica>, Spans)]) -> Result<(), Unkept> {
 /// Why a round of a flush did not run, or was not recorded.
 #[derive(Debug, thiserror::Error)]
 enum Unran {
-    /// The client does not know a namespace the flush names.
-    #[error("there is no namespace {0}")]
-    Unknown(NamespaceName),
+    /// The client does not know a space the flush names.
+    #[error("there is no space {0}")]
+    Unknown(SpaceName),
     /// The round stopped.
     #[error(transparent)]
     Flush(#[from] Unflushed),
@@ -447,9 +439,9 @@ async fn run(
 ) -> Result<(Round, Noted), Unran> {
     let (from, _) = flushing.source();
     let into = flushing.flow().into();
-    let id = |name: &NamespaceName| {
+    let id = |name: &SpaceName| {
         client
-            .namespace(name)
+            .space(name)
             .ok_or_else(|| Unran::Unknown(name.clone()))
     };
     let (from, into) = (id(from)?, id(into)?);
@@ -536,8 +528,8 @@ impl Flushes {
 }
 
 /// Every flush the meta shard's replica `meta` last applied, that runs
-/// on its own, with the shard of its namespace where its span starts, if
-/// the registry names its namespace.
+/// on its own, with the shard of its space where its span starts, if
+/// the registry names its space.
 fn flushes(
     meta: &Replica,
 ) -> Result<Vec<(Flushing, Option<ShardId>)>, oleaph_meta::Unread<oleaph_storage::PagedError>> {
@@ -551,8 +543,8 @@ fn flushes(
             .map(|flushing| {
                 let (name, span) = flushing.source();
                 let shard = registry
-                    .namespace(name)
-                    .and_then(|namespace| registry.map(namespace.id()))
+                    .space(name)
+                    .and_then(|space| registry.map(space.id()))
                     .map(|map| map.locate(span.start()).id());
                 (flushing, shard)
             })
@@ -608,7 +600,7 @@ const fn flush(durability: Durability) -> Flush {
 pub enum Region {
     /// Hands the region to the key, or to this node's caller's.
     Operator(Option<VerifyingKey>),
-    /// Moves a span of a namespace's keys, signed by this node's caller.
+    /// Moves a span of a space's keys, signed by this node's caller.
     Move(Asked),
     /// Runs a round of the flush with this serial now.
     Flush(u64),
@@ -634,7 +626,7 @@ impl Region {
     }
 
     /// Runs the command on `meta`, signing with `caller`, this node's
-    /// caller key, and says what came of it. A move into a namespace is
+    /// caller key, and says what came of it. A move into a space is
     /// carried out at once, through the nodes `store` knows of, reached
     /// through `quic`.
     pub(crate) async fn run(
@@ -649,10 +641,10 @@ impl Region {
                 .unwrap_or_else(|unhanded| unhanded),
             Self::Move(asked) => {
                 let into = match &asked.to {
-                    Destination::Namespace(name) => Some(name.clone()),
+                    Destination::Space(name) => Some(name.clone()),
                     Destination::Medium(_) | _ => None,
                 };
-                let (namespace, span) = (asked.namespace.clone(), asked.span.clone());
+                let (space, span) = (asked.space.clone(), asked.span.clone());
                 let (shown, serial) = match order(meta, caller, asked).await {
                     Ok(recorded) => recorded,
                     Err(refused) => return refused,
@@ -663,7 +655,7 @@ impl Region {
                 let stage = match crate::transacting((store, quic, anchors)) {
                     Ok(client) => {
                         let client = client.signing(Signer::key(caller.clone()));
-                        carry(&client, (&namespace, &into), span).await
+                        carry(&client, (&space, &into), span).await
                     }
                     Err(error) => Carrying::Stopped(error.to_string()),
                 };
@@ -682,43 +674,35 @@ impl Region {
     }
 }
 
-/// What `move` is asked to do: the keys of a span of a namespace, and
+/// What `move` is asked to do: the keys of a span of a space, and
 /// where they go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asked {
-    namespace: NamespaceName,
+    space: SpaceName,
     span: Span,
     to: Destination,
 }
 
 impl Asked {
-    /// The keys of `span` in the namespace so called, to `to`.
+    /// The keys of `span` in the space so called, to `to`.
     #[must_use]
-    pub const fn new(namespace: NamespaceName, span: Span, to: Destination) -> Self {
-        Self {
-            namespace,
-            span,
-            to,
-        }
+    pub const fn new(space: SpaceName, span: Span, to: Destination) -> Self {
+        Self { space, span, to }
     }
 
-    /// Reads `<namespace> <start>..[<end>] to <medium>`, `... into
-    /// <namespace>` or `... flush <flow>`.
+    /// Reads `<space> <start>..[<end>] to <medium>`, `... into
+    /// <space>` or `... flush <flow>`.
     fn parse(words: &[&str]) -> Option<Self> {
-        let [namespace, span, how, rest @ ..] = words else {
+        let [space, span, how, rest @ ..] = words else {
             return None;
         };
         let to = match (*how, rest) {
             ("to", [to]) => Destination::Medium(to.parse().ok()?),
-            ("into", [to]) => Destination::Namespace(to.parse().ok()?),
+            ("into", [to]) => Destination::Space(to.parse().ok()?),
             ("flush", flow) => Destination::Flush(Flow::parse(flow)?),
             _ => return None,
         };
-        Some(Self::new(
-            namespace.parse().ok()?,
-            crate::args::span(span)?,
-            to,
-        ))
+        Some(Self::new(space.parse().ok()?, crate::args::span(span)?, to))
     }
 }
 
@@ -760,7 +744,7 @@ async fn order(
     asked: Asked,
 ) -> Result<(String, u64), String> {
     let given = match meta.moves().await {
-        Ok(moves) => moves.order(asked.namespace, asked.span, asked.to, caller),
+        Ok(moves) => moves.order(asked.space, asked.span, asked.to, caller),
         Err(error) => return Err(format!("error: {error}")),
     };
     let shown = given.to_string();
@@ -775,17 +759,17 @@ async fn order(
         Ok(Ordered::Unordered(Unordered::Stale(_))) => {
             "error: another move took the serial; try again".to_owned()
         }
-        Ok(Ordered::Unknown(name)) => format!("error: there is no namespace {name}"),
-        Ok(Ordered::Unmovable(namespace)) => {
-            format!("error: {namespace} is not crash fault tolerant: its committee keeps its keys")
+        Ok(Ordered::Unknown(name)) => format!("error: there is no space {name}"),
+        Ok(Ordered::Unmovable(space)) => {
+            format!("error: {space} is not crash fault tolerant: its committee keeps its keys")
         }
-        Ok(Ordered::Unfit(namespace)) => {
-            format!("error: {namespace} is not byzantine fault tolerant: moves go into a bft one")
+        Ok(Ordered::Unfit(space)) => {
+            format!("error: {space} is not byzantine fault tolerant: moves go into a bft one")
         }
-        Ok(Ordered::Untrusting(namespace)) => {
-            format!("error: {namespace} is not crash fault tolerant: flushes go into a cft one")
+        Ok(Ordered::Untrusting(space)) => {
+            format!("error: {space} is not crash fault tolerant: flushes go into a cft one")
         }
-        Ok(Ordered::Looped) => "error: a flush writes into another namespace".to_owned(),
+        Ok(Ordered::Looped) => "error: a flush writes into another space".to_owned(),
         Ok(other) => format!("error: unexpected {other:?}"),
         Err(error) => format!("error: {error}"),
     })
@@ -873,17 +857,17 @@ impl From<Carrying> for Stage {
     }
 }
 
-/// Carries the keys of `span` from the namespace `from` into the one
+/// Carries the keys of `span` from the space `from` into the one
 /// `into` through `client`, which signs as the operator.
 async fn carry(
     client: &Client<Quic, Wall>,
-    (from, into): (&NamespaceName, &NamespaceName),
+    (from, into): (&SpaceName, &SpaceName),
     span: Span,
 ) -> Carrying {
     if !client.learn().await {
         return Carrying::Stopped("no node told where the shards are".to_owned());
     }
-    let (Some(source), Some(target)) = (client.namespace(from), client.namespace(into)) else {
+    let (Some(source), Some(target)) = (client.space(from), client.space(into)) else {
         return Carrying::Stopped(format!("{from} or {into} is not known"));
     };
     if client.unanchored(into) {
@@ -1022,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn a_move_goes_to_a_medium_or_into_a_namespace() {
+    fn a_move_goes_to_a_medium_or_into_a_space() {
         let logs = "logs".parse().unwrap();
         let old = Span::new("2025", End::Before(b"2026".to_vec())).unwrap();
         assert_eq!(
@@ -1039,9 +1023,9 @@ mod tests {
             Some(Asked::new(
                 "logs".parse().unwrap(),
                 old,
-                Destination::Namespace("pages".parse().unwrap())
+                Destination::Space("pages".parse().unwrap())
             )),
-            "into a namespace that happens to be called so"
+            "into a space that happens to be called so"
         );
         assert_eq!(
             Asked::parse(&["logs", "a..", "to", "disk"]),

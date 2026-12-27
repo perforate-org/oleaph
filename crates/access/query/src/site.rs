@@ -1,4 +1,4 @@
-//! Where the tables and indexes of a namespace are changed.
+//! Where the tables and indexes of a space are changed.
 //!
 //! What a change takes, and in what order, is the same everywhere
 //! ([`Tabling`](crate::tabling::Tabling), [`Indexing`](crate::indexing::Indexing)).
@@ -32,7 +32,7 @@ pub(crate) enum Pass {
     Adapt,
 }
 
-/// A namespace, as its tables and indexes are changed.
+/// A space, as its tables and indexes are changed.
 ///
 /// Each step fails with an [`Unanswered`] that says why.
 pub(crate) trait Site: Send {

@@ -1,5 +1,5 @@
 //! An S3-compatible entry point: path-style requests (`/<bucket>/<key>`)
-//! signed with AWS Signature Version 4, each on the namespace its
+//! signed with AWS Signature Version 4, each on the space its
 //! access key opens.
 //!
 //! | Request | Operation |
@@ -42,7 +42,7 @@ use hyper::body::{Body, Bytes, Incoming};
 use hyper::service::service_fn;
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use tokio::net::TcpListener;
 
 use crate::catalog::{Catalog, Filling};
@@ -62,25 +62,25 @@ use crate::view::multipart::Uploads;
 /// [`MOST_BODY`](crate::MOST_BODY).
 const MOST_ASIDE: usize = 64 << 10;
 
-/// What an access key opens: the namespace whose buckets it reaches,
+/// What an access key opens: the space whose buckets it reaches,
 /// and the secret it signs with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Access {
-    namespace: NamespaceId,
+    space: SpaceId,
     secret: String,
 }
 
 impl Access {
-    /// A key whose `secret` opens `namespace`.
+    /// A key whose `secret` opens `space`.
     #[must_use]
-    pub const fn new(namespace: NamespaceId, secret: String) -> Self {
-        Self { namespace, secret }
+    pub const fn new(space: SpaceId, secret: String) -> Self {
+        Self { space, secret }
     }
 }
 
-/// The access keys an entry point takes, and the namespaces they open.
+/// The access keys an entry point takes, and the spaces they open.
 pub trait Gate: Send + Sync + 'static {
-    /// The keys of a namespace, as a catalog's store.
+    /// The keys of a space, as a catalog's store.
     type Store<'gate>: Store
     where
         Self: 'gate;
@@ -88,8 +88,8 @@ pub trait Gate: Send + Sync + 'static {
     /// What the access key `id` opens, if the entry point knows it.
     fn access(&self, id: &str) -> impl Future<Output = Option<Access>> + Send;
 
-    /// The keys of `namespace`.
-    fn store(&self, namespace: NamespaceId) -> Self::Store<'_>;
+    /// The keys of `space`.
+    fn store(&self, space: SpaceId) -> Self::Store<'_>;
 
     /// The moment it is, which a request must be signed near.
     fn now(&self) -> SystemTime {
@@ -140,7 +140,7 @@ async fn respond<G: Gate>(
     let request = (&parts.method, &parts.uri, &parts.headers);
     let opening = signed.check(&access.secret, request, gate.now())?.opening();
     let asked = Asked::new(&parts.method, &parts.uri, &parts.headers)?;
-    let catalog = Catalog::new(gate.store(access.namespace));
+    let catalog = Catalog::new(gate.store(access.space));
     run(&catalog, asked, Sent::new(body, opening), gate.now()).await
 }
 

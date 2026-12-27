@@ -156,7 +156,7 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     }
 
     /// What each of `keys` holds, in their order, after
-    /// [`Session::write_beside`]: keys that the namespace keeps beside its
+    /// [`Session::write_beside`]: keys that the space keeps beside its
     /// graph, whom the call may read as far as it may read the graph. They
     /// cost a call across shards one wait, as those of
     /// [`Session::read_graph_each`] do.
@@ -202,7 +202,7 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     }
 
     /// Has each key of `writes` hold its value, or nothing: keys that the
-    /// namespace keeps beside its graph, whom the call may write as far as
+    /// space keeps beside its graph, whom the call may write as far as
     /// it may change the graph. They apply with the session's writes.
     ///
     /// # Errors

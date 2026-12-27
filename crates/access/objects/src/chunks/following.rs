@@ -1,6 +1,6 @@
-//! How chunks follow keys that move to another namespace. What moves the
+//! How chunks follow keys that move to another space. What moves the
 //! keys of a catalog moves its entries alone; the chunks they name lie
-//! apart, by namespace, so they are copied beside it: those named before
+//! apart, by space, so they are copied beside it: those named before
 //! the keys move, and then those put while they did.
 
 use std::collections::BTreeSet;
@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use oleaph_client::{ChunkName, Direct, Error, Shards};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{End, Span};
 
 use super::marking::{Marking, Marks};
@@ -25,22 +25,22 @@ const AT_ONCE: usize = 4;
 /// for those put during the last.
 const PASSES: usize = 8;
 
-/// The chunks that follow the keys of a span from one namespace to
+/// The chunks that follow the keys of a span from one space to
 /// another: [`Following::begin`] before the keys move, and
 /// [`Following::finish`] once they did.
 #[derive(Debug)]
 #[must_use = "chunks put while the keys move are left behind until it finishes"]
 pub struct Following<'a, S> {
     shards: &'a S,
-    from: NamespaceId,
-    into: NamespaceId,
+    from: SpaceId,
+    into: SpaceId,
     span: &'a Span,
     /// The chunks the target has.
     there: BTreeSet<ChunkName>,
 }
 
 impl<'a, S: Shards> Following<'a, S> {
-    /// Copies the chunks that the catalog of the namespace `from` names in
+    /// Copies the chunks that the catalog of the space `from` names in
     /// `span`, and that of `into` does not, to the shards of `into` that
     /// are to hold the keys that name them.
     ///
@@ -50,7 +50,7 @@ impl<'a, S: Shards> Following<'a, S> {
     /// not to move then.
     pub async fn begin(
         shards: &'a S,
-        (from, into): (NamespaceId, NamespaceId),
+        (from, into): (SpaceId, SpaceId),
         span: &'a Span,
     ) -> Result<Self, Refused> {
         let mut following = Self {
@@ -88,13 +88,13 @@ impl<'a, S: Shards> Following<'a, S> {
         self.copy(&named).await
     }
 
-    /// The chunks the catalog of `namespace` names in the span.
-    async fn named(&self, namespace: NamespaceId) -> Result<Marks, Refused> {
+    /// The chunks the catalog of `space` names in the span.
+    async fn named(&self, space: SpaceId) -> Result<Marks, Refused> {
         let end = End::Before(past(CATALOG));
         if !Span::new(CATALOG, end).is_some_and(|all| all.overlaps(self.span)) {
             return Ok(Marks::default());
         }
-        let catalog = Catalog::new(Keys::of(self.shards, namespace));
+        let catalog = Catalog::new(Keys::of(self.shards, space));
         // As of long ago: it only reads.
         let marks = Marking::of(&catalog).mark(SystemTime::UNIX_EPOCH).await?;
         let within = |name| {

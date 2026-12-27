@@ -9,7 +9,7 @@ import {
   Float,
   type Graph,
   Json,
-  type Namespace,
+  type Space,
   type NodeId,
   OleaphError,
   type QueryParameter,
@@ -21,12 +21,12 @@ import { Node } from "./node.ts";
 
 let node: Node;
 let cluster: Cluster;
-let db: Namespace;
+let db: Space;
 
 before(async () => {
   node = await Node.start();
   cluster = await connect({ keyDir: node.client, peers: [node.peer], charters: [node.charter] });
-  db = await cluster.namespace();
+  db = await cluster.space();
 });
 
 after(async () => {
@@ -139,7 +139,7 @@ test("a column of json keeps documents", async () => {
 
 for (const kind of ["default", "ledger"]) {
   test(`${kind}: a query sees nodes, edges and paths by their names`, async () => {
-    const here = await cluster.namespace(kind);
+    const here = await cluster.space(kind);
     const graph = here.graph;
     const [alice, bob] = await two(graph);
     const result = await here.gql(
@@ -160,7 +160,7 @@ for (const kind of ["default", "ledger"]) {
 
 for (const kind of ["default", "ledger"]) {
   test(`${kind}: a query changes the graph, all of it or not at all`, async () => {
-    const here = await cluster.namespace(kind);
+    const here = await cluster.space(kind);
     const text = "INSERT (r:Robot {name: $name})-[:MADE]->(:Robot {name: 'R2'}) RETURN r";
     const made = await here.gql(text, { name: "R1" });
     const [row] = made.as({ r: t.node });

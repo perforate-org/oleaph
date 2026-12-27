@@ -38,7 +38,7 @@ later. Failures are told as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) h
 `--embedder <sha256>=<path>` gives it a model that finds documents by meaning, too, and
 `--reranker <sha256>=<path>` one that reads the best results again and orders them.
 
-Inside, it is an Oleaph DB of one node, and each index is a `cft` namespace.
+Inside, it is an Oleaph DB of one node, and each index is a `cft` space.
 
 ## What a search can ask
 
