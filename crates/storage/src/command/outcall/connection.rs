@@ -66,7 +66,7 @@ mod tests {
             .map(|(name, value)| ((*name).into(), value.as_bytes().to_vec()))
             .collect();
         let incoming = Incoming::new(Method::Post, "/room", headers, body.to_vec());
-        Call::web("chat".parse().unwrap(), &incoming)
+        Call::web("chat".parse::<crate::AppName>().unwrap(), &incoming)
             .unwrap()
             .by(caller)
             .is_its_to_tell()

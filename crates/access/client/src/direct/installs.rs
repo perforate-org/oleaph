@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{Command, Digest, Install, Outcome};
+use oleaph_storage::{AppName, Command, Debut, Digest, Editions, Install, Outcome};
 
-use super::{pauses, readying};
+use super::{Direct, pauses, readying};
 use crate::remote::{Call, Reply};
 use crate::shards::{Error, Shards};
 
@@ -68,6 +68,25 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         Ok(())
     }
 
+    /// The versions of `app` that the shards of `namespace` keep, as they
+    /// tell.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] with
+    /// [`Abort::Uninstalled`](oleaph_storage::Abort::Uninstalled) when they
+    /// have not installed it, and as [`Direct::get`].
+    pub async fn versions(&self, namespace: NamespaceId, app: &AppName) -> Result<Editions, Error> {
+        let direct = Direct::new(self.shards);
+        let shard = direct.locate(namespace, &[])?;
+        let reply = direct.call(shard, Call::Editions(app.clone())).await?;
+        if let Reply::Editions(editions) = reply {
+            Ok(editions)
+        } else {
+            Err(Error::of(reply))
+        }
+    }
+
     /// A shard of `namespace` that is not among `told`, as learned afresh.
     async fn untold(&self, namespace: NamespaceId, told: &BTreeSet<ShardId>) -> Option<ShardId> {
         self.shards
@@ -99,10 +118,15 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     /// Has `shard` apply `install`: an app's in its steps, the last of
     /// them once its members are ready for it.
     async fn apply(&self, shard: ShardId, install: &Install) -> Result<(), Error> {
-        let Install::App { app, body } = install else {
+        let (Install::App { app, body } | Install::Trial { app, body }) = install else {
             return self.propose(shard, install.clone()).await;
         };
-        for step in Install::in_parts(app.clone(), body) {
+        let debut = if matches!(install, Install::Trial { .. }) {
+            Debut::Trial
+        } else {
+            Debut::Live
+        };
+        for step in Install::in_parts((app.clone(), debut), body) {
             let prepares = matches!(step, Install::Preparation(_));
             self.propose(shard, step).await?;
             if prepares {

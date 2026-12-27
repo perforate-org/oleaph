@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use oleaph_client::Faced;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{AppName, Deadline};
+use oleaph_storage::{Deadline, Shown};
 
 /// How long what the shards told stands, if they do not answer again.
 const STANDS: Duration = Duration::from_secs(5);
@@ -20,8 +20,8 @@ const STANDS: Duration = Duration::from_secs(5);
 /// it.
 const KEPT: Duration = Duration::from_secs(60);
 
-/// An app of a namespace.
-pub(super) type Named = (NamespaceId, AppName);
+/// An app of a namespace, or a version of one kept beside that it runs.
+pub(super) type Named = (NamespaceId, Shown);
 
 /// The faces told, by app.
 #[derive(Debug, Default)]

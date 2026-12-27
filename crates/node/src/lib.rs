@@ -168,7 +168,7 @@ pub enum NodeError {
     Wasm(#[from] oleaph_wasm::Unmade),
     /// The file of an app's body could not be read.
     #[error(transparent)]
-    Unread(#[from] args::installation::Unread),
+    Untold(#[from] args::installation::Untold),
     /// An app's body is not one a namespace takes.
     #[error("no such app is taken: {0}")]
     Unadmitted(#[from] oleaph_storage::Unadmitted),
@@ -829,7 +829,8 @@ impl Routes {
         replica.read_local(|state| {
             let kv = state.kv();
             kv.apps()
-                .map(|(app, digest)| {
+                .map(|(app, editions)| {
+                    let digest = editions.live();
                     let body = (!self.0.knows(digest))
                         .then(|| kv.procedure(digest))
                         .flatten()

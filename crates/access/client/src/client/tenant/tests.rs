@@ -180,6 +180,7 @@ impl Town {
             | Call::Procedures
             | Call::Query(_)
             | Call::Face(_)
+            | Call::Editions(_)
             | Call::Readiness(_)
             | Call::Run(_)
             | Call::Rehearse(_)

@@ -3,8 +3,8 @@
 
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey, Trust};
 use oleaph_storage::{
-    Access, AppName, Call, Caller, Clock, Command, Deadline, Delivery, Encoded, Face, Forged,
-    Incoming, RequestHead, SignedRequest,
+    Access, AppName, Call, Caller, Clock, Command, Deadline, Delivery, Digest, Edition, Encoded,
+    Face, Forged, Incoming, RequestHead, Shown, SignedRequest,
 };
 
 use super::{Unasked, Unproven, asks, proven, stands, unescaped, vouched};
@@ -41,12 +41,17 @@ fn signed(asked: (&str, &str, &str), body: &[u8]) -> SignedRequest {
 
 /// The call of the procedures of `named` that `request` with `body` asks for.
 fn procedure(request: SignedRequest, body: &[u8], named: &str) -> Result<Call, Unasked> {
-    proven(request, body, ("games", &app(named)), Face::Procedures)
+    proven(
+        request,
+        body,
+        ("games", &app(named).into()),
+        Face::Procedures,
+    )
 }
 
 /// The call of the handler of `named` that `request` with `body` asks for.
 fn visit(request: SignedRequest, body: &[u8], named: &str) -> Result<Call, Unasked> {
-    proven(request, body, ("games", &app(named)), Face::Handler)
+    proven(request, body, ("games", &app(named).into()), Face::Handler)
 }
 
 /// An update of the shop, as its caller signed it.
@@ -329,4 +334,24 @@ fn escapes_spell_bytes() {
     assert_eq!(unescaped("a%00b%fF+"), Some(b"a\0b\xff+".to_vec()));
     assert_eq!(unescaped("%+1"), None);
     assert_eq!(unescaped("%"), None);
+}
+
+#[test]
+fn a_request_signed_for_a_version_tried_is_no_call_of_the_one_that_runs() {
+    let edition = Edition::of(Digest::component(b"tried"));
+    let beside = Shown::beside(app("site"), edition);
+    let host = format!("{beside}.games.apps.example");
+    let get = |to: &str| signed(("GET", to, "/notes"), b"");
+    let tried = proven(get(&host), b"", ("games", &beside), Face::Handler).unwrap();
+    assert_eq!(tried.edition(), Some(edition));
+    assert_eq!(told(&tried, Face::Handler), Ok(()));
+    let running = visit(get(&host), b"", "site");
+    assert_eq!(running.unwrap_err(), Unasked::Unnamed, "of the app's own");
+    let other = proven(
+        get("site.games.apps.example"),
+        b"",
+        ("games", &beside),
+        Face::Handler,
+    );
+    assert_eq!(other.unwrap_err(), Unasked::Unnamed, "nor the other way");
 }

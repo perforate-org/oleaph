@@ -80,9 +80,11 @@ pub(super) fn install(install: Install) -> Result<Command, Disallowed> {
             MOST_REQUEST >> 20
         )));
     }
-    if matches!(install, Install::Version { .. }) {
+    if matches!(install, Install::Versions { .. }) {
         // No record that every member trusts holds the body.
-        return Err(Disallowed::new("a version of an app comes with its body"));
+        return Err(Disallowed::new(
+            "the versions of an app come with their bodies",
+        ));
     }
     Ok(Command::Install(install))
 }

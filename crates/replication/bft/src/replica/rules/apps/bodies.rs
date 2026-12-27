@@ -17,14 +17,14 @@
 //! member make the body ready ([`Install::Preparation`]), and asks each
 //! whether it has: how long a member takes is its own, so it may not
 //! change what the ledger holds. A part no list named for [`LOOSE_FOR`] is
-//! dropped, and a body no app is any more is too.
+//! dropped, and a body of no version an app keeps is too.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_storage::{Command, Digest, Install, Measure, Sizes};
+use oleaph_storage::{Command, Debut, Digest, Install, Measure, Sizes};
 
 use super::super::Disallowed;
 use crate::replica::pieces::{Handed, Piece};
@@ -110,19 +110,22 @@ impl Bodies {
                 self.take(&bytes, now)?;
                 return Ok(Command::Tick);
             }
-            Install::Assembly { app, parts } => Install::App {
-                app,
-                body: self.assemble(&parts)?,
-            },
+            Install::Assembly { app, debut, parts } => {
+                let body = self.assemble(&parts)?;
+                match debut {
+                    Debut::Live => Install::App { app, body },
+                    Debut::Trial => Install::Trial { app, body },
+                }
+            }
             Install::Preparation(parts) => {
                 let body = self.whole(&parts)?;
                 // The controller asks later how far each member is.
                 let _begun = oleaph_storage::prepare(Digest::component(&body), body.into());
                 return Ok(Command::Tick);
             }
-            Install::App { .. } | _ => install,
+            Install::App { .. } | Install::Trial { .. } | _ => install,
         };
-        if let Install::App { body, .. } = &whole {
+        if let Install::App { body, .. } | Install::Trial { body, .. } = &whole {
             let length = u64::try_from(body.len()).unwrap_or(u64::MAX);
             Sizes::DEFAULT
                 .admit(Measure::Body(length))
@@ -198,8 +201,8 @@ impl Bodies {
             .or_insert_with(|| body.chunks(PART).map(Stocked::new).collect());
     }
 
-    /// Drops the bodies of none of `installed`, the versions of the
-    /// shard's apps.
+    /// Drops the bodies of none of `installed`, the versions the shard's
+    /// apps keep.
     pub(super) fn clear_but(&mut self, installed: &[Digest]) {
         self.kept.retain(|digest, _| installed.contains(digest));
     }

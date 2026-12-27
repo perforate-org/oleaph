@@ -8,7 +8,7 @@ use hyper::{HeaderMap, Method, Uri};
 use oleaph_client::{Error, Faced, Quality, Search};
 use oleaph_query::json::Request;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{AppName, Call, Face};
+use oleaph_storage::{AppName, Call, Face, Shown};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
 pub use self::domains::LISTED;
@@ -131,7 +131,7 @@ impl Asked {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Visit {
     namespace: String,
-    app: AppName,
+    shown: Shown,
     /// What it asks for of the app, where it is mounted.
     mounted: Mounted,
 }
@@ -197,20 +197,26 @@ impl Visit {
         let (namespace, app, mounted) = Mounted::below(target_of(uri))?;
         Some(Self {
             namespace,
-            app,
+            shown: app.into(),
             mounted,
         })
     }
 
-    /// The visit of a request to `uri` at the origin of the app `app` of
+    /// The visit of a request to `uri` at the origin of `shown` of
     /// `namespace` ([`Hosting`]): the app is mounted at
     /// `/`, and asked for the whole path.
-    pub(crate) fn hosted(namespace: String, app: AppName, uri: &Uri) -> Self {
+    pub(crate) fn hosted(namespace: String, shown: Shown, uri: &Uri) -> Self {
         Self {
             namespace,
-            app,
+            shown,
             mounted: Mounted::hosted(target_of(uri)),
         }
+    }
+
+    /// Whether it is to a version kept beside the one its app runs, to try
+    /// it.
+    pub(crate) const fn tries(&self) -> bool {
+        self.shown.edition().is_some()
     }
 
     /// What stands of the app it visits on `namespace`: the version
@@ -226,9 +232,9 @@ impl Visit {
         namespace: NamespaceId,
         keys: impl Iterator<Item = &[u8]> + Send,
     ) -> Result<Standing, Error> {
-        let space = self.app.space();
+        let space = self.shown.app().space();
         let keys = keys.map(|key| [space.as_slice(), key].concat()).collect();
-        apps.standing(namespace, &self.app, keys).await
+        apps.standing(namespace, self.shown.app(), keys).await
     }
 
     /// What `answer`, of the app's handler on `namespace` to a request of
@@ -242,7 +248,7 @@ impl Visit {
         answer: Answer,
     ) -> Answer {
         sent(
-            (apps.objects(namespace), &self.app, apps.now()),
+            (apps.objects(namespace), self.shown.app(), apps.now()),
             head,
             answer,
         )
@@ -257,13 +263,13 @@ impl Visit {
     /// The channel `name` of the app it visits on `namespace`, which its
     /// `WebSockets` listen and publish on.
     pub(crate) fn channel(&self, namespace: NamespaceId, name: &str) -> Channel {
-        Channel::new(namespace, self.app.clone(), name)
+        Channel::new(namespace, self.shown.app().clone(), name)
     }
 
     /// Where the same request goes at the origin `hosting` gives its app:
     /// what the handler is asked for, below it.
     pub(crate) fn moved(&self, hosting: &Hosting) -> String {
-        let origin = hosting.origin(&self.namespace, &self.app);
+        let origin = hosting.origin(&self.namespace, &self.shown);
         format!("{origin}{}", self.mounted.target())
     }
 
@@ -271,7 +277,7 @@ impl Visit {
     /// the web there.
     pub(crate) async fn met(&self, apps: &impl Apps) -> Option<(NamespaceId, Faced)> {
         let namespace = apps.namespace(&self.namespace).await?;
-        Some((namespace, apps.face(namespace, &self.app).await))
+        Some((namespace, apps.face(namespace, &self.shown).await))
     }
 
     /// The call of the app's handler with the request of `method`, with
@@ -292,7 +298,8 @@ impl Visit {
         let headers = headers
             .iter()
             .map(|(name, value)| (name.as_str().into(), value.as_bytes().to_vec()));
-        self.mounted.visit(self.app, method.as_str(), headers, body)
+        self.mounted
+            .visit(self.shown, method.as_str(), headers, body)
     }
 
     /// As [`Visit::call`], by whoever `signing` says signed the request, if

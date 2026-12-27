@@ -435,6 +435,9 @@ QUIC で転送する)。`--redis-cluster <addr>` なら Redis Cluster の 1 ノ�
 
 ```text
 install default shop shop.wasm    # 入れる・版を差し替える
+try default shop new.wasm          # 動いている版の隣に置いて、公開せずに試す
+switch default shop 1a2b3c4d5e6f  # 残っている版に切り替える(try や apps が示す 12 桁)
+rollback default shop             # 1 つ前に動いていた版に戻す
 uninstall default shop            # 外す
 writers default apps              # アプリの呼び出しだけが書ける(anyone で戻す)
 fuel default 1000000              # 書くかもしれない 1 回の呼び出しが燃やせる燃料(既定 10 億、最大 100 億)
@@ -444,6 +447,14 @@ http default 2MiB 4MiB            # HTTP の要求と返信の本文の大きさ
 outcalls default api.example.com:443 10.0.0.7:8080   # アプリが外へ呼べる宛先(none で閉じる)
 apps                              # 名前空間ごとのアプリと版、書ける者、書きと読みの燃料、メモリ、HTTP の大きさ、宛先
 ```
+
+名前空間はアプリごとに、動いている版のほか、前に動いていた 3 版と、試している 3 版を残す。
+`--http-apps https://apps.example` を付けたノードは、残っている版を
+`https://0<版>-<アプリ>.<名前空間>.apps.example/` で見せる。試す版は本物のデータを読むが、書かない。
+GET・HEAD・OPTIONS・QUERY のほかは 403、WebSocket は開かない。検索エンジンには `x-robots-tag: noindex`
+で載せないよう伝えるが、URL を知る人はだれでも開ける。書き込みも試すなら、別の名前のアプリとして入れる。
+`rollback` で戻るのは版だけで、アプリが書いたデータは戻らない。データの形を変えるときは、前の版でも
+読める形にする。
 
 BFT の名前空間のアプリは、charter の `controller <principal>` が名指す管理者が `oleaph apps` で
 入れる。本体は 1 MiB ごとに分けて管理者の鍵で署名して送り、委員会の各メンバーが先に

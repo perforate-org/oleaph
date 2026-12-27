@@ -334,7 +334,7 @@ async fn try_install(
         Leave::Uncontrolled => return Ok(Installing::Uncontrolled(namespace)),
         Leave::Reserved => return Ok(Installing::Reserved(namespace)),
     }
-    if let Install::App { body, .. } = install {
+    if let Install::App { body, .. } | Install::Trial { body, .. } = install {
         let sizes = apps::sizes(&mut txn, namespace.id())?;
         match oleaph_storage::admit(Language::Wasm, body, &sizes) {
             // A process that reads no Wasm measures only the body: the
@@ -346,7 +346,9 @@ async fn try_install(
             retried(|| keep_part(meta, part)).await?;
         }
     }
-    apps::record(&mut txn, namespace.id(), install);
+    if !apps::record(&mut txn, namespace.id(), install)? {
+        return Ok(Installing::Unkept(namespace));
+    }
     let _version = txn.commit().await?;
     Ok(Installing::Installed(namespace))
 }

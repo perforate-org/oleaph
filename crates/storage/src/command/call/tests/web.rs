@@ -9,7 +9,7 @@ use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Callee, Language};
-use crate::command::install::{AppName, Install};
+use crate::command::install::{AppName, Edition, Install, Shown};
 use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::{Method, Response};
 use crate::outcome::{Abort, Interpreted, Outcome};
@@ -292,4 +292,54 @@ fn only_a_handler_is_opened_and_only_where_its_shard_holds_the_keys() {
         ungranted.opened(&put, &Spans::from(Span::FULL)),
         Cow::Borrowed(_)
     ));
+}
+
+#[test]
+fn a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads() {
+    let mut state = installed("echo");
+    let tried = Install::Trial {
+        app: shop(),
+        body: b"set n v".to_vec(),
+    };
+    let taken = state
+        .apply(Version::new(2), Command::Install(tried))
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(taken, Outcome::Committed(Version::new(2)));
+    let switch = Install::Switch {
+        app: shop(),
+        digest: Digest::component(b"lost"),
+    };
+    let refused = state.apply(Version::new(3), Command::Install(switch));
+    assert_eq!(refused, Ok(Outcome::Aborted(Abort::Uninstalled)));
+    let edition = Edition::of(Digest::component(b"set n v"));
+    let beside = Shown::beside(shop(), edition);
+    let call = Call::web(beside.clone(), &incoming(Method::Post)).unwrap();
+    assert_eq!(call.access(), Access::Read, "whatever it is asked with");
+    assert_eq!(
+        (call.shown(), call.edition()),
+        (Some(beside), Some(edition))
+    );
+    let encoded = Command::Call(call.clone()).encode().unwrap();
+    assert_eq!(
+        Command::decode(encoded.payload()).unwrap(),
+        Command::Call(call.clone())
+    );
+    let digest = state.resolve(&call).map(|kept| kept.digest());
+    assert_eq!(
+        digest,
+        Ok(Some(Digest::component(b"set n v"))),
+        "it runs that one"
+    );
+    let running = Call::web(shop(), &incoming(Method::Get)).unwrap();
+    assert_eq!(
+        state.resolve(&running).map(|kept| kept.digest()),
+        Ok(Some(Digest::component(b"echo"))),
+        "and the app the one it did"
+    );
+    let unkept = Shown::beside(shop(), Edition::of(Digest::component(b"lost")));
+    let lost = Call::web(unkept, &incoming(Method::Get)).unwrap();
+    assert_eq!(
+        state.resolve(&lost).map(|kept| kept.digest()),
+        Err(Abort::Uninstalled)
+    );
 }

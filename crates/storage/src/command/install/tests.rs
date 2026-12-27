@@ -3,8 +3,8 @@ use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
 use super::{
-    AppName, BadAppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Fuel, Grant, Grants, Heap,
-    Install, Limits, ReadFuel, Searchable, Sizes, Writers, is_label,
+    AppName, BadAppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Debut, Editions, Fuel, Grant,
+    Grants, Heap, Install, Limits, ReadFuel, Searchable, Sizes, Writers, is_label,
 };
 
 fn names() -> impl Strategy<Value = AppName> {
@@ -76,13 +76,29 @@ fn installs() -> impl Strategy<Value = Install> {
                 Install::Sizes(sizes)
             }),
         prop::collection::vec(any::<u8>(), 0..32).prop_map(Install::Part),
-        (names(), prop::collection::vec(any::<[u8; 20]>(), 0..4)).prop_map(|(app, parts)| {
-            let parts = parts.into_iter().map(Digest::new).collect();
-            Install::Assembly { app, parts }
-        }),
+        (
+            names(),
+            prop::collection::vec(any::<[u8; 20]>(), 0..4),
+            any::<bool>()
+        )
+            .prop_map(|(app, parts, tried)| {
+                let parts = parts.into_iter().map(Digest::new).collect();
+                let debut = if tried { Debut::Trial } else { Debut::Live };
+                Install::Assembly { app, debut, parts }
+            }),
         prop::collection::vec(any::<[u8; 20]>(), 0..4)
             .prop_map(|parts| Install::Preparation(parts.into_iter().map(Digest::new).collect())),
-        (names(), any::<[u8; 20]>()).prop_map(|(app, digest)| Install::Version {
+        (names(), prop::collection::vec(any::<[u8; 20]>(), 1..6)).prop_map(|(app, digests)| {
+            let mut digests = digests.into_iter().map(Digest::new);
+            let mut editions = Editions::new(digests.next().unwrap());
+            for (digest, debut) in digests.zip([Debut::Live, Debut::Trial].into_iter().cycle()) {
+                editions.take(digest, debut);
+            }
+            Install::Versions { app, editions }
+        }),
+        (names(), prop::collection::vec(any::<u8>(), 0..32))
+            .prop_map(|(app, body)| Install::Trial { app, body }),
+        (names(), any::<[u8; 20]>()).prop_map(|(app, digest)| Install::Switch {
             app,
             digest: Digest::new(digest),
         }),
@@ -207,15 +223,25 @@ fn a_body_goes_in_parts_then_is_made_ready_then_put_together() {
         let app = app.clone();
         [
             Install::Preparation(parts.clone()),
-            Install::Assembly { app, parts },
+            Install::Assembly {
+                app,
+                debut: Debut::Trial,
+                parts,
+            },
         ]
     };
-    let parted = Install::in_parts(app.clone(), &[full.clone(), rest.clone()].concat());
+    let parted = Install::in_parts(
+        (app.clone(), Debut::Trial),
+        &[full.clone(), rest.clone()].concat(),
+    );
     let [ready, listed] = list(&[&full, &rest]);
     assert!(
         parted == [Install::Part(full), Install::Part(rest), ready, listed],
         "{} steps",
         parted.len()
     );
-    assert_eq!(Install::in_parts(app.clone(), b"").as_slice(), list(&[]));
+    assert_eq!(
+        Install::in_parts((app.clone(), Debut::Trial), b"").as_slice(),
+        list(&[])
+    );
 }

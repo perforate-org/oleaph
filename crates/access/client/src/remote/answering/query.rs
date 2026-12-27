@@ -15,7 +15,7 @@ use oleaph_consensus::Replicated;
 use oleaph_shard::Reading;
 use oleaph_storage::{
     Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Face, Language,
-    Medium, Outcome, Readiness, Stamp, Unreadable, Version,
+    Medium, Outcome, Readiness, Shown, Stamp, Unreadable, Version,
 };
 
 use super::{answering, held_apart};
@@ -188,13 +188,14 @@ pub(crate) fn is_told(call: &oleaph_storage::Call) -> bool {
     call.caller() == Caller::Anonymous || call.proof().is_some()
 }
 
-/// The answer of `replica` to how `app`, as it installed it, meets the
-/// web.
-pub(in crate::remote) async fn face(replica: &impl Replicated, app: &AppName) -> Reply {
+/// The answer of `replica` to how the version `shown` of an app, which it
+/// keeps, meets the web.
+pub(in crate::remote) async fn face(replica: &impl Replicated, shown: &Shown) -> Reply {
     let installed = replica
         .read(|state| {
             let kv = state.kv();
-            let digest = kv.apps().find(|(name, _)| *name == app)?.1;
+            let (_, editions) = kv.apps().find(|(name, _)| *name == shown.app())?;
+            let digest = editions.shown(shown.edition())?;
             Some((digest, kv.procedure(digest), kv.allowance()))
         })
         .await;
@@ -210,8 +211,24 @@ pub(in crate::remote) async fn face(replica: &impl Replicated, app: &AppName) ->
     }
 }
 
-/// Reads the name of an app.
-pub(in crate::remote) fn read_app(reader: &mut Reader<'_>) -> Result<AppName, DecodeError> {
+/// The answer of `replica` to which versions of `app` its shard keeps.
+pub(in crate::remote) async fn editions(replica: &impl Replicated, app: AppName) -> Reply {
+    let kept = replica
+        .read(|state| {
+            let kept = state.kv().apps().find(|(name, _)| **name == app);
+            kept.map(|(_, editions)| editions.clone())
+        })
+        .await;
+    match kept {
+        Ok(Some(editions)) => Reply::Editions(editions),
+        Ok(None) => Reply::Refused(Abort::Uninstalled),
+        Err(error) => failed(error),
+    }
+}
+
+/// Reads the name of an app and the version of it, as [`Shown`] spells
+/// them.
+pub(in crate::remote) fn read_shown(reader: &mut Reader<'_>) -> Result<Shown, DecodeError> {
     utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)
 }
 

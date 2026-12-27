@@ -154,6 +154,7 @@ const UNINSTALLED: u8 = 2;
 const UNADMITTED: u8 = 4;
 const UNCONTROLLED: u8 = 5;
 const RESERVED: u8 = 6;
+const MISSING: u8 = 7;
 
 const CONTROLLED: u8 = 1;
 const CHARTERED: u8 = 2;
@@ -343,6 +344,10 @@ fn put_installing(out: &mut Vec<u8>, installing: &Installing) -> io::Result<()> 
             out.extend_from_slice(&[INSTALLING, UNADMITTED]);
             put_namespace(out, *namespace)?;
             unadmitted.encode(out).map_err(io::Error::other)?;
+        }
+        Installing::Unkept(namespace) => {
+            out.extend_from_slice(&[INSTALLING, MISSING]);
+            put_namespace(out, *namespace)?;
         }
         Installing::Uncontrolled(namespace) => {
             out.extend_from_slice(&[INSTALLING, UNCONTROLLED]);
@@ -745,6 +750,7 @@ impl Answer {
                     Namespace::decode(reader.bytes()?)?,
                     Unadmitted::decode(&mut reader)?,
                 ),
+                MISSING => Installing::Unkept(Namespace::decode(reader.bytes()?)?),
                 UNCONTROLLED => Installing::Uncontrolled(Namespace::decode(reader.bytes()?)?),
                 RESERVED => Installing::Reserved(Namespace::decode(reader.bytes()?)?),
                 other => return Err(DecodeError::Tag(other)),
@@ -1473,6 +1479,7 @@ mod tests {
             namespaces()
                 .prop_map(|namespace| Answer::Installing(Installing::Uncontrolled(namespace))),
             namespaces().prop_map(|namespace| Answer::Installing(Installing::Reserved(namespace))),
+            namespaces().prop_map(|namespace| Answer::Installing(Installing::Unkept(namespace))),
             (namespaces(), controllers()).prop_map(|(namespace, them)| {
                 Answer::Controlling(Controlling::Controlled(namespace, them))
             }),
@@ -1580,8 +1587,8 @@ mod tests {
         );
         assert_eq!(Answer::decode(&[17]), Err(DecodeError::Tag(17)), "answer");
         assert_eq!(
-            Answer::decode(&[15, 7]),
-            Err(DecodeError::Tag(7)),
+            Answer::decode(&[15, 8]),
+            Err(DecodeError::Tag(8)),
             "installing"
         );
         assert_eq!(

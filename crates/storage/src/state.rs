@@ -553,6 +553,9 @@ impl<M: Keys> KvStateOn<M> {
             Command::Call(call) => return self.call(version, &call, graph, noted),
             Command::Outcalled(outcalled) => return self.answer(version, &outcalled, graph, noted),
             Command::Install(install) => {
+                if !self.procedures.meets(&install) {
+                    return Ok(Outcome::Aborted(Abort::Uninstalled));
+                }
                 self.procedures.install(install);
                 WriteBatch::new()
             }

@@ -6,7 +6,8 @@ use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Command, Digest, Fuel, Install, Limits, Outcome, Readiness, Sizes, Version, Writers,
+    Abort, Command, Debut, Digest, Editions, Fuel, Install, Limits, Outcome, Readiness, Sizes,
+    Version, Writers,
 };
 use parking_lot::Mutex;
 
@@ -66,7 +67,11 @@ fn a_body_goes_to_every_shard_in_parts() {
         Install::Part(vec![1; Install::PART]),
         Install::Part(vec![2; 3]),
         Install::Preparation(parts.clone()),
-        Install::Assembly { app: app(), parts },
+        Install::Assembly {
+            app: app(),
+            debut: Debut::Live,
+            parts,
+        },
     ];
     let on = |shard| steps.clone().map(|step| (ShardId::new(shard), step));
     // The second shard split off the first before the first was told.
@@ -88,7 +93,7 @@ fn an_install_whose_end_is_not_told_starts_over() {
     let (ended, told) = installing(&committees(&[&[1], &[1]], replies), &install);
     assert_eq!(ended, Ok(()), "in the end");
     let steps = told.iter().map(|(_, step)| step).collect::<Vec<_>>();
-    let parted = Install::in_parts("shop".parse().unwrap(), b"body");
+    let parted = Install::in_parts(("shop".parse().unwrap(), Debut::Live), b"body");
     let [part, ready, assembly] = parted.as_slice() else {
         panic!("{} steps", parted.len());
     };
@@ -233,4 +238,24 @@ fn what_a_bft_shard_would_not_heed_is_not_told() {
         assert!(matches!(ended, Err(Error::Failed(_))), "{ended:?}");
         assert_eq!(told, [], "{install:?}");
     }
+}
+
+#[test]
+fn a_controller_learns_which_versions_of_an_app_are_kept() {
+    let app = crate::fixture::shop();
+    let kept = |reply: Reply| {
+        let shards = Scripted::new([reply]);
+        let kept = Controller::new(&shards)
+            .versions(NamespaceId::DEFAULT, &app)
+            .now_or_never()
+            .expect("ready");
+        assert_eq!(*shards.calls.lock(), vec![Call::Editions(app.clone())]);
+        kept
+    };
+    let editions = Editions::new(Digest::component(b"shop 1"));
+    assert_eq!(kept(Reply::Editions(editions.clone())), Ok(editions));
+    assert_eq!(
+        kept(Reply::Refused(Abort::Uninstalled)),
+        Err(Error::Refused(Abort::Uninstalled))
+    );
 }
