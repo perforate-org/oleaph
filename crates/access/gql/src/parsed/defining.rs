@@ -12,8 +12,8 @@ mod views;
 use std::collections::BTreeMap;
 
 use leaph_sql::schema::{
-    AlterTable, ColumnChange, Dependents as Needing, Mode, OnDelete, OnExisting, OnMissing, Rule,
-    SchemaChange, Shape, Table as Declared, TableChange as Altered,
+    AlterTable, ColumnChange, Dependents as Needing, Dropped, Mode, OnDelete, OnExisting,
+    OnMissing, Rule, SchemaChange, Shape, Table as Declared, TableChange as Altered,
 };
 use leaph_sql::{Lowered, SqlError, Verb};
 
@@ -147,6 +147,25 @@ impl From<Undeclared> for Unmade {
 }
 
 impl TableChange {
+    /// Whether it takes the table of `rows` away.
+    #[must_use]
+    pub fn is_of_table(&self, rows: Rows) -> bool {
+        matches!(self, Self::Drop(gone, ..) if *gone == rows)
+    }
+
+    /// Whether it has to be made before another that is refused for `why`: it takes away what
+    /// needs that, by the names of `catalog`.
+    #[must_use]
+    pub fn goes_first(&self, why: &Undeclared, catalog: &Catalog) -> bool {
+        match (self, why) {
+            (Self::Unshow(gone, ..), Undeclared::Viewed(name)) => gone.is_same(name),
+            (Self::Drop(gone, ..), Undeclared::Needed(name)) => {
+                catalog.rows_called(name) == Some(*gone)
+            }
+            _ => false,
+        }
+    }
+
     /// What becomes of the references that need what is to go.
     #[must_use]
     pub const fn dependents(&self) -> Dependents {
@@ -263,6 +282,13 @@ impl Definition {
                 [change] if !is_whole(change) => Pace::Staged,
                 _ => Pace::AtOnce,
             },
+            // All of them go, or none.
+            SchemaChange::DropTable(drop) | SchemaChange::DropIndex(drop)
+                if drop.names().len() == 1 =>
+            {
+                Pace::Staged
+            }
+            SchemaChange::DropTable(_) | SchemaChange::DropIndex(_) => Pace::AtOnce,
             // What it counts begins or ends with the sequence itself.
             SchemaChange::CreateSequence(_)
             | SchemaChange::AlterSequence(_)
@@ -282,10 +308,49 @@ impl Definition {
         let count = match &self.0 {
             SchemaChange::AlterTable(alter) => alter.changes().len(),
             SchemaChange::AlterSequence(alter) => alter.changes().len(),
+            SchemaChange::DropTable(drop)
+            | SchemaChange::DropIndex(drop)
+            | SchemaChange::DropSequence(drop)
+            | SchemaChange::DropView(drop)
+            | SchemaChange::DropType(drop) => drop.names().len(),
             _ => 1,
         };
         let whole = &self.0;
         (0..count).map(move |place| Piece { whole, place })
+    }
+
+    /// Those of its changes that are to go together, by the numbers of `catalog`: what a `DROP`
+    /// of several things takes away, each once. None of them holds another. There are none when
+    /// its [pieces](Self::pieces) are to be made one after another instead.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`].
+    pub fn together(&self, catalog: &Catalog) -> Result<Vec<TableChange>, Unfit> {
+        let mut together = Vec::new();
+        if matches!(
+            self.0,
+            SchemaChange::AlterTable(_) | SchemaChange::AlterSequence(_)
+        ) || self.pieces().nth(1).is_none()
+        {
+            return Ok(together);
+        }
+        for piece in self.pieces() {
+            let change = match piece.change(catalog)? {
+                // What is there may have gone before its turn, when it was in the way.
+                TableChange::Drop(rows, dependents, _) => {
+                    TableChange::Drop(rows, dependents, Otherwise::Holds)
+                }
+                TableChange::Unshow(name, dependents, _) if catalog.view(&name).is_some() => {
+                    TableChange::Unshow(name, dependents, Otherwise::Holds)
+                }
+                other => other,
+            };
+            if !together.contains(&change) {
+                together.push(change);
+            }
+        }
+        Ok(together)
     }
 }
 
@@ -317,7 +382,7 @@ impl Piece<'_> {
                 altered((alter, change), catalog)
             }
             SchemaChange::DropTable(drop) => {
-                let table = name(drop.table())?;
+                let table = self.named(drop)?;
                 let otherwise = missing(drop.missing());
                 let rows = catalog.rows_called(&table);
                 Ok(rows.map_or_else(
@@ -337,21 +402,29 @@ impl Piece<'_> {
                 Ok(TableChange::Index(index?))
             }
             SchemaChange::DropIndex(drop) => Ok(TableChange::Index(IndexChange::Drop {
-                name: name(drop.name())?,
+                name: self.named(drop)?,
                 sharing: None,
                 otherwise: missing(drop.missing()),
             })),
             SchemaChange::CreateSequence(create) => sequences::made(create, catalog),
             SchemaChange::AlterSequence(alter) => sequences::altered(alter, self.place, catalog),
-            SchemaChange::DropSequence(drop) => sequences::dropped(drop, catalog),
+            SchemaChange::DropSequence(drop) => {
+                sequences::dropped(self.named(drop)?, drop, catalog)
+            }
             SchemaChange::CreateView(create) => views::made(create, catalog),
-            SchemaChange::DropView(drop) => views::dropped(drop),
+            SchemaChange::DropView(drop) => Ok(views::dropped(self.named(drop)?, drop)),
             SchemaChange::CreateType(create) => types::made(create),
             SchemaChange::AlterType(alter) => types::altered(alter),
-            SchemaChange::DropType(drop) => types::dropped(drop),
+            SchemaChange::DropType(drop) => Ok(types::dropped(self.named(drop)?, drop)),
             SchemaChange::Comment(comment) => comments::made(comment, catalog),
             _ => Err(refused("this change of a table").into()),
         }
+    }
+
+    /// The name of what goes, of those that `drop` has.
+    fn named(&self, drop: &Dropped) -> Result<Name, Unmade> {
+        let named = drop.names().get(self.place);
+        Ok(name(named.ok_or_else(|| refused("a DROP of nothing"))?)?)
     }
 }
 

@@ -7,6 +7,7 @@ mod altered;
 mod columns;
 mod conditions;
 mod enums;
+mod gone;
 mod inline;
 mod keys;
 mod references;

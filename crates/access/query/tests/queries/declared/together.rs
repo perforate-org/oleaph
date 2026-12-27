@@ -400,3 +400,60 @@ fn it_comes_to_the_same_whether_all_is_done_at_once_or_not() {
     assert_eq!(found[0], found[1]);
     assert_eq!(found[0].len(), SEEN.len());
 }
+
+#[test]
+fn what_one_statement_drops_goes_together() {
+    over(750, async |cluster| {
+        let asked = Asked(cluster);
+        for statement in [
+            "CREATE TABLE team (no INT PRIMARY KEY, lead INT)",
+            "CREATE TABLE person (no INT PRIMARY KEY, team INT REFERENCES team)",
+            "ALTER TABLE team ADD CONSTRAINT led FOREIGN KEY (lead) REFERENCES person",
+            "CREATE TABLE note (no INT PRIMARY KEY, who INT REFERENCES person)",
+            "CREATE EDGE TABLE plays (FROM person TO team)",
+            "CREATE VIEW teams AS SELECT no FROM team",
+            "CREATE VIEW few AS SELECT no FROM teams",
+            "CREATE VIEW fewer AS SELECT no FROM few",
+            "CREATE INDEX leads ON team (lead)",
+            "CREATE INDEX whose ON note (who)",
+            "CREATE SEQUENCE one",
+            "CREATE SEQUENCE two",
+            "CREATE TYPE mood AS ENUM ('ok')",
+            "CREATE TYPE size AS ENUM ('big')",
+        ] {
+            asked.does(statement).await;
+        }
+        let all = "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace \
+                   UNION SELECT typname FROM pg_type WHERE typtype = 'e' ORDER BY 1";
+        let before = asked.sql(all).await;
+        for (statement, why) in [
+            // Something needs one that is not dropped with it, or one is not there.
+            ("DROP VIEW teams, few", "fewer"),
+            ("DROP VIEW fewer, none", "none"),
+            ("DROP TABLE team, person, plays", "teams"),
+            ("DROP TABLE person, plays, none CASCADE", "none"),
+            ("DROP INDEX leads, none", "none"),
+            ("DROP SEQUENCE one, none", "none"),
+            ("DROP TYPE mood, none", "none"),
+        ] {
+            asked.sql_fails(statement, why).await;
+            assert_eq!(asked.sql(all).await, before, "{statement}");
+        }
+        asked.does("DROP VIEW teams, few, TEAMS, fewer").await;
+        asked
+            .sql_fails("DROP TABLE team, person, plays", "note_who_fkey")
+            .await;
+        asked
+            .does("DROP TABLE IF EXISTS team, none, person, plays CASCADE")
+            .await;
+        for statement in [
+            "DROP INDEX whose, whose",
+            "DROP SEQUENCE two, one",
+            "DROP TYPE size, mood",
+        ] {
+            asked.does(statement).await;
+        }
+        let left = asked.sql(all).await;
+        assert_eq!(left, names(&["note", "note_pkey"]));
+    });
+}

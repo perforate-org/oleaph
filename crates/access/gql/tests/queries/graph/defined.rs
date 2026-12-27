@@ -22,19 +22,40 @@ pub(super) fn define(held: &mut Held, text: &str) -> Result<(), Failed> {
     let definition = Definition::of(&defining, &held.catalog).map_err(Unfit::from)?;
     learn(held, &definition.names().map_err(Unfit::from)?);
     let mut after = held.clone();
-    for piece in definition.pieces() {
-        let change = piece.change(&after.catalog)?;
-        one(&mut after, &change)?;
+    let together = definition.together(&held.catalog)?;
+    for change in &together {
+        one(&mut after, change, &together)?;
+    }
+    if together.is_empty() {
+        for piece in definition.pieces() {
+            let change = piece.change(&after.catalog)?;
+            one(&mut after, &change, &[])?;
+        }
     }
     *held = after;
     Ok(())
 }
 
-/// Makes `change`, and what is in its way go if it says so.
-fn one(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
+/// Makes `change`, and what is in its way go if it says so or if that is
+/// `together` with it.
+fn one(held: &mut Held, change: &TableChange, together: &[TableChange]) -> Result<(), Failed> {
     loop {
-        match (once(held, change), change.dependents()) {
-            (Err(Failed::Undeclared(Undeclared::Referred(rows, name))), Dependents::Go) => {
+        let done = once(held, change);
+        let first = done.as_ref().err().and_then(|failed| match failed {
+            Failed::Undeclared(why) => together
+                .iter()
+                .find(|other| other.goes_first(why, &held.catalog)),
+            _ => None,
+        });
+        if let Some(first) = first {
+            one(held, first, together)?;
+            continue;
+        }
+        match (done, change.dependents()) {
+            (Err(Failed::Undeclared(Undeclared::Referred(rows, name))), dependents)
+                if dependents == Dependents::Go
+                    || together.iter().any(|other| other.is_of_table(rows)) =>
+            {
                 unbind(held, rows, &name)?;
             }
             (Err(Failed::Undeclared(Undeclared::Numbering(name))), Dependents::Go) => {
@@ -50,7 +71,7 @@ fn one(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
                     .and_then(|table| table.column(of.1));
                 let column = column.unwrap().clone();
                 let gone = TableChange::Narrow(of.0, column, Dependents::Go, Otherwise::Holds);
-                one(held, &gone)?;
+                one(held, &gone, &[])?;
             }
             (done, _) => return done,
         }

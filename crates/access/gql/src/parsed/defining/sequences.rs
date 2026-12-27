@@ -1,11 +1,12 @@
 //! Sequences as statements declare them, change them and drop them.
 
 use leaph_sql::schema::{
-    AlterSequence, ColumnChange, CreateSequence, DropSequence, Owner as Written, SequenceChange,
+    AlterSequence, ColumnChange, CreateSequence, Dropped, Owner as Written, SequenceChange,
 };
 
 use super::{TableChange, Unmade, column, dependents, existing, missing, name, refused};
 use crate::catalog::Catalog;
+use crate::catalog::name::Name;
 use crate::catalog::table::sequence::{Owner, Separate};
 use crate::catalog::table::source::Source;
 use crate::catalog::table::{Column, Rows, Undeclared};
@@ -54,10 +55,13 @@ pub(super) fn altered(
     }
 }
 
-/// What `drop` drops.
-pub(super) fn dropped(drop: &DropSequence, catalog: &Catalog) -> Result<TableChange, Unmade> {
-    let name = name(drop.name())?;
-    let sequence = catalog.sequence(drop.name());
+/// What `drop` drops with the sequence `name`.
+pub(super) fn dropped(
+    name: Name,
+    drop: &Dropped,
+    catalog: &Catalog,
+) -> Result<TableChange, Unmade> {
+    let sequence = catalog.sequence(name.as_str());
     if sequence.is_some_and(|sequence| !sequence.is_kept()) {
         // It goes with its column alone.
         return Err(Undeclared::Numbering(name).into());

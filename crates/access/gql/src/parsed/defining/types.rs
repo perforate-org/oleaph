@@ -1,6 +1,6 @@
 //! Enumerated types as statements declare them, change them and drop them.
 
-use leaph_sql::schema::{AlterType, CreateType, DropType, LabelPlace, TypeChange};
+use leaph_sql::schema::{AlterType, CreateType, Dropped, LabelPlace, TypeChange};
 
 use super::conditions::again;
 use super::{TableChange, Unmade, column, dependents, existing, missing, name, refused};
@@ -183,11 +183,8 @@ pub(super) fn altered(alter: &AlterType) -> Result<TableChange, Unmade> {
     Ok(TableChange::Relabel(Relabelling { name, change }))
 }
 
-/// What `drop` drops.
-pub(super) fn dropped(drop: &DropType) -> Result<TableChange, Unmade> {
-    Ok(TableChange::Unenumerate(
-        name(drop.name())?,
-        dependents(drop.dependents()),
-        missing(drop.missing()),
-    ))
+/// What `drop` drops with the type `name`.
+pub(super) const fn dropped(name: Name, drop: &Dropped) -> TableChange {
+    let dependents = dependents(drop.dependents());
+    TableChange::Unenumerate(name, dependents, missing(drop.missing()))
 }

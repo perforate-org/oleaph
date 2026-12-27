@@ -27,6 +27,8 @@ on reading and writing meanwhile.
   leaves it unknown passes. The condition may name the columns of its row and constants.
 - `DROP TABLE` needs an empty table. `DROP COLUMN` removes the declaration, and the values stay as
   properties.
+- `DROP TABLE team, person` drops all of them or none, whatever they need of each other. `DROP` of
+  indexes, sequences, views and types takes several names too.
 
 ## Keys and references
 
