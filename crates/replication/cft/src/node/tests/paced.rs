@@ -132,6 +132,36 @@ fn a_paced_shard_runs_the_same_way_every_time() {
     assert_eq!(found_and_commit(), first, "and said the same, in order");
 }
 
+/// Founds a shard of three led by its founder, whose others are then gone,
+/// and has it propose a command that commits nowhere: the shard, and the
+/// ticket.
+fn forsaken() -> (Paced, crate::node::Ticket<Outcome>) {
+    let mut paced = Paced::new(3);
+    let founding = paced.handle(1).found((1..=3).map(node).collect());
+    assert!(paced.until(&founding, 200).is_some(), "founded");
+    let others = paced.nodes.split_off(&node(2));
+    let proposed = paced.handle(1).propose(b"a".to_vec());
+    for (gone, _) in others.into_values() {
+        assert!(gone.stop().is_ok(), "stops");
+    }
+    (paced, proposed)
+}
+
+#[test]
+fn a_leader_whose_quorum_is_gone_for_good_answers_that_it_does_not_know() {
+    let (mut paced, proposed) = forsaken();
+    // It steps down after 60 ms, and gives up 32 times as long after it
+    // last led: a turn takes 5 ms.
+    assert_eq!(paced.until(&proposed, 384), None, "a quorum may come back");
+    let status = paced.handle(1).status().unwrap();
+    assert_eq!(status.leader(), None, "it leads no more");
+    assert_eq!(
+        paced.until(&proposed, 32),
+        Some(Outcome::Unknown),
+        "the command may commit or not"
+    );
+}
+
 /// Counts how often it was woken.
 #[derive(Default)]
 struct Woken(AtomicUsize);

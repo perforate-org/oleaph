@@ -197,7 +197,7 @@ impl Sequence {
     /// The one of `numbers` that it comes to last.
     #[must_use]
     pub fn last_of(&self, numbers: impl Iterator<Item = i64>) -> Option<i64> {
-        if self.steps.by() < 0 {
+        if self.steps.by().is_negative() {
             numbers.min()
         } else {
             numbers.max()
@@ -231,7 +231,11 @@ impl Sequence {
 
 /// `number`, or the nearest that there is of 64 bits.
 fn narrowed(number: i128) -> i64 {
-    let end = if number < 0 { i64::MIN } else { i64::MAX };
+    let end = if number.is_negative() {
+        i64::MIN
+    } else {
+        i64::MAX
+    };
     i64::try_from(number).unwrap_or(end)
 }
 
@@ -417,5 +421,59 @@ impl Sequences {
             let _none = sequences.0.insert(name, separate);
         }
         Ok(sequences)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use leaph_sql::schema::Steps;
+
+    use super::{Of, Resume, Sequence};
+
+    fn counting(start: i64, by: i64) -> Sequence {
+        Sequence {
+            of: Of::Itself(1),
+            steps: Steps::new(start, by, -100, 100).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_sequence_passes_the_numbers_that_are_there() {
+        for (start, by, number, wanted) in [
+            (1, 1, 5, Some(5)),
+            (1, 1, 1, Some(1)),
+            (1, 1, 0, None),
+            (1, 3, 4, Some(6)),
+            (1, 3, 5, Some(9)),
+            (1, 3, -5, None),
+            (10, -5, 5, Some(-10)),
+            (10, -5, 4, Some(-15)),
+            (10, -5, 10, Some(-5)),
+            (10, -5, 11, None),
+        ] {
+            let past = counting(start, by).past(number);
+            assert_eq!(past, wanted, "{start} by {by} past {number}");
+        }
+    }
+
+    #[test]
+    fn the_last_number_is_the_farthest_on_the_way() {
+        let numbers = || [4, -9, 12].into_iter();
+        assert_eq!(counting(1, 2).last_of(numbers()), Some(12));
+        assert_eq!(counting(1, -2).last_of(numbers()), Some(-9));
+        assert_eq!(counting(1, 2).last_of(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn what_is_kept_goes_no_farther_than_there_are_numbers() {
+        for (start, number, wanted) in [
+            (-5, i64::MAX, i64::MAX),
+            (5, i64::MIN, i64::MIN),
+            (5, 2, -3),
+            (5, 5, 0),
+        ] {
+            let kept = counting(start, 1).kept(number, Resume::With);
+            assert_eq!(kept, wanted, "{number} from {start}");
+        }
     }
 }

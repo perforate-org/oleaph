@@ -31,7 +31,7 @@ if runs simulate; then
   simulate "$spec" four
 
   # Witnesses: each state worth checking is reached at random.
-  for witness in nobodyHadIt nobodyWasPutAside nobodyShared; do
+  for witness in nobodyHadIt nobodyShared; do
     step "simulation of four reaches: not $witness"
     if quint run "${backend[@]}" --main four --invariant "$witness" \
       --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then

@@ -24,7 +24,8 @@ use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, Principal};
 use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
 use oleaph_net::{
-    BftReplica, Birth, Endpoint, Quic, Replicas, Server, Store, Taken, Tidings, Wall, Wiring,
+    BftReplica, Birth, Endpoint, Quic, Replicas, Server, Steer, Steered, Store, Taken, Tidings,
+    Wall, Wiring,
 };
 use oleaph_shard::{Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::{
@@ -711,6 +712,11 @@ async fn decides() {
         .await
         .unwrap();
     assert!(matches!(reply, Reply::NoReplica), "{reply:?}");
+
+    // Who is not of its cluster learns that a node runs, and no more.
+    let looked = client.steer(NodeId::new(1), &peer, &Steer::Look).await;
+    let looked = looked.unwrap();
+    assert!(matches!(looked, Steered::Failed(_)), "{looked:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

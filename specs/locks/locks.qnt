@@ -330,9 +330,9 @@ module locks {
 
   // Witnesses: states worth checking, each said not to be reached.
   val nobodyHadIt = Connections.forall(who => not(believes(who)))
-  val nobodyWasPutAside = aside == Set()
   val nobodyShared = held.size() < 2
-  // Random runs seldom come to this one, so a scenario does.
+  // Random runs seldom come to these two, so a scenario does.
+  val nobodyWasPutAside = aside == Set()
   val nobodyWasLate = Connections.forall(who =>
     connections.get(who).relies implies me(who).in(held))
 
@@ -393,7 +393,7 @@ module four {
       .then(waits(2))
       .expect(not(believes("one")))
       .then(comes("other")).then(takes("other"))
-      .expect(believes("other") and not(nobodyWasLate))
+      .expect(believes("other") and not(nobodyWasLate) and not(nobodyWasPutAside))
       .then(commit("one"))
       .expect(safety)
 
