@@ -243,9 +243,14 @@ impl Canvass {
         self.tally.wanted(call)
     }
 
-    /// Those asked that did not answer yet.
-    pub(super) const fn waiting(&self) -> &BTreeSet<NodeId> {
-        &self.waiting
+    /// Whether all that did not answer yet are of `members`.
+    fn waits_only_for(&self, members: &BTreeSet<NodeId>) -> bool {
+        self.waiting.is_subset(members)
+    }
+
+    /// Tells `through` of those that did not answer yet.
+    fn miss(&self, through: &impl Asks) {
+        through.missed(&self.waiting);
     }
 
     /// A member whose answer was lost, to ask once more.
@@ -291,6 +296,32 @@ impl Canvass {
             Err(Missed::Late) => None,
         }
     }
+
+    /// Those of `committee`, which has `shard`, that did not answer yet and
+    /// do not say that they are there in time. `through` is told of them.
+    async fn gone(
+        &self,
+        through: &(impl Asks + Sync),
+        time: &impl Time,
+        (committee, shard): (&BTreeSet<NodeId>, ShardId),
+    ) -> BTreeSet<NodeId> {
+        // What a member answers off hand, without a look at its state.
+        let request = Request::Shard(shard, Call::Readiness(Digest::component(b"")));
+        let asking = &request;
+        let members = through.in_turn(committee, shard).into_iter();
+        let there =
+            members
+                .filter(|(id, _)| self.waiting.contains(id))
+                .map(|(id, peer)| async move {
+                    let answer = through.answer(id, peer, asking);
+                    let there = time.within(STATUS_PAUSE, answer).await;
+                    there.is_some_and(|said| said.is_ok()).then_some(id)
+                });
+        let there: BTreeSet<_> = join_all(there).await.into_iter().flatten().collect();
+        let gone = self.waiting.difference(&there).copied().collect();
+        through.missed(&gone);
+        gone
+    }
 }
 
 /// How many times one [`STATUS_PAUSE`] after another those asked for what takes
@@ -301,29 +332,6 @@ const LULLS: u8 = 12;
 /// How many times members that are behind are asked again, one
 /// [`STATUS_PAUSE`] after another: for some three seconds.
 const CATCHES_UP: u8 = 12;
-
-/// Those of `waiting`, members of `shard`, that do not say that they are there
-/// in time.
-async fn gone(
-    through: &(impl Asks + Sync),
-    time: &impl Time,
-    (committee, shard): (&BTreeSet<NodeId>, ShardId),
-    waiting: &BTreeSet<NodeId>,
-) -> BTreeSet<NodeId> {
-    // What a member answers off hand, without a look at its state.
-    let request = Request::Shard(shard, Call::Readiness(Digest::component(b"")));
-    let asking = &request;
-    let members = through.in_turn(committee, shard).into_iter();
-    let there = members
-        .filter(|(id, _)| waiting.contains(id))
-        .map(|(id, peer)| async move {
-            let answer = through.answer(id, peer, asking);
-            let there = time.within(STATUS_PAUSE, answer).await;
-            there.is_some_and(|said| said.is_ok()).then_some(id)
-        });
-    let there: BTreeSet<_> = join_all(there).await.into_iter().flatten().collect();
-    waiting.difference(&there).copied().collect()
-}
 
 /// Makes `call` on the members of `committee`, a Byzantine fault
 /// tolerant shard's: the reply enough of them give alike, or `None`
@@ -372,21 +380,20 @@ pub(super) async fn agree(
             canvass.hear(heard)
         } else if takes == Takes::Long {
             // Boxed: few calls take long, and each would be larger for it.
-            let gone = Box::pin(gone(through, time, (committee, shard), canvass.waiting())).await;
-            through.missed(&gone);
+            let gone = Box::pin(canvass.gone(through, time, (committee, shard))).await;
             silent = match (gone.is_empty(), lulls.next()) {
                 (true, Some(_)) => false,
                 (true, None) | (false, _) => true,
             };
             None
         } else {
-            through.missed(canvass.waiting());
+            canvass.miss(through);
             None
         };
         if agreed.is_some() {
             return agreed;
         }
-        let more = silent || canvass.waiting().is_subset(&probed);
+        let more = silent || canvass.waits_only_for(&probed);
         let next = || rest.next().or_else(|| canvass.again());
         if let Some(member) = more.then(next).flatten() {
             canvass.ask(member.0);
@@ -764,8 +771,8 @@ mod tests {
         let [one, two] = [1, 2].map(node);
         canvass.ask(one);
         canvass.ask(two);
-        assert_eq!(*canvass.waiting(), [one, two].into());
+        assert_eq!(canvass.waiting, [one, two].into());
         assert_eq!(canvass.hear((one, peer(1), Err(Missed::Late))), None);
-        assert_eq!(*canvass.waiting(), [two].into());
+        assert_eq!(canvass.waiting, [two].into());
     }
 }
