@@ -1,0 +1,123 @@
+# Backup and restore
+
+A node with `--archive` sends what was committed to an archive every ten seconds, or sooner under
+many writes. From the archive you can start a new cluster as things were at any moment it covers,
+after a mistaken write or after losing every node. The running cluster is never rolled back, so
+choosing the wrong moment loses nothing.
+
+```sh
+# Give every node the same archive: a directory …
+oleaph run … --archive /backup/oleaph --metrics 127.0.0.1:9100
+# … or an S3 bucket. The file holds `<id> <secret> [<region>]`.
+oleaph run … --archive https://s3.example.com/backups/oleaph --archive-keys s3.key
+
+# Show the moments it can give back.
+oleaph archive /backup/oleaph
+# Start a new cluster from one of them.
+oleaph run --id 1 --dir new1 --listen 127.0.0.1:7001 --restore /backup/oleaph --at 2026-12-23T15:00:00+09:00
+```
+
+- Put the archive where all nodes reach it, on a machine that is none of them.
+- It goes back seven days, or as many as `--archive-days <n>` says. Older files are removed every
+  hour.
+- The new cluster is one node with every shard. Add others with `add` and `promote`
+  ([Running a cluster](cluster.md#add-and-remove-nodes)), and give it another archive.
+- Writes do not wait for the archive. If all nodes are lost at once, so are about the last ten
+  seconds.
+- **The archive holds your data as it is.** If others can read the place, seal it.
+
+To keep copies for longer than days, or somewhere else as well, see
+[Copies outside the cluster](copies.md).
+
+## Seal the archive
+
+With `--archive-seal` nodes encrypt the files before they send them. Whoever keeps the archive
+cannot read it, and changes show when it is checked or restored.
+
+```sh
+# Make a key file, and put the same one on every node.
+oleaph seal archive.seal
+oleaph run … --archive /backup/oleaph --archive-seal archive.seal
+# Pass it to look at the archive, and to restore from it.
+oleaph archive /backup/oleaph --archive-seal archive.seal
+```
+
+- **Without the key file the archive cannot be restored, ever.** Make a recovery key, below.
+- Start sealing with an empty archive. An archive that was started without a seal cannot be sealed
+  later.
+- The sizes, the number and the times of the files, and the ids of shards, still show. Sealing does
+  not stop anyone from deleting files or putting old ones back: have the place forbid both.
+
+### A recovery key
+
+A recovery key stays offline, neither on a node nor with the archive. Nodes add copies of the
+sealing keys to the archive that only the recovery key opens. It stays valid when the sealing keys
+change.
+
+```sh
+# With --split 2/3 it comes in three files, of which any two will do. It need not be split.
+oleaph recovery safe --archive-seal archive.seal --split 2/3
+# If the key file is lost, get it back from the archive.
+oleaph recover /backup/oleaph --recovery safe.1 --recovery safe.3 --to archive.seal
+```
+
+1. Give `safe.1` to `safe.3` to different people or places, and delete them here. They can be
+   printed and typed in again: a typing mistake is found.
+2. `archive.seal` got a new line. Copy it to all nodes and restart them.
+3. Once the archive was written to, and every three months or so, try `oleaph recover` into another
+   file and see that `oleaph archive` works with it. Then delete that file and the copies of the
+   key.
+
+If the recovery key leaks, treat the archive as read. Make a new one, delete the old `recovery`
+line from `archive.seal`, and change the sealing key too.
+
+### Change the sealing key
+
+The nodes keep archiving during every step.
+
+1. Run `oleaph seal archive.seal` again. It adds a new key at the end.
+2. Copy the file to all nodes, and restart them one by one.
+3. Move the line of the new key to the front, copy, and restart again. Nodes now seal with it.
+4. Wait ten minutes or more, and run `oleaph reseal /backup/oleaph --archive-seal archive.seal`,
+   which seals the older files with the new key.
+5. When it prints `the other keys can go`, delete the old lines.
+
+## Watch the archive
+
+The database keeps running when the archive fails. Watch it on the `--metrics` page:
+
+| Metric | Meaning |
+| --- | --- |
+| `oleaph_archive_sent_timestamp_seconds` | when the last round began that sent all of the node's part; it stands still when rounds fail or hang |
+| `oleaph_archive_rounds_total{result}` | rounds sent: `ok` or `failed` |
+| `oleaph_archive_checks_total{result}` | tests of whether the archive can be restored: `sound`, `unsound` if some moments cannot, `failed` if the test could not run |
+| `oleaph_archive_trims_total{result}` | removals of old files: `ok` or `failed` |
+
+Alerts for Prometheus:
+
+```yaml
+- alert: OleaphArchiveBehind
+  expr: time() - oleaph_archive_sent_timestamp_seconds > 300
+- alert: OleaphArchiveUnsound
+  expr: increase(oleaph_archive_checks_total{result="unsound"}[1h]) > 0
+```
+
+`oleaph archive` shows which moments are `unsound`.
+
+## Restore a bft namespace
+
+The members of a committee each keep an archive of their own. A restore starts a new namespace.
+
+1. Each operator takes the state out of their own archive. It is checked against the old charter,
+   so nobody has to trust another member.
+
+   ```sh
+   oleaph rewind /backup/oleaph --charter old.charter --at 2026-12-23T15:00:00+09:00 --to restored/
+   ```
+
+2. The operators compare the line `restored <hash>` that it prints. It should be the same for all.
+3. Write a new charter with that line in it, and with another shard id than before.
+4. Put the charter into `restored/`, and have every member start with it as `--bft`.
+
+If the namespace had split and one member's archive does not cover all of it, pass the archives of
+several. The [registry](bft.md#the-registry) cannot be restored; start with an empty one.
