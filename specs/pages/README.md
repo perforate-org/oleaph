@@ -3,9 +3,12 @@
 Is a cached page ever older than what the visitor should see?
 
 A node keeps the pages that an app drew, and serves them again. The app names what each page shows
-with _tags_. A tag is a number in the app's own data, and changing what the tag stands for adds one
-to it in the same commit. Before the node serves a page, it reads the numbers again, and which
-version of the app is installed. If anything differs, it draws the page again.
+with _tags_. A tag is a number in the app's own data, and changing what the tag stands for gives it
+a new number in the same commit. Before the node serves a page, it reads the numbers again, and
+which version of the app is installed. If anything differs, it draws the page again.
+
+The node also keeps the pages on its disk, so they outlast a restart. It checks a page from the disk
+like any other.
 
 The code is `pages/slot.rs` in `crates/access/http`. The model is [`pages.qnt`](pages.qnt).
 
@@ -13,7 +16,7 @@ The code is `pages/slot.rs` in `crates/access/http`. The model is [`pages.qnt`](
 
 | Invariant | Meaning |
 | --- | --- |
-| `current` | a page shows every change that was answered before the visitor came |
+| `current` | all that a page shows was true when the visitor came, or became true later |
 | `ofVersion` | a page was drawn by a version of the app installed when the visitor came, or later |
 | `own` | a page that is not for everybody is shown only to the visitor it was drawn for |
 | `keptForAll` | only pages for everybody are kept |
@@ -25,10 +28,14 @@ The code is `pages/slot.rs` in `crates/access/http`. The model is [`pages.qnt`](
   be too old.
 - The page to keep is drawn from a request that contains only the address. So nothing of one visitor
   can appear in it, whatever the app reads.
+- A tag's new number is one it never had. The data of an app may go back to an earlier state, for
+  example after a crash of all its members. If changes only added one, a page on the disk that shows
+  a lost change could match the number again after another change.
 
 ## The one exception
 
 If drawing fails, the node serves the page it has, though it may be old. `safety` leaves this case
 out.
 
-Instance `two` has one address, two visitors, two tags, two changes and two new versions of the app.
+Instance `two` has one address, two visitors, two tags, three changes and two new versions of
+the app.
