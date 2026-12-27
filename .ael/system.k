@@ -21,6 +21,11 @@ ael.Component("crypto") {
     statement = "Signature keys and signatures, each tagged with the algorithm that made it."
 }
 
+ael.Component("jobs") {
+    title = "The tokens of CI jobs"
+    statement = "Reads and checks the tokens that GitHub Actions and GitLab CI sign for their jobs, by the token, its issuer and the key alone, so that every member of a shard comes to the same answer. A repository is known by its number, never by its name."
+}
+
 ael.Component("metrics") {
     title = "Metrics"
     statement = "Lock-free latency histograms and the Prometheus text exposition."
@@ -370,6 +375,7 @@ impl.Bind(ref.component("replication")) { owns = [impl.glob("crates/replication/
 impl.Bind(ref.component("checks")) { owns = [impl.glob("crates/checks/**")] }
 impl.Bind(ref.component("outside")) { owns = [impl.glob("outside/**")] }
 impl.Bind(ref.component("codec")) { owns = [impl.glob("crates/codec/**")] }
+impl.Bind(ref.component("jobs")) { owns = [impl.glob("crates/crypto/jobs/**")] }
 impl.Bind(ref.component("crypto")) {
     owns = [impl.glob("crates/crypto/**")]
     code = [
