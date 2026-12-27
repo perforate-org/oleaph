@@ -193,6 +193,10 @@ impl<R: Reach, T: Time> Hands for Client<R, T> {
         &self.hands
     }
 
+    fn away(&self, id: NodeId) -> bool {
+        self.absent.away(id, self.time.now())
+    }
+
     fn usual(&self) -> &Usual {
         &self.usual
     }

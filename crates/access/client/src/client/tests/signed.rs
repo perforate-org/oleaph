@@ -43,8 +43,8 @@ fn a_signed_write_settles_once_f_plus_one_agree() {
     );
     assert_eq!(
         client.reach.calls(),
-        [1, 2, 1, 2],
-        "handed to f + 1, then watched by f + 1"
+        [1, 2, 1],
+        "handed to one and watched by the other, then watched by the one"
     );
     let asked = client.reach.asked.lock().clone();
     let submits: Vec<&Vec<u8>> = asked
@@ -161,6 +161,7 @@ fn a_write_that_takes_long_goes_to_one_member_more_and_the_silent_one_is_passed_
     client.reach.asked.lock().clear();
     for _ in 0..5 {
         assert!(agreed(&client, write()).is_some(), "applied");
+        client.time.move_on(Duration::from_millis(20));
     }
     assert_eq!(
         handed(&client),

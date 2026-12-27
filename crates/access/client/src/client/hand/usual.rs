@@ -20,6 +20,9 @@ use parking_lot::Mutex;
 /// The least that is much longer: less may be a pause of any member.
 const LEAST: Duration = Duration::from_millis(100);
 
+/// The most: by then a connection tells itself that its member stopped.
+const MOST: Duration = Duration::from_secs(1);
+
 /// How long the writes to each shard took lately.
 #[derive(Debug, Default)]
 pub(crate) struct Usual {
@@ -48,7 +51,10 @@ impl Usual {
     /// too: `None` before any settled.
     pub(crate) fn overdue(&self, shard: ShardId) -> Option<Duration> {
         let Took { mean, spread } = *self.shards.lock().get(&shard)?;
-        Some(mean.saturating_add(spread.saturating_mul(4)).max(LEAST))
+        Some(
+            mean.saturating_add(spread.saturating_mul(4))
+                .clamp(LEAST, MOST),
+        )
     }
 }
 
@@ -92,13 +98,15 @@ mod tests {
         let [one, two] = [1, 2].map(ShardId::new);
         let millis = Duration::from_millis;
         assert_eq!(usual.overdue(one), None, "none settled yet");
-        usual.note(one, millis(800));
-        assert_eq!(usual.overdue(one), Some(millis(800 + 4 * 400)));
-        usual.note(one, millis(1_600));
-        // The mean is 900, and the deviation (3 * 400 + 800) / 4.
-        assert_eq!(usual.overdue(one), Some(millis(900 + 4 * 500)));
+        usual.note(one, millis(80));
+        assert_eq!(usual.overdue(one), Some(millis(80 + 4 * 40)));
+        usual.note(one, millis(160));
+        // The mean is 90, and the deviation (3 * 40 + 80) / 4.
+        assert_eq!(usual.overdue(one), Some(millis(90 + 4 * 50)));
         assert_eq!(usual.overdue(two), None, "each shard its own");
         usual.note(two, millis(1));
         assert_eq!(usual.overdue(two), Some(millis(100)), "the least");
+        usual.note(two, millis(9_000));
+        assert_eq!(usual.overdue(two), Some(millis(1_000)), "the most");
     }
 }
