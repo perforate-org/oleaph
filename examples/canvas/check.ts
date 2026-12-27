@@ -71,6 +71,7 @@ try {
   await cluster.bribe(liar);
   await paint(`Node ${liar.id} lies`);
   // It tells what it made up once it caught up with the others.
+  await cluster.returned(liar);
   const lied = async () => audit.findings().lies[liar.id] ?? Promise.reject(new Error("the liar told no lie"));
   await until(lied, 30);
   await cluster.restore(liar);
