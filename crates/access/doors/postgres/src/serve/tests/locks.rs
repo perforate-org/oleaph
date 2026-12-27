@@ -115,10 +115,37 @@ fn a_lock_of_a_transaction_ends_with_it() {
 }
 
 #[test]
+fn a_transaction_does_not_go_by_a_lock_that_was_given_back() {
+    over(39, async |server| {
+        let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
+        fill(&mut one).await;
+        let lock = "SELECT pg_try_advisory_lock(9) AS l";
+        let within = "gives [l:16], (t), SELECT 1, within";
+        for unlock in [
+            ("SELECT pg_advisory_unlock(9) AS l", within),
+            ("SELECT pg_advisory_unlock_all() AS l", WITHIN),
+        ] {
+            let script = [
+                (lock, YES),
+                ("BEGIN", "BEGIN, within"),
+                ("UPDATE t SET v = 'x' WHERE k = 1", "UPDATE 1, within"),
+                unlock,
+            ];
+            follow(&mut one, &script).await;
+            let taken = [(lock, YES), ("SELECT pg_advisory_unlock(9) AS l", YES)];
+            follow(&mut other, &taken).await;
+            follow(&mut one, &[("COMMIT", "COMMIT, idle")]).await;
+        }
+    });
+}
+
+#[test]
 fn a_connection_that_leaves_has_no_locks() {
     over(33, async |server| {
         let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
         follow(&mut one, &[("SELECT pg_advisory_lock(4) AS l", TAKEN)]).await;
+        // Less than the locks of one that is silent last.
+        follow(&mut other, &[("SET lock_timeout = '9s'", "SET, idle")]).await;
         other
             .send(Asks::default().query("SELECT pg_advisory_lock(4) AS l"))
             .await;
