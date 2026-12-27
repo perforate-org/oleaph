@@ -15,9 +15,8 @@ pub mod charter;
 pub mod chores;
 pub mod client;
 pub mod console;
-pub mod metrics;
 pub mod namespace;
-pub mod restore;
+pub mod shown;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -49,6 +48,7 @@ use crate::args::seating::Seating;
 use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::founding::{self, Unfounded};
 use crate::charter::lineage::{self, Lineage};
+use crate::charter::restore;
 use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Kin, Seat};
 use crate::chores::committees::{self, errand, follow};
@@ -259,7 +259,7 @@ pub fn caller(dir: &Path) -> io::Result<Principal> {
 /// metrics, if it does.
 async fn announce(
     out: &mut tokio::io::Stdout,
-    scrapes: &metrics::Endpoint,
+    scrapes: &shown::metrics::Endpoint,
     serving: &Serving,
 ) -> io::Result<()> {
     out.write_all(b"ready; type a command, or anything else for help\n")
@@ -278,6 +278,10 @@ async fn announce(
     }
     if let Some(buckets) = &serving.s3 {
         out.write_all(format!("answering S3 requests at http://{}\n", buckets.addr()).as_bytes())
+            .await?;
+    }
+    if let Some(desk) = &serving.desk {
+        out.write_all(format!("the console at http://{}\n", desk.addr()).as_bytes())
             .await?;
     }
     if let Some(addr) = scrapes.local_addr()? {
@@ -450,7 +454,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         said: restored,
     } = open(&settings, secret, &credentials).await?;
     let mut out = tokio::io::stdout();
-    let scrapes = metrics::Endpoint::bind(settings.metrics()).await?;
+    let scrapes = shown::metrics::Endpoint::bind(settings.metrics()).await?;
     announce(&mut out, &scrapes, &server).await?;
     for line in restored {
         say(&mut out, &line).await?;
@@ -560,8 +564,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 // A scraper that failed asks again on its next scrape.
                 if let Ok(stream) = connection {
                     let held = replicas.all();
-                    let beside = metrics::Beside::new((&chunks, archiving.as_ref()), (&held, &views));
-                    drop(metrics::answer(&store, beside, stream).await);
+                    let beside = shown::metrics::Beside::new((&chunks, archiving.as_ref()), (&held, &views));
+                    drop(shown::metrics::answer(&store, beside, stream).await);
                 }
                 continue;
             }
@@ -730,6 +734,7 @@ struct Serving {
     http: Option<client::Web>,
     postgres: Option<client::Sql>,
     s3: Option<client::Buckets>,
+    desk: Option<shown::overview::Desk>,
     /// Keeps its chunks whole, and where their shards are.
     #[expect(dead_code, reason = "held for its drop, which stops the mending")]
     tidying: client::chunks::Tidying,
@@ -1001,6 +1006,20 @@ async fn s3(
     Ok(Some(client::Buckets::start(listener, client, keyring)?))
 }
 
+/// Starts serving the node's console to browsers, if `settings` ask for it.
+async fn desk(
+    settings: &Settings,
+    store: &Store,
+    committees: &Replicas,
+) -> io::Result<Option<shown::overview::Desk>> {
+    let Some(addr) = settings.console() else {
+        return Ok(None);
+    };
+    let listener = TcpListener::bind(addr).await?;
+    let view = shown::overview::View::new(settings.id(), store.inbox(), committees.clone());
+    shown::overview::Desk::start(listener, settings.dir(), view).map(Some)
+}
+
 /// Has each shard follow its registry, and finds the shards node `me`
 /// should hold a replica of that splits made and it missed.
 async fn follow_all(net: Net<'_>, replicas: &Replicas, me: NodeId) -> Vec<lineage::Adoption> {
@@ -1114,6 +1133,16 @@ struct Opened {
     said: Vec<String>,
 }
 
+/// How long the node's replicas wait for others, and how much of their logs
+/// they keep for what is archived.
+fn timing(settings: &Settings) -> oleaph_raft::Settings {
+    let timing = oleaph_raft::Settings::default().awaiting(settings.waiting());
+    match (settings.archive(), NonZeroU64::new(archive::KEPT)) {
+        (Some(_), Some(bytes)) => timing.trailing(bytes),
+        (Some(_) | None, _) => timing,
+    }
+}
+
 async fn open(
     settings: &Settings,
     secret: NodeSecret,
@@ -1156,14 +1185,10 @@ async fn open(
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);
     said.extend(restored(settings, &me).await?);
-    let timing = oleaph_raft::Settings::default().awaiting(settings.waiting());
     let store = Store::open(
         member.at(me.addr()),
         settings.dir(),
-        match (settings.archive(), NonZeroU64::new(archive::KEPT)) {
-            (Some(_), Some(bytes)) => timing.trailing(bytes),
-            (Some(_) | None, _) => timing,
-        },
+        timing(settings),
         endpoint.transport(),
     )?;
     // A node that waits to be added trusts only its peers until then: with
@@ -1194,6 +1219,7 @@ async fn open(
     let postgres = postgres(settings, (me.clone(), &anchors), &server).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
     begin(settings, &store, me.clone())?;
+    let desk = desk(settings, &store, &replicas).await?;
     Ok(Opened {
         store,
         quic,
@@ -1203,6 +1229,7 @@ async fn open(
             http,
             postgres,
             s3,
+            desk,
             tidying,
             aiming,
             runs,

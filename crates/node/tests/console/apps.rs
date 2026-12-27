@@ -32,7 +32,12 @@ pub(super) fn http(addr: &str, method: &str, target: &str, body: &str) -> String
 
 /// Sends `method` to `target` at `addr`, for `host`, with `body`: the
 /// whole response.
-fn http_to(addr: &str, host: &str, (method, target): (&str, &str), body: &str) -> String {
+pub(super) fn http_to(
+    addr: &str,
+    host: &str,
+    (method, target): (&str, &str),
+    body: &str,
+) -> String {
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
     write!(
@@ -1642,7 +1647,7 @@ fn an_app_on_a_bft_namespace_hands_messages_and_answers_on_after_a_split() {
 
 /// Who signs as the key of `seed`, its principal, and when what it signs
 /// expires: in a minute.
-fn signer_of(
+pub(super) fn signer_of(
     seed: u8,
 ) -> (
     oleaph_http::Signer,
