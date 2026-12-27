@@ -387,10 +387,6 @@ impl Arriving {
             let said = format!("row field count is {width}, expected {wanted}");
             return Err(wrong(said));
         }
-        if let Some(column) = self.columns.get(width) {
-            let said = format!("missing data for column \"{}\"", column.name);
-            return Err(wrong(said));
-        }
         if width > wanted {
             return Err(wrong("extra data after last expected column".to_owned()));
         }
@@ -406,6 +402,11 @@ impl Arriving {
                 let place = format!(", column {}{}", column.name, spelt.unwrap_or_default());
                 (Some(place), why)
             })?);
+        }
+        // A value that is there and is wrong is told of first.
+        if let Some(column) = self.columns.get(width) {
+            let said = format!("missing data for column \"{}\"", column.name);
+            return Err(wrong(said));
         }
         self.rows = self.rows.saturating_add(1);
         Ok(())

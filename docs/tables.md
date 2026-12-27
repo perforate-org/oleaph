@@ -111,7 +111,8 @@ changed, and no column can be named `_id`.
 | `p.id` in GQL | that column | the property `id`, if there is one |
 | `ELEMENT_ID(p)` in GQL | the database's id | the database's id |
 
-- `src` and `dst` of an edge table read the primary key of the table at that end if it is a column
-  named `id`, and the database's id otherwise. So `person.id = knows.src` joins either way. `_src`
-  and `_dst` always read the database's ids.
+- `src` and `dst` of an edge table read the primary key of the table at that end, as `INSERT` takes
+  it: `person.email = knows.src` where `email` is the key. They read the database's id if the table
+  has no primary key, or if the end may be of several tables. `_src` and `_dst` always read the
+  database's ids.
 - For a node label that no table declares, `id` in SQL reads the same property as `p.id` in GQL.

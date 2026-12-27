@@ -127,6 +127,11 @@ fn a_row_that_is_none_is_told_of_with_its_place() {
                 r#"22P02 "invalid input syntax for type integer: "five"" at COPY t, line 3, column k: "five""#,
             ),
             (
+                "COPY t FROM STDIN",
+                "three\n",
+                r#"22P02 "invalid input syntax for type integer: "three"" at COPY t, line 1, column k: "three""#,
+            ),
+            (
                 "COPY t FROM STDIN (FORMAT csv, HEADER MATCH)",
                 "k,w\n",
                 r#"22P04 "column name mismatch in header line field 2: got "w", expected "v"" at COPY t, line 1"#,
@@ -355,7 +360,11 @@ fn edges_come_between_the_rows_that_they_name() {
         let script = [
             (
                 "COPY (SELECT a.name AS a, b.name AS b, km FROM road AS r \
-                 JOIN place AS a ON a._id = r._src JOIN place AS b ON b._id = r._dst) TO STDOUT",
+                 JOIN place AS a ON a._id = r._src JOIN place AS b ON b.name = r.dst) TO STDOUT",
+                r#"out 0 [0, 0, 0], "a\tb\t7\n", all, COPY 1, idle"#,
+            ),
+            (
+                "COPY road TO STDOUT",
                 r#"out 0 [0, 0, 0], "a\tb\t7\n", all, COPY 1, idle"#,
             ),
             (
