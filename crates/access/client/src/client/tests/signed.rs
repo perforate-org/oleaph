@@ -187,6 +187,32 @@ fn a_write_that_takes_long_goes_to_one_member_more_and_the_silent_one_is_passed_
 }
 
 #[test]
+fn a_write_handed_to_a_member_that_is_away_goes_to_one_more_for_nothing() {
+    let settled = Reply::Status(crate::Status::Applied(Outcome::Committed(Version::new(5))));
+    let up = |id| (id, Node::says(settled.clone()));
+    // How often it may hand a write on after one that the second is silent on.
+    let left = |away: &[u64]| {
+        let client = signing(&[up(1), up(2), up(3), up(4)]);
+        client.time.move_on(Duration::from_secs(3));
+        assert!(agreed(&client, write()).is_some(), "how long one takes");
+        *client.time.longest.lock() = Some(crate::signed::STATUS_PAUSE);
+        let stopped = [(NodeId::new(2), Node::Hangs)];
+        client.reach.behaviour.lock().extend(stopped);
+        for id in away {
+            client.absent.passed_by(NodeId::new(*id), client.time.now());
+        }
+        client.time.move_on(Duration::from_millis(20));
+        client.reach.asked.lock().clear();
+        assert!(agreed(&client, write()).is_some(), "applied");
+        assert_eq!(handed(&client), [2, 4], "to another beside it");
+        std::iter::from_fn(|| client.hands.spend().then_some(())).count()
+    };
+    let present = left(&[]);
+    // Where all are away, one of them is handed it all the same.
+    assert_eq!(left(&[1, 2, 3, 4]), present + 1, "as if it was down");
+}
+
+#[test]
 fn members_that_differ_on_a_write_leave_it_to_the_next() {
     let applied = |version| {
         let outcome = Outcome::Committed(Version::new(version));
