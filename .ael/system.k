@@ -178,6 +178,11 @@ ael.Component("http") {
     statement = "A request calls a procedure of an app a space installed: GET is a query, the other methods are updates."
 }
 
+ael.Component("search") {
+    title = "Search engine entry point"
+    statement = "HTTP requests that put JSON documents into named indexes and search them, over whatever shelf keeps them. A server that asks for keys has each request do no more than its key was made for, and a key can be narrowed by whoever holds it."
+}
+
 ael.Component("console") {
     title = "Console in the browser"
     statement = "A node shows its operators what it sees of itself and its cluster, waiting for no other node. A browser's key becomes an operator's by a link made on the node's machine, good once; who is one is a file in the node's directory."
@@ -429,6 +434,7 @@ impl.Bind(ref.component("bft")) { owns = [impl.glob("crates/replication/bft/**")
 impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
 impl.Bind(ref.component("client")) { owns = [impl.glob("crates/access/client/**")] }
 impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/access/doors/resp/**")] }
+impl.Bind(ref.component("search")) { owns = [impl.glob("crates/access/doors/search/**")] }
 impl.Bind(ref.component("http")) { owns = [impl.glob("crates/access/http/**")] }
 impl.Bind(ref.component("mcp")) { owns = [impl.glob("crates/access/mcp/**")] }
 impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")] }

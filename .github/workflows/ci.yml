@@ -232,6 +232,20 @@ jobs:
           uv run ruff format --check ../../../examples/python
           uv run ruff check ../../../examples/python
           uv run pyright --project ../../../examples/python
+      - name: Oleaph Search's client for JavaScript, with InstantSearch
+        working-directory: crates/access/doors/search/js
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      - name: Oleaph Search's client for Python
+        working-directory: crates/access/doors/search/python
+        run: |
+          uv sync --locked
+          uv run ruff format --check
+          uv run ruff check
+          uv run pyright
+          uv run pytest
       - name: The examples, in both languages
         working-directory: examples
         run: |

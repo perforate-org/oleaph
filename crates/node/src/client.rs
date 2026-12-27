@@ -14,6 +14,7 @@ pub(crate) mod gql;
 pub mod keeping;
 mod names;
 mod sql;
+pub mod standalone;
 pub mod tending;
 pub mod watch;
 
