@@ -61,6 +61,8 @@ oleaph-wal.workspace = true
 serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 futures-util.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "io-util", "net", "signal"] }
 tracing-subscriber.workspace = true
 zeroize.workspace = true
@@ -68,6 +70,7 @@ zeroize.workspace = true
 [target.'cfg(unix)'.dependencies]
 lenticel-core.workspace = true
 lenticel-runner.workspace = true
+rustix = { version = "1.1", features = ["fs"] }
 
 [features]
 default = ["lua", "wasm"]
@@ -83,7 +86,6 @@ hmac.workspace = true
 oleaph-objects = { workspace = true, features = ["memory"] }
 rcgen.workspace = true
 rustls.workspace = true
-serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

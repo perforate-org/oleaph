@@ -13,6 +13,7 @@
     "components/ui/card.tsx": "29b60598d31e2ac9",
     "components/ui/item.tsx": "00f79aae33e50a14",
     "components/ui/menu.tsx": "dd6fb5da952d4924",
+    "components/ui/plot.tsx": "695596b839b06c31",
     "components/ui/sheet.tsx": "d5113f1b9aa3bd84",
     "components/ui/spinner.tsx": "db9f1ed2ced46763",
     "components/ui/tabs.tsx": "a38faed45a7a008d",

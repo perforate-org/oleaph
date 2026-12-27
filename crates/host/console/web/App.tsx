@@ -10,9 +10,12 @@ import { Head } from "nsh/web";
 import { Small } from "@/components/console/parts";
 import { Shell } from "@/components/console/shell";
 import { Toaster } from "@/components/ui/toast";
+import type { Overview } from "@/features/api";
+import { NodesPage, ShardsPage } from "@/features/cluster";
+import { CommitteePage } from "@/features/committee";
 import { Away, Opening, SignIn } from "@/features/entry";
 import { OverviewPage } from "@/features/overview";
-import { look, session, space } from "@/features/state";
+import { look, overview, page, session, space } from "@/features/state";
 
 function why(): string {
   const now = session();
@@ -38,15 +41,36 @@ function Entry() {
   );
 }
 
+/** The page that is open. */
+function Shown(props: { seen: Overview }) {
+  return (
+    <>
+      <If when={page() === "nodes"}>
+        <NodesPage seen={props.seen} />
+      </If>
+      <If when={page() === "shards"}>
+        <ShardsPage seen={props.seen} />
+      </If>
+      <If when={page() === "overview" || page() === "committee"}>
+        <If when={space()} else={<Small>No spaces</Small>}>
+          {(shown) => (
+            <If when={page() === "committee"} else={<OverviewPage space={shown()} />}>
+              <CommitteePage seen={props.seen} space={shown()} />
+            </If>
+          )}
+        </If>
+      </If>
+    </>
+  );
+}
+
 function App() {
   return (
     <>
       <Head title="Oleaph console" lang="en" />
       <If when={session().state === "in"} else={<Entry />}>
-        <Shell title="Overview">
-          <If when={space()} else={<Small>This node knows no space yet.</Small>}>
-            {(shown) => <OverviewPage space={shown()} />}
-          </If>
+        <Shell>
+          <If when={overview()}>{(seen) => <Shown seen={seen()} />}</If>
         </Shell>
       </If>
       <Toaster />

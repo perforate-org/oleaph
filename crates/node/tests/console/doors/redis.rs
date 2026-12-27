@@ -163,7 +163,7 @@ fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
 }
 
 /// A port no one listens on over UDP, for a node's QUIC endpoint.
-fn free_port() -> u16 {
+pub(super) fn free_port() -> u16 {
     std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()

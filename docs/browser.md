@@ -1,8 +1,8 @@
 # The console in a browser
 
-A node can show its operators what it sees of each space: whether it runs, how busy this node is
-with it, and who leads each shard. The page only shows for now. Commands are still typed into
-[the node's console](cluster.md#the-console).
+A node can show its operators what it sees of the cluster: which nodes answer, who leads each
+shard, how far behind the replicas are, and the committees. The page only shows for now. Commands
+are still typed into [the node's console](cluster.md#the-console).
 
 ## Open it
 
@@ -24,8 +24,27 @@ oleaph console n1        # prints http://localhost:7600/#invite=…
 
 The first browser that opens the link becomes an operator of that node. A link works once, within
 ten minutes. The browser makes a key that cannot be copied out of it, and signs every request with
-it, so there is no password. Signing out has the browser
-forget the key.
+it, so there is no password. Signing out has the browser forget the key.
+
+## What it shows
+
+- **Overview**: whether a space runs, how busy this node is with it, and how programs connect to it.
+- **Committee**: for a BFT space, its members, whether each responds, and how many votes each gave
+  in this epoch. How many of them may fail stands above.
+- **Nodes**: every node, the shards it holds and leads, how many entries it lacks, and how full its
+  disk is.
+- **Shards**: which keys each shard holds, on which nodes, who leads it, and how busy and large it is.
+
+The node you opened asks the others how they fare every ten seconds. One that does not answer within
+three seconds is shown as "No response", with what it said last and when. A shard may stop when too
+many of its nodes do: "Can still lose" says how many more it bears. A node of another cluster that
+sits on a committee with this one is only asked whether it runs.
+
+## What it shows of the past
+
+The charts go back a day. They show what the node you opened served as a leader: requests a second
+for each minute, and the bytes stored. Each node writes down its own, in `console/history` in its
+directory, and removes it after a day. A minute in which the node did not run stays empty.
 
 ## Who can sign in
 
@@ -33,10 +52,11 @@ forget the key.
   the node's secret in it.
 - `console/operators` in that directory has a file for each browser that signed in, named after its
   key. Remove the file to shut the browser out at once.
-- An operator reads the state of the whole cluster, but no data that it keeps.
+- An operator reads the state of the whole cluster, but no data that it
+  keeps, except the keys at which shards divide.
 
 Each node has its own operators and asks nobody else about them. The page therefore opens on any
-node that runs, even when the others are gone.
+node that runs, even when the others are gone. It shows when it last heard from each of them.
 
 ## From another machine
 
