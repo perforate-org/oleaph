@@ -55,6 +55,12 @@ verus/check.sh                           # Verus proofs (verus/README.md)
   that names the code it models; a change to the protocol changes the spec
   in the same pull request.
 
+## Documentation
+
+`README.md` says what Oleaph is and how to try it, and stays short. How to use
+and operate each part is in `docs/`, a page for each task, in plain English.
+A change that users see changes its page in the same pull request.
+
 ## Design decisions in `.ael/` (trial)
 
 `.ael/` binds some design decisions to the code they govern, with AEL
