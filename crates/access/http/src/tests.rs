@@ -11,7 +11,7 @@ use oleaph_query::{
 };
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
-    Access, AppName, Bodies, Call, Face, Incoming, Interpreted, Method, Response,
+    Access, AppName, Bodies, Call, Face, Incoming, Interpreted, Method, Response, Shown,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -148,8 +148,8 @@ impl Apps for Echo {
         }
     }
 
-    async fn face(&self, _namespace: NamespaceId, app: &AppName) -> Faced {
-        if *app == site() || *app == socket::chat() {
+    async fn face(&self, _namespace: NamespaceId, shown: &Shown) -> Faced {
+        if [&site(), &socket::chat()].contains(&shown.app()) {
             Faced::new(Face::Handler, Bodies::new(3, 1).unwrap())
         } else {
             Faced::new(Face::Procedures, Bodies::DEFAULT)
@@ -162,7 +162,7 @@ impl Apps for Echo {
         _app: &AppName,
         _keys: Vec<Vec<u8>>,
     ) -> Result<Standing, Error> {
-        Err(Error::Unanswered)
+        Ok(Standing::new(hosted::running(), Vec::new()))
     }
 
     async fn call(&self, namespace: NamespaceId, call: Call) -> Result<Interpreted, Error> {
@@ -178,7 +178,10 @@ impl Apps for Echo {
             if args.ends_with(b"down") {
                 return Err(Error::Unanswered);
             }
-            if let Some(response) = domains::listing(&args).or_else(|| objects::pointing(&args)) {
+            if let Some(response) = domains::listing(&args)
+                .or_else(|| objects::pointing(&args))
+                .or_else(|| hosted::keepable(&args))
+            {
                 return Ok(Interpreted::Replied(Vec::try_from(&response).unwrap()));
             }
             let headers = vec![

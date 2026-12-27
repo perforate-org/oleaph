@@ -105,6 +105,19 @@ pub(crate) enum Leave {
 }
 
 impl Installer<'_> {
+    /// Whether it says which apps `namespace` runs, by the controllers `txn`
+    /// reads.
+    pub(crate) fn controls(
+        self,
+        txn: &mut impl Transaction,
+        namespace: NamespaceId,
+    ) -> Result<bool> {
+        match self {
+            Self::Operator => Ok(true),
+            Self::Client(key) => Ok(read(txn, namespace)?.lists(key)),
+        }
+    }
+
     /// Whether it may have `namespace` install `install`, by the
     /// controllers `txn` reads.
     pub(crate) fn leave(
@@ -113,16 +126,18 @@ impl Installer<'_> {
         namespace: NamespaceId,
         install: &Install,
     ) -> Result<Leave> {
-        let Self::Client(key) = self else {
+        if matches!(self, Self::Operator) {
             return Ok(Leave::Given);
-        };
-        if !read(txn, namespace)?.lists(key) {
+        }
+        if !self.controls(txn, namespace)? {
             return Ok(Leave::Uncontrolled);
         }
         // The rest guards the machines.
         let controls = matches!(
             install,
             Install::App { .. }
+                | Install::Trial { .. }
+                | Install::Switch { .. }
                 | Install::Removal(_)
                 | Install::Grants { .. }
                 | Install::Writers(_)

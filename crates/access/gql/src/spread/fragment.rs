@@ -24,6 +24,7 @@
 //! elsewhere owes a look at it ([`Placed::owes`]): the first part that has
 //! the vertex drops the row if it is hidden, and no row is told of before.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::io;
@@ -43,7 +44,6 @@ use crate::plan::lower::Lowered;
 use crate::plan::returned::before;
 use crate::plan::{Landing, Slot, Step};
 use crate::row::Row;
-use crate::row::element::Element;
 use crate::run::facts::changed::is_new;
 use crate::run::graph::{Graph, Page};
 use crate::run::group::Alike;
@@ -184,7 +184,7 @@ fn standing<E>(broken: Broken<Apart<E>>) -> Result<Standing, E> {
 /// is told without a look at the graph.
 fn sets_out(step: &Step, row: &Row) -> Option<Vgp> {
     if let Step::Hop(hop) = step {
-        let vertex = Element::node(row.get(hop.from));
+        let vertex = row.held(hop.from).vertex();
         // Nothing is read of one that is not there yet.
         vertex
             .filter(|vertex| !is_new(*vertex))
@@ -237,9 +237,10 @@ impl Owing {
     fn placed(&self, step: u32, row: Row) -> Option<Placed> {
         let owes = match self {
             Self::Nothing => None,
-            Self::To(slot, doubted) => {
-                Element::node(row.get(*slot)).filter(|vertex| doubted.contains(vertex))
-            }
+            Self::To(slot, doubted) => row
+                .held(*slot)
+                .vertex()
+                .filter(|vertex| doubted.contains(vertex)),
             Self::Unsaid => return None,
         };
         Some(Placed { step, owes, row })
@@ -586,20 +587,18 @@ impl Way {
     /// What the rows hold that may be in the places `after` all of `steps`:
     /// first those that wait for the others, then a few of those that go on
     /// elsewhere and may never come there.
-    fn returned(&self, steps: &[Step], after: &BTreeSet<Slot>) -> Vec<&Value> {
+    fn returned(&self, steps: &[Step], after: &BTreeSet<Slot>) -> Vec<Cow<'_, Value>> {
         let mut places: BTreeMap<u32, BTreeSet<Slot>> = BTreeMap::new();
-        let mut of = |placed: &'_ Placed| {
-            let at = usize::try_from(placed.step).unwrap_or(usize::MAX);
-            let steps = steps.get(at..).unwrap_or_default();
-            let slots = places.entry(placed.step);
-            slots
-                .or_insert_with(|| before(steps, after.clone()))
-                .clone()
-        };
         let going = self.came.iter().map(|(_, placed)| placed);
-        let rows = self.done.iter().chain(going.take(FEW));
-        rows.flat_map(|placed| of(placed).into_iter().map(|slot| placed.row.get(slot)))
-            .collect()
+        let mut held = Vec::new();
+        for placed in self.done.iter().chain(going.take(FEW)) {
+            let slots = places.entry(placed.step).or_insert_with(|| {
+                let at = usize::try_from(placed.step).unwrap_or(usize::MAX);
+                before(steps.get(at..).unwrap_or_default(), after.clone())
+            });
+            held.extend(slots.iter().map(|slot| placed.row.held(*slot).value()));
+        }
+        held
     }
 
     /// Where the rows came to that `steps` have a use for.
