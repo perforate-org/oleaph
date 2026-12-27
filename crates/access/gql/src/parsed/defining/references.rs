@@ -7,8 +7,9 @@ use leaph_gql::ast::ValueType;
 use leaph_gql_eval::store::store;
 use leaph_sql::schema::{Action as Acted, Checked as When, Constraint, Reference as Written, Rule};
 
+use super::column::has_documents;
 use super::keys::{column, free};
-use super::{Unmade, has_documents, name, refused};
+use super::{Unmade, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::by::{By, Sorted};
 use crate::catalog::name::Name;

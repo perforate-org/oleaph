@@ -9,10 +9,9 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::Expr;
 use leaph_gql::postgres::CatalogFunction;
-use oleaph_data::{PropertyId, Record, Value as _};
+use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{
-    EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors, NodeLabels,
-    Refusal, Vgp,
+    EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors,
 };
 
 use super::Broken;
@@ -27,37 +26,15 @@ use crate::catalog::index::{Carriers, IndexId, Indexes};
 use crate::catalog::layout::{Layouts, packed};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
-use crate::catalog::system::{Lore, Untold};
+use crate::catalog::system::{Lore, Untold, names};
 use crate::catalog::table::naming::{Owed, Party, Same, Through};
 use crate::catalog::table::reference::Reference;
 use crate::catalog::table::rules::{self, Breach};
 use crate::catalog::table::{Orphan, Rows, Table, Tables};
 use crate::plan::{Along, Hop, Taken};
 use crate::row::element::{Edge, Owner};
-use crate::run::graph::{Graph, Listing, RecordOf};
-
-/// Something to know of a vertex or an edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Want {
-    /// Whether it is there.
-    Vertex(GlobalVertexId),
-    /// Its labels.
-    Labels(GlobalVertexId),
-    /// Its properties, or those of an edge.
-    Record(Owner),
-}
-
-impl Want {
-    /// The partition that has it.
-    pub(crate) const fn vgp(self) -> Vgp {
-        match self {
-            Self::Vertex(vertex) | Self::Labels(vertex) | Self::Record(Owner::Node(vertex)) => {
-                vertex.vgp()
-            }
-            Self::Record(Owner::Edge(edge)) => edge.from().vgp(),
-        }
-    }
-}
+use crate::run::graph::{Graph, Listing};
+use crate::run::held::{Properties, Read, Want};
 
 /// What is known of the graph: of the vertices what was read or written, and
 /// how the rest differs from what a read finds.
@@ -66,9 +43,8 @@ pub(crate) struct Facts {
     labels: BTreeMap<GlobalVertexId, Vec<NodeLabel>>,
     /// Those that the graph does not have.
     absent: BTreeSet<GlobalVertexId>,
-    records: BTreeMap<Owner, Record>,
-    /// The record of an edge that the graph keeps no properties of.
-    bare: Record,
+    /// What vertices and edges have.
+    properties: Properties,
     changed: Changed,
     /// Whose entries the changes are to keep.
     indexes: Indexes,
@@ -76,8 +52,6 @@ pub(crate) struct Facts {
     fresh: BTreeSet<IndexId>,
     /// What the changes are to keep to.
     tables: Tables,
-    /// How edges have their properties with them.
-    layouts: Layouts,
     /// What was written and not yet held against the tables.
     touched: Touched,
     /// What the vertices were that were written since rows were last held
@@ -123,82 +97,12 @@ struct Touched {
     stripped: BTreeSet<GlobalVertexId>,
 }
 
-/// What was read of some vertices and edges, to be known from now on.
-#[derive(Debug)]
-pub(super) struct Read {
-    labels: Vec<(GlobalVertexId, Result<Vec<NodeLabel>, Refusal>)>,
-    /// The vertices that need not be there.
-    doubted: BTreeSet<GlobalVertexId>,
-    records: Vec<(Owner, Option<Vec<u8>>)>,
-}
-
-impl Read {
-    /// Reads `missing` from `graph`, all at once.
-    pub(super) async fn of<G: Graph>(
-        graph: &G,
-        missing: BTreeSet<Want>,
-    ) -> Result<Self, Broken<G::Error>> {
-        let (mut labels, mut records) = (BTreeSet::new(), Vec::new());
-        // What an edge has with it is known with the edge.
-        let mut carried = Vec::new();
-        let mut doubted = BTreeSet::new();
-        for want in missing {
-            match want {
-                Want::Vertex(vertex) => {
-                    labels.extend([vertex]);
-                    doubted.extend([vertex]);
-                }
-                Want::Labels(vertex) => labels.extend([vertex]),
-                Want::Record(owner) => match place(owner) {
-                    Some(record) => records.push((owner, record)),
-                    None => carried.push((owner, None)),
-                },
-            }
-        }
-        let (owners, records): (Vec<_>, Vec<_>) = records.into_iter().unzip();
-        let asks: Vec<_> = labels.iter().copied().map(NodeLabels::new).collect();
-        let (found, held) = try_join(graph.read(&asks), graph.records(&records))
-            .await
-            .map_err(Broken::Unread)?;
-        Ok(Self {
-            labels: labels.into_iter().zip(found).collect(),
-            doubted,
-            records: owners.into_iter().zip(held).chain(carried).collect(),
-        })
-    }
-
-    /// What was read elsewhere: the `labels` of vertices that are there, and
-    /// what the graph keeps for `records`.
-    pub(super) fn told(
-        labels: impl IntoIterator<Item = (GlobalVertexId, Vec<NodeLabel>)>,
-        records: impl IntoIterator<Item = (Owner, Option<Vec<u8>>)>,
-    ) -> Self {
-        let labels = labels.into_iter();
-        Self {
-            labels: labels
-                .map(|(vertex, labels)| (vertex, Ok(labels)))
-                .collect(),
-            doubted: BTreeSet::new(),
-            records: records.into_iter().collect(),
-        }
-    }
-}
-
-/// Where the graph keeps the properties of `owner`; `None` for an edge that
-/// has none or has them with it.
-pub(crate) fn place(owner: Owner) -> Option<RecordOf> {
-    match owner {
-        Owner::Node(vertex) => Some(RecordOf::vertex(vertex)),
-        Owner::Edge(edge) => Some(RecordOf::edge(edge.ends(), edge.number()?)),
-    }
-}
-
 impl Facts {
-    /// Nothing, of a graph whose edges have their properties with them as
-    /// `layouts` say.
-    pub(super) fn laid(layouts: Layouts) -> Self {
+    /// Nothing, of a graph whose edges and vertices have properties with them
+    /// as `layouts` say.
+    pub(crate) fn laid(layouts: Layouts) -> Self {
         Self {
-            layouts,
+            properties: Properties::laid(layouts),
             ..Self::default()
         }
     }
@@ -207,7 +111,7 @@ impl Facts {
     pub(super) fn of_system(lore: Arc<dyn Lore>) -> Self {
         Self {
             lore: Some(lore),
-            ..Self::default()
+            ..Self::laid(names().layouts())
         }
     }
 
@@ -225,16 +129,15 @@ impl Facts {
     /// the catalog says, once none are by that one: a table that stores
     /// columns inline and is dropped takes its number with it.
     pub(super) fn may_go_by_another(&self, taken: &Taken) -> bool {
-        match taken {
-            Taken::Of(label) => self.layouts.get(*label).is_some(),
-            Taken::Fitting(_) => !self.layouts.is_empty(),
-            Taken::None => false,
-        }
+        self.properties.may_lie_elsewhere(taken)
     }
 
     /// Nothing, of a graph whose edges have them as those of this one do.
     pub(super) fn apart(&self) -> Self {
-        Self::laid(self.layouts.clone())
+        Self {
+            properties: self.properties.apart(),
+            ..Self::default()
+        }
     }
 
     /// Nothing, where changes keep the entries of the indexes in `catalog`
@@ -258,7 +161,8 @@ impl Facts {
         };
         self.owed = std::mem::take(&mut self.owed).moved(now);
         self.indexes = catalog.indexes().clone();
-        self.layouts = catalog.layouts();
+        let had = |owner| self.changed.had(owner);
+        self.properties = std::mem::take(&mut self.properties).laid_anew(catalog.layouts(), had);
     }
 
     /// Has index `id`, which the graph knows nothing of, have its entry of each
@@ -510,17 +414,15 @@ impl Facts {
         let vertex = self.changed.add_vertex(near)?;
         self.begin(vertex);
         self.touch(Owner::Node(vertex));
-        let _before = (
-            self.labels.insert(vertex, labels),
-            self.records.insert(Owner::Node(vertex), record),
-        );
+        let _none = self.labels.insert(vertex, labels);
+        self.properties.write(Owner::Node(vertex), record);
         Some(vertex)
     }
 
     /// Another edge `ends`, which keeps `record`.
     pub(super) fn add_edge(&mut self, ends: Ends, record: Record) -> Edge {
         let edge = self.changed.add_edge(ends);
-        let _none = self.records.insert(Owner::Edge(edge), record);
+        self.properties.write(Owner::Edge(edge), record);
         self.touch(Owner::Edge(edge));
         edge
     }
@@ -545,7 +447,7 @@ impl Facts {
             self.begin(vertex);
         }
         let before = self.record(owner).cloned();
-        let _before = self.records.insert(owner, record);
+        self.properties.write(owner, record);
         self.touch(owner);
         if let Some(before) = before {
             self.changed.rewritten(owner, before);
@@ -584,7 +486,7 @@ impl Facts {
     /// All that was changed.
     pub(crate) fn changes(&self) -> Result<Changes, Fault> {
         self.changed.all(
-            Keeping::of(&self.indexes, &self.fresh, &self.layouts),
+            Keeping::of((&self.indexes, &self.fresh), &self.properties),
             |vertex| self.labels(vertex),
             |owner| self.record(owner),
         )
@@ -686,55 +588,39 @@ impl Facts {
         self.labels.get(&vertex).map(Vec::as_slice)
     }
 
+    /// What `owner` has under `property`, or what is to be read to know it.
+    pub(super) fn property(
+        &self,
+        owner: Owner,
+        property: PropertyId,
+    ) -> Result<Option<&[u8]>, Want> {
+        self.properties.get(owner, property)
+    }
+
     /// The record of `owner`, if it is known.
     pub(super) fn record(&self, owner: Owner) -> Option<&Record> {
-        let is_bare = match owner {
-            Owner::Node(_) => false,
-            Owner::Edge(edge) => edge.told().is_none(),
-        };
-        let bare = || is_bare.then_some(&self.bare);
-        self.records.get(&owner).or_else(bare)
+        self.properties.record(owner)
+    }
+
+    /// Reads `missing` from `graph`, for this to [`learn`](Self::learn) it.
+    pub(super) async fn look<G: Graph>(
+        &self,
+        graph: &G,
+        missing: BTreeSet<Want>,
+    ) -> Result<Read, Broken<G::Error>> {
+        Read::of(graph, missing, &self.properties).await
     }
 
     /// Knows what was `read`.
     pub(super) fn learn<E>(&mut self, read: Read) -> Result<(), Broken<E>> {
-        let Read {
-            labels,
-            doubted,
-            records,
-        } = read;
-        for (vertex, carried) in labels {
-            if doubted.contains(&vertex)
-                && carried
-                    .as_ref()
-                    .is_err_and(|refusal| refusal.is_no_vertex())
-            {
-                let _is_new = self.absent.insert(vertex);
+        for (vertex, labels) in read.teach(&mut self.properties)? {
+            if let Some(labels) = labels {
+                let _none = self.labels.insert(vertex, labels);
             } else {
-                let _none = self.labels.insert(vertex, carried?);
+                let _is_new = self.absent.insert(vertex);
             }
         }
-        for (owner, bytes) in records {
-            let record = match self.carried(owner)? {
-                Some(record) => record,
-                None => bytes.map_or_else(|| Ok(Record::default()), Record::from_bytes)?,
-            };
-            let _none = self.records.insert(owner, record);
-        }
         Ok(())
-    }
-
-    /// The properties of `owner`, if it is an edge that has them with it.
-    fn carried(&self, owner: Owner) -> Result<Option<Record>, Fault> {
-        let Owner::Edge(edge) = owner else {
-            return Ok(None);
-        };
-        let Some(number) = edge.packed() else {
-            return Ok(None);
-        };
-        let layout = self.layouts.get(edge.label());
-        let record = layout.and_then(|layout| layout.unpack(number));
-        record.map(Some).ok_or(Fault::Unlaid)
     }
 
     /// What is not known of `vertices` and has to be, for the entries of
@@ -1091,6 +977,7 @@ fn numbered_alike(edges: impl Iterator<Item = Edge>) -> impl Iterator<Item = Edg
 #[cfg(test)]
 mod tests {
     use lara_graph::{EdgeLabel, NodeId};
+    use leaph_gql::Value;
     use oleaph_data::{PropertyId, Record};
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
@@ -1138,6 +1025,31 @@ mod tests {
         let edges = [edge(known, 1), edge(known, 2), edge(other, 3)].into();
         let unknown = Want::Record(Owner::Edge(edge(known, 2)));
         assert_eq!(facts.unindexed_edges(&edges), [unknown].into());
+    }
+
+    #[test]
+    fn what_was_there_before_a_column_leaves_the_record() {
+        let person = "CREATE TABLE person (age INTEGER)";
+        let (older, _) = done(&Catalog::default(), person);
+        let pet = "CREATE TABLE pet (age INTEGER STORAGE INLINE)";
+        let (newer, _) = done(&older, pet);
+        let age = older.property(&Name::new("age").unwrap()).unwrap();
+        let seven = Value::Int32(7).to_binary_bytes().unwrap();
+        let had = Record::of([(age, seven)]).unwrap();
+        let vertex = GlobalVertexId::new(Vgp::new(3), NodeId::new(1));
+        let node = Owner::Node(vertex);
+
+        let mut facts = Facts::laid(older.layouts());
+        facts.properties.write(node, had.clone());
+        facts.rewrite(node, Record::default());
+        facts.go_by(&newer);
+        // The graph has it in the record, whatever was written since.
+        let empty = Record::default();
+        for (after, cells) in [(&empty, 0), (&had, 1)] {
+            let laying = facts.properties.relaying(vertex, &had, after);
+            assert_eq!(laying.record(), Some(&empty));
+            assert_eq!(laying.changes(vertex).count(), cells);
+        }
     }
 
     #[test]

@@ -14,9 +14,9 @@ use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Snapshot, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, Found, Graph, IndexChange,
-    Mark, Named, Parsed, Query, Refused, Shape, Statement, SystemQuery, Text, Unfit, Unplaced,
-    Value, Viewed, numbered, tell,
+    Answer, Answered, Catalog, Changes, Defining, Draft, Edit, Edited, Fault, Found, Graph,
+    IndexChange, Mark, Named, Pace, Parsed, Query, Refused, Shape, Statement, SystemQuery, Text,
+    Unfit, Unplaced, Value, Viewed, numbered, tell,
 };
 use oleaph_grants::Grants;
 use oleaph_graph::GlobalVertexId;
@@ -33,7 +33,7 @@ use crate::indexing::Indexing;
 use crate::known::Known;
 use crate::numbers::Numbering;
 use crate::sent::{self, Asked, Report};
-use crate::site::Live;
+use crate::site::{Live, Own, Within};
 use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Unanswered};
 
@@ -174,8 +174,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 return Box::pin(self.index(namespace, changes)).await;
             }
             Err(Unfit::Defining(defining)) => {
-                let mut tabling = Tabling::new(self.live(namespace));
-                let made = Box::pin(tabling.change(&defining)).await;
+                let made = Box::pin(self.define(namespace, &defining)).await;
                 // One that was not made may have left its marks as well.
                 let newer = self.catalog(namespace).await;
                 made?;
@@ -361,6 +360,44 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         };
         let catalog = self.catalog(namespace).await?;
         told(&catalog, &query, parameters).await
+    }
+
+    /// Makes the changes that `defining` says to the tables of `namespace`: one
+    /// step by step, while everyone reads and writes on, or all at one moment.
+    async fn define(&self, namespace: NamespaceId, defining: &Defining) -> Result<(), Unanswered> {
+        let mut tabling = Tabling::new(self.live(namespace));
+        let definition = tabling.definition(defining).await?;
+        if definition.pace() == Pace::Staged {
+            return Box::pin(tabling.change(&definition)).await;
+        }
+        let mut tries = Tries::default();
+        loop {
+            match Box::pin(self.define_at_once(namespace, defining)).await {
+                Err(Unanswered::Broken(Broken::Unread(Contended))) => {
+                    tries.again(self.shards, Unmade::Outrun(Contended)).await?;
+                }
+                made => return made,
+            }
+        }
+    }
+
+    /// Makes all changes that `defining` says to the tables of `namespace` at
+    /// one moment, unless something else is there by now.
+    async fn define_at_once(
+        &self,
+        namespace: NamespaceId,
+        defining: &Defining,
+    ) -> Result<(), Unanswered> {
+        let basis = self.basis(namespace);
+        let own = Own::of(&basis).await?;
+        let mut tabling = Tabling::new(Within::begun(self.numbering(&basis), own));
+        let definition = tabling.definition(defining).await?;
+        Box::pin(tabling.change(&definition)).await?;
+        let within = tabling.into_site();
+        let latest =
+            Box::pin(within.commit((&basis, Tries::default()), self.live(namespace))).await?;
+        self.known.keep(namespace, &latest);
+        Ok(())
     }
 
     /// Makes `changes` to the indexes of `namespace`, one after another.
@@ -847,7 +884,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         match Box::pin(draft.conclude()).await {
             Ok(changes) => Ok(Ok(changes)),
             Err(Broken::Unread(error)) => Ok(Err(error.into())),
-            Err(broken @ Broken::Fault(Fault::Breach(_))) => {
+            Err(broken @ Broken::Fault(Fault::Breach(_) | Fault::Unlaid)) => {
                 self.breached(namespace, broken, catalog).await
             }
             Err(broken) => Err(broken.into()),
@@ -938,7 +975,7 @@ const fn is_unsettled(error: &Unanswered) -> bool {
 }
 
 /// Whether `error` says that a catalog is too old to tell what some edges
-/// have.
+/// or vertices have.
 const fn is_unlaid(error: &Unanswered) -> bool {
     matches!(error, Unanswered::Broken(Broken::Fault(Fault::Unlaid)))
 }

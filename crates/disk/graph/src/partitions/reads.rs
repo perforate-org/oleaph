@@ -7,6 +7,7 @@ use lara_graph::low_level::{LowLevel, NodeState};
 use lara_graph::memory::{Memory, PAGE_SIZE};
 use lara_graph::{Direction, Graph, NodeId};
 
+use super::contents::Columns;
 use super::edges::Joined;
 use super::ghosts::View;
 use super::removal::Side;
@@ -65,6 +66,9 @@ pub(crate) fn read_in<M: Memory>(
         GraphRead::Property(vertex, property) => {
             Found::Property(contents::property_of(graph, *vertex, *property)?)
         }
+        GraphRead::Properties(vertex) => {
+            Found::Properties(Columns::of(graph).values(graph, *vertex)?)
+        }
         GraphRead::Incident(vertex, most) => {
             let most = usize::try_from(*most).unwrap_or(usize::MAX);
             Found::Incident(incident(view, *vertex, most)?)
@@ -116,6 +120,21 @@ pub(super) fn neighbors_each<M: Memory>(
             found.push(near.map(Found::Neighbors).map_err(Refusal::from));
         }
     }
+}
+
+/// Adds to `found` what each of `run` has of properties in `graph`, that of
+/// the partition of all of them.
+pub(super) fn properties_each<M: Memory>(
+    graph: &Graph<M>,
+    run: &[GraphRead],
+    found: &mut Vec<Finding>,
+) {
+    let columns = Columns::of(graph);
+    let vertices = run.iter().filter_map(GraphRead::vertex);
+    found.extend(vertices.map(|vertex| {
+        let values = columns.values(graph, vertex);
+        values.map(Found::Properties).map_err(Refusal::from)
+    }));
 }
 
 /// As [`neighbors_each`], for the edges of each of `run`, with what they

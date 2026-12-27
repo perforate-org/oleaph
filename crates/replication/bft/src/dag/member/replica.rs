@@ -17,11 +17,11 @@ use futures_channel::oneshot;
 use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
-use oleaph_crypto::{Principal, Signature, SigningKey};
+use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
 use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, Split};
 use oleaph_storage::{
     Call, Command, Deadline, Destinations, Draft, Fielded, Finished, KeyValue, MessageId,
-    OutcallId, Outcalled, Outcome, PagedError, Request, Version, Window,
+    OutcallId, Outcalled, Outcome, PagedError, Request, Span, Version, Window,
 };
 use parking_lot::{Mutex, MutexGuard};
 
@@ -41,8 +41,8 @@ use crate::dag::{
     Certificate, Given, Lane, Laned, Message, Picture, Presence, Round, Standing, Supply, Trailed,
     Wait, Weight, Words,
 };
-use crate::order::{Docket, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
-use crate::rejection::{Fault, Rejection};
+use crate::order::{Docket, Gist, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
+use crate::rejection::{Fault, Rejection, Undone};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
     Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Receipt, Settled, Terms, Turn,
@@ -1115,6 +1115,31 @@ impl<H: Host> Replica<H> {
     /// Why the shard does not take it as theirs.
     pub fn vouches(&self, call: &Call) -> std::result::Result<(), Disallowed> {
         self.holding.vouches(call, self.host.now())
+    }
+
+    /// Whether a guest of this node may read what the shard holds of each of
+    /// `spans`, as the shard's rules have it: someone its operator does not
+    /// know, who holds the last key of `chain`, if it showed whom it speaks
+    /// for. A guest asks a shard that takes none in vain, even for no spans.
+    ///
+    /// # Errors
+    ///
+    /// When it may not, or the state cannot be read.
+    pub fn shows(
+        &self,
+        chain: Option<&Chain>,
+        spans: &[Span],
+    ) -> std::result::Result<(), Undone<Disallowed>> {
+        self.holding.shows(chain, self.host.now(), spans)
+    }
+
+    /// Whether whoever `order`, the bytes of one that a client hands in, says
+    /// signed it did: what a node asks before it takes one of a guest.
+    #[must_use]
+    pub fn speaks(&self, order: &[u8]) -> bool {
+        let foresight = self.intake.foresight();
+        let gist = Order::decode(order).map(Gist::of);
+        gist.is_ok_and(|gist| foresight.good(&gist, self.host.now()))
     }
 
     /// Hands the committee `signed`, an ingress its sender signed, and

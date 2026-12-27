@@ -445,7 +445,7 @@ impl Apart {
     /// it finds after: an edge added is one to put back, and one removed is
     /// one to take away.
     fn changes_to(&self, read: &GraphRead) -> Vec<Done> {
-        if matches!(read, GraphRead::Property(..) | GraphRead::Labels(_)) {
+        if read.is_of_its_own() {
             let owned = self.owned.iter();
             let told =
                 owned.filter(|((of, what), _)| Some(*of) == read.vertex() && what.is_told_by(read));
@@ -643,6 +643,7 @@ mod tests {
             | Found::Degree(_)
             | Found::Between(_)
             | Found::Property(_)
+            | Found::Properties(_)
             | Found::Labels(_)) => other,
         })
     }
@@ -660,7 +661,11 @@ mod tests {
                     GraphRead::Degree(neighbors),
                 ]);
             }
-            reads.extend([GraphRead::Labels(of), GraphRead::Incident(of, u32::MAX)]);
+            reads.extend([
+                GraphRead::Labels(of),
+                GraphRead::Properties(of),
+                GraphRead::Incident(of, u32::MAX),
+            ]);
             reads.extend([0, 1, u16::MAX].map(|id| GraphRead::Property(of, AnyProperty::new(id))));
             reads.extend(vertices.map(|to| GraphRead::Between(Ends::new(of, LABEL, to))));
         }

@@ -15,7 +15,7 @@ use crate::row::{Row, put_value, read_value};
 use crate::run::Broken;
 use crate::run::graph::Graph;
 use crate::run::known::Known;
-use crate::run::shown::Shown;
+use crate::spread::shown::Shown;
 
 /// The rows that a query comes to.
 ///

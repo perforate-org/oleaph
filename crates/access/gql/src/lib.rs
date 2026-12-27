@@ -29,6 +29,7 @@ mod spread;
 
 pub use catalog::bond::{Bond, Numbered};
 pub use catalog::by::{By, Direction, Nulls, Sorted, Unsorted};
+pub use catalog::columns::Laying;
 pub use catalog::index::entry::{Place, Seen, Sought, Stretch, Unordered, Upkeep};
 pub use catalog::index::{
     Building, Carriers, End, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
@@ -52,7 +53,7 @@ pub use leaph_gql::value::uuid::Uuid;
 pub use leaph_gql_eval::store::{NotStored, store};
 pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
 pub use leaph_sql::{Shape, Verb};
-pub use parsed::defining::{Defining, Definition, TableChange};
+pub use parsed::defining::{Defining, Definition, Pace, Piece, TableChange};
 pub use parsed::granting::{Granting, Whom};
 pub use parsed::indexing::{Dependents, IndexChange, Labeled, Otherwise, Wanted};
 pub use parsed::text::{Text, numbered};
@@ -78,7 +79,7 @@ pub use run::change::settled::{Carrying, Held, Indexed, Newcomers, Numbers, Sett
 pub use run::change::within::Whereabouts;
 pub use run::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::fault::Fault;
-pub use run::graph::{Graph, Listing, Page, Paged, RecordOf};
+pub use run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
 pub use spread::Parted;
 pub use spread::apart::Apart;
 pub use spread::fragment::{Carried, Fragment, Going, Stage};

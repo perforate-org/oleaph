@@ -3,6 +3,8 @@
 //! That two rows do not have the same is for the shards to see to, once an
 //! index is there.
 
+mod altered;
+mod columns;
 mod inline;
 mod keys;
 mod references;
@@ -13,7 +15,7 @@ use std::collections::BTreeMap;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{Answer, Edit, Parsed, ResultColumn, Text, Value};
 
-use crate::asked::Asked;
+use crate::graph::asked::Asked;
 
 fn text(text: &str) -> Value {
     Value::Text(text.to_owned())

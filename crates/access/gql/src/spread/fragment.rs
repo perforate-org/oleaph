@@ -53,7 +53,7 @@ use crate::spread::apart::Apart;
 use crate::spread::asked::Asked;
 use crate::spread::details::Details;
 use crate::spread::list::Place;
-use crate::spread::viewed::Viewed;
+use crate::spread::viewed::{Known, Viewed};
 
 const DONE: u8 = 1;
 const WANTING: u8 = 2;
@@ -794,16 +794,16 @@ pub struct Going {
     unmarked: Option<Vgp>,
     /// What it says of the indexes.
     indexes: Option<mark::Mark>,
-    /// What is seen of the graph, if not all of it, and the mark of
-    /// the indexes that the query goes by.
-    seen: Option<(Visible, mark::Mark)>,
+    /// What is seen of the graph, if not all of it, and what
+    /// the query goes by there.
+    seen: Option<(Visible, Known)>,
     trail: Trail,
 }
 
 /// Rows on their way through steps, and what is told of them.
 #[derive(Debug)]
 struct Trail {
-    /// How the edges that it meets have their properties with them.
+    /// How what it meets has its properties with it.
     layouts: Layouts,
     steps: Vec<Step>,
     /// The places after them whose elements may be in the answer.
@@ -830,7 +830,8 @@ impl Trail {
         if stage == Stage::Over {
             self.way.choose(&self.steps);
             let returned = self.way.returned(&self.steps, &self.returned);
-            self.details = Some(Details::of(graph, returned.into_iter()).await?);
+            self.details =
+                Some(Details::of(graph, self.layouts.clone(), returned.into_iter()).await?);
         }
         Ok(stage)
     }
@@ -859,7 +860,7 @@ impl Going {
         Ok(Self {
             unmarked: first,
             indexes: None,
-            seen: seen.map(|visible| (visible, asked.mark())),
+            seen: seen.map(|visible| (visible, Known::new(asked.mark(), layouts.clone()))),
             trail: Trail {
                 layouts,
                 steps: list.of(plan.steps),
@@ -891,10 +892,10 @@ impl Going {
         if let Some(partition) = self.unmarked.take() {
             self.indexes = marked(graph, partition).await?;
         }
-        let Some((visible, mark)) = &self.seen else {
+        let Some((visible, known)) = &self.seen else {
             return self.trail.go((graph, BTreeSet::new), most).await;
         };
-        let viewed = Viewed::part(visible, *mark, graph);
+        let viewed = Viewed::part(visible, known, graph);
         self.trail.go((&viewed, || viewed.doubted()), most).await
     }
 

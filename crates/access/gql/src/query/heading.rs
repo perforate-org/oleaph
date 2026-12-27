@@ -34,6 +34,7 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
                 ahead(&left.steps, row).or_else(|| ahead(&right.steps, row))
             }
             Step::Each { steps: inner, .. } => ahead(inner, row),
+            Step::Fixpoint(fixpoint) => ahead(&fixpoint.first, row),
             Step::Project(columns, _) => {
                 let after = columns.iter().map(|(slot, expr)| (*slot, told(expr, row)));
                 let after: Vec<_> = after.collect();

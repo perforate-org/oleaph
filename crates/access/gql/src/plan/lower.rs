@@ -17,7 +17,8 @@ use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_planner::PhysicalPlan;
 use leaph_gql_planner::output_schema::derive_output_schema;
 use leaph_gql_planner::plan::{
-    AggregateSpec, EdgeLabelRef, InlineProcedureScope, PlanOp, ProjectColumn, VarLenSpec, WcojEdge,
+    AggregateSpec, EdgeLabelRef, FixpointRows, InlineProcedureScope, PlanOp, ProjectColumn,
+    VarLenSpec, WcojEdge,
 };
 
 use self::expr::Terms;
@@ -32,7 +33,8 @@ use crate::plan::narrow::narrow;
 use crate::plan::ranked::ranked;
 use crate::plan::seek::seek;
 use crate::plan::{
-    Along, Branch, Hop, Landing, Listed, Plan, Reach, Repeats, Step, Taken, Unmatched, Walks,
+    Along, Branch, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Slot, Step, Taken,
+    Unmatched, Unnested, Walks,
 };
 
 /// Why a query is not one this crate answers.
@@ -273,6 +275,14 @@ impl Lower<'_> {
                 };
                 steps.push(self.each(sub_plan, sees, unmatched, scope)?);
             }
+            PlanOp::Fixpoint {
+                first,
+                newest,
+                step,
+                kept,
+            } => {
+                steps.push(self.fixpoint([first, step], newest, *kept, scope)?);
+            }
             PlanOp::Aggregate {
                 group_by,
                 aggregates,
@@ -387,6 +397,7 @@ impl Lower<'_> {
             entry: scope.bind(variable),
             list,
             number: ordinality.as_ref().map(|name| (scope.bind(name), first)),
+            unnested: Unnested::Kept,
         })
     }
 
@@ -638,6 +649,44 @@ impl Lower<'_> {
         })
     }
 
+    /// The rows of the first of `plans`, and those that the second makes of
+    /// the ones before it, which it reads by the name `newest`.
+    fn fixpoint(
+        &mut self,
+        [first, step]: [&PhysicalPlan; 2],
+        newest: &str,
+        kept: FixpointRows,
+        scope: &mut Scope,
+    ) -> Result<Step, Refused> {
+        let outer = scope.apart();
+        let mut began = outer.clone();
+        let first = self.steps(first.ops(), &mut began)?;
+        let mut within = outer.beside(&began);
+        let newest = within.bind(newest);
+        let mut within = within.apart();
+        let mut step = self.steps(step.ops(), &mut within)?;
+        spend(newest, &mut step);
+        let mut found = within.visible();
+        let columns = began.visible().into_iter().map(|(name, from)| {
+            let at = found.iter().position(|(other, _)| *other == name);
+            let to = at.map(|at| found.remove(at).1);
+            let to = to.ok_or_else(|| Refused::Unbound(name.clone()))?;
+            Ok((name, [from, to]))
+        });
+        let columns = columns.collect::<Result<_, Refused>>()?;
+        let _filled = scope.join(&within, &outer)?;
+        Ok(Step::Fixpoint(Box::new(Fixpoint {
+            first,
+            newest,
+            step,
+            columns,
+            repeats: match kept {
+                FixpointRows::Every => Repeats::Kept,
+                FixpointRows::Distinct => Repeats::Dropped,
+            },
+        })))
+    }
+
     /// The names and values of `columns`, those of `op`; every variable in
     /// sight when there are none.
     fn columns(
@@ -678,6 +727,46 @@ impl Lower<'_> {
             most: number(most)?,
         })
     }
+}
+
+/// Has the step among `steps` that gives a row for each entry of the list in
+/// `slot` leave it behind, if nothing else reads it: each row would have all
+/// of it with it.
+fn spend(slot: Slot, steps: &mut [Step]) {
+    let mut all = 0_usize;
+    each_step(steps, &mut |step| {
+        for expr in step.exprs() {
+            all = all.saturating_add(times_read(slot, expr));
+        }
+    });
+    if all == 1 {
+        each_step(steps, &mut |step| {
+            if let Step::Unnest { list, unnested, .. } = step
+                && matches!(list, Expr::Bound(read) if *read == slot)
+            {
+                *unnested = Unnested::Spent(slot);
+            }
+        });
+    }
+}
+
+/// Has `told` see each of `steps`, and those within them.
+fn each_step(steps: &mut [Step], told: &mut dyn FnMut(&mut Step)) {
+    for step in steps {
+        told(step);
+        for within in step.within() {
+            each_step(within, told);
+        }
+    }
+}
+
+/// How often `expr` reads what is in `slot`.
+fn times_read(slot: Slot, expr: &mut Expr) -> usize {
+    let own = usize::from(matches!(expr, Expr::Bound(read) if *read == slot));
+    let within = expr.children().into_iter();
+    within
+        .map(|child| times_read(slot, child))
+        .fold(own, usize::saturating_add)
 }
 
 /// Rows of `columns` alone, which are all that `scope` has after.
@@ -760,11 +849,12 @@ mod tests {
     use std::collections::BTreeMap;
 
     use leaph_gql::parser;
+    use leaph_gql::type_check::NoSchema;
     use leaph_gql_planner::build_block_plan;
 
-    use super::{Purpose, lower};
+    use super::{Purpose, each_step, lower};
     use crate::catalog::{Catalog, Named};
-    use crate::plan::Slot;
+    use crate::plan::{Slot, Step, Unnested};
 
     /// The places of the columns that `query` comes to.
     fn places(query: &str) -> Vec<Slot> {
@@ -795,5 +885,24 @@ mod tests {
         let plan = build_block_plan(&block, None).unwrap();
         let lowered = lower(&plan, Purpose::Read, &catalog, &BTreeMap::new()).unwrap();
         assert_eq!(lowered.unknown, ["Ghost"]);
+    }
+
+    #[test]
+    fn a_row_leaves_the_newest_rows_behind_once_it_has_one_of_them() {
+        let query = "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 5) \
+                     SELECT n FROM t";
+        let plan = leaph_sql::plan(query, &NoSchema, None).unwrap();
+        let mut lowered =
+            lower(&plan, Purpose::Read, &Catalog::default(), &BTreeMap::new()).unwrap();
+        let (mut newest, mut left) = (Vec::new(), Vec::new());
+        each_step(&mut lowered.plan.steps, &mut |step| {
+            if let Step::Fixpoint(fixpoint) = step {
+                newest.push(Unnested::Spent(fixpoint.newest));
+            } else if let Step::Unnest { unnested, .. } = step {
+                left.push(*unnested);
+            }
+        });
+        assert_eq!(newest.len(), 1);
+        assert_eq!(left, newest);
     }
 }

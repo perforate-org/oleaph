@@ -3,7 +3,7 @@
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -151,6 +151,12 @@
 //! [charter](oleaph_charter) names. A node that serves clients from
 //! inside starts from the same charters; `--charter` gives it those of
 //! BFT namespaces it keeps no replica of.
+//!
+//! `--client` names a client the node serves by its key: one that reads all
+//! the node holds. With `--guests`, it also takes so many connections of
+//! those whose keys it does not know, and each reads and writes what the
+//! rules of a BFT shard let whoever it shows it speaks for: on a shard that
+//! many namespaces share, its own. No other shard shows a guest anything.
 //!
 //! `--metrics` serves the node's metrics over HTTP, at `/metrics`: also how far
 //! the copies of the buckets are whose shards it leads.
@@ -710,7 +716,7 @@ pub struct Settings {
     dir: PathBuf,
     listen: SocketAddr,
     peers: Vec<(NodeId, Peer)>,
-    clients: Vec<VerifyingKey>,
+    callers: Callers,
     charters: Vec<PathBuf>,
     trusted: Vec<PathBuf>,
     ceilings: Ceilings,
@@ -758,6 +764,37 @@ impl S3 {
             (Some(_), None) => Err(UsageError::Without("--s3", "--s3-keys")),
             (None, Some(_)) => Err(UsageError::Without("--s3-keys", "--s3")),
         }
+    }
+}
+
+/// Whom a node serves besides other nodes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Callers {
+    /// Those it knows, by their keys.
+    clients: Vec<VerifyingKey>,
+    /// How many connections it takes of those it does not, if any.
+    guests: Option<NonZeroU32>,
+}
+
+impl Callers {
+    /// Notes the `value` of `option`, `--client` or `--guests`.
+    fn note(
+        &mut self,
+        option: &str,
+        value: impl FnOnce(&'static str) -> Result<String, UsageError>,
+    ) -> Result<(), UsageError> {
+        match option {
+            "--client" => {
+                self.clients
+                    .push(read("--client", &value("--client")?, key)?);
+            }
+            "--guests" => {
+                let most = read("--guests", &value("--guests")?, |text| text.parse().ok())?;
+                self.guests = Some(most);
+            }
+            other => return Err(UsageError::Option(other.to_owned())),
+        }
+        Ok(())
     }
 }
 
@@ -857,7 +894,14 @@ impl Settings {
     /// The keys of the clients it serves.
     #[must_use]
     pub fn clients(&self) -> &[VerifyingKey] {
-        &self.clients
+        &self.callers.clients
+    }
+
+    /// How many connections it takes of guests, whose keys it does not know,
+    /// if it takes any.
+    #[must_use]
+    pub const fn guests(&self) -> Option<NonZeroU32> {
+        self.callers.guests
     }
 
     /// The charters of the BFT namespaces, or of the global registry, its
@@ -1060,7 +1104,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut dir = None;
     let mut listen = None;
     let mut peers = Vec::new();
-    let mut clients = Vec::new();
+    let mut callers = Callers::default();
     let mut charters = Vec::new();
     let mut trusted = Vec::new();
     let mut ceilings = Ceilings::DEFAULT;
@@ -1084,7 +1128,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--dir" => dir = Some(PathBuf::from(value("--dir")?)),
             "--listen" => listen = Some(read("--listen", &value("--listen")?, addr)?),
             "--peer" => peers.push(read("--peer", &value("--peer")?, peer)?),
-            "--client" => clients.push(read("--client", &value("--client")?, key)?),
+            "--client" | "--guests" => callers.note(&arg, value)?,
             "--bft" => charters.push(PathBuf::from(value("--bft")?)),
             "--charter" => trusted.push(PathBuf::from(value("--charter")?)),
             "--split-above" | "--split-above-in-pages" | "--split-busier" => {
@@ -1139,7 +1183,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         dir: dir.ok_or(UsageError::Missing("--dir"))?,
         listen: listen.ok_or(UsageError::Missing("--listen"))?,
         peers,
-        clients,
+        callers,
         charters,
         trusted,
         ceilings,

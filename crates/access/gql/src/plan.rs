@@ -265,6 +265,32 @@ pub(crate) struct Branch {
     pub steps: Vec<Step>,
 }
 
+/// Rows made of the rows before them, until no more come of it.
+#[derive(Debug, Clone)]
+pub(crate) struct Fixpoint {
+    /// What finds the rows that are there to begin with.
+    pub first: Vec<Step>,
+    /// The place of the newest rows, a list with a record for each.
+    pub newest: Slot,
+    /// What finds the rows that come of the newest ones.
+    pub step: Vec<Step>,
+    /// The name of each column, and its place after the first and after the
+    /// step.
+    pub columns: Vec<(String, [Slot; 2])>,
+    /// Which rows are kept, and made more rows of.
+    pub repeats: Repeats,
+}
+
+/// What becomes of the list that a row holds once there is a row for each of
+/// its entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unnested {
+    /// Each of them holds it still.
+    Kept,
+    /// None does: nothing reads it again, from this place.
+    Spent(Slot),
+}
+
 /// What becomes of a row for which nothing is found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unmatched {
@@ -309,6 +335,8 @@ pub(crate) enum Step {
         list: Expr,
         /// The place of the entry's number, and the first number.
         number: Option<(Slot, i64)>,
+        /// What becomes of the list.
+        unnested: Unnested,
     },
     /// The rows in which no edge comes twice in these places.
     DistinctEdges(Vec<Slot>),
@@ -332,6 +360,9 @@ pub(crate) enum Step {
         /// What becomes of a row for which it finds none.
         unmatched: Unmatched,
     },
+    /// A row for each row that a query within finds of a row, or of those
+    /// that it found of it before.
+    Fixpoint(Box<Fixpoint>),
     /// One row for each group of rows: the first of it, and the folds.
     Fold {
         /// What the rows of a group have in common; one group of all when
@@ -398,6 +429,7 @@ impl Step {
             | Self::Optional(_)
             | Self::Pair { .. }
             | Self::Each { .. }
+            | Self::Fixpoint(_)
             | Self::Alike { .. }
             | Self::Project(_, Repeats::Kept) => true,
             Self::Fold { .. }
@@ -449,6 +481,7 @@ impl Step {
             | Self::Optional(_)
             | Self::Pair { .. }
             | Self::Each { .. }
+            | Self::Fixpoint(_)
             | Self::Alike { .. }
             | Self::Combine { .. }
             | Self::Change(_)
@@ -467,6 +500,7 @@ impl Step {
             Self::Optional(branch) => vec![&mut branch.steps],
             Self::Pair { left, right, .. } => vec![&mut left.steps, &mut right.steps],
             Self::Each { steps, .. } => vec![steps],
+            Self::Fixpoint(fixpoint) => vec![&mut fixpoint.first, &mut fixpoint.step],
             Self::Leading(leading) => vec![&mut leading.more, &mut leading.steps],
             Self::Combine { with, .. } => vec![with],
             Self::Merge(matcher, _) => vec![&mut matcher.steps],
@@ -522,6 +556,10 @@ impl Step {
                 [&[left.mark, right.mark], fills.as_slice()].concat()
             }
             Self::Each { fills, .. } => fills.clone(),
+            Self::Fixpoint(fixpoint) => {
+                let columns = fixpoint.columns.iter().flat_map(|(_, places)| *places);
+                columns.chain([fixpoint.newest]).collect()
+            }
             Self::Leading(leading) => vec![leading.rest],
             Self::Fold { folds, times, .. } => {
                 let folds = folds.iter().map(|(slot, _)| *slot);

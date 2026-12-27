@@ -11,16 +11,17 @@ use super::refer::hold;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
 use crate::catalog::table::preset::{Mint, Sequence};
-use crate::catalog::table::{Column, Rows, Table};
+use crate::catalog::table::{Rows, Table};
 use crate::plan::lower;
 use crate::plan::{Along, Taken};
 use crate::row::element::Owner;
 use crate::run::Broken;
 use crate::run::changed::Changes;
 use crate::run::eval::{Sight, constant};
-use crate::run::facts::{Facts, Read, Want};
+use crate::run::facts::Facts;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
+use crate::run::held::Want;
 use crate::run::known::Known;
 
 /// Some of what a table may be of.
@@ -89,7 +90,7 @@ pub async fn adapt<G: Graph>(
     let owners = match part {
         Part::Nodes(vertices) => {
             let wants = vertices.iter().map(|vertex| Want::Vertex(*vertex));
-            let read = Read::of(graph, wants.collect()).await?;
+            let read = known.facts().look(graph, wants.collect()).await?;
             known.facts_mut().learn(read)?;
             let owners = vertices.iter().copied().map(Owner::Node);
             owners.collect::<BTreeSet<_>>()
@@ -162,7 +163,7 @@ async fn mint<G: Graph>(
     owners: &BTreeSet<Owner>,
 ) -> Result<Mints, Broken<G::Error>> {
     let mut mints = Mints::default();
-    let columns = new(catalog, rows);
+    let columns = catalog.table(rows).into_iter().flat_map(Table::new_columns);
     let columns = columns.filter_map(|column| Some((column, column.mint(rows)?)));
     for (column, mint) in columns {
         let property = column.property();
@@ -195,20 +196,12 @@ async fn mint<G: Graph>(
     Ok(mints)
 }
 
-/// The columns of the table of `rows` that are new, as `catalog` has it: a row
-/// that has nothing in one of the others was to have nothing.
-fn new(catalog: &Catalog, rows: Rows) -> impl Iterator<Item = &Column> {
-    catalog.table(rows).into_iter().flat_map(|table| {
-        let columns = table.columns().iter();
-        columns.filter(|column| table.is_new(column.property()))
-    })
-}
-
 /// The defaults of the new columns of the table of `rows`, as `catalog` has
-/// it, but for what is made for each row.
+/// it, but for what is made for each row. A row that has nothing in one of the
+/// others was to have nothing.
 fn presets(catalog: &Catalog, rows: Rows) -> Result<Presets, Fault> {
     let (mut presets, nothing) = (Vec::new(), BTreeMap::new());
-    for column in new(catalog, rows) {
+    for column in catalog.table(rows).into_iter().flat_map(Table::new_columns) {
         let Some(preset) = column.preset() else {
             continue;
         };

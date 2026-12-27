@@ -2,7 +2,7 @@
 
 use oleaph_gql::{Phase, Purpose, Value};
 
-use crate::asked::Asked;
+use crate::graph::asked::Asked;
 
 const TEAM: &str = "CREATE TABLE team (id INTEGER PRIMARY KEY, code TEXT UNIQUE, says TEXT)";
 const GONE: &str = "that is not there";

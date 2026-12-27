@@ -853,7 +853,8 @@ impl<M: Memory> Partitions<M> {
     /// Neighbors of many vertices of one partition along one step, or their
     /// edges with what each carries, one after another in `reads`, are read
     /// together: the waits for memory of some overlap, where reads one by one
-    /// wait in turn.
+    /// wait in turn. So are the properties of many vertices of one partition,
+    /// as the partition is asked but once which there are.
     #[must_use]
     pub fn read_each(&self, reads: &[GraphRead]) -> Vec<Finding> {
         let mut found = Vec::with_capacity(reads.len());
@@ -868,6 +869,11 @@ impl<M: Memory> Partitions<M> {
                     if let Some(partition) = self.held.get(&first.vertex().vgp()) =>
                 {
                     reads::edges_each(partition.view(), *first, run, &mut found);
+                }
+                [GraphRead::Properties(first), _, ..]
+                    if let Some(partition) = self.held.get(&first.vgp()) =>
+                {
+                    reads::properties_each(&partition.graph, run, &mut found);
                 }
                 _ => found.extend(run.iter().map(|read| self.read(read))),
             }

@@ -328,10 +328,11 @@ fn a_query_that_fails_for_good_is_asked_once() {
         let _known = read("MATCH (p:Person) RETURN p.age").await;
         let (is_fine, calls) = read("MATCH (p:Person) RETURN 1 / (p.age + 1)").await;
         assert!(is_fine);
-        // What a shard fails at is looked at once more here, where it says why.
-        // The names, which are not what is wrong with it, are not read again.
+        // What a shard fails at is looked at once more here, where it says why:
+        // at the record and, at the same time, whether columns came since. The
+        // names, which are not what is wrong with it, are not read again.
         let failed = read("MATCH (p:Person) RETURN 1 / p.age").await;
-        assert_eq!(failed, (false, calls + 1));
+        assert_eq!(failed, (false, calls + 2));
     });
 }
 

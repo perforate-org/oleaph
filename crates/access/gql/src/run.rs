@@ -14,9 +14,9 @@ pub(crate) mod fault;
 pub(crate) mod function;
 pub(crate) mod graph;
 pub(crate) mod group;
+pub(crate) mod held;
 pub(crate) mod known;
 mod lookup;
-pub(crate) mod shown;
 pub(crate) mod wanted;
 
 use std::borrow::Cow;
@@ -40,11 +40,11 @@ use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::system::Lore;
 use crate::plan::expr::{Expr, Order};
-use crate::plan::{Branch, Leading, Listed, Repeats, Slot, Step};
+use crate::plan::{Branch, Fixpoint, Leading, Listed, Repeats, Slot, Step, Unnested};
 use crate::row::Row;
 use crate::row::element::Element;
 use crate::run::graph::Graph;
-use crate::run::group::{Alike, Groups};
+use crate::run::group::{Alike, Groups, Seen};
 
 /// The most rows a query may have at once.
 const MOST_ROWS: usize = 1 << 20;
@@ -285,9 +285,10 @@ impl<'run, G: Graph> Run<'run, G> {
                 entry,
                 list,
                 number,
+                unnested,
             } => {
                 let lists = self.each_value(list, &rows).await?;
-                unnest(*entry, *number, &rows, &lists)
+                unnest(*entry, *number, &left_behind(*unnested, rows), &lists)
             }
             Step::DistinctEdges(slots) => Ok(trails(rows, slots)),
             Step::Optional(branch) => Ok(self
@@ -307,6 +308,7 @@ impl<'run, G: Graph> Run<'run, G> {
                 let beside = |row, found: &[Row]| branch::beside(row, found, fills, *unmatched);
                 self.each(within, steps, rows.into_owned(), beside).await
             }
+            Step::Fixpoint(fixpoint) => self.fixpoint(within, fixpoint, rows.into_owned()).await,
             Step::Fold { by, folds, times } => {
                 if !is_within_bounds(group::held(folds, *times, &rows)?) {
                     return Err(Broken::TooMany);
@@ -378,6 +380,59 @@ impl<'run, G: Graph> Run<'run, G> {
             out = within_bounds(out)?;
         }
         Ok(out)
+    }
+
+    /// Each of `rows` with each row that `fixpoint` makes of it: of the ones
+    /// it found last, until it finds no more.
+    async fn fixpoint(
+        &mut self,
+        within: &impl Within<G>,
+        fixpoint: &Fixpoint,
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let slots: Vec<_> = fixpoint
+            .columns
+            .iter()
+            .map(|(_, [_, slot])| *slot)
+            .collect();
+        let mut out = Vec::new();
+        for row in rows {
+            out.extend(self.grown(within, fixpoint, (&slots, &row)).await?);
+            out = within_bounds(out)?;
+        }
+        Ok(out)
+    }
+
+    /// `row` with each row that `fixpoint` makes of it, whose columns lie in
+    /// `slots`.
+    async fn grown(
+        &mut self,
+        within: &impl Within<G>,
+        fixpoint: &Fixpoint,
+        (slots, row): (&[Slot], &Row),
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let mut seen = Seen::default();
+        let mut kept = |found| match fixpoint.repeats {
+            Repeats::Kept => found,
+            Repeats::Dropped => seen.only_new(slots, found),
+        };
+        let first = within.steps(self, 0, &fixpoint.first, vec![row.clone()]);
+        let first = first.await?.into_iter().map(|found| {
+            let columns = fixpoint.columns.iter();
+            Row::of(columns.map(|(_, [from, to])| (*to, found.get(*from).clone())))
+        });
+        let mut newest = kept(first.collect());
+        let mut out = Vec::new();
+        loop {
+            if newest.is_empty() {
+                return Ok(out);
+            }
+            let list = branch::listed(&fixpoint.columns, &newest);
+            out.extend(newest.iter().map(|found| branch::filled(row, slots, found)));
+            out = within_bounds(out)?;
+            let began = vec![row.with([(fixpoint.newest, list)])];
+            newest = kept(within.steps(self, 1, &fixpoint.step, began).await?);
+        }
     }
 
     /// The first few of what becomes of `rows` and those that come after them.
@@ -540,6 +595,16 @@ const fn entries(value: &Value) -> Option<&[Value]> {
     } else {
         None
     }
+}
+
+/// `rows` without the lists that `unnested` has them leave.
+fn left_behind(unnested: Unnested, mut rows: Cow<'_, [Row]>) -> Cow<'_, [Row]> {
+    if let Unnested::Spent(slot) = unnested {
+        for row in rows.to_mut() {
+            row.put(slot, Value::Null);
+        }
+    }
+    rows
 }
 
 /// A row for each entry of the list of each of `rows`.

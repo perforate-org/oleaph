@@ -4,6 +4,7 @@
 //! Each step may be taken again: who makes or drops something that someone
 //! left half made or half dropped goes on with it.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use futures_util::future::try_join_all;
@@ -317,26 +318,20 @@ impl<'shards, S: Shards> Live<'shards, S> {
 
     /// Does `work` in one transaction, by `catalog` or a newer one.
     async fn transact(&self, work: Work<'_>, catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
-        let mut catalog = Arc::clone(catalog);
+        let mut trial = Trial::by(catalog);
         let numbers = Numbers::none();
-        let mut tries = Tries::default();
         loop {
             let basis = Basis::now(self.shards, self.namespace);
             let graph = Numbering::new(self.shards, &basis, &numbers);
-            let unmade = match changes(work, &graph, &catalog).await {
-                Ok(changes) => match basis.commit(&changes, &tries).await {
+            let unmade = match changes(work, &graph, &trial.catalog).await {
+                Ok(changes) => match basis.commit(&changes, &trial.tries).await {
                     Ok(_numbers) => return Ok(()),
                     Err(unmade) => unmade,
                 },
-                Err(Unanswered::Broken(Broken::Unread(error))) => error.into(),
-                // A table that came to hold since says what some edges have.
-                Err(Unanswered::Broken(Broken::Fault(Fault::Unlaid))) => Unmade::Outdated,
+                Err(Unanswered::Broken(broken)) => unmade(broken)?,
                 Err(other) => return Err(other),
             };
-            if unmade == Unmade::Outdated {
-                catalog = Arc::new(Catalogs::new(self.shards).read(self.namespace).await?);
-            }
-            tries.again(self.shards, unmade).await?;
+            trial = trial.again(self, unmade).await?;
         }
     }
 
@@ -363,14 +358,16 @@ impl<'shards, S: Shards> Live<'shards, S> {
         catalog: &Catalog,
         part: Part<'_>,
     ) -> Result<Greatest, Unanswered> {
-        let mut tries = Tries::default();
+        // Other indexes may have come since, or tables that have columns with
+        // the vertices themselves.
+        let mut trial = Trial::by(catalog);
         loop {
             let graph = Moment::now(self.shards, self.namespace);
-            match adapt(&graph, (catalog, rows), part).await {
+            let unmade = match adapt(&graph, (&trial.catalog, rows), part).await {
                 Ok(adapted) => return Ok(adapted.greatest().clone()),
-                Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
-                Err(other) => return Err(other.into()),
-            }
+                Err(broken) => unmade(broken)?,
+            };
+            trial = trial.again(self, unmade).await?;
         }
     }
 
@@ -388,6 +385,50 @@ impl<'shards, S: Shards> Live<'shards, S> {
                 Err(other) => return Err(other.into()),
             }
         }
+    }
+}
+
+/// How something is tried until it is done.
+struct Trial<'c> {
+    /// The catalog it goes by.
+    catalog: Cow<'c, Catalog>,
+    tries: Tries,
+}
+
+impl<'c> Trial<'c> {
+    /// The first, by `catalog`.
+    fn by(catalog: &'c Catalog) -> Self {
+        Self {
+            catalog: Cow::Borrowed(catalog),
+            tries: Tries::default(),
+        }
+    }
+
+    /// The next, since this came to be `unmade` on `live`: by the newest
+    /// catalog if this one is outdated.
+    async fn again<S: Shards>(
+        mut self,
+        live: &Live<'_, S>,
+        unmade: Unmade,
+    ) -> Result<Self, Unanswered> {
+        if unmade == Unmade::Outdated {
+            let newest = Catalogs::new(live.shards).read(live.namespace).await?;
+            self.catalog = Cow::Owned(newest);
+        }
+        self.tries.again(live.shards, unmade).await?;
+        Ok(self)
+    }
+}
+
+/// Why something that `broken` stopped may be done again, if it may.
+fn unmade(broken: Broken) -> Result<Unmade, Unanswered> {
+    if let Broken::Unread(error) = broken {
+        Ok(error.into())
+    } else if matches!(broken, Broken::Fault(Fault::Unlaid)) {
+        // What came since says what some vertices and edges have.
+        Ok(Unmade::Outdated)
+    } else {
+        Err(broken.into())
     }
 }
 
@@ -417,7 +458,7 @@ async fn changes<S: Shards>(
             Ok(adapted.into_changes())
         }
         Work::Fill(id, vertices) => match catalog.building(id)? {
-            Some(building) => Ok(fill(graph, building, vertices).await?),
+            Some(building) => Ok(fill(graph, (catalog, building), vertices).await?),
             // Someone else built it as well.
             None => Ok(Changes::default()),
         },

@@ -9,9 +9,10 @@ use oleaph_graph::GlobalVertexId;
 
 use super::Broken;
 use super::eval::Sight;
-use super::facts::{Facts, Read, Want};
+use super::facts::Facts;
 use super::fault::Fault;
 use super::graph::Graph;
+use super::held::{Read, Want};
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::plan::expr::Expr;
@@ -95,7 +96,8 @@ impl<'run, G: Graph> Known<'run, G> {
                 return Err(Broken::Lost);
             }
             asked.extend(missing.iter().copied());
-            self.facts.learn(Read::of(self.graph, missing).await?)?;
+            self.facts
+                .learn(self.facts.look(self.graph, missing).await?)?;
         }
     }
 

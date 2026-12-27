@@ -1,6 +1,7 @@
 //! Tables that are declared, of a graph on two shards: whoever writes keeps
 //! to them, in either language, and what was there before is made to.
 
+mod altered;
 mod keys;
 mod references;
 mod together;
@@ -643,6 +644,43 @@ fn each_column_that_numbers_rows_counts_by_itself_until_it_goes() {
         asked.does("DELETE FROM item").await;
         asked.does("DROP TABLE item").await;
         assert_eq!(counts_kept(cluster).await, 0, "nothing is left of them");
+    });
+}
+
+#[test]
+fn a_column_that_changes_counts_on_as_long_as_it_numbers_the_rows() {
+    over(148, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE TABLE item (no SMALLSERIAL, name TEXT)")
+            .await;
+        let another = "INSERT INTO item (name) VALUES ('a')";
+        asked.does(another).await;
+        for change in ["DROP NOT NULL", "TYPE INTEGER"] {
+            let change = format!("ALTER TABLE item ALTER COLUMN no {change}");
+            asked.does(&change).await;
+            asked.does(another).await;
+            assert_eq!(counts_kept(cluster).await, 1, "{change}");
+        }
+        let all = asked.sql("SELECT no FROM item ORDER BY no").await;
+        assert_eq!(numbers(&all), [1, 2, 3]);
+        asked
+            .does("ALTER TABLE item ALTER COLUMN no DROP DEFAULT")
+            .await;
+        assert_eq!(counts_kept(cluster).await, 0, "it numbers them no more");
+    });
+}
+
+#[test]
+fn a_key_that_rows_do_not_keep_leaves_its_columns_as_they_were() {
+    over(149, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE TABLE item (no INTEGER)").await;
+        asked.does("INSERT INTO item (no) VALUES (1), (1)").await;
+        asked
+            .sql_fails("ALTER TABLE item ADD PRIMARY KEY (no)", "only one may")
+            .await;
+        asked.does("INSERT INTO item (no) VALUES (NULL)").await;
     });
 }
 

@@ -30,9 +30,9 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{Applying, Host, Member, Message, Parting, Round, Standing};
 use oleaph_bft::{Pace, Parted, Posted};
-use oleaph_client::{Call, Reply};
+use oleaph_client::{Admitted, Call, Reply};
 use oleaph_consensus::{Error, NodeId, Peer, Replicated as _};
-use oleaph_crypto::{SigningKey, VerifyingKey};
+use oleaph_crypto::{Chain, SigningKey, VerifyingKey};
 use oleaph_raft::Transport as _;
 use oleaph_shard::{NamespaceId, ShardId};
 use parking_lot::{Mutex, RwLock};
@@ -48,6 +48,7 @@ use crate::connection::{Quic, QuicLink};
 use crate::roster::Members;
 use crate::wall::Wall;
 
+pub(crate) mod guests;
 mod inlet;
 mod share;
 mod vouching;
@@ -463,6 +464,25 @@ impl Replicas {
             return Ok(Reply::NoReplica);
         }
         Ok(oleaph_client::answer_bft(&replica, call, &Wall).await)
+    }
+
+    /// `call`, if the replica of `shard` answers it for a guest that holds
+    /// the last key of `chain`, and that replica.
+    ///
+    /// # Errors
+    ///
+    /// What the guest is told instead.
+    pub(crate) fn admit(
+        &self,
+        shard: ShardId,
+        chain: Option<&Chain>,
+        call: Call,
+    ) -> Result<(Arc<BftReplica>, Admitted), Reply> {
+        let replica = self.get(shard);
+        let replica = replica.filter(|replica| replica.standing() != Standing::Behind);
+        let replica = replica.ok_or(Reply::NoReplica)?;
+        let admitted = oleaph_client::admit_guest(&replica, chain, call)?;
+        Ok((replica, admitted))
     }
 }
 

@@ -13,17 +13,18 @@ use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_data::{PropertyId, Record, Value as _};
 use oleaph_graph::{
-    AnyRead, Ask, Ends, Failure, Finding, Found, GlobalVertexId, GraphRead, NodeLabels, Refusal,
-    Vgp,
+    AnyProperty, AnyRead, Ask, Ends, Failure, Finding, Found, GlobalVertexId, GraphRead,
+    NodeLabels, Refusal, Vgp, is_named,
 };
 
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Stretch;
+use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::permit::Allowed;
 use crate::catalog::table::preset::{Sequence, Uuids};
 use crate::catalog::visible::Visible;
-use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
+use crate::run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
 use crate::spread::apart::Apart;
 
 /// What someone sees of a graph.
@@ -65,7 +66,7 @@ fn wanted(visible: &Visible, read: GraphRead) -> Option<GraphRead> {
             (Some(of.label()), read)
         }
         GraphRead::Between(ends) => (Some(ends.label()), read),
-        GraphRead::Property(..) | GraphRead::Labels(_) => (None, read),
+        GraphRead::Property(..) | GraphRead::Properties(_) | GraphRead::Labels(_) => (None, read),
         GraphRead::Incident(vertex, _) => (None, GraphRead::Incident(vertex, u32::MAX)),
         // Whatever else there is to read, nobody said who may.
         GraphRead::Room(_) | _ => return None,
@@ -74,14 +75,29 @@ fn wanted(visible: &Visible, read: GraphRead) -> Option<GraphRead> {
     is_seen.then_some(wanted)
 }
 
-/// What is known of the indexes of a graph that is seen in part.
+/// What a query goes by in a part of a graph.
+#[derive(Debug)]
+pub(super) struct Known {
+    /// The mark of the indexes. A part has none of them whole, so whoever asks
+    /// there does without.
+    mark: Mark,
+    /// Which properties lie with their vertices and edges.
+    layouts: Layouts,
+}
+
+impl Known {
+    pub(super) const fn new(mark: Mark, layouts: Layouts) -> Self {
+        Self { mark, layouts }
+    }
+}
+
+/// What is known of a graph that is seen in part.
 #[derive(Debug, Clone, Copy)]
 enum Names<'v> {
-    /// Those that are seen.
+    /// The names of what is seen.
     Seen(&'v Catalog),
-    /// The mark of those that a query goes by. A part of a graph has none
-    /// of them whole, so whoever asks there does without.
-    Marked(Mark),
+    /// What a query goes by, in a part of the graph.
+    Part(&'v Known),
 }
 
 impl Names<'_> {
@@ -89,16 +105,24 @@ impl Names<'_> {
     const fn unknown(self) -> Mark {
         match self {
             Self::Seen(catalog) => catalog.mark(),
-            Self::Marked(mark) => mark,
+            Self::Part(known) => known.mark,
         }
         .next()
+    }
+
+    /// The property that the values in `column` are of.
+    fn property(self, column: AnyProperty) -> Option<PropertyId> {
+        match self {
+            Self::Seen(catalog) => catalog.layouts().property(column),
+            Self::Part(known) => known.layouts.property(column),
+        }
     }
 
     /// Whether all of `stretches` are of indexes that are seen.
     fn have(self, stretches: &[Stretch]) -> bool {
         match self {
             Self::Seen(catalog) => stretches.iter().all(|at| catalog.has_stretch(at)),
-            Self::Marked(_) => false,
+            Self::Part(_) => false,
         }
     }
 }
@@ -344,10 +368,11 @@ impl<'v, G: Graph> Viewed<'v, G> {
             read.vertex().into_iter().chain(other)
         });
         let by_label = reads.iter().filter_map(|read| {
-            let GraphRead::Property(vertex, _) = read else {
-                return None;
-            };
-            Some(*vertex)
+            if let GraphRead::Property(vertex, _) | GraphRead::Properties(vertex) = read {
+                Some(*vertex)
+            } else {
+                None
+            }
         });
         let named = self.judge(named.collect());
         let (found, ()) = if asks.is_empty() {
@@ -384,11 +409,17 @@ impl<'v, G: Graph> Viewed<'v, G> {
             return Err(Refusal::Failed { vgp, failure });
         }
         if let GraphRead::Property(vertex, property) = read
-            && !self.reads(met, *vertex, PropertyId::new(property.id()))
+            && !self.reads_column(met, *vertex, *property)
         {
             return Ok(Found::nothing(read));
         }
         match found {
+            Some(Ok(Some(Found::Properties(mut cells)))) => {
+                if let GraphRead::Properties(vertex) = read {
+                    cells.retain(|(column, _)| self.reads_column(met, *vertex, *column));
+                }
+                Ok(Found::Properties(cells))
+            }
             Some(Ok(Some(found))) => met.shown(self.visible, read, found),
             Some(Err(refusal)) => Err(refusal),
             Some(Ok(None)) | None => Ok(Found::nothing(read)),
@@ -402,6 +433,17 @@ impl<'v, G: Graph> Viewed<'v, G> {
             .get(&vertex)
             .and_then(|labels| labels.as_ref().ok());
         labels.is_some_and(|labels| self.visible.node_shows(labels, property))
+    }
+
+    /// Whether what `vertex`, whose labels are met, has in `column` may be
+    /// read. One that the catalog lacks says only that this is not the newest,
+    /// and one that a program numbered itself has no name to be allowed by.
+    fn reads_column(&self, met: &Met, vertex: GlobalVertexId, column: AnyProperty) -> bool {
+        let property = self.names.property(column);
+        property.map_or_else(
+            || is_named(column.id()),
+            |property| self.reads(met, vertex, property),
+        )
     }
 
     /// What is to be read of `record`, which the graph keeps as `kept`.
@@ -426,18 +468,20 @@ impl<'v, G: Graph> Viewed<'v, G> {
 
 impl<'v, E, G: Graph<Error = Apart<E>>> Viewed<'v, G> {
     /// `graph`, a part of the whole, to whoever sees what is `visible` of it
-    /// and goes by indexes of that `mark`.
-    pub(super) const fn part(visible: &'v Visible, mark: Mark, graph: &'v G) -> Self {
+    /// and goes by what is `known`.
+    pub(super) const fn part(visible: &'v Visible, known: &'v Known, graph: &'v G) -> Self {
         /// Whether `why` says so.
         const fn is_elsewhere<E>(why: &Apart<E>) -> bool {
             matches!(why, Apart::Elsewhere(_))
         }
-        Self::judging((visible, Names::Marked(mark)), graph, is_elsewhere)
+        Self::judging((visible, Names::Part(known)), graph, is_elsewhere)
     }
 }
 
 impl<G: Graph> Graph for Viewed<'_, G> {
     type Error = G::Error;
+
+    const DISTANCE: Distance = G::DISTANCE;
 
     fn has(&self, vgp: Vgp) -> bool {
         self.graph.has(vgp)

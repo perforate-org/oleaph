@@ -125,7 +125,10 @@ impl Graph for Near {
         Err(Apart::Everywhere)
     }
 
-    async fn paged(&self, _: &[Page]) -> Result<Vec<Paged>, Self::Error> {
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Self::Error> {
+        if pages.is_empty() {
+            return Ok(Vec::new());
+        }
         Err(Apart::Everywhere)
     }
 }

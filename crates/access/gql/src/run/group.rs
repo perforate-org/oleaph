@@ -81,6 +81,19 @@ pub(super) fn unlike(rows: Vec<Vec<Value>>) -> Vec<usize> {
     unlike.collect()
 }
 
+/// Which rows there have been, by what they held in some places.
+#[derive(Debug, Default)]
+pub(super) struct Seen(HashSet<Group>);
+
+impl Seen {
+    /// Those of `rows` that hold in `slots` what none did before.
+    pub(super) fn only_new(&mut self, slots: &[Slot], rows: Vec<Row>) -> Vec<Row> {
+        let rows = rows.into_iter();
+        rows.filter(|row| self.0.insert(group_of(slots, row)))
+            .collect()
+    }
+}
+
 /// Rows by a key, the groups in the order that the first of each came.
 #[derive(Debug, Default)]
 pub(super) struct Groups {

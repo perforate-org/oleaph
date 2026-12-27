@@ -11,8 +11,8 @@ use oleaph_gql::{
     RecordOf, Refused, Settled, Text, Unfit, Unkept, Unlinked, Value,
 };
 use oleaph_graph::{
-    Applied, Ask as _, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId, Incident, Partitions,
-    SharedMemory, Vgp,
+    Applied, Ask as _, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId, GraphRead, Incident,
+    Partitions, SharedMemory, Vgp,
 };
 
 use super::{Failed, Held, PARTITIONS};
@@ -270,7 +270,7 @@ fn carry_out(partitions: &mut Partitions<SharedMemory>, intents: &EdgeIntents, p
     }
 }
 
-/// The labels of `vertex` and the edges at it.
+/// The labels of `vertex`, and its properties and the edges at it.
 fn around(
     partitions: &Partitions<SharedMemory>,
     vertex: GlobalVertexId,
@@ -278,6 +278,8 @@ fn around(
     let edges = partitions.read(&Incident::new(vertex, u32::MAX).read());
     let edges = Incident::found(edges.unwrap()).unwrap();
     let mut edges: Vec<_> = edges.iter().map(|edge| format!("{edge:?}")).collect();
+    let properties = partitions.read(&GraphRead::Properties(vertex)).unwrap();
+    edges.push(format!("{properties:?}"));
     edges.sort_unstable();
     (partitions.node_labels(vertex).unwrap(), edges)
 }

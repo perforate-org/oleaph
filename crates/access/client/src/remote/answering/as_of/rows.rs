@@ -3,7 +3,7 @@
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
-    Apart, Fragment, Going, Graph, Listing, Mark, Page, Paged, RecordOf, Stage, Stretch,
+    Apart, Distance, Fragment, Going, Graph, Listing, Mark, Page, Paged, RecordOf, Stage, Stretch,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 use oleaph_storage::Keys;
@@ -25,6 +25,8 @@ impl<M: Keys> Part<'_, M> {
 
 impl<M: Keys> Graph for Part<'_, M> {
     type Error = Apart<Unread<M::Error>>;
+
+    const DISTANCE: Distance = Distance::Near;
 
     fn has(&self, vgp: Vgp) -> bool {
         self.holds(vgp)

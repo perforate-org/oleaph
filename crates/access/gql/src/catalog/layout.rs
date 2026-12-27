@@ -9,224 +9,24 @@
 //! or as of an earlier moment is to take its number apart as whoever wrote it
 //! put it together. When a table goes, its name is given another number
 //! ([`Catalog::undeclare`](super::Catalog::undeclare)).
+//!
+//! What vertices have with them is in [`Columns`].
 
 use std::collections::BTreeMap;
 
 use lara_graph::{EdgeLabel, ValueKind};
 use leaph_gql::Value;
-use leaph_gql::ast::ValueType;
-use leaph_gql::value::moment::Moment;
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::{PropertyId, Record};
-use oleaph_graph::EdgeValue;
+use oleaph_graph::{AnyProperty, EdgeValue};
 
+use super::columns::{Cell, Columns, Laying};
+use super::fixed::{Fixed, decode_column, encode_column};
+use super::mark::Mark;
 use super::visible::Visible;
 
 /// How many bytes the number of an edge has at most.
 const WIDEST: u8 = 8;
-
-/// Set in the tag of a column that is hidden.
-const HIDDEN: u8 = 1 << 7;
-
-/// The values that take as many bytes whatever they are, by their type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Fixed {
-    Bool,
-    Int8,
-    Int16,
-    Int32,
-    Int64,
-    Uint8,
-    Uint16,
-    Uint32,
-    Uint64,
-    Float32,
-    Float64,
-    Date,
-    Time,
-    LocalTime,
-    /// Those that nanoseconds since 1970 reach in 8 bytes, as of the next
-    /// two.
-    DateTime,
-    LocalDateTime,
-    /// Those of no offset, which is what a table keeps.
-    ZonedDateTime,
-}
-
-impl Fixed {
-    /// Each, at the place that is its tag.
-    const ALL: [Self; 17] = [
-        Self::Bool,
-        Self::Int8,
-        Self::Int16,
-        Self::Int32,
-        Self::Int64,
-        Self::Uint8,
-        Self::Uint16,
-        Self::Uint32,
-        Self::Uint64,
-        Self::Float32,
-        Self::Float64,
-        Self::Date,
-        Self::Time,
-        Self::LocalTime,
-        Self::DateTime,
-        Self::LocalDateTime,
-        Self::ZonedDateTime,
-    ];
-
-    /// The values of `kind`, if they are such.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "no other type has values of a fixed width that are worth it"
-    )]
-    pub(super) fn of(kind: &ValueType) -> Option<Self> {
-        Some(match kind {
-            ValueType::NotNull(inner) => return Self::of(inner),
-            ValueType::Bool { .. } => Self::Bool,
-            ValueType::Int8 { .. } => Self::Int8,
-            ValueType::Int16 { .. } => Self::Int16,
-            ValueType::Int32 { .. } => Self::Int32,
-            ValueType::Int64 { .. } => Self::Int64,
-            ValueType::Uint8 { .. } => Self::Uint8,
-            ValueType::Uint16 { .. } => Self::Uint16,
-            ValueType::Uint32 { .. } => Self::Uint32,
-            ValueType::Uint64 { .. } => Self::Uint64,
-            ValueType::Float32 { .. } => Self::Float32,
-            ValueType::Float64 { .. } => Self::Float64,
-            ValueType::Date => Self::Date,
-            ValueType::Time => Self::Time,
-            ValueType::LocalTime { .. } => Self::LocalTime,
-            ValueType::DateTime => Self::DateTime,
-            ValueType::LocalDateTime { .. } | ValueType::Timestamp => Self::LocalDateTime,
-            ValueType::ZonedDateTime { .. } => Self::ZonedDateTime,
-            _ => return None,
-        })
-    }
-
-    /// How many bytes one takes.
-    const fn width(self) -> u8 {
-        match self {
-            Self::Bool | Self::Int8 | Self::Uint8 => 1,
-            Self::Int16 | Self::Uint16 => 2,
-            Self::Int32 | Self::Uint32 | Self::Float32 | Self::Date => 4,
-            // The nanoseconds of a day are fewer than 2^47.
-            Self::Time | Self::LocalTime => 6,
-            Self::Int64
-            | Self::Uint64
-            | Self::Float64
-            | Self::DateTime
-            | Self::LocalDateTime
-            | Self::ZonedDateTime => 8,
-        }
-    }
-
-    /// `value` as a number of that width, in the order of the values; `None`
-    /// for one that is not of these.
-    fn pack(self, value: &Value) -> Option<u64> {
-        Some(match (self, value) {
-            (Self::Bool, Value::Bool(value)) => u64::from(*value),
-            (Self::Int8, Value::Int8(value)) => (value.cast_unsigned() ^ (1 << 7)).into(),
-            (Self::Int16, Value::Int16(value)) => (value.cast_unsigned() ^ (1 << 15)).into(),
-            (Self::Int32, Value::Int32(value)) | (Self::Date, Value::Date(value)) => {
-                (value.cast_unsigned() ^ (1 << 31)).into()
-            }
-            (Self::Int64, Value::Int64(value)) => signed(*value),
-            (Self::Uint8, Value::Uint8(value)) => (*value).into(),
-            (Self::Uint16, Value::Uint16(value)) => (*value).into(),
-            (Self::Uint32, Value::Uint32(value)) => (*value).into(),
-            (Self::Uint64, Value::Uint64(value)) => *value,
-            (Self::Float32, Value::Float32(value)) => {
-                let bits = value.to_bits();
-                (if bits >> 31 == 0 {
-                    bits.saturating_add(1 << 31)
-                } else {
-                    !bits
-                })
-                .into()
-            }
-            (Self::Float64, Value::Float64(value)) => {
-                let bits = value.to_bits();
-                if bits >> 63 == 0 {
-                    bits.saturating_add(1 << 63)
-                } else {
-                    !bits
-                }
-            }
-            (Self::Time, Value::Time(nanos)) | (Self::LocalTime, Value::LocalTime(nanos)) => {
-                (*nanos >> 48 == 0).then_some(*nanos)?
-            }
-            (Self::DateTime, Value::DateTime(seconds, nanos))
-            | (Self::LocalDateTime, Value::LocalDateTime(seconds, nanos))
-            | (Self::ZonedDateTime, Value::ZonedDateTime(seconds, nanos, 0)) => {
-                let Moment::Within(moment) = Moment::of(*seconds, *nanos)? else {
-                    return None;
-                };
-                signed(moment)
-            }
-            _ => return None,
-        })
-    }
-
-    /// The value that [`Self::pack`] made `packed` of.
-    fn unpack(self, packed: u64) -> Option<Value> {
-        let moment = || Moment::Within(unsigned(packed)).parts();
-        let int = || Some((u32::try_from(packed).ok()? ^ (1 << 31)).cast_signed());
-        Some(match self {
-            Self::Bool => Value::Bool(packed != 0),
-            Self::Int8 => Value::Int8((u8::try_from(packed).ok()? ^ (1 << 7)).cast_signed()),
-            Self::Int16 => Value::Int16((u16::try_from(packed).ok()? ^ (1 << 15)).cast_signed()),
-            Self::Int32 => Value::Int32(int()?),
-            Self::Date => Value::Date(int()?),
-            Self::Int64 => Value::Int64(unsigned(packed)),
-            Self::Uint8 => Value::Uint8(packed.try_into().ok()?),
-            Self::Uint16 => Value::Uint16(packed.try_into().ok()?),
-            Self::Uint32 => Value::Uint32(packed.try_into().ok()?),
-            Self::Uint64 => Value::Uint64(packed),
-            Self::Float32 => {
-                let bits = u32::try_from(packed).ok()?;
-                let bits = if bits >> 31 == 0 {
-                    !bits
-                } else {
-                    bits ^ 1 << 31
-                };
-                Value::Float32(f32::from_bits(bits))
-            }
-            Self::Float64 => {
-                let bits = if packed >> 63 == 0 {
-                    !packed
-                } else {
-                    packed ^ 1 << 63
-                };
-                Value::Float64(f64::from_bits(bits))
-            }
-            Self::Time => Value::Time(packed),
-            Self::LocalTime => Value::LocalTime(packed),
-            Self::DateTime => {
-                let (seconds, nanos) = moment();
-                Value::DateTime(seconds, nanos)
-            }
-            Self::LocalDateTime => {
-                let (seconds, nanos) = moment();
-                Value::LocalDateTime(seconds, nanos)
-            }
-            Self::ZonedDateTime => {
-                let (seconds, nanos) = moment();
-                Value::ZonedDateTime(seconds, nanos, 0)
-            }
-        })
-    }
-}
-
-/// `value` so that the order stays as it is.
-const fn signed(value: i64) -> u64 {
-    value.cast_unsigned() ^ (1 << 63)
-}
-
-/// What [`signed`] made `value` of.
-const fn unsigned(value: u64) -> i64 {
-    (value ^ (1 << 63)).cast_signed()
-}
 
 /// Which properties the edges of a label carry in one number, the first in its
 /// highest bytes. One that is hidden from whoever the layout is for takes its
@@ -332,135 +132,164 @@ pub(crate) fn packed(value: &EdgeValue) -> Option<u64> {
     Some(u64::from_be_bytes(bytes))
 }
 
-/// The layouts of the labels that have one.
+/// Where properties lie with what they are of, as of a catalog.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Layouts(BTreeMap<EdgeLabel, Layout>);
+pub(crate) struct Layouts {
+    /// How edges have theirs, by those labels where some do.
+    edges: BTreeMap<EdgeLabel, Layout>,
+    /// Where vertices have theirs.
+    columns: Columns,
+    /// That of the catalog, once it is asked for them.
+    mark: Mark,
+}
 
 impl Layouts {
     /// That of the edges of `label`.
     pub(crate) fn get(&self, label: EdgeLabel) -> Option<&Layout> {
-        self.0.get(&label)
+        self.edges.get(&label)
     }
 
-    /// Whether no label has any.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    /// Whether the edges of no label have any.
+    pub(crate) fn are_of_no_edge(&self) -> bool {
+        self.edges.is_empty()
     }
 
-    /// These, as they are to whoever sees what is `visible`.
+    /// Whether vertices have something in columns.
+    pub(crate) const fn have_columns(&self) -> bool {
+        !self.columns.is_empty()
+    }
+
+    /// The columns that a value of `property` may be in.
+    pub(crate) fn columns_of(&self, property: PropertyId) -> impl Iterator<Item = AnyProperty> {
+        self.columns.of(property)
+    }
+
+    /// Whether something in `record` is of a property that a column is for.
+    pub(crate) fn have_columns_for(&self, record: &Record) -> bool {
+        self.columns.are_for_any(record)
+    }
+
+    /// The property that the values in `column` are of, if there is such a
+    /// column.
+    pub(crate) fn property(&self, column: AnyProperty) -> Option<PropertyId> {
+        self.columns.property(column)
+    }
+
+    /// The property that `cell` is of, and its value, if there is such a
+    /// column.
+    pub(crate) fn read(&self, cell: &Cell) -> Option<(PropertyId, Vec<u8>)> {
+        self.columns.read(cell)
+    }
+
+    /// `record` and what `cells` have besides, if there are such columns.
+    pub(crate) fn whole(&self, record: Record, cells: &[Cell]) -> Option<Record> {
+        self.columns.whole(record, cells)
+    }
+
+    /// What is to be written for a new vertex to have `all`.
+    pub(crate) fn laying(&self, all: &Record) -> Laying {
+        self.columns.laying(all)
+    }
+
+    /// What is to be written for a vertex to have `after`, as
+    /// [`Columns::relaying`] says.
+    pub(crate) fn relaying(&self, before: (&Record, Option<&Record>), after: &Record) -> Laying {
+        self.columns.relaying(before, after)
+    }
+
+    /// Whether vertices of a partition that is marked `mark` may have
+    /// something in columns that these do not know of.
+    pub(crate) fn are_older(&self, mark: Mark) -> bool {
+        self.mark < mark
+    }
+
+    /// These, which a catalog says that has `mark`.
+    pub(super) fn marked(&self, mark: Mark) -> Self {
+        Self {
+            mark,
+            ..self.clone()
+        }
+    }
+
+    /// These, as they are to whoever sees what is `visible`. The columns of
+    /// vertices are all there, as which are seen is for the labels of each
+    /// vertex to say.
     pub(super) fn seen(&self, visible: &Visible) -> Self {
-        let held = self
-            .0
-            .iter()
-            .filter(|(label, _)| visible.has_edges(**label));
+        let held = self.edges.iter();
+        let held = held.filter(|(label, _)| visible.has_edges(**label));
         let seen = held.map(|(label, layout)| (*label, layout.seen(*label, visible)));
-        Self(seen.collect())
+        Self {
+            edges: seen.collect(),
+            ..self.clone()
+        }
     }
 
     /// These with `layout` for `label`, unless it has one.
     pub(super) fn with(&self, label: EdgeLabel, layout: Option<Layout>) -> Self {
         let mut layouts = self.clone();
         if let Some(layout) = layout {
-            let _held = layouts.0.entry(label).or_insert(layout);
+            let _held = layouts.edges.entry(label).or_insert(layout);
         }
         layouts
     }
 
-    /// Whether they hide a column from whoever they are for.
+    /// These, where vertices have each of `columns` with them as well.
+    pub(super) fn with_columns(&self, columns: impl Iterator<Item = (PropertyId, Fixed)>) -> Self {
+        Self {
+            columns: self.columns.with(columns),
+            ..self.clone()
+        }
+    }
+
+    /// Whether they hide a column of edges from whoever they are for.
     pub(super) fn hide(&self) -> bool {
-        let mut columns = self.0.values().flat_map(|Layout(columns)| columns);
+        let mut columns = self.edges.values().flat_map(|Layout(columns)| columns);
         columns.any(|(property, _)| property.is_none())
     }
 
     /// Appends `count u32 | (label u16 | columns u8 | (property u16 | kind
-    /// u8)*)*`, the labels ascending. The kind of a column that is hidden has
-    /// its highest bit set, and its property is 0.
+    /// u8)*)*`, the labels ascending, and the columns of vertices.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        put_count(out, self.0.len())?;
-        for (label, Layout(columns)) in &self.0 {
+        put_count(out, self.edges.len())?;
+        for (label, Layout(columns)) in &self.edges {
             out.extend_from_slice(&label.id().to_le_bytes());
             out.push(u8::try_from(columns.len()).map_err(std::io::Error::other)?);
             for (property, fixed) in columns {
-                let tag = Fixed::ALL.iter().position(|kind| kind == fixed);
-                let tag = tag.and_then(|tag| u8::try_from(tag).ok());
-                let tag = tag.unwrap_or(u8::MAX);
-                let shown = property.map(|property| (property.get(), tag));
-                let (number, tag) = shown.unwrap_or_else(|| (0, tag.saturating_add(HIDDEN)));
-                out.extend_from_slice(&number.to_le_bytes());
-                out.push(tag);
+                encode_column((*property, *fixed), out);
             }
         }
-        Ok(())
+        self.columns.encode(out)
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut layouts = BTreeMap::new();
+        let mut edges = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let label = EdgeLabel::new(reader.read()?);
-            let columns = (0..reader.read::<u8>()?).map(|_| {
-                let (property, tag) = (reader.read()?, reader.read::<u8>()?);
-                let property = match (tag & HIDDEN, property) {
-                    (0, property) => Some(PropertyId::new(property)),
-                    (_, 0) => None,
-                    _ => return Err(DecodeError::Invalid),
-                };
-                let fixed = Fixed::ALL.get(usize::from(tag & !HIDDEN));
-                Ok((property, *fixed.ok_or(DecodeError::Invalid)?))
-            });
+            let columns = (0..reader.read::<u8>()?).map(|_| decode_column(reader));
             let layout = Layout::fitting(columns.collect::<Result<_, DecodeError>>()?);
             let layout = layout.ok().flatten().ok_or(DecodeError::Invalid)?;
-            let last = layouts.last_key_value();
+            let last = edges.last_key_value();
             if last.is_some_and(|(last, _)| *last >= label) {
                 return Err(DecodeError::Invalid);
             }
-            let _none = layouts.insert(label, layout);
+            let _none = edges.insert(label, layout);
         }
-        Ok(Self(layouts))
+        Ok(Self {
+            edges,
+            columns: Columns::decode(reader)?,
+            mark: Mark::NONE,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use leaph_gql::ast::Keyword;
-    use leaph_gql::value::cmp::compare_values;
     use proptest::prelude::*;
 
     use super::*;
-
-    const SECOND: i128 = 1_000_000_000;
-    const DAY: u64 = 86_400_000_000_000;
-
-    fn moment() -> impl Strategy<Value = (i64, u32)> {
-        any::<i64>().prop_map(|nanos| Moment::Within(nanos).parts())
-    }
-
-    /// The values of a type, for a table to keep.
-    fn values(fixed: Fixed) -> BoxedStrategy<Value> {
-        match fixed {
-            Fixed::Bool => any::<bool>().prop_map(Value::Bool).boxed(),
-            Fixed::Int8 => any::<i8>().prop_map(Value::Int8).boxed(),
-            Fixed::Int16 => any::<i16>().prop_map(Value::Int16).boxed(),
-            Fixed::Int32 => any::<i32>().prop_map(Value::Int32).boxed(),
-            Fixed::Int64 => any::<i64>().prop_map(Value::Int64).boxed(),
-            Fixed::Uint8 => any::<u8>().prop_map(Value::Uint8).boxed(),
-            Fixed::Uint16 => any::<u16>().prop_map(Value::Uint16).boxed(),
-            Fixed::Uint32 => any::<u32>().prop_map(Value::Uint32).boxed(),
-            Fixed::Uint64 => any::<u64>().prop_map(Value::Uint64).boxed(),
-            Fixed::Float32 => any::<f32>().prop_map(Value::Float32).boxed(),
-            Fixed::Float64 => any::<f64>().prop_map(Value::Float64).boxed(),
-            Fixed::Date => any::<i32>().prop_map(Value::Date).boxed(),
-            Fixed::Time => (0..DAY).prop_map(Value::Time).boxed(),
-            Fixed::LocalTime => (0..DAY).prop_map(Value::LocalTime).boxed(),
-            Fixed::DateTime => moment().prop_map(|(s, n)| Value::DateTime(s, n)).boxed(),
-            Fixed::LocalDateTime => moment()
-                .prop_map(|(s, n)| Value::LocalDateTime(s, n))
-                .boxed(),
-            Fixed::ZonedDateTime => moment()
-                .prop_map(|(s, n)| Value::ZonedDateTime(s, n, 0))
-                .boxed(),
-        }
-    }
+    use crate::catalog::fixed::HIDDEN;
+    use crate::catalog::fixed::tests::values;
 
     /// A layout, and the values of an edge that it is for.
     fn laid() -> impl Strategy<Value = (Layout, Vec<Value>)> {
@@ -499,20 +328,6 @@ mod tests {
         }
 
         #[test]
-        fn numbers_are_in_the_order_of_the_values(
-            (fixed, one, other) in proptest::sample::select(Fixed::ALL.to_vec())
-                .prop_flat_map(|fixed| (Just(fixed), values(fixed), values(fixed)))
-        ) {
-            let numbers = [&one, &other].map(|value| fixed.pack(value).unwrap());
-            let order = match (&one, &other) {
-                (Value::Float32(one), Value::Float32(other)) => one.total_cmp(other),
-                (Value::Float64(one), Value::Float64(other)) => one.total_cmp(other),
-                _ => compare_values(&one, &other).unwrap(),
-            };
-            prop_assert_eq!(numbers[0].cmp(&numbers[1]), order);
-        }
-
-        #[test]
         fn layouts_are_read_as_they_were_written(
             all in proptest::collection::btree_map(any::<u16>(), laid(), 0..4),
             hidden in proptest::option::of(0_u16..4),
@@ -523,8 +338,11 @@ mod tests {
                 let columns = columns.map(|(id, fixed)| (id.filter(|id| Some(*id) != hidden), fixed));
                 (EdgeLabel::new(label), Layout(columns.collect()))
             });
-            let layouts = Layouts(laid.collect());
-            let mut columns = layouts.0.values().flat_map(|Layout(columns)| columns);
+            let layouts = Layouts {
+                edges: laid.collect(),
+                ..Layouts::default()
+            };
+            let mut columns = layouts.edges.values().flat_map(|Layout(columns)| columns);
             prop_assert_eq!(layouts.hide(), columns.any(|(id, _)| id.is_none()));
             let mut bytes = Vec::new();
             layouts.encode(&mut bytes).unwrap();
@@ -532,131 +350,6 @@ mod tests {
             prop_assert_eq!(Layouts::decode(&mut reader), Ok(layouts));
             prop_assert!(reader.finish().is_ok());
         }
-    }
-
-    #[test]
-    fn the_types_of_a_fixed_width_are_told() {
-        let named = |name: &str| Keyword::new(name);
-        for (kind, fixed) in [
-            (
-                ValueType::Bool {
-                    keyword: named("BOOL"),
-                },
-                Fixed::Bool,
-            ),
-            (
-                ValueType::Int8 {
-                    keyword: named("INT8"),
-                },
-                Fixed::Int8,
-            ),
-            (
-                ValueType::Int16 {
-                    keyword: named("INT16"),
-                },
-                Fixed::Int16,
-            ),
-            (
-                ValueType::Int32 {
-                    keyword: named("INT32"),
-                },
-                Fixed::Int32,
-            ),
-            (
-                ValueType::Int64 {
-                    keyword: named("INT64"),
-                },
-                Fixed::Int64,
-            ),
-            (
-                ValueType::Uint8 {
-                    keyword: named("UINT8"),
-                },
-                Fixed::Uint8,
-            ),
-            (
-                ValueType::Uint16 {
-                    keyword: named("UINT16"),
-                },
-                Fixed::Uint16,
-            ),
-            (
-                ValueType::Uint32 {
-                    keyword: named("UINT32"),
-                },
-                Fixed::Uint32,
-            ),
-            (
-                ValueType::Uint64 {
-                    keyword: named("UINT64"),
-                },
-                Fixed::Uint64,
-            ),
-            (
-                ValueType::Float32 {
-                    keyword: named("FLOAT32"),
-                },
-                Fixed::Float32,
-            ),
-            (
-                ValueType::Float64 {
-                    keyword: named("FLOAT64"),
-                },
-                Fixed::Float64,
-            ),
-            (ValueType::Date, Fixed::Date),
-            (ValueType::Time, Fixed::Time),
-            (
-                ValueType::LocalTime {
-                    keyword: named("LOCAL TIME"),
-                },
-                Fixed::LocalTime,
-            ),
-            (ValueType::DateTime, Fixed::DateTime),
-            (ValueType::Timestamp, Fixed::LocalDateTime),
-        ] {
-            assert_eq!(Fixed::of(&kind), Some(fixed), "{kind:?}");
-            let never_null = ValueType::NotNull(Box::new(kind));
-            assert_eq!(Fixed::of(&never_null), Some(fixed));
-        }
-        assert_eq!(Fixed::of(&ValueType::Json), None);
-    }
-
-    #[test]
-    fn a_moment_out_of_reach_has_no_number() {
-        let (last, first) = (i64::MAX, i64::MIN);
-        for (edge, beyond) in [(last, 1), (first, -1)] {
-            let within = Moment::Within(edge).parts();
-            let total = i128::from(within.0) * SECOND + i128::from(within.1);
-            assert_eq!(total, i128::from(edge));
-            let past = total + beyond;
-            let past = (
-                i64::try_from(past.div_euclid(SECOND)).unwrap(),
-                u32::try_from(past.rem_euclid(SECOND)).unwrap(),
-            );
-            for (fixed, (seconds, nanos), number) in [
-                (Fixed::DateTime, within, Some(signed(edge))),
-                (Fixed::DateTime, past, None),
-                (Fixed::LocalDateTime, within, Some(signed(edge))),
-                (Fixed::LocalDateTime, past, None),
-                (Fixed::ZonedDateTime, within, Some(signed(edge))),
-                (Fixed::ZonedDateTime, past, None),
-            ] {
-                let numbers = [
-                    Value::DateTime(seconds, nanos),
-                    Value::LocalDateTime(seconds, nanos),
-                    Value::ZonedDateTime(seconds, nanos, 0),
-                ];
-                let numbers = numbers.iter().filter_map(|value| fixed.pack(value));
-                assert_eq!(
-                    numbers.collect::<Vec<_>>(),
-                    Vec::from_iter(number),
-                    "{fixed:?}"
-                );
-            }
-        }
-        let elsewhere = Value::ZonedDateTime(0, 0, 60);
-        assert_eq!(Fixed::ZonedDateTime.pack(&elsewhere), None);
     }
 
     #[test]
@@ -695,7 +388,8 @@ mod tests {
 
     #[test]
     fn what_is_no_layout_is_not_read() {
-        let read = |bytes: &[u8]| Layouts::decode(&mut Reader::new(bytes));
+        // There are no columns after them.
+        let read = |bytes: &[u8]| Layouts::decode(&mut Reader::new(&[bytes, &[0; 4]].concat()));
         let bool = |label: u8| [label, 0, 1, 0, 0, 0];
         assert!(read(&[&[2, 0, 0, 0], &bool(4)[..], &bool(8)].concat()).is_ok());
         assert!(read(&[1, 0, 0, 0, 4, 0, 1, 0, 0, HIDDEN]).is_ok());

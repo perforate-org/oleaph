@@ -120,14 +120,58 @@ pub(super) fn property_of<M: Memory>(
 ) -> Result<Option<PropertyValue>, Error> {
     let kept = kept_as(property)?;
     is_vertex(graph, vertex)?;
-    let graph = LowLevel::new(graph);
-    let of = graph
-        .column_width(kept)
-        .and_then(|width| PropertyType::sized(graph.column_kind(kept), usize::from(width)).ok());
-    // Nothing was ever kept under it.
-    let Some(of) = of else { return Ok(None) };
+    let of = type_of(LowLevel::new(graph), kept);
+    of.map_or(Ok(None), |of| value_of(graph, vertex, kept, of))
+}
+
+/// The properties that a graph keeps something under, or ever did, and the
+/// types of what it keeps, by the numbers of the properties, ascending.
+pub(super) struct Columns(Vec<(AnyProperty, PropertyType)>);
+
+impl Columns {
+    /// Those of `graph`.
+    pub(super) fn of<M: Memory>(graph: &Graph<M>) -> Self {
+        let graph = LowLevel::new(graph);
+        // The one of ghosts comes before the first.
+        let numbers = graph.columns().filter_map(|kept| kept.checked_sub(1));
+        let columns = numbers.filter_map(|number| {
+            let property = AnyProperty::new(number);
+            Some((property, type_of(graph, kept_as(property).ok()?)?))
+        });
+        Self(columns.collect())
+    }
+
+    /// What `vertex` of `graph`, which these are of, has under each that it has
+    /// something under.
+    pub(super) fn values<M: Memory>(
+        &self,
+        graph: &Graph<M>,
+        vertex: GlobalVertexId,
+    ) -> Result<Vec<(AnyProperty, PropertyValue)>, Error> {
+        is_vertex(graph, vertex)?;
+        let values = self.0.iter().filter_map(|(property, of)| {
+            let value = kept_as(*property).and_then(|kept| value_of(graph, vertex, kept, *of));
+            Some(value.transpose()?.map(|value| (*property, value)))
+        });
+        values.collect()
+    }
+}
+
+/// The type of what `graph` keeps as `kept`, if it ever kept anything as that.
+fn type_of<M: Memory>(graph: LowLevel<'_, M>, kept: AnyProperty) -> Option<PropertyType> {
+    let width = graph.column_width(kept)?;
+    PropertyType::sized(graph.column_kind(kept), usize::from(width)).ok()
+}
+
+/// What `vertex` of `graph` has as `kept`, whose values are `of` a type.
+fn value_of<M: Memory>(
+    graph: &Graph<M>,
+    vertex: GlobalVertexId,
+    kept: AnyProperty,
+    of: PropertyType,
+) -> Result<Option<PropertyValue>, Error> {
     let mut value = PropertyValue::zero(of);
-    let has = graph
+    let has = LowLevel::new(graph)
         .node_value(vertex.node(), kept, value.bytes_mut())
         .map_err(within(vertex.vgp()))?;
     Ok(has.then_some(value))
@@ -136,16 +180,10 @@ pub(super) fn property_of<M: Memory>(
 /// All that `vertex` of `graph` has of its own, and the vertex itself last.
 pub(super) fn all<M: Memory>(graph: &Graph<M>, vertex: GlobalVertexId) -> Result<Vec<Lost>, Error> {
     let labels = node_labels(graph, vertex)?;
-    let mut all: Vec<Lost> = labels.into_iter().map(Lost::Label).collect();
-    let columns = LowLevel::new(graph).columns();
-    // The one of ghosts comes before the first.
-    for id in columns.filter_map(|kept| kept.checked_sub(1)) {
-        let property = AnyProperty::new(id);
-        let value = property_of(graph, vertex, property)?;
-        all.extend(value.map(|value| Lost::Value(property, value)));
-    }
-    all.push(Lost::Vertex);
-    Ok(all)
+    let values = Columns::of(graph).values(graph, vertex)?.into_iter();
+    let values = values.map(|(property, value)| Lost::Value(property, value));
+    let all = labels.into_iter().map(Lost::Label).chain(values);
+    Ok(all.chain([Lost::Vertex]).collect())
 }
 
 /// An error of the graph of partition `vgp`.

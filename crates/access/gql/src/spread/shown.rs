@@ -10,8 +10,8 @@ use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::row::element::{Edge, Element, Owner, Walk};
 use crate::run::eval::Sight;
-use crate::run::facts::Want;
 use crate::run::fault::Fault;
+use crate::run::held::Want;
 use crate::run::known::looks;
 
 /// Shows what rows hold of the graph, by the names in a catalog.
