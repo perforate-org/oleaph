@@ -5,6 +5,7 @@
 //! <dir>/console/operators/<principal>    since when, in milliseconds since the Unix epoch
 //! <dir>/console/invitations/<hash>       until when it is good, the same way
 //! <dir>/console/address                  where the console listens
+//! <dir>/console/history/                 what the node measured over the last day
 //! ```
 //!
 //! Each fact is a file, so that a node that runs and a command beside it
@@ -19,6 +20,7 @@ use oleaph_crypto::Principal;
 use oleaph_storage::Deadline;
 use oleaph_wal::disk;
 
+use crate::history::History;
 use crate::invitation::{Invitation, LASTS};
 
 /// The folder of a node's own where its console keeps what it knows.
@@ -27,6 +29,8 @@ const CONSOLE: &str = "console";
 const OPERATORS: &str = "operators";
 /// The folder in it with a file for each invitation not used yet.
 const INVITATIONS: &str = "invitations";
+/// The folder in it with what the node measured.
+const HISTORY: &str = "history";
 /// The file in it that says where the console listens.
 const ADDRESS: &str = "address";
 
@@ -41,7 +45,7 @@ pub struct Folder {
 #[non_exhaustive]
 pub enum Unenrolled {
     /// It was used or it expired, or there never was one.
-    #[error("this link was used or has expired: make a new one with `oleaph console`")]
+    #[error("This link was used or has expired")]
     Spent,
     /// The node's directory could not be read or written.
     #[error(transparent)]
@@ -118,6 +122,11 @@ impl Folder {
     pub fn includes(&self, principal: &Principal) -> io::Result<bool> {
         let path = self.dir.join(OPERATORS).join(principal.to_string());
         path.try_exists()
+    }
+
+    /// What the node measured over the last day.
+    pub(crate) fn history(&self) -> History {
+        History::at(self.dir.join(HISTORY))
     }
 
     /// Keeps that the console listens at `addr`.

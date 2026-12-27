@@ -24,7 +24,9 @@ use crate::bft::guests::{self, Guests, Knock};
 use crate::bft::{Replicas, Share};
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
-use crate::given::{Holding, Judges, Offer, Routing, Running, Searching, Unsearched, ran, shared};
+use crate::given::{
+    Holding, Judges, Offer, Routing, Running, Searching, Telling, Unsearched, ran, shared,
+};
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster, Strangers};
 use crate::socket::{self, Cramped};
@@ -241,6 +243,7 @@ impl Endpoint {
             judges: Arc::default(),
             routing: Arc::default(),
             running: Arc::default(),
+            telling: Arc::default(),
             #[cfg(feature = "bft")]
             committees: self.committees,
             #[cfg(feature = "bft")]
@@ -303,6 +306,13 @@ impl Server {
     /// answers that it runs none.
     pub fn run_with(&self, running: Weak<dyn Running>) {
         let _taken = self.serving.running.set(running);
+    }
+
+    /// Has `telling` say how this node fares when another node asks
+    /// ([`Steer::Look`]). Until it does, and after the first, this node only
+    /// answers that it does not say.
+    pub fn tell_with(&self, telling: Arc<dyn Telling>) {
+        let _taken = self.serving.telling.set(telling);
     }
 
     /// A way to reach the nodes that answers what is asked of `me`, the
@@ -382,6 +392,8 @@ struct Serving {
     /// What runs queries, once set. It reaches this node through what holds
     /// this, so it is not kept from here.
     running: Arc<OnceLock<Weak<dyn Running>>>,
+    /// What says how this node fares, once set.
+    telling: Arc<OnceLock<Arc<dyn Telling>>>,
     #[cfg(feature = "bft")]
     committees: Replicas,
     /// How it takes guests, if it does.
@@ -642,13 +654,19 @@ async fn stream(
             raft(sender, message, &serving.inbox)
         }
         (Some((Channel::Meta, call)), Caller::Node(_)) => meta(call, &serving.inbox).await,
-        (Some((Channel::Steer, steer)), Caller::Node(_)) => steered(steer, &serving.inbox).await,
+        (Some((Channel::Steer, steer)), Caller::Node(_)) => steered(steer, &serving).await,
         (Some((Channel::Client, request)), _) => client(request, &serving).await,
         (Some((Channel::Meta, call)), Caller::Client | Caller::Member(_)) => {
             controlled(call, &key, &serving.inbox).await
         }
-        (Some((Channel::Raft | Channel::Steer, _)), Caller::Client | Caller::Member(_)) => {
+        (Some((Channel::Raft, _)), Caller::Client | Caller::Member(_)) => {
             Response::Refused(Refusal::Forged).encode()
+        }
+        // It tells a member of a committee that this node runs, which the
+        // member would otherwise not know from having no answer.
+        (Some((Channel::Steer, _)), Caller::Client | Caller::Member(_)) => {
+            let refused = Steered::Failed("a node asks that of its own cluster only".to_owned());
+            refused.encode().unwrap_or_default()
         }
         #[cfg(not(feature = "bft"))]
         (Some((Channel::Introduced, _)), _) => Response::Refused(Refusal::Malformed).encode(),
@@ -710,7 +728,8 @@ fn unheld() -> Answer {
 
 /// Does the [`Steer`] `bytes` asks of the shards this node leads, and
 /// encodes what came of it. An answer too long to encode is none.
-async fn steered(bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
+async fn steered(bytes: &[u8], serving: &Serving) -> Vec<u8> {
+    let inbox = &serving.inbox;
     let steered = match Steer::decode(bytes) {
         Ok(Steer::Busy) => Steered::Leading(leading(inbox.replicas())),
         Ok(Steer::Lead(shard, to)) => match inbox.replica(shard) {
@@ -724,6 +743,10 @@ async fn steered(bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
             Ok(_) => Steered::Halved,
             Err(error) => Steered::Failed(error.to_string()),
         },
+        Ok(Steer::Look) => serving.telling.get().map_or_else(
+            || Steered::Failed("this node does not say how it fares".to_owned()),
+            |telling| Steered::Seen(telling.tell()),
+        ),
         Err(error) => Steered::Failed(format!("the steer does not decode: {error}")),
     };
     steered.encode().unwrap_or_default()

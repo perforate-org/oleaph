@@ -370,6 +370,37 @@ fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
 }
 
 #[test]
+fn a_leader_tells_how_much_of_what_it_committed_a_member_lacks() {
+    SimRuntime::with_seed(3).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        let away = (1..=3).find(|node| id(*node) != leader.id()).unwrap();
+        let (index, _) = leader.replicate(put("a")).await.unwrap();
+        cluster.applied(away, index).await;
+        for _ in 0..500 {
+            if leader.behind(id(away)) == Some(0) {
+                break;
+            }
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(leader.behind(id(away)), Some(0));
+        cluster.isolate(away);
+        for key in ["b", "c"] {
+            let _written = leader.replicate(put(key)).await.unwrap();
+        }
+        assert_eq!(leader.behind(id(away)), Some(2));
+        assert_eq!(leader.behind(leader.id()), Some(0));
+        assert_eq!(leader.behind(id(9)), None, "no member");
+        let follower = cluster.replica(away);
+        assert_eq!(follower.behind(leader.id()), None, "it hears of none");
+        assert_eq!(follower.behind(id(away)), None);
+    });
+}
+
+#[test]
 fn a_write_a_new_leader_never_saw_is_lost_and_may_be_sent_again() {
     SimRuntime::with_seed(3).block_on(async {
         let cluster = Cluster::founded(&[1, 2, 3]);
