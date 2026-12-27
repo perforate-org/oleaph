@@ -19,7 +19,7 @@
 //! assert_eq!(key.as_str(), "2026/12/plan.typ");
 //! assert_eq!(bucket.to_string(), "notes");
 //! assert!("Notes".parse::<BucketName>().is_err());
-//! # Ok::<(), oleaph_objects::Misnamed>(())
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 mod catalog;
@@ -41,7 +41,8 @@ pub use chunks::mending::{Mended, Mending};
 pub use entry::{
     Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, MOST_METADATA, Moment, NotATag, Upload,
 };
-pub use name::{BucketName, MOST_KEY, Misnamed, ObjectKey, PlaceName};
+pub use name::{MOST_KEY, Misnamed, ObjectKey, PlaceName};
+pub use oleaph_storage::{BadBucketName, BucketName};
 pub use store::keys::Keys;
 #[cfg(any(test, feature = "memory"))]
 pub use store::memory::Memory;

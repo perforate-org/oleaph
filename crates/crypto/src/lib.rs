@@ -67,7 +67,9 @@ pub use delegation::{
     Assertion, Broken, Callers, Chain, Delegation, PasskeyRoot, Root, SignedDelegation, Trust,
 };
 pub use derived::Derived;
-pub use key::{InvalidKey, InvalidSignature, Signature, SigningKey, VerifyingKey, from_hex};
+pub use key::{
+    InvalidKey, InvalidSignature, Signature, SigningKey, VerifyingKey, from_hex, to_hex,
+};
 pub use principal::{InvalidPrincipal, Principal};
 pub use resistant::{
     Classical, DualKey, DualSecret, DualSignature, InvalidResistantKey, ResistantKey,

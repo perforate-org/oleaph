@@ -2,19 +2,20 @@
 //!
 //! Whatever built the app leaves it in a folder of one shape ([`Built`]), and
 //! [`deploy`] puts what that holds at a [`Destination`]: first which files the
-//! version has, then those that are not there yet, each also in Brotli where that is smaller and as what
-//! changed since the versions before, and only then the app, so that no page
-//! points to a file that is not there.
+//! version has, then those that are not there yet, each also in Brotli where
+//! that is smaller and as what changed since the versions before, and only then
+//! the app, so that no page points to a file that is not there.
 
 mod bucket;
 mod built;
 mod contents;
 mod files;
 mod name;
+mod off;
 mod shape;
 
-pub use bucket::{Bucket, Unrecorded};
-pub use built::{Built, Unbuilt};
+pub use bucket::{Bucket, Taken, Unrecorded};
+pub use built::{Built, Misplaced, Unbuilt};
 pub use contents::{Contents, Families, Stray};
 pub use files::Files;
 pub use name::{FileName, Misnamed};
