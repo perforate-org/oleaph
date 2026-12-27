@@ -76,7 +76,7 @@ fn deploys(
     assert!(!early && why.contains("site is not installed"), "{why}");
     let sent = shown(deploy(&from));
     assert!(
-        sent.starts_with("files: 1 sent, 0 there already\n"),
+        sent.starts_with("files: 1 sent, 0 there already\nok: "),
         "{sent}"
     );
     assert!(
@@ -96,7 +96,7 @@ fn deploys(
     let (hash, _) = first.split_once('.').unwrap();
     assert!(
         tried.starts_with(
-            "files: 1 sent, 0 there already\ntold by what changed since older ones: 1\n"
+            "files: 1 sent, 0 there already\ntold by what changed since older ones: 1\nok: "
         ),
         "{tried}"
     );

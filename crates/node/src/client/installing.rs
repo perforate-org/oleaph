@@ -145,12 +145,13 @@ fn said(deployed: &Deployed, (app, debut): (&AppName, Debut), name: &SpaceName) 
     if (sent, there) != (0, 0) {
         lines.push(format!("files: {sent} sent, {there} there already"));
     }
-    if since > 0 {
-        lines.push(format!("told by what changed since older ones: {since}"));
-    }
-    if deployed.removed > 0 {
-        let removed = deployed.removed;
-        lines.push(format!("files of older versions: {removed} removed"));
+    for (what, count) in [
+        ("told by what changed since older ones", since),
+        ("files of older versions removed", deployed.removed),
+    ] {
+        if count > 0 {
+            lines.push(format!("{what}: {count}"));
+        }
     }
     let edition = deployed.edition;
     lines.push(match debut {
