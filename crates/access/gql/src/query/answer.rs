@@ -256,10 +256,26 @@ pub(crate) async fn answer<G: Graph>(
 #[cfg(test)]
 mod tests {
     use leaph_gql::Value;
+    use leaph_gql::ast::{Keyword, ValueType};
+    use leaph_sql::schema::Steps;
     use oleaph_codec::Reader;
 
     use super::{Answer, Unplaced};
+    use crate::catalog::table::sequence::Separate;
+    use crate::catalog::table::source::Source;
     use crate::plan::column::ResultColumn;
+    use crate::query::recalled::Recalled;
+
+    /// Numbers that a sequence came to, in each way that there is.
+    fn numbers() -> Vec<Recalled> {
+        let kind = ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        };
+        let kept = Source::new(&kind).unwrap();
+        let sequence = Separate::new(kept, Steps::of(&kind), None).sequence();
+        let given = Recalled::given(&sequence, 7);
+        vec![given, Recalled::set(&sequence, -40)]
+    }
 
     #[test]
     fn an_answer_comes_back_as_it_was() {
@@ -268,7 +284,10 @@ mod tests {
         let rows = vec![vec![Value::Uint64(1), Value::Null]; 3];
         let whole = Answer::new(columns, rows);
         assert_eq!(whole.count(), 3);
-        for answer in [whole, Answer::default(), Answer::counting(7)] {
+        let counted = Unplaced(whole.clone()).recalling(numbers());
+        let counted = counted.whole();
+        assert_eq!(counted.recalled(), numbers());
+        for answer in [whole, counted, Answer::default(), Answer::counting(7)] {
             let mut bytes = Vec::new();
             answer.encode(&mut bytes).unwrap();
             let mut reader = Reader::new(&bytes);
