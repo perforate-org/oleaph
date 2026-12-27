@@ -4,7 +4,11 @@
 //! values are searchable: a document is the value at its id, as it was put.
 //! The spaces of the node that are searchable are thus its indexes, and
 //! what removes one leaves its space, empty and not searchable. The keys
-//! it answers to are in a space of their own.
+//! it answers to are in a space of their own, and so is what is known of
+//! the tables that indexes follow.
+
+mod feed;
+mod origins;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -14,17 +18,21 @@ use std::time::Duration;
 use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::SigningKey;
+use oleaph_follow::{Source, Status};
 use oleaph_meta::{Assurance, Installing, Meta, MetaError, Registry, SpaceName};
 use oleaph_net::{Inbox, Near, Quic, Replica, Wall};
 use oleaph_search::{
-    Access, Document, Found, Grant, Hit, Id, IndexName, Kept, KeyId, Query, Server, Shelf, Unserved,
+    Access, Document, Found, Grant, Hit, Id, IndexName, Kept, KeyId, Query, Server, Shelf, Sourced,
+    Unserved,
 };
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Install, Searchable, Version, WriteBatch};
 use tokio::net::TcpListener;
-use tokio::sync::{OnceCell, RwLock};
+use tokio::sync::{OnceCell, RwLock, watch};
 use tokio::task::{JoinSet, spawn_blocking};
 
+use self::feed::Feed;
+use self::origins::{Origins, RECORDS};
 use crate::chores::index::Indexes;
 use crate::chores::install::install;
 use crate::space::{self, Uncreated};
@@ -57,15 +65,22 @@ pub struct Engine {
 impl Engine {
     /// Starts answering the requests of every connection to `listener` that
     /// `access` lets in from `indexed`, once it knows which indexes and keys
-    /// there are.
+    /// there are, and fills each index of `sources` from there.
     ///
     /// # Errors
     ///
     /// When the listener has no address.
-    pub fn start(listener: TcpListener, indexed: Indexed, access: Access) -> std::io::Result<Self> {
+    pub fn start(
+        listener: TcpListener,
+        indexed: Indexed,
+        (access, sources): (Access, BTreeMap<IndexName, Source>),
+    ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
         let mut serving = JoinSet::new();
         let _task = serving.spawn(async move {
+            let feeds = sources.into_iter();
+            let feeds = feeds.map(|(index, source)| Feed::new(&indexed, index, source));
+            let feeds: Vec<Feed> = feeds.collect();
             let indexed = Arc::new(indexed);
             // The node's shards have no leader at first.
             while indexed.find().await.is_err() {
@@ -77,6 +92,10 @@ impl Engine {
                     Err(_) => tokio::time::sleep(PAUSE).await,
                 }
             };
+            let mut feeding = JoinSet::new();
+            for feed in feeds {
+                feed.start(Arc::clone(&indexed), &mut feeding);
+            }
             match server.serve(listener).await {}
         });
         Ok(Self {
@@ -102,6 +121,7 @@ pub struct Indexed {
     operator: SigningKey,
     indexes: Indexes,
     known: Mutex<BTreeMap<IndexName, Arc<Known>>>,
+    origins: Origins,
     /// Held while an index is made or removed.
     making: tokio::sync::Mutex<()>,
 }
@@ -144,11 +164,18 @@ impl Indexed {
             operator,
             indexes,
             known: Mutex::default(),
+            origins: Origins::default(),
             making: tokio::sync::Mutex::default(),
         }
     }
 
-    /// Learns which indexes there are.
+    /// Has the documents of `index` come from a source, followed as far as
+    /// its status tells.
+    fn follow(&self, index: IndexName, source: (Arc<Source>, watch::Receiver<Status>)) {
+        self.origins.follow(index, source);
+    }
+
+    /// Learns which indexes there are, and which their sources left.
     async fn find(&self) -> Result<(), Unserved> {
         let registry = self.registry().await?;
         self.learn().await?;
@@ -159,6 +186,7 @@ impl Indexed {
                 Some((name.to_string().parse().ok()?, Known::new(space.id())))
             });
         self.known().extend(found);
+        self.origins.learn(self.entries(RECORDS).await?);
         Ok(())
     }
 
@@ -260,6 +288,22 @@ impl Indexed {
         Ok(Some(entries))
     }
 
+    /// The values of `space` at `keys`.
+    async fn values(
+        &self,
+        space: SpaceId,
+        keys: &[Vec<u8>],
+    ) -> Result<Vec<Option<Vec<u8>>>, Unserved> {
+        let read = Direct::new(&self.client).get_all(space, keys).await;
+        read.map_err(|error| unread(&error))
+    }
+
+    /// Applies `batch` to `space`.
+    async fn write(&self, space: SpaceId, batch: WriteBatch) -> Result<Version, Unserved> {
+        let written = Direct::new(&self.client).write(space, batch).await;
+        written.map_err(|error| unread(&error))
+    }
+
     async fn is_empty(&self, space: SpaceId) -> Result<bool, Unserved> {
         let mut start = Some(Vec::new());
         while let Some(entries) = self.next(space, &mut start).await? {
@@ -270,12 +314,26 @@ impl Indexed {
         Ok(true)
     }
 
-    /// Applies `batch` to the grants.
-    async fn change_grants(&self, batch: WriteBatch) -> Result<(), Unserved> {
+    /// Applies `batch` to the space `name`, which no index has.
+    async fn change_in(&self, name: &str, batch: WriteBatch) -> Result<(), Unserved> {
         let _making = self.making.lock().await;
-        let (space, _) = self.raised(&grants_name()?).await?;
-        let written = Direct::new(&self.client).write(space, batch).await;
-        written.map(drop).map_err(|error| unread(&error))
+        let (space, _) = self.raised(&own(name)?).await?;
+        self.write(space, batch).await.map(drop)
+    }
+
+    /// The entries of the space `name`, which no index has; none before
+    /// anything is put there.
+    async fn entries(&self, name: &str) -> Result<Vec<Entry>, Unserved> {
+        let registry = self.registry().await?;
+        let Some(space) = registry.space(&own(name)?) else {
+            return Ok(Vec::new());
+        };
+        self.found_again(&registry, space.id()).await?;
+        let (mut all, mut start) = (Vec::new(), Some(Vec::new()));
+        while let Some(entries) = self.next(space.id(), &mut start).await? {
+            all.extend(entries);
+        }
+        Ok(all)
     }
 
     /// Has the space `id`, called `space`, be `searchable`, and waits
@@ -324,8 +382,7 @@ impl Indexed {
     /// Applies `batch` to the documents of `known`, and waits until searches
     /// find them so.
     async fn change(&self, known: &Known, batch: WriteBatch) -> Result<Kept, Unserved> {
-        let written = Direct::new(&self.client).write(known.space, batch).await;
-        let version = written.map_err(|error| unread(&error))?;
+        let version = self.write(known.space, batch).await?;
         let caught_up = self.catch_up(known.space, |_| version).await;
         Ok(caught_up.map_or(Kept::Stored, |()| Kept::Searchable))
     }
@@ -339,8 +396,7 @@ impl Indexed {
             .iter()
             .map(|replica| replica.shard().start().to_vec());
         let starts: Vec<Vec<u8>> = starts.collect();
-        let read = Direct::new(&self.client).get_all(space, &starts).await;
-        let _values = read.map_err(|error| unread(&error))?;
+        let _values = self.values(space, &starts).await?;
         let now = |replica: &Replica| replica.read_local(|state| state.kv().version());
         self.catch_up(space, now).await
     }
@@ -387,6 +443,7 @@ impl Shelf for Indexed {
     }
 
     async fn put(&self, index: &IndexName, documents: Vec<Document>) -> Result<Kept, Unserved> {
+        self.origins.refuse(index)?;
         // The last of those with one id stays.
         let documents: BTreeMap<Id, String> = documents
             .into_iter()
@@ -416,6 +473,7 @@ impl Shelf for Indexed {
     }
 
     async fn remove(&self, index: &IndexName, ids: Vec<Id>) -> Result<Kept, Unserved> {
+        self.origins.refuse(index)?;
         let known = self.index(index)?;
         let _changing = known.changing.read().await;
         if ids.is_empty() {
@@ -428,6 +486,10 @@ impl Shelf for Indexed {
     }
 
     async fn drop_index(&self, index: &IndexName) -> Result<(), Unserved> {
+        if let Some(batch) = self.origins.unrecorded(index)? {
+            self.change_in(RECORDS, batch).await?;
+            self.origins.forget(index);
+        }
         let _making = self.making.lock().await;
         let known = self.index(index)?;
         let _changing = known.changing.write().await;
@@ -451,8 +513,7 @@ impl Shelf for Indexed {
         let found = found.map_err(|error| Unserved::Failed(error.to_string()))?;
         let found = found.map_err(|error| Unserved::Failed(error.to_string()))?;
         let keys: Vec<Vec<u8>> = found.hits().iter().map(|hit| hit.key().to_vec()).collect();
-        let stored = Direct::new(&self.client).get_all(space, &keys).await;
-        let stored = stored.map_err(|error| unread(&error))?;
+        let stored = self.values(space, &keys).await?;
         let hits = found.hits().iter().zip(stored);
         Ok(Found::new(
             // One removed since it was found is none.
@@ -462,30 +523,27 @@ impl Shelf for Indexed {
         ))
     }
 
+    async fn sources(&self) -> Result<Vec<Sourced>, Unserved> {
+        Ok(self.origins.told())
+    }
+
     async fn grants(&self) -> Result<Vec<Grant>, Unserved> {
-        let registry = self.registry().await?;
-        let Some(space) = registry.space(&grants_name()?) else {
-            return Ok(Vec::new());
-        };
-        self.found_again(&registry, space.id()).await?;
-        let (mut grants, mut start) = (Vec::new(), Some(Vec::new()));
-        while let Some(entries) = self.next(space.id(), &mut start).await? {
-            // What does not read as a grant lets nobody in.
-            grants.extend(entries.into_iter().filter_map(|(id, json)| {
-                let id = std::str::from_utf8(&id).ok()?.parse().ok()?;
-                Grant::read(id, &json)
-            }));
-        }
-        Ok(grants)
+        let entries = self.entries(GRANTS).await?.into_iter();
+        // What does not read as a grant lets nobody in.
+        let grants = entries.filter_map(|(id, json)| {
+            let id = std::str::from_utf8(&id).ok()?.parse().ok()?;
+            Grant::read(id, &json)
+        });
+        Ok(grants.collect())
     }
 
     async fn keep(&self, grant: &Grant) -> Result<(), Unserved> {
         let batch = WriteBatch::new().put(grant.id().as_str(), grant.to_json());
-        self.change_grants(batch).await
+        self.change_in(GRANTS, batch).await
     }
 
     async fn forget(&self, id: &KeyId) -> Result<(), Unserved> {
-        self.change_grants(WriteBatch::new().delete(id.as_str()))
+        self.change_in(GRANTS, WriteBatch::new().delete(id.as_str()))
             .await
     }
 }
@@ -500,10 +558,10 @@ fn shown(hit: &oleaph_index::Hit, json: Vec<u8>) -> Option<Hit> {
     Some(Hit::new(document, hit.text().to_owned(), score))
 }
 
-/// The name of the space that holds the grants of the keys.
-fn grants_name() -> Result<SpaceName, Unserved> {
-    let name = GRANTS.parse();
-    name.map_err(|_| Unserved::Failed(format!("no space is called {GRANTS}")))
+/// `name` as that of a space of the engine's own.
+fn own(name: &str) -> Result<SpaceName, Unserved> {
+    let named = name.parse();
+    named.map_err(|_| Unserved::Failed(format!("no space is called {name}")))
 }
 
 /// The name of the space that is the index `name`.
@@ -545,7 +603,7 @@ mod tests {
 
     #[test]
     fn no_index_is_where_the_grants_are() {
-        assert_eq!(grants_name().unwrap().as_str(), GRANTS);
+        assert_eq!(own(GRANTS).unwrap().as_str(), GRANTS);
         assert!(GRANTS.parse::<IndexName>().is_err());
     }
 

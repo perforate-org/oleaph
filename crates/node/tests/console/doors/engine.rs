@@ -2,9 +2,10 @@
 
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 
 use crate::apps::http_to;
+use crate::elsewhere::Server;
 use crate::{Console, OLEAPH, ask_for};
 
 /// The arguments of a node on the directory of an engine.
@@ -15,6 +16,7 @@ struct Engine {
     dir: PathBuf,
     process: Child,
     addr: String,
+    said: BufReader<ChildStdout>,
 }
 
 impl Engine {
@@ -28,16 +30,16 @@ impl Engine {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut said = String::new();
-        let _length = BufReader::new(process.stdout.take().unwrap())
-            .read_line(&mut said)
-            .unwrap();
-        let addr = said.trim_end().strip_prefix("searching at http://");
-        let addr = addr.unwrap_or_else(|| panic!("{said}")).to_owned();
+        let mut said = BufReader::new(process.stdout.take().unwrap());
+        let mut first = String::new();
+        let _length = said.read_line(&mut first).unwrap();
+        let addr = first.trim_end().strip_prefix("searching at http://");
+        let addr = addr.unwrap_or_else(|| panic!("{first}")).to_owned();
         Self {
             dir: dir.to_owned(),
             process,
             addr,
+            said,
         }
     }
 
@@ -75,6 +77,21 @@ impl Engine {
             .filter(|hit| hit.contains(r#""score":"#))
             .map(|hit| hit.split('"').next().unwrap().to_owned())
             .collect()
+    }
+
+    /// Waits until it says a line that starts with `start`.
+    fn says(&mut self, start: &str) {
+        let mut line = String::new();
+        while !line.starts_with(start) {
+            line.clear();
+            assert!(self.said.read_line(&mut line).unwrap() > 0, "it goes on");
+        }
+    }
+
+    /// Kills it.
+    fn kill(mut self) {
+        self.process.kill().unwrap();
+        let _ended = self.process.wait().unwrap();
     }
 
     /// Tells it to end, as a system that stops does, and waits until it did.
@@ -323,4 +340,93 @@ fn an_engine_with_a_reranker_reads_what_it_finds() {
         body
     };
     assert_ne!(scored(&["--reranker", &reranker]), scored(&[]));
+}
+
+/// Waits until all of the `count` documents of `goods` have the last `n`,
+/// which is `n`, as `server` takes its time.
+fn all_have(engine: &Engine, server: &Server, (n, count): (u32, u32)) {
+    let expected = format!(r#""facets":{{"n":{{"values":[{{"value":{n},"count":{count}}}]"#);
+    let asked = r#"{"facets": ["n"], "limit": 1}"#;
+    let mut told = String::new();
+    for _ in 0..600 {
+        (_, told) = engine.ask("POST", "/indexes/goods/search", asked);
+        if told.contains(&expected) {
+            return;
+        }
+        server.tell("SELECT pg_sleep(0.1)");
+    }
+    panic!(
+        "{expected}: {told}, {:?}",
+        engine.ask("GET", "/sources", "")
+    );
+}
+
+#[test]
+fn an_index_is_filled_from_a_table_and_follows_it() {
+    let Some(server) = Server::start("") else {
+        return;
+    };
+    let rows = "SELECT i, 'tea ' || i, 0 FROM generate_series(1, 20000) i";
+    server.tell(&format!(
+        "CREATE TABLE goods (id int PRIMARY KEY, name text, n int);; INSERT INTO goods {rows}"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let sources = dir.path().join("sources.json");
+    let address = server.address("owner");
+    let source = format!(r#"{{"goods": {{"postgres": "{address}", "table": "goods"}}}}"#);
+    std::fs::write(&sources, source).unwrap();
+    let with = ["--sources", sources.to_str().unwrap()];
+    let data = dir.path().join("data");
+
+    // It is killed as it copies, and as it follows.
+    let mut engine = Engine::start(&data, &with);
+    engine.says("goods: copying");
+    engine.kill();
+    server.tell("DELETE FROM goods WHERE id % 4 = 0;; UPDATE goods SET n = 1");
+    engine = Engine::start(&data, &with);
+    engine.says("goods: following");
+    all_have(&engine, &server, (1, 15000));
+    server.crash();
+    server.resume();
+    server.tell("UPDATE goods SET n = 2");
+    engine.kill();
+    server.until("NOT EXISTS (SELECT FROM pg_replication_slots WHERE active)");
+    engine = Engine::start(&data, &with);
+    engine.says("goods: following");
+    all_have(&engine, &server, (2, 15000));
+    assert_eq!(engine.found("goods", r#"{"q": "7001"}"#), ["7001"]);
+    let (_, told) = engine.ask("GET", "/sources", "");
+    for part in [
+        r#""index":"goods""#,
+        r#""table":"goods""#,
+        r#""state":"following""#,
+    ] {
+        assert!(told.contains(part), "{told}");
+    }
+    for (method, target, body) in [
+        ("POST", "/indexes/goods/documents", r#"{"id": 1}"#),
+        ("DELETE", "/indexes/goods/documents/1", ""),
+        ("DELETE", "/indexes/goods", ""),
+    ] {
+        assert_eq!(engine.ask(method, target, body).0, 409, "{method} {target}");
+    }
+
+    // Without its source, it stays as it is until it is removed.
+    engine = engine.again();
+    let (_, left) = engine.ask("GET", "/sources", "");
+    assert!(left.contains(r#""state":"left""#), "{left}");
+    assert!(left.contains("pg_drop_replication_slot"), "{left}");
+    all_have(&engine, &server, (2, 15000));
+    let put = ("/indexes/goods/documents", r#"{"id": 1}"#);
+    assert_eq!(engine.ask("POST", put.0, put.1).0, 409);
+    assert_eq!(engine.ask("DELETE", "/indexes/goods", "").0, 204);
+    let none = (200, r#"{"sources":[]}"#.to_owned());
+    assert_eq!(engine.ask("GET", "/sources", ""), none);
+    engine.put("goods", put.1);
+
+    // What was put by hand is not written over.
+    engine.end();
+    engine = Engine::start(&data, &with);
+    engine.says("goods: failing: the index holds documents that are of no table");
+    engine.end();
 }
