@@ -100,8 +100,9 @@ async fn one<'shapes, D: Destination>(
                 (_, None) => None,
                 (Shape::Brotli(_), Some(packed)) => Some(packed.coded().to_vec()),
                 (Shape::Since(_, older), Some(packed)) => {
+                    let most = packed.coded().len();
                     let made = since(to, older, &body).await?;
-                    made.filter(|made| made.len() < packed.coded().len())
+                    made.filter(|made| made.len().cmp(&most).is_lt())
                 }
             };
             if let Some(made) = made {

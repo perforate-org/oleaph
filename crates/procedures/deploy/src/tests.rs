@@ -44,6 +44,7 @@ impl Destination for Space {
     type Error = Refused;
 
     async fn lacking(&self, keys: BTreeSet<ObjectKey>) -> Result<BTreeSet<ObjectKey>, Refused> {
+        assert!(!keys.is_empty(), "an app alone asks nothing of a bucket");
         Ok(self.bucket.lacking(keys).await?)
     }
 
@@ -178,6 +179,9 @@ async fn files_go_first_and_then_the_app() {
     let space = Space::new().await;
     let (long, short) = (script("one"), "hi");
     let build = Build::of("v1", &[("page.*.js", &long), ("tiny.*.js", short)]);
+    let folder = Built::open(build.at()).unwrap();
+    let bucket = folder.bucket(space.catalog.clone()).await.unwrap();
+    assert!(bucket.is_some(), "the one that it names");
     let deployed = space.live(&build).await;
     assert_eq!(deployed.edition, Edition::of(Digest::component(b"v1")));
     let files = deployed.files;
