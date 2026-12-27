@@ -140,6 +140,9 @@
 //!   on them fails.
 //! - Its randomness is the same on every replica.
 //! - It cannot make HTTP requests itself.
+//! - None of its writes apply when it answers a server error (a status of
+//!   500 to 599), as when it traps: an error that comes up halfway leaves
+//!   nothing half done. Any other answer keeps them.
 //! - What it calls out, sends or sets a timer for answers to a procedure
 //!   of the app ([`Procedures`]), which is also where an [`Every`] job runs.
 

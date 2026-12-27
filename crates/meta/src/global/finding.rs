@@ -26,9 +26,10 @@ use super::conveying::Turn;
 use super::namespace::Holder;
 use super::region::Region;
 use super::registry::{
-    Refusal, Standing, name_key, namespace_key, read_id, region_key, shard_key, span_key, split_key,
+    Refusal, name_key, namespace_key, read_id, region_key, shard_key, span_key, split_key,
 };
 use crate::NamespaceName;
+use crate::nodes::standing::Standing;
 
 /// Where a namespace lives, as the registry says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,7 +285,8 @@ mod tests {
     use super::{Finding, Found, Stage, Step};
     use crate::global::conveying::Turn;
     use crate::global::region::Region;
-    use crate::global::registry::{Standing, shard_key, split_key};
+    use crate::global::registry::{shard_key, split_key};
+    use crate::nodes::standing::Standing;
 
     /// Where shard `id` stands, its one member node `id`.
     fn standing(id: u64) -> Standing {
