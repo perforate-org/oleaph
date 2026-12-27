@@ -3,9 +3,17 @@
 /** What the host refuses, as an app catches it. */
 
 import type { Fault } from "oleaph:db/objects@0.1.0";
+import type { Refusal as Unsearched } from "oleaph:db/search@0.1.0";
 
 /** Why the host refused a read or a write. */
-export type Refusal = "undeclared" | "read-only" | "not-an-integer" | "overflow" | "misnamed" | Fault;
+export type Refusal =
+  | "undeclared"
+  | "read-only"
+  | "not-an-integer"
+  | "overflow"
+  | "misnamed"
+  | Fault
+  | Unsearched;
 
 /** A read or a write the host refused. */
 export class Refused extends Error {

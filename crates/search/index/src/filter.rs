@@ -7,7 +7,7 @@ use std::ops::Not;
 use leaph_gql::Value;
 use leaph_gql::ast::CmpOp;
 
-use crate::facts::{Field, Span};
+use crate::facts::{Field, TermSpan};
 pub use parse::{BadFilter, MAX_FILTER_BYTES, Misread, read_filter};
 
 /// A condition on the named fields of documents, as in a `WHERE`: a search
@@ -26,7 +26,7 @@ pub(crate) enum Test {
     /// Whether the document has a fact in the first span: false where it has
     /// none but one in the second, or whatever it has when there is no
     /// second.
-    Fact(Span, Option<Span>),
+    Fact(TermSpan, Option<TermSpan>),
     Not(Box<Self>),
     Both(Box<[Self; 2]>),
     Either(Box<[Self; 2]>),
@@ -72,7 +72,7 @@ impl Filter {
     /// That the document has `field`, and it is not null.
     #[must_use]
     pub fn exists(field: &str) -> Self {
-        let holds = Field::new(field).map_or_else(Span::default, |field| field.all());
+        let holds = Field::new(field).map_or_else(TermSpan::default, |field| field.all());
         Self(Test::Fact(holds, None))
     }
 
@@ -90,7 +90,7 @@ impl Filter {
 
     /// One that is unknown of every document.
     fn unknown() -> Self {
-        Self(Test::Fact(Span::default(), Some(Span::default())))
+        Self(Test::Fact(TermSpan::default(), Some(TermSpan::default())))
     }
 
     pub(crate) const fn test(&self) -> &Test {

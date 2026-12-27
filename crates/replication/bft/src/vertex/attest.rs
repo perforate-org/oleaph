@@ -245,7 +245,7 @@ mod tests {
         ];
         let sound = Certificate::of(applied(9), &pair);
         let elsewhere = Domain::new([9; 32]);
-        let elsewhere = Vouchers::new(vouchers().committee().clone(), elsewhere);
+        let elsewhere = Vouchers::new(Epoch::FIRST, vouchers().committee().clone(), elsewhere);
         assert_eq!(
             sound.verify(&elsewhere, Weight::OneHonest),
             Err(Rejection::Forged(NodeId::new(1))),

@@ -739,8 +739,8 @@ fn chartered(
     }
     let since = replica.successions(Epoch::FIRST, usize::MAX);
     let went = since.is_ok_and(|since| {
-        let went = Succession::chain(&first, Epoch::FIRST, &since);
-        went.is_ok_and(|(_, today)| today == replica.vouchers())
+        let went = Succession::chain(&first, &since);
+        went.is_ok_and(|today| today == replica.vouchers())
     });
     if went {
         Ok(credentials.sign(&charter.statement(first.domain())))

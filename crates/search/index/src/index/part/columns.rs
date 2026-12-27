@@ -19,7 +19,7 @@ use std::ops::Range;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use crate::facts::{Span, Way};
+use crate::facts::{TermSpan, Way};
 use crate::filter::Test;
 use crate::index::docids::Docids;
 use crate::index::error::IndexError;
@@ -151,7 +151,7 @@ impl Columns {
     }
 
     /// The passages that have a term in `span`.
-    fn having(&self, span: &Span) -> Result<Docids, IndexError> {
+    fn having(&self, span: &TermSpan) -> Result<Docids, IndexError> {
         let mut found = Docids::none(self.count);
         let (from, to) = (self.before(&span.start)?, self.before(&span.end)?);
         for docid in self.docids_in(from..to.max(from))? {
@@ -217,7 +217,7 @@ impl Columns {
     }
 
     /// Where the blocks are that the terms of `span` are in; all without one.
-    fn blocks_of(&self, span: Option<&Span>) -> Range<usize> {
+    fn blocks_of(&self, span: Option<&TermSpan>) -> Range<usize> {
         span.map_or(0..self.blocks.len(), |span| blocks_in(&self.blocks, span))
     }
 
@@ -234,7 +234,7 @@ impl Columns {
 }
 
 /// Where the blocks are, of `blocks`, that the terms of `span` are in.
-fn blocks_in(blocks: &[Block], span: &Span) -> Range<usize> {
+fn blocks_in(blocks: &[Block], span: &TermSpan) -> Range<usize> {
     // A block holds the terms from its first up to the first of the next.
     let from = blocks.partition_point(|block| block.first <= span.start);
     let to = blocks.partition_point(|block| block.first < span.end);
@@ -246,7 +246,7 @@ fn blocks_in(blocks: &[Block], span: &Span) -> Range<usize> {
 #[derive(Debug, Clone, Copy)]
 struct Wanted<'a> {
     /// Those in it; `None` for all.
-    span: Option<&'a Span>,
+    span: Option<&'a TermSpan>,
     way: Way,
 }
 
@@ -343,7 +343,7 @@ impl<'a> Terms<'a> {
 }
 
 /// Whether `term` is in `span`.
-pub(in crate::index) fn is_in(span: &Span, term: &[u8]) -> bool {
+pub(in crate::index) fn is_in(span: &TermSpan, term: &[u8]) -> bool {
     span.start.as_slice() <= term && term < span.end.as_slice()
 }
 
@@ -380,7 +380,7 @@ impl<'a> Walk<'a> {
     /// beside each part have.
     pub(super) fn new(
         parts: impl Iterator<Item = (&'a Columns, &'a Docids)>,
-        span: &'a Span,
+        span: &'a TermSpan,
         way: Way,
     ) -> Self {
         let span = Some(span);

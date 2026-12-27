@@ -65,7 +65,7 @@ impl Alone {
 
         let keyring = votes.of(SHARD).unwrap();
         let vouchers = founding::vouchers(&charter);
-        let config = Config::follower(NodeId::new(1), vouchers, Epoch::FIRST)
+        let config = Config::follower(NodeId::new(1), vouchers)
             .led_by_all()
             .paced(Cadence::default());
         let pace = charter.pace();

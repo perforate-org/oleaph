@@ -8,6 +8,10 @@
 //! those first. A write to a member writes the head too, so a script
 //! that watches the head sees every change to the members.
 
+pub(super) mod list;
+pub(super) mod pick;
+pub(super) mod scores;
+
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::{Bounds, Left, When, integer, put_add, read_add, read_when, when_tag};

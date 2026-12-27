@@ -22,8 +22,9 @@ use oleaph_objects::{Secret, VoucherId};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Deadline, Digest,
-    Face, Header, Incoming, Install, Interpreted, KEPT_WHILE, KvState, Language, Method, Noted,
-    OutcallId, Outcalled, Outcome, Response, Said, Sure as _, Version, WriteBatch, group,
+    Face, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE, Kept, KvState, Language, Method,
+    Noted, OutcallId, Outcalled, Outcome, Response, Said, Searched, Seek, Seeking, Sure as _,
+    Version, WriteBatch, group,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -224,25 +225,34 @@ fn a_page_says_which_tags_it_is_kept_by_and_what_they_hold() {
     };
     let item = b"oleaph.tags\x00\x01item:1\x00\x01".as_slice();
     let list = b"oleaph.tags\x00\x01\xe4\xb8\x80\xe8\xa6\xa7\x00\x01".as_slice();
-    let [item_said, list_said, twice] =
-        [item, list, b"2"].map(|bytes| BASE64_URL_SAFE_NO_PAD.encode(bytes));
+    let encoded = |bytes: &[u8]| BASE64_URL_SAFE_NO_PAD.encode(bytes);
+    let [item_said, list_said] = [item, list].map(encoded);
     let both = "?tag=item:1&tag=%E4%B8%80%E8%A6%A7&tag=item:1";
     assert_eq!(
         says(&mut state, 2, both),
         [Some(format!("{item_said}, {list_said}")), None],
         "each tag once, and none was changed"
     );
-    for version in [3, 4] {
-        let change = (Method::Post, "/kept?tag=item:1&tag=item:1", "");
-        let changed = visit(&mut state, (version, 1_000), change);
+    let mut change = |version, now, tags: &str| {
+        let change = (Method::Post, &*format!("/kept?{tags}"), "");
+        let changed = visit(&mut state, (version, now), change);
         assert_eq!(changed, (200, "changed".to_owned()));
-    }
-    let held = state.get(&[b"app/js/", item].concat()).unwrap();
-    assert_eq!(held.as_deref(), Some(b"2".as_slice()), "once each call");
+        let held = state.get(&[b"app/js/", item].concat()).unwrap().unwrap();
+        str::from_utf8(&held).unwrap().parse::<i64>().unwrap()
+    };
+    let first = change(3, 1_000, "tag=item:1&tag=item:1");
+    let second = change(4, 1_001, "tag=item:1&tag=item:1");
+    let steps = [first, second - first];
+    assert!(
+        steps.iter().all(|step| (1..=1 << 20).contains(step)),
+        "once each call: {steps:?}"
+    );
+    assert_ne!(first, second - first, "each time by another number");
+    let number = encoded(second.to_string().as_bytes());
     assert_eq!(
         says(&mut state, 5, &format!("{both}&maxAge=60")),
         [
-            Some(format!("{item_said}={twice}, {list_said}")),
+            Some(format!("{item_said}={number}, {list_said}")),
             Some("max-age=60".to_owned())
         ]
     );
@@ -322,6 +332,51 @@ fn a_range_reads_the_first_entries_from_either_end() {
     let mut list = |version, path| visit(&mut state, (version, 1_000), (Method::Post, path, ""));
     assert_eq!(list(2, "/list"), (200, "ann bob".to_owned()));
     assert_eq!(list(3, "/list?reverse"), (200, "cat bob".to_owned()));
+}
+
+/// An index that finds one note at the end of the keys it is asked for.
+#[derive(Debug)]
+struct Index;
+
+impl Seeking for Index {
+    fn seek(&self, seek: &Seek) -> Option<Vec<Hit>> {
+        let key = [seek.span().start(), b"ann\0\x01"].concat();
+        let text = format!("{} of {}", seek.query(), seek.most());
+        Some(vec![Hit::new(key, 1, text, 9)])
+    }
+}
+
+#[test]
+fn a_hono_app_searches_where_the_node_keeps_an_index() {
+    let state = installed();
+    let body = js_guest();
+    let digest = Digest::component(&body);
+    let kept = Kept::installed(Some(body.into()), Allowance::DEFAULT, digest);
+    let found = |index| {
+        let incoming = Incoming::new(Method::Get, "/find/tea", Vec::new(), Vec::new());
+        let ran = Call::web(js(), &incoming).unwrap().run(
+            Deadline::from_millis(1_000),
+            &mut &state,
+            &kept.clone().searching(index),
+        );
+        let (reply, ..) = ran.unwrap().unwrap().into_parts();
+        let Interpreted::Replied(bytes) = reply else {
+            panic!("no response: {reply:?}");
+        };
+        let (status, _, body) = Response::try_from(bytes.as_slice()).unwrap().into_parts();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    };
+    assert_eq!(
+        found(Searched::from(Arc::new(Index))),
+        (
+            200,
+            r#"[{"key":"ann","passage":1,"text":"tea of 2","score":"9"}]"#.to_owned()
+        )
+    );
+    assert_eq!(
+        found(Searched::NONE),
+        (409, "Refused: refused: unindexed".to_owned())
+    );
 }
 
 /// What firing the timer `(set, index)` at `moment` replies, applied at `version`.

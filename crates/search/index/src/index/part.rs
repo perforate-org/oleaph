@@ -9,7 +9,7 @@ mod vectors;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
-use std::ops::{Range, RangeFrom};
+use std::ops::{Bound, Range, RangeFrom};
 use std::sync::Arc;
 
 use blake3::Hash;
@@ -18,6 +18,7 @@ use concorde_segment::{
     Segment, SegmentWriter, View,
 };
 use oleaph_codec::DecodeError;
+use oleaph_storage::Span;
 use sextant_index::U4Row;
 
 use super::docids::Docids;
@@ -25,7 +26,7 @@ use super::error::IndexError;
 use super::key;
 use super::stored::{Section, Stored};
 use crate::analyze::{ANALYZER, Unit, units};
-use crate::facts::{Span, Way};
+use crate::facts::{TermSpan, Way};
 use crate::filter::Filter;
 use columns::{Columns, Merging};
 pub(super) use columns::{Walk, is_in};
@@ -186,7 +187,7 @@ impl Part {
     /// facts, the way `way` goes.
     pub(super) fn walk<'a>(
         parts: impl Iterator<Item = (&'a Self, &'a Docids)>,
-        span: &'a Span,
+        span: &'a TermSpan,
         way: Way,
     ) -> Walk<'a> {
         Walk::new(parts.map(|(part, among)| (&part.columns, among)), span, way)
@@ -235,6 +236,16 @@ impl Part {
                 Ok((key, docid, first.record()?.value()))
             })
             .collect()
+    }
+
+    /// The docids of the documents whose keys lie in `span`: they follow one
+    /// another.
+    pub(super) fn documents_in(&self, span: &Span) -> Result<Range<u32>, CorruptSegment> {
+        let end = match span.end().bound() {
+            Bound::Excluded(end) | Bound::Included(end) => Some(end),
+            Bound::Unbounded => None,
+        };
+        self.documents.docids_between(span.start(), end)
     }
 
     /// The docid of each document at `keys` it holds.

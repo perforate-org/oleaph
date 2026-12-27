@@ -13,7 +13,7 @@ use blake3::Hash;
 use concorde_rank::Bm25Params;
 use concorde_segment::{CorruptSegment, FieldPart, Run, View, best_in_runs, search_fields};
 use oleaph_codec::DecodeError;
-use oleaph_storage::Version;
+use oleaph_storage::{Span, Version};
 use sextant_index::{F32Row, U4Query};
 
 use super::asked::Asked;
@@ -27,7 +27,7 @@ use super::part::{Cut, Part, Record, STEMS, TITLE, Walk};
 use super::scan::scored;
 use super::stored::Section;
 use super::tiers::{Fill, pick};
-use crate::facts::{Field, Span, Way};
+use crate::facts::{Field, TermSpan, Way};
 use crate::filter::Filter;
 use crate::found::{Facet, Found, Hit};
 use crate::query::{Order, Query, Telling};
@@ -85,6 +85,27 @@ struct Sought<'a> {
     /// The words of the documents within, by part.
     documents: Vec<View<'a, Section>>,
     asked: Asked,
+}
+
+/// The documents a search is of.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Scope<'a> {
+    Everything,
+    /// Those the filter holds of. The others still tell how rare a word is.
+    Matching(&'a Filter),
+    /// Those whose keys lie in the span, as if there were no others.
+    Alone(&'a Span),
+}
+
+impl Scope<'_> {
+    /// What of `held` to look among.
+    fn within(self, held: &Held) -> Result<Option<Among>, IndexError> {
+        Ok(match self {
+            Self::Everything => None,
+            Self::Matching(filter) => Some(held.matching(filter)?),
+            Self::Alone(span) => Some(held.alone(span)?),
+        })
+    }
 }
 
 /// The parts of the index at a version. A document is live in one part at
@@ -268,10 +289,10 @@ impl Snapshot {
     pub(super) fn search(
         &self,
         encoder: &Encoder,
-        query: &str,
+        (query, scope): (&str, Scope<'_>),
         k: usize,
     ) -> Result<Vec<Hit>, IndexError> {
-        let within = self.within(None)?;
+        let within = self.within(scope)?;
         let mut ranked = self.ranked(encoder, &self.sought(query, &within)?, k)?;
         ranked.truncate(k);
         self.hits(&ranked)
@@ -285,7 +306,7 @@ impl Snapshot {
         k: usize,
         reader: &Reader,
     ) -> Result<Vec<Hit>, IndexError> {
-        let within = self.within(None)?;
+        let within = self.within(Scope::Everything)?;
         let ranked = self.ranked(encoder, &self.sought(query, &within)?, k.max(READ))?;
         let mut ranked = self.read(query, ranked, reader)?;
         ranked.truncate(k);
@@ -299,7 +320,7 @@ impl Snapshot {
         query: &Query,
         reader: Option<&Reader>,
     ) -> Result<Found, IndexError> {
-        let within = self.within(query.filter())?;
+        let within = self.within(query.filter().map_or(Scope::Everything, Scope::Matching))?;
         let sought = self.sought(query.text(), &within)?;
         let (skip, most) = query.page();
         let wanted = if most == 0 {
@@ -344,12 +365,9 @@ impl Snapshot {
         Ok(Found::new(self.hits(&page)?, (kept.len(), facets), words))
     }
 
-    /// The live documents `filter` holds of.
-    fn within(&self, filter: Option<&Filter>) -> Result<Within, IndexError> {
-        self.parts
-            .iter()
-            .map(|held| filter.map(|filter| held.matching(filter)).transpose())
-            .collect()
+    /// The documents of `scope`.
+    fn within(&self, scope: Scope<'_>) -> Result<Within, IndexError> {
+        self.parts.iter().map(|held| scope.within(held)).collect()
     }
 
     /// What `query` looks for in the documents `within`.
@@ -455,7 +473,7 @@ impl Snapshot {
     }
 
     /// The terms in `span` of the facts of `kept`, the way `way` goes.
-    fn walk<'a>(&'a self, kept: &'a Kept, span: &'a Span, way: Way) -> Walk<'a> {
+    fn walk<'a>(&'a self, kept: &'a Kept, span: &'a TermSpan, way: Way) -> Walk<'a> {
         Held::walk(self.parts.iter().zip(kept.parts()), span, way)
     }
 
@@ -472,7 +490,7 @@ impl Snapshot {
             let (docid, key) = held.document_of(docid)?;
             documents.push((Spot { key, part, docid }, 0.0));
         }
-        Ok(self.passages(&documents, &sought.asked, &[])?)
+        Ok(self.passages(&documents, (&sought.asked, sought.within), &[])?)
     }
 
     /// How many documents of `kept` have each value of `field`, the `most`
@@ -536,7 +554,7 @@ impl Snapshot {
             let picked = self.picked(probe.embedding(), sought.within, wanted)?;
             let fused = |at: &[f32], most| {
                 let nearest = self.nearest(&picked, at, wanted)?;
-                let lexical = self.passages(&lexical, asked, &nearest)?;
+                let lexical = self.passages(&lexical, (asked, sought.within), &nearest)?;
                 let near = self.beside(nearest, &lexical, at)?;
                 Ok::<_, IndexError>(fuse::hybrid(&lexical, &near, most))
             };
@@ -545,7 +563,7 @@ impl Snapshot {
             self.reranked(fused(&moved, wanted)?, encoder, &probe)
         } else {
             let best = fuse::alone(&lexical);
-            Ok(self.passages(&best, asked, &[])?)
+            Ok(self.passages(&best, (asked, sought.within), &[])?)
         }
     }
 
@@ -614,7 +632,7 @@ impl Snapshot {
     fn passages(
         &self,
         documents: &[Scored<Spot>],
-        asked: &Asked,
+        (asked, within): (&Asked, &Within),
         nearest: &[Scored<Spot>],
     ) -> Result<Vec<Scored<Spot>>, CorruptSegment> {
         let mut near: BTreeMap<&[u8], Vec<u32>> = BTreeMap::new();
@@ -637,7 +655,10 @@ impl Snapshot {
             .iter()
             .filter_map(|(spot, _)| choice(spot))
             .collect();
-        let views: Vec<View<'_, Section>> = self.parts.iter().map(Held::words).collect();
+        let views: Vec<View<'_, Section>> = self
+            .each(within)
+            .map(|(held, among)| held.words_among(among))
+            .collect();
         let params = Bm25Params::default();
         let mut best = best_in_runs(&views, STEMS, &asked.terms(), params, &runs)?.into_iter();
         let mut passages = Vec::with_capacity(documents.len());
@@ -841,7 +862,7 @@ mod tests {
 
     use oleaph_storage::Version;
 
-    use super::{LIKE, Snapshot, first};
+    use super::{LIKE, Scope, Snapshot, first};
     use crate::facts::Facts;
     use crate::index::Hit;
     use crate::index::dense::tests::tiny;
@@ -864,7 +885,7 @@ mod tests {
 
     fn found(snapshot: &Snapshot, query: &str) -> Vec<String> {
         let mut found: Vec<String> = snapshot
-            .search(&Encoder::Lexical, query, 100)
+            .search(&Encoder::Lexical, (query, Scope::Everything), 100)
             .unwrap()
             .iter()
             .map(|hit| {
@@ -1002,7 +1023,9 @@ mod tests {
         let snapshot = Snapshot::default()
             .after(Version::new(1), &BTreeSet::new(), part)
             .unwrap();
-        let hits = snapshot.search(&encoder, "tea", 10).unwrap();
+        let hits = snapshot
+            .search(&encoder, ("tea", Scope::Everything), 10)
+            .unwrap();
         let texts: Vec<&str> = hits.iter().skip(LIKE).map(Hit::text).collect();
         assert_eq!(texts, ["like", "unlike"], "though farther from the query");
     }
@@ -1040,7 +1063,8 @@ mod tests {
         let documents: [(&str, &[&str]); 2] = [("long", &long), ("short", &["hh", "ii"])];
         let snapshot = after(&Snapshot::default(), 1, &documents);
         let read = |word: &str| {
-            let (query, within) = (format!("{word} "), snapshot.within(None).unwrap());
+            let query = format!("{word} ");
+            let within = snapshot.within(Scope::Everything).unwrap();
             let sought = snapshot.sought(&query, &within).unwrap();
             let ranked = snapshot.ranked(&Encoder::Lexical, &sought, 1).unwrap();
             let [(spot, _)] = &ranked[..] else {

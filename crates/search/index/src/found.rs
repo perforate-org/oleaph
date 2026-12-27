@@ -49,6 +49,18 @@ impl Hit {
     }
 }
 
+/// The hit as a client or an app hears of it.
+impl From<&Hit> for oleaph_storage::Hit {
+    fn from(hit: &Hit) -> Self {
+        Self::new(
+            hit.key.clone(),
+            hit.passage,
+            hit.text.clone(),
+            hit.score.into(),
+        )
+    }
+}
+
 /// What a search for documents ([`Query`](crate::Query)) found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Found {

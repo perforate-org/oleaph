@@ -30,6 +30,7 @@ use oleaph::db::objects::{Fault, Object, Upload, Voucher, When};
 pub(crate) use oleaph::db::outcalls::{
     Message, Method as Asked, Refusal as Unsent, Request, Timer, Unsent as Untold,
 };
+pub(crate) use oleaph::db::search::{Hit as Found, Refusal as Unfound};
 
 /// What a store holds while a call runs.
 pub(crate) struct Host {
@@ -223,6 +224,21 @@ impl oleaph::db::shared::Host for Host {
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
         let within = Within::new(start, end, limit);
         self.entries_as(Naming::Shared, Order::Descending, within)
+            .await
+    }
+}
+
+impl oleaph::db::search::Host for Host {
+    async fn find(
+        &mut self,
+        query: String,
+        start: Vec<u8>,
+        end: Option<Vec<u8>>,
+        limit: u32,
+    ) -> Result<Vec<Found>, Unfound> {
+        let within = Within::new(start, end, limit);
+        self.mailbox
+            .ask(move |session, call| Ok(serve::find(session, call, query, &within)))
             .await
     }
 }

@@ -139,7 +139,7 @@ pub(crate) enum Way {
 }
 
 /// Terms that lie side by side.
-pub(crate) type Span = Range<Vec<u8>>;
+pub(crate) type TermSpan = Range<Vec<u8>>;
 
 /// What the terms of a field begin with.
 #[derive(Debug, Clone)]
@@ -152,18 +152,18 @@ impl Field {
         Some(Self([&len.to_be_bytes(), name.as_bytes()].concat()))
     }
 
-    fn span(&self, (low, high): (Vec<u8>, Vec<u8>)) -> Span {
+    fn span(&self, (low, high): (Vec<u8>, Vec<u8>)) -> TermSpan {
         let term = |value: Vec<u8>| [self.0.as_slice(), &value].concat();
         term(low)..term(high)
     }
 
     /// The terms of all its values.
-    pub(crate) fn all(&self) -> Span {
+    pub(crate) fn all(&self) -> TermSpan {
         self.span((Vec::new(), after(TEXT.to_vec())))
     }
 
     /// The terms of its values that are not texts too long to compare.
-    pub(crate) fn compared(&self) -> Span {
+    pub(crate) fn compared(&self) -> TermSpan {
         self.span((Vec::new(), TEXT.to_vec()))
     }
 
@@ -177,13 +177,13 @@ impl Field {
 
     /// The terms of the values equal to `value`; none for a null, `None` when
     /// it is of a kind that has no order.
-    pub(crate) fn equal(&self, value: &Value) -> Option<Span> {
+    pub(crate) fn equal(&self, value: &Value) -> Option<TermSpan> {
         let value = value_to_index_key_bytes(value).ok()?;
         Some(self.span(value.map_or_else(Default::default, |value| (value.clone(), after(value)))))
     }
 
     /// The terms of the values less or greater than `value`, as `op` has it.
-    pub(crate) fn ordered(&self, op: CmpOp, value: &Value) -> Option<Span> {
+    pub(crate) fn ordered(&self, op: CmpOp, value: &Value) -> Option<TermSpan> {
         if matches!(value, Value::Null) {
             return Some(self.span(Default::default()));
         }
@@ -191,13 +191,13 @@ impl Field {
     }
 
     /// The terms of the texts that begin with `prefix`.
-    pub(crate) fn beginning(&self, prefix: &str) -> Option<Span> {
+    pub(crate) fn beginning(&self, prefix: &str) -> Option<TermSpan> {
         let prefix = Value::Text(prefix.to_owned());
         Some(self.span(leaph_gql::text_prefix_range_bounds(&prefix).ok()?))
     }
 
     /// The terms of the values that compare with `value`: those of its kind.
-    pub(crate) fn comparable(&self, value: &Value) -> Option<Span> {
+    pub(crate) fn comparable(&self, value: &Value) -> Option<TermSpan> {
         if let Value::Bool(_) = value {
             let [no, yes] = [false, true].map(|is| self.equal(&Value::Bool(is)));
             return Some(no?.start..yes?.end);

@@ -75,6 +75,7 @@ impl Usher {
             | Order::Import(..)
             | Order::Amend(_)
             | Order::List(_)
+            | Order::Succeed(_)
             | Order::Carry(_) => {}
         }
         // One key signed all a batch holds: what it may write to first

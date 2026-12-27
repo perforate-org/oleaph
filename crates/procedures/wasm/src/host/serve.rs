@@ -13,10 +13,12 @@ use std::ops::Bound;
 
 use oleaph_storage::{
     Access, Answer, AppName, Bounds, Call, Calling, Deadline, End, Ends, Failure, Lives, Method,
-    Op, Order, Outcall, Published, Recipient, Unread, When,
+    Op, Order, Outcall, Published, Recipient, Seek, Span, Unread, When,
 };
 
-use crate::host::{Asked, Message, Refusal, Request, Said, Timer, Unpublished, Unsent, Untold};
+use crate::host::{
+    Asked, Found, Message, Refusal, Request, Said, Timer, Unfound, Unpublished, Unsent, Untold,
+};
 
 /// What a host call answers, once the session could read its keys.
 type Served<T> = Result<Result<T, Refusal>, Unread>;
@@ -140,6 +142,40 @@ pub(crate) fn entries(
         }
     }
     Ok(Ok(entries))
+}
+
+/// What `query` finds, best first, among the keys `within` names from the
+/// call's space.
+pub(crate) fn find(
+    session: &Calling<'_, '_>,
+    call: &Call,
+    query: String,
+    within: &Within,
+) -> Result<Vec<Found>, Unfound> {
+    if call.access() == Access::Write {
+        return Err(Unfound::Writing);
+    }
+    let space = Space::own(call);
+    let first = space.rooted(&within.start);
+    let past = space.end(within.end.as_deref());
+    if !call.declares_between(Bound::Included(first.as_slice()), past.bound()) {
+        return Err(Unfound::Undeclared);
+    }
+    // Keys that end before they start are none.
+    let Some(span) = Span::new(first, past) else {
+        return Ok(Vec::new());
+    };
+    let most = u16::try_from(within.limit).unwrap_or(u16::MAX);
+    let hits = session
+        .seek(&Seek::new(query, span, most))
+        .ok_or(Unfound::Unindexed)?;
+    let named = hits.into_iter().map(|hit| Found {
+        key: space.unrooted(hit.key().to_vec()),
+        passage: hit.passage(),
+        text: hit.text().to_owned(),
+        score: hit.score(),
+    });
+    Ok(named.collect())
 }
 
 /// Whether a host call reads or writes.
@@ -287,10 +323,15 @@ impl Space {
     /// digest that names keys outside a space, which it has not.
     fn of(call: &Call, naming: Naming) -> Option<Self> {
         match (naming, call.space()) {
-            (Naming::Own, space) => Some(Self(space.unwrap_or_default())),
+            (Naming::Own, _) => Some(Self::own(call)),
             (Naming::Shared, Some(_)) => Some(Self(Vec::new())),
             (Naming::Shared, None) => None,
         }
+    }
+
+    /// The space of `call`'s app, or nothing for a call by digest.
+    fn own(call: &Call) -> Self {
+        Self(call.space().unwrap_or_default())
     }
 
     /// The key `key` names from the space.

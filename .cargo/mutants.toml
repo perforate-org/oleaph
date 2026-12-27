@@ -33,6 +33,8 @@ exclude_re = [
     "node/src/client/daemon.rs",
     # A bucket's operations on objects are the host's imports as well.
     "procedures/guest/src/objects.rs.*Bucket::",
+    # So too for the search of a map: the web guest's `/find` runs it.
+    "procedures/guest/src/search.rs.*replace find ",
     # So too for a job's start, stop and firing, which read and write its
     # maps and set its timers; the web guest's job runs them
     # (a_handlers_job_runs_every_period_until_it_stops).
