@@ -1141,9 +1141,18 @@ async fn holder(store: &Store, ask: &Quic, key: &Key) -> Result<Arc<Replica>, St
     let space = Box::pin(space::resolve(store, ask, &key.space))
         .await
         .map_err(|error| format!("error: {error}"))?;
-    let replica = held_in(store, space, key.key.as_bytes()).ok_or_else(unheld)?;
-    elected(&replica).await;
-    Ok(replica)
+    let key = key.key.as_bytes();
+    loop {
+        let replica = held_in(store, space, key).ok_or_else(unheld)?;
+        elected(&replica).await;
+        // A replica that just started may not have applied yet that its
+        // shard split, and still claim the keys of the other half: a read
+        // waits until it has. A shard only ever gives keys away, so this ends.
+        let current = replica.read(|_state| ()).await;
+        if current.is_err() || replica.shard().keys().contains(key) {
+            return Ok(replica);
+        }
+    }
 }
 
 /// How long the console waits for a shard to elect a leader it knows
