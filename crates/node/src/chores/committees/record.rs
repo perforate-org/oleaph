@@ -93,21 +93,31 @@ pub(super) async fn record(
     let client = client(net);
     let mut recorded = Vec::new();
     for (shard, standing) in shards {
-        let own = committees
-            .get(&shard)
-            .and_then(|kept| kept.successions(standing.epoch(), AT_ONCE).ok())
-            .filter(|own| Succession::chain(standing.vouchers(), standing.epoch(), own).is_ok());
-        let successions = match own {
-            Some(own) => own,
-            None => client.successions(shard, &standing).await,
-        };
-        for succession in successions {
+        for succession in went_on(committees, &client, (shard, &standing)).await {
             let epoch = succession.epoch().get();
             enter(replica, shard, &Mutation::Change { shard, succession }).await?;
             recorded.push((shard, epoch));
         }
     }
     Ok(recorded)
+}
+
+/// How `shard` went on from where it stood as `standing` says: as this node's
+/// own replica of it among `committees` tells, if that is one of the same
+/// shard, or else as its members tell `client`.
+pub(super) async fn went_on(
+    committees: &Committees,
+    client: &Client<Quic, Wall>,
+    (shard, standing): (ShardId, &Standing),
+) -> Vec<Succession> {
+    let own = committees
+        .get(&shard)
+        .and_then(|kept| kept.successions(standing.epoch(), AT_ONCE).ok())
+        .filter(|own| Succession::chain(standing.vouchers(), standing.epoch(), own).is_ok());
+    match own {
+        Some(own) => own,
+        None => client.successions(shard, standing).await,
+    }
 }
 
 /// Has this node's replica of `registry` record how its shards' spans

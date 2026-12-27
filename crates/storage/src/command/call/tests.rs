@@ -194,9 +194,11 @@ impl Interpret for Lines {
         match body.bytes() {
             b"fail" => return Err(b"failed".to_vec()),
             b"lines" => {
+                // The path is the status to answer, if it is one.
+                let status = target.trim_start_matches('/').parse().unwrap_or(200);
                 let lines = Body::new(body.digest(), &sent, body.allowance);
                 return match self.interpret(lines, call, session) {
-                    Interpreted::Replied(reply) => Ok(Response::new(200, Vec::new(), reply)),
+                    Interpreted::Replied(reply) => Ok(Response::new(status, Vec::new(), reply)),
                     Interpreted::Failed(failure) => Err(failure),
                 };
             }

@@ -463,6 +463,52 @@ fn a_client_without_the_shard_s_charter_reads_nothing_there() {
     assert_eq!(paid, Err(Unopened::Unanchored));
 }
 
+/// A client of `town` that signs as `seed`'s key, given the charter of the
+/// directory alone.
+fn newcomer(town: &Arc<Town>, seed: u8) -> Client<Roads, Noon> {
+    let roads = Roads(Arc::clone(town), None);
+    Client::new(roads, Noon, BTreeMap::new(), u64::from(seed))
+        .listing(DIRECTORY, standing())
+        .signing(Signer::key(key(seed)))
+}
+
+#[test]
+fn the_directory_s_charter_leads_a_client_to_every_shard() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    asked(&town, &Ask::Stand(EAST, Box::new(standing())));
+    let ann = newcomer(&town, 1);
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    put(&ann, shop, "a", "apple").unwrap();
+    assert_eq!(ann.standings().get(&EAST), Some(&standing()));
+
+    // Nobody says yet where the other stands.
+    asked(&town, &Ask::Move(SHOP, WEST));
+    let steward = newcomer(&town, STEWARD);
+    let astray = ready(steward.rehouse(&name("shop"), WEST));
+    assert_eq!(astray, Err(Unopened::Unanchored));
+    asked(&town, &Ask::Stand(WEST, Box::new(standing())));
+    assert_eq!(ready(steward.rehouse(&name("shop"), WEST)), Ok(()));
+    assert_eq!(get(&ann, shop, b"a"), Some(b"apple".to_vec()), "followed");
+    put(&ann, shop, "a", "pear").unwrap();
+}
+
+#[test]
+fn a_client_goes_by_what_it_followed_a_shard_to_itself() {
+    let town = Town::new();
+    let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7001);
+    let told = standing();
+    let elsewhere = told.peers().iter().map(|(id, peer)| {
+        let moved = Peer::new(addr, peer.key().clone());
+        (*id, moved)
+    });
+    let other = Standing::new(Epoch::FIRST, vouchers(), elsewhere.collect());
+    asked(&town, &Ask::Stand(EAST, Box::new(other)));
+    let ann = client(&town, 1);
+    let _shop = ready(ann.open(&name("shop"))).unwrap();
+    assert_eq!(ann.standings().get(&EAST), Some(&told));
+}
+
 #[test]
 fn a_namespace_is_its_owner_s_alone() {
     let town = Town::new();
@@ -920,6 +966,46 @@ fn only_a_steward_moves_a_namespace_and_only_where_some_share() {
     assert_eq!(moved(&steward, "shop", WEST), Err(Unopened::Refused));
     assert_eq!(moved(&steward, "game", EAST), Err(Unopened::Unnamed));
     put(&ann, shop, "a", "apple").unwrap();
+}
+
+#[test]
+fn a_steward_reserves_a_shard_for_a_namespace_at_once() {
+    let town = Town::new();
+    let ann = client(&town, 1);
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    put(&ann, shop, "a", "apple").unwrap();
+    let reserved = |by: &Client<_, _>, called, to| ready(by.reserve(&name(called), to));
+    assert_eq!(reserved(&ann, "shop", WEST), Err(Unopened::Refused), "hers");
+    let steward = steward(&town);
+    assert_eq!(reserved(&steward, "game", WEST), Err(Unopened::Unnamed));
+    // The second time it is there, and stays.
+    for _ in 0..2 {
+        assert_eq!(reserved(&steward, "shop", WEST), Ok(()));
+    }
+    put(&ann, shop, "b", "pear").unwrap();
+    assert_eq!(get(&ann, shop, b"a"), Some(b"apple".to_vec()), "all of it");
+    let homes = ["shop", "game", "blog"].map(|called| {
+        let _open = ready(ann.open(&name(called))).unwrap();
+        ready(ann.tenancy(&name(called))).unwrap().0
+    });
+    assert_eq!(homes, [WEST, EAST, EAST], "no other is there");
+    assert_eq!(reserved(&steward, "game", WEST), Err(Unopened::Refused));
+}
+
+#[test]
+fn a_shard_is_reserved_for_a_namespace_that_is_on_its_way_there() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    let ann = client(&town, 1);
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    asked(&town, &Ask::Move(SHOP, WEST));
+    let steward = steward(&town);
+    assert_eq!(ready(steward.reserve(&name("shop"), WEST)), Ok(()));
+    put(&ann, shop, "a", "apple").unwrap();
+    let refused = ready(steward.rehouse(&name("shop"), WEST));
+    assert_eq!(refused, Ok(()), "there already");
+    let sharers = Tenants::sharers(town.ledgers.lock()[&DIRECTORY].kv()).unwrap();
+    assert_eq!(sharers, [(EAST, None), (WEST, Some(SHOP))]);
 }
 
 #[test]

@@ -71,9 +71,10 @@ pub use self::listening::{Listening, ListeningCertificate, Successor};
 pub use self::mutation::{Charter, CharterCertificate, Mutation};
 pub use self::namespace::{Claim, ClaimCertificate, Holder, Leave, LeaveCertificate, Named};
 pub use self::region::{MAX_ENTRIES, Region, RegionCertificate};
-pub use self::registry::{Listings, Refusal, Registry, Side, Standing};
+pub use self::registry::{Listings, Refusal, Registry, Side};
 pub use self::requirement::{
     BadShare, BadTerm, Requirements, RequirementsCertificate, Share, Shortfall, Term,
 };
 pub use self::standby::Standby;
 pub use crate::nodes::place::{BadLabel, Label, Place};
+pub use crate::nodes::standing::Standing;
