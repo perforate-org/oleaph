@@ -4,7 +4,7 @@ use hyper::Method;
 use hyper::header::{AUTHORIZATION, HOST, HeaderMap, HeaderName, HeaderValue};
 use oleaph_client::Error;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::Call;
+use oleaph_storage::{AppName, Call};
 use oleaph_web::Unasked;
 
 use crate::asked::{Domain, FORWARDED, Visit};
@@ -21,6 +21,16 @@ pub(crate) struct Address {
     visit: Visit,
     /// The host, and the scheme, as the request named them.
     origin: Vec<(HeaderName, HeaderValue)>,
+}
+
+/// What pages of one app have in common that are likely drawn alike: how
+/// deep their paths lie, and what those begin with, as `/item/<id>` do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Kind<'address> {
+    namespace: NamespaceId,
+    app: &'address AppName,
+    begins: &'address str,
+    depth: usize,
 }
 
 impl Address {
@@ -55,6 +65,20 @@ impl Address {
         let named = domain.map(|domain| (FORWARDED, domain.named().clone()));
         self.origin.extend(named);
         self
+    }
+
+    /// What kind of page it is.
+    pub(super) fn kind(&self) -> Kind<'_> {
+        let target = self.visit.target();
+        let path = target.split_once('?').map_or(target, |(path, _)| path);
+        let mut parts = path.split('/').filter(|part| !part.is_empty());
+        let begins = parts.next().unwrap_or_default();
+        Kind {
+            namespace: self.namespace,
+            app: self.visit.app(),
+            begins,
+            depth: parts.count(),
+        }
     }
 
     /// The namespace the page's app is on.

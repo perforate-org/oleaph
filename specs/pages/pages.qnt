@@ -19,8 +19,10 @@
 /// - A page that does not check out is drawn again, once for all views that
 ///   were there when the drawing began. One that came later waits for it and
 ///   checks what it left.
-/// - While the node holds no page of an address, each view has its own
-///   drawn, from all of its request: cookies, languages, and what else a
+/// - While the node holds no page of an address, either it takes the page to
+///   be one that may be kept, as others like it were, and has it drawn to
+///   keep at once, for all views there; or each view has its own drawn, from
+///   all of its request: cookies, languages, and what else a
 ///   visitor sends. If the app says that the page may be kept, the node has
 ///   it drawn once more to keep, from a request that says nothing but the
 ///   address, so that nothing of one visitor shows to another,
@@ -286,6 +288,20 @@ module pages {
     dataSame,
   }
 
+  /// `v` has the first page of an address drawn to keep, as the node expects
+  /// that it may be. Whether it does so is left open, as a guess may be wrong
+  /// either way.
+  action drawFirst(v: str): bool = all {
+    kept == Nothing,
+    drawing == Set(),
+    stage.get(v) == Come,
+    stage' = stage.set(v, Waits),
+    kept' = kept,
+    check' = check,
+    drawing' = Set({ present: present, drawn: Set() }),
+    dataSame,
+  }
+
   /// A page held is drawn again as it is old: nobody waits for it yet.
   action refresh: bool = all {
     match kept { | Holds(_) => true | _ => false },
@@ -379,6 +395,7 @@ module pages {
       come_(v),
       leave(v),
       awaitDrawing(v),
+      drawFirst(v),
       draw(tags),
       drawOwn(v, tags, may),
     },
@@ -567,6 +584,33 @@ module two {
       .then(pass)
       .expect(safety and stage.get("w") == Come)
       .then(drawOwn("w", Set("a"), false))
+      .expect(safety and drawing == Set())
+
+  /// A page expected to be one that may be kept is drawn once, for all there.
+  run aFirstDrawingIsSharedTest =
+    init
+      .then(come_("v"))
+      .then(come_("w"))
+      .then(drawFirst("v"))
+      .then(awaitDrawing("w"))
+      .then(draw(Set("a")))
+      .then(keep)
+      .expect(and {
+        safety,
+        kept != Nothing,
+        stage.get("v") != Come,
+        stage.get("w") == stage.get("v"),
+      })
+
+  /// If it may not be, each has its own drawn after all.
+  run aFirstDrawingInVainTest =
+    init
+      .then(come_("v"))
+      .then(drawFirst("v"))
+      .then(draw(Set("a")))
+      .then(pass)
+      .expect(safety and kept == Nothing and stage.get("v") == Come)
+      .then(drawOwn("v", Set("a"), false))
       .expect(safety and drawing == Set())
 
   /// If drawing fails, those there are told, or given the old page, and the

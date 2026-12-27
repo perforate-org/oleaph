@@ -254,6 +254,11 @@ impl Visit {
         self.mounted.target()
     }
 
+    /// The app it visits.
+    pub(crate) const fn app(&self) -> &AppName {
+        &self.app
+    }
+
     /// The channel `name` of the app it visits on `namespace`, which its
     /// `WebSockets` listen and publish on.
     pub(crate) fn channel(&self, namespace: NamespaceId, name: &str) -> Channel {

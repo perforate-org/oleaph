@@ -148,7 +148,8 @@
 //! the page, so whoever asks after a change was answered gets a page that
 //! shows it. Either will do alone. What the node keeps is drawn from a
 //! request that carries no header of the visitor's but its hosts, so nothing
-//! of one visitor shows to another; a response that sets a cookie, varies by
+//! of one visitor shows to another, and the first visitor of a page gets it
+//! too if the app let pages like it be kept before; a response that sets a cookie, varies by
 //! anything but `accept-encoding`, or says `no-store`, `no-cache` or
 //! `private` is not kept. `Cache-Status` (RFC 9211) tells how a page came,
 //! and `If-None-Match` is answered `304`. If a page cannot be drawn again,

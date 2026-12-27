@@ -10,11 +10,16 @@
 //! one gets a page older than what changed before they asked.
 //!
 //! A page kept was drawn from a request that says nothing but the address:
-//! what one visitor sends shows to no other, whatever the app reads.
+//! what one visitor sends shows to no other, whatever the app reads. The
+//! first visitor of a page has their own drawn, from all they sent, and the
+//! page to keep is drawn besides; unless the app lets pages of that
+//! [`Kind`](address::Kind) be kept, as far as the node has seen
+//! ([`Habits`]): then the page to keep is drawn at once, and is theirs too.
 //!
 //! `specs/pages/pages.qnt` checks the protocol, for one [`Slot`].
 
 mod address;
+mod habits;
 mod page;
 mod shelf;
 mod slot;
@@ -25,9 +30,10 @@ use hyper::header::{HeaderMap, IF_NONE_MATCH};
 use tokio::sync::oneshot::Receiver;
 
 pub(crate) use self::address::Address;
+use self::habits::Habits;
 use self::page::{Drawn, Fit, Page};
 use self::shelf::Shelf;
-use self::slot::{Came, Checked, Next, Served, Slot, Turn};
+use self::slot::{Came, Checked, Expected, Next, Served, Slot, Turn};
 use crate::Apps;
 use crate::answer::Answer;
 
@@ -40,6 +46,7 @@ const LOOKS: usize = 8;
 #[derive(Debug, Default)]
 pub(crate) struct Pages {
     shelf: Shelf,
+    habits: Habits,
 }
 
 impl Pages {
@@ -61,8 +68,13 @@ impl Pages {
             address: Arc::clone(&address),
             slot,
         };
-        if let Some(slot) = self.shelf.find(&address)
-            && let Some((page, served)) = viewed(slot).kept().await
+        let expected = self.habits.expected(&address.kind());
+        let slot = match expected {
+            Expected::Kept => Some(self.shelf.place(&address)),
+            Expected::Unknown => self.shelf.find(&address),
+        };
+        if let Some(slot) = slot
+            && let Some((page, served)) = viewed(slot).kept(expected).await
         {
             return page.answer(unless, served.status());
         }
@@ -97,14 +109,21 @@ impl<A> Clone for Viewed<A> {
 
 impl<A: Apps> Viewed<A> {
     /// The page the slot keeps for a request that comes now, once it checks
-    /// out or is drawn again, or `None` when it keeps none, or none that
-    /// does within [`LOOKS`].
-    async fn kept(&self) -> Option<(Arc<Page>, Served)> {
+    /// out or is drawn again, or for the first time if it is `expected` to be
+    /// kept; or `None` when it keeps none, or none that does within
+    /// [`LOOKS`].
+    async fn kept(&self, mut expected: Expected) -> Option<(Arc<Page>, Served)> {
         let came = self.slot.come();
         for _ in 0..LOOKS {
-            let found = match self.slot.next(came) {
+            let next = self.slot.next(came, expected);
+            // What was expected in vain is not again.
+            expected = Expected::Unknown;
+            let found = match next {
                 Next::Own => return None,
-                Next::Drawn(drawn) => drawn.await.ok().flatten(),
+                Next::Drawn(drawn, turn) => {
+                    self.drawn_by(turn);
+                    drawn.await.ok().flatten()
+                }
                 Next::Checked(checked, turn) => self.checked(came, (checked, turn)).await,
             };
             if found.is_some() {
@@ -134,9 +153,7 @@ impl<A: Apps> Viewed<A> {
             }
             Fit::Gone => {
                 let (drawn, first) = self.slot.renew(came, &page)?;
-                if first.is_first() {
-                    drop(tokio::spawn(self.clone().draw()));
-                }
+                self.drawn_by(first);
                 drawn.await.ok()?
             }
         }
@@ -145,7 +162,12 @@ impl<A: Apps> Viewed<A> {
     /// Has the page drawn, unless it is being drawn, while nobody waits for
     /// it.
     fn refresh(&self) {
-        if self.slot.refresh().is_first() {
+        self.drawn_by(self.slot.refresh());
+    }
+
+    /// Has the page drawn if it is the `turn` of who asks.
+    fn drawn_by(&self, turn: Turn) {
+        if turn.is_first() {
             drop(tokio::spawn(self.clone().draw()));
         }
     }
@@ -175,7 +197,9 @@ impl<A: Apps> Viewed<A> {
             }
             Err(unasked) => Answer::unasked(unasked),
         };
-        let size = self.slot.drew(Drawn::of(answer));
+        let drawn = Drawn::of(answer);
+        self.pages.habits.learn(&self.address.kind(), &drawn);
+        let size = self.slot.drew(drawn);
         self.pages.shelf.weigh(&self.address, &self.slot, size);
     }
 }

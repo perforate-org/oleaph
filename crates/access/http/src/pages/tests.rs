@@ -21,6 +21,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use super::habits::Habits;
 use super::shelf::{SLOT, Shelf};
 use super::{Address, Pages};
 use crate::answer::Answer;
@@ -297,6 +298,7 @@ fn got(served: &str, body: &str) -> Got {
 const HIT: &str = "oleaph; hit";
 const STALE: &str = "oleaph; hit; detail=stale";
 const RENEWED: &str = "oleaph; fwd=stale; stored";
+const FIRST: &str = "oleaph; fwd=uri-miss; stored";
 const OWN: &str = "oleaph; fwd=uri-miss";
 
 #[tokio::test(start_paused = true)]
@@ -348,7 +350,7 @@ async fn a_page_kept_shows_nothing_of_who_asked_first() {
         [("host", "other.example"), ("x-forwarded-proto", "https")],
         [("host", "shop.example"), ("x-forwarded-proto", "http")],
     ] {
-        assert_eq!(get(&pages, &shop, &origin).await.1, OWN);
+        assert_eq!(get(&pages, &shop, &origin).await.1, FIRST);
     }
 }
 
@@ -458,6 +460,65 @@ async fn a_view_waits_for_the_first_page_to_keep() {
     let (shop, served) = waited(None).await;
     assert_eq!(served, got(HIT, "5 by 1 for all"));
     assert_eq!(shop.counts(), (2, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_like_one_kept_is_drawn_once_for_all_who_ask_first() {
+    let (pages, shop) = kept().await;
+    Shop::hold(&shop.draws);
+    let ask = |who: &'static str| {
+        let (pages, shop) = (Arc::clone(&pages), Arc::clone(&shop));
+        let sent = [("host", "b"), ("cookie", who)];
+        tokio::spawn(async move { get(&pages, &shop, &sent).await })
+    };
+    let (ann, bob) = (ask("ann"), ask("bob"));
+    settle().await;
+    assert_eq!(shop.counts(), (3, 0));
+    shop.draws.add_permits(FREELY);
+    assert_eq!(ann.await.unwrap(), got(FIRST, "5 by 1 for all"));
+    // It came after the drawing began, and so has the page checked.
+    assert_eq!(bob.await.unwrap(), got(HIT, "5 by 1 for all"));
+    assert_eq!(shop.counts(), (3, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_taken_for_one_to_keep_in_vain_is_drawn_for_who_asked() {
+    let (pages, shop) = kept().await;
+    shop.say(&[]);
+    let sent = |host| [("host", host), ("cookie", "ann")];
+    let own = got("", "5 by 1 for ann");
+    assert_eq!(get(&pages, &shop, &sent("b")).await, own);
+    assert_eq!(shop.counts(), (4, 0));
+    // No other is taken for one.
+    assert_eq!(get(&pages, &shop, &sent("c")).await, own);
+    assert_eq!(shop.counts(), (5, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_tells_nothing_of_pages_like_it() {
+    let (pages, shop) = kept().await;
+    shop.respond(500);
+    let sent = |host| [("host", host), ("cookie", "ann")];
+    let failed = (500, String::new(), "5 by 1 for ann".to_owned());
+    assert_eq!(get(&pages, &shop, &sent("b")).await, failed);
+    shop.respond(200);
+    let first = got(FIRST, "5 by 1 for all");
+    assert_eq!(get(&pages, &shop, &sent("c")).await, first);
+}
+
+#[test]
+fn pages_are_alike_that_begin_alike_and_lie_as_deep() {
+    let address = |path: &str| {
+        let visit = Visit::of(&format!("/games/{path}").parse().unwrap()).unwrap();
+        Address::of((GAMES, &visit), &Method::GET, &headers(&[])).unwrap()
+    };
+    let alike = |one, other| address(one).kind() == address(other).kind();
+    assert!(alike("shop/item/1", "shop/item/2?of=now"));
+    assert!(alike("shop/item/1", "shop/item/1/"));
+    assert!(!alike("shop/item/1", "shop/item"));
+    assert!(!alike("shop/item/1", "shop/order/1"));
+    assert!(!alike("shop/item/1", "till/item/1"));
+    assert!(!alike("shop/", "shop/item"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -601,10 +662,11 @@ async fn a_page_is_kept_only_if_the_app_says_so_and_it_is_for_all() {
 async fn the_pages_not_used_for_longest_make_room() {
     let shop = Shop::new();
     let shelf = Shelf::new(4000);
-    let pages = Arc::new(Pages { shelf });
+    let habits = Habits::default();
+    let pages = Arc::new(Pages { shelf, habits });
     let of = |host: &'static str| [("host", host)];
-    for host in ["a", "b"] {
-        assert_eq!(get(&pages, &shop, &of(host)).await.1, OWN);
+    for (host, served) in [("a", OWN), ("b", FIRST)] {
+        assert_eq!(get(&pages, &shop, &of(host)).await.1, served);
         settle().await;
     }
     // Each takes some 650 bytes: six fit.
@@ -613,11 +675,11 @@ async fn the_pages_not_used_for_longest_make_room() {
         settle().await;
     }
     assert_eq!(get(&pages, &shop, &of("b")).await.1, HIT);
-    assert_eq!(get(&pages, &shop, &of("g")).await.1, OWN);
+    assert_eq!(get(&pages, &shop, &of("g")).await.1, FIRST);
     settle().await;
     assert_eq!(get(&pages, &shop, &of("a")).await.1, HIT);
     assert_eq!(get(&pages, &shop, &of("b")).await.1, HIT);
-    assert_eq!(get(&pages, &shop, &of("c")).await.1, OWN);
+    assert_eq!(get(&pages, &shop, &of("c")).await.1, FIRST);
 }
 
 #[test]
