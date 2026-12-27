@@ -145,3 +145,18 @@ async fn an_authority_is_shown_the_proof_alone_and_for_as_long_as_it_lasts() {
     *maker.proof.lock() = None;
     assert_eq!(ended(&tls, &authority, "own.example").await, (false, false));
 }
+
+#[tokio::test]
+async fn a_client_that_was_greeted_tells_whom_it_means_and_what_for() {
+    let certificate = certificate_of("own.example");
+    let tls = Tls::showing(Certificates::default(), &[]).unwrap();
+    for (names, wants) in [(&[][..], "Session"), (&[PROVING][..], "Proof")] {
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let client = trusting(&certificate, names);
+        let name = ServerName::try_from("Own.example").unwrap();
+        let _asking = tokio::spawn(client.connect(name, far));
+        let told = format!("{:?}", tls.greeted(near).await.unwrap());
+        let expected = format!("name: Some(\"own.example\"), wants: {wants}");
+        assert!(told.contains(&expected), "{told}");
+    }
+}
