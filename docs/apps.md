@@ -65,6 +65,17 @@ curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'swo
   that apps do not share cookies and storage in the browser. `--http-domains` adds domains of your
   own. See [`oleaph-http`](../crates/access/http/src/lib.rs).
 
+### Kept pages
+
+A node keeps the pages whose app says how long they last or what data they were drawn from, as
+incremental static regeneration (ISR) does. The
+[JavaScript package](../crates/procedures/js/README.md) shows how to say so. Before every answer the
+node checks that the data and the app are still the same, so a change shows on the next view.
+
+Pages are kept in Brotli, in memory and in files that outlast a restart. `--http-pages 64,1024`
+gives them 64 MiB of memory and 1024 MiB of disk, which is the default; a disk of `0` keeps them in
+memory only.
+
 ## Who calls
 
 A request may carry a signature, and the app then sees who made it. Without one, the caller is
