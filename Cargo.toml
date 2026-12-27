@@ -5,6 +5,7 @@ members = [
     "crates/access/*",
     "crates/access/doors/postgres",
     "crates/access/doors/resp",
+    "crates/access/doors/search",
     "crates/access/gql/grants",
     "crates/codec",
     "crates/consensus",
@@ -60,6 +61,7 @@ oleaph-itf = { path = "specs/itf" }
 oleaph-sim = { path = "crates/checks/sim" }
 oleaph-net = { path = "crates/net" }
 oleaph-resp = { path = "crates/access/doors/resp" }
+oleaph-search = { path = "crates/access/doors/search" }
 oleaph-postgres = { path = "crates/access/doors/postgres" }
 oleaph-http = { path = "crates/access/http" }
 oleaph-console = { path = "crates/host/console" }
@@ -105,7 +107,9 @@ glev-student = { git = "https://github.com/perforate-org/glev", rev = "21711a79d
 # glev's judge-flat (DecisionRAG) and the decision contract it asks in.
 glev-decide = { git = "https://github.com/perforate-org/glev", rev = "21711a79dddeba3badcab1c96212bbcbb2d69c39" }
 glev-judge = { git = "https://github.com/perforate-org/glev", rev = "21711a79dddeba3badcab1c96212bbcbb2d69c39" }
-# concorde's immutable inverted-index segments, searched with BM25.
+# concorde's immutable inverted-index segments, searched with BM25, and its
+# highlights.
+concorde-highlight = { git = "https://github.com/perforate-org/concorde", rev = "bc38209c19951ebcb8290731272b2440ec1c7626" }
 concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "bc38209c19951ebcb8290731272b2440ec1c7626" }
 concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "bc38209c19951ebcb8290731272b2440ec1c7626" }
 # sextant's distance kernels, the same on every target.
@@ -360,6 +364,12 @@ codegen-units = 1
 
 # Signing, hashing and the simulator are dozens of times slower unoptimized,
 # which makes the simulation tests too slow for `cargo test` and mutants.
+# Without it, rustc optimizes across the parts of each crate that it builds
+# with an `opt-level`, as those below: a third of the time that building the
+# workspace's tests takes, for tests that run about as fast.
+[profile.dev]
+lto = "off"
+
 [profile.dev.package."*"]
 opt-level = 3
 

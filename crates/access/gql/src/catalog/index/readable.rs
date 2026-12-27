@@ -3,7 +3,7 @@
 use oleaph_graph::GlobalVertexId;
 
 use super::entry::Shelf;
-use super::{Index, IndexId, Sharing};
+use super::{Index, IndexId, Sharing, Sought};
 use crate::catalog::bond::Numbered;
 use crate::catalog::by::By;
 use crate::catalog::mark::Mark;
@@ -33,6 +33,11 @@ impl Readable {
     /// What it goes by.
     pub(crate) const fn by(&self) -> &By {
         self.index.by()
+    }
+
+    /// What may be looked for in it.
+    pub(crate) const fn sought(&self) -> Sought {
+        self.index.sought
     }
 
     /// How many may have one value.

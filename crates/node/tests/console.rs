@@ -20,8 +20,12 @@ mod browser;
 mod daemon;
 #[path = "console/deploying.rs"]
 mod deploying;
-#[path = "console/edge.rs"]
+#[path = "console/doors/edge.rs"]
 mod edge;
+#[path = "console/doors/engine.rs"]
+mod engine;
+#[path = "console/gql.rs"]
+mod gql;
 #[path = "console/kept.rs"]
 mod kept;
 #[path = "console/lasting.rs"]
@@ -32,9 +36,9 @@ mod ledger;
 mod objects;
 #[path = "console/pieces.rs"]
 mod pieces;
-#[path = "console/postgres.rs"]
+#[path = "console/doors/postgres.rs"]
 mod postgres;
-#[path = "console/redis.rs"]
+#[path = "console/doors/redis.rs"]
 mod redis;
 #[path = "console/search.rs"]
 mod search;
