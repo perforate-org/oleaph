@@ -502,7 +502,7 @@ pub struct Step {
     sealed: Vec<Section>,
     made: Vec<Block>,
     taken: Vec<BlockId>,
-    wanted: BTreeSet<BlockId>,
+    wanted: BTreeSet<Cited>,
     unshown: BTreeSet<(NodeId, Round)>,
     lacking: BTreeSet<(NodeId, Carried)>,
     decided: Vec<(Slot, Decision)>,
@@ -539,7 +539,7 @@ impl Step {
     /// The blocks it lacks that a block it was sent refers to: to ask
     /// for.
     #[must_use]
-    pub const fn wanted(&self) -> &BTreeSet<BlockId> {
+    pub const fn wanted(&self) -> &BTreeSet<Cited> {
         &self.wanted
     }
 
@@ -921,7 +921,7 @@ impl Core {
     /// The DAG reaches the rounds between one after another, and a block of
     /// each would come too late for any leader: it costs a signature and a
     /// write each, and holds up what it takes in.
-    fn catches_up(&self) -> bool {
+    pub(super) fn catches_up(&self) -> bool {
         let far = Round::new(self.dag.reach().get().saturating_add(BEHIND));
         let honest = self.config.tolerance().one_honest();
         self.waiting.authors_from(far).take(honest).count() == honest
@@ -1085,12 +1085,14 @@ impl Core {
             .filter(move |(_, block)| block.header().round().eq(&round))
     }
 
-    /// The other members it took in no block of in `round`.
+    /// The other members it was sent no block of in `round`.
     pub fn absent(&self, round: Round) -> impl Iterator<Item = NodeId> {
         let members = self.config.vouchers.committee().members();
-        members
-            .into_iter()
-            .filter(move |member| member.ne(&self.config.node) && !self.first.holds(round, *member))
+        let waits = self.waiting.authors_of(round);
+        members.into_iter().filter(move |member| {
+            let came = self.first.holds(round, *member) || waits.contains(member);
+            member.ne(&self.config.node) && !came
+        })
     }
 
     /// How far it holds each author's blocks: the round of the last it
@@ -1156,7 +1158,7 @@ impl Core {
         }
         // What one block lacked may have come with a later one.
         let mut wanted = std::mem::take(&mut step.wanted);
-        wanted.retain(|id| !self.knows(*id));
+        wanted.retain(|to| !self.knows(to.id()));
         step.wanted = wanted;
         // What it commits first it need not wait for: its next block
         // holds back only when nothing waits to commit.
@@ -1183,7 +1185,7 @@ impl Core {
         match event {
             // What it kept may refer to blocks it did not keep.
             Event::Start => {
-                let lacked: Vec<BlockId> = self
+                let lacked: Vec<Cited> = self
                     .waiting
                     .headers()
                     .flat_map(|header| self.lacked(header))
@@ -1370,12 +1372,11 @@ impl Core {
 
     /// The blocks `header` refers to that the DAG needs and that have
     /// not come.
-    fn lacked<'a>(&'a self, header: &'a Header) -> impl Iterator<Item = BlockId> + 'a {
+    fn lacked<'a>(&'a self, header: &'a Header) -> impl Iterator<Item = Cited> + 'a {
         header
             .cited()
             .filter(|to| self.dag.needs(header, *to))
-            .map(Cited::id)
-            .filter(|to| self.dag.get(*to).is_none() && !self.waiting.contains(*to))
+            .filter(|to| self.dag.get(to.id()).is_none() && !self.waiting.contains(to.id()))
     }
 
     /// Notes the block `id`, which the DAG took in.
