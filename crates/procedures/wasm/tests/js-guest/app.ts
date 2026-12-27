@@ -67,7 +67,7 @@ app.post("/list", (c) => {
 });
 app.get("/find/:query", (c) => {
   try {
-    const hits = db.search(counts, c.req.param("query"), { prefix: [], limit: 2 });
+    const hits = db.search(counts, c.req.param("query"), { limit: 2 });
     return c.json(hits.map((hit) => ({ ...hit, score: String(hit.score) })));
   } catch (error) {
     return c.text(String(error), 409);

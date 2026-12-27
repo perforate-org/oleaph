@@ -331,7 +331,7 @@ struct Index;
 
 impl Seeking for Index {
     fn seek(&self, seek: &Seek) -> Option<Vec<Hit>> {
-        let key = [seek.span().start(), b"ann\0\0"].concat();
+        let key = [seek.span().start(), b"ann\0\x01"].concat();
         let text = format!("{} of {}", seek.query(), seek.most());
         Some(vec![Hit::new(key, 1, text, 9)])
     }

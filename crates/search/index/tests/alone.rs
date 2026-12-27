@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use oleaph_index::{Embedded, Encoder, Index, IndexError};
 use oleaph_infer::{Digest, Embedder, ModelFile};
-use oleaph_storage::{End, Span, Version};
+use oleaph_storage::{End, Searched, Seek, Span, Version};
 use proptest::prelude::*;
 
 /// The tiny random model `oleaph-infer`'s tests use.
@@ -139,4 +139,15 @@ fn what_was_deleted_in_the_span_is_not_found() {
         let keys: Vec<&[u8]> = found.iter().map(|(key, ..)| key.as_slice()).collect();
         assert_eq!(keys, [[1, 2]]);
     }
+}
+
+#[test]
+fn a_call_searches_the_index_of_its_node() {
+    let index = Arc::new(Index::new(Encoder::Lexical));
+    let written = [vec![1, 1], vec![2, 1]].map(|key| (key, Some(b"the ship".to_vec())));
+    let _applied = index.apply(Version::new(1), written).unwrap();
+    let seek = Seek::new("ship ", owned(1), 9);
+    let found = Searched::from(index).seek(&seek).unwrap();
+    let told: Vec<_> = found.iter().map(|hit| (hit.key(), hit.text())).collect();
+    assert_eq!(told, [(&[1, 1][..], "the ship")]);
 }
