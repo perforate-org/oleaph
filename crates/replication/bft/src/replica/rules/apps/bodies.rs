@@ -33,10 +33,13 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{Backed, Command, Digest, Install, Lacked, Manifest, Measure, Packed, Sizes};
 
+use self::making::Making;
 use super::super::Disallowed;
 use crate::replica::pieces::{Handed, Piece};
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
+
+mod making;
 
 /// The most bytes the parts no body installed is of hold together, packed:
 /// two bodies as large as one may be, if they do not pack.
@@ -75,6 +78,8 @@ pub(super) struct Bodies {
     loose: BTreeMap<Digest, Time>,
     /// The parts of each body, in their order.
     kept: BTreeMap<Digest, Vec<Digest>>,
+    /// The body last told to be made ready, while its parts are loose.
+    making: Making,
 }
 
 impl Bodies {
@@ -84,6 +89,7 @@ impl Bodies {
             parts: BTreeMap::new(),
             loose: BTreeMap::new(),
             kept: BTreeMap::new(),
+            making: Making::NONE,
         }
     }
 
@@ -104,6 +110,8 @@ impl Bodies {
         let bases: Vec<_> = used.iter().filter_map(|part| self.base(*part)).collect();
         used.extend(bases);
         self.parts.retain(|digest, _| used.contains(digest));
+        let loose = &self.loose;
+        self.making.keep_while(|part| loose.contains_key(part));
     }
 
     /// What the part of `digest` is packed over, if it is held and over one.
@@ -165,14 +173,14 @@ impl Bodies {
                 Command::Install(Install::App { app, body })
             }
             Install::Preparation(manifest) => {
-                let body = self.whole(&manifest)?;
+                let making = Making::begin(manifest.clone(), self.found(&manifest)?)
+                    .map_err(Disallowed::new)?;
                 // Until they are put together, no app may take them along
                 // that has them in common and goes.
                 for digest in manifest.parts() {
                     let _until = self.loose.insert(*digest, until(now));
                 }
-                // The controller asks later how far each member is.
-                let _begun = oleaph_storage::prepare(manifest.body(), body.into());
+                self.making = making;
                 Command::Tick
             }
             Install::App { app, body } => {
@@ -226,15 +234,23 @@ impl Bodies {
 
     /// The body `manifest` says the parts of, if they make it.
     fn whole(&self, manifest: &Manifest) -> Result<Vec<u8>, Disallowed> {
+        if let Some(made) = self.making.body(manifest) {
+            return Ok(made.map_err(Disallowed::new)?.to_vec());
+        }
+        manifest
+            .make(self.found(manifest)?, &Sizes::DEFAULT)
+            .map_err(Disallowed::new)
+    }
+
+    /// The parts `manifest` names, if all are held.
+    fn found(&self, manifest: &Manifest) -> Result<Vec<Backed>, Disallowed> {
         let found = manifest.parts().iter().map(|digest| {
             let part = self
                 .part(*digest)
                 .ok_or_else(|| Disallowed::new(format_args!("no part {} is held", digest.hex())))?;
             self.backed(part)
         });
-        manifest
-            .make(found.collect::<Result<_, _>>()?, &Sizes::DEFAULT)
-            .map_err(Disallowed::new)
+        found.collect()
     }
 
     /// Keeps `body`, unless it has it, in parts packed as every member
@@ -265,6 +281,7 @@ impl Bodies {
             parts: self.parts.clone(),
             loose: BTreeMap::new(),
             kept: self.kept.clone(),
+            making: Making::NONE,
         };
         split.sweep();
         // The new shard's checkpoints handed nothing over yet.

@@ -120,13 +120,15 @@ fn parts_that_make_another_body_than_said_are_not_put_together() {
     let mut bodies = holding(&[b"a", b"b"]);
     let parts = manifest(&[b"a", b"b"]).parts().to_vec();
     let manifest = Manifest::new(Digest::component(b"ba"), parts);
-    let app = shop();
-    for install in [
-        Install::Preparation(manifest.clone()),
-        Install::Assembly { app, manifest },
-    ] {
-        refused(&mut bodies, Command::Install(install), "another body");
-    }
+    let assembly = Command::Install(Install::Assembly {
+        app: shop(),
+        manifest: manifest.clone(),
+    });
+    refused(&mut bodies, assembly.clone(), "another body");
+    // Told to make it ready, no member says at once that it cannot.
+    let ready = Command::Install(Install::Preparation(manifest));
+    assert_eq!(bodies.read(ready, NOW), Ok(Command::Tick));
+    refused(&mut bodies, assembly, "another body");
 }
 
 #[test]
@@ -139,10 +141,19 @@ fn a_body_is_made_ready_before_it_is_put_together() {
     assert_eq!(bodies.read(ready, later), Ok(Command::Tick), "no app's yet");
     bodies.advance(Time::new(NOW.get() + LOOSE_FOR));
     assert_eq!(bodies.loose.len(), 2, "the parts stay, as if sent again");
-    assert!(prepared(b"to be ready"), "begun on");
+    let begun = (0..1_000).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        prepared(b"to be ready")
+    });
+    assert!(begun, "apart from the ledger");
     assert_eq!(
         bodies.read(assembly(&[b"to be ", b"ready"]), NOW),
         Ok(whole(b"to be ready"))
+    );
+    assert_eq!(
+        bodies.making.body(&manifest(&[b"to be ", b"ready"])),
+        None,
+        "held for no longer"
     );
 }
 
@@ -194,6 +205,7 @@ fn parts_and_bodies_are_bounded() {
     let most: Vec<&[u8]> = vec![&parts[0]; 64];
     let over: Vec<&[u8]> = vec![&parts[0]; 65];
     refused(&mut bodies, assembly(&over), "body");
+    refused(&mut bodies, preparation(&over), "body");
     assert!(bodies.read(assembly(&most), NOW).is_ok());
     refused(&mut bodies, whole(&vec![0; 64 * PART + 1]), "body");
 }

@@ -178,6 +178,22 @@ impl Manifest {
             .collect()
     }
 
+    /// Checks that `sizes` lets a body hold as much as `parts` say they do,
+    /// unpacking none.
+    ///
+    /// # Errors
+    ///
+    /// When it does not, or one says it holds what no part may.
+    pub fn measure(parts: &[Backed], sizes: &Sizes) -> Result<(), Unmade> {
+        let mut length = 0_u64;
+        for part in parts {
+            let more = u64::try_from(part.length()?).unwrap_or(u64::MAX);
+            length = length.saturating_add(more);
+            sizes.admit(Measure::Body(length))?;
+        }
+        Ok(())
+    }
+
     /// The body, which `parts` make in this order if `sizes` lets one hold
     /// as much: they are measured before any is unpacked, since one may come
     /// many times.
@@ -186,12 +202,7 @@ impl Manifest {
     ///
     /// Why they make none, or another.
     pub fn make(&self, parts: Vec<Backed>, sizes: &Sizes) -> Result<Vec<u8>, Unmade> {
-        let mut length = 0_u64;
-        for part in &parts {
-            let more = u64::try_from(part.length()?).unwrap_or(u64::MAX);
-            length = length.saturating_add(more);
-            sizes.admit(Measure::Body(length))?;
-        }
+        Self::measure(&parts, sizes)?;
         let body = Backed::whole(parts)?;
         if self.body.names_component(&body) {
             Ok(body)
