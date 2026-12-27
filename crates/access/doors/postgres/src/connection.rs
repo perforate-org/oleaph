@@ -367,8 +367,8 @@ impl<'a, S: Shards> Connection<'a, S> {
         let run = async |asked: Asked<'_>| match asked {
             Asked::Session(session) => self.session(session, replies).await,
             Asked::Data(data, parameters) => {
-                let asked = Box::pin(self.ask((data, parameters), company, replies));
-                let answer = asked.await?;
+                let answer = Box::pin(self.ask((data, parameters), company, replies));
+                let answer = answer.await?;
                 Ok(Outcome::new(data.verb(), answer))
             }
         };

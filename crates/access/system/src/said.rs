@@ -10,6 +10,26 @@ use oleaph_gql::Value;
 use crate::kind::Kind;
 use crate::scalar::Scalar;
 
+/// How a definition is worded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Naming {
+    /// With the schema of a table that is found without it, and brackets
+    /// around all that is computed.
+    Whole,
+    /// As people write it.
+    Short,
+}
+
+impl Naming {
+    /// What it says before the name of a table.
+    pub(crate) const fn home(self) -> &'static str {
+        match self {
+            Self::Whole => "public.",
+            Self::Short => "",
+        }
+    }
+}
+
 /// `name` as a statement has to have it.
 pub(crate) fn quoted(name: &str) -> String {
     let name = Value::Text(name.to_owned());

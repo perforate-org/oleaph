@@ -166,6 +166,30 @@ fn the_system_tells_of_views() {
                 vec!["-"],
             ),
             (
+                format!(
+                    "SELECT pg_get_ruledef(r.oid) FROM pg_rewrite r \
+                     JOIN pg_class c ON c.oid = r.ev_class WHERE {of} ORDER BY c.relname"
+                ),
+                vec![
+                    "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO public.\"Few\" DO INSTEAD \
+                     SELECT * FROM (SELECT name, 2.5 FROM grown) AS \"Few\" (who, long);",
+                    "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO public.grown DO INSTEAD \
+                     SELECT id, name FROM person WHERE age >= 18;",
+                ],
+            ),
+            (
+                "SELECT split_part(pg_get_ruledef('grown'::regclass::oid, true), chr(10), 2)"
+                    .to_owned(),
+                vec![
+                    "    ON SELECT TO grown DO INSTEAD SELECT id, name FROM person \
+                     WHERE age >= 18;",
+                ],
+            ),
+            (
+                "SELECT pg_get_ruledef('person'::regclass::oid)".to_owned(),
+                vec!["-"],
+            ),
+            (
                 "SELECT obj_description('grown'::regclass, 'pg_class')".to_owned(),
                 vec!["of age"],
             ),
