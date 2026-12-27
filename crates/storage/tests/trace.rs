@@ -602,6 +602,11 @@ impl Shard {
         self.state.apply_at(version, now, command).sure()
     }
 
+    /// The moment its clock is at.
+    fn moment(&self) -> u64 {
+        self.state.now().millis().div_euclid(MOMENT)
+    }
+
     fn standing(&self, id: TxnId) -> Option<Standing> {
         self.state.standing(id)
     }
@@ -816,7 +821,8 @@ impl Replay {
             Action::RunScript { t } => self.run_script(t),
             Action::Tick { s } => {
                 let shard = self.shard(&s);
-                shard.now += 1;
+                // A commit across shards may have moved the clock on since.
+                shard.now = shard.moment() + 1;
                 let _outcome = shard.apply(Command::Kv(WriteBatch::new()));
             }
             Action::Reap { k } => {
@@ -975,7 +981,7 @@ impl Replay {
             );
         }
         for (s, moment) in &model.moments {
-            let now = self.shards[s].state.now().millis().div_euclid(MOMENT);
+            let now = self.shards[s].moment();
             assert_eq!(
                 i64::try_from(now).unwrap(),
                 *moment,
