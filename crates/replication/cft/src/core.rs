@@ -91,6 +91,13 @@ impl Config {
         self.patience.max.saturating_mul(4)
     }
 
+    /// How long a replica knows of no leader before it answers the
+    /// proposals it has not settled: 32 times the most patience, long
+    /// after an election that has a quorum to elect anyone.
+    const fn forsaken(&self) -> u64 {
+        self.patience.max.saturating_mul(32)
+    }
+
     const fn lease(&self) -> u64 {
         let min = self.patience.min;
         // An eighth.
@@ -463,6 +470,8 @@ pub struct Core {
     /// Its records of writes on the fast path, as a witness.
     pool: Pool,
     now: Time,
+    /// When it last knew of a leader, itself or another.
+    led: Time,
     deadline: Time,
     draws: u64,
 }
@@ -503,6 +512,7 @@ impl Core {
             commit,
             pool: Pool::default(),
             now: Time::default(),
+            led: Time::default(),
             deadline: Time::default(),
             draws,
         };
@@ -651,6 +661,14 @@ impl Core {
     #[must_use]
     pub fn left_out(&self) -> bool {
         !matches!(self.role, Role::Leader { .. }) && !self.members.left().includes(self.me())
+    }
+
+    /// Whether it has known of no leader for so long that it may never
+    /// learn what became of its log's end: a quorum of the shard may be
+    /// gone for good.
+    #[must_use]
+    pub fn forsaken(&self) -> bool {
+        self.leader().is_none() && self.now >= self.led.after(self.config.forsaken())
     }
 
     /// The members its log's last change names.
@@ -1278,6 +1296,9 @@ impl Core {
 
     fn tick(&mut self, now: Time, step: &mut Step) {
         self.now = self.now.max(now);
+        if self.leader().is_some() {
+            self.led = self.now;
+        }
         if self.now < self.deadline {
             return;
         }
