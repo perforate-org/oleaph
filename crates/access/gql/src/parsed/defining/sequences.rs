@@ -7,13 +7,18 @@ use leaph_sql::schema::{
 use super::{TableChange, Unmade, column, dependents, existing, missing, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::table::sequence::{Owner, Separate};
+use crate::catalog::table::source::Source;
 use crate::catalog::table::{Column, Rows, Undeclared};
 
 /// What `create` makes.
 pub(super) fn made(create: &CreateSequence, catalog: &Catalog) -> Result<TableChange, Unmade> {
     let owner = create.owner().map(|owner| owning(owner, catalog));
-    let kind = column::stored(create.value_type())?;
-    let separate = Separate::new(kind, create.steps(), owner.transpose()?);
+    let kind = Source::new(create.value_type());
+    let separate = Separate::new(
+        kind.ok_or_else(|| refused("a sequence of this type"))?,
+        create.steps(),
+        owner.transpose()?,
+    );
     let otherwise = existing(create.existing());
     Ok(TableChange::Count(
         name(create.name())?,

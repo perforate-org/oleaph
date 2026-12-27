@@ -39,7 +39,7 @@ impl Asked {
             names: match text.language() {
                 Language::Gql => catalog.only(&lowered.known),
                 Language::Sql | Language::Counted => {
-                    catalog.only_tables(&lowered.known, parsed.sources())
+                    catalog.only_tables(&lowered.known, parsed.mentioned())
                 }
             },
         }

@@ -46,6 +46,11 @@ pub(super) fn made(comment: &Comment, catalog: &Catalog) -> Result<TableChange, 
             let called = catalog.view(&view).map(|(called, _)| called.clone());
             Subject::View(called.ok_or(Undeclared::NoView(view))?)
         }
+        Commented::Type(of) => {
+            let of = name(of)?;
+            let called = catalog.enumerated(&of).map(|(called, _)| called.clone());
+            Subject::Type(called.ok_or(Undeclared::NoType(of))?)
+        }
         _ => return Err(refused("a comment on this").into()),
     };
     let text = comment.text().map(Into::into);

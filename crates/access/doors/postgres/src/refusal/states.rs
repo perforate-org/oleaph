@@ -120,7 +120,8 @@ impl From<&SqlError> for State {
             SqlError::Position(_) | SqlError::NotUnique { .. } | SqlError::ColumnNames { .. } => {
                 Self::BadPosition
             }
-            SqlError::Type { .. } | SqlError::NoWindow(_) => Self::NoSetting,
+            SqlError::Type { .. } | SqlError::NoType(_) | SqlError::NoWindow(_) => Self::NoSetting,
+            SqlError::LabelTwice(_) => Self::Unique,
             SqlError::Copy(_) | SqlError::Sequence(_) => Self::BadSetting,
             SqlError::Plan(why) => Self::from(why),
             _ => Self::Syntax,
@@ -150,11 +151,15 @@ impl From<&Undeclared> for State {
             | Undeclared::Occupied(_)
             | Undeclared::Referred(..)
             | Undeclared::Numbering(_)
+            | Undeclared::Typed(..)
             | Undeclared::Viewed(_) => Self::Depended,
             Undeclared::Unreferred(_) => Self::Unreferred,
             Undeclared::Busy(_) => Self::Busy,
-            Undeclared::KeyExists(_) => Self::DuplicateObject,
-            Undeclared::NoKey(_) => Self::NoSetting,
+            Undeclared::KeyExists(_) | Undeclared::TypeExists(_) | Undeclared::LabelExists(_) => {
+                Self::DuplicateObject
+            }
+            Undeclared::NoLabel(_) => Self::BadSetting,
+            Undeclared::NoType(_) | Undeclared::NoKey(_) => Self::NoSetting,
             Undeclared::Keyed(_) | Undeclared::Nullable(_) | Undeclared::Reshaped(_) => {
                 Self::InvalidTable
             }
@@ -254,6 +259,7 @@ impl From<Why> for State {
             Why::Fixed(_) => Self::Generated,
             Why::Ends | Why::Leaving | Why::Unmatched(_) | Why::Named(_) => Self::ForeignKey,
             Why::Unmet(_) => Self::Check,
+            Why::Unlabelled(_) => Self::Unreadable,
             _ => Self::Internal,
         }
     }
@@ -401,6 +407,8 @@ mod tests {
             (SqlError::UngroupedColumn(some()), State::Ungrouped),
             (SqlError::Grouping, State::Ungrouped),
             (SqlError::NoWindow(some()), State::NoSetting),
+            (SqlError::NoType(some()), State::NoSetting),
+            (SqlError::LabelTwice(some()), State::Unique),
             (SqlError::Position(some()), State::BadPosition),
             (SqlError::Plan(planned()), State::Unsupported),
             (SqlError::SchemaStatement, State::Syntax),
@@ -421,6 +429,10 @@ mod tests {
             (Undeclared::Occupied(name()), State::Depended),
             (Undeclared::Busy(name()), State::Busy),
             (Undeclared::KeyExists(name()), State::DuplicateObject),
+            (Undeclared::TypeExists(name()), State::DuplicateObject),
+            (Undeclared::LabelExists("a".into()), State::DuplicateObject),
+            (Undeclared::NoType(name()), State::NoSetting),
+            (Undeclared::NoLabel("a".into()), State::BadSetting),
             (Undeclared::NoKey(name()), State::NoSetting),
             (Undeclared::Keyed(name()), State::InvalidTable),
             (Undeclared::Nullable(name()), State::InvalidTable),
@@ -505,6 +517,7 @@ mod tests {
             (Why::Ends, State::ForeignKey),
             (Why::Leaving, State::ForeignKey),
             (Why::Unmet(0), State::Check),
+            (Why::Unlabelled(property), State::Unreadable),
             (Why::Value(property, NotStored::Null), State::NullValue),
             (
                 Why::Value(property, NotStored::OutOfRange),

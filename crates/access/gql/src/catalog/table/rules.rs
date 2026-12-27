@@ -32,6 +32,8 @@ pub enum Why {
     Null(PropertyId),
     /// It has what the column cannot keep.
     Value(PropertyId, NotStored),
+    /// It has what is none of the labels of a column's type.
+    Unlabelled(PropertyId),
     /// It has a property that there is no column for.
     Undeclared(PropertyId),
     /// It is an edge between vertices that it may not go between.
@@ -82,6 +84,12 @@ impl Breach {
             Why::Value(property, why) => {
                 format!(
                     "a value for {} of the table {table} is {why}",
+                    column(property)
+                )
+            }
+            Why::Unlabelled(property) => {
+                format!(
+                    "a value for {} of the table {table} is none of the labels of its type",
                     column(property)
                 )
             }
@@ -226,7 +234,14 @@ fn kept_by(
     value: &[u8],
     how: impl Fn(&Column, Value) -> Result<Value, NotStored>,
 ) -> Result<Vec<u8>, Breach> {
-    let refuse = |why| Breach::new(rows, Why::Value(column.property, why));
+    let refuse = |why| {
+        let why = if column.enumerated().is_some() {
+            Why::Unlabelled(column.property)
+        } else {
+            Why::Value(column.property, why)
+        };
+        Breach::new(rows, why)
+    };
     let given = Value::from_binary_bytes(value);
     let given = given.map_err(|_| refuse(NotStored::Mistyped))?;
     let stored = how(column, given).map_err(refuse)?;
@@ -406,7 +421,8 @@ mod tests {
     use crate::catalog::index::entry::Seen;
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
-    use crate::catalog::table::source::{Source, Spoken as _};
+    use crate::catalog::table::kind::Kind;
+    use crate::catalog::table::source::Spoken as _;
     use crate::catalog::table::{Column, Need, Openness, Rows, Table, Tables};
 
     const PERSON: NodeLabel = NodeLabel::new(1);
@@ -417,7 +433,7 @@ mod tests {
     const COLOUR: PropertyId = PropertyId::new(2);
 
     fn column(property: PropertyId, kind: &str, need: Need) -> Column {
-        let kind = Source::new(&ValueType::of(kind).unwrap()).unwrap();
+        let kind = Kind::new(&ValueType::of(kind).unwrap()).unwrap();
         Column::new(property, kind).needed(need)
     }
 

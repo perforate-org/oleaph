@@ -6,6 +6,7 @@ mod conditions;
 mod keys;
 mod references;
 mod sequences;
+pub(crate) mod types;
 mod views;
 
 use std::collections::BTreeMap;
@@ -19,9 +20,11 @@ use leaph_sql::{Lowered, SqlError, Verb};
 use self::conditions::Requiring;
 use self::keys::Keys;
 use self::references::Referring;
+use self::types::Relabelling;
 use super::Unfit;
 use super::indexing::{Dependents, IndexChange, Otherwise};
 use super::tables::Named as Schema;
+use super::views::{by, is_typed};
 use crate::catalog::layout::{Layout, Unlaid};
 use crate::catalog::name::Name;
 use crate::catalog::table::alteration::Alteration;
@@ -37,7 +40,10 @@ use crate::plan::lower::{self, Refused};
 
 /// A statement that parsed, which declares something.
 #[derive(Debug)]
-pub struct Defining(Box<leaph_sql::Parsed>);
+pub struct Defining {
+    text: Box<str>,
+    parsed: Box<leaph_sql::Parsed>,
+}
 
 /// What a statement declares, by names: what it means is for a catalog to
 /// say that has all of [`Self::names`].
@@ -102,6 +108,12 @@ pub enum TableChange {
     Show(Name, Box<Virtual>, Instead),
     /// There is to be no view of this name any more.
     Unshow(Name, Dependents, Otherwise),
+    /// There is to be an enumerated type of this name, with these labels.
+    Enumerate(Name, Vec<String>),
+    /// An enumerated type is to have other labels, or another name.
+    Relabel(Relabelling),
+    /// There is to be no enumerated type of this name any more.
+    Unenumerate(Name, Dependents, Otherwise),
     /// This is to be said of that, or nothing.
     Remark(Subject, Option<Box<str>>),
     /// It is of something that is not there.
@@ -143,7 +155,8 @@ impl TableChange {
             | Self::Unbind(_, _, dependents, _)
             | Self::Drop(_, dependents, _)
             | Self::Uncount(_, dependents, _)
-            | Self::Unshow(_, dependents, _) => *dependents,
+            | Self::Unshow(_, dependents, _)
+            | Self::Unenumerate(_, dependents, _) => *dependents,
             Self::Make(..)
             | Self::Widen(..)
             | Self::Alter(..)
@@ -155,6 +168,8 @@ impl TableChange {
             | Self::Own(..)
             | Self::Restart(..)
             | Self::Show(..)
+            | Self::Enumerate(..)
+            | Self::Relabel(_)
             | Self::Remark(..)
             | Self::Astray(..) => Dependents::Hold,
         }
@@ -162,15 +177,16 @@ impl TableChange {
 }
 
 impl Defining {
-    /// `sql`, if it declares anything.
-    pub(super) const fn new(sql: Box<leaph_sql::Parsed>) -> Self {
-        Self(sql)
+    /// `text`, which [reads](read) as `parsed`, if that declares anything.
+    pub(super) fn new(text: &str, parsed: Box<leaph_sql::Parsed>) -> Self {
+        let text = text.into();
+        Self { text, parsed }
     }
 
     /// What kind of statement it is.
     #[must_use]
     pub fn verb(&self) -> Verb {
-        self.0.verb()
+        self.parsed.verb()
     }
 }
 
@@ -186,7 +202,10 @@ impl Definition {
     ///
     /// [`SqlError`].
     pub fn of(defining: &Defining, catalog: &Catalog) -> Result<Self, SqlError> {
-        if let Lowered::Schema(change) = defining.0.lower(&Schema::new(catalog))? {
+        let typed = is_typed(&defining.parsed).then(|| by(&defining.text, catalog));
+        let typed = typed.transpose()?;
+        let parsed = typed.as_ref().unwrap_or(&defining.parsed);
+        if let Lowered::Schema(change) = parsed.lower(&Schema::new(catalog))? {
             Ok(Self(change))
         } else {
             Err(SqlError::SchemaStatement)
@@ -250,6 +269,9 @@ impl Definition {
             | SchemaChange::DropSequence(_)
             | SchemaChange::CreateView(_)
             | SchemaChange::DropView(_)
+            | SchemaChange::CreateType(_)
+            | SchemaChange::AlterType(_)
+            | SchemaChange::DropType(_)
             | SchemaChange::Comment(_) => Pace::AtOnce,
             _ => Pace::Staged,
         }
@@ -324,6 +346,9 @@ impl Piece<'_> {
             SchemaChange::DropSequence(drop) => sequences::dropped(drop, catalog),
             SchemaChange::CreateView(create) => views::made(create, catalog),
             SchemaChange::DropView(drop) => views::dropped(drop),
+            SchemaChange::CreateType(create) => types::made(create),
+            SchemaChange::AlterType(alter) => types::altered(alter),
+            SchemaChange::DropType(drop) => types::dropped(drop),
             SchemaChange::Comment(comment) => comments::made(comment, catalog),
             _ => Err(refused("this change of a table").into()),
         }

@@ -6,6 +6,7 @@
 mod altered;
 mod columns;
 mod conditions;
+mod enums;
 mod inline;
 mod keys;
 mod references;

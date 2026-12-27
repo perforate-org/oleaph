@@ -16,6 +16,8 @@ pub struct Virtual {
     columns: Vec<Name>,
     /// The tables and views that the query names, as it names them.
     sources: BTreeMap<Name, Vec<(Name, Regard)>>,
+    /// The enumerated types that the query names.
+    types: BTreeSet<Name>,
     /// The version of the catalog that it came with.
     since: u64,
 }
@@ -72,8 +74,19 @@ impl Virtual {
             query: query.into(),
             columns,
             sources,
+            types: BTreeSet::new(),
             since: 0,
         }
+    }
+
+    /// It, whose query names the enumerated types `types`.
+    pub(crate) fn typed(self, types: BTreeSet<Name>) -> Self {
+        Self { types, ..self }
+    }
+
+    /// The enumerated types that the query names.
+    pub(crate) fn types(&self) -> impl Iterator<Item = &Name> {
+        self.types.iter()
     }
 
     /// The query, as it was written.
@@ -104,16 +117,11 @@ impl Virtual {
     /// Whether the query may read `column` of the table called `table`, or that
     /// table at all.
     pub(crate) fn reads(&self, table: &Name, column: Option<&Name>) -> bool {
-        let mut named = self.sources.iter().filter(|(name, _)| is_same(name, table));
+        let mut named = self.sources.iter().filter(|(name, _)| name.is_same(table));
         named.any(|(_, columns)| {
             column.is_none_or(|column| columns.contains(&(column.clone(), Regard::Read)))
         })
     }
-}
-
-/// Whether SQL cannot tell `one` from `other`.
-fn is_same(one: &Name, other: &Name) -> bool {
-    one.as_str().eq_ignore_ascii_case(other.as_str())
 }
 
 /// The views of a space, by name. No two names differ in case alone, and none
@@ -130,13 +138,20 @@ impl Virtuals {
     /// The one that is called `name`, whatever the case of its ASCII letters.
     pub(crate) fn get(&self, name: &Name) -> Option<(&Name, &Virtual)> {
         let exact = self.0.get_key_value(name);
-        exact.or_else(|| self.iter().find(|(other, _)| is_same(other, name)))
+        exact.or_else(|| self.iter().find(|(other, _)| other.is_same(name)))
     }
 
     /// The first that reads `column` of what is called `table`, or that at all.
     pub(crate) fn reader(&self, table: &Name, column: Option<&Name>) -> Option<&Name> {
         let mut readers = self.iter().filter(|(_, view)| view.reads(table, column));
         readers.next().map(|(name, _)| name)
+    }
+
+    /// The first that names the enumerated type called `name`.
+    pub(crate) fn typed_by(&self, name: &Name) -> Option<&Name> {
+        let mut views = self.iter();
+        let found = views.find(|(_, view)| view.types().any(|of| of.is_same(name)));
+        found.map(|(view, _)| view)
     }
 
     /// Those that a query reads which names `names`, also by way of others.
@@ -201,9 +216,15 @@ impl Virtuals {
     }
 
     /// Those of which each reads only what `is_there`, a table and a column of
-    /// it, or a view that is left itself.
-    pub(crate) fn only(&self, is_there: impl Fn(&Name, Option<&Name>) -> bool) -> Self {
+    /// it, or a view that is left itself, and names only what `is_type`.
+    pub(crate) fn only(
+        &self,
+        is_there: impl Fn(&Name, Option<&Name>) -> bool,
+        is_type: impl Fn(&Name) -> bool,
+    ) -> Self {
         let mut left = self.clone();
+        let is_told = |view: &Virtual| view.types().all(&is_type);
+        left.0.retain(|_, view| is_told(view));
         loop {
             let is_left = |source: &Name| left.get(source).is_some();
             let gone = left.iter().filter(|(_, view)| {
@@ -218,8 +239,9 @@ impl Virtuals {
         }
     }
 
-    /// Appends `count u32 | (name | since u64 | query | columns | sources)*`, the
-    /// names ascending. The columns are `count u32 | name*`, the sources
+    /// Appends `count u32 | (name | since u64 | query | columns | types |
+    /// sources)*`, the names ascending. The columns and the types are `count u32 |
+    /// name*`, the sources
     /// `count u32 | (name | count u32 | (name | regard u8)*)*`.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_count(out, self.0.len())?;
@@ -231,6 +253,8 @@ impl Virtuals {
             for column in &view.columns {
                 column.encode(out)?;
             }
+            put_count(out, view.types.len())?;
+            view.types().try_for_each(|of| of.encode(out))?;
             put_count(out, view.sources.len())?;
             let mut sources = view.sources();
             sources.try_for_each(|source| put_source(out, source))?;
@@ -283,6 +307,10 @@ fn view(reader: &mut Reader<'_>) -> Result<Virtual, DecodeError> {
     let columns = columns
         .map(|_| Name::decode(reader))
         .collect::<Result<_, _>>()?;
+    let types = 0..reader.read::<u32>()?;
+    let types = types
+        .map(|_| Name::decode(reader))
+        .collect::<Result<_, _>>()?;
     let mut sources = BTreeMap::new();
     for _ in 0..reader.read::<u32>()? {
         let source = Name::decode(reader)?;
@@ -294,6 +322,7 @@ fn view(reader: &mut Reader<'_>) -> Result<Virtual, DecodeError> {
         query: query.into(),
         columns,
         sources,
+        types,
         since,
     })
 }

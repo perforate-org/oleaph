@@ -57,6 +57,9 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
         | TableChange::Remark(..)
         | TableChange::Show(..)
         | TableChange::Unshow(..)
+        | TableChange::Enumerate(..)
+        | TableChange::Relabel(..)
+        | TableChange::Unenumerate(..)
         | TableChange::Astray(..) => panic!("{sql} is of no table"),
     }
 }
@@ -178,7 +181,7 @@ fn a_column_that_numbers_rows_has_numbers_of_its_own() {
         let sequence = column.sequence(rows).unwrap();
         assert_eq!(sequence.ahead(), ahead, "{kind}");
         let of = (rows, column.property());
-        let own = Sequence::new(of, Steps::of(&column.kind), since(&catalog, rows));
+        let own = Sequence::new(of, Steps::of(column.kind()), since(&catalog, rows));
         assert_eq!(sequence, own, "it begins with its table");
         assert!(
             catalog.sequence_told(&sequence.name()) == Some(sequence),
@@ -551,7 +554,7 @@ fn a_query_is_told_the_tables_that_it_is_of() {
     let (person, nodes) = done(&Catalog::default(), PERSON);
     let (both, edges) = done(&person, KNOWS);
     let (all, city) = done(&both, "CREATE TABLE city (id INTEGER PRIMARY KEY)");
-    let told = all.only_tables(&[name("knows")].into(), []);
+    let told = all.only_tables(&[name("knows")].into(), [const { BTreeSet::new() }; 2]);
     let is_there = |rows| told.table(rows).is_some();
     // `src` and `dst` read the keys of what the edges go between.
     assert_eq!([nodes, edges, city].map(is_there), [true, true, false]);

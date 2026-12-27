@@ -4,8 +4,8 @@
 use oleaph_gql::{
     Alteration, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents,
     IndexChange, IndexId, Key, Labeled, Mark, More, Name, Otherwise, Parsed, Part, Phase,
-    Reference, Rows, Sharing, Table, TableChange, Text, Undeclared, Unfit, Unindexed, Wanted,
-    adapt, ends_from, fill, fill_edges, numbered_edges,
+    Reference, Relabelling, Rows, Sharing, Table, TableChange, Text, Undeclared, Unfit, Unindexed,
+    Wanted, adapt, ends_from, fill, fill_edges, numbered_edges,
 };
 
 use super::edited::{changed, learn, now};
@@ -42,6 +42,15 @@ fn one(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             }
             (Err(Failed::Undeclared(Undeclared::Viewed(name))), Dependents::Go) => {
                 held.catalog = held.catalog.unshown(&name);
+            }
+            (Err(Failed::Undeclared(Undeclared::Typed(_, of, _))), Dependents::Go) => {
+                let column = held
+                    .catalog
+                    .table(of.0)
+                    .and_then(|table| table.column(of.1));
+                let column = column.unwrap().clone();
+                let gone = TableChange::Narrow(of.0, column, Dependents::Go, Otherwise::Holds);
+                one(held, &gone)?;
             }
             (done, _) => return done,
         }
@@ -106,6 +115,14 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
         TableChange::Unshow(name, _, otherwise) => {
             (turn(held, |catalog| catalog.unshow(name)), *otherwise)
         }
+        TableChange::Enumerate(name, labels) => {
+            let next = turn(held, |catalog| catalog.enumerate(name, labels));
+            (next, Otherwise::Fails)
+        }
+        TableChange::Relabel(change) => (relabel(held, change), change.otherwise()),
+        TableChange::Unenumerate(name, _, otherwise) => {
+            (turn(held, |catalog| catalog.unenumerate(name)), *otherwise)
+        }
         TableChange::Astray(error, otherwise) => (Err(error.clone().into()), *otherwise),
     };
     match (done, otherwise) {
@@ -119,7 +136,9 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
                     | Undeclared::NoKey(_)
                     | Undeclared::SequenceExists(_)
                     | Undeclared::NoSequence(_)
-                    | Undeclared::NoView(_),
+                    | Undeclared::NoView(_)
+                    | Undeclared::NoType(_)
+                    | Undeclared::LabelExists(_),
                 )
                 | Failed::Unindexed(Unindexed::Named(_) | Unindexed::Unknown(_)),
             ),
@@ -130,6 +149,15 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
         }
         (done, _) => done,
     }
+}
+
+/// Has an enumerated type be as `change` says, and the rows that have its labels.
+fn relabel(held: &mut Held, change: &Relabelling) -> Result<(), Failed> {
+    turn(held, |catalog| change.begun(catalog))?;
+    for (rows, altered) in change.columns(&held.catalog) {
+        alter(held, rows, &altered)?;
+    }
+    turn(held, |catalog| change.done(catalog))
 }
 
 /// What an index is to be of, by the numbers of `catalog`.

@@ -1,11 +1,15 @@
 //! The columns of a table.
 
+use leaph_gql::ast::Expr;
 use leaph_sql::schema::Steps;
 use oleaph_gql::{Need, Value};
 
+use super::Home;
+use super::enumerated::Labels;
 use crate::cell::{Cell as _, NO, YES};
 use crate::kind::Kind;
 use crate::object::Oid;
+use crate::said::{default, labelled};
 use crate::scalar::Scalar;
 
 /// A column.
@@ -15,6 +19,8 @@ pub(crate) struct Column {
     number: i16,
     name: String,
     kind: Kind,
+    /// The type of its values, where they are labels.
+    labels: Option<Labels>,
     need: Need,
     filling: Option<Filling>,
 }
@@ -62,6 +68,7 @@ impl Column {
             number,
             name,
             kind,
+            labels: None,
             need: Need::Optional,
             filling: None,
         }
@@ -77,6 +84,11 @@ impl Column {
         Self { filling, ..self }
     }
 
+    /// It, whose values are of `labels` if there are any.
+    pub(crate) fn labelled(self, labels: Option<Labels>) -> Self {
+        Self { labels, ..self }
+    }
+
     /// Which it is, from 1 on.
     pub(crate) const fn number(&self) -> i16 {
         self.number
@@ -87,9 +99,34 @@ impl Column {
         &self.name
     }
 
-    /// The type of its values.
+    /// The type of its values: that of texts where they are labels.
     pub(crate) const fn kind(&self) -> Kind {
         self.kind
+    }
+
+    /// It, as the column of this number and name of something else.
+    pub(crate) fn elsewhere(&self, number: i16, name: String) -> Self {
+        let labels = self.labels.clone();
+        Self::new(number, name, self.kind).labelled(labels)
+    }
+
+    /// What `expression` is that a row has here which says nothing; `None` when
+    /// there is no saying it.
+    pub(crate) fn said(&self, expression: &Expr) -> Option<String> {
+        self.labels().map_or_else(
+            || Some(default(expression, self.kind)),
+            |labels| labelled(expression, labels.spoken()),
+        )
+    }
+
+    /// The type of its values, where they are labels.
+    const fn labels(&self) -> Option<&Labels> {
+        self.labels.as_ref()
+    }
+
+    /// What the type of its values is known by.
+    fn type_id(&self) -> Oid {
+        self.labels().map_or_else(|| self.kind.oid(), Labels::oid)
     }
 
     /// Whether each row has a value.
@@ -99,15 +136,17 @@ impl Column {
 
     /// Its row of `pg_attribute`, as one of `relation`.
     pub(crate) fn attribute(&self, relation: Oid) -> [(&'static str, Value); 21] {
-        let [align, storage, category] = self.kind.letters();
-        let size = self.kind.size();
+        let labels = self.labels();
+        let letters = labels.map_or_else(|| self.kind.letters(), Labels::letters);
+        let [align, storage, category] = letters;
+        let size = labels.map_or_else(|| self.kind.size(), Labels::size);
         let identity = self
             .identity()
             .map_or("", |(identity, _)| identity.letter());
         [
             ("attrelid", relation.cell()),
             ("attname", self.name.as_str().cell()),
-            ("atttypid", self.kind.oid().cell()),
+            ("atttypid", self.type_id().cell()),
             ("attlen", size.cell()),
             ("attnum", self.number.cell()),
             ("attcacheoff", (-1_i32).cell()),
@@ -131,7 +170,9 @@ impl Column {
 
     /// How its values are compared, which `pg_attribute` has too.
     pub(crate) fn collation(&self) -> (&'static str, Value) {
-        ("attcollation", self.kind.scalar().collation().cell())
+        let of = self.labels().map(|_| Oid::NONE);
+        let of = of.unwrap_or_else(|| self.kind.scalar().collation());
+        ("attcollation", of.cell())
     }
 
     /// What an expression gives a row that says nothing of it.
@@ -174,7 +215,11 @@ impl Column {
         let longest = kind.longest();
         // A letter takes up to four bytes in UTF-8.
         let bytes = longest.map(|longest| longest.saturating_mul(4));
-        let bytes = bytes.or_else(|| (kind == Kind::one(Scalar::Text)).then_some(1 << 30));
+        let is_text = kind == Kind::one(Scalar::Text) && self.labels.is_none();
+        let bytes = bytes.or_else(|| is_text.then_some(1 << 30));
+        let labels = self.labels();
+        let home = labels.map_or(Home::System, |_| Labels::home());
+        let udt = labels.map_or_else(|| kind.name(), |labels| labels.name().to_owned());
         [
             ("column_name", self.name.as_str().cell()),
             ("ordinal_position", i32::from(self.number).cell()),
@@ -190,6 +235,8 @@ impl Column {
                 "data_type",
                 if is_array {
                     "ARRAY".cell()
+                } else if labels.is_some() {
+                    "USER-DEFINED".cell()
                 } else {
                     kind.spoken().cell()
                 },
@@ -201,8 +248,8 @@ impl Column {
             ("numeric_scale", precise.after.cell()),
             ("datetime_precision", precise.of_time.cell()),
             ("udt_catalog", database.cell()),
-            ("udt_schema", "pg_catalog".cell()),
-            ("udt_name", kind.name().cell()),
+            ("udt_schema", home.name().cell()),
+            ("udt_name", udt.cell()),
             ("dtd_identifier", self.number.to_string().cell()),
             ("is_self_referencing", NO.cell()),
             ("is_identity", identity.map_or(NO, |_| YES).cell()),

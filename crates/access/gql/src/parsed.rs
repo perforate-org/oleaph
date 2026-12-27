@@ -261,11 +261,12 @@ impl Parsed {
         self.is_edit() || may_be_view || said::asks_the_time(self.0.text.as_str())
     }
 
-    /// The tables and the views that it names, if it is SQL.
-    pub(crate) fn sources(&self) -> BTreeSet<Name> {
+    /// The tables and the views that it names, if it is SQL, and the enumerated
+    /// types.
+    pub(crate) fn mentioned(&self) -> [BTreeSet<Name>; 2] {
         match &self.0.body {
-            Body::Planned(..) | Body::Keyed(..) => BTreeSet::new(),
-            Body::Sql(sql) => views::sources(&sql.parsed),
+            Body::Planned(..) | Body::Keyed(..) => Default::default(),
+            Body::Sql(sql) => [views::sources(&sql.parsed), views::types(&sql.parsed)],
         }
     }
 
@@ -388,9 +389,9 @@ impl Body {
 
     /// `text`, which is SQL.
     fn sql(text: &str) -> Result<Self, Unfit> {
-        let parsed = leaph_sql::Parsed::of(text)?;
+        let parsed = views::read(text)?;
         if parsed.effect() == Effect::Defines {
-            return Err(Unfit::Defining(Defining::new(Box::new(parsed))));
+            return Err(Unfit::Defining(Defining::new(text, Box::new(parsed))));
         }
         Ok(Self::over_tables(parsed))
     }

@@ -9,10 +9,11 @@
 
 use std::sync::Arc;
 
+use oleaph_data::PropertyId;
 use oleaph_gql::{
     Alteration, Catalog, Column, Condition, Defining, Definition, Dependents, Fault, IndexChange,
-    Key, Mark, More, Name, Otherwise, Reference, Rows, Sharing, Table, TableChange, Undeclared,
-    Unfit, Unindexed,
+    Key, Mark, More, Name, Otherwise, Reference, Relabelling, Rows, Sharing, Table, TableChange,
+    Undeclared, Unfit, Unindexed,
 };
 
 use crate::catalogs::Error;
@@ -90,9 +91,26 @@ impl<L: Site> Tabling<L> {
                     Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Viewed(name)))),
                     Dependents::Go,
                 ) => self.viewed(|held| Ok(held.unshown(&name))).await?,
+                (
+                    Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Typed(_, of, _)))),
+                    Dependents::Go,
+                ) => self.lose(of).await?,
                 (done, _) => return done,
             }
         }
+    }
+
+    /// Has the table of the rows that `of` begins with be without the column for the
+    /// property that it ends with, and without what needs that.
+    async fn lose(&mut self, of: (Rows, PropertyId)) -> Result<(), Unanswered> {
+        let (rows, property) = of;
+        let catalog = self.read().await?;
+        let table = catalog.table(rows);
+        let Some(column) = table.and_then(|table| table.column(property)) else {
+            return Ok(());
+        };
+        let gone = TableChange::Narrow(rows, column.clone(), Dependents::Go, Otherwise::Holds);
+        Box::pin(self.one(&gone)).await
     }
 
     /// Makes `change`, unless something else is in its way.
@@ -143,6 +161,14 @@ impl<L: Site> Tabling<L> {
             TableChange::Unshow(name, _, otherwise) => {
                 held(self.viewed(|held| held.unshow(name)).await, *otherwise)
             }
+            TableChange::Enumerate(name, labels) => {
+                let _latest = self.with(|held| held.enumerate(name, labels)).await?;
+                Ok(())
+            }
+            TableChange::Relabel(change) => held(self.relabel(change).await, change.otherwise()),
+            TableChange::Unenumerate(name, _, otherwise) => {
+                held(self.viewed(|held| held.unenumerate(name)).await, *otherwise)
+            }
             TableChange::Remark(subject, text) => {
                 let remark = |held: &Catalog| held.remark(subject, text.as_deref());
                 let _latest = self.with(remark).await?;
@@ -164,6 +190,17 @@ impl<L: Site> Tabling<L> {
             return Ok(());
         }
         self.site().mark(&latest).await
+    }
+
+    /// Has an enumerated type be as `change` says, and the rows that have labels of
+    /// it.
+    async fn relabel(&mut self, change: &Relabelling) -> Result<(), Unanswered> {
+        self.viewed(|held| change.begun(held)).await?;
+        let begun = self.read().await?;
+        for (rows, altered) in change.columns(&begun) {
+            self.alter(rows, &altered).await?;
+        }
+        self.viewed(|held| change.done(held)).await
     }
 
     /// Declares `table` of `rows`.
@@ -463,7 +500,9 @@ fn held(done: Result<(), Unanswered>, otherwise: Otherwise) -> Result<(), Unansw
                 | Undeclared::SequenceExists(_)
                 | Undeclared::NoSequence(_)
                 | Undeclared::ViewExists(_)
-                | Undeclared::NoView(_),
+                | Undeclared::NoView(_)
+                | Undeclared::NoType(_)
+                | Undeclared::LabelExists(_),
             ))),
             Otherwise::Holds,
         ) => Ok(()),

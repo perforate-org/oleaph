@@ -84,7 +84,9 @@ fn a_view_is_left_while_all_that_it_reads_is() {
             *table == gone.0 && (gone.1.is_none() || column == gone.1.as_ref())
         };
         let is_view = |table: &Name| ["v", "V", "w", "x"].contains(&table.as_str());
-        let left = views.only(|table, column| !is_view(table) && !is_gone(table, column));
+        let is_there =
+            |table: &Name, column: Option<&Name>| !is_view(table) && !is_gone(table, column);
+        let left = views.only(is_there, |_| true);
         names(&left).join(" ")
     };
     assert_eq!(left(("z", None)), "v w x");

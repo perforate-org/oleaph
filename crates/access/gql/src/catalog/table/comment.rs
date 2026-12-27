@@ -28,6 +28,8 @@ pub enum Subject {
     Sequence(Name),
     /// The view that is called this.
     View(Name),
+    /// The enumerated type that is called this.
+    Type(Name),
 }
 
 const TABLE: u8 = 0;
@@ -36,6 +38,7 @@ const RULE: u8 = 2;
 const INDEX: u8 = 3;
 const SEQUENCE: u8 = 4;
 const VIEW: u8 = 5;
+const TYPE: u8 = 6;
 
 impl Subject {
     /// Appends `tag u8`, and `rows u8 | label u16`, and with that `property u16`
@@ -67,6 +70,10 @@ impl Subject {
                 out.push(VIEW);
                 name.encode(out)?;
             }
+            Self::Type(name) => {
+                out.push(TYPE);
+                name.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -80,6 +87,7 @@ impl Subject {
             INDEX => Self::Index(IndexId::decode(reader)?),
             SEQUENCE => Self::Sequence(Name::decode(reader)?),
             VIEW => Self::View(Name::decode(reader)?),
+            TYPE => Self::Type(Name::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -108,6 +116,15 @@ impl Comments {
             Some(text) => next.0.insert(subject.clone(), text.into()),
             None => next.0.remove(subject),
         };
+        next
+    }
+
+    /// These, where what is said of `subject` is said of `now` instead.
+    pub(crate) fn moved(&self, subject: &Subject, now: Subject) -> Self {
+        let mut next = self.clone();
+        if let Some(text) = next.0.remove(subject) {
+            let _before = next.0.insert(now, text);
+        }
         next
     }
 
@@ -166,7 +183,7 @@ mod tests {
     }
 
     /// One of each, in the order that they are kept in.
-    fn subjects() -> [Subject; 7] {
+    fn subjects() -> [Subject; 8] {
         let (nodes, edges) = (
             Rows::Nodes(NodeLabel::new(7)),
             Rows::Edges(EdgeLabel::new(7)),
@@ -180,6 +197,7 @@ mod tests {
             Subject::Index(index(70_000)),
             Subject::Sequence(name()),
             Subject::View(name()),
+            Subject::Type(name()),
         ]
     }
 
@@ -224,7 +242,7 @@ mod tests {
         empty.encode(&mut none).unwrap();
         assert_eq!(read(&none), Err(DecodeError::Invalid));
         let mut other = one.clone();
-        other[4] = 6;
-        assert_eq!(read(&other), Err(DecodeError::Tag(6)));
+        other[4] = 7;
+        assert_eq!(read(&other), Err(DecodeError::Tag(7)));
     }
 }

@@ -9,14 +9,15 @@ use crate::said::quoted;
 use crate::scalar::Scalar;
 use crate::schema::Home;
 use crate::schema::column::Column;
+use crate::schema::enumerated::{Enumerated, Labels};
 use crate::schema::relation::{Relation, Shape};
 use crate::schema::view::View;
 
 /// The view `made` of `catalog`, called `name`, where `tables` are what there is
-/// besides views.
+/// besides views, and `types` the enumerated ones.
 pub(super) fn shown(
     (name, made): (&Name, &Virtual),
-    catalog: &Catalog,
+    (catalog, types): (&Catalog, &[Enumerated]),
     tables: &[Relation],
 ) -> Option<Relation> {
     // It was read when it was made, and what it reads stays as it was.
@@ -32,7 +33,8 @@ pub(super) fn shown(
     };
     let columns = (1..).zip(made.columns().iter().zip(&shape.columns));
     let columns = columns.map(|(number, (column, returned))| {
-        Column::new(number, column.as_str().to_owned(), kind(returned))
+        let labels = Labels::of_type(&returned.value_type, types);
+        Column::new(number, column.as_str().to_owned(), kind(returned)).labelled(labels)
     });
     let mut reads = Vec::new();
     for (source, known) in made.sources() {

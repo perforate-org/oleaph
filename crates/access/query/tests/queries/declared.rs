@@ -4,6 +4,7 @@
 mod altered;
 mod comments;
 mod conditions;
+mod enums;
 mod keys;
 mod references;
 mod sequences;

@@ -14,6 +14,8 @@ pub(crate) enum Shelf {
     Constraints,
     /// `pg_rewrite`
     Rules,
+    /// `pg_type`
+    Types,
 }
 
 impl Shelf {
@@ -23,6 +25,7 @@ impl Shelf {
             Self::Relations => "pg_class",
             Self::Constraints => "pg_constraint",
             Self::Rules => "pg_rewrite",
+            Self::Types => "pg_type",
         }
     }
 
@@ -32,6 +35,7 @@ impl Shelf {
             Self::Relations => 1259,
             Self::Constraints => 2606,
             Self::Rules => 2618,
+            Self::Types => 1247,
         })
     }
 }

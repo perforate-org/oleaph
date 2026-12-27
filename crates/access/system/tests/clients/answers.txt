@@ -567,6 +567,7 @@ default_table_access_method | heap | - | - | - | - | user | string | default | -
 2220 | regtypein | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | regtypein | - | - | - | -
 2290 | record_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | record_in | - | - | - | -
 2952 | uuid_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | uuid_in | - | - | - | -
+3504 | enum_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | enum_in | - | - | - | -
 3806 | jsonb_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | jsonb_in | - | - | - | -
 4084 | regnamespacein | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | regnamespacein | - | - | - | -
 -- whole, 127

@@ -61,6 +61,30 @@ index that starts with `src` or `dst` keeps the edges of each node in order.
   the shards, which suits the primary key of a table with many writes. `uuidv7()` puts them in
   order of time. In GQL write `CAST('…' AS UUID)`.
 
+## Enumerated types
+
+```sql
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE person (id bigserial PRIMARY KEY, mood mood NOT NULL DEFAULT 'ok', past mood[]);
+SELECT * FROM person WHERE mood > 'sad' ORDER BY mood;
+ALTER TYPE mood ADD VALUE 'fine' BEFORE 'happy';
+ALTER TYPE mood RENAME VALUE 'ok' TO 'so-so';
+DROP TYPE mood;
+```
+
+A column of such a type has one of its labels, and they compare and sort in the order that the type
+says. A row keeps the text of its label, which is what GQL reads.
+
+- `ALTER TYPE … ADD VALUE` and `RENAME TO` change no row. `RENAME VALUE` writes the rows that have
+  the label anew, and is refused while a condition or a view says the label, or a foreign key names
+  the column.
+- A type that a condition or a view names keeps its name.
+- A type with columns of it cannot be dropped, unless the statement says `CASCADE`, which drops the
+  columns.
+- An index finds one label at once. `<`, `>` and `ORDER BY` go through the rows, as the index has
+  the labels in the order of their texts.
+- PostgreSQL's clients are told that the values are texts.
+
 ## Views
 
 ```sql

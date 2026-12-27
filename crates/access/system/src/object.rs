@@ -46,9 +46,16 @@ impl Sort {
     }
 }
 
-/// What sequences that are there by themselves and views begin with:
-/// `PostgreSQL` has none of these for its own.
+/// What sequences that are there by themselves, views and enumerated types begin
+/// with: `PostgreSQL` has none of these for its own.
 const SINCE: u32 = 1 << 27;
+
+/// How many of those there may be. The types of arrays of the last come after
+/// them all.
+const MOST: u32 = 1 << 26;
+
+/// What labels begin with.
+const LABEL: u32 = 9 << 28;
 
 /// What indexes begin with.
 const INDEX: u32 = 3;
@@ -85,11 +92,25 @@ impl Oid {
         (number < 1 << 28).then(|| Self((INDEX << 28).saturating_add(number)))
     }
 
-    /// That of the sequence that is there by itself, or of the view, since the
-    /// catalog of `version`, which had nothing else new; `None` when there have been too many of those.
+    /// That of the sequence that is there by itself, of the view, or of the
+    /// enumerated type, since the catalog of `version`, which had nothing else
+    /// new; `None` when there have been too many of those.
     pub(crate) fn since(version: u64) -> Option<Self> {
         let version = u32::try_from(version).ok()?;
-        (version < SINCE).then(|| Self(SINCE.saturating_add(version)))
+        (version < MOST).then(|| Self(SINCE.saturating_add(version)))
+    }
+
+    /// That of the type of arrays of the enumerated type since the catalog of
+    /// `version`.
+    pub(crate) fn arrays(version: u64) -> Option<Self> {
+        let Self(one) = Self::since(version)?;
+        Some(Self(one.saturating_add(MOST)))
+    }
+
+    /// Those of all labels, one after another. A label is known by its text, and
+    /// nothing else tells of its number: that may be another later.
+    pub(crate) fn labels() -> impl Iterator<Item = Self> {
+        (LABEL..).map(Self)
     }
 
     /// It as a number.
@@ -124,9 +145,13 @@ mod tests {
     #[test]
     fn a_view_has_the_number_of_no_other_sort() {
         assert_eq!(Oid::since(0), Some(Oid::new(0x0800_0000)));
-        let most = (1 << 27) - 1;
-        assert_eq!(Oid::since(most), Some(Oid::new(0x0fff_ffff)));
+        let most = (1 << 26) - 1;
+        assert_eq!(Oid::since(most), Some(Oid::new(0x0bff_ffff)));
         assert_eq!(Oid::since(most + 1), None);
+        assert_eq!(Oid::arrays(0), Some(Oid::new(0x0c00_0000)));
+        assert_eq!(Oid::arrays(most), Some(Oid::new(0x0fff_ffff)));
+        assert_eq!(Oid::arrays(most + 1), None);
+        assert_eq!(Oid::labels().next(), Some(Oid::new(0x9000_0000)));
     }
 
     #[test]

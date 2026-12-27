@@ -13,6 +13,7 @@ use crate::catalog::table::key::Key;
 use crate::catalog::table::reference::Reference;
 use crate::catalog::table::source::Source;
 use crate::catalog::table::{More, Rows, Table};
+use crate::parsed::views::{self, by};
 use crate::plan::lower::{self, Refused};
 
 /// Someone who declares what the rows of a table meet.
@@ -83,7 +84,11 @@ fn condition(called: Name, check: &Check, catalog: &Catalog) -> Result<Condition
         Ok((column, property))
     });
     let reads = reads.collect::<Result<_, Refused>>()?;
-    let clause = Clause::new(says, check.written().to_owned(), reads);
+    let written = check.written().to_owned();
+    let named = views::read(&alone(&called, &written));
+    let named = named.map_err(|_| unread())?;
+    let types = views::types(&named).into_iter().collect();
+    let clause = Clause::new(says, written, reads).typed(types);
     // One that says when it is, or who asks, would be another each time.
     match lower::clause(&clause) {
         Err(Refused::Parameter(_)) => Err(refused("a condition of who asks or when")),
@@ -113,22 +118,33 @@ pub(super) fn retyped(
     };
     let reads = table.conditions().iter();
     let reads = reads.filter(|condition| condition.says().has(property));
-    let again = reads.map(|before| {
-        let of = catalog.called(rows);
+    let saying = reads.map(|before| {
         let unread = || refused(&format!("a type that {} does not go with", before.name()));
-        let check = read(&of, before.says().written(), &after).ok_or_else(unread)?;
-        let says = condition(before.name().clone(), &check, &after)?;
+        let says = again(&after, rows, before).ok_or_else(unread)?;
         Ok([before.clone(), says])
     });
-    let again = again.collect::<Result<_, Refused>>()?;
-    Ok(alteration.saying(again))
+    let saying = saying.collect::<Result<_, Refused>>()?;
+    Ok(alteration.saying(saying))
+}
+
+/// The statement that says of the table called `table` that its rows meet what is
+/// `written`.
+fn alone(table: &Name, written: &str) -> String {
+    let table = table.as_str().replace('"', "\"\"");
+    format!("ALTER TABLE \"{table}\" ADD CHECK ({written}\n)")
+}
+
+/// `condition` of the table of `rows`, as it is written, by the types that
+/// `catalog` has now.
+pub(super) fn again(catalog: &Catalog, rows: Rows, before: &Condition) -> Option<Condition> {
+    let check = read(&catalog.called(rows), before.says().written(), catalog)?;
+    condition(before.name().clone(), &check, catalog).ok()
 }
 
 /// The condition that is `written` so of the table called `table` in `catalog`.
 fn read(table: &Name, written: &str, catalog: &Catalog) -> Option<Check> {
-    let table = table.as_str().replace('"', "\"\"");
-    let sql = format!("ALTER TABLE \"{table}\" ADD CHECK ({written}\n)");
-    let parsed = leaph_sql::Parsed::of(&sql).ok()?;
+    let sql = alone(table, written);
+    let parsed = by(&sql, catalog).ok()?;
     let Lowered::Schema(SchemaChange::AlterTable(alter)) =
         parsed.lower(&Schema::new(catalog)).ok()?
     else {

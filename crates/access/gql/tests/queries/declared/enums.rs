@@ -1,0 +1,177 @@
+//! Columns whose values are labels, in the order that their types say.
+
+use crate::graph::asked::Asked;
+
+const MOOD: &str = "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')";
+const PERSON: &str = "CREATE TABLE person (id INTEGER PRIMARY KEY, m mood DEFAULT 'ok', \
+                      each mood[])";
+const PEOPLE: &str = "INSERT INTO person VALUES (1, 'happy', '{ok,sad}'), (2, 'sad', NULL), \
+                      (3, NULL, NULL)";
+
+/// Three people of some mood or none.
+fn there() -> Asked {
+    let mut asked = Asked::default();
+    for statement in [MOOD, PERSON] {
+        asked.does(statement);
+    }
+    asked.changes(PEOPLE);
+    asked
+}
+
+#[test]
+fn labels_are_in_the_order_that_their_type_says() {
+    there().agrees(&[
+        (
+            "SELECT id, m FROM person ORDER BY m",
+            "2 | sad ; 1 | happy ; 3 | NULL",
+        ),
+        (
+            "SELECT id FROM person ORDER BY m DESC NULLS LAST",
+            "1 ; 2 ; 3",
+        ),
+        ("SELECT id FROM person WHERE m > 'sad'", "1"),
+        ("SELECT id FROM person WHERE m = 'sad'", "2"),
+        ("SELECT id FROM person WHERE m IN ('ok', 'sad')", "2"),
+        ("SELECT min(m), max(m) FROM person", "sad | happy"),
+        ("SELECT m::text || '!' FROM person WHERE id = 1", "happy!"),
+        ("SELECT id FROM person WHERE m::text = 'happy'", "1"),
+        ("SELECT enum_range(NULL::mood)", "{sad,ok,happy}"),
+        ("SELECT pg_typeof(m) FROM person WHERE id = 1", "mood"),
+        (
+            "SELECT m, count(*) FROM person GROUP BY m ORDER BY m",
+            "sad | 1 ; happy | 1 ; NULL | 1",
+        ),
+    ]);
+}
+
+#[test]
+fn a_column_has_labels_of_its_type_alone() {
+    let mut asked = there();
+    for change in [
+        "INSERT INTO person VALUES (4, 'nope')",
+        "UPDATE person SET m = 'nope'",
+        "INSERT INTO person (id, each) VALUES (4, '{ok,nope}')",
+    ] {
+        asked.change_fails(change, "is none of the labels of its type");
+    }
+    asked.changes("INSERT INTO person (id) VALUES (4)");
+    asked.changes("UPDATE person SET m = 'happy' WHERE m = 'sad'");
+    asked.agrees(&[(
+        "SELECT id, m FROM person ORDER BY id",
+        "1 | happy ; 2 | happy ; 3 | NULL ; 4 | ok",
+    )]);
+}
+
+#[test]
+fn a_type_may_have_more_labels() {
+    let mut asked = there();
+    asked.does("ALTER TABLE person ADD CONSTRAINT fine CHECK (m >= 'sad')");
+    asked.does("CREATE VIEW glad AS SELECT id, m FROM person WHERE m > 'ok'");
+    asked.does("ALTER TYPE mood ADD VALUE 'glad' AFTER 'ok'");
+    asked.does("ALTER TYPE mood ADD VALUE 'worst' BEFORE 'sad'");
+    asked.does("ALTER TYPE mood ADD VALUE 'best'");
+    asked.changes("INSERT INTO person VALUES (4, 'best'), (5, 'glad')");
+    asked.agrees(&[
+        (
+            "SELECT enum_range(NULL::mood)",
+            "{worst,sad,ok,glad,happy,best}",
+        ),
+        ("SELECT id FROM person ORDER BY m, id", "2 ; 5 ; 1 ; 4 ; 3"),
+        ("SELECT id FROM glad ORDER BY m", "5 ; 1 ; 4"),
+    ]);
+    // It says what is less than the least that it names, too.
+    asked.change_fails("INSERT INTO person VALUES (6, 'worst')", "fine");
+    asked.sql_fails("ALTER TYPE mood ADD VALUE 'ok'", "ok");
+    asked.does("ALTER TYPE mood ADD VALUE IF NOT EXISTS 'ok'");
+    asked.sql_fails("ALTER TYPE mood ADD VALUE 'x' BEFORE 'nope'", "nope");
+    asked.sql_fails("ALTER TYPE other ADD VALUE 'x'", "other");
+}
+
+#[test]
+fn a_label_may_be_another() {
+    let mut asked = there();
+    asked.does("CREATE INDEX by_mood ON person (m)");
+    asked.does("ALTER TYPE mood RENAME VALUE 'ok' TO 'fine'");
+    asked.does("ALTER TYPE mood RENAME VALUE 'sad' TO 'happier'");
+    asked.changes("INSERT INTO person (id) VALUES (4)");
+    asked.agrees(&[
+        ("SELECT enum_range(NULL::mood)", "{happier,fine,happy}"),
+        (
+            "SELECT id, m, each FROM person ORDER BY m, id",
+            "2 | happier | NULL ; 4 | fine | NULL ; 1 | happy | {fine,happier} ; 3 | NULL | NULL",
+        ),
+        ("SELECT id FROM person WHERE m = 'happier'", "2"),
+    ]);
+    asked.change_fails("UPDATE person SET m = 'sad'", "none of the labels");
+    asked.sql_fails("ALTER TYPE mood RENAME VALUE 'sad' TO 'x'", "sad");
+    asked.sql_fails("ALTER TYPE mood RENAME VALUE 'fine' TO 'happy'", "happy");
+}
+
+#[test]
+fn a_label_stays_that_a_condition_or_a_view_says() {
+    let mut asked = there();
+    asked.does("ALTER TABLE person ADD CONSTRAINT fine CHECK (m <> 'ok' OR id > 0)");
+    asked.does("CREATE VIEW glad AS SELECT id FROM person WHERE m = 'happy'");
+    asked.sql_fails("ALTER TYPE mood RENAME VALUE 'ok' TO 'x'", "fine");
+    asked.sql_fails("ALTER TYPE mood RENAME VALUE 'happy' TO 'x'", "glad");
+    asked.does("ALTER TYPE mood RENAME VALUE 'sad' TO 'x'");
+    asked.does("DROP VIEW glad");
+    asked.does("ALTER TYPE mood RENAME VALUE 'happy' TO 'glad'");
+}
+
+#[test]
+fn a_type_may_have_another_name() {
+    let mut asked = there();
+    asked.does("CREATE TYPE other AS ENUM ()");
+    asked.sql_fails("ALTER TYPE mood RENAME TO other", "other");
+    asked.does("ALTER TYPE mood RENAME TO feeling");
+    asked.sql_fails("ALTER TYPE mood RENAME TO x", "mood");
+    asked.agrees(&[
+        ("SELECT enum_first(NULL::feeling)", "sad"),
+        ("SELECT id FROM person WHERE m > 'sad'", "1"),
+    ]);
+    asked.sql_fails("DROP TYPE feeling", "person");
+}
+
+#[test]
+fn a_type_stays_as_long_as_what_is_of_it() {
+    let mut asked = there();
+    asked.sql_fails(MOOD, "mood");
+    asked.sql_fails("DROP TYPE mood", "person");
+    asked.does("ALTER TABLE person DROP COLUMN each");
+    asked.sql_fails("DROP TYPE mood", "person");
+    asked.does("DROP TYPE mood CASCADE");
+    asked.agrees(&[("SELECT * FROM person ORDER BY id", "1 ; 2 ; 3")]);
+    asked.sql_fails("DROP TYPE mood", "mood");
+    asked.does("DROP TYPE IF EXISTS mood");
+    asked.does(MOOD);
+    asked.does("DROP TYPE mood");
+}
+
+#[test]
+fn a_type_that_only_an_expression_names_stays_too() {
+    let mut asked = there();
+    asked.does("CREATE TYPE size AS ENUM ('s', 'l')");
+    asked.does("CREATE VIEW large AS SELECT id, 'l'::size AS s FROM person");
+    asked.sql_fails("DROP TYPE size", "large");
+    asked.sql_fails("ALTER TYPE size RENAME TO other", "large");
+    asked.does("DROP TYPE size CASCADE");
+    asked.sql_fails("DROP VIEW large", "large");
+}
+
+#[test]
+fn a_column_may_become_one_of_labels() {
+    let mut asked = Asked::default();
+    asked.does(MOOD);
+    asked.does("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+    asked.changes("INSERT INTO t VALUES (1)");
+    asked.does("ALTER TABLE t ADD COLUMN m mood NOT NULL DEFAULT 'sad'");
+    asked.does("ALTER TABLE t ALTER COLUMN m SET DEFAULT 'happy'::mood");
+    asked.changes("INSERT INTO t VALUES (2)");
+    asked.agrees(&[("SELECT * FROM t ORDER BY m", "1 | sad ; 2 | happy")]);
+    asked.sql_fails(
+        "ALTER TABLE t ALTER COLUMN m SET DEFAULT 'nope'",
+        "another type",
+    );
+    asked.sql_fails("CREATE TABLE u (m nothing)", "of this type");
+}

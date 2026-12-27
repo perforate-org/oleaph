@@ -13,12 +13,13 @@ use oleaph_gql::{
 use super::Home;
 use super::column::{Column, Filling, Identity};
 use super::constraint::{Constraint, Named, Rule};
+use super::enumerated::{Enumerated, Labels};
 use super::index::{Index, Role};
 use super::relation::{Relation, Shape};
 use super::sequence::{Sequence, Tie};
 use crate::kind::Kind;
 use crate::object::{Oid, Sort};
-use crate::said::{self, literal, quoted};
+use crate::said::{literal, quoted};
 use crate::scalar::Scalar;
 
 /// The columns of an edge that say its ends.
@@ -28,14 +29,17 @@ const ENDS: [&str; 2] = ["src", "dst"];
 #[derive(Debug, Clone, Copy)]
 struct Source<'c> {
     catalog: &'c Catalog,
+    /// The enumerated types that it declares.
+    types: &'c [Enumerated],
     rows: Rows,
     table: &'c Table,
 }
 
 /// The relations that `catalog` declares, and what their rows keep to.
-pub(super) fn made(catalog: &Catalog) -> (Vec<Relation>, Vec<Constraint>) {
+pub(super) fn made(catalog: &Catalog, types: &[Enumerated]) -> (Vec<Relation>, Vec<Constraint>) {
     let tables = catalog.standing().map(|(rows, table)| Source {
         catalog,
+        types,
         rows,
         table,
     });
@@ -50,23 +54,28 @@ pub(super) fn made(catalog: &Catalog) -> (Vec<Relation>, Vec<Constraint>) {
         relations.extend(made);
     }
     let separate = catalog.separate();
-    relations.extend(separate.filter_map(|(name, of)| counting(catalog, name, of)));
+    relations.extend(separate.filter_map(|(name, of)| counting((catalog, types), name, of)));
     let views = catalog.views();
     let views: Vec<_> = views
-        .filter_map(|view| shown::shown(view, catalog, &relations))
+        .filter_map(|view| shown::shown(view, (catalog, types), &relations))
         .collect();
     relations.extend(views);
     (relations, constraints)
 }
 
 /// The sequence `separate` of `catalog`, called `name`.
-fn counting(catalog: &Catalog, name: &Name, separate: &Separate) -> Option<Relation> {
+fn counting(
+    (catalog, types): (&Catalog, &[Enumerated]),
+    name: &Name,
+    separate: &Separate,
+) -> Option<Relation> {
     let sequence = separate.sequence();
     let owner = separate.owner().and_then(|(rows, property)| {
         let mut standing = catalog.standing();
         let (_, table) = standing.find(|(other, _)| *other == rows)?;
         let source = Source {
             catalog,
+            types,
             rows,
             table,
         };
@@ -81,14 +90,14 @@ fn counting(catalog: &Catalog, name: &Name, separate: &Separate) -> Option<Relat
 
 impl<'c> Source<'c> {
     /// The table of the vertices that carry `label`.
-    fn of(catalog: &'c Catalog, label: NodeLabel) -> Option<Self> {
+    fn other(&self, label: NodeLabel) -> Option<Self> {
         let rows = Rows::Nodes(label);
-        let mut standing = catalog.standing();
+        let mut standing = self.catalog.standing();
         let (_, table) = standing.find(|(other, _)| *other == rows)?;
         Some(Self {
-            catalog,
             rows,
             table,
+            ..*self
         })
     }
 
@@ -124,7 +133,7 @@ impl<'c> Source<'c> {
         let [(from, to)] = self.table.ends() else {
             return None;
         };
-        Some([Self::of(self.catalog, *from)?, Self::of(self.catalog, *to)?])
+        Some([self.other(*from)?, self.other(*to)?])
     }
 
     /// The columns that tell its rows apart.
@@ -156,9 +165,10 @@ impl<'c> Source<'c> {
             let number = nth.checked_add(source.before())?.checked_add(1)?;
             let number = i16::try_from(number).ok()?;
             let column = Column::new(number, source.property(declared), kind);
-            let column = column.needed(declared.need());
+            let labels = Labels::of(declared.kind(), source.types);
+            let column = column.labelled(labels).needed(declared.need());
             let filling = declared.filling();
-            let filling = filling.and_then(|given| source.filling((nth, declared), given, kind));
+            let filling = filling.and_then(|given| source.filling((nth, declared), given, &column));
             Some((column.filled(filling), declared))
         })
     }
@@ -168,10 +178,10 @@ impl<'c> Source<'c> {
         &self,
         (nth, declared): (usize, &Declared),
         given: Given<'_>,
-        kind: Kind,
+        column: &Column,
     ) -> Option<Filling> {
         let says = match given {
-            Given::Written(expression) => said::default(expression, kind),
+            Given::Written(expression) => column.said(expression)?,
             Given::Number(giving) => {
                 let sequence = declared.sequence(self.rows)?;
                 let identity = match giving {
@@ -211,8 +221,11 @@ impl<'c> Source<'c> {
             let end = ends.as_ref().and_then(|ends| ends.get(nth));
             let key = end.and_then(Self::key);
             let key = key.and_then(|(_, of)| of.into_iter().next());
-            let kind = key.map_or(Kind::one(Scalar::Int8), |key| key.kind());
-            Column::new(number, name.to_owned(), kind).needed(Need::Required)
+            let column = key.map_or_else(
+                || Column::new(number, name.to_owned(), Kind::one(Scalar::Int8)),
+                |key| key.elsewhere(number, name.to_owned()),
+            );
+            column.needed(Need::Required)
         });
         columns.collect()
     }
@@ -259,7 +272,7 @@ impl<'c> Source<'c> {
             Role::Other
         };
         let own = (1..).zip(&columns);
-        let own = own.map(|(nth, (one, ..))| Column::new(nth, one.name().to_owned(), one.kind()));
+        let own = own.map(|(nth, (one, ..))| one.elsewhere(nth, one.name().to_owned()));
         let own = own.collect();
         let known = (Oid::of_index(id)?, index.name().as_str().to_owned());
         let index = Index::new(self.known()?, columns, role, index.clone());
@@ -328,7 +341,7 @@ impl<'c> Source<'c> {
 
     /// What `reference`, the `nth` that it has, has its rows name.
     fn reference(&self, (nth, reference): (usize, &Reference)) -> Option<Constraint> {
-        let other = Self::of(self.catalog, reference.to())?;
+        let other = self.other(reference.to())?;
         let mut keys = other.table.keys().iter();
         let by = keys.find(|key| key.by().has_all_of(reference.key()))?;
         let places = reference.key().properties().map(|property| {

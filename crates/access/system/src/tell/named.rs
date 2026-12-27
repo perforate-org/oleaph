@@ -1,12 +1,13 @@
 //! Objects that a text names, and the names that they have.
 
-use leaph_sql::catalog::name_parts;
+use leaph_sql::catalog::{name_parts, own_name};
 use oleaph_gql::Missed;
 
 use crate::kind::Kind;
 use crate::object::Oid;
 use crate::rows::functions;
 use crate::said::quoted;
+use crate::schema::enumerated::{Enumerated, Labels};
 use crate::schema::relation::Shape;
 use crate::schema::{Home, Schema};
 
@@ -32,6 +33,21 @@ fn own(place: Option<Home>, name: &str, text: &str) -> Option<Kind> {
         Some(Home::System) => Kind::named(name),
         Some(Home::Public | Home::Information | Home::Toast) => None,
     }
+}
+
+/// The enumerated type of `schema` called `name`, which `text` names in whole,
+/// or the type of its arrays, in the schema `place` if that is said.
+fn labels(place: Option<Home>, (name, text): (&str, &str), schema: &Schema) -> Option<Oid> {
+    if place.is_some_and(|place| place != Labels::home()) {
+        return None;
+    }
+    let mut types = schema.enumerated().iter().map(Enumerated::each);
+    if let Some(of) = text.trim().strip_suffix("[]") {
+        let of = own_name(of)?;
+        return types.find_map(|[one, many]| (one.name() == of).then(|| many.oid()));
+    }
+    let found = types.flatten().find(|one| one.name() == name);
+    found.map(|one| one.oid())
 }
 
 impl Asked {
@@ -68,6 +84,9 @@ impl Asked {
             Self::Relation => schema.named(place, name).map(super::Relation::id),
             Self::Schema => home(name).map(Home::oid),
             Self::Type => own(place, name, text).map(Kind::oid).or_else(|| {
+                if let Some(id) = labels(place, (name, text), schema) {
+                    return Some(id);
+                }
                 let table = schema.named(place, name)?;
                 match *table.shape() {
                     Shape::Table(row, _) => Some(row),
@@ -106,7 +125,12 @@ impl Asked {
 /// The type known by `id`, whose values are as `modifier` says.
 pub(super) fn typed(id: Oid, modifier: Option<i32>, schema: &Schema) -> Option<String> {
     let own = Kind::of_oid(id, modifier).map(Kind::full);
-    own.or_else(|| {
+    let labels = || {
+        let mut each = schema.enumerated().iter().flat_map(Enumerated::each);
+        let found = each.find(|one| one.oid() == id);
+        found.map(|one| one.spoken().to_owned())
+    };
+    own.or_else(labels).or_else(|| {
         schema
             .declared()
             .iter()

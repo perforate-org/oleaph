@@ -38,6 +38,7 @@ use self::permit::Allowed;
 use self::table::alteration::Alteration;
 use self::table::comment::{Comments, Subject};
 use self::table::condition::Condition;
+use self::table::enumeration::Enumerated;
 use self::table::key::Key;
 use self::table::reference::Reference;
 use self::table::sequence::{Owner, Separate, Sequence, Unsequenced};
@@ -620,6 +621,7 @@ impl Catalog {
             Subject::Index(id) => self.indexes.get(*id).is_some(),
             Subject::Sequence(name) => self.sequence(name.as_str()).is_some(),
             Subject::View(name) => self.views.get(name).is_some(),
+            Subject::Type(name) => self.enumerated(name).is_some(),
         }
     }
 
@@ -633,6 +635,117 @@ impl Catalog {
             },
             None => self,
         }
+    }
+
+    /// The enumerated types, with their names.
+    pub fn types(&self) -> impl Iterator<Item = (&Name, &Enumerated)> {
+        self.tables.each_type()
+    }
+
+    /// The enumerated type that is called `name`, whatever the case of its ASCII
+    /// letters, and how that is written.
+    #[must_use]
+    pub fn enumerated(&self, name: &Name) -> Option<(&Name, &Enumerated)> {
+        self.tables.enumerated(name)
+    }
+
+    /// The columns whose values are of the enumerated type called `name`, or arrays
+    /// of those, with the rows that have them.
+    pub(crate) fn enumerating(&self, name: &Name) -> impl Iterator<Item = (Rows, &Column)> {
+        let columns = self.tables.iter().flat_map(|(rows, table)| {
+            let columns = table.columns().iter();
+            columns.map(move |column| (rows, column))
+        });
+        columns.filter(|(_, column)| column.enumerated().is_some_and(|of| of.is_same(name)))
+    }
+
+    /// The next catalog, with an enumerated type of `labels`, called `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::TypeExists`].
+    pub fn enumerate(&self, name: &Name, labels: &[String]) -> Result<Self, Undeclared> {
+        let next = self.version.saturating_add(1);
+        Ok(self.numbered(self.tables.enumerating(name, labels, next)?))
+    }
+
+    /// The next catalog, in which the enumerated type called `name` has `labels`,
+    /// and what `restate` makes in it of each condition that goes by them.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::NoType`], and [`Undeclared::Referred`] when a condition comes
+    /// to nothing.
+    pub(crate) fn relabel(
+        &self,
+        name: &Name,
+        labels: Vec<String>,
+        restate: impl Fn(&Self, Rows, &Condition) -> Option<Condition>,
+    ) -> Result<Self, Undeclared> {
+        let next = self.retyped(self.tables.labelled(name, labels)?);
+        let conditions = next.told_by(name).map(|(rows, condition)| {
+            let restated = restate(&next, rows, condition);
+            let lost = || Undeclared::Referred(rows, condition.name().clone());
+            Ok::<_, Undeclared>((rows, restated.ok_or_else(lost)?))
+        });
+        let conditions = conditions.collect::<Result<_, _>>()?;
+        let tables = Arc::new(next.tables.restated(conditions));
+        Ok(Self { tables, ..next })
+    }
+
+    /// The next catalog, in which the enumerated type called `name` is called
+    /// `now`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::NoType`] and [`Undeclared::TypeExists`], and
+    /// [`Undeclared::Referred`] and [`Undeclared::Viewed`] when a condition or a
+    /// view names it.
+    pub(crate) fn retitle(&self, name: &Name, now: &Name) -> Result<Self, Undeclared> {
+        let there = self.enumerated(name);
+        let (name, _) = there.ok_or_else(|| Undeclared::NoType(name.clone()))?;
+        self.is_untyped(name)?;
+        let subject = Subject::Type(name.clone());
+        let comments = self.comments.moved(&subject, Subject::Type(now.clone()));
+        let next = Self {
+            comments: Arc::new(comments),
+            ..self.clone()
+        };
+        Ok(next.retyped(self.tables.retitled(name, now)?))
+    }
+
+    /// The next catalog, without the enumerated type called `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::NoType`], and when something needs it [`Undeclared::Typed`]
+    /// for a column, and [`Undeclared::Referred`] and [`Undeclared::Viewed`] as for
+    /// another name.
+    pub fn unenumerate(&self, name: &Name) -> Result<Self, Undeclared> {
+        let there = self.enumerated(name);
+        let (name, _) = there.ok_or_else(|| Undeclared::NoType(name.clone()))?;
+        self.is_untyped(name)?;
+        let tables = self.tables.unenumerating(name, |rows| self.called(rows))?;
+        Ok(self.retyped(tables))
+    }
+
+    /// The conditions that go by the enumerated type called `name`, with the rows
+    /// that are to meet each.
+    pub(crate) fn told_by(&self, name: &Name) -> impl Iterator<Item = (Rows, &Condition)> {
+        let there = self.enumerated(name).into_iter();
+        there.flat_map(|(called, _)| self.tables.told_by(called))
+    }
+
+    /// Nothing, unless a view names the enumerated type called `name`.
+    fn is_untyped(&self, name: &Name) -> Result<(), Undeclared> {
+        let view = self.views.typed_by(name);
+        view.map_or(Ok(()), |view| Err(Undeclared::Viewed(view.clone())))
+    }
+
+    /// The next catalog, with `tables`, whose enumerated types are others: whoever
+    /// goes by an older one hears of it as of an index.
+    fn retyped(&self, tables: Tables) -> Self {
+        self.tabled(tables, &self.indexes.as_ref().clone().renewed())
     }
 
     /// The views, with their names.
@@ -1281,7 +1394,8 @@ impl Catalog {
             let whole = || seen.rows_called(table).is_some();
             column.map_or_else(whole, |column| seen.column_called(table, column).is_some())
         };
-        let views = Arc::new(seen.views.only(is_there));
+        let is_type = |name: &Name| seen.enumerated(name).is_some();
+        let views = Arc::new(seen.views.only(is_there, is_type));
         Self { views, ..seen }.remarked()
     }
 
@@ -1295,11 +1409,12 @@ impl Catalog {
     /// What it says of `names` and of the tables they name, those that edges
     /// go between among them, whose keys are what `src` and `dst` read; and
     /// nothing of the others. It has all views that a statement reads which says
-    /// `sources`.
+    /// `sources`, and the enumerated types that these name, or that this does as it
+    /// says `types`.
     pub(crate) fn only_tables(
         &self,
         names: &BTreeSet<Name>,
-        sources: impl IntoIterator<Item = Name>,
+        [sources, types]: [BTreeSet<Name>; 2],
     ) -> Self {
         let is_named = |rows| names.contains(&self.called(rows));
         let (ends, _) = self.tables.only(is_named).spoken();
@@ -1312,9 +1427,12 @@ impl Catalog {
         let properties = properties.into_iter();
         let properties = properties.map(|property| self.property_called(property));
         let names = names.iter().cloned().chain(labels).chain(properties);
+        let views = self.views_read(sources);
+        let by_views = views.iter().flat_map(|(_, view)| view.types());
+        let tables = tables.naming(by_views.chain(&types), &self.tables);
         Self {
             tables: Arc::new(tables),
-            views: Arc::new(self.views_read(sources)),
+            views: Arc::new(views),
             ..self.only(&names.collect())
         }
     }
@@ -1699,8 +1817,8 @@ mod tests {
             }
             // No edge labels, no properties, no index was ever made, no
             // tables, no sequences, no layouts, no columns, no comments, no
-            // views.
-            bytes.extend_from_slice(&[0; 52]);
+            // views, no enumerated types.
+            bytes.extend_from_slice(&[0; 56]);
             Catalog::decode(&bytes).map(|catalog| catalog.node_labels().count())
         };
         assert_eq!(labels(&[(1, "a"), (2, "b"), (0xFFFE, "c")]), Ok(3));
@@ -1713,7 +1831,7 @@ mod tests {
         ] {
             assert_eq!(labels(&entries), Err(DecodeError::Invalid), "{why}");
         }
-        assert_eq!(Catalog::decode(&[0; 67]), Err(DecodeError::Trailing));
-        assert_eq!(Catalog::decode(&[0; 65]), Err(DecodeError::Truncated));
+        assert_eq!(Catalog::decode(&[0; 71]), Err(DecodeError::Trailing));
+        assert_eq!(Catalog::decode(&[0; 69]), Err(DecodeError::Truncated));
     }
 }

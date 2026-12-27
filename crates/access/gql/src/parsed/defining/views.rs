@@ -10,7 +10,7 @@ use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::table::view::{Instead, Regard, Virtual};
 use crate::catalog::table::{Table, Undeclared};
-use crate::parsed::views::sources;
+use crate::parsed::views::{read, sources, types};
 use crate::parsed::{Parsed, Unfit};
 
 /// What `create` makes.
@@ -32,19 +32,20 @@ pub(super) fn made(create: &CreateView, catalog: &Catalog) -> Result<TableChange
     if let Some(twice) = columns.iter().find(|column| !names.insert(*column)) {
         return Err(Unfit::from(SqlError::DuplicateColumn(twice.to_string())).into());
     }
+    let types = types(&read(query).map_err(Unfit::from)?);
     let sources = known(query, catalog)?;
     let instead = if create.there() == OnView::Replace {
         Instead::Goes
     } else {
         Instead::Stays
     };
-    let view = Virtual::new(query, columns, sources);
+    let view = Virtual::new(query, columns, sources).typed(types);
     if instead == Instead::Goes
         && let Some((there, before)) = catalog.view(&called)
     {
         let before = Parsed::sql(before.query())?.shape(catalog)?;
-        let mut types = before.columns.iter().zip(&shape.columns);
-        if types.any(|(was, now)| was.value_type != now.value_type) {
+        let mut each = before.columns.iter().zip(&shape.columns);
+        if each.any(|(was, now)| was.value_type != now.value_type) {
             return Err(Undeclared::Reshaped(there.clone()).into());
         }
     }
@@ -53,7 +54,7 @@ pub(super) fn made(create: &CreateView, catalog: &Catalog) -> Result<TableChange
 
 /// What `query` names, with the columns that each has by `catalog`.
 fn known(query: &str, catalog: &Catalog) -> Result<BTreeMap<Name, Vec<(Name, Regard)>>, Unmade> {
-    let parsed = leaph_sql::Parsed::of(query).map_err(Unfit::from)?;
+    let parsed = read(query).map_err(Unfit::from)?;
     let regarded = |column: Name| {
         let is_read = parsed.mentions().has_column(column.as_str());
         let regard = if is_read {

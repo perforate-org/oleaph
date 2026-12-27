@@ -4,6 +4,7 @@ pub(crate) mod class;
 pub(crate) mod column;
 pub(crate) mod comment;
 pub(crate) mod constraint;
+pub(crate) mod enumerated;
 pub(crate) mod index;
 pub(crate) mod made;
 pub(crate) mod relation;
@@ -18,6 +19,7 @@ use oleaph_gql::{Catalog, Rows, Subject};
 use self::column::Column;
 use self::comment::{Comment, Shelf};
 use self::constraint::Constraint;
+use self::enumerated::Enumerated;
 use self::relation::{Relation, Shape};
 use self::view::View;
 use crate::kind::Kind;
@@ -165,6 +167,7 @@ fn own(number: u32, table: &SystemTable) -> Relation {
 /// What there is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Schema {
+    enumerated: Vec<Enumerated>,
     declared: Vec<Relation>,
     constraints: Vec<Constraint>,
     comments: Vec<Comment>,
@@ -173,8 +176,10 @@ pub(crate) struct Schema {
 impl Schema {
     /// What `catalog` declares.
     pub(crate) fn of(catalog: &Catalog) -> Self {
-        let (declared, constraints) = made::made(catalog);
+        let enumerated: Vec<_> = catalog.types().filter_map(Enumerated::new).collect();
+        let (declared, constraints) = made::made(catalog, &enumerated);
         let mut made = Self {
+            enumerated,
             declared,
             constraints,
             comments: Vec::new(),
@@ -213,12 +218,22 @@ impl Schema {
                 let found = self.named(Some(Home::Public), name.as_str());
                 relation(found.map(Relation::id))
             }
+            Subject::Type(name) => {
+                let mut types = self.enumerated.iter();
+                let found = types.find(|one| one.name() == name.as_str())?;
+                Some((Shelf::Types, (found.ids().0, 0)))
+            }
         }
     }
 
     /// What is said of what is declared.
     pub(crate) fn comments(&self) -> &[Comment] {
         &self.comments
+    }
+
+    /// The enumerated types that are declared.
+    pub(crate) fn enumerated(&self) -> &[Enumerated] {
+        &self.enumerated
     }
 
     /// What is declared.

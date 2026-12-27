@@ -123,7 +123,13 @@ impl Within<'_> {
                 self.catalog = self.catalog.unshow(&name)?;
                 Ok(())
             }
-            TableChange::Count(..)
+            TableChange::Enumerate(name, labels) => {
+                self.catalog = self.catalog.enumerate(&name, &labels)?;
+                Ok(())
+            }
+            TableChange::Relabel(_)
+            | TableChange::Unenumerate(..)
+            | TableChange::Count(..)
             | TableChange::Own(..)
             | TableChange::Restart(..)
             | TableChange::Remark(..)

@@ -3,6 +3,7 @@
 use leaph_gql::ast::{BinaryOp, Expr, ExprKind, UnaryOp};
 use leaph_gql::format::{FormatOptions, format_expr};
 use leaph_gql::postgres::PostgresFunction;
+use leaph_gql::spelling::write;
 use leaph_gql_eval::postgres::eval_postgres_function;
 use oleaph_gql::Value;
 
@@ -40,6 +41,29 @@ pub(crate) fn default(expression: &Expr, kind: Kind) -> String {
     said(expression, Some(kind)).unwrap_or_else(|| {
         let said = format_expr(expression, &FormatOptions::default());
         said.unwrap_or_default()
+    })
+}
+
+/// The same where the column has labels, or arrays of them, of the type that is
+/// `spoken` so; `None` when there is no saying it.
+pub(crate) fn labelled(expression: &Expr, spoken: &str) -> Option<String> {
+    let value = constant(expression)?;
+    Some(if value == Value::Null {
+        format!("NULL::{spoken}")
+    } else {
+        format!("{}::{spoken}", literal(&write(&value)?))
+    })
+}
+
+/// The value that `expression` says, if it only says one.
+#[expect(clippy::wildcard_enum_match_arm, reason = "nothing else is a constant")]
+fn constant(expression: &Expr) -> Option<Value> {
+    Some(match &expression.kind {
+        ExprKind::Literal(value) => value.clone(),
+        ExprKind::ListLiteral(each) => {
+            Value::List(each.iter().map(constant).collect::<Option<_>>()?)
+        }
+        _ => return None,
     })
 }
 

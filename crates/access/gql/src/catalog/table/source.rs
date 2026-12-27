@@ -5,12 +5,8 @@ use std::ops::Deref;
 
 use leaph_gql::ast::{Expr, ValueType};
 use leaph_gql::format::{FormatError, FormatOptions, format_expr, format_value_type};
-use leaph_gql::{GqlError, Value, parser};
-use leaph_gql_eval::cast::eval_cast_expr;
-use leaph_gql_eval::store::{NotStored, store};
+use leaph_gql::{GqlError, parser};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-
-use crate::catalog::fixed::Fixed;
 
 /// What GQL can say.
 pub(crate) trait Spoken: Sized {
@@ -54,27 +50,6 @@ impl<T> PartialEq for Source<T> {
 }
 
 impl<T> Eq for Source<T> {}
-
-impl Source<ValueType> {
-    /// What is kept of `value` where this is the type.
-    pub(super) fn stored(&self, value: Value) -> Result<Value, NotStored> {
-        store(value, &self.says)
-    }
-
-    /// What is kept of `value` once this is the type, which it was not when that
-    /// was written: as `CAST` has it where it could not be written so.
-    pub(super) fn converted(&self, value: Value) -> Result<Value, NotStored> {
-        self.stored(value.clone()).or_else(|why| {
-            let cast = eval_cast_expr(value, &self.says).map_err(|_| why)?;
-            self.stored(cast)
-        })
-    }
-
-    /// How many bytes its values take, if it is as many for each.
-    pub(super) fn fixed(&self) -> Option<Fixed> {
-        Fixed::of(&self.says)
-    }
-}
 
 impl<T> Deref for Source<T> {
     type Target = T;
