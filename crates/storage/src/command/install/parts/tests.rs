@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader};
 
 use super::{
     BROTLI, Backed, BadPart, COMPONENT, CORE_MODULE, Lacked, Manifest, NESTED, OVER, PLAIN, Packed,
-    QUALITY, SECTION, Unpacked, WINDOW, WINDOW_OVER, deflated, parts,
+    QUALITY, SECTION, Unpacked, WINDOW, WINDOW_OVER, deflated, hands, parts,
 };
 use crate::command::body::Digest;
 use crate::command::install::{Sizes, Unmade};
@@ -406,6 +406,14 @@ fn parts_packed_side_by_side_stay_in_order() {
     assert_eq!(Backed::whole(alone(&packed)), Ok(parts.concat()));
     assert_eq!(Packed::each(&[]), []);
     assert_eq!(Backed::whole(Vec::new()), Ok(Vec::new()));
+}
+
+#[test]
+fn parts_are_packed_on_as_many_threads_as_there_are_and_the_machine_has() {
+    let most = oleaph_hands::most().get();
+    for (parts, threads) in [(0, 1), (1, 1), (most, most), (most + 1, most)] {
+        assert_eq!(hands(parts).get(), threads, "{parts} parts");
+    }
 }
 
 proptest! {

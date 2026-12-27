@@ -3,7 +3,6 @@
 //! signs, since its committee trusts no meta shard's record.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
@@ -95,13 +94,8 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     /// Has `shard` apply `install`, again when the client did not learn
     /// what became of it.
     async fn tell(&self, shard: ShardId, install: &Install) -> Result<(), Error> {
-        let mut pauses = pauses();
-        loop {
-            match self.propose(shard, install.clone()).await {
-                Err(Error::Uncertain) => self.pause(&mut pauses).await?,
-                ended => return ended,
-            }
-        }
+        self.insist(async || self.propose(shard, install.clone()).await)
+            .await
     }
 
     /// Has `shard` install the body of `shipment` as `app`. When the client
@@ -113,20 +107,25 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         app: &AppName,
         shipment: &mut Shipment<'_>,
     ) -> Result<(), Error> {
-        let mut pauses = pauses();
-        loop {
-            match self.apply(shard, app, shipment).await {
-                Err(Error::Uncertain) => self.pause(&mut pauses).await?,
-                ended => return ended,
-            }
-        }
+        self.insist(async || self.apply(shard, app, shipment).await)
+            .await
     }
 
-    /// Waits the next of `pauses`, or gives up once they ran out.
-    async fn pause(&self, pauses: &mut impl Iterator<Item = Duration>) -> Result<(), Error> {
-        let pause = pauses.next().ok_or(Error::Uncertain)?;
-        self.shards.pause(pause).await;
-        Ok(())
+    /// What becomes of `attempt`, made again after each of the pauses while
+    /// the client did not learn it.
+    async fn insist(
+        &self,
+        mut attempt: impl AsyncFnMut() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut ended = attempt().await;
+        for pause in pauses() {
+            if !matches!(ended, Err(Error::Uncertain)) {
+                break;
+            }
+            self.shards.pause(pause).await;
+            ended = attempt().await;
+        }
+        ended
     }
 
     /// Has `shard` install the body of `shipment` as `app` in its steps, the
