@@ -4,6 +4,8 @@ use std::error::Error;
 use std::future::{Future, ready};
 
 use lara_graph::{EdgeLabel, NodeLabel};
+use leaph_gql::Value;
+use leaph_gql::postgres::Drawn;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_data::{Beside, edge_record_key};
@@ -14,6 +16,7 @@ use crate::catalog::index::entry::Stretch;
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::as_named;
 use crate::catalog::table::preset::{Sequence, Uuids};
+use crate::run::Broken;
 
 /// The place of a record, which keeps the properties of a vertex or an edge:
 /// a key beside a vertex.
@@ -218,15 +221,50 @@ pub trait Graph: Sync {
         ready(Ok((1..).take(count).collect()))
     }
 
-    /// `count` new ones of `uuids`, which nobody else has. One that nothing is
-    /// written to keeps none, so any will do.
+    /// `count` new ones of `uuids`, which nobody else has; none from one that has nothing
+    /// random to make them of.
     ///
     /// # Errors
     ///
     /// Nothing random is to be had.
-    fn uuids(&self, _uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Self::Error> {
-        Ok(vec![Uuid::from_bytes([0; 16]); count])
+    fn uuids(&self, _uuids: Uuids, _count: usize) -> Result<Vec<Uuid>, Self::Error> {
+        Ok(vec![])
     }
+}
+
+/// `count` values of `drawn`, by what `graph` has that is random.
+pub(super) fn drawn<G: Graph>(
+    graph: &G,
+    drawn: Drawn,
+    count: usize,
+) -> Result<Vec<Value>, Broken<G::Error>> {
+    let uuids = match drawn {
+        Drawn::RandomUuid | Drawn::Random => Uuids::Random,
+        Drawn::TimelyUuid => Uuids::Timely,
+    };
+    let made = graph.uuids(uuids, count).map_err(Broken::Unread)?;
+    if made.len() != count {
+        return Err(Broken::Certain);
+    }
+    let made = made.into_iter();
+    Ok(match drawn {
+        Drawn::RandomUuid | Drawn::TimelyUuid => made.map(Value::Uuid).collect(),
+        Drawn::Random => made.map(|uuid| Value::Float64(fraction(uuid))).collect(),
+    })
+}
+
+/// A number from 0 up to 1, without 1, by the random bits of `uuid`.
+#[expect(
+    clippy::float_arithmetic,
+    reason = "a number from 1 up to 2 less 1 is not rounded"
+)]
+fn fraction(uuid: Uuid) -> f64 {
+    /// The digits of a number, without what tells its size.
+    const DIGITS: u64 = 0x000f_ffff_ffff_ffff;
+    let [_, _, _, _, _, _, _, _, last @ ..] = uuid.into_bytes();
+    // The last bits of a UUID of version 4 are random. These are of a number from 1 up to 2.
+    let digits = u64::from_be_bytes(last) & DIGITS;
+    f64::from_bits(1_f64.to_bits().wrapping_add(digits)) - 1.0
 }
 
 #[cfg(test)]
@@ -235,7 +273,22 @@ mod tests {
     use oleaph_data::{Beside, NodeId, edge_record_key};
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
-    use super::RecordOf;
+    use leaph_gql::value::uuid::Uuid;
+
+    use super::{RecordOf, fraction};
+
+    #[test]
+    fn a_fraction_is_of_the_random_bits_and_below_one() {
+        let of = |last: [u8; 7]| {
+            let mut bytes = [0xff; 16];
+            bytes[9..].copy_from_slice(&last);
+            fraction(Uuid::from_bytes(bytes)).to_bits()
+        };
+        assert_eq!(of([0xf0, 0, 0, 0, 0, 0, 0]), 0.0_f64.to_bits());
+        assert_eq!(of([0x08, 0, 0, 0, 0, 0, 0]), 0.5_f64.to_bits());
+        assert_eq!(of([0, 0, 0, 0, 0, 0, 1]), f64::EPSILON.to_bits());
+        assert_eq!(of([0xff; 7]), (1.0 - f64::EPSILON).to_bits());
+    }
 
     #[test]
     fn a_record_is_where_its_node_keeps_one() {

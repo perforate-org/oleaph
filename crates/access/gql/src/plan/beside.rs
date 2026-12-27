@@ -125,6 +125,8 @@ impl Pass {
     /// then.
     fn free(&mut self, step: &mut Step, held: &BTreeSet<Slot>, free: &mut Free) {
         if let Step::Each { steps, .. } = step
+            // Two rows with the same keys draw apart from each other.
+            && !draw_for_each(steps, held)
             && let Some(mut found) = Free::of(steps, held, || self.fresh())
         {
             *steps = std::mem::take(&mut found.steps);
@@ -433,8 +435,13 @@ impl Free {
             let columns = columns.iter().cloned().chain(keys);
             return Some(Step::Project(columns.collect(), Repeats::Kept));
         }
-        let is_carried = step.is_by_row() && !matches!(step, Step::Alike { .. });
-        is_carried.then(|| step.clone())
+        // Those of each row stay its own, whatever is drawn for it.
+        let is_carried = step.is_by_row()
+            || matches!(
+                step,
+                Step::Draw(..) | Step::Optional(_) | Step::Pair { .. } | Step::Each { .. }
+            );
+        (is_carried && !matches!(step, Step::Alike { .. })).then(|| step.clone())
     }
 }
 
@@ -465,6 +472,21 @@ fn is_led(steps: &[Step]) -> bool {
     };
     let is_of_edges = |step: &Step| matches!(step, Step::Hop(_) | Step::Near(..));
     first_of(after.get(1..).unwrap_or_default()).is_some() && found.iter().any(is_of_edges)
+}
+
+/// Whether `steps` give their rows values that nobody can tell before, for rows around them
+/// that have something in the places of `held`. A query within them that goes by none of
+/// their rows draws for all of these at once, whichever asks.
+fn draw_for_each(steps: &[Step], held: &BTreeSet<Slot>) -> bool {
+    let mut around = held.clone();
+    for step in steps {
+        let is_once = matches!(step, Step::Each { steps: own, .. } if !reads_of(own, &around));
+        if step.draws() && !is_once {
+            return true;
+        }
+        mentions(&mut step.clone(), &mut around);
+    }
+    false
 }
 
 /// Whether `steps` read or fill any of the places of `held`.
@@ -504,6 +526,7 @@ fn facts(condition: &Expr) -> Vec<&Expr> {
 mod tests {
     use leaph_gql::Value;
     use leaph_gql::ast::{CmpOp, SetOp};
+    use leaph_gql::postgres::Drawn;
 
     use super::beside;
     use crate::plan::expr::{Expr, Function};
@@ -675,6 +698,26 @@ mod tests {
         // For one row, there is nothing to put together.
         let one = shape(&mut beside(vec![each(equal())]));
         assert_eq!(one, "Each(Scan Filter)");
+    }
+
+    #[test]
+    fn what_is_drawn_for_a_row_is_not_that_of_others_like_it() {
+        let draw = || Step::Draw(slot(5), Drawn::Random);
+        let less = || filter(CmpOp::Lt, [1, 0]);
+        let drawn = within(vec![scan(1), less(), draw()]);
+        assert_eq!(drawn, "Scan Marked(Scan Filter Draw)()");
+        // Without it, what is equal is asked for once for each value.
+        let equal = || filter(CmpOp::Eq, [1, 0]);
+        assert_eq!(
+            within(vec![scan(1), equal(), draw()]),
+            "Scan Marked(Let Once(Scan Let)() Draw)()"
+        );
+        // A query of its own in there goes by none of the rows: it is asked once.
+        let within_it = vec![scan(1), each(vec![scan(2), draw()]), equal()];
+        assert_eq!(
+            within(within_it),
+            "Scan Let Once(Scan Each(Scan Draw) Let)()"
+        );
     }
 
     #[test]
