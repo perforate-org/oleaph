@@ -49,7 +49,8 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
             client::redis(&gateway).await?;
             return Ok(None);
         }
-        Invocation::Apps(installing) => client::install(installing).await?,
+        Invocation::Apps(installing) => client::installing::install(installing).await?,
+        Invocation::Deploy(deploying) => client::installing::deploy(&deploying).await?,
         Invocation::Space(lodger) => client::lodge(&lodger).await?,
         Invocation::Mcp(joining) => {
             client::mcp(&joining).await?;

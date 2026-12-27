@@ -1,9 +1,14 @@
 //! The codings the body of a response is sent in (RFC 9110, section 8.4.1):
-//! which of those a server has the client takes, and Brotli (RFC 7932).
+//! which of those a server has the client takes, Brotli (RFC 7932), and what
+//! changed since a file that the client has (RFC 9842).
 
+mod form;
 mod packed;
+mod since;
 
+pub use form::Form;
 pub use packed::Packed;
+pub use since::Since;
 
 /// A coding a body may be sent in, by its name in `Content-Encoding`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
