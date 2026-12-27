@@ -19,7 +19,7 @@ pub enum Unanswered {
     /// It cannot be asked.
     #[error(transparent)]
     Unfit(#[from] Unfit),
-    /// The names of the namespace could not be read.
+    /// The names of the space could not be read.
     #[error(transparent)]
     Catalog(#[from] catalogs::Error),
     /// Who sees what could not be read, or did not change.

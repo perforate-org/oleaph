@@ -2,7 +2,7 @@
 //!
 //! The registry holds every BFT shard's committee, epoch by epoch, the
 //! operators and nodes that sit in them, and the crash fault tolerant
-//! namespaces whose word each shard takes, changed only by the mutations
+//! spaces whose word each shard takes, changed only by the mutations
 //! its rules allow.
 //!
 //! Who must consent to a mutation is the side that bears its risk: a
@@ -15,24 +15,24 @@
 //! nodes, one of each operator, so that its members fail apart; the
 //! operator declares where each node stands and what it runs on, and the
 //! meta shard's committee sets what it requires of members by that. An
-//! operator claims its crash fault tolerant namespaces, and a shard takes
-//! a namespace's word with a quorum of its committee and the consent of
-//! the namespace's operator. An operator says where its region meta
-//! listens, so that a client finds its namespaces' placement there, and
+//! operator claims its crash fault tolerant spaces, and a shard takes
+//! a space's word with a quorum of its committee and the consent of
+//! the space's operator. An operator says where its region meta
+//! listens, so that a client finds its spaces' placement there, and
 //! where each of its nodes listens, so that a committee can seat one.
 //! A shard's committee lets an operator import a crash fault tolerant
-//! namespace's keys into a span of the shard with a quorum of its own:
+//! space's keys into a span of the shard with a quorum of its own:
 //! a feed.
 //! A shard's committee splits its span at a key with a quorum of its
 //! own, and the registry hands the keys from it on to a new shard, which
 //! the same committee decides from its first epoch.
-//! Two shards of a namespace hand keys over from one to the other with a
+//! Two shards of a space hand keys over from one to the other with a
 //! quorum of each one's committee: the registry opens the conveyance, and
 //! settles it by a proof of what the giver did.
 //! A shard's committee has the registry anchor a ledger its members say
 //! they applied: the meta shard's word for the shard's state at a height, which
 //! outlasts the shard's own committees.
-//! A client finds where a namespace lives from its name, key by key
+//! A client finds where a space lives from its name, key by key
 //! ([`Finding`]).
 //!
 //! Every replica of the meta shard checks each mutation alike, against
@@ -53,10 +53,10 @@ mod finding;
 mod lapse;
 mod listening;
 mod mutation;
-mod namespace;
 mod region;
 mod registry;
 mod requirement;
+mod space;
 mod standby;
 
 pub use self::anchor::{Anchor, AnchorCertificate};
@@ -69,12 +69,12 @@ pub use self::finding::{Between, Finding, Found, Step};
 pub use self::lapse::{Assessment, Lapses};
 pub use self::listening::{Listening, ListeningCertificate, Successor};
 pub use self::mutation::{Charter, CharterCertificate, Mutation};
-pub use self::namespace::{Claim, ClaimCertificate, Holder, Leave, LeaveCertificate, Named};
 pub use self::region::{MAX_ENTRIES, Region, RegionCertificate};
 pub use self::registry::{Listings, Refusal, Registry, Side};
 pub use self::requirement::{
     BadShare, BadTerm, Requirements, RequirementsCertificate, Share, Shortfall, Term,
 };
+pub use self::space::{Claim, ClaimCertificate, Holder, Leave, LeaveCertificate, Named};
 pub use self::standby::Standby;
 pub use crate::nodes::place::{BadLabel, Label, Place};
 pub use crate::nodes::standing::Standing;

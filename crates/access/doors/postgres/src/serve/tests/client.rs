@@ -7,7 +7,7 @@ use std::time::Duration;
 use oleaph_client::Direct;
 use oleaph_query::{Known, Queries};
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults};
 use oleaph_storage::{Span, WriteBatch};
 use openraft_rt_sim::SimRuntime;
@@ -23,7 +23,7 @@ use crate::guests::Guests;
 use crate::line::Duplex;
 use crate::privacy::Privacy;
 
-/// A simulated cluster, whose one namespace is the database `default`.
+/// A simulated cluster, whose one space is the database `default`.
 pub(super) struct Server {
     cluster: Cluster,
     known: Arc<Known>,
@@ -35,19 +35,19 @@ impl Server {
     pub(super) async fn gql(&self, text: &str) {
         let queries = Queries::knowing(&self.cluster, Arc::clone(&self.known));
         let none = BTreeMap::new();
-        let done = queries.gql(NamespaceId::DEFAULT, text, &none);
+        let done = queries.gql(SpaceId::DEFAULT, text, &none);
         let _none = Box::pin(done).await.unwrap();
     }
 
-    /// Has the namespace forget the keys with `part` in them.
+    /// Has the space forget the keys with `part` in them.
     pub(super) async fn forget(&self, part: &str) {
         let direct = Direct::new(&self.cluster);
-        let kept = direct.range(NamespaceId::DEFAULT, &Span::FULL).await;
+        let kept = direct.range(SpaceId::DEFAULT, &Span::FULL).await;
         let keys = kept.unwrap().into_iter().map(|(key, _)| key);
         let part = part.as_bytes();
         for key in keys.filter(|key| key.windows(part.len()).any(|here| here == part)) {
             let gone = WriteBatch::new().delete(key);
-            let _at = direct.write(NamespaceId::DEFAULT, gone).await.unwrap();
+            let _at = direct.write(SpaceId::DEFAULT, gone).await.unwrap();
         }
     }
 }
@@ -63,8 +63,8 @@ impl Databases for Server {
         &self.known
     }
 
-    async fn namespace(&self, name: &str) -> Option<NamespaceId> {
-        (name == "default").then_some(NamespaceId::DEFAULT)
+    async fn space(&self, name: &str) -> Option<SpaceId> {
+        (name == "default").then_some(SpaceId::DEFAULT)
     }
 }
 

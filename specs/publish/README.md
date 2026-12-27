@@ -4,7 +4,7 @@ Can a CI job put a new version of an app on a `bft` shard without keeping a key?
 
 A CI service, such as GitHub Actions or GitLab CI, signs a short-lived token for each job. The token
 says which repository the job runs for, on what event, and one text the job chose. The controllers
-of a namespace register jobs as publishers of an app, each with a right:
+of a space register jobs as publishers of an app, each with a right:
 
 | Right | What the job may do |
 | --- | --- |
@@ -57,7 +57,7 @@ version is the one the push expects, but the push must not undo the controller's
 - A build that was poisoned, for example by a dependency. It counts as built from the push. Only a
   person who looks at the candidate can stop it.
 - The data of the apps for pull requests, how tokens are read, and how a version arrives in parts.
-- `cft` namespaces. They follow the same rules, but trust the leader of the meta shard where a `bft`
+- `cft` spaces. They follow the same rules, but trust the leader of the meta shard where a `bft`
   shard asks a quorum.
 
 While more than `f` members cannot reach the service, no new token is accepted.

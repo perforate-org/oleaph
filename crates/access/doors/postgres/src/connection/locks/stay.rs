@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use oleaph_client::Shards;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
 use parking_lot::Mutex;
 use tokio::sync::Notify;
@@ -134,9 +134,9 @@ impl Stay {
         }
     }
 
-    /// Says again and again that the connection to `namespace` on `shards` is
+    /// Says again and again that the connection to `space` on `shards` is
     /// there, while it holds anything.
-    pub(super) async fn keep<S: Shards>(&self, shards: &S, namespace: NamespaceId) -> Infallible {
+    pub(super) async fn keep<S: Shards>(&self, shards: &S, space: SpaceId) -> Infallible {
         loop {
             let changed = self.changed.notified();
             let known = match self.now() {
@@ -156,7 +156,7 @@ impl Stay {
                 continue;
             }
             let holder = known.holder;
-            match Kept::new(shards, namespace, holder).stay().await {
+            match Kept::new(shards, space, holder).stay().await {
                 Ok(true) => self.told(holder, now, Ok(())),
                 Ok(false) => self.told(holder, now, Err(Lost)),
                 Err(_) => shards.pause(AGAIN).await,

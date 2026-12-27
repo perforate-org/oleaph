@@ -199,10 +199,10 @@ fn a_call_changed_by_the_node_is_not_the_signer_s() {
 }
 
 #[test]
-fn a_request_is_to_one_app_of_one_namespace() {
+fn a_request_is_to_one_app_of_one_space() {
     let call = buying();
     let elsewhere = vouched(&call, ("ledger", Face::Procedures), (NOW, &TRUST));
-    assert_eq!(elsewhere, Err(Unproven::Another), "another namespace");
+    assert_eq!(elsewhere, Err(Unproven::Another), "another space");
     assert_eq!(
         told(&call, Face::Handler),
         Err(Unproven::Another),
@@ -300,7 +300,7 @@ fn an_app_s_own_origin_names_it_before_the_path_does() {
     assert_eq!(headers.last().unwrap().1, b"/", "mounted at the root");
     for (host, asked, why) in [
         ("shop.games.example", "/games/site/x", "another's origin"),
-        ("site.other.example", "/other/site/x", "another namespace"),
+        ("site.other.example", "/other/site/x", "another space"),
         ("site.games", "/x", "no base"),
         ("node", "/site", "no app"),
     ] {

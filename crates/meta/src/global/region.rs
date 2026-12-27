@@ -1,9 +1,9 @@
 //! Where a crash fault tolerant operator's region meta listens, as the
 //! operator itself says, so that a client that finds one of its
-//! namespaces in the registry knows whom to ask where the namespace's
+//! spaces in the registry knows whom to ask where the space's
 //! keys are placed.
 //!
-//! The operator bears the risk of a wrong entry, its own namespaces
+//! The operator bears the risk of a wrong entry, its own spaces
 //! being unreachable, so it alone signs it. Each says more than the one
 //! before it, by its serial, so that an old one is not played again.
 

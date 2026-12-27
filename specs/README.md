@@ -47,7 +47,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`grants`](grants/README.md) | Is anyone shown data they were not allowed to see? |
 | [`locks`](locks/README.md) | Do connections to different nodes ever hold the same `pg_advisory_lock` at once? |
 
-### Moving data and namespaces
+### Moving data and spaces
 
 | Specification | Question |
 | --- | --- |
@@ -56,7 +56,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`move`](move/README.md) | Can keys move from a `cft` shard to `bft` shards without losing a write? |
 | [`import`](import/README.md) | Does an import into a `bft` shard land whole or not at all? |
 | [`registry`](registry/README.md) | Can the record of who runs each shard be changed only by those allowed to? |
-| [`tenants`](tenants/README.md) | Can many namespaces share a shard without affecting each other? |
+| [`tenants`](tenants/README.md) | Can many spaces share a shard without affecting each other? |
 
 ### Apps
 
@@ -92,7 +92,7 @@ model so that tests can replay them against the code.
 - **Mutant**: the model with one rule broken on purpose. A scenario must notice each one.
 - **Primary**: the shard that decides a transaction across shards. The others follow it.
 - **Honest** members follow the protocol. The others may do anything except forge signatures.
-- `cft` and `bft` are the two kinds of namespace, described in
+- `cft` and `bft` are the two kinds of space, described in
   [Architecture](../docs/architecture.md).
 
 ## Run the checks

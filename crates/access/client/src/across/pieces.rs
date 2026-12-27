@@ -55,7 +55,7 @@ mod tests {
     use futures_util::FutureExt as _;
     use oleaph_codec::Order;
     use oleaph_meta::Assurance;
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{Deadline, End, KeyValue, Limit, Span, TxnId, Version, Window};
     use parking_lot::Mutex;
 
@@ -103,25 +103,25 @@ mod tests {
                 3 => span("i", "m"),
                 _ => Span::new("m", End::Unbounded).unwrap(),
             };
-            Shard::new(NamespaceId::DEFAULT, id, held, Epoch::new(1))
+            Shard::new(SpaceId::DEFAULT, id, held, Epoch::new(1))
         }
     }
 
     impl Shards for Strip {
-        fn locate(&self, _namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+        fn locate(&self, _space: SpaceId, key: &[u8]) -> Option<ShardId> {
             let ids = [1, 2, 3, 4].map(ShardId::new);
             ids.into_iter()
                 .find(|id| Self::shard(*id).keys().contains(key))
         }
 
-        fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
             let id = self
-                .locate(namespace, key)
+                .locate(space, key)
                 .filter(|_| self.knows == Knows::Keys)?;
             Some(Self::shard(id))
         }
 
-        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
             Some(Assurance::Cft)
         }
 
@@ -191,8 +191,8 @@ mod tests {
                 ),
             ] {
                 let shards = Strip::new(knows);
-                let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
-                let reading = txn.scan_each(NamespaceId::DEFAULT, vec![window.clone()]);
+                let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
+                let reading = txn.scan_each(SpaceId::DEFAULT, vec![window.clone()]);
                 let found_now = reading.now_or_never().unwrap();
                 assert_eq!(found_now.unwrap(), [found], "{window:?}");
                 let (shard, start) = asked;
@@ -206,9 +206,9 @@ mod tests {
         let entries = |keys: &[u8]| keys.iter().copied().map(entry).collect::<Vec<_>>();
         for knows in [Knows::Keys, Knows::Holder] {
             let shards = Strip::new(knows);
-            let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+            let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
             let window = Window::new(span("d", "j"), Order::Descending, Limit::NONE);
-            let reading = txn.scan_each(NamespaceId::DEFAULT, vec![window]);
+            let reading = txn.scan_each(SpaceId::DEFAULT, vec![window]);
             let told = reading.now_or_never().unwrap().unwrap();
             let wanted = [
                 (span("d", "e"), entries(b"d")),
@@ -222,13 +222,13 @@ mod tests {
     #[test]
     fn a_window_holds_what_the_transaction_wrote_and_no_more_than_was_read() {
         let shards = Strip::new(Knows::Keys);
-        let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
         let reading = async {
             txn.delete(b"d").await?;
             txn.put(b"cc", "new").await?;
             txn.put(b"b", "new").await?;
             let window = Window::new(span("a", "e"), Order::Descending, Limit::entries(2));
-            txn.scan_each(NamespaceId::DEFAULT, vec![window]).await
+            txn.scan_each(SpaceId::DEFAULT, vec![window]).await
         };
         let told: Result<_, Error> = reading.now_or_never().unwrap();
         let new = (b"cc".to_vec(), b"new".to_vec());

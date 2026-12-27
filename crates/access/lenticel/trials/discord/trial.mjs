@@ -66,7 +66,7 @@ async function until(id, line, answer) {
   }
   throw new Error(`"${line.slice(0, 30)}" was not done; see ${out}`);
 }
-/** The leader of the shard listed last, which holds the default namespace. */
+/** The leader of the shard listed last, which holds the default space. */
 async function leader() {
   for (const id of NODES) {
     const found = [...(await ask(id, 'status')).matchAll(/leader[^0-9]*(\d+)/gi)].at(-1);

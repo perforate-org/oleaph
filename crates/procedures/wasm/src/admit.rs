@@ -1,5 +1,5 @@
 //! Whether each core module of an app's component is within the sizes
-//! its namespace sets, as the Internet Computer bounds a canister's
+//! its space sets, as the Internet Computer bounds a canister's
 //! module.
 
 use oleaph_storage::{Measure, Sizes, Unadmitted};

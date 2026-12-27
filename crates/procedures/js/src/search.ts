@@ -39,7 +39,7 @@ export interface Hit<K> {
  * The index follows the map a moment behind: where what is no longer so must
  * not show, get the keys it finds.
  *
- * Refuses with `unindexed` where there is no index to search (the namespace is
+ * Refuses with `unindexed` where there is no index to search (the space is
  * not searchable, or has Byzantine fault tolerant shards, or the call reaches
  * for more than one shard), and with `writing` in a call that may write.
  */

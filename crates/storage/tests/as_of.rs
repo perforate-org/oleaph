@@ -11,8 +11,8 @@
 use criterion as _;
 use oleaph_itf as _;
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decision, Draft, KvState, Lifetime, NamespaceId, Outcome,
-    Outline, Part, Prepare, Primary, Retention, Sure as _, TxnId, Unsettled, Version, WriteBatch,
+    Abort, Command, Deadline, Decide, Decision, Draft, KvState, Lifetime, Outcome, Outline, Part,
+    Prepare, Primary, Retention, SpaceId, Sure as _, TxnId, Unsettled, Version, WriteBatch,
 };
 use proptest::prelude::*;
 use tempfile as _;
@@ -68,7 +68,7 @@ struct Across {
 }
 
 fn primary() -> Primary {
-    Primary::new(NamespaceId::DEFAULT, "k")
+    Primary::new(SpaceId::DEFAULT, "k")
 }
 
 impl Across {
@@ -76,7 +76,7 @@ impl Across {
         let part = |shard: u32| {
             let mut draft = Draft::new(Version::ZERO);
             draft.put(key, format!("t{id}"));
-            draft.into_part(NamespaceId::new(shard))
+            draft.into_part(SpaceId::new(shard))
         };
         Self {
             id,

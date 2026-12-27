@@ -11,7 +11,7 @@
 //! It records a node that runs a judge under `judge/<node u64 BE>`, with
 //! the SHA-256 of the judge's model file as the value, so that a client
 //! can send a judged search's best passages to one of them, wherever the
-//! namespace's shards are. The record is written when the node runs a
+//! space's shards are. The record is written when the node runs a
 //! judge and removed when it does not.
 //!
 //! What it records of a node that keeps pieces of chunks, a [`Keeper`],

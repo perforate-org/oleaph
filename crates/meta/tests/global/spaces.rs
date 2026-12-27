@@ -1,6 +1,6 @@
-//! Namespaces in the registry: the crash fault tolerant ones operators
+//! Spaces in the registry: the crash fault tolerant ones operators
 //! claim, the BFT ones charters keep, finding either by its name, and the
-//! shards that take a namespace's word or its operator's imports.
+//! shards that take a space's word or its operator's imports.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,7 +11,7 @@ use oleaph_meta::global::{
     Charter, CharterCertificate, Feeding, FeedingCertificate, Finding, Found, Holder, Mutation,
     Named, Refusal, Registry, Side, Step,
 };
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
+use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::FieldedState;
 
 use super::fixture::{Operator, change, signed};
@@ -21,7 +21,7 @@ use super::{
 };
 
 #[test]
-fn an_admitted_operator_claims_its_namespaces() {
+fn an_admitted_operator_claims_its_spaces() {
     let mut meta = Meta::new();
     let (alice, stranger) = (operator(5), Operator::new(201));
     let alice_is = alice.principal();
@@ -35,42 +35,39 @@ fn an_admitted_operator_claims_its_namespaces() {
         refused(&Refusal::Unvouched(alice_is)),
         "another's signature"
     );
-    let namespace = NamespaceId::new(3);
-    assert_eq!(
-        Registry::namespace(meta.ledger.kv(), namespace).unwrap(),
-        None
-    );
+    let space = SpaceId::new(3);
+    assert_eq!(Registry::space(meta.ledger.kv(), space).unwrap(), None);
     assert_eq!(meta.make(&claiming(3, &alice, &alice)), meta.applied(1));
     assert_eq!(
-        Registry::namespace(meta.ledger.kv(), namespace).unwrap(),
+        Registry::space(meta.ledger.kv(), space).unwrap(),
         Some(Holder::Operator(alice_is)),
         "claimed"
     );
     assert_eq!(
-        Registry::named(meta.ledger.kv(), &"ns3".parse().unwrap()).unwrap(),
-        Some(namespace),
+        Registry::named(meta.ledger.kv(), &"sp3".parse().unwrap()).unwrap(),
+        Some(space),
         "by its name"
     );
     let bob = operator(6);
     assert_eq!(
         meta.make(&claiming(3, &bob, &bob)),
-        refused(&Refusal::Claimed(namespace)),
+        refused(&Refusal::Claimed(space)),
         "once"
     );
     assert_eq!(meta.make(&claiming(4, &bob, &bob)), meta.applied(2));
     assert_eq!(
-        Registry::namespace(meta.ledger.kv(), NamespaceId::new(4)).unwrap(),
+        Registry::space(meta.ledger.kv(), SpaceId::new(4)).unwrap(),
         Some(Holder::Operator(bob.principal())),
         "each its own"
     );
     assert_eq!(
-        meta.make(&claiming_as(named(5, "ns3"), &bob, &bob)),
-        refused(&Refusal::Named("ns3".parse().unwrap())),
+        meta.make(&claiming_as(named(5, "sp3"), &bob, &bob)),
+        refused(&Refusal::Named("sp3".parse().unwrap())),
         "a name once"
     );
 }
 
-/// Where the namespace named `name` lives, as a client finds it in `kv`.
+/// Where the space named `name` lives, as a client finds it in `kv`.
 fn found(kv: &FieldedState, name: &str) -> Result<Found, DecodeError> {
     let name = name.parse().map_err(|_| DecodeError::Invalid)?;
     let mut finding = Finding::new(name);
@@ -85,7 +82,7 @@ fn found(kv: &FieldedState, name: &str) -> Result<Found, DecodeError> {
 }
 
 #[test]
-fn a_client_finds_a_namespace_by_its_name() {
+fn a_client_finds_a_space_by_its_name() {
     let mut meta = Meta::new();
     let members = [11, 12, 13, 14];
     let charter = Charter::new(ShardId::new(7), change(0, &members))
@@ -102,15 +99,15 @@ fn a_client_finds_a_namespace_by_its_name() {
     assert_eq!(meta.make(&claiming(4, &alice, &alice)), meta.applied(2));
     let alice_is = alice.principal();
 
-    let whole = Shard::whole(NamespaceId::new(3), ShardId::new(7));
+    let whole = Shard::whole(SpaceId::new(3), ShardId::new(7));
     assert_eq!(
         found(meta.ledger.kv(), "ledger"),
         Ok(Found::Shards {
-            namespace: NamespaceId::new(3),
-            map: ShardMap::from_shards(NamespaceId::new(3), [whole]).unwrap(),
+            space: SpaceId::new(3),
+            map: ShardMap::from_shards(SpaceId::new(3), [whole]).unwrap(),
             standings: BTreeMap::from([(ShardId::new(7), meta.standing(7).unwrap())]),
         }),
-        "a BFT namespace, in its shard"
+        "a BFT space, in its shard"
     );
     assert_eq!(
         meta.standing(7).unwrap().peers(),
@@ -118,22 +115,22 @@ fn a_client_finds_a_namespace_by_its_name() {
         "where its members listen"
     );
     assert_eq!(
-        found(meta.ledger.kv(), "ns4"),
+        found(meta.ledger.kv(), "sp4"),
         Ok(Found::Region {
-            namespace: NamespaceId::new(4),
+            space: SpaceId::new(4),
             operator: alice_is,
             region: None,
         }),
-        "a crash fault tolerant namespace whose operator has not said where"
+        "a crash fault tolerant space whose operator has not said where"
     );
     assert_eq!(
         meta.make(&locating(&alice, 1, &[41], &alice)),
         meta.applied(3)
     );
     assert_eq!(
-        found(meta.ledger.kv(), "ns4"),
+        found(meta.ledger.kv(), "sp4"),
         Ok(Found::Region {
-            namespace: NamespaceId::new(4),
+            space: SpaceId::new(4),
             operator: alice_is,
             region: Registry::region(meta.ledger.kv(), alice_is).unwrap(),
         }),
@@ -156,7 +153,7 @@ fn a_finding_reads_only_what_the_registry_holds() {
     assert_eq!(
         holder.clone().read(None),
         Err(DecodeError::Invalid),
-        "a named namespace no one holds"
+        "a named space no one holds"
     );
     assert!(finding.read(Some(&[3])).is_err(), "an id cut short");
     // The shard a holder names, which stands nowhere.
@@ -180,13 +177,13 @@ fn a_finding_reads_only_what_the_registry_holds() {
 }
 
 #[test]
-fn a_charter_keeps_its_namespace_by_its_name() {
+fn a_charter_keeps_its_space_by_its_name() {
     let mut meta = Meta::new();
     let members = [11, 12, 13, 14];
-    let keeping = |shard: u64, namespace: Named| {
+    let keeping = |shard: u64, space: Named| {
         let charter = Charter::new(ShardId::new(shard), change(0, &members))
             .unwrap()
-            .keeping(namespace);
+            .keeping(space);
         let by_meta = signed(&[1, 2, 3], &charter.statement(super::meta().domain()));
         let own = signed(
             &[11, 12, 13, 14],
@@ -199,9 +196,9 @@ fn a_charter_keeps_its_namespace_by_its_name() {
         panic!("a charter")
     };
     assert_eq!(
-        certificate.charter().namespace(),
+        certificate.charter().space(),
         Some(&named(3, "ledger")),
-        "the namespace it keeps"
+        "the space it keeps"
     );
     assert_eq!(
         Mutation::decode(&mutation.encode().unwrap()),
@@ -212,11 +209,11 @@ fn a_charter_keeps_its_namespace_by_its_name() {
     let kv = meta.ledger.kv();
     assert_eq!(
         Registry::named(kv, &"ledger".parse().unwrap()).unwrap(),
-        Some(NamespaceId::new(3)),
+        Some(SpaceId::new(3)),
         "by its name"
     );
     assert_eq!(
-        Registry::namespace(kv, NamespaceId::new(3)).unwrap(),
+        Registry::space(kv, SpaceId::new(3)).unwrap(),
         Some(Holder::Shard(ShardId::new(7))),
         "in its shard"
     );
@@ -228,7 +225,7 @@ fn a_charter_keeps_its_namespace_by_its_name() {
     let alice = operator(5);
     assert_eq!(
         meta.make(&claiming_as(named(3, "logs"), &alice, &alice)),
-        refused(&Refusal::Claimed(NamespaceId::new(3))),
+        refused(&Refusal::Claimed(SpaceId::new(3))),
         "an id once, for either kind"
     );
     assert_eq!(
@@ -239,13 +236,13 @@ fn a_charter_keeps_its_namespace_by_its_name() {
             &[11, 12, 13],
             &alice
         )),
-        refused(&Refusal::Unclaimed(NamespaceId::new(3))),
-        "no leave for a BFT namespace"
+        refused(&Refusal::Unclaimed(SpaceId::new(3))),
+        "no leave for a BFT space"
     );
 }
 
 #[test]
-fn a_shard_takes_a_namespace_s_word_with_its_committee_and_operator() {
+fn a_shard_takes_a_space_s_word_with_its_committee_and_operator() {
     let mut meta = Meta::new();
     let members = [11, 12, 13, 14];
     assert_eq!(
@@ -254,7 +251,7 @@ fn a_shard_takes_a_namespace_s_word_with_its_committee_and_operator() {
     );
     let (domain, alice) = (domain_of(7, &members), operator(5));
     let alice_is = alice.principal();
-    let (shard, namespace) = (ShardId::new(7), NamespaceId::new(3));
+    let (shard, space) = (ShardId::new(7), SpaceId::new(3));
     assert_eq!(
         meta.make(&leaving(0, super::meta().domain(), 3, &[1, 2, 3], &alice)),
         refused(&Refusal::Registry),
@@ -267,8 +264,8 @@ fn a_shard_takes_a_namespace_s_word_with_its_committee_and_operator() {
     );
     assert_eq!(
         meta.make(&leaving(7, domain, 3, &[11, 12, 13], &alice)),
-        refused(&Refusal::Unclaimed(namespace)),
-        "no such namespace"
+        refused(&Refusal::Unclaimed(space)),
+        "no such space"
     );
     assert_eq!(meta.make(&claiming(3, &alice, &alice)), meta.applied(2));
     assert_eq!(
@@ -296,7 +293,7 @@ fn a_shard_takes_a_namespace_s_word_with_its_committee_and_operator() {
     assert_eq!(
         meta.make(&leaving(7, domain, 3, &[11, 12, 13], &operator(6))),
         refused(&Refusal::Unvouched(alice_is)),
-        "without the namespace's operator"
+        "without the space's operator"
     );
     assert_eq!(
         Registry::leaves(meta.ledger.kv(), shard).unwrap(),
@@ -308,12 +305,12 @@ fn a_shard_takes_a_namespace_s_word_with_its_committee_and_operator() {
     );
     assert_eq!(
         Registry::leaves(meta.ledger.kv(), shard).unwrap(),
-        BTreeSet::from([namespace]),
+        BTreeSet::from([space]),
         "taken"
     );
     assert_eq!(
         meta.make(&leaving(7, domain, 3, &[12, 13, 14], &alice)),
-        refused(&Refusal::Left { shard, namespace }),
+        refused(&Refusal::Left { shard, space }),
         "once"
     );
     assert_eq!(
@@ -340,7 +337,7 @@ fn a_shard_takes_imports_on_its_committee_and_the_operator_s_word() {
         &ledger.statement(ledger.vouchers().domain()),
     );
     let kept = Mutation::Charter(CharterCertificate::new(ledger, by_meta, own));
-    assert_eq!(meta.make(&kept), meta.applied(2), "a BFT namespace");
+    assert_eq!(meta.make(&kept), meta.applied(2), "a BFT space");
     let (domain, alice, bob) = (domain_of(7, &members), operator(5), operator(6));
     let quorum = [11, 12, 13];
     let feeding =
@@ -358,13 +355,13 @@ fn a_shard_takes_imports_on_its_committee_and_the_operator_s_word() {
         ),
         (
             feeding(7, domain, (&alice, 3), &quorum),
-            Refusal::Unclaimed(NamespaceId::new(3)),
-            "no such namespace",
+            Refusal::Unclaimed(SpaceId::new(3)),
+            "no such space",
         ),
         (
             feeding(7, domain, (&alice, 4), &quorum),
-            Refusal::Unclaimed(NamespaceId::new(4)),
-            "a BFT namespace",
+            Refusal::Unclaimed(SpaceId::new(4)),
+            "a BFT space",
         ),
     ] {
         assert_eq!(meta.make(&mutation), refused(&refusal), "{why}");
@@ -402,7 +399,7 @@ fn a_shard_takes_imports_on_its_committee_and_the_operator_s_word() {
     );
 }
 
-/// A feed into shard 7 from `operator`'s namespace 3, which a quorum of
+/// A feed into shard 7 from `operator`'s space 3, which a quorum of
 /// `by_committee` signs in `domain` without the operator.
 fn unvouched(domain: oleaph_bft::Domain, operator: &Operator, by_committee: &[u64]) -> Mutation {
     let feeding = Feeding::new(ShardId::new(7), fed(operator, 3, "a"));
@@ -411,7 +408,7 @@ fn unvouched(domain: oleaph_bft::Domain, operator: &Operator, by_committee: &[u6
 }
 
 /// Has `meta` refuse feeds into shard 7, whose committee signs in
-/// `domain`, from namespace 3, which `alice` runs, that lack a consent:
+/// `domain`, from space 3, which `alice` runs, that lack a consent:
 /// hers, which `bob` cannot give, or a quorum's in that domain.
 fn refuses_unsound_feeds(
     meta: &mut Meta,

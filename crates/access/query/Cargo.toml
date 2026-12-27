@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-query"
-description = "Queries of a namespace: its names, and GQL over its graph on whichever shards hold it"
+description = "Queries of a space: its names, and GQL over its graph on whichever shards hold it"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

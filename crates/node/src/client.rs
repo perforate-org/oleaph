@@ -2,7 +2,7 @@
 //!
 //! It joins as an [`Entry`](oleaph_join::Entry) says, then runs a session, one transaction across
 //! every shard its operations touch, from the command line ([`session`]),
-//! or serves one namespace to Redis clients, answering RESP over TCP
+//! or serves one space to Redis clients, answering RESP over TCP
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
 mod certified;
@@ -38,7 +38,7 @@ use oleaph_edge::{Entrance, Moved};
 use oleaph_http::{Channels, Door};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
-use oleaph_meta::{Assurance, NamespaceName, Outside};
+use oleaph_meta::{Assurance, Outside, SpaceName};
 use oleaph_net::{
     Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Running, Verdict, Vouching, Wall,
 };
@@ -46,8 +46,8 @@ use oleaph_objects::Keys;
 use oleaph_objects::s3::{Access, Gate, Keyring};
 use oleaph_query::{Known, Queries};
 use oleaph_raft::Herald;
-use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_resp::{Cluster, Databases, OneSpace, Relay, Server, Topology, serve};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
     Abort, Allowance, AppName, Bodies, Body, Deadline, Digest, Editions, Face, Install, Language,
@@ -76,13 +76,13 @@ use crate::chores::install::told;
 pub async fn session(session: &Session) -> Result<String, NodeError> {
     let joining = session.joining();
     let (_endpoint, client) = joining.entry().join().await?;
-    let mut txn = Coordinator::new(&client).begin(resolve(&client, joining.namespace()).await?);
+    let mut txn = Coordinator::new(&client).begin(resolve(&client, joining.space()).await?);
     let mut steps = Vec::new();
-    for (namespace, op) in session.ops() {
-        steps.push((resolve(&client, namespace).await?, op));
+    for (space, op) in session.ops() {
+        steps.push((resolve(&client, space).await?, op));
     }
-    // Leave the registry gives to mix the namespaces the steps name.
-    let named: BTreeSet<NamespaceId> = steps.iter().map(|(namespace, _)| *namespace).collect();
+    // Leave the registry gives to mix the spaces the steps name.
+    let named: BTreeSet<SpaceId> = steps.iter().map(|(space, _)| *space).collect();
     for one in &named {
         for other in named.range(one..).skip(1) {
             if let Some(mixed) = client.mixed(*one, *other) {
@@ -102,29 +102,29 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
     Ok(shown)
 }
 
-/// Has a namespace install what `installing` names, as one of its
+/// Has a space install what `installing` names, as one of its
 /// controllers, and says so: each shard of a BFT one is told, and the meta
 /// shard of a CFT one records it.
 ///
 /// # Errors
 ///
-/// When it cannot join the cluster, the cluster has no such namespace,
+/// When it cannot join the cluster, the cluster has no such space,
 /// the file of an app cannot be read or holds none, or a shard refuses
 /// it, as one does whose terms name this client no controller, or the
 /// meta shard records it not.
 pub async fn install(installing: Installing) -> Result<String, NodeError> {
     let (joining, inquiry) = installing.into_parts();
     let (endpoint, client) = joining.entry().join().await?;
-    let namespace = resolve(&client, joining.namespace()).await?;
+    let space = resolve(&client, joining.space()).await?;
     let installation = match inquiry {
         Inquiry::Change(installation) => installation,
         Inquiry::Versions(app) => {
-            let kept = editions(&client, namespace, &app).await?;
+            let kept = editions(&client, space, &app).await?;
             return Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?));
         }
     };
     let kept = match installation.turns() {
-        Some(app) => editions(&client, namespace, app).await?,
+        Some(app) => editions(&client, space, app).await?,
         None => None,
     };
     let install = installation.read(kept.as_ref())?;
@@ -133,52 +133,50 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
         // Its members compile it, and say whether it runs.
         crate::weigh_app(body)?;
     }
-    if client.assurance(namespace) == Some(Assurance::Cft) {
-        let name = joining.namespace();
+    if client.assurance(space) == Some(Assurance::Cft) {
+        let name = joining.space();
         let (nodes, ask) = (client.peers(), endpoint.transport());
         let recorded = Outside::new(&nodes, &ask)
             .install(name.clone(), install)
             .await?;
         return Ok(format!("{}{named}", told(name, recorded)?));
     }
-    Controller::new(&client)
-        .install(namespace, &install)
-        .await?;
-    let name = joining.namespace();
+    Controller::new(&client).install(space, &install).await?;
+    let name = joining.space();
     Ok(format!("ok: {name}'s shards installed it{named}"))
 }
 
-/// The versions of `app` that `namespace` keeps, if it installed it: as the
+/// The versions of `app` that `space` keeps, if it installed it: as the
 /// registry tells of a CFT one, and the shards of a BFT one.
 async fn editions(
     client: &Client<Quic, Wall>,
-    namespace: NamespaceId,
+    space: SpaceId,
     app: &AppName,
 ) -> Result<Option<Editions>, NodeError> {
-    if client.assurance(namespace) == Some(Assurance::Cft) {
-        return Ok(client.installed(namespace, app).map(|(kept, _)| kept));
+    if client.assurance(space) == Some(Assurance::Cft) {
+        return Ok(client.installed(space, app).map(|(kept, _)| kept));
     }
-    match Controller::new(client).versions(namespace, app).await {
+    match Controller::new(client).versions(space, app).await {
         Ok(kept) => Ok(Some(kept)),
         Err(oleaph_client::Error::Refused(Abort::Uninstalled)) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
 
-/// Opens, moves, pays for or erases the namespace `lodger` names, which shares
+/// Opens, moves, pays for or erases the space `lodger` names, which shares
 /// its shard with others, and says so; or tells what is left of what was paid.
 ///
 /// # Errors
 ///
-/// When it cannot join the cluster, or the namespace is not opened, not
+/// When it cannot join the cluster, or the space is not opened, not
 /// moved or not erased, as one whose name is another's.
 pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
     let joining = lodger.joining();
     let (_endpoint, client) = joining.entry().join().await?;
-    let name = joining.namespace();
+    let name = joining.space();
     match lodger.lodges() {
         Lodges::Open => {
-            let _id: NamespaceId = client.open(name).await?;
+            let _id: SpaceId = client.open(name).await?;
             Ok(format!("ok: {name} is open"))
         }
         Lodges::OpenFor(owner) => {
@@ -213,7 +211,7 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
 /// The seconds of a day.
 const DAY: u64 = 24 * 60 * 60;
 
-/// Where the namespaces of `shard` pay for it, as the one of `charters` that
+/// Where the spaces of `shard` pay for it, as the one of `charters` that
 /// charters it says; `None` when it says nothing.
 fn till(charters: &[PathBuf], shard: ShardId) -> Result<Option<Till>, NodeError> {
     for path in charters {
@@ -227,7 +225,7 @@ fn till(charters: &[PathBuf], shard: ShardId) -> Result<Option<Till>, NodeError>
     Ok(None)
 }
 
-/// What a namespace of `tenancy` has left in `second`, where it pays at
+/// What a space of `tenancy` has left in `second`, where it pays at
 /// `till`, and for how long it may write, or until when it is kept; or that it
 /// pays nothing.
 fn balance(till: Option<Till>, tenancy: &Tenancy, second: u64) -> String {
@@ -245,7 +243,7 @@ fn balance(till: Option<Till>, tenancy: &Tenancy, second: u64) -> String {
     )
 }
 
-/// What `writes` says of a namespace, or that it was erased or will be, as it
+/// What `writes` says of a space, or that it was erased or will be, as it
 /// stands so in `second` and pays at `till`.
 fn outlook(writes: String, (standing, till): (Standing, Till), second: u64) -> String {
     let over = match (standing, till.grace()) {
@@ -257,7 +255,7 @@ fn outlook(writes: String, (standing, till): (Standing, Till), second: u64) -> S
     format!("{writes}, and is erased in {days} days if it still owes then")
 }
 
-/// Whether a namespace takes writes that has so many credits `left` and keeps
+/// Whether a space takes writes that has so many credits `left` and keeps
 /// so many, and for how long if it makes none: that `lasts`.
 fn writes((left, kept): (Credits, Credits), lasts: Option<Duration>) -> String {
     if left <= kept {
@@ -272,38 +270,38 @@ fn writes((left, kept): (Credits, Credits), lasts: Option<Duration>) -> String {
     )
 }
 
-/// Serves `joining`'s namespace to an AI as an MCP server, over standard
+/// Serves `joining`'s space to an AI as an MCP server, over standard
 /// input and output, until standard input ends.
 ///
 /// # Errors
 ///
-/// When it cannot join the cluster, the cluster has no such namespace,
+/// When it cannot join the cluster, the cluster has no such space,
 /// or standard input or output fails.
 pub async fn mcp(joining: &Joining) -> Result<(), NodeError> {
     let (_endpoint, client) = joining.entry().join().await?;
-    let namespace = resolve(&client, joining.namespace()).await?;
+    let space = resolve(&client, joining.space()).await?;
     let input = tokio::io::BufReader::new(tokio::io::stdin());
-    let served = oleaph_mcp::Served::new(Direct::new(&client), namespace);
+    let served = oleaph_mcp::Served::new(Direct::new(&client), space);
     oleaph_mcp::serve(served, input, tokio::io::stdout()).await?;
     Ok(())
 }
 
-/// Serves `gateway`'s namespace to Redis clients until the process ends.
+/// Serves `gateway`'s space to Redis clients until the process ends.
 ///
 /// # Errors
 ///
 /// When the gateway cannot join the cluster, the cluster has no such
-/// namespace, or it cannot listen where it is asked to.
+/// space, or it cannot listen where it is asked to.
 pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     // It reads the libraries `FUNCTION LOAD` loads.
     crate::speak_lua();
     let joining = gateway.joining();
     let (_endpoint, client) = joining.entry().join().await?;
-    let namespace = resolve(&client, joining.namespace()).await?;
+    let space = resolve(&client, joining.space()).await?;
     let listener = TcpListener::bind(gateway.listen()).await?;
     let ready = format!(
         "serving {} to Redis clients at {}\n",
-        joining.namespace().as_str(),
+        joining.space().as_str(),
         listener.local_addr()?
     );
     let mut out = tokio::io::stdout();
@@ -311,22 +309,22 @@ pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     out.flush().await?;
     serve(
         listener,
-        Arc::new(Databases::new(Namespaced::new(client, namespace))),
+        Arc::new(Databases::new(OneSpace::new(client, space))),
         Arc::default(),
     )
     .await;
     Ok(())
 }
 
-/// How many times a node looks for the namespace it serves to Redis
+/// How many times a node looks for the space it serves to Redis
 /// clients, [`FIND_PAUSE`] apart, before it gives up: a cluster just
 /// founded has no leader to ask for a moment.
 const FINDS: u32 = 120;
 
-/// How long a node waits before it looks for the namespace again.
+/// How long a node waits before it looks for the space again.
 const FIND_PAUSE: Duration = Duration::from_millis(500);
 
-/// Serving the default namespace to Redis clients from inside a node.
+/// Serving the default space to Redis clients from inside a node.
 ///
 /// What the node's own replicas answer goes no further, which saves the
 /// gateway's process and a round through the network. It stops when
@@ -341,7 +339,7 @@ impl Inside {
     /// Starts answering the Redis clients that connect to `listener`
     /// through `client`, as one Redis server, or as a node of a Redis
     /// Cluster when `clustering` says how to see it, with what they
-    /// publish spread as `publishing` says. Besides the default namespace,
+    /// publish spread as `publishing` says. Besides the default space,
     /// database 0, they reach each `numbered` one by its number.
     ///
     /// # Errors
@@ -374,7 +372,7 @@ impl Inside {
     }
 }
 
-/// Answers HTTP requests that call the apps namespaces installed, from
+/// Answers HTTP requests that call the apps spaces installed, from
 /// inside a node, as [`oleaph_http`] says: what the node's own replicas
 /// answer goes no further. It stops when dropped.
 #[derive(Debug)]
@@ -510,7 +508,7 @@ impl Drop for Web {
     }
 }
 
-/// Answers S3 requests for the buckets of namespaces, from inside a
+/// Answers S3 requests for the buckets of spaces, from inside a
 /// node, as [`oleaph_objects::s3`] says. It stops when dropped.
 #[derive(Debug)]
 pub struct Buckets {
@@ -556,7 +554,7 @@ impl Drop for Buckets {
     }
 }
 
-/// The namespaces a node's client reaches, opened by the access keys of
+/// The spaces a node's client reaches, opened by the access keys of
 /// a keyring.
 struct Keyholder {
     client: Arc<Client<Near, Wall>>,
@@ -568,13 +566,13 @@ impl Gate for Keyholder {
 
     async fn access(&self, id: &str) -> Option<Access> {
         let keyed = self.keyring.get(id)?;
-        named(&self.client, keyed.namespace())
+        named(&self.client, keyed.space())
             .await
-            .map(|namespace| keyed.opens(namespace))
+            .map(|space| keyed.opens(space))
     }
 
-    fn store(&self, namespace: NamespaceId) -> Self::Store<'_> {
-        Keys::of(&self.client, namespace)
+    fn store(&self, space: SpaceId) -> Self::Store<'_> {
+        Keys::of(&self.client, space)
     }
 }
 
@@ -587,15 +585,15 @@ pub struct Serving {
     hosting: Option<oleaph_http::Hosting>,
     /// What tells which app a domain is of, if it serves any.
     names: Option<Names>,
-    /// The namespaces that anyone who reaches it may read, and how.
-    open: BTreeSet<(Door, NamespaceName)>,
+    /// The spaces that anyone who reaches it may read, and how.
+    open: BTreeSet<(Door, SpaceName)>,
 }
 
 impl Serving {
     /// It checks the chains of callers with `trust`, serves apps at their
     /// own origins under `hosting` if given, and at the domains that the name
     /// server at `domains` says are theirs, if given, and lets anyone read the
-    /// namespaces `open` as it says.
+    /// spaces `open` as it says.
     ///
     /// # Errors
     ///
@@ -603,7 +601,7 @@ impl Serving {
     pub fn new(
         trust: oleaph_crypto::Trust,
         (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
-        open: BTreeSet<(Door, NamespaceName)>,
+        open: BTreeSet<(Door, SpaceName)>,
     ) -> std::io::Result<Self> {
         Ok(Self {
             trust,
@@ -614,7 +612,7 @@ impl Serving {
     }
 }
 
-/// The apps a node's client reaches, by the names of their namespaces.
+/// The apps a node's client reaches, by the names of their spaces.
 struct Apps {
     client: Arc<Client<Near, Wall>>,
     /// How it serves those who ask.
@@ -723,7 +721,7 @@ impl Apps {
     }
 }
 
-/// Has `client` learn the namespaces and where their shards are again
+/// Has `client` learn the spaces and where their shards are again
 /// every [`LOOK_EVERY`], for good, and `learned` what it learns each time.
 async fn look(client: &Client<Near, Wall>, learned: impl Fn(&Client<Near, Wall>)) {
     let mut every = tokio::time::interval(LOOK_EVERY);
@@ -735,10 +733,10 @@ async fn look(client: &Client<Near, Wall>, learned: impl Fn(&Client<Near, Wall>)
     }
 }
 
-/// The namespace `client` knows by `name`, looking again if it knows
+/// The space `client` knows by `name`, looking again if it knows
 /// none, as one made since it last looked.
-async fn named(client: &Client<Near, Wall>, name: &str) -> Option<NamespaceId> {
-    let name: NamespaceName = name.parse().ok()?;
+async fn named(client: &Client<Near, Wall>, name: &str) -> Option<SpaceId> {
+    let name: SpaceName = name.parse().ok()?;
     if let Some(id) = client.usable(&name) {
         return Some(id);
     }
@@ -756,11 +754,11 @@ impl oleaph_http::Apps for Apps {
         self.serving.hosting.as_ref()
     }
 
-    fn objects(&self, namespace: NamespaceId) -> Self::Objects<'_> {
-        Keys::of(&self.client, namespace)
+    fn objects(&self, space: SpaceId) -> Self::Objects<'_> {
+        Keys::of(&self.client, space)
     }
 
-    async fn namespace(&self, name: &str) -> Option<NamespaceId> {
+    async fn space(&self, name: &str) -> Option<SpaceId> {
         named(&self.client, name).await
     }
 
@@ -771,12 +769,12 @@ impl oleaph_http::Apps for Apps {
         }
     }
 
-    async fn face(&self, namespace: NamespaceId, shown: &Shown) -> Faced {
+    async fn face(&self, space: SpaceId, shown: &Shown) -> Faced {
         let unknown = Faced::new(Face::Procedures, Bodies::DEFAULT);
-        let Some((editions, allowance)) = self.client.installed(namespace, shown.app()) else {
+        let Some((editions, allowance)) = self.client.installed(space, shown.app()) else {
             // The registry tells of the apps of crash fault tolerant
-            // namespaces: the shards of others tell of theirs.
-            let app = (namespace, shown.clone());
+            // spaces: the shards of others tell of theirs.
+            let app = (space, shown.clone());
             if let Some(faced) = self.told.get(&app, Wall::default().now()) {
                 return faced;
             }
@@ -789,8 +787,8 @@ impl oleaph_http::Apps for Apps {
         Faced::new(face, allowance.bodies())
     }
 
-    fn witness(&self, namespace: NamespaceId) -> oleaph_http::Witness {
-        if self.client.assurance(namespace) == Some(Assurance::Cft) {
+    fn witness(&self, space: SpaceId) -> oleaph_http::Witness {
+        if self.client.assurance(space) == Some(Assurance::Cft) {
             oleaph_http::Witness::Node
         } else {
             oleaph_http::Witness::Caller
@@ -799,61 +797,61 @@ impl oleaph_http::Apps for Apps {
 
     async fn standing(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         app: &AppName,
         keys: Vec<Vec<u8>>,
     ) -> Result<oleaph_http::Standing, oleaph_client::Error> {
         let direct = Direct::new(&self.client);
         let shown = app.clone().into();
-        let installed = direct.face(namespace, &shown);
+        let installed = direct.face(space, &shown);
         let ((digest, _face), values) =
-            futures_util::try_join!(installed, direct.get_all(namespace, &keys))?;
+            futures_util::try_join!(installed, direct.get_all(space, &keys))?;
         Ok(oleaph_http::Standing::new(digest, values))
     }
 
     async fn call(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         call: oleaph_storage::Call,
     ) -> Result<oleaph_storage::Interpreted, oleaph_client::Error> {
-        Direct::new(&self.client).run_call(namespace, &call).await
+        Direct::new(&self.client).run_call(space, &call).await
     }
 
     async fn search(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         search: oleaph_client::Search,
         quality: oleaph_client::Quality,
     ) -> Result<Vec<oleaph_client::Hit>, oleaph_client::Error> {
         Direct::new(&self.client)
-            .search(namespace, &search, quality)
+            .search(space, &search, quality)
             .await
     }
 
     async fn ask(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         question: String,
         quality: oleaph_client::Quality,
     ) -> Result<oleaph_client::Answered, oleaph_client::Error> {
         Direct::new(&self.client)
-            .ask(namespace, &question, quality)
+            .ask(space, &question, quality)
             .await
     }
 
-    fn is_open(&self, namespace: NamespaceId, door: Door) -> bool {
+    fn is_open(&self, space: SpaceId, door: Door) -> bool {
         let mut open = self.serving.open.iter();
-        open.any(|(opened, name)| *opened == door && self.client.namespace(name) == Some(namespace))
+        open.any(|(opened, name)| *opened == door && self.client.space(name) == Some(space))
     }
 
     async fn query(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         caller: Option<&Principal>,
         query: oleaph_query::json::Request,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
         Queries::knowing(&self.client, Arc::clone(&self.known))
-            .read_as(namespace, caller, query.text().clone(), query.parameters())
+            .read_as(space, caller, query.text().clone(), query.parameters())
             .await
     }
 }
@@ -880,40 +878,32 @@ impl Clustering {
     }
 
     /// The cluster as `client` last learned it: the slots of each shard
-    /// of `namespace`, led by the node its replica here follows, and the
+    /// of `space`, led by the node its replica here follows, and the
     /// nodes that serve Redis clients.
-    fn look(&self, client: &Client<Near, Wall>, namespace: NamespaceId) -> Cluster {
+    fn look(&self, client: &Client<Near, Wall>, space: SpaceId) -> Cluster {
         let leader = |shard: ShardId| {
             let replica = self.inbox.replica(shard)?;
             replica.status().leader()
         };
-        seen(
-            self.me,
-            &client.gateways(),
-            client.shards(),
-            namespace,
-            leader,
-        )
+        seen(self.me, &client.gateways(), client.shards(), space, leader)
     }
 }
 
 /// The cluster as node `me` sees it, with `gateways` serving Redis clients:
-/// the slots of each of `shards` of `namespace`, led by the node `leader`
+/// the slots of each of `shards` of `space`, led by the node `leader`
 /// names.
 fn seen(
     me: Served,
     gateways: &[Served],
     shards: Vec<Shard>,
-    namespace: NamespaceId,
+    space: SpaceId,
     leader: impl Fn(ShardId) -> Option<NodeId>,
 ) -> Cluster {
     let mut cluster = Cluster::new(me.node().get(), me.addr());
     for gateway in gateways {
         cluster = cluster.gateway(gateway.node().get(), gateway.addr());
     }
-    let shards = shards
-        .into_iter()
-        .filter(|shard| shard.namespace() == namespace);
+    let shards = shards.into_iter().filter(|shard| shard.space() == space);
     for shard in shards {
         let Some(leader) = leader(shard.id()) else {
             continue;
@@ -931,7 +921,7 @@ impl Drop for Inside {
     }
 }
 
-/// Serves the default namespace to Redis clients of `listener` as
+/// Serves the default space to Redis clients of `listener` as
 /// database 0, and each `numbered` one as its number, through `client`,
 /// once the cluster names them, as a node of a Redis Cluster when
 /// `clustering` says how to see it, with what they publish spread as
@@ -944,26 +934,26 @@ async fn inside(
     publishing: Publishing,
 ) -> Result<(), NodeError> {
     let client = Arc::new(client);
-    let first = NamespaceName::default_name();
+    let first = SpaceName::default_name();
     let names: Vec<_> = std::iter::once(&first)
         .chain(numbered.iter().map(|(_, name)| name))
         .collect();
     let mut found = found(&client, &names).await?.into_iter();
-    let namespace = found
+    let space = found
         .next()
-        .ok_or(oleaph_join::Error::NoNamespace(first.clone()))?;
+        .ok_or(oleaph_join::Error::NoSpace(first.clone()))?;
     publishing.aim(&client);
     let server = publishing.server();
     let topology = clustering
         .as_ref()
-        .map(|clustering| Arc::new(Topology::new(clustering.look(&client, namespace))));
-    let keys = Namespaced::new(Arc::clone(&client), namespace);
+        .map(|clustering| Arc::new(Topology::new(clustering.look(&client, space))));
+    let keys = OneSpace::new(Arc::clone(&client), space);
     let mut databases = Databases::new(match &topology {
         Some(topology) => keys.clustered(Arc::clone(topology)),
         None => keys,
     });
     for ((number, _), id) in numbered.iter().zip(found) {
-        databases = databases.numbered(number, Namespaced::new(Arc::clone(&client), id));
+        databases = databases.numbered(number, OneSpace::new(Arc::clone(&client), id));
     }
     let mut looks = tokio::time::interval(LOOK_EVERY);
     let look = async move {
@@ -973,7 +963,7 @@ async fn inside(
             let _learned = client.learn().await;
             publishing.aim(&client);
             if let (Some(clustering), Some(topology)) = (&clustering, &topology) {
-                topology.set(clustering.look(&client, namespace));
+                topology.set(clustering.look(&client, space));
             }
         }
     };
@@ -984,7 +974,7 @@ async fn inside(
     Ok(())
 }
 
-/// The namespaces named `names`, in their order, once `client` learned
+/// The spaces named `names`, in their order, once `client` learned
 /// them all, as it looks again [`FIND_PAUSE`] apart.
 ///
 /// # Errors
@@ -993,8 +983,8 @@ async fn inside(
 /// charter of a BFT one.
 async fn found(
     client: &Client<Near, Wall>,
-    names: &[&NamespaceName],
-) -> Result<Vec<NamespaceId>, NodeError> {
+    names: &[&SpaceName],
+) -> Result<Vec<SpaceId>, NodeError> {
     let mut missed = NodeError::from(oleaph_join::Error::Unreached);
     for _ in 0..FINDS {
         if client.learn().await {
@@ -1008,11 +998,8 @@ async fn found(
     Err(missed)
 }
 
-/// The namespaces named `names`, in their order, as [`id`] finds each.
-async fn ids(
-    client: &Client<Near, Wall>,
-    names: &[&NamespaceName],
-) -> Result<Vec<NamespaceId>, NodeError> {
+/// The spaces named `names`, in their order, as [`id`] finds each.
+async fn ids(client: &Client<Near, Wall>, names: &[&SpaceName]) -> Result<Vec<SpaceId>, NodeError> {
     let mut ids = Vec::new();
     for name in names {
         ids.push(resolve(client, name).await?);
@@ -1020,34 +1007,31 @@ async fn ids(
     Ok(ids)
 }
 
-/// Applies `steps`, each an operation on a key of a namespace, to `txn`,
+/// Applies `steps`, each an operation on a key of a space, to `txn`,
 /// and shows each value read, one per line.
 async fn apply(
     client: &Client<Quic, Wall>,
     txn: &mut Across<'_, Client<Quic, Wall>>,
-    steps: &[(NamespaceId, &Op)],
+    steps: &[(SpaceId, &Op)],
 ) -> Result<String, NodeError> {
     let mut shown = String::new();
-    for (namespace, op) in steps {
-        let namespace = *namespace;
+    for (space, op) in steps {
+        let space = *space;
         match op {
             Op::Get(key) => {
-                let value = txn.get_in(namespace, key).await?;
+                let value = txn.get_in(space, key).await?;
                 let value = value.map_or_else(
                     || "(none)".to_owned(),
                     |value| String::from_utf8_lossy(&value).into_owned(),
                 );
                 let _infallible = writeln!(shown, "{} = {value}", String::from_utf8_lossy(key));
             }
-            Op::Put(key, value) => txn.put_in(namespace, key, value.clone()).await?,
-            Op::Delete(key) => txn.delete_in(namespace, key).await?,
+            Op::Put(key, value) => txn.put_in(space, key, value.clone()).await?,
+            Op::Delete(key) => txn.delete_in(space, key).await?,
             Op::Search(query) => {
                 let search = oleaph_client::Search::new(query.as_str(), SEARCHED);
                 let declared = oleaph_client::Quality::Declared;
-                for hit in Direct::new(client)
-                    .search(namespace, &search, declared)
-                    .await?
-                {
+                for hit in Direct::new(client).search(space, &search, declared).await? {
                     let _infallible = writeln!(shown, "{}", crate::index::line(&hit));
                 }
             }
@@ -1093,7 +1077,7 @@ impl Hearers {
     /// `channel`: unless a committee keeps its app's shards, for which one
     /// says nothing.
     fn believes(&self, channel: &[u8]) -> bool {
-        Channels::namespace(channel).is_some_and(|namespace| !self.vouching.knows(namespace))
+        Channels::space(channel).is_some_and(|space| !self.vouching.knows(space))
     }
 
     /// The channel of an app to hand `message` out on now, if enough
@@ -1106,7 +1090,7 @@ impl Hearers {
         message: &[u8],
     ) -> Option<&'channel [u8]> {
         let (notice, channel) = Notice::split(noticed)?;
-        let told = (Channels::namespace(channel)?, channel, message);
+        let told = (Channels::space(channel)?, channel, message);
         (self.vouching.heard(from, notice, told) == Verdict::Hand).then_some(channel)
     }
 }
@@ -1244,8 +1228,8 @@ impl Broadcasting {
 
 /// What apps publish as their calls apply, on the shards this node leads.
 impl Herald for Broadcasting {
-    fn herald(&self, namespace: NamespaceId, app: &AppName, published: &Published) {
-        self.channels.announce(namespace, app, published);
+    fn herald(&self, space: SpaceId, app: &AppName, published: &Published) {
+        self.channels.announce(space, app, published);
     }
 }
 
@@ -1253,8 +1237,8 @@ impl Herald for Broadcasting {
 /// hands it to its own connections, as it applied what published it, and
 /// tells every other node, which believes it once enough members do.
 impl Posts for Broadcasting {
-    fn post(&self, notice: Notice, namespace: NamespaceId, posted: &Posted) {
-        let Some((channel, message)) = Channels::told(namespace, posted.app(), posted.published())
+    fn post(&self, notice: Notice, space: SpaceId, posted: &Posted) {
+        let Some((channel, message)) = Channels::told(space, posted.app(), posted.published())
         else {
             return;
         };
@@ -1364,7 +1348,7 @@ mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_meta::Gateway;
     use oleaph_resp::Cluster;
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::group::{Slot, Slots};
     use oleaph_storage::{End, Span};
 
@@ -1454,19 +1438,14 @@ mod tests {
 
     #[test]
     fn one_node_is_believed_of_an_app_unless_a_committee_keeps_it() {
-        let published = |namespace: u32| {
+        let published = |space: u32| {
             let message = Published::new("room", oleaph_storage::Said::Text("hi".into()));
-            Channels::told(
-                NamespaceId::new(namespace),
-                &"site".parse().unwrap(),
-                &message,
-            )
-            .unwrap()
+            Channels::told(SpaceId::new(space), &"site".parse().unwrap(), &message).unwrap()
         };
         let hearers = Hearers::default();
         let committee = (1..=4).map(NodeId::new).collect();
         let shard = ShardId::new(40);
-        let believed = [(shard, (NamespaceId::new(7), committee))].into();
+        let believed = [(shard, (SpaceId::new(7), committee))].into();
         hearers.vouching.believe(believed);
         let (plain, _) = published(1);
         let (channel, message) = published(7);
@@ -1517,18 +1496,18 @@ mod tests {
     }
 
     #[test]
-    fn a_gateway_sees_the_slots_of_its_namespace_s_shards_led_by_their_leaders() {
+    fn a_gateway_sees_the_slots_of_its_space_s_shards_led_by_their_leaders() {
         let addr = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
         let one = Gateway::new(NodeId::new(1), addr(6391));
         let two = Gateway::new(NodeId::new(2), addr(6392));
         let middle = Slot::new(8000).unwrap().start().to_vec();
-        let (ours, theirs) = (NamespaceId::new(1), NamespaceId::new(2));
+        let (ours, theirs) = (SpaceId::new(1), SpaceId::new(2));
         let left = Span::new(Vec::new(), End::Before(middle.clone())).unwrap();
         let right = Span::new(middle, End::Unbounded).unwrap();
         let shards = vec![
             Shard::new(ours, ShardId::new(1), left.clone(), Epoch::ZERO),
             Shard::new(ours, ShardId::new(2), right.clone(), Epoch::ZERO),
-            // Another namespace's shard, led by node 2, spans every slot.
+            // Another space's shard, led by node 2, spans every slot.
             Shard::new(
                 theirs,
                 ShardId::new(3),

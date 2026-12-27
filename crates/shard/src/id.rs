@@ -1,8 +1,8 @@
-//! Namespace ids, shard ids and epochs.
+//! Space ids, shard ids and epochs.
 
 use std::fmt;
 
-pub use oleaph_storage::NamespaceId;
+pub use oleaph_storage::SpaceId;
 
 /// Names a shard for as long as it exists. A split keeps the id for its
 /// left half and gives the right half a new one, never used before.

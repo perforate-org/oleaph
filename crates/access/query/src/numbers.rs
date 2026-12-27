@@ -1,6 +1,6 @@
 //! The numbers that sequences give, as a rule to the rows of a table.
 //!
-//! A namespace keeps how far each [`Sequence`] came under a key of its own.
+//! A space keeps how far each [`Sequence`] came under a key of its own.
 //! Taking some numbers is a transaction by itself, of one round trip, so
 //! that no two others wait for each other over a number: those of one that
 //! comes to nothing are left out. Whoever goes through what it took takes
@@ -21,7 +21,7 @@ use oleaph_gql::{
     Stretch, Uuids,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, Answer, Bounds, Deadline, Failure, Script, When, group};
 
 use crate::unanswered::Unanswered;
@@ -32,7 +32,7 @@ const WHILE: Duration = Duration::from_secs(1);
 /// The numbers that were taken and nothing has yet.
 #[derive(Debug)]
 pub(crate) struct Numbers {
-    held: Mutex<BTreeMap<(NamespaceId, Sequence), Taken>>,
+    held: Mutex<BTreeMap<(SpaceId, Sequence), Taken>>,
 }
 
 /// Some numbers of a sequence.
@@ -82,11 +82,11 @@ impl Numbers {
         }
     }
 
-    /// The next `count` numbers of `sequence`, of `namespace` on `shards`, in
+    /// The next `count` numbers of `sequence`, of `space` on `shards`, in
     /// its order.
     async fn take<S: Shards>(
         &self,
-        home: (&S, NamespaceId),
+        home: (&S, SpaceId),
         sequence: Sequence,
         count: usize,
     ) -> Result<Counted<Vec<i64>>, Error> {
@@ -124,21 +124,21 @@ impl Numbers {
         Ok(Counted::Done(taken))
     }
 
-    /// Leaves out what is left of `sequence`, of `namespace`.
-    fn leave(&self, namespace: NamespaceId, sequence: Sequence) {
-        self.with((namespace, sequence), |held| held.left.clear());
+    /// Leaves out what is left of `sequence`, of `space`.
+    fn leave(&self, space: SpaceId, sequence: Sequence) {
+        self.with((space, sequence), |held| held.left.clear());
     }
 
-    /// What `work` makes of the numbers of the sequence `of` a namespace.
-    fn with<T>(&self, of: (NamespaceId, Sequence), work: impl FnOnce(&mut Taken) -> T) -> T {
+    /// What `work` makes of the numbers of the sequence `of` a space.
+    fn with<T>(&self, of: (SpaceId, Sequence), work: impl FnOnce(&mut Taken) -> T) -> T {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         work(held.entry(of).or_default())
     }
 }
 
-/// `count` more numbers of `sequence`, of `namespace` on `shards`.
+/// `count` more numbers of `sequence`, of `space` on `shards`.
 async fn add<S: Shards>(
-    (shards, namespace): (&S, NamespaceId),
+    (shards, space): (&S, SpaceId),
     sequence: Sequence,
     count: usize,
 ) -> Result<Counted<Vec<i64>>, Error> {
@@ -152,7 +152,7 @@ async fn add<S: Shards>(
         script = script.put(key(sequence), Vec::new(), When::Absent);
     }
     let script = script.add_within(key(sequence), by, within);
-    match Direct::new(shards).run(namespace, script).await {
+    match Direct::new(shards).run(space, script).await {
         Ok(answers) => match answers.last() {
             Some(Answer::Integer(kept)) => Ok(Counted::Done(sequence.given(*kept, count))),
             _ => Err(Error::Failed(format!("not a number: {answers:?}"))),
@@ -170,10 +170,10 @@ async fn add<S: Shards>(
     }
 }
 
-/// Has the numbers of `sequence`, of `namespace` on `shards`, that are still
+/// Has the numbers of `sequence`, of `space` on `shards`, that are still
 /// to come be after `number`, where none was given yet.
 pub(crate) async fn pass<S: Shards>(
-    (shards, namespace): (&S, NamespaceId),
+    (shards, space): (&S, SpaceId),
     sequence: Sequence,
     number: i64,
 ) -> Result<(), Unanswered> {
@@ -183,7 +183,7 @@ pub(crate) async fn pass<S: Shards>(
     let mut tries = Tries::default();
     loop {
         let script = Script::new().add(key(sequence), more);
-        match Direct::new(shards).run(namespace, script).await {
+        match Direct::new(shards).run(space, script).await {
             Ok(_passed) => return Ok(()),
             // What is passed twice leaves some out.
             Err(error) => tries.again(shards, error.into()).await?,
@@ -191,9 +191,9 @@ pub(crate) async fn pass<S: Shards>(
     }
 }
 
-/// Has `sequence`, of `namespace` on `shards`, go on from what is `kept`.
+/// Has `sequence`, of `space` on `shards`, go on from what is `kept`.
 async fn set<S: Shards>(
-    (shards, namespace): (&S, NamespaceId),
+    (shards, space): (&S, SpaceId),
     sequence: Sequence,
     kept: i64,
 ) -> Result<Counted<()>, Error> {
@@ -203,7 +203,7 @@ async fn set<S: Shards>(
         When::Always
     };
     let script = Script::new().put(key(sequence), kept.to_string(), when);
-    match Direct::new(shards).run(namespace, script).await {
+    match Direct::new(shards).run(space, script).await {
         Ok(answers) => Ok(match answers.first() {
             Some(Answer::Value(None)) if sequence.is_kept() => Counted::Gone,
             _ => Counted::Done(()),
@@ -214,9 +214,9 @@ async fn set<S: Shards>(
     }
 }
 
-/// Has `sequence`, of `namespace` on `shards`, go on with `number`.
+/// Has `sequence`, of `space` on `shards`, go on with `number`.
 pub(crate) async fn restart<S: Shards>(
-    home: (&S, NamespaceId),
+    home: (&S, SpaceId),
     sequence: Sequence,
     number: i64,
 ) -> Result<(), Unanswered> {
@@ -237,7 +237,7 @@ pub(crate) async fn restart<S: Shards>(
 pub(crate) struct Counts(BTreeMap<Sequence, i64>);
 
 impl Counts {
-    /// What the namespace is to keep of them, once `catalog` is its own.
+    /// What the space is to keep of them, once `catalog` is its own.
     pub(crate) fn kept(&self, catalog: &Catalog) -> impl Iterator<Item = (Vec<u8>, Vec<u8>)> {
         let counts = self.0.iter();
         let is_there = |sequence: &Sequence| catalog.sequence_told(&sequence.name()).is_some();
@@ -272,7 +272,7 @@ impl Counting {
     }
 }
 
-/// The key a namespace keeps under how far `sequence` came.
+/// The key a space keeps under how far `sequence` came.
 pub(crate) fn key(sequence: Sequence) -> Vec<u8> {
     group::numbers(&sequence.name())
 }
@@ -357,7 +357,7 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
     /// before they began anew.
     pub(crate) fn leave(&self, counts: &Counts) {
         for sequence in counts.0.keys() {
-            self.numbers.leave(self.basis.namespace(), *sequence);
+            self.numbers.leave(self.basis.space(), *sequence);
         }
     }
 
@@ -379,9 +379,9 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
         }
     }
 
-    /// The namespace, and where it is.
-    const fn home(&self) -> (&'shards S, NamespaceId) {
-        (self.shards, self.basis.namespace())
+    /// The space, and where it is.
+    const fn home(&self) -> (&'shards S, SpaceId) {
+        (self.shards, self.basis.space())
     }
 }
 
@@ -448,7 +448,7 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
             Counted::Done(())
         } else {
             let done = set(self.home(), sequence, kept).await?;
-            self.numbers.leave(self.basis.namespace(), sequence);
+            self.numbers.leave(self.basis.space(), sequence);
             done
         };
         if resume == Resume::After && done == Counted::Done(()) {

@@ -1,5 +1,5 @@
 /**
- * GQL and SQL over the namespace's graph, asked of the engine the app carries:
+ * GQL and SQL over the space's graph, asked of the engine the app carries:
  * `oleaph-js build` puts it into an app that imports this.
  */
 
@@ -30,7 +30,7 @@ function isFailure(payload: unknown): payload is Failure {
   return typeof payload === "object" && payload !== null && "code" in payload && "message" in payload;
 }
 
-/** What the namespace's graph answers to an ask, as `eyes` see it, its failure thrown as a `GraphError`. */
+/** What the space's graph answers to an ask, as `eyes` see it, its failure thrown as a `GraphError`. */
 export function answered<T>({ frame, read }: Ask<T>, eyes: Eyes = "app"): T {
   let answer: Uint8Array;
   try {
@@ -46,7 +46,7 @@ export function answered<T>({ frame, read }: Ask<T>, eyes: Eyes = "app"): T {
 }
 
 /**
- * What the namespace's graph answers `query`, in GQL (ISO/IEC 39075), whose
+ * What the space's graph answers `query`, in GQL (ISO/IEC 39075), whose
  * parameters `$name` are the values of `parameters`:
  *
  * ```ts
@@ -55,7 +55,7 @@ export function answered<T>({ frame, read }: Ask<T>, eyes: Eyes = "app"): T {
  * ```
  *
  * In an update the query may change the graph too: later queries see that, and
- * it applies with the call's other writes. The namespace grants the app its
+ * it applies with the call's other writes. The space grants the app its
  * graph (`read-graph`, `write-graph`). Give what comes from outside as a
  * parameter, never as a part of `query`. A query that has no answer throws
  * `GraphError`, and leaves the graph as it was.
@@ -81,7 +81,7 @@ export function sql(query: string, parameters: readonly QueryParameter[] = []): 
 
 /**
  * Queries of the graph as whoever made the call may see it, by what `GRANT`
- * gave them: `db.gql` and `db.sql` see all that the namespace grants the app.
+ * gave them: `db.gql` and `db.sql` see all that the space grants the app.
  *
  * ```ts
  * const { rows } = db.forCaller.gql("MATCH (p:Post) RETURN p.title AS title");
@@ -90,7 +90,7 @@ export function sql(query: string, parameters: readonly QueryParameter[] = []): 
  * They only read, and are answered as if there were nothing else: what is
  * hidden is in no count and on no path, and its names are as names that nobody
  * wrote. One who proved nothing sees what is granted to `PUBLIC`. All of the
- * graph is seen where the namespace never granted anything.
+ * graph is seen where the space never granted anything.
  */
 export const forCaller = {
   gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): QueryResult {

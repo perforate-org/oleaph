@@ -1,11 +1,11 @@
-//! What a namespace that shares a shard paid ahead, and what became of it.
+//! What a space that shares a shard paid ahead, and what became of it.
 //!
-//! A shard may have [`Prices`]. What a namespace uses there and holds then
+//! A shard may have [`Prices`]. What a space uses there and holds then
 //! comes out of what was paid for it before, in [`Credits`]. The shard bills
-//! a namespace when it writes: for the command, and for what it held since it
+//! a space when it writes: for the command, and for what it held since it
 //! was last billed. So one that is idle costs the shard no work.
 //!
-//! A namespace keeps enough aside to hold what it holds for a while longer.
+//! A space keeps enough aside to hold what it holds for a while longer.
 //! What would leave less than that is refused, unless it only removes: so
 //! whoever stops paying can still read all of it, and take it elsewhere,
 //! before the shard is no longer paid to hold it.
@@ -91,10 +91,10 @@ impl FromStr for Credits {
     }
 }
 
-/// What a namespace pays for what it uses of a shard, and holds there.
+/// What a space pays for what it uses of a shard, and holds there.
 ///
-/// The shards that one directory places namespaces on are to have the same:
-/// what a namespace held since it was last billed is billed by the shard it
+/// The shards that one directory places spaces on are to have the same:
+/// what a space held since it was last billed is billed by the shard it
 /// next writes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prices {
@@ -104,7 +104,7 @@ pub struct Prices {
 }
 
 impl Prices {
-    /// The bytes that a namespace itself counts as, next to those it holds:
+    /// The bytes that a space itself counts as, next to those it holds:
     /// its record and its fence on its shard, and its entry, its name and its
     /// errand in the directory, with their share of the trees over them. So one
     /// that holds nothing pays too, and does not keep its name for nothing.
@@ -154,7 +154,7 @@ impl Prices {
     }
 }
 
-/// How the namespaces of a shard pay for it.
+/// How the spaces of a shard pay for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Till {
     cashier: Principal,
@@ -204,7 +204,7 @@ impl Till {
     }
 }
 
-/// What was ever paid for a namespace, and what it ever cost.
+/// What was ever paid for a space, and what it ever cost.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Account {
     paid: Credits,
@@ -278,7 +278,7 @@ impl Account {
     }
 }
 
-/// How much was paid for a namespace, in all, since it was opened: what the
+/// How much was paid for a space, in all, since it was opened: what the
 /// cashier of its shard signs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Deposit {
@@ -293,7 +293,7 @@ impl Deposit {
         Self { tenant, paid }
     }
 
-    /// The namespace.
+    /// The space.
     pub(super) const fn tenant(self) -> Tenant {
         self.tenant
     }
@@ -303,7 +303,7 @@ impl Deposit {
         self.paid
     }
 
-    /// The command that says so: `pay`, then the namespace's number, `u64`,
+    /// The command that says so: `pay`, then the space's number, `u64`,
     /// and what was paid, `u128`.
     #[must_use]
     pub fn to_bytes(self) -> Vec<u8> {
@@ -370,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_has_less_left_the_longer_it_holds() {
+    fn a_space_has_less_left_the_longer_it_holds() {
         let tenancy = tenancy(3 * 2 * 86_400 + 30, GIB);
         assert_eq!(tenancy.left(PRICES, 10), credits(3 * 2 * 86_400 + 30));
         assert_eq!(tenancy.left(PRICES, 14), credits(3 * 2 * 86_400 + 18));
@@ -445,7 +445,7 @@ mod tests {
             prop_assert!(matches!(read, Ok(read) if read == account));
         }
 
-        /// What a namespace keeps is enough to hold its bytes for the days,
+        /// What a space keeps is enough to hold its bytes for the days,
         /// however long they are not billed.
         #[test]
         fn what_is_kept_is_enough(bytes in 0..1_u64 << 50, held: u64, days: u16) {

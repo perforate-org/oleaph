@@ -49,9 +49,9 @@ codes! {
     Io = "io",
     /// No node, or no leader of the shard, answered in time.
     Unavailable = "unavailable",
-    /// The cluster has no such namespace.
-    NamespaceNotFound = "namespace-not-found",
-    /// The namespace is Byzantine fault tolerant, and no charter given
+    /// The cluster has no such space.
+    SpaceNotFound = "space-not-found",
+    /// The space is Byzantine fault tolerant, and no charter given
     /// leads to it.
     MissingCharter = "missing-charter",
     /// An insert found its key taken, a constraint found another node with
@@ -74,7 +74,7 @@ codes! {
     /// without a value that it needs, with a column that there is not, or
     /// between nodes that it may not go between.
     ConstraintViolation = "constraint-violation",
-    /// The part of the graph a node lies in, the node, or the namespace
+    /// The part of the graph a node lies in, the node, or the space
     /// holds no more, or a transaction is too large.
     LimitExceeded = "limit-exceeded",
     /// A shard no longer knows what it held at a snapshot's moment: a new
@@ -129,7 +129,7 @@ impl From<ClientError> for Failure {
             | ClientError::Contended
             | ClientError::Refused(Abort::Watched(_)) => Code::Conflict,
             ClientError::Unanswered => Code::Unavailable,
-            ClientError::Unmapped(_) => Code::NamespaceNotFound,
+            ClientError::Unmapped(_) => Code::SpaceNotFound,
             ClientError::Refused(Abort::Failed(held)) => match held {
                 Held::Taken(_) => Code::AlreadyExists,
                 Held::NotInteger(_) => Code::NotAnInteger,
@@ -218,7 +218,7 @@ impl From<SdkError> for Failure {
         if let SdkError::Client(error) = error {
             return error.into();
         }
-        // Every key and value is bytes here, on one namespace.
+        // Every key and value is bytes here, on one space.
         Self::new(Code::Internal, &error)
     }
 }
@@ -228,7 +228,7 @@ impl From<JoinError> for Failure {
         let code = match &error {
             JoinError::Io(_) | JoinError::Net(_) => Code::Io,
             JoinError::Unreached => Code::Unavailable,
-            JoinError::NoNamespace(_) => Code::NamespaceNotFound,
+            JoinError::NoSpace(_) => Code::SpaceNotFound,
             JoinError::Unanchored(_) => Code::MissingCharter,
             JoinError::Charter(_) | JoinError::Aimless(_) | _ => Code::InvalidArgument,
         };
@@ -275,7 +275,7 @@ mod tests {
         Broken, Cause, Error as CatalogError, Fault, Missing, Mistaken, Name, NotStored, Refused,
         Unanswered, Undeclared, Unfit, Ungranted, Unindexed, Unnamed, Why,
     };
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
     use oleaph_storage::{Abort, Barred, Failure as Held, Unsettled};
 
     use super::{Code, Failure};
@@ -399,10 +399,7 @@ mod tests {
         let key = b"k".to_vec();
         for (error, code) in [
             (ClientError::Unanswered, Code::Unavailable),
-            (
-                ClientError::Unmapped(NamespaceId::DEFAULT),
-                Code::NamespaceNotFound,
-            ),
+            (ClientError::Unmapped(SpaceId::DEFAULT), Code::SpaceNotFound),
             (ClientError::Outdated, Code::Conflict),
             (ClientError::Uncertain, Code::UnknownResult),
             (ClientError::Contended, Code::Conflict),
@@ -446,8 +443,8 @@ mod tests {
             (JoinError::Io(std::io::Error::other("why")), Code::Io),
             (JoinError::Unreached, Code::Unavailable),
             (
-                JoinError::NoNamespace("a".parse().unwrap()),
-                Code::NamespaceNotFound,
+                JoinError::NoSpace("a".parse().unwrap()),
+                Code::SpaceNotFound,
             ),
             (
                 JoinError::Unanchored("a".parse().unwrap()),

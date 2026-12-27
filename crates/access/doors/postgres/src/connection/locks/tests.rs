@@ -8,7 +8,7 @@ use leaph_sql::{Hold, Term, Turn};
 use oleaph_client::Direct;
 use oleaph_query::Value;
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults};
 use oleaph_storage::Deadline;
 use openraft_rt_sim::SimRuntime;
@@ -28,7 +28,7 @@ fn over<F: Future<Output = ()>>(seed: u64, test: impl FnOnce(&'static Cluster) -
 }
 
 const fn who(cluster: &Cluster, me: u8) -> Kept<'_, Cluster> {
-    Kept::new(cluster, NamespaceId::DEFAULT, Holder::new([me; 16]))
+    Kept::new(cluster, SpaceId::DEFAULT, Holder::new([me; 16]))
 }
 
 fn wish(number: i64, hold: Hold) -> Wish {
@@ -68,7 +68,7 @@ fn one_who_falls_silent_loses_its_locks_for_good() {
         one.wait_for(Some(lock)).await.unwrap();
         assert_eq!(one.stay().await, Ok(false));
         let own = [one.own(lock)];
-        let kept = Direct::new(cluster).get_all(NamespaceId::DEFAULT, &own);
+        let kept = Direct::new(cluster).get_all(SpaceId::DEFAULT, &own);
         assert_eq!(kept.await, Ok(vec![None]));
     });
 }
@@ -120,7 +120,7 @@ fn a_connection_says_that_it_is_there_while_it_holds_something() {
         stay.need(Needs::Staying);
         let long = SimRuntime::sleep(TERM * 5);
         tokio::select! {
-            never = stay.keep(cluster, NamespaceId::DEFAULT) => match never {},
+            never = stay.keep(cluster, SpaceId::DEFAULT) => match never {},
             () = long => {}
         }
         assert_eq!(stay.check(now()), Ok(()));
@@ -133,7 +133,7 @@ fn a_connection_says_that_it_is_there_while_it_holds_something() {
         // It is told so, if it says so too late.
         let late = SimRuntime::sleep(Duration::from_secs(1));
         tokio::select! {
-            never = stay.keep(cluster, NamespaceId::DEFAULT) => match never {},
+            never = stay.keep(cluster, SpaceId::DEFAULT) => match never {},
             () = late => {}
         }
         assert_eq!(stay.holder(), None);
@@ -152,7 +152,7 @@ fn a_connection_that_holds_nothing_says_nothing() {
         stay.enter(holder, begun);
         let long = SimRuntime::sleep(TERM * 2);
         tokio::select! {
-            never = stay.keep(cluster, NamespaceId::DEFAULT) => match never {},
+            never = stay.keep(cluster, SpaceId::DEFAULT) => match never {},
             () = long => {}
         }
         assert_eq!(one.stay().await, Ok(false));
@@ -189,7 +189,7 @@ fn a_connection_that_gave_all_back_need_not_stay() {
             process: 1,
             secret: 1,
         });
-        let mut locks = Locks::new(cluster, NamespaceId::DEFAULT);
+        let mut locks = Locks::new(cluster, SpaceId::DEFAULT);
         let taking = Taking::new((Term::Connection, Turn::Tries), (&entry, None));
         let lock = wish(7, Hold::Exclusive);
         assert_eq!(locks.take(lock, taking).await.ok(), Some(true));

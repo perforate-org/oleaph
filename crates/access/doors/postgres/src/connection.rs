@@ -16,7 +16,7 @@ use leaph_sql::{Lock, Session, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Answer, Memory};
 use oleaph_query::{Known, Queries, Value};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 use self::block::{Block, Company};
 use self::copying::{Arriving, Copying, Load, Stage, Then, Way};
@@ -30,7 +30,7 @@ use crate::refusal::{Refusal, State};
 use crate::reply::{Replies, Standing};
 use crate::startup::Startup;
 
-/// A connection of a client to a namespace.
+/// A connection of a client to a space.
 #[derive(Debug)]
 pub(crate) struct Connection<'a, S> {
     block: Block<'a, S>,
@@ -63,17 +63,17 @@ pub(crate) enum After {
 }
 
 impl<'a, S: Shards> Connection<'a, S> {
-    /// One to `namespace` on `shards`, of whose catalogs some are `known`,
+    /// One to `space` on `shards`, of whose catalogs some are `known`,
     /// that began as `startup` says, may do what is its `rights` and is
     /// stopped by `entry`.
     pub(crate) fn new(
         (shards, known): (&'a S, Arc<Known>),
-        (namespace, startup, rights): (NamespaceId, &Startup, Rights),
+        (space, startup, rights): (SpaceId, &Startup, Rights),
         entry: Entry,
     ) -> Self {
         let queries = Queries::knowing(shards, known);
         Self {
-            block: Block::new((shards, namespace), (queries, rights), session(startup)),
+            block: Block::new((shards, space), (queries, rights), session(startup)),
             settings: Settings::default(),
             statements: BTreeMap::new(),
             portals: BTreeMap::new(),

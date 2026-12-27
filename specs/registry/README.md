@@ -23,8 +23,8 @@ The rule is that whoever bears the risk must sign.
 | --- | --- |
 | Create a shard | a quorum of `s0`'s committee, and every member of the new one |
 | Change a shard's committee | a quorum of the committee it has now |
-| Let a shard believe a `cft` namespace's coordinator | a quorum of the shard's committee, and the namespace's operator |
-| Let a namespace's operator import into a shard, or stop it | a quorum of the shard's committee |
+| Let a shard believe a `cft` space's coordinator | a quorum of the shard's committee, and the space's operator |
+| Let a space's operator import into a shard, or stop it | a quorum of the shard's committee |
 | Split a shard | a quorum of its committee |
 | Set what committees require of nodes | a quorum of `s0`'s committee |
 | Say where a node or region can be reached | its operator |
@@ -40,23 +40,23 @@ it could never follow that shard again.
 | Invariant | Meaning |
 | --- | --- |
 | `versioned` | every change makes exactly one new version |
-| `freshIds` | no shard id and no namespace name is given out twice |
+| `freshIds` | no shard id and no space name is given out twice |
 | `advancing` | an old statement of an operator, or old requirements, cannot be used again |
 | `chained` | a committee has one node of each operator, and epochs follow one another without gaps |
 | `required` | every committee met the requirements of its time |
 | `consentedTo` | every change has the consent of an honest member of the committee that had to sign, and of the operator if that one is honest |
 | `followers` | what another shard believes is a version the registry really had |
 | `trusting` | the committee of `s0` that another shard believes is one `s0` really had, and never goes back behind the version the shard follows |
-| `tiled` | the shards of a namespace cover all its keys, without overlap |
+| `tiled` | the shards of a space cover all its keys, without overlap |
 | `inStep` | a shard that follows owns the keys the registry says, even if it skipped versions |
-| `fedByOperator` | a shard accepts imports only from the namespace's own operator |
-| `oneFeed` | an operator imports into one range of a shard at most, from each namespace |
+| `fedByOperator` | a shard accepts imports only from the space's own operator |
+| `oneFeed` | an operator imports into one range of a shard at most, from each space |
 | `anchored` | the recorded progress of a shard never goes back |
 | `seatedOnce` | a new member sits under the key it published, and no key seats anybody twice |
 
 ## What it leaves out
 
-- How operators, nodes and `cft` namespaces are added. The rules for signing are the same.
+- How operators, nodes and `cft` spaces are added. The rules for signing are the same.
 - Limits on regions. They work as the limits on data centers do.
 - What a recorded state contains.
 

@@ -1,7 +1,7 @@
 //! What numbers rows: the sequence of a column, and those that are there by
 //! themselves, which any column or query may count by.
 //!
-//! A namespace keeps one whole number of each: 0 before the first is given,
+//! A space keeps one whole number of each: 0 before the first is given,
 //! and as much more after each as that is greater than the one before.
 
 use std::collections::BTreeMap;
@@ -98,7 +98,7 @@ impl Sequence {
         }
     }
 
-    /// What tells it from every other of the namespace.
+    /// What tells it from every other of the space.
     #[must_use]
     pub fn name(&self) -> Vec<u8> {
         match self.of {
@@ -117,7 +117,7 @@ impl Sequence {
         }
     }
 
-    /// Whether the namespace keeps a number of it from the first on, so that
+    /// Whether the space keeps a number of it from the first on, so that
     /// it is gone when none is kept.
     #[must_use]
     pub const fn is_kept(&self) -> bool {

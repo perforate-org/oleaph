@@ -4,64 +4,64 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> --https-cert <pem> --https-key <pem> [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> --https-cert <pem> --https-key <pem> [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
 //! oleaph recover <archive> --recovery <file>... --to <file> [--archive-keys <file>]
 //! oleaph reseal <archive> --archive-seal <file> [--archive-keys <file>]
 //! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
-//! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
-//! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
-//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
-//! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
-//! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
-//! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
+//! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
+//! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
+//! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
+//! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
+//! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
+//! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --archive <archive> --as <name> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph kept <places> --seal <file> [--at <moment>]
-//! oleaph bring <copy> from <places> --seal <file> [--at <moment>] to <bucket> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
+//! oleaph bring <copy> from <places> --seal <file> [--at <moment>] to <bucket> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph bring <copy> from <places> --seal <file> [--at <moment>] --archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph carry <places> from <place> to <place>
 //! oleaph check <places> [at <place>]... [--mend]
 //! oleaph prune <places> --seal <file> [at <place>]... [--days <n>]
-//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
+//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
-//! touch. Each names a key of the namespace its `in` names, or else of
-//! `--namespace`, or else of `default`. Namespaces of different
+//! touch. Each names a key of the space its `in` names, or else of
+//! `--space`, or else of `default`. Spaces of different
 //! assurances mix only where the meta shard gives them leave (the
 //! console's `mix`).
 //!
 //! `search` stands outside the transaction: it shows the passages of a
-//! searchable namespace that best match its query, one a line as
+//! searchable space that best match its query, one a line as
 //! `<key> #<passage> <text>`, as each shard's leader finds them in the
 //! index its node keeps.
 //!
-//! `oleaph apps` changes what a namespace installs, `--namespace` or else
+//! `oleaph apps` changes what a space installs, `--space` or else
 //! `default`, as one of its controllers. The change is a line of the
-//! [console](crate::console)'s without the namespace, such as
+//! [console](crate::console)'s without the space, such as
 //! `install <app> <file>`, `try <app> <file>`, `rollback <app>`,
 //! `uninstall <app>` or `writers apps`; `versions <app>` changes nothing, and
-//! tells which versions of an app the namespace keeps, a line each: `live`,
+//! tells which versions of an app the space keeps, a line each: `live`,
 //! `before` or `tried`, and the 12 digits that `switch` takes. A BFT
-//! namespace's controllers are those its [charter](oleaph_charter) names:
-//! one signs with its caller key. A CFT namespace's are the clients its
+//! space's controllers are those its [charter](oleaph_charter) names:
+//! one signs with its caller key. A CFT space's are the clients its
 //! operator names with the console's `controllers`, by the keys they join
 //! with; they change its apps, their grants and who writes it, and the
 //! console the rest.
 //!
-//! `oleaph namespace` opens a namespace that shares its shard with others,
+//! `oleaph space` opens a space that shares its shard with others,
 //! or erases one with all it holds, as whoever owns it: it signs with its
-//! caller key, and only the same key reads and writes the namespace. It
-//! takes the charters of the directory that lists such namespaces and of
+//! caller key, and only the same key reads and writes the space. It
+//! takes the charters of the directory that lists such spaces and of
 //! the shards they are on, as does whoever uses one after. `open-for` opens
 //! it for someone else, by the principal that `oleaph key <dir> --caller`
 //! prints there: where the directory's charter has `opener` lines, only those
 //! it names open any.
 //!
 //! `oleaph redis` joins the cluster as a client does, and serves the keys
-//! of `--namespace`, or else of `default`, to Redis clients at
+//! of `--space`, or else of `default`, to Redis clients at
 //! `--listen`, `127.0.0.1:6379` unless given: see [`oleaph_resp`]. It
 //! writes to Byzantine fault tolerant shards as its own client, signing
 //! with its caller key, so it is run by whoever owns the writes.
@@ -108,7 +108,7 @@
 //! it ends the keeper leaves that copy alone, one place after the other.
 //!
 //! `oleaph daemon` runs a resident program, an unmodified Discord bot,
-//! Slack app, Telegram or Twitch bot in Node.js, Bun or Python, whose state a CFT namespace keeps under
+//! Slack app, Telegram or Twitch bot in Node.js, Bun or Python, whose state a CFT space keeps under
 //! the name `<daemon>`: see [`oleaph_lenticel`]. Run it beside every node
 //! that may run the program. One of them starts it; when that one dies, another
 //! goes on within seconds, and each message is still handled. The bot's
@@ -124,12 +124,12 @@
 //! in `REDIS_URL`. What it writes as it handles an event is stored once,
 //! however often it starts over.
 //!
-//! `--charter` names the [charter](oleaph_charter) of a BFT namespace, or
-//! of the global registry. A client believes a BFT namespace's committee
+//! `--charter` names the [charter](oleaph_charter) of a BFT space, or
+//! of the global registry. A client believes a BFT space's committee
 //! only as its charter names it and as each committee since handed on, or
 //! as the registry's committee proves it: what a `--peer` says of one is
 //! only that it exists. With the registry's charter, a client also finds
-//! namespaces by their names there: a BFT namespace at its shard's
+//! spaces by their names there: a BFT space at its shard's
 //! committee, a CFT one at its operator's region meta. With a charter it
 //! needs no `--peer`. See [`oleaph_join::Anchors`].
 //!
@@ -154,13 +154,13 @@
 //! `--bft` runs the node's replica of the BFT shard a
 //! [charter](oleaph_charter) names. A node that serves clients from
 //! inside starts from the same charters; `--charter` gives it those of
-//! BFT namespaces it keeps no replica of.
+//! BFT spaces it keeps no replica of.
 //!
 //! `--client` names a client the node serves by its key: one that reads all
 //! the node holds. With `--guests`, it also takes so many connections of
 //! those whose keys it does not know, and each reads and writes what the
 //! rules of a BFT shard let whoever it shows it speaks for: on a shard that
-//! many namespaces share, its own. No other shard shows a guest anything.
+//! many spaces share, its own. No other shard shows a guest anything.
 //!
 //! `--metrics` serves the node's metrics over HTTP, at `/metrics`: also how far
 //! the copies of the buckets are whose shards it leads.
@@ -174,17 +174,17 @@
 //! (`ssh -L 7500:localhost:7500 …`), or through a proxy that speaks TLS,
 //! whose origin `--at` names, such as `https://console.example`.
 //!
-//! `--redis` serves the default namespace to Redis clients from inside
+//! `--redis` serves the default space to Redis clients from inside
 //! the node, as `oleaph redis` does from outside: what the node leads it
 //! answers without a round through the network. `--redis-cluster`
 //! serves it as a node of a Redis Cluster whose nodes are the cluster's
 //! nodes that serve Redis clients: a client that names a key whose shard
 //! another such node leads is sent there with `MOVED`. With `--redis`,
-//! each `--redis-db` names the namespace a client reaches once it selects
-//! database `n`, from 1 on: database 0 is the default namespace, and the
+//! each `--redis-db` names the space a client reaches once it selects
+//! database `n`, from 1 on: database 0 is the default space, and the
 //! only one a node of a Redis Cluster serves, as in Redis Cluster.
 //!
-//! `--http` answers HTTP requests that call the apps namespaces
+//! `--http` answers HTTP requests that call the apps spaces
 //! installed, from inside the node: see [`oleaph_http`]. A request that
 //! names its caller checks out only when every key of the caller's chain
 //! stands against a quantum computer, unless `--http-callers classical`
@@ -192,7 +192,7 @@
 //! With it, `--http-ic-root-key` trusts the Internet Computer whose root
 //! key it names (`mainnet`, or a local network's DER in hex), so that
 //! users who sign in with Internet Identity call apps. The members of a
-//! BFT namespace check callers by its charter instead, which has the same
+//! BFT space check callers by its charter instead, which has the same
 //! two lines ([`oleaph_charter`]).
 //! `--https` answers them over TLS, in HTTP/2 or HTTP/1.1, with no proxy in
 //! front: `--https-cert` names the file of a certificate and those that vouch
@@ -200,10 +200,10 @@
 //! seconds, so a renewed one needs no restart. `--http` beside it answers
 //! nothing itself then, but sends whoever comes to the same over TLS.
 //! `--http-apps <origin>` serves each app's handler at an origin of its
-//! own, `<app>.<namespace>.<base>` below the origin
+//! own, `<app>.<space>.<base>` below the origin
 //! `<scheme>://<base>[:<port>]` ([`oleaph_http::Hosting`]), as
 //! `http://localhost:8080` does with no DNS, and sends a browser that asks
-//! for one at `/<namespace>/<app>/` there. `--http-domains <addr>` serves
+//! for one at `/<space>/<app>/` there. `--http-domains <addr>` serves
 //! apps at domains of their owners' own too, which the name server at
 //! `<addr>`, such as the machine's own `127.0.0.53:53`, tells the apps of:
 //! the domain names its app and the app its domain ([`oleaph_http::LISTED`]).
@@ -212,23 +212,23 @@
 //! says how much a node keeps, in memory and in files below `<dir>/pages`, of
 //! the pages its apps draw and let it serve again: 64 and 1024 unless given,
 //! and none on disk if that is 0. Those files can be removed at any time while
-//! it is stopped. `--http-gql <namespace>`, once
-//! for each, answers queries over a namespace's graph at
-//! `/<namespace>/_gql` and `/<namespace>/_sql` too, whoever asks: a
+//! it is stopped. `--http-gql <space>`, once
+//! for each, answers queries over a space's graph at
+//! `/<space>/_gql` and `/<space>/_sql` too, whoever asks: a
 //! query can read what `GRANT` let its signer see, or all of it where nobody
-//! ever granted anything, and change nothing. `--http-search <namespace>`,
-//! once for each, answers searches of a namespace's passages at
-//! `/<namespace>/_search` and questions at `/<namespace>/_ask`, whoever asks:
+//! ever granted anything, and change nothing. `--http-search <space>`,
+//! once for each, answers searches of a space's passages at
+//! `/<space>/_search` and questions at `/<space>/_ask`, whoever asks:
 //! they can show any passage it holds, whatever was granted.
 //!
 //! `--postgres` answers the clients of `PostgreSQL`, from inside the node,
-//! in SQL over the graphs of namespaces, each a database by its name: see
+//! in SQL over the graphs of spaces, each a database by its name: see
 //! [`oleaph_postgres`]. A client shows who it is with a pass, which it gives
 //! as its password and `oleaph pass` signs with the caller key of `<dir>`, for
 //! an hour unless `--for` says otherwise, up to `7d`. It connects as the user
 //! that is the key's principal, or as `public` and shows nothing. Those whom
-//! a `--postgres-writer` names read and change every namespace. Others read
-//! the namespaces that a `--postgres-open` names, of each what `GRANT` let
+//! a `--postgres-writer` names read and change every space. Others read
+//! the spaces that a `--postgres-open` names, of each what `GRANT` let
 //! them see, or all of it where nobody ever granted anything, and change
 //! nothing. With `--postgres-anyone` instead, whoever connects, by any name,
 //! reads and changes everything, for a network that only those reach who
@@ -237,9 +237,9 @@
 //! its key, both in PEM, or from the same machine. The files are looked at
 //! every ten seconds, so a renewed certificate needs no restart.
 //!
-//! `--s3` answers S3 requests for the buckets of namespaces, from inside
+//! `--s3` answers S3 requests for the buckets of spaces, from inside
 //! the node: see [`oleaph_objects::s3`]. `--s3-keys` names the file of the
-//! access keys it takes, a key on each line, `<id> <namespace> <secret>`
+//! access keys it takes, a key on each line, `<id> <space> <secret>`
 //! ([`oleaph_objects::s3::Keyring`]), read when the node starts.
 //!
 //! `--room` offers that many GiB of the node's disk for pieces of large
@@ -249,7 +249,7 @@
 //! where the node stands, so that no more pieces lie in one region, or data
 //! center, than may be lost.
 //!
-//! `--embedder` embeds the passages of searchable namespaces, and the
+//! `--embedder` embeds the passages of searchable spaces, and the
 //! queries that search them, with the model at `<path>`, once its bytes
 //! hash to `<sha256>`, as `sha256sum` prints it. Unless given, search
 //! matches words alone.
@@ -311,7 +311,7 @@
 //! `oleaph rewind` checks such an archive against the shard's `--charter`,
 //! writes the shard's state at the moment into the directory `--to` names,
 //! and prints the `restored` line that has a new charter start from it
-//! ([`charter`](crate::charter)). When the namespace lay in several shards by
+//! ([`charter`](crate::charter)). When the space lay in several shards by
 //! then, the state is that of them all; those whose committees no one member
 //! was in all of take the archives of several.
 
@@ -327,7 +327,7 @@ use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, peer};
 use oleaph_judge::Launch;
 use oleaph_lenticel::DaemonName;
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 use oleaph_meta::keepers::Keeper;
 use oleaph_raft::Rate;
 use oleaph_raft::{NodeId, Peer, Waiting};
@@ -407,18 +407,18 @@ pub enum Invocation {
     Run(Box<Settings>),
     /// Run operations on a cluster as a client.
     Client(Session),
-    /// Change what a namespace installs, as one of its controllers.
+    /// Change what a space installs, as one of its controllers.
     Apps(Installing),
-    /// Open or erase a namespace that shares its shard with others.
-    Namespace(Lodger),
-    /// Serve a namespace of a cluster to Redis clients.
+    /// Open or erase a space that shares its shard with others.
+    Space(Lodger),
+    /// Serve a space of a cluster to Redis clients.
     Redis(Gateway),
-    /// Serve a namespace of a cluster to an AI as an MCP server, over
+    /// Serve a space of a cluster to an AI as an MCP server, over
     /// standard input and output.
     Mcp(Joining),
     /// Say where a bucket is copied to.
     Keep(Assigning),
-    /// Copy the buckets of a namespace to where they are to be copied.
+    /// Copy the buckets of a space to where they are to be copied.
     Keeper(Rounds),
     /// Show the copies at some places.
     Kept(Showing),
@@ -430,7 +430,7 @@ pub enum Invocation {
     Check(Checking),
     /// Remove what is too old from the copies at some places.
     Prune(Pruning),
-    /// Run a resident program whose state a namespace of a cluster keeps.
+    /// Run a resident program whose state a space of a cluster keeps.
     Daemon(Resident),
 }
 
@@ -470,11 +470,11 @@ impl Rewinding {
 }
 
 /// How a client joins a cluster: who it is, where it first asks, and the
-/// namespace it works in.
+/// space it works in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Joining {
     entry: Entry,
-    namespace: NamespaceName,
+    space: SpaceName,
 }
 
 impl Joining {
@@ -484,10 +484,10 @@ impl Joining {
         &self.entry
     }
 
-    /// The namespace it works in, unless told another.
+    /// The space it works in, unless told another.
     #[must_use]
-    pub const fn namespace(&self) -> &NamespaceName {
-        &self.namespace
+    pub const fn space(&self) -> &SpaceName {
+        &self.space
     }
 }
 
@@ -498,7 +498,7 @@ struct Joins {
     dir: Option<PathBuf>,
     peers: Vec<(NodeId, Peer)>,
     charters: Vec<PathBuf>,
-    namespace: Option<NamespaceName>,
+    space: Option<SpaceName>,
 }
 
 /// Whether an argument was one of the options that were asked.
@@ -509,11 +509,11 @@ enum Taken {
 }
 
 impl Joins {
-    /// Has it name the namespace that `verb` is given: one at a time, which
+    /// Has it name the space that `verb` is given: one at a time, which
     /// only this names.
     fn name(&mut self, verb: &'static str, given: Option<String>) -> Result<(), UsageError> {
         let name = given.ok_or(UsageError::Missing(verb))?;
-        let named = self.namespace.replace(namespace(verb, &name)?);
+        let named = self.space.replace(space(verb, &name)?);
         if named.is_some() {
             return Err(UsageError::Option(format!("{verb} {name}")));
         }
@@ -531,8 +531,8 @@ impl Joins {
         match arg {
             "--dir" => self.dir = Some(PathBuf::from(value("--dir")?)),
             "--peer" => self.peers.push(read("--peer", &value("--peer")?, peer)?),
-            "--namespace" => {
-                self.namespace = Some(namespace("--namespace", &value("--namespace")?)?);
+            "--space" => {
+                self.space = Some(space("--space", &value("--space")?)?);
             }
             "--charter" => self.charters.push(PathBuf::from(value("--charter")?)),
             _ => return Ok(Taken::Other),
@@ -546,7 +546,7 @@ impl Joins {
             self.dir.as_ref().map(|_| "--dir"),
             self.peers.first().map(|_| "--peer"),
             self.charters.first().map(|_| "--charter"),
-            self.namespace.as_ref().map(|_| "--namespace"),
+            self.space.as_ref().map(|_| "--space"),
         ]
         .into_iter()
         .flatten()
@@ -565,7 +565,7 @@ impl Joins {
                 self.peers,
                 self.charters,
             ),
-            namespace: self.namespace.unwrap_or_else(NamespaceName::default_name),
+            space: self.space.unwrap_or_else(SpaceName::default_name),
         })
     }
 }
@@ -575,7 +575,7 @@ impl Joins {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
     joining: Joining,
-    ops: Vec<(Op, Option<NamespaceName>)>,
+    ops: Vec<(Op, Option<SpaceName>)>,
 }
 
 impl Session {
@@ -585,17 +585,17 @@ impl Session {
         &self.joining
     }
 
-    /// The operations, in order, each with the namespace whose key it
+    /// The operations, in order, each with the space whose key it
     /// names.
-    pub fn ops(&self) -> impl Iterator<Item = (&NamespaceName, &Op)> {
+    pub fn ops(&self) -> impl Iterator<Item = (&SpaceName, &Op)> {
         self.ops
             .iter()
-            .map(|(op, within)| (within.as_ref().unwrap_or(&self.joining.namespace), op))
+            .map(|(op, within)| (within.as_ref().unwrap_or(&self.joining.space), op))
     }
 }
 
-/// What a controller changes of the apps of a namespace, and how it joins
-/// the namespace's cluster.
+/// What a controller changes of the apps of a space, and how it joins
+/// the space's cluster.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installing {
     joining: Joining,
@@ -610,8 +610,8 @@ impl Installing {
     }
 }
 
-/// Who opens, moves, pays for or erases a namespace that shares its shard with
-/// others: how it joins the cluster, to work in that namespace, and which of
+/// Who opens, moves, pays for or erases a space that shares its shard with
+/// others: how it joins the cluster, to work in that space, and which of
 /// these.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lodger {
@@ -620,20 +620,20 @@ pub struct Lodger {
 }
 
 impl Lodger {
-    /// How it joins its cluster, and the namespace it is about.
+    /// How it joins its cluster, and the space it is about.
     #[must_use]
     pub const fn joining(&self) -> &Joining {
         &self.joining
     }
 
-    /// What it does with the namespace.
+    /// What it does with the space.
     #[must_use]
     pub const fn lodges(&self) -> Lodges {
         self.lodges
     }
 }
 
-/// What becomes of a namespace that shares its shard with others.
+/// What becomes of a space that shares its shard with others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Lodges {
@@ -653,7 +653,7 @@ pub enum Lodges {
     Erase,
 }
 
-/// A gateway that serves one namespace of a cluster to Redis clients:
+/// A gateway that serves one space of a cluster to Redis clients:
 /// how it joins the cluster, and where it listens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gateway {
@@ -667,7 +667,7 @@ impl Gateway {
     pub const DEFAULT_LISTEN: SocketAddr =
         SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 6379);
 
-    /// How the gateway joins its cluster, and the namespace it serves.
+    /// How the gateway joins its cluster, and the space it serves.
     #[must_use]
     pub const fn joining(&self) -> &Joining {
         &self.joining
@@ -693,7 +693,7 @@ pub struct Resident {
 }
 
 impl Resident {
-    /// How it joins its cluster, and the namespace that keeps its state.
+    /// How it joins its cluster, and the space that keeps its state.
     #[must_use]
     pub const fn joining(&self) -> &Joining {
         &self.joining
@@ -735,7 +735,7 @@ pub enum Op {
     Put(Vec<u8>, Vec<u8>),
     /// Remove a key.
     Delete(Vec<u8>),
-    /// Search a namespace's passages.
+    /// Search a space's passages.
     Search(String),
 }
 
@@ -853,12 +853,12 @@ impl Shown {
     }
 }
 
-/// How a node serves the default namespace to Redis clients.
+/// How a node serves the default space to Redis clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Redis {
     /// As one Redis server, at this address: it forwards what other nodes
-    /// lead. Its clients reach the default namespace as database 0, and
+    /// lead. Its clients reach the default space as database 0, and
     /// these by the numbers they select.
     Alone(SocketAddr, Numbered),
     /// As a node of a Redis Cluster, at this address: it sends a client to
@@ -876,14 +876,14 @@ impl Redis {
     }
 }
 
-/// The namespaces Redis clients reach by the number of the database they
+/// The spaces Redis clients reach by the number of the database they
 /// select, each from 1 on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Numbered(BTreeMap<NonZeroU32, NamespaceName>);
+pub struct Numbered(BTreeMap<NonZeroU32, SpaceName>);
 
 impl Numbered {
-    /// Each number and the namespace it names, in order.
-    pub fn iter(&self) -> impl Iterator<Item = (NonZeroU32, &NamespaceName)> {
+    /// Each number and the space it names, in order.
+    pub fn iter(&self) -> impl Iterator<Item = (NonZeroU32, &SpaceName)> {
         self.0.iter().map(|(number, name)| (*number, name))
     }
 
@@ -959,7 +959,7 @@ impl Settings {
         self.callers.guests
     }
 
-    /// The charters of the BFT namespaces, or of the global registry, its
+    /// The charters of the BFT spaces, or of the global registry, its
     /// clients start from besides those it holds a replica of.
     #[must_use]
     pub fn trusted(&self) -> &[PathBuf] {
@@ -990,7 +990,7 @@ impl Settings {
         self.shown.console
     }
 
-    /// How it serves the default namespace to Redis clients, if it does.
+    /// How it serves the default space to Redis clients, if it does.
     #[must_use]
     pub const fn redis(&self) -> Option<&Redis> {
         self.redis.as_ref()
@@ -1057,7 +1057,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1146,7 +1146,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
-        Some("namespace") => lodger(args).map(Invocation::Namespace),
+        Some("space") => lodger(args).map(Invocation::Space),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),
         Some("keep") => Assigning::parse(args).map(Invocation::Keep),
@@ -1371,10 +1371,7 @@ fn client(args: impl Iterator<Item = String>) -> Result<Session, UsageError> {
             _ => return Err(UsageError::Option(arg)),
         };
         let within = match args.next_if(|next| next == "in") {
-            Some(_) => Some(namespace(
-                "in",
-                &args.next().ok_or(UsageError::Missing("in"))?,
-            )?),
+            Some(_) => Some(space("in", &args.next().ok_or(UsageError::Missing("in"))?)?),
             None => None,
         };
         ops.push((op, within));
@@ -1452,7 +1449,7 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
     }
     Ok(Lodger {
         lodges: told.ok_or(UsageError::Missing(
-            "namespace (open | open-for | move | reserve | pay | balance | erase)",
+            "space (open | open-for | move | reserve | pay | balance | erase)",
         ))?,
         joining: joins.joining()?,
     })
@@ -1521,8 +1518,8 @@ fn daemon(mut args: impl Iterator<Item = String>) -> Result<Resident, UsageError
     })
 }
 
-/// A namespace's name, the value of `option`.
-fn namespace(option: &'static str, text: &str) -> Result<NamespaceName, UsageError> {
+/// A space's name, the value of `option`.
+fn space(option: &'static str, text: &str) -> Result<SpaceName, UsageError> {
     read(option, text, |name| name.parse().ok())
 }
 

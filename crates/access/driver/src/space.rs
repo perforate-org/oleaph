@@ -1,4 +1,4 @@
-//! A namespace of a cluster joined, asked in bytes.
+//! A space of a cluster joined, asked in bytes.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -6,7 +6,7 @@ use std::sync::Arc;
 use oleaph_client::Direct;
 use oleaph_query::{Queries, Statement};
 use oleaph_sdk::{Raw, Watched};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, KeyValue, Window};
 
 use crate::failure::Failure;
@@ -16,15 +16,15 @@ use crate::link::{Joined, Link};
 /// About how many bytes of keys and values a page holds.
 const PAGE: u64 = 1 << 20;
 
-/// A namespace of a cluster joined, whose keys and values are bytes.
+/// A space of a cluster joined, whose keys and values are bytes.
 #[derive(Debug, Clone)]
-pub struct Namespace {
+pub struct Space {
     link: Link,
-    id: NamespaceId,
+    id: SpaceId,
 }
 
-impl Namespace {
-    pub(crate) const fn new(link: Link, id: NamespaceId) -> Self {
+impl Space {
+    pub(crate) const fn new(link: Link, id: SpaceId) -> Self {
         Self { link, id }
     }
 
@@ -32,7 +32,7 @@ impl Namespace {
     /// it later does not fail the call.
     fn answer<A, W>(&self, work: A) -> impl Future<Output = Answer> + Send + use<A, W>
     where
-        A: FnOnce(NamespaceId, Arc<Joined>) -> W + Send + 'static,
+        A: FnOnce(SpaceId, Arc<Joined>) -> W + Send + 'static,
         W: Future<Output = Answer> + Send + 'static,
     {
         let (here, joined) = (self.id, self.link.joined());
@@ -66,7 +66,7 @@ impl Namespace {
         })
     }
 
-    /// The first of the entries [`Namespace::range`] answers, about a megabyte
+    /// The first of the entries [`Space::range`] answers, about a megabyte
     /// of them, and the frame to ask for the next with, as a frame.
     pub fn page(&self, asked: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
         let window = frame::window(asked);
@@ -120,7 +120,7 @@ impl Namespace {
         let joined = self.link.joined()?;
         let now = oleaph_client::Snapshot::now(joined.client(), self.id);
         Ok(Snapshot {
-            namespace: self.clone(),
+            space: self.clone(),
             moment: now.moment(),
         })
     }
@@ -131,12 +131,12 @@ impl Namespace {
     ///
     /// When it could not be read.
     pub fn look(&self, key: &[u8]) -> impl Future<Output = Result<Look, Failure>> + Send + use<> {
-        let (namespace, key, joined) = (self.clone(), Raw::new(key), self.link.joined());
+        let (space, key, joined) = (self.clone(), Raw::new(key), self.link.joined());
         async move {
-            let map = frame::whole(namespace.id);
+            let map = frame::whole(space.id);
             let (held, watched) = joined?.db().look(&map, &key).await?;
             Ok(Look {
-                namespace,
+                space,
                 held,
                 watched,
             })
@@ -161,10 +161,10 @@ fn rest(window: &Window, entries: &[KeyValue]) -> Option<Window> {
     Some(Window::new(window.past(last)?, window.order(), limit))
 }
 
-/// The graph of a namespace as of one moment.
+/// The graph of a space as of one moment.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
-    namespace: Namespace,
+    space: Space,
     moment: Deadline,
 }
 
@@ -173,7 +173,7 @@ impl Snapshot {
     /// changes the graph fails.
     pub fn query(&self, asked: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
         let (moment, asked) = (self.moment, Statement::decode(asked));
-        self.namespace.answer(move |here, joined| async move {
+        self.space.answer(move |here, joined| async move {
             let asked = asked?;
             let queries = Queries::knowing(joined.client(), joined.known());
             let answer = asked.answered(async |text, parameters| {
@@ -187,7 +187,7 @@ impl Snapshot {
 /// What a key held as it was looked at.
 #[derive(Debug, Clone)]
 pub struct Look {
-    namespace: Namespace,
+    space: Space,
     held: Option<Vec<u8>>,
     watched: Watched,
 }
@@ -203,9 +203,9 @@ impl Look {
     /// key, if it was not written since: otherwise the call fails as
     /// `conflict`.
     pub fn write(&self, writes: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
-        let guarded = frame::guarded(self.namespace.id, writes);
+        let guarded = frame::guarded(self.space.id, writes);
         let watched = self.watched.clone();
-        self.namespace.answer(move |_, joined| async move {
+        self.space.answer(move |_, joined| async move {
             joined.db().run_while(guarded?, watched).await?;
             Ok(None)
         })

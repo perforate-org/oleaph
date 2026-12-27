@@ -1,10 +1,10 @@
-//! How who sees what of a namespace's graph changes.
+//! How who sees what of a space's graph changes.
 
 use oleaph_client::{Direct, Next, Shards};
 use oleaph_codec::DecodeError;
 use oleaph_gql::Granting;
 use oleaph_grants::{Grants, Mistaken};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::group;
 
 /// Why who sees what could not be read or changed.
@@ -14,7 +14,7 @@ pub enum Ungranted {
     /// What the client said.
     #[error(transparent)]
     Client(#[from] oleaph_client::Error),
-    /// What the namespace keeps is no grants.
+    /// What the space keeps is no grants.
     #[error("the grants do not decode: {0}")]
     Malformed(#[from] DecodeError),
     /// The grants do not encode.
@@ -25,7 +25,7 @@ pub enum Ungranted {
     Mistaken(#[from] Mistaken),
 }
 
-/// Does as `granting` says in `namespace` on `shards`: two round trips, and
+/// Does as `granting` says in `space` on `shards`: two round trips, and
 /// again when another change came between.
 ///
 /// # Errors
@@ -33,7 +33,7 @@ pub enum Ungranted {
 /// [`Ungranted`].
 pub(crate) async fn grant<S: Shards>(
     shards: &S,
-    namespace: NamespaceId,
+    space: SpaceId,
     granting: &Granting,
 ) -> Result<(), Ungranted> {
     let next = |held: Option<&[u8]>| {
@@ -46,7 +46,7 @@ pub(crate) async fn grant<S: Shards>(
         })
     };
     Direct::new(shards)
-        .change(namespace, &group::grants(), |held| match next(held) {
+        .change(space, &group::grants(), |held| match next(held) {
             Ok(write) => (write, Ok(())),
             Err(error) => (Next::Keep, Err(error)),
         })

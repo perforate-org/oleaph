@@ -308,7 +308,7 @@ mod tests {
     use leaph_gql::Value;
     use oleaph_client::Error as Failure;
     use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered, Unindexed};
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
 
     use super::{Refusal, State};
 
@@ -319,7 +319,7 @@ mod tests {
         let bytes = Value::from_binary_bytes(&[]).unwrap_err();
         let fault = Unanswered::Broken(Broken::Fault(Fault::Malformed(bytes)));
         assert_eq!(State::from(&fault), State::Internal);
-        let nowhere = Unanswered::from(Broken::Unread(Failure::Unmapped(NamespaceId::DEFAULT)));
+        let nowhere = Unanswered::from(Broken::Unread(Failure::Unmapped(SpaceId::DEFAULT)));
         assert_eq!(State::from(&nowhere), State::NoDatabase);
     }
 

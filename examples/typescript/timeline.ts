@@ -4,7 +4,7 @@ import { t, Temporal } from "@oleaph/client";
 import { join } from "./cluster.ts";
 
 const cluster = await join();
-const db = await cluster.namespace("default");
+const db = await cluster.space("default");
 
 // What an earlier run left.
 await db.gql("MATCH (a:Author) DETACH DELETE a");

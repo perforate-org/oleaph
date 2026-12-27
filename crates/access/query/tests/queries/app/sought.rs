@@ -21,7 +21,7 @@ const SOUGHT: [&str; 4] = [
      RETURN p.name AS name ORDER BY name",
 ];
 
-/// That every engine answers each of `texts` as the namespace does, which finds
+/// That every engine answers each of `texts` as the space does, which finds
 /// so many rows as is `right`.
 async fn same<const N: usize>(cluster: &Cluster, texts: [&str; N], right: fn(usize) -> bool) {
     let queries = Queries::new(cluster);
@@ -106,7 +106,7 @@ async fn emptied(cluster: &Cluster, lie: impl Fn(&[u8]) -> bool) {
 }
 
 #[test]
-fn an_app_finds_by_indexes_what_the_namespace_does() {
+fn an_app_finds_by_indexes_what_the_space_does() {
     SimRuntime::with_seed(88).block_on(async {
         let cluster = cluster(88, "read-graph").await;
         indexed(&cluster).await;
@@ -116,7 +116,7 @@ fn an_app_finds_by_indexes_what_the_namespace_does() {
     });
 }
 
-/// Apps find beside a node what the namespace does, and nothing where the
+/// Apps find beside a node what the space does, and nothing where the
 /// indexes there have none: they read those, and walk no edge.
 #[test]
 fn an_app_finds_the_newest_edges_of_a_node_by_the_index_beside_it() {

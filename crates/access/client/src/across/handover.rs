@@ -20,7 +20,7 @@
 use std::time::Duration;
 
 use oleaph_meta::Assurance;
-use oleaph_shard::{Manifest, Missing, NamespaceId, Shard, ShardId};
+use oleaph_shard::{Manifest, Missing, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Command, Contents, Deadline, Decide, Decided, Decision, Draft, Hand, Handing, Outcome,
     Outline, Passage, Piece, Prepare, Primary, Span, TxnId, Unhanded, Version, Way,
@@ -52,19 +52,19 @@ const TRIES: u32 = 50;
 /// How long the carrier waits before it tries a step again.
 const PAUSE: Duration = Duration::from_millis(100);
 
-/// Hands `span` of `namespace` over to the shard `to`, as
+/// Hands `span` of `space` over to the shard `to`, as
 /// [`Coordinator::hand_over`].
 pub(super) async fn hand_over(
     shards: &impl Shards,
-    namespace: NamespaceId,
+    space: SpaceId,
     span: &Span,
     to: ShardId,
 ) -> Result<Version, Error> {
-    let unmapped = || Error::Unmapped(namespace);
-    if shards.assurance(namespace).ok_or_else(unmapped)? != Assurance::Cft {
+    let unmapped = || Error::Unmapped(space);
+    if shards.assurance(space).ok_or_else(unmapped)? != Assurance::Cft {
         return Err(Error::Failed("only a cft shard hands keys over".to_owned()));
     }
-    let from = shards.locate(namespace, span.start());
+    let from = shards.locate(space, span.start());
     let giver = begun(shards, from.ok_or_else(unmapped)?).await?;
     let taker = begun(shards, to).await?;
     let Some(after) = giver.hand_over(span, &taker) else {
@@ -75,7 +75,7 @@ pub(super) async fn hand_over(
         id: shards.next_txn(),
         assurance: Assurance::Cft,
         until: None,
-        primary: Primary::new(namespace, after.from().start()),
+        primary: Primary::new(space, after.from().start()),
         span: span.clone(),
         giver,
         taker,
@@ -87,7 +87,7 @@ pub(super) async fn hand_over(
 #[cfg(feature = "bft")]
 pub(super) async fn convey(
     shards: &impl Shards,
-    namespace: NamespaceId,
+    space: SpaceId,
     conveyance: &oleaph_bft::Conveyance,
 ) -> Result<Version, Error> {
     let giver = begun(shards, conveyance.giver()).await?;
@@ -100,7 +100,7 @@ pub(super) async fn convey(
         id: conveyance.id(),
         assurance: Assurance::Bft,
         until: Some(conveyance.until()),
-        primary: Primary::new(namespace, after.from().start()),
+        primary: Primary::new(space, after.from().start()),
         span: conveyance.span().clone(),
         giver,
         taker,
@@ -321,7 +321,7 @@ impl<S: Shards> Carrier<'_, S> {
         contents: Contents,
     ) -> Result<Step<Deadline>, Error> {
         let part = |each| {
-            let nothing = Draft::new(Version::ZERO).into_part(self.primary.namespace());
+            let nothing = Draft::new(Version::ZERO).into_part(self.primary.space());
             nothing.handing(Handing::new(each, self.span.clone(), contents))
         };
         let digests: Vec<_> = [Way::Give, Way::Take]

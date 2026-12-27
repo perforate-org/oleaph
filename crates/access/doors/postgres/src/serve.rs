@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use oleaph_client::Shards;
 use oleaph_query::Known;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use tokio::net::TcpListener;
 
 use crate::cancel::Running;
@@ -28,7 +28,7 @@ use crate::startup::Startup;
 /// those who are not let in yet would take the room of others.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// The namespaces that a server's clients reach, each a database to them.
+/// The spaces that a server's clients reach, each a database to them.
 pub trait Databases: Send + Sync + 'static {
     /// What holds them.
     type Shards: Shards + Send + 'static;
@@ -39,8 +39,8 @@ pub trait Databases: Send + Sync + 'static {
     /// The catalogs that their queries have read.
     fn known(&self) -> &Arc<Known>;
 
-    /// The namespace that is called `name`, if there is one.
-    fn namespace(&self, name: &str) -> impl Future<Output = Option<NamespaceId>> + Send;
+    /// The space that is called `name`, if there is one.
+    fn space(&self, name: &str) -> impl Future<Output = Option<SpaceId>> + Send;
 }
 
 /// Answers each client that connects to `listener` and that `guard` lets in
@@ -130,7 +130,7 @@ impl<'a, D: Databases> Meets<'a, D> {
             Some(Err(refusal)) => return turned_away(line, refusal).await,
             Some(Ok(rights)) => rights,
         };
-        let Some(namespace) = self.databases.namespace(&startup.database).await else {
+        let Some(space) = self.databases.space(&startup.database).await else {
             return turned_away(line, no_database(&startup)).await;
         };
         let asked = (shards, Arc::clone(self.databases.known()));
@@ -138,7 +138,7 @@ impl<'a, D: Databases> Meets<'a, D> {
             process: getrandom::u32().map_err(io::Error::other)?,
             secret: getrandom::u32().map_err(io::Error::other)?,
         });
-        let mut connection = Connection::new(asked, (namespace, &startup, rights), entry);
+        let mut connection = Connection::new(asked, (space, &startup, rights), entry);
         connection.welcome(startup.set, &mut replies);
         line.send(&mut replies).await?;
         Ok(Some((line, connection)))

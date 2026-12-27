@@ -1,22 +1,22 @@
 use futures_util::FutureExt as _;
 use oleaph_client::{Answered, Call, Hit, Quality, Reply, Routed, Shards};
 use oleaph_meta::Assurance;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{Deadline, TxnId};
 
 use super::Db;
 
-/// One shard of the default namespace, whose leader routes no question
+/// One shard of the default space, whose leader routes no question
 /// and finds one passage of what it is asked, scored by how many hits it
 /// was asked for, and a judge that scores each passage 7.
 struct Found;
 
 impl Shards for Found {
-    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+    fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
         Some(ShardId::FIRST)
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         Some(Assurance::Cft)
     }
 
@@ -42,7 +42,7 @@ impl Shards for Found {
             u64::from(search.most()),
         );
         Some(Reply::Found(
-            Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST),
+            Shard::whole(SpaceId::DEFAULT, ShardId::FIRST),
             vec![hit],
         ))
     }
@@ -65,7 +65,7 @@ impl Shards for Found {
 #[test]
 fn a_search_finds_what_the_shards_found() {
     let found = Db::new(&Found)
-        .search(NamespaceId::DEFAULT, "green tea", 3, Quality::Fast)
+        .search(SpaceId::DEFAULT, "green tea", 3, Quality::Fast)
         .now_or_never()
         .unwrap()
         .unwrap();
@@ -79,7 +79,7 @@ fn a_search_finds_what_the_shards_found() {
 #[test]
 fn a_question_is_answered_with_what_a_search_found() {
     let answered = Db::new(&Found)
-        .ask(NamespaceId::DEFAULT, "green tea", Quality::Judged)
+        .ask(SpaceId::DEFAULT, "green tea", Quality::Judged)
         .now_or_never()
         .unwrap()
         .unwrap();

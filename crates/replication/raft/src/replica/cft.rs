@@ -148,7 +148,7 @@ impl<C: Config> Replica<C> {
         let id = member.id();
         // The journal first: opening it makes the home.
         let mut options = oleaph_wal::Options::default();
-        // Checksummed until its namespace asks for signatures (see
+        // Checksummed until its space asks for signatures (see
         // `Replica::protect`); a log signed before goes on signed till then.
         options.integrity = Integrity::Keyed(Keyring::of(member.secret()));
         let journal = Journal::open(ground.home().log(), options);

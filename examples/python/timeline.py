@@ -28,7 +28,7 @@ class Author:
 
 async def main() -> None:
     async with join() as cluster:
-        db = await cluster.namespace("default")
+        db = await cluster.space("default")
 
         # What an earlier run left.
         await db.gql("MATCH (a:Author) DETACH DELETE a")

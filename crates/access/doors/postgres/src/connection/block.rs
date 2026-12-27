@@ -13,7 +13,7 @@ use leaph_sql::{Access, Lock, LockAct, Recall, Session, Term, Turn, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Answer, Memory, Parsed, Sequence, Shape};
 use oleaph_query::{Queries, Reads, Saved, Text, Transaction, Unanswered, Value};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
 use oleaph_system::SETTINGS;
 
@@ -49,7 +49,7 @@ enum Found {
 pub(super) struct Block<'a, S> {
     shards: &'a S,
     client: Client<'a, S>,
-    namespace: NamespaceId,
+    space: SpaceId,
     /// What statements are told that ask about the connection.
     session: BTreeMap<String, Value>,
     open: Option<Open<'a, S>>,
@@ -67,21 +67,17 @@ pub(super) enum Client<'a, S> {
 
 impl<S: Shards> Client<'_, S> {
     /// As [`Queries::shape`], as far as the client sees what is declared.
-    pub(super) async fn shape(
-        &self,
-        namespace: NamespaceId,
-        parsed: &Parsed,
-    ) -> Result<Shape, Unanswered> {
+    pub(super) async fn shape(&self, space: SpaceId, parsed: &Parsed) -> Result<Shape, Unanswered> {
         match self {
-            Self::Whole(queries) => queries.shape(namespace, parsed).await,
-            Self::Reads(reads) => reads.shape(namespace, parsed).await,
+            Self::Whole(queries) => queries.shape(space, parsed).await,
+            Self::Reads(reads) => reads.shape(space, parsed).await,
         }
     }
 
     /// The answer to `text`, which only reads, as of a moment.
     async fn read_at(
         &self,
-        at: (NamespaceId, Deadline),
+        at: (SpaceId, Deadline),
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
@@ -126,11 +122,11 @@ enum Work<'a, S> {
 }
 
 impl<'a, S: Shards> Block<'a, S> {
-    /// None yet, of a connection to `namespace` on `shards`, which asks those
+    /// None yet, of a connection to `space` on `shards`, which asks those
     /// of `queries` that it has `rights` to. What is asked about the
     /// connection, `session` says.
     pub(super) fn new(
-        (shards, namespace): (&'a S, NamespaceId),
+        (shards, space): (&'a S, SpaceId),
         (queries, rights): (Queries<'a, S>, Rights),
         session: BTreeMap<String, Value>,
     ) -> Self {
@@ -140,10 +136,10 @@ impl<'a, S: Shards> Block<'a, S> {
                 Rights::Whole => Client::Whole(queries),
                 Rights::Reads(who) => Client::Reads(Reads::new(queries, who)),
             },
-            namespace,
+            space,
             session,
             open: None,
-            locks: Locks::new(shards, namespace),
+            locks: Locks::new(shards, space),
         }
     }
 
@@ -155,9 +151,7 @@ impl<'a, S: Shards> Block<'a, S> {
     pub(super) async fn prepare(&self, text: &str, told: &[u32]) -> Result<Prepared, Refusal> {
         let tables = match self.open.as_ref().map(|open| &open.work) {
             Some(Work::Changes(transaction)) => Tables::Within(transaction),
-            None | Some(Work::Nothing(_) | Work::Reads(_)) => {
-                Tables::Of(&self.client, self.namespace)
-            }
+            None | Some(Work::Nothing(_) | Work::Reads(_)) => Tables::Of(&self.client, self.space),
         };
         Prepared::of(tables, text, told).await
     }
@@ -240,16 +234,16 @@ impl<'a, S: Shards> Block<'a, S> {
         if self.open.is_none() && company == Company::Alone {
             return match &self.client {
                 Client::Whole(queries) if verb != Verb::Select => {
-                    let asked = queries.ask(self.namespace, text.clone(), parameters);
+                    let asked = queries.ask(self.space, text.clone(), parameters);
                     Ok(asked.await?)
                 }
                 Client::Whole(queries) => {
                     // It may change something on the way to its rows.
-                    let asked = queries.ask(self.namespace, text.clone(), parameters);
+                    let asked = queries.ask(self.space, text.clone(), parameters);
                     entry.unless_stopped(asked).await
                 }
                 Client::Reads(reads) => {
-                    let asked = reads.read(self.namespace, text.clone(), parameters);
+                    let asked = reads.read(self.space, text.clone(), parameters);
                     entry.unless_stopped(asked).await
                 }
             };
@@ -261,7 +255,7 @@ impl<'a, S: Shards> Block<'a, S> {
             && let Client::Whole(queries) = &self.client
         {
             open.relies = self.locks.held().collect();
-            open.work = Work::Changes(Box::new(Transaction::new(queries, self.namespace)));
+            open.work = Work::Changes(Box::new(Transaction::new(queries, self.space)));
         }
         let moment = match &mut open.work {
             Work::Changes(transaction) => {
@@ -275,7 +269,7 @@ impl<'a, S: Shards> Block<'a, S> {
                 now
             }
         };
-        let at = (self.namespace, moment);
+        let at = (self.space, moment);
         let asked = self.client.read_at(at, text.clone(), parameters);
         entry.unless_stopped(asked).await
     }
@@ -419,7 +413,7 @@ impl<'a, S: Shards> Block<'a, S> {
         let found = match self.open.as_ref().map(|open| &open.work) {
             Some(Work::Changes(transaction)) => transaction.sequence(names).await?,
             None | Some(Work::Nothing(_) | Work::Reads(_)) => {
-                queries.sequence(self.namespace, names).await?
+                queries.sequence(self.space, names).await?
             }
         };
         Ok(found.map_or(Found::Unnumbered, Found::Named))
@@ -471,7 +465,7 @@ impl<'a, S: Shards> Block<'a, S> {
         }
         let text = Text::sql(lock.keys.clone());
         let placed = settings.placed(self.told(&text, parameters, settings));
-        let answer = queries.ask(self.namespace, text, &placed).await?;
+        let answer = queries.ask(self.space, text, &placed).await?;
         Ok(answer.rows().first().cloned().unwrap_or_default())
     }
 

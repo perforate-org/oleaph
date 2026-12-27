@@ -10,7 +10,7 @@ use oleaph_gql::{
     Answer, Answered, Catalog, Defining, Draft, IndexChange, Parsed, Refused, Sequence, Shape,
     Text, Unfit, Unplaced, Value, Written,
 };
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 use crate::indexing::Indexing;
 use crate::numbers::Counts;
@@ -19,7 +19,7 @@ use crate::site::{Own, Within};
 use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Unanswered};
 
-/// A transaction of a namespace that is not over: each query sees what those
+/// A transaction of a space that is not over: each query sees what those
 /// before it changed, nobody else does, and all of the changes are made in
 /// the end or none.
 ///
@@ -58,7 +58,7 @@ struct Edits {
 /// The names that the queries of a transaction go by.
 #[derive(Debug, Clone)]
 enum Names {
-    /// Those of the namespace, as it changes no tables or indexes.
+    /// Those of the space, as it changes no tables or indexes.
     Shared(Arc<Catalog>),
     /// Its own from the first change of them on.
     /// They number the rows of the tables that came with them.
@@ -72,11 +72,11 @@ enum Change<'a> {
 }
 
 impl<'shards, S: Shards> Transaction<'shards, S> {
-    /// One of `namespace` as it is now, asked by `queries`.
+    /// One of `space` as it is now, asked by `queries`.
     #[must_use]
-    pub fn new(queries: &Queries<'shards, S>, namespace: NamespaceId) -> Self {
+    pub fn new(queries: &Queries<'shards, S>, space: SpaceId) -> Self {
         Self {
-            basis: queries.basis(namespace),
+            basis: queries.basis(space),
             queries: queries.again(),
             tries: Tries::default(),
             now: queries.now(),
@@ -124,12 +124,12 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             return self.ask_own(before, (parsed, &parameters)).await;
         }
         let asked = [(parsed, &*parameters)];
-        let namespace = self.basis.namespace();
-        let edits = Box::pin(self.queries.edits(namespace, &asked)).await;
+        let space = self.basis.space();
+        let edits = Box::pin(self.queries.edits(space, &asked)).await;
         let (edits, mut catalog) = match edits {
             Err(unanswered @ Unanswered::Unfit(Unfit::System(_))) => {
                 let queries = &self.queries;
-                let answer = queries.or_system(namespace, Err(unanswered), &parameters);
+                let answer = queries.or_system(space, Err(unanswered), &parameters);
                 let answer = answer.await?;
                 // It read nothing that others may change.
                 self.so_far = Some(so_far);
@@ -147,7 +147,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         };
         let mut answer = None;
         for edit in &edits {
-            let step = self.queries.step(namespace, (edit, draft), &mut catalog);
+            let step = self.queries.step(space, (edit, draft), &mut catalog);
             let (unplaced, edited) = Box::pin(step).await??;
             answer = Some(unplaced.recalling(graph.recalled()));
             draft = edited.into_draft();
@@ -273,7 +273,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         if let Some(own) = self.own() {
             return Ok(parsed.shape(own)?);
         }
-        self.queries.shape(self.basis.namespace(), parsed).await
+        self.queries.shape(self.basis.space(), parsed).await
     }
 
     /// As [`Queries::sequence`], by what it declared itself among it.
@@ -289,7 +289,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             let found = own.sequence_by(names).map_err(Refused::NoSequence);
             return Ok(found.map_err(Unfit::from)?);
         }
-        self.queries.sequence(self.basis.namespace(), names).await
+        self.queries.sequence(self.basis.space(), names).await
     }
 
     /// What there is by what it declared itself, if it did.
@@ -303,7 +303,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         }
     }
 
-    /// Has its changes be made only while the namespace holds under `key` what
+    /// Has its changes be made only while the space holds under `key` what
     /// it did when the transaction began, however the queries came to them.
     ///
     /// # Errors
@@ -350,25 +350,25 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         };
         let Edits { written, names } = edits;
         let graph = self.queries.numbering(&self.basis);
-        let namespace = self.basis.namespace();
+        let space = self.basis.space();
         match names {
             Names::Shared(catalog) => {
                 let draft = Draft::resumed(&graph, written);
-                let concluded = self.queries.conclude(namespace, draft, &catalog);
+                let concluded = self.queries.conclude(space, draft, &catalog);
                 let changes = Box::pin(concluded).await??;
                 let made = Box::pin(self.basis.commit(&changes, &self.tries)).await;
                 if made.is_err() {
                     // It may have gone by tables or indexes that are there no
                     // more, and the next one is not to.
-                    let _newer = self.queries.catalog(namespace).await;
+                    let _newer = self.queries.catalog(space).await;
                 }
                 let _numbers = made?;
             }
             Names::Own(own, counts) => {
                 let site = Within::new(graph, (written, own, counts));
-                let live = self.queries.live(namespace);
+                let live = self.queries.live(space);
                 let _latest = Box::pin(site.commit((&self.basis, self.tries), live)).await?;
-                let _newer = self.queries.catalog(namespace).await;
+                let _newer = self.queries.catalog(space).await;
             }
         }
         Ok(())

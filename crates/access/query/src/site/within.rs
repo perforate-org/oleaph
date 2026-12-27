@@ -130,7 +130,7 @@ impl Own {
     }
 
     /// Does what could not be done before the transaction came to pass, in
-    /// `live`, its namespace.
+    /// `live`, its space.
     async fn finish<S: Shards>(self, mut live: Live<'_, S>) -> Result<(), Unanswered> {
         for id in self.ending {
             live.end(id).await?;
@@ -151,7 +151,7 @@ impl Own {
     }
 }
 
-/// A namespace as a transaction changes it.
+/// A space as a transaction changes it.
 #[derive(Debug)]
 pub(crate) struct Within<'a, 'shards, S> {
     graph: Numbering<'a, 'shards, S>,
@@ -185,7 +185,7 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
     }
 
     /// Makes all that is changed of it, over `basis`, unless something else is
-    /// there by now after `tries`; and in `live`, the same namespace, what
+    /// there by now after `tries`; and in `live`, the same space, what
     /// could not be done before. The catalog that it has then.
     pub(crate) async fn commit(
         self,

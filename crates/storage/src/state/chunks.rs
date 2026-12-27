@@ -440,7 +440,7 @@ mod tests {
     use crate::command::txn::WriteBatch;
     use crate::draft::Draft;
     use crate::outcome::Outcome;
-    use crate::span::NamespaceId;
+    use crate::span::SpaceId;
     use crate::state::{HistoryLimit, KvState, Uncut};
     use crate::version::{Retention, Version};
 
@@ -535,9 +535,9 @@ mod tests {
         draft.put([2], [3]);
         let prepare = Prepare::alone(
             TxnId::new(1),
-            Primary::new(NamespaceId::DEFAULT, [2]),
+            Primary::new(SpaceId::DEFAULT, [2]),
             Deadline::ZERO,
-            draft.into_part(NamespaceId::DEFAULT),
+            draft.into_part(SpaceId::DEFAULT),
         );
         let outcome = state
             .apply(Version::new(2), Command::Prepare(prepare.unwrap()))
@@ -696,9 +696,9 @@ mod tests {
         draft.put([3], [3]);
         let prepare = Prepare::alone(
             TxnId::new(1),
-            Primary::new(NamespaceId::DEFAULT, [3]),
+            Primary::new(SpaceId::DEFAULT, [3]),
             Deadline::ZERO,
-            draft.into_part(NamespaceId::DEFAULT),
+            draft.into_part(SpaceId::DEFAULT),
         );
         let _prepared = locked
             .apply(Version::new(2), Command::Prepare(prepare.unwrap()))

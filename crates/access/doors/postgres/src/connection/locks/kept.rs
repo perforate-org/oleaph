@@ -1,4 +1,4 @@
-//! Who holds which lock, as a namespace keeps it.
+//! Who holds which lock, as a space keeps it.
 //!
 //! Each hold is a key of its own beside the others of its lock, so one is
 //! taken in a transaction that reads them all, on the one shard they lie on.
@@ -12,7 +12,7 @@ use std::time::Duration;
 use leaph_sql::Hold;
 use oleaph_client::{Coordinator, Direct, Error, Shards, Transacted};
 use oleaph_query::Value;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Answer, End, Ends, Lives, Op, Renew, Script, Span, When, WriteBatch, group};
 
 /// How long a holder is there after it last said so.
@@ -122,11 +122,11 @@ pub(super) enum Tried {
     Barred(BTreeSet<Holder>),
 }
 
-/// The locks of a namespace, as one holder reaches them.
+/// The locks of a space, as one holder reaches them.
 #[derive(Debug)]
 pub(super) struct Kept<'a, S> {
     shards: &'a S,
-    namespace: NamespaceId,
+    space: SpaceId,
     me: Holder,
 }
 
@@ -139,13 +139,9 @@ impl<S> Clone for Kept<'_, S> {
 impl<S> Copy for Kept<'_, S> {}
 
 impl<'a, S: Shards> Kept<'a, S> {
-    /// Those of `namespace` on `shards`, as `me` reaches them.
-    pub(super) const fn new(shards: &'a S, namespace: NamespaceId, me: Holder) -> Self {
-        Self {
-            shards,
-            namespace,
-            me,
-        }
+    /// Those of `space` on `shards`, as `me` reaches them.
+    pub(super) const fn new(shards: &'a S, space: SpaceId, me: Holder) -> Self {
+        Self { shards, space, me }
     }
 
     /// The holder says that it is there, for the first time.
@@ -197,7 +193,7 @@ impl<'a, S: Shards> Kept<'a, S> {
     async fn run(self, op: Op) -> Result<Option<Answer>, Error> {
         let direct = Direct::new(self.shards);
         let script = Script::new().then(op);
-        let answers = direct.run(self.namespace, script).await?;
+        let answers = direct.run(self.space, script).await?;
         Ok(answers.into_iter().next())
     }
 
@@ -215,8 +211,8 @@ impl<'a, S: Shards> Kept<'a, S> {
     /// Takes `wish`, unless others are in the way.
     pub(super) async fn take(self, wish: Wish) -> Result<Tried, Error> {
         for tried in 0..TRIES {
-            let mut taking = Coordinator::new(self.shards).begin(self.namespace);
-            let held = taking.scan_in(self.namespace, &span(wish.name)?).await?;
+            let mut taking = Coordinator::new(self.shards).begin(self.space);
+            let held = taking.scan_in(self.space, &span(wish.name)?).await?;
             let held = held.into_iter().filter_map(|(key, _)| hold_of(&key));
             let barring: Vec<_> = held
                 .filter(|(hold, holder)| *holder != self.me && wish.excludes(*hold))
@@ -255,7 +251,7 @@ impl<'a, S: Shards> Kept<'a, S> {
             .map(|holder| group::holder(&holder.0))
             .collect();
         let direct = Direct::new(self.shards);
-        let told = direct.get_all(self.namespace, &keys).await?;
+        let told = direct.get_all(self.space, &keys).await?;
         let told = holders.into_iter().zip(told);
         let told = told.filter_map(|(holder, told)| Some((holder, Wish::read(&told?))));
         Ok(told.collect())
@@ -265,7 +261,7 @@ impl<'a, S: Shards> Kept<'a, S> {
     pub(super) async fn give_back(self, wish: Wish) -> Result<(), Error> {
         let given = WriteBatch::new().delete(self.own(wish));
         let direct = Direct::new(self.shards);
-        direct.write(self.namespace, given).await.map(drop)
+        direct.write(self.space, given).await.map(drop)
     }
 
     /// Whether this holder, which waits for those `barring` it, is to give up
@@ -297,7 +293,7 @@ impl<'a, S: Shards> Kept<'a, S> {
         wish: Wish,
     ) -> Result<impl Iterator<Item = Holder>, Error> {
         let direct = Direct::new(self.shards);
-        let held = direct.range(self.namespace, &span(wish.name)?).await?;
+        let held = direct.range(self.space, &span(wish.name)?).await?;
         let held = held.into_iter().filter_map(|(key, _)| hold_of(&key));
         let others = held.filter(move |(hold, by)| *by != holder && wish.excludes(*hold));
         Ok(others.map(|(_, by)| by))

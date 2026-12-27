@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use lenticel_core::{Board, BoardError, MOST_OFFERS, Offer};
 use oleaph_client::Shards;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Answer, Deadline, Ends, Lives, Op, Script, When};
 use tokio::runtime::Handle;
 
@@ -24,17 +24,12 @@ pub struct OleaphBoard<S> {
 }
 
 impl<S: Shards + Send + 'static> OleaphBoard<S> {
-    /// The board of `daemon` in `namespace`, reached as
+    /// The board of `daemon` in `space`, reached as
     /// [`OleaphPlot::new`](crate::OleaphPlot::new) says.
     #[must_use]
-    pub fn new(
-        shards: Arc<S>,
-        namespace: NamespaceId,
-        daemon: &DaemonName,
-        runtime: Handle,
-    ) -> Self {
+    pub fn new(shards: Arc<S>, space: SpaceId, daemon: &DaemonName, runtime: Handle) -> Self {
         Self {
-            reached: Reached::new(shards, namespace, runtime),
+            reached: Reached::new(shards, space, runtime),
             names: Names::of(daemon),
         }
     }

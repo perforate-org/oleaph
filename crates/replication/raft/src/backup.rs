@@ -340,7 +340,7 @@ mod tests {
     use oleaph_shard::{Epoch, ShardId, ShardState, Split};
     use oleaph_storage::Sure as _;
     use oleaph_storage::{
-        Command, Deadline, Decide, Decided, Decision, Draft, NamespaceId, Prepare, Primary, TxnId,
+        Command, Deadline, Decide, Decided, Decision, Draft, Prepare, Primary, SpaceId, TxnId,
         Version, WriteBatch,
     };
 
@@ -351,9 +351,9 @@ mod tests {
     use crate::types::NodeId;
     use crate::types::testing::peer;
 
-    /// `a` of the default namespace, as a primary.
+    /// `a` of the default space, as a primary.
     fn primary() -> Primary {
-        Primary::new(NamespaceId::DEFAULT, "a")
+        Primary::new(SpaceId::DEFAULT, "a")
     }
 
     /// The first shard split at `m`: `a` on the left, `z` on the right.
@@ -374,7 +374,7 @@ mod tests {
         let version = state.kv().version();
         let mut draft = Draft::new(version);
         draft.put(key, "t");
-        let part = draft.into_part(NamespaceId::DEFAULT);
+        let part = draft.into_part(SpaceId::DEFAULT);
         let prepare =
             Prepare::alone(TxnId::new(id), primary(), Deadline::from_millis(100), part).unwrap();
         let next = Version::new(version.get().checked_add(1).unwrap());

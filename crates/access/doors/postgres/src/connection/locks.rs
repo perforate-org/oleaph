@@ -21,7 +21,7 @@ use std::time::Duration;
 use leaph_sql::{Hold, Term, Turn};
 use oleaph_client::{Error, Shards};
 use oleaph_query::Value;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 pub(super) use self::kept::Wish;
 use self::kept::{Holder, Kept, Name, TERM, Tried};
@@ -34,7 +34,7 @@ use crate::refusal::{Refusal, State};
 #[derive(Debug)]
 pub(super) struct Locks<'a, S> {
     shards: &'a S,
-    namespace: NamespaceId,
+    space: SpaceId,
     held: BTreeMap<Wish, Counted>,
     stay: Arc<Stay>,
 }
@@ -96,11 +96,11 @@ impl<'e> Taking<'e> {
 }
 
 impl<'a, S: Shards> Locks<'a, S> {
-    /// None yet, of `namespace` on `shards`.
-    pub(super) fn new(shards: &'a S, namespace: NamespaceId) -> Self {
+    /// None yet, of `space` on `shards`.
+    pub(super) fn new(shards: &'a S, space: SpaceId) -> Self {
         Self {
             shards,
-            namespace,
+            space,
             held: BTreeMap::new(),
             stay: Arc::default(),
         }
@@ -108,9 +108,9 @@ impl<'a, S: Shards> Locks<'a, S> {
 
     /// Says that the connection is there while it holds anything, for good.
     pub(super) fn keep(&self) -> impl Future<Output = Infallible> + use<'a, S> {
-        let (shards, namespace) = (self.shards, self.namespace);
+        let (shards, space) = (self.shards, self.space);
         let stay = Arc::clone(&self.stay);
-        async move { stay.keep(shards, namespace).await }
+        async move { stay.keep(shards, space).await }
     }
 
     /// The locks that it holds.
@@ -126,7 +126,7 @@ impl<'a, S: Shards> Locks<'a, S> {
     /// The keys that stand while it holds `wishes`.
     pub(super) fn keys(&self, wishes: &[Wish]) -> impl Iterator<Item = Vec<u8>> {
         let holder = self.stay.holder();
-        let kept = holder.map(|holder| Kept::new(self.shards, self.namespace, holder));
+        let kept = holder.map(|holder| Kept::new(self.shards, self.space, holder));
         let kept = kept.into_iter();
         kept.flat_map(move |kept| wishes.iter().map(move |wish| kept.own(*wish)))
     }
@@ -222,7 +222,7 @@ impl<'a, S: Shards> Locks<'a, S> {
     /// Nobody holds `wish` any more, which the connection did.
     async fn free(&mut self, wish: Wish) -> Result<(), Refusal> {
         if let Some(holder) = self.stay.holder() {
-            let kept = Kept::new(self.shards, self.namespace, holder);
+            let kept = Kept::new(self.shards, self.space, holder);
             kept.give_back(wish).await.map_err(|why| failed(&why))?;
         }
         let _counted = self.held.remove(&wish);
@@ -241,7 +241,7 @@ impl<'a, S: Shards> Locks<'a, S> {
     pub(super) async fn leave(&mut self) {
         let held = std::mem::take(&mut self.held);
         if let Some(holder) = self.stay.holder() {
-            let kept = Kept::new(self.shards, self.namespace, holder);
+            let kept = Kept::new(self.shards, self.space, holder);
             // If it cannot say so, others see in a while.
             tokio::select! {
                 _left = kept.leave(held.into_keys()) => {}
@@ -250,18 +250,18 @@ impl<'a, S: Shards> Locks<'a, S> {
         }
     }
 
-    /// The locks of the namespace, reached as the holder that the connection
+    /// The locks of the space, reached as the holder that the connection
     /// is known as, or is from now on.
     async fn kept(&self) -> Result<Kept<'a, S>, Refusal> {
         let now = self.shards.now();
         if let Some(holder) = self.stay.known(now)? {
-            return Ok(Kept::new(self.shards, self.namespace, holder));
+            return Ok(Kept::new(self.shards, self.space, holder));
         }
         let mut random = [0; 16];
         getrandom::fill(&mut random)
             .map_err(|why| Refusal::new(State::Internal, why.to_string()))?;
         let holder = Holder::new(random);
-        let kept = Kept::new(self.shards, self.namespace, holder);
+        let kept = Kept::new(self.shards, self.space, holder);
         kept.enter().await.map_err(|why| failed(&why))?;
         self.stay.enter(holder, now);
         Ok(kept)

@@ -74,7 +74,7 @@ async fn look(cluster: &Cluster) -> Vec<Vec<u8>> {
     shown
 }
 
-/// What each of [`EDITS`] answers, and [`look`] after it, when the namespace
+/// What each of [`EDITS`] answers, and [`look`] after it, when the space
 /// itself makes them.
 async fn edited(seed: u64) -> Vec<(Vec<u8>, Vec<Vec<u8>>)> {
     let cluster = cluster(seed, "write-graph").await;
@@ -88,7 +88,7 @@ async fn edited(seed: u64) -> Vec<(Vec<u8>, Vec<Vec<u8>>)> {
     after
 }
 
-/// That the calls of `procedure` make [`EDITS`] as the namespace does: each in
+/// That the calls of `procedure` make [`EDITS`] as the space does: each in
 /// a call of its own, and all in one.
 fn makes_the_same(procedure: &str) {
     let wanted = SimRuntime::with_seed(84).block_on(edited(84));
@@ -127,7 +127,7 @@ fn makes_the_same(procedure: &str) {
 }
 
 #[test]
-fn an_app_changes_the_graph_as_the_namespace_does() {
+fn an_app_changes_the_graph_as_the_space_does() {
     makes_the_same("linked");
 }
 

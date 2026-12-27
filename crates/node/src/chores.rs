@@ -22,7 +22,7 @@ use std::str::FromStr;
 pub enum Chore {
     /// Tells the meta shard that the node is alive, and what it leads.
     Beat,
-    /// Keeps the namespaces as the meta shard records them: how they
+    /// Keeps the spaces as the meta shard records them: how they
     /// sync and protect their logs, their apps, and where their keys are.
     Keep,
     /// Deletes the values whose time is up.
@@ -36,12 +36,12 @@ pub enum Chore {
     Follow,
     /// Has each BFT committee endorse what it should.
     Endorse,
-    /// Brings the shards many namespaces share what their directory asks of
+    /// Brings the shards many spaces share what their directory asks of
     /// them, and it what they did.
     Errand,
-    /// Indexes what changed in the namespaces that are searchable.
+    /// Indexes what changed in the spaces that are searchable.
     Index,
-    /// Records the namespaces of the node's charters in the meta shard.
+    /// Records the spaces of the node's charters in the meta shard.
     Record,
     /// Sends the requests the apps of the shards the node leads asked for,
     /// and wakes the BFT shards whose apps asked for something due.

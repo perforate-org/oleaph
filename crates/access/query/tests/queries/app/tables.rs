@@ -105,7 +105,7 @@ fn framed((text, given): Asked) -> Vec<u8> {
     frame
 }
 
-/// What the namespace itself answers to each of [`EDITS`] and [`LOOKS`].
+/// What the space itself answers to each of [`EDITS`] and [`LOOKS`].
 async fn wanted(seed: u64) -> Vec<Interpreted> {
     let cluster = cluster(seed, "write-graph").await;
     declare(&cluster).await;
@@ -120,7 +120,7 @@ async fn wanted(seed: u64) -> Vec<Interpreted> {
 }
 
 #[test]
-fn an_app_answers_sql_as_the_namespace_does() {
+fn an_app_answers_sql_as_the_space_does() {
     let wanted = SimRuntime::with_seed(91).block_on(wanted(91));
     let (edits, looks) = wanted.split_at(EDITS.len());
     SimRuntime::with_seed(91).block_on(async {
