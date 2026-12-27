@@ -25,21 +25,27 @@ pub(super) fn read(line: &[u8], marks: &CopyMarks) -> Result<Row, Refusal> {
     let mut row = Row::new();
     let mut rest = Some(line);
     while let Some(left) = rest {
-        let value;
-        (value, rest) = split(left, marks.delimiter);
+        let field = split(left, marks.delimiter);
+        rest = field.rest;
         // It is NULL as it is written, not as what that means.
-        row.push(if value == marks.null.as_bytes() {
+        row.push(if field.written == marks.null.as_bytes() {
             None
         } else {
-            Some(meant(value)?)
+            Some(meant(field.written)?)
         });
     }
     Ok(row)
 }
 
-/// The value at the start of `line`, and what comes after the `delimiter`
-/// that ends it, if one does.
-fn split(line: &[u8], delimiter: u8) -> (&[u8], Option<&[u8]>) {
+/// One value of a line, as it is written.
+struct Field<'a> {
+    written: &'a [u8],
+    /// What comes after the delimiter that ends it, if one does.
+    rest: Option<&'a [u8]>,
+}
+
+/// The value at the start of `line`, which the `delimiter` ends.
+fn split(line: &[u8], delimiter: u8) -> Field<'_> {
     let mut is_escaped = false;
     let end = line.iter().position(|&byte| {
         let is_end = !is_escaped && byte == delimiter;
@@ -47,7 +53,8 @@ fn split(line: &[u8], delimiter: u8) -> (&[u8], Option<&[u8]>) {
         is_end
     });
     let parts = end.and_then(|end| line.split_at_checked(end));
-    parts.map_or((line, None), |(value, rest)| (value, rest.get(1..)))
+    let (written, rest) = parts.map_or((line, None), |(written, rest)| (written, rest.get(1..)));
+    Field { written, rest }
 }
 
 /// What `written` means.
