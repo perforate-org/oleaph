@@ -40,7 +40,8 @@ use crate::dag::{
     Round, Trailed, Voter, Weight, Words,
 };
 use crate::fixture::{
-    caller, change_in, change_to, committee, ingress, key, key_in, keyring, peers, shard, vouchers,
+    caller, change_in, change_to, committee, ingress, kept, key, key_in, keyring, peers, shard,
+    vouchers, whom,
 };
 use crate::order::Gist;
 use crate::order::callers::Callers;
@@ -178,7 +179,7 @@ fn open(dir: &TempDir, node: u64, net: &Arc<Net>, (kept, shape): Shape) -> Repli
 fn put(nonce: u8, key: &str, value: &[u8]) -> SignedIngress {
     let command = Write::Kv(WriteBatch::new().put(key, value)).encode();
     let command = command.unwrap().payload().to_vec();
-    SignedIngress::sign(&caller(), &shard(), ingress(EXPIRY, nonce, command))
+    SignedIngress::sign(&caller(), &whom(), ingress(EXPIRY, nonce, command))
 }
 
 /// What became of the command `waited` waits for, if it is known.
@@ -482,7 +483,7 @@ fn any_replica_tells_a_controller_of_the_parts_of_apps_it_holds() {
     let packed = Packed::plain(b"part");
     let command = Write::Install(Install::Part(packed.clone())).encode();
     let command = command.unwrap().payload().to_vec();
-    let signed = SignedIngress::sign(&caller(), &shard(), ingress(EXPIRY, 1, command));
+    let signed = SignedIngress::sign(&caller(), &whom(), ingress(EXPIRY, 1, command));
     cluster.run(1, signed);
     let [held, lacking] = [b"part".as_slice(), b"none"].map(Digest::component);
     let app = "shop".parse().unwrap();
@@ -668,7 +669,7 @@ fn commands_handed_in_are_checked_for_the_shard_the_replica_now_holds() {
     };
     assert_eq!(good(), 0, "for another shard");
     let here = &cluster.replica(1).inner.lock().member;
-    assert!(there.intake.take(here).is_empty());
+    assert!(there.intake.take(here, Time::ZERO).is_empty());
     assert_eq!(good(), 1);
 }
 
@@ -721,7 +722,7 @@ fn a_client_that_watches_an_ingress_given_elsewhere_learns_once_a_height_settles
 fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state() {
     use super::foresight::Foresight;
     let cluster = Cluster::new();
-    let foresight = Foresight::of(&cluster.replica(1).inner.lock().member);
+    let foresight = Foresight::of(&cluster.replica(1).inner.lock().member, Time::ZERO);
     let good = |bytes: &[u8]| foresight.check(foresight.carried(&bytes.into(), Time::ZERO));
     let signed = put(1, "a", b"1");
     let order = |given: SignedIngress| Order::Command(given).encode();
@@ -729,7 +730,7 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
     assert_eq!(good(b"junk"), 0, "garbled");
     let elsewhere = Shard::whole(SpaceId::new(9), ShardId::new(9));
     let command = signed.ingress().clone();
-    let forged = SignedIngress::sign(&caller(), &elsewhere, command);
+    let forged = SignedIngress::sign(&caller(), &kept(&elsewhere), command);
     assert_eq!(good(&order(forged)), 0, "forged");
     let _given = cluster.put(2, signed);
     let mut ahead = None;
@@ -1389,7 +1390,7 @@ fn members_that_were_answered_alike_hand_the_app_the_answer() {
     let call = Call::app(shop(), b"fetch".to_vec(), Vec::new(), Vec::new());
     for (nonce, command) in [(1, install()), (2, Write::Call(call))] {
         let bytes = command.encode().unwrap().payload().to_vec();
-        let signed = SignedIngress::sign(&caller(), &shard(), ingress(EXPIRY, nonce, bytes));
+        let signed = SignedIngress::sign(&caller(), &whom(), ingress(EXPIRY, nonce, bytes));
         let ran = cluster.finish(cluster.replica(1).offer(signed)).unwrap();
         assert!(matches!(ran, Settled::Applied(_)), "{ran:?}");
         cluster.carry();
@@ -1432,7 +1433,7 @@ fn every_member_s_node_is_given_what_an_app_publishes_while_it_is_news() {
         (3, called("tells", "0")),
     ] {
         let bytes = command.encode().unwrap().payload().to_vec();
-        let signed = SignedIngress::sign(&caller(), &shard(), ingress(EXPIRY, nonce, bytes));
+        let signed = SignedIngress::sign(&caller(), &whom(), ingress(EXPIRY, nonce, bytes));
         let ran = cluster.finish(cluster.replica(1).offer(signed)).unwrap();
         assert!(matches!(ran, Settled::Applied(_)), "{ran:?}");
         cluster.carry();
@@ -1791,7 +1792,9 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
     // Each of its blocks is a quorum's: it makes those that commit the
     // command, with no other's to wait for, and no more.
     for (nonce, key) in (1..).zip(["a", "b"]) {
-        let mut waited: Waited<'_> = Box::pin(replica.offer(put(nonce, key, b"1")));
+        let ingress = put(nonce, key, b"1").into_ingress();
+        let signed = SignedIngress::sign(&caller(), &replica.addressee(), ingress);
+        let mut waited: Waited<'_> = Box::pin(replica.offer(signed));
         assert!(applied(&mut waited), "{key}");
         assert_eq!(replica.height().get(), u64::from(nonce));
     }

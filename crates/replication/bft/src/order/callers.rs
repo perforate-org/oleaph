@@ -34,10 +34,13 @@ use std::sync::Arc;
 
 use memchr::memmem;
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_shard::Shard;
 use oleaph_storage::{Call, SignedRequest};
 
 use self::shelf::{Number, Shelf};
-use super::Order;
+use super::addressee::Sittings;
+use super::{Addressee, Order};
+use crate::committee::Vouchers;
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
 
@@ -72,10 +75,12 @@ const USERS: usize = 16_777_216;
 /// for it, or a key alone.
 const USERS_LONGEST: usize = 8_192;
 
-/// The chains a ledger keeps. A copy is as cheap as a few pointers, and
+/// The chains a ledger keeps, and the committees that callers may have signed
+/// for. A copy is as cheap as a few pointers, and
 /// stays as it was.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Callers {
+    sittings: Sittings,
     writers: Shelf<WRITERS>,
     users: Shelf<USERS>,
 }
@@ -104,6 +109,18 @@ impl From<DecodeError> for Unknown {
 }
 
 impl Callers {
+    /// Learns that the committee of `vouchers` sits at `now`: callers sign
+    /// for it from then on.
+    pub(crate) fn sit(&mut self, vouchers: &Vouchers, now: Time) {
+        self.sittings.sit(vouchers.name(), now);
+    }
+
+    /// Whom a caller may have signed an order to `shard` for, the likeliest
+    /// first.
+    pub(super) fn addressees(&self, shard: &Shard) -> Vec<Addressee> {
+        self.sittings.of(shard).collect()
+    }
+
     /// Learns that the writer of `chain`, as it encodes, sent an order that
     /// it signed at `now`.
     pub(crate) fn hear(&mut self, chain: &[u8], now: Time) {
@@ -234,6 +251,7 @@ impl Callers {
     ///
     /// When `out` fails.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<Vec<Vec<u8>>> {
+        self.sittings.encode(out)?;
         let mut chunks = self.writers.encode(out)?;
         chunks.extend(self.users.encode(out)?);
         Ok(chunks)
@@ -249,6 +267,7 @@ impl Callers {
         chunks: &mut impl Iterator<Item = &'a [u8]>,
     ) -> Result<Self, DecodeError> {
         Ok(Self {
+            sittings: Sittings::decode(reader)?,
             writers: Shelf::decode(reader, chunks)?,
             users: Shelf::decode(reader, chunks)?,
         })
