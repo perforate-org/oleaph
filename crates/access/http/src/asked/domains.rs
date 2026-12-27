@@ -29,6 +29,7 @@ use hyper::Uri;
 use hyper::header::{HOST, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::request::Parts;
 use hyper::{Method, StatusCode};
+use oleaph_edge::{host, target_of};
 use oleaph_storage::{AppName, is_label};
 use parking_lot::Mutex;
 use tokio::sync::{OwnedMutexGuard, Semaphore};
@@ -36,7 +37,6 @@ use tokio::time::Instant;
 
 use super::{Hosting, Visit};
 use crate::answer::Answer;
-use crate::signed::{host, target_of};
 use crate::{Apps, Face, Untold};
 
 /// The path at which an app's handler lists the domains it is served at,

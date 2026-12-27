@@ -31,6 +31,7 @@ oleaph-consensus.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
 oleaph-join.workspace = true
 oleaph-doors.workspace = true
+oleaph-edge.workspace = true
 oleaph-metrics.workspace = true
 oleaph-net = { workspace = true, features = ["bft"] }
 oleaph-filecoin.workspace = true
@@ -52,6 +53,7 @@ oleaph-route.workspace = true
 oleaph-seal.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-tls.workspace = true
 oleaph-vault.workspace = true
 oleaph-wal.workspace = true
 serde = { workspace = true, features = ["derive"] }

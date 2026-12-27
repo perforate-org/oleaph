@@ -5,6 +5,7 @@
 //! or serves one namespace to Redis clients, answering RESP over TCP
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
+mod certified;
 pub mod chunks;
 pub mod copies;
 pub mod daemon;
@@ -25,7 +26,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use futures_util::future::join_all;
+use futures_util::future::{OptionFuture, join_all};
 use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
@@ -33,6 +34,7 @@ use oleaph_client::{
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
+use oleaph_edge::{Entrance, Moved};
 use oleaph_http::{Channels, Door};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
@@ -54,9 +56,11 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+use self::certified::Certified;
 use self::faces::{Faces, Named};
 use self::names::Names;
 use crate::NodeError;
+use crate::args::{Certificate, Entrances};
 use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
 use crate::chores::install::told;
 
@@ -344,41 +348,127 @@ impl Inside {
 #[derive(Debug)]
 pub struct Web {
     task: tokio::task::JoinHandle<()>,
-    addr: SocketAddr,
+    origin: String,
 }
 
-impl Web {
-    /// Starts answering the HTTP requests of the connections to
-    /// `listener` through `client`, as `serving` says, with the pages of the
-    /// apps kept as `pages` says.
+/// Where the clients of a node's HTTP server come in.
+#[derive(Debug)]
+pub struct Doors {
+    listener: TcpListener,
+    /// What it encrypts with, if it does, and where those come in then who do
+    /// not, to be sent to the other door.
+    secure: Option<(Certificate, Option<TcpListener>)>,
+}
+
+/// The [`Doors`] of a server that has begun.
+struct Opened {
+    addr: SocketAddr,
+    entrance: Entrance,
+    certified: Option<Certified>,
+    /// Those who come in by the other door, and where they are sent.
+    moving: Option<(Moved, TcpListener)>,
+}
+
+impl Doors {
+    /// Those that `entrances` say.
     ///
     /// # Errors
     ///
-    /// When the listener has no address.
+    /// When another listens there.
+    pub async fn at(entrances: &Entrances) -> std::io::Result<Self> {
+        let (addr, secure) = match entrances {
+            Entrances::Plain(addr) => (addr, None),
+            Entrances::Edge {
+                addr,
+                certificate,
+                plain,
+            } => {
+                let plain = match plain {
+                    Some(plain) => Some(TcpListener::bind(plain).await?),
+                    None => None,
+                };
+                (addr, Some((certificate.clone(), plain)))
+            }
+        };
+        let listener = TcpListener::bind(addr).await?;
+        Ok(Self { listener, secure })
+    }
+
+    /// The same, of a server that gives apps their origins by `hosting`.
+    fn opened(self, hosting: Option<&oleaph_http::Hosting>) -> std::io::Result<Opened> {
+        let addr = self.listener.local_addr()?;
+        let Some((certificate, plain)) = self.secure else {
+            return Ok(Opened {
+                addr,
+                entrance: Entrance::plain(self.listener),
+                certified: None,
+                moving: None,
+            });
+        };
+        let spoken = Entrance::SPOKEN;
+        let certified = Certified::of(certificate, ("HTTP", spoken))?;
+        let port = hosting.map_or_else(|| Some(addr.port()), oleaph_http::Hosting::port);
+        let moved = Moved::to(port);
+        Ok(Opened {
+            addr,
+            entrance: Entrance::edge(self.listener, certified.tls().clone()),
+            certified: Some(certified),
+            moving: plain.map(|plain| (moved, plain)),
+        })
+    }
+}
+
+impl Web {
+    /// Starts answering the HTTP requests of those who come in by `doors`
+    /// through `client`, as `serving` says, with the pages of the apps kept
+    /// as `pages` says.
+    ///
+    /// # Errors
+    ///
+    /// When a door has no address, or its certificate is of no use.
     pub fn start(
-        listener: TcpListener,
+        doors: Doors,
         client: Client<Near, Wall>,
         (serving, pages): (Serving, oleaph_http::Keeping),
         broadcasting: Arc<Broadcasting>,
     ) -> std::io::Result<Self> {
-        let addr = listener.local_addr()?;
+        let hosting = serving.hosting.clone();
+        let Opened {
+            addr,
+            entrance,
+            certified,
+            moving,
+        } = doors.opened(hosting.as_ref())?;
+        let scheme = if certified.is_some() { "https" } else { "http" };
+        let mut origin = format!("{scheme}://{addr}");
+        if let Some((_, plain)) = &moving {
+            write!(
+                origin,
+                ", and sending those there who ask http://{}",
+                plain.local_addr()?
+            )
+            .map_err(std::io::Error::other)?;
+        }
         let apps = Arc::new(Apps::new(client, serving));
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
-                () = broadcasting.serve(listener, apps, pages) => {}
+                () = broadcasting.serve(entrance, apps, pages) => {}
+                Some(()) = OptionFuture::from(certified.map(Certified::renew)) => {}
+                Some(()) = OptionFuture::from(moving.map(|(moved, plain)| moved.serve(plain))) => {}
                 () = look(&looks.client, |_| {}) => {}
                 () = looks.keep_faces() => {}
                 () = broadcasting.believing(&looks.client) => {}
             }
         });
-        Ok(Self { task, addr })
+        Ok(Self { task, origin })
     }
 
-    /// Where it listens.
+    /// The origin it answers at, by its address, and that whose visitors it
+    /// sends there, if there is one.
     #[must_use]
-    pub const fn addr(&self) -> SocketAddr {
-        self.addr
+    pub fn origin(&self) -> &str {
+        &self.origin
     }
 }
 
@@ -1077,11 +1167,11 @@ impl Broadcasting {
         }
     }
 
-    /// Answers the HTTP requests of every connection to `listener` with
-    /// the calls they ask `apps` for, their `WebSockets` on its channels, and their pages
-    /// kept as `pages` says.
-    async fn serve(&self, listener: TcpListener, apps: Arc<Apps>, pages: oleaph_http::Keeping) {
-        oleaph_http::serve_with(listener, apps, (Arc::clone(&self.channels), pages)).await;
+    /// Answers the HTTP requests of whoever comes in by `entrance` with
+    /// the calls they ask `apps` for, their `WebSockets` on its channels, and
+    /// their pages kept as `pages` says.
+    async fn serve(&self, entrance: Entrance, apps: Arc<Apps>, pages: oleaph_http::Keeping) {
+        oleaph_http::serve_with(entrance, apps, (Arc::clone(&self.channels), pages)).await;
     }
 
     /// Spreads to the other nodes `client` learns of from now on, until
@@ -1470,8 +1560,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (task, let_go) = holding(listener);
-        let web = Web { task, addr };
-        assert_eq!(web.addr(), addr, "where it listens");
+        let origin = format!("http://{addr}");
+        let web = Web { task, origin };
+        assert_eq!(web.origin(), format!("http://{addr}"), "where it listens");
         drop(web);
         assert!(refused_once(addr, let_go).await, "stopped");
     }

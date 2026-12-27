@@ -11,6 +11,7 @@ use hyper::header::{HOST, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::request::Parts;
 use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, Trust};
+use oleaph_edge::{host, target_of};
 use oleaph_storage::{Call, Clock, Deadline, Face, Header, RequestHead, SignedRequest};
 use oleaph_web::{Unasked, called_by, proven};
 
@@ -263,22 +264,6 @@ pub fn caller(
     let asked = (&parts.method, &parts.uri);
     let signing = Signing::of(asked, &parts.headers, body, checking)?;
     Ok(signing.map(|signing| signing.sender))
-}
-
-/// The host a request to `uri` with `headers` names: the URI's authority
-/// when it is in absolute form, or else its `Host` header.
-pub(crate) fn host<'request>(
-    uri: &'request Uri,
-    headers: &'request HeaderMap,
-) -> Option<&'request str> {
-    uri.authority()
-        .map(hyper::http::uri::Authority::as_str)
-        .or_else(|| headers.get(HOST).and_then(|host| host.to_str().ok()))
-}
-
-/// The path and query of `uri`, which a request's caller signs.
-pub(crate) fn target_of(uri: &Uri) -> &str {
-    uri.path_and_query().map_or("/", |target| target.as_str())
 }
 
 /// The headers the signature of a request with `headers` covers, as

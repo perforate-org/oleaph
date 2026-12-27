@@ -80,6 +80,8 @@ oleaph-web = { path = "crates/procedures/web" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-pieces = { path = "crates/disk/pieces" }
 oleaph-doors = { path = "crates/host/doors" }
+oleaph-edge = { path = "crates/host/edge" }
+oleaph-tls = { path = "crates/host/tls" }
 oleaph-hands = { path = "crates/host/hands" }
 oleaph-cow = { path = "crates/host/cow" }
 oleaph-aside = { path = "crates/host/aside" }
@@ -168,9 +170,9 @@ bls12_381 = { version = "0.9.2", default-features = false, features = [
     "pairings",
 ] }
 parking_lot = "0.12"
-# The HTTP/1.1 server of `oleaph-http`.
 hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio"] }
-hyper = { version = "1.8", default-features = false, features = ["client", "http1", "server"] }
+# The HTTP server of `oleaph-http`, and its clients.
+hyper = { version = "1.8", default-features = false, features = ["client", "http1", "http2", "server"] }
 # Pooled connections to an S3 server elsewhere, over TLS.
 # Certificates for tests.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
