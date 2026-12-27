@@ -556,6 +556,26 @@ fn naming(core: &Core, named: Carried) -> Option<&Block> {
 }
 
 #[test]
+fn only_the_last_block_shown_goes_without_its_commands() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2, 3], 6);
+    let core = &table.cores[0];
+    let name = |round| block_of(core, 0, Round::new(round)).unwrap().header().id();
+    let (first, last) = (name(1), name(2));
+    let lean = Message::Lean(Box::new(Lean::of(core.block(last).unwrap())));
+    let shown = Reply::Blocks(vec![first, last]).lean(core, last);
+    assert_eq!(
+        shown,
+        (Some(Reply::Blocks(vec![first])), Some(lean.clone()))
+    );
+    let alone = Reply::Blocks(vec![last]).lean(core, last);
+    assert_eq!(alone, (None, Some(lean)));
+    // When there are more before it than go at once, it goes later.
+    let more = Reply::Blocks(vec![first]);
+    assert_eq!(more.clone().lean(core, last), (Some(more), None));
+}
+
+#[test]
 fn a_parcel_comes_with_the_block_that_names_it() {
     let mut table = Table::new();
     let all = [0, 1, 2, 3];

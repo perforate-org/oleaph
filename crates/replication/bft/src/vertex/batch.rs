@@ -108,12 +108,12 @@ struct Packed {
 
 impl Section {
     /// How many bytes a section is at most before it is packed: 256 KiB.
-    pub const LIMIT: usize = 256 * 1024;
+    pub const LIMIT: usize = 262_144;
 
     /// How many bytes its author fills a section to, if there are as many:
     /// 64 KiB, as far back as LZ4 looks. Shorter ones would go sooner, and
     /// cost more messages.
-    pub(super) const FULL: usize = 64 * 1024;
+    pub(super) const FULL: usize = 65_536;
 
     /// The section of the commands `next` gives, one after another until it
     /// is full or `next` gives none: each time one that takes no more than
@@ -210,7 +210,7 @@ impl Batch {
     /// three times as long to come and be checked, until their sections went
     /// ahead of them: they carry 4,700 a second then, as many as the
     /// machine had cores for.
-    pub const LIMIT: usize = 1024 * 1024;
+    pub const LIMIT: usize = 1_048_576;
 
     /// No commands.
     pub const EMPTY: Self = Self {
