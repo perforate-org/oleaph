@@ -1,4 +1,4 @@
-//! A namespace's graph, read and changed under the names `lara-graph`
+//! A space's graph, read and changed under the names `lara-graph`
 //! gives the same operations on one graph.
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value};
@@ -10,14 +10,14 @@ use oleaph_graph::{
     PropertyType, PropertyValue, Refusal, Removed, Vgp, is_named,
 };
 use oleaph_query::{Catalog, Catalogs, Queries, Statement, Unanswered};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
 
 use crate::error::{Error, Unfinished};
 
 mod extending;
 
-/// The graph of a namespace: nodes and labeled, directed edges between
+/// The graph of a space: nodes and labeled, directed edges between
 /// them, on however many shards.
 ///
 /// A program numbers its labels and properties itself, below 32,768. The
@@ -33,7 +33,7 @@ mod extending;
 ///
 /// ```no_run
 /// use oleaph_sdk::{Db, Direction, EdgeLabel, Error, NodeLabel, Property};
-/// use oleaph_shard::NamespaceId;
+/// use oleaph_shard::SpaceId;
 ///
 /// const PERSON: NodeLabel = NodeLabel::new(0);
 /// const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
@@ -41,7 +41,7 @@ mod extending;
 /// const AGE: Property<u32> = Property::new(0);
 ///
 /// # async fn example(shards: &impl oleaph_client::Shards) -> Result<(), Error> {
-/// let graph = Db::new(shards).graph(NamespaceId::DEFAULT);
+/// let graph = Db::new(shards).graph(SpaceId::DEFAULT);
 /// let alice = graph.add_node_with_labels(&[PERSON]).await?;
 /// let bob = graph.add_node_with_labels(&[PERSON]).await?;
 /// graph.add_edge(alice, bob, FOLLOWS).await?;
@@ -61,7 +61,7 @@ mod extending;
 #[derive(Debug)]
 pub struct Graph<'shards, S> {
     shards: &'shards S,
-    namespace: NamespaceId,
+    space: SpaceId,
 }
 
 impl<S> Clone for Graph<'_, S> {
@@ -73,10 +73,10 @@ impl<S> Clone for Graph<'_, S> {
 impl<S> Copy for Graph<'_, S> {}
 
 impl<'shards, S: Shards> Graph<'shards, S> {
-    /// The graph of `namespace` on `shards`.
+    /// The graph of `space` on `shards`.
     #[must_use]
-    pub const fn new(shards: &'shards S, namespace: NamespaceId) -> Self {
-        Self { shards, namespace }
+    pub const fn new(shards: &'shards S, space: SpaceId) -> Self {
+        Self { shards, space }
     }
 
     /// Adds a node: one round trip.
@@ -121,7 +121,7 @@ impl<'shards, S: Shards> Graph<'shards, S> {
         let neighbors: Vec<_> = neighbors.iter().copied().map(vertex).collect();
         let added = self
             .direct()
-            .add_vertex(self.namespace, labels, &neighbors)
+            .add_vertex(self.space, labels, &neighbors)
             .await??;
         Ok(node(added))
     }
@@ -137,7 +137,7 @@ impl<'shards, S: Shards> Graph<'shards, S> {
     /// [`NodeId`]. What a [`Map`](crate::Map) keeps under it is not the
     /// graph's, and stays.
     ///
-    /// One round trip more tells whether anything in the namespace goes by a
+    /// One round trip more tells whether anything in the space goes by a
     /// name. If so a query removes the node, with its records and entries in
     /// indexes.
     ///
@@ -146,7 +146,7 @@ impl<'shards, S: Shards> Graph<'shards, S> {
     /// [`Error::Refused`] when `node` is not there, [`Error::Client`] as
     /// [`Graph::add_edge`], and [`Error::Unanswered`] when the query failed.
     pub async fn remove_node(self, node: NodeId) -> Result<(), Error> {
-        let named = Catalogs::new(self.shards).read(self.namespace).await;
+        let named = Catalogs::new(self.shards).read(self.space).await;
         if named.map_err(Unanswered::from)? != Catalog::default() {
             return self.remove_named(node).await;
         }
@@ -163,7 +163,7 @@ impl<'shards, S: Shards> Graph<'shards, S> {
         let id = vertex(node);
         let queries = Queries::new(self.shards);
         let remove = Statement::remove_node(id);
-        let answer = queries.answer(self.namespace, &remove).await?;
+        let answer = queries.answer(self.space, &remove).await?;
         match answer.rows() {
             [row] if let [oleaph_query::Value::Int64(count)] = row.as_slice() => match count {
                 0 => Err(failed(node, Failure::Missing)),
@@ -511,7 +511,7 @@ impl<'shards, S: Shards> Graph<'shards, S> {
     #[must_use]
     pub fn snapshot(self) -> Snapshot<'shards, S> {
         Snapshot {
-            reads: oleaph_client::Snapshot::now(self.shards, self.namespace),
+            reads: oleaph_client::Snapshot::now(self.shards, self.space),
         }
     }
 
@@ -521,13 +521,13 @@ impl<'shards, S: Shards> Graph<'shards, S> {
 
     /// What `ask` finds.
     async fn ask<A: Ask>(self, ask: A) -> Result<A::Found, Error> {
-        Ok(self.direct().read_graph(self.namespace, ask).await??)
+        Ok(self.direct().read_graph(self.space, ask).await??)
     }
 
     /// What `change` did.
     async fn change(self, change: Change) -> Result<Applied, Error> {
         let change = change.by_number()?;
-        match self.direct().change_graph(self.namespace, change).await? {
+        match self.direct().change_graph(self.space, change).await? {
             Answer::Applied(applied) => Ok(applied),
             Answer::Refused(refusal) => Err(refusal.into()),
             other => Err(unexpected(other)),
@@ -535,7 +535,7 @@ impl<'shards, S: Shards> Graph<'shards, S> {
     }
 }
 
-/// A namespace's graph as of one moment, whichever shards hold it.
+/// A space's graph as of one moment, whichever shards hold it.
 ///
 /// Its reads agree with each other: an edge added or removed meanwhile is
 /// seen by all of them or by none. A shard remembers its graph a while

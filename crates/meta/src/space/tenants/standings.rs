@@ -1,10 +1,10 @@
 //! Where the shards of a directory stand: the committee each is in the hands
 //! of, and where its members listen.
 //!
-//! A steward says so of a shard before any namespace is there, and may say
+//! A steward says so of a shard before any space is there, and may say
 //! otherwise until one is. From then on the shard's own committees alone
 //! take it on, each handing it to the next ([`Succession`]): no steward puts
-//! another committee under namespaces that are there.
+//! another committee under spaces that are there.
 //!
 //! The directory counts how often it said anything of this, which orders what
 //! the shards that follow it learn.

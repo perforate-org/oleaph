@@ -1,4 +1,4 @@
-//! A ledger of a shard that namespaces share, which applies their commands
+//! A ledger of a shard that spaces share, which applies their commands
 //! together, beside one that applies each as it comes.
 
 use std::sync::Arc;
@@ -51,7 +51,7 @@ fn put(tenant: Tenant, key: &[u8]) -> Command {
 }
 
 #[test]
-fn a_namespaces_commands_of_its_keys_gather() {
+fn a_spaces_commands_of_its_keys_gather() {
     let gathers = |command: &Command, grounds: &Grounds| {
         let ingress = ingress(1, command);
         let becomes = ledger().take(&ingress, &Asked::of(&ingress), grounds);
@@ -60,7 +60,7 @@ fn a_namespaces_commands_of_its_keys_gather() {
     let none = Grounds::default();
     assert!(gathers(&put(SHOP, b"a"), &none));
     assert!(!gathers(&put(GAME, b"a"), &none), "it may not write there");
-    assert!(!gathers(&Command::Tick, &none), "it is of no namespace");
+    assert!(!gathers(&Command::Tick, &none), "it is of no space");
     let mut other = ledger();
     let _settled = other.apply(&Tick::at(Time::ZERO, Vec::new()), &vouchers());
     let key = SHOP.record();
@@ -144,7 +144,7 @@ fn what_expired_goes_for_nothing_whosever_it_is() {
     assert_eq!(ledger.kv().get(&GAME.key(b"a")).unwrap(), None);
     let left = ledger.kv().expired(&[], 99, Deadline::MAX).unwrap();
     assert_eq!(left.keys, [[0_u8; 0]; 0], "all of them");
-    // Nothing of one that is not there, nor what is no namespace's own.
+    // Nothing of one that is not there, nor what is no space's own.
     for key in [Tenant::new(9).key(b"a"), SHOP.record()] {
         let settled = apply(&mut ledger, 4, &Reaps::of(vec![key]));
         assert!(matches!(&*settled, [Settled::Disallowed(_)]), "{settled:?}");

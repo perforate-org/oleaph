@@ -7,8 +7,8 @@ use std::num::{NonZeroU64, NonZeroUsize};
 use oleaph_crypto::Principal;
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Answer, Command, Deadline, Decide, Decision, Draft, Finished, KvState, Lifetime, NamespaceId,
-    Op, Outcome, Outline, Prepare, Primary, Retention, Script, TxnId, Version, WriteBatch,
+    Answer, Command, Deadline, Decide, Decision, Draft, Finished, KvState, Lifetime, Op, Outcome,
+    Outline, Prepare, Primary, Retention, Script, SpaceId, TxnId, Version, WriteBatch,
 };
 use proptest::prelude::*;
 
@@ -64,7 +64,7 @@ pub(super) fn ask() -> impl Strategy<Value = Ask> {
 impl Ask {
     /// The command it signs, as it encodes.
     fn bytes(&self) -> Vec<u8> {
-        let primary = || Primary::new(NamespaceId::DEFAULT, [0]);
+        let primary = || Primary::new(SpaceId::DEFAULT, [0]);
         let (id, deadline) = (TxnId::new(1), Deadline::MAX);
         let command = match *self {
             Self::Again | Self::Garbled => return b"garbled".to_vec(),
@@ -92,7 +92,7 @@ impl Ask {
             Self::Prepare(key) => {
                 let mut draft = Draft::new(Version::new(0));
                 draft.put([key], "prepared");
-                let part = draft.into_part(NamespaceId::DEFAULT);
+                let part = draft.into_part(SpaceId::DEFAULT);
                 let outline = Outline::alone(&part).unwrap();
                 Command::Prepare(Prepare::new(id, primary(), deadline, outline, part))
             }

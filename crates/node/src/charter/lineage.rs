@@ -57,7 +57,7 @@ impl Lineage {
         }
     }
 
-    /// The shards it knows that many namespaces share, or that keep a
+    /// The shards it knows that many spaces share, or that keep a
     /// directory of those, each with what it keeps.
     #[must_use]
     pub fn shared(&self) -> BTreeMap<ShardId, Keeps> {
@@ -69,7 +69,7 @@ impl Lineage {
     }
 
     /// How many of the shards it knows were founded beside others: those that
-    /// namespaces share, which never split, and no charter names.
+    /// spaces share, which never split, and no charter names.
     #[must_use]
     pub fn founded(&self) -> usize {
         let founded = self.kin.iter().filter(|(shard, kin)| {
@@ -413,7 +413,7 @@ mod tests {
 
     use oleaph_bft::{Parted, Terms};
     use oleaph_net::Birth;
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState};
+    use oleaph_shard::{Epoch, Shard, ShardId, ShardState, SpaceId};
     use oleaph_storage::{Command, End, KvState, Span, Version, WriteBatch};
 
     use std::collections::BTreeMap;
@@ -432,7 +432,7 @@ mod tests {
     /// Shard `id`, from `m` on, split from shard 7, holding `value` at `m`.
     fn birth(id: u64, value: &str) -> Birth {
         let span = Span::new("m", End::Unbounded).unwrap();
-        let shard = Shard::new(NamespaceId::DEFAULT, ShardId::new(id), span, Epoch::ZERO);
+        let shard = Shard::new(SpaceId::DEFAULT, ShardId::new(id), span, Epoch::ZERO);
         let mut kv = KvState::default();
         let _applied = kv
             .apply(
@@ -551,17 +551,17 @@ mod tests {
         let terms = Terms::first()
             .with(Setting::Peer(
                 ShardId::new(8),
-                NamespaceId::DEFAULT,
+                SpaceId::DEFAULT,
                 vouchers(1),
             ))
             .with(Setting::Peer(
                 ShardId::new(9),
-                NamespaceId::DEFAULT,
+                SpaceId::DEFAULT,
                 vouchers(2),
             ))
             .with(Setting::Peer(
                 ShardId::new(11),
-                NamespaceId::DEFAULT,
+                SpaceId::DEFAULT,
                 vouchers(1),
             ));
         let held = |shard: &ShardId| *shard == ShardId::new(8);

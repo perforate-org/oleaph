@@ -1,5 +1,5 @@
 //! The chunks of large objects follow the replicas of their shards, and
-//! the keys that name them into another namespace: nodes that each keep a
+//! the keys that name them into another space: nodes that each keep a
 //! depot, and shards that apply each write at once.
 
 #![expect(
@@ -26,16 +26,16 @@ use oleaph_objects::{
     Auditing, BucketName, Catalog, Depot, Doubts, Following, Keys, Marked, Mended, Mending,
     ObjectKey, Refused, Seed, Upload, When,
 };
-use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Command, Cut, Deadline, End, Export, KvState, Retention, Span, TxnId, Version, Window,
     WriteBatch,
 };
 
-/// The namespace of the catalog, in two shards.
-const NOTES: NamespaceId = NamespaceId::new(7);
+/// The space of the catalog, in two shards.
+const NOTES: SpaceId = SpaceId::new(7);
 /// The one its keys move to, in one.
-const LEDGER: NamespaceId = NamespaceId::new(8);
+const LEDGER: SpaceId = SpaceId::new(8);
 
 /// Where the second shard of [`NOTES`] starts.
 const SECOND: &[u8] = b"objects/bkt/k/m";
@@ -65,7 +65,7 @@ struct Told {
     /// Those that show a leaf of another chunk for one that they lack.
     lying: BTreeSet<NodeId>,
     layouts: Arc<Layouts>,
-    /// How the namespaces are kept: as crash fault tolerant ones, if nothing
+    /// How the spaces are kept: as crash fault tolerant ones, if nothing
     /// is said.
     assurance: Option<Assurance>,
     /// What [`LOW`] held long ago, if enough of its members that are asked how
@@ -83,7 +83,7 @@ impl Told {
     }
 }
 
-/// Seven nodes, each with a depot, and the shards of two namespaces.
+/// Seven nodes, each with a depot, and the shards of two spaces.
 #[derive(Debug)]
 struct World {
     told: Mutex<Told>,
@@ -137,9 +137,9 @@ impl World {
     }
 
     /// What each node keeps of the chunk `name`, in the order of the parts.
-    fn kept_parts(&self, namespace: NamespaceId, name: ChunkName) -> Vec<(String, u64)> {
+    fn kept_parts(&self, space: SpaceId, name: ChunkName) -> Vec<(String, u64)> {
         let nodes = self.depots.iter().flat_map(|(id, depot)| {
-            let kept = depot.kept(namespace).unwrap().remove(&name);
+            let kept = depot.kept(space).unwrap().remove(&name);
             let parts = kept.unwrap_or_default().into_iter();
             parts.map(|part| (part.to_string(), id.get()))
         });
@@ -158,15 +158,15 @@ impl World {
         self.told().down = nodes(ids);
     }
 
-    const fn catalog(&self, namespace: NamespaceId) -> Catalog<Keys<'_, Self>> {
-        Catalog::new(Keys::of(self, namespace))
+    const fn catalog(&self, space: SpaceId) -> Catalog<Keys<'_, Self>> {
+        Catalog::new(Keys::of(self, space))
     }
 
     /// Puts an object of a chunk of each of `fill`, at `key`.
-    async fn put(&self, namespace: NamespaceId, key: &str, fill: &[u8]) -> Vec<ChunkName> {
+    async fn put(&self, space: SpaceId, key: &str, fill: &[u8]) -> Vec<ChunkName> {
         let chunks = fill.iter().map(|byte| vec![*byte; MEBIBYTE]);
         let chunks: Vec<Vec<u8>> = chunks.collect();
-        let catalog = self.catalog(namespace);
+        let catalog = self.catalog(space);
         let _made = catalog.create(&bucket(), at(NOW)).await;
         let upload = Upload::of(chunks.concat());
         let to: ObjectKey = key.parse().unwrap();
@@ -178,15 +178,15 @@ impl World {
     }
 
     /// The nodes that keep the chunk `name` whole.
-    fn keep(&self, namespace: NamespaceId, name: ChunkName) -> Vec<u64> {
-        let has = |depot: &Depot| depot.chunk(namespace, name).unwrap().is_some();
+    fn keep(&self, space: SpaceId, name: ChunkName) -> Vec<u64> {
+        let has = |depot: &Depot| depot.chunk(space, name).unwrap().is_some();
         let keep = self.depots.iter().filter(|(_, depot)| has(depot));
         keep.map(|(id, _)| id.get()).collect()
     }
 
     /// Has node `id` lose the chunk `name`, as a disk may.
-    fn lose(&self, namespace: NamespaceId, id: u64, name: ChunkName) {
-        let leaving = self.depots[&NodeId::new(id)].leave(namespace, name, Part::Whole);
+    fn lose(&self, space: SpaceId, id: u64, name: ChunkName) {
+        let leaving = self.depots[&NodeId::new(id)].leave(space, name, Part::Whole);
         if let Some(leaving) = leaving.unwrap() {
             assert!(leaving.go().unwrap(), "lost");
         }
@@ -254,12 +254,12 @@ impl World {
 
 /// The shard `id`, with the keys it holds.
 fn spanning(id: ShardId) -> Shard {
-    let (namespace, start, end) = match id {
+    let (space, start, end) = match id {
         LOW => (NOTES, &b""[..], End::Before(SECOND.to_vec())),
         HIGH => (NOTES, SECOND, End::Unbounded),
         _ => (LEDGER, &b""[..], End::Unbounded),
     };
-    Shard::new(namespace, id, Span::new(start, end).unwrap(), Epoch::new(1))
+    Shard::new(space, id, Span::new(start, end).unwrap(), Epoch::new(1))
 }
 
 /// Every key.
@@ -332,15 +332,15 @@ fn swept(state: &KvState, shard: ShardId, look: &Look) -> Option<Sight> {
 }
 
 impl Shards for World {
-    fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
-        Some(match namespace {
+    fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
+        Some(match space {
             LEDGER => MOVED,
             _ if key < SECOND => LOW,
             _ => HIGH,
         })
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         self.told().assurance.or(Some(Assurance::Cft))
     }
 
@@ -380,10 +380,10 @@ impl Shards for World {
     }
 
     async fn ask_one(&self, node: NodeId, request: Request) -> Option<Reply> {
-        let (handed, namespace, sharing) = match request {
+        let (handed, space, sharing) = match request {
             Request::Shard(MOVED, Call::Share(sharing)) => (Some(MOVED), LEDGER, sharing),
             Request::Shard(shard, Call::Share(sharing)) => (Some(shard), NOTES, sharing),
-            Request::Share(namespace, sharing) => (None, namespace, sharing),
+            Request::Share(space, sharing) => (None, space, sharing),
             Request::Map | Request::Shard(..) | Request::Judge(_) | _ => return None,
         };
         if self.told().down.contains(&node) {
@@ -392,23 +392,23 @@ impl Shards for World {
         let depot = &self.depots[&node];
         Some(match sharing {
             Sharing::Hold(share) => {
-                depot.hold(namespace, &share).unwrap();
+                depot.hold(space, &share).unwrap();
                 if let Some(shard) = handed {
                     self.told().given(shard);
                 }
                 Reply::Held(share.chunk())
             }
             Sharing::Give(name, part) => {
-                let given = depot.give(namespace, name, part).unwrap();
+                let given = depot.give(space, name, part).unwrap();
                 Reply::Shares(given.into_iter().collect())
             }
             Sharing::Affirm(name, part) => depot
-                .affirm(namespace, name, part)
+                .affirm(space, name, part)
                 .unwrap()
                 .map_or(Reply::Shares(Vec::new()), Reply::Held),
-            Sharing::Any(name) => Reply::Shares(depot.shares(namespace, name).unwrap()),
+            Sharing::Any(name) => Reply::Shares(depot.shares(space, name).unwrap()),
             Sharing::Prove(name, part, leaf) => {
-                let given = depot.give(namespace, name, part).unwrap();
+                let given = depot.give(space, name, part).unwrap();
                 let other = Share::Whole(Chunk::new(vec![9; MEBIBYTE]).unwrap());
                 let lie = self.told().lying.contains(&node).then_some(other);
                 given
@@ -575,7 +575,7 @@ async fn a_chunk_that_no_one_knows_who_is_to_keep_is_looked_at_again() {
 }
 
 #[tokio::test]
-async fn chunks_follow_keys_into_another_namespace() {
+async fn chunks_follow_keys_into_another_space() {
     let world = World::new();
     world.place(MOVED, &[4, 5, 6]);
     let before = world.put(NOTES, "a", &[1, 2]).await;

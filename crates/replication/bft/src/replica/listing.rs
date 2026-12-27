@@ -2,7 +2,7 @@
 //! shard's proofs, with no signature of its own committee.
 //!
 //! The global meta shard keeps a registry of every BFT shard's committee
-//! and of the namespaces each shard takes the word of. A shard whose
+//! and of the spaces each shard takes the word of. A shard whose
 //! terms follow it believes what the registry's committee certified: a
 //! [`Listed`] order carries proofs of the registry's keys, each with the
 //! registry committee's certificate of the state it shows, and the ledger
@@ -103,7 +103,7 @@ impl Issue {
 
 impl Listing {
     /// At the registry's `version`: the shards whose proofs to believe,
-    /// `peers`, and the namespaces whose word to take and who feeds the
+    /// `peers`, and the spaces whose word to take and who feeds the
     /// shard, `granted`. Whatever it says of the registry's own committee, a
     /// shard goes on believing the one it believed, which certified it.
     #[must_use]
@@ -165,7 +165,7 @@ impl Listing {
     /// they were if one cannot be made.
     ///
     /// `bear` gets the terms the new shard starts on: `terms` following
-    /// the same version, with the peers it lists and the namespaces it
+    /// the same version, with the peers it lists and the spaces it
     /// lists for the new shard.
     pub(crate) fn follow(
         self,
@@ -485,7 +485,7 @@ impl Parted {
     }
 
     /// The same, for the shard `shard`, which holds every key of its
-    /// namespace, on `terms`: `None` unless this one does too.
+    /// space, on `terms`: `None` unless this one does too.
     #[must_use]
     pub fn renamed(self, shard: Shard, terms: Terms) -> Option<Self> {
         let state = self.state.renamed(shard)?;
@@ -562,8 +562,8 @@ mod tests {
 
     use oleaph_shard::{Epoch, Shard, ShardId, ShardState, Split};
     use oleaph_storage::{
-        Command, Deadline, Draft, End, KvState, NamespaceId, Prepare, Primary, Span, TxnId,
-        Version, WriteBatch,
+        Command, Deadline, Draft, End, KvState, Prepare, Primary, SpaceId, Span, TxnId, Version,
+        WriteBatch,
     };
 
     use super::{Directory, Listed, Listing, Unlisted};
@@ -585,10 +585,10 @@ mod tests {
 
     /// A registry whose keys under `dir/` list, at a version as many as
     /// they are, the shards `dir/found/<n>` name, each founded since
-    /// version `n`, the namespaces `dir/mix/<n>` name, with `dir/peer`,
+    /// version `n`, the spaces `dir/mix/<n>` name, with `dir/peer`,
     /// shard 2 as a peer, and the splits `dir/split/<e>/<at>` name: of
     /// the span in epoch `e`, at `at`, to shard `8 + e`, which takes the
-    /// word of the namespaces `dir/born/<n>` name.
+    /// word of the spaces `dir/born/<n>` name.
     #[derive(Debug)]
     struct Toy;
 
@@ -617,8 +617,8 @@ mod tests {
             {
                 return Err(Disallowed::new("unknown key"));
             }
-            let mixed = namespaces(entries, b"dir/mix/")?;
-            let born = namespaces(entries, b"dir/born/")?;
+            let mixed = spaces(entries, b"dir/mix/")?;
+            let born = spaces(entries, b"dir/born/")?;
             let peers = if entries.iter().any(|entry| peer(&entry)) {
                 Peers::none().with(ShardId::new(2), vouchers())
             } else {
@@ -640,19 +640,19 @@ mod tests {
                 Listing::new(version, peers, Granted::new(mixed, Feeds::none())),
                 |listing, made| listing.splitting(made, Granted::new(born.clone(), Feeds::none())),
             );
-            let founded = namespaces(entries, b"dir/found/")?.into_iter();
-            let founded = founded.map(|namespace| u64::from(namespace.get()));
+            let founded = spaces(entries, b"dir/found/")?.into_iter();
+            let founded = founded.map(|space| u64::from(space.get()));
             Ok(founded.fold(listing, |listing, since| {
                 listing.founding(ShardId::new(since.saturating_add(20)), since)
             }))
         }
     }
 
-    /// The namespaces `<prefix><n>` among `entries` name.
-    fn namespaces(
+    /// The spaces `<prefix><n>` among `entries` name.
+    fn spaces(
         entries: &[(Vec<u8>, Vec<u8>)],
         prefix: &[u8],
-    ) -> Result<BTreeSet<NamespaceId>, Disallowed> {
+    ) -> Result<BTreeSet<SpaceId>, Disallowed> {
         entries
             .iter()
             .filter_map(|(key, _)| key.strip_prefix(prefix))
@@ -660,7 +660,7 @@ mod tests {
                 std::str::from_utf8(n)
                     .ok()
                     .and_then(|n| n.parse().ok())
-                    .map(NamespaceId::new)
+                    .map(SpaceId::new)
                     .ok_or_else(|| Disallowed::new("unknown key"))
             })
             .collect()
@@ -695,7 +695,7 @@ mod tests {
     /// `follows`.
     fn follower(terms: Terms) -> Ledger {
         let shard = Shard::new(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             ShardId::new(7),
             Span::new("", End::Unbounded).unwrap(),
             Epoch::ZERO,
@@ -706,11 +706,7 @@ mod tests {
     }
 
     fn believing() -> Terms {
-        Terms::first().with(Setting::Peer(
-            ShardId::new(1),
-            NamespaceId::DEFAULT,
-            vouchers(),
-        ))
+        Terms::first().with(Setting::Peer(ShardId::new(1), SpaceId::DEFAULT, vouchers()))
     }
 
     /// What `ledger` makes of `listed`, alone in its next block.
@@ -727,7 +723,7 @@ mod tests {
         assert_eq!(take(&mut ledger, &first), Settled::Listed(1, Vec::new()));
         assert_eq!(
             ledger.terms().to_string(),
-            "0: on word, peer s1 of ns0, mix ns3, follow s1 at 1",
+            "0: on word, peer s1 of sp0, mix sp3, follow s1 at 1",
             "the registry's listing"
         );
         assert_eq!(
@@ -739,7 +735,7 @@ mod tests {
         assert_eq!(take(&mut ledger, &later), Settled::Listed(2, Vec::new()));
         assert_eq!(
             ledger.terms().to_string(),
-            "0: on word, peer s1 of ns0, mix ns4, mix ns5, follow s1 at 2",
+            "0: on word, peer s1 of sp0, mix sp4, mix sp5, follow s1 at 2",
             "in place of the last"
         );
     }
@@ -747,7 +743,7 @@ mod tests {
     /// Shard 7 holding the keys `keys`, its span in `epoch`.
     fn holding(keys: &[&str], epoch: u64) -> Ledger {
         let shard = Shard::new(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             ShardId::new(7),
             Span::new("", End::Unbounded).unwrap(),
             Epoch::new(epoch),
@@ -785,14 +781,14 @@ mod tests {
         };
         assert_eq!(
             ledger.terms().to_string(),
-            "0: on word, peer s1 of ns0, mix ns3, follow s1 at 3"
+            "0: on word, peer s1 of sp0, mix sp3, follow s1 at 3"
         );
         let [right] = parted.as_slice() else {
             panic!("one new shard: {parted:?}");
         };
         assert_eq!(
             Ledger::born(right.clone()).unwrap().terms().to_string(),
-            "0: on word, peer s1 of ns0, mix ns5, follow s1 at 3",
+            "0: on word, peer s1 of sp0, mix sp5, follow s1 at 3",
             "its own leaves, at the same version"
         );
     }
@@ -816,10 +812,10 @@ mod tests {
             found
         };
         let first = taken(&mut ledger, &["dir/found/1", "dir/peer"]);
-        let terms = "0: on word, peer s1 of ns0, peer s2, follow s1 at 2";
+        let terms = "0: on word, peer s1 of sp0, peer s2, follow s1 at 2";
         assert_eq!(
             first,
-            [("s21 [, ..) at e0 in ns0".to_owned(), terms.to_owned())]
+            [("s21 [, ..) at e0 in sp0".to_owned(), terms.to_owned())]
         );
         assert_eq!(told(&ledger).0, [b"a".to_vec(), b"m".to_vec()], "all stay");
         // The one of the version it follows is founded, the next is not.
@@ -828,7 +824,7 @@ mod tests {
             .into_iter()
             .map(|new| new.0)
             .collect();
-        assert_eq!(later, ["s23 [, ..) at e0 in ns0"]);
+        assert_eq!(later, ["s23 [, ..) at e0 in sp0"]);
         let every = ledger.issue_of(&listed(&registry(&all), [1, 2, 3], DOMAIN));
         assert_eq!(every, Ok([21, 22, 23].map(ShardId::new).to_vec()));
     }
@@ -836,7 +832,7 @@ mod tests {
     #[test]
     fn a_split_takes_the_leaves_of_the_partitions_it_hands_on() {
         let shard = Shard::new(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             ShardId::new(7),
             Span::new("", End::Unbounded).unwrap(),
             Epoch::new(0),
@@ -902,9 +898,9 @@ mod tests {
             [
                 (
                     vec![b"m".to_vec(), b"z".to_vec()],
-                    "s8 [m, ..) at e1 in ns0".to_owned()
+                    "s8 [m, ..) at e1 in sp0".to_owned()
                 ),
-                (vec![b"g".to_vec()], "s9 [g, m) at e2 in ns0".to_owned()),
+                (vec![b"g".to_vec()], "s9 [g, m) at e2 in sp0".to_owned()),
             ],
             "each new shard's keys, earliest first"
         );
@@ -945,14 +941,14 @@ mod tests {
         draft.put("z", "v");
         let prepare = Prepare::alone(
             TxnId::new(1),
-            Primary::new(NamespaceId::DEFAULT, "z"),
+            Primary::new(SpaceId::DEFAULT, "z"),
             Deadline::ZERO,
-            draft.into_part(NamespaceId::DEFAULT),
+            draft.into_part(SpaceId::DEFAULT),
         );
         let _outcome = kv
             .apply(Version::new(1), Command::Prepare(prepare.unwrap()))
             .unwrap();
-        let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::new(7));
+        let shard = Shard::whole(SpaceId::DEFAULT, ShardId::new(7));
         let mut ledger = Ledger::new(ShardState::new(shard.clone(), kv))
             .on(believing().with(Setting::Follow(ShardId::new(1))))
             .listed(Arc::new(Toy));
@@ -1100,7 +1096,7 @@ mod tests {
         );
         assert_eq!(
             ledger.terms().to_string(),
-            "0: on word, peer s1 of ns0, peer s2, follow s1 at 1",
+            "0: on word, peer s1 of sp0, peer s2, follow s1 at 1",
             "the registry's committee, which the listing left out, and its peer"
         );
         let block = Tick::untimed(vec![Order::List(vec![1, 0, 0, 0]).encode()]);

@@ -7,7 +7,7 @@
 
 use oleaph_bft::{Granted, Listing, Peers};
 use oleaph_shard::ShardId;
-use oleaph_storage::{NamespaceId, Span};
+use oleaph_storage::{SpaceId, Span};
 
 use super::standings::{self, Told};
 use super::{Unlistable, founding};
@@ -33,7 +33,7 @@ pub(crate) fn read(entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Option<Listing>, Un
             Some(Told::Stands(shard, standing)) => {
                 peers = peers
                     .with(shard, standing.vouchers().clone())
-                    .keeping(shard, NamespaceId::DEFAULT);
+                    .keeping(shard, SpaceId::DEFAULT);
             }
             None => births.extend(founding::birth(key, bytes)?),
         }

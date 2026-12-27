@@ -1,7 +1,7 @@
 //! Shards that the directory asks the committee of another to found.
 //!
 //! A steward asks for one beside a shard that is there already, for a
-//! namespace to have to itself or for all to share, under an id no shard has.
+//! space to have to itself or for all to share, under an id no shard has.
 //! The directory keeps one such ask of each shard, by its round: the count of
 //! all it ever asked. What comes of it takes three steps, which the directory
 //! takes as it learns of the one before.
@@ -14,7 +14,7 @@
 //!    the directory next, hands its members the empty start of it
 //!    ([`Listing::founding`](oleaph_bft::Listing::founding)).
 //! 3. Once a proof of the new shard itself shows that it runs, the directory
-//!    places on it whom it was asked for. No namespace moves before that, so
+//!    places on it whom it was asked for. No space moves before that, so
 //!    that none waits for a shard to start.
 //!
 //! ```text
@@ -47,7 +47,7 @@ const BORN: &[u8] = b"tenants/born/";
 pub enum Purpose {
     /// All the directory opens or moves there.
     Shared,
-    /// This namespace alone, which moves there.
+    /// This space alone, which moves there.
     Only(Tenant),
 }
 

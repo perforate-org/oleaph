@@ -13,7 +13,7 @@
 //! A split or a handover, an [`Order::Reshape`], the committee does not
 //! make itself: the registry does, once a member registers it with the
 //! signatures of a quorum, which the annals gather as they gather a
-//! change's. So does the directory of shards that many namespaces share with
+//! change's. So does the directory of shards that many spaces share with
 //! a founding. A member's endorsements of each kind stand apart, so that one
 //! of a split does not take back one of a handover.
 
@@ -366,7 +366,7 @@ mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_crypto::SigningKey;
     use oleaph_shard::{Shard, ShardId};
-    use oleaph_storage::{Deadline, End, NamespaceId, Span};
+    use oleaph_storage::{Deadline, End, SpaceId, Span};
 
     use super::Annals;
     use crate::committee::{Change, Domain, Endorsement, NextKey, Signatures, Tenure};
@@ -397,7 +397,7 @@ mod tests {
 
     /// Shard 7, whole, in its first span.
     fn seven() -> Shard {
-        Shard::whole(NamespaceId::DEFAULT, ShardId::new(7))
+        Shard::whole(SpaceId::DEFAULT, ShardId::new(7))
     }
 
     /// Shard 7, in its first span, split at `at`.
@@ -521,10 +521,10 @@ mod tests {
             .clone();
         assert_eq!(annals.reshaped(&committee(), &split), [], "made");
         assert_eq!(annals.division(&split, |_| true), None, "none to join");
-        let other = Shard::whole(NamespaceId::DEFAULT, ShardId::new(9));
+        let other = Shard::whole(SpaceId::DEFAULT, ShardId::new(9));
         assert_eq!(annals.division(&other, |_| true), None, "another shard's");
         let narrow = Shard::new(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             ShardId::new(7),
             Span::new(b"a".to_vec(), End::Before(b"m".to_vec())).expect("a span"),
             oleaph_shard::Epoch::ZERO,
@@ -654,7 +654,7 @@ mod tests {
         );
         assert!(annals.reshapes(NodeId::new(3), &wanted));
         assert!(!annals.reshapes(NodeId::new(4), &wanted), "none of its own");
-        let nine = Shard::whole(NamespaceId::DEFAULT, ShardId::new(9));
+        let nine = Shard::whole(SpaceId::DEFAULT, ShardId::new(9));
         assert_eq!(annals.reshaped(&committee(), &nine), [], "another shard's");
     }
 

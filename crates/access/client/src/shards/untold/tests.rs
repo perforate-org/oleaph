@@ -7,7 +7,7 @@ use oleaph_consensus::{FastId, GivenUp, Wait};
 use oleaph_graph::{
     Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId, GraphRead, Neighbors, Vgp,
 };
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Command, Deadline, Draft, End, KvOp, Members, Scores, Script, Span, Version, WriteBatch,
 };
@@ -87,7 +87,7 @@ fn what_touches_a_changed_partition_meets_it() {
     draft.put("k", "1");
     let link = EdgeIntents::from(EdgeIntent::link(Ends::new(vertex(3), label, vertex(4))));
     let mut changed = Changed::default();
-    changed.add(&draft.into_part(NamespaceId::DEFAULT).changing(link));
+    changed.add(&draft.into_part(SpaceId::DEFAULT).changing(link));
     let starts = [3, 4].map(|vgp| start(Vgp::new(vgp)).unwrap().to_vec());
     let keys: BTreeSet<_> = starts.into_iter().chain([b"k".to_vec()]).collect();
     assert_eq!(changed, Changed(keys), "both ends, and the key");

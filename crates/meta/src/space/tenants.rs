@@ -1,8 +1,8 @@
-//! The directory of the namespaces that share shards: which shard holds
+//! The directory of the spaces that share shards: which shard holds
 //! which, and the errands it asks of each.
 //!
 //! It is a shard of its own, apart from the registry, which would otherwise
-//! take a mutation for every namespace. Anyone opens a namespace there, or
+//! take a mutation for every space. Anyone opens a space there, or
 //! only its openers if it has some ([`Tenants::opened_by`]), under a name none
 //! goes by, for themselves or for another, whose it is to erase; whoever proves that
 //! it [ended](oleaph_bft::Standing::Ended), as nobody paid its shard for it,
@@ -19,12 +19,12 @@
 //!                                  number of the last
 //! tenants/moved                    how many moves it ever asked for, u64:
 //!                                  the number of the last
-//! tenants/entry/<number>           a namespace's name, owner, shard and
+//! tenants/entry/<number>           a space's name, owner, shard and
 //!                                  stage
 //! tenants/name/<name>              the number of the one that goes by it
 //! tenants/shared/<shard>           a shard that takes some: how many
 //!                                  errands it was asked, how many
-//!                                  namespaces it has, the minute until
+//!                                  spaces it has, the minute until
 //!                                  which it is not relieved again, and
 //!                                  whether it is busy or full, or whose
 //!                                  alone it is
@@ -35,21 +35,21 @@
 //! ```
 //!
 //! Numbers, shards and places in keys are big-endian, so that they sort in
-//! order. A namespace erased leaves nothing here once its shard is proved to
+//! order. A space erased leaves nothing here once its shard is proved to
 //! have erased it.
 //!
 //! One that moves is given up by its shard first, and is written to again
 //! once all of it came to the other ([`Residence`]). Only when that is proved
 //! here does the directory say that it is there, and has the first shard
-//! erase what it kept: so no shard is ever to expect a namespace while it
+//! erase what it kept: so no shard is ever to expect a space while it
 //! holds an older copy of it, and nothing is erased that did not arrive.
 //! `specs/tenants` models it.
 //!
 //! It also keeps where each shard stands, which a steward says first and
 //! proofs carry on ([`standings`]): so whoever has the directory's charter
-//! finds the committee of any shard it places namespaces on. A steward has it
+//! finds the committee of any shard it places spaces on. A steward has it
 //! ask the committee of one of those for another shard ([`founding`]), which
-//! then takes all, or one namespace alone.
+//! then takes all, or one space alone.
 
 pub mod founding;
 pub(crate) mod listing;
@@ -69,7 +69,7 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{Command, Deadline, FieldedState, PagedError, Span, WriteBatch};
 
 use self::founding::Purpose;
-use crate::NamespaceName;
+use crate::SpaceName;
 use crate::nodes::standing::Standing;
 use crate::whole;
 
@@ -97,7 +97,7 @@ const FOUND: u8 = 14;
 const BEAR: u8 = 15;
 const START: u8 = 16;
 
-/// From which percent of what its namespaces may hold on a shard none is
+/// From which percent of what its spaces may hold on a shard none is
 /// opened there or moved there to relieve another: those on it are to have
 /// room to grow.
 const FULL: u8 = 85;
@@ -105,16 +105,16 @@ const FULL: u8 = 85;
 /// Below which percent of that some are again.
 const ROOMY: u8 = 80;
 
-/// From which percent of what its namespaces may use past their shares in a
+/// From which percent of what its spaces may use past their shares in a
 /// minute a shard is busy.
 const BUSY: u8 = 80;
 
 /// Below which percent of that it is not any more.
 const CALM: u8 = 50;
 
-/// For how many minutes after the directory moved a namespace to relieve a
+/// For how many minutes after the directory moved a space to relieve a
 /// shard it takes no word of what that one or the other carried: by then the
-/// namespace came, and a whole minute tells of both without it.
+/// space came, and a whole minute tells of both without it.
 const SETTLES: u64 = 3;
 
 /// The key of `number` under `prefix`.
@@ -133,45 +133,45 @@ fn shard_of(key: &[u8], prefix: &[u8]) -> Result<ShardId, Unlistable> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Ask {
-    /// To place namespaces on this shard from now on: a steward's to ask. One
+    /// To place spaces on this shard from now on: a steward's to ask. One
     /// that was reserved is to hold none by then.
     Share(ShardId),
-    /// To open a namespace by this name, which is then the sender's.
-    Open(NamespaceName),
-    /// To open a namespace by this name for this principal, whose it then is.
-    OpenFor(NamespaceName, Principal),
-    /// To erase this namespace, for good: its owner's to ask.
+    /// To open a space by this name, which is then the sender's.
+    Open(SpaceName),
+    /// To open a space by this name for this principal, whose it then is.
+    OpenFor(SpaceName, Principal),
+    /// To erase this space, for good: its owner's to ask.
     Erase(Tenant),
     /// To take note, on a proof, of what the directory [waits
-    /// for](Listed::awaits) of this namespace: that it came where it moves,
+    /// for](Listed::awaits) of this space: that it came where it moves,
     /// or that a shard erased it, when its name is free again if none else
     /// holds it. Anyone's to ask.
     Learn(Tenant),
-    /// To move this namespace to this shard: a steward's to ask.
+    /// To move this space to this shard: a steward's to ask.
     Move(Tenant, ShardId),
-    /// To have this shard hold this namespace alone from now on, and move it
+    /// To have this shard hold this space alone from now on, and move it
     /// there unless it is: a steward's to ask, of a shard that holds no other.
-    /// None opens there, and what else the directory asks of namespaces to
+    /// None opens there, and what else the directory asks of spaces to
     /// relieve or unload shards passes it over.
     Reserve(Tenant, ShardId),
     /// To tell whoever asks that this shard stands so: a steward's to ask. Of
-    /// one that is said to stand anywhere, only while it holds no namespace.
+    /// one that is said to stand anywhere, only while it holds no space.
     Stand(ShardId, Box<Standing>),
     /// To go by the committee this shard went on to, which the one before
     /// closed its epoch for: anyone's to ask.
     Succeed(ShardId, Box<Succession>),
-    /// To move the busiest namespace of the first shard to the second, on
+    /// To move the busiest space of the first shard to the second, on
     /// proofs of the [`Burden`] of both, if that relieves the first: anyone's
     /// to ask.
     Relieve(ShardId, ShardId),
-    /// To erase this namespace, on a proof that it
+    /// To erase this space, on a proof that it
     /// [ended](oleaph_bft::Standing::Ended) on its shard: anyone's to ask.
     Lapse(Tenant),
     /// To take note, on a proof of the [`Burden`] of this shard, that it became
-    /// full or busy, or is so no more, for where the next namespaces open:
+    /// full or busy, or is so no more, for where the next spaces open:
     /// anyone's to ask.
     Weigh(ShardId),
-    /// To move this namespace to this shard, on proofs of the [`Burden`] of
+    /// To move this space to this shard, on proofs of the [`Burden`] of
     /// this shard and of the one it is on, and of what that one keeps under
     /// [`Tenant::record`], if the one is about to be full and the other has
     /// ample room for it: anyone's to ask.
@@ -284,7 +284,7 @@ impl Ask {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             SHARE => Ok(Self::Share(ShardId::new(reader.read()?))),
-            OPEN => NamespaceName::from_bytes(reader.bytes()?).map(Self::Open),
+            OPEN => SpaceName::from_bytes(reader.bytes()?).map(Self::Open),
             ERASE => tenant(reader).map(Self::Erase),
             LEARN => tenant(reader).map(Self::Learn),
             MOVE => Ok(Self::Move(tenant(reader)?, ShardId::new(reader.read()?))),
@@ -299,7 +299,7 @@ impl Ask {
                 Ok(Self::Unload(tenant, ShardId::new(reader.read()?)))
             }
             OPEN_FOR => {
-                let name = NamespaceName::from_bytes(reader.bytes()?)?;
+                let name = SpaceName::from_bytes(reader.bytes()?)?;
                 let owner = Principal::from_bytes(reader.bytes()?);
                 Ok(Self::OpenFor(name, owner.ok_or(DecodeError::Invalid)?))
             }
@@ -329,7 +329,7 @@ impl Ask {
     }
 }
 
-/// How far a namespace that shares a shard is.
+/// How far a space that shares a shard is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Phase {
@@ -342,7 +342,7 @@ pub enum Phase {
     Erasing(u64),
 }
 
-/// A move of a namespace that is under way.
+/// A move of a space that is under way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Moving {
     /// Its number, and the shard it is to.
@@ -354,7 +354,7 @@ pub struct Moving {
 }
 
 impl Moving {
-    /// The shard that is to hold the namespace.
+    /// The shard that is to hold the space.
     #[must_use]
     pub const fn to(self) -> ShardId {
         self.to.other()
@@ -389,7 +389,7 @@ impl Moving {
     }
 }
 
-/// The copy of a namespace that the shard it moved from is to erase.
+/// The copy of a space that the shard it moved from is to erase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Left {
     shard: ShardId,
@@ -397,10 +397,10 @@ struct Left {
     place: u64,
 }
 
-/// A namespace that shares a shard, as the directory records it.
+/// A space that shares a shard, as the directory records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
-    name: NamespaceName,
+    name: SpaceName,
     owner: Principal,
     shard: ShardId,
     /// The place of the errand that opened it.
@@ -412,7 +412,7 @@ pub struct Listed {
 impl Listed {
     /// The name it goes by.
     #[must_use]
-    pub const fn name(&self) -> &NamespaceName {
+    pub const fn name(&self) -> &SpaceName {
         &self.name
     }
 
@@ -505,7 +505,7 @@ impl Listed {
     /// Reads what [`Listed::encode`] wrote.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
-            name: NamespaceName::from_bytes(reader.bytes()?)?,
+            name: SpaceName::from_bytes(reader.bytes()?)?,
             owner: Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?,
             shard: ShardId::new(reader.read()?),
             opened: reader.read()?,
@@ -527,7 +527,7 @@ impl Listed {
     }
 }
 
-/// Whether namespaces open on a shard, in the order of where they had better.
+/// Whether spaces open on a shard, in the order of where they had better.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Door {
     #[default]
@@ -593,8 +593,8 @@ impl Door {
     }
 }
 
-/// A shard that takes namespaces: how many errands it was asked, how many
-/// namespaces it has, the last minute that says nothing of how busy it is
+/// A shard that takes spaces: how many errands it was asked, how many
+/// spaces it has, the last minute that says nothing of how busy it is
 /// with those, as one came or went, and whether it is busy or full, as it
 /// proved of the minute `weighed`, or whose alone it is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -654,7 +654,7 @@ impl Load {
         Self { door, ..self }
     }
 
-    /// The same, with a namespace less.
+    /// The same, with a space less.
     const fn less(self) -> Self {
         Self {
             held: self.held.saturating_sub(1),
@@ -713,20 +713,20 @@ pub enum Unlistable {
     /// A shard shared at the word of someone who is no steward.
     #[error("{0} is no steward of the directory")]
     Unentrusted(Principal),
-    /// A namespace opened by someone other than the directory's openers.
-    #[error("{0} may not open namespaces here")]
+    /// A space opened by someone other than the directory's openers.
+    #[error("{0} may not open spaces here")]
     Uninvited(Principal),
     /// A shard shared before.
     #[error("{0} is shared already")]
     Shared(ShardId),
-    /// A shard that is another namespace's alone.
+    /// A shard that is another space's alone.
     #[error("{0} is reserved for {1}")]
     Reserved(ShardId, Tenant),
-    /// A shard reserved for a namespace while it holds another, or is to.
-    #[error("{0} holds other namespaces")]
+    /// A shard reserved for a space while it holds another, or is to.
+    #[error("{0} holds other spaces")]
     Occupied(ShardId),
-    /// A shard said to stand elsewhere than it is while it holds namespaces.
-    #[error("{0} stands somewhere already, and holds namespaces")]
+    /// A shard said to stand elsewhere than it is while it holds spaces.
+    #[error("{0} stands somewhere already, and holds spaces")]
     Standing(ShardId),
     /// A shard nobody said where it stands.
     #[error("nobody said where {0} stands")]
@@ -748,58 +748,58 @@ pub enum Unlistable {
     /// A committee that the one before did not hand its shard on to.
     #[error("the committee before did not hand {0} on so: {1}")]
     Unsucceeded(ShardId, Rejection),
-    /// A namespace opened while no shard takes any.
-    #[error("no shard takes namespaces")]
+    /// A space opened while no shard takes any.
+    #[error("no shard takes spaces")]
     Homeless,
-    /// A namespace opened while every shard that takes any is nearly full.
-    #[error("every shard that takes namespaces is nearly full")]
+    /// A space opened while every shard that takes any is nearly full.
+    #[error("every shard that takes spaces is nearly full")]
     Crowded,
     /// A shard of which nothing proves that it became busy or full, or is so
     /// no more.
     #[error("no proof shows anything new of what {0} carries")]
     Unweighed(ShardId),
-    /// A name a namespace goes by already.
+    /// A name a space goes by already.
     #[error("the name {0} is taken")]
-    Taken(NamespaceName),
-    /// A namespace the directory does not list.
+    Taken(SpaceName),
+    /// A space the directory does not list.
     #[error("{0} is not listed")]
     Unlisted(Tenant),
     /// An ask that needs no proof, which came with some.
     #[error("what is asked takes no proofs")]
     Needless,
-    /// A namespace of which nothing proves what the directory waits for, if it
+    /// A space of which nothing proves what the directory waits for, if it
     /// does for anything.
     #[error("no proof shows {0} moved or erased")]
     Unproved(Tenant),
-    /// A namespace of which nothing proves that it ended where it is.
+    /// A space of which nothing proves that it ended where it is.
     #[error("no proof shows that {0} ended")]
     Unended(Tenant),
-    /// A shard that takes no namespaces.
+    /// A shard that takes no spaces.
     #[error("{0} is not shared")]
     Unshared(ShardId),
-    /// A namespace that is on the shard it is to move to.
+    /// A space that is on the shard it is to move to.
     #[error("{0} is on {1} already")]
     Settled(Tenant, ShardId),
-    /// A namespace that moves, or whose last move left a copy that is not
+    /// A space that moves, or whose last move left a copy that is not
     /// erased yet.
     #[error("{0} is still moving")]
     Moving(Tenant),
     /// A shard that is not proved to be busy or full enough, or for which
-    /// moving its busiest namespace, or the one asked for, to the other would
+    /// moving its busiest space, or the one asked for, to the other would
     /// not do enough, or that has not room for it.
     #[error("no proof shows that {0} is relieved by {1}")]
     Unstrained(ShardId, ShardId),
-    /// A namespace of which nothing proves that it is on a shard about to be
+    /// A space of which nothing proves that it is on a shard about to be
     /// full, or that the shard it is to move to has room for it.
     #[error("no proof shows that {0} is to make room by moving")]
     Unladen(Tenant),
-    /// A namespace that is another's.
+    /// A space that is another's.
     #[error("{0} is not the owner")]
     Foreign(Principal),
-    /// A namespace erased before.
+    /// A space erased before.
     #[error("{0} is being erased already")]
     Erasing(Tenant),
-    /// More namespaces or errands than it counts.
+    /// More spaces or errands than it counts.
     #[error("the directory's numbers are exhausted")]
     Exhausted,
 }
@@ -810,7 +810,7 @@ impl From<PagedError> for Unlistable {
     }
 }
 
-/// The rules of the shard that keeps the directory of the namespaces that
+/// The rules of the shard that keeps the directory of the spaces that
 /// share shards.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tenants {
@@ -819,7 +819,7 @@ pub struct Tenants {
 }
 
 impl Tenants {
-    /// The directory whose `stewards` say which shards take namespaces, and
+    /// The directory whose `stewards` say which shards take spaces, and
     /// where anyone opens one.
     #[must_use]
     pub fn new(stewards: impl IntoIterator<Item = Principal>) -> Self {
@@ -829,16 +829,16 @@ impl Tenants {
         }
     }
 
-    /// The directory, where only `openers` open namespaces. Keys cost nothing,
+    /// The directory, where only `openers` open spaces. Keys cost nothing,
     /// so that no count per key keeps one person from taking every name and
-    /// every place: whom the namespaces pay is who opens them then, for whoever
+    /// every place: whom the spaces pay is who opens them then, for whoever
     /// paid.
     #[must_use]
     pub fn opened_by(self, openers: Writers) -> Self {
         Self { openers, ..self }
     }
 
-    /// Namespace `tenant`, if `kv` lists it.
+    /// Space `tenant`, if `kv` lists it.
     ///
     /// # Errors
     ///
@@ -847,7 +847,7 @@ impl Tenants {
         held(kv, &Self::entry_key(tenant), Listed::decode)
     }
 
-    /// The first `most` namespaces `kv` lists, by their numbers.
+    /// The first `most` spaces `kv` lists, by their numbers.
     ///
     /// # Errors
     ///
@@ -866,7 +866,7 @@ impl Tenants {
         Self::under(kv, PENDING, most)
     }
 
-    /// The namespaces of the first `most` numbers under `prefix`.
+    /// The spaces of the first `most` numbers under `prefix`.
     fn under(
         kv: &FieldedState,
         prefix: &[u8],
@@ -885,12 +885,12 @@ impl Tenants {
         named.collect()
     }
 
-    /// The namespace that goes by `name`, if `kv` lists one.
+    /// The space that goes by `name`, if `kv` lists one.
     ///
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn named(kv: &FieldedState, name: &NamespaceName) -> Result<Option<Tenant>, Unlistable> {
+    pub fn named(kv: &FieldedState, name: &SpaceName) -> Result<Option<Tenant>, Unlistable> {
         held(kv, &Self::name_key(name), tenant)
     }
 
@@ -907,14 +907,14 @@ impl Tenants {
         held(kv, &Errand::key(shard, place), Errand::decode)
     }
 
-    /// The key of the number of the namespace that goes by `name`, which
+    /// The key of the number of the space that goes by `name`, which
     /// [`Tenants::number`] reads.
     #[must_use]
-    pub fn name_key(name: &NamespaceName) -> Vec<u8> {
+    pub fn name_key(name: &SpaceName) -> Vec<u8> {
         [NAMES, name.as_str().as_bytes()].concat()
     }
 
-    /// The namespace whose number `bytes` are, the value under
+    /// The space whose number `bytes` are, the value under
     /// [`Tenants::name_key`].
     ///
     /// # Errors
@@ -931,12 +931,12 @@ impl Tenants {
         numbered(ENTRIES, tenant.get())
     }
 
-    /// How loaded `shard` is, if it takes namespaces.
+    /// How loaded `shard` is, if it takes spaces.
     fn load(kv: &FieldedState, shard: ShardId) -> Result<Option<Load>, Unlistable> {
         held(kv, &numbered(SHARED, shard.get()), Load::decode)
     }
 
-    /// The shards that take namespaces, by their ids, each with the one it is
+    /// The shards that take spaces, by their ids, each with the one it is
     /// reserved for, if it is.
     ///
     /// # Errors
@@ -963,7 +963,7 @@ impl Tenants {
     }
 
     /// Between which of the shards of `burdens`, each with what it carries, an
-    /// [`Ask::Unload`] may move a namespace: from the one that holds the most,
+    /// [`Ask::Unload`] may move a space: from the one that holds the most,
     /// if that is about to be full, to the one that holds the least, if that
     /// has ample room.
     #[must_use]
@@ -981,7 +981,7 @@ impl Tenants {
         Some((*from, *roomy.min_by_key(held)?))
     }
 
-    /// Which of `held`, namespaces with the bytes each holds on a shard that
+    /// Which of `held`, spaces with the bytes each holds on a shard that
     /// carries `laden`, to move from there to one that carries `roomy`: the
     /// least of those without which the first has ample room again, or else
     /// the most there is room for.
@@ -997,7 +997,7 @@ impl Tenants {
         one.map(|(tenant, _)| tenant)
     }
 
-    /// Some of the namespaces that stay on `shard`, `most` at most, others
+    /// Some of the spaces that stay on `shard`, `most` at most, others
     /// each `turn`.
     ///
     /// # Errors
@@ -1028,7 +1028,7 @@ impl Tenants {
         Ok(load.and_then(|load| load.carrying(burden)).is_some())
     }
 
-    /// Where the next namespace opens: the shard that has the fewest, the first
+    /// Where the next space opens: the shard that has the fewest, the first
     /// of them, of those that are neither busy nor full, or else of the busy
     /// ones. How many a shard has is known here to the last; what the shards
     /// carry is told late, and all that open in between would go to the one
@@ -1063,7 +1063,7 @@ impl Tenants {
         Ok(WriteBatch::new().put(numbered(SHARED, shard.get()), load.to_bytes()))
     }
 
-    /// How loaded each shard is that takes namespaces, by their ids.
+    /// How loaded each shard is that takes spaces, by their ids.
     fn loads(kv: &FieldedState) -> Result<Vec<(ShardId, Load)>, Unlistable> {
         let (first, last) = (numbered(SHARED, 0), numbered(SHARED, u64::MAX));
         let records = kv.range(Bound::Included(&first), Bound::Included(&last));
@@ -1149,7 +1149,7 @@ impl Tenants {
         standings::say(kv, shard, standing)
     }
 
-    /// That the directory was told where `shard` stands: no namespace goes to
+    /// That the directory was told where `shard` stands: no space goes to
     /// a shard whose committee neither its owner nor the other shards could
     /// tell.
     fn placed(kv: &FieldedState, shard: ShardId) -> Result<(), Unlistable> {
@@ -1211,7 +1211,7 @@ impl Tenants {
     /// Places on the shard that was born beside `beside` whom it was asked for,
     /// if `proofs` show that it runs.
     ///
-    /// A steward may have placed others there since, or the namespace it was
+    /// A steward may have placed others there since, or the space it was
     /// for be gone or going: then it stays as it is, for a steward to say what
     /// becomes of it.
     fn start(
@@ -1237,12 +1237,12 @@ impl Tenants {
         Ok(placed.delete(founding::key(beside)))
     }
 
-    /// Opens a namespace by `name` for `owner`, at the word of `sender`, at `now`.
+    /// Opens a space by `name` for `owner`, at the word of `sender`, at `now`.
     fn open(
         &self,
         kv: &FieldedState,
         (sender, now): (Principal, Deadline),
-        (name, owner): (NamespaceName, Principal),
+        (name, owner): (SpaceName, Principal),
     ) -> Result<WriteBatch, Unlistable> {
         if self.openers.admit(sender) == Admit::Forbidden {
             return Err(Unlistable::Uninvited(sender));
@@ -1359,11 +1359,11 @@ impl Tenants {
         listing(batch, tenant, &Listed { phase, ..entry })
     }
 
-    /// Moves the busiest namespace of `from` to `to`, if `proofs` show that
+    /// Moves the busiest space of `from` to `to`, if `proofs` show that
     /// this relieves it.
     ///
     /// Nobody tells the directory the time: a proof tells of the last whole
-    /// minute before it was made. An old one so moves a namespace that was
+    /// minute before it was made. An old one so moves a space that was
     /// busy once, and no more than one, as the next is to be of a later
     /// minute.
     fn relieve(
@@ -1385,7 +1385,7 @@ impl Tenants {
 
     /// Moves `tenant` to `to`, if `proofs` show that its shard is about to be
     /// full, and that `to` has ample room for what it holds. As
-    /// [`Tenants::relieve`], old ones move one namespace at most.
+    /// [`Tenants::relieve`], old ones move one space at most.
     fn unload(
         kv: &FieldedState,
         proofs: &Proofs<'_>,
@@ -1405,7 +1405,7 @@ impl Tenants {
     /// What `proofs` show that the shards `from` and `to` carry, of about the
     /// same minute, after one that was moved from or to either settled; with
     /// each, how loaded it is, once one moves between them. `None` when they
-    /// do not show it, or when either is reserved for one namespace.
+    /// do not show it, or when either is reserved for one space.
     fn settled(
         kv: &FieldedState,
         proofs: &Proofs<'_>,
@@ -1431,7 +1431,7 @@ impl Tenants {
         }))
     }
 
-    /// How loaded `shard` is, which holds a namespace and so takes some.
+    /// How loaded `shard` is, which holds a space and so takes some.
     fn sharing(kv: &FieldedState, shard: ShardId) -> Result<Load, Unlistable> {
         Self::load(kv, shard)?.ok_or(Unlistable::Unreadable(DecodeError::Invalid))
     }
@@ -1526,17 +1526,17 @@ impl Tenants {
 }
 
 /// Whether a shard that carries `laden` is about to be full, and one that
-/// carries `roomy` has ample room for a namespace from there that holds
+/// carries `roomy` has ample room for a space from there that holds
 /// `bytes`: it takes others after that.
 fn unloads((laden, roomy): (Burden, Burden), bytes: u64) -> bool {
     bytes > 0 && laden.is_filled(Burden::LADEN) && !roomy.with(bytes, laden).is_filled(ROOMY)
 }
 
-/// Whether a shard whose namespaces used `strain` of the units `allowed` is
+/// Whether a shard whose spaces used `strain` of the units `allowed` is
 /// busy, and moving the busiest of them to a shard with the strain of `idler`
 /// helps: that one is then under no more than three quarters of the strain
 /// that this one was. So each move leaves the busier of the two less so, and a
-/// namespace that keeps a shard busy alone is not moved about for nothing.
+/// space that keeps a shard busy alone is not moved about for nothing.
 fn relieves(burden: Burden, idler: Burden) -> bool {
     let units = u128::from(burden.strain().units());
     let busiest = burden.strain().most().map_or(0, |(_, most)| most);
@@ -1553,7 +1553,7 @@ fn listing(batch: WriteBatch, tenant: Tenant, entry: &Listed) -> Result<WriteBat
     Ok(batch.put(Tenants::entry_key(tenant), bytes))
 }
 
-/// Reads a namespace's number, `u64`.
+/// Reads a space's number, `u64`.
 fn tenant(reader: &mut Reader<'_>) -> Result<Tenant, DecodeError> {
     reader.read().map(Tenant::new)
 }
@@ -1602,7 +1602,7 @@ impl Rules for Tenants {
         told(asked(command).and_then(|ask| self.answer(kv, (sender, now), ask)))
     }
 
-    /// Which namespaces there are, whose each is and where: whoever looks for
+    /// Which spaces there are, whose each is and where: whoever looks for
     /// one by its name reads that.
     fn shows(
         &self,
@@ -1659,7 +1659,7 @@ mod tests {
 
     use super::founding::Purpose;
     use super::{Ask, Phase, Tenants};
-    use crate::NamespaceName;
+    use crate::SpaceName;
     use crate::nodes::standing::Standing;
 
     const EAST: ShardId = ShardId::new(3);
@@ -1672,7 +1672,7 @@ mod tests {
         Principal::from_bytes(name.as_bytes()).unwrap()
     }
 
-    /// The tenancy of a namespace of `owner` opened by now.
+    /// The tenancy of a space of `owner` opened by now.
     fn held_by(owner: &str) -> Tenancy {
         Tenancy::new([principal(owner)]).opened(second_of(NOW))
     }
@@ -1701,7 +1701,7 @@ mod tests {
         }
     }
 
-    /// A directory that places namespaces on `EAST` and `WEST`.
+    /// A directory that places spaces on `EAST` and `WEST`.
     fn directory() -> FieldedState {
         let mut kv = FieldedState::default();
         for shard in [EAST, WEST] {
@@ -1734,12 +1734,12 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_opens_where_the_fewest_are() {
+    fn a_space_opens_where_the_fewest_are() {
         let mut kv = directory();
         for (name, owner) in [("shop", "ann"), ("game", "bob"), ("blog", "ann")] {
             assert_eq!(ask(&mut kv, owner, &open(name)), "", "{name}");
         }
-        let shop: NamespaceName = "shop".parse().unwrap();
+        let shop: SpaceName = "shop".parse().unwrap();
         assert_eq!(Tenants::named(&kv, &shop).unwrap(), Some(FIRST));
         let listed = Tenants::listed(&kv, FIRST).unwrap().unwrap();
         assert_eq!(listed.name(), &shop);
@@ -1762,7 +1762,7 @@ mod tests {
     }
 
     #[test]
-    fn only_its_owner_erases_a_namespace_and_once() {
+    fn only_its_owner_erases_a_space_and_once() {
         let mut kv = directory();
         assert_eq!(ask(&mut kv, "ann", &open("shop")), "");
         let erase = Ask::Erase(FIRST);
@@ -1785,7 +1785,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_is_one_namespaces() {
+    fn a_name_is_one_spaces() {
         let mut kv = directory();
         assert_eq!(ask(&mut kv, "ann", &open("shop")), "");
         refused(&mut kv, "bob", &open("shop"), "the name shop is taken");
@@ -1793,7 +1793,7 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_opened_for_another_is_theirs() {
+    fn a_space_opened_for_another_is_theirs() {
         let mut kv = directory();
         let open_for = |name: &str, owner| Ask::OpenFor(name.parse().unwrap(), principal(owner));
         assert_eq!(ask(&mut kv, "bob", &open_for("shop", "ann")), "");
@@ -1818,7 +1818,7 @@ mod tests {
         for sender in ["ann", "sam"] {
             for asked in [&open("shop"), &for_ann] {
                 let refusal = ask_of(&rules, &mut kv, sender, asked);
-                assert!(refusal.contains("may not open namespaces"), "{refusal}");
+                assert!(refusal.contains("may not open spaces"), "{refusal}");
             }
         }
         assert_eq!(ask_of(&rules, &mut kv, "cat", &for_ann), "");
@@ -1830,7 +1830,7 @@ mod tests {
     }
 
     #[test]
-    fn the_directory_lists_its_namespaces_and_those_it_waits_for() {
+    fn the_directory_lists_its_spaces_and_those_it_waits_for() {
         let mut kv = directory();
         for name in ["shop", "game", "blog"] {
             assert_eq!(ask(&mut kv, "ann", &open(name)), "", "{name}");

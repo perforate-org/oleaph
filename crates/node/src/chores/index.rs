@@ -2,7 +2,7 @@
 //!
 //! The index is each replica's own, built after it applies and outside
 //! consensus. Every [`EVERY`], for each replica whose shard is searchable
-//! (as its namespace's `searchable` record had it install), this node
+//! (as its space's `searchable` record had it install), this node
 //! takes the keys the replica changed since the last round and indexes
 //! their values as they are now, with the replica's version as the index's
 //! watermark. The first round, and the first after the replica's state was
@@ -19,7 +19,7 @@
 //! searches wait for none of it.
 //!
 //! What the indexes hold is saved every minute and as the node stops,
-//! each in the directory `<dir>/index/<namespace>/<shard>`. A node that
+//! each in the directory `<dir>/index/<space>/<shard>`. A node that
 //! starts again opens them, and the first round makes up for what changed
 //! since. A shard this node no longer holds, or that is no longer
 //! searchable, loses its directory too.
@@ -37,7 +37,7 @@ use oleaph_consensus::Replicated as _;
 use oleaph_index::{Embedded, Encoder, Index, IndexError, Reader};
 use oleaph_net::{Replica, Unsearched};
 use oleaph_raft::Followed;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{AnyMedium, Keys, Searchable, Searched, Version, group};
 use tokio::task::{JoinHandle, spawn_blocking};
 
@@ -54,15 +54,15 @@ pub struct Indexes {
     encoder: Encoder,
     /// What reads the best of what a reranked search finds, if anything.
     reader: Option<Arc<Reader>>,
-    /// Where each index is saved, by namespace and shard.
+    /// Where each index is saved, by space and shard.
     dir: PathBuf,
     held: Arc<Mutex<BTreeMap<ShardId, Held>>>,
 }
 
-/// One shard's index, and the namespace the shard is of.
+/// One shard's index, and the space the shard is of.
 #[derive(Debug, Clone)]
 struct Held {
-    namespace: NamespaceId,
+    space: SpaceId,
     index: Arc<Index>,
 }
 
@@ -178,7 +178,7 @@ impl Indexes {
         })
     }
 
-    /// The `k` passages of the namespace `namespace` that best match
+    /// The `k` passages of the space `space` that best match
     /// `query`, as each shard's index ranks them: the best `k` of each, best
     /// first by score within the shard.
     ///
@@ -187,14 +187,14 @@ impl Indexes {
     /// When an index fails on the query.
     pub fn search_here(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         query: &str,
         k: usize,
     ) -> Result<Vec<Hit>, IndexError> {
         let shards: Vec<Arc<Index>> = self
             .lock()
             .values()
-            .filter(|held| held.namespace == namespace)
+            .filter(|held| held.space == space)
             .map(|held| Arc::clone(&held.index))
             .collect();
         let mut hits = Vec::new();
@@ -214,12 +214,12 @@ impl Indexes {
     /// Indexes what `replica` changed since the last round.
     fn keep_one(&self, replica: &Replica) -> Result<(), Unkept> {
         let shard = replica.shard_id();
-        let namespace = replica.shard().namespace();
+        let space = replica.shard().space();
         let Some((version, changes, followed)) = replica.follow_changes(take) else {
             return Err(Unkept);
         };
         if followed == Followed::Everything {
-            let index = self.begin(shard, namespace);
+            let index = self.begin(shard, space);
             let documents = changes
                 .into_iter()
                 .filter_map(|(key, value)| Some((key, value?)));
@@ -232,19 +232,19 @@ impl Indexes {
 
     /// The index to settle on every key of `shard`: the one it has, or the
     /// one saved of it, or an empty one.
-    fn begin(&self, shard: ShardId, namespace: NamespaceId) -> Arc<Index> {
+    fn begin(&self, shard: ShardId, space: SpaceId) -> Arc<Index> {
         if let Some(held) = self.lock().get(&shard)
-            && held.namespace == namespace
+            && held.space == space
         {
             return Arc::clone(&held.index);
         }
         // Opening reads the files whole, while searches of others go on.
-        let index = Index::open(self.encoder.clone(), &self.dir_of(namespace, shard))
+        let index = Index::open(self.encoder.clone(), &self.dir_of(space, shard))
             // It is made again each time the node starts, then.
             .unwrap_or_else(|_| Index::new(self.encoder.clone()));
         let index = Arc::new(index);
         let held = Held {
-            namespace,
+            space,
             index: Arc::clone(&index),
         };
         let was = self.lock().insert(shard, held);
@@ -263,7 +263,7 @@ impl Indexes {
             replica.unfollow_changes();
             drop(held.index.remove());
         }
-        let dir = self.dir_of(replica.shard().namespace(), shard);
+        let dir = self.dir_of(replica.shard().space(), shard);
         remove_saved(&dir, || replica.read_local(|state| state.kv().version()));
     }
 
@@ -289,10 +289,10 @@ impl Indexes {
         }
     }
 
-    /// Where the index of `shard`, of `namespace`, is saved.
-    fn dir_of(&self, namespace: NamespaceId, shard: ShardId) -> PathBuf {
+    /// Where the index of `shard`, of `space`, is saved.
+    fn dir_of(&self, space: SpaceId, shard: ShardId) -> PathBuf {
         self.dir
-            .join(namespace.get().to_string())
+            .join(space.get().to_string())
             .join(shard.get().to_string())
     }
 
@@ -314,8 +314,8 @@ fn remove_saved(dir: &Path, at: impl FnOnce() -> Version) {
 /// The directories of the indexes saved under `dir`.
 fn saved(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut indexes = Vec::new();
-    for namespace in fs::read_dir(dir)? {
-        for index in fs::read_dir(namespace?.path())? {
+    for space in fs::read_dir(dir)? {
+        for index in fs::read_dir(space?.path())? {
             indexes.push(index?.path());
         }
     }
@@ -519,7 +519,7 @@ mod tests {
     use oleaph_infer::{Digest, Embedder, ModelFile, Reranker};
     use oleaph_net::{Searching as _, Unsearched};
     use oleaph_raft::Followed;
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardStateOn};
+    use oleaph_shard::{Epoch, Shard, ShardId, ShardStateOn, SpaceId};
     use oleaph_storage::group::Slot;
     use oleaph_storage::{
         AnyMedium, Command, End, KvStateOn, Outcome, Span, Version, WriteBatch, group,
@@ -535,7 +535,7 @@ mod tests {
         let applied = kv.apply(Version::new(1), Command::Kv(batch));
         assert!(matches!(applied, Ok(Outcome::Committed(_))), "{applied:?}");
         let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
-        let shard = Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::new(1));
+        let shard = Shard::new(SpaceId::DEFAULT, ShardId::FIRST, span, Epoch::new(1));
         ShardStateOn::new(shard, kv)
     }
 
@@ -581,7 +581,7 @@ mod tests {
     /// document at each of `versions`, a part apiece.
     fn indexes(encoder: Encoder, dir: &Path, versions: u64) -> (Indexes, Arc<Index>) {
         let indexes = Indexes::new(encoder, dir.to_owned());
-        let index = indexes.begin(ShardId::FIRST, NamespaceId::DEFAULT);
+        let index = indexes.begin(ShardId::FIRST, SpaceId::DEFAULT);
         for at in 1..=versions {
             let document = (format!("doc{at}").into_bytes(), Some(b"tea".to_vec()));
             let _applied = index.apply(Version::new(at), [document]).unwrap();
@@ -601,9 +601,9 @@ mod tests {
     fn an_index_is_saved_until_its_shard_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let (first, index) = indexes(Encoder::Lexical, dir.path(), 2);
-        let again = first.begin(ShardId::FIRST, NamespaceId::DEFAULT);
+        let again = first.begin(ShardId::FIRST, SpaceId::DEFAULT);
         assert!(Arc::ptr_eq(&index, &again), "the one it has");
-        let at = first.dir_of(NamespaceId::DEFAULT, ShardId::FIRST);
+        let at = first.dir_of(SpaceId::DEFAULT, ShardId::FIRST);
         assert_eq!(Index::saved_at(&at), None);
         first.save();
         assert_eq!(Index::saved_at(&at), Some(Version::new(2)));
@@ -622,7 +622,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (before, _index) = indexes(Encoder::Lexical, dir.path(), 1);
         before.save();
-        let at = before.dir_of(NamespaceId::DEFAULT, ShardId::FIRST);
+        let at = before.dir_of(SpaceId::DEFAULT, ShardId::FIRST);
         let after = Indexes::new(Encoder::Lexical, dir.path().to_owned());
         after.drop_others(&BTreeSet::from([ShardId::FIRST]));
         assert!(at.exists(), "here");
@@ -635,7 +635,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (indexes, _index) = indexes(Encoder::Lexical, dir.path(), 2);
         indexes.save();
-        let at = indexes.dir_of(NamespaceId::DEFAULT, ShardId::FIRST);
+        let at = indexes.dir_of(SpaceId::DEFAULT, ShardId::FIRST);
         remove_saved(&at, || Version::new(1));
         assert!(at.exists(), "it may still learn that it is searchable");
         remove_saved(&at, || Version::new(2));
@@ -651,7 +651,7 @@ mod tests {
             let _applied = index.apply(Version::new(at), [document]).unwrap();
             indexes.save();
         }
-        let at = indexes.dir_of(NamespaceId::DEFAULT, ShardId::FIRST);
+        let at = indexes.dir_of(SpaceId::DEFAULT, ShardId::FIRST);
         let before = parts(&at).len();
         indexes.tidy();
         indexes.save();
@@ -664,7 +664,7 @@ mod tests {
         let (indexes, index) = indexes(Encoder::Lexical, dir.path(), 1);
         indexes.save();
         assert_eq!(indexes.each(|each| each.search("tea", 1)).len(), 1);
-        let at = indexes.dir_of(NamespaceId::DEFAULT, ShardId::FIRST);
+        let at = indexes.dir_of(SpaceId::DEFAULT, ShardId::FIRST);
         for part in parts(&at) {
             let len = fs::metadata(&part).unwrap().len();
             fs::write(&part, vec![0xff; usize::try_from(len).unwrap()]).unwrap();

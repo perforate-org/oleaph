@@ -1,4 +1,4 @@
-//! Namespaces that share a shard, opened and erased from the console.
+//! Spaces that share a shard, opened and erased from the console.
 
 use std::path::Path;
 use std::sync::mpsc::{self, TryRecvError};
@@ -21,17 +21,17 @@ fn joins(who: &Path, charters: &[String], args: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// What `oleaph namespace` tells whoever has the keys in `who` of `args`.
+/// What `oleaph space` tells whoever has the keys in `who` of `args`.
 fn lodge(who: &Path, charters: &[String], args: &[&str]) -> (bool, String) {
     let args = joins(who, charters, args);
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    once("namespace", &args)
+    once("space", &args)
 }
 
-/// What whoever has the keys in `who` is shown of `ops` on the namespace
+/// What whoever has the keys in `who` is shown of `ops` on the space
 /// `name`.
 fn ask(who: &Path, charters: &[String], (name, ops): (&str, &[&str])) -> (bool, String) {
-    let args = joins(who, charters, &[&["--namespace", name], ops].concat());
+    let args = joins(who, charters, &[&["--space", name], ops].concat());
     client(&args.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
@@ -53,7 +53,7 @@ fn believe(console: &mut Console, dir: &Path, (shard, serial): (u64, u64), peer:
 
 /// A node with the keys in `dir`, which lets the clients of the transport
 /// keys `clients` in, or takes everyone as a guest when there are none. It
-/// keeps a directory of namespaces, shard 90, of which its own caller and
+/// keeps a directory of spaces, shard 90, of which its own caller and
 /// `agent`, if any, are stewards, and shards 91 and 92, which they share, each
 /// believing the directory's committee: each may use 100 units of one in a
 /// second, and none is spare. The charters of the three come with it.
@@ -61,7 +61,7 @@ fn landlord(dir: &Path, clients: &[String], agent: Option<&str>) -> (Console, [S
     letting(dir, clients, (agent, "100 0"))
 }
 
-/// The same, where each namespace may use, and all of them past that, what
+/// The same, where each space may use, and all of them past that, what
 /// `quota` says, with the lines after it: `OWN` is the node's caller.
 fn letting(
     dir: &Path,
@@ -121,7 +121,7 @@ fn hosting(
 }
 
 #[test]
-fn whoever_opens_a_namespace_reads_and_writes_it_alone() {
+fn whoever_opens_a_space_reads_and_writes_it_alone() {
     let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let keys = [&ann, &bob].map(|dir| key_of(dir.path()));
     let (mut console, charters) = landlord(node.path(), &keys, None);
@@ -152,7 +152,7 @@ fn whoever_opens_a_namespace_reads_and_writes_it_alone() {
     starts((&bob, "shop", &["put", "a", "stolen"]), stolen);
     // Nor may she write more than her share, and all that is spare.
     let long = "x".repeat(110 << 10);
-    let much = "refused: the namespace used its share of the shard for this second";
+    let much = "refused: the space used its share of the shard for this second";
     starts((&ann, "shop", &["put", "a", &long]), much);
     assert_eq!(lodge(&bob, "erase", "shop"), taken);
     starts((&ann, "shop", &both), "a = apple\nb = box\n");
@@ -165,7 +165,7 @@ fn whoever_opens_a_namespace_reads_and_writes_it_alone() {
 }
 
 #[test]
-fn where_openers_are_named_only_they_open_namespaces() {
+fn where_openers_are_named_only_they_open_spaces() {
     let [node, ann, cashier] = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let keys = [&ann, &cashier].map(|dir| key_of(dir.path()));
     let [hers, theirs] = [&ann, &cashier].map(|dir| principal_of(dir.path()));
@@ -179,7 +179,7 @@ fn where_openers_are_named_only_they_open_namespaces() {
     assert_eq!(lodge(&ann, &["open", "shop"]), refused);
     assert_eq!(lodge(&ann, &["open-for", "shop", &hers]), refused);
     let own = console.ask("tenant 90 open shop", 1);
-    assert!(own.contains("may not open namespaces here"), "{own}");
+    assert!(own.contains("may not open spaces here"), "{own}");
 
     let opened = (true, format!("ok: shop is open for {hers}"));
     assert_eq!(lodge(&cashier, &["open-for", "shop", &hers]), opened);
@@ -230,10 +230,10 @@ fn a_guest_reads_and_writes_what_is_its_own_alone() {
 }
 
 #[test]
-fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
+fn a_space_that_is_not_paid_for_is_read_and_not_written() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
     // Twenty credits a command, and one for each GiB held for a second: five
-    // hold a namespace of a few bytes, which counts as 2 KiB, for 30 days.
+    // hold a space of a few bytes, which counts as 2 KiB, for 30 days.
     // Holding it costs a whole one whenever it is billed in a later second,
     // so what is paid leaves some for a machine that takes its time.
     let quota = "100 0\nprepaid OWN 20 1 30";
@@ -242,7 +242,7 @@ fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
     let lodge = |who: &Path, args: &[&str]| lodge(who, &charters, args);
     assert!(lodge(ann.path(), &["open", "shop"]).0, "opened");
     let ask = |ops: &[&str]| ask(ann.path(), &charters, ("shop", ops)).1;
-    let unpaid = "refused: too little is left of what was paid for the namespace";
+    let unpaid = "refused: too little is left of what was paid for the space";
     let refused = ask(&["put", "a", "apple"]);
     assert!(refused.starts_with(unpaid), "{refused}");
     let broke = "0 credits left of 0 paid, 5 of them kept to hold it and its 0 bytes: \
@@ -257,7 +257,7 @@ fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
         hers,
         (
             false,
-            "oleaph: the shard's namespaces do not pay this client".to_owned()
+            "oleaph: the shard's spaces do not pay this client".to_owned()
         )
     );
     let paid = lodge(node.path(), &["pay", "shop", "40"]);
@@ -280,10 +280,10 @@ fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// A credit lasts a byte for a second, the namespace itself is 2,048 of them,
+/// A credit lasts a byte for a second, the space itself is 2,048 of them,
 /// and nobody is given time to pay.
 #[test]
-fn a_node_erases_a_namespace_that_nobody_pays_for_by_itself() {
+fn a_node_erases_a_space_that_nobody_pays_for_by_itself() {
     let node = tempfile::tempdir().unwrap();
     let quota = "100 0\nprepaid OWN 1 1073741824 0 0";
     let (mut console, charters) = letting(node.path(), &[], (None, quota));
@@ -294,15 +294,15 @@ fn a_node_erases_a_namespace_that_nobody_pays_for_by_itself() {
     let put = ask(node.path(), &charters, ("shop", &["put", "a", "apple"])).1;
     assert!(put.starts_with("committed at"), "{put}");
     let left = awaited(&mut console, "errand", ("tenants 90", 1), |shown| {
-        shown == "no namespace"
+        shown == "no space"
     });
-    assert_eq!(left, "no namespace", "erased");
+    assert_eq!(left, "no space", "erased");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
 /// Nobody reads it again: its member finds it.
 #[test]
-fn a_value_that_expired_costs_its_namespace_nothing_more() {
+fn a_value_that_expired_costs_its_space_nothing_more() {
     let node = tempfile::tempdir().unwrap();
     let quota = "100 1000\nprepaid OWN 1 1073741824 30";
     let (mut console, charters) = letting(node.path(), &[], (None, quota));
@@ -335,7 +335,7 @@ fn a_value_that_expired_costs_its_namespace_nothing_more() {
 }
 
 #[test]
-fn the_nodes_carry_what_opens_and_erases_a_namespace() {
+fn the_nodes_carry_what_opens_and_erases_a_space() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let steward = principal_of(dir);
@@ -343,7 +343,7 @@ fn the_nodes_carry_what_opens_and_erases_a_namespace() {
 
     assert_eq!(
         console.ask("tenant 90 open shop", 1),
-        "error: no shard takes namespaces",
+        "error: no shard takes spaces",
         "no shard named"
     );
     assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
@@ -361,9 +361,9 @@ fn the_nodes_carry_what_opens_and_erases_a_namespace() {
     );
     // The shard runs both errands, and the directory hears of it.
     let left = awaited(&mut console, "errand", ("tenants 90", 1), |shown| {
-        shown == "no namespace"
+        shown == "no space"
     });
-    assert_eq!(left, "no namespace", "erased");
+    assert_eq!(left, "no space", "erased");
     assert_eq!(console.ask("tenant 90 open shop", 1), "ok", "opens");
     assert_eq!(
         console.ask("tenants 90", 1),
@@ -385,16 +385,16 @@ fn nodes_that_share_no_shard_carry_errands_between_theirs() {
     assert_eq!(directory.ask("tenant 90 open shop", 1), "ok", "opens");
     assert_eq!(directory.ask("tenant 90 erase 1", 1), "ok", "erases");
     let left = awaited(&mut directory, "errand", ("tenants 90", 1), |shown| {
-        shown == "no namespace"
+        shown == "no space"
     });
-    assert_eq!(left, "no namespace", "erased");
+    assert_eq!(left, "no space", "erased");
     for console in [directory, shard] {
         assert!(console.quit().is_empty(), "nothing more");
     }
 }
 
 #[test]
-fn a_steward_moves_a_namespace_and_its_owner_finds_it() {
+fn a_steward_moves_a_space_and_its_owner_finds_it() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
     let (mut console, charters) = landlord(node.path(), &[key_of(ann.path())], None);
     assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
@@ -426,7 +426,7 @@ fn a_steward_moves_a_namespace_and_its_owner_finds_it() {
 }
 
 #[test]
-fn a_steward_who_moves_a_namespace_brings_it_there_at_once() {
+fn a_steward_who_moves_a_space_brings_it_there_at_once() {
     let [node, ann, agent] = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let keys = [&ann, &agent].map(|dir| key_of(dir.path()));
     let steward = principal_of(agent.path());
@@ -456,7 +456,7 @@ fn a_steward_who_moves_a_namespace_brings_it_there_at_once() {
 }
 
 #[test]
-fn a_steward_gives_a_namespace_a_shard_to_itself() {
+fn a_steward_gives_a_space_a_shard_to_itself() {
     let [node, ann, agent] = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let keys = [&ann, &agent].map(|dir| key_of(dir.path()));
     let steward = principal_of(agent.path());
@@ -482,7 +482,7 @@ fn a_steward_gives_a_namespace_a_shard_to_itself() {
     let homes = homes.map(|(name, shard)| format!("{name} s{shard} open {owner}"));
     assert_eq!(console.ask("tenants 90", 3), homes.join("\n"));
     let refused = console.ask("tenant 90 reserve 2 92", 1);
-    assert!(refused.contains("s92 holds other namespaces"), "{refused}");
+    assert!(refused.contains("s92 holds other spaces"), "{refused}");
     let changed = ask(&["put", "b", "pear"]);
     assert!(changed.starts_with("committed at"), "{changed}");
     let both = ask(&["get", "a", "get", "b"]);
@@ -491,7 +491,7 @@ fn a_steward_gives_a_namespace_a_shard_to_itself() {
 }
 
 #[test]
-fn a_node_founds_a_shard_for_a_namespace_and_brings_it_there() {
+fn a_node_founds_a_shard_for_a_space_and_brings_it_there() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
     let keys = [key_of(ann.path())];
     let (mut console, charters, args) = hosting(
@@ -549,12 +549,12 @@ fn a_node_founds_a_shard_for_a_namespace_and_brings_it_there() {
 }
 
 /// How many of a node's shortest rounds, of a second, it may take to bring a
-/// namespace to where it goes: less than there is between two rounds of
+/// space to where it goes: less than there is between two rounds of
 /// errands.
 const BRINGS: usize = 8;
 
 /// How many rounds of errands, of ten seconds, a node may take to found a shard
-/// and bring a namespace there.
+/// and bring a space there.
 const FOUNDS: usize = 12;
 
 /// How many rounds of errands, of ten seconds, a node may take to see that a
@@ -563,7 +563,7 @@ const FOUNDS: usize = 12;
 const SEES_BUSY: usize = 30;
 
 #[test]
-fn a_node_moves_a_namespace_off_a_busy_shard_by_itself() {
+fn a_node_moves_a_space_off_a_busy_shard_by_itself() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
     let (mut console, charters) = letting(node.path(), &[key_of(ann.path())], (None, "0 2"));
     assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
@@ -606,10 +606,10 @@ fn a_node_moves_a_namespace_off_a_busy_shard_by_itself() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// The directory places a namespace where the fewest are, but on no shard that
+/// The directory places a space where the fewest are, but on no shard that
 /// is nearly full, as its member finds.
 #[test]
-fn a_node_opens_no_namespace_on_a_shard_that_is_nearly_full() {
+fn a_node_opens_no_space_on_a_shard_that_is_nearly_full() {
     let node = tempfile::tempdir().unwrap();
     let (mut console, charters) = letting(node.path(), &[], (None, "100 0 32MiB 1KiB"));
     for shard in [91, 92] {
@@ -645,7 +645,7 @@ fn a_node_opens_no_namespace_on_a_shard_that_is_nearly_full() {
 }
 
 #[test]
-fn a_node_moves_a_namespace_off_a_shard_that_is_about_to_be_full() {
+fn a_node_moves_a_space_off_a_shard_that_is_about_to_be_full() {
     let node = tempfile::tempdir().unwrap();
     let (mut console, charters) = letting(node.path(), &[], (None, "100 0 32MiB 1KiB"));
     assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
@@ -710,7 +710,7 @@ fn the_directory_s_charter_leads_to_shards_whose_committees_changed() {
     };
     opens(&ann, "shop");
     let taken = console.ask("tenant 90 stand 91", 1);
-    let why = "error: s91 stands somewhere already, and holds namespaces";
+    let why = "error: s91 stands somewhere already, and holds spaces";
     assert_eq!(taken, why);
 
     renew(&mut console, node.path(), 91);

@@ -1,4 +1,4 @@
-//! What an operator asks, on the console, of a directory of the namespaces
+//! What an operator asks, on the console, of a directory of the spaces
 //! that share shards, which this node keeps a replica of.
 
 use std::collections::BTreeMap;
@@ -13,7 +13,7 @@ use oleaph_storage::Outcome;
 use super::Committees;
 use crate::{Net, client};
 
-/// The most namespaces shown at once.
+/// The most spaces shown at once.
 const SHOWN: usize = 1000;
 
 /// Why the directory did not do what it was asked.
@@ -43,38 +43,38 @@ enum Unasked {
 /// What a line of the console asks of the directory in a shard.
 ///
 /// ```text
-/// tenants <id>             the namespaces that share shards, as the directory shard <id> keeps lists them, each with its
+/// tenants <id>             the spaces that share shards, as the directory shard <id> keeps lists them, each with its
 ///                          number, name, shard, stage and owner
-/// tenant <id> share <id>   have that directory place namespaces on the second shard from now on; a steward's to ask
+/// tenant <id> share <id>   have that directory place spaces on the second shard from now on; a steward's to ask
 ///                          it tells clients where that stands, as the charter this node was given of it says
-/// tenant <id> stand <id>   have it tell only that, of a shard that holds no namespace yet or that it told nothing of
+/// tenant <id> stand <id>   have it tell only that, of a shard that holds no space yet or that it told nothing of
 /// tenant <id> shards       the shards that directory tells of, each with the epoch it stands in, and whose it is alone
 /// tenant <id> open <name> [<principal>]
-///                          open a namespace there, which is then this node's caller's, or that principal's
+///                          open a space there, which is then this node's caller's, or that principal's
 /// tenant <id> move <n> <id>
-///                          move the namespace of that number to the second shard, where it is written to again once all
+///                          move the space of that number to the second shard, where it is written to again once all
 ///                          of it came; a steward's to ask
 /// tenant <id> reserve <n> <id>
 ///                          the same, to a shard that holds no other, and from then on holds that one alone
 /// tenant <id> share <id> like <id>
 ///                          have the committee of the third shard found the second, which is not there yet, on its own
-///                          nodes, and place namespaces there once it runs; a steward's to ask, and up to each node
+///                          nodes, and place spaces there once it runs; a steward's to ask, and up to each node
 ///                          (`run --founding`)
 /// tenant <id> reserve <n> <id> like <id>
-///                          the same, for the namespace of that number alone, which then moves there
-/// tenant <id> erase <n>    erase the namespace of that number for good; its owner's to ask
+///                          the same, for the space of that number alone, which then moves there
+/// tenant <id> erase <n>    erase the space of that number for good; its owner's to ask
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Asking {
-    /// To show the namespaces it lists.
+    /// To show the spaces it lists.
     Show(ShardId),
-    /// To show the shards it places namespaces on, or tells of.
+    /// To show the shards it places spaces on, or tells of.
     Shards(ShardId),
     /// To tell whoever asks where the second stands.
     Stand(ShardId, ShardId),
     /// To do this, and to tell first where the shard stands that is to take
-    /// namespaces by it, unless it does already.
+    /// spaces by it, unless it does already.
     Do(ShardId, Ask),
 }
 
@@ -135,7 +135,7 @@ impl Asking {
 }
 
 /// Has `directory` do `ask`, once it tells where the shard stands that is to
-/// take namespaces by it, if one is.
+/// take spaces by it, if one is.
 async fn place(
     net: Net<'_>,
     committees: &Committees,
@@ -195,7 +195,7 @@ pub(crate) fn taken(settled: &Settled) -> Result<(), String> {
     })
 }
 
-/// A line for each of the first namespaces that the directory in the shard
+/// A line for each of the first spaces that the directory in the shard
 /// `directory` lists: its number, name, shard, stage and owner.
 async fn show(committees: &Committees, directory: ShardId) -> Result<String, Unasked> {
     let replica = committees
@@ -204,12 +204,12 @@ async fn show(committees: &Committees, directory: ShardId) -> Result<String, Una
     let listed = replica.read(|state| Tenants::first(state.kv(), SHOWN));
     let lines: Vec<_> = listed.await??.iter().map(line).collect();
     if lines.is_empty() {
-        return Ok("no namespace".to_owned());
+        return Ok("no space".to_owned());
     }
     Ok(lines.join("\n"))
 }
 
-/// A line for each shard that `directory` places namespaces on, or tells of:
+/// A line for each shard that `directory` places spaces on, or tells of:
 /// the epoch it stands in, whom it is reserved for, and beside which it is
 /// founded until it runs.
 async fn shards(committees: &Committees, directory: ShardId) -> Result<String, Unasked> {
@@ -253,7 +253,7 @@ async fn shards(committees: &Committees, directory: ShardId) -> Result<String, U
     Ok(lines.join("\n"))
 }
 
-/// The line of one namespace.
+/// The line of one space.
 fn line((tenant, listed): &(Tenant, Listed)) -> String {
     let stage = match listed.phase() {
         Phase::Erasing(_) => "erasing",

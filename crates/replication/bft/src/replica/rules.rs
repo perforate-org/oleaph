@@ -96,7 +96,7 @@ pub trait Rules: fmt::Debug + Send + Sync {
         Err(Disallowed::new("the shard's rules take no proofs").into())
     }
 
-    /// How much the commands of each namespace may use of the shard in a
+    /// How much the commands of each space may use of the shard in a
     /// second, for rules that let several share it. A command of the keys
     /// of one then counts against it, and past it changes nothing.
     fn quota(&self) -> Option<Quota> {
@@ -148,7 +148,7 @@ impl Disallowed {
         }
     }
 
-    /// Disallowed for `reason`, as its namespace used its share of the
+    /// Disallowed for `reason`, as its space used its share of the
     /// shard for the second.
     pub(crate) fn spent(reason: impl fmt::Display) -> Self {
         Self {
@@ -157,7 +157,7 @@ impl Disallowed {
         }
     }
 
-    /// Disallowed for `reason`, as its namespace holds as much as it may.
+    /// Disallowed for `reason`, as its space holds as much as it may.
     pub(crate) fn full(reason: impl fmt::Display) -> Self {
         Self {
             abort: Abort::Barred(Barred::Full),
@@ -166,7 +166,7 @@ impl Disallowed {
     }
 
     /// Disallowed for `reason`, as too little is left of what was paid for
-    /// its namespace.
+    /// its space.
     pub(crate) fn unpaid(reason: impl fmt::Display) -> Self {
         Self {
             abort: Abort::Barred(Barred::Unpaid),
@@ -252,7 +252,7 @@ impl Asker {
 }
 
 impl Commands {
-    /// How much each namespace may use of the shard, if several share it.
+    /// How much each space may use of the shard, if several share it.
     pub(crate) fn quota(&self) -> Option<Quota> {
         match self {
             Self::KeyValue => None,
@@ -424,7 +424,7 @@ mod tests {
     use oleaph_crypto::{Principal, Trust};
     use oleaph_storage::{
         Collect, Command, Contents, Deadline, Digest, Draft, End, FieldedState, Hand, Handing,
-        Install, NamespaceId, OutcallId, Outcalled, Outline, Part, Passage, Prepare, Primary, Span,
+        Install, OutcallId, Outcalled, Outline, Part, Passage, Prepare, Primary, SpaceId, Span,
         TxnId, Version, Way, Whole, WriteBatch, Writers,
     };
 
@@ -517,9 +517,9 @@ mod tests {
     fn a_writer_prepares_a_part_as_itself_and_not_as_an_app() {
         let mut draft = Draft::new(Version::new(1));
         draft.put("app/shop/a", "1");
-        let own = draft.into_part(NamespaceId::DEFAULT);
+        let own = draft.into_part(SpaceId::DEFAULT);
         let prepare = |part: Part| {
-            let primary = Primary::new(NamespaceId::DEFAULT, "a");
+            let primary = Primary::new(SpaceId::DEFAULT, "a");
             let outline = Outline::alone(&part).unwrap();
             let (id, deadline) = (TxnId::new(1), Deadline::from_millis(9));
             Command::Prepare(Prepare::new(id, primary, deadline, outline, part))
@@ -550,17 +550,17 @@ mod tests {
 
     #[test]
     fn no_command_hands_keys_over_unrecorded() {
-        let nothing = || Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT);
+        let nothing = || Draft::new(Version::ZERO).into_part(SpaceId::DEFAULT);
         let prepare = |part: Part| {
             let outline = Outline::of([part.digest().unwrap()]).unwrap();
-            let primary = Primary::new(NamespaceId::DEFAULT, "a");
+            let primary = Primary::new(SpaceId::DEFAULT, "a");
             let deadline = Deadline::from_millis(9);
             let id = TxnId::new(1);
             Command::Prepare(Prepare::new(id, primary, deadline, outline, part))
         };
         let contents = Contents::new([0; 32]);
         let span = Span::new("m", End::Unbounded).unwrap();
-        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let primary = Primary::new(SpaceId::DEFAULT, "a");
         let passage = Passage::new(
             TxnId::new(1),
             primary,
@@ -590,11 +590,11 @@ mod tests {
     #[test]
     fn no_writer_writes_a_whole_transaction_as_an_app() {
         let whole = |part: Part| {
-            let primary = Primary::new(NamespaceId::DEFAULT, "a");
+            let primary = Primary::new(SpaceId::DEFAULT, "a");
             let whole = Whole::new(TxnId::new(1), primary, Deadline::from_millis(9), part);
             Command::Whole(whole.unwrap().unwrap())
         };
-        let part = || Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT);
+        let part = || Draft::new(Version::ZERO).into_part(SpaceId::DEFAULT);
         assert_eq!(refusal(&whole(part()), Deadline::ZERO), "");
         let theirs = part().by("shop".parse().unwrap(), Digest::component(b"shop"));
         let refused = refusal(&whole(theirs), Deadline::ZERO);

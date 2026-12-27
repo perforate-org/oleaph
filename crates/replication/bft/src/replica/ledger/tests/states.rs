@@ -184,9 +184,9 @@ mod handed {
     use oleaph_shard::{Applied, Epoch, Manifest, Missing, Shard, ShardId, ShardState};
     use oleaph_storage::group::Slot;
     use oleaph_storage::{
-        Command, Contents, Deadline, Decide, Decision, Draft, End, Hand, Handing, KvState,
-        NamespaceId, Outcome, Outline, Part, Passage, Piece, Prepare, Primary, Span, TxnId,
-        Version, Way, WriteBatch,
+        Command, Contents, Deadline, Decide, Decision, Draft, End, Hand, Handing, KvState, Outcome,
+        Outline, Part, Passage, Piece, Prepare, Primary, SpaceId, Span, TxnId, Version, Way,
+        WriteBatch,
     };
 
     use crate::committee::{Domain, Vouchers};
@@ -198,7 +198,7 @@ mod handed {
     use crate::replica::{Certified, Disallowed, Grounds, Ledger, Settled, Ungrounded};
     use crate::view::Time;
 
-    const SPACE: NamespaceId = NamespaceId::DEFAULT;
+    const SPACE: SpaceId = SpaceId::DEFAULT;
     /// The last moment a part of the handover is prepared at.
     const UNTIL: Deadline = Deadline::from_millis(1_000);
 

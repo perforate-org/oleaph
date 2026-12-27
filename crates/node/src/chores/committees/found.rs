@@ -1,4 +1,4 @@
-//! Founding the shards that a directory of namespaces asks for.
+//! Founding the shards that a directory of spaces asks for.
 //!
 //! The directory asks the committee of a shard that is there already to found
 //! another ([`founding`]). Each member whose operator lets its node found

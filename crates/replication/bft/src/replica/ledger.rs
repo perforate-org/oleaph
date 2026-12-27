@@ -13,9 +13,8 @@ use oleaph_crypto::{Chain, Principal, Trust};
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, MessageId,
-    NamespaceId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Request, Span, Tried, TxnId,
-    Version,
+    Abort, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, MessageId, Noted,
+    Notes as _, OutcallId, Outcalled, Outcome, Request, SpaceId, Span, Tried, TxnId, Version,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
@@ -106,7 +105,7 @@ pub struct Ledger {
     course: Course,
     writers: Writers,
     trust: Trust,
-    /// Its namespace's name, if its charter gives it one.
+    /// Its space's name, if its charter gives it one.
     name: Option<Arc<str>>,
     keeping_in: KeysIn,
     terms: Terms,
@@ -116,7 +115,7 @@ pub struct Ledger {
     /// state changed: empty but between [`Ledger::pass`] and
     /// [`Ledger::name`].
     touched: Touched,
-    /// By how much what the namespaces that share the shard hold grew in the
+    /// By how much what the spaces that share the shard hold grew in the
     /// height it is applying: empty between heights.
     grown: Grown,
     /// The commands of the height it is applying that wait to apply
@@ -127,7 +126,7 @@ pub struct Ledger {
     tries: Tries,
     /// How many threads it applies a height in, at most.
     hands: NonZeroUsize,
-    /// What the namespaces that share it used in the height it is applying:
+    /// What the spaces that share it used in the height it is applying:
     /// none before the first such command, nor between heights.
     meter: Option<Meter>,
     /// The version the last command of the height it is applying took:
@@ -226,7 +225,7 @@ impl Ledger {
     /// as for [`Ledger::new`].
     #[must_use]
     pub fn awaiting(shard: ShardId) -> Self {
-        let unknown = Shard::whole(NamespaceId::DEFAULT, shard);
+        let unknown = Shard::whole(SpaceId::DEFAULT, shard);
         Self {
             course: Course::AWAITED,
             ..Self::new(ShardState::new(unknown, KvState::default()))
@@ -263,7 +262,7 @@ impl Ledger {
         Self { hands, ..self }
     }
 
-    /// The same ledger, of the namespace called `name`: a call that carries
+    /// The same ledger, of the space called `name`: a call that carries
     /// a request its caller signed counts only if the request names it.
     /// Every replica of the shard must take the same, before it replays.
     #[must_use]
@@ -284,9 +283,9 @@ impl Ledger {
         &self.trust
     }
 
-    /// The name its charter gives its namespace, if any: users sign their
+    /// The name its charter gives its space, if any: users sign their
     /// requests for it.
-    pub(crate) fn namespace_name(&self) -> Option<Arc<str>> {
+    pub(crate) fn space_name(&self) -> Option<Arc<str>> {
         self.name.clone()
     }
 
@@ -478,7 +477,7 @@ impl Ledger {
     }
 
     /// Counts `command`, which ingress `id` carries, against the quota and by
-    /// the length in `metered`, if any, for the namespace of this shard that
+    /// the length in `metered`, if any, for the space of this shard that
     /// it is of. What becomes of one past the quota is the inner error.
     fn charge(
         &mut self,
@@ -510,7 +509,7 @@ impl Ledger {
         meter.charge(kv, command, bytes)
     }
 
-    /// Writes down what the namespaces that share the shard used in the
+    /// Writes down what the spaces that share the shard used in the
     /// height, and what they hold after it: once, after its commands, and
     /// before each errand among them.
     fn record_used(&mut self) -> Result<(), Fault> {
@@ -518,7 +517,7 @@ impl Ledger {
         let Some(meter) = self.meter.take() else {
             return Ok(());
         };
-        // A record that does not read is of no namespace that wrote.
+        // A record that does not read is of no space that wrote.
         if let Ok(batch) = Undone::apart(meter.close(self.state.kv(), &grown))?
             && !batch.is_empty()
         {
@@ -527,9 +526,9 @@ impl Ledger {
         Ok(())
     }
 
-    /// Writes down by how much what the shard holds for the namespaces that
+    /// Writes down by how much what the shard holds for the spaces that
     /// share it grew by what was shown to it. That counts for none of them:
-    /// what it erased, no namespace holds any more, and what it brought counts
+    /// what it erased, no space holds any more, and what it brought counts
     /// already where it came from.
     fn record_moved(&mut self) -> Result<(), Fault> {
         let grown = mem::take(&mut self.grown);
@@ -617,8 +616,8 @@ impl Ledger {
     /// Whether its members run calls of its apps across shards, which take
     /// each other's word for nothing.
     fn proves(&self) -> bool {
-        let namespace = self.state.shard().namespace();
-        matches!(self.terms.taking(namespace), Taking::Proven(_))
+        let space = self.state.shard().space();
+        matches!(self.terms.taking(space), Taking::Proven(_))
     }
 
     /// Makes `call`, which delivers a message to an app whose first key is
@@ -1231,7 +1230,7 @@ impl Ledger {
                 parted.extend(made.map(|right| Parted::new(right, born).with(apps.split_off())));
             }),
             Issue::Founded(shard) => {
-                let shard = Shard::whole(state.shard().namespace(), *shard);
+                let shard = Shard::whole(state.shard().space(), *shard);
                 parted.push(Parted::founded(shard, born));
                 Ok(())
             }
@@ -1484,8 +1483,7 @@ impl Ledger {
         };
         let (here, kv) = (self.state.shard(), self.state.kv());
         let primary = decide.primary();
-        let at_primary =
-            here.namespace() == primary.namespace() && here.keys().contains(primary.key());
+        let at_primary = here.space() == primary.space() && here.keys().contains(primary.key());
         let now = moment(self.receipts.now());
         let expired = kv
             .prepared(decide.id())
@@ -1505,7 +1503,7 @@ impl Ledger {
     ) -> Result<Settled, Fault> {
         let is_shown = !grounds.proofs().is_empty();
         if is_shown {
-            // An errand may erase a namespace, and the next open it anew:
+            // An errand may erase a space, and the next open it anew:
             // what the one before used is not the new one's. Or it gives one
             // away, with all that it used.
             self.record_used()?;
@@ -1675,7 +1673,7 @@ impl Ledger {
     /// `command`: it could never tell how the transaction ended.
     fn unheard(&self, command: &Command) -> Option<Abort> {
         let here = self.state.shard();
-        let decides = command.decided_elsewhere(here.namespace(), here.keys())?;
+        let decides = command.decided_elsewhere(here.space(), here.keys())?;
         (!grounds::hears(&self.terms, decides)).then_some(Abort::Unheard(decides))
     }
 
@@ -1884,7 +1882,7 @@ impl Ledger {
         self.state.shard()
     }
 
-    /// How much each of the namespaces that share the shard may use of it,
+    /// How much each of the spaces that share the shard may use of it,
     /// if its rules let several.
     #[must_use]
     pub fn quota(&self) -> Option<Quota> {

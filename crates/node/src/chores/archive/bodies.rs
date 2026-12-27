@@ -11,7 +11,7 @@ use oleaph_consensus::NodeId;
 use oleaph_net::{Near, Wall};
 use oleaph_objects::{Catalog, Depot, Keys, Marking, Store};
 use oleaph_raft::{Archive, Broken, Held};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 /// How often a node looks for chunks it keeps that the archive lacks,
 /// whether it saw them come or not.
@@ -56,7 +56,7 @@ impl<S: Shards> Bodies<S> {
     }
 
     /// Sends the chunks this node, `me`, keeps to `archive`: those of
-    /// `namespaces` it keeps whole, and those of whose keepers it is the
+    /// `spaces` it keeps whole, and those of whose keepers it is the
     /// first, whatever part of them it keeps. What failed goes with the next
     /// round.
     ///
@@ -66,7 +66,7 @@ impl<S: Shards> Bodies<S> {
     pub async fn send(
         &self,
         archive: Archive,
-        (me, namespaces): (NodeId, BTreeSet<NamespaceId>),
+        (me, spaces): (NodeId, BTreeSet<SpaceId>),
         reach: Reach,
     ) -> Result<(), Broken> {
         let held = Held::of(archive);
@@ -79,10 +79,10 @@ impl<S: Shards> Bodies<S> {
                 // them passes the chunk over.
                 let _shards = self.client.refresh().await;
             }
-            due.retain(|(namespace, name)| {
-                let keepers = Direct::new(&self.client).seats(*namespace, None, *name);
+            due.retain(|(space, name)| {
+                let keepers = Direct::new(&self.client).seats(*space, None, *name);
                 let first = keepers.map(|keepers| keepers.first());
-                first.map_or_else(|| namespaces.contains(namespace), |first| first == Some(me))
+                first.map_or_else(|| spaces.contains(space), |first| first == Some(me))
             });
             self.each(&held, &mut due).await
         }
@@ -96,23 +96,23 @@ impl<S: Shards> Bodies<S> {
     async fn each(
         &self,
         held: &Held,
-        due: &mut BTreeSet<(NamespaceId, ChunkName)>,
+        due: &mut BTreeSet<(SpaceId, ChunkName)>,
     ) -> Result<(), Broken> {
         let mut had = Ok(());
-        for (namespace, name) in due.clone() {
+        for (space, name) in due.clone() {
             let there = held.clone();
             // One whose pieces moved is fresh with others, and there.
-            if blocking(move || there.keeps(namespace, name.as_bytes())).await? {
-                let _there = due.remove(&(namespace, name));
+            if blocking(move || there.keeps(space, name.as_bytes())).await? {
+                let _there = due.remove(&(space, name));
                 continue;
             }
-            match self.whole(namespace, name).await {
+            match self.whole(space, name).await {
                 Ok(Some(chunk)) => {
                     let held = held.clone();
-                    blocking(move || held.put(namespace, chunk.as_bytes())).await?;
+                    blocking(move || held.put(space, chunk.as_bytes())).await?;
                 }
                 // Of one just put, the others may not have their pieces yet.
-                Ok(None) if self.keeps(namespace, name).await? => continue,
+                Ok(None) if self.keeps(space, name).await? => continue,
                 // One swept since is named by nothing.
                 Ok(None) => {}
                 Err(error) => {
@@ -120,31 +120,27 @@ impl<S: Shards> Bodies<S> {
                     continue;
                 }
             }
-            let _sent = due.remove(&(namespace, name));
+            let _sent = due.remove(&(space, name));
         }
         had
     }
 
-    /// Whether this node keeps any part of the chunk of `namespace` named
+    /// Whether this node keeps any part of the chunk of `space` named
     /// `name`.
-    async fn keeps(&self, namespace: NamespaceId, name: ChunkName) -> Result<bool, Broken> {
+    async fn keeps(&self, space: SpaceId, name: ChunkName) -> Result<bool, Broken> {
         let depot = Arc::clone(&self.depot);
-        blocking(move || Ok(!depot.shares(namespace, name)?.is_empty())).await
+        blocking(move || Ok(!depot.shares(space, name)?.is_empty())).await
     }
 
-    /// The chunk of `namespace` named `name`, from this node if it keeps it
+    /// The chunk of `space` named `name`, from this node if it keeps it
     /// whole, and else from those that keep its pieces.
-    async fn whole(
-        &self,
-        namespace: NamespaceId,
-        name: ChunkName,
-    ) -> std::io::Result<Option<Chunk>> {
+    async fn whole(&self, space: SpaceId, name: ChunkName) -> std::io::Result<Option<Chunk>> {
         let depot = Arc::clone(&self.depot);
-        let kept = tokio::task::spawn_blocking(move || depot.chunk(namespace, name));
+        let kept = tokio::task::spawn_blocking(move || depot.chunk(space, name));
         if let Some(chunk) = kept.await?? {
             return Ok(Some(chunk));
         }
-        let made = Direct::new(&self.client).chunk(namespace, None, name);
+        let made = Direct::new(&self.client).chunk(space, None, name);
         made.await.map_err(std::io::Error::other)
     }
 
@@ -153,7 +149,7 @@ impl<S: Shards> Bodies<S> {
         &self,
         held: &Held,
         reach: Reach,
-    ) -> Result<BTreeSet<(NamespaceId, ChunkName)>, Broken> {
+    ) -> Result<BTreeSet<(SpaceId, ChunkName)>, Broken> {
         if reach == Reach::Fresh {
             return Ok(BTreeSet::new());
         }
@@ -161,13 +157,13 @@ impl<S: Shards> Bodies<S> {
         blocking(move || {
             let there = held.hashes()?;
             let mut lacking = BTreeSet::new();
-            for namespace in depot.namespaces()? {
-                let there = there.get(&namespace);
-                let names = depot.kept(namespace)?.into_keys();
+            for space in depot.spaces()? {
+                let there = there.get(&space);
+                let names = depot.kept(space)?.into_keys();
                 lacking.extend(
                     names
                         .filter(|name| !there.is_some_and(|there| there.contains(name.as_bytes())))
-                        .map(|name| (namespace, name)),
+                        .map(|name| (space, name)),
                 );
             }
             Ok(lacking)
@@ -175,7 +171,7 @@ impl<S: Shards> Bodies<S> {
         .await
     }
 
-    /// Sees to the chunks of `archive` that are of `namespaces`: it gets those
+    /// Sees to the chunks of `archive` that are of `spaces`: it gets those
     /// it lacks from whichever node keeps them, and lets those go that no
     /// moment from `kept` on needs.
     ///
@@ -185,7 +181,7 @@ impl<S: Shards> Bodies<S> {
     pub async fn tend(
         self,
         archive: Archive,
-        namespaces: Those,
+        spaces: Those,
         kept: SystemTime,
     ) -> Result<(), Broken> {
         let held = Held::of(archive);
@@ -194,34 +190,34 @@ impl<S: Shards> Bodies<S> {
             move || held.hashes()
         })
         .await?;
-        let namespaces = match namespaces {
+        let spaces = match spaces {
             Those::Of(ours) => ours,
             Those::Every(ours) => hashes.keys().copied().chain(ours).collect(),
         };
         // Who keeps them may have changed since the last look.
         let _shards = self.client.refresh().await;
-        for namespace in namespaces {
-            let there = hashes.remove(&namespace).unwrap_or_default();
-            let catalog = Catalog::new(Keys::of(&self.client, namespace));
-            tended(&held, (namespace, there), &catalog, kept).await?;
+        for space in spaces {
+            let there = hashes.remove(&space).unwrap_or_default();
+            let catalog = Catalog::new(Keys::of(&self.client, space));
+            tended(&held, (space, there), &catalog, kept).await?;
         }
         Ok(())
     }
 }
 
-/// The namespaces whose chunks in the archive a node sees to.
+/// The spaces whose chunks in the archive a node sees to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Those {
     /// These, those of its BFT shards: each member of a committee sees to
     /// what it archives itself.
-    Of(BTreeSet<NamespaceId>),
+    Of(BTreeSet<SpaceId>),
     /// These, and every other the archive holds chunks of, as the node that
     /// leads the meta shard does.
-    Every(BTreeSet<NamespaceId>),
+    Every(BTreeSet<SpaceId>),
 }
 
-/// Puts the chunks that `catalog`, that of `namespace`, names in `held`, but
+/// Puts the chunks that `catalog`, that of `space`, names in `held`, but
 /// for those `there` already: a node may archive a shard whose other
 /// replicas alone took a chunk. Then removes those it did not name since
 /// `kept`, marking those it does not name now.
@@ -234,7 +230,7 @@ pub enum Those {
 /// When the archive cannot be read or changed.
 async fn tended<S: Store>(
     held: &Held,
-    (namespace, there): (NamespaceId, BTreeSet<[u8; 32]>),
+    (space, there): (SpaceId, BTreeSet<[u8; 32]>),
     catalog: &Catalog<S>,
     kept: SystemTime,
 ) -> Result<(), Broken> {
@@ -249,7 +245,7 @@ async fn tended<S: Store>(
         }
         if let Ok(Some(chunk)) = catalog.store().chunk(at, name).await {
             let held = held.clone();
-            blocking(move || held.put(namespace, chunk.as_bytes())).await?;
+            blocking(move || held.put(space, chunk.as_bytes())).await?;
         }
     }
     // A chunk named between two looks, neither of which saw it named, was
@@ -257,7 +253,7 @@ async fn tended<S: Store>(
     let before = kept.checked_sub(WHOLE).unwrap_or(SystemTime::UNIX_EPOCH);
     let held = held.clone();
     let is_named = move |hash: &[u8; 32]| marks.names(ChunkName::from_bytes(*hash));
-    let _removed = blocking(move || held.trim(namespace, is_named, before)).await?;
+    let _removed = blocking(move || held.trim(space, is_named, before)).await?;
     Ok(())
 }
 
@@ -294,7 +290,7 @@ mod tests {
     use oleaph_meta::keepers::{Keeper, Layouts, Room};
     use oleaph_objects::{Depot, Store as _, When};
     use oleaph_raft::{Archive, Held};
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Shard, ShardId, SpaceId};
     use oleaph_storage::{Deadline, TxnId};
 
     use super::{Bodies, Reach, Those, WHOLE, tended};
@@ -304,11 +300,11 @@ mod tests {
     struct Nowhere;
 
     impl Shards for Nowhere {
-        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
             None
         }
 
-        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
             None
         }
 
@@ -335,7 +331,7 @@ mod tests {
         let depot = Arc::new(Depot::open(root.path().join("chunks")).unwrap());
         let archive = Archive::new(root.path().join("archive"));
         let held = Held::of(archive.clone());
-        let ours = NamespaceId::new(1);
+        let ours = SpaceId::new(1);
         held.put(ours, b"a chunk").unwrap();
         let bodies = Bodies::new(depot, Arc::new(Nowhere));
         let later = SystemTime::UNIX_EPOCH + 100_000 * WHOLE;
@@ -395,20 +391,20 @@ mod tests {
             })
         }
 
-        /// The first keeper of the chunk `name` of `namespace`.
-        async fn first(&self, namespace: NamespaceId, name: ChunkName) -> NodeId {
+        /// The first keeper of the chunk `name` of `space`.
+        async fn first(&self, space: SpaceId, name: ChunkName) -> NodeId {
             let _shards = self.refresh().await;
-            let seats = Direct::new(self).seats(namespace, None, name);
+            let seats = Direct::new(self).seats(space, None, name);
             seats.unwrap().first().unwrap()
         }
     }
 
     impl Shards for Keeping {
-        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
             None
         }
 
-        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
             Some(Assurance::Cft)
         }
 
@@ -451,20 +447,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_round_sends_what_the_archive_lacks_of_the_namespaces_it_is_for() {
+    async fn a_round_sends_what_the_archive_lacks_of_the_spaces_it_is_for() {
         let root = tempfile::tempdir().unwrap();
         let depot = Arc::new(Depot::open(root.path().join("chunks")).unwrap());
         let archive = Archive::new(root.path().join("archive"));
         let held = Held::of(archive.clone());
-        let (ours, other) = (NamespaceId::new(1), NamespaceId::new(2));
+        let (ours, other) = (SpaceId::new(1), SpaceId::new(2));
         let bodies = Bodies::new(Arc::clone(&depot), Keeping::new(0, None));
         let send = async |reach| {
             let of = (NodeId::new(1), BTreeSet::from([ours]));
             bodies.send(archive.clone(), of, reach).await.unwrap();
         };
-        let put = |namespace, bytes: &[u8]| -> ChunkName {
+        let put = |space, bytes: &[u8]| -> ChunkName {
             let chunk = Chunk::new(bytes.to_vec()).unwrap();
-            depot.hold(namespace, &Share::Whole(chunk.clone())).unwrap();
+            depot.hold(space, &Share::Whole(chunk.clone())).unwrap();
             chunk.name()
         };
         let there = |name: &ChunkName| {
@@ -483,9 +479,9 @@ mod tests {
         send(Reach::Fresh).await;
         assert!(there(&new) && !there(&old));
         assert!(depot.fresh().is_empty(), "sent once");
-        let whole = async |namespace| {
+        let whole = async |space| {
             let lacking = bodies.lacking(&held, Reach::Whole).await.unwrap();
-            let of = lacking.into_iter().filter(|(of, _)| *of == namespace);
+            let of = lacking.into_iter().filter(|(of, _)| *of == space);
             of.map(|(_, name)| name).collect::<Vec<_>>()
         };
         assert_eq!(whole(ours).await, [old], "and none it holds");
@@ -499,7 +495,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let archive = Archive::new(root.path().join("archive"));
         let held = Held::of(archive.clone());
-        let ours = NamespaceId::new(1);
+        let ours = SpaceId::new(1);
         let chunk = Chunk::new(b"in pieces".to_vec()).unwrap();
         let name = chunk.name();
         let cluster = || Keeping::new(6, Some(chunk.clone()));
@@ -512,7 +508,7 @@ mod tests {
             depot.hold(ours, &piece[0]).unwrap();
             let bodies = Bodies::new(Arc::new(depot), cluster());
             let before = held.hashes().unwrap().len();
-            // It holds no shard of the namespace.
+            // It holds no shard of the space.
             let of = (id, BTreeSet::new());
             bodies
                 .send(archive.clone(), of, Reach::Fresh)
@@ -550,7 +546,7 @@ mod tests {
     async fn a_chunk_that_is_there_is_not_sent_again() {
         let root = tempfile::tempdir().unwrap();
         let archive = Archive::new(root.path().join("archive"));
-        let ours = NamespaceId::new(1);
+        let ours = SpaceId::new(1);
         let chunk = Chunk::new(b"a chunk".to_vec()).unwrap();
         let held = Held::of(archive.clone());
         held.put(ours, chunk.as_bytes()).unwrap();
@@ -572,7 +568,7 @@ mod tests {
     async fn a_chunk_swept_before_it_was_sent_is_not_due_any_more() {
         let root = tempfile::tempdir().unwrap();
         let archive = Archive::new(root.path().join("archive"));
-        let ours = NamespaceId::new(1);
+        let ours = SpaceId::new(1);
         let depot = Arc::new(Depot::open(root.path().join("depot")).unwrap());
         // The others answer, and have nothing but this.
         let other = Chunk::new(b"another".to_vec()).unwrap();
@@ -599,7 +595,7 @@ mod tests {
     async fn the_archive_gets_what_a_catalog_names_from_whoever_keeps_it() {
         let root = tempfile::tempdir().unwrap();
         let held = Held::of(Archive::new(root.path().to_owned()));
-        let (shelf, ours) = (Shelf::default(), NamespaceId::new(1));
+        let (shelf, ours) = (Shelf::default(), SpaceId::new(1));
         let there = || held.hashes().unwrap().remove(&ours).unwrap_or_default();
         let all = |chunks: &[&Chunk]| -> BTreeSet<[u8; 32]> {
             chunks

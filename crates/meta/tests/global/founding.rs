@@ -59,7 +59,7 @@ fn proof(side: &Side, key: &[u8], (heirs, domain): (&Vouchers, Domain)) -> Certi
 fn start(directory: &mut Side, side: &Side, heirs: &Vouchers) -> Settled {
     let shard = side.ledger.shard().id();
     let terms = directory.ledger.terms().clone();
-    let believes = Setting::Peer(shard, NamespaceId::DEFAULT, heirs.clone());
+    let believes = Setting::Peer(shard, SpaceId::DEFAULT, heirs.clone());
     let ledger = directory.ledger.clone().on(terms.with(believes));
     directory.ledger = ledger;
     let proof = proof(side, Errand::COUNT, (heirs, heirs.domain()));
@@ -77,7 +77,7 @@ fn wanted(directory: &Side) -> Option<(u64, ShardId, Purpose, Stage)> {
 }
 
 #[test]
-fn a_namespace_moves_to_a_shard_founded_for_it_once_that_runs() {
+fn a_space_moves_to_a_shard_founded_for_it_once_that_runs() {
     let (mut directory, mut east) = sides();
     assert_eq!(opens(&mut directory, "shop"), EAST);
     run(&directory, &mut east, 0);
@@ -191,7 +191,7 @@ fn a_later_ask_takes_the_place_of_one_that_nobody_answered() {
 }
 
 #[test]
-fn a_shard_founded_for_a_namespace_that_is_gone_is_left_to_the_stewards() {
+fn a_shard_founded_for_a_space_that_is_gone_is_left_to_the_stewards() {
     let (mut directory, mut east) = sides();
     assert_eq!(opens(&mut directory, "shop"), EAST);
     run(&directory, &mut east, 0);
@@ -221,7 +221,7 @@ fn a_shard_that_a_steward_shared_before_it_was_shown_to_run_stays_shared() {
 }
 
 #[test]
-fn a_namespace_on_its_way_elsewhere_goes_to_its_shard_once_it_arrived() {
+fn a_space_on_its_way_elsewhere_goes_to_its_shard_once_it_arrived() {
     let (mut directory, mut east) = sides();
     done(&share(&mut directory, WEST));
     assert_eq!(opens(&mut directory, "shop"), EAST);

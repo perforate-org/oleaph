@@ -1,7 +1,7 @@
 //! Sending what an app asked for: an outcall goes to its server over HTTP
 //! or HTTPS, and what came back, or why nothing did, goes to the app.
 //!
-//! Only places the namespace names are called. A host is looked up here,
+//! Only places the space names are called. A host is looked up here,
 //! and a name that points inside a private network, at this machine or
 //! at another reserved address is refused, so that an app cannot reach
 //! what the node can but the world cannot: only a place named by its

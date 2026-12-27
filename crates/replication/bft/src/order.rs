@@ -544,7 +544,7 @@ const INGRESS_SIGNATURE: &[u8] = b"oleaph-bft ingress";
 /// sender: the sender's own, or the last of a [`Chain`] of delegations
 /// from it, as Internet Identity's session keys are.
 ///
-/// The signature is over the shard's namespace and id and the ingress's
+/// The signature is over the shard's space and id and the ingress's
 /// id, so that it counts in no other shard. The sender is the principal
 /// the chain's root authenticates ([`Chain::sender`]), and every
 /// delegation must last until the block that holds the ingress.
@@ -697,7 +697,7 @@ fn encoded(chain: &Chain) -> Vec<u8> {
 fn signed(shard: &Shard, ingress: &Ingress) -> Vec<u8> {
     [
         INGRESS_SIGNATURE,
-        &shard.namespace().get().to_le_bytes(),
+        &shard.space().get().to_le_bytes(),
         &shard.id().get().to_le_bytes(),
         ingress.id().as_bytes(),
     ]
@@ -711,7 +711,7 @@ const BATCH_SIGNATURE: &[u8] = b"oleaph-bft ingress batch";
 /// that speaks for the sender, as a [`SignedIngress`]
 /// is signed alone.
 ///
-/// The signature is over the shard's namespace and id, the count of the
+/// The signature is over the shard's space and id, the count of the
 /// ingresses and each one's id, in order: it counts in no other shard,
 /// and for no other set of ingresses. Each ingress is its own, with its
 /// own expiry and nonce: the [`Ledger`](crate::Ledger) applies each once,
@@ -888,7 +888,7 @@ fn batch_signed(shard: &Shard, ingresses: &[Ingress]) -> Vec<u8> {
     let count = u32::try_from(ingresses.len()).unwrap_or(u32::MAX);
     let mut message = [
         BATCH_SIGNATURE,
-        &shard.namespace().get().to_le_bytes(),
+        &shard.space().get().to_le_bytes(),
         &shard.id().get().to_le_bytes(),
         &count.to_le_bytes(),
     ]
@@ -913,7 +913,7 @@ mod orders {
         Algorithm, Broken, CanisterRoot, Chain, Delegation, Principal, SignedDelegation,
         SigningKey, Trust,
     };
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Shard, ShardId, SpaceId};
 
     use super::{Forgery, Ingress, Nonce, Order, SignedIngress};
     use crate::committee::{Endorsement, NextKey, Tenure};
@@ -987,13 +987,13 @@ mod orders {
         let signed = SignedIngress::sign(&fixture::caller(), &shard, ingress.clone());
         assert_eq!(signed.verify(&shard, NOW, &KEYS), Ok(&ingress), "signed");
         assert_eq!(signed.ingress(), &ingress, "its ingress");
-        let elsewhere = Shard::whole(NamespaceId::new(1), shard.id());
+        let elsewhere = Shard::whole(SpaceId::new(1), shard.id());
         assert_eq!(
             signed.verify(&elsewhere, NOW, &KEYS),
             Err(Forgery::Signature),
-            "another namespace"
+            "another space"
         );
-        let other = Shard::whole(shard.namespace(), ShardId::new(7));
+        let other = Shard::whole(shard.space(), ShardId::new(7));
         assert_eq!(
             signed.verify(&other, NOW, &KEYS),
             Err(Forgery::Signature),
@@ -1286,7 +1286,7 @@ mod batches {
             Ok(ingresses(3)),
             "signed"
         );
-        let other = Shard::whole(shard.namespace(), ShardId::new(7));
+        let other = Shard::whole(shard.space(), ShardId::new(7));
         assert_eq!(
             signed.clone().verified(&other, Time::ZERO, &KEYS),
             Err(Forgery::Signature),

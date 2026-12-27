@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use oleaph_shard::{Applied, ShardId, ShardState};
 use oleaph_storage::{
     Abort, Call, Command, Contents, Deadline, Delivery, Draft, End, Hand, Handing, MessageId,
-    NamespaceId, OutcallId, Outcome, Passage, Prepare, Primary, Span, Unhanded, Version, Way,
+    OutcallId, Outcome, Passage, Prepare, Primary, SpaceId, Span, Unhanded, Version, Way,
 };
 
 use super::{Carried, Incoming, Letter, Letters, Unbrought, run};
@@ -219,8 +219,8 @@ fn giving(span: &Span) -> (Ledger, [Command; 2]) {
     let follows = Setting::Follow(ShardId::new(9));
     let mut terms = Terms::first().with(Setting::Prove).with(follows);
     terms.follow(1, peers, granted);
-    let primary = Primary::new(NamespaceId::DEFAULT, "a");
-    let nothing = Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT);
+    let primary = Primary::new(SpaceId::DEFAULT, "a");
+    let nothing = Draft::new(Version::ZERO).into_part(SpaceId::DEFAULT);
     let handing = Handing::new(Way::Give, span.clone(), Contents::new([0; 32]));
     let part = nothing.handing(handing);
     let passage = Passage::new(id, primary.clone(), until, span.clone());

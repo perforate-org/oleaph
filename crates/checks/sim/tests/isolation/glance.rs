@@ -17,7 +17,7 @@ use futures_util::future::{join, join_all};
 use oleaph_client::{Call, Direct, Reply, Shards as _};
 use oleaph_history::Element;
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_sim::{Cluster, Faults, Rng, each_seed};
 use openraft_rt_sim::SimRuntime;
 
@@ -42,7 +42,7 @@ async fn read_on(cluster: &Cluster, seed: u64) -> u64 {
     let mut came = 0;
     for index in (0..READS).flat_map(|_| LISTS) {
         let list = key(index);
-        let read = Direct::new(cluster).get(NamespaceId::DEFAULT, &list);
+        let read = Direct::new(cluster).get(SpaceId::DEFAULT, &list);
         // A shard without a leader answers nobody.
         let Ok(value) = read.await else {
             continue;

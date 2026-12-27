@@ -41,7 +41,7 @@ use self::table::reference::Reference;
 use self::table::{Column, More, Rows, Step, Storage, Table, Tables, Undeclared};
 use self::visible::Visible;
 
-/// Which number each name of a namespace's graph goes by: its node labels,
+/// Which number each name of a space's graph goes by: its node labels,
 /// its edge labels and its properties, each kind apart.
 ///
 /// A graph keeps numbers alone. A name is given one when it is first
@@ -121,7 +121,7 @@ impl Default for Catalog {
 }
 
 impl Catalog {
-    /// How many changes made it: of two catalogs of one namespace, the one
+    /// How many changes made it: of two catalogs of one space, the one
     /// with the higher version is newer.
     #[must_use]
     pub const fn version(&self) -> u64 {

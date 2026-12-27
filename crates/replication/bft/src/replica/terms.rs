@@ -4,13 +4,13 @@
 //! A shard's [`Terms`] say whether it decides a part it holds prepared
 //! only on proven grounds or on the coordinator's word, whose proofs it
 //! believes as grounds ([`Peers`]: the committees of other shards), and
-//! which namespaces it takes the coordinator's word for even so: those a
+//! which spaces it takes the coordinator's word for even so: those a
 //! transaction mixes it with, whose shards prove nothing, so that a
 //! transaction decided there is taken on word, as its operators agreed
-//! to when they let the namespaces mix.
+//! to when they let the spaces mix.
 //!
 //! Terms change while the shard runs, as other shards are chartered and
-//! namespaces are let mix, and every replica must decide alike, so they
+//! spaces are let mix, and every replica must decide alike, so they
 //! are part of the shard's state, changed only by an [`Amendment`] that a
 //! quorum of the committee signs ([`AmendmentCertificate`]), in the log.
 //! Each amendment names the serial of the terms it amends, so none
@@ -23,7 +23,7 @@
 //! one.
 //!
 //! Terms may follow a registry instead (`Setting::Follow`): from then
-//! on, the peers, namespaces and feeds are what the registry lists for
+//! on, the peers, spaces and feeds are what the registry lists for
 //! the shard, at the latest version its proofs show
 //! ([`super::listing`]).
 
@@ -38,7 +38,7 @@ use oleaph_crypto::SigningKey;
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Principal, Signature};
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Deadline, NamespaceId, Span};
+use oleaph_storage::{Deadline, SpaceId, Span};
 
 use super::feeds::{Feed, Feeds};
 use crate::committee::{Domain, Signatures, Vouchers};
@@ -84,19 +84,19 @@ pub struct Peers {
 struct Peer {
     /// Its committee and domain.
     vouchers: Vouchers,
-    /// The namespace whose keys it holds, if the shard knows.
-    keeps: Option<NamespaceId>,
+    /// The space whose keys it holds, if the shard knows.
+    keeps: Option<SpaceId>,
 }
 
 impl Peer {
-    /// Writes the vouchers, then 0, or 1 and the namespace, `u32`.
+    /// Writes the vouchers, then 0, or 1 and the space, `u32`.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.vouchers.encode(out)?;
         match self.keeps {
             None => out.write_all(&[UNNAMED]),
-            Some(namespace) => {
+            Some(space) => {
                 out.write_all(&[NAMED])?;
-                out.write_all(&namespace.get().to_le_bytes())
+                out.write_all(&space.get().to_le_bytes())
             }
         }
     }
@@ -106,7 +106,7 @@ impl Peer {
         let vouchers = Vouchers::decode(reader)?;
         let keeps = match reader.read::<u8>()? {
             UNNAMED => None,
-            NAMED => Some(NamespaceId::new(reader.read()?)),
+            NAMED => Some(SpaceId::new(reader.read()?)),
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(Self { vouchers, keeps })
@@ -123,7 +123,7 @@ impl Peers {
     }
 
     /// The same peers, and `shard`, whose committee and domain are
-    /// `vouchers`, in place of whichever it had. Which namespace's keys it
+    /// `vouchers`, in place of whichever it had. Which space's keys it
     /// holds is not known, unless [`Peers::keeping`] says.
     #[must_use]
     pub fn with(mut self, shard: ShardId, vouchers: Vouchers) -> Self {
@@ -136,20 +136,20 @@ impl Peers {
     }
 
     /// The same peers, of which `shard`, if it is one, holds keys of
-    /// `namespace`.
+    /// `space`.
     #[must_use]
-    pub fn keeping(mut self, shard: ShardId, namespace: NamespaceId) -> Self {
+    pub fn keeping(mut self, shard: ShardId, space: SpaceId) -> Self {
         if let Some(peer) = self.committees.get_mut(&shard) {
-            peer.keeps = Some(namespace);
+            peer.keeps = Some(space);
         }
         self
     }
 
-    /// Whether one of them holds keys of `namespace`.
-    pub(crate) fn keep(&self, namespace: NamespaceId) -> bool {
+    /// Whether one of them holds keys of `space`.
+    pub(crate) fn keep(&self, space: SpaceId) -> bool {
         self.committees
             .values()
-            .any(|peer| peer.keeps == Some(namespace))
+            .any(|peer| peer.keeps == Some(space))
     }
 
     /// The committee and domain of `shard`, if it is a peer.
@@ -190,7 +190,7 @@ enum Proving {
     /// On the coordinator's word, as a CFT shard does.
     #[default]
     OnWord,
-    /// On grounds alone, but for the namespaces it mixes with.
+    /// On grounds alone, but for the spaces it mixes with.
     Proven,
 }
 
@@ -201,7 +201,7 @@ pub struct Terms {
     serial: u64,
     proving: Proving,
     peers: Peers,
-    mixed: BTreeSet<NamespaceId>,
+    mixed: BTreeSet<SpaceId>,
     following: Option<Following>,
     feeds: Feeds,
     controllers: BTreeSet<Principal>,
@@ -215,7 +215,7 @@ struct Following {
     version: u64,
 }
 
-/// How a shard takes a decision on a transaction decided in a namespace.
+/// How a shard takes a decision on a transaction decided in a space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Taking<'terms> {
     /// On the coordinator's word.
@@ -226,7 +226,7 @@ pub(crate) enum Taking<'terms> {
 
 impl Terms {
     /// The terms a shard starts with: on word, with no peers, mixed with
-    /// no namespace, its apps controlled by no one.
+    /// no space, its apps controlled by no one.
     #[must_use]
     pub const fn first() -> Self {
         Self {
@@ -301,14 +301,14 @@ impl Terms {
         Passing::of(self.conveyance.as_ref()?, here, now)
     }
 
-    /// The namespace from which a feed lets `operator` import every key
+    /// The space from which a feed lets `operator` import every key
     /// of `span`, if any.
-    pub(crate) fn fed(&self, operator: Principal, span: &Span) -> Option<NamespaceId> {
+    pub(crate) fn fed(&self, operator: Principal, span: &Span) -> Option<SpaceId> {
         self.feeds.source(operator, span)
     }
 
     /// Follows `version` of the registry they follow, which lists `peers`
-    /// and `granted`, in place of the peers, namespaces and feeds they
+    /// and `granted`, in place of the peers, spaces and feeds they
     /// held, but for the registry's own committee: they go on believing the
     /// one that certified the listing, as the registry learns of its own
     /// change only after it, and may list the one before
@@ -343,10 +343,10 @@ impl Terms {
         }
     }
 
-    /// How it takes a decision on a transaction decided in `namespace`.
-    pub(crate) fn taking(&self, namespace: NamespaceId) -> Taking<'_> {
+    /// How it takes a decision on a transaction decided in `space`.
+    pub(crate) fn taking(&self, space: SpaceId) -> Taking<'_> {
         match self.proving {
-            Proving::Proven if !self.mixed.contains(&namespace) => Taking::Proven(&self.peers),
+            Proving::Proven if !self.mixed.contains(&space) => Taking::Proven(&self.peers),
             Proving::Proven | Proving::OnWord => Taking::OnWord,
         }
     }
@@ -363,12 +363,12 @@ impl Terms {
     fn set(&mut self, setting: Setting) {
         match setting {
             Setting::Prove => self.proving = Proving::Proven,
-            Setting::Peer(shard, namespace, vouchers) => {
+            Setting::Peer(shard, space, vouchers) => {
                 let peers = std::mem::take(&mut self.peers);
-                self.peers = peers.with(shard, vouchers).keeping(shard, namespace);
+                self.peers = peers.with(shard, vouchers).keeping(shard, space);
             }
-            Setting::Mix(namespace) => {
-                let _new = self.mixed.insert(namespace);
+            Setting::Mix(space) => {
+                let _new = self.mixed.insert(space);
             }
             Setting::Follow(registry) => {
                 self.following = Some(Following {
@@ -421,11 +421,11 @@ impl Terms {
         Digest::new(blake3::derive_key(TERMS_CONTEXT, &encoded))
     }
 
-    /// Writes `serial u64 | proving u8 | peers | mixed u32 | namespace
+    /// Writes `serial u64 | proving u8 | peers | mixed u32 | space
     /// u32* | following u8 [registry u64 | version u64] | feeds | count u32 |
     /// controller* | conveying u8 [conveyance]`: proving
     /// 0 on word, 1 proven; peers as [`Peers`] encodes them; the
-    /// namespaces in order; following 0 none, 1 the registry and its
+    /// spaces in order; following 0 none, 1 the registry and its
     /// version; the feeds as [`Feeds`] encodes them; each controller, in
     /// order, as [`put_principal`] writes it; conveying 0 nothing, 1 the
     /// [`Conveyance`].
@@ -443,7 +443,7 @@ impl Terms {
         put_count(out, self.mixed.len())?;
         self.mixed
             .iter()
-            .try_for_each(|namespace| out.write_all(&namespace.get().to_le_bytes()))?;
+            .try_for_each(|space| out.write_all(&space.get().to_le_bytes()))?;
         match self.following {
             None => out.write_all(&[UNFOLLOWED])?,
             Some(following) => {
@@ -477,11 +477,11 @@ impl Terms {
         let peers = Peers::decode(reader)?;
         let mut mixed = BTreeSet::new();
         for _ in 0..read_count(reader)? {
-            let namespace = NamespaceId::new(reader.read()?);
-            if mixed.last().is_some_and(|last| *last >= namespace) {
+            let space = SpaceId::new(reader.read()?);
+            if mixed.last().is_some_and(|last| *last >= space) {
                 return Err(DecodeError::Invalid);
             }
-            let _new = mixed.insert(namespace);
+            let _new = mixed.insert(space);
         }
         let following = match reader.read::<u8>()? {
             UNFOLLOWED => None,
@@ -520,8 +520,8 @@ impl Terms {
 
 /// Shows the serial, how the shard decides, whom it believes and takes
 /// the word of, the registry it follows, who feeds it, who controls its
-/// apps, and what it hands over or takes: `2: proven, peer s41 of ns8, mix
-/// ns0, follow s0 at 7, feed <operator> from ns3 into <span>, controller
+/// apps, and what it hands over or takes: `2: proven, peer s41 of sp8, mix
+/// sp0, follow s0 at 7, feed <operator> from sp3 into <span>, controller
 /// <principal>, convey <span> from s41 at e0 to s42 at e1 until <moment>`.
 impl fmt::Display for Terms {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -532,13 +532,13 @@ impl fmt::Display for Terms {
         write!(f, "{}: {proving}", self.serial)?;
         for (shard, peer) in &self.peers.committees {
             write!(f, ", peer {shard}")?;
-            if let Some(namespace) = peer.keeps {
-                write!(f, " of {namespace}")?;
+            if let Some(space) = peer.keeps {
+                write!(f, " of {space}")?;
             }
         }
         self.mixed
             .iter()
-            .try_for_each(|namespace| write!(f, ", mix {namespace}"))?;
+            .try_for_each(|space| write!(f, ", mix {space}"))?;
         if let Some(following) = self.following {
             write!(
                 f,
@@ -558,11 +558,11 @@ impl fmt::Display for Terms {
     }
 }
 
-/// What a registry grants a shard: the namespaces whose word it takes, who
+/// What a registry grants a shard: the spaces whose word it takes, who
 /// feeds it, and what it may hand over to another shard, or take.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Granted {
-    mixed: BTreeSet<NamespaceId>,
+    mixed: BTreeSet<SpaceId>,
     feeds: Feeds,
     conveyance: Option<Conveyance>,
 }
@@ -570,7 +570,7 @@ pub struct Granted {
 impl Granted {
     /// Taking the word of `mixed`, fed by `feeds`.
     #[must_use]
-    pub const fn new(mixed: BTreeSet<NamespaceId>, feeds: Feeds) -> Self {
+    pub const fn new(mixed: BTreeSet<SpaceId>, feeds: Feeds) -> Self {
         Self {
             mixed,
             feeds,
@@ -595,18 +595,18 @@ pub enum Setting {
     /// Decide on proven grounds from now on.
     Prove,
     /// Believe the proofs of this shard, which holds keys of this
-    /// namespace and whose committee and domain these are, in place of any
+    /// space and whose committee and domain these are, in place of any
     /// it believed of it.
-    Peer(ShardId, NamespaceId, Vouchers),
+    Peer(ShardId, SpaceId, Vouchers),
     /// Take the coordinator's word for transactions decided in this
-    /// namespace, which the shard's namespace is let mix with.
-    Mix(NamespaceId),
+    /// space, which the shard's space is let mix with.
+    Mix(SpaceId),
     /// Follow the registry this shard keeps: believe and take the word of
     /// whom it lists, as its proofs show, from now on. The terms must
     /// believe its committee already, as a peer.
     Follow(ShardId),
-    /// Let this operator import keys from this namespace into this span,
-    /// in place of any span it fed from the namespace, or no longer.
+    /// Let this operator import keys from this space into this span,
+    /// in place of any span it fed from the space, or no longer.
     Feed(Feed),
     /// Let this principal control the shard's apps.
     Control(Principal),
@@ -618,21 +618,21 @@ pub enum Setting {
 
 impl Setting {
     /// Writes a tag, then what it sets: 1 prove; 2 peer, the shard's id
-    /// `u64`, its namespace `u32` and its vouchers; 3 mix, the namespace
+    /// `u64`, its space `u32` and its vouchers; 3 mix, the space
     /// `u32`; 4 follow, the registry's id `u64`; 5 feed, the [`Feed`]; 6
     /// control and 7 relinquish, the principal.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         match self {
             Self::Prove => out.write_all(&[PROVE]),
-            Self::Peer(shard, namespace, vouchers) => {
+            Self::Peer(shard, space, vouchers) => {
                 out.write_all(&[PEER])?;
                 out.write_all(&shard.get().to_le_bytes())?;
-                out.write_all(&namespace.get().to_le_bytes())?;
+                out.write_all(&space.get().to_le_bytes())?;
                 vouchers.encode(out)
             }
-            Self::Mix(namespace) => {
+            Self::Mix(space) => {
                 out.write_all(&[MIX])?;
-                out.write_all(&namespace.get().to_le_bytes())
+                out.write_all(&space.get().to_le_bytes())
             }
             Self::Follow(registry) => {
                 out.write_all(&[FOLLOW])?;
@@ -659,10 +659,10 @@ impl Setting {
             PROVE => Ok(Self::Prove),
             PEER => {
                 let shard = ShardId::new(reader.read()?);
-                let namespace = NamespaceId::new(reader.read()?);
-                Ok(Self::Peer(shard, namespace, Vouchers::decode(reader)?))
+                let space = SpaceId::new(reader.read()?);
+                Ok(Self::Peer(shard, space, Vouchers::decode(reader)?))
             }
-            MIX => Ok(Self::Mix(NamespaceId::new(reader.read()?))),
+            MIX => Ok(Self::Mix(SpaceId::new(reader.read()?))),
             FOLLOW => Ok(Self::Follow(ShardId::new(reader.read()?))),
             FEED => Ok(Self::Feed(Feed::decode(reader)?)),
             CONTROL => Ok(Self::Control(read_principal(reader)?)),
@@ -795,7 +795,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use oleaph_crypto::Principal;
-    use oleaph_storage::{Deadline, End, NamespaceId, Span, Version};
+    use oleaph_storage::{Deadline, End, SpaceId, Span, Version};
     use proptest::prelude::*;
 
     use super::{
@@ -840,7 +840,7 @@ mod tests {
     fn peer(shard: u64) -> Setting {
         Setting::Peer(
             ShardId::new(shard),
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             Vouchers::new(Epoch::FIRST, committee(), Domain::new([2; 32])),
         )
     }
@@ -852,14 +852,14 @@ mod tests {
             .with(Setting::Prove)
             .with(Setting::Peer(
                 ShardId::new(41),
-                NamespaceId::DEFAULT,
+                SpaceId::DEFAULT,
                 vouchers(),
             ))
-            .with(Setting::Mix(NamespaceId::DEFAULT));
+            .with(Setting::Mix(SpaceId::DEFAULT));
         terms.serial = 3;
         assert_eq!(
             terms.to_string(),
-            "3: proven, peer s41 of ns0, mix ns0",
+            "3: proven, peer s41 of sp0, mix sp0",
             "amended"
         );
         let believed: Vec<_> = terms.peers().collect();
@@ -868,24 +868,23 @@ mod tests {
 
     #[test]
     fn terms_show_who_feeds_the_shard() {
-        let feed = Feed::new(operator(), NamespaceId::new(3), Span::FULL);
+        let feed = Feed::new(operator(), SpaceId::new(3), Span::FULL);
         let terms = Terms::first().with(Setting::Feed(feed.clone()));
         assert_eq!(terms.to_string(), format!("0: on word, feed {feed}"));
         assert_eq!(
             terms.feeds().source(operator(), &Span::FULL),
-            Some(NamespaceId::new(3)),
+            Some(SpaceId::new(3)),
             "fed"
         );
     }
 
     #[test]
     fn a_followed_registry_s_feeds_take_the_place_of_the_terms() {
-        let fed =
-            |source| Setting::Feed(Feed::new(operator(), NamespaceId::new(source), Span::FULL));
+        let fed = |source| Setting::Feed(Feed::new(operator(), SpaceId::new(source), Span::FULL));
         let mut terms = Terms::first()
             .with(fed(3))
             .with(Setting::Follow(ShardId::new(1)));
-        let listed = Feeds::none().with(Feed::new(operator(), NamespaceId::new(4), Span::FULL));
+        let listed = Feeds::none().with(Feed::new(operator(), SpaceId::new(4), Span::FULL));
         terms.follow(
             2,
             Peers::none(),
@@ -899,16 +898,12 @@ mod tests {
     }
 
     #[test]
-    fn a_shard_proves_only_once_its_terms_say_so_and_not_for_mixed_namespaces() {
-        let mixed = NamespaceId::new(3);
+    fn a_shard_proves_only_once_its_terms_say_so_and_not_for_mixed_spaces() {
+        let mixed = SpaceId::new(3);
         let on_word = Terms::first().with(Setting::Mix(mixed)).with(peer(2));
-        assert_eq!(
-            on_word.taking(NamespaceId::DEFAULT),
-            Taking::OnWord,
-            "first"
-        );
+        assert_eq!(on_word.taking(SpaceId::DEFAULT), Taking::OnWord, "first");
         let proving = on_word.with(Setting::Prove);
-        let Taking::Proven(peers) = proving.taking(NamespaceId::DEFAULT) else {
+        let Taking::Proven(peers) = proving.taking(SpaceId::DEFAULT) else {
             panic!("proving");
         };
         assert!(peers.of(ShardId::new(2)).is_some(), "its peer");
@@ -921,7 +916,7 @@ mod tests {
     fn a_peer_takes_the_place_of_the_one_before() {
         let replaced = Terms::first().with(peer(2)).with(Setting::Peer(
             ShardId::new(2),
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             Vouchers::new(Epoch::FIRST, committee(), Domain::new([4; 32])),
         ));
         assert_eq!(
@@ -936,7 +931,7 @@ mod tests {
                     ShardId::new(2),
                     Vouchers::new(Epoch::FIRST, committee(), Domain::new([4; 32]))
                 )
-                .keeping(ShardId::new(2), NamespaceId::DEFAULT)
+                .keeping(ShardId::new(2), SpaceId::DEFAULT)
         );
     }
 
@@ -1004,26 +999,22 @@ mod tests {
     #[test]
     fn terms_decode_only_in_order() {
         let terms = Terms::first()
-            .with(Setting::Mix(NamespaceId::new(1)))
-            .with(Setting::Mix(NamespaceId::new(2)))
+            .with(Setting::Mix(SpaceId::new(1)))
+            .with(Setting::Mix(SpaceId::new(2)))
             .with(peer(1))
             .with(peer(2));
         let bytes = encoded(&terms);
         assert_eq!(decoded(&bytes), Ok(terms), "round trip");
-        // The namespaces, then one byte, following none, four each, no
+        // The spaces, then one byte, following none, four each, no
         // feeds and no controllers, and one, no conveyance.
         let mixed_at = bytes.len().checked_sub(18).unwrap();
         let mixed_end = bytes.len().checked_sub(10).unwrap();
         let mut swapped = bytes.clone();
         swapped[mixed_at..mixed_end].copy_from_slice(&[2, 0, 0, 0, 1, 0, 0, 0]);
-        assert_eq!(decoded(&swapped), Err(DecodeError::Invalid), "namespaces");
+        assert_eq!(decoded(&swapped), Err(DecodeError::Invalid), "spaces");
         let mut twice = bytes;
         twice[mixed_at..mixed_end].copy_from_slice(&[1, 0, 0, 0, 1, 0, 0, 0]);
-        assert_eq!(
-            decoded(&twice),
-            Err(DecodeError::Invalid),
-            "a namespace twice"
-        );
+        assert_eq!(decoded(&twice), Err(DecodeError::Invalid), "a space twice");
         let mut unknown = encoded(&Terms::first());
         unknown[8] = 2;
         assert_eq!(decoded(&unknown), Err(DecodeError::Tag(2)), "proving");
@@ -1071,7 +1062,7 @@ mod tests {
 
     #[test]
     fn terms_round_trip_with_the_conveyance_the_registry_holds_open() {
-        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::new(1));
+        let whole = Shard::whole(SpaceId::DEFAULT, ShardId::new(1));
         let halves = whole.split(&Split::new("m", ShardId::new(2), whole.epoch()));
         let halves = halves.unwrap();
         let span = Span::new("a", End::Before(b"c".to_vec())).unwrap();
@@ -1096,11 +1087,11 @@ mod tests {
 
     #[test]
     fn every_setting_round_trips_in_an_amendment() {
-        let feed = Feed::new(operator(), NamespaceId::new(3), Span::FULL);
+        let feed = Feed::new(operator(), SpaceId::new(3), Span::FULL);
         let settings = [
             Setting::Prove,
             peer(2),
-            Setting::Mix(NamespaceId::new(3)),
+            Setting::Mix(SpaceId::new(3)),
             Setting::Follow(ShardId::new(4)),
             Setting::Feed(feed),
             Setting::Control(operator()),
@@ -1166,7 +1157,7 @@ mod tests {
         );
         assert_eq!(ledger.terms().serial(), 1, "the next serial");
         assert_eq!(
-            ledger.terms().taking(NamespaceId::DEFAULT),
+            ledger.terms().taking(SpaceId::DEFAULT),
             Taking::Proven(&Peers::none()),
             "proving"
         );
@@ -1207,7 +1198,7 @@ mod tests {
     #[test]
     fn terms_survive_a_restart() {
         let mut ledger = Ledger::new(ShardState::default());
-        let mix = amendment(0, Setting::Mix(NamespaceId::new(3)), &[1, 2, 3]);
+        let mix = amendment(0, Setting::Mix(SpaceId::new(3)), &[1, 2, 3]);
         let first = Tick::untimed(vec![mix]);
         let _first = ledger.apply(&first, &vouchers());
         let snapshot = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
@@ -1231,13 +1222,13 @@ mod tests {
         ) {
             let mut terms = mixed
                 .into_iter()
-                .fold(Terms::first(), |terms, namespace| terms.with(Setting::Mix(NamespaceId::new(namespace))));
+                .fold(Terms::first(), |terms, space| terms.with(Setting::Mix(SpaceId::new(space))));
             terms = peers.into_iter().fold(terms, |terms, shard| terms.with(peer(shard)));
             if prove {
                 terms = terms.with(Setting::Prove);
             }
             if let Some(source) = fed {
-                let feed = Feed::new(operator(), NamespaceId::new(source), Span::FULL);
+                let feed = Feed::new(operator(), SpaceId::new(source), Span::FULL);
                 terms = terms.with(Setting::Feed(feed));
             }
             terms = controllers.into_iter().fold(terms, |terms, seed| {
@@ -1249,7 +1240,7 @@ mod tests {
                 version,
             });
             prop_assert_eq!(decoded(&encoded(&terms)), Ok(terms.clone()));
-            let other = terms.clone().with(Setting::Mix(NamespaceId::new(u32::MAX)));
+            let other = terms.clone().with(Setting::Mix(SpaceId::new(u32::MAX)));
             prop_assert_eq!(terms.digest() == other.digest(), terms == other);
         }
 

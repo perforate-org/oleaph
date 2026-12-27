@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
 use oleaph_consensus::NodeId;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 use super::Scripted;
 use crate::Direct;
@@ -28,12 +28,12 @@ fn young(looks: usize) -> (Scripted, Chunk) {
 fn a_chunk_waits_for_a_young_cluster_to_tell_who_holds_the_shard() {
     for looks in [0, 1, TRIES - 1] {
         let (shards, chunk) = young(looks);
-        let held = Direct::new(&shards).hold(NamespaceId::DEFAULT, b"k", &chunk);
+        let held = Direct::new(&shards).hold(SpaceId::DEFAULT, b"k", &chunk);
         assert_eq!(held.now_or_never().unwrap(), Ok(chunk.name()));
         assert_eq!(shards.pauses.lock().len(), looks, "no longer than it takes");
     }
     let (shards, chunk) = young(TRIES);
-    let held = Direct::new(&shards).hold(NamespaceId::DEFAULT, b"k", &chunk);
-    let never = Err(Error::Unmapped(NamespaceId::DEFAULT));
+    let held = Direct::new(&shards).hold(SpaceId::DEFAULT, b"k", &chunk);
+    let never = Err(Error::Unmapped(SpaceId::DEFAULT));
     assert_eq!(held.now_or_never().unwrap(), never, "not forever");
 }

@@ -15,7 +15,7 @@ use oleaph_data::PropertyId;
 
 use super::Slot;
 
-/// The name of a property, and its number if the namespace has one.
+/// The name of a property, and its number if the space has one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Property {
     /// As the query writes it: the field of a record.
@@ -28,7 +28,7 @@ pub(crate) struct Property {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Labels {
     /// This one, whose number depends on what it is a label of; `None`
-    /// when the namespace has none of the name.
+    /// when the space has none of the name.
     Is(Option<NodeLabel>, Option<EdgeLabel>),
     /// Any.
     Any,

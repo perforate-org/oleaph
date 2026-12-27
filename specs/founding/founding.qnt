@@ -1,11 +1,11 @@
 // -*- mode: Bluespec; -*-
 
-/// How a directory of namespaces has the committee of a shard found another
-/// beside it: the shard starts empty, on the same nodes, and takes namespaces
+/// How a directory of spaces has the committee of a shard found another
+/// beside it: the shard starts empty, on the same nodes, and takes spaces
 /// once it runs. The directory asks (`Ask::Found`), the members consent
 /// (`Reshaping::Found`), the directory says where the new shard stands
 /// (`Ask::Bear`), the members start it as their replicas of the old shard
-/// learn that, and the directory places namespaces there on a proof that it
+/// learn that, and the directory places spaces there on a proof that it
 /// runs (`Ask::Start`).
 ///
 /// The code is `oleaph_meta::tenants::founding` for the directory,
@@ -30,7 +30,7 @@
 /// - The old shard's committee stays as it is: `specs/tenure` checks how one
 ///   follows another, and the directory takes the consent of the one it says
 ///   stands there.
-/// - Which namespaces go to the new shard is `specs/tenants`'s, which takes it
+/// - Which spaces go to the new shard is `specs/tenants`'s, which takes it
 ///   that a shard they are placed on runs.
 module founding {
   // ------------------------------------------------------------------
@@ -82,7 +82,7 @@ module founding {
   /// The shards it says were born, by their ids, and in the order it said so.
   var stands: int -> Founding
   var births: List[Founding]
-  /// The shards it places namespaces on, of those.
+  /// The shards it places spaces on, of those.
   var placed: Set[int]
   /// The keys posted: by whom, beside which shard and in which round.
   var posted: Set[{ node: str, beside: int, round: int }]
@@ -162,7 +162,7 @@ module founding {
     consented' = consented, followed' = followed, runs' = runs,
   }
 
-  /// It learns that the shard born beside `beside` runs, and places namespaces
+  /// It learns that the shard born beside `beside` runs, and places spaces
   /// there from then on.
   action start(beside: int): bool = all {
     waits.keys().contains(beside),
@@ -363,7 +363,7 @@ module n4 {
   run bornTest =
     init.then(ask(1, 3)).then(agreed(asking(1, 1, 3))).then(bear(First))
 
-  /// A shard is founded, runs, and takes namespaces; `d` holds it as well.
+  /// A shard is founded, runs, and takes spaces; `d` holds it as well.
   run foundTest =
     bornTest
       .then(follow("a", 1))

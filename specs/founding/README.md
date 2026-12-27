@@ -5,7 +5,7 @@ directory asked for it?
 
 A steward asks the directory for a new shard beside one it knows. That shard's members offer new
 keys and agree, the directory says where the new shard stands, and the members start it. A
-namespace moves there only once the new shard is seen to run.
+space moves there only once the new shard is seen to run.
 
 The code is `oleaph_meta::tenants` in `crates/meta`, and `Founding` in `crates/replication/bft`. The
 model is [`founding.qnt`](founding.qnt).
@@ -22,7 +22,7 @@ model is [`founding.qnt`](founding.qnt).
 - **The directory records the new shard** once a quorum agreed to the wish that stands (`bear`,
   `Ask::Bear`). Each member of the old shard starts the new one when it reads that (`follow`), also
   if its operator did not agree. A shard run by fewer nodes would survive fewer failures.
-- **The directory puts a namespace there** when it sees a proof that the new shard runs (`start`,
+- **The directory puts a space there** when it sees a proof that the new shard runs (`start`,
   `Ask::Start`). From then on [`tenants`](../tenants/README.md) describes what happens.
 
 ## What it checks
@@ -34,7 +34,7 @@ model is [`founding.qnt`](founding.qnt).
 | `keyedOnce` | a key offered for a round is used for one shard only |
 | `wished` | every new shard was asked for, and at least `f + 1` honest nodes agreed whose operators allow it |
 | `awaited` | the wishes still waiting and the shards already recorded do not contradict each other |
-| `runningFirst` | a namespace goes only to a shard that a quorum started |
+| `runningFirst` | a space goes only to a shard that a quorum started |
 
 ## What it leaves out
 

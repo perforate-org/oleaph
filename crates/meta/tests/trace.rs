@@ -15,7 +15,7 @@
 //! - For `follow`, it proves the keys s0's ledger held at that version,
 //!   certified by the committee the follower believes of s0, and hands
 //!   the follower's ledger the [`Listed`] order: a ledger of the shard's
-//!   whole namespace the first time, and the ledger of each new shard a
+//!   whole space the first time, and the ledger of each new shard a
 //!   split hands on ([`Ledger::born`]) after.
 //! - `consent` is the model's ghost: the replay reads it only to know
 //!   who signs.
@@ -25,7 +25,7 @@
 //! addresses, requirements and spans), that the followers' replicas hold
 //! the spans the model's `held` does, and that each follows the version
 //! the model's `followed` says and believes the committees and takes the
-//! word of the namespaces and the imports of the operators the model's
+//! word of the spaces and the imports of the operators the model's
 //! `believed` lists.
 //!
 //! What it leaves out: the mutations the model refuses, which a trace
@@ -66,7 +66,7 @@ use oleaph_meta::global::{
     ListeningCertificate, Listings, Mutation, Named, Node, NodeCertificate, OperatorCertificate,
     Place, Region, RegionCertificate, Registry, Requirements, RequirementsCertificate, Share,
 };
-use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
+use oleaph_shard::{Applied, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{End, KvState, Outcome, Span, Version};
 
 use self::fixture::{
@@ -139,14 +139,14 @@ const OPERATORS: [(&str, u64); 4] = [("a", 101), ("b", 102), ("c", 103), ("d", 1
 /// `Faulty`: the operator that signs anything, with its nodes.
 const FAULTY: &str = "d";
 
-/// `Namespaces`: the crash fault tolerant namespaces, each with its id
+/// `Spaces`: the crash fault tolerant spaces, each with its id
 /// and operator, which the replay claims before the run starts.
 const CLAIMED: [(&str, u32, &str); 2] = [("logs", 1, "b"), ("sink", 2, "d")];
 
-/// The namespace a charter keeps, as the model names it, and its id.
+/// The space a charter keeps, as the model names it, and its id.
 const LEDGER: (&str, u32) = ("ledger", 10);
 
-/// `End`: the bound past every key of a namespace.
+/// `End`: the bound past every key of a space.
 const END: u64 = 3;
 
 /// The ids the model's shards may have: s0, `MaxShards` chartered, and
@@ -195,16 +195,16 @@ fn principals() -> impl Iterator<Item = &'static str> {
         .chain(OPERATORS.into_iter().map(|(name, _)| name))
 }
 
-/// The id of the namespace the model names `name`.
-fn namespace(name: &str) -> NamespaceId {
+/// The id of the space the model names `name`.
+fn space(name: &str) -> SpaceId {
     CLAIMED
         .into_iter()
         .map(|(claimed, id, _)| (claimed, id))
         .chain([LEDGER])
         .find(|(known, _)| *known == name)
         .map_or_else(
-            || panic!("no namespace {name} in n4f1"),
-            |(_, id)| NamespaceId::new(id),
+            || panic!("no space {name} in n4f1"),
+            |(_, id)| SpaceId::new(id),
         )
 }
 
@@ -283,7 +283,7 @@ enum Proposed {
     },
     Mix {
         shard: u64,
-        namespace: String,
+        space: String,
     },
     Feed {
         shard: u64,
@@ -291,7 +291,7 @@ enum Proposed {
     },
     Unfeed {
         shard: u64,
-        namespace: String,
+        space: String,
         operator: String,
     },
     Locate {
@@ -337,7 +337,7 @@ impl Proposed {
             },
             "Mix" => Self::Mix {
                 shard: nat(field("shard")),
-                namespace: text(field("namespace")),
+                space: text(field("space")),
             },
             "Feed" => Self::Feed {
                 shard: nat(field("shard")),
@@ -345,7 +345,7 @@ impl Proposed {
             },
             "Unfeed" => Self::Unfeed {
                 shard: nat(field("shard")),
-                namespace: text(field("namespace")),
+                space: text(field("space")),
                 operator: text(field("operator")),
             },
             "Locate" => Self::Locate {
@@ -376,10 +376,10 @@ impl Proposed {
 }
 
 /// A feed of a shard, as the model's `Registry` and `Feed` name it: the
-/// namespace, its operator, and the key the span starts at.
+/// space, its operator, and the key the span starts at.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Fed {
-    namespace: String,
+    space: String,
     operator: String,
     start: u64,
 }
@@ -387,18 +387,18 @@ struct Fed {
 impl Fed {
     fn read(term: Term<'_>) -> Self {
         Self {
-            namespace: text(term.field("namespace").unwrap()),
+            space: text(term.field("space").unwrap()),
             operator: text(term.field("operator").unwrap()),
             start: nat(term.field("start").unwrap()),
         }
     }
 
-    /// The code's feed: the operator's imports from the namespace into
+    /// The code's feed: the operator's imports from the space into
     /// the keys from the start on.
     fn feed(&self) -> Feed {
         Feed::new(
             principal(&self.operator),
-            namespace(&self.namespace),
+            space(&self.space),
             Span::new(key_at(self.start), End::Unbounded).unwrap(),
         )
     }
@@ -426,7 +426,7 @@ impl Held {
         }
     }
 
-    /// The shard `s` with this span of the namespace charters keep.
+    /// The shard `s` with this span of the space charters keep.
     fn shard(self, s: u64) -> Shard {
         let end = if self.end == END {
             End::Unbounded
@@ -434,7 +434,7 @@ impl Held {
             End::Before(key_at(self.end))
         };
         Shard::new(
-            namespace(LEDGER.0),
+            space(LEDGER.0),
             ShardId::new(s),
             Span::new(key_at(self.start), end).unwrap(),
             oleaph_shard::Epoch::new(self.epoch),
@@ -465,16 +465,16 @@ impl Model {
         let field = |name: &str| term.field(name).unwrap();
         let starts = nats(field("starts"));
         let gens = nats(field("gens"));
-        let spaces: BTreeMap<u64, String> = field("spaces")
+        let names: BTreeMap<u64, String> = field("spaces")
             .map()
             .unwrap()
             .map(|(s, name)| (nat(s), text(name)))
             .collect();
-        let spans = spaces
+        let spans = names
             .iter()
             .map(|(s, name)| {
                 let start = starts[s];
-                let end = spaces
+                let end = names
                     .iter()
                     .filter(|(t, other)| *other == name && starts[t] > start)
                     .map(|(t, _)| starts[t])
@@ -494,7 +494,7 @@ impl Model {
             mixed: field("mixed")
                 .map()
                 .unwrap()
-                .map(|(s, namespaces)| (nat(s), texts(namespaces)))
+                .map(|(s, spaces)| (nat(s), texts(spaces)))
                 .collect(),
             // The fixed traces recorded before the model had feeds have
             // none, which is what they mean: no shard takes imports.
@@ -684,7 +684,7 @@ struct Replay {
     /// s0's ledger at each of the model's versions, from 0.
     at: Vec<Ledger>,
     /// The code's version that is the model's 0: the registry holds the
-    /// operators, nodes and namespaces of the instance by then.
+    /// operators, nodes and spaces of the instance by then.
     base: u64,
     /// The last view of a block the replay decided.
     view: u64,
@@ -695,11 +695,11 @@ struct Replay {
 
 impl Replay {
     /// s0 with the instance's operators admitted, its nodes recorded and
-    /// its crash fault tolerant namespaces claimed.
+    /// its crash fault tolerant spaces claimed.
     fn new(trace: String) -> Self {
         let registry = Registry::new(ShardId::META, &change(0, &FIRST));
         let meta = Ledger::new(ShardState::new(
-            Shard::whole(NamespaceId::DEFAULT, ShardId::META),
+            Shard::whole(SpaceId::DEFAULT, ShardId::META),
             KvState::default(),
         ))
         .ruled(Arc::new(registry.clone()));
@@ -743,7 +743,7 @@ impl Replay {
         }
         for (name, id, owner) in CLAIMED {
             let claim = Claim::new(
-                Named::new(NamespaceId::new(id), name.parse().unwrap()),
+                Named::new(SpaceId::new(id), name.parse().unwrap()),
                 principal(owner),
             );
             let signature = operator(owner).sign(&claim.statement(domain));
@@ -823,7 +823,7 @@ impl Replay {
         let ids: Vec<u64> = members.iter().map(|m| machine(m).id).collect();
         let charter = Charter::new(ShardId::new(shard), change(0, &ids))
             .unwrap()
-            .keeping(Named::new(namespace(name), name.parse().unwrap()));
+            .keeping(Named::new(space(name), name.parse().unwrap()));
         let by_meta = self.signed_by(0, signers, &charter.statement(self.domain(0)));
         let own_ids: Vec<u64> = members
             .iter()
@@ -874,7 +874,7 @@ impl Replay {
     /// The code's mutation that records `feed` for `shard`, signed by
     /// `signers` of its committee and, if it grants a span, by the
     /// operator it names, whose word the registry takes only if the
-    /// namespace is that operator's, as the model's `Feed` asks.
+    /// space is that operator's, as the model's `Feed` asks.
     fn feeding(
         &self,
         shard: u64,
@@ -917,11 +917,8 @@ impl Replay {
                 members,
                 anew,
             } => self.handover(*shard, *epoch, (members, anew), signers),
-            Proposed::Mix {
-                shard,
-                namespace: name,
-            } => {
-                let leave = Leave::new(ShardId::new(*shard), namespace(name));
+            Proposed::Mix { shard, space: name } => {
+                let leave = Leave::new(ShardId::new(*shard), space(name));
                 let (_, _, owner) = CLAIMED
                     .into_iter()
                     .find(|(claimed, _, _)| claimed == name)
@@ -937,11 +934,11 @@ impl Replay {
             }
             Proposed::Unfeed {
                 shard,
-                namespace: source,
+                space: source,
                 operator,
             } => self.feeding(
                 *shard,
-                Feed::withdrawn(principal(operator), namespace(source)),
+                Feed::withdrawn(principal(operator), space(source)),
                 None,
                 signers,
             ),
@@ -1060,14 +1057,10 @@ impl Replay {
     fn replica(&mut self, s: u64) -> Ledger {
         self.replicas.remove(&s).unwrap_or_else(|| {
             let terms = Terms::first()
-                .with(Setting::Peer(
-                    ShardId::META,
-                    NamespaceId::DEFAULT,
-                    self.first(),
-                ))
+                .with(Setting::Peer(ShardId::META, SpaceId::DEFAULT, self.first()))
                 .with(Setting::Follow(ShardId::META));
             Ledger::new(ShardState::new(
-                Shard::whole(namespace(LEDGER.0), ShardId::new(s)),
+                Shard::whole(space(LEDGER.0), ShardId::new(s)),
                 KvState::default(),
             ))
             .on(terms)
@@ -1188,12 +1181,11 @@ impl Replay {
             .collect();
         assert_eq!(shards, expected, "{context}: committees and epochs");
         for s in model.committees.keys() {
-            let leaves: BTreeSet<NamespaceId> =
-                model.mixed[s].iter().map(|n| namespace(n)).collect();
+            let leaves: BTreeSet<SpaceId> = model.mixed[s].iter().map(|n| space(n)).collect();
             assert_eq!(
                 Registry::leaves(kv, ShardId::new(*s)).unwrap(),
                 leaves,
-                "{context}: the namespaces s{s} takes the word of"
+                "{context}: the spaces s{s} takes the word of"
             );
             assert_eq!(
                 Registry::feeds(kv, ShardId::new(*s)).unwrap(),
@@ -1334,12 +1326,12 @@ impl Replay {
                 .get(s)
                 .into_iter()
                 .flatten()
-                .map(|name| namespace(name).to_string())
+                .map(|name| space(name).to_string())
                 .collect();
             assert_eq!(
                 mixed,
                 expected.iter().map(String::as_str).collect(),
-                "{context}: the namespaces s{s} takes the word of"
+                "{context}: the spaces s{s} takes the word of"
             );
             assert_eq!(
                 terms.feeds(),

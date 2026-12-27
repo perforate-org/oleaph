@@ -28,7 +28,7 @@ impl<S: Shards> Graph<'_, S> {
             let some = edges.get(portion.clone()).into_iter().flatten().copied();
             let made = self
                 .direct()
-                .change_edges(self.namespace, &some.collect())
+                .change_edges(self.space, &some.collect())
                 .await;
             let error = match made {
                 Ok(Ok(())) => {

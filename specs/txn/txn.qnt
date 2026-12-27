@@ -332,7 +332,7 @@ module txn {
   /// another shard decides as a standing at the primary decides its part.
   /// A shard that holds no part prepared needs none, and one whose
   /// primary is on a CFT shard takes the coordinator's word: its terms
-  /// let its namespace mix with the primary's (`Terms::taking`).
+  /// let its space mix with the primary's (`Terms::taking`).
   def grounded(t: str, s: str, d: Decision): bool = {
     val held = shards.get(s)
     val believed = if (Deaf.contains(s)) Set() else proved
@@ -1145,14 +1145,14 @@ module strangers {
 }
 
 /// A CFT shard A, holding `x`, and a BFT shard B, holding `z`, whose
-/// terms let their namespaces mix.
+/// terms let their spaces mix.
 ///
 /// - T1 writes `x` and `z`, deciding on A; its coordinator cannot be
 ///   trusted.
 /// - R reads `z` on B alone, and writes nothing.
 ///
 /// B takes the word of T1's coordinator, as its operators agreed to when
-/// they let the namespaces mix: `safety` is not checked here, and the
+/// they let the spaces mix: `safety` is not checked here, and the
 /// scenario shows what that agreement gives up.
 module mixed {
   import lifetimes.*

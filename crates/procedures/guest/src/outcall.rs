@@ -83,7 +83,7 @@ pub struct Response<'call> {
 pub enum Unanswered {
     /// The server did not answer in time.
     TimedOut,
-    /// The namespace does not let its apps call there.
+    /// The space does not let its apps call there.
     Forbidden,
     /// The answer's body was larger than the request's limit.
     TooLarge,
@@ -99,7 +99,7 @@ pub enum Unanswered {
     /// every answer was lost until long after the hour: it ran once or
     /// never, and never will now.
     Unknown,
-    /// Each member of a BFT namespace's committee sent the request, and
+    /// Each member of a BFT space's committee sent the request, and
     /// too few of them were answered alike: the server says something
     /// else each time, or answers a repeated request otherwise.
     Disagreed,
@@ -167,7 +167,7 @@ impl<'call> Answer<'call> {
     }
 }
 
-/// A call of a procedure of another app of the same namespace, which may
+/// A call of a procedure of another app of the same space, which may
 /// lie on another shard, and the procedure of its own app that takes the
 /// reply.
 #[derive(Debug, Clone)]

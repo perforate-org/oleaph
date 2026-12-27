@@ -13,7 +13,7 @@ const FOUNDING: &[u8] = b"oleaph-directory founding";
 
 /// A shard that the committee of another founds beside it, empty.
 ///
-/// The directory that places namespaces on both asks it to, and tells of the
+/// The directory that places spaces on both asks it to, and tells of the
 /// new shard once a quorum of that committee consented to this. It names the
 /// directory's ask by its round, so that a consent to an earlier one founds
 /// nothing later. Members endorse it through their shard's blocks, as they
@@ -118,7 +118,7 @@ impl Founding {
 mod tests {
     use oleaph_codec::Reader;
     use oleaph_consensus::NodeId;
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Shard, ShardId, SpaceId};
 
     use super::Founding;
     use crate::committee::{Committee, Domain};
@@ -162,7 +162,7 @@ mod tests {
     #[test]
     fn a_founding_is_of_the_shard_it_is_beside() {
         let found = Reshaping::Found(founding(heirs()));
-        let whole = |shard| Shard::whole(NamespaceId::DEFAULT, shard);
+        let whole = |shard| Shard::whole(SpaceId::DEFAULT, shard);
         assert!(found.reshapes(&whole(BESIDE)) && !found.reshapes(&whole(NEW)));
         assert!(found.concerns(BESIDE) && !found.concerns(NEW));
         let mut bytes = Vec::new();

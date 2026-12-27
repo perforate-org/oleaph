@@ -1,4 +1,4 @@
-//! What the directory of namespaces asks of a shard that many share: to open
+//! What the directory of spaces asks of a shard that many share: to open
 //! one there, to give it to another shard or to expect it from one, or to
 //! erase it.
 //!
@@ -29,7 +29,7 @@ const EXPECT: u8 = 4;
 /// the writes of its other tenants for too long.
 const MOST_ERASED: usize = 1024;
 
-/// What the directory asks of a shard that many namespaces share.
+/// What the directory asks of a shard that many spaces share.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Errand {
@@ -91,7 +91,7 @@ impl Errand {
 
     /// The next step on `kv` of this errand, the shard's next.
     ///
-    /// One step opens a namespace, gives it away, or expects it: how far it
+    /// One step opens a space, gives it away, or expects it: how far it
     /// came by then holds up no other errand. Erasing one takes as many as its keys
     /// need: the first drops its record, so that no one writes to it any
     /// more, and the last counts the errand as run. An errand that finds
@@ -278,7 +278,7 @@ mod tests {
     }
 
     #[test]
-    fn an_opened_namespace_has_its_record_and_its_fence() {
+    fn an_opened_space_has_its_record_and_its_fence() {
         let kv = shard();
         assert_eq!(Residence::tenancy(&kv, SHOP).unwrap(), Some(tenancy("ann")));
         let held = [
@@ -292,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_is_erased_a_batch_at_a_time_and_its_neighbour_is_left() {
+    fn a_space_is_erased_a_batch_at_a_time_and_its_neighbour_is_left() {
         let mut kv = shard();
         let own = (0..MOST_ERASED).map(|n| SHOP.key(&n.to_be_bytes()));
         let batch = own

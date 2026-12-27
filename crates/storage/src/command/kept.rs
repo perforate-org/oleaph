@@ -72,7 +72,7 @@ pub(crate) struct Procedures {
     received: Received,
     /// What each app spent here.
     usage: Usage,
-    /// How the apps that do not keep within what their namespace lets
+    /// How the apps that do not keep within what their space lets
     /// them spend stand.
     curbs: BTreeMap<AppName, Curb>,
 }
@@ -88,7 +88,7 @@ impl Procedures {
     /// installed, or a version of one it does not keep, [`Abort::Misdigested`] when it calls an app and carries
     /// a body, [`Abort::Ungranted`] when it declares keys outside the
     /// app's space that the app is not granted, and [`Abort::Exhausted`]
-    /// when the app burned the fuel its namespace gives it for the period.
+    /// when the app burned the fuel its space gives it for the period.
     pub(crate) fn resolve(&self, call: &Call) -> Result<Kept, Abort> {
         let digest = call.installed(|app| self.apps.get(app))?;
         let Some(app) = call.app_name() else {
@@ -145,7 +145,7 @@ impl Procedures {
     /// [`Abort::Ungranted`] when a call of an app writes a key outside
     /// its space that no grant lets it write, [`Abort::Full`] when it
     /// writes, or changes the graph, while its space stores more than its
-    /// namespace lets it,
+    /// space lets it,
     /// [`Abort::Guarded`] when another call writes an app's space, and
     /// [`Abort::Unanswerable`] when a call of no app asks for outcalls or
     /// publishes. Nothing changes then.
@@ -237,7 +237,7 @@ impl Procedures {
     /// [`Abort::Ungranted`] when `writes` holds a key outside its space
     /// that its grants do not open, or they do not let it do `drawn` in the
     /// graph, and [`Abort::Full`] or
-    /// [`Abort::Exhausted`] when it spent more than its namespace lets it.
+    /// [`Abort::Exhausted`] when it spent more than its space lets it.
     pub(crate) fn written_by(
         &self,
         app: &AppName,
@@ -269,12 +269,12 @@ impl Procedures {
         }
     }
 
-    /// What curbs `app`, for what it spent beyond what its namespace lets it.
+    /// What curbs `app`, for what it spent beyond what its space lets it.
     fn curb(&self, app: &AppName) -> Curb {
         self.curbs.get(app).copied().unwrap_or_default()
     }
 
-    /// The apps that spent more than their namespace lets them, each with
+    /// The apps that spent more than their space lets them, each with
     /// what curbs it.
     pub(crate) fn curbs(&self) -> impl Iterator<Item = (&AppName, Curb)> {
         self.curbs.iter().map(|(app, curb)| (app, *curb))
@@ -416,7 +416,7 @@ impl Procedures {
                 let _was = self.grants.insert(app, grants);
             }
             // The meta shard judges by an app's limits, and admits its
-            // versions by the namespace's sizes; the ledger of a Byzantine
+            // versions by the space's sizes; the ledger of a Byzantine
             // fault tolerant shard puts a body together: a shard takes no
             // notice.
             Install::Limits { .. }
@@ -527,7 +527,7 @@ impl Procedures {
     }
 
     /// The digest of the apps installed, the settings they run by and what
-    /// they are granted, which every shard of a namespace has alike once
+    /// they are granted, which every shard of a space has alike once
     /// each was told.
     pub(crate) fn fingerprint(&self) -> io::Result<[u8; 32]> {
         let mut encoded = Vec::new();

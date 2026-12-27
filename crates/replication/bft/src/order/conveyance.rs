@@ -264,7 +264,7 @@ impl fmt::Display for Conveyance {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_shard::{NamespaceId, ShardId};
+    use oleaph_shard::{ShardId, SpaceId};
     use oleaph_storage::{Deadline, End, Span};
 
     use super::Conveyance;
@@ -280,7 +280,7 @@ mod tests {
             "m",
             fixture::committee(),
         );
-        let whole = oleaph_shard::Shard::whole(NamespaceId::DEFAULT, ShardId::new(7));
+        let whole = oleaph_shard::Shard::whole(SpaceId::DEFAULT, ShardId::new(7));
         let halves = whole.split(&division.split(ShardId::new(8))).unwrap();
         let until = |millis| {
             let span = Span::new("a", End::Before(b"c".to_vec())).unwrap();

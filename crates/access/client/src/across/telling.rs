@@ -94,7 +94,7 @@ impl Telling {
     /// Tells `other`: how it says the transaction came out there.
     async fn tell_one(&self, shards: &impl Shards, other: ShardId) -> Option<Decided> {
         let primary = [self.primary];
-        let assurance = shards.assurance(self.outcome.primary().namespace());
+        let assurance = shards.assurance(self.outcome.primary().space());
         let witnesses = proving(assurance, &primary);
         decide(shards, other, self.outcome.clone(), witnesses).await
     }

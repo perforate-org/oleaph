@@ -133,7 +133,7 @@ fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
     }
 }
 
-/// The names of the files of chunks of the namespace 7 that the node in `dir`
+/// The names of the files of chunks of the space 7 that the node in `dir`
 /// keeps, as far as they say which part of the chunk it is.
 fn parts(dir: &Path) -> Vec<String> {
     let files = files(&dir.join("chunks").join("7"));
@@ -147,7 +147,7 @@ fn the_members_of_a_committee_keep_a_piece_each_of_a_large_object() {
     let root = tempfile::tempdir().unwrap();
     let node = |id: usize| -> PathBuf { root.path().join(format!("n{id}")) };
     let addrs: Vec<String> = (1..=4).map(|_| free()).collect();
-    let mut lines = "shard 40\nnamespace 7 ledger\n".to_owned();
+    let mut lines = "shard 40\nspace 7 ledger\n".to_owned();
     for ((id, at), operator) in (1..).zip(&addrs).zip(["alice", "bob", "carol", "dave"]) {
         let dir = node(id);
         std::fs::create_dir_all(&dir).unwrap();

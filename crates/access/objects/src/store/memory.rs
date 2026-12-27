@@ -1,4 +1,4 @@
-//! A namespace's keys in memory, for tests.
+//! A space's keys in memory, for tests.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -8,7 +8,7 @@ use oleaph_storage::AppName;
 
 use crate::store::{Failed, Found, Put, Store, When};
 
-/// Keys in memory, as a namespace would hold them: its clones hold the same
+/// Keys in memory, as a space would hold them: its clones hold the same
 /// ones.
 #[derive(Debug, Default, Clone)]
 pub struct Memory(Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>, Option<AppName>);
