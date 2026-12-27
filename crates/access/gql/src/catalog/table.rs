@@ -16,6 +16,7 @@ pub(crate) mod reference;
 pub(crate) mod rules;
 pub(crate) mod sequence;
 pub(crate) mod source;
+pub(crate) mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -824,6 +825,22 @@ pub enum Undeclared {
     /// There is no index of that name.
     #[error("there is no index called {0}")]
     NoIndex(Name),
+    /// There is a view of that name.
+    #[error("there is a view called {0}")]
+    ViewExists(Name),
+    /// There is none.
+    #[error("there is no view called {0}")]
+    NoView(Name),
+    /// That view reads what is to go or to be of another type.
+    #[error("the view {0} needs that")]
+    Viewed(Name),
+    /// The view that is to take the place of one lacks some of its columns, or has
+    /// them in other places, by other names or of other types.
+    #[error("the view {0} is to keep the columns that it has, and may have more after them")]
+    Reshaped(Name),
+    /// The view is to read itself.
+    #[error("the view {0} would read itself")]
+    Endless(Name),
     /// What a comment is to be on is gone.
     #[error("what the comment is on is not there any more")]
     Unsaid,

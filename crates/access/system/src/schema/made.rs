@@ -1,5 +1,7 @@
 //! How what a catalog declares becomes what `PostgreSQL` would keep.
 
+mod shown;
+
 use lara_graph::NodeLabel;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
@@ -49,6 +51,11 @@ pub(super) fn made(catalog: &Catalog) -> (Vec<Relation>, Vec<Constraint>) {
     }
     let separate = catalog.separate();
     relations.extend(separate.filter_map(|(name, of)| counting(catalog, name, of)));
+    let views = catalog.views();
+    let views: Vec<_> = views
+        .filter_map(|view| shown::shown(view, catalog, &relations))
+        .collect();
+    relations.extend(views);
     (relations, constraints)
 }
 
@@ -68,10 +75,7 @@ fn counting(catalog: &Catalog, name: &Name, separate: &Separate) -> Option<Relat
     });
     let kind = Kind::of(separate.kind());
     let shape = Shape::Sequence(Sequence::new(kind, sequence.steps(), owner));
-    let known = (
-        Oid::of_sequence(sequence.version()?)?,
-        name.as_str().to_owned(),
-    );
+    let known = (Oid::since(sequence.version()?)?, name.as_str().to_owned());
     Some(Relation::new(known, Home::Public, Vec::new(), shape))
 }
 

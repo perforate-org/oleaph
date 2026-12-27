@@ -10,6 +10,7 @@ mod inline;
 mod keys;
 mod references;
 mod together;
+mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
 

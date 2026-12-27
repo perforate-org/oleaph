@@ -563,7 +563,7 @@ fn what_rows_meet_is_told_as_postgresql_does() {
                 "item_pkey | p | {1} | - | 805306368 | true | PRIMARY KEY (no)",
                 "item_price_check | c | {2} | - | 0 | false | CHECK ((price > 0))",
                 "less | c | {1,2,3} | - | 0 | false | CHECK ((was > price AND no <> 3))",
-                "other_no_check | c | {1} | - | 0 | false | CHECK ((no > 1 -- not one\n))",
+                "other_no_check | c | {1} | - | 0 | false | CHECK ((no > 1))",
             ][..],
         ),
         (
@@ -577,7 +577,7 @@ fn what_rows_meet_is_told_as_postgresql_does() {
             &[
                 "item_price_check | ((price > 0))",
                 "less | ((was > price AND no <> 3))",
-                "other_no_check | ((no > 1 -- not one\n))",
+                "other_no_check | ((no > 1))",
             ],
         ),
         (

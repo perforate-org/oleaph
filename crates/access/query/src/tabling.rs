@@ -61,7 +61,7 @@ impl<L: Site> Tabling<L> {
         }
         for piece in definition.pieces() {
             let catalog = self.read().await?;
-            let change = piece.change(&catalog).map_err(Unfit::from)?;
+            let change = piece.change(&catalog)?;
             self.one(&change).await?;
         }
         Ok(())
@@ -86,6 +86,10 @@ impl<L: Site> Tabling<L> {
                     let unnumber = |held: &Catalog| Ok::<_, Undeclared>(held.unnumber(&name));
                     let _latest = self.with(unnumber).await?;
                 }
+                (
+                    Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Viewed(name)))),
+                    Dependents::Go,
+                ) => self.viewed(|held| Ok(held.unshown(&name))).await?,
                 (done, _) => return done,
             }
         }
@@ -133,6 +137,12 @@ impl<L: Site> Tabling<L> {
                 held(gone.map(|_| ()), *otherwise)?;
                 self.forget(&before).await
             }
+            TableChange::Show(name, view, instead) => {
+                self.viewed(|held| held.show(name, view, *instead)).await
+            }
+            TableChange::Unshow(name, _, otherwise) => {
+                held(self.viewed(|held| held.unshow(name)).await, *otherwise)
+            }
             TableChange::Remark(subject, text) => {
                 let remark = |held: &Catalog| held.remark(subject, text.as_deref());
                 let _latest = self.with(remark).await?;
@@ -140,6 +150,20 @@ impl<L: Site> Tabling<L> {
             }
             TableChange::Astray(error, otherwise) => held(Err(error.clone().into()), *otherwise),
         }
+    }
+
+    /// Makes `change` to the views, and has everyone hear of it who may have
+    /// read what is another thing by now.
+    async fn viewed(
+        &mut self,
+        change: impl Fn(&Catalog) -> Result<Catalog, Undeclared> + Send + Sync,
+    ) -> Result<(), Unanswered> {
+        let before = self.read().await?;
+        let latest = self.with(change).await?;
+        if latest.mark() == before.mark() {
+            return Ok(());
+        }
+        self.site().mark(&latest).await
     }
 
     /// Declares `table` of `rows`.
@@ -437,7 +461,9 @@ fn held(done: Result<(), Unanswered>, otherwise: Otherwise) -> Result<(), Unansw
                 | Undeclared::NoColumn(_)
                 | Undeclared::NoKey(_)
                 | Undeclared::SequenceExists(_)
-                | Undeclared::NoSequence(_),
+                | Undeclared::NoSequence(_)
+                | Undeclared::ViewExists(_)
+                | Undeclared::NoView(_),
             ))),
             Otherwise::Holds,
         ) => Ok(()),

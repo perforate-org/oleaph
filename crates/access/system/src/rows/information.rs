@@ -2,6 +2,7 @@
 
 use oleaph_gql::{Need, Sheet, Value};
 
+use super::system::views;
 use crate::cell::{Cell as _, NO, YES};
 use crate::schema::column::Column;
 use crate::schema::constraint::Constraint;
@@ -36,7 +37,10 @@ pub(super) fn rows(view: &str, schema: &Schema, session: &Session) -> Option<She
             let columns = schema.relations().flat_map(columns);
             let rows = columns.map(|(relation, column)| {
                 let place = relation.place(database).into_iter();
-                place.chain(column.information(database))
+                let is_view = matches!(relation.shape(), Shape::View(_));
+                let updatable = if is_view { NO } else { YES };
+                let own = column.information(database).into_iter();
+                place.chain(own).chain([("is_updatable", updatable.cell())])
             });
             rows.collect()
         }
@@ -72,19 +76,22 @@ pub(super) fn rows(view: &str, schema: &Schema, session: &Session) -> Option<She
                     ];
                     Some(names.into_iter().chain(sequence.information()))
                 }
-                Shape::Table(..) | Shape::View | Shape::Index(_) => None,
+                Shape::Table(..) | Shape::View(_) | Shape::Index(_) => None,
             });
             rows.collect()
         }
         "views" => {
             let relations = schema.relations();
-            let views = relations.filter(|relation| *relation.shape() == Shape::View);
-            let rows = views.map(|relation| {
+            let rows = views(relations).map(|(relation, shown)| {
                 let place = relation.place(database).into_iter();
                 place.chain([
+                    ("view_definition", shown.definition().cell()),
                     ("check_option", "NONE".cell()),
                     ("is_updatable", NO.cell()),
                     ("is_insertable_into", NO.cell()),
+                    ("is_trigger_updatable", NO.cell()),
+                    ("is_trigger_deletable", NO.cell()),
+                    ("is_trigger_insertable_into", NO.cell()),
                 ])
             });
             rows.collect()

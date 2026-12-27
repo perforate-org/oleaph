@@ -47,6 +47,7 @@ pub use catalog::table::preset::{Filling, Giving, Uuids};
 pub use catalog::table::reference::{Action, Actions, Checked, Reference};
 pub use catalog::table::rules::{Breach, Why};
 pub use catalog::table::sequence::{Resume, Separate, Sequence, Unsequenced};
+pub use catalog::table::view::{Instead, Regard, Virtual};
 pub use catalog::table::{
     Column, More, Need, Openness, Orphan, Rows, Storage, Table, Tables, Undeclared,
 };
@@ -55,11 +56,12 @@ pub use leaph_gql::Value;
 pub use leaph_gql::postgres::CatalogFunction;
 pub use leaph_gql::value::uuid::Uuid;
 pub use leaph_gql_eval::store::{NotStored, store};
+pub use leaph_sql::Verb;
 pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
-pub use leaph_sql::{Shape, Verb};
 pub use parsed::defining::{Defining, Definition, Pace, Piece, TableChange};
 pub use parsed::granting::{Granting, Whom};
 pub use parsed::indexing::{Dependents, IndexChange, Labeled, Otherwise, Wanted};
+pub use parsed::shape::{Asks, Shape};
 pub use parsed::text::{Text, numbered};
 pub use parsed::{Parsed, Unfit};
 pub use plan::SystemQuery;

@@ -162,9 +162,9 @@ impl Column {
         ])
     }
 
-    /// Its row of `information_schema.columns`, but for what says where its
-    /// table is.
-    pub(crate) fn information(&self, database: &str) -> [(&'static str, Value); 28] {
+    /// Its row of `information_schema.columns`, but for what it says of its
+    /// table.
+    pub(crate) fn information(&self, database: &str) -> [(&'static str, Value); 27] {
         let kind = self.kind;
         let identity = self.identity();
         let numbered =
@@ -216,7 +216,6 @@ impl Column {
             ("identity_minimum", numbered(Steps::least)),
             ("identity_cycle", NO.cell()),
             ("is_generated", "NEVER".cell()),
-            ("is_updatable", YES.cell()),
             ("domain_name", Value::Null),
             ("collation_name", Value::Null),
             ("generation_expression", Value::Null),

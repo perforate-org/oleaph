@@ -132,6 +132,16 @@ impl Told {
         Some(index.column(nth).unwrap_or_default())
     }
 
+    /// The query of the view that `of` names, or is the number of.
+    fn view(&self, of: &Value) -> Result<Option<String>, Untold> {
+        let id = self.find(Asked::Relation, of)?;
+        let relation = id.and_then(|id| self.schema.relation(id));
+        Ok(relation.and_then(|relation| match relation.shape() {
+            Shape::View(view) => view.definition(),
+            Shape::Table(..) | Shape::Index(_) | Shape::Sequence(_) => None,
+        }))
+    }
+
     /// The sequence that numbers `column` of the table that is `of`.
     fn sequence(&self, of: &Value, column: &str) -> Result<Option<String>, Untold> {
         let id = self.named(Asked::Relation, of)?;
@@ -193,6 +203,7 @@ impl Told {
                 };
                 Ok(self.index(object(id)?, integer(nth)?, naming).cell())
             }
+            (CatalogFunction::ViewDefinition, [view, ..]) => Ok(self.view(view)?.cell()),
             (CatalogFunction::SerialSequence, [table, Value::Text(column)]) => {
                 Ok(self.sequence(table, column)?.cell())
             }

@@ -5,6 +5,7 @@ use oleaph_gql::Value;
 use super::column::Column;
 use super::index::Index;
 use super::sequence::Sequence;
+use super::view::View;
 use super::{Home, Method};
 use crate::cell::{Cell as _, NO, YES};
 use crate::object::Oid;
@@ -25,7 +26,7 @@ pub(crate) enum Shape {
     /// A table, with the type of its rows and that of arrays of them.
     Table(Oid, Oid),
     /// The rows of a query.
-    View,
+    View(View),
     Index(Index),
     Sequence(Sequence),
 }
@@ -106,13 +107,13 @@ impl Relation {
         let (kind, method, replica) = match &self.shape {
             Shape::Table(..) if self.home == Home::Public => ('r', Method::Heap.oid(), 'd'),
             Shape::Table(..) => ('r', Method::Heap.oid(), 'n'),
-            Shape::View => ('v', Oid::NONE, 'n'),
+            Shape::View(_) => ('v', Oid::NONE, 'n'),
             Shape::Index(_) => ('i', Method::Btree.oid(), 'n'),
             Shape::Sequence(_) => ('S', Oid::NONE, 'n'),
         };
         let row = match self.shape {
             Shape::Table(row, _) => row,
-            Shape::View | Shape::Index(_) | Shape::Sequence(_) => Oid::NONE,
+            Shape::View(_) | Shape::Index(_) | Shape::Sequence(_) => Oid::NONE,
         };
         let columns = i16::try_from(self.columns.len()).unwrap_or(i16::MAX);
         [
@@ -136,7 +137,7 @@ impl Relation {
             ("relkind", kind.cell()),
             ("relnatts", columns.cell()),
             ("relchecks", checks.cell()),
-            ("relhasrules", (self.shape == Shape::View).cell()),
+            ("relhasrules", matches!(self.shape, Shape::View(_)).cell()),
             ("relhastriggers", ties.cell()),
             ("relhassubclass", false.cell()),
             ("relrowsecurity", false.cell()),
@@ -155,7 +156,7 @@ impl Relation {
     pub(crate) const fn table(&self) -> Option<&'static str> {
         match self.shape {
             Shape::Table(..) => Some("BASE TABLE"),
-            Shape::View => Some("VIEW"),
+            Shape::View(_) => Some("VIEW"),
             Shape::Index(_) | Shape::Sequence(_) => None,
         }
     }
@@ -171,7 +172,12 @@ impl Relation {
             ("table_type", kind.cell()),
             (
                 "is_insertable_into",
-                if self.home == Home::Public { YES } else { NO }.cell(),
+                if self.home == Home::Public && matches!(self.shape, Shape::Table(..)) {
+                    YES
+                } else {
+                    NO
+                }
+                .cell(),
             ),
             ("is_typed", NO.cell()),
         ])

@@ -7,11 +7,13 @@ mod kept;
 mod plans;
 mod returned;
 mod said;
+pub(crate) mod shape;
 mod tables;
 pub(crate) mod text;
+pub(crate) mod views;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -22,7 +24,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
-use leaph_sql::{Effect, Lock, Recall, Set, Shape, Source, SqlError, Verb};
+use leaph_sql::{Effect, Lock, Recall, Set, Source, SqlError, Verb};
 
 use self::defining::Defining;
 use self::granting::Granting;
@@ -30,8 +32,10 @@ use self::indexing::IndexChange;
 use self::kept::Kept;
 use self::plans::Plans;
 use self::returned::Scales;
+use self::shape::Shape;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
+use crate::catalog::name::Name;
 use crate::catalog::system::names;
 use crate::plan::SystemQuery;
 use crate::plan::column::ResultColumn;
@@ -127,10 +131,19 @@ impl Keyed {
 }
 
 impl Sql {
-    /// Its plan by the names in `catalog`.
-    fn planned(&self, catalog: &Catalog) -> Result<Arc<tables::Planned>, Unfit> {
-        self.plans
-            .by(catalog, || tables::plan(&self.parsed, catalog))
+    /// Its plan by the names in `catalog`, where it is what `text` says.
+    fn planned(&self, text: &Text, catalog: &Catalog) -> Result<Arc<tables::Planned>, Unfit> {
+        self.plans.by(catalog, || {
+            let opened = views::opened(text, &self.parsed, catalog)?;
+            tables::plan(opened.as_ref().unwrap_or(&self.parsed), catalog)
+        })
+    }
+
+    /// What it takes and gives, as [`Self::planned`].
+    fn shape(&self, text: &Text, catalog: &Catalog) -> Result<Shape, SqlError> {
+        let opened = views::opened(text, &self.parsed, catalog)?;
+        let shape = tables::shape(opened.as_ref().unwrap_or(&self.parsed), catalog)?;
+        Ok(Shape::new(shape, views::asks(text, &self.parsed, catalog)))
     }
 }
 
@@ -238,9 +251,22 @@ impl Parsed {
         }
     }
 
-    /// Whether it may ask what time it is, also by the default of a column.
+    /// Whether it may ask what time it is, also by the default of a column or by
+    /// a view.
     fn may_ask_the_time(&self) -> bool {
-        self.is_edit() || said::asks_the_time(self.0.text.as_str())
+        let may_be_view = match &self.0.body {
+            Body::Planned(..) | Body::Keyed(..) => false,
+            Body::Sql(sql) => sql.parsed.mentions().tables().next().is_some(),
+        };
+        self.is_edit() || may_be_view || said::asks_the_time(self.0.text.as_str())
+    }
+
+    /// The tables and the views that it names, if it is SQL.
+    pub(crate) fn sources(&self) -> BTreeSet<Name> {
+        match &self.0.body {
+            Body::Planned(..) | Body::Keyed(..) => BTreeSet::new(),
+            Body::Sql(sql) => views::sources(&sql.parsed),
+        }
     }
 
     /// `parameters`, and [what time it is](crate::NOW) if it may ask, also by
@@ -268,7 +294,7 @@ impl Parsed {
     pub fn shape(&self, catalog: &Catalog) -> Result<Shape, Unfit> {
         match &self.0.body {
             Body::Planned(..) | Body::Keyed(..) => Ok(Shape::default()),
-            Body::Sql(sql) => Ok(tables::shape(&sql.parsed, catalog)?),
+            Body::Sql(sql) => Ok(sql.shape(&self.0.text, catalog)?),
         }
     }
 
@@ -298,7 +324,7 @@ impl Parsed {
                 lower::lower(&plan, purpose, catalog, parameters)?
             }
             Body::Sql(sql) => {
-                let sql = sql.planned(catalog)?;
+                let sql = sql.planned(&self.0.text, catalog)?;
                 listed(&sql, purpose, catalog, parameters)?
             }
         })
@@ -327,7 +353,7 @@ impl Parsed {
                 (lowered, columns)
             }
             Body::Sql(sql) => {
-                let sql = sql.planned(catalog)?;
+                let sql = sql.planned(&self.0.text, catalog)?;
                 let lowered = listed(&sql, purpose, catalog, parameters)?;
                 let scales = Scales::of(&sql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan).into_iter();

@@ -119,6 +119,10 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
             "COMMENT ON TABLE person IS 'of anyone'",
             "COMMENT ON COLUMN person.ill IS 'of illness'",
             "COMMENT ON TABLE doctor IS 'of doctors'",
+            "CREATE VIEW names AS SELECT name FROM person",
+            "CREATE VIEW illnesses AS SELECT name, ill FROM person",
+            "CREATE VIEW both_of AS SELECT names.name FROM names, illnesses",
+            "CREATE VIEW doctors AS SELECT name FROM doctor",
         ] {
             let _made = queries.sql(HERE, table, &[]).await.unwrap();
         }
@@ -144,6 +148,21 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
         let said = "SELECT description FROM pg_description";
         let comments = queries.read_as(HERE, None, Text::sql(said), &none).await;
         assert_eq!(comments.unwrap().rows(), [[Value::from("of anyone")]]);
+        let views = "SELECT viewname FROM pg_views WHERE schemaname = 'public'";
+        let views = queries.read_as(HERE, None, Text::sql(views), &none).await;
+        assert_eq!(views.unwrap().rows(), [[Value::from("names")]]);
+        for (view, there) in [
+            ("names", "is"),
+            ("illnesses", "is not"),
+            ("both_of", "is not"),
+            ("doctors", "is not"),
+        ] {
+            let read = format!("SELECT * FROM {view}");
+            let own = queries.read(HERE, Text::sql(&read), &none).await;
+            assert!(own.is_ok(), "{view}: {own:?}");
+            let theirs = queries.read_as(HERE, None, Text::sql(&read), &none).await;
+            assert_eq!(theirs.is_ok(), there == "is", "{view}: {theirs:?}");
+        }
     });
 }
 

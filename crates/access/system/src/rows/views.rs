@@ -4,7 +4,7 @@
 use oleaph_gql::{Sheet, Value};
 
 use super::OWNER;
-use super::system::company;
+use super::system::{company, views};
 use crate::cell::Cell as _;
 use crate::schema::index::{Index, Naming};
 use crate::schema::relation::{Relation, Shape};
@@ -60,7 +60,18 @@ pub(super) fn rows(view: &str, schema: &Schema, session: &Session) -> Option<She
                     ];
                     Some(names.into_iter().chain(sequence.told()))
                 }
-                Shape::Table(..) | Shape::View | Shape::Index(_) => None,
+                Shape::Table(..) | Shape::View(_) | Shape::Index(_) => None,
+            });
+            rows.collect()
+        }
+        "pg_views" => {
+            let rows = views(schema.relations()).map(|(relation, shown)| {
+                [
+                    ("schemaname", relation.home().name().cell()),
+                    ("viewname", relation.name().cell()),
+                    ("viewowner", session.user().cell()),
+                    ("definition", shown.definition().cell()),
+                ]
             });
             rows.collect()
         }
@@ -77,7 +88,7 @@ fn indexes(schema: &Schema) -> impl Iterator<Item = (&Relation, &Index, &str)> {
             let table = schema.relation(index.table())?;
             Some((relation, index, table.name()))
         }
-        Shape::Table(..) | Shape::View | Shape::Sequence(_) => None,
+        Shape::Table(..) | Shape::View(_) | Shape::Sequence(_) => None,
     })
 }
 

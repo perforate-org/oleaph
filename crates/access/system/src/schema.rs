@@ -8,6 +8,7 @@ pub(crate) mod index;
 pub(crate) mod made;
 pub(crate) mod relation;
 pub(crate) mod sequence;
+pub(crate) mod view;
 
 use std::sync::LazyLock;
 
@@ -18,6 +19,7 @@ use self::column::Column;
 use self::comment::{Comment, Shelf};
 use self::constraint::Constraint;
 use self::relation::{Relation, Shape};
+use self::view::View;
 use crate::kind::Kind;
 use crate::object::{Oid, Sort};
 
@@ -152,9 +154,10 @@ fn own(number: u32, table: &SystemTable) -> Relation {
         columns.map(|(nth, (name, kind))| Column::new(nth, (*name).to_owned(), Kind::from(*kind)));
     let mut kept = KEPT.iter();
     let kept = kept.find(|(name, _)| home == Home::System && *name == table.name());
-    let (id, shape) = kept.map_or((number, Shape::View), |(_, id)| {
-        (*id, Shape::Table(Oid::NONE, Oid::NONE))
-    });
+    let (id, shape) = kept.map_or_else(
+        || (number, Shape::View(View::default())),
+        |(_, id)| (*id, Shape::Table(Oid::NONE, Oid::NONE)),
+    );
     let known = (Oid::new(id), table.name().to_owned());
     Relation::new(known, home, columns.collect(), shape)
 }
@@ -206,9 +209,9 @@ impl Schema {
                 Some((Shelf::Constraints, (id, 0)))
             }
             Subject::Index(id) => relation(Oid::of_index(*id)),
-            Subject::Sequence(name) => {
-                let sequence = self.named(Some(Home::Public), name.as_str());
-                relation(sequence.map(Relation::id))
+            Subject::Sequence(name) | Subject::View(name) => {
+                let found = self.named(Some(Home::Public), name.as_str());
+                relation(found.map(Relation::id))
             }
         }
     }

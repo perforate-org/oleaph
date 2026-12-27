@@ -71,7 +71,7 @@ impl Asked {
                 let table = schema.named(place, name)?;
                 match *table.shape() {
                     Shape::Table(row, _) => Some(row),
-                    Shape::View | Shape::Index(_) | Shape::Sequence(_) => None,
+                    Shape::View(_) | Shape::Index(_) | Shape::Sequence(_) => None,
                 }
             }),
             Self::Function => {
@@ -113,7 +113,7 @@ pub(super) fn typed(id: Oid, modifier: Option<i32>, schema: &Schema) -> Option<S
             .find_map(|table| match *table.shape() {
                 Shape::Table(row, _) if row == id => Some(quoted(table.name())),
                 Shape::Table(_, rows) if rows == id => Some(format!("{}[]", quoted(table.name()))),
-                Shape::Table(..) | Shape::View | Shape::Index(_) | Shape::Sequence(_) => None,
+                Shape::Table(..) | Shape::View(_) | Shape::Index(_) | Shape::Sequence(_) => None,
             })
     })
 }

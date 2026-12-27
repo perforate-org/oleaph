@@ -12,6 +12,8 @@ pub(crate) enum Shelf {
     Relations,
     /// `pg_constraint`
     Constraints,
+    /// `pg_rewrite`
+    Rules,
 }
 
 impl Shelf {
@@ -20,14 +22,16 @@ impl Shelf {
         match self {
             Self::Relations => "pg_class",
             Self::Constraints => "pg_constraint",
+            Self::Rules => "pg_rewrite",
         }
     }
 
     /// What it is known by.
-    const fn oid(self) -> Oid {
+    pub(crate) const fn oid(self) -> Oid {
         Oid::new(match self {
             Self::Relations => 1259,
             Self::Constraints => 2606,
+            Self::Rules => 2618,
         })
     }
 }

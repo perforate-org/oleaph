@@ -24,20 +24,23 @@ pub(crate) struct Asked {
 }
 
 impl Asked {
-    /// The query `text`, that `lowered` came of by `catalog`.
+    /// The query `parsed`, that `lowered` came of by `catalog`.
     pub(crate) fn new(
-        text: &Text,
+        parsed: &Parsed,
         parameters: &BTreeMap<String, Value>,
         catalog: &Catalog,
         lowered: &Lowered,
     ) -> Self {
+        let text = parsed.text();
         Self {
             text: text.clone(),
             parameters: parameters.clone(),
             // What a statement in SQL means is for the tables to say too.
             names: match text.language() {
                 Language::Gql => catalog.only(&lowered.known),
-                Language::Sql | Language::Counted => catalog.only_tables(&lowered.known),
+                Language::Sql | Language::Counted => {
+                    catalog.only_tables(&lowered.known, parsed.sources())
+                }
             },
         }
     }

@@ -55,6 +55,8 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
         | TableChange::Restart(..)
         | TableChange::Uncount(..)
         | TableChange::Remark(..)
+        | TableChange::Show(..)
+        | TableChange::Unshow(..)
         | TableChange::Astray(..) => panic!("{sql} is of no table"),
     }
 }
@@ -549,7 +551,7 @@ fn a_query_is_told_the_tables_that_it_is_of() {
     let (person, nodes) = done(&Catalog::default(), PERSON);
     let (both, edges) = done(&person, KNOWS);
     let (all, city) = done(&both, "CREATE TABLE city (id INTEGER PRIMARY KEY)");
-    let told = all.only_tables(&[name("knows")].into());
+    let told = all.only_tables(&[name("knows")].into(), []);
     let is_there = |rows| told.table(rows).is_some();
     // `src` and `dst` read the keys of what the edges go between.
     assert_eq!([nodes, edges, city].map(is_there), [true, true, false]);

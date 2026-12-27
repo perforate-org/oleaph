@@ -1,6 +1,7 @@
 //! The type of a column, as `PostgreSQL` has it.
 
 use leaph_gql::ast::ValueType;
+use leaph_gql::type_check::Type;
 use leaph_sql::catalog::ColumnType;
 
 use crate::object::Oid;
@@ -20,6 +21,9 @@ enum Form {
     One,
     Many,
 }
+
+/// How many digits a number may have.
+const DIGITS: i32 = 38;
 
 /// The modifier of a type that says no more.
 const UNSAID: i32 = -1;
@@ -76,6 +80,33 @@ impl Kind {
             form,
             modifier: modifier(element),
         }
+    }
+
+    /// The one that what is known to be a `known` is written as; `None` when that
+    /// says too little.
+    pub(crate) fn of_type(known: &Type) -> Option<Self> {
+        match known {
+            Type::NonNull(inner) => Self::of_type(inner),
+            Type::Scalar(scalar) => Some(Self::of(scalar).at_most()),
+            Type::TypedList(entry) => {
+                let one = Self::of_type(entry).filter(|entry| entry.form == Form::One);
+                let one = one.filter(|kind| kind.element != Scalar::Json);
+                let array = one.and_then(Self::array);
+                Some(array.unwrap_or(Self::one(Scalar::Json)))
+            }
+            Type::Record(_) | Type::Path(_) | Type::Node(_) | Type::Edge(_) => {
+                Some(Self::one(Scalar::Json))
+            }
+            Type::Union(_) | Type::Unknown | Type::Never => None,
+        }
+    }
+
+    /// It, which says nothing of how many digits a number has that has as many as
+    /// any may.
+    fn at_most(self) -> Self {
+        let is_any = self.digits().is_some_and(|(digits, _)| digits >= DIGITS);
+        let modifier = if is_any { UNSAID } else { self.modifier };
+        Self { modifier, ..self }
     }
 
     /// The type `scalar`, which says no more.

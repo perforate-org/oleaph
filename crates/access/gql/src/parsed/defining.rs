@@ -6,6 +6,7 @@ mod conditions;
 mod keys;
 mod references;
 mod sequences;
+mod views;
 
 use std::collections::BTreeMap;
 
@@ -18,6 +19,7 @@ use leaph_sql::{Lowered, SqlError, Verb};
 use self::conditions::Requiring;
 use self::keys::Keys;
 use self::references::Referring;
+use super::Unfit;
 use super::indexing::{Dependents, IndexChange, Otherwise};
 use super::tables::Named as Schema;
 use crate::catalog::layout::{Layout, Unlaid};
@@ -28,6 +30,7 @@ use crate::catalog::table::condition::Condition;
 use crate::catalog::table::key::Key;
 use crate::catalog::table::reference::Reference;
 use crate::catalog::table::sequence::{Owner, Separate, Sequence};
+use crate::catalog::table::view::{Instead, Virtual};
 use crate::catalog::table::{Column, More, Openness, Orphan, Rows, Storage, Table, Undeclared};
 use crate::catalog::{Catalog, Named};
 use crate::plan::lower::{self, Refused};
@@ -95,6 +98,10 @@ pub enum TableChange {
     Restart(Sequence, i64),
     /// There is to be no sequence of this name any more.
     Uncount(Name, Dependents, Otherwise),
+    /// There is to be a view of this name, and one that is there does that.
+    Show(Name, Box<Virtual>, Instead),
+    /// There is to be no view of this name any more.
+    Unshow(Name, Dependents, Otherwise),
     /// This is to be said of that, or nothing.
     Remark(Subject, Option<Box<str>>),
     /// It is of something that is not there.
@@ -103,15 +110,21 @@ pub enum TableChange {
 
 /// Why a statement comes to no change.
 enum Unmade {
-    /// It is not done here.
-    Refused(Refused),
+    /// It means nothing, or is not done here.
+    Unfit(Unfit),
     /// It is of something that is not there.
     Astray(Undeclared),
 }
 
 impl From<Refused> for Unmade {
     fn from(refused: Refused) -> Self {
-        Self::Refused(refused)
+        Self::Unfit(refused.into())
+    }
+}
+
+impl From<Unfit> for Unmade {
+    fn from(unfit: Unfit) -> Self {
+        Self::Unfit(unfit)
     }
 }
 
@@ -129,7 +142,8 @@ impl TableChange {
             Self::Narrow(_, _, dependents, _)
             | Self::Unbind(_, _, dependents, _)
             | Self::Drop(_, dependents, _)
-            | Self::Uncount(_, dependents, _) => *dependents,
+            | Self::Uncount(_, dependents, _)
+            | Self::Unshow(_, dependents, _) => *dependents,
             Self::Make(..)
             | Self::Widen(..)
             | Self::Alter(..)
@@ -140,6 +154,7 @@ impl TableChange {
             | Self::Count(..)
             | Self::Own(..)
             | Self::Restart(..)
+            | Self::Show(..)
             | Self::Remark(..)
             | Self::Astray(..) => Dependents::Hold,
         }
@@ -233,6 +248,8 @@ impl Definition {
             SchemaChange::CreateSequence(_)
             | SchemaChange::AlterSequence(_)
             | SchemaChange::DropSequence(_)
+            | SchemaChange::CreateView(_)
+            | SchemaChange::DropView(_)
             | SchemaChange::Comment(_) => Pace::AtOnce,
             _ => Pace::Staged,
         }
@@ -255,12 +272,12 @@ impl Piece<'_> {
     ///
     /// # Errors
     ///
-    /// [`Refused`].
-    pub fn change(&self, catalog: &Catalog) -> Result<TableChange, Refused> {
+    /// [`Unfit`].
+    pub fn change(&self, catalog: &Catalog) -> Result<TableChange, Unfit> {
         match self.made(catalog) {
             Ok(change) => Ok(change),
             Err(Unmade::Astray(why)) => Ok(TableChange::Astray(why, Otherwise::Fails)),
-            Err(Unmade::Refused(refused)) => Err(refused),
+            Err(Unmade::Unfit(unfit)) => Err(unfit),
         }
     }
 
@@ -305,6 +322,8 @@ impl Piece<'_> {
             SchemaChange::CreateSequence(create) => sequences::made(create, catalog),
             SchemaChange::AlterSequence(alter) => sequences::altered(alter, self.place, catalog),
             SchemaChange::DropSequence(drop) => sequences::dropped(drop, catalog),
+            SchemaChange::CreateView(create) => views::made(create, catalog),
+            SchemaChange::DropView(drop) => views::dropped(drop),
             SchemaChange::Comment(comment) => comments::made(comment, catalog),
             _ => Err(refused("this change of a table").into()),
         }

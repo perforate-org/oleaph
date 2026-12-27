@@ -26,6 +26,8 @@ pub enum Subject {
     Index(IndexId),
     /// The sequence that is called this.
     Sequence(Name),
+    /// The view that is called this.
+    View(Name),
 }
 
 const TABLE: u8 = 0;
@@ -33,6 +35,7 @@ const COLUMN: u8 = 1;
 const RULE: u8 = 2;
 const INDEX: u8 = 3;
 const SEQUENCE: u8 = 4;
+const VIEW: u8 = 5;
 
 impl Subject {
     /// Appends `tag u8`, and `rows u8 | label u16`, and with that `property u16`
@@ -60,6 +63,10 @@ impl Subject {
                 out.push(SEQUENCE);
                 name.encode(out)?;
             }
+            Self::View(name) => {
+                out.push(VIEW);
+                name.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -72,6 +79,7 @@ impl Subject {
             RULE => Self::Rule(rows(reader)?, Name::decode(reader)?),
             INDEX => Self::Index(IndexId::decode(reader)?),
             SEQUENCE => Self::Sequence(Name::decode(reader)?),
+            VIEW => Self::View(Name::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -158,7 +166,7 @@ mod tests {
     }
 
     /// One of each, in the order that they are kept in.
-    fn subjects() -> [Subject; 6] {
+    fn subjects() -> [Subject; 7] {
         let (nodes, edges) = (
             Rows::Nodes(NodeLabel::new(7)),
             Rows::Edges(EdgeLabel::new(7)),
@@ -171,6 +179,7 @@ mod tests {
             Subject::Rule(nodes, name()),
             Subject::Index(index(70_000)),
             Subject::Sequence(name()),
+            Subject::View(name()),
         ]
     }
 
@@ -215,7 +224,7 @@ mod tests {
         empty.encode(&mut none).unwrap();
         assert_eq!(read(&none), Err(DecodeError::Invalid));
         let mut other = one.clone();
-        other[4] = 5;
-        assert_eq!(read(&other), Err(DecodeError::Tag(5)));
+        other[4] = 6;
+        assert_eq!(read(&other), Err(DecodeError::Tag(6)));
     }
 }

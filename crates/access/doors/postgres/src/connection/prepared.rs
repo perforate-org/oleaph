@@ -6,7 +6,7 @@ use std::sync::Arc;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{CopyStatement, Lock, Recall, Session, Set, SetTo, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Parsed, Shape, Unfit};
+use oleaph_gql::{Asks, Parsed, Shape, Unfit};
 use oleaph_query::{Text, Transaction, Unanswered, Value};
 use oleaph_shard::SpaceId;
 
@@ -52,6 +52,7 @@ enum Statement {
 pub(super) struct Data {
     verb: Verb,
     text: Text,
+    asks: Asks,
     sets: Vec<Set>,
     locks: Vec<Lock>,
     recalls: Vec<Recall>,
@@ -83,6 +84,11 @@ impl Data {
     /// It, as it is written.
     pub(super) const fn text(&self) -> &Text {
         &self.text
+    }
+
+    /// What it may ask that neither its parameters nor the data say.
+    pub(super) const fn asks(&self) -> Asks {
+        self.asks
     }
 
     /// What it does with locks before it is asked.
@@ -213,6 +219,7 @@ impl Prepared {
             Err(Unfit::Defining(defining)) => {
                 return Ok(Self::bare(Statement::Data(Data {
                     verb: defining.verb(),
+                    asks: Asks::of(&text),
                     text,
                     sets: Vec::new(),
                     locks: Vec::new(),
@@ -254,6 +261,7 @@ impl Prepared {
             statement: Statement::Data(Data {
                 verb: parsed.verb().unwrap_or(Verb::Select),
                 text,
+                asks: shape.asks,
                 sets: parsed.sets().to_vec(),
                 locks: parsed.locks().to_vec(),
                 recalls: parsed.recalls().to_vec(),

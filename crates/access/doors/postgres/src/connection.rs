@@ -14,7 +14,7 @@ use std::sync::Arc;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Lock, Session, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Answer, Memory};
+use oleaph_gql::{Answer, Asks, Memory};
 use oleaph_query::{Known, Queries, Value};
 use oleaph_shard::SpaceId;
 
@@ -391,7 +391,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         };
         let parameters = recalled.as_ref().unwrap_or(parameters);
         let with = (company, &self.entry);
-        let statement = (data.verb(), data.text());
+        let statement = (data.verb(), data.text(), data.asks());
         let asked = self
             .block
             .ask(statement, parameters, with, &self.settings)
@@ -490,7 +490,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
             if let Some((insert, parameters, company)) = arriving.add(load) {
                 let with = (company, &self.entry);
-                let statement = (Verb::Insert, &insert);
+                let statement = (Verb::Insert, &insert, Asks::of(&insert));
                 let asked = self.block.ask(statement, &parameters, with, &self.settings);
                 arriving.count(asked.await?.count());
             }

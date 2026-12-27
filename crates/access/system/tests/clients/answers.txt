@@ -725,8 +725,8 @@ shop | public | person_a_seq | smallint | 16 | 2 | 0 | 1 | 1 | 32767 | 1 | NO
 shop | public | person_id_seq | bigint | 64 | 2 | 0 | 1 | 1 | 9223372036854775807 | 1 | NO
 shop | public | person_k_seq | integer | 32 | 2 | 0 | 1 | 1 | 2147483647 | 1 | NO
 -- whole, 145
-shop | information_schema | columns | - | NONE | NO | NO | - | - | -
-shop | pg_catalog | pg_views | - | NONE | NO | NO | - | - | -
+shop | information_schema | columns | - | NONE | NO | NO | NO | NO | NO
+shop | pg_catalog | pg_views | - | NONE | NO | NO | NO | NO | NO
 -- whole, 146
 ann | ann | shop | public | knows | DELETE | YES | NO
 ann | ann | shop | public | knows | INSERT | YES | NO

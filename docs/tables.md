@@ -61,10 +61,33 @@ index that starts with `src` or `dst` keeps the edges of each node in order.
   the shards, which suits the primary key of a table with many writes. `uuidv7()` puts them in
   order of time. In GQL write `CAST('…' AS UUID)`.
 
+## Views
+
+```sql
+CREATE VIEW grown AS SELECT id, name FROM person WHERE age >= 18;
+CREATE VIEW by_age (age, people) AS SELECT age, count(*) FROM person GROUP BY age;
+CREATE OR REPLACE VIEW grown AS SELECT id, name, age FROM person WHERE age >= 20;
+DROP VIEW grown;
+```
+
+A view keeps no rows: SQL reads its query in its place, together with what the statement asks, so
+`SELECT name FROM grown WHERE id = 1` goes by the index of `id`. GQL has no such names: it reads
+vertices and edges, which a view has none of. Rows cannot be changed through a view.
+
+- **It means what it meant.** Columns that its tables get later are not in it, not even where it says
+  `SELECT *`. What it reads cannot be dropped, nor change its type, unless the statement says
+  `CASCADE`, which drops the view.
+- **It shows what the reader may see.** A view opens nothing up: whoever reads it needs the
+  permissions that the tables ask for. To whoever may not see one of the tables or columns that it
+  reads, the view itself is not there.
+
+`CREATE OR REPLACE VIEW` keeps the columns that there are and may add more after them. Materialized
+and temporary views are not supported.
+
 ## Comments
 
 `COMMENT ON TABLE person IS 'who signed up'` says something of a table, a column, a constraint, an
-index or a sequence, and `IS NULL` takes it back. `\d+`, `obj_description` and `pg_description`
+index, a sequence or a view, and `IS NULL` takes it back. `\d+`, `obj_description` and `pg_description`
 show it to those who may see what it is on.
 
 ## Columns inside the edge

@@ -6,9 +6,10 @@ use super::OWNER;
 use crate::cell::Cell as _;
 use crate::kind::Kind;
 use crate::object::Oid;
-use crate::schema::comment::Comment;
+use crate::schema::comment::{Comment, Shelf};
 use crate::schema::constraint::Constraint;
 use crate::schema::relation::{Company, Relation, Shape};
+use crate::schema::view::View;
 use crate::schema::{Home, Schema};
 
 /// What reads an array.
@@ -16,9 +17,6 @@ pub(super) const ARRAY_INPUT: (&str, Oid) = ("array_in", Oid::new(750));
 
 /// What reads a row of a table.
 pub(super) const ROW_INPUT: (&str, Oid) = ("record_in", Oid::new(2290));
-
-/// What `pg_class` is known by: it has all that is a relation.
-const CLASSES: Oid = Oid::new(1259);
 
 /// The rows of `table`, if it is of what is declared.
 pub(super) fn rows(table: &str, schema: &Schema) -> Option<Sheet> {
@@ -48,11 +46,17 @@ pub(super) fn rows(table: &str, schema: &Schema) -> Option<Sheet> {
         "pg_index" => relations
             .filter_map(|relation| match relation.shape() {
                 Shape::Index(index) => Some(index.row(relation.id())),
-                Shape::Table(..) | Shape::View | Shape::Sequence(_) => None,
+                Shape::Table(..) | Shape::View(_) | Shape::Sequence(_) => None,
             })
             .collect(),
         "pg_sequence" => sequences(schema, |id, sequence| Some(sequence.row(id))),
-        "pg_depend" => sequences(schema, |id, sequence| sequence.dependency(id, CLASSES)),
+        "pg_depend" => depend(schema),
+        "pg_rewrite" => {
+            let rules = views(relations);
+            rules
+                .map(|(relation, view)| view.rule(relation.id()))
+                .collect()
+        }
         "pg_constraint" => schema.constraints().iter().map(Constraint::row).collect(),
         "pg_description" => schema.comments().iter().map(Comment::row).collect(),
         "pg_type" => types(schema),
@@ -76,6 +80,31 @@ pub(super) fn company(relation: &Relation, schema: &Schema) -> (Company, (Compan
     (Company::of(indexes), (Company::of(ties), checks))
 }
 
+/// The views among `relations`.
+pub(super) fn views<'s>(
+    relations: impl Iterator<Item = &'s Relation>,
+) -> impl Iterator<Item = (&'s Relation, &'s View)> {
+    relations.filter_map(|relation| match relation.shape() {
+        Shape::View(view) => Some((relation, view)),
+        Shape::Table(..) | Shape::Index(_) | Shape::Sequence(_) => None,
+    })
+}
+
+/// The rows of `pg_depend`.
+fn depend(schema: &Schema) -> Sheet {
+    let classes = Shelf::Relations.oid();
+    let relations = schema.declared().iter();
+    let rows = relations.flat_map(|relation| match relation.shape() {
+        Shape::Sequence(sequence) => {
+            let row = sequence.dependency(relation.id(), classes);
+            row.into_iter().collect()
+        }
+        Shape::View(view) => view.needs(relation.id()),
+        Shape::Table(..) | Shape::Index(_) => Vec::new(),
+    });
+    rows.collect()
+}
+
 /// What `row` makes of each sequence, by what it is known by.
 fn sequences<const COLUMNS: usize>(
     schema: &Schema,
@@ -84,7 +113,7 @@ fn sequences<const COLUMNS: usize>(
     let relations = schema.declared().iter();
     let rows = relations.filter_map(|relation| match relation.shape() {
         Shape::Sequence(sequence) => row(relation.id(), sequence),
-        Shape::Table(..) | Shape::View | Shape::Index(_) => None,
+        Shape::Table(..) | Shape::View(_) | Shape::Index(_) => None,
     });
     rows.collect()
 }

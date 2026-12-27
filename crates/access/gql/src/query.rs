@@ -50,7 +50,7 @@ impl Query {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Self, Unfit> {
         let (lowered, columns) = parsed.answered(Purpose::Read, catalog, parameters)?;
-        let asked = Asked::new(parsed.text(), parameters, catalog, &lowered);
+        let asked = Asked::new(parsed, parameters, catalog, &lowered);
         Ok(Self {
             asked,
             lowered,

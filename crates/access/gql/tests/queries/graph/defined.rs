@@ -23,7 +23,7 @@ pub(super) fn define(held: &mut Held, text: &str) -> Result<(), Failed> {
     learn(held, &definition.names().map_err(Unfit::from)?);
     let mut after = held.clone();
     for piece in definition.pieces() {
-        let change = piece.change(&after.catalog).map_err(Unfit::from)?;
+        let change = piece.change(&after.catalog)?;
         one(&mut after, &change)?;
     }
     *held = after;
@@ -39,6 +39,9 @@ fn one(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             }
             (Err(Failed::Undeclared(Undeclared::Numbering(name))), Dependents::Go) => {
                 held.catalog = held.catalog.unnumber(&name);
+            }
+            (Err(Failed::Undeclared(Undeclared::Viewed(name))), Dependents::Go) => {
+                held.catalog = held.catalog.unshown(&name);
             }
             (done, _) => return done,
         }
@@ -96,6 +99,13 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             let next = turn(held, |catalog| catalog.remark(subject, text.as_deref()));
             (next, Otherwise::Fails)
         }
+        TableChange::Show(name, view, instead) => {
+            let next = turn(held, |catalog| catalog.show(name, view, *instead));
+            (next, Otherwise::Fails)
+        }
+        TableChange::Unshow(name, _, otherwise) => {
+            (turn(held, |catalog| catalog.unshow(name)), *otherwise)
+        }
         TableChange::Astray(error, otherwise) => (Err(error.clone().into()), *otherwise),
     };
     match (done, otherwise) {
@@ -108,7 +118,8 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
                     | Undeclared::NoColumn(_)
                     | Undeclared::NoKey(_)
                     | Undeclared::SequenceExists(_)
-                    | Undeclared::NoSequence(_),
+                    | Undeclared::NoSequence(_)
+                    | Undeclared::NoView(_),
                 )
                 | Failed::Unindexed(Unindexed::Named(_) | Unindexed::Unknown(_)),
             ),

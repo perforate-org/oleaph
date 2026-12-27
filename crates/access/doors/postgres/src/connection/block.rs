@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use leaph_sql::{Access, Lock, LockAct, Recall, Session, Term, Turn, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Answer, Memory, Parsed, Sequence, Shape};
+use oleaph_gql::{Answer, Asks, Memory, Parsed, Sequence, Shape};
 use oleaph_query::{Queries, Reads, Saved, Text, Transaction, Unanswered, Value};
 use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
@@ -176,15 +176,15 @@ impl<'a, S: Shards> Block<'a, S> {
         }
     }
 
-    /// `parameters`, and what `text` may ask about the connection, which has
-    /// these `settings`.
+    /// `parameters`, and what there is to know of the connection, which has these
+    /// `settings`, for a statement that `asks` that.
     fn told<'p>(
         &self,
-        text: &Text,
+        asks: Asks,
         parameters: &'p BTreeMap<String, Value>,
         settings: &Settings,
     ) -> Cow<'p, BTreeMap<String, Value>> {
-        if !text.may_ask_the_session() {
+        if asks == Asks::Nothing {
             return Cow::Borrowed(parameters);
         }
         let mut told = parameters.clone();
@@ -216,21 +216,21 @@ impl<'a, S: Shards> Block<'a, S> {
         Ok(())
     }
 
-    /// The answer to `text`, which is to do `verb`, over a connection with
-    /// these `settings`.
+    /// The answer to `text`, which is to do `verb` and `asks` that, over a
+    /// connection with these `settings`.
     ///
     /// # Errors
     ///
     /// Why there is none. The transaction is then to [fail](Self::fail).
     pub(super) async fn ask(
         &mut self,
-        (verb, text): (Verb, &Text),
+        (verb, text, asks): (Verb, &Text, Asks),
         parameters: &BTreeMap<String, Value>,
         (company, entry): (Company, &Entry),
         settings: &Settings,
     ) -> Result<Answer, Refusal> {
         self.may(verb)?;
-        let parameters = &*settings.placed(self.told(text, parameters, settings));
+        let parameters = &*settings.placed(self.told(asks, parameters, settings));
         if self.open.is_none() && company == Company::Alone {
             return match &self.client {
                 Client::Whole(queries) if verb != Verb::Select => {
@@ -464,7 +464,7 @@ impl<'a, S: Shards> Block<'a, S> {
             return Ok(Vec::new());
         }
         let text = Text::sql(lock.keys.clone());
-        let placed = settings.placed(self.told(&text, parameters, settings));
+        let placed = settings.placed(self.told(Asks::of(&text), parameters, settings));
         let answer = queries.ask(self.space, text, &placed).await?;
         Ok(answer.rows().first().cloned().unwrap_or_default())
     }

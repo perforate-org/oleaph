@@ -108,6 +108,7 @@ impl From<&SqlError> for State {
             SqlError::MissingEndpoint(_) => Self::NullValue,
             SqlError::UndirectedEdgeTable(_)
             | SqlError::NotLabel(_)
+            | SqlError::IntoQuery(_)
             | SqlError::Window {
                 why: Miswindow::NoFunction(_),
                 ..
@@ -134,10 +135,13 @@ impl From<&SqlError> for State {
 impl From<&Undeclared> for State {
     fn from(why: &Undeclared) -> Self {
         match why {
-            Undeclared::Exists(_) | Undeclared::SequenceExists(_) => Self::DuplicateTable,
+            Undeclared::Exists(_) | Undeclared::SequenceExists(_) | Undeclared::ViewExists(_) => {
+                Self::DuplicateTable
+            }
             Undeclared::Missing(_)
             | Undeclared::NoSequence(_)
             | Undeclared::NoIndex(_)
+            | Undeclared::NoView(_)
             | Undeclared::Unnumbered => Self::UndefinedTable,
             Undeclared::ColumnExists(_) => Self::DuplicateColumn,
             Undeclared::NoColumn(_) => Self::UndefinedColumn,
@@ -145,12 +149,16 @@ impl From<&Undeclared> for State {
             | Undeclared::Needed(_)
             | Undeclared::Occupied(_)
             | Undeclared::Referred(..)
-            | Undeclared::Numbering(_) => Self::Depended,
+            | Undeclared::Numbering(_)
+            | Undeclared::Viewed(_) => Self::Depended,
             Undeclared::Unreferred(_) => Self::Unreferred,
             Undeclared::Busy(_) => Self::Busy,
             Undeclared::KeyExists(_) => Self::DuplicateObject,
             Undeclared::NoKey(_) => Self::NoSetting,
-            Undeclared::Keyed(_) | Undeclared::Nullable(_) => Self::InvalidTable,
+            Undeclared::Keyed(_) | Undeclared::Nullable(_) | Undeclared::Reshaped(_) => {
+                Self::InvalidTable
+            }
+            Undeclared::Endless(_) => Self::Recursion,
             Undeclared::Laid(_) => Self::Unsupported,
             _ => Self::WrongObject,
         }
@@ -418,6 +426,11 @@ mod tests {
             (Undeclared::Nullable(name()), State::InvalidTable),
             (Undeclared::Laid(name()), State::Unsupported),
             (Undeclared::Foreign(1), State::WrongObject),
+            (Undeclared::ViewExists(name()), State::DuplicateTable),
+            (Undeclared::NoView(name()), State::UndefinedTable),
+            (Undeclared::Viewed(name()), State::Depended),
+            (Undeclared::Reshaped(name()), State::InvalidTable),
+            (Undeclared::Endless(name()), State::Recursion),
         ]);
         let missing = Uncataloged::Undeclared(Undeclared::Missing(name()));
         all([(Unanswered::Catalog(missing), State::UndefinedTable)]);

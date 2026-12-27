@@ -46,9 +46,9 @@ impl Sort {
     }
 }
 
-/// What sequences that are there by themselves begin with: `PostgreSQL` has
-/// none of these for its own.
-const SEQUENCE: u32 = 1 << 27;
+/// What sequences that are there by themselves and views begin with:
+/// `PostgreSQL` has none of these for its own.
+const SINCE: u32 = 1 << 27;
 
 /// What indexes begin with.
 const INDEX: u32 = 3;
@@ -85,11 +85,11 @@ impl Oid {
         (number < 1 << 28).then(|| Self((INDEX << 28).saturating_add(number)))
     }
 
-    /// That of the sequence that is there by itself since the catalog of
-    /// `version`; `None` when there have been too many of those.
-    pub(crate) fn of_sequence(version: u64) -> Option<Self> {
+    /// That of the sequence that is there by itself, or of the view, since the
+    /// catalog of `version`, which had nothing else new; `None` when there have been too many of those.
+    pub(crate) fn since(version: u64) -> Option<Self> {
         let version = u32::try_from(version).ok()?;
-        (version < SEQUENCE).then(|| Self(SEQUENCE.saturating_add(version)))
+        (version < SINCE).then(|| Self(SINCE.saturating_add(version)))
     }
 
     /// It as a number.
@@ -122,11 +122,11 @@ mod tests {
     }
 
     #[test]
-    fn a_sequence_has_the_number_of_no_other_sort() {
-        assert_eq!(Oid::of_sequence(0), Some(Oid::new(0x0800_0000)));
+    fn a_view_has_the_number_of_no_other_sort() {
+        assert_eq!(Oid::since(0), Some(Oid::new(0x0800_0000)));
         let most = (1 << 27) - 1;
-        assert_eq!(Oid::of_sequence(most), Some(Oid::new(0x0fff_ffff)));
-        assert_eq!(Oid::of_sequence(most + 1), None);
+        assert_eq!(Oid::since(most), Some(Oid::new(0x0fff_ffff)));
+        assert_eq!(Oid::since(most + 1), None);
     }
 
     #[test]

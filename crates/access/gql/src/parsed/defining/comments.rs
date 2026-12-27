@@ -41,6 +41,11 @@ pub(super) fn made(comment: &Comment, catalog: &Catalog) -> Result<TableChange, 
             };
             Subject::Sequence(name(&called)?)
         }
+        Commented::View(view) => {
+            let view = name(view)?;
+            let called = catalog.view(&view).map(|(called, _)| called.clone());
+            Subject::View(called.ok_or(Undeclared::NoView(view))?)
+        }
         _ => return Err(refused("a comment on this").into()),
     };
     let text = comment.text().map(Into::into);

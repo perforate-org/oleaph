@@ -8,6 +8,7 @@ mod keys;
 mod references;
 mod sequences;
 mod together;
+mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
 
