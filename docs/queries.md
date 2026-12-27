@@ -180,3 +180,23 @@ REVOKE SELECT ON post FROM PUBLIC;
 - It leaves what GQL granted on all labels (`NODES *`). `ON ALL TABLES` takes that back as well.
 - `ON ALL TABLES` grants on the tables there are now, not on later ones.
 - `GRANT` and `REVOKE`, in either language, can be part of a transaction.
+
+### Seeing what is granted
+
+PostgreSQL's catalog tells who was granted what on each table, so `\dp` in `psql` and the tools
+that read it work:
+
+```sql
+SELECT grantee, table_name, privilege_type FROM information_schema.table_privileges;
+SELECT grantee, table_name, column_name, privilege_type FROM information_schema.column_privileges;
+SELECT tablename, policyname, roles, cmd, qual, with_check FROM pg_policies;
+SELECT has_table_privilege('<principal>', 'post', 'UPDATE');
+```
+
+- A permission with a condition is a row of `pg_policies`, one for each alternative. Once a table
+  has one, the permissions on it without a condition are listed there too, with the condition `true`.
+  `EXISTS` and the ends of an edge are written as in GQL.
+- An owner sees the permissions of everyone. Others see their own and those of `PUBLIC`, and are not
+  told that there is a condition, since that would tell them that something is hidden.
+- Three things do not show there: labels without a table, `MATCH` without any `READ` (unless it has
+  a condition), and the condition of a `READ`, which is listed as if it had none.
