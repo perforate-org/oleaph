@@ -60,22 +60,47 @@ impl<L: Site> Tabling<L> {
         if !names.is_empty() {
             let _latest = self.with(|held| held.learn(&names)).await?;
         }
+        let together = definition.together(&*self.read().await?)?;
+        if !together.is_empty() {
+            for change in &together {
+                self.one(change, &together).await?;
+            }
+            return Ok(());
+        }
         for piece in definition.pieces() {
             let catalog = self.read().await?;
             let change = piece.change(&catalog)?;
-            self.one(&change).await?;
+            self.one(&change, &[]).await?;
         }
         Ok(())
     }
 
-    /// Makes `change`, and what is in its way go if it says so.
-    async fn one(&mut self, change: &TableChange) -> Result<(), Unanswered> {
+    /// Makes `change`, and what is in its way go if it says so or if that is
+    /// `together` with it.
+    async fn one(
+        &mut self,
+        change: &TableChange,
+        together: &[TableChange],
+    ) -> Result<(), Unanswered> {
         loop {
-            match (self.once(change).await, change.dependents()) {
+            let done = self.once(change).await;
+            if let Err(Unanswered::Catalog(Error::Undeclared(why))) = &done
+                && !together.is_empty()
+            {
+                let catalog = self.read().await?;
+                let first = together.iter().find(|one| one.goes_first(why, &catalog));
+                if let Some(first) = first {
+                    Box::pin(self.one(first, together)).await?;
+                    continue;
+                }
+            }
+            match (done, change.dependents()) {
                 (
                     Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Referred(rows, name)))),
-                    Dependents::Go,
-                ) => {
+                    dependents,
+                ) if dependents == Dependents::Go
+                    || together.iter().any(|other| other.is_of_table(rows)) =>
+                {
                     let gone = self.without(rows, |held| held.unbind(rows, &name)).await;
                     // Someone else may have dropped it.
                     held(gone, Otherwise::Holds)?;
@@ -110,7 +135,7 @@ impl<L: Site> Tabling<L> {
             return Ok(());
         };
         let gone = TableChange::Narrow(rows, column.clone(), Dependents::Go, Otherwise::Holds);
-        Box::pin(self.one(&gone)).await
+        Box::pin(self.one(&gone, &[])).await
     }
 
     /// Makes `change`, unless something else is in its way.

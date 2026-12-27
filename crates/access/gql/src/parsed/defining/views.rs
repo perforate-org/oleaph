@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_sql::SqlError;
-use leaph_sql::schema::{CreateView, DropView, OnView};
+use leaph_sql::schema::{CreateView, Dropped, OnView};
 
 use super::{TableChange, Unmade, dependents, missing, name};
 use crate::catalog::Catalog;
@@ -85,12 +85,8 @@ fn properties(table: &Table, catalog: &Catalog) -> impl Iterator<Item = Name> {
     columns.map(|column| catalog.property_called(column.property()))
 }
 
-/// What `drop` drops.
-pub(super) fn dropped(drop: &DropView) -> Result<TableChange, Unmade> {
-    let (name, missing) = (name(drop.name())?, missing(drop.missing()));
-    Ok(TableChange::Unshow(
-        name,
-        dependents(drop.dependents()),
-        missing,
-    ))
+/// What `drop` drops with the view `name`.
+pub(super) const fn dropped(name: Name, drop: &Dropped) -> TableChange {
+    let dependents = dependents(drop.dependents());
+    TableChange::Unshow(name, dependents, missing(drop.missing()))
 }
