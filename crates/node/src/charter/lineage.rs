@@ -478,7 +478,7 @@ mod tests {
         let seed = u8::try_from(node).unwrap();
         let key = NodeSecret::from_seed([seed; 32]).public_key(KeyPurpose::Enrolment);
         let committee = Committee::new(BTreeMap::from([(NodeId::new(node), key)])).unwrap();
-        Vouchers::new(committee, Domain::new([seed; 32]))
+        Vouchers::new(oleaph_bft::Epoch::FIRST, committee, Domain::new([seed; 32]))
     }
 
     #[test]

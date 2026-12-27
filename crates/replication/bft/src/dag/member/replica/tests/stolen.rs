@@ -38,8 +38,8 @@ fn the_disks_of_a_committee_that_went_on_do_not_hold_enough_keys_to_rewrite_how(
         Succession::sign(thieves, began[0].state(), domain, signers)
     };
     let follow = |succession: &Succession| {
-        let led = Succession::chain(&vouchers(), Epoch::FIRST, [succession]);
-        led.map(|(epoch, _)| epoch)
+        let led = Succession::chain(&vouchers(), [succession]);
+        led.map(|vouchers| vouchers.epoch())
     };
     assert_eq!(follow(&began[0]), Ok(Epoch::new(1)), "as it was");
     assert!(follow(&forged(&stolen)).is_err(), "two keys");

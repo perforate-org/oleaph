@@ -15,14 +15,15 @@
 //! and a handover. So it takes the word of any member of the shard, and of none it
 //! does not check.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use oleaph_bft::dag::Weight;
 use oleaph_bft::{
-    Certified, Claim, Conveyance, Division, Reshaping, Settled, Signatures, Succession,
+    Certified, Claim, Conveyance, Division, Reshaping, Settled, Signatures, Succession, Vouchers,
 };
 use oleaph_client::Client;
-use oleaph_consensus::Replicated as _;
+use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_meta::global::{
     ConveyanceCertificate, DivisionCertificate, Mutation, Refusal, Registry, Standing,
 };
@@ -93,7 +94,8 @@ pub(super) async fn record(
     let client = client(net);
     let mut recorded = Vec::new();
     for (shard, standing) in shards {
-        for succession in went_on(committees, &client, (shard, &standing)).await {
+        let at = (standing.vouchers(), standing.peers());
+        for succession in went_on(committees, &client, shard, at).await {
             let epoch = succession.epoch().get();
             enter(replica, shard, &Mutation::Change { shard, succession }).await?;
             recorded.push((shard, epoch));
@@ -102,21 +104,23 @@ pub(super) async fn record(
     Ok(recorded)
 }
 
-/// How `shard` went on from where it stood as `standing` says: as this node's
-/// own replica of it among `committees` tells, if that is one of the same
-/// shard, or else as its members tell `client`.
+/// How `shard` went on from the epoch that `vouchers` decided, whose members
+/// listen at `peers` as far as known: as this node's own replica of it among
+/// `committees` tells, if that is one of the same shard, or else as those
+/// members tell `client`.
 pub(super) async fn went_on(
     committees: &Committees,
     client: &Client<Quic, Wall>,
-    (shard, standing): (ShardId, &Standing),
+    shard: ShardId,
+    (vouchers, peers): (&Vouchers, &BTreeMap<NodeId, Peer>),
 ) -> Vec<Succession> {
     let own = committees
         .get(&shard)
-        .and_then(|kept| kept.successions(standing.epoch(), AT_ONCE).ok())
-        .filter(|own| Succession::chain(standing.vouchers(), standing.epoch(), own).is_ok());
+        .and_then(|kept| kept.successions(vouchers.epoch(), AT_ONCE).ok())
+        .filter(|own| Succession::chain(vouchers, own).is_ok());
     match own {
         Some(own) => own,
-        None => client.successions(shard, standing).await,
+        None => client.successions(shard, vouchers, peers).await,
     }
 }
 

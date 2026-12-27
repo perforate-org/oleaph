@@ -137,6 +137,17 @@ fn unwritten(error: io::Error) -> Error {
     Error::Failed(error.into())
 }
 
+/// The failure an order of what a registry says is that the ledger did not
+/// take, as it `settled`.
+fn untaken(settled: &Settled) -> Error {
+    let why = if let Settled::Unlisted(unlisted) = settled {
+        unlisted.to_string()
+    } else {
+        format!("the order settled as {settled:?}")
+    };
+    Error::Failed(why.into())
+}
+
 /// Whether a replica still runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Health {
@@ -1012,12 +1023,26 @@ impl<H: Host> Replica<H> {
         if let Settled::Listed(version, _) = settled {
             return Ok(version);
         }
-        if let Settled::Unlisted(unlisted) = settled {
-            return Err(Error::Failed(unlisted.to_string().into()));
+        Err(untaken(&settled))
+    }
+
+    /// Submits `succession`, the word of the committee the shard's terms
+    /// believe of the registry they follow that its epoch ended, and waits
+    /// until a height holds it: the epoch of the committee they believe
+    /// then.
+    ///
+    /// # Errors
+    ///
+    /// When the ledger does not take it, as when it took it already, or as
+    /// [`Replica::offer`].
+    pub async fn succeed(&self, succession: &Succession) -> Result<Epoch> {
+        let mut bytes = Vec::new();
+        succession.encode(&mut bytes).map_err(unwritten)?;
+        let settled = self.submit(&Order::Succeed(bytes)).await?;
+        if let Settled::Succeeded(epoch) = settled {
+            return Ok(epoch);
         }
-        Err(Error::Failed(
-            format!("the proofs settled as {settled:?}").into(),
-        ))
+        Err(untaken(&settled))
     }
 
     /// What became of the ingress `id`, which expires at `expiry`, as of

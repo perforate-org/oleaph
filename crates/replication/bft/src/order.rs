@@ -52,6 +52,11 @@ pub enum Order {
     /// registry the shard's terms follow lists for it, which the ledger
     /// takes once they check against the registry's committee.
     List(Vec<u8>),
+    /// The bytes of a [`Succession`](crate::Succession) of the registry the
+    /// shard's terms follow: how the epoch of the committee they believe of
+    /// it ended. The ledger takes it once that committee's closings check,
+    /// and believes the next from then on.
+    Succeed(Vec<u8>),
     /// One member's endorsement of a committee change. The core gathers
     /// the endorsements of the decided blocks, each member's latest, and
     /// once a quorum endorse one change, offers the change, with their
@@ -107,6 +112,7 @@ const ANSWER: u8 = 11;
 const CARRY: u8 = 12;
 // 14 is an abridged order's (`callers`).
 const TICK: u8 = 13;
+const SUCCEED: u8 = 15;
 
 impl Order {
     /// Whether `bytes`, a command as a block holds it, may be a change of
@@ -125,6 +131,7 @@ impl Order {
             Self::Change(_)
             | Self::Amend(_)
             | Self::List(_)
+            | Self::Succeed(_)
             | Self::Endorse(..)
             | Self::Reshape(..)
             | Self::Answer(..)
@@ -180,6 +187,7 @@ impl Order {
             Self::Import(ingress, grounds) => grounded(IMPORT, ingress, grounds),
             Self::Amend(certificate) => [&[AMEND], certificate.as_slice()].concat(),
             Self::List(listed) => [&[LIST], listed.as_slice()].concat(),
+            Self::Succeed(succession) => [&[SUCCEED], succession.as_slice()].concat(),
             Self::Tick => vec![TICK],
             Self::Next(next) => {
                 let mut out = vec![NEXT];
@@ -243,6 +251,7 @@ impl Order {
             }
             AMEND => Ok(Self::Amend(bytes.get(1..).unwrap_or_default().to_vec())),
             LIST => Ok(Self::List(bytes.get(1..).unwrap_or_default().to_vec())),
+            SUCCEED => Ok(Self::Succeed(bytes.get(1..).unwrap_or_default().to_vec())),
             CARRY => Ok(Self::Carry(bytes.get(1..).unwrap_or_default().to_vec())),
             TICK => {
                 reader.finish()?;
@@ -1143,8 +1152,8 @@ mod orders {
             );
         }
         assert_eq!(
-            Order::decode(&[15, 1]),
-            Err(DecodeError::Tag(15)),
+            Order::decode(&[16, 1]),
+            Err(DecodeError::Tag(16)),
             "unknown"
         );
         assert_eq!(
@@ -1155,6 +1164,8 @@ mod orders {
         assert!(Order::decode(&[13, 0]).is_err(), "a tick is no longer");
         let carry = Order::Carry(b"proof".to_vec());
         assert_eq!(Order::decode(&carry.encode()), Ok(carry), "carry");
+        let succeed = Order::Succeed(b"succession".to_vec());
+        assert_eq!(Order::decode(&succeed.encode()), Ok(succeed), "succeed");
         assert!(Order::decode(&[]).is_err(), "empty");
         let certificate = change_to(1, &[1, 2, 3]);
         let endorsement = Endorsement::sign(&key(2), DOMAIN, NodeId::new(2), certificate.change());
