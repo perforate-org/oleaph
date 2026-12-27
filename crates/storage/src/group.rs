@@ -25,7 +25,7 @@
 //! A slot holds keys of its own too, which belong to no name
 //! ([`reserved`]): they sort before its names, and move with it.
 //!
-//! An app's space holds plots, which no shard splits either:
+//! An app's area holds plots, which no shard splits either:
 //!
 //! ```text
 //! app/<name>/ | PLOT | plot key, each 0x00 written 0x00 0xFF | 0x00 0x01 | rest
@@ -77,11 +77,11 @@ const BESIDE: [u8; 4] = *b"REIX";
 /// What the entries of indexes begin with, past the last slot.
 const INDEXED: [u8; 3] = [MARK, 0xFF, b'X'];
 
-/// What the keys of every app's space begin with.
+/// What the keys of every app's area begin with.
 pub(crate) const APPS: &[u8] = b"app/";
 
-/// The first byte of a key of an app's space that belongs to a plot,
-/// after the space.
+/// The first byte of a key of an app's area that belongs to a plot,
+/// after the area.
 pub const PLOT: u8 = 0xFF;
 
 /// The bytes of the mark and the slot, before the name.
@@ -285,7 +285,7 @@ pub fn prefix(name: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The prefix, within an app's space, of every key of the plot `key`:
+/// The prefix, within an app's area, of every key of the plot `key`:
 /// [`PLOT`], the key escaped, and its end. The keys an app's call names
 /// from there lie on one shard.
 #[must_use]
@@ -414,19 +414,19 @@ pub fn whole(key: &[u8]) -> Option<&[u8]> {
     start(key).or_else(|| plotted(key))
 }
 
-/// The prefix of the plot of `key` in an app's space, through its end.
+/// The prefix of the plot of `key` in an app's area, through its end.
 fn plotted(key: &[u8]) -> Option<&[u8]> {
-    let space = space_end(key)?;
-    let (&PLOT, _) = key.get(space..)?.split_first()? else {
+    let area = area_end(key)?;
+    let (&PLOT, _) = key.get(area..)?.split_first()? else {
         return None;
     };
-    let end = escaped_end(key, space.checked_add(1)?)?;
+    let end = escaped_end(key, area.checked_add(1)?)?;
     key.get(..end.checked_add(2)?)
 }
 
-/// Where the space of the app `key` lies in ends, past its `/`, if it
+/// Where the area of the app `key` lies in ends, past its `/`, if it
 /// lies in one.
-pub(crate) fn space_end(key: &[u8]) -> Option<usize> {
+pub(crate) fn area_end(key: &[u8]) -> Option<usize> {
     let rest = key.strip_prefix(APPS)?;
     APPS.len()
         .checked_add(rest.iter().position(|byte| *byte == b'/')?)?
@@ -564,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plot_of_an_apps_space_is_whole_through_its_end() {
+    fn a_plot_of_an_apps_area_is_whole_through_its_end() {
         let plotted = [b"app/shop/".as_slice(), &plot(b"c\x00t"), b"rest"].concat();
         assert_eq!(plot(b"c\x00t"), [PLOT, b'c', 0, 0xFF, b't', 0, 1]);
         assert_eq!(
@@ -579,8 +579,8 @@ mod tests {
         let name = key(b"n", b"x");
         assert_eq!(whole(&name), start(&name), "a slot's");
         assert_eq!(whole(b"app/shop/plain"), None, "not in a plot");
-        assert_eq!(whole(b"app/shop"), None, "no space");
-        assert_eq!(whole(b"apps/shop/\xFFa\x00\x01"), None, "no app's space");
+        assert_eq!(whole(b"app/shop"), None, "no area");
+        assert_eq!(whole(b"apps/shop/\xFFa\x00\x01"), None, "no app's area");
         assert_eq!(whole(b"app/shop/\xFFa\x00"), None, "a plot never ended");
         assert_eq!(
             whole(b"app/shop/\xFFa\x00\x02"),

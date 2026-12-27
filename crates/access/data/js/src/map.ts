@@ -1,5 +1,5 @@
 /**
- * Typed maps: the keys under one prefix of the app's space, with the layout
+ * Typed maps: the keys under one prefix of the app's area, with the layout
  * of `oleaph-data`'s `Map`.
  */
 

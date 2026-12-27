@@ -116,9 +116,9 @@ mod fixture {
                     return Interpreted::Replied([value, told.into_bytes()].concat());
                 }
                 Some(b"all") => {
-                    let space = call.space().unwrap_or_default();
-                    let past = End::past_prefix(&space);
-                    let start = Bound::Included(space.as_slice());
+                    let area = call.area().unwrap_or_default();
+                    let past = End::past_prefix(&area);
+                    let start = Bound::Included(area.as_slice());
                     let entries = session.entries(start, past.bound()).unwrap_or_default();
                     let values = entries.into_iter().flat_map(|(_, value)| value);
                     return Interpreted::Replied(values.collect());
@@ -144,11 +144,11 @@ mod fixture {
                     session.call_out(timer.with_prefixes(call.args().to_vec()));
                 }
                 Some(b"rang") => {
-                    let space = call.space().unwrap_or_default();
+                    let area = call.area().unwrap_or_default();
                     let keys = call
                         .keys()
                         .iter()
-                        .map(|key| [&space, key.as_slice()].concat());
+                        .map(|key| [&area, key.as_slice()].concat());
                     session
                         .write(keys.fold(WriteBatch::new(), |batch, key| batch.put(key, "rang")));
                 }

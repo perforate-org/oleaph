@@ -1,6 +1,6 @@
 //! The host side of the `objects` interface: the catalog of Oleaph
 //! Storage, which lies among the namespace's keys, reached as a call
-//! reaches the keys outside its app's space.
+//! reaches the keys outside its app's area.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -22,7 +22,7 @@ use crate::host::oleaph::db::objects::{
 };
 use crate::mailbox::Mailbox;
 
-/// The keys outside its app's space a call reaches, as a catalog's
+/// The keys outside its app's area a call reaches, as a catalog's
 /// store: what the host refused it, it keeps to tell.
 struct Shared {
     mailbox: Mailbox,
@@ -113,7 +113,7 @@ pub(crate) struct Objects {
 impl Objects {
     /// The catalog as the app of the call `mailbox` reaches reaches it,
     /// at `now`: none for a call by digest, which reaches no key outside
-    /// a space.
+    /// an area.
     pub(crate) async fn of(mailbox: Mailbox, now: Deadline) -> Result<Self, Fault> {
         let app = mailbox
             .ask(|_session, call| Ok(call.app_name().cloned()))

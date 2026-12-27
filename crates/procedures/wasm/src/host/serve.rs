@@ -5,8 +5,8 @@
 //! refused, and it writes nothing. What the shard cannot read stops the
 //! call ([`Unread`]).
 //!
-//! A procedure of an app names keys from the app's space
-//! ([`Call::space`]): the host puts the space in front of each key it is
+//! A procedure of an app names keys from the app's area
+//! ([`Call::area`]): the host puts the area in front of each key it is
 //! given, and takes it off each key it hands back.
 
 use std::ops::Bound;
@@ -28,10 +28,10 @@ pub(crate) fn get(
     naming: Naming,
     key: &[u8],
 ) -> Served<Option<Vec<u8>>> {
-    let Some(space) = Space::of(call, naming) else {
+    let Some(area) = Area::of(call, naming) else {
         return Ok(Err(Refusal::Undeclared));
     };
-    let key = space.rooted(key);
+    let key = area.rooted(key);
     if let Err(refusal) = reaches(call, &key, Reach::Read) {
         return Ok(Err(refusal));
     }
@@ -46,11 +46,11 @@ pub(crate) fn put(
     key: &[u8],
     value: Vec<u8>,
 ) -> Served<Option<Vec<u8>>> {
-    let Some(space) = Space::of(call, naming) else {
+    let Some(area) = Area::of(call, naming) else {
         return Ok(Err(Refusal::Undeclared));
     };
     let op = Op::Put {
-        key: space.rooted(key),
+        key: area.rooted(key),
         value,
         when: When::Always,
         lives: Lives::Ending(Ends::Never),
@@ -65,10 +65,10 @@ pub(crate) fn take(
     naming: Naming,
     key: &[u8],
 ) -> Served<Option<Vec<u8>>> {
-    let Some(space) = Space::of(call, naming) else {
+    let Some(area) = Area::of(call, naming) else {
         return Ok(Err(Refusal::Undeclared));
     };
-    let key = space.rooted(key);
+    let key = area.rooted(key);
     run(session, call, &Op::Take { key }).map(|ran| ran.map(held))
 }
 
@@ -80,11 +80,11 @@ pub(crate) fn add(
     key: &[u8],
     by: i64,
 ) -> Served<i64> {
-    let Some(space) = Space::of(call, naming) else {
+    let Some(area) = Area::of(call, naming) else {
         return Ok(Err(Refusal::Undeclared));
     };
     let op = Op::Add {
-        key: space.rooted(key),
+        key: area.rooted(key),
         by,
         within: Bounds::ANY,
     };
@@ -113,11 +113,11 @@ pub(crate) fn entries(
     naming: Naming,
     (order, within): (Order, &Within),
 ) -> Served<Vec<(Vec<u8>, Vec<u8>)>> {
-    let Some(space) = Space::of(call, naming) else {
+    let Some(area) = Area::of(call, naming) else {
         return Ok(Err(Refusal::Undeclared));
     };
-    let first = space.rooted(&within.start);
-    let past = space.end(within.end.as_deref());
+    let first = area.rooted(&within.start);
+    let past = area.end(within.end.as_deref());
     let (start, end) = (Bound::Included(first.as_slice()), past.bound());
     if !call.declares_between(start, end) {
         return Ok(Err(Refusal::Undeclared));
@@ -136,7 +136,7 @@ pub(crate) fn entries(
     let mut entries = Vec::with_capacity(keys.len());
     for key in keys {
         if let Some(value) = session.value(&key)? {
-            entries.push((space.unrooted(key), value));
+            entries.push((area.unrooted(key), value));
         }
     }
     Ok(Ok(entries))
@@ -271,7 +271,7 @@ fn run(session: &mut Calling<'_, '_>, call: &Call, op: &Op) -> Served<Answer> {
     Ok(session.run(op)?.map_err(Refusal::from))
 }
 
-/// How a host call names keys: from the call's app's space, as the
+/// How a host call names keys: from the call's app's area, as the
 /// `keys` interface does, or as they are, outside it, as `shared` does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Naming {
@@ -279,27 +279,27 @@ pub(crate) enum Naming {
     Shared,
 }
 
-/// What a call names its keys from: its app's space, or nothing.
-struct Space(Vec<u8>);
+/// What a call names its keys from: its app's area, or nothing.
+struct Area(Vec<u8>);
 
-impl Space {
+impl Area {
     /// What `call` names keys from as `naming` says: none for a call by
-    /// digest that names keys outside a space, which it has not.
+    /// digest that names keys outside an area, which it has not.
     fn of(call: &Call, naming: Naming) -> Option<Self> {
-        match (naming, call.space()) {
-            (Naming::Own, space) => Some(Self(space.unwrap_or_default())),
+        match (naming, call.area()) {
+            (Naming::Own, area) => Some(Self(area.unwrap_or_default())),
             (Naming::Shared, Some(_)) => Some(Self(Vec::new())),
             (Naming::Shared, None) => None,
         }
     }
 
-    /// The key `key` names from the space.
+    /// The key `key` names from the area.
     fn rooted(&self, key: &[u8]) -> Vec<u8> {
         [self.0.as_slice(), key].concat()
     }
 
-    /// Where keys up to `end`, named from the space, end: past the
-    /// space's keys when there is no `end`.
+    /// Where keys up to `end`, named from the area, end: past the
+    /// area's keys when there is no `end`.
     fn end(&self, end: Option<&[u8]>) -> End {
         end.map_or_else(
             || End::past_prefix(&self.0),
@@ -307,11 +307,11 @@ impl Space {
         )
     }
 
-    /// `key`, of the space, named from it.
+    /// `key`, of the area, named from it.
     fn unrooted(&self, key: Vec<u8>) -> Vec<u8> {
         let mut key = key;
         if key.starts_with(&self.0) {
-            let _space = key.drain(..self.0.len());
+            let _area = key.drain(..self.0.len());
         }
         key
     }

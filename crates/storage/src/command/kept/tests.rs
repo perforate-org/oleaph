@@ -248,7 +248,7 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     assert_eq!(
         awaited(&low),
         [first, third],
-        "below the split, or the space of an app below it"
+        "below the split, or the area of an app below it"
     );
     assert_eq!(awaited(&high), [second]);
     let sent = Sent::new("shop".parse().unwrap(), asked(b"m"));

@@ -214,7 +214,7 @@ impl Visit {
     }
 
     /// What stands of the app it visits on `namespace`: the version
-    /// installed, and what `keys` of the app's space hold, as `apps` tells
+    /// installed, and what `keys` of the app's area hold, as `apps` tells
     /// now.
     ///
     /// # Errors
@@ -226,8 +226,8 @@ impl Visit {
         namespace: NamespaceId,
         keys: impl Iterator<Item = &[u8]> + Send,
     ) -> Result<Standing, Error> {
-        let space = self.app.space();
-        let keys = keys.map(|key| [space.as_slice(), key].concat()).collect();
+        let area = self.app.area();
+        let keys = keys.map(|key| [area.as_slice(), key].concat()).collect();
         apps.standing(namespace, &self.app, keys).await
     }
 
@@ -439,7 +439,7 @@ mod tests {
                 "games",
                 shop(&[b"a"], &[]).with_shared(vec![b"users/".to_vec()])
             )),
-            "keys outside the app's space"
+            "keys outside the app's area"
         );
     }
 

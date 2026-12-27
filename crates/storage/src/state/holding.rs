@@ -221,7 +221,7 @@ impl<M> KvStateOn<M> {
     }
 
     /// Whether `command` writes where its writer may not: anywhere but
-    /// through an app on a shard only apps may write, or in the space of
+    /// through an app on a shard only apps may write, or in the area of
     /// an app installed here.
     pub(super) fn guards(&self, command: &Command) -> bool {
         let writes = match command {
@@ -262,7 +262,7 @@ impl<M> KvStateOn<M> {
         self.procedures.apps()
     }
 
-    /// The apps granted keys outside their spaces here, each with what it
+    /// The apps granted keys outside their areas here, each with what it
     /// may reach.
     pub fn grants(&self) -> impl Iterator<Item = (&AppName, &Grants)> {
         self.procedures.grants()
@@ -600,10 +600,10 @@ impl<M: Medium> KvStateOn<M> {
     }
 }
 
-/// The bytes each app's space holds among `keys`, whose newest version is
+/// The bytes each app's area holds among `keys`, whose newest version is
 /// `newest`, and those the catalog of objects charges each app: what a
 /// half of a split counts.
-pub(super) fn spaces_held<M: Medium>(keys: &M, newest: Version) -> Result<Usage, M::Error> {
+pub(super) fn areas_held<M: Medium>(keys: &M, newest: Version) -> Result<Usage, M::Error> {
     let mut usage = Usage::EMPTY;
     for prefix in [APPS, OBJECTS] {
         let past = End::past_prefix(prefix);

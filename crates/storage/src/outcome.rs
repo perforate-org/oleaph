@@ -461,12 +461,12 @@ pub enum Abort {
     /// answered before. Nothing changed.
     #[error("the shard awaits no such outcall")]
     Unawaited,
-    /// A call of an app declared, or wrote, keys outside the app's space
+    /// A call of an app declared, or wrote, keys outside the app's area
     /// that its namespace does not grant it: it wrote nothing. Running it
     /// again fails the same way until the operator grants them.
     /// So does one that reached for the graph, or changed it, without a
     /// grant that lets it.
-    #[error("the app is not granted those keys outside its space, or the graph")]
+    #[error("the app is not granted those keys outside its area, or the graph")]
     Ungranted,
     /// A call reached for a part of the graph not held where it runs, on
     /// another shard, or asked for something whose answer another shard is
@@ -494,7 +494,7 @@ pub enum Abort {
     /// it is due at: the timer stays, and fires on a later try.
     #[error("the timer is not due yet")]
     Early,
-    /// A call of an app whose space stores more than its namespace lets it
+    /// A call of an app whose area stores more than its namespace lets it
     /// wrote: it wrote nothing. Running it again fails the same way until
     /// the app deletes keys or the operator lets it store more.
     #[error("the app stores more than its namespace lets it")]

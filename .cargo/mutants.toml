@@ -284,10 +284,10 @@ exclude_re = [
     "replace <impl Store for Acting<'_, S>>::(scan|delete) -> ",
     # A daemon's keys all lie in one shard, so a pipeline of its program runs
     # as one script whether it is that shard's group or everything at once.
-    "replace <impl Keyspace for Space<S>>::shard -> ",
+    "replace <impl Keyspace for Area<S>>::shard -> ",
     # A client that waits without waiting tries again forever, and starves
     # the thread it shares with the others: a timeout, not a failure.
-    "replace <impl Keyspace for Space<S>>::blocked -> Result<\\(\\), Error> with Ok",
+    "replace <impl Keyspace for Area<S>>::blocked -> Result<\\(\\), Error> with Ok",
     # A shard that ticks though it applied something, or whose replica does
     # not lead, so that its tick is refused, holds the same keys.
     "replace && with \\|\\| in Archiving::idle",

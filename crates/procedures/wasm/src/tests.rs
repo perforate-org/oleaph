@@ -153,7 +153,7 @@ fn a_call_that_declares_the_empty_prefix_reaches_every_key() {
 }
 
 #[test]
-fn an_app_names_its_keys_from_its_space_and_reaches_all_of_it_by_default() {
+fn an_app_names_its_keys_from_its_area_and_reaches_all_of_it_by_default() {
     use oleaph_storage::AppName;
     let shop: AppName = "shop".parse().unwrap();
     let mut state = KvState::default();
@@ -176,7 +176,7 @@ fn an_app_names_its_keys_from_its_space_and_reaches_all_of_it_by_default() {
     assert_eq!(
         apply(&mut state, 2, of_shop(&[])),
         called(2, b"aabb"),
-        "keys named from the space, all of it declared"
+        "keys named from the area, all of it declared"
     );
     assert_eq!(
         state.get(b"app/shop/c").unwrap().as_deref(),
@@ -186,13 +186,13 @@ fn an_app_names_its_keys_from_its_space_and_reaches_all_of_it_by_default() {
     assert_eq!(
         apply(&mut state, 3, of_shop(&[b"k"])),
         called(3, b"kaakbb"),
-        "a prefix of the space"
+        "a prefix of the area"
     );
     assert!(state.get(b"app/shop/kc").unwrap().is_some());
 }
 
 #[test]
-fn an_app_reaches_keys_outside_its_space_as_its_namespace_grants() {
+fn an_app_reaches_keys_outside_its_area_as_its_namespace_grants() {
     use oleaph_storage::{Abort, AppName, Grants, WriteBatch};
     let shop: AppName = "shop".parse().unwrap();
     let mut state = KvState::default();
@@ -231,7 +231,7 @@ fn an_app_reaches_keys_outside_its_space_as_its_namespace_grants() {
     assert_eq!(
         state.get(b"users/2").unwrap().as_deref(),
         Some(&b"ada"[..]),
-        "as it is, outside the space"
+        "as it is, outside the area"
     );
     let undeclared = Call::app(shop, b"share".to_vec(), Vec::new(), Vec::new());
     assert_eq!(
@@ -243,7 +243,7 @@ fn an_app_reaches_keys_outside_its_space_as_its_namespace_grants() {
     assert_eq!(
         apply(&mut state, 7, by_digest),
         called(5, b"refused: undeclared"),
-        "a call by digest has no space to be outside of"
+        "a call by digest has no area to be outside of"
     );
 }
 
@@ -571,7 +571,7 @@ fn an_app_calls_out_and_takes_the_answer_once() {
     assert_eq!(
         state.get(b"app/shop/p").unwrap().as_deref(),
         Some(&b"ctx 200 42"[..]),
-        "in the app's space"
+        "in the app's area"
     );
     assert_eq!(
         command(&mut state, 4, Command::Outcalled(answer)),

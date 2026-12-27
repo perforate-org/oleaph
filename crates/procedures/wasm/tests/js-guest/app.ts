@@ -7,7 +7,7 @@ import { Card, db, defineMap, every, Failed, fired, GraphError, type NodeId, pro
 import { cached, invalidate } from "@oleaph/app/cache";
 import { serve } from "@oleaph/app/hono";
 
-/** The count, under the key `count` of the app's space. */
+/** The count, under the key `count` of the app's area. */
 const counts = defineMap("counts", t.text, t.i64);
 
 /** A job that adds the moment it was due to the count, every second. */

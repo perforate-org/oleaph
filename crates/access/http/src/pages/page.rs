@@ -34,7 +34,7 @@ pub(crate) struct Page {
     drawn: Instant,
 }
 
-/// A key within an app's space, and the value it held, if any.
+/// A key within an app's area, and the value it held, if any.
 type Held = (Vec<u8>, Option<Vec<u8>>);
 
 /// How long a page may be served.

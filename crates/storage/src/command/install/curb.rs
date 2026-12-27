@@ -17,7 +17,7 @@ pub enum Curb {
     /// Nothing: it keeps within them, the default.
     #[default]
     Free,
-    /// Its space stores more than its namespace lets it: a call of it that
+    /// Its area stores more than its namespace lets it: a call of it that
     /// writes is refused with [`Abort::Full`], one that only reads runs.
     ///
     /// [`Abort::Full`]: crate::Abort::Full

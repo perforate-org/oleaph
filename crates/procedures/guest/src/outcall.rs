@@ -190,7 +190,7 @@ impl Message {
         })
     }
 
-    /// Its procedure declaring the prefixes `keys` of its app's space.
+    /// Its procedure declaring the prefixes `keys` of its app's area.
     #[must_use]
     pub fn keys(mut self, keys: Vec<Vec<u8>>) -> Self {
         self.0.keys = keys;

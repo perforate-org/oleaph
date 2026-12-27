@@ -419,7 +419,7 @@ impl Registry {
         self.apps.searchable(namespace)
     }
 
-    /// What each app of `namespace` granted any keys outside its space
+    /// What each app of `namespace` granted any keys outside its area
     /// may reach, by name: nothing unless the operator granted it.
     pub fn grants(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, &Grants)> {
         self.apps.grants(namespace)
@@ -1226,7 +1226,7 @@ mod tests {
         // No pairs mix, every namespace syncs, none signs, none has apps,
         // anyone writes each, every call may use the default allowance, no
         // app calls out, none is searchable, no app is granted keys outside its
-        // space or spent anything, no node serves Redis clients, none runs
+        // area or spent anything, no node serves Redis clients, none runs
         // a judge, and none keeps pieces, nor ever did.
         out.extend_from_slice(&[0; 78]);
         out

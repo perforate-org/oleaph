@@ -388,10 +388,10 @@ impl Interpret for Messaging {
                 session.call_out(heard.with_context(name.clone()));
                 Ok(())
             }
-            b"take" => Self::count(session, in_space(TAKER, b"taken/", name)),
+            b"take" => Self::count(session, in_area(TAKER, b"taken/", name)),
             b"heard" => HEARD
                 .into_iter()
-                .try_for_each(|at| Self::count(session, in_space(SENDER, at, name))),
+                .try_for_each(|at| Self::count(session, in_area(SENDER, at, name))),
             _ => return Interpreted::Failed(b"unknown".to_vec()),
         };
         match counted {
@@ -409,8 +409,8 @@ fn app(name: &str) -> AppName {
     name.parse().unwrap()
 }
 
-/// The key `what` `name` in the space of the app `name`d.
-fn in_space(app: &str, what: &[u8], name: &[u8]) -> Vec<u8> {
+/// The key `what` `name` in the area of the app `name`d.
+fn in_area(app: &str, what: &[u8], name: &[u8]) -> Vec<u8> {
     [format!("app/{app}/").as_bytes(), what, name].concat()
 }
 
@@ -494,7 +494,7 @@ fn send_messages(seed: u64) -> u64 {
         let at = if seed.is_multiple_of(2) {
             theirs.clone()
         } else {
-            in_space(SENDER, b"later", b"")
+            in_area(SENDER, b"later", b"")
         };
         assert_eq!(cluster.split(&at).await, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
@@ -547,8 +547,8 @@ fn send_messages(seed: u64) -> u64 {
         }
         let mut heard = 0;
         for name in (0..sent).map(|name| name.to_string().into_bytes()) {
-            let taken = counted(first, &in_space(TAKER, b"taken/", &name));
-            let [answered, too] = HEARD.map(|key| counted(first, &in_space(SENDER, key, &name)));
+            let taken = counted(first, &in_area(TAKER, b"taken/", &name));
+            let [answered, too] = HEARD.map(|key| counted(first, &in_area(SENDER, key, &name)));
             assert_eq!(
                 answered, too,
                 "seed {seed}: heard on both shards, or on none"

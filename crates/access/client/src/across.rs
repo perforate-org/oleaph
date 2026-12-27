@@ -432,7 +432,7 @@ enum Waits {
 }
 
 /// The app, at the version of its digest, whose call ran ahead in a
-/// transaction: each shard checks the parts against the app's space and
+/// transaction: each shard checks the parts against the app's area and
 /// grants, and the version it has installed.
 #[derive(Debug)]
 struct Author {

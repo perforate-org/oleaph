@@ -41,7 +41,7 @@ pub enum Installation {
     Destinations(Destinations),
     /// Whether the namespace's replicas index its values for search.
     Searchable(Searchable),
-    /// What the app of this name may reach outside its space.
+    /// What the app of this name may reach outside its area.
     Grants(AppName, Grants),
     /// What the app of this name may spend.
     Limits(AppName, Limits),

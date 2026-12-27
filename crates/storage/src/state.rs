@@ -953,7 +953,7 @@ impl<M: Keys> KvStateOn<M> {
         // The held version's keys are no longer all here.
         self.held = None;
         let keys = self.keys.split_off(at, into, self.version)?;
-        let moved = holding::spaces_held(&keys, self.version)?;
+        let moved = holding::areas_held(&keys, self.version)?;
         Ok(Self {
             keys,
             version: self.version,

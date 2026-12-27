@@ -10,9 +10,9 @@
 //! POST /<namespace>/<app>/<procedure>?key=<prefix>&arg=<argument>
 //! ```
 //!
-//! The prefixes are named from the app's space, `app/<app>/`, as its
+//! The prefixes are named from the app's area, `app/<app>/`, as its
 //! procedures name keys; a request that names none lets the call touch the
-//! whole space. A `shared=<prefix>` field declares keys outside the space,
+//! whole area. A `shared=<prefix>` field declares keys outside the area,
 //! named as they are, which the namespace must grant the app (`403`
 //! otherwise).
 //!
@@ -142,7 +142,7 @@
 //!
 //! The first (RFC 9213) says for how long; once `max-age` passed, the page
 //! is still served as another is drawn, for `stale-while-revalidate` more.
-//! The second names keys of the app's space and the values they are to hold,
+//! The second names keys of the app's area and the values they are to hold,
 //! or none, both in unpadded base64url, at most 128: the node looks at them,
 //! and at which version of the app is installed, each time before it serves
 //! the page, so whoever asks after a change was answered gets a page that

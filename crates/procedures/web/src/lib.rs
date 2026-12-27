@@ -158,7 +158,7 @@ pub fn asked(method: &str, target: &str, body: Vec<u8>) -> Result<(String, Call)
     Ok((namespace, call))
 }
 
-/// The prefixes a query declares, within the app's space and outside it,
+/// The prefixes a query declares, within the app's area and outside it,
 /// and the arguments it gives.
 struct Fields {
     prefixes: Vec<Vec<u8>>,

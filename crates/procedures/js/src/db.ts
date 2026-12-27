@@ -36,7 +36,7 @@ const granted = hosted(sharedHost);
 /** The most entries one read answers: the host counts them in 32 bits. */
 const MOST_ENTRIES = 2 ** 32 - 1;
 
-/** Keys outside the app's space, which its namespace grants it. */
+/** Keys outside the app's area, which its namespace grants it. */
 export class Shared<K, V> {
   readonly map: TypedMap<K, V>;
 
@@ -50,7 +50,7 @@ export function shared<K, V>(map: TypedMap<K, V>): Shared<K, V> {
   return new Shared(map);
 }
 
-/** A map in the app's space, or one the namespace grants it. */
+/** A map in the app's area, or one the namespace grants it. */
 export type Placed<K, V> = TypedMap<K, V> | Shared<K, V>;
 
 function place<K, V>(placed: Placed<K, V>): [TypedMap<K, V>, typeof own] {

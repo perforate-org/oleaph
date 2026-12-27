@@ -145,7 +145,7 @@ fn an_app_is_refused_what_its_call_does_not_declare_or_may_not_write() {
     assert_eq!(
         apply(&mut state, 9, by_digest),
         called(5, b"fault: Undeclared"),
-        "a call by digest reaches no key outside a space"
+        "a call by digest reaches no key outside an area"
     );
     let most = vec![b'x'; 16 * 1024];
     let fits = of(&notes, "attach", &[b"attached", b"most", &most]);
