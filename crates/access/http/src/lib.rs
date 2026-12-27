@@ -335,6 +335,7 @@ use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Response};
 use oleaph_client::Error;
 use oleaph_client::{Answered, Faced, Hit, Quality, Search};
+use oleaph_coding::Taking;
 use oleaph_crypto::{Principal, Trust};
 use oleaph_edge::Entrance;
 use oleaph_query::Unanswered;
@@ -583,7 +584,11 @@ pub async fn serve_with<A: Apps>(
         pages: Arc::new(Pages::new(keeping)),
         domains: Arc::default(),
     };
-    let answered = move |request| answer((Arc::clone(&apps), kept.clone()), request);
+    let answered = move |request: Request<Incoming>| {
+        let taking = Taking::of(request.headers());
+        let answer = answer((Arc::clone(&apps), kept.clone()), request);
+        async move { Ok(taking.sent(answer.await?).await) }
+    };
     entrance.each(answered).await;
 }
 

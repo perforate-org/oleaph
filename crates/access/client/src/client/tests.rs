@@ -1077,6 +1077,44 @@ fn a_write_from_a_node_that_keeps_the_shard_goes_to_that_node() {
 
 #[cfg(feature = "bft")]
 #[test]
+fn what_a_node_does_not_take_goes_to_the_others_in_turn_and_only_meanwhile() {
+    let mut nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(value(1)))).collect();
+    nodes[0].1 = Node::says(Reply::NoReplica);
+    let client = committee(&nodes).beside(NodeId::new(1));
+    let asked = || {
+        let before = client.reach.calls().len();
+        assert_eq!(agreed(&client, write()), Some(value(1)));
+        client.reach.calls().split_off(before)
+    };
+    let behind: Vec<_> = (0..4).map(|_| asked()).collect();
+    assert_eq!(behind, [[1, 2], [1, 3], [1, 4], [1, 2]]);
+    let caught_up = Node::says(value(1));
+    let _behind = client
+        .reach
+        .behaviour
+        .lock()
+        .insert(NodeId::new(1), caught_up);
+    assert_eq!(asked(), [1], "it takes them again");
+    // One no write waits for is asked whether it is back.
+    client.absent.missed(NodeId::new(3), client.time.now());
+    client.time.move_on(Duration::from_secs(3));
+    assert_eq!(asked(), [3, 1]);
+    assert!(!client.absent.away(NodeId::new(3), client.time.now()));
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_write_from_no_member_goes_to_the_members_in_turn() {
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(value(1)))).collect();
+    let client = committee(&nodes);
+    for _ in 0..5 {
+        assert_eq!(agreed(&client, write()), Some(value(1)));
+    }
+    assert_eq!(client.reach.calls(), [1, 2, 3, 4, 1]);
+}
+
+#[cfg(feature = "bft")]
+#[test]
 fn a_member_that_does_not_answer_soon_has_another_asked_beside_it() {
     let client = committee(&[
         (1, Node::Hangs),
