@@ -23,7 +23,7 @@ ael.Component("crypto") {
 
 ael.Component("jobs") {
     title = "The tokens of CI jobs"
-    statement = "Reads and checks the tokens that GitHub Actions and GitLab CI sign for their jobs, by the token, its issuer and the key alone, so that every member of a shard comes to the same answer. A repository is known by its number, never by its name."
+    statement = "Reads and checks the tokens that GitHub Actions and GitLab CI sign for their jobs, by the token, its issuer and the key alone, so that every member of a shard comes to the same answer. A repository is known by its number, never by its name. A publisher says which jobs may put versions of an app, and none of a pull request's may but of the app's stand-in."
 }
 
 ael.Component("metrics") {

@@ -14,8 +14,8 @@ use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use oleaph_jobs::{
-    Issuer, Job, Malformed, Protection, Service, ServiceKey, Token, Trigger, Untold, Untrusted,
-    Vouched,
+    Grant, Incomplete, Issuer, Job, Malformed, Protection, Publisher, Refused, Right, Service,
+    ServiceKey, Source, Token, Trigger, Untold, Untrusted, Vouched,
 };
 use proptest::prelude::{any, proptest};
 use serde_json::{Value, json};
@@ -446,6 +446,134 @@ fn gitlab_tells_a_file_from_one_of_a_longer_name() {
         "ci_config_ref_uri": "gitlab.example.com/my-group/my-project//.gitlab-ci.yml@refs/x@refs/heads/main",
     }));
     assert_eq!(job.unwrap().workflow(), ".gitlab-ci.yml@refs/x");
+}
+
+fn publisher(grant: Grant) -> Publisher {
+    let workflow = ".github/workflows/deploy.yml".to_owned();
+    Publisher::new(Issuer::github(), 74, 65, workflow, grant).unwrap()
+}
+
+/// What of the three rights a job has with `grant`.
+fn rights(grant: Grant, job: &Job) -> [Result<(), Refused>; 3] {
+    let publisher = publisher(grant);
+    [Right::PullRequest, Right::Candidate, Right::Live]
+        .map(|right| publisher.admits(&Issuer::github(), job, right))
+}
+
+fn of_tag() -> Job {
+    github_job(&json!({
+        "ref": "refs/tags/v1",
+        "workflow_ref": "octo-org/octo-repo/.github/workflows/deploy.yml@refs/tags/v1",
+    }))
+    .unwrap()
+}
+
+fn of_pull_request() -> Job {
+    github_job(&json!({
+        "event_name": "pull_request",
+        "ref": "refs/pull/12/merge",
+        "workflow_ref": "octo-org/octo-repo/.github/workflows/deploy.yml@refs/pull/12/merge",
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_publisher_has_the_rights_it_was_given() {
+    let job = github_job(&json!({})).unwrap();
+    let main = || Source::Branch("main".to_owned());
+    let no = Err(Refused::Right);
+    assert_eq!(rights(Grant::Candidates(main()), &job), [no, Ok(()), no]);
+    assert_eq!(rights(Grant::Live(main()), &job), [no, Ok(()), Ok(())]);
+    assert_eq!(
+        rights(Grant::PullRequests, &of_pull_request()),
+        [Ok(()), no, no]
+    );
+}
+
+#[test]
+fn a_publisher_is_for_some_code() {
+    let main = github_job(&json!({})).unwrap();
+    let (tag, pull) = (of_tag(), of_pull_request());
+    let environment = |name: &str| Grant::Live(Source::Environment(name.to_owned()));
+    for (grant, [of_main, of_tag, of_pull]) in [
+        (Grant::PullRequests, [false, false, true]),
+        (
+            Grant::Live(Source::Branch("main".to_owned())),
+            [true, false, false],
+        ),
+        (Grant::Live(Source::Branch("other".to_owned())), [false; 3]),
+        (Grant::Live(Source::Tags), [false, true, false]),
+        // A pull request's job can name an environment as well.
+        (environment("prod"), [true, true, false]),
+        (environment("test"), [false; 3]),
+    ] {
+        for (job, is) in [(&main, of_main), (&tag, of_tag), (&pull, of_pull)] {
+            let refused = rights(grant.clone(), job) == [Err(Refused::Source); 3];
+            assert_eq!(!refused, is, "{grant:?} {:?}", job.trigger());
+        }
+    }
+}
+
+#[test]
+fn a_publisher_is_one_workflow_of_one_repository() {
+    let on_main = || Grant::Live(Source::Branch("main".to_owned()));
+    let publisher = publisher(on_main());
+    assert_eq!(publisher.issuer(), &Issuer::github());
+    assert_eq!(publisher.grant(), &on_main());
+    let ask = |issuer: &Issuer, changes: &Value| {
+        publisher.admits(issuer, &github_job(changes).unwrap(), Right::Live)
+    };
+    let github = Issuer::github();
+    assert_eq!(ask(&gitlab(), &json!({})), Err(Refused::Issuer));
+    for changes in [
+        json!({"repository_id": "75"}),
+        json!({"repository_owner_id": "66"}),
+    ] {
+        assert_eq!(
+            ask(&github, &changes),
+            Err(Refused::Repository),
+            "{changes}"
+        );
+    }
+    let other = json!({
+        "workflow_ref": "octo-org/octo-repo/.github/workflows/test.yml@refs/heads/main",
+    });
+    assert_eq!(ask(&github, &other), Err(Refused::Workflow));
+    // A new name changes nothing.
+    let renamed = json!({
+        "repository": "octo-org/new",
+        "workflow_ref": "octo-org/new/.github/workflows/deploy.yml@refs/heads/main",
+    });
+    assert_eq!(ask(&github, &renamed), Ok(()));
+}
+
+#[test]
+fn only_what_is_protected_goes_live() {
+    let grant = Grant::Live(Source::Branch("main".to_owned()));
+    let publisher = Publisher::new(gitlab(), 20, 72, ".gitlab-ci.yml".to_owned(), grant).unwrap();
+    for (protected, live) in [("true", Ok(())), ("false", Err(Refused::Unprotected))] {
+        let job = gitlab_job(&json!({"ref_protected": protected})).unwrap();
+        assert_eq!(publisher.admits(&gitlab(), &job, Right::Live), live);
+        assert_eq!(publisher.admits(&gitlab(), &job, Right::Candidate), Ok(()));
+    }
+}
+
+#[test]
+fn a_publisher_names_what_it_is_for() {
+    let of = |workflow: &str, grant| {
+        Publisher::new(Issuer::github(), 74, 65, workflow.to_owned(), grant)
+    };
+    for (workflow, grant) in [
+        ("", Grant::PullRequests),
+        ("a.yml", Grant::Live(Source::Branch(String::new()))),
+        (
+            "a.yml",
+            Grant::Candidates(Source::Environment(String::new())),
+        ),
+    ] {
+        assert!(matches!(of(workflow, grant), Err(Incomplete { .. })));
+    }
+    assert!(of("a.yml", Grant::Candidates(Source::Tags)).is_ok());
 }
 
 proptest! {

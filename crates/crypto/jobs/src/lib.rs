@@ -3,8 +3,8 @@
 //! A job can have its service sign a short-lived JSON Web Token that says
 //! which repository it runs for, on what event, and one string of the job's
 //! choosing, the audience. This crate reads such a token, checks it with the
-//! service's public key, and says what job it is of. Whether that job may
-//! have what it asks for is for others to decide.
+//! service's public key, and says what job it is of. A [`Publisher`] says
+//! which jobs may put versions of an app.
 //!
 //! Every member of a Byzantine fault tolerant shard checks a token for
 //! itself, so what is taken and what is refused hangs on the token, the
@@ -36,9 +36,11 @@ mod claims;
 mod issuer;
 mod job;
 mod key;
+mod publisher;
 mod token;
 
 pub use issuer::{InvalidIssuer, Issuer, Service};
 pub use job::{Job, Protection, Repository, Trigger, Untold};
 pub use key::{InvalidKeys, ServiceKey};
+pub use publisher::{Grant, Incomplete, Publisher, Refused, Right, Source};
 pub use token::{Malformed, Token, Untrusted, Vouched};
