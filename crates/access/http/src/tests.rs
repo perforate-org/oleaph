@@ -1,7 +1,11 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use http_body_util::Full;
+use hyper::body::{Bytes, Incoming as Arriving};
+use hyper::{Request, StatusCode};
 use oleaph_client::{Answered, Chunk, ChunkName, Error, Faced, Hit, Quality, Search};
 use oleaph_crypto::Principal;
 use oleaph_objects::{Failed, Found, Put, Store, When};
@@ -16,7 +20,7 @@ use oleaph_storage::{
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Apps, Door, Entrance, MOST_AHEAD, MOUNTED, Signer, Standing, serve};
+use super::{Apps, Door, Entrance, Handed, MOST_AHEAD, MOUNTED, Signer, Standing, serve};
 
 /// One space, `games`, whose app answers each call with what it was
 /// given, and remembers the calls.
@@ -142,6 +146,16 @@ impl Apps for Echo {
         // Others may ask before a name server answers.
         tokio::task::yield_now().await;
         self.names.texts(name)
+    }
+
+    /// It takes what is asked below `/_publish/`.
+    async fn publish(&self, request: Request<Arriving>) -> Handed {
+        if !request.uri().path().starts_with("/_publish/") {
+            return ControlFlow::Continue(request);
+        }
+        let mut taken = hyper::Response::new(Full::new(Bytes::from("published")));
+        *taken.status_mut() = StatusCode::ACCEPTED;
+        ControlFlow::Break(taken)
     }
 
     async fn space(&self, name: &str) -> Option<SpaceId> {

@@ -3539,6 +3539,8 @@ dependencies = [
 name = "oleaph-meta"
 version = "0.0.1"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "blake3",
  "futures-util",
  "oleaph-bft",
@@ -3614,6 +3616,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hickory-resolver",
  "hmac",
+ "hyper",
  "lenticel-core",
  "lenticel-runner",
  "mimalloc",
@@ -3643,6 +3646,7 @@ dependencies = [
  "oleaph-net",
  "oleaph-objects",
  "oleaph-postgres",
+ "oleaph-publish",
  "oleaph-query",
  "oleaph-raft",
  "oleaph-resp",
@@ -3768,6 +3772,26 @@ dependencies = [
  "oleaph-graph",
  "thiserror",
  "wit-bindgen 0.64.1",
+]
+
+[[package]]
+name = "oleaph-publish"
+version = "0.0.1"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "http-body-util",
+ "hyper",
+ "oleaph-codec",
+ "oleaph-crypto",
+ "oleaph-fetch",
+ "oleaph-jobs",
+ "oleaph-meta",
+ "oleaph-storage",
+ "parking_lot",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
