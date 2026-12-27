@@ -9,6 +9,7 @@ pub mod chunks;
 pub mod copies;
 pub mod daemon;
 mod faces;
+pub(crate) mod gql;
 pub mod keeping;
 mod names;
 mod sql;

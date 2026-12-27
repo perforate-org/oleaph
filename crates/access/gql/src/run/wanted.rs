@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
 use leaph_gql::Value;
-use leaph_gql_eval::sort_order::{compare_sort_keys, try_sort_by};
+use leaph_gql::ast::Ranking;
+use leaph_gql_eval::first::{First, first_rows};
+use leaph_gql_eval::sort_order::{Incomparable, compare_sort_keys, try_sort_by};
 
 use super::group::{Groups, counted};
 use super::{Broken, is_within_bounds, within_bounds};
@@ -149,18 +151,26 @@ fn first(most: usize, keys: &[(Expr, Order)], rows: Vec<Row>) -> Vec<Row> {
             .map(|slot| row.get(*slot).into_owned())
             .collect()
     };
-    let keyed: Vec<_> = rows.iter().map(key).zip(0_usize..).collect();
-    let sorted = try_sort_by(keyed, |(left, _), (right, _)| {
-        compare_sort_keys(left, right, &orders)
-    });
-    let Ok(sorted) = sorted else {
+    let keyed = (0_usize..).zip(rows.iter().map(key));
+    let Ok(kept) = sorted(keyed, &orders, Some(most)) else {
         return rows;
     };
-    let kept: BTreeSet<_> = sorted.into_iter().take(most).map(|(_, at)| at).collect();
+    let kept: BTreeSet<_> = kept.into_iter().collect();
     let rows = rows.into_iter().zip(0_usize..);
     rows.filter(|(_, at)| kept.contains(at))
         .map(|(row, _)| row)
         .collect()
+}
+
+/// `rows`, each with what it is ordered by, in the order of `orders`, those
+/// alike as they came: the first `most` of them, or all.
+pub(super) fn sorted<T>(
+    rows: impl Iterator<Item = (T, Vec<Value>)>,
+    orders: &[Order],
+    most: Option<usize>,
+) -> Result<Vec<T>, Incomparable> {
+    let by = Ranking::RowNumber;
+    first_rows(rows.map(Ok), orders, most.map(|most| First { by, most }))
 }
 
 /// What the last of `rows` by `keys` has for these, if they are `most`.

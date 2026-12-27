@@ -4,6 +4,7 @@ use std::num::NonZeroU64;
 
 use leaph_gql::Value;
 use leaph_gql_eval::aggregate::Accumulator;
+use leaph_gql_eval::first::First;
 use leaph_gql_eval::window::{Part, Rows, WindowError, parts};
 
 use super::{accumulator, add};
@@ -74,13 +75,20 @@ fn made(sight: &Sight<'_>, window: &Window, rows: &[Row]) -> Result<Vec<Parted>,
     };
     let keys = rows.iter().map(|row| {
         let by = of(&mut window.by.iter(), row)?;
-        Ok((by, of(&mut window.order.iter().map(|(key, _)| key), row)?))
+        let order = of(&mut window.order.iter().map(|(key, _)| key), row)?;
+        Ok::<_, Fault>((by, order))
     });
-    let keys = keys.collect::<Result<Vec<_>, Fault>>()?;
+    let first = window.first.as_ref().map(|first| {
+        let most = sight.eval(&first.most, &Row::default())?.as_i128();
+        // No number is less than 1.
+        let most = most.map(|most| usize::try_from(most.max(0)).unwrap_or(usize::MAX));
+        Ok::<_, Fault>(most.map(|most| First { by: first.by, most }))
+    });
+    let first = first.transpose()?.flatten();
     let order: Vec<_> = window.order.iter().map(|(_, order)| *order).collect();
     let seen = Seen { sight, rows };
     let mut left = MOST_ROWS;
-    let parts = parts(keys, &order)?.into_iter().map(|part| {
+    let parts = parts(keys, &order, first)?.into_iter().map(|part| {
         let made = window.made.iter();
         let values = made.map(|(_, made)| {
             let function = (&made.function, &made.frame);
@@ -92,7 +100,8 @@ fn made(sight: &Sight<'_>, window: &Window, rows: &[Row]) -> Result<Vec<Parted>,
     parts.collect()
 }
 
-/// `rows` in the order of `parts`, with what `window` made of them.
+/// Those of `rows` that are in `parts`, in their order, with what `window`
+/// made of them.
 fn filled(window: &Window, parts: &[Parted], rows: &[Row]) -> Vec<Row> {
     let mut filled = Vec::with_capacity(rows.len());
     for (part, made) in parts {
