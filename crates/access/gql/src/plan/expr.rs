@@ -73,6 +73,9 @@ pub(crate) enum Function {
     Unary(UnaryOp),
     /// `=`, `<` and so on.
     Compare(CmpOp),
+    /// The same, false of what does not compare: what is wanted of whatever
+    /// someone is to see.
+    Meets(CmpOp),
     /// `NOT`.
     Not,
     /// `XOR`.

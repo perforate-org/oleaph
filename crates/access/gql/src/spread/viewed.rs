@@ -5,25 +5,34 @@
 //! That is kept where the graph is read ([`Viewed`]), under every query and
 //! whatever its plan, so no step has to know of it.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, PoisonError};
+mod rules;
 
-use futures_util::future::{try_join, try_join_all};
-use lara_graph::NodeLabel;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use futures_util::future::{join, try_join, try_join_all};
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use leaph_gql::value::uuid::Uuid;
 use oleaph_data::{PropertyId, Record, Value as _};
 use oleaph_graph::{
-    AnyProperty, AnyRead, Ask, Ends, Failure, Finding, Found, GlobalVertexId, GraphRead,
-    NodeLabels, Refusal, Vgp, is_named,
+    AnyProperty, AnyRead, Ask, EdgeValue, EdgesDirected, Ends, Failure, Finding, Found,
+    GlobalVertexId, GraphRead, Neighbors, NodeLabels, Refusal, Vgp, is_named,
 };
 
+use self::rules::{Held, Judge};
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Stretch;
+use crate::catalog::index::{Index, Indexes};
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
+use crate::catalog::numbers::Form;
 use crate::catalog::permit::Allowed;
+use crate::catalog::permit::rule::RuleId;
+use crate::catalog::permit::visible::{Node, Visible};
 use crate::catalog::table::preset::{Sequence, Uuids};
-use crate::catalog::visible::Visible;
+use crate::row::element::{Edge, Owner};
+use crate::run::Broken;
+use crate::run::facts::number;
 use crate::run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
 use crate::spread::apart::Apart;
 
@@ -35,6 +44,9 @@ use crate::spread::apart::Apart;
 pub struct View {
     visible: Visible,
     catalog: Catalog,
+    /// All that the graph has, to look by them for what is seen; `None` where
+    /// labels alone say what that is.
+    indexes: Option<Indexes>,
 }
 
 impl View {
@@ -43,8 +55,12 @@ impl View {
     #[must_use]
     pub fn new(allowed: &Allowed, catalog: &Catalog) -> Self {
         let visible = catalog.visible(allowed);
-        let catalog = catalog.seen(&visible);
-        Self { visible, catalog }
+        let has_rules = visible.each_rule().next().is_some();
+        Self {
+            catalog: catalog.seen(&visible),
+            indexes: has_rules.then(|| catalog.indexes().clone()),
+            visible,
+        }
     }
 
     /// The names of what is seen.
@@ -58,6 +74,10 @@ impl View {
 /// when that finds nothing, whatever there is.
 fn wanted(visible: &Visible, read: GraphRead) -> Option<GraphRead> {
     let (label, wanted) = match read {
+        // Which edges are seen is for what they carry to say.
+        GraphRead::Neighbors(of) | GraphRead::Degree(of) if ruled(visible, of.label()) => {
+            (Some(of.label()), GraphRead::Edges(of))
+        }
         // Which of them are seen is for the vertices to say.
         GraphRead::Degree(of) if !visible.has_all_nodes() => {
             (Some(of.label()), GraphRead::Neighbors(of))
@@ -71,8 +91,44 @@ fn wanted(visible: &Visible, read: GraphRead) -> Option<GraphRead> {
         // Whatever else there is to read, nobody said who may.
         GraphRead::Room(_) | _ => return None,
     };
-    let is_seen = label.is_none_or(|label| visible.has_edges(label));
-    is_seen.then_some(wanted)
+    let is_seen = |edges| {
+        // Nothing is so of an edge without properties.
+        let is_bare = Form::of(edges) == Some(Form::Bare);
+        visible.has_edges(edges) && !(is_bare && ruled(visible, edges))
+    };
+    label.is_none_or(is_seen).then_some(wanted)
+}
+
+/// Whether some of the edges that the graph keeps by `label` may be hidden from
+/// whoever sees what is `visible`, though others are not.
+fn ruled(visible: &Visible, label: EdgeLabel) -> bool {
+    visible.edge_rules(label).is_some()
+}
+
+/// The edge of which it was found, along `of`, that it leads to `other` and
+/// carries `value`; `None` when that tells of no properties.
+fn found_edge(of: &Neighbors, other: GlobalVertexId, value: Option<&EdgeValue>) -> Option<Edge> {
+    let ends = match of.direction() {
+        Direction::Outgoing => Ends::new(of.vertex(), of.label(), other),
+        Direction::Incoming => Ends::new(other, of.label(), of.vertex()),
+        // The graph has none.
+        Direction::Undirected => return None,
+    };
+    carrying(ends, value)
+}
+
+/// Those of `all`, which were found along `of`, likewise.
+fn found_edges<'a>(
+    of: &'a Neighbors,
+    all: &'a [(GlobalVertexId, Option<EdgeValue>)],
+) -> impl Iterator<Item = Edge> + Clone + 'a {
+    let all = all.iter();
+    all.filter_map(|(to, value)| found_edge(of, *to, value.as_ref()))
+}
+
+/// The edge `ends` that carries `value`, likewise.
+fn carrying(ends: Ends, value: Option<&EdgeValue>) -> Option<Edge> {
+    Some(Edge::new(ends, number(ends.label(), value?)?))
 }
 
 /// What a query goes by in a part of a graph.
@@ -94,17 +150,17 @@ impl Known {
 /// What is known of a graph that is seen in part.
 #[derive(Debug, Clone, Copy)]
 enum Names<'v> {
-    /// The names of what is seen.
-    Seen(&'v Catalog),
+    /// The names of what is seen, of all of the graph.
+    Seen(&'v View),
     /// What a query goes by, in a part of the graph.
     Part(&'v Known),
 }
 
-impl Names<'_> {
+impl<'v> Names<'v> {
     /// A mark of indexes that nobody knows who goes by these names.
     const fn unknown(self) -> Mark {
         match self {
-            Self::Seen(catalog) => catalog.mark(),
+            Self::Seen(view) => view.catalog.mark(),
             Self::Part(known) => known.mark,
         }
         .next()
@@ -113,18 +169,38 @@ impl Names<'_> {
     /// The property that the values in `column` are of.
     fn property(self, column: AnyProperty) -> Option<PropertyId> {
         match self {
-            Self::Seen(catalog) => catalog.layouts().property(column),
+            Self::Seen(view) => view.catalog.layouts().property(column),
             Self::Part(known) => known.layouts.property(column),
         }
     }
 
-    /// Whether all of `stretches` are of indexes that are seen.
-    fn have(self, stretches: &[Stretch]) -> bool {
+    /// The index that each of `stretches` is of, if all are of some that is
+    /// seen.
+    fn indexes(self, stretches: &[Stretch]) -> Option<Vec<&'v Index>> {
+        let Self::Seen(view) = self else {
+            return None;
+        };
+        let indexes = stretches.iter().map(|at| view.catalog.index_at(at));
+        indexes.collect()
+    }
+
+    /// All the indexes of the graph, where they are to find what is seen by.
+    const fn whole(self) -> Option<&'v Indexes> {
         match self {
-            Self::Seen(catalog) => stretches.iter().all(|at| catalog.has_stretch(at)),
-            Self::Part(_) => false,
+            Self::Seen(view) => view.indexes.as_ref(),
+            Self::Part(_) => None,
         }
     }
+}
+
+/// How a graph says that it is not all there is.
+#[derive(Debug)]
+struct Lacking<E> {
+    /// Whether it read nothing because that lies elsewhere.
+    is_elsewhere: fn(&E) -> bool,
+    /// Why whoever reads all of it is to read something; `None` for one that
+    /// lacks nothing.
+    everywhere: Option<fn() -> E>,
 }
 
 /// What `graph` is to someone who sees `view` of it: what they do not see is
@@ -136,6 +212,11 @@ impl Names<'_> {
 /// alike that have a column stored inline are found in the order of what is
 /// in it, also where that is hidden.
 ///
+/// Where a permit has a condition, whether something is hidden is for its rule
+/// to say (`Rules`), which is looked at
+/// in the graph as it is. When that cannot be, what it is of is hidden, and
+/// [`Self::sure`] says so.
+///
 /// A part of a graph does not say whether the vertices at the other ends of
 /// its edges are hidden, where they lie elsewhere. They are taken for seen
 /// there, and it is told which those were.
@@ -144,17 +225,23 @@ pub struct Viewed<'v, G: Graph> {
     visible: &'v Visible,
     names: Names<'v>,
     graph: &'v G,
-    /// Whether the graph read nothing because that lies elsewhere.
-    is_elsewhere: fn(&G::Error) -> bool,
+    lacking: Lacking<G::Error>,
+    /// What is visible, where it is known to which vertices the first edges of
+    /// the rules may lead.
+    approached: OnceLock<Visible>,
     met: Mutex<Met>,
+    /// Why it could not be known what is hidden.
+    broken: Mutex<Option<Broken<G::Error>>>,
 }
 
 /// What was read of the graph as it is, to know what is hidden. All of it is
 /// of one moment, so it stays so.
 #[derive(Debug, Default)]
 struct Met {
-    /// The labels of vertices, or why there are none.
-    nodes: BTreeMap<GlobalVertexId, Result<Vec<NodeLabel>, Refusal>>,
+    /// The vertices as they are seen, or why there are none.
+    nodes: BTreeMap<GlobalVertexId, Result<Node, Refusal>>,
+    /// The edges that are seen for what they have.
+    edges: BTreeSet<Edge>,
     /// The partitions that lie elsewhere.
     elsewhere: BTreeSet<Vgp>,
     /// The vertices there that were taken for seen since that was last asked.
@@ -177,7 +264,7 @@ impl Met {
             return Ok(true);
         }
         match self.nodes.get(&vertex) {
-            Some(Ok(labels)) => Ok(visible.has_node(labels)),
+            Some(Ok(node)) => Ok(visible.has_node(node)),
             Some(Err(refusal)) if !refusal.is_no_vertex() => Err(*refusal),
             // One that was not looked at is hidden.
             Some(Err(_)) | None => Ok(false),
@@ -200,6 +287,41 @@ impl Met {
         Ok(seen)
     }
 
+    /// `vertex` as it is seen, if it was met and is there.
+    fn node(&self, vertex: GlobalVertexId) -> Option<&Node> {
+        self.nodes.get(&vertex)?.as_ref().ok()
+    }
+
+    /// Whether `vertex` is seen for `label`.
+    fn has_label(&self, vertex: GlobalVertexId, label: NodeLabel) -> bool {
+        let node = self.node(vertex);
+        node.is_some_and(|node| node.labels().contains(&label))
+    }
+
+    /// Whether `edge` is seen where its ends are.
+    fn has_edge(&self, edge: Option<Edge>) -> bool {
+        edge.is_some_and(|edge| self.edges.contains(&edge))
+    }
+
+    /// How many of the edges `ends` are seen for what they have.
+    fn alike(&self, ends: Ends) -> usize {
+        let all = Edge::new(ends, 0)..=Edge::new(ends, u64::MAX);
+        self.edges.range(all).count()
+    }
+
+    /// Those of `edges`, found along `of`, that are seen.
+    fn seen_edges(
+        &mut self,
+        visible: &Visible,
+        of: &Neighbors,
+        mut edges: Vec<(GlobalVertexId, Option<EdgeValue>)>,
+    ) -> Result<Vec<(GlobalVertexId, Option<EdgeValue>)>, Refusal> {
+        if ruled(visible, of.label()) {
+            edges.retain(|(other, value)| self.has_edge(found_edge(of, *other, value.as_ref())));
+        }
+        self.seen(visible, edges, |(vertex, _)| *vertex)
+    }
+
     /// What there is of `found` by `read` to whoever sees what is `visible`.
     fn shown(&mut self, visible: &Visible, read: &GraphRead, found: Found) -> Finding {
         Ok(match (read, found) {
@@ -210,21 +332,44 @@ impl Met {
                 let seen = self.seen(visible, vertices, |vertex| *vertex)?;
                 Found::Degree(u32::try_from(seen.len()).unwrap_or(u32::MAX))
             }
-            (GraphRead::Edges(_), Found::Edges(edges)) => {
-                Found::Edges(self.seen(visible, edges, |(vertex, _)| *vertex)?)
+            (GraphRead::Edges(of), Found::Edges(edges)) => {
+                Found::Edges(self.seen_edges(visible, of, edges)?)
             }
-            (GraphRead::Between(ends), Found::Between(values)) => {
+            (GraphRead::Neighbors(of), Found::Edges(edges)) => {
+                let seen = self.seen_edges(visible, of, edges)?.into_iter();
+                Found::Neighbors(seen.map(|(vertex, _)| vertex).collect())
+            }
+            (GraphRead::Degree(of), Found::Edges(edges)) => {
+                let seen = self.seen_edges(visible, of, edges)?;
+                Found::Degree(u32::try_from(seen.len()).unwrap_or(u32::MAX))
+            }
+            (GraphRead::Between(ends), Found::Between(mut values)) => {
                 if !self.sees(visible, ends.to())? {
                     return Ok(Found::nothing(read));
                 }
+                if ruled(visible, ends.label()) {
+                    values.retain(|value| self.has_edge(carrying(*ends, value.as_ref())));
+                }
                 Found::Between(values)
             }
-            (GraphRead::Labels(_), Found::Labels(mut labels)) => {
-                labels.retain(|label| visible.has_nodes(*label));
+            (GraphRead::Labels(vertex), Found::Labels(mut labels)) => {
+                if !visible.has_all_nodes() {
+                    labels.retain(|label| self.has_label(*vertex, *label));
+                }
                 Found::Labels(labels)
             }
             (GraphRead::Incident(_, most), Found::Incident(mut edges)) => {
-                edges.retain(|ends| visible.has_edges(ends.label()));
+                let mut alike = BTreeMap::new();
+                let mut is_left = |ends: Ends| {
+                    let left = alike.entry(ends).or_insert_with(|| self.alike(ends));
+                    let after = left.checked_sub(1);
+                    *left = after.unwrap_or_default();
+                    after.is_some()
+                };
+                edges.retain(|ends| {
+                    let label = ends.label();
+                    visible.has_edges(label) && (!ruled(visible, label) || is_left(*ends))
+                });
                 let mut edges = self.seen(visible, edges, |ends| ends.from())?;
                 edges = self.seen(visible, edges, |ends| ends.to())?;
                 edges.truncate(usize::try_from(*most).unwrap_or(usize::MAX));
@@ -252,6 +397,49 @@ fn others(found: &Found) -> Vec<GlobalVertexId> {
     }
 }
 
+/// Where to read what those of `edges`, all of `vertex`, carry of which that
+/// says whether they are seen.
+fn carried_by(
+    visible: &Visible,
+    vertex: GlobalVertexId,
+    edges: &[Ends],
+) -> impl Iterator<Item = Neighbors> {
+    let mut ways = [BTreeSet::new(), BTreeSet::new()];
+    let [out, back] = &mut ways;
+    for ends in edges.iter().filter(|ends| ruled(visible, ends.label())) {
+        if ends.from() == vertex {
+            let _new = out.insert(ends.label());
+        }
+        if ends.to() == vertex {
+            let _new = back.insert(ends.label());
+        }
+    }
+    let ways = [Direction::Outgoing, Direction::Incoming]
+        .into_iter()
+        .zip(ways);
+    ways.flat_map(move |(direction, labels)| {
+        let labels = labels.into_iter();
+        labels.map(move |label| Neighbors::new(vertex, label, direction))
+    })
+}
+
+/// How many rules are looked at before it is known whether they apply, at most.
+const FEW_RULES: usize = 4;
+
+/// The rules to look at for vertices whose labels are still to be read, of a
+/// graph at such a `distance`: they are most likely of use, and few enough not
+/// to wait for the labels.
+fn likely(visible: &Visible, distance: Distance) -> BTreeSet<RuleId> {
+    let labels: Vec<_> = visible.node_labels().collect();
+    let mut own = visible.rules_of(&labels);
+    let rule = |id: &RuleId| visible.rule(*id);
+    own.retain(|id| rule(id).is_some_and(|rule| rule.lead().is_none()));
+    match distance {
+        Distance::Far if own.len() <= FEW_RULES => own,
+        Distance::Far | Distance::Near => BTreeSet::new(),
+    }
+}
+
 impl<'v, G: Graph> Viewed<'v, G> {
     /// `graph`, to whoever sees what is `visible` of it.
     #[must_use]
@@ -260,16 +448,21 @@ impl<'v, G: Graph> Viewed<'v, G> {
         const fn never<E>(_: &E) -> bool {
             false
         }
-        Self::judging((&view.visible, Names::Seen(&view.catalog)), graph, never)
+        let lacking = Lacking {
+            is_elsewhere: never,
+            everywhere: None,
+        };
+        Self::judging((&view.visible, Names::Seen(view)), graph, lacking)
     }
 
     const fn judging(
         (visible, names): (&'v Visible, Names<'v>),
         graph: &'v G,
-        is_elsewhere: fn(&G::Error) -> bool,
+        lacking: Lacking<G::Error>,
     ) -> Self {
         let met = Mutex::new(Met {
             nodes: BTreeMap::new(),
+            edges: BTreeSet::new(),
             elsewhere: BTreeSet::new(),
             doubted: BTreeSet::new(),
         });
@@ -277,9 +470,77 @@ impl<'v, G: Graph> Viewed<'v, G> {
             visible,
             names,
             graph,
-            is_elsewhere,
+            lacking,
+            approached: OnceLock::new(),
             met,
+            broken: Mutex::new(None),
         }
+    }
+
+    /// Nothing, unless it could not be known what is hidden: then all of it was,
+    /// and an answer that was made meanwhile is none.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not.
+    pub fn sure(&self) -> Result<(), Broken<G::Error>> {
+        let mut broken = self.broken.lock().unwrap_or_else(PoisonError::into_inner);
+        broken.take().map_or(Ok(()), Err)
+    }
+
+    /// Goes on without what could not be known as `broken` says: whoever reads
+    /// all of the graph is to look, or hears of it ([`Self::sure`]).
+    ///
+    /// # Errors
+    ///
+    /// When the graph could not be read, or lacks some of it.
+    pub(super) fn unsure(&self, broken: Broken<G::Error>) -> Result<(), G::Error> {
+        let is_elsewhere = self.lacking.is_elsewhere;
+        let is_unread = matches!(&broken, Broken::Unread(error) if !is_elsewhere(error));
+        if let Some(everywhere) = self.lacking.everywhere.filter(|_| !is_unread) {
+            return Err(everywhere());
+        }
+        if let Broken::Unread(error) = broken {
+            return Err(error);
+        }
+        let _first = self
+            .broken
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(broken);
+        Ok(())
+    }
+
+    /// Finds the few vertices to which the first edges of the rules may lead,
+    /// where that was not looked for and an index tells: what it is to be known
+    /// of a vertex is then with it.
+    pub(super) async fn approach(&self) -> Result<(), Broken<G::Error>> {
+        let Some(indexes) = self.names.whole() else {
+            return Ok(());
+        };
+        if self.approached.get().is_some() {
+            return Ok(());
+        }
+        let near = self.judge_by_rules().near(indexes).await?;
+        // Of two that looked at once, both found the same.
+        let _set = self.approached.set(self.visible.approached(near));
+        Ok(())
+    }
+
+    fn judge_by_rules(&self) -> Judge<'_, G> {
+        Judge::new(self.graph, self.visible())
+    }
+
+    /// Of which of those that each rule is `asked` of it holds.
+    async fn held(&self, asked: Held) -> Result<Held, Broken<G::Error>> {
+        let has_lead = |rule| {
+            let rule = self.visible.rule(rule);
+            rule.is_some_and(|rule| rule.lead().is_some())
+        };
+        if asked.keys().copied().any(has_lead) {
+            self.approach().await?;
+        }
+        self.judge_by_rules().held(asked).await
     }
 
     /// The vertices that lie elsewhere and were taken for seen since this was
@@ -294,8 +555,8 @@ impl<'v, G: Graph> Viewed<'v, G> {
     }
 
     /// What is seen of it.
-    pub(super) const fn visible(&self) -> &'v Visible {
-        self.visible
+    pub(super) fn visible(&self) -> &Visible {
+        self.approached.get().unwrap_or(self.visible)
     }
 
     /// What `of` says of what is met.
@@ -303,9 +564,20 @@ impl<'v, G: Graph> Viewed<'v, G> {
         of(&mut self.met.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Reads the labels of those of `vertices` that were not looked at, and
+    /// Reads what is seen of those of `vertices` that were not looked at, and
     /// knows which partitions of them lie elsewhere.
     async fn look(&self, vertices: BTreeSet<GlobalVertexId>) -> Result<(), G::Error> {
+        let likely = likely(self.visible, G::DISTANCE);
+        self.look_by(vertices, &likely).await
+    }
+
+    /// As [`Self::look`], of vertices to which `likely` the rules apply that are
+    /// these.
+    async fn look_by(
+        &self,
+        vertices: BTreeSet<GlobalVertexId>,
+        likely: &BTreeSet<RuleId>,
+    ) -> Result<(), G::Error> {
         let is_new = |met: &mut Met| {
             let vertices = vertices.into_iter();
             let new = vertices.filter(|vertex| {
@@ -317,8 +589,9 @@ impl<'v, G: Graph> Viewed<'v, G> {
         if new.is_empty() {
             return Ok(());
         }
-        match self.read_labels(&new).await {
-            Err(error) if (self.is_elsewhere)(&error) => {}
+        let is_elsewhere = self.lacking.is_elsewhere;
+        match self.read_nodes(&new, likely).await {
+            Err(error) if is_elsewhere(&error) => {}
             read => return read,
         }
         let mut parts: BTreeMap<Vgp, Vec<_>> = BTreeMap::new();
@@ -326,8 +599,8 @@ impl<'v, G: Graph> Viewed<'v, G> {
             parts.entry(vertex.vgp()).or_default().push(vertex);
         }
         for (vgp, there) in parts {
-            match self.read_labels(&there).await {
-                Err(error) if (self.is_elsewhere)(&error) => {
+            match self.read_nodes(&there, likely).await {
+                Err(error) if is_elsewhere(&error) => {
                     let _is_new = self.met(|met| met.elsewhere.insert(vgp));
                 }
                 read => read?,
@@ -336,12 +609,143 @@ impl<'v, G: Graph> Viewed<'v, G> {
         Ok(())
     }
 
-    /// Reads the labels of `vertices`, all at once.
-    async fn read_labels(&self, vertices: &[GlobalVertexId]) -> Result<(), G::Error> {
+    /// Reads what is seen of `vertices`, all at once: their labels, by which of
+    /// the rules that are `likely` to apply hold of them meanwhile, and then by
+    /// any others that do.
+    async fn read_nodes(
+        &self,
+        vertices: &[GlobalVertexId],
+        likely: &BTreeSet<RuleId>,
+    ) -> Result<(), G::Error> {
         let asks: Vec<_> = vertices.iter().copied().map(NodeLabels::new).collect();
-        let found = self.graph.read(&asks).await?;
-        self.met(|met| met.nodes.extend(vertices.iter().copied().zip(found)));
+        let owners: BTreeSet<_> = vertices.iter().copied().map(Owner::Node).collect();
+        let early = likely.iter().map(|rule| (*rule, owners.clone())).collect();
+        let (found, early) = join(self.graph.read(&asks), self.held(early)).await;
+        // Some may not be there, or not here: then it is asked of the others.
+        let mut held = early.unwrap_or_default();
+        let found = found?;
+
+        let mut asked = Held::new();
+        for (vertex, labels) in vertices.iter().zip(&found) {
+            let labels = labels.as_deref().unwrap_or_default();
+            let rules = self.visible.rules_of(labels).into_iter();
+            for rule in rules.filter(|rule| !held.contains_key(rule)) {
+                let _new = asked.entry(rule).or_default().insert(Owner::Node(*vertex));
+            }
+        }
+        match self.held(asked).await {
+            Ok(others) => held.extend(others),
+            Err(broken) => return self.unsure(broken),
+        }
+        let nodes = vertices.iter().zip(found).map(|(vertex, labels)| {
+            let owner = Owner::Node(*vertex);
+            let of_it = held.iter().filter(|(_, those)| those.contains(&owner));
+            let of_it = of_it.map(|(rule, _)| *rule).collect();
+            let node = labels.map(|labels| self.visible.node(&labels, of_it));
+            (*vertex, node)
+        });
+        self.met(|met| met.nodes.extend(nodes));
         Ok(())
+    }
+
+    /// Adds to `asked` that each rule of `label` is asked of `edges`, all of
+    /// that label, which are not gone through where it has none.
+    fn ask_of_edges(
+        &self,
+        asked: &mut Held,
+        label: EdgeLabel,
+        edges: &(impl Iterator<Item = Edge> + Clone),
+    ) {
+        for rule in self.visible.edge_rules(label).into_iter().flatten() {
+            let of_it = asked.entry(*rule).or_default();
+            of_it.extend(edges.clone().map(Owner::Edge));
+        }
+    }
+
+    /// Which of the edges that were `found` by `reads` are seen, where that is
+    /// for what they have to say.
+    async fn judge_edges(
+        &self,
+        reads: impl Iterator<Item = &GraphRead>,
+        found: &[Finding],
+    ) -> Result<(), G::Error> {
+        let mut asked = Held::new();
+        let mut sides = Vec::new();
+        for sought in reads.zip(found) {
+            match sought {
+                (GraphRead::Edges(of), Ok(Found::Edges(all))) => {
+                    self.ask_of_edges(&mut asked, of.label(), &found_edges(of, all));
+                }
+                (GraphRead::Between(ends), Ok(Found::Between(all))) => {
+                    let edges = all
+                        .iter()
+                        .filter_map(|value| carrying(*ends, value.as_ref()));
+                    self.ask_of_edges(&mut asked, ends.label(), &edges);
+                }
+                (GraphRead::Incident(vertex, _), Ok(Found::Incident(all))) => {
+                    sides.extend(carried_by(self.visible, *vertex, all));
+                }
+                _ => {}
+            }
+        }
+        if !sides.is_empty() {
+            let asks: Vec<_> = sides.iter().copied().map(EdgesDirected::new).collect();
+            let along = self.graph.read(&asks).await?;
+            for (of, all) in sides.iter().zip(along) {
+                let all = all.unwrap_or_default();
+                self.ask_of_edges(&mut asked, of.label(), &found_edges(of, &all));
+            }
+        }
+        match self.held(asked).await {
+            Ok(held) => {
+                let edge = |owner| match owner {
+                    Owner::Edge(edge) => Some(edge),
+                    Owner::Node(_) => None,
+                };
+                let held = held.into_values().flatten().filter_map(edge);
+                self.met(|met| met.edges.extend(held));
+                Ok(())
+            }
+            Err(broken) => self.unsure(broken),
+        }
+    }
+
+    /// The vertices that are seen for `label`.
+    async fn carrying(&self, label: NodeLabel) -> Result<Vec<GlobalVertexId>, G::Error> {
+        if self.visible.always_has_nodes(label) {
+            return self.graph.vertices(Some(label)).await;
+        }
+        let rules: BTreeSet<_> = self.visible.node_rules(label).collect();
+        if rules.is_empty() {
+            return Ok(Vec::new());
+        }
+        let listed = match self.candidates(label, &rules).await {
+            Ok(Some(listed)) => listed.into_iter().collect(),
+            Ok(None) => self.graph.vertices(Some(label)).await?,
+            Err(broken) => return self.unsure(broken).map(|()| Vec::new()),
+        };
+        let likely = self.visible.rules_of(&[label]);
+        self.look_by(listed.iter().copied().collect(), &likely)
+            .await?;
+        let is_seen = |met: &mut Met| {
+            let listed = listed.into_iter();
+            listed
+                .filter(|vertex| met.has_label(*vertex, label))
+                .collect()
+        };
+        Ok(self.met(is_seen))
+    }
+
+    /// The vertices with `label` of which one of `rules` may hold, unless only
+    /// all with the label are to be had.
+    async fn candidates(
+        &self,
+        label: NodeLabel,
+        rules: &BTreeSet<RuleId>,
+    ) -> Result<Option<BTreeSet<GlobalVertexId>>, Broken<G::Error>> {
+        self.approach().await?;
+        let judge = self.judge_by_rules();
+        judge.candidates(self.names.whole(), label, rules).await
     }
 
     /// As [`Self::look`], of vertices that need no look when all are seen.
@@ -350,6 +754,33 @@ impl<'v, G: Graph> Viewed<'v, G> {
             return Ok(());
         }
         self.look(vertices).await
+    }
+
+    /// Leaves in `listing`, of a stretch of each of `indexes`, only what tells
+    /// of a vertex that is seen for its label.
+    async fn sift(&self, indexes: &[&Index], listing: &mut Listing) -> Result<(), G::Error> {
+        let sifted = || {
+            let all = indexes.iter().zip(&listing.entries);
+            all.filter_map(|(index, entries)| Some((index, index.secret()?, entries)))
+        };
+        let vertices = sifted().flat_map(|(index, _, entries)| {
+            let entries = entries.iter();
+            entries.filter_map(|(key, value)| index.vertex(key, value))
+        });
+        self.look(vertices.collect()).await?;
+        let keep = |met: &Met, index: &Index, entries: &mut Vec<_>| {
+            let Some(label) = index.secret() else { return };
+            entries.retain(|(key, value): &(Vec<u8>, Vec<u8>)| {
+                let vertex = index.vertex(key, value);
+                vertex.is_some_and(|vertex| met.has_label(vertex, label))
+            });
+        };
+        self.met(|met| {
+            for (index, entries) in indexes.iter().zip(&mut listing.entries) {
+                keep(met, index, entries);
+            }
+        });
+        Ok(())
     }
 
     /// What each of `reads` finds.
@@ -382,7 +813,9 @@ impl<'v, G: Graph> Viewed<'v, G> {
         };
         self.look(by_label.collect()).await?;
         let others = found.iter().flatten().flat_map(others);
-        self.judge(others.collect()).await?;
+        let others = self.judge(others.collect());
+        let edges = self.judge_edges(wanted.iter().flatten(), &found);
+        let ((), ()) = try_join(others, edges).await?;
         let mut found = found.into_iter();
         let shown = |met: &mut Met| {
             let each = reads.iter().zip(wanted).map(|(read, wanted)| {
@@ -428,11 +861,8 @@ impl<'v, G: Graph> Viewed<'v, G> {
 
     /// Whether `property` may be read of `vertex`, whose labels are met.
     fn reads(&self, met: &Met, vertex: GlobalVertexId, property: PropertyId) -> bool {
-        let labels = met
-            .nodes
-            .get(&vertex)
-            .and_then(|labels| labels.as_ref().ok());
-        labels.is_some_and(|labels| self.visible.node_shows(labels, property))
+        let node = met.node(vertex);
+        node.is_some_and(|node| self.visible.node_shows(node, property))
     }
 
     /// Whether what `vertex`, whose labels are met, has in `column` may be
@@ -474,7 +904,11 @@ impl<'v, E, G: Graph<Error = Apart<E>>> Viewed<'v, G> {
         const fn is_elsewhere<E>(why: &Apart<E>) -> bool {
             matches!(why, Apart::Elsewhere(_))
         }
-        Self::judging((visible, Names::Part(known)), graph, is_elsewhere)
+        let lacking = Lacking {
+            is_elsewhere,
+            everywhere: Some(|| Apart::Everywhere),
+        };
+        Self::judging((visible, Names::Part(known)), graph, lacking)
     }
 }
 
@@ -517,24 +951,22 @@ impl<G: Graph> Graph for Viewed<'_, G> {
 
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, G::Error> {
         if let Some(label) = label {
-            return if self.visible.has_nodes(label) {
-                self.graph.vertices(Some(label)).await
-            } else {
-                Ok(Vec::new())
-            };
+            return self.carrying(label).await;
         }
         if self.visible.has_all_nodes() {
             return self.graph.vertices(None).await;
         }
         let labels = self.visible.node_labels();
-        let listed = labels.map(|seen| self.graph.vertices(Some(seen)));
+        let listed = labels.map(|seen| self.carrying(seen));
         let listed: BTreeSet<_> = try_join_all(listed).await?.into_iter().flatten().collect();
         Ok(listed.into_iter().collect())
     }
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, G::Error> {
-        if self.names.have(stretches) {
-            return self.graph.listing(stretches).await;
+        if let Some(indexes) = self.names.indexes(stretches) {
+            let mut listing = self.graph.listing(stretches).await?;
+            self.sift(&indexes, &mut listing).await?;
+            return Ok(listing);
         }
         Ok(Listing {
             mark: self.names.unknown(),

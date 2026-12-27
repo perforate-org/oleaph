@@ -55,10 +55,19 @@ fn an_app_tells_its_caller_what_they_may_see() {
         let other = Principal::from_bytes(&[2]).unwrap();
         let none = BTreeMap::new();
         let own = format!("GRANT MATCH ON GRAPH CURRENT_GRAPH NODES * TO PRINCIPAL '{ann}'");
+        let who = format!("MATCH (a:Person {{name: 'bob'}}) SET a.who = '{other}'");
+        let _set = queries.gql(HERE, &who, &none).await.unwrap();
+        let named = "GRANT READ ON GRAPH CURRENT_GRAPH NODES Person FOR (p:Person) \
+                     WHERE p.who = MSG_CALLER() TO PUBLIC";
         for grant in [
             None,
             Some("GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Person TO PUBLIC"),
             Some("GRANT TRAVERSE ON GRAPH CURRENT_GRAPH EDGES LIKES TO PUBLIC"),
+            Some(
+                "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Item FOR (i:Item) \
+                 WHERE i.price > 20 TO PUBLIC",
+            ),
+            Some(named),
             Some(&own),
         ] {
             if let Some(grant) = grant {

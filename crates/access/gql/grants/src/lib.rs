@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::{InvalidPrincipal, Principal};
-use oleaph_gql::{Allowed, Granting, Permit, Whom};
+use oleaph_gql::{Allowed, Granting, Permit, Value, Whom};
 
 /// Why a `GRANT` or a `REVOKE` changes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -91,14 +91,26 @@ impl Grants {
     }
 
     /// What `reader`, who signed, sees, or whoever did not: `None` when that
-    /// is all there is.
+    /// is all there is. What is for whoever a property says is for `reader`
+    /// where that says who they are, as text or in bytes; nobody who did not
+    /// sign is that.
     #[must_use]
     pub fn of(&self, reader: Option<&Principal>) -> Option<Cow<'_, Allowed>> {
         let Said { everyone, each } = self.0.as_ref()?;
-        let own = reader.and_then(|reader| each.get(reader));
-        Some(own.map_or(Cow::Borrowed(everyone), |own| {
+        let Some(reader) = reader else {
+            return Some(Cow::Borrowed(everyone));
+        };
+        let allowed = each.get(reader).map_or(Cow::Borrowed(everyone), |own| {
             Cow::Owned(everyone.iter().chain(own.iter()).cloned().collect())
-        }))
+        });
+        let names = [
+            Value::Text(reader.to_string()),
+            Value::Bytes(reader.as_bytes().to_vec()),
+        ];
+        Some(match allowed {
+            Cow::Borrowed(allowed) => allowed.asked_by(&names),
+            Cow::Owned(allowed) => Cow::Owned(allowed.asked_by(&names).into_owned()),
+        })
     }
 
     /// These once `granting` is done.
@@ -157,7 +169,9 @@ fn principal(whom: &Whom) -> Result<Option<Principal>, Mistaken> {
 mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_crypto::Principal;
-    use oleaph_gql::{Allowed, Extent, Granting, Permit, Right, Selected, Whom};
+    use oleaph_gql::{
+        Allowed, Extent, Granting, Name, Permit, Proviso, Right, Selected, Test, Value, Whom,
+    };
 
     use super::{Grants, Mistaken};
 
@@ -211,6 +225,38 @@ mod tests {
         assert_eq!(sees(&grants, Some(1)), Some(allowed(vec![see(), read()])));
         assert_eq!(sees(&grants, Some(2)), Some(allowed(vec![see()])));
         assert_eq!(sees(&grants, None), Some(allowed(vec![see()])));
+    }
+
+    #[test]
+    fn what_is_for_whoever_a_property_says_is_for_the_one_who_asks() {
+        let owner = || Name::new("owner").unwrap();
+        let when = |test| {
+            let permit = Permit::new(Selected::Nodes(Name::new("Note").unwrap()), Right::See);
+            permit
+                .when(Proviso::new(vec![test], None).unwrap())
+                .unwrap()
+        };
+        let own = when(Test::asker(owner()));
+        let grants = after(&[
+            grant(Whom::Everyone, vec![own.clone()]),
+            grant(whom(1), vec![read()]),
+        ]);
+        let told = |reader: &Principal| {
+            let names = [
+                Value::Text(reader.to_string()),
+                Value::Bytes(reader.as_bytes().to_vec()),
+            ];
+            allowed(vec![own.clone()]).asked_by(&names).into_owned()
+        };
+        let [one, two] = [1, 2].map(|byte| told(&someone(byte)));
+        assert_ne!(one, two);
+        assert_eq!(sees(&grants, Some(2)), Some(two));
+        let one = one.iter().cloned().chain([read()]).collect();
+        assert_eq!(sees(&grants, Some(1)), Some(one));
+        assert_eq!(sees(&grants, None), Some(allowed(vec![own.clone()])));
+        // It is taken back as it was given.
+        let none = grants.after(&revoke(Whom::Everyone, vec![own])).unwrap();
+        assert_eq!(sees(&none, Some(2)), Some(allowed(vec![])));
     }
 
     #[test]

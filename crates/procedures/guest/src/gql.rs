@@ -135,7 +135,9 @@ pub fn read_for_caller(statement: &Statement) -> Result<Answer, Error> {
         let allowed = Allowed::decode(&mut reader).map_err(|_malformed| Refusal::Declined)?;
         let view = View::new(&allowed, &*names()?);
         let beside = Viewed::new(&view, &Beside);
-        found(&Parsed::of(text)?, parameters, view.catalog(), &beside)
+        let answer = found(&Parsed::of(text)?, parameters, view.catalog(), &beside);
+        beside.sure()?;
+        answer
     })
 }
 

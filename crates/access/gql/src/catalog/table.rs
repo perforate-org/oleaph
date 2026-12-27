@@ -36,7 +36,7 @@ use super::index::Carriers;
 use super::layout::{Layout, Unlaid};
 use super::mark::Mark;
 use super::name::Name;
-use super::visible::Visible;
+use super::permit::visible::Visible;
 
 /// What the rows of a table are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -102,16 +102,25 @@ impl Rows {
         }
     }
 
-    /// Whether what they have under each property of `by` is `visible`.
+    /// Whether what all of them have under each property of `by` is `visible`.
     fn show(self, visible: &Visible, by: &By) -> bool {
         by.properties()
             .all(|property| self.are_shown(visible, property))
     }
 
-    /// Whether what they have under `property` is `visible`.
+    /// Whether what all of them that are seen have under `property` is
+    /// `visible`.
     fn are_shown(self, visible: &Visible, property: PropertyId) -> bool {
         match self {
-            Self::Nodes(label) => visible.node_shows(&[label], property),
+            Self::Nodes(label) => visible.nodes_show(label, property),
+            Self::Edges(label) => visible.edge_shows(label, property),
+        }
+    }
+
+    /// Whether what some of them have there may be.
+    fn may_be_shown(self, visible: &Visible, property: PropertyId) -> bool {
+        match self {
+            Self::Nodes(label) => visible.nodes_may_show(label, property),
             Self::Edges(label) => visible.edge_shows(label, property),
         }
     }
@@ -230,6 +239,21 @@ impl Column {
     #[must_use]
     pub const fn need(&self) -> Need {
         self.need
+    }
+
+    /// It, one of `rows`, to whoever sees what is `visible`; `None` where they
+    /// never read it. Where a value is hidden there is none.
+    fn seen(&self, rows: Rows, visible: &Visible) -> Option<Self> {
+        let need = if rows.are_shown(visible, self.property) {
+            self.need
+        } else {
+            Need::Optional
+        };
+        let seen = || Self {
+            need,
+            ..self.clone()
+        };
+        rows.may_be_shown(visible, self.property).then(seen)
     }
 
     /// What a row has that says nothing of it.
@@ -421,17 +445,22 @@ impl Table {
     /// It, a table of `rows`, as it is to whoever sees what is `visible`.
     fn seen(&self, rows: Rows, visible: &Visible) -> Self {
         let mut seen = self.clone();
-        seen.columns
-            .retain(|column| rows.are_shown(visible, column.property));
+        let columns = self.columns.iter();
+        seen.columns = columns
+            .filter_map(|column| column.seen(rows, visible))
+            .collect();
         seen.keys.retain(|key| rows.show(visible, key.by()));
         seen.references.retain(|reference| {
+            // What it names is there for whoever sees all of that.
             let named = Rows::Nodes(reference.to());
-            rows.show(visible, reference.by()) && named.show(visible, reference.key())
+            visible.always_has_nodes(reference.to())
+                && rows.show(visible, reference.by())
+                && named.show(visible, reference.key())
         });
         // What a condition says tells of each column that it reads.
         seen.conditions.retain(|condition| {
             let mut reads = condition.says().properties();
-            reads.all(|property| rows.are_shown(visible, property))
+            reads.all(|property| rows.may_be_shown(visible, property))
         });
         seen.ends
             .retain(|(from, to)| visible.has_nodes(*from) && visible.has_nodes(*to));

@@ -44,8 +44,12 @@ pub trait Parted: Graph {
 
 impl<G: Parted> Parted for Viewed<'_, G> {
     /// Each part is told what is seen, so that it takes rows as far as it
-    /// would for whoever sees all.
+    /// would for whoever sees all. What it would have to look for elsewhere to
+    /// know what is hidden, it is told too, if that is not much.
     async fn carry(&self, fragment: Fragment) -> Result<Carried, G::Error> {
+        if let Err(broken) = self.approach().await {
+            self.unsure(broken)?;
+        }
         let fragment = fragment.seen_as(self.visible().clone());
         self.whole().carry(fragment).await
     }

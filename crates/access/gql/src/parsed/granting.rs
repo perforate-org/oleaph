@@ -1,11 +1,13 @@
 //! The statements that say who sees what.
 
 use leaph_gql::ast::{
-    GrantPrivilege, GrantResourceSelector, GrantSubjectLiteral, GrantTarget, ObjectName,
-    SimpleQueryStatement, Statement, StatementBlock,
+    CmpOp, GrantChain, GrantChainDirection, GrantComparison, GrantCondition,
+    GrantConditionSelector, GrantPrivilege, GrantResourceSelector, GrantSubjectLiteral,
+    GrantTarget, GrantValueExpr, ObjectName, SimpleQueryStatement, Statement, StatementBlock,
 };
 
 use super::indexing::named;
+use crate::catalog::permit::condition::{Heading, Leg, Proviso, Test, Trail, Unconditional};
 use crate::catalog::permit::{Extent, Permit, Right, Selected};
 use crate::plan::lower::Refused;
 
@@ -91,9 +93,6 @@ fn permits(target: &GrantTarget) -> Result<Vec<Permit>, Refused> {
     if !is_here(graph) {
         return refuse("a permit of another graph than CURRENT_GRAPH");
     }
-    if condition.is_some() {
-        return refuse("a permit with a condition");
-    }
     let of = match resource {
         GrantResourceSelector::AllVertexLabels => Selected::AllNodes,
         GrantResourceSelector::Vertex { label } => Selected::Nodes(named(label)?),
@@ -102,7 +101,7 @@ fn permits(target: &GrantTarget) -> Result<Vec<Permit>, Refused> {
     };
     let is_of_edges = matches!(of, Selected::AllEdges | Selected::Edges(_));
     let permit = |right| Permit::new(of.clone(), right);
-    match privilege {
+    let permits: Result<Vec<_>, Refused> = match privilege {
         GrantPrivilege::Match => Ok(vec![permit(Right::See)]),
         GrantPrivilege::Traverse { direction: None } if is_of_edges => Ok(vec![permit(Right::See)]),
         GrantPrivilege::Traverse { direction: None } => refuse("TRAVERSE of nodes"),
@@ -123,7 +122,74 @@ fn permits(target: &GrantTarget) -> Result<Vec<Permit>, Refused> {
         GrantPrivilege::Create | GrantPrivilege::Update | GrantPrivilege::Delete => {
             refuse("a permit to change the graph")
         }
+    };
+    let Some(said) = condition else {
+        return permits;
+    };
+    let when = conditional(said, &of)?;
+    let permits = permits?.into_iter();
+    let permits = permits.map(|always| always.when(when.clone()));
+    permits.collect::<Result<_, _>>().map_err(refused)
+}
+
+fn refused(why: Unconditional) -> Refused {
+    Refused::Unsupported(format!("a permit with this condition: {why}"))
+}
+
+/// What `said` is, for a permit of what is selected by `of`.
+fn conditional(said: &GrantCondition, of: &Selected) -> Result<Proviso, Refused> {
+    let label = named(said.selector.label())?;
+    let is_same = match (&said.selector, of) {
+        (GrantConditionSelector::Vertex { .. }, Selected::Nodes(of))
+        | (GrantConditionSelector::Edge { .. }, Selected::Edges(of)) => *of == label,
+        _ => false,
+    };
+    if !is_same {
+        return Err(Refused::Unsupported(
+            "a condition of another label than the permit names".to_owned(),
+        ));
     }
+    let trail = said.chain.as_deref().map(|chain| {
+        if chain.source_variable == said.selector.variable() {
+            trail(chain)
+        } else {
+            Err(Refused::Unbound(chain.source_variable.clone()))
+        }
+    });
+    let own = tests(&said.predicate.conjuncts)?;
+    Proviso::new(own, trail.transpose()?).map_err(refused)
+}
+
+fn trail(chain: &GrantChain) -> Result<Trail, Refused> {
+    let legs = chain.hops.iter().map(|hop| {
+        Ok(Leg {
+            edge: named(&hop.edge_label)?,
+            heading: match hop.direction {
+                GrantChainDirection::Right => Heading::Onward,
+                GrantChainDirection::Left => Heading::Backward,
+                GrantChainDirection::Undirected => Heading::Either,
+            },
+            to: named(&hop.label)?,
+        })
+    });
+    let legs = legs.collect::<Result<_, Refused>>()?;
+    Trail::new(legs, tests(&chain.terminal_conjuncts)?).map_err(refused)
+}
+
+fn tests(all: &[GrantComparison]) -> Result<Vec<Test>, Refused> {
+    let test = |said: &GrantComparison| {
+        let property = named(&said.property)?;
+        match &said.value {
+            GrantValueExpr::Literal(value) => {
+                Test::new(property, said.op.into(), value).map_err(refused)
+            }
+            GrantValueExpr::MsgCaller if said.op == CmpOp::Eq => Ok(Test::asker(property)),
+            GrantValueExpr::MsgCaller => Err(Refused::Unsupported(
+                "MSG_CALLER() with anything but =".to_owned(),
+            )),
+        }
+    };
+    all.iter().map(test).collect()
 }
 
 /// Whether `graph` is the graph that the statement is asked of.
@@ -133,8 +199,13 @@ fn is_here(graph: &ObjectName) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Extent, Granting, Permit, Right, Selected, Whom};
+    use leaph_gql::Value;
+
+    use super::{
+        Extent, Granting, Heading, Leg, Permit, Proviso, Right, Selected, Test, Trail, Whom,
+    };
     use crate::catalog::name::Name;
+    use crate::catalog::permit::condition::Comparison;
     use crate::parsed::{Parsed, Unfit};
 
     fn name(name: &str) -> Name {
@@ -202,6 +273,76 @@ mod tests {
         }
     }
 
+    /// What the first of `text` permits of `of`, that it is seen, is `when`.
+    fn is_so_when(text: &str, of: Selected, when: Proviso) {
+        let expected = Permit::new(of, Right::See).when(when).unwrap();
+        assert_eq!(permits(text), [expected], "{text}");
+    }
+
+    #[test]
+    fn a_condition_is_all_that_it_says() {
+        let test = |property, comparison, value| {
+            Test::new(name(property), comparison, &Value::Int64(value)).unwrap()
+        };
+        let post = || Selected::Nodes(name("Post"));
+        let own = vec![
+            test("likes", Comparison::AtLeast, 3),
+            Test::asker(name("owner")),
+        ];
+        is_so_when(
+            "MATCH ON GRAPH CURRENT_GRAPH NODES Post \
+             FOR (p:Post) WHERE p.likes >= 3 AND p.owner = MSG_CALLER()",
+            post(),
+            Proviso::new(own, None).unwrap(),
+        );
+        for (hops, headings) in [
+            ("(p)-[:IN]->(r:Room)-[:OF]->(t:Team)", [Heading::Onward; 2]),
+            (
+                "(p)<-[:IN]-(r:Room)-[:OF]-(t:Team)",
+                [Heading::Backward, Heading::Either],
+            ),
+        ] {
+            let legs = [("IN", "Room"), ("OF", "Team")].into_iter().zip(headings);
+            let legs = legs.map(|((edge, to), heading)| Leg {
+                edge: name(edge),
+                heading,
+                to: name(to),
+            });
+            let last = vec![test("size", Comparison::Unequal, 1)];
+            let trail = Trail::new(legs.collect(), last).unwrap();
+            let few = vec![test("likes", Comparison::Less, 9)];
+            is_so_when(
+                &format!(
+                    "MATCH ON GRAPH CURRENT_GRAPH NODES Post FOR (p:Post) \
+                     WHERE p.likes < 9 AND EXISTS {{ {hops} WHERE t.size <> 1 }}"
+                ),
+                post(),
+                Proviso::new(few, Some(trail)).unwrap(),
+            );
+        }
+        let since = vec![test("since", Comparison::More, 2020)];
+        is_so_when(
+            "TRAVERSE ON GRAPH CURRENT_GRAPH EDGES KNOWS \
+             FOR ()-[k:KNOWS]->() WHERE k.since > 2020",
+            Selected::Edges(name("KNOWS")),
+            Proviso::new(since, None).unwrap(),
+        );
+    }
+
+    #[test]
+    fn each_property_is_read_on_the_same_condition() {
+        let permits =
+            permits("READ ON GRAPH CURRENT_GRAPH NODES P {a, b} FOR (p:P) WHERE p.c <= 1");
+        let when = Test::new(name("c"), Comparison::AtMost, &Value::Int64(1)).unwrap();
+        let when = Proviso::new(vec![when], None).unwrap();
+        let expected = ["a", "b"].map(|property| {
+            let right = Right::Read(Extent::Property(name(property)));
+            let permit = Permit::new(Selected::Nodes(name("P")), right);
+            permit.when(when.clone()).unwrap()
+        });
+        assert_eq!(permits, expected);
+    }
+
     #[test]
     fn it_is_for_one_principal_and_taken_back_from_them() {
         let permits = vec![Permit::new(Selected::AllNodes, Right::See)];
@@ -227,8 +368,24 @@ mod tests {
         for (text, what) in [
             ("MATCH ON GRAPH other NODES *", "another graph"),
             (
-                "MATCH ON GRAPH CURRENT_GRAPH NODES P FOR (p:P) WHERE p.a = 1",
-                "condition",
+                "MATCH ON GRAPH CURRENT_GRAPH NODES P FOR (p:Q) WHERE p.a = 1",
+                "another label",
+            ),
+            (
+                "MATCH ON GRAPH CURRENT_GRAPH NODES * FOR (p:Q) WHERE p.a = 1",
+                "another label",
+            ),
+            (
+                "READ ON GRAPH CURRENT_GRAPH EDGES K FOR ()-[e:K]->() WHERE e.a = 1",
+                "cannot have this condition",
+            ),
+            (
+                "MATCH ON GRAPH CURRENT_GRAPH NODES P FOR (p:P) WHERE p.a < MSG_CALLER()",
+                "MSG_CALLER",
+            ),
+            (
+                "MATCH ON GRAPH CURRENT_GRAPH EDGES K FOR (k:K) WHERE k.a = 1",
+                "another label",
             ),
             (
                 "TRAVERSE OUTGOING ON GRAPH CURRENT_GRAPH EDGES *",

@@ -37,7 +37,7 @@ use oleaph_graph::{GlobalVertexId, Vgp};
 
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark;
-use crate::catalog::visible::Visible;
+use crate::catalog::permit::visible::Visible;
 use crate::parsed::Unfit;
 use crate::plan::lower::Lowered;
 use crate::plan::returned::before;

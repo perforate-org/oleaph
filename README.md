@@ -538,12 +538,24 @@ GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Person TO PUBLIC
 GRANT READ ON GRAPH CURRENT_GRAPH NODES Person {name} TO PUBLIC
 GRANT TRAVERSE ON GRAPH CURRENT_GRAPH EDGES * TO PRINCIPAL '<principal>'
 REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
+
+GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Purchase FOR (o:Purchase)
+  WHERE o.buyer = MSG_CALLER() TO PUBLIC
+GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Doc FOR (d:Doc)
+  WHERE EXISTS { (d)-[:SHARED]->(t:Team)<-[:IN]-(p:Person) WHERE p.principal = MSG_CALLER() } TO PUBLIC
+GRANT TRAVERSE ON GRAPH CURRENT_GRAPH EDGES KNOWS FOR ()-[k:KNOWS]->()
+  WHERE k.open = true TO PUBLIC
 ```
 
 - `MATCH`(辺には `TRAVERSE` とも書ける)は、頂点や辺があることを見せる。`READ` はプロパティを
   見せるが、`MATCH` のないものには効かない。
 - 頂点は、見えるラベルを 1 つでも持てば見え、見えるラベルだけを示す。辺は、そのラベルと両端の頂点が
   どれも見えるときに見える。
+- `FOR … WHERE` を付けると、条件を満たすものだけに効く。`MSG_CALLER()` は聞いている人の principal で、
+  文字でも、バイト列でも、`=` で比べられる。何も示さない人には、どれも当たらない。条件は `AND` でつなぎ、
+  頂点には、1 本か 2 本の辺の先を見る `EXISTS` も 1 つ付けられる。別々の許しは「どれか」で効く。
+- 条件は、その人に見えるかどうかと関わりなく、グラフの全部を見て確かめる。値がないもの、比べられない
+  ものは、条件を満たさない。比べる値が `=` で決まる条件は、そのプロパティの索引があると速い。
 - 相手は `PUBLIC`(だれでも)か、HTTP の要求に署名した principal。PostgreSQL の入口では、通行証に
   署名した principal。許したことは足し算で、取り消せるのは
   与えたとおりの許しだけ。与えていないものを取り消そうとすると、エラーになる。

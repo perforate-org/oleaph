@@ -161,6 +161,10 @@ fn binary(function: Function, one: Value, other: Value) -> Result<Value, Fault> 
     Ok(match function {
         Function::Binary(op) => scalar::eval_binary_expr(one, op, other)?,
         Function::Compare(op) => scalar::eval_compare_expr(one, op, other)?,
+        // What does not compare is not so either.
+        Function::Meets(op) => {
+            scalar::eval_compare_expr(one, op, other).unwrap_or(Value::Bool(false))
+        }
         Function::Xor => scalar::eval_xor_expr(one, other)?,
         Function::Concat => scalar::eval_concat_expr(one, other)?,
         Function::Log => scalar::eval_log_expr(one, other)?,
