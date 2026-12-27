@@ -11,7 +11,8 @@ use super::meet::meet;
 use super::refer::hold;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
-use crate::catalog::table::preset::{Mint, Sequence};
+use crate::catalog::table::preset::Mint;
+use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::{Rows, Table};
 use crate::plan::lower;
 use crate::plan::{Along, Taken};
@@ -179,7 +180,7 @@ async fn mint<G: Graph>(
             all.await?.into_iter().partition(|(_, held)| held.is_some());
         if let Mint::Number(sequence) = mint {
             let having = having.into_iter().filter_map(|(_, held)| held);
-            let greatest = having.filter_map(|held| column.number(&held)).max();
+            let greatest = sequence.last_of(having.filter_map(|held| column.number(&held)));
             let greatest = greatest.map(|greatest| (sequence, greatest));
             mints.greatest.extend(greatest);
         }
@@ -187,7 +188,7 @@ async fn mint<G: Graph>(
             continue;
         }
         let (graph, _) = known.parts();
-        let made = super::minted(graph, mint, lacking.len()).await?;
+        let made = super::draw::minted(graph, mint, lacking.len()).await?;
         for ((owner, _), value) in lacking.into_iter().zip(made) {
             let bytes = kept(&value)?;
             let given = mints.given.entry(owner).or_default();

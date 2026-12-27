@@ -14,7 +14,7 @@ use std::sync::Arc;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Lock, Session, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::Answer;
+use oleaph_gql::{Answer, Memory};
 use oleaph_query::{Known, Queries, Value};
 use oleaph_shard::NamespaceId;
 
@@ -41,6 +41,8 @@ pub(crate) struct Connection<'a, S> {
     /// The rows that the client is sending, if it was told to.
     arriving: Option<Box<Arriving>>,
     entry: Entry,
+    /// The numbers that sequences gave it.
+    memory: Memory,
 }
 
 /// What a connection does with the next message.
@@ -78,6 +80,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             heeds: Heeds::All,
             arriving: None,
             entry,
+            memory: Memory::default(),
         }
     }
 
@@ -379,13 +382,23 @@ impl<'a, S: Shards> Connection<'a, S> {
             locks => Some(self.lock(locks, parameters, replies).await?),
         };
         let parameters = locked.as_ref().unwrap_or(parameters);
+        let recalled = match data.recalls() {
+            [] => None,
+            recalls => {
+                let recalled = self.block.recall(recalls, parameters, &self.memory);
+                Some(Box::pin(recalled).await?)
+            }
+        };
+        let parameters = recalled.as_ref().unwrap_or(parameters);
         let with = (company, &self.entry);
         let statement = (data.verb(), data.text());
         let asked = self
             .block
             .ask(statement, parameters, with, &self.settings)
             .await;
-        let answer = shown(asked?, self.settings.zone())?;
+        let answer = asked?;
+        self.memory.keep(answer.recalled());
+        let answer = shown(answer, self.settings.zone())?;
         for (name, value) in data.sets(parameters) {
             self.set(name, value, replies)?;
         }
@@ -563,6 +576,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                 self.settings.reset();
                 self.statements.clear();
                 self.portals.clear();
+                self.memory.forget();
                 "DISCARD ALL"
             }
             // There are none, and nothing else is told than what is asked.

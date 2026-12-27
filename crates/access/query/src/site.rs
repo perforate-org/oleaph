@@ -20,7 +20,7 @@ pub(crate) use self::within::{Own, Within};
 use crate::catalogs::Error;
 use crate::unanswered::Unanswered;
 
-/// The greatest number that a row has already, by where new ones come from.
+/// The number that a row has already which its sequence comes to last, by that.
 pub(crate) type Greatest = BTreeMap<Sequence, i64>;
 
 /// What is done with each row of a table that is new.
@@ -77,9 +77,16 @@ pub(crate) trait Site: Send {
     /// Has index `id` go, and its entries, whatever became of it so far.
     fn end(&mut self, id: IndexId) -> impl Future<Output = Result<(), Unanswered>> + Send;
 
-    /// Has the numbers of `sequence` that are still to come be greater than
+    /// Has the numbers of `sequence` that are still to come be after
     /// `number`.
     fn pass(
+        &mut self,
+        sequence: Sequence,
+        number: i64,
+    ) -> impl Future<Output = Result<(), Unanswered>> + Send;
+
+    /// Has `sequence` go on with `number`.
+    fn restart(
         &mut self,
         sequence: Sequence,
         number: i64,

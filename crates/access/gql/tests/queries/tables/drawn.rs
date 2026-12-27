@@ -233,10 +233,47 @@ fn a_procedure_is_known_by_its_name_and_what_it_yields() {
                  RETURN a < 1, value IS NULL";
     assert_eq!(listed(&asked.gql(drawn)), ["t | f"]);
     asked.gql_fails("CALL random() YIELD other RETURN other", "other");
-    for text in [
-        "CALL anything() YIELD value RETURN value",
-        "CALL random(1) YIELD value RETURN value",
+    let unknown = "CALL anything() YIELD value RETURN value";
+    asked.gql_fails(unknown, "a call of a procedure");
+    let unasked = "CALL random(1) YIELD value RETURN value";
+    asked.gql_fails(unasked, "a call with these arguments");
+}
+
+#[test]
+fn a_sequence_is_named_the_same_for_all_rows_and_by_whoever_may_write() {
+    let mut asked = people();
+    asked.does("CREATE SEQUENCE s MAXVALUE 3");
+    asked.does("CREATE TABLE t (id SERIAL, name TEXT)");
+    asked.changes("INSERT INTO t (id) VALUES (41), (42)");
+    let set = "SELECT setval(pg_get_serial_sequence('t', 'id'), max(id), true) FROM t";
+    assert_eq!(listed(&asked.returned(set)), ["42"]);
+    let next = "SELECT id, nextval('S'::text) FROM t ORDER BY id";
+    assert_eq!(listed(&asked.returned(next)), ["41 | 1", "42 | 2"]);
+    let none = "SELECT nextval(NULL::text), nextval(pg_get_serial_sequence('t', 'name'))";
+    assert_eq!(listed(&asked.returned(none)), ["NULL | NULL"]);
+    for (text, why) in [
+        ("SELECT nextval('x')", "the sequence x does not exist"),
+        (
+            "SELECT nextval('other.s')",
+            "the sequence other.s does not exist",
+        ),
+        (
+            "SELECT nextval(pg_get_serial_sequence('t', 'x'))",
+            "the sequence t.x does not exist",
+        ),
+        (
+            "SELECT nextval(name) FROM t",
+            "a sequence that each row names",
+        ),
+        (
+            "SELECT setval('s', 4)",
+            "out of bounds for the sequence (1..3)",
+        ),
+        (
+            "SELECT nextval('s') FROM (VALUES (1), (2), (3), (4)) AS v (a)",
+            "reached the last number of the sequence, 3",
+        ),
     ] {
-        asked.gql_fails(text, "a call of a procedure");
+        asked.change_fails(text, why);
     }
 }

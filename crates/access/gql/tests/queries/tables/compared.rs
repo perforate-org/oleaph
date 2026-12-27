@@ -121,8 +121,8 @@ const ANSWERS: &[(&str, &str)] = &[
         "t | f | f | t | NULL | t",
     ),
     (
-        r#"SELECT U&'caf\00e9', U&'\+01F600x', unistr('\0061\u0062\\'), U&'a\\b'"#,
-        r#"café | 😀x | ab\ | a\b"#,
+        r"SELECT U&'caf\00e9', U&'\+01F600x', unistr('\0061\u0062\\'), U&'a\\b'",
+        r"café | 😀x | ab\ | a\b",
     ),
     (
         "SELECT concat(p, '!') FROM pay p WHERE no = 1",
@@ -247,8 +247,8 @@ const ANSWERS: &[(&str, &str)] = &[
         "SELECT count(*) FILTER (WHERE q IS NULL) FROM pay p LEFT JOIN pay q ON q.no = p.no + 1",
         "1",
     ),
-    (r#"SELECT U&'d\0061t'"#, "dat"),
-    (r#"SELECT unistr('d\0061t')"#, "dat"),
+    (r"SELECT U&'d\0061t'", "dat"),
+    (r"SELECT unistr('d\0061t')", "dat"),
     ("SELECT hashtext('a') IS NOT NULL", "t"),
     (
         "SELECT max(sum) - min(sum) AS spread, dept FROM pay GROUP BY dept HAVING count(*) > 1 ORDER BY spread DESC",
@@ -397,12 +397,12 @@ const ANSWERS: &[(&str, &str)] = &[
         r#"a-"b c"-'d''e' | "a b" | 'a''b'"#,
     ),
     (
-        r#"SELECT regexp_replace('abc', '(b)', '[\1]'), regexp_split_to_array('a1b2', '\d'), split_part('a.b.c', '.', -1)"#,
+        r"SELECT regexp_replace('abc', '(b)', '[\1]'), regexp_split_to_array('a1b2', '\d'), split_part('a.b.c', '.', -1)",
         r#"a[b]c | {a,b,""} | c"#,
     ),
     (
         "SELECT encode('abc'::bytea, 'hex'), decode('616263', 'hex'), md5('a'), sha256('a'::bytea)",
-        r#"616263 | \x616263 | 0cc175b9c0f1b6a831c399e269772661 | \xca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"#,
+        r"616263 | \x616263 | 0cc175b9c0f1b6a831c399e269772661 | \xca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
     ),
     ("SELECT sum(no) FROM pay GROUP BY ()", "28"),
     (
@@ -777,7 +777,7 @@ const ANSWERS: &[(&str, &str)] = &[
     ),
     (
         r#"SELECT json_value('5','$' RETURNING smallint), json_value('5','$' RETURNING oid), json_value('"\\x41"','$' RETURNING bytea), json_value('1e2','$' RETURNING int)"#,
-        r#"5 | 5 | \x41 | 100"#,
+        r"5 | 5 | \x41 | 100",
     ),
     (
         "SELECT 1.7::int, 2.5::int, 3.5::int, (sum*1.0+0.7)::int FROM pay WHERE no=1",
@@ -836,8 +836,8 @@ const ANSWERS: &[(&str, &str)] = &[
         "{1,2} | {1,2} | {2,2} | {1,2}",
     ),
     (
-        r#"SELECT ('\x4142'::text)::bytea, 'AB'::bytea::text"#,
-        r#"\x4142 | \x4142"#,
+        r"SELECT ('\x4142'::text)::bytea, 'AB'::bytea::text",
+        r"\x4142 | \x4142",
     ),
     (
         "SELECT 'Jan 5, 2026'::text::date, '20260105'::text::date, '5-Jan-2026'::text::date",
@@ -1093,7 +1093,7 @@ const ANSWERS: &[(&str, &str)] = &[
     ),
     (
         "SELECT encode(sha256('a'), 'hex'), encode('a'::bytea, 'base64'), decode('YQ==', 'base64')",
-        r#"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb | YQ== | \x61"#,
+        r"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb | YQ== | \x61",
     ),
     (
         "SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS t(n, s) JOIN pay p ON p.no = t.n ORDER BY n",
@@ -1111,10 +1111,7 @@ const ANSWERS: &[(&str, &str)] = &[
         "SELECT ntile(2) OVER (ORDER BY no), percent_rank() OVER (ORDER BY sum), cume_dist() OVER (ORDER BY sum) FROM pay ORDER BY no",
         "1 | 0.3333333333333333 | 0.42857142857142855 ; 1 | 0.5 | 0.7142857142857143 ; 1 | 0.5 | 0.7142857142857143 ; 1 | 0 | 0.14285714285714285 ; 2 | 1 | 1 ; 2 | 0.8333333333333334 | 0.8571428571428571 ; 2 | 0.16666666666666666 | 0.2857142857142857",
     ),
-    (
-        r#"SELECT regexp_matches('a1b22', '\d+', 'g')"#,
-        "{1} ; {22}",
-    ),
+    (r"SELECT regexp_matches('a1b22', '\d+', 'g')", "{1} ; {22}"),
     (
         "SELECT split_part('a.b.c', '.', 2), left('hello', 2), position('l' in 'hello'), format('%s-%I-%L', 'a', 'B c', 'd''e')",
         r#"b | he | 3 | a-"B c"-'d''e'"#,
@@ -1233,7 +1230,7 @@ const ANSWERS: &[(&str, &str)] = &[
 
 /// Queries that `PostgreSQL` 18 refuses.
 const REFUSED: &[&str] = &[
-    r#"SELECT E'a\tb', 'a' 'b'"#,
+    r"SELECT E'a\tb', 'a' 'b'",
     "SELECT 1/0",
     "SELECT random(1, 10) BETWEEN 1 AND 10",
     r#"SELECT json_value('{"a":[1,2]}', '$.a' ERROR ON ERROR)"#,

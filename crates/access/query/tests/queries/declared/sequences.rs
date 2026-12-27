@@ -1,0 +1,243 @@
+//! Sequences that are there by themselves, and what is asked of any.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use oleaph_gql::Memory;
+use oleaph_query::{Queries, Reads, Text, Value};
+use oleaph_raft::rt::AsyncRuntime as _;
+use openraft_rt_sim::SimRuntime;
+
+use super::together::Within;
+use super::{Asked, counts_kept, numbers, over};
+use crate::graph::HERE;
+
+/// The numbers that `text`, which asks for one, comes to.
+async fn number_of(asked: &Asked<'_>, text: &str) -> i64 {
+    match *numbers(&asked.sql(text).await) {
+        [number] => number,
+        ref other => panic!("{text}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_sequence_counts_as_it_was_made_to() {
+    over(700, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE SEQUENCE down INCREMENT BY -5 MINVALUE -7 MAXVALUE 10 START WITH 10")
+            .await;
+        asked.does("CREATE SEQUENCE s START 7").await;
+        for wanted in [10, 5, 0, -5] {
+            assert_eq!(number_of(&asked, "SELECT nextval('down')").await, wanted);
+        }
+        asked
+            .sql_fails("SELECT nextval('down')", "reached the last number")
+            .await;
+        // Names are read as SQL writes them.
+        let texts = ["'s'", "'public.S'", "'\"s\"'::regclass"];
+        for (name, wanted) in texts.into_iter().zip(7..) {
+            let next = format!("SELECT nextval({name})");
+            assert_eq!(number_of(&asked, &next).await, wanted, "{name}");
+        }
+        assert_eq!(counts_kept(cluster).await, 2);
+        asked.sql_fails("CREATE SEQUENCE S", "there is").await;
+        asked.does("CREATE SEQUENCE IF NOT EXISTS s").await;
+        asked.does("DROP SEQUENCE s").await;
+        asked.does("DROP SEQUENCE down").await;
+        assert_eq!(counts_kept(cluster).await, 0);
+        asked
+            .sql_fails("SELECT nextval('s')", "the sequence s does not exist")
+            .await;
+        asked.does("DROP SEQUENCE IF EXISTS s").await;
+    });
+}
+
+#[test]
+fn a_sequence_goes_on_from_where_it_is_set() {
+    over(701, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE SEQUENCE s INCREMENT BY 3 MAXVALUE 100")
+            .await;
+        assert_eq!(number_of(&asked, "SELECT setval('s', 20)").await, 20);
+        assert_eq!(number_of(&asked, "SELECT nextval('s')").await, 23);
+        assert_eq!(number_of(&asked, "SELECT setval('s', 20, false)").await, 20);
+        assert_eq!(number_of(&asked, "SELECT nextval('s')").await, 20);
+        for (number, wanted) in [("'50'", 50), ("7::smallint", 7)] {
+            let set = format!("SELECT setval('s', {number})");
+            assert_eq!(number_of(&asked, &set).await, wanted, "{set}");
+        }
+        for set in ["setval('s', NULL)", "setval('s', 5, NULL)"] {
+            let none = asked.sql(&format!("SELECT {set} IS NULL")).await;
+            assert_eq!(none, [[Value::Bool(true)]], "{set}");
+        }
+        assert_eq!(number_of(&asked, "SELECT nextval('s')").await, 10);
+        asked
+            .sql_fails("SELECT setval('s', 101)", "out of bounds")
+            .await;
+        asked.does("ALTER SEQUENCE s RESTART WITH 50").await;
+        assert_eq!(number_of(&asked, "SELECT nextval('s')").await, 50);
+        asked.does("ALTER SEQUENCE s RESTART").await;
+        assert_eq!(number_of(&asked, "SELECT nextval('s')").await, 1);
+        // As a database is told that goes on after rows it was given.
+        asked.does("CREATE TABLE t (id SERIAL, name TEXT)").await;
+        asked.does("INSERT INTO t (id) VALUES (41), (42)").await;
+        let set = "SELECT setval(pg_get_serial_sequence('\"t\"', 'id'), \
+                   coalesce(max(\"id\"), 1), max(\"id\") IS NOT null) FROM \"t\"";
+        assert_eq!(number_of(&asked, set).await, 42);
+        let made = "INSERT INTO t (name) VALUES ('a') RETURNING id";
+        assert_eq!(number_of(&asked, made).await, 43);
+        asked
+            .does("ALTER TABLE t ALTER COLUMN id DROP DEFAULT")
+            .await;
+        let none = asked
+            .sql("SELECT nextval(pg_get_serial_sequence('t', 'id')) IS NULL")
+            .await;
+        assert_eq!(none, [[Value::Bool(true)]]);
+    });
+}
+
+#[test]
+fn whoever_took_numbers_ahead_heeds_that_they_are_set() {
+    over(702, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE SEQUENCE s").await;
+        let queries = Queries::new(cluster);
+        let next = async || {
+            let none = BTreeMap::new();
+            let next = Text::sql("SELECT nextval('s')");
+            let answer = queries.ask(HERE, next, &none).await.unwrap();
+            numbers(answer.rows())
+        };
+        for wanted in 1..=6 {
+            assert_eq!(next().await, [wanted]);
+        }
+        assert_eq!(number_of(&asked, "SELECT setval('s', 1000)").await, 1000);
+        SimRuntime::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(next().await, [1001]);
+    });
+}
+
+#[test]
+fn a_sequence_that_numbers_a_column_goes_with_it() {
+    over(703, async |cluster| {
+        let asked = Asked(cluster);
+        // As a dump has a column that numbers its rows.
+        asked
+            .does("CREATE TABLE t (id INTEGER NOT NULL, a TEXT)")
+            .await;
+        asked.does("CREATE SEQUENCE t_id_seq AS integer").await;
+        asked.does("ALTER SEQUENCE t_id_seq OWNED BY t.id").await;
+        asked
+            .does("ALTER TABLE ONLY t ALTER COLUMN id SET DEFAULT nextval('t_id_seq'::regclass)")
+            .await;
+        asked.does("INSERT INTO t (id) VALUES (1), (2)").await;
+        let set = "SELECT pg_catalog.setval('t_id_seq', 2, true)";
+        assert_eq!(number_of(&asked, set).await, 2);
+        let made = "INSERT INTO t (a) VALUES ('x'), ('y') RETURNING id";
+        assert_eq!(numbers(&asked.sql(made).await), [3, 4]);
+        asked.sql_fails("DROP SEQUENCE t_id_seq", "t_id_seq").await;
+        asked.does("DROP SEQUENCE t_id_seq CASCADE").await;
+        asked
+            .sql_fails("INSERT INTO t (a) VALUES ('z')", "may not be null")
+            .await;
+        asked.does("CREATE SEQUENCE own OWNED BY t.a").await;
+        asked.does("DELETE FROM t").await;
+        asked.does("DROP TABLE t").await;
+        asked
+            .sql_fails("SELECT nextval('own')", "does not exist")
+            .await;
+        assert_eq!(counts_kept(cluster).await, 0);
+    });
+}
+
+#[test]
+fn a_transaction_counts_by_what_it_made() {
+    over(704, async |cluster| {
+        let asked = Asked(cluster);
+        let queries = Queries::new(cluster);
+        for is_kept in [false, true] {
+            let mut within = Within::new(&queries);
+            within
+                .does(&[
+                    "CREATE SEQUENCE s START 5",
+                    "CREATE TABLE t (id BIGINT DEFAULT nextval('s'), a TEXT)",
+                    "INSERT INTO t (a) VALUES ('x'), ('y')",
+                ])
+                .await;
+            let ids = within.all(&["SELECT id FROM t ORDER BY id"]).await;
+            assert_eq!(numbers(&ids[0]), [5, 6]);
+            within
+                .does(&["SELECT setval('s', 20)", "INSERT INTO t (a) VALUES ('z')"])
+                .await;
+            asked
+                .sql_fails("SELECT nextval('s')", "does not exist")
+                .await;
+            if is_kept {
+                within.commit().await;
+            }
+        }
+        assert_eq!(number_of(&asked, "SELECT max(id) FROM t").await, 21);
+        assert_eq!(number_of(&asked, "SELECT nextval('s')").await, 22);
+        // What it takes of one that others count by, it does not give back.
+        let mut within = Within::new(&queries);
+        within
+            .does(&["SELECT nextval('s')", "SELECT setval('s', 90)"])
+            .await;
+        drop(within);
+        assert_eq!(number_of(&asked, "SELECT nextval('s')").await, 91);
+        // That one is to begin anew is of the transaction, though.
+        let mut anew = Within::new(&queries);
+        anew.does(&["ALTER SEQUENCE s RESTART WITH 3"]).await;
+        let next = anew.all(&["SELECT nextval('s')"]).await;
+        assert_eq!(numbers(&next[0]), [3]);
+        assert_eq!(number_of(&asked, "SELECT nextval('s')").await, 92);
+        anew.commit().await;
+        assert_eq!(number_of(&asked, "SELECT nextval('s')").await, 4);
+    });
+}
+
+#[test]
+fn an_answer_says_which_numbers_it_took() {
+    over(705, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE SEQUENCE s").await;
+        asked.does("CREATE TABLE t (id SERIAL, a TEXT)").await;
+        let queries = Queries::new(cluster);
+        let mut memory = Memory::default();
+        let of_s = queries.sequence(HERE, &["s"]).await.unwrap().unwrap();
+        let of_t = queries.sequence(HERE, &["t", "id"]).await.unwrap().unwrap();
+        for (text, wanted) in [
+            ("SELECT nextval('s')", (Some(1), None, Some(1))),
+            ("SELECT setval('s', 30)", (Some(30), None, Some(30))),
+            (
+                "INSERT INTO t (a) VALUES ('x'), ('y')",
+                (Some(30), Some(2), Some(2)),
+            ),
+            ("SELECT setval('s', 40)", (Some(40), Some(2), Some(2))),
+        ] {
+            let none = BTreeMap::new();
+            let answer = queries.ask(HERE, Text::sql(text), &none).await;
+            memory.keep(answer.unwrap().recalled());
+            let has = (memory.current(&of_s), memory.current(&of_t), memory.last());
+            assert_eq!(has, wanted, "{text}");
+        }
+    });
+}
+
+#[test]
+fn numbers_are_not_for_whoever_only_reads() {
+    over(706, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE SEQUENCE s").await;
+        let queries = Queries::new(cluster);
+        let reads = Reads::new(queries, None);
+        let none = BTreeMap::new();
+        for text in ["SELECT nextval('s')", "SELECT setval('s', 7)"] {
+            let read = reads.read(HERE, Text::sql(text), &none).await;
+            assert!(read.is_err(), "{text}: {read:?}");
+        }
+        assert_eq!(number_of(&asked, "SELECT nextval('s')").await, 1);
+    });
+}

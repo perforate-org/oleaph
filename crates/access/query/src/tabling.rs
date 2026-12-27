@@ -10,9 +10,9 @@
 use std::sync::Arc;
 
 use oleaph_gql::{
-    Alteration, Catalog, Column, Condition, Defining, Definition, Dependents, IndexChange, Key,
-    Mark, More, Name, Otherwise, Reference, Rows, Sharing, Table, TableChange, Undeclared, Unfit,
-    Unindexed,
+    Alteration, Catalog, Column, Condition, Defining, Definition, Dependents, Fault, IndexChange,
+    Key, Mark, More, Name, Otherwise, Reference, Rows, Sharing, Table, TableChange, Undeclared,
+    Unfit, Unindexed,
 };
 
 use crate::catalogs::Error;
@@ -79,6 +79,13 @@ impl<L: Site> Tabling<L> {
                     // Someone else may have dropped it.
                     held(gone, Otherwise::Holds)?;
                 }
+                (
+                    Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Numbering(name)))),
+                    Dependents::Go,
+                ) => {
+                    let unnumber = |held: &Catalog| Ok::<_, Undeclared>(held.unnumber(&name));
+                    let _latest = self.with(unnumber).await?;
+                }
                 (done, _) => return done,
             }
         }
@@ -106,6 +113,26 @@ impl<L: Site> Tabling<L> {
             }
             TableChange::Drop(rows, _, otherwise) => held(self.drop(*rows).await, *otherwise),
             TableChange::Index(change) => self.indexing.change(change).await,
+            TableChange::Count(name, separate, otherwise) => {
+                let made = self.with(|held| held.count(name, separate)).await;
+                held(made.map(|_| ()), *otherwise)
+            }
+            TableChange::Own(name, owner) => {
+                let _latest = self.with(|held| held.own(name, *owner)).await?;
+                Ok(())
+            }
+            TableChange::Restart(sequence, number) => {
+                if !sequence.admits(*number) {
+                    return Err(Broken::Fault(Fault::Beyond(*sequence, *number)).into());
+                }
+                self.site().restart(*sequence, *number).await
+            }
+            TableChange::Uncount(name, _, otherwise) => {
+                let before = self.read().await?;
+                let gone = self.with(|held| held.uncount(name)).await;
+                held(gone.map(|_| ()), *otherwise)?;
+                self.forget(&before).await
+            }
             TableChange::Astray(error, otherwise) => held(Err(error.clone().into()), *otherwise),
         }
     }
@@ -137,6 +164,7 @@ impl<L: Site> Tabling<L> {
     /// Has a column of `rows` be what `altered` has it be. Where that asks more of the rows, whoever writes keeps to it before those are
     /// looked at that there are.
     async fn alter(&mut self, rows: Rows, altered: &Alteration) -> Result<(), Unanswered> {
+        let before = self.read().await?;
         let catalog = self.with(|held| held.alter(rows, altered)).await?;
         let begun = since(&catalog, rows);
         let done = if catalog.table(rows).is_some_and(Table::is_settled) {
@@ -152,11 +180,7 @@ impl<L: Site> Tabling<L> {
             }
         };
         self.or_back(done, rows, back).await?;
-        if altered.after().sequence(rows).is_some() {
-            return Ok(());
-        }
-        self.forget(rows, std::slice::from_ref(altered.before()))
-            .await
+        self.forget(&before).await
     }
 
     /// Has no two of `rows` have the same in the columns of `key` from here
@@ -322,16 +346,21 @@ impl<L: Site> Tabling<L> {
     /// Takes the column `column` off the table of `rows`, with its indexes:
     /// what the rows have there stays theirs, as a property like any other.
     async fn narrow(&mut self, rows: Rows, column: &Column) -> Result<(), Unanswered> {
+        let before = self.read().await?;
         self.without(rows, |held| held.narrow(rows, column.property()))
             .await?;
-        self.forget(rows, std::slice::from_ref(column)).await
+        self.forget(&before).await
     }
 
-    /// Lets go of what is kept of the numbers of `columns`, which the table
-    /// of `rows` had.
-    async fn forget(&mut self, rows: Rows, columns: &[Column]) -> Result<(), Unanswered> {
-        let sequences = columns.iter().filter_map(|column| column.sequence(rows));
-        self.site().forget(sequences.collect()).await
+    /// Lets go of what is kept of the sequences that were there `before` and
+    /// are no more.
+    async fn forget(&mut self, before: &Catalog) -> Result<(), Unanswered> {
+        let latest = self.read().await?;
+        let gone: Vec<_> = before.sequences_without(&latest).collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        self.site().forget(gone).await
     }
 
     /// Drops the table of `rows`, unless it has any.
@@ -351,8 +380,7 @@ impl<L: Site> Tabling<L> {
         }
         self.without(rows, |held| held.undeclare(rows, begun))
             .await?;
-        let columns = leaving.table(rows).map(Table::columns);
-        self.forget(rows, columns.unwrap_or_default()).await
+        self.forget(&catalog).await
     }
 
     /// Makes `change`, which leaves some indexes of the table of `rows` to
@@ -402,7 +430,9 @@ fn held(done: Result<(), Unanswered>, otherwise: Otherwise) -> Result<(), Unansw
                 | Undeclared::Missing(_)
                 | Undeclared::ColumnExists(_)
                 | Undeclared::NoColumn(_)
-                | Undeclared::NoKey(_),
+                | Undeclared::NoKey(_)
+                | Undeclared::SequenceExists(_)
+                | Undeclared::NoSequence(_),
             ))),
             Otherwise::Holds,
         ) => Ok(()),

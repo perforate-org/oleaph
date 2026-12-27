@@ -98,6 +98,10 @@ pub(crate) enum State {
     Canceled,
     /// Something is in the way that is to go.
     Busy,
+    /// A sequence gave all of its numbers.
+    Spent,
+    /// The connection had no number of a sequence yet.
+    Unset,
     /// Others hold a lock, and went on doing so.
     NoLock,
     /// Several wait for each other.
@@ -124,6 +128,8 @@ impl State {
             Self::AmbiguousColumn => "42702",
             Self::Ungrouped => "42803",
             Self::DuplicateTable => "42P07",
+            Self::Spent => "2200H",
+            Self::Unset => "55000",
             Self::DuplicateObject => "42710",
             Self::InvalidTable => "42P16",
             Self::DuplicateAlias => "42712",

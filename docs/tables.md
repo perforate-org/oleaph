@@ -54,6 +54,9 @@ index that starts with `src` or `dst` keeps the edges of each node in order.
   repeats, but writers take them in batches, so there are gaps, and the order need not be that of
   the writes. A `GENERATED ALWAYS` column takes a value only from `COPY` and from
   `INSERT … OVERRIDING SYSTEM VALUE`, as in PostgreSQL, so that a dump can be read back.
+- `CREATE SEQUENCE` counts by itself, and `nextval`, `setval`, `currval` and `lastval` work as in
+  PostgreSQL. A rollback gives no number back and takes no `setval` back. Writers may use numbers
+  that they took before for up to a second after a `setval` or a `RESTART`.
 - `UUID` takes 16 bytes. As a default, `gen_random_uuid()` (or `uuidv4()`) spreads new rows over
   the shards, which suits the primary key of a table with many writes. `uuidv7()` puts them in
   order of time. In GQL write `CAST('…' AS UUID)`.

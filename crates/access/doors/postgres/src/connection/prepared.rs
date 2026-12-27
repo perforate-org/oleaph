@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::{CopyStatement, Lock, Session, Set, SetTo, Verb};
+use leaph_sql::{CopyStatement, Lock, Recall, Session, Set, SetTo, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Parsed, Shape, Unfit};
 use oleaph_query::{Text, Transaction, Unanswered, Value};
@@ -54,6 +54,7 @@ pub(super) struct Data {
     text: Text,
     sets: Vec<Set>,
     locks: Vec<Lock>,
+    recalls: Vec<Recall>,
 }
 
 /// What a statement asks for, with the values of its parameters by their
@@ -87,6 +88,11 @@ impl Data {
     /// What it does with locks before it is asked.
     pub(super) fn locks(&self) -> &[Lock] {
         &self.locks
+    }
+
+    /// What it asks of the numbers that sequences gave to the connection.
+    pub(super) fn recalls(&self) -> &[Recall] {
+        &self.recalls
     }
 
     /// The settings that it changes once it is done, with their new values,
@@ -210,6 +216,7 @@ impl Prepared {
                     text,
                     sets: Vec::new(),
                     locks: Vec::new(),
+                    recalls: Vec::new(),
                 })));
             }
             parsed => parsed?,
@@ -249,6 +256,7 @@ impl Prepared {
                 text,
                 sets: parsed.sets().to_vec(),
                 locks: parsed.locks().to_vec(),
+                recalls: parsed.recalls().to_vec(),
             }),
             parameters: parameters.collect(),
             columns: columns.collect(),

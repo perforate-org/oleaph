@@ -7,8 +7,8 @@ use std::time::Duration;
 use oleaph_client::Error::Contended;
 use oleaph_client::{Basis, Shards, Tries};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Defining, Draft, IndexChange, Parsed, Shape, Text, Unfit, Unplaced,
-    Value, Written,
+    Answer, Answered, Catalog, Defining, Draft, IndexChange, Parsed, Refused, Sequence, Shape,
+    Text, Unfit, Unplaced, Value, Written,
 };
 use oleaph_shard::NamespaceId;
 
@@ -149,7 +149,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         for edit in &edits {
             let step = self.queries.step(namespace, (edit, draft), &mut catalog);
             let (unplaced, edited) = Box::pin(step).await??;
-            answer = Some(unplaced);
+            answer = Some(unplaced.recalling(graph.recalled()));
             draft = edited.into_draft();
         }
         let mut written = draft.into_written();
@@ -234,7 +234,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             let mut edited = Box::pin(edit.run(draft)).await.map_err(failed)?;
             let answered = edited.answer(latest).await?;
             let (Answered::Named(unplaced) | Answered::Numbered(unplaced)) = answered;
-            answer = Some(unplaced);
+            answer = Some(unplaced.recalling(graph.recalled()));
             draft = edited.into_draft();
         }
         let mut written = draft.into_written();
@@ -270,14 +270,37 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     ///
     /// As [`Queries::shape`].
     pub async fn shape(&self, parsed: &Parsed) -> Result<Shape, Unanswered> {
-        if let Some(SoFar(Some(Edits {
-            names: Names::Own(own, _),
-            ..
-        }))) = &self.so_far
-        {
-            return Ok(parsed.shape(own.latest())?);
+        if let Some(own) = self.own() {
+            return Ok(parsed.shape(own)?);
         }
         self.queries.shape(self.basis.namespace(), parsed).await
+    }
+
+    /// As [`Queries::sequence`], by what it declared itself among it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Queries::sequence`].
+    pub async fn sequence<N: AsRef<str> + Sync>(
+        &self,
+        names: &[N],
+    ) -> Result<Option<Sequence>, Unanswered> {
+        if let Some(own) = self.own() {
+            let found = own.sequence_by(names).map_err(Refused::NoSequence);
+            return Ok(found.map_err(Unfit::from)?);
+        }
+        self.queries.sequence(self.basis.namespace(), names).await
+    }
+
+    /// What there is by what it declared itself, if it did.
+    fn own(&self) -> Option<&Catalog> {
+        match &self.so_far {
+            Some(SoFar(Some(Edits {
+                names: Names::Own(own, _),
+                ..
+            }))) => Some(own.latest()),
+            _ => None,
+        }
     }
 
     /// Has its changes be made only while the namespace holds under `key` what

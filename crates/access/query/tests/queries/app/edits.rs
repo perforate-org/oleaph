@@ -309,6 +309,38 @@ fn the_rows_an_app_adds_get_numbers_and_uuids_of_their_own() {
 }
 
 #[test]
+fn an_app_counts_by_a_sequence_and_has_it_go_on_from_elsewhere() {
+    SimRuntime::with_seed(91).block_on(async {
+        let cluster = cluster(91, "write-graph").await;
+        let queries = Queries::new(&cluster);
+        let made = "CREATE SEQUENCE s INCREMENT BY 5 START WITH 10";
+        let _made = queries.sql(HERE, made, &[]).await.unwrap();
+        for engine in ENGINES {
+            for text in [
+                "CALL nextval(['s']) YIELD value INSERT (:got {n: value})",
+                "CALL setval(['s'], 40, TRUE) YIELD value INSERT (:got {n: value})",
+                "CALL nextval(['s']) YIELD value INSERT (:got {n: value})",
+                "CALL setval(['s'], 10, FALSE) YIELD value INSERT (:got {n: value})",
+            ] {
+                let done = edit(&cluster, engine, &[text]).await;
+                assert!(matches!(done, Ok(Interpreted::Replied(_))), "{done:?}");
+            }
+            let got = queries
+                .gql(
+                    HERE,
+                    "MATCH (g:got) RETURN g.n ORDER BY g.n",
+                    &BTreeMap::new(),
+                )
+                .await;
+            let wanted = [10, 10, 40, 45].map(|number| [Value::Int64(number)]);
+            assert_eq!(got.unwrap().rows(), wanted);
+            let none = "MATCH (g:got) DELETE g";
+            let _none = queries.gql(HERE, none, &BTreeMap::new()).await.unwrap();
+        }
+    });
+}
+
+#[test]
 fn an_app_adds_edges_that_carry_their_properties() {
     SimRuntime::with_seed(90).block_on(async {
         let cluster = cluster(90, "write-graph").await;

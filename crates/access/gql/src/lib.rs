@@ -42,9 +42,10 @@ pub use catalog::system::{Lore, Missed, Sheet, Untold};
 pub use catalog::table::alteration::Alteration;
 pub use catalog::table::condition::{Clause, Condition};
 pub use catalog::table::key::{Key, Rank};
-pub use catalog::table::preset::{Filling, Giving, Sequence, Uuids};
+pub use catalog::table::preset::{Filling, Giving, Uuids};
 pub use catalog::table::reference::{Action, Actions, Checked, Reference};
 pub use catalog::table::rules::{Breach, Why};
+pub use catalog::table::sequence::{Resume, Separate, Sequence, Unsequenced};
 pub use catalog::table::{
     Column, More, Need, Openness, Orphan, Rows, Storage, Table, Tables, Undeclared,
 };
@@ -70,6 +71,7 @@ pub use query::edit::{Draft, Edit, Edited, Written};
 pub use query::frame;
 #[cfg(feature = "json")]
 pub use query::json;
+pub use query::recalled::{Memory, Recalled};
 pub use query::statement::{Hop, Misread, Missing, Statement, Way};
 pub use query::system::tell;
 pub use query::{Found, Query};
@@ -81,7 +83,7 @@ pub use run::change::settled::{Carrying, Held, Indexed, Newcomers, Numbers, Sett
 pub use run::change::within::Whereabouts;
 pub use run::facts::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::fault::Fault;
-pub use run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
+pub use run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf};
 pub use spread::Parted;
 pub use spread::apart::Apart;
 pub use spread::fragment::{Carried, Fragment, Going, Stage};

@@ -142,7 +142,7 @@ impl Told {
             return Ok(None);
         };
         let numbered = (id, column.number());
-        let is_of = |shape: &Shape| matches!(shape, Shape::Sequence(sequence) if Sequence::of(sequence) == numbered);
+        let is_of = |shape: &Shape| matches!(shape, Shape::Sequence(sequence) if Sequence::of(sequence) == Some(numbered));
         let mut relations = self.schema.declared().iter();
         let found = relations.find(|relation| is_of(relation.shape()));
         Ok(found.map(|found| format!("{}.{}", found.home().name(), quoted(found.name()))))

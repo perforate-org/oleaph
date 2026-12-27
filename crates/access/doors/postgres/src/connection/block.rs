@@ -9,9 +9,9 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use leaph_sql::{Access, Lock, LockAct, Session, Term, Turn, Verb};
+use leaph_sql::{Access, Lock, LockAct, Recall, Session, Term, Turn, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Answer, Parsed, Shape};
+use oleaph_gql::{Answer, Memory, Parsed, Sequence, Shape};
 use oleaph_query::{Queries, Reads, Saved, Text, Transaction, Unanswered, Value};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
@@ -32,6 +32,16 @@ pub(super) enum Company {
     Alone,
     /// Others come with it, which are to be done with it or not at all.
     Others,
+}
+
+/// What names of a sequence stand for.
+#[derive(Debug, Clone, Copy)]
+enum Found {
+    Named(Sequence),
+    /// A column that nothing numbers.
+    Unnumbered,
+    /// Whoever asks may not take numbers, so has none of any.
+    Unseen,
 }
 
 /// The transaction that a connection is in, if any.
@@ -359,6 +369,60 @@ impl<'a, S: Shards> Block<'a, S> {
             None if self.open.is_none() => self.locks.end(Term::Transaction).await,
             None => Ok(()),
         }
+    }
+
+    /// The `parameters` of a statement, with the numbers that it `recalls`,
+    /// which the connection has in `memory`.
+    ///
+    /// # Errors
+    ///
+    /// When no sequence gave it one, or there is no such sequence.
+    pub(super) async fn recall(
+        &self,
+        recalls: &[Recall],
+        parameters: &BTreeMap<String, Value>,
+        memory: &Memory,
+    ) -> Result<BTreeMap<String, Value>, Refusal> {
+        self.check()?;
+        let mut told = parameters.clone();
+        for Recall {
+            parameter, names, ..
+        } in recalls
+        {
+            let number = if names.is_empty() {
+                memory.last().map(Value::Int64)
+            } else {
+                match self.sequence(names).await? {
+                    Found::Named(sequence) => memory.current(&sequence).map(Value::Int64),
+                    Found::Unnumbered => Some(Value::Null),
+                    Found::Unseen => None,
+                }
+            };
+            let number = number.ok_or_else(|| {
+                let of = match &**names {
+                    [] => "lastval".to_owned(),
+                    names => format!("currval of sequence \"{}\"", names.join(".")),
+                };
+                let said = format!("{of} is not yet defined in this session");
+                Refusal::new(State::Unset, said)
+            })?;
+            let _new = told.insert(parameter.clone(), number);
+        }
+        Ok(told)
+    }
+
+    /// The sequence that `names` name.
+    async fn sequence(&self, names: &[String]) -> Result<Found, Refusal> {
+        let Client::Whole(queries) = &self.client else {
+            return Ok(Found::Unseen);
+        };
+        let found = match self.open.as_ref().map(|open| &open.work) {
+            Some(Work::Changes(transaction)) => transaction.sequence(names).await?,
+            None | Some(Work::Nothing(_) | Work::Reads(_)) => {
+                queries.sequence(self.namespace, names).await?
+            }
+        };
+        Ok(found.map_or(Found::Unnumbered, Found::Named))
     }
 
     /// Does as `locks` say, which a statement holds, one after another, as

@@ -7,6 +7,7 @@ use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_graph::GlobalVertexId;
 
+use super::recalled::{self, Recalled};
 use crate::catalog::Catalog;
 use crate::plan::Slot;
 use crate::plan::column::ResultColumn;
@@ -29,6 +30,7 @@ pub struct Answer {
     columns: Vec<ResultColumn>,
     rows: Vec<Vec<Value>>,
     count: usize,
+    recalled: Vec<Recalled>,
 }
 
 impl Answer {
@@ -39,6 +41,7 @@ impl Answer {
             count: rows.len(),
             columns,
             rows,
+            recalled: Vec::new(),
         }
     }
 
@@ -48,6 +51,7 @@ impl Answer {
             columns: Vec::new(),
             rows: Vec::new(),
             count,
+            recalled: Vec::new(),
         }
     }
 
@@ -71,6 +75,12 @@ impl Answer {
         &self.rows
     }
 
+    /// The numbers that sequences came to by it, the last of them last.
+    #[must_use]
+    pub fn recalled(&self) -> &[Recalled] {
+        &self.recalled
+    }
+
     /// It, with what `make` makes of each of its values.
     ///
     /// # Errors
@@ -89,6 +99,7 @@ impl Answer {
     ///
     /// When it is too large to encode.
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        recalled::encode(&self.recalled, out)?;
         put_count(out, self.columns.len())?;
         for column in &self.columns {
             column.encode(out)?;
@@ -104,6 +115,13 @@ impl Answer {
     ///
     /// When it is no answer.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let recalled = recalled::decode(reader)?;
+        let answer = Self::decode_rows(reader)?;
+        Ok(Self { recalled, ..answer })
+    }
+
+    /// Reads its columns and rows off the front of `reader`.
+    fn decode_rows(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let columns = (0..reader.read::<u32>()?).map(|_| ResultColumn::decode(reader));
         let columns: Vec<_> = columns.collect::<Result<_, _>>()?;
         let count = reader.read::<u32>()?;
@@ -135,6 +153,12 @@ impl Unplaced {
     /// It, where the query added nothing.
     pub(crate) fn whole(self) -> Answer {
         self.0
+    }
+
+    /// It, by which sequences came to the numbers `recalled`.
+    #[must_use]
+    pub fn recalling(self, recalled: Vec<Recalled>) -> Self {
+        Self(Answer { recalled, ..self.0 })
     }
 
     /// Whether it has the id of a new vertex.
@@ -275,7 +299,7 @@ mod tests {
 
     #[test]
     fn rows_without_columns_are_only_counted() {
-        let bytes = [0, 0, 0, 0, 2, 0, 0, 0];
+        let bytes = [0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0];
         let read = Answer::decode(&mut Reader::new(&bytes)).unwrap();
         assert_eq!((read.count(), read.rows().len()), (2, 0));
     }

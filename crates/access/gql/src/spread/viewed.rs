@@ -22,9 +22,10 @@ use crate::catalog::index::entry::Stretch;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::permit::Allowed;
-use crate::catalog::table::preset::{Sequence, Uuids};
+use crate::catalog::table::preset::Uuids;
+use crate::catalog::table::sequence::{Resume, Sequence};
 use crate::catalog::visible::Visible;
-use crate::run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
+use crate::run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf};
 use crate::spread::apart::Apart;
 
 /// What someone sees of a graph.
@@ -542,8 +543,21 @@ impl<G: Graph> Graph for Viewed<'_, G> {
         })
     }
 
-    async fn numbers(&self, sequence: Sequence, count: usize) -> Result<Vec<i64>, G::Error> {
+    async fn numbers(
+        &self,
+        sequence: Sequence,
+        count: usize,
+    ) -> Result<Counted<Vec<i64>>, G::Error> {
         self.graph.numbers(sequence, count).await
+    }
+
+    async fn resume(
+        &self,
+        sequence: Sequence,
+        number: i64,
+        resume: Resume,
+    ) -> Result<Counted<()>, G::Error> {
+        self.graph.resume(sequence, number, resume).await
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, G::Error> {

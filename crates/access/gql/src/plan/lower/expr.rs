@@ -100,6 +100,11 @@ impl<'q> Terms<'q> {
         }
     }
 
+    /// The catalog that names are read in.
+    pub(super) const fn catalog(&self) -> &'q Catalog {
+        self.catalog
+    }
+
     /// The names that the catalog has a number for, and those that it has
     /// none for.
     pub(super) fn into_names(self) -> (BTreeSet<Name>, Vec<String>) {

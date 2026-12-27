@@ -135,7 +135,9 @@ impl<S: Shards> Site for Live<'_, S> {
             };
             for (sequence, number) in done.map_err(|error| error.told(catalog))? {
                 let most = greatest.entry(sequence).or_insert(number);
-                *most = number.max(*most);
+                *most = sequence
+                    .last_of([number, *most].into_iter())
+                    .unwrap_or(number);
             }
             left = rest;
         }
@@ -193,6 +195,10 @@ impl<S: Shards> Site for Live<'_, S> {
 
     async fn pass(&mut self, sequence: Sequence, number: i64) -> Result<(), Unanswered> {
         numbers::pass((self.shards, self.namespace), sequence, number).await
+    }
+
+    async fn restart(&mut self, sequence: Sequence, number: i64) -> Result<(), Unanswered> {
+        numbers::restart((self.shards, self.namespace), sequence, number).await
     }
 
     async fn forget(&mut self, sequences: Vec<Sequence>) -> Result<(), Unanswered> {

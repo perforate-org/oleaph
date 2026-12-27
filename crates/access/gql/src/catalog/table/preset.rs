@@ -4,16 +4,14 @@ use std::time::Duration;
 
 use leaph_gql::ast::{Expr, ValueType};
 use leaph_gql::value::uuid::Uuid;
+use leaph_sql::Missteps;
+use leaph_sql::schema::Steps;
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_data::PropertyId;
 
+use super::choice;
+use super::sequence::{Sequence, decode_steps, encode_steps};
 use super::source::Source;
-use super::{Rows, choice};
 use crate::catalog::mark::Mark;
-
-/// How many numbers are taken of a sequence at once, at most, while they are
-/// used up.
-const MOST_AHEAD: u32 = 1024;
 
 /// What the bytes that UUIDs are made of are derived for.
 const DRAWN: &str = "oleaph 2026-12 uuids of new rows";
@@ -27,10 +25,14 @@ pub(crate) enum Preset {
     Number {
         /// Whether a row may say another.
         giving: Giving,
+        /// How that counts.
+        steps: Steps,
         /// The mark of the catalog that the column came with: a column that
         /// is gone may come again, and counts from the beginning then.
         since: Mark,
     },
+    /// The next number of this, which is there by itself.
+    Next(Sequence),
     /// A new UUID, by how it is made.
     Uuid(Uuids),
 }
@@ -44,6 +46,8 @@ pub enum Filling<'c> {
     Written(&'c Expr),
     /// The next number of the column's own.
     Number(Giving),
+    /// The next number of this, which is there by itself.
+    Next(Sequence),
     /// A new UUID, by how it is made.
     Uuid(Uuids),
 }
@@ -107,10 +111,44 @@ pub enum Giving {
 
 impl Preset {
     /// The next number of a column that is still to come.
-    pub(crate) const fn number(giving: Giving) -> Self {
+    pub(crate) const fn number(giving: Giving, steps: Steps) -> Self {
         Self::Number {
             giving,
+            steps,
             since: Mark::NONE,
+        }
+    }
+
+    /// It, once the column keeps values of the type `now` in place of `before`.
+    ///
+    /// # Errors
+    ///
+    /// [`Missteps`] when the numbers of its own do not fit that.
+    pub(crate) fn retyped(self, [before, now]: [&ValueType; 2]) -> Result<Self, Missteps> {
+        match self {
+            Self::Number {
+                giving,
+                steps,
+                since,
+            } => Ok(Self::Number {
+                giving,
+                steps: steps.retyped(before, now)?,
+                since,
+            }),
+            Self::Next(_) | Self::Source(_) | Self::Uuid(_) => Ok(self),
+        }
+    }
+
+    /// It, where a row may say another as `now` says, if it is a number of the
+    /// column's own.
+    pub(crate) fn giving(self, now: Giving) -> Self {
+        match self {
+            Self::Number { steps, since, .. } => Self::Number {
+                giving: now,
+                steps,
+                since,
+            },
+            Self::Next(_) | Self::Source(_) | Self::Uuid(_) => self,
         }
     }
 
@@ -119,29 +157,41 @@ impl Preset {
         match self {
             Self::Source(source) => Filling::Written(source),
             Self::Number { giving, .. } => Filling::Number(*giving),
+            Self::Next(sequence) => Filling::Next(*sequence),
             Self::Uuid(uuids) => Filling::Uuid(*uuids),
         }
     }
 
-    /// It, of a column that comes with the catalog of `mark`.
+    /// It, of a column that comes with the catalog of `mark`, or that comes to
+    /// number the rows with that.
     pub(super) fn begun(self, mark: Mark) -> Self {
         match self {
-            Self::Number { giving, .. } => Self::Number {
+            Self::Number {
                 giving,
+                steps,
+                since: Mark::NONE,
+            } => Self::Number {
+                giving,
+                steps,
                 since: mark,
             },
-            Self::Source(_) | Self::Uuid(_) => self,
+            Self::Number { .. } | Self::Next(_) | Self::Source(_) | Self::Uuid(_) => self,
         }
     }
 
-    /// Appends `kind u8 | (expression | giving u8 | since u64 | uuids u8)`.
+    /// Appends `kind u8 | (expression | giving u8 since u64 steps | uuids u8 |
+    /// sequence)`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         match self {
             Self::Source(source) => {
                 out.push(0);
                 source.encode(out)?;
             }
-            Self::Number { giving, since } => {
+            Self::Number {
+                giving,
+                steps,
+                since,
+            } => {
                 out.push(1);
                 out.push(match giving {
                     Giving::Free => 0,
@@ -149,6 +199,11 @@ impl Preset {
                     Giving::Identity => 2,
                 });
                 out.extend_from_slice(&since.encode());
+                encode_steps(*steps, out);
+            }
+            Self::Next(sequence) => {
+                out.push(3);
+                sequence.encode(out)?;
             }
             Self::Uuid(uuids) => {
                 out.push(2);
@@ -168,56 +223,12 @@ impl Preset {
             1 => Ok(Self::Number {
                 giving: choice(reader, [Giving::Free, Giving::Refused, Giving::Identity])?,
                 since: Mark::read(reader)?,
+                steps: decode_steps(reader)?,
             }),
             2 => choice(reader, [Uuids::Random, Uuids::Timely]).map(Self::Uuid),
+            3 => Sequence::decode(reader).map(Self::Next),
             _ => Err(DecodeError::Invalid),
         }
-    }
-}
-
-/// The numbers that a column gives to the rows of its table: from 1 on, each
-/// once, some of them never. A column has one of its own from when it comes
-/// to when it goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Sequence {
-    rows: Rows,
-    property: PropertyId,
-    since: Mark,
-    ahead: u32,
-}
-
-impl Sequence {
-    /// That of the column for `property` in the table of `rows`, which keeps
-    /// values of `kind` and came with the catalog of `since`.
-    pub(super) const fn new(
-        (rows, property): (Rows, PropertyId),
-        kind: &Source<ValueType>,
-        since: Mark,
-    ) -> Self {
-        Self {
-            rows,
-            property,
-            since,
-            // Of the small ones there are too few to leave some out.
-            ahead: if kind.has_few() { 1 } else { MOST_AHEAD },
-        }
-    }
-
-    /// How many of its numbers may be taken at once before they are asked
-    /// for. Whoever stops then leaves them out.
-    #[must_use]
-    pub const fn ahead(&self) -> u32 {
-        self.ahead
-    }
-
-    /// What tells it from every other of the namespace.
-    #[must_use]
-    pub fn name(&self) -> Vec<u8> {
-        let mut name = vec![self.rows.tag()];
-        name.extend_from_slice(&self.rows.number().to_be_bytes());
-        name.extend_from_slice(&self.property.get().to_be_bytes());
-        name.extend_from_slice(&self.since.encode());
-        name
     }
 }
 

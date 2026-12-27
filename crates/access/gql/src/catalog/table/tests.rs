@@ -4,7 +4,10 @@ use lara_graph::EdgeLabel;
 use leaph_gql::Value;
 use oleaph_codec::Reader;
 
-use super::{Column, Orphan, Rows, Sequence, Stage, Table, Tables, Undeclared};
+use leaph_sql::schema::Steps;
+
+use super::sequence::Sequence;
+use super::{Column, Orphan, Rows, Stage, Table, Tables, Undeclared};
 use crate::catalog::Catalog;
 use crate::catalog::by::By;
 use crate::catalog::index::{IndexId, Phase, Sharing};
@@ -46,7 +49,12 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
         TableChange::Bind(rows, key) => (catalog.bind(rows, &key), rows),
         TableChange::Unbind(rows, name, ..) => (catalog.unbind(rows, &name), rows),
         TableChange::Drop(rows, ..) => (catalog.leave(rows), rows),
-        TableChange::Index(_) | TableChange::Astray(..) => panic!("{sql} is of nothing"),
+        TableChange::Index(_)
+        | TableChange::Count(..)
+        | TableChange::Own(..)
+        | TableChange::Restart(..)
+        | TableChange::Uncount(..)
+        | TableChange::Astray(..) => panic!("{sql} is of no table"),
     }
 }
 
@@ -167,12 +175,15 @@ fn a_column_that_numbers_rows_has_numbers_of_its_own() {
         let sequence = column.sequence(rows).unwrap();
         assert_eq!(sequence.ahead(), ahead, "{kind}");
         let of = (rows, column.property());
-        let own = Sequence::new(of, &column.kind, since(&catalog, rows));
+        let own = Sequence::new(of, Steps::of(&column.kind), since(&catalog, rows));
         assert_eq!(sequence, own, "it begins with its table");
-        assert!(catalog.has_sequence(&sequence.name()), "{kind}");
+        assert!(
+            catalog.sequence_told(&sequence.name()) == Some(sequence),
+            "{kind}"
+        );
         assert!(names.insert(sequence.name()), "{kind}");
     }
-    assert!(!catalog.has_sequence(&[]), "none is called so");
+    assert!(catalog.sequence_told(&[]).is_none(), "none is called so");
 }
 
 #[test]

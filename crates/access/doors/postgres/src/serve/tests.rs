@@ -4,6 +4,7 @@ mod client;
 mod copying;
 mod guarded;
 mod locks;
+mod numbers;
 
 use self::client::{Asks, Client, over};
 

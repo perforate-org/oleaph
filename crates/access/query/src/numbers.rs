@@ -1,27 +1,33 @@
-//! The numbers that columns give to the rows of their tables.
+//! The numbers that sequences give, as a rule to the rows of a table.
 //!
-//! A namespace keeps how many of a [`Sequence`] were taken under a key of
-//! its own. Taking some is a transaction by itself, of one round trip, so
+//! A namespace keeps how far each [`Sequence`] came under a key of its own.
+//! Taking some numbers is a transaction by itself, of one round trip, so
 //! that no two others wait for each other over a number: those of one that
 //! comes to nothing are left out. Whoever goes through what it took takes
 //! twice as many the next time, up to what the sequence says, so that most
 //! rows need no round trip for it (as Aurora DSQL and `YugabyteDB` do).
+//! What nobody used in a [`WHILE`] is left out, so that a sequence which is
+//! set goes on from there everywhere soon after.
 
-use std::collections::BTreeMap;
-use std::ops::Range;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_client::{Basis, Direct, Error, Shards, Tries};
 use oleaph_gql::{
-    Catalog, Distance, Graph, Listing, Page, Paged, RecordOf, Sequence, Stretch, Uuids,
+    Catalog, Counted, Distance, Graph, Listing, Page, Paged, Recalled, RecordOf, Resume, Sequence,
+    Stretch, Uuids,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{Answer, Script, group};
+use oleaph_storage::{Abort, Answer, Bounds, Deadline, Failure, Script, When, group};
 
 use crate::unanswered::Unanswered;
+
+/// How long numbers that were taken are there to be used.
+const WHILE: Duration = Duration::from_secs(1);
 
 /// The numbers that were taken and nothing has yet.
 #[derive(Debug)]
@@ -33,28 +39,38 @@ pub(crate) struct Numbers {
 #[derive(Debug, Default)]
 struct Taken {
     /// Those that nothing has.
-    left: Vec<Range<i64>>,
+    left: VecDeque<i64>,
+    /// When they are not to be used any more.
+    until: Option<Deadline>,
     /// How many were taken the last time.
     last: u32,
 }
 
 impl Taken {
-    /// The first `count` of those that are left, or as many as there are.
-    fn first(&mut self, count: usize) -> Vec<i64> {
-        let first: Vec<_> = self.left.iter().cloned().flatten().take(count).collect();
-        let mut gone = first.len();
-        for range in &mut self.left {
-            gone = gone.saturating_sub(range.by_ref().take(gone).count());
+    /// The first `count` of those that are left `now`, or as many as there
+    /// are.
+    fn first(&mut self, count: usize, now: Deadline) -> Vec<i64> {
+        if self.until.is_none_or(|until| until <= now) {
+            if !self.left.is_empty() {
+                self.last = self.last.wrapping_shr(2);
+            }
+            self.left.clear();
         }
-        self.left.retain(|range| !range.is_empty());
-        first
+        let count = count.min(self.left.len());
+        self.left.drain(..count).collect()
     }
 
     /// How many to take when `wanted` are, of which `most` ahead.
-    fn next(&mut self, wanted: usize, most: u32) -> i64 {
+    fn next(&mut self, wanted: usize, most: u32) -> usize {
         let ahead = self.last.saturating_mul(2).clamp(1, most.max(1));
         self.last = ahead;
-        i64::try_from(wanted).unwrap_or(i64::MAX).max(ahead.into())
+        usize::try_from(ahead).map_or(wanted, |ahead| wanted.max(ahead))
+    }
+
+    /// Has `new` be there to be used from `now` on.
+    fn keep(&mut self, new: Vec<i64>, now: Deadline) {
+        self.left.extend(new);
+        self.until = Some(now.after(WHILE));
     }
 }
 
@@ -66,40 +82,51 @@ impl Numbers {
         }
     }
 
-    /// The next `count` numbers of `sequence`, of `namespace` on `shards`, the least first.
+    /// The next `count` numbers of `sequence`, of `namespace` on `shards`, in
+    /// its order.
     async fn take<S: Shards>(
         &self,
-        (shards, namespace): (&S, NamespaceId),
+        home: (&S, NamespaceId),
         sequence: Sequence,
         count: usize,
-    ) -> Result<Vec<i64>, Error> {
-        let of = (namespace, sequence);
-        let (mut taken, by) = self.with(of, |held| {
-            let first = held.first(count);
+    ) -> Result<Counted<Vec<i64>>, Error> {
+        let of = (home.1, sequence);
+        let (mut taken, wanted, more) = self.with(of, |held| {
+            let first = held.first(count, home.0.now());
             let wanted = count.saturating_sub(first.len());
-            let by = (wanted > 0).then(|| held.next(wanted, sequence.ahead()));
-            (first, by)
+            let more = if wanted > 0 {
+                held.next(wanted, sequence.ahead())
+            } else {
+                0
+            };
+            (first, wanted, more)
         });
-        let Some(by) = by else {
-            taken.sort_unstable();
-            return Ok(taken);
-        };
-        let script = Script::new().add(key(sequence), by);
-        let answers = match Direct::new(shards).run(namespace, script).await {
-            // Some may be left out, which is as well.
-            Err(Error::Uncertain) => return Err(Error::Contended),
-            answers => answers?,
-        };
-        let Some(Answer::Integer(last)) = answers.first() else {
-            return Err(Error::Failed(format!("not a number: {answers:?}")));
-        };
-        let after = last.saturating_add(1);
-        let mut new = after.saturating_sub(by)..after;
-        taken.extend(new.by_ref().take(count.saturating_sub(taken.len())));
-        self.with(of, |held| held.left.push(new));
+        if wanted > 0 {
+            let mut found = add(home, sequence, more).await?;
+            if found == Counted::Spent && wanted < more {
+                // There may be as many as are needed, though no more.
+                found = add(home, sequence, wanted).await?;
+            }
+            let mut new = match found {
+                Counted::Done(new) => new,
+                Counted::Spent => return Ok(Counted::Spent),
+                Counted::Gone => return Ok(Counted::Gone),
+            };
+            let ahead = new.split_off(wanted.min(new.len()));
+            taken.extend(new);
+            self.with(of, |held| held.keep(ahead, home.0.now()));
+        }
         // What was left may have been taken after these.
         taken.sort_unstable();
-        Ok(taken)
+        if sequence.steps().by() < 0 {
+            taken.reverse();
+        }
+        Ok(Counted::Done(taken))
+    }
+
+    /// Leaves out what is left of `sequence`, of `namespace`.
+    fn leave(&self, namespace: NamespaceId, sequence: Sequence) {
+        self.with((namespace, sequence), |held| held.left.clear());
     }
 
     /// What `work` makes of the numbers of the sequence `of` a namespace.
@@ -109,19 +136,53 @@ impl Numbers {
     }
 }
 
+/// `count` more numbers of `sequence`, of `namespace` on `shards`.
+async fn add<S: Shards>(
+    (shards, namespace): (&S, NamespaceId),
+    sequence: Sequence,
+    count: usize,
+) -> Result<Counted<Vec<i64>>, Error> {
+    let (least, most) = sequence.bounds();
+    let (Some(by), Some(within)) = (sequence.stretch(count), Bounds::new(least, most)) else {
+        return Ok(Counted::Spent);
+    };
+    let mut script = Script::new();
+    if sequence.is_kept() {
+        // What is no number has all of it fail, where nothing is kept.
+        script = script.put(key(sequence), Vec::new(), When::Absent);
+    }
+    let script = script.add_within(key(sequence), by, within);
+    match Direct::new(shards).run(namespace, script).await {
+        Ok(answers) => match answers.last() {
+            Some(Answer::Integer(kept)) => Ok(Counted::Done(sequence.given(*kept, count))),
+            _ => Err(Error::Failed(format!("not a number: {answers:?}"))),
+        },
+        Err(Error::Refused(Abort::Failed(failure))) => match failure {
+            Failure::OutOfBounds(_) | Failure::Overflow(_) => Ok(Counted::Spent),
+            Failure::NotInteger(_) => Ok(Counted::Gone),
+            other @ (Failure::Taken(_) | Failure::NotANumber(_) | _) => {
+                Err(Error::Refused(Abort::Failed(other)))
+            }
+        },
+        // Some may be left out, which is as well.
+        Err(Error::Uncertain) => Err(Error::Contended),
+        Err(error) => Err(error),
+    }
+}
+
 /// Has the numbers of `sequence`, of `namespace` on `shards`, that are still
-/// to come be greater than `number`.
+/// to come be after `number`, where none was given yet.
 pub(crate) async fn pass<S: Shards>(
     (shards, namespace): (&S, NamespaceId),
     sequence: Sequence,
     number: i64,
 ) -> Result<(), Unanswered> {
-    if number <= 0 {
+    let Some(more) = sequence.past(number) else {
         return Ok(());
-    }
+    };
     let mut tries = Tries::default();
     loop {
-        let script = Script::new().add(key(sequence), number);
+        let script = Script::new().add(key(sequence), more);
         match Direct::new(shards).run(namespace, script).await {
             Ok(_passed) => return Ok(()),
             // What is passed twice leaves some out.
@@ -130,9 +191,48 @@ pub(crate) async fn pass<S: Shards>(
     }
 }
 
-/// How many numbers a transaction gave of each sequence that came with it. No
-/// one else knows of those before it came to pass, so that it counts by itself,
-/// and nothing is left of it when it does not.
+/// Has `sequence`, of `namespace` on `shards`, go on from what is `kept`.
+async fn set<S: Shards>(
+    (shards, namespace): (&S, NamespaceId),
+    sequence: Sequence,
+    kept: i64,
+) -> Result<Counted<()>, Error> {
+    let when = if sequence.is_kept() {
+        When::Present
+    } else {
+        When::Always
+    };
+    let script = Script::new().put(key(sequence), kept.to_string(), when);
+    match Direct::new(shards).run(namespace, script).await {
+        Ok(answers) => Ok(match answers.first() {
+            Some(Answer::Value(None)) if sequence.is_kept() => Counted::Gone,
+            _ => Counted::Done(()),
+        }),
+        // It comes to the same when it is set again.
+        Err(Error::Uncertain) => Err(Error::Contended),
+        Err(error) => Err(error),
+    }
+}
+
+/// Has `sequence`, of `namespace` on `shards`, go on with `number`.
+pub(crate) async fn restart<S: Shards>(
+    home: (&S, NamespaceId),
+    sequence: Sequence,
+    number: i64,
+) -> Result<(), Unanswered> {
+    let mut tries = Tries::default();
+    let kept = sequence.kept(number, Resume::With);
+    loop {
+        match set(home, sequence, kept).await {
+            Ok(Counted::Done(()) | Counted::Spent | Counted::Gone) => return Ok(()),
+            Err(error) => tries.again(home.0, error.into()).await?,
+        }
+    }
+}
+
+/// How far a transaction came with each sequence that came with it, or began
+/// anew. No one else knows of that before it came to pass, so that it counts
+/// by itself, and nothing is left of it when it does not.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Counts(BTreeMap<Sequence, i64>);
 
@@ -140,8 +240,14 @@ impl Counts {
     /// What the namespace is to keep of them, once `catalog` is its own.
     pub(crate) fn kept(&self, catalog: &Catalog) -> impl Iterator<Item = (Vec<u8>, Vec<u8>)> {
         let counts = self.0.iter();
-        let counts = counts.filter(|(sequence, _)| catalog.has_sequence(&sequence.name()));
+        let is_there = |sequence: &Sequence| catalog.sequence_told(&sequence.name()).is_some();
+        let counts = counts.filter(move |(sequence, _)| is_there(sequence));
         counts.map(|(sequence, count)| (key(*sequence), count.to_string().into_bytes()))
+    }
+
+    /// Whether it came anywhere with `sequence`.
+    pub(crate) fn has(&self, sequence: Sequence) -> bool {
+        self.0.contains_key(&sequence)
     }
 }
 
@@ -154,17 +260,19 @@ struct Counting {
 }
 
 impl Counting {
-    /// What `change` makes of how many of `sequence` it gave, if it brought that.
+    /// What `change` makes of how far it came with `sequence`, if it counts
+    /// that by itself.
     fn with<T>(&self, sequence: Sequence, change: impl FnOnce(&mut i64) -> T) -> Option<T> {
-        if self.base.has_sequence(&sequence.name()) {
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_known = self.base.sequence_told(&sequence.name()).is_some();
+        if is_known && !counts.has(sequence) {
             return None;
         }
-        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
         Some(change(counts.0.entry(sequence).or_default()))
     }
 }
 
-/// The key a namespace keeps under how many of `sequence` were taken.
+/// The key a namespace keeps under how far `sequence` came.
 pub(crate) fn key(sequence: Sequence) -> Vec<u8> {
     group::numbers(&sequence.name())
 }
@@ -177,6 +285,8 @@ pub(crate) struct Numbering<'a, 'shards, S> {
     numbers: &'a Numbers,
     /// Those that others do not know of.
     own: Option<Counting>,
+    /// What whoever asks may ask for again.
+    recalled: Mutex<Vec<Recalled>>,
 }
 
 impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
@@ -191,6 +301,7 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
             basis,
             numbers,
             own: None,
+            recalled: Mutex::new(Vec::new()),
         }
     }
 
@@ -204,6 +315,15 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
     }
 
     /// How far it counted by itself.
+    pub(crate) fn counts(&self) -> Counts {
+        let counts = self.own.as_ref().map(|own| {
+            let counts = own.counts.lock().unwrap_or_else(PoisonError::into_inner);
+            counts.clone()
+        });
+        counts.unwrap_or_default()
+    }
+
+    /// As [`Self::counts`], once it counts no more.
     pub(crate) fn into_counts(self) -> Counts {
         let counts = self.own.map(|own| own.counts.into_inner());
         counts.map_or_else(Counts::default, |counts| {
@@ -211,11 +331,48 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
         })
     }
 
-    /// Has the numbers of `sequence` that are still to come be greater than
+    /// The last number of each sequence that was given since this was asked
+    /// before, or that it was set to.
+    pub(crate) fn recalled(&self) -> Vec<Recalled> {
+        std::mem::take(&mut *self.recalled.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Has whoever asks know of `recalled`.
+    fn recall(&self, recalled: Recalled) {
+        let mut all = self.recalled.lock().unwrap_or_else(PoisonError::into_inner);
+        all.push(recalled);
+    }
+
+    /// Has `sequence` go on with `number` for the transaction, and for all
+    /// others once it came to pass.
+    pub(crate) fn restart(&self, sequence: Sequence, number: i64) {
+        if let Some(own) = &self.own {
+            let mut counts = own.counts.lock().unwrap_or_else(PoisonError::into_inner);
+            let kept = sequence.kept(number, Resume::With);
+            let _before = counts.0.insert(sequence, kept);
+        }
+    }
+
+    /// Leaves out the numbers of the sequences of `counts` that were taken
+    /// before they began anew.
+    pub(crate) fn leave(&self, counts: &Counts) {
+        for sequence in counts.0.keys() {
+            self.numbers.leave(self.basis.namespace(), *sequence);
+        }
+    }
+
+    /// Has the numbers of `sequence` that are still to come be after
     /// `number`.
     pub(crate) async fn pass(&self, sequence: Sequence, number: i64) -> Result<(), Unanswered> {
         let own = self.own.as_ref();
-        let passed = own.and_then(|own| own.with(sequence, |count| *count = number.max(*count)));
+        let passed = own.and_then(|own| {
+            own.with(sequence, |kept| {
+                let both = [Some(*kept), sequence.past(number)];
+                *kept = sequence
+                    .last_of(both.into_iter().flatten())
+                    .unwrap_or(*kept);
+            })
+        });
         match passed {
             Some(()) => Ok(()),
             None => pass(self.home(), sequence, number).await,
@@ -226,6 +383,15 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
     const fn home(&self) -> (&'shards S, NamespaceId) {
         (self.shards, self.basis.namespace())
     }
+}
+
+/// The next `count` numbers of `sequence`, of which `kept` are given.
+fn counted(sequence: Sequence, kept: &mut i64, count: usize) -> Counted<Vec<i64>> {
+    let Some(next) = sequence.after(*kept, count) else {
+        return Counted::Spent;
+    };
+    *kept = next;
+    Counted::Done(sequence.given(next, count))
 }
 
 impl<S: Shards> Graph for Numbering<'_, '_, S> {
@@ -254,19 +420,41 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
         self.basis.paged(pages).await
     }
 
-    async fn numbers(&self, sequence: Sequence, count: usize) -> Result<Vec<i64>, Error> {
-        let more = i64::try_from(count).unwrap_or(i64::MAX);
-        let own = self.own.as_ref().and_then(|own| {
-            own.with(sequence, |given| {
-                let first = given.saturating_add(1);
-                *given = given.saturating_add(more);
-                (first..=*given).collect()
-            })
-        });
-        match own {
-            Some(numbers) => Ok(numbers),
-            None => self.numbers.take(self.home(), sequence, count).await,
+    async fn numbers(&self, sequence: Sequence, count: usize) -> Result<Counted<Vec<i64>>, Error> {
+        let own = self.own.as_ref();
+        let own = own.and_then(|own| own.with(sequence, |kept| counted(sequence, kept, count)));
+        let given = match own {
+            Some(given) => given,
+            None => self.numbers.take(self.home(), sequence, count).await?,
+        };
+        if let Counted::Done(numbers) = &given
+            && let Some(last) = numbers.last()
+        {
+            self.recall(Recalled::given(&sequence, *last));
         }
+        Ok(given)
+    }
+
+    async fn resume(
+        &self,
+        sequence: Sequence,
+        number: i64,
+        resume: Resume,
+    ) -> Result<Counted<()>, Error> {
+        let kept = sequence.kept(number, resume);
+        let own = self.own.as_ref();
+        let own = own.and_then(|own| own.with(sequence, |count| *count = kept));
+        let done = if own.is_some() {
+            Counted::Done(())
+        } else {
+            let done = set(self.home(), sequence, kept).await?;
+            self.numbers.leave(self.basis.namespace(), sequence);
+            done
+        };
+        if resume == Resume::After && done == Counted::Done(()) {
+            self.recall(Recalled::set(&sequence, number));
+        }
+        Ok(done)
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {
@@ -323,18 +511,38 @@ impl<G: Graph + Sync> Graph for Looked<'_, G> {
 
 #[cfg(test)]
 mod tests {
-    use super::Taken;
+    use std::time::Duration;
+
+    use oleaph_storage::Deadline;
+
+    use super::{Taken, WHILE};
 
     #[test]
     fn what_was_taken_is_given_once_and_twice_as_much_is_taken_next() {
+        let now = Deadline::from_millis(1_000);
         let mut taken = Taken::default();
-        assert!(taken.first(1).is_empty(), "none was taken");
+        assert!(taken.first(1, now).is_empty(), "none was taken");
         let sizes = [1, 1, 9, 1, 1].map(|wanted| taken.next(wanted, 8));
         assert_eq!(sizes, [1, 2, 9, 8, 8]);
         assert_eq!(taken.next(3, 1), 3, "never ahead");
-        taken.left = vec![4..6, 9..12];
-        assert_eq!(taken.first(3), [4, 5, 9]);
-        assert_eq!(taken.first(9), [10, 11], "none twice");
-        assert!(taken.left.is_empty());
+        taken.keep(vec![4, 5], now);
+        taken.keep(vec![9, 10, 11], now);
+        assert_eq!(taken.first(3, now), [4, 5, 9]);
+        assert_eq!(taken.first(9, now), [10, 11], "none twice");
+    }
+
+    #[test]
+    fn what_is_left_is_left_out_after_a_while_and_less_is_taken_next() {
+        let now = Deadline::from_millis(1_000);
+        let mut taken = Taken::default();
+        let sizes = [1, 1, 1, 1].map(|wanted| taken.next(wanted, 1024));
+        assert_eq!(sizes, [1, 2, 4, 8]);
+        taken.keep(vec![7, 8], now);
+        let soon = now.after(WHILE.saturating_sub(Duration::from_nanos(1)));
+        assert_eq!(taken.first(1, soon), [7]);
+        assert!(taken.first(1, now.after(WHILE)).is_empty());
+        assert_eq!(taken.next(1, 1024), 4);
+        assert!(taken.first(1, now.after(WHILE)).is_empty());
+        assert_eq!(taken.next(1, 1024), 8, "all of them were used");
     }
 }

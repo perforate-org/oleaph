@@ -22,7 +22,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
-use leaph_sql::{Effect, Lock, Set, Shape, Source, SqlError, Verb};
+use leaph_sql::{Effect, Lock, Recall, Set, Shape, Source, SqlError, Verb};
 
 use self::defining::Defining;
 use self::granting::Granting;
@@ -225,6 +225,16 @@ impl Parsed {
         match &self.0.body {
             Body::Planned(..) | Body::Keyed(..) => &[],
             Body::Sql(sql) => sql.parsed.locks(),
+        }
+    }
+
+    /// The numbers that it asks for, by `currval` and its like, of those that
+    /// sequences gave to whoever asks: for that to give with its parameters.
+    #[must_use]
+    pub fn recalls(&self) -> &[Recall] {
+        match &self.0.body {
+            Body::Planned(..) | Body::Keyed(..) => &[],
+            Body::Sql(sql) => sql.parsed.recalls(),
         }
     }
 

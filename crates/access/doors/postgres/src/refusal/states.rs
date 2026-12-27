@@ -67,6 +67,7 @@ impl From<&Unfit> for State {
             Unfit::Refused(Refused::Parameter(_)) => Self::Protocol,
             Unfit::Refused(Refused::Unbound(_)) => Self::UndefinedColumn,
             Unfit::Refused(Refused::Given(_)) => Self::Generated,
+            Unfit::Refused(Refused::NoSequence(_)) => Self::UndefinedTable,
             Unfit::Refused(Refused::Unsupported(_) | Refused::Unlearned(_)) => Self::Unsupported,
             // Those that go by themselves came where they may not.
             Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) => Self::Within,
@@ -119,7 +120,7 @@ impl From<&SqlError> for State {
                 Self::BadPosition
             }
             SqlError::Type { .. } | SqlError::NoWindow(_) => Self::NoSetting,
-            SqlError::Copy(_) => Self::BadSetting,
+            SqlError::Copy(_) | SqlError::Sequence(_) => Self::BadSetting,
             SqlError::Plan(why) => Self::from(why),
             _ => Self::Syntax,
         }
@@ -133,14 +134,17 @@ impl From<&SqlError> for State {
 impl From<&Undeclared> for State {
     fn from(why: &Undeclared) -> Self {
         match why {
-            Undeclared::Exists(_) => Self::DuplicateTable,
-            Undeclared::Missing(_) => Self::UndefinedTable,
+            Undeclared::Exists(_) | Undeclared::SequenceExists(_) => Self::DuplicateTable,
+            Undeclared::Missing(_) | Undeclared::NoSequence(_) | Undeclared::Unnumbered => {
+                Self::UndefinedTable
+            }
             Undeclared::ColumnExists(_) => Self::DuplicateColumn,
             Undeclared::NoColumn(_) => Self::UndefinedColumn,
             Undeclared::Kept(_)
             | Undeclared::Needed(_)
             | Undeclared::Occupied(_)
-            | Undeclared::Referred(..) => Self::Depended,
+            | Undeclared::Referred(..)
+            | Undeclared::Numbering(_) => Self::Depended,
             Undeclared::Unreferred(_) => Self::Unreferred,
             Undeclared::Busy(_) => Self::Busy,
             Undeclared::KeyExists(_) => Self::DuplicateObject,
@@ -181,8 +185,10 @@ impl From<&Fault> for State {
                 AggregateError::FractionNotFinite
                 | AggregateError::FractionOutOfRange
                 | AggregateError::TooManyRows,
-            ) => Self::OutOfRange,
+            )
+            | Fault::Beyond(..) => Self::OutOfRange,
             Fault::Window(why) => Self::from(why),
+            Fault::Spent(_) => Self::Spent,
             Fault::NotACount => Self::BadSetting,
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
             Fault::Taken => Self::Unique,

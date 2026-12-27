@@ -86,7 +86,8 @@ impl Lifted {
                 let there = began.iter().copied().chain(filled).collect();
                 self.lift_later(&mut ahead, &there);
                 out.push(self.project(&mut step, &mut ahead, columns));
-            } else if let Step::Draw(..) = &step {
+            } else if let Step::Draw(_, drawing) = &mut step {
+                self.lift_all(drawing.exprs());
                 let filled = out.iter().flat_map(Step::places);
                 let there = began.iter().copied().chain(filled).collect();
                 self.lift_later(&mut ahead, &there);
@@ -444,10 +445,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     use leaph_gql::ast::{AggregateFunc, WindowFrame, WindowFunction};
-    use leaph_gql::postgres::Drawn;
     use oleaph_data::PropertyId;
 
     use super::{early, mentions};
+    use crate::plan::change::Drawing;
     use crate::plan::expr::{Expr, Fold, Order, Property};
     use crate::plan::window::{Made, Window};
     use crate::plan::{Around, Beside, Listed, Repeats, Slot, Step, Unmatched};
@@ -602,7 +603,7 @@ mod tests {
     #[test]
     fn what_is_read_past_a_draw_is_worked_out_before_it() {
         let [a, b, c] = slots();
-        let draw = Step::Draw(c.next(), Drawn::Random);
+        let draw = Step::Draw(c.next(), Drawing::Fraction);
         let both = Step::Project(vec![(a, all(&[b, c]))], Repeats::Kept);
         assert_eq!(
             after_scans([draw.clone(), both.clone()]),

@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use lara_graph::{EdgeLabel, NodeLabel};
-use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
+use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::Record;
 use oleaph_graph::{GlobalVertexId, Vgp};
 
@@ -630,7 +630,7 @@ impl Indexes {
         put_count(out, self.held.len())?;
         for (id, index) in self.iter() {
             out.extend_from_slice(&id.0.to_le_bytes());
-            put_bytes(out, index.name.as_str().as_bytes())?;
+            index.name.encode(out)?;
             out.push(index.of.tag());
             out.extend_from_slice(&index.of.number().to_le_bytes());
             index.by.encode(out);
@@ -657,9 +657,8 @@ impl Indexes {
         };
         for _ in 0..reader.read::<u32>()? {
             let id = IndexId(reader.read()?);
-            let name = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
             let index = Index {
-                name: Name::new(name).map_err(|_| DecodeError::Invalid)?,
+                name: Name::decode(reader)?,
                 of: Carriers::of(reader.read()?, reader.read()?).ok_or(DecodeError::Invalid)?,
                 by: By::decode(reader)?,
                 sharing: match reader.read::<u8>()? {

@@ -1,5 +1,6 @@
 //! The columns of a table.
 
+use leaph_sql::schema::Steps;
 use oleaph_gql::{Need, Value};
 
 use crate::cell::{Cell as _, NO, YES};
@@ -23,8 +24,8 @@ pub(crate) struct Column {
 pub(crate) enum Filling {
     /// What an expression comes to, which is an object by itself.
     Default(Oid, String),
-    /// The next number.
-    Identity(Identity),
+    /// The next number, by these steps.
+    Identity(Identity, Steps),
 }
 
 /// Whose numbers an identity has.
@@ -51,15 +52,6 @@ impl Identity {
             Self::Always => "ALWAYS",
             Self::Default => "BY DEFAULT",
         }
-    }
-}
-
-/// The largest whole number of `kind`.
-pub(crate) fn most(kind: Kind) -> i64 {
-    match kind.size() {
-        2 => 0x7fff,
-        4 => 0x7fff_ffff,
-        _ => i64::MAX,
     }
 }
 
@@ -109,7 +101,9 @@ impl Column {
     pub(crate) fn attribute(&self, relation: Oid) -> [(&'static str, Value); 21] {
         let [align, storage, category] = self.kind.letters();
         let size = self.kind.size();
-        let identity = self.identity().map_or("", Identity::letter);
+        let identity = self
+            .identity()
+            .map_or("", |(identity, _)| identity.letter());
         [
             ("attrelid", relation.cell()),
             ("attname", self.name.as_str().cell()),
@@ -144,14 +138,14 @@ impl Column {
     fn default(&self) -> Option<(Oid, &str)> {
         match &self.filling {
             Some(Filling::Default(id, says)) => Some((*id, says)),
-            Some(Filling::Identity(_)) | None => None,
+            Some(Filling::Identity(..)) | None => None,
         }
     }
 
     /// How it numbers its rows, if it is an identity.
-    const fn identity(&self) -> Option<Identity> {
+    const fn identity(&self) -> Option<(Identity, Steps)> {
         match self.filling {
-            Some(Filling::Identity(identity)) => Some(identity),
+            Some(Filling::Identity(identity, steps)) => Some((identity, steps)),
             Some(Filling::Default(..)) | None => None,
         }
     }
@@ -173,7 +167,8 @@ impl Column {
     pub(crate) fn information(&self, database: &str) -> [(&'static str, Value); 28] {
         let kind = self.kind;
         let identity = self.identity();
-        let numbered = |value: &str| identity.map(|_| value.to_owned()).cell();
+        let numbered =
+            |of: fn(&Steps) -> i64| identity.map(|(_, steps)| of(&steps).to_string()).cell();
         let is_array = kind.element().is_some();
         let precise = Precision::of(kind);
         let longest = kind.longest();
@@ -211,11 +206,14 @@ impl Column {
             ("dtd_identifier", self.number.to_string().cell()),
             ("is_self_referencing", NO.cell()),
             ("is_identity", identity.map_or(NO, |_| YES).cell()),
-            ("identity_generation", identity.map(Identity::says).cell()),
-            ("identity_start", numbered("1")),
-            ("identity_increment", numbered("1")),
-            ("identity_maximum", numbered(&most(kind).to_string())),
-            ("identity_minimum", numbered("1")),
+            (
+                "identity_generation",
+                identity.map(|(identity, _)| identity.says()).cell(),
+            ),
+            ("identity_start", numbered(Steps::start)),
+            ("identity_increment", numbered(Steps::by)),
+            ("identity_maximum", numbered(Steps::most)),
+            ("identity_minimum", numbered(Steps::least)),
             ("identity_cycle", NO.cell()),
             ("is_generated", "NEVER".cell()),
             ("is_updatable", YES.cell()),

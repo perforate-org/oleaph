@@ -5,6 +5,7 @@ mod altered;
 mod conditions;
 mod keys;
 mod references;
+mod sequences;
 mod together;
 
 use std::collections::{BTreeMap, BTreeSet};
