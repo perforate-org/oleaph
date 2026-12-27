@@ -1,0 +1,43 @@
+# Oleaph documentation
+
+Start with the [quick start](../README.md#quick-start), then
+[Running a cluster](cluster.md), which explains namespaces and clients.
+
+## Use the database
+
+| Page | About |
+| --- | --- |
+| [Running a cluster](cluster.md) | nodes, the console, namespaces, durability, clients |
+| [Redis clients](redis.md) | the commands, and what differs from Redis |
+| [GQL and SQL](queries.md) | querying the graph, indexes, permissions |
+| [Tables](tables.md) | declaring in SQL what a label holds |
+| [PostgreSQL clients](postgresql.md) | connecting `psql` and drivers, and what is supported |
+| [Search](search.md) | finding text by words and meaning |
+| [Examples](../examples/README.md) | programs in TypeScript and Python |
+
+## Use the services
+
+| Page | About |
+| --- | --- |
+| [Oleaph Apps](apps.md) | backends that run inside the database |
+| [Oleaph Daemons](daemons.md) | bots and other programs that stay up |
+| [Oleaph Storage](storage.md) | files over the S3 protocol |
+| [Oleaph Search](search-engine.md) | a search engine for JSON documents, on its own |
+
+## Operate it
+
+| Page | About |
+| --- | --- |
+| [Backup and restore](backup.md) | going back to any moment of the last days |
+| [Copies outside the cluster](copies.md) | long-term copies on S3, Filecoin or a disk |
+| [Byzantine fault tolerant namespaces](bft.md) | committees of operators, and the registry |
+| [Sharing a shard](shared-shards.md) | many small namespaces on one shard |
+
+## Understand it
+
+| Page | About |
+| --- | --- |
+| [Architecture](architecture.md) | consensus, transactions, guarantees, checks, and where the code is |
+| [Specifications](../specs/README.md) | the protocols in Quint (in Japanese) |
+| [Proofs](../verus/README.md) | what Verus proves |
+| [Breaking real nodes](../outside/README.md) | tests from outside |

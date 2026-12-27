@@ -1,0 +1,109 @@
+# Tables
+
+A label holds whatever is written to it, until a table is declared for it. The declaration then
+holds for writes in GQL as well as in SQL.
+
+```sql
+CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT NOT NULL, age SMALLINT DEFAULT 18);
+CREATE EDGE TABLE knows (FROM person TO person, since DATE) ON DELETE CASCADE;
+ALTER TABLE person ADD COLUMN mail TEXT;
+ALTER TABLE person DROP COLUMN mail;
+DROP TABLE knows;
+```
+
+Statements that declare something run where [changes](queries.md#where-to-ask-from) do. Others go
+on reading and writing meanwhile.
+
+## What a table checks
+
+- Values are converted to the type of their column. A value that does not fit, a missing value in a
+  `NOT NULL` column, or an edge between the wrong tables fails the statement, and nothing changes.
+  The check comes at the end of the statement.
+- Properties without a column can still be written. End the declaration with `STRICT` to refuse
+  them.
+- Nodes and edges that exist already are brought in line: types are converted and defaults filled
+  in. If one cannot be, the declaration is undone and no value changes.
+- `CHECK (price > 0)` refuses rows for which the condition is false. A row whose missing value
+  leaves it unknown passes. The condition may name the columns of its row and constants.
+- `DROP TABLE` needs an empty table. `DROP COLUMN` removes the declaration, and the values stay as
+  properties.
+
+## Keys and references
+
+- `PRIMARY KEY` and `UNIQUE` make a unique index, over one column or several, such as
+  `UNIQUE (book, nth)`. Rows with a NULL among those columns may repeat.
+- `ALTER TABLE … ADD CONSTRAINT … UNIQUE (…)` and `DROP CONSTRAINT` change constraints later. The
+  columns of `ADD PRIMARY KEY` must be `NOT NULL` first.
+- `REFERENCES team ON DELETE CASCADE` and `FOREIGN KEY (book, nth) REFERENCES line (book, nth)`
+  allow only values that the other table has. `ON DELETE` and `ON UPDATE` take `NO ACTION` (the
+  default), `RESTRICT`, `CASCADE`, `SET NULL` and `SET DEFAULT`. The check comes at the end of the
+  statement, or of the transaction with `DEFERRABLE INITIALLY DEFERRED`.
+- A foreign key gets an index of its own, unless one starts with the same columns. A table or a
+  column that others refer to is dropped only with `CASCADE`.
+- A node at the end of an edge cannot be deleted, unless the edge table says `ON DELETE CASCADE`.
+
+## Indexes
+
+`CREATE INDEX ON person (kind, at DESC)` serves equality on its first columns and a range or an
+order on the next one, such as `WHERE kind = 1 ORDER BY at DESC LIMIT 10`. On an edge table, an
+index that starts with `src` or `dst` keeps the edges of each node in order.
+
+## Numbers and UUIDs
+
+- `SERIAL` and `GENERATED … AS IDENTITY` number the rows that come without a value. No number
+  repeats, but writers take them in batches, so there are gaps, and the order need not be that of
+  the writes. A `GENERATED ALWAYS` column cannot be written.
+- `UUID` takes 16 bytes. As a default, `gen_random_uuid()` (or `uuidv4()`) spreads new rows over
+  the shards, which suits the primary key of a table with many writes. `uuidv7()` puts them in
+  order of time. In GQL write `CAST('…' AS UUID)`.
+
+## Columns inside the edge
+
+`met_at TIMESTAMP STORAGE INLINE` keeps a column in the edge itself. Walking the edge from either
+end then reads the value without another lookup, and it takes less space. Types of fixed width
+qualify (numbers, booleans, dates and times), up to 8 bytes for each edge table. On a node table,
+`STORAGE INLINE` packs the values of a column side by side, which speeds up aggregates over it.
+
+A `TIMESTAMP` takes 8 bytes between the years 1677 and 2262. Values outside are kept apart, as are
+those of a second edge that has the same ends and the same value.
+
+## Insert or update
+
+```sql
+INSERT INTO person (id, name) VALUES (1, 'Ann'), (2, 'Bob') ON CONFLICT DO NOTHING;
+INSERT INTO person (id, name) VALUES (1, 'Anna')
+  ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE person.age < 30 RETURNING *;
+```
+
+Rows written at the same time neither repeat nor fail. GQL has the same, with the expression that
+was inserted in place of `excluded`:
+
+```gql
+FOR p IN $people INSERT (n:person {id: p.id, name: p.name})
+  ON CONFLICT (id) DO UPDATE SET n.name = p.name
+```
+
+The outermost `WITH` may hold `INSERT`, `UPDATE` and `DELETE`. Each reads the data as it was before
+the whole statement, and learns of the others' changes only from the rows they return.
+
+```sql
+WITH gone AS (DELETE FROM task WHERE done RETURNING *)
+INSERT INTO archive SELECT * FROM gone;
+```
+
+## Ids
+
+Every row has an id that the database gave it: `_id` in SQL and `ELEMENT_ID` in GQL. It cannot be
+changed, and no column can be named `_id`.
+
+| | The table declares a column `id` | It does not |
+| --- | --- | --- |
+| `id` in SQL | that column | the database's id |
+| `_id` in SQL | the database's id | the database's id |
+| `p.id` in GQL | that column | the property `id`, if there is one |
+| `ELEMENT_ID(p)` in GQL | the database's id | the database's id |
+
+- `src` and `dst` of an edge table read the primary key of the table at that end if it is a column
+  named `id`, and the database's id otherwise. So `person.id = knows.src` joins either way. `_src`
+  and `_dst` always read the database's ids.
+- For a node label that no table declares, `id` in SQL reads the same property as `p.id` in GQL.
