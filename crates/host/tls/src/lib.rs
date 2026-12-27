@@ -9,15 +9,16 @@
 //!
 //! One that has somebody who [`Certifies`] lets them have a certificate made
 //! for the name a client asks for, while the client waits.
+//!
+//! Nothing here gives a client up that takes too long: whoever serves it does,
+//! by its own clock.
 
 use std::fmt;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::time::timeout;
 use tokio_rustls::rustls::crypto::aws_lc_rs::{self, Ticketer};
 use tokio_rustls::rustls::pki_types::pem;
 use tokio_rustls::rustls::server::Acceptor;
@@ -30,9 +31,6 @@ pub use crate::proof::Proof;
 
 mod certificates;
 mod proof;
-
-/// How long a client has to begin the handshake, and to end it.
-const PATIENCE: Duration = Duration::from_secs(10);
 
 /// What is spoken over a connection once it is encrypted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,46 +167,104 @@ impl Tls {
     ///
     /// # Errors
     ///
-    /// When the client leaves or takes too long, they do not come to terms,
-    /// or it is an authority, which came for the handshake alone.
+    /// As [`Tls::greeted`] and [`Greeted::agreed`].
     pub async fn over<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         stream: S,
     ) -> io::Result<TlsStream<S>> {
-        let begun = LazyConfigAcceptor::new(Acceptor::default(), stream);
-        let begun = timeout(PATIENCE, begun).await??;
-        let (name, is_proving) = {
+        let greeted = self.greeted(stream).await?;
+        greeted.certified().await.agreed().await
+    }
+
+    /// Hears out how the client of `stream` begins, which says whom it means.
+    ///
+    /// # Errors
+    ///
+    /// When the client leaves, or that is not how TLS begins.
+    pub async fn greeted<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        stream: S,
+    ) -> io::Result<Greeted<'_, S>> {
+        let begun = LazyConfigAcceptor::new(Acceptor::default(), stream).await?;
+        let (name, wants) = {
             let hello = begun.client_hello();
             let name = hello.server_name().map(str::to_ascii_lowercase);
-            (name, proof::is_asked(&hello))
+            let wants = if proof::is_asked(&hello) {
+                Wants::Proof
+            } else {
+                Wants::Session
+            };
+            (name, wants)
         };
-        match (&self.certifies, name) {
-            (Some(certifies), Some(name)) if is_proving => {
-                prove(certifies.as_ref(), &name, begun).await?;
-                return Err(io::ErrorKind::ConnectionAborted.into());
-            }
-            (Some(certifies), Some(name)) if !self.certificates.covers(&name) => {
-                certifies.certify(&name).await;
-            }
-            _ => {}
-        }
-        let config = Arc::clone(&self.config);
-        timeout(PATIENCE, begun.into_stream(config)).await?
+        Ok(Greeted {
+            tls: self,
+            begun,
+            name,
+            wants,
+        })
     }
 }
 
-/// Shows the authority that has `begun` who runs `name`, where `certifies`
-/// knows how.
-async fn prove<S: AsyncRead + AsyncWrite + Unpin>(
-    certifies: &dyn Certifies,
-    name: &str,
+/// What a client came for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wants {
+    /// It is an authority, which checks who runs a name.
+    Proof,
+    /// To speak over what is encrypted.
+    Session,
+}
+
+/// A client that said whom it means, and waits for an answer.
+pub struct Greeted<'tls, S> {
+    tls: &'tls Tls,
     begun: StartHandshake<S>,
-) -> io::Result<()> {
-    if let Some(proof) = timeout(PATIENCE, certifies.proof(name)).await? {
-        let config = Arc::clone(proof.config());
-        let _shown = timeout(PATIENCE, begun.into_stream(config)).await??;
+    /// The name it asks for, in lowercase.
+    name: Option<String>,
+    wants: Wants,
+}
+
+impl<S> fmt::Debug for Greeted<'_, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Greeted")
+            .field("name", &self.name)
+            .field("wants", &self.wants)
+            .finish_non_exhaustive()
     }
-    Ok(())
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Greeted<'_, S> {
+    /// Has a certificate made for the name the client asks for, if there is
+    /// none and somebody [`Certifies`]: ends once it is, or will not be for
+    /// now.
+    #[must_use]
+    pub async fn certified(self) -> Self {
+        if let (Some(certifies), Some(name), Wants::Session) =
+            (&self.tls.certifies, &self.name, self.wants)
+            && !self.tls.certificates.covers(name)
+        {
+            certifies.certify(name).await;
+        }
+        self
+    }
+
+    /// Comes to terms with the client.
+    ///
+    /// # Errors
+    ///
+    /// When the client leaves, they do not come to terms, or it is an
+    /// authority, which came for the handshake alone.
+    pub async fn agreed(self) -> io::Result<TlsStream<S>> {
+        match (&self.tls.certifies, &self.name, self.wants) {
+            (Some(certifies), Some(name), Wants::Proof) => {
+                if let Some(proof) = certifies.proof(name).await {
+                    let config = Arc::clone(proof.config());
+                    let _shown = self.begun.into_stream(config).await?;
+                }
+                Err(io::ErrorKind::ConnectionAborted.into())
+            }
+            _ => self.begun.into_stream(Arc::clone(&self.tls.config)).await,
+        }
+    }
 }
 
 /// Whether the client of `stream` said that it speaks `spoken`, and that is

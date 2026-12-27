@@ -15,6 +15,7 @@
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
+use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,7 +32,11 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use oleaph_doors::Guest;
 use oleaph_tls::{Spoken, Tls, TlsStream};
 use tokio::net::TcpListener;
+use tokio::time::timeout;
 
+/// How long a client has to begin the handshake, and to end it. What it waits
+/// for a certificate in between is not its fault.
+const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How long a connection stays open that asks for nothing.
 const IDLE: Duration = Duration::from_secs(60);
 /// How often a connection over which nothing comes is asked whether the
@@ -137,16 +142,23 @@ impl Entrance {
     }
 }
 
-/// Has `answer` answer each request of `guest`, once it agreed with `tls` how
-/// to speak.
+/// Has `answer` answer each request of `guest`, once it agreed with `tls` in
+/// time how to speak.
 async fn admit<F>(guest: Guest, tls: Tls, answer: impl Fn(Request<Incoming>) -> F + Send + 'static)
 where
     F: Future<Output = Answered> + Send + 'static,
 {
     let origin = guest.origin();
-    if let Ok(stream) = tls.over(guest).await {
+    if let Ok(stream) = agreed(guest, &tls).await {
         meet(stream, move |request| answer(settled(request, origin))).await;
     }
+}
+
+/// What is encrypted once `guest` agreed with `tls` in time.
+async fn agreed(guest: Guest, tls: &Tls) -> io::Result<TlsStream<Guest>> {
+    let greeted = timeout(HANDSHAKE, tls.greeted(guest)).await??;
+    let greeted = greeted.certified().await;
+    timeout(HANDSHAKE, greeted.agreed()).await?
 }
 
 /// Has `answer` answer each request that comes over `stream`, in what its
@@ -192,7 +204,7 @@ where
     }
     // The client is told, and has as long to take what is still on its way.
     connection.as_mut().graceful_shutdown();
-    let _ended = tokio::time::timeout(IDLE, connection).await;
+    let _ended = timeout(IDLE, connection).await;
 }
 
 /// What a connection's client asked for so far.

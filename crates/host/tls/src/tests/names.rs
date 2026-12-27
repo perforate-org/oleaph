@@ -145,11 +145,3 @@ async fn an_authority_is_shown_the_proof_alone_and_for_as_long_as_it_lasts() {
     *maker.proof.lock() = None;
     assert_eq!(ended(&tls, &authority, "own.example").await, (false, false));
 }
-
-#[tokio::test(start_paused = true)]
-async fn a_client_that_says_nothing_is_let_go() {
-    let tls = Tls::showing(Certificates::default(), &[]).unwrap();
-    let (near, _far) = tokio::io::duplex(1 << 16);
-    let ended = tls.over(near).await.unwrap_err();
-    assert_eq!(ended.kind(), std::io::ErrorKind::TimedOut);
-}
