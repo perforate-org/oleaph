@@ -7,13 +7,13 @@
 
 mod certified;
 pub mod chunks;
-pub mod copies;
 pub mod daemon;
 mod faces;
 pub(crate) mod gql;
 pub mod installing;
 pub mod keeping;
 mod names;
+pub mod publishing;
 mod sql;
 pub mod standalone;
 pub mod tending;
@@ -30,6 +30,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use futures_util::future::{OptionFuture, join_all};
+use hyper::Request;
+use hyper::body::Incoming;
 use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
@@ -38,7 +40,7 @@ use oleaph_client::{
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_edge::{Entrance, Moved};
-use oleaph_http::{Channels, Door, Views};
+use oleaph_http::{Channels, Door, Handed, Views};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::{Assurance, SpaceName};
@@ -47,6 +49,7 @@ use oleaph_net::{
 };
 use oleaph_objects::Keys;
 use oleaph_objects::s3::{Access, Gate, Keyring};
+use oleaph_publish::Intake;
 use oleaph_query::{Known, Queries};
 use oleaph_raft::Herald;
 use oleaph_resp::{Cluster, Databases, OneSpace, Relay, Server, Topology, serve};
@@ -62,6 +65,7 @@ use tokio::sync::mpsc;
 use self::certified::Certified;
 use self::faces::{Faces, Named};
 use self::names::Names;
+use self::publishing::Records;
 use crate::NodeError;
 use crate::args::{Certificate, Entrances};
 use crate::args::{Gateway, Joining, Lodger, Lodges, Numbered, Op, Session};
@@ -556,6 +560,8 @@ pub struct Serving {
     names: Option<Names>,
     /// The spaces that anyone who reaches it may read, and how.
     open: BTreeSet<(Door, SpaceName)>,
+    /// What answers the CI jobs that put versions of apps.
+    intake: Intake<Records, oleaph_publish::Web>,
     /// Where it counts how it answers the requests for the apps' pages.
     views: Arc<Views>,
 }
@@ -564,23 +570,25 @@ impl Serving {
     /// It checks the chains of callers with `trust`, serves apps at their
     /// own origins under `hosting` if given, and at the domains that the name
     /// server at `domains` says are theirs, if given, and lets anyone read the
-    /// spaces `open` as it says. How it answers the requests for the
-    /// apps' pages it counts in `views`.
+    /// spaces `open` as it says. The publishers of `records` put versions of
+    /// apps. How it answers the requests for the apps' pages it counts in
+    /// `views`.
     ///
     /// # Errors
     ///
-    /// When what asks the name server cannot be made.
+    /// When what asks the name server, or the CI services, cannot be made.
     pub fn new(
         trust: oleaph_crypto::Trust,
         (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
         open: BTreeSet<(Door, SpaceName)>,
-        views: Arc<Views>,
+        (records, views): (Records, Arc<Views>),
     ) -> std::io::Result<Self> {
         Ok(Self {
             trust,
             hosting,
             names: domains.map(Names::told_by).transpose()?,
             open,
+            intake: Intake::new(records, oleaph_publish::Web::new()?),
             views,
         })
     }
@@ -828,6 +836,13 @@ impl oleaph_http::Apps for Apps {
         Direct::new(&self.client)
             .ask(space, &question, quality)
             .await
+    }
+
+    async fn publish(&self, request: Request<Incoming>) -> Handed {
+        if !request.uri().path().starts_with(oleaph_publish::PATH) {
+            return Handed::Continue(request);
+        }
+        Handed::Break(self.serving.intake.answer(request).await)
     }
 
     fn is_open(&self, space: SpaceId, door: Door) -> bool {

@@ -5,7 +5,7 @@ use std::io;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use http_body_util::{BodyExt as _, Full};
+use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::Bytes;
 use hyper::{Request, Response, StatusCode};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
@@ -64,6 +64,8 @@ pub type Answer = Response<Vec<u8>>;
 /// on a thread of the fetcher's own.
 #[derive(Debug)]
 pub struct Fetcher {
+    /// The most bytes of an answer's body that it reads.
+    most: usize,
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
     /// There until it is dropped.
     runtime: Option<Runtime>,
@@ -87,9 +89,18 @@ impl Fetcher {
             .enable_http1()
             .build();
         Ok(Self {
+            most: usize::MAX,
             client: Client::builder(TokioExecutor::new()).build(connector),
             runtime: Some(runtime),
         })
+    }
+
+    /// The same, that reads at most `most` bytes of an answer's body: a longer
+    /// answer is an error.
+    #[must_use]
+    pub const fn reading(mut self, most: usize) -> Self {
+        self.most = most;
+        self
     }
 
     /// What the server answers the request that `made` makes. It is made and
@@ -120,9 +131,11 @@ impl Fetcher {
     fn send(&self, request: Request<Bytes>) -> io::Result<Answer> {
         let sending = patience(request.body().len());
         let answering = self.client.request(request.map(Full::new));
+        let most = self.most;
         let answering = async move {
             let response = timeout(sending, answering).await?;
-            let (head, mut rest) = response.map_err(io::Error::other)?.into_parts();
+            let (head, rest) = response.map_err(io::Error::other)?.into_parts();
+            let mut rest = Limited::new(rest, most);
             let mut body = Vec::new();
             while let Some(frame) = timeout(PATIENCE, rest.frame()).await? {
                 let frame = frame.map_err(io::Error::other)?;
@@ -216,6 +229,20 @@ mod tests {
         assert_eq!(answer.headers()["location"], "/there");
         assert_eq!(answer.body(), b"hello");
         assert_eq!(times.get(), 3);
+    }
+
+    #[test]
+    fn an_answer_too_long_is_not_read() {
+        for (most, reads) in [(5, true), (4, false)] {
+            // Whatever may pass is asked again.
+            let address = server(&["200 hello"; 5]);
+            let answer = Fetcher::new("test").unwrap().reading(most).ask(|| {
+                Request::get(format!("http://{address}/"))
+                    .body(Bytes::new())
+                    .map_err(io::Error::other)
+            });
+            assert_eq!(answer.is_ok(), reads, "{answer:?}");
+        }
     }
 
     #[test]
