@@ -11,11 +11,18 @@
 //! members of the committee its terms believe for the registry. It offers
 //! them only when they list a later version than the terms follow, so
 //! members offer nothing while the registry stands still.
+//!
+//! While a namespace moves, its directory and the shard it goes to [look
+//! sooner](follow_awaiting): each takes the word of another shard only once
+//! it knows that one's committee, by the directory, and nobody writes to the
+//! namespace until then.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use oleaph_bft::Listed;
+use oleaph_bft::{Awaited, Listed};
+use oleaph_consensus::Replicated as _;
+use oleaph_meta::tenants::Tenants;
 use oleaph_shard::ShardId;
 
 use super::record::went_on;
@@ -80,4 +87,30 @@ pub async fn follow(
         .await
         .ok_or(Unfollowed::Current { shard, registry })?;
     Ok((registry, replica.list(&listed).await?))
+}
+
+/// Has each of `shards` that waits for another shard [`follow`] its directory.
+///
+/// One that a namespace is on its way to waits, and so does a directory that
+/// is to learn what came of one. The directory may tell of the other shard
+/// only since the namespace was to move.
+pub async fn follow_awaiting(
+    net: Net<'_>,
+    committees: &Committees,
+    shards: impl Iterator<Item = &ShardId>,
+) {
+    for shard in shards {
+        let Some(replica) = committees.get(shard) else {
+            continue;
+        };
+        let read = replica.read(|state| {
+            let kv = state.kv();
+            Awaited::all(kv).is_ok_and(|awaited| !awaited.is_empty())
+                || Tenants::pending(kv, 1).is_ok_and(|pending| !pending.is_empty())
+        });
+        if read.await.unwrap_or(false) {
+            // What it did not follow now, it follows when it looks next.
+            drop(follow(net, committees, *shard).await);
+        }
+    }
 }

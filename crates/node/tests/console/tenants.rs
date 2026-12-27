@@ -394,9 +394,12 @@ fn a_steward_moves_a_namespace_and_its_owner_finds_it() {
     assert!(put.starts_with("committed at"), "{put}");
 
     let owner = principal_of(ann.path());
+    // The next errands are ten seconds away, and so is when the shards next
+    // follow the directory: 92 was not told of 91 yet.
+    for chore in ["errand", "follow"] {
+        drop(console.ask(&format!("after {chore}"), 1));
+    }
     assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
-    // The next errands are ten seconds away.
-    drop(console.ask("after errand", 1));
     assert_eq!(console.ask("tenant 90 move 1 92", 1), "ok", "asked");
     let mut shown = String::new();
     let is_moved = console.rounds_within("reap", BRINGS, |asked| {
