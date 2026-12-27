@@ -134,7 +134,7 @@ pub fn read_for_caller(statement: &Statement) -> Result<Answer, Error> {
     })
 }
 
-/// As [`write`], of what whoever made the call may see and change: what
+/// As [`write()`], of what whoever made the call may see and change: what
 /// [`ForCaller::ask`](crate::ForCaller::ask) asks in an update.
 ///
 /// # Errors
