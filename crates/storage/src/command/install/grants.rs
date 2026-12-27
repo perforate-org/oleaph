@@ -1,4 +1,4 @@
-//! The keys outside its own space an app may reach: what the operator
+//! The keys outside its own area an app may reach: what the operator
 //! grants it.
 
 use std::fmt;
@@ -9,7 +9,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use crate::command::body::Access;
 use crate::error::{Error, Result};
 
-/// Something outside its own space an app may read, or read and write.
+/// Something outside its own area an app may read, or read and write.
 ///
 /// It is the keys that begin with a prefix, or the space's graph. Written
 /// `read:<prefix>` or `write:<prefix>`, the prefix in UTF-8, and

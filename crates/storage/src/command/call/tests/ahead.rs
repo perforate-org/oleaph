@@ -21,7 +21,7 @@ use crate::span::{End, SpaceId, Span, Spans};
 use crate::state::{KvState, Noted};
 use crate::version::Version;
 
-/// Reads a key of each shard and all of the space, and writes one of each.
+/// Reads a key of each shard and all of the area, and writes one of each.
 const SUMS: &str =
     "read app/shop/a\nread app/shop/z\nall\nput app/shop/b 1\nput app/shop/y 1\nburn 7";
 
@@ -222,10 +222,10 @@ fn a_shard_refuses_a_claim_its_keys_do_not_bear_out() {
     let refused = Outcome::Aborted(Abort::Unfounded(ID));
     assert_eq!(lies(&|_| {}), prepared());
     let whole = |entries: &[(&str, &str)]| {
-        let space = Span::new("app/shop/", End::past_prefix(b"app/shop/")).unwrap();
+        let area = Span::new("app/shop/", End::past_prefix(b"app/shop/")).unwrap();
         let entries = entries.iter().map(|(k, v)| ((*k).into(), (*v).into()));
         let mut read = Scout::default();
-        read.scanned(&space, entries.collect());
+        read.scanned(&area, entries.collect());
         read
     };
     let told = |entries: &[(&str, &str)]| lies(&|read| *read = whole(entries));

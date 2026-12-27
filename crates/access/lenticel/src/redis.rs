@@ -12,8 +12,8 @@ use oleaph_resp::{Databases, serve};
 use tokio::runtime;
 use tokio::sync::oneshot;
 
+use crate::area::Area;
 use crate::guard::failed;
-use crate::space::Space;
 
 /// How many databases the program may select, as many as a Redis server has
 /// unless it is told otherwise.
@@ -24,7 +24,7 @@ const DATABASES: u32 = 16;
 pub(crate) struct Redis<S> {
     listener: TcpListener,
     /// The thread that answers, and with what.
-    serving: Option<(Serving, Space<S>)>,
+    serving: Option<(Serving, Area<S>)>,
 }
 
 impl<S: Shards + Send + 'static> Redis<S> {
@@ -40,17 +40,17 @@ impl<S: Shards + Send + 'static> Redis<S> {
         self.serving = None;
     }
 
-    /// Answers with what `space` holds from now on.
-    pub(crate) fn start(&mut self, space: Space<S>) -> Result<(), PlotError> {
+    /// Answers with what `area` holds from now on.
+    pub(crate) fn start(&mut self, area: Area<S>) -> Result<(), PlotError> {
         self.stop();
-        let serving = Serving::start(&self.listener, &space).map_err(|error| failed(&error))?;
-        self.serving = Some((serving, space));
+        let serving = Serving::start(&self.listener, &area).map_err(|error| failed(&error))?;
+        self.serving = Some((serving, area));
         Ok(())
     }
 
     /// What it answers with, while it does.
-    pub(crate) fn space(&self) -> Option<&Space<S>> {
-        self.serving.as_ref().map(|(_, space)| space)
+    pub(crate) fn area(&self) -> Option<&Area<S>> {
+        self.serving.as_ref().map(|(_, area)| area)
     }
 }
 
@@ -68,7 +68,7 @@ struct Serving {
 impl Serving {
     fn start<S: Shards + Send + 'static>(
         listener: &TcpListener,
-        space: &Space<S>,
+        area: &Area<S>,
     ) -> io::Result<Self> {
         let listener = listener.try_clone()?;
         listener.set_nonblocking(true)?;
@@ -80,8 +80,8 @@ impl Serving {
             tokio::net::TcpListener::from_std(listener)?
         };
         let more = (1..DATABASES).filter_map(NonZeroU32::new);
-        let databases = more.fold(Databases::new(space.clone()), |databases, number| {
-            databases.numbered(number, space.database(number.get()))
+        let databases = more.fold(Databases::new(area.clone()), |databases, number| {
+            databases.numbered(number, area.database(number.get()))
         });
         let (stop, stopped) = oneshot::channel::<()>();
         let thread = Builder::new()

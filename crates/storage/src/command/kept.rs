@@ -65,7 +65,7 @@ pub(crate) struct Procedures {
     settings: Settings,
     /// The outcalls that await answers: a copy of the shard shares them.
     outbox: Sharing<OutcallId, Sent>,
-    /// What each app may reach outside its space, for the apps granted
+    /// What each app may reach outside its area, for the apps granted
     /// any.
     grants: BTreeMap<AppName, Grants>,
     /// The messages the shard's apps took, until each may no longer be
@@ -90,7 +90,7 @@ impl Procedures {
     /// [`Abort::Uninstalled`] when it calls an app the shard has not
     /// installed, or a version of one it does not keep, [`Abort::Misdigested`] when it calls an app and carries
     /// a body, [`Abort::Ungranted`] when it declares keys outside the
-    /// app's space that the app is not granted, and [`Abort::Exhausted`]
+    /// app's area that the app is not granted, and [`Abort::Exhausted`]
     /// when the app burned the fuel its space gives it for the period.
     pub(crate) fn resolve(&self, call: &Call) -> Result<Kept, Abort> {
         let digest = call.installed(|app| self.apps.get(app))?;
@@ -151,10 +151,10 @@ impl Procedures {
     /// # Errors
     ///
     /// [`Abort::Ungranted`] when a call of an app writes a key outside
-    /// its space that no grant lets it write, [`Abort::Full`] when it
-    /// writes, or changes the graph, while its space stores more than its
+    /// its area that no grant lets it write, [`Abort::Full`] when it
+    /// writes, or changes the graph, while its area stores more than its
     /// space lets it,
-    /// [`Abort::Guarded`] when another call writes an app's space, and
+    /// [`Abort::Guarded`] when another call writes an app's area, and
     /// [`Abort::Unanswerable`] when a call of no app asks for outcalls or
     /// publishes. Nothing changes then.
     pub(crate) fn ran(
@@ -174,7 +174,7 @@ impl Procedures {
                 return Err(Abort::Full);
             }
         }
-        // A call of an app writes only its own space and what its grants
+        // A call of an app writes only its own area and what its grants
         // open: it declares no other key.
         if by_app.is_none() && self.guards(writes) {
             return Err(Abort::Guarded);
@@ -199,22 +199,22 @@ impl Procedures {
     }
 
     /// Whether a call of an app writes, in `writes`, a key outside the
-    /// app's space that no grant lets it write.
+    /// app's area that no grant lets it write.
     fn oversteps(&self, call: &Call, writes: &WriteBatch) -> bool {
         call.app_name()
             .is_some_and(|app| self.steps_out(app, writes))
     }
 
-    /// Whether `writes` holds a key outside the space of `app` that its
+    /// Whether `writes` holds a key outside the area of `app` that its
     /// grants do not open, by the key or as one beside the graph, or a value
     /// that charges another app.
     fn steps_out(&self, app: &AppName, writes: &WriteBatch) -> bool {
-        let (space, grants) = (app.space(), self.granted(app));
+        let (area, grants) = (app.area(), self.granted(app));
         writes.ops().iter().any(|op| {
             let key = op.key();
             let of_graph = grants.graph() == Some(Access::Write) && group::is_beside_graph(key);
             let outside =
-                !key.starts_with(&space) && !grants.admits(key, Access::Write) && !of_graph;
+                !key.starts_with(&area) && !grants.admits(key, Access::Write) && !of_graph;
             let charges_another = match op {
                 KvOp::Put { value, .. } => {
                     Charge::of(key, value).is_some_and(|charge| charge.app() != app)
@@ -242,7 +242,7 @@ impl Procedures {
     ///
     /// [`Abort::Uninstalled`] when the app is not installed here,
     /// [`Abort::Reinstalled`] when it is at another version,
-    /// [`Abort::Ungranted`] when `writes` holds a key outside its space
+    /// [`Abort::Ungranted`] when `writes` holds a key outside its area
     /// that its grants do not open, or they do not let it do `drawn` in the
     /// graph, and [`Abort::Full`] or
     /// [`Abort::Exhausted`] when it spent more than its space lets it.
@@ -309,7 +309,7 @@ impl Procedures {
     }
 
     /// Whether `writes` writes where only apps may: anywhere, on a shard
-    /// only apps may write, or else in the space of an app installed,
+    /// only apps may write, or else in the area of an app installed,
     /// which only the app's own calls write.
     pub(crate) fn guards(&self, writes: &WriteBatch) -> bool {
         let mut keys = writes.ops().iter().map(KvOp::key);
@@ -324,13 +324,13 @@ impl Procedures {
         }
     }
 
-    /// What `app` may reach outside its space.
+    /// What `app` may reach outside its area.
     pub(crate) fn granted(&self, app: &AppName) -> &Grants {
         static NONE: Grants = Grants::NONE;
         self.grants.get(app).unwrap_or(&NONE)
     }
 
-    /// The apps granted keys outside their spaces, each with its grants.
+    /// The apps granted keys outside their areas, each with its grants.
     pub(crate) fn grants(&self) -> impl Iterator<Item = (&AppName, &Grants)> {
         self.grants.iter()
     }
