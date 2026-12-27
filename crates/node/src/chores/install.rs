@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_meta::{Day, Installing, Registry, SpaceName, module};
+use oleaph_meta::{Day, Enrolled, Installing, Registry, SpaceName, module};
 use oleaph_net::{Inbox, Replica};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
@@ -55,6 +55,13 @@ pub enum Unrecorded {
     /// That guards the machines the space is on.
     #[error("only {0}'s operator says that, at the console")]
     Reserved(SpaceName),
+    /// A committee keeps the space, and takes versions of its apps from its
+    /// controllers alone.
+    #[error("{0} is kept by a committee, and has no publishers")]
+    Unpublished(SpaceName),
+    /// The number drawn for a publisher is another's.
+    #[error("the number drawn is another publisher's: try again")]
+    Taken,
     /// Something else came of it.
     #[error("unexpected {0}")]
     Unexpected(String),
@@ -80,6 +87,30 @@ pub fn told(name: &SpaceName, installing: Installing) -> Result<String, Unrecord
         Installing::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
         Installing::Reserved(_) => Err(Unrecorded::Reserved(name)),
         other @ (Installing::Lacking(_) | _) => Err(Unrecorded::Unexpected(format!("{other:?}"))),
+    }
+}
+
+/// The publishers of the space `name` as whoever asked is told, a line each:
+/// the number, the app and the publisher.
+///
+/// # Errors
+///
+/// When the meta shard changed and told nothing, as [`Unrecorded`] says.
+pub fn enlisted(name: &SpaceName, enrolled: Enrolled) -> Result<String, Unrecorded> {
+    let name = name.clone();
+    match enrolled {
+        Enrolled::Enrolled(_, publishers) => {
+            let lines = publishers.to_string();
+            Ok(match lines.trim_end() {
+                "" => format!("ok: {name} has no publishers"),
+                lines => lines.to_owned(),
+            })
+        }
+        Enrolled::Taken(_) => Err(Unrecorded::Taken),
+        Enrolled::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
+        Enrolled::Unrecorded(_) => Err(Unrecorded::Unpublished(name)),
+        Enrolled::Unknown(unknown) => Err(Unrecorded::Unknown(unknown)),
+        other => Err(Unrecorded::Unexpected(format!("{other:?}"))),
     }
 }
 

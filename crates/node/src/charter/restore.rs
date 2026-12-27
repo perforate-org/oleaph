@@ -17,7 +17,7 @@ use oleaph_objects::Depot;
 use oleaph_raft::{Archive, Audit, Backup, Broken, Check, Deadline, Held, NodeId, Peer, Verdict};
 use oleaph_shard::{ShardId, SpaceId};
 
-use crate::args::moment::Moment;
+use crate::args::archival::moment::Moment;
 use crate::bodies::{self, CHUNKS, Source, Uncarried};
 use crate::charter::chronicle::Chronicle;
 

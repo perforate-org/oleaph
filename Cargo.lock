@@ -3423,6 +3423,7 @@ version = "0.0.1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
+ "oleaph-crypto",
  "proptest",
  "serde",
  "serde_json",
@@ -3545,6 +3546,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-itf",
+ "oleaph-jobs",
  "oleaph-meta",
  "oleaph-pieces",
  "oleaph-shard",
@@ -3629,6 +3631,7 @@ dependencies = [
  "oleaph-http",
  "oleaph-index",
  "oleaph-infer",
+ "oleaph-jobs",
  "oleaph-join",
  "oleaph-judge",
  "oleaph-keeper",
