@@ -95,20 +95,32 @@ fn what_is_begun_of_a_column_is_kept() {
 }
 
 #[test]
-fn a_column_gets_another_type_at_one_moment() {
+fn what_is_of_one_thing_alone_is_done_in_steps() {
     let (people, _) = done(&Catalog::default(), PERSON);
-    for (change, pace) in [
-        ("DROP COLUMN age", Pace::Staged),
-        ("ALTER COLUMN age SET NOT NULL", Pace::Staged),
-        ("ALTER COLUMN age TYPE INTEGER", Pace::AtOnce),
-        ("DROP COLUMN age, DROP COLUMN name", Pace::AtOnce),
+    for (sql, pace) in [
+        ("ALTER TABLE person DROP COLUMN age", Pace::Staged),
+        (
+            "ALTER TABLE person ALTER COLUMN age SET NOT NULL",
+            Pace::Staged,
+        ),
+        (
+            "ALTER TABLE person ALTER COLUMN age TYPE INTEGER",
+            Pace::AtOnce,
+        ),
+        (
+            "ALTER TABLE person DROP COLUMN age, DROP COLUMN name",
+            Pace::AtOnce,
+        ),
+        ("DROP TABLE person", Pace::Staged),
+        ("DROP TABLE person, pet", Pace::AtOnce),
+        ("DROP INDEX one", Pace::Staged),
+        ("DROP INDEX one, two", Pace::AtOnce),
     ] {
-        let sql = format!("ALTER TABLE person {change}");
-        let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(&sql)) else {
+        let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(sql)) else {
             panic!("{sql} declares nothing");
         };
         let definition = Definition::of(&defining, &people).unwrap();
-        assert_eq!(definition.pace(), pace, "{change}");
+        assert_eq!(definition.pace(), pace, "{sql}");
     }
 }
 
