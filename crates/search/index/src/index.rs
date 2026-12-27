@@ -20,8 +20,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 
 use oleaph_storage::{Seek, Seeking, Span, Version};
 
-use crate::filter::Filter;
+use crate::found::{Found, Hit};
 use crate::passage::{CUTTING, passages};
+use crate::query::Query;
 use crate::reader::Reader;
 use crate::text::contents_of;
 
@@ -69,54 +70,6 @@ pub enum Applied {
     Indexed,
     /// The index was already at or past the version, and did nothing.
     Already,
-}
-
-/// A passage that matched a search.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hit {
-    key: Vec<u8>,
-    passage: u16,
-    text: String,
-    score: u32,
-}
-
-impl Hit {
-    /// The key of the document the passage is in.
-    #[must_use]
-    pub fn key(&self) -> &[u8] {
-        &self.key
-    }
-
-    /// The passage's number within its document, from 0.
-    #[must_use]
-    pub const fn passage(&self) -> u16 {
-        self.passage
-    }
-
-    /// The passage's text.
-    #[must_use]
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    /// The fused score, or the reranked one: higher ranks first. Scores
-    /// compare only within one search.
-    #[must_use]
-    pub const fn score(&self) -> u32 {
-        self.score
-    }
-}
-
-/// The hit as a client or an app hears of it.
-impl From<&Hit> for oleaph_storage::Hit {
-    fn from(hit: &Hit) -> Self {
-        Self::new(
-            hit.key.clone(),
-            hit.passage,
-            hit.text.clone(),
-            hit.score.into(),
-        )
-    }
 }
 
 /// How far [`Index::embed`] came.
@@ -413,21 +366,47 @@ impl Index {
             .search(&self.encoder, (query, Scope::Everything), k)
     }
 
-    /// The `k` passages that best match `query`, as [`Index::search`] ranks
-    /// them, among those of the documents `filter` holds of: `k` as long as
-    /// there are so many, however few documents it leaves.
+    /// The documents that `query` asks for, each by its best passage, and how
+    /// many there are.
+    ///
+    /// Without an order they come as [`Index::search`] ranks them, or as
+    /// [`Index::search_reranked`] does when there is a `reader`. In an order
+    /// come those alone that have the words, any of which may be mistyped or
+    /// not all typed yet; where none has any, the best that are found by
+    /// meaning.
+    ///
+    /// Those that have the words are what is counted too: as good as all of
+    /// the words that the documents with most of them have. What ranks well
+    /// without them is counted once the search has come to it.
     ///
     /// # Errors
     ///
-    /// As [`Index::search`].
-    pub fn search_where(
-        &self,
-        query: &str,
-        filter: &Filter,
-        k: usize,
-    ) -> Result<Vec<Hit>, IndexError> {
-        self.snapshot()
-            .search(&self.encoder, (query, Scope::Matching(filter)), k)
+    /// As [`Index::search_reranked`].
+    pub fn find(&self, query: &Query, reader: Option<&Reader>) -> Result<Found, IndexError> {
+        self.snapshot().find(&self.encoder, query, reader)
+    }
+
+    /// As [`Index::find`], in the documents of all of `indexes`, as if one
+    /// held them: no two have a document of one key, and they embed alike.
+    ///
+    /// # Errors
+    ///
+    /// As [`Index::find`].
+    pub fn find_in<'a>(
+        indexes: impl IntoIterator<Item = &'a Self>,
+        query: &Query,
+        reader: Option<&Reader>,
+    ) -> Result<Found, IndexError> {
+        let mut indexes = indexes.into_iter();
+        let Some(first) = indexes.next() else {
+            return Ok(Found::default());
+        };
+        let more: Vec<Arc<Snapshot>> = indexes.map(Self::snapshot).collect();
+        if more.is_empty() {
+            return first.find(query, reader);
+        }
+        let together = first.snapshot().joined(&more);
+        together.find(&first.encoder, query, reader)
     }
 
     /// The `k` passages that best match `query`, as [`Index::search`] ranks
@@ -467,8 +446,8 @@ impl Index {
             .search_reranked(&self.encoder, query, k, reader)
     }
 
-    /// The documents of `changes`, which are at `keys`, that have text, cut
-    /// into passages: those the documents had before with their embeddings.
+    /// The documents of `changes`, which are at `keys`, that a search reads
+    /// something in, cut into passages: those the documents had before with their embeddings.
     fn cut(&self, changes: &Changes, keys: &BTreeSet<&[u8]>) -> Result<Cut, IndexError> {
         let mut cut = Cut::default();
         for (key, value) in changes {
@@ -643,6 +622,20 @@ mod tests {
         assert_eq!(left, 300 - 256);
         assert_eq!(index.embed().unwrap(), Embedded::Some);
         assert_eq!(index.embed().unwrap(), Embedded::All);
+    }
+
+    #[test]
+    fn an_object_without_words_is_held_and_not_embedded() {
+        let index = Index::new(Encoder::Embedded(tiny().unwrap()));
+        let documents = [put("a", r#"{"price": 5}"#), put("b", "ship")];
+        index.settle(Version::new(1), documents).unwrap();
+        assert_eq!(index.embed().unwrap(), Embedded::Some);
+        assert_eq!(index.embed().unwrap(), Embedded::All);
+        assert_eq!(index.len(), 2);
+        assert_eq!(embedded(&index), ["ship"]);
+        assert_eq!(index.search("nerve", 10).unwrap().len(), 1, "`b` is near");
+        let all = index.find(&crate::Query::new("", 10), None).unwrap();
+        assert_eq!(all.total(), 2);
     }
 
     #[test]
