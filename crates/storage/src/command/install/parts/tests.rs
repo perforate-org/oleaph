@@ -77,7 +77,7 @@ fn a_manifest_picks_the_parts_wanted_each_once() {
     let (manifest, cut) = Manifest::of(&body);
     let [first, second, end] = [&one, &two, b"end".as_slice()].map(Digest::component);
     let picked = manifest.pick(&cut, &[first, end].into());
-    assert!(picked == [(first, one.as_slice()), (end, b"end")]);
+    assert_eq!(picked, [(first, one.as_slice()), (end, b"end")]);
     assert!(manifest.pick(&cut, &[].into()).is_empty());
     assert_eq!(manifest.pick(&cut, &[second].into()).len(), 1);
 }
