@@ -223,9 +223,9 @@ impl Definition {
     pub fn of(defining: &Defining, catalog: &Catalog) -> Result<Self, SqlError> {
         // What it means may be for the enumerated types of the catalog to say.
         let mut types = defining.parsed.mentions().types();
-        let typed = types.next().map(|_| by(&defining.text, catalog));
-        let typed = typed.transpose()?;
-        let parsed = typed.as_ref().unwrap_or(&defining.parsed);
+        let opened = types.next().map(|_| by(&defining.text, catalog));
+        let opened = opened.transpose()?;
+        let parsed = opened.as_ref().unwrap_or(&defining.parsed);
         if let Lowered::Schema(change) = parsed.lower(&Schema::new(catalog))? {
             Ok(Self(change))
         } else {

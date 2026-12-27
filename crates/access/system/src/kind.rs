@@ -302,6 +302,7 @@ impl From<ColumnType> for Kind {
             ColumnType::Int4 => Scalar::Int4,
             ColumnType::Int8 => Scalar::Int8,
             ColumnType::Float4 => Scalar::Float4,
+            ColumnType::Float8 => Scalar::Float8,
             ColumnType::Instant => Scalar::TimestampTz,
             ColumnType::Interval => Scalar::Interval,
             ColumnType::Bytes => Scalar::Bytes,

@@ -557,6 +557,15 @@ fn what_rows_meet_is_told_as_postgresql_does() {
     let client = Client::of(catalog);
     for (text, wanted) in [
         (
+            "SELECT pg_get_constraintdef(oid, true) FROM pg_constraint ORDER BY conname",
+            &[
+                "PRIMARY KEY (no)",
+                "CHECK (price > 0)",
+                "CHECK (was > price AND no <> 3)",
+                "CHECK (no > 1)",
+            ][..],
+        ),
+        (
             "SELECT k.conname, k.contype, k.conkey, k.confkey, k.conindid, k.connoinherit, pg_get_constraintdef(k.oid) \
              FROM pg_constraint k ORDER BY k.conname",
             &[
