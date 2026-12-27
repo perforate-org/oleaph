@@ -84,15 +84,9 @@ impl<L: Site> Tabling<L> {
     ) -> Result<(), Unanswered> {
         loop {
             let done = self.once(change).await;
-            if let Err(Unanswered::Catalog(Error::Undeclared(why))) = &done
-                && !together.is_empty()
-            {
-                let catalog = self.read().await?;
-                let first = together.iter().find(|one| one.goes_first(why, &catalog));
-                if let Some(first) = first {
-                    Box::pin(self.one(first, together)).await?;
-                    continue;
-                }
+            if let Some(first) = self.first(&done, together).await? {
+                Box::pin(self.one(first, together)).await?;
+                continue;
             }
             match (done, change.dependents()) {
                 (
@@ -136,6 +130,23 @@ impl<L: Site> Tabling<L> {
         };
         let gone = TableChange::Narrow(rows, column.clone(), Dependents::Go, Otherwise::Holds);
         Box::pin(self.one(&gone, &[])).await
+    }
+
+    /// The change, of those that go `together`, to make before the one that
+    /// came to `done`.
+    async fn first<'c>(
+        &mut self,
+        done: &Result<(), Unanswered>,
+        together: &'c [TableChange],
+    ) -> Result<Option<&'c TableChange>, Unanswered> {
+        let Err(Unanswered::Catalog(Error::Undeclared(why))) = done else {
+            return Ok(None);
+        };
+        if together.is_empty() {
+            return Ok(None);
+        }
+        let catalog = self.read().await?;
+        Ok(together.iter().find(|one| one.goes_first(why, &catalog)))
     }
 
     /// Makes `change`, unless something else is in its way.

@@ -41,13 +41,10 @@ pub(super) fn define(held: &mut Held, text: &str) -> Result<(), Failed> {
 fn one(held: &mut Held, change: &TableChange, together: &[TableChange]) -> Result<(), Failed> {
     loop {
         let done = once(held, change);
-        let first = done.as_ref().err().and_then(|failed| match failed {
-            Failed::Undeclared(why) => together
-                .iter()
-                .find(|other| other.goes_first(why, &held.catalog)),
-            _ => None,
-        });
-        if let Some(first) = first {
+        let mut others = together.iter();
+        if let Err(Failed::Undeclared(why)) = &done
+            && let Some(first) = others.find(|other| other.goes_first(why, &held.catalog))
+        {
             one(held, first, together)?;
             continue;
         }
