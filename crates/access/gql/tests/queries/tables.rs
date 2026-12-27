@@ -4,6 +4,7 @@ mod aggregates;
 mod asides;
 mod beside;
 mod documents;
+mod drawn;
 mod functions;
 mod groupings;
 mod joins;

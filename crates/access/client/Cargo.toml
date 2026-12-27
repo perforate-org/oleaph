@@ -27,7 +27,9 @@ json = ["dep:serde_json"]
 blake3.workspace = true
 futures-channel.workspace = true
 futures-util.workspace = true
+getrandom.workspace = true
 lara-graph.workspace = true
+leaph-gql.workspace = true
 oleaph-bft = { workspace = true, optional = true }
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true

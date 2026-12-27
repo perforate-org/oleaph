@@ -175,7 +175,8 @@ fn standing<E>(broken: Broken<Apart<E>>) -> Result<Standing, E> {
         | Broken::Record(_)
         | Broken::Unnumbered
         | Broken::TooMany
-        | Broken::Lost => Ok(Standing::Whole),
+        | Broken::Lost
+        | Broken::Certain => Ok(Standing::Whole),
     }
 }
 

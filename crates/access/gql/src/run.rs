@@ -48,7 +48,7 @@ use crate::plan::{
 };
 use crate::row::Row;
 use crate::row::element::Element;
-use crate::run::graph::Graph;
+use crate::run::graph::{Graph, drawn};
 use crate::run::group::joined::Joined;
 use crate::run::group::{Alike, Groups, Seen};
 
@@ -83,6 +83,9 @@ pub enum Broken<E> {
     /// What it read is still not known, so it would read it for good.
     #[error("what was read of the graph was lost")]
     Lost,
+    /// It asks for something random where there is nothing of the kind.
+    #[error("nothing random is to be had here")]
+    Certain,
 }
 
 /// `rows`, or what is to become them, unless they are too many.
@@ -292,11 +295,7 @@ impl<'run, G: Graph> Run<'run, G> {
             Step::Filter(conditions) => self.known.filter(conditions, rows).await,
             Step::Let(slot, value) => {
                 let values = self.each_value(value, &rows).await?;
-                let mut rows = rows.into_owned();
-                for (row, held) in rows.iter_mut().zip(values) {
-                    row.put(*slot, held);
-                }
-                Ok(rows)
+                Ok(putting(*slot, values, rows))
             }
             Step::Unnest {
                 entry,
@@ -346,6 +345,11 @@ impl<'run, G: Graph> Run<'run, G> {
             Step::Alike { of, times } => Ok(Alike::all(of, *times, &rows)),
             Step::Project(columns, repeats) => self.project(columns, *repeats, &rows).await,
             Step::Sort(keys) => self.sort(keys, first_of(after), rows.into_owned()).await,
+            Step::Draw(slot, of) => {
+                let (graph, _) = self.known.parts();
+                let values = drawn(graph, *of, rows.len())?;
+                Ok(putting(*slot, values, rows))
+            }
             Step::Aside(aside) => self.aside(within, aside, rows.into_owned()).await,
             Step::Current => {
                 self.known.facts_mut().catch_up();
@@ -729,6 +733,15 @@ const fn entries(value: &Value) -> Option<&[Value]> {
     } else {
         None
     }
+}
+
+/// `rows`, each with its own of `values` in `slot`.
+fn putting(slot: Slot, values: Vec<Value>, rows: Cow<'_, [Row]>) -> Vec<Row> {
+    let mut rows = rows.into_owned();
+    for (row, value) in rows.iter_mut().zip(values) {
+        row.put(slot, value);
+    }
+    rows
 }
 
 /// `rows` and `others` as one set, where `columns` says in which places each

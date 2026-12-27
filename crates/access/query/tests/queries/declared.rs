@@ -738,6 +738,35 @@ fn each_row_has_a_uuid_of_its_own() {
     });
 }
 
+#[test]
+fn whoever_asks_draws_what_nobody_can_tell() {
+    over(150, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE TABLE item (no INTEGER, id UUID)").await;
+        let anew =
+            "INSERT INTO item SELECT n, gen_random_uuid() FROM generate_series(1, 5) AS g(n)";
+        asked.does(anew).await;
+        let found = uuids(&asked.sql("SELECT id FROM item").await);
+        let mut seen: BTreeSet<_> = found.into_iter().collect();
+        for text in [
+            "SELECT gen_random_uuid() FROM item",
+            "UPDATE item SET id = uuidv7() RETURNING id",
+            "SELECT id FROM item",
+        ] {
+            let given = uuids(&asked.sql(text).await);
+            assert_eq!(given.len(), 5, "{text}");
+            seen.extend(given);
+        }
+        // What was written is what is read, and nothing else came twice.
+        assert_eq!(seen.len(), 15);
+        let low = "SELECT count(*) FROM item WHERE random() >= 0 AND random() < 1";
+        assert_eq!(asked.sql(low).await, [[Value::Int64(5)]]);
+        // Beside the tables of the system there is nothing random.
+        let of_system = "SELECT random() FROM pg_catalog.pg_type LIMIT 1";
+        asked.sql_fails(of_system, "random").await;
+    });
+}
+
 /// Beside a name that nothing has, before and after.
 #[test]
 fn whoever_knew_a_label_before_reads_it_as_it_is_declared_now() {

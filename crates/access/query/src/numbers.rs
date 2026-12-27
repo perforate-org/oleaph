@@ -10,7 +10,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
@@ -271,10 +270,7 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {
-        let mut seed = [0; 32];
-        getrandom::fill(&mut seed).map_err(|error| Error::Failed(error.to_string()))?;
-        let since = Duration::from_nanos(self.shards.now().nanos());
-        Ok(uuids.drawn(&seed, since, count))
+        self.basis.uuids(uuids, count)
     }
 }
 
@@ -318,6 +314,10 @@ impl<G: Graph + Sync> Graph for Looked<'_, G> {
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, G::Error> {
         self.graph.paged(pages).await
+    }
+
+    fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, G::Error> {
+        self.graph.uuids(uuids, count)
     }
 }
 

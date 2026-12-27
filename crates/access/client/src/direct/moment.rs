@@ -1,7 +1,10 @@
 //! A namespace's graph as a query reads it.
 
 use lara_graph::NodeLabel;
-use oleaph_gql::{Carried, Fragment, Graph, Listing, Page, Paged, Parted, RecordOf, Stretch};
+use leaph_gql::value::uuid::Uuid;
+use oleaph_gql::{
+    Carried, Fragment, Graph, Listing, Page, Paged, Parted, RecordOf, Stretch, Uuids,
+};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
@@ -52,6 +55,10 @@ impl<S: Shards> Graph for Moment<'_, S> {
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Error> {
         self.0.paged(pages).await?.paged(pages)
+    }
+
+    fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {
+        self.0.uuids(uuids, count)
     }
 }
 
