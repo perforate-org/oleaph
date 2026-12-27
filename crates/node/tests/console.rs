@@ -26,16 +26,12 @@ mod edge;
 mod engine;
 #[path = "console/gql.rs"]
 mod gql;
-#[path = "console/kept.rs"]
-mod kept;
 #[path = "console/lasting.rs"]
 mod lasting;
 #[path = "console/ledger.rs"]
 mod ledger;
 #[path = "console/objects.rs"]
 mod objects;
-#[path = "console/pieces.rs"]
-mod pieces;
 #[path = "console/doors/postgres.rs"]
 mod postgres;
 #[path = "console/quorum.rs"]
@@ -116,6 +112,11 @@ impl Console {
     /// Runs `oleaph run` with `args` and `--dir <dir>`, and waits for it
     /// to say it is ready.
     fn start(args: &[&str], dir: &Path) -> Self {
+        Self::telling(args, dir, Stdio::inherit())
+    }
+
+    /// The same, where `errors` takes what the node says on stderr.
+    fn telling(args: &[&str], dir: &Path, errors: Stdio) -> Self {
         let mut node = Command::new(OLEAPH)
             .arg("run")
             .args(args)
@@ -123,6 +124,7 @@ impl Console {
             .arg(dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(errors)
             .spawn()
             .unwrap();
         let stdin = node.stdin.take().unwrap();

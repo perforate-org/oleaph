@@ -9,10 +9,11 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{Incoming, Response};
 
 use super::hosted::{at, hosted};
+use super::hosted::{beside, tried};
 use super::{Echo, exchange, request_with, signer_of, soon};
 use crate::asked::{Domains, Visit};
 use crate::pages::Address;
-use crate::{LISTED, Untold};
+use crate::{LISTED, Names as Served, Untold};
 
 /// The name whose record says which app `shop.example` is of.
 const RECORD: &str = "_oleaph.shop.example";
@@ -145,6 +146,32 @@ async fn a_domain_is_served_only_if_both_sides_say_so() {
     assert!(unasked.starts_with("HTTP/1.1 404 "), "{unasked}");
     let elsewhere = exchange(&apps, &at("unlisted.example", "GET", "/notes", "")).await;
     assert!(elsewhere.starts_with("HTTP/1.1 404 "), "{elsewhere}");
+}
+
+#[tokio::test]
+async fn a_server_is_there_for_its_base_and_the_origins_and_domains_of_its_apps() {
+    let names = Served::of(shop());
+    assert!(format!("{names:?}").starts_with("Names { domains: "));
+    for (name, is_served) in [
+        ("apps.example", true),
+        ("site.games.apps.example", true),
+        ("shop.example", true),
+        ("shop.games.apps.example", false),
+        ("site.open.apps.example", false),
+        ("site.nowhere.apps.example", false),
+        ("games.apps.example", false),
+        ("a.site.games.apps.example", false),
+        ("unknown.example", false),
+        ("localhost", false),
+    ] {
+        assert_eq!(names.is_served(name).await, is_served, "{name}");
+    }
+    for (shown, is_served) in [(tried(), true), (beside(b"gone"), false)] {
+        let name = format!("{shown}.games.apps.example");
+        assert_eq!(names.is_served(&name).await, is_served, "{name}");
+    }
+    let nowhere = Served::of(Arc::new(Echo::default()));
+    assert!(!nowhere.is_served("shop.example").await);
 }
 
 #[tokio::test]
