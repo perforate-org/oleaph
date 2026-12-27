@@ -62,7 +62,7 @@ pub struct Changes {
     pub entered: Vec<(Numbered, Place)>,
     /// Partitions that are marked though none of their vertices changes.
     pub marked: Vec<Vgp>,
-    /// What keys of the namespace hold from now on that are no part of the
+    /// What keys of the space hold from now on that are no part of the
     /// graph, or nothing.
     pub beside: Vec<(Vec<u8>, Option<Vec<u8>>)>,
     /// What marks them from now on, and the partitions of all the vertices

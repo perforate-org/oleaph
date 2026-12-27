@@ -76,7 +76,7 @@ impl Signer {
 
     /// As [`Signer::headers`], of a request whose signature covers
     /// `covered`, headers it has, too: a Byzantine fault tolerant
-    /// namespace shows an app's handler no others.
+    /// space shows an app's handler no others.
     ///
     /// # Errors
     ///
@@ -220,8 +220,8 @@ impl Signing {
         &self.sender
     }
 
-    /// `call`, which the node made of the request to the namespace called
-    /// `namespace`, whose app meets the web as `face`, as the signer makes
+    /// `call`, which the node made of the request to the space called
+    /// `space`, whose app meets the web as `face`, as the signer makes
     /// it: by the signer, and, when it is an update, delivered once, until
     /// the request expires. Where `witness` says that only the caller is
     /// believed, it is the call every member makes of the request.
@@ -232,13 +232,13 @@ impl Signing {
     pub(crate) fn sign(
         self,
         call: Call,
-        (namespace, face): (&str, Face),
+        (space, face): (&str, Face),
         witness: Witness,
     ) -> Result<Call, Unasked> {
         match (witness, call.app_name()) {
             (Witness::Caller, Some(app)) => {
                 let app = app.clone();
-                proven(self.request, &self.body, (namespace, &app), face)
+                proven(self.request, &self.body, (space, &app), face)
             }
             (Witness::Node | Witness::Caller, _) => {
                 called_by(&self.request, &self.body, call).map_err(|_| Unasked::Malformed)

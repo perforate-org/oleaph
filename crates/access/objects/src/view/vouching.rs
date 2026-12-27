@@ -6,7 +6,7 @@
 //! | `objects/<bucket>/g/<id>` | a voucher ([`Voucher`]), by its id in hex |
 //!
 //! Only who reaches a bucket issues or revokes its vouchers: the app that
-//! owns it, or anyone outside the namespace's apps for a bucket no app
+//! owns it, or anyone outside the space's apps for a bucket no app
 //! owns. A voucher lets nothing once its bucket is removed, even in a
 //! bucket made again by the name.
 //!
@@ -281,7 +281,7 @@ impl<S: Store> Vouched<'_, S> {
 /// Why a vouched object's store refuses to list or delete.
 const UNLET: &str = "a voucher lets no listing or deleting";
 
-/// A store as an app reaches it, or as everyone outside the namespace's
+/// A store as an app reaches it, or as everyone outside the space's
 /// apps does, for one vouched object: it reads and writes, but lists and
 /// deletes nothing, which no voucher lets.
 struct Acting<'s, S> {

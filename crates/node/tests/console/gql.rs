@@ -9,7 +9,7 @@ fn an_operator_asks_gql_and_makes_an_index() {
         &["--id", "1", "--listen", "127.0.0.1:0", "--found"],
         dir.path(),
     );
-    drop(ask_for(&mut console, "namespace notes cft", 1, "ok"));
+    drop(ask_for(&mut console, "space notes cft", 1, "ok"));
     for _again in 0..2 {
         drop(ask_for(
             &mut console,
@@ -32,6 +32,6 @@ fn an_operator_asks_gql_and_makes_an_index() {
     drop(ask_for(&mut console, "gql notes MATCH (n", 1, "error"));
     assert_eq!(
         console.ask("gql diary MATCH (n) RETURN n", 1),
-        "error: there is no namespace diary"
+        "error: there is no space diary"
     );
 }

@@ -10,7 +10,7 @@ use std::time::UNIX_EPOCH;
 use oleaph_client::{Chunk, ChunkName, Shards, Share};
 use oleaph_objects::{Catalog, Depot, Failed, Found, Keys, Marking, Put, Refused, Store, When};
 use oleaph_raft::{Backup, Broken, Held};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{KvState, KvStateOn, Medium};
 
 /// The folder of a node's directory that keeps the chunks beside its
@@ -37,11 +37,11 @@ pub enum Uncarried {
 
 /// Where chunks are to be found.
 pub trait Source {
-    /// The chunk `name` of `namespace`, which an object whose key is `at` is
+    /// The chunk `name` of `space`, which an object whose key is `at` is
     /// of, if it is there.
     fn chunk(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         at: &[u8],
         name: ChunkName,
     ) -> impl Future<Output = Result<Option<Chunk>, Uncarried>> + Send;
@@ -51,11 +51,11 @@ pub trait Source {
 impl Source for Held {
     async fn chunk(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         _at: &[u8],
         name: ChunkName,
     ) -> Result<Option<Chunk>, Uncarried> {
-        Ok(self.get(namespace, name.as_bytes())?.and_then(Chunk::new))
+        Ok(self.get(space, name.as_bytes())?.and_then(Chunk::new))
     }
 }
 
@@ -63,11 +63,11 @@ impl Source for Held {
 impl Source for Depot {
     async fn chunk(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         _at: &[u8],
         name: ChunkName,
     ) -> Result<Option<Chunk>, Uncarried> {
-        Ok(Self::chunk(self, namespace, name)?)
+        Ok(Self::chunk(self, space, name)?)
     }
 }
 
@@ -75,12 +75,12 @@ impl Source for Depot {
 impl<T: Source + Sync> Source for Option<T> {
     async fn chunk(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         at: &[u8],
         name: ChunkName,
     ) -> Result<Option<Chunk>, Uncarried> {
         match self {
-            Some(source) => source.chunk(namespace, at, name).await,
+            Some(source) => source.chunk(space, at, name).await,
             None => Ok(None),
         }
     }
@@ -100,11 +100,11 @@ impl<S> Asked<S> {
 impl<S: Shards + Sync> Source for Asked<S> {
     async fn chunk(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         at: &[u8],
         name: ChunkName,
     ) -> Result<Option<Chunk>, Uncarried> {
-        Ok(Keys::of(&self.0, namespace).chunk(at, name).await?)
+        Ok(Keys::of(&self.0, space).chunk(at, name).await?)
     }
 }
 
@@ -113,43 +113,43 @@ impl<S: Shards + Sync> Source for Asked<S> {
 ///
 /// # Errors
 ///
-/// As [`carried`], with the namespace whose objects or chunks they are.
+/// As [`carried`], with the space whose objects or chunks they are.
 pub async fn gathered(
     backup: &Backup,
     source: &(impl Source + Sync),
     depot: &Depot,
-) -> Result<usize, (NamespaceId, Uncarried)> {
-    let mut shards = BTreeMap::<NamespaceId, Vec<&KvState>>::new();
+) -> Result<usize, (SpaceId, Uncarried)> {
+    let mut shards = BTreeMap::<SpaceId, Vec<&KvState>>::new();
     for state in backup.shards() {
-        let namespace = state.shard().namespace();
-        shards.entry(namespace).or_default().push(state.kv());
+        let space = state.shard().space();
+        shards.entry(space).or_default().push(state.kv());
     }
     let mut lost = 0_usize;
-    for (namespace, states) in shards {
-        let carried = carried((namespace, states), source, (namespace, depot)).await;
-        let missed = carried.map_err(|error| (namespace, error))?;
+    for (space, states) in shards {
+        let carried = carried((space, states), source, (space, depot)).await;
+        let missed = carried.map_err(|error| (space, error))?;
         lost = lost.saturating_add(missed);
     }
     Ok(lost)
 }
 
-/// Keeps in `depot`, under the namespace `under`, each chunk that the
-/// objects in `states`, the shards of `namespace`, lie in and `source` has:
+/// Keeps in `depot`, under the space `under`, each chunk that the
+/// objects in `states`, the shards of `space`, lie in and `source` has:
 /// how many it does not.
 ///
 /// # Errors
 ///
 /// When the objects or a chunk cannot be read, or one not kept.
 pub async fn carried<M: Medium>(
-    (namespace, states): (NamespaceId, Vec<&KvStateOn<M>>),
+    (space, states): (SpaceId, Vec<&KvStateOn<M>>),
     source: &(impl Source + Sync),
-    (under, depot): (NamespaceId, &Depot),
+    (under, depot): (SpaceId, &Depot),
 ) -> Result<usize, Uncarried> {
     let catalog = Catalog::new(Still(states));
     let marks = Marking::of(&catalog).mark(UNIX_EPOCH).await?;
     let mut lost = 0_usize;
     for (name, at) in marks.iter() {
-        match source.chunk(namespace, at, name).await? {
+        match source.chunk(space, at, name).await? {
             Some(chunk) => depot.hold(under, &Share::Whole(chunk))?,
             None => lost = lost.saturating_add(1),
         }
@@ -157,7 +157,7 @@ pub async fn carried<M: Medium>(
     Ok(lost)
 }
 
-/// The keys of the shards of a namespace, which nothing changes.
+/// The keys of the shards of a space, which nothing changes.
 #[derive(Debug)]
 struct Still<'a, M>(Vec<&'a KvStateOn<M>>);
 

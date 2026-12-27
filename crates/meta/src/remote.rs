@@ -12,7 +12,7 @@
 //! ```text
 //! call   = 1 allocate | 2 report bytes(placement) | 3 registry
 //!        | 4 create bytes(name) membership u64 nodes
-//!        | 5 charter bytes(name) namespace u32 shard u64 nodes
+//!        | 5 charter bytes(name) space u32 shard u64 nodes
 //!        | 6 mix bytes(name) bytes(name) | 7 keep bytes(name) durability
 //!        | 8 operate handover | 9 order order | 10 moves
 //!        | 11 advance serial u64 stage | 12 note serial u64 flushed
@@ -28,34 +28,34 @@
 //!        | 15 installing installing | 16 controlling controlling
 //! nodes    = count u32 u64*, strictly ascending
 //! reported = 1 recorded | 2 stale
-//! created  = 1 founded shard | 2 taken bytes(namespace) | 3 spent
+//! created  = 1 founded shard | 2 taken bytes(space) | 3 spent
 //! mixing   = 1 allowed low u32 high u32 | 2 alike | 3 unknown bytes(name)
-//! keeping  = 1 kept bytes(namespace) durability | 2 unkept bytes(namespace)
+//! keeping  = 1 kept bytes(space) durability | 2 unkept bytes(space)
 //!          | 3 unknown bytes(name)
 //! durability = 0 sync | 1 interval millis u64
-//! protecting = 1 protected bytes(namespace) protection
-//!            | 2 unprotected bytes(namespace) | 3 unknown bytes(name)
+//! protecting = 1 protected bytes(space) protection
+//!            | 2 unprotected bytes(space) | 3 unknown bytes(name)
 //! protection = 0 checksum | 1 signature
-//! installing = 1 installed bytes(namespace)
-//!            | 2 uninstalled bytes(namespace) | 3 unknown bytes(name)
-//!            | 4 unadmitted bytes(namespace) unadmitted
-//!            | 5 uncontrolled bytes(namespace) | 6 reserved bytes(namespace)
-//! controlling = 1 controlled bytes(namespace) bytes(controllers)
-//!             | 2 chartered bytes(namespace) | 3 unknown bytes(name)
+//! installing = 1 installed bytes(space)
+//!            | 2 uninstalled bytes(space) | 3 unknown bytes(name)
+//!            | 4 unadmitted bytes(space) unadmitted
+//!            | 5 uncontrolled bytes(space) | 6 reserved bytes(space)
+//! controlling = 1 controlled bytes(space) bytes(controllers)
+//!             | 2 chartered bytes(space) | 3 unknown bytes(name)
 //! operating  = 1 handed | 2 forged | 3 stale serial u64
 //! ordered    = 1 recorded serial u64 | 2 forged | 3 stale next u64
 //!            | 4 unoperated | 5 unknown bytes(name)
-//!            | 6 unmovable bytes(namespace) | 7 unfit bytes(namespace)
-//!            | 8 untrusting bytes(namespace) | 9 looped
+//!            | 6 unmovable bytes(space) | 7 unfit bytes(space)
+//!            | 8 untrusting bytes(space) | 9 looped
 //! stage      = 0 ordered | 1 moved landed u64 cleared u64 | 2 landed u64
 //!            | 3 stopped
 //! advanced   = 1 recorded | 2 unknown serial u64 | 3 settled stage
 //! noted      = 1 recorded | 2 unknown serial u64 | 3 behind round u64
 //! ```
 //!
-//! `placement`, `registry`, `shard`, `namespace`, `handover`, `order`,
+//! `placement`, `registry`, `shard`, `space`, `handover`, `order`,
 //! `moves`, `flushed` and `announcement` are as [`Placement::encode`],
-//! [`Registry::encode`], [`Shard::encode`], [`Namespace::encode`],
+//! [`Registry::encode`], [`Shard::encode`], [`Space::encode`],
 //! [`Handover::encode`], [`Order::encode`], [`Moves::encode`],
 //! [`Flushed::encode`] and [`Announcement::encode`]
 //! write them, `install` as [`Install::encode`] does and `spending` as
@@ -70,7 +70,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_crypto::VerifyingKey;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{Install, Unadmitted};
 use oleaph_wal::Protection;
 
@@ -87,13 +87,13 @@ use crate::moving::operator::{Handover, Operating};
 use crate::moving::{
     Advance, Advanced, Moves, Note, Noted, Order, Ordered, advance, moves, note, operate, order,
 };
-use crate::namespace::durability::Durability;
-use crate::namespace::mix::Mix;
-use crate::namespace::signing;
-use crate::namespace::{Namespace, NamespaceName};
 use crate::nodes::announcement::Announcement;
 use crate::nodes::placement::{Placement, Reported};
 use crate::registry::Registry;
+use crate::space::durability::Durability;
+use crate::space::mix::Mix;
+use crate::space::signing;
+use crate::space::{Space, SpaceName};
 use crate::{MetaError, Result};
 
 const ALLOCATE: u8 = 1;
@@ -175,16 +175,16 @@ pub enum Call {
     Report(Placement),
     /// Read the [`registry`].
     Registry,
-    /// [`create`] a namespace.
+    /// [`create`] a space.
     Create(Creation),
-    /// Record the namespace a [`charter`] names.
+    /// Record the space a [`charter`] names.
     Charter(Chartered),
-    /// Give the two namespaces so called leave to [`mix`].
-    Mix(NamespaceName, NamespaceName),
-    /// [`keep`] the namespace so called as durably as this.
-    Keep(NamespaceName, Durability),
-    /// [`install`](crate::install) this in the namespace so called.
-    Install(NamespaceName, Install),
+    /// Give the two spaces so called leave to [`mix`].
+    Mix(SpaceName, SpaceName),
+    /// [`keep`] the space so called as durably as this.
+    Keep(SpaceName, Durability),
+    /// [`install`](crate::install) this in the space so called.
+    Install(SpaceName, Install),
     /// Hand the region to the operator the handover names: [`operate`].
     Operate(Handover),
     /// Record a move the operator signed: [`order`].
@@ -195,32 +195,32 @@ pub enum Call {
     Advance(Advance),
     /// Record a round of a flush: [`note`].
     Note(Note),
-    /// [`protect`] the logs of the namespace so called as this says.
-    Protect(NamespaceName, Protection),
+    /// [`protect`] the logs of the space so called as this says.
+    Protect(SpaceName, Protection),
     /// [`announce`] what a node serves.
     Announce(Announcement),
     /// Record what a shard's apps [`spend`].
     Spend(Spending),
-    /// Have these [`control`] the namespace so called.
-    Control(NamespaceName, Controllers),
-    /// Read the [`controllers`] of the namespace so called.
-    Controllers(NamespaceName),
+    /// Have these [`control`] the space so called.
+    Control(SpaceName, Controllers),
+    /// Read the [`controllers`] of the space so called.
+    Controllers(SpaceName),
 }
 
-/// What [`create`] is asked to make: a crash fault tolerant namespace's
+/// What [`create`] is asked to make: a crash fault tolerant space's
 /// name, and where its first shard is to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Creation {
-    name: NamespaceName,
+    name: SpaceName,
     replicas: BTreeSet<NodeId>,
     membership: u64,
 }
 
 impl Creation {
-    /// A namespace called `name`, whose first shard is on `replicas` at
+    /// A space called `name`, whose first shard is on `replicas` at
     /// membership `membership`.
     #[must_use]
-    pub const fn new(name: NamespaceName, replicas: BTreeSet<NodeId>, membership: u64) -> Self {
+    pub const fn new(name: SpaceName, replicas: BTreeSet<NodeId>, membership: u64) -> Self {
         Self {
             name,
             replicas,
@@ -238,35 +238,35 @@ impl Creation {
 
     /// Reads what [`Creation::encode`] wrote off the front of `reader`.
     fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
-        let name = NamespaceName::from_bytes(reader.bytes()?)?;
+        let name = SpaceName::from_bytes(reader.bytes()?)?;
         let membership = reader.read()?;
         Ok(Self::new(name, read_nodes(reader)?, membership))
     }
 }
 
 /// What [`charter`] is asked to record: a Byzantine fault tolerant
-/// namespace as its committee's charter names it.
+/// space as its committee's charter names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chartered {
-    name: NamespaceName,
-    namespace: NamespaceId,
+    name: SpaceName,
+    space: SpaceId,
     shard: ShardId,
     members: BTreeSet<NodeId>,
 }
 
 impl Chartered {
-    /// The namespace called `name`, with id `namespace`, whose one shard
+    /// The space called `name`, with id `space`, whose one shard
     /// `shard` the committee of `members` decides.
     #[must_use]
     pub const fn new(
-        name: NamespaceName,
-        namespace: NamespaceId,
+        name: SpaceName,
+        space: SpaceId,
         shard: ShardId,
         members: BTreeSet<NodeId>,
     ) -> Self {
         Self {
             name,
-            namespace,
+            space,
             shard,
             members,
         }
@@ -274,7 +274,7 @@ impl Chartered {
 
     /// Its name.
     #[must_use]
-    pub const fn name(&self) -> &NamespaceName {
+    pub const fn name(&self) -> &SpaceName {
         &self.name
     }
 
@@ -282,39 +282,39 @@ impl Chartered {
     /// after its tag.
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_bytes(out, self.name.as_str().as_bytes())?;
-        out.extend_from_slice(&self.namespace.get().to_le_bytes());
+        out.extend_from_slice(&self.space.get().to_le_bytes());
         out.extend_from_slice(&self.shard.get().to_le_bytes());
         put_nodes(out, &self.members)
     }
 
     /// Reads what [`Chartered::encode`] wrote off the front of `reader`.
     fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
-        let name = NamespaceName::from_bytes(reader.bytes()?)?;
-        let namespace = NamespaceId::new(reader.read()?);
+        let name = SpaceName::from_bytes(reader.bytes()?)?;
+        let space = SpaceId::new(reader.read()?);
         let shard = ShardId::new(reader.read()?);
-        Ok(Self::new(name, namespace, shard, read_nodes(reader)?))
+        Ok(Self::new(name, space, shard, read_nodes(reader)?))
     }
 }
 
 /// Writes `nodes` as the module documentation lays `nodes` out.
-/// Writes `bytes(namespace)`.
-fn put_namespace(out: &mut Vec<u8>, namespace: Namespace) -> io::Result<()> {
+/// Writes `bytes(space)`.
+fn put_space(out: &mut Vec<u8>, space: Space) -> io::Result<()> {
     let mut encoded = Vec::new();
-    namespace.encode(&mut encoded)?;
+    space.encode(&mut encoded)?;
     put_bytes(out, &encoded)
 }
 
 /// Writes what [`Call::Protect`] did, tagged.
 fn put_protecting(out: &mut Vec<u8>, protecting: &Protecting) -> io::Result<()> {
     match protecting {
-        Protecting::Protected(namespace, protection) => {
+        Protecting::Protected(space, protection) => {
             out.extend_from_slice(&[PROTECTING, PROTECTED]);
-            put_namespace(out, *namespace)?;
+            put_space(out, *space)?;
             signing::encode(*protection, out);
         }
-        Protecting::Unprotected(namespace) => {
+        Protecting::Unprotected(space) => {
             out.extend_from_slice(&[PROTECTING, UNPROTECTED]);
-            put_namespace(out, *namespace)?;
+            put_space(out, *space)?;
         }
         Protecting::Unknown(name) => {
             out.extend_from_slice(&[PROTECTING, UNKNOWN]);
@@ -327,30 +327,30 @@ fn put_protecting(out: &mut Vec<u8>, protecting: &Protecting) -> io::Result<()> 
 /// Writes what [`Call::Install`] did, tagged.
 fn put_installing(out: &mut Vec<u8>, installing: &Installing) -> io::Result<()> {
     match installing {
-        Installing::Installed(namespace) => {
+        Installing::Installed(space) => {
             out.extend_from_slice(&[INSTALLING, INSTALLED]);
-            put_namespace(out, *namespace)?;
+            put_space(out, *space)?;
         }
-        Installing::Uninstalled(namespace) => {
+        Installing::Uninstalled(space) => {
             out.extend_from_slice(&[INSTALLING, UNINSTALLED]);
-            put_namespace(out, *namespace)?;
+            put_space(out, *space)?;
         }
         Installing::Unknown(name) => {
             out.extend_from_slice(&[INSTALLING, UNKNOWN]);
             put_bytes(out, name.as_str().as_bytes())?;
         }
-        Installing::Unadmitted(namespace, unadmitted) => {
+        Installing::Unadmitted(space, unadmitted) => {
             out.extend_from_slice(&[INSTALLING, UNADMITTED]);
-            put_namespace(out, *namespace)?;
+            put_space(out, *space)?;
             unadmitted.encode(out).map_err(io::Error::other)?;
         }
-        Installing::Uncontrolled(namespace) => {
+        Installing::Uncontrolled(space) => {
             out.extend_from_slice(&[INSTALLING, UNCONTROLLED]);
-            put_namespace(out, *namespace)?;
+            put_space(out, *space)?;
         }
-        Installing::Reserved(namespace) => {
+        Installing::Reserved(space) => {
             out.extend_from_slice(&[INSTALLING, RESERVED]);
-            put_namespace(out, *namespace)?;
+            put_space(out, *space)?;
         }
     }
     Ok(())
@@ -359,14 +359,14 @@ fn put_installing(out: &mut Vec<u8>, installing: &Installing) -> io::Result<()> 
 /// Writes what [`Call::Control`] or [`Call::Controllers`] found, tagged.
 fn put_controlling(out: &mut Vec<u8>, controlling: &Controlling) -> io::Result<()> {
     match controlling {
-        Controlling::Controlled(namespace, controllers) => {
+        Controlling::Controlled(space, controllers) => {
             out.extend_from_slice(&[CONTROLLING, CONTROLLED]);
-            put_namespace(out, *namespace)?;
+            put_space(out, *space)?;
             put_bytes(out, controllers.to_string().as_bytes())
         }
-        Controlling::Chartered(namespace) => {
+        Controlling::Chartered(space) => {
             out.extend_from_slice(&[CONTROLLING, CHARTERED]);
-            put_namespace(out, *namespace)
+            put_space(out, *space)
         }
         Controlling::Unknown(name) => {
             out.extend_from_slice(&[CONTROLLING, UNKNOWN]);
@@ -378,12 +378,11 @@ fn put_controlling(out: &mut Vec<u8>, controlling: &Controlling) -> io::Result<(
 /// Reads what [`put_controlling`] wrote after its first tag.
 fn read_controlling(reader: &mut Reader<'_>) -> std::result::Result<Controlling, DecodeError> {
     Ok(match reader.read::<u8>()? {
-        CONTROLLED => Controlling::Controlled(
-            Namespace::decode(reader.bytes()?)?,
-            read_controllers(reader)?,
-        ),
-        CHARTERED => Controlling::Chartered(Namespace::decode(reader.bytes()?)?),
-        UNKNOWN => Controlling::Unknown(NamespaceName::from_bytes(reader.bytes()?)?),
+        CONTROLLED => {
+            Controlling::Controlled(Space::decode(reader.bytes()?)?, read_controllers(reader)?)
+        }
+        CHARTERED => Controlling::Chartered(Space::decode(reader.bytes()?)?),
+        UNKNOWN => Controlling::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
         other => return Err(DecodeError::Tag(other)),
     })
 }
@@ -554,19 +553,19 @@ impl Call {
             CREATE => Self::Create(Creation::decode(&mut reader)?),
             CHARTER => Self::Charter(Chartered::decode(&mut reader)?),
             MIX => Self::Mix(
-                NamespaceName::from_bytes(reader.bytes()?)?,
-                NamespaceName::from_bytes(reader.bytes()?)?,
+                SpaceName::from_bytes(reader.bytes()?)?,
+                SpaceName::from_bytes(reader.bytes()?)?,
             ),
             KEEP => Self::Keep(
-                NamespaceName::from_bytes(reader.bytes()?)?,
+                SpaceName::from_bytes(reader.bytes()?)?,
                 Durability::decode(&mut reader)?,
             ),
             PROTECT => Self::Protect(
-                NamespaceName::from_bytes(reader.bytes()?)?,
+                SpaceName::from_bytes(reader.bytes()?)?,
                 signing::decode(&mut reader)?,
             ),
             INSTALL => Self::Install(
-                NamespaceName::from_bytes(reader.bytes()?)?,
+                SpaceName::from_bytes(reader.bytes()?)?,
                 Install::decode(&mut reader)?,
             ),
             OPERATE => Self::Operate(Handover::decode(&mut reader)?),
@@ -577,10 +576,10 @@ impl Call {
             ANNOUNCE => Self::Announce(Announcement::decode(&mut reader)?),
             SPEND => Self::Spend(Spending::decode(&mut reader)?),
             CONTROL => Self::Control(
-                NamespaceName::from_bytes(reader.bytes()?)?,
+                SpaceName::from_bytes(reader.bytes()?)?,
                 read_controllers(&mut reader)?,
             ),
-            CONTROLLERS => Self::Controllers(NamespaceName::from_bytes(reader.bytes()?)?),
+            CONTROLLERS => Self::Controllers(SpaceName::from_bytes(reader.bytes()?)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -630,9 +629,9 @@ impl Answer {
                 out.extend_from_slice(&[CREATED, FOUNDED]);
                 shard.encode(&mut out)?;
             }
-            Self::Created(Created::Taken(namespace)) => {
+            Self::Created(Created::Taken(space)) => {
                 out.extend_from_slice(&[CREATED, TAKEN]);
-                put_namespace(&mut out, *namespace)?;
+                put_space(&mut out, *space)?;
             }
             Self::Created(Created::Spent) => out.extend_from_slice(&[CREATED, SPENT]),
             Self::Mixing(Mixing::Allowed(mix)) => {
@@ -644,14 +643,14 @@ impl Answer {
                 out.extend_from_slice(&[MIXING, UNKNOWN]);
                 put_bytes(&mut out, name.as_str().as_bytes())?;
             }
-            Self::Keeping(Keeping::Kept(namespace, durability)) => {
+            Self::Keeping(Keeping::Kept(space, durability)) => {
                 out.extend_from_slice(&[KEEPING, KEPT]);
-                put_namespace(&mut out, *namespace)?;
+                put_space(&mut out, *space)?;
                 durability.encode(&mut out);
             }
-            Self::Keeping(Keeping::Unkept(namespace)) => {
+            Self::Keeping(Keeping::Unkept(space)) => {
                 out.extend_from_slice(&[KEEPING, UNKEPT]);
-                put_namespace(&mut out, *namespace)?;
+                put_space(&mut out, *space)?;
             }
             Self::Keeping(Keeping::Unknown(name)) => {
                 out.extend_from_slice(&[KEEPING, UNKNOWN]);
@@ -709,44 +708,44 @@ impl Answer {
             ),
             CREATED => Self::Created(match reader.read::<u8>()? {
                 FOUNDED => Created::Founded(Shard::decode(&mut reader)?),
-                TAKEN => Created::Taken(Namespace::decode(reader.bytes()?)?),
+                TAKEN => Created::Taken(Space::decode(reader.bytes()?)?),
                 SPENT => Created::Spent,
                 other => return Err(DecodeError::Tag(other)),
             }),
             MIXING => Self::Mixing(match reader.read::<u8>()? {
                 ALLOWED => Mixing::Allowed(Mix::decode(&mut reader)?),
                 ALIKE => Mixing::Alike,
-                UNKNOWN => Mixing::Unknown(NamespaceName::from_bytes(reader.bytes()?)?),
+                UNKNOWN => Mixing::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
             KEEPING => Self::Keeping(match reader.read::<u8>()? {
                 KEPT => Keeping::Kept(
-                    Namespace::decode(reader.bytes()?)?,
+                    Space::decode(reader.bytes()?)?,
                     Durability::decode(&mut reader)?,
                 ),
-                UNKEPT => Keeping::Unkept(Namespace::decode(reader.bytes()?)?),
-                UNKNOWN => Keeping::Unknown(NamespaceName::from_bytes(reader.bytes()?)?),
+                UNKEPT => Keeping::Unkept(Space::decode(reader.bytes()?)?),
+                UNKNOWN => Keeping::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
             PROTECTING => Self::Protecting(match reader.read::<u8>()? {
                 PROTECTED => Protecting::Protected(
-                    Namespace::decode(reader.bytes()?)?,
+                    Space::decode(reader.bytes()?)?,
                     signing::decode(&mut reader)?,
                 ),
-                UNPROTECTED => Protecting::Unprotected(Namespace::decode(reader.bytes()?)?),
-                UNKNOWN => Protecting::Unknown(NamespaceName::from_bytes(reader.bytes()?)?),
+                UNPROTECTED => Protecting::Unprotected(Space::decode(reader.bytes()?)?),
+                UNKNOWN => Protecting::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
             INSTALLING => Self::Installing(match reader.read::<u8>()? {
-                INSTALLED => Installing::Installed(Namespace::decode(reader.bytes()?)?),
-                UNINSTALLED => Installing::Uninstalled(Namespace::decode(reader.bytes()?)?),
-                UNKNOWN => Installing::Unknown(NamespaceName::from_bytes(reader.bytes()?)?),
+                INSTALLED => Installing::Installed(Space::decode(reader.bytes()?)?),
+                UNINSTALLED => Installing::Uninstalled(Space::decode(reader.bytes()?)?),
+                UNKNOWN => Installing::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
                 UNADMITTED => Installing::Unadmitted(
-                    Namespace::decode(reader.bytes()?)?,
+                    Space::decode(reader.bytes()?)?,
                     Unadmitted::decode(&mut reader)?,
                 ),
-                UNCONTROLLED => Installing::Uncontrolled(Namespace::decode(reader.bytes()?)?),
-                RESERVED => Installing::Reserved(Namespace::decode(reader.bytes()?)?),
+                UNCONTROLLED => Installing::Uncontrolled(Space::decode(reader.bytes()?)?),
+                RESERVED => Installing::Reserved(Space::decode(reader.bytes()?)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
             CONTROLLING => Self::Controlling(read_controlling(&mut reader)?),
@@ -780,7 +779,7 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         Call::Charter(chartered) => charter(
             meta,
             &chartered.name,
-            chartered.namespace,
+            chartered.space,
             chartered.shard,
             &chartered.members,
         )
@@ -810,7 +809,7 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
 /// Runs `call` as [`answer`] does, for whoever joined with `key`.
 ///
 /// `None` when it is not a client's to ask. A client reads who controls a
-/// namespace, and has it install what a controller may, if `key` is one's.
+/// space, and has it install what a controller may, if `key` is one's.
 pub async fn answer_client(
     meta: &impl Replicated,
     call: &Call,
@@ -953,7 +952,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     /// # Errors
     ///
     /// As [`mix`], and as [`Meta::call`].
-    pub async fn mix(&self, one: NamespaceName, other: NamespaceName) -> Result<Mixing> {
+    pub async fn mix(&self, one: SpaceName, other: SpaceName) -> Result<Mixing> {
         let answer = self.call(Call::Mix(one, other)).await?;
         let Answer::Mixing(mixing) = answer else {
             return Err(unanswered(answer));
@@ -966,7 +965,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     /// # Errors
     ///
     /// As [`keep`], and as [`Meta::call`].
-    pub async fn keep(&self, name: NamespaceName, durability: Durability) -> Result<Keeping> {
+    pub async fn keep(&self, name: SpaceName, durability: Durability) -> Result<Keeping> {
         let answer = self.call(Call::Keep(name, durability)).await?;
         let Answer::Keeping(keeping) = answer else {
             return Err(unanswered(answer));
@@ -979,7 +978,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     /// # Errors
     ///
     /// As [`install`](crate::install), and as [`Meta::call`].
-    pub async fn install(&self, name: NamespaceName, install: Install) -> Result<Installing> {
+    pub async fn install(&self, name: SpaceName, install: Install) -> Result<Installing> {
         let answer = self.call(Call::Install(name, install)).await?;
         let Answer::Installing(installing) = answer else {
             return Err(unanswered(answer));
@@ -992,7 +991,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     /// # Errors
     ///
     /// As [`control`], and as [`Meta::call`].
-    pub async fn control(&self, name: NamespaceName, them: Controllers) -> Result<Controlling> {
+    pub async fn control(&self, name: SpaceName, them: Controllers) -> Result<Controlling> {
         controlling(self.call(Call::Control(name, them)).await?)
     }
 
@@ -1001,7 +1000,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     /// # Errors
     ///
     /// As [`controllers`], and as [`Meta::call`].
-    pub async fn controllers(&self, name: NamespaceName) -> Result<Controlling> {
+    pub async fn controllers(&self, name: SpaceName) -> Result<Controlling> {
         controlling(self.call(Call::Controllers(name)).await?)
     }
 
@@ -1010,7 +1009,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     /// # Errors
     ///
     /// As [`protect`], and as [`Meta::call`].
-    pub async fn protect(&self, name: NamespaceName, protection: Protection) -> Result<Protecting> {
+    pub async fn protect(&self, name: SpaceName, protection: Protection) -> Result<Protecting> {
         let answer = self.call(Call::Protect(name, protection)).await?;
         let Answer::Protecting(protecting) = answer else {
             return Err(unanswered(answer));
@@ -1083,7 +1082,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
         Ok(moves)
     }
 
-    /// Runs `call`, which makes a namespace, and returns what it made.
+    /// Runs `call`, which makes a space, and returns what it made.
     async fn created(&self, call: Call) -> Result<Created> {
         let answer = self.call(call).await?;
         let Answer::Created(created) = answer else {
@@ -1120,7 +1119,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     }
 }
 
-/// Who controls a namespace, as `answer` says.
+/// Who controls a space, as `answer` says.
 fn controlling(answer: Answer) -> Result<Controlling> {
     let Answer::Controlling(controlling) = answer else {
         return Err(unanswered(answer));
@@ -1144,7 +1143,7 @@ impl<'client, A: Ask> Outside<'client, A> {
         Self { nodes, ask }
     }
 
-    /// Has the namespace called `name` install `install`, as a controller.
+    /// Has the space called `name` install `install`, as a controller.
     /// It first finds the leader by a small question, so that an app's
     /// body travels once.
     ///
@@ -1152,11 +1151,11 @@ impl<'client, A: Ask> Outside<'client, A> {
     ///
     /// [`MetaError::Unreachable`] or [`MetaError::NoLeader`] when no node
     /// it knows leads it to the leader, and as [`install`](crate::install).
-    pub async fn install(&self, name: NamespaceName, install: Install) -> Result<Installing> {
+    pub async fn install(&self, name: SpaceName, install: Install) -> Result<Installing> {
         let (leader, found) = self.found(&Call::Controllers(name.clone())).await?;
         match found {
             Controlling::Controlled(..) => {}
-            Controlling::Chartered(namespace) => return Ok(Installing::Uninstalled(namespace)),
+            Controlling::Chartered(space) => return Ok(Installing::Uninstalled(space)),
             Controlling::Unknown(unknown) => return Ok(Installing::Unknown(unknown)),
         }
         let call = Call::Install(name, install);
@@ -1167,7 +1166,7 @@ impl<'client, A: Ask> Outside<'client, A> {
         Ok(installing)
     }
 
-    /// What `question` finds of who controls a namespace, and the leader
+    /// What `question` finds of who controls a space, and the leader
     /// that answered it: found from each node it knows, until one leads to
     /// it.
     async fn found(&self, question: &Call) -> Result<(NodeId, Controlling)> {
@@ -1254,7 +1253,7 @@ mod tests {
     use oleaph_shard::ShardId;
     use proptest::prelude::*;
 
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
 
     use super::{Answer, Call, Chartered, Creation, HOPS, follow};
     use oleaph_storage::{AppName, Install, ParcelDigest, Span, Spent, Writers};
@@ -1272,15 +1271,15 @@ mod tests {
         Advance, Advanced, Destination, Flushed, Mark, Medium, Move, Moves, Note, Noted, Order,
         Ordered, Unordered,
     };
-    use crate::namespace::durability::tests::durabilities;
-    use crate::namespace::mix::tests::mixes;
-    use crate::namespace::signing::tests::protections;
-    use crate::namespace::tests::{names, namespaces};
     use crate::nodes::announcement::tests::announcements;
     use crate::nodes::announcement::tests::gateways;
     use crate::nodes::placement::Reported;
     use crate::nodes::placement::tests::{placements, shards};
     use crate::registry::Registry;
+    use crate::space::durability::tests::durabilities;
+    use crate::space::mix::tests::mixes;
+    use crate::space::signing::tests::protections;
+    use crate::space::tests::{names, spaces};
 
     /// A registry of `placements`, one per shard but the meta shard, and
     /// `next`.
@@ -1305,9 +1304,9 @@ mod tests {
             placement.encode(&mut encoded).unwrap();
             put_bytes(&mut out, &encoded).unwrap();
         }
-        // No namespaces, mixes, durabilities, signers, apps, guarded
-        // namespaces, fuels, fuels of reads, heaps, bodies, destinations, searchable
-        // namespaces, grants
+        // No spaces, mixes, durabilities, signers, apps, guarded
+        // spaces, fuels, fuels of reads, heaps, bodies, destinations, searchable
+        // spaces, grants
         // or spending.
         out.extend_from_slice(&[0; 60]);
         out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
@@ -1338,14 +1337,9 @@ mod tests {
             any::<u64>(),
             proptest::collection::btree_set(any::<u64>(), 0..4),
         )
-            .prop_map(|(name, namespace, shard, members)| {
+            .prop_map(|(name, space, shard, members)| {
                 let members = members.into_iter().map(NodeId::new).collect();
-                Chartered::new(
-                    name,
-                    NamespaceId::new(namespace),
-                    ShardId::new(shard),
-                    members,
-                )
+                Chartered::new(name, SpaceId::new(space), ShardId::new(shard), members)
             })
     }
 
@@ -1367,7 +1361,7 @@ mod tests {
             any::<u64>(),
             proptest::collection::vec(("[a-z]{1,8}", any::<u64>(), any::<u64>()), 0..4),
         )
-            .prop_map(|(namespace, shard, day, apps)| {
+            .prop_map(|(space, shard, day, apps)| {
                 let apps = apps
                     .into_iter()
                     .map(|(name, fuel, stored)| {
@@ -1376,7 +1370,7 @@ mod tests {
                     })
                     .collect::<Vec<_>>();
                 Spending::new(
-                    (NamespaceId::new(namespace), ShardId::new(shard)),
+                    (SpaceId::new(space), ShardId::new(shard)),
                     Day::new(day),
                     apps,
                 )
@@ -1450,40 +1444,36 @@ mod tests {
                 .prop_map(|leader| Answer::NotLeader(leader.map(NodeId::new))),
             ".{0,8}".prop_map(Answer::Failed),
             shards().prop_map(|shard| Answer::Created(Created::Founded(shard))),
-            namespaces().prop_map(|namespace| Answer::Created(Created::Taken(namespace))),
+            spaces().prop_map(|space| Answer::Created(Created::Taken(space))),
             Just(Answer::Created(Created::Spent)),
             mixes().prop_map(|mix| Answer::Mixing(Mixing::Allowed(mix))),
             Just(Answer::Mixing(Mixing::Alike)),
             names().prop_map(|name| Answer::Mixing(Mixing::Unknown(name))),
-            (namespaces(), durabilities()).prop_map(|(namespace, durability)| {
-                Answer::Keeping(Keeping::Kept(namespace, durability))
+            (spaces(), durabilities()).prop_map(|(space, durability)| {
+                Answer::Keeping(Keeping::Kept(space, durability))
             }),
-            namespaces().prop_map(|namespace| Answer::Keeping(Keeping::Unkept(namespace))),
+            spaces().prop_map(|space| Answer::Keeping(Keeping::Unkept(space))),
             names().prop_map(|name| Answer::Keeping(Keeping::Unknown(name))),
-            (namespaces(), protections()).prop_map(|(namespace, protection)| {
-                Answer::Protecting(Protecting::Protected(namespace, protection))
+            (spaces(), protections()).prop_map(|(space, protection)| {
+                Answer::Protecting(Protecting::Protected(space, protection))
             }),
-            namespaces()
-                .prop_map(|namespace| Answer::Protecting(Protecting::Unprotected(namespace))),
+            spaces().prop_map(|space| Answer::Protecting(Protecting::Unprotected(space))),
             names().prop_map(|name| Answer::Protecting(Protecting::Unknown(name))),
-            namespaces().prop_map(|namespace| Answer::Installing(Installing::Installed(namespace))),
-            namespaces()
-                .prop_map(|namespace| Answer::Installing(Installing::Uninstalled(namespace))),
+            spaces().prop_map(|space| Answer::Installing(Installing::Installed(space))),
+            spaces().prop_map(|space| Answer::Installing(Installing::Uninstalled(space))),
             names().prop_map(|name| Answer::Installing(Installing::Unknown(name))),
-            namespaces()
-                .prop_map(|namespace| Answer::Installing(Installing::Uncontrolled(namespace))),
-            namespaces().prop_map(|namespace| Answer::Installing(Installing::Reserved(namespace))),
-            (namespaces(), controllers()).prop_map(|(namespace, them)| {
-                Answer::Controlling(Controlling::Controlled(namespace, them))
+            spaces().prop_map(|space| Answer::Installing(Installing::Uncontrolled(space))),
+            spaces().prop_map(|space| Answer::Installing(Installing::Reserved(space))),
+            (spaces(), controllers()).prop_map(|(space, them)| {
+                Answer::Controlling(Controlling::Controlled(space, them))
             }),
-            namespaces()
-                .prop_map(|namespace| Answer::Controlling(Controlling::Chartered(namespace))),
+            spaces().prop_map(|space| Answer::Controlling(Controlling::Chartered(space))),
             names().prop_map(|name| Answer::Controlling(Controlling::Unknown(name))),
-            (namespaces(), ".{0,8}").prop_map(|(namespace, says)| Answer::Installing(
-                Installing::Unadmitted(namespace, oleaph_storage::Unadmitted::Unfit(says))
+            (spaces(), ".{0,8}").prop_map(|(space, says)| Answer::Installing(
+                Installing::Unadmitted(space, oleaph_storage::Unadmitted::Unfit(says))
             )),
-            namespaces().prop_map(|namespace| Answer::Installing(Installing::Unadmitted(
-                namespace,
+            spaces().prop_map(|space| Answer::Installing(Installing::Unadmitted(
+                space,
                 oleaph_storage::Unadmitted::Uninterpreted
             ))),
             Just(Answer::Operating(Operating::Handed)),
@@ -1496,9 +1486,9 @@ mod tests {
             any::<u64>()
                 .prop_map(|next| Answer::Ordered(Ordered::Unordered(Unordered::Stale(next)))),
             names().prop_map(|name| Answer::Ordered(Ordered::Unknown(name))),
-            namespaces().prop_map(|namespace| Answer::Ordered(Ordered::Unmovable(namespace))),
-            namespaces().prop_map(|namespace| Answer::Ordered(Ordered::Unfit(namespace))),
-            namespaces().prop_map(|namespace| Answer::Ordered(Ordered::Untrusting(namespace))),
+            spaces().prop_map(|space| Answer::Ordered(Ordered::Unmovable(space))),
+            spaces().prop_map(|space| Answer::Ordered(Ordered::Unfit(space))),
+            spaces().prop_map(|space| Answer::Ordered(Ordered::Untrusting(space))),
             Just(Answer::Ordered(Ordered::Looped)),
             Just(Answer::Moves(Moves::default())),
             Just(Answer::Advanced(Advanced::Recorded)),

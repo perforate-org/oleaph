@@ -20,7 +20,7 @@ scores = Map("scores", t.tuple(t.text, t.u32), t.i64)
 async def main() -> None:
     peers = ["1=10.0.0.1:7000,<key>"]
     async with oleaph.connect(key_dir="client", peers=peers) as cluster:
-        db = await cluster.namespace("default")
+        db = await cluster.space("default")
 
         await db.put(users, "alice", {"name": "Alice", "visits": 0})
         await db.get(users, "alice")  # {"name": "Alice", "visits": 0}, or None
@@ -48,7 +48,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-A namespace has a graph as well: nodes with labels and properties, and edges
+A space has a graph as well: nodes with labels and properties, and edges
 between them, each with a label and properties of its own.
 
 ```python
@@ -124,7 +124,7 @@ older = await db.sql("SELECT name FROM person WHERE age > $1", 30)
 - `key_dir` keeps the client's secret key, made when there is none.
   `oleaph.client_key(key_dir)` is the public key a node lets it in by
   (`oleaph run --client <key>`).
-- `charters` names the charter files of Byzantine fault tolerant namespaces.
+- `charters` names the charter files of Byzantine fault tolerant spaces.
 - A call that fails raises an `OleaphError`, of the class in `oleaph.errors`
   that says what kind of failure it was: `except
   errors.AlreadyExistsError`.

@@ -26,7 +26,7 @@ use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
 use oleaph_net::{
     BftReplica, Birth, Endpoint, Quic, Replicas, Server, Store, Taken, Tidings, Wall, Wiring,
 };
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState, Split};
+use oleaph_shard::{Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::{
     Abort, Barred, Command, Deadline, Decide, Decision, Draft, Face, FieldedState, KvState,
     Outcome, Prepare, Primary, RequestHead, Span, Stage, TxnId, Unreadable, Version, WriteBatch,
@@ -170,10 +170,7 @@ fn started(
         .collect();
     let node = NodeId::new(id);
     let home = dir.path().join(id.to_string());
-    let state = ShardState::new(
-        Shard::whole(NamespaceId::DEFAULT, SHARD),
-        KvState::default(),
-    );
+    let state = ShardState::new(Shard::whole(SpaceId::DEFAULT, SHARD), KvState::default());
     let mut next = 0;
     let mut keyring = Keyring::open(&home.join("votes"), move |bytes| {
         *bytes = drawn(id, next);
@@ -187,7 +184,7 @@ fn started(
     // The shard follows itself as its registry, so that it splits as
     // its own keys say.
     let terms = Terms::first()
-        .with(Setting::Peer(SHARD, NamespaceId::DEFAULT, vouchers))
+        .with(Setting::Peer(SHARD, SpaceId::DEFAULT, vouchers))
         .with(Setting::Follow(SHARD));
     let ledger = Ledger::new(state)
         .named("ledger")
@@ -245,21 +242,21 @@ fn committee(dir: &TempDir) -> BTreeMap<u64, Node> {
     nodes
 }
 
-/// A read of an app of `namespace` that its caller signed the request for.
-fn signed_query(namespace: &str) -> Query {
-    query_at(Version::ZERO, namespace)
+/// A read of an app of `space` that its caller signed the request for.
+fn signed_query(space: &str) -> Query {
+    query_at(Version::ZERO, space)
 }
 
 /// [`signed_query`] at version `at`.
-fn query_at(at: Version, namespace: &str) -> Query {
+fn query_at(at: Version, space: &str) -> Query {
     let key = secret(CLIENT).signing_key(KeyPurpose::Caller);
     let now = Wall::default().now();
     let expiry = Deadline::from_millis(now.millis().checked_add(60_000).unwrap());
-    let target = format!("/{namespace}/shop/caller");
+    let target = format!("/{space}/shop/caller");
     let request = RequestHead::new(("GET", "node", &target), Vec::new(), expiry)
         .sign(b"", Chain::direct(key.verifying_key()), &key)
         .unwrap();
-    let on = (namespace, &"shop".parse().unwrap());
+    let on = (space, &"shop".parse().unwrap());
     let call = oleaph_web::proven(request, b"", on, Face::Procedures).unwrap();
     Query::new(at, now, call).unwrap()
 }
@@ -386,7 +383,7 @@ async fn signed() {
         "a watch that runs out tells it pending"
     );
     let watched = ask(&client, &nodes, 3, watch(Duration::from_secs(10)));
-    let shard = Shard::whole(NamespaceId::DEFAULT, SHARD);
+    let shard = Shard::whole(SpaceId::DEFAULT, SHARD);
     let order = Order::Command(SignedIngress::sign(&key, &shard, ingress)).encode();
     let (submitted, watched) = tokio::join!(ask(&client, &nodes, 2, Call::Submit(order)), watched);
     let Reply::Status(settled @ Status::Applied(Outcome::Committed(_))) = submitted.clone() else {
@@ -405,11 +402,11 @@ async fn signed() {
             "member {id} tells alike"
         );
     }
-    for (namespace, refused) in [("ledger", false), ("bank", true)] {
-        let query = Call::Query(Box::new(signed_query(namespace)));
+    for (space, refused) in [("ledger", false), ("bank", true)] {
+        let query = Call::Query(Box::new(signed_query(space)));
         let told = ask(&client, &nodes, 2, query).await;
         let unproven = matches!(&told, Reply::Failed(why) if why.contains("another call"));
-        assert_eq!(unproven, refused, "{namespace}: {told:?}");
+        assert_eq!(unproven, refused, "{space}: {told:?}");
     }
 
     let garbled = ask(&client, &nodes, 1, Call::Submit(b"junk".to_vec())).await;
@@ -481,7 +478,7 @@ async fn hosted() {
     let sender = Principal::of(&key.verifying_key());
     let order = |by: &SigningKey| {
         let ingress = Ingress::new(expiry, Nonce::fresh(), sender, command.clone());
-        let shard = Shard::whole(NamespaceId::DEFAULT, SHARD);
+        let shard = Shard::whole(SpaceId::DEFAULT, SHARD);
         Call::Submit(Order::Command(SignedIngress::sign(by, &shard, ingress)).encode())
     };
     // The first is told with whom she speaks for, the next without.
@@ -591,8 +588,8 @@ async fn proves() {
 
     let mut draft = Draft::new(Version::ZERO);
     draft.put("a", "1");
-    let part = draft.into_part(NamespaceId::DEFAULT);
-    let primary = Primary::new(NamespaceId::DEFAULT, "a");
+    let part = draft.into_part(SpaceId::DEFAULT);
+    let primary = Primary::new(SpaceId::DEFAULT, "a");
     let deadline = Deadline::MAX;
     let prepare = Prepare::alone(id, primary.clone(), deadline, part).unwrap();
     let prepare = Call::Propose(Command::Prepare(prepare));

@@ -62,7 +62,7 @@ json: ValueType[Any] = ValueType(value=_values.json_)
 """What JSON can say, as a value: a ``dict``, a ``list`` and so on."""
 
 node_id: KeyPartType[NodeId] = KeyPartType(key=_keys.node_id)
-"""A node of the namespace's graph, as a key: what a program keeps about it."""
+"""A node of the space's graph, as a key: what a program keeps about it."""
 
 raw: KeyType[builtins.bytes] = KeyType(key=_keys.raw)
 """``bytes`` as they lie, as a whole key and never part of a tuple."""

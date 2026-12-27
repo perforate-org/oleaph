@@ -9,7 +9,7 @@ use oleaph_storage::{End, Span};
 /// What the rest of a key that holds one value is, as for a Redis string.
 const VALUE: &[u8] = b"s";
 
-/// The name of a daemon, which tells its Plot from others in a namespace.
+/// The name of a daemon, which tells its Plot from others in a space.
 ///
 /// ```
 /// use oleaph_lenticel::DaemonName;

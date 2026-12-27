@@ -42,8 +42,8 @@ const ARCHIVE: u8 = 1;
 pub enum Identity {
     /// A bucket.
     Bucket {
-        /// The namespace it is of.
-        namespace: String,
+        /// The space it is of.
+        space: String,
         /// The bucket.
         bucket: BucketName,
         /// When it was made: another of the same name is another bucket.
@@ -70,12 +70,12 @@ impl Identity {
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Bucket {
-                namespace,
+                space,
                 bucket,
                 created,
             } => {
                 out.push(BUCKET);
-                put_bytes(out, namespace.as_bytes())?;
+                put_bytes(out, space.as_bytes())?;
                 put_bytes(out, bucket.as_bytes())?;
                 out.extend_from_slice(&created.millis().to_le_bytes());
                 Ok(())
@@ -90,7 +90,7 @@ impl Identity {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
             BUCKET => Self::Bucket {
-                namespace: text(reader)?,
+                space: text(reader)?,
                 bucket: read(reader)?,
                 created: Moment::from_millis(reader.read()?),
             },
@@ -105,9 +105,7 @@ impl Identity {
 impl fmt::Display for Identity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Bucket {
-                namespace, bucket, ..
-            } => write!(f, "{bucket} of {namespace}"),
+            Self::Bucket { space, bucket, .. } => write!(f, "{bucket} of {space}"),
             Self::Archive { name } => write!(f, "the archive of {name}"),
         }
     }
@@ -422,7 +420,7 @@ mod tests {
 
     prop_compose! {
         fn page()(
-            namespace: String,
+            space: String,
             moments: [u64; 3],
             parent in proptest::option::of(file()),
             objects in vec(("[a-z]{1,9}", proptest::option::of(object())), 0..4),
@@ -433,7 +431,7 @@ mod tests {
             let mut placed = placed;
             placed.sort_by_key(|(_, placed)| placed.bundle);
             Page {
-                of: Identity::Bucket { namespace, bucket: "photos".parse().unwrap(), created },
+                of: Identity::Bucket { space, bucket: "photos".parse().unwrap(), created },
                 through,
                 parent: parent.map(|file| PageName::new(before, file)),
                 objects: objects

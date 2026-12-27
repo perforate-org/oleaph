@@ -45,8 +45,8 @@ use criterion as _;
 use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_storage::{
     Answer as ScriptAnswer, Command, Deadline, Decide, Decided, Decision, Draft, Ends, Finished,
-    KvState, Lifetime, Lives, NamespaceId, Op, Outcome, Outline, OutlineDigest, Part, PartDigest,
-    Prepare, Primary, Script, Stage, Standing, Stored, TxnId, Version, Watch, When, Whole,
+    KvState, Lifetime, Lives, Op, Outcome, Outline, OutlineDigest, Part, PartDigest, Prepare,
+    Primary, Script, SpaceId, Stage, Standing, Stored, TxnId, Version, Watch, When, Whole,
     WriteBatch,
 };
 use proptest as _;
@@ -206,13 +206,13 @@ impl Instance {
         TxnId::new(u128::try_from(index).unwrap() + 1)
     }
 
-    fn namespace(&self, s: &str) -> NamespaceId {
+    fn space(&self, s: &str) -> SpaceId {
         let index = self
             .shards()
             .into_iter()
             .position(|name| name == s)
             .unwrap();
-        NamespaceId::new(u32::try_from(index).unwrap())
+        SpaceId::new(u32::try_from(index).unwrap())
     }
 
     /// Where `t` is decided: a key of its own on its primary shard.
@@ -224,7 +224,7 @@ impl Instance {
             .copied()
             .collect();
         let key = self.on(&keys, p).next().unwrap_or(p);
-        Primary::new(self.namespace(p), key)
+        Primary::new(self.space(p), key)
     }
 }
 
@@ -714,7 +714,7 @@ impl Replay {
         for k in self.instance.on(&self.instance.writes[t], q) {
             draft.put_for(k, t, lifetime);
         }
-        let part = draft.into_part(self.instance.namespace(q));
+        let part = draft.into_part(self.instance.space(q));
         drop(self.parts.insert(key, part.clone()));
         part
     }

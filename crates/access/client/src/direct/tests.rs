@@ -19,7 +19,7 @@ use futures_util::FutureExt as _;
 use oleaph_codec::{Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
-use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardMap, Split};
+use oleaph_shard::{Epoch, Shard, ShardId, ShardMap, SpaceId, Split};
 use oleaph_storage::{
     Abort, Answer, Command, Deadline, Failure, Hit, Interpreted, Lifetime, Outcome, Parcel,
     Primary, Script, Stamp, Stored, TxnId, Unsettled, Version, Watch, WriteBatch,
@@ -34,7 +34,7 @@ use crate::remote::{
 use crate::shards::pauses::{MOST_PAUSE, TRIES};
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
-/// One shard of the default namespace, whose leader answers each call
+/// One shard of the default space, whose leader answers each call
 /// with the next reply of a script, and nothing once it runs out.
 #[derive(Default)]
 struct Scripted {
@@ -51,13 +51,13 @@ struct Scripted {
     looks: Mutex<VecDeque<Vec<Shard>>>,
     pauses: Mutex<Vec<Duration>>,
     /// What each replica answers a write on the fast path as a witness,
-    /// when the namespace takes them.
+    /// when the space takes them.
     witnesses: Option<BTreeMap<NodeId, Reply>>,
     /// How each write on the fast path ended.
     finished: Mutex<Vec<Ended>>,
     /// The writes on the fast path each next one names as given up on.
     given_up: GivenUp,
-    /// How the namespace is searchable, if this client knows.
+    /// How the space is searchable, if this client knows.
     searchable: Option<oleaph_storage::Searchable>,
     /// How a judge places the passages it is asked to, if one runs.
     judge: Option<Vec<crate::Placed>>,
@@ -84,7 +84,7 @@ impl Scripted {
 }
 
 impl Shards for Scripted {
-    fn locate(&self, _namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+    fn locate(&self, _space: SpaceId, key: &[u8]) -> Option<ShardId> {
         if let Some(map) = &self.map {
             return Some(map.locate(key).id());
         }
@@ -94,11 +94,11 @@ impl Shards for Scripted {
         }
     }
 
-    fn located(&self, _namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+    fn located(&self, _space: SpaceId, key: &[u8]) -> Option<Shard> {
         self.map.as_ref().map(|map| map.locate(key).clone())
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         Some(self.assurance.unwrap_or(Assurance::Cft))
     }
 
@@ -165,13 +165,13 @@ impl Shards for Scripted {
         self.finished.lock().push(end);
     }
 
-    fn searchable(&self, _namespace: NamespaceId) -> Option<oleaph_storage::Searchable> {
+    fn searchable(&self, _space: SpaceId) -> Option<oleaph_storage::Searchable> {
         self.searchable
     }
 
     fn installed(
         &self,
-        _namespace: NamespaceId,
+        _space: SpaceId,
         _app: &oleaph_storage::AppName,
     ) -> Option<(oleaph_storage::Digest, oleaph_storage::Allowance)> {
         self.installed
@@ -184,7 +184,7 @@ impl Shards for Scripted {
 }
 
 fn shard() -> Shard {
-    Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST)
+    Shard::whole(SpaceId::DEFAULT, ShardId::FIRST)
 }
 
 fn begun() -> Reply {
@@ -215,7 +215,7 @@ fn a_batch_on_one_shard_is_one_command() {
     let shards = Scripted::new([Reply::Applied(Outcome::Committed(Version::new(5)))]);
     let batch = WriteBatch::new().put("a", "1").delete("b");
     let written = Direct::new(&shards)
-        .write(NamespaceId::DEFAULT, batch.clone())
+        .write(SpaceId::DEFAULT, batch.clone())
         .now_or_never()
         .expect("ready");
     assert_eq!(written, Ok(Version::new(5)), "applied");
@@ -235,7 +235,7 @@ fn ran(answers: Vec<Answer>) -> Reply {
 
 fn run(shards: &Scripted, script: Script) -> Result<Vec<Answer>, Error> {
     Direct::new(shards)
-        .run(NamespaceId::DEFAULT, script)
+        .run(SpaceId::DEFAULT, script)
         .now_or_never()
         .expect("ready")
 }
@@ -263,7 +263,7 @@ fn a_script_runs_while_what_it_watched_stands() {
     let run = |shard| {
         Direct::new(&shards)
             .run_watching(
-                NamespaceId::DEFAULT,
+                SpaceId::DEFAULT,
                 script.clone(),
                 Watched::new(shard, Version::new(7), [b"w".to_vec()]),
             )
@@ -291,7 +291,7 @@ fn keys_watched_apart_from_the_script_s_are_scattered() {
     };
     let ran = Direct::new(&shards)
         .run_watching(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             Script::new().add("z", 1),
             Watched::new(ShardId::FIRST, Version::new(7), [b"a".to_vec()]),
         )
@@ -310,7 +310,7 @@ fn script_call() -> oleaph_storage::Call {
 
 fn run_call(shards: &Scripted) -> Result<Interpreted, Error> {
     Direct::new(shards)
-        .run_call(NamespaceId::DEFAULT, &script_call())
+        .run_call(SpaceId::DEFAULT, &script_call())
         .now_or_never()
         .expect("ready")
 }
@@ -346,7 +346,7 @@ fn a_procedure_whose_prefixes_lie_on_two_shards_fails_once_the_shard_says_so() {
         .expect("splits");
     let shards = Scripted::new([Reply::Misrouted(halves.left().clone())]);
     let ran = Direct::new(&shards)
-        .run_call(NamespaceId::DEFAULT, &procedure)
+        .run_call(SpaceId::DEFAULT, &procedure)
         .now_or_never()
         .expect("ready");
     assert!(matches!(ran, Err(Error::Failed(_))), "{ran:?}");
@@ -372,7 +372,7 @@ fn a_procedure_misrouted_to_a_shard_that_does_not_hold_it_is_tried_again() {
         }),
     ]);
     let ran = Direct::new(&shards)
-        .run_call(NamespaceId::DEFAULT, &procedure)
+        .run_call(SpaceId::DEFAULT, &procedure)
         .now_or_never()
         .expect("ready");
     assert_eq!(ran, Ok(Interpreted::Replied(b"ok".to_vec())));
@@ -398,7 +398,7 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
         .expect("splits");
     let run = |shards: &Scripted| {
         Direct::new(shards)
-            .run_call(NamespaceId::DEFAULT, &call)
+            .run_call(SpaceId::DEFAULT, &call)
             .now_or_never()
             .expect("ready")
     };
@@ -471,7 +471,7 @@ fn a_call_refused_is_not_tried_again() {
 }
 
 #[test]
-fn an_app_s_call_on_a_byzantine_namespace_waits_for_another_height() {
+fn an_app_s_call_on_a_byzantine_space_waits_for_another_height() {
     let called = |replies: Vec<Reply>| {
         let shards = Scripted {
             assurance: Some(Assurance::Bft),
@@ -479,7 +479,7 @@ fn an_app_s_call_on_a_byzantine_namespace_waits_for_another_height() {
         };
         let call = crate::fixture::call("put", &["app/shop/a", "z"]);
         let ran = Direct::new(&shards)
-            .run_call(NamespaceId::DEFAULT, &call)
+            .run_call(SpaceId::DEFAULT, &call)
             .now_or_never()
             .expect("ready");
         (ran, shards.calls.lock().len())
@@ -506,7 +506,7 @@ fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
     let faced = |reply: Reply| {
         let shards = Scripted::new([reply]);
         let face = Direct::new(&shards)
-            .face(NamespaceId::DEFAULT, &app)
+            .face(SpaceId::DEFAULT, &app)
             .now_or_never()
             .expect("ready");
         assert_eq!(*shards.calls.lock(), vec![Call::Face(app.clone())]);
@@ -522,7 +522,7 @@ fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
 }
 
 #[test]
-fn a_call_by_digest_on_a_byzantine_namespace_is_refused_unsent() {
+fn a_call_by_digest_on_a_byzantine_space_is_refused_unsent() {
     let shards = Scripted {
         assurance: Some(Assurance::Bft),
         ..Scripted::default()
@@ -566,7 +566,7 @@ fn a_script_tries_again_past_a_lock_and_a_split() {
     let locked = Reply::Applied(Outcome::Aborted(Abort::Locked {
         key: b"k".to_vec(),
         by: TxnId::new(9),
-        primary: Primary::new(NamespaceId::DEFAULT, "k"),
+        primary: Primary::new(SpaceId::DEFAULT, "k"),
         deadline: Deadline::from_millis(1_000),
     }));
     let answer = vec![Answer::Value(None)];
@@ -591,7 +591,7 @@ fn a_script_that_settles_otherwise_fails() {
     );
     let answered = Scripted::new([ran(Vec::new())]);
     let written = Direct::new(&answered)
-        .write(NamespaceId::DEFAULT, WriteBatch::new().put("k", "v"))
+        .write(SpaceId::DEFAULT, WriteBatch::new().put("k", "v"))
         .now_or_never()
         .expect("ready");
     assert!(matches!(written, Err(Error::Failed(_))), "a batch commits");
@@ -607,7 +607,7 @@ fn a_script_that_settles_otherwise_fails() {
 fn an_empty_batch_is_refused() {
     let shards = Scripted::default();
     let written = Direct::new(&shards)
-        .write(NamespaceId::DEFAULT, WriteBatch::new())
+        .write(SpaceId::DEFAULT, WriteBatch::new())
         .now_or_never()
         .expect("ready");
     assert!(matches!(written, Err(Error::Failed(_))), "{written:?}");
@@ -619,9 +619,7 @@ fn a_change_gives_up_after_its_tries_with_doubling_pauses_up_to_the_most() {
     let script = (0..TRIES).flat_map(|_| [held(None), conflict()]);
     let shards = Scripted::new(script);
     let changed = Direct::new(&shards)
-        .change(NamespaceId::DEFAULT, b"k", |_| {
-            (Next::Put(b"v".to_vec()), ())
-        })
+        .change(SpaceId::DEFAULT, b"k", |_| (Next::Put(b"v".to_vec()), ()))
         .now_or_never()
         .expect("ready");
     assert_eq!(changed, Err(Error::Contended), "contended");
@@ -645,7 +643,7 @@ fn a_change_tries_again_on_the_new_value() {
     let shards = Scripted::new(script);
     let mut seen = Vec::new();
     let changed = Direct::new(&shards)
-        .change(NamespaceId::DEFAULT, b"k", |held| {
+        .change(SpaceId::DEFAULT, b"k", |held| {
             seen.push(held.map(<[u8]>::to_vec));
             (Next::Delete, held.is_some())
         })
@@ -659,7 +657,7 @@ fn a_change_tries_again_on_the_new_value() {
 fn a_read_gives_up_after_its_tries_when_the_shard_keeps_splitting() {
     let shards = Scripted::new((0..TRIES).map(|_| misrouted()));
     let read = Direct::new(&shards)
-        .get(NamespaceId::DEFAULT, b"k")
+        .get(SpaceId::DEFAULT, b"k")
         .now_or_never()
         .expect("ready");
     assert!(matches!(read, Err(Error::Misrouted(_))), "{read:?}");
@@ -670,7 +668,7 @@ fn a_read_gives_up_after_its_tries_when_the_shard_keeps_splitting() {
 fn a_read_that_fails_otherwise_is_not_tried_again() {
     let shards = Scripted::default();
     let read = Direct::new(&shards)
-        .get(NamespaceId::DEFAULT, b"k")
+        .get(SpaceId::DEFAULT, b"k")
         .now_or_never()
         .expect("ready");
     assert_eq!(read, Err(Error::Unanswered), "unanswered");
@@ -681,7 +679,7 @@ fn a_read_that_fails_otherwise_is_not_tried_again() {
 fn a_page_moves_on_from_a_split() {
     let shards = Scripted::new([begun(), misrouted(), begun(), Reply::Parcel(None)]);
     let page = Direct::new(&shards)
-        .page(NamespaceId::DEFAULT, b"")
+        .page(SpaceId::DEFAULT, b"")
         .now_or_never()
         .expect("ready")
         .expect("a page");
@@ -714,7 +712,7 @@ fn a_page_holds_a_parcel_and_starts_the_next_past_its_last_key() {
         Reply::Parcel(Some(parcel(&[("a", "1"), ("b", "2")]))),
     ]);
     let page = Direct::new(&shards)
-        .page(NamespaceId::DEFAULT, b"a")
+        .page(SpaceId::DEFAULT, b"a")
         .now_or_never()
         .expect("ready")
         .expect("a page");
@@ -741,7 +739,7 @@ fn a_page_is_read_where_its_keys_went_after_a_split() {
         ..Scripted::new([left, begun(), Reply::Parcel(None)])
     };
     let page = Direct::new(&shards)
-        .page(NamespaceId::DEFAULT, b"n")
+        .page(SpaceId::DEFAULT, b"n")
         .now_or_never()
         .expect("ready");
     assert_eq!(
@@ -766,7 +764,7 @@ fn keys_that_went_in_a_split_have_the_shards_learned_afresh() {
         ..Scripted::new([left])
     };
     let read = Direct::new(&shards)
-        .versioned(NamespaceId::DEFAULT, &[b"a".to_vec(), b"n".to_vec()])
+        .versioned(SpaceId::DEFAULT, &[b"a".to_vec(), b"n".to_vec()])
         .now_or_never()
         .expect("ready");
     assert!(matches!(read, Err(Error::Misrouted(_))), "{read:?}");
@@ -782,7 +780,7 @@ fn keys_on_one_shard_are_read_in_one_call() {
     )]);
     let keys = [b"a".to_vec(), b"b".to_vec()];
     let read = Direct::new(&shards)
-        .get_all(NamespaceId::DEFAULT, &keys)
+        .get_all(SpaceId::DEFAULT, &keys)
         .now_or_never()
         .expect("ready");
     assert_eq!(read, Ok(vec![Some(b"1".to_vec()), None]), "both");
@@ -798,7 +796,7 @@ fn keys_are_watched_at_the_version_their_leader_read_them_at() {
     let shards = Scripted::new([Reply::Values(Version::new(7), vec![None, None])]);
     let keys = [b"a".to_vec(), b"b".to_vec()];
     let watched = Direct::new(&shards)
-        .watch(NamespaceId::DEFAULT, &keys)
+        .watch(SpaceId::DEFAULT, &keys)
         .now_or_never()
         .expect("ready");
     assert_eq!(
@@ -822,7 +820,7 @@ fn a_wait_asks_the_leader_to_hold_it_until_the_keys_are_written() {
     let keys = [b"a".to_vec()];
     let within = Duration::from_secs(2);
     let waited = Direct::new(&shards)
-        .wait(NamespaceId::DEFAULT, &keys, within)
+        .wait(SpaceId::DEFAULT, &keys, within)
         .now_or_never()
         .expect("ready");
     assert_eq!(waited, Ok(()), "a value came");
@@ -842,7 +840,7 @@ fn a_wait_asks_the_leader_to_hold_it_until_the_keys_are_written() {
     };
     let both = [b"a".to_vec(), b"z".to_vec()];
     let refused = Direct::new(&scattered)
-        .wait(NamespaceId::DEFAULT, &both, within)
+        .wait(SpaceId::DEFAULT, &both, within)
         .now_or_never()
         .expect("ready");
     assert_eq!(refused, Err(Error::Scattered), "keys on two shards");
@@ -855,11 +853,7 @@ fn a_wait_on_a_byzantine_shard_looks_again_soon() {
         ..Scripted::default()
     };
     let waited = Direct::new(&shards)
-        .wait(
-            NamespaceId::DEFAULT,
-            &[b"a".to_vec()],
-            Duration::from_secs(2),
-        )
+        .wait(SpaceId::DEFAULT, &[b"a".to_vec()], Duration::from_secs(2))
         .now_or_never()
         .expect("ready");
     assert_eq!(waited, Ok(()), "it looks again");
@@ -867,7 +861,7 @@ fn a_wait_on_a_byzantine_shard_looks_again_soon() {
     assert_eq!(*shards.pauses.lock(), [super::LOOK_AGAIN], "a short pause");
     let shorter = Duration::from_millis(10);
     let again = Direct::new(&shards)
-        .wait(NamespaceId::DEFAULT, &[b"a".to_vec()], shorter)
+        .wait(SpaceId::DEFAULT, &[b"a".to_vec()], shorter)
         .now_or_never()
         .expect("ready");
     assert_eq!(again, Ok(()), "it looks again");
@@ -885,7 +879,7 @@ fn keys_on_a_byzantine_shard_are_watched_at_the_version_begun() {
         ..Scripted::new([begun()])
     };
     let watched = Direct::new(&shards)
-        .watch(NamespaceId::DEFAULT, &[b"a".to_vec()])
+        .watch(SpaceId::DEFAULT, &[b"a".to_vec()])
         .now_or_never()
         .expect("ready");
     assert!(watched.is_ok(), "{watched:?}");
@@ -894,7 +888,7 @@ fn keys_on_a_byzantine_shard_are_watched_at_the_version_begun() {
 
 fn look(shards: &Scripted) -> Result<(Option<Vec<u8>>, Watched), Error> {
     Direct::new(shards)
-        .look(NamespaceId::DEFAULT, b"k")
+        .look(SpaceId::DEFAULT, b"k")
         .now_or_never()
         .expect("ready")
 }
@@ -945,7 +939,7 @@ fn a_reply_without_a_value_for_each_key_is_refused() {
     let shards = Scripted::new([Reply::Values(Version::new(1), vec![None])]);
     let keys = [b"a".to_vec(), b"b".to_vec()];
     let read = Direct::new(&shards)
-        .get_all(NamespaceId::DEFAULT, &keys)
+        .get_all(SpaceId::DEFAULT, &keys)
         .now_or_never()
         .expect("ready");
     assert!(matches!(read, Err(Error::Failed(_))), "{read:?}");
@@ -962,7 +956,7 @@ fn keys_on_a_byzantine_shard_are_read_at_one_version() {
         ])
     };
     let read = Direct::new(&shards)
-        .get_all(NamespaceId::DEFAULT, &[b"a".to_vec(), b"b".to_vec()])
+        .get_all(SpaceId::DEFAULT, &[b"a".to_vec(), b"b".to_vec()])
         .now_or_never()
         .expect("ready");
     assert_eq!(read, Ok(vec![Some(b"1".to_vec()), None]), "both");
@@ -985,7 +979,7 @@ fn a_byzantine_shard_is_read_in_one_round_as_a_member_proves() {
         ..Scripted::new([Reply::Values(Version::new(4), vec![Some(b"1".to_vec())])])
     };
     let read = Direct::new(&shards)
-        .get(NamespaceId::DEFAULT, b"a")
+        .get(SpaceId::DEFAULT, b"a")
         .now_or_never()
         .expect("ready");
     assert_eq!(read, Ok(Some(b"1".to_vec())), "read");
@@ -1003,7 +997,7 @@ fn a_key_alone_on_a_byzantine_shard_is_read_in_one_round() {
         ..Scripted::new([Reply::Values(Version::new(4), vec![None])])
     };
     let read = Direct::new(&shards)
-        .get_all(NamespaceId::DEFAULT, &[b"a".to_vec()])
+        .get_all(SpaceId::DEFAULT, &[b"a".to_vec()])
         .now_or_never()
         .expect("ready");
     assert_eq!(read, Ok(vec![None]), "absent");
@@ -1025,7 +1019,7 @@ fn a_byzantine_shard_is_read_at_a_version_its_members_agree_on() {
         ])
     };
     let read = Direct::new(&shards)
-        .get(NamespaceId::DEFAULT, b"a")
+        .get(SpaceId::DEFAULT, b"a")
         .now_or_never()
         .expect("ready");
     assert_eq!(read, Ok(Some(b"1".to_vec())), "read");
@@ -1044,7 +1038,7 @@ fn a_byzantine_shard_is_read_at_a_version_its_members_agree_on() {
 fn a_cft_read_is_one_call() {
     let shards = Scripted::new([Reply::Values(Version::new(1), vec![Some(b"1".to_vec())])]);
     let read = Direct::new(&shards)
-        .get(NamespaceId::DEFAULT, b"a")
+        .get(SpaceId::DEFAULT, b"a")
         .now_or_never()
         .expect("ready");
     assert_eq!(read, Ok(Some(b"1".to_vec())), "read");
@@ -1055,7 +1049,7 @@ fn a_cft_read_is_one_call() {
     );
 }
 
-/// Shards whose namespace takes writes on the fast path: the replicas on
+/// Shards whose space takes writes on the fast path: the replicas on
 /// nodes 1 to 3, of which 2 and 3 give `answers`, and whose leader
 /// answers from a script.
 fn fast(answers: [Witnessed; 2], replies: impl IntoIterator<Item = Reply>) -> Scripted {
@@ -1093,7 +1087,7 @@ fn accept(batch: &WriteBatch, wait: Wait) -> Call {
 
 fn store(shards: &Scripted, batch: WriteBatch) -> Result<(), Error> {
     Direct::new(shards)
-        .store(NamespaceId::DEFAULT, batch)
+        .store(SpaceId::DEFAULT, batch)
         .now_or_never()
         .expect("ready")
 }
@@ -1192,7 +1186,7 @@ fn a_write_that_fails_otherwise_says_so() {
 }
 
 #[test]
-fn a_write_whose_values_expire_or_that_the_namespace_keeps_otherwise_goes_as_any() {
+fn a_write_whose_values_expire_or_that_the_space_keeps_otherwise_goes_as_any() {
     let committed = || Reply::Applied(Outcome::Committed(Version::new(5)));
     let expiring = WriteBatch::new().put_for("a", "1", Lifetime::Until(Deadline::from_millis(9)));
     let shards = fast([Witnessed::Recorded(3); 2], [committed()]);
@@ -1262,7 +1256,7 @@ fn board() -> Ranking {
 
 fn rank(shards: &Scripted) -> Result<Ranked, Error> {
     Direct::new(shards)
-        .rank(NamespaceId::DEFAULT, &board())
+        .rank(SpaceId::DEFAULT, &board())
         .now_or_never()
         .expect("ready")
 }
@@ -1341,7 +1335,7 @@ fn line() -> Indexing {
 
 fn index(shards: &Scripted) -> Result<Indexed, Error> {
     Direct::new(shards)
-        .index(NamespaceId::DEFAULT, &line())
+        .index(SpaceId::DEFAULT, &line())
         .now_or_never()
         .expect("ready")
 }
@@ -1368,7 +1362,7 @@ fn an_indexing_on_a_cft_shard_is_one_call() {
 fn a_slice_is_one_call_to_a_cft_shard() {
     let (span, slicing) = (oleaph_storage::Span::FULL, Slicing::new(Place::Ahead(0), 1));
     let slice = |shards: &Scripted| {
-        let slice = Direct::new(shards).slice(NamespaceId::DEFAULT, &span, &slicing);
+        let slice = Direct::new(shards).slice(SpaceId::DEFAULT, &span, &slicing);
         slice.now_or_never().expect("ready")
     };
     let Ok(found) = slicing.read(
@@ -1429,10 +1423,10 @@ fn an_indexing_on_a_byzantine_shard_counts_the_list_read_whole() {
     assert!(index(&refused).is_err(), "a failed scan fails it");
 }
 
-/// Shard `id` of the default namespace, from `start` to `end`.
+/// Shard `id` of the default space, from `start` to `end`.
 fn stretch(id: u64, start: &[u8], end: oleaph_storage::End) -> Shard {
     Shard::new(
-        NamespaceId::DEFAULT,
+        SpaceId::DEFAULT,
         ShardId::new(id),
         oleaph_storage::Span::new(start, end).unwrap(),
         Epoch::ZERO,
@@ -1458,7 +1452,7 @@ fn a_search_asks_each_shard_and_keeps_the_best_of_all() {
     shards.second = Some(b"m");
     let search = Search::new("tea", 2);
     let found = Direct::new(&shards)
-        .search(NamespaceId::DEFAULT, &search, Quality::Fast)
+        .search(SpaceId::DEFAULT, &search, Quality::Fast)
         .now_or_never()
         .unwrap();
     assert_eq!(found, Ok(vec![hit("apple", 3), hit("tea", 2)]));
@@ -1494,7 +1488,7 @@ fn a_search_asks_a_shard_with_several_spans_once() {
         ])
     };
     let found = Direct::new(&shards)
-        .search(NamespaceId::DEFAULT, &Search::new("tea", 3), Quality::Fast)
+        .search(SpaceId::DEFAULT, &Search::new("tea", 3), Quality::Fast)
         .now_or_never()
         .unwrap();
     let best = vec![hit("apple", 3), hit("tea", 2), hit("dill", 1)];
@@ -1514,7 +1508,7 @@ fn a_page_ends_where_the_keys_of_another_shard_start() {
         ..Scripted::new([begun, Reply::Parcel(None)])
     };
     let page = Direct::new(&shards)
-        .page(NamespaceId::DEFAULT, b"a")
+        .page(SpaceId::DEFAULT, b"a")
         .now_or_never()
         .unwrap()
         .unwrap();
@@ -1531,7 +1525,7 @@ fn a_page_ends_where_the_keys_of_another_shard_start() {
 fn a_search_a_shard_cannot_answer_fails() {
     let shards = Scripted::new([Reply::NoReplica]);
     let found = Direct::new(&shards)
-        .search(NamespaceId::DEFAULT, &Search::new("tea", 2), Quality::Fast)
+        .search(SpaceId::DEFAULT, &Search::new("tea", 2), Quality::Fast)
         .now_or_never()
         .unwrap();
     assert!(found.is_err(), "{found:?}");
@@ -1548,7 +1542,7 @@ fn a_search_a_shard_cannot_answer_fails() {
     ]);
     stuck.second = Some(b"m");
     let looped = Direct::new(&stuck)
-        .search(NamespaceId::DEFAULT, &Search::new("tea", 2), Quality::Fast)
+        .search(SpaceId::DEFAULT, &Search::new("tea", 2), Quality::Fast)
         .now_or_never()
         .unwrap();
     assert!(matches!(looped, Err(Error::Misrouted(_))), "{looped:?}");
@@ -1564,7 +1558,7 @@ fn a_question_no_procedure_answers_is_answered_with_the_passages_a_search_finds(
         ),
     ]);
     let answered = Direct::new(&shards)
-        .ask(NamespaceId::DEFAULT, "how is tea made?", Quality::Declared)
+        .ask(SpaceId::DEFAULT, "how is tea made?", Quality::Declared)
         .now_or_never()
         .unwrap();
     assert_eq!(answered, Ok(Answered::Passages(vec![hit("tea", 2)])));
@@ -1599,7 +1593,7 @@ fn a_question_a_procedure_answers_is_answered_with_its_reply() {
     ]);
     let answered = Direct::new(&shards)
         .ask(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             "what did I note about tea?",
             Quality::Declared,
         )
@@ -1636,7 +1630,7 @@ fn a_question_that_leaves_out_an_argument_asks_for_it() {
     );
     let shards = Scripted::new([Reply::Routed(Routed::NeedsInput(asking.clone()))]);
     let answered = Direct::new(&shards)
-        .ask(NamespaceId::DEFAULT, "what did I note?", Quality::Declared)
+        .ask(SpaceId::DEFAULT, "what did I note?", Quality::Declared)
         .now_or_never()
         .unwrap();
     assert_eq!(answered, Ok(Answered::NeedsInput(asking)));
@@ -1647,21 +1641,21 @@ fn a_question_that_leaves_out_an_argument_asks_for_it() {
 fn a_question_a_node_cannot_route_fails() {
     let shards = Scripted::new([Reply::NoReplica]);
     let answered = Direct::new(&shards)
-        .ask(NamespaceId::DEFAULT, "how is tea made?", Quality::Declared)
+        .ask(SpaceId::DEFAULT, "how is tea made?", Quality::Declared)
         .now_or_never()
         .unwrap();
     assert!(answered.is_err(), "{answered:?}");
 }
 
 #[test]
-fn a_byzantine_fault_tolerant_namespace_answers_a_question_with_a_search() {
+fn a_byzantine_fault_tolerant_space_answers_a_question_with_a_search() {
     let mut shards = Scripted::new([Reply::Found(
         stretch(1, b"", oleaph_storage::End::Unbounded),
         vec![hit("tea", 2)],
     )]);
     shards.assurance = Some(Assurance::Bft);
     let answered = Direct::new(&shards)
-        .ask(NamespaceId::DEFAULT, "how is tea made?", Quality::Fast)
+        .ask(SpaceId::DEFAULT, "how is tea made?", Quality::Fast)
         .now_or_never()
         .unwrap();
     assert_eq!(answered, Ok(Answered::Passages(vec![hit("tea", 2)])));
@@ -1701,11 +1695,7 @@ fn a_judged_search_has_a_judge_order_the_best_of_every_shard_together() {
         crate::Placed::new(0, 10),
     ]);
     let found = Direct::new(&shards)
-        .search(
-            NamespaceId::DEFAULT,
-            &Search::new("tea", 2),
-            Quality::Judged,
-        )
+        .search(SpaceId::DEFAULT, &Search::new("tea", 2), Quality::Judged)
         .now_or_never()
         .unwrap()
         .unwrap();
@@ -1729,7 +1719,7 @@ fn a_judged_search_has_a_judge_order_the_best_of_every_shard_together() {
 }
 
 #[test]
-fn a_search_is_ranked_as_its_namespace_declares_unless_asked() {
+fn a_search_is_ranked_as_its_space_declares_unless_asked() {
     let placed = vec![crate::Placed::new(2, 30)];
     let mut judged = found_on_two();
     judged.searchable = Some(oleaph_storage::Searchable::Judged);
@@ -1737,11 +1727,7 @@ fn a_search_is_ranked_as_its_namespace_declares_unless_asked() {
     // Shared, as a client is: the declared ranking passes through.
     let judged = std::sync::Arc::new(judged);
     let as_declared = Direct::new(&judged)
-        .search(
-            NamespaceId::DEFAULT,
-            &Search::new("tea", 1),
-            Quality::Declared,
-        )
+        .search(SpaceId::DEFAULT, &Search::new("tea", 1), Quality::Declared)
         .now_or_never()
         .unwrap();
     assert_eq!(as_declared.unwrap()[0].key(), b"kiwi", "judged as declared");
@@ -1749,7 +1735,7 @@ fn a_search_is_ranked_as_its_namespace_declares_unless_asked() {
     fast.searchable = Some(oleaph_storage::Searchable::Judged);
     fast.judge = Some(placed);
     let asked = Direct::new(&fast)
-        .search(NamespaceId::DEFAULT, &Search::new("tea", 1), Quality::Fast)
+        .search(SpaceId::DEFAULT, &Search::new("tea", 1), Quality::Fast)
         .now_or_never()
         .unwrap();
     assert_eq!(asked.unwrap()[0].key(), b"apple", "fast when asked");
@@ -1757,11 +1743,7 @@ fn a_search_is_ranked_as_its_namespace_declares_unless_asked() {
     let mut text = found_on_two();
     text.searchable = Some(oleaph_storage::Searchable::Text);
     let as_text = Direct::new(&text)
-        .search(
-            NamespaceId::DEFAULT,
-            &Search::new("tea", 1),
-            Quality::Declared,
-        )
+        .search(SpaceId::DEFAULT, &Search::new("tea", 1), Quality::Declared)
         .now_or_never()
         .unwrap();
     assert_eq!(as_text.unwrap()[0].key(), b"apple", "fast as declared");
@@ -1787,7 +1769,7 @@ fn a_reranked_search_has_each_shard_rank_deeper() {
         let mut shards = found_on_two();
         shards.searchable = Some(declared);
         let found = Direct::new(&shards)
-            .search(NamespaceId::DEFAULT, &Search::new("tea", 1), quality)
+            .search(SpaceId::DEFAULT, &Search::new("tea", 1), quality)
             .now_or_never()
             .unwrap();
         assert_eq!(found.unwrap()[0].key(), b"apple", "the best of all");
@@ -1805,11 +1787,7 @@ fn a_reranked_search_has_each_shard_rank_deeper() {
 fn a_judged_search_with_no_judge_fails_and_with_nothing_found_asks_none() {
     let shards = found_on_two();
     let unjudged = Direct::new(&shards)
-        .search(
-            NamespaceId::DEFAULT,
-            &Search::new("tea", 2),
-            Quality::Judged,
-        )
+        .search(SpaceId::DEFAULT, &Search::new("tea", 2), Quality::Judged)
         .now_or_never()
         .unwrap();
     assert!(matches!(unjudged, Err(Error::Unjudged)), "{unjudged:?}");
@@ -1819,11 +1797,7 @@ fn a_judged_search_with_no_judge_fails_and_with_nothing_found_asks_none() {
     )]);
     empty.judge = Some(Vec::new());
     let nothing = Direct::new(&empty)
-        .search(
-            NamespaceId::DEFAULT,
-            &Search::new("tea", 2),
-            Quality::Judged,
-        )
+        .search(SpaceId::DEFAULT, &Search::new("tea", 2), Quality::Judged)
         .now_or_never()
         .unwrap();
     assert!(matches!(nothing.as_deref(), Ok([])), "{nothing:?}");
@@ -1858,27 +1832,27 @@ fn notes_about() -> Procedure {
 fn the_procedures_are_those_the_first_shard_s_node_lists() {
     let shards = Scripted::new([Reply::Procedures(vec![notes_about()])]);
     let listed = Direct::new(&shards)
-        .procedures(NamespaceId::DEFAULT)
+        .procedures(SpaceId::DEFAULT)
         .now_or_never()
         .unwrap();
     assert_eq!(listed, Ok(vec![notes_about()]));
     assert_eq!(*shards.calls.lock(), vec![Call::Procedures]);
     let wrong = Scripted::new([Reply::NoReplica]);
     let failed = Direct::new(&wrong)
-        .procedures(NamespaceId::DEFAULT)
+        .procedures(SpaceId::DEFAULT)
         .now_or_never()
         .unwrap();
     assert!(failed.is_err(), "{failed:?}");
 }
 
 #[test]
-fn a_byzantine_namespace_lists_no_procedures() {
+fn a_byzantine_space_lists_no_procedures() {
     let shards = Scripted {
         assurance: Some(Assurance::Bft),
         ..Scripted::new([Reply::Procedures(vec![notes_about()])])
     };
     let listed = Direct::new(&shards)
-        .procedures(NamespaceId::DEFAULT)
+        .procedures(SpaceId::DEFAULT)
         .now_or_never()
         .unwrap();
     assert_eq!(listed, Ok(Vec::new()));
@@ -1904,7 +1878,7 @@ fn a_procedure_is_invoked_with_its_arguments_by_name() {
     ]);
     let answered = Direct::new(&shards)
         .invoke(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             &"notes".parse().unwrap(),
             "about",
             &given(&[("year", " 2026 "), ("topic", "tea")]),
@@ -1938,7 +1912,7 @@ fn an_argument_left_out_or_misspelled_is_asked_for() {
     let shards = Scripted::new([Reply::Procedures(vec![notes_about()])]);
     let answered = Direct::new(&shards)
         .invoke(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             &"notes".parse().unwrap(),
             "about",
             &given(&[("year", "last year")]),
@@ -1955,12 +1929,12 @@ fn an_argument_left_out_or_misspelled_is_asked_for() {
 }
 
 #[test]
-fn a_procedure_the_namespace_lacks_is_not_invoked() {
+fn a_procedure_the_space_lacks_is_not_invoked() {
     for (app, procedure) in [("notes", "below"), ("other", "about")] {
         let shards = Scripted::new([Reply::Procedures(vec![notes_about()])]);
         let invoked = Direct::new(&shards)
             .invoke(
-                NamespaceId::DEFAULT,
+                SpaceId::DEFAULT,
                 &app.parse().unwrap(),
                 procedure,
                 &given(&[("topic", "tea"), ("year", "2026")]),

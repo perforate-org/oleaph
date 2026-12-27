@@ -162,8 +162,8 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
     assert_eq!(ask_for(&mut second, "get apple", 1, "red"), "red", "then");
     assert_eq!(ask_for(&mut second, "get melon", 1, "green"), "green");
     assert_eq!(
-        ask_for(&mut second, "shards", 2, "s1 [, m) at e1 in ns0 on n2"),
-        "s1 [, m) at e1 in ns0 on n2\ns2 [m, ..) at e1 in ns0 on n2",
+        ask_for(&mut second, "shards", 2, "s1 [, m) at e1 in sp0 on n2"),
+        "s1 [, m) at e1 in sp0 on n2\ns2 [m, ..) at e1 in sp0 on n2",
         "before the second split"
     );
     drop(ask_for(&mut second, "put kiwi brown", 1, "ok at"));
@@ -227,7 +227,7 @@ pub(super) fn rewound(archive: &[&str], charter: &str, at: &str, to: &Path) -> S
 }
 
 #[test]
-fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
+fn a_bft_space_starts_again_as_a_new_one_as_of_a_moment() {
     let (old, new, states) = (
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
@@ -236,7 +236,7 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
     let archive = states.path().join("archive");
     let archive = archive.to_str().unwrap();
     let client_key = key_of(states.path());
-    // A client of the namespace `name` that `charter` makes, on the node at
+    // A client of the space `name` that `charter` makes, on the node at
     // `listen` with the keys in `dir`.
     let ask = |(listen, charter): &(String, String), dir: &Path, name: &str, args: &[&str]| {
         let peer = format!("1={listen},{}", key_of(dir));
@@ -247,7 +247,7 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
             &peer,
             "--charter",
             charter,
-            "--namespace",
+            "--space",
             name,
         ];
         let (done, shown) = client(&[&joins[..], args].concat());
@@ -274,7 +274,7 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
     let ledger = chartered(
         old.path(),
         &states.path().join("ledger"),
-        "shard 40\nnamespace 7 ledger\n",
+        "shard 40\nspace 7 ledger\n",
     );
     let mut first = start(&ledger, old.path(), &["--archive", archive]);
     let on = |args: &[&str]| ask(&ledger, old.path(), "ledger", args);
@@ -296,7 +296,7 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
     let late = String::from_utf8(late.stderr).unwrap();
     assert!(late.contains("shows nothing past"), "not yet: {late}");
     let restored = rewound(&[archive], &ledger.1, &then, states.path());
-    let lines = format!("shard 41\nnamespace 8 again\n{restored}");
+    let lines = format!("shard 41\nspace 8 again\n{restored}");
     let again = chartered(new.path(), &states.path().join("again"), &lines);
     let second = start(&again, new.path(), &[]);
     let anew = |args: &[&str]| ask(&again, new.path(), "again", args);
@@ -373,7 +373,7 @@ impl Four {
     }
 
     /// What a client with the keys in `keys` gets for `args` on the
-    /// namespace `name`.
+    /// space `name`.
     fn ask(&self, keys: &Path, name: &str, args: &[&str]) -> String {
         let [charter, ..] = self.each("charter");
         let peers = self
@@ -383,9 +383,7 @@ impl Four {
         let peers = peers.iter().flat_map(|peer| ["--peer", peer.as_str()]);
         let joins = ["--dir", keys.to_str().unwrap(), "--charter", &charter];
         let joins = joins.into_iter().chain(peers);
-        let args = ["--namespace", name]
-            .into_iter()
-            .chain(args.iter().copied());
+        let args = ["--space", name].into_iter().chain(args.iter().copied());
         let (done, shown) = client(&joins.chain(args).collect::<Vec<_>>());
         assert!(done, "{shown}");
         shown.lines().next().unwrap_or_default().to_owned()
@@ -421,7 +419,7 @@ fn every_member_of_a_committee_goes_back_to_the_same_state() {
     let recording = archives
         .each_ref()
         .map(|archive| vec!["--archive", archive.as_str()]);
-    let lines = "shard 40\nnamespace 7 ledger\n";
+    let lines = "shard 40\nspace 7 ledger\n";
     let mut first = old.start(lines, &client_key, recording);
     let on = |args: &[&str]| old.ask(keys.path(), "ledger", args);
     drop(on(&["put", "apple", "red"]));
@@ -446,7 +444,7 @@ fn every_member_of_a_committee_goes_back_to_the_same_state() {
     // Each names the folder of its own operator before the state's hash.
     let is_same = |one: &String| one.lines().last() == restored[0].lines().last();
     assert!(restored.iter().all(is_same), "{restored:?}");
-    let again = format!("shard 41\nnamespace 8 again\n{}", restored[0]);
+    let again = format!("shard 41\nspace 8 again\n{}", restored[0]);
     let second = new.start(&again, &client_key, [const { Vec::new() }; 4]);
     let anew = |args: &[&str]| new.ask(keys.path(), "again", args);
     assert_eq!(anew(&["get", "apple"]), "apple = red", "then");
@@ -460,7 +458,7 @@ fn every_member_of_a_committee_goes_back_to_the_same_state() {
 /// Each of the shards that splits made is recorded too, and believed on what
 /// the one it split from says of its committee.
 #[test]
-fn a_bft_namespace_whose_keys_lie_in_two_shards_starts_again_as_one() {
+fn a_bft_space_whose_keys_lie_in_two_shards_starts_again_as_one() {
     let (dir, new, states) = (
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
@@ -496,7 +494,7 @@ fn a_bft_namespace_whose_keys_lie_in_two_shards_starts_again_as_one() {
     let client_key = key_of(states.path());
     for (shard, at, melon) in [(41, &whole, "green"), (42, &then, "ripe")] {
         let restored = rewound(&[archive], charter, at, states.path());
-        let lines = format!("shard {shard}\nnamespace 8 again\n{restored}");
+        let lines = format!("shard {shard}\nspace 8 again\n{restored}");
         let path = states.path().join(format!("again-{shard}"));
         let home = new.path().join(shard.to_string());
         let (listen, again) = chartered(&home, &path, &lines);
@@ -507,7 +505,7 @@ fn a_bft_namespace_whose_keys_lie_in_two_shards_starts_again_as_one() {
         let peer = format!("1={listen},{}", key_of(&home));
         let held = |key: &str| {
             let known = ["--dir", states.path().to_str().unwrap()];
-            let joins = ["--peer", &peer, "--charter", &again, "--namespace", "again"];
+            let joins = ["--peer", &peer, "--charter", &again, "--space", "again"];
             let (done, shown) = client(&[&known[..], &joins, &["get", key]].concat());
             assert!(done, "{shown}");
             shown.lines().next().unwrap_or_default().to_owned()

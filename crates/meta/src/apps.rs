@@ -1,14 +1,14 @@
-//! The apps the operator installs in each crash fault tolerant namespace,
+//! The apps the operator installs in each crash fault tolerant space,
 //! and whether only they may write it.
 //!
-//! The meta shard records them apart from the namespace:
+//! The meta shard records them apart from the space:
 //!
 //! ```text
 //! app/<id u32 BE><name>   the digest of the app's version
 //! module/<digest [u8; 32]> the digest of each part of the version's
 //!                         body, in order, kept once recorded
 //! part/<digest [u8; 32]>  a part of a body, 1 MiB at most
-//! writers/<id u32 BE>     1 when only apps may write the namespace
+//! writers/<id u32 BE>     1 when only apps may write the space
 //! fuel/<id u32 BE>        the fuel a call may burn, u64 LE
 //! readfuel/<id u32 BE>    the fuel a call that only reads may burn, as text
 //! outcalls/<id u32 BE>    where its apps may call out to, as text
@@ -24,14 +24,14 @@
 //! and what apps spent as [`spending`] keeps it, and who else may install
 //! apps as [`controllers`] does.
 //!
-//! A namespace without a `writers` record lets anyone write it, one
+//! A space without a `writers` record lets anyone write it, one
 //! without a `fuel` record gives each call [`Fuel::DEFAULT`], one
 //! without a `readfuel` record each that only reads [`ReadFuel::DEFAULT`], one
 //! without an `outcalls` record lets its apps call nowhere, and one
 //! without a `searchable` record is not indexed for search, and an app
 //! without a `grants` record reaches nothing outside its space, one
 //! without a `limits` record may spend without limit. Each node
-//! has the shards it leads install what their namespace's records say,
+//! has the shards it leads install what their space's records say,
 //! one [`Install`] command at a time: the records are what the operator
 //! asked for, and the shards follow.
 
@@ -42,7 +42,7 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Curb, Destinations, Digest, Fuel, Grants, Heap, Install, KvStateOn,
     Limits, Medium, ReadFuel, Searchable, Sizes, Spent, Unadmitted, Writers,
@@ -52,7 +52,7 @@ use self::spending::{
     SPENT, SPENT_END, WINDOWS, WINDOWS_END, Window, spent_by, spent_of, window_key,
 };
 use crate::Unread;
-use crate::namespace::{Namespace, NamespaceName};
+use crate::space::{Space, SpaceName};
 
 pub(crate) mod controllers;
 pub(crate) mod spending;
@@ -70,33 +70,33 @@ const MODULES: &[u8] = b"module/";
 const PARTS: &[u8] = b"part/";
 /// The bytes of a body's digest, or of a part's.
 const DIGEST: usize = 32;
-/// The prefix of every namespace's writers' key.
+/// The prefix of every space's writers' key.
 const WRITERS: &[u8] = b"writers/";
-/// The first key after every namespace's writers'.
+/// The first key after every space's writers'.
 const WRITERS_END: &[u8] = b"writers0";
-/// The prefix of every namespace's fuel's key.
+/// The prefix of every space's fuel's key.
 const FUELS: &[u8] = b"fuel/";
-/// The first key after every namespace's fuel's.
+/// The first key after every space's fuel's.
 const FUELS_END: &[u8] = b"fuel0";
-/// The prefix of the key of every namespace's fuel of reads.
+/// The prefix of the key of every space's fuel of reads.
 const READ_FUELS: &[u8] = b"readfuel/";
-/// The first key after those of every namespace's fuel of reads.
+/// The first key after those of every space's fuel of reads.
 const READ_FUELS_END: &[u8] = b"readfuel0";
-/// The prefix of every namespace's heap's key.
+/// The prefix of every space's heap's key.
 const HEAPS: &[u8] = b"heap/";
-/// The first key after every namespace's heap's.
+/// The first key after every space's heap's.
 const HEAPS_END: &[u8] = b"heap0";
-/// The prefix of the key of every namespace's bodies' bounds.
+/// The prefix of the key of every space's bodies' bounds.
 const BODIES: &[u8] = b"bodies/";
-/// The first key after those of every namespace's bodies' bounds.
+/// The first key after those of every space's bodies' bounds.
 const BODIES_END: &[u8] = b"bodies0";
-/// The prefix of every namespace's destinations' key.
+/// The prefix of every space's destinations' key.
 const OUTCALLS: &[u8] = b"outcalls/";
-/// The first key after every namespace's destinations'.
+/// The first key after every space's destinations'.
 const OUTCALLS_END: &[u8] = b"outcalls0";
-/// The prefix of every namespace's searchable record's key.
+/// The prefix of every space's searchable record's key.
 const SEARCHABLE: &[u8] = b"searchable/";
-/// The first key after every namespace's searchable record's.
+/// The first key after every space's searchable record's.
 const SEARCHABLE_END: &[u8] = b"searchable0";
 /// The prefix of every app's grants' key.
 const GRANTS: &[u8] = b"grants/";
@@ -106,7 +106,7 @@ const GRANTS_END: &[u8] = b"grants0";
 const LIMITS: &[u8] = b"limits/";
 /// The first key after every app's limits'.
 const LIMITS_END: &[u8] = b"limits0";
-/// The prefix of every namespace's sizes' key.
+/// The prefix of every space's sizes' key.
 const SIZES: &[u8] = b"sizes/";
 /// The record of [`Writers::Apps`].
 const ONLY_APPS: u8 = 1;
@@ -117,117 +117,108 @@ const JUDGED: u8 = 2;
 /// The record of [`Searchable::Reranked`].
 const RERANKED: u8 = 3;
 
-/// The apps installed in each namespace, the namespaces only apps
+/// The apps installed in each space, the spaces only apps
 /// write, and the fuel, the heap and the bodies of those whose calls may use other
 /// than [`Allowance::DEFAULT`], as the meta shard records them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Apps {
-    installed: BTreeMap<NamespaceId, BTreeMap<AppName, Digest>>,
-    guarded: BTreeSet<NamespaceId>,
-    fuels: BTreeMap<NamespaceId, Fuel>,
-    read_fuels: BTreeMap<NamespaceId, ReadFuel>,
-    heaps: BTreeMap<NamespaceId, Heap>,
-    bodies: BTreeMap<NamespaceId, Bodies>,
-    destinations: BTreeMap<NamespaceId, Destinations>,
-    searchable: BTreeMap<NamespaceId, Searchable>,
-    grants: BTreeMap<NamespaceId, BTreeMap<AppName, Grants>>,
-    /// What each app spent on all the namespace's shards together.
-    spent: BTreeMap<NamespaceId, BTreeMap<AppName, Spent>>,
+    installed: BTreeMap<SpaceId, BTreeMap<AppName, Digest>>,
+    guarded: BTreeSet<SpaceId>,
+    fuels: BTreeMap<SpaceId, Fuel>,
+    read_fuels: BTreeMap<SpaceId, ReadFuel>,
+    heaps: BTreeMap<SpaceId, Heap>,
+    bodies: BTreeMap<SpaceId, Bodies>,
+    destinations: BTreeMap<SpaceId, Destinations>,
+    searchable: BTreeMap<SpaceId, Searchable>,
+    grants: BTreeMap<SpaceId, BTreeMap<AppName, Grants>>,
+    /// What each app spent on all the space's shards together.
+    spent: BTreeMap<SpaceId, BTreeMap<AppName, Spent>>,
     /// What each app with limits may spend, and the window of its day.
-    limits: BTreeMap<NamespaceId, BTreeMap<AppName, (Limits, Window)>>,
+    limits: BTreeMap<SpaceId, BTreeMap<AppName, (Limits, Window)>>,
 }
 
 impl Apps {
-    /// The apps installed in `namespace`, each with the digest of its
+    /// The apps installed in `space`, each with the digest of its
     /// version, by name.
-    pub(crate) fn of(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, Digest)> {
+    pub(crate) fn of(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, Digest)> {
         self.installed
-            .get(&namespace)
+            .get(&space)
             .into_iter()
             .flatten()
             .map(|(app, digest)| (app, *digest))
     }
 
-    /// Who may write `namespace`: [`Writers::Anyone`] unless the operator
+    /// Who may write `space`: [`Writers::Anyone`] unless the operator
     /// said only its apps.
     #[must_use]
-    pub(crate) fn writers(&self, namespace: NamespaceId) -> Writers {
-        if self.guarded.contains(&namespace) {
+    pub(crate) fn writers(&self, space: SpaceId) -> Writers {
+        if self.guarded.contains(&space) {
             Writers::Apps
         } else {
             Writers::Anyone
         }
     }
 
-    /// What a call in `namespace` may use: what [`Allowance::DEFAULT`] says
+    /// What a call in `space` may use: what [`Allowance::DEFAULT`] says
     /// but for what the operator said.
     #[must_use]
-    pub(crate) fn allowance(&self, namespace: NamespaceId) -> Allowance {
-        let fuel = self.fuels.get(&namespace).copied().unwrap_or_default();
-        let read_fuel = self.read_fuels.get(&namespace).copied();
-        let heap = self.heaps.get(&namespace).copied().unwrap_or_default();
-        let bodies = self.bodies.get(&namespace).copied().unwrap_or_default();
+    pub(crate) fn allowance(&self, space: SpaceId) -> Allowance {
+        let fuel = self.fuels.get(&space).copied().unwrap_or_default();
+        let read_fuel = self.read_fuels.get(&space).copied();
+        let heap = self.heaps.get(&space).copied().unwrap_or_default();
+        let bodies = self.bodies.get(&space).copied().unwrap_or_default();
         Allowance::new(fuel, read_fuel.unwrap_or_default(), heap, bodies)
     }
 
-    /// Where the apps of `namespace` may call out to: nowhere unless the
+    /// Where the apps of `space` may call out to: nowhere unless the
     /// operator said where.
     #[must_use]
-    pub(crate) fn destinations(&self, namespace: NamespaceId) -> Destinations {
-        self.destinations
-            .get(&namespace)
-            .cloned()
-            .unwrap_or_default()
+    pub(crate) fn destinations(&self, space: SpaceId) -> Destinations {
+        self.destinations.get(&space).cloned().unwrap_or_default()
     }
 
-    /// Whether the replicas of `namespace` index its values for search:
+    /// Whether the replicas of `space` index its values for search:
     /// [`Searchable::Not`] unless the operator said so.
     #[must_use]
-    pub(crate) fn searchable(&self, namespace: NamespaceId) -> Searchable {
-        self.searchable.get(&namespace).copied().unwrap_or_default()
+    pub(crate) fn searchable(&self, space: SpaceId) -> Searchable {
+        self.searchable.get(&space).copied().unwrap_or_default()
     }
 
-    /// What each app of `namespace` granted any keys outside its space
+    /// What each app of `space` granted any keys outside its space
     /// may reach, by name.
-    pub(crate) fn grants(
-        &self,
-        namespace: NamespaceId,
-    ) -> impl Iterator<Item = (&AppName, &Grants)> {
-        self.grants.get(&namespace).into_iter().flatten()
+    pub(crate) fn grants(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Grants)> {
+        self.grants.get(&space).into_iter().flatten()
     }
 
-    /// What each app of `namespace` that spent anything spent on all its
+    /// What each app of `space` that spent anything spent on all its
     /// shards together, by name.
-    pub(crate) fn spent(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, Spent)> {
+    pub(crate) fn spent(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, Spent)> {
         self.spent
-            .get(&namespace)
+            .get(&space)
             .into_iter()
             .flatten()
             .map(|(app, spent)| (app, *spent))
     }
 
-    /// What each app of `namespace` with limits may spend, by name.
-    pub(crate) fn limits(
-        &self,
-        namespace: NamespaceId,
-    ) -> impl Iterator<Item = (&AppName, Limits)> {
+    /// What each app of `space` with limits may spend, by name.
+    pub(crate) fn limits(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, Limits)> {
         self.limits
-            .get(&namespace)
+            .get(&space)
             .into_iter()
             .flatten()
             .map(|(app, (limits, _))| (app, *limits))
     }
 
-    /// What curbs each app of `namespace` that spent more than its limits
+    /// What curbs each app of `space` that spent more than its limits
     /// let it, the fuel counted from the start of `today`, by name.
     pub(crate) fn curbs(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         today: Day,
     ) -> impl Iterator<Item = (&AppName, Curb)> {
-        let spent = self.spent.get(&namespace);
+        let spent = self.spent.get(&space);
         self.limits
-            .get(&namespace)
+            .get(&space)
             .into_iter()
             .flatten()
             .filter_map(move |(app, (limits, window))| {
@@ -240,11 +231,11 @@ impl Apps {
             })
     }
 
-    /// What the records in `kv` say, for the namespaces `installs` lets
+    /// What the records in `kv` say, for the spaces `installs` lets
     /// apps be installed in.
     pub(crate) fn read<M: Medium>(
         kv: &KvStateOn<M>,
-        installs: impl Fn(NamespaceId) -> Result<NamespaceId, DecodeError>,
+        installs: impl Fn(SpaceId) -> Result<SpaceId, DecodeError>,
     ) -> Result<Self, Unread<M::Error>> {
         let mut apps = Self::default();
         for entry in kv.range(Bound::Included(APPS), Bound::Excluded(APPS_END)) {
@@ -340,17 +331,17 @@ impl Apps {
         Ok(apps)
     }
 
-    /// Writes `count u32 | (namespace u32 | count u32 | (name | digest
-    /// [20])*)* | count u32 | namespace u32* | count u32 | (namespace u32 |
-    /// fuel u64)* | (count u32 | (namespace u32 | record)*){3} | count u32 |
-    /// (namespace u32 | destinations)* | count u32 | (namespace u32 | record
-    /// u8)* | count u32 | (namespace u32 | count u32 | (name | grants)*)* |
-    /// count u32 | (namespace u32 | count u32 | (name | fuel u64 | stored
-    /// u64)*)* | count u32 | (namespace u32 | count u32 | (name | limits |
-    /// day u64 | fuel u64)*)*`: the apps of each namespace that has any, then
-    /// the namespaces only apps write, then the fuel, the fuel of reads, the
-    /// memory, the bodies and the destinations of each namespace that records
-    /// them, then the namespaces indexed for search, then the grants of each
+    /// Writes `count u32 | (space u32 | count u32 | (name | digest
+    /// [20])*)* | count u32 | space u32* | count u32 | (space u32 |
+    /// fuel u64)* | (count u32 | (space u32 | record)*){3} | count u32 |
+    /// (space u32 | destinations)* | count u32 | (space u32 | record
+    /// u8)* | count u32 | (space u32 | count u32 | (name | grants)*)* |
+    /// count u32 | (space u32 | count u32 | (name | fuel u64 | stored
+    /// u64)*)* | count u32 | (space u32 | count u32 | (name | limits |
+    /// day u64 | fuel u64)*)*`: the apps of each space that has any, then
+    /// the spaces only apps write, then the fuel, the fuel of reads, the
+    /// memory, the bodies and the destinations of each space that records
+    /// them, then the spaces indexed for search, then the grants of each
     /// app granted any, what each app that spent anything spent, and the
     /// limits and the window of each app with limits, all in order, the
     /// records of reads, memory and bodies, the destinations, the grants and
@@ -432,15 +423,15 @@ impl Apps {
     }
 
     /// Reads what [`Apps::encode`] wrote off the front of `reader`, for
-    /// the namespaces `installs` lets apps be installed in.
+    /// the spaces `installs` lets apps be installed in.
     pub(crate) fn decode(
         reader: &mut Reader<'_>,
-        installs: impl Fn(NamespaceId) -> Result<NamespaceId, DecodeError>,
+        installs: impl Fn(SpaceId) -> Result<SpaceId, DecodeError>,
     ) -> Result<Self, DecodeError> {
-        let installed = by_namespace(reader, &installs, |reader| filled(decode_apps(reader)?))?;
+        let installed = by_space(reader, &installs, |reader| filled(decode_apps(reader)?))?;
         let mut guarded = BTreeSet::new();
         for _ in 0..reader.read::<u32>()? {
-            let id = installs(NamespaceId::new(reader.read()?))?;
+            let id = installs(SpaceId::new(reader.read()?))?;
             if guarded.last().is_some_and(|last| *last >= id) {
                 return Err(DecodeError::Invalid);
             }
@@ -449,36 +440,36 @@ impl Apps {
         Ok(Self {
             installed,
             guarded,
-            fuels: by_namespace(reader, &installs, |reader| Ok(Fuel::new(reader.read()?)))?,
-            read_fuels: by_namespace(reader, &installs, |reader| spelled(reader.bytes()?))?,
-            heaps: by_namespace(reader, &installs, |reader| spelled(reader.bytes()?))?,
-            bodies: by_namespace(reader, &installs, |reader| spelled(reader.bytes()?))?,
-            destinations: by_namespace(reader, &installs, |reader| {
+            fuels: by_space(reader, &installs, |reader| Ok(Fuel::new(reader.read()?)))?,
+            read_fuels: by_space(reader, &installs, |reader| spelled(reader.bytes()?))?,
+            heaps: by_space(reader, &installs, |reader| spelled(reader.bytes()?))?,
+            bodies: by_space(reader, &installs, |reader| spelled(reader.bytes()?))?,
+            destinations: by_space(reader, &installs, |reader| {
                 let named = destinations(reader.bytes()?)?;
                 if named == Destinations::NONE {
                     return Err(DecodeError::Invalid);
                 }
                 Ok(named)
             })?,
-            searchable: by_namespace(reader, &installs, |reader| searchable_of(reader.read()?))?,
-            grants: by_namespace(reader, &installs, |reader| filled(decode_grants(reader)?))?,
-            spent: by_namespace(reader, &installs, |reader| filled(decode_spent(reader)?))?,
-            limits: by_namespace(reader, &installs, |reader| filled(decode_limits(reader)?))?,
+            searchable: by_space(reader, &installs, |reader| searchable_of(reader.read()?))?,
+            grants: by_space(reader, &installs, |reader| filled(decode_grants(reader)?))?,
+            spent: by_space(reader, &installs, |reader| filled(decode_spent(reader)?))?,
+            limits: by_space(reader, &installs, |reader| filled(decode_limits(reader)?))?,
         })
     }
 }
 
-/// Reads `count u32 | (namespace u32 | value)*` off the front of `reader`,
-/// the namespaces in order and each one `installs` lets by, and each value
+/// Reads `count u32 | (space u32 | value)*` off the front of `reader`,
+/// the spaces in order and each one `installs` lets by, and each value
 /// as `value` reads it.
-fn by_namespace<V>(
+fn by_space<V>(
     reader: &mut Reader<'_>,
-    installs: impl Fn(NamespaceId) -> Result<NamespaceId, DecodeError>,
+    installs: impl Fn(SpaceId) -> Result<SpaceId, DecodeError>,
     value: impl Fn(&mut Reader<'_>) -> Result<V, DecodeError>,
-) -> Result<BTreeMap<NamespaceId, V>, DecodeError> {
+) -> Result<BTreeMap<SpaceId, V>, DecodeError> {
     let mut values = BTreeMap::new();
     for _ in 0..reader.read::<u32>()? {
-        let id = installs(NamespaceId::new(reader.read()?))?;
+        let id = installs(SpaceId::new(reader.read()?))?;
         if values.last_key_value().is_some_and(|(last, _)| *last >= id) {
             return Err(DecodeError::Invalid);
         }
@@ -487,7 +478,7 @@ fn by_namespace<V>(
     Ok(values)
 }
 
-/// `apps`, unless there are none: a namespace without any is not listed.
+/// `apps`, unless there are none: a space without any is not listed.
 fn filled<V>(apps: BTreeMap<AppName, V>) -> Result<BTreeMap<AppName, V>, DecodeError> {
     if apps.is_empty() {
         return Err(DecodeError::Invalid);
@@ -592,112 +583,112 @@ pub(crate) fn keep_part(txn: &mut impl Transaction, part: &[u8]) -> crate::Resul
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Installing {
-    /// The namespace's shards install it from now on, as each node that
+    /// The space's shards install it from now on, as each node that
     /// leads one learns of it.
-    Installed(Namespace),
-    /// A Byzantine fault tolerant namespace's apps are its controllers'
+    Installed(Space),
+    /// A Byzantine fault tolerant space's apps are its controllers'
     /// to install, not the operator's. Nothing changed.
-    Uninstalled(Namespace),
-    /// There is no namespace of this name. Nothing changed.
-    Unknown(NamespaceName),
-    /// The app's version is larger than the namespace lets a body be, or
+    Uninstalled(Space),
+    /// There is no space of this name. Nothing changed.
+    Unknown(SpaceName),
+    /// The app's version is larger than the space lets a body be, or
     /// no app at all, as this says. Nothing changed.
-    Unadmitted(Namespace, Unadmitted),
-    /// Whoever asked is no controller of the namespace. Nothing changed.
-    Uncontrolled(Namespace),
-    /// That guards the machines the namespace is on: the operator says it,
+    Unadmitted(Space, Unadmitted),
+    /// Whoever asked is no controller of the space. Nothing changed.
+    Uncontrolled(Space),
+    /// That guards the machines the space is on: the operator says it,
     /// no controller. Nothing changed.
-    Reserved(Namespace),
+    Reserved(Space),
 }
 
-/// Records `install` for the namespace `namespace` in `txn`. A version's
+/// Records `install` for the space `space` in `txn`. A version's
 /// body, whose parts [`keep_part`] kept, is kept once recorded: a replica
 /// that starts from a snapshot fetches the body of each app it runs from
 /// here, the app's version since replaced or not.
-pub(crate) fn record(txn: &mut impl Transaction, namespace: NamespaceId, install: &Install) {
+pub(crate) fn record(txn: &mut impl Transaction, space: SpaceId, install: &Install) {
     match install {
         Install::App { app, body } => {
             let digest = Digest::component(body);
-            let key = app_key(namespace, app);
+            let key = app_key(space, app);
             txn.put(module_key(digest), parts_of(body));
             txn.put(key, version(digest));
         }
         Install::Removal(app) => {
-            let key = app_key(namespace, app);
+            let key = app_key(space, app);
             txn.delete(key);
-            txn.delete(grants_key(namespace, app));
-            txn.delete(limits_key(namespace, app));
-            txn.delete(window_key(namespace, app));
+            txn.delete(grants_key(space, app));
+            txn.delete(limits_key(space, app));
+            txn.delete(window_key(space, app));
         }
         Install::Limits { app, limits } => {
             if *limits == Limits::NONE {
-                txn.delete(limits_key(namespace, app));
-                txn.delete(window_key(namespace, app));
+                txn.delete(limits_key(space, app));
+                txn.delete(window_key(space, app));
             } else {
-                txn.put(limits_key(namespace, app), limits.to_string().into_bytes());
+                txn.put(limits_key(space, app), limits.to_string().into_bytes());
             }
         }
         Install::Writers(writers) => {
             if *writers == Writers::Apps {
-                txn.put(writers_key(namespace), [ONLY_APPS]);
+                txn.put(writers_key(space), [ONLY_APPS]);
             } else {
-                txn.delete(writers_key(namespace));
+                txn.delete(writers_key(space));
             }
         }
         Install::Destinations(destinations) => {
             if *destinations == Destinations::NONE {
-                txn.delete(outcalls_key(namespace));
+                txn.delete(outcalls_key(space));
             } else {
-                txn.put(outcalls_key(namespace), destinations.to_string());
+                txn.put(outcalls_key(space), destinations.to_string());
             }
         }
         Install::Fuel(fuel) => {
             if *fuel == Fuel::DEFAULT {
-                txn.delete(fuel_key(namespace));
+                txn.delete(fuel_key(space));
             } else {
-                txn.put(fuel_key(namespace), fuel.get().to_le_bytes());
+                txn.put(fuel_key(space), fuel.get().to_le_bytes());
             }
         }
         Install::ReadFuel(fuel) => {
             if *fuel == ReadFuel::DEFAULT {
-                txn.delete(read_fuel_key(namespace));
+                txn.delete(read_fuel_key(space));
             } else {
-                txn.put(read_fuel_key(namespace), fuel.to_string().into_bytes());
+                txn.put(read_fuel_key(space), fuel.to_string().into_bytes());
             }
         }
         Install::Heap(heap) => {
             if *heap == Heap::DEFAULT {
-                txn.delete(heap_key(namespace));
+                txn.delete(heap_key(space));
             } else {
-                txn.put(heap_key(namespace), heap.to_string().into_bytes());
+                txn.put(heap_key(space), heap.to_string().into_bytes());
             }
         }
         Install::Bodies(bodies) => {
             if *bodies == Bodies::DEFAULT {
-                txn.delete(bodies_key(namespace));
+                txn.delete(bodies_key(space));
             } else {
-                txn.put(bodies_key(namespace), bodies.to_string().into_bytes());
+                txn.put(bodies_key(space), bodies.to_string().into_bytes());
             }
         }
         Install::Searchable(searchable) => {
             if *searchable == Searchable::Not {
-                txn.delete(searchable_key(namespace));
+                txn.delete(searchable_key(space));
             } else {
-                txn.put(searchable_key(namespace), [record_of(*searchable)]);
+                txn.put(searchable_key(space), [record_of(*searchable)]);
             }
         }
         Install::Grants { app, grants } => {
             if *grants == Grants::NONE {
-                txn.delete(grants_key(namespace, app));
+                txn.delete(grants_key(space, app));
             } else {
-                txn.put(grants_key(namespace, app), grants.to_string().into_bytes());
+                txn.put(grants_key(space, app), grants.to_string().into_bytes());
             }
         }
         Install::Sizes(sizes) => {
             if *sizes == Sizes::DEFAULT {
-                txn.delete(sizes_key(namespace));
+                txn.delete(sizes_key(space));
             } else {
-                txn.put(sizes_key(namespace), sizes.to_string().into_bytes());
+                txn.put(sizes_key(space), sizes.to_string().into_bytes());
             }
         }
         // What curbs an app is the meta shard's judgement, not the
@@ -706,59 +697,54 @@ pub(crate) fn record(txn: &mut impl Transaction, namespace: NamespaceId, install
     }
 }
 
-/// How large the namespace `namespace` lets the body of an app be, as
+/// How large the space `space` lets the body of an app be, as
 /// `txn` reads its record: [`Sizes::DEFAULT`] unless the operator said.
 ///
 /// # Errors
 ///
 /// When the medium fails, or the record is no sizes.
-pub(crate) fn sizes(txn: &mut impl Transaction, namespace: NamespaceId) -> crate::Result<Sizes> {
-    let Some(record) = txn.get(&sizes_key(namespace))? else {
+pub(crate) fn sizes(txn: &mut impl Transaction, space: SpaceId) -> crate::Result<Sizes> {
+    let Some(record) = txn.get(&sizes_key(space))? else {
         return Ok(Sizes::DEFAULT);
     };
     Ok(spelled(&record)?)
 }
 
-/// The key of the sizes of the namespace `namespace`.
-fn sizes_key(namespace: NamespaceId) -> Vec<u8> {
-    [SIZES, &namespace.get().to_be_bytes()].concat()
+/// The key of the sizes of the space `space`.
+fn sizes_key(space: SpaceId) -> Vec<u8> {
+    [SIZES, &space.get().to_be_bytes()].concat()
 }
 
-/// The key of the app `app` of the namespace `namespace`.
-fn app_key(namespace: NamespaceId, app: &AppName) -> Vec<u8> {
-    named_key(APPS, namespace, app)
+/// The key of the app `app` of the space `space`.
+fn app_key(space: SpaceId, app: &AppName) -> Vec<u8> {
+    named_key(APPS, space, app)
 }
 
-/// The key of the grants of the app `app` of the namespace `namespace`.
-fn grants_key(namespace: NamespaceId, app: &AppName) -> Vec<u8> {
-    named_key(GRANTS, namespace, app)
+/// The key of the grants of the app `app` of the space `space`.
+fn grants_key(space: SpaceId, app: &AppName) -> Vec<u8> {
+    named_key(GRANTS, space, app)
 }
 
-/// The key of the limits of the app `app` of the namespace `namespace`.
-fn limits_key(namespace: NamespaceId, app: &AppName) -> Vec<u8> {
-    named_key(LIMITS, namespace, app)
+/// The key of the limits of the app `app` of the space `space`.
+fn limits_key(space: SpaceId, app: &AppName) -> Vec<u8> {
+    named_key(LIMITS, space, app)
 }
 
-/// The key under `prefix` of the app `app` of the namespace `namespace`.
-fn named_key(prefix: &[u8], namespace: NamespaceId, app: &AppName) -> Vec<u8> {
-    [
-        prefix,
-        &namespace.get().to_be_bytes(),
-        app.as_str().as_bytes(),
-    ]
-    .concat()
+/// The key under `prefix` of the app `app` of the space `space`.
+fn named_key(prefix: &[u8], space: SpaceId, app: &AppName) -> Vec<u8> {
+    [prefix, &space.get().to_be_bytes(), app.as_str().as_bytes()].concat()
 }
 
-/// The namespace and the app whose key is `key`.
-fn app_of(key: &[u8]) -> Result<(NamespaceId, AppName), DecodeError> {
+/// The space and the app whose key is `key`.
+fn app_of(key: &[u8]) -> Result<(SpaceId, AppName), DecodeError> {
     named_in(key, APPS)
 }
 
-/// The namespace and the app whose key under `prefix` is `key`.
-fn named_in(key: &[u8], prefix: &[u8]) -> Result<(NamespaceId, AppName), DecodeError> {
+/// The space and the app whose key under `prefix` is `key`.
+fn named_in(key: &[u8], prefix: &[u8]) -> Result<(SpaceId, AppName), DecodeError> {
     let rest = key.strip_prefix(prefix).ok_or(DecodeError::Invalid)?;
     let (id, app) = rest.split_first_chunk::<4>().ok_or(DecodeError::Invalid)?;
-    Ok((NamespaceId::new(u32::from_be_bytes(*id)), spelled(app)?))
+    Ok((SpaceId::new(u32::from_be_bytes(*id)), spelled(app)?))
 }
 
 /// The grants a record holds: some, since an app granted none keeps no
@@ -793,39 +779,39 @@ fn parts_of(body: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// The key of who may write the namespace `namespace`.
-fn writers_key(namespace: NamespaceId) -> Vec<u8> {
-    [WRITERS, &namespace.get().to_be_bytes()].concat()
+/// The key of who may write the space `space`.
+fn writers_key(space: SpaceId) -> Vec<u8> {
+    [WRITERS, &space.get().to_be_bytes()].concat()
 }
 
-/// The key of the fuel of the namespace `namespace`.
-fn fuel_key(namespace: NamespaceId) -> Vec<u8> {
-    [FUELS, &namespace.get().to_be_bytes()].concat()
+/// The key of the fuel of the space `space`.
+fn fuel_key(space: SpaceId) -> Vec<u8> {
+    [FUELS, &space.get().to_be_bytes()].concat()
 }
 
-/// The key of the fuel of a call that only reads in the namespace
-/// `namespace`.
-fn read_fuel_key(namespace: NamespaceId) -> Vec<u8> {
-    [READ_FUELS, &namespace.get().to_be_bytes()].concat()
+/// The key of the fuel of a call that only reads in the space
+/// `space`.
+fn read_fuel_key(space: SpaceId) -> Vec<u8> {
+    [READ_FUELS, &space.get().to_be_bytes()].concat()
 }
 
-/// The key of the heap of the namespace `namespace`.
-fn heap_key(namespace: NamespaceId) -> Vec<u8> {
-    [HEAPS, &namespace.get().to_be_bytes()].concat()
+/// The key of the heap of the space `space`.
+fn heap_key(space: SpaceId) -> Vec<u8> {
+    [HEAPS, &space.get().to_be_bytes()].concat()
 }
 
-/// The key of the bounds on bodies of the namespace `namespace`.
-fn bodies_key(namespace: NamespaceId) -> Vec<u8> {
-    [BODIES, &namespace.get().to_be_bytes()].concat()
+/// The key of the bounds on bodies of the space `space`.
+fn bodies_key(space: SpaceId) -> Vec<u8> {
+    [BODIES, &space.get().to_be_bytes()].concat()
 }
 
-/// What each namespace that `installs` lets apps be installed in has written
+/// What each space that `installs` lets apps be installed in has written
 /// under `prefix`, before `end`, as text.
 fn spelled_of<M: Medium, T: FromStr>(
     kv: &KvStateOn<M>,
     (prefix, end): (&[u8], &[u8]),
-    installs: impl Fn(NamespaceId) -> Result<NamespaceId, DecodeError>,
-) -> Result<BTreeMap<NamespaceId, T>, Unread<M::Error>> {
+    installs: impl Fn(SpaceId) -> Result<SpaceId, DecodeError>,
+) -> Result<BTreeMap<SpaceId, T>, Unread<M::Error>> {
     let mut spelled_out = BTreeMap::new();
     for entry in kv.range(Bound::Included(prefix), Bound::Excluded(end)) {
         let (key, value) = entry.map_err(Unread::Medium)?;
@@ -842,13 +828,13 @@ fn spelled<T: FromStr>(bytes: &[u8]) -> Result<T, DecodeError> {
         .ok_or(DecodeError::Invalid)
 }
 
-/// The key of where the apps of the namespace `namespace` may call out
+/// The key of where the apps of the space `space` may call out
 /// to.
-fn outcalls_key(namespace: NamespaceId) -> Vec<u8> {
-    [OUTCALLS, &namespace.get().to_be_bytes()].concat()
+fn outcalls_key(space: SpaceId) -> Vec<u8> {
+    [OUTCALLS, &space.get().to_be_bytes()].concat()
 }
 
-/// How the namespace whose searchable record holds `record` is searched.
+/// How the space whose searchable record holds `record` is searched.
 const fn searchable_of(record: u8) -> Result<Searchable, DecodeError> {
     match record {
         TEXT => Ok(Searchable::Text),
@@ -858,7 +844,7 @@ const fn searchable_of(record: u8) -> Result<Searchable, DecodeError> {
     }
 }
 
-/// The searchable record of a namespace searched as `searchable` says;
+/// The searchable record of a space searched as `searchable` says;
 /// [`Searchable::Not`] has none, so is never recorded.
 const fn record_of(searchable: Searchable) -> u8 {
     match searchable {
@@ -868,12 +854,12 @@ const fn record_of(searchable: Searchable) -> u8 {
     }
 }
 
-/// The key of whether the namespace `namespace` is indexed for search.
-fn searchable_key(namespace: NamespaceId) -> Vec<u8> {
-    [SEARCHABLE, &namespace.get().to_be_bytes()].concat()
+/// The key of whether the space `space` is indexed for search.
+fn searchable_key(space: SpaceId) -> Vec<u8> {
+    [SEARCHABLE, &space.get().to_be_bytes()].concat()
 }
 
-/// The destinations a record spells: some place, since a namespace that
+/// The destinations a record spells: some place, since a space that
 /// names none keeps no record.
 fn destinations(bytes: &[u8]) -> Result<Destinations, DecodeError> {
     Some(spelled(bytes)?)
@@ -881,11 +867,11 @@ fn destinations(bytes: &[u8]) -> Result<Destinations, DecodeError> {
         .ok_or(DecodeError::Invalid)
 }
 
-/// The namespace whose key under `prefix` is `key`.
-fn id_of(key: &[u8], prefix: &[u8]) -> Result<NamespaceId, DecodeError> {
+/// The space whose key under `prefix` is `key`.
+fn id_of(key: &[u8], prefix: &[u8]) -> Result<SpaceId, DecodeError> {
     let id = key.strip_prefix(prefix).ok_or(DecodeError::Invalid)?;
     let id: [u8; 4] = id.try_into().map_err(|_| DecodeError::Invalid)?;
-    Ok(NamespaceId::new(u32::from_be_bytes(id)))
+    Ok(SpaceId::new(u32::from_be_bytes(id)))
 }
 
 /// Appends `count` as a `u32`.
@@ -901,7 +887,7 @@ mod tests {
 
     use oleaph_codec::{DecodeError, Reader, put_bytes};
     use oleaph_consensus::Transaction;
-    use oleaph_shard::{NamespaceId, ShardId};
+    use oleaph_shard::{ShardId, SpaceId};
     use oleaph_storage::{
         Allowance, Bodies, Command, Curb, Destinations, Digest, Fuel, Grants, Heap, Install,
         KeyValue, KvState, Limits, ReadFuel, Searchable, Sizes, Spent, Version, WriteBatch,
@@ -965,9 +951,9 @@ mod tests {
     }
 
     #[test]
-    fn each_namespace_has_its_own_sizes_until_set_back_to_the_default() {
+    fn each_space_has_its_own_sizes_until_set_back_to_the_default() {
         let mut kv = KvState::default();
-        let (games, notes) = (NamespaceId::new(2), NamespaceId::new(3));
+        let (games, notes) = (SpaceId::new(2), SpaceId::new(3));
         let small: Sizes = "body 1 code 2 functions 3 globals 4".parse().unwrap();
         record(&mut Applying(&mut kv), games, &Install::Sizes(small));
         let mut txn = Applying(&mut kv);
@@ -982,7 +968,7 @@ mod tests {
     #[test]
     fn records_keep_each_body_while_an_app_is_of_it() {
         let mut kv = KvState::default();
-        let games = NamespaceId::new(2);
+        let games = SpaceId::new(2);
         let installing = |state: &mut KvState, install: Install| {
             if let Install::App { body, .. } = &install {
                 keep_part(&mut Applying(state), body).unwrap();
@@ -1082,9 +1068,9 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_that_says_less_or_more_is_recorded_until_the_default() {
+    fn a_space_that_says_less_or_more_is_recorded_until_the_default() {
         let mut kv = KvState::default();
-        let games = NamespaceId::new(2);
+        let games = SpaceId::new(2);
         let installing = |state: &mut KvState, install: Install| {
             record(&mut Applying(state), games, &install);
         };
@@ -1149,7 +1135,7 @@ mod tests {
                 app: shop(),
                 body: body.clone(),
             };
-            record(&mut Applying(&mut kv), NamespaceId::new(2), &install);
+            record(&mut Applying(&mut kv), SpaceId::new(2), &install);
             assert_eq!(module(&kv, Digest::component(&body)).unwrap(), Some(body));
         }
         let parts = kv.range(Bound::Included(PARTS), Bound::Excluded(b"part0".as_slice()));
@@ -1165,17 +1151,17 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_listed_twice_does_not_decode() {
+    fn a_space_listed_twice_does_not_decode() {
         let mut kv = KvState::default();
         let install = Install::App {
             app: shop(),
             body: b"one".to_vec(),
         };
-        record(&mut Applying(&mut kv), NamespaceId::new(2), &install);
+        record(&mut Applying(&mut kv), SpaceId::new(2), &install);
         let (mut out, mut none) = (Vec::new(), Vec::new());
         Apps::read(&kv, installs).unwrap().encode(&mut out).unwrap();
         Apps::default().encode(&mut none).unwrap();
-        // The namespace, between how many there are and the empty rest.
+        // The space, between how many there are and the empty rest.
         let rest = &none[4..];
         let listed = out[4..].strip_suffix(rest).unwrap();
         let once = [&1_u32.to_le_bytes(), listed, rest].concat();
@@ -1188,11 +1174,11 @@ mod tests {
     }
 
     #[test]
-    fn each_shard_reports_in_place_of_before_and_namespaces_sum_their_shards() {
+    fn each_shard_reports_in_place_of_before_and_spaces_sum_their_shards() {
         let mut kv = KvState::default();
-        let spending = |namespace, shard, apps: &[(&str, u64, u64)]| {
+        let spending = |space, shard, apps: &[(&str, u64, u64)]| {
             Spending::new(
-                (NamespaceId::new(namespace), ShardId::new(shard)),
+                (SpaceId::new(space), ShardId::new(shard)),
                 Day::new(1),
                 apps.iter().map(|(name, fuel, stored)| {
                     (name.parse().unwrap(), Spent::new(*fuel, *stored))
@@ -1217,7 +1203,7 @@ mod tests {
         );
         let apps = Apps::read(&kv, installs).unwrap();
         let spent = |id| {
-            apps.spent(NamespaceId::new(id))
+            apps.spent(SpaceId::new(id))
                 .map(|(app, spent)| (app.as_str().to_owned(), spent.fuel(), spent.stored()))
                 .collect::<Vec<_>>()
         };
@@ -1227,18 +1213,18 @@ mod tests {
         let mut out = Vec::new();
         apps.encode(&mut out).unwrap();
         let decoded = Apps::decode(&mut Reader::new(&out), installs).unwrap();
-        assert_eq!(decoded.spent(NamespaceId::new(2)).count(), 1);
+        assert_eq!(decoded.spent(SpaceId::new(2)).count(), 1);
         assert!(reporting(&mut kv, &spending(2, 7, &[])), "nothing left");
         assert!(reporting(&mut kv, &spending(2, 1, &[])), "nothing left");
         let left = Apps::read(&kv, installs).unwrap();
-        assert_eq!(left.spent(NamespaceId::new(2)).count(), 0);
-        assert_eq!(left.spent(NamespaceId::new(3)).count(), 1, "3 is left");
+        assert_eq!(left.spent(SpaceId::new(2)).count(), 0);
+        assert_eq!(left.spent(SpaceId::new(3)).count(), 1, "3 is left");
     }
 
     #[test]
     fn an_app_over_its_limits_is_curbed_until_its_day_is_over() {
         let mut kv = KvState::default();
-        let games = NamespaceId::new(2);
+        let games = SpaceId::new(2);
         let report = |state: &mut KvState, (shard, day): (u64, u64), (fuel, stored): (u64, u64)| {
             let spending = Spending::new(
                 (games, ShardId::new(shard)),
@@ -1335,12 +1321,12 @@ mod tests {
         let limited = |ids: &[u32], names: &[&str]| {
             let listed: Vec<u8> = names.iter().flat_map(|name| one(name)).collect();
             let count = u32::try_from(names.len()).unwrap().to_le_bytes();
-            let namespaces: Vec<u8> = ids
+            let spaces: Vec<u8> = ids
                 .iter()
                 .flat_map(|id| [&id.to_le_bytes()[..], &count, &listed].concat())
                 .collect();
             let ids = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 40][..], &ids, &namespaces].concat()
+            [&[0; 40][..], &ids, &spaces].concat()
         };
         let read = |ids: &[u32], names: &[&str]| {
             Apps::decode(&mut Reader::new(&limited(ids, names)), installs)
@@ -1359,7 +1345,7 @@ mod tests {
         assert_eq!(read(&[2], &[]).err(), Some(DecodeError::Invalid));
         assert_eq!(read(&[9], &["shop"]).err(), Some(DecodeError::Invalid));
         let unlimited = holding(
-            WriteBatch::new().put(limits_key(NamespaceId::new(2), &shop()), b"stores".to_vec()),
+            WriteBatch::new().put(limits_key(SpaceId::new(2), &shop()), b"stores".to_vec()),
         );
         assert!(Apps::read(&unlimited, installs).is_err(), "not limits");
     }
@@ -1377,12 +1363,12 @@ mod tests {
         let spent = |ids: &[u32], names: &[&str]| {
             let listed: Vec<u8> = names.iter().flat_map(|name| one(name)).collect();
             let count = u32::try_from(names.len()).unwrap().to_le_bytes();
-            let namespaces: Vec<u8> = ids
+            let spaces: Vec<u8> = ids
                 .iter()
                 .flat_map(|id| [&id.to_le_bytes()[..], &count, &listed].concat())
                 .collect();
             let ids = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 36][..], &ids, &namespaces, &[0; 4]].concat()
+            [&[0; 36][..], &ids, &spaces, &[0; 4]].concat()
         };
         let read = |ids: &[u32], names: &[&str]| {
             Apps::decode(&mut Reader::new(&spent(ids, names)), installs)
@@ -1413,9 +1399,9 @@ mod tests {
         "shop".parse().unwrap()
     }
 
-    /// Every namespace but the one of id 9 takes apps.
-    fn installs(id: NamespaceId) -> Result<NamespaceId, DecodeError> {
-        if id == NamespaceId::new(9) {
+    /// Every space but the one of id 9 takes apps.
+    fn installs(id: SpaceId) -> Result<SpaceId, DecodeError> {
+        if id == SpaceId::new(9) {
             Err(DecodeError::Invalid)
         } else {
             Ok(id)
@@ -1435,39 +1421,39 @@ mod tests {
         let digest = Digest::component(b"body");
         holding(
             WriteBatch::new()
-                .put(app_key(NamespaceId::new(2), &shop()), version(digest))
+                .put(app_key(SpaceId::new(2), &shop()), version(digest))
                 .put(
-                    app_key(NamespaceId::new(2), &"cart".parse().unwrap()),
+                    app_key(SpaceId::new(2), &"cart".parse().unwrap()),
                     version(digest),
                 )
-                .put(app_key(NamespaceId::new(3), &shop()), version(digest))
+                .put(app_key(SpaceId::new(3), &shop()), version(digest))
                 .put(module_key(digest), digest.bytes().to_vec())
                 .put(part_key(b"body"), b"body".to_vec())
-                .put(writers_key(NamespaceId::new(3)), vec![ONLY_APPS])
-                .put(fuel_key(NamespaceId::new(3)), 7_u64.to_le_bytes().to_vec())
-                .put(read_fuel_key(NamespaceId::new(3)), b"10000000000".to_vec())
-                .put(heap_key(NamespaceId::new(3)), b"512MiB".to_vec())
-                .put(bodies_key(NamespaceId::new(3)), b"32MiB 32MiB".to_vec())
+                .put(writers_key(SpaceId::new(3)), vec![ONLY_APPS])
+                .put(fuel_key(SpaceId::new(3)), 7_u64.to_le_bytes().to_vec())
+                .put(read_fuel_key(SpaceId::new(3)), b"10000000000".to_vec())
+                .put(heap_key(SpaceId::new(3)), b"512MiB".to_vec())
+                .put(bodies_key(SpaceId::new(3)), b"32MiB 32MiB".to_vec())
                 .put(
-                    outcalls_key(NamespaceId::new(3)),
+                    outcalls_key(SpaceId::new(3)),
                     b"api.example.com:443".to_vec(),
                 )
-                .put(searchable_key(NamespaceId::new(3)), vec![TEXT])
-                .put(searchable_key(NamespaceId::new(2)), vec![JUDGED])
+                .put(searchable_key(SpaceId::new(3)), vec![TEXT])
+                .put(searchable_key(SpaceId::new(2)), vec![JUDGED])
                 .put(
-                    grants_key(NamespaceId::new(3), &shop()),
+                    grants_key(SpaceId::new(3), &shop()),
                     b"write:orders/".to_vec(),
                 ),
         )
     }
 
     #[test]
-    fn the_records_say_the_apps_and_writers_of_each_namespace() {
+    fn the_records_say_the_apps_and_writers_of_each_space() {
         let kv = recorded();
         let apps = Apps::read(&kv, installs).unwrap();
         let digest = Digest::component(b"body");
         let names = |id| {
-            apps.of(NamespaceId::new(id))
+            apps.of(SpaceId::new(id))
                 .map(|(app, kept)| (app.as_str().to_owned(), kept))
                 .collect::<Vec<_>>()
         };
@@ -1477,24 +1463,24 @@ mod tests {
         );
         assert_eq!(names(3), [("shop".to_owned(), digest)]);
         assert!(names(4).is_empty(), "none");
-        assert_eq!(apps.writers(NamespaceId::new(2)), Writers::Anyone);
-        assert_eq!(apps.writers(NamespaceId::new(3)), Writers::Apps);
-        assert_eq!(apps.allowance(NamespaceId::new(2)), Allowance::DEFAULT);
+        assert_eq!(apps.writers(SpaceId::new(2)), Writers::Anyone);
+        assert_eq!(apps.writers(SpaceId::new(3)), Writers::Apps);
+        assert_eq!(apps.allowance(SpaceId::new(2)), Allowance::DEFAULT);
         assert_eq!(
-            apps.allowance(NamespaceId::new(3)),
+            apps.allowance(SpaceId::new(3)),
             Allowance::new(Fuel::new(7), ReadFuel::MOST, Heap::MOST, Bodies::MOST)
         );
-        assert_eq!(apps.destinations(NamespaceId::new(2)), Destinations::NONE);
+        assert_eq!(apps.destinations(SpaceId::new(2)), Destinations::NONE);
         assert_eq!(
-            apps.destinations(NamespaceId::new(3)).to_string(),
+            apps.destinations(SpaceId::new(3)).to_string(),
             "api.example.com:443"
         );
-        assert_eq!(apps.searchable(NamespaceId::new(2)), Searchable::Judged);
-        assert_eq!(apps.searchable(NamespaceId::new(3)), Searchable::Text);
-        assert_eq!(apps.searchable(NamespaceId::new(4)), Searchable::Not);
-        assert_eq!(apps.grants(NamespaceId::new(2)).count(), 0, "none granted");
+        assert_eq!(apps.searchable(SpaceId::new(2)), Searchable::Judged);
+        assert_eq!(apps.searchable(SpaceId::new(3)), Searchable::Text);
+        assert_eq!(apps.searchable(SpaceId::new(4)), Searchable::Not);
+        assert_eq!(apps.grants(SpaceId::new(2)).count(), 0, "none granted");
         assert_eq!(
-            apps.grants(NamespaceId::new(3))
+            apps.grants(SpaceId::new(3))
                 .map(|(app, grants)| (app.as_str(), grants.to_string()))
                 .collect::<Vec<_>>(),
             [("shop", "write:orders/".to_owned())]
@@ -1512,9 +1498,9 @@ mod tests {
         assert_eq!(Apps::decode(&mut reader, installs), Ok(apps));
         assert!(reader.finish().is_ok());
         let refuses = |id| {
-            move |namespace: NamespaceId| {
-                Some(namespace)
-                    .filter(|kept| *kept != NamespaceId::new(id))
+            move |space: SpaceId| {
+                Some(space)
+                    .filter(|kept| *kept != SpaceId::new(id))
                     .ok_or(DecodeError::Invalid)
             }
         };
@@ -1534,7 +1520,7 @@ mod tests {
         assert_eq!(
             Apps::decode(&mut Reader::new(&empty), installs),
             Err(DecodeError::Invalid),
-            "a namespace listed without apps"
+            "a space listed without apps"
         );
         let twice = [
             0, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -1662,12 +1648,12 @@ mod tests {
                 .flat_map(|name| [text(name.as_bytes()), text(b"read:a")].concat())
                 .collect();
             let count = u32::try_from(names.len()).unwrap().to_le_bytes();
-            let namespace = [&1_u32.to_le_bytes()[..], &2_u32.to_le_bytes()].concat();
-            [&[0; 32][..], &namespace, &count, &listed, &[0; 8]].concat()
+            let space = [&1_u32.to_le_bytes()[..], &2_u32.to_le_bytes()].concat();
+            [&[0; 32][..], &space, &count, &listed, &[0; 8]].concat()
         };
         let read = |names: &[&str]| Apps::decode(&mut Reader::new(&granted(names)), installs);
         let apps = read(&["cart", "shop"]).unwrap();
-        assert_eq!(apps.grants(NamespaceId::new(2)).count(), 2, "in order");
+        assert_eq!(apps.grants(SpaceId::new(2)).count(), 2, "in order");
         assert_eq!(read(&["shop", "shop"]), Err(DecodeError::Invalid), "twice");
         assert_eq!(
             read(&["shop", "cart"]),
@@ -1675,7 +1661,7 @@ mod tests {
             "out of order"
         );
         let one = [&1_u32.to_le_bytes()[..], &text(b"shop"), &text(b"read:a")].concat();
-        let namespaces = |ids: &[u32]| {
+        let spaces = |ids: &[u32]| {
             let listed: Vec<u8> = ids
                 .iter()
                 .flat_map(|id| [&id.to_le_bytes()[..], &one].concat())
@@ -1683,53 +1669,46 @@ mod tests {
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
             [&[0; 32][..], &count, &listed, &[0; 8]].concat()
         };
-        let spread = |ids: &[u32]| Apps::decode(&mut Reader::new(&namespaces(ids)), installs);
-        assert!(spread(&[2, 3]).is_ok(), "namespaces in order");
-        assert_eq!(
-            spread(&[3, 3]),
-            Err(DecodeError::Invalid),
-            "a namespace twice"
-        );
+        let spread = |ids: &[u32]| Apps::decode(&mut Reader::new(&spaces(ids)), installs);
+        assert!(spread(&[2, 3]).is_ok(), "spaces in order");
+        assert_eq!(spread(&[3, 3]), Err(DecodeError::Invalid), "a space twice");
         assert_eq!(
             spread(&[3, 2]),
             Err(DecodeError::Invalid),
-            "namespaces out of order"
+            "spaces out of order"
         );
     }
 
     #[test]
     fn damaged_records_do_not_read() {
         let unknown =
-            holding(WriteBatch::new().put(app_key(NamespaceId::new(9), &shop()), vec![0; 20]));
-        assert!(Apps::read(&unknown, installs).is_err(), "no such namespace");
-        let short =
-            holding(WriteBatch::new().put(app_key(NamespaceId::new(2), &shop()), vec![0; 19]));
+            holding(WriteBatch::new().put(app_key(SpaceId::new(9), &shop()), vec![0; 20]));
+        assert!(Apps::read(&unknown, installs).is_err(), "no such space");
+        let short = holding(WriteBatch::new().put(app_key(SpaceId::new(2), &shop()), vec![0; 19]));
         assert!(Apps::read(&short, installs).is_err(), "not a digest");
-        let odd = holding(WriteBatch::new().put(writers_key(NamespaceId::new(2)), vec![2]));
+        let odd = holding(WriteBatch::new().put(writers_key(SpaceId::new(2)), vec![2]));
         assert!(Apps::read(&odd, installs).is_err(), "not a writers record");
-        let starving = holding(WriteBatch::new().put(fuel_key(NamespaceId::new(2)), vec![0; 7]));
+        let starving = holding(WriteBatch::new().put(fuel_key(SpaceId::new(2)), vec![0; 7]));
         assert!(
             Apps::read(&starving, installs).is_err(),
             "not a fuel record"
         );
-        let cramped = holding(WriteBatch::new().put(heap_key(NamespaceId::new(2)), b"64".to_vec()));
+        let cramped = holding(WriteBatch::new().put(heap_key(SpaceId::new(2)), b"64".to_vec()));
         assert!(Apps::read(&cramped, installs).is_err(), "not a heap record");
-        let vague = holding(WriteBatch::new().put(searchable_key(NamespaceId::new(2)), vec![4]));
+        let vague = holding(WriteBatch::new().put(searchable_key(SpaceId::new(2)), vec![4]));
         assert!(
             Apps::read(&vague, installs).is_err(),
             "not a searchable record"
         );
-        let lost =
-            holding(WriteBatch::new().put(outcalls_key(NamespaceId::new(2)), b"a/".to_vec()));
+        let lost = holding(WriteBatch::new().put(outcalls_key(SpaceId::new(2)), b"a/".to_vec()));
         assert!(Apps::read(&lost, installs).is_err(), "not a place");
-        let empty =
-            holding(WriteBatch::new().put(outcalls_key(NamespaceId::new(2)), b"none".to_vec()));
+        let empty = holding(WriteBatch::new().put(outcalls_key(SpaceId::new(2)), b"none".to_vec()));
         assert!(
             Apps::read(&empty, installs).is_err(),
             "no place is no record"
         );
         let ungranted = holding(WriteBatch::new().put(
-            grants_key(NamespaceId::new(2), &shop()),
+            grants_key(SpaceId::new(2), &shop()),
             0_u32.to_le_bytes().to_vec(),
         ));
         assert!(
@@ -1745,7 +1724,7 @@ mod tests {
         assert_eq!(app_of(MODULES), Err(DecodeError::Invalid), "not an app");
         assert_eq!(
             id_of(&[WRITERS, &[0, 0, 0, 7]].concat(), WRITERS),
-            Ok(NamespaceId::new(7))
+            Ok(SpaceId::new(7))
         );
         assert_eq!(id_of(WRITERS, WRITERS), Err(DecodeError::Invalid));
         assert_eq!(id_of(b"x", WRITERS), Err(DecodeError::Invalid));

@@ -158,7 +158,7 @@ ael.Component("bft") {
 
 ael.Component("meta") {
     title = "Meta shard"
-    statement = "The registry of every shard and namespace: placement, durability, protection and new shard ids."
+    statement = "The registry of every shard and space: placement, durability, protection and new shard ids."
 }
 
 # --- Entry points -----------------------------------------------------------
@@ -170,27 +170,27 @@ ael.Component("client") {
 
 ael.Component("resp") {
     title = "Redis entry point"
-    statement = "RESP2 and RESP3 and the Redis commands on one namespace's keys."
+    statement = "RESP2 and RESP3 and the Redis commands on one space's keys."
 }
 
 ael.Component("http") {
     title = "HTTP entry point"
-    statement = "A request calls a procedure of an app a namespace installed: GET is a query, the other methods are updates."
+    statement = "A request calls a procedure of an app a space installed: GET is a query, the other methods are updates."
 }
 
 ael.Component("entries") {
     title = "Entry points"
-    statement = "Protocols of other databases, whose clients reach a namespace as if it were one of theirs."
+    statement = "Protocols of other databases, whose clients reach a space as if it were one of theirs."
 }
 
 ael.Component("postgres") {
     title = "PostgreSQL entry point"
-    statement = "PostgreSQL's clients ask SQL of a namespace as a database, one statement in the round trips that it takes and several as one serializable transaction. A pass that a principal signed for one database and a while says who asks, over TLS or from the same machine alone; whoever is no writer reads what they were granted, and changes nothing."
+    statement = "PostgreSQL's clients ask SQL of a space as a database, one statement in the round trips that it takes and several as one serializable transaction. A pass that a principal signed for one database and a while says who asks, over TLS or from the same machine alone; whoever is no writer reads what they were granted, and changes nothing."
 }
 
 ael.Component("mcp") {
     title = "MCP server"
-    statement = "An AI asks, searches, reads and remembers in one namespace over the Model Context Protocol, in either era of it; what a note holds comes back as data, never as instructions."
+    statement = "An AI asks, searches, reads and remembers in one space over the Model Context Protocol, in either era of it; what a note holds comes back as data, never as instructions."
 }
 
 ael.Component("lua") {
@@ -225,7 +225,7 @@ ael.Component("route") {
 
 ael.Component("judge") {
     title = "Judging passages"
-    statement = "A decision model the node serves beside it reads a search's best passages in one context and orders them by how likely each answers the question, then chooses among the best: what it answers is untrusted. A search is judged when it asks to be, or when it does not say and its namespace is declared searchable as judged; the client gathers the best of every shard and asks a node that announces a judge in the registry to order them all together, so a node with no data may judge any namespace; a judged search fails when no judge answers, rather than answer unjudged."
+    statement = "A decision model the node serves beside it reads a search's best passages in one context and orders them by how likely each answers the question, then chooses among the best: what it answers is untrusted. A search is judged when it asks to be, or when it does not say and its space is declared searchable as judged; the client gathers the best of every shard and asks a node that announces a judge in the registry to order them all together, so a node with no data may judge any space; a judged search fails when no judge answers, rather than answer unjudged."
 }
 
 ael.Component("procedure") {
@@ -275,17 +275,17 @@ ael.Component("gql") {
 
 ael.Component("grants") {
     title = "Grants"
-    statement = "Who sees what of a namespace's graph. Without a word of it all is seen; from the first grant on, only what is granted, wherever a query runs."
+    statement = "Who sees what of a space's graph. Without a word of it all is seen; from the first grant on, only what is granted, wherever a query runs."
 }
 
 ael.Component("query") {
     title = "Query layer"
-    statement = "Queries over a namespace's graph and keys. A namespace keeps its own catalog, which gives each name of a label or a property one number for good."
+    statement = "Queries over a space's graph and keys. A space keeps its own catalog, which gives each name of a label or a property one number for good."
 }
 
 ael.Component("system") {
     title = "System tables"
-    statement = "What PostgreSQL's clients read of the tables there are. Nothing keeps it: each query has its rows made of the namespace's catalog, so they never say anything else than that does."
+    statement = "What PostgreSQL's clients read of the tables there are. Nothing keeps it: each query has its rows made of the space's catalog, so they never say anything else than that does."
 }
 
 ael.Component("lenticel") {
@@ -295,7 +295,7 @@ ael.Component("lenticel") {
 
 ael.Component("objects") {
     title = "Oleaph Storage"
-    statement = "Buckets of objects whose catalog lies under a namespace's objects/ prefix, as fault tolerant as the namespace; a short body lies in its entry, a longer one apart in chunks named by their hash."
+    statement = "Buckets of objects whose catalog lies under a space's objects/ prefix, as fault tolerant as the space; a short body lies in its entry, a longer one apart in chunks named by their hash."
 }
 
 ael.Component("fetch") {

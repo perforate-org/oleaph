@@ -7,7 +7,7 @@ use std::ops::Bound;
 use crate::command::two_phase::Part;
 use crate::command::txn::{KeyRange, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::lifetime::Lifetime;
-use crate::span::{NamespaceId, Span, Spans};
+use crate::span::{SpaceId, Span, Spans};
 use crate::state::{KvStateOn, Medium};
 use crate::version::Unreadable;
 use crate::version::Version;
@@ -224,17 +224,17 @@ impl Draft {
     }
 
     /// This shard's part of a transaction across shards, whose keys are
-    /// keys of `namespace`, to prepare: what it read and writes here,
+    /// keys of `space`, to prepare: what it read and writes here,
     /// which may be nothing written. Its reads must be checked even then,
     /// since the other shards read at other versions.
     #[must_use]
-    pub fn into_part(self, namespace: NamespaceId) -> Part {
+    pub fn into_part(self, space: SpaceId) -> Part {
         let Self {
             read_at,
             reads,
             writes,
         } = self;
-        Part::new(namespace, Transaction::new(read_at, reads, batch(writes)))
+        Part::new(space, Transaction::new(read_at, reads, batch(writes)))
     }
 
     /// The transaction to commit: one to log when it writes, otherwise one
@@ -285,7 +285,7 @@ mod tests {
     use crate::command::two_phase::Prepare;
     use crate::command::txn::WriteBatch;
     use crate::outcome::{Abort, Outcome};
-    use crate::span::NamespaceId;
+    use crate::span::SpaceId;
     use crate::state::KvState;
     use crate::version::Version;
 
@@ -370,9 +370,9 @@ mod tests {
         let mut draft = Draft::new(state.version());
         draft.note_range(Included(b"b"), Excluded(b"d"));
         draft.delete("b");
-        let part = draft.into_part(NamespaceId::DEFAULT);
+        let part = draft.into_part(SpaceId::DEFAULT);
         let id = TxnId::new(1);
-        let primary = Primary::new(NamespaceId::DEFAULT, "b");
+        let primary = Primary::new(SpaceId::DEFAULT, "b");
         let prepare = Prepare::alone(id, primary, Deadline::from_millis(100), part).unwrap();
         assert_eq!(
             state

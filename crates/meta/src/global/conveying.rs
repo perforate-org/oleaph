@@ -1,4 +1,4 @@
-//! A handover of keys between two BFT shards of a namespace, as the
+//! A handover of keys between two BFT shards of a space, as the
 //! registry goes on with it (`specs/convey/convey.qnt`). Both committees
 //! consent to a [`Conveyance`] through their own blocks, and a member of
 //! the meta shard's registers it with their signatures: the shards hand
@@ -117,7 +117,7 @@ impl Turn {
                 Some((halves.left().clone(), Some(halves.right().clone())))
             }
             Self::Handed(after) => {
-                let own = after.id() == shard.id() && after.namespace() == shard.namespace();
+                let own = after.id() == shard.id() && after.space() == shard.space();
                 let next = own && shard.epoch().next() == Some(after.epoch());
                 next.then(|| (after.clone(), None))
             }
@@ -140,7 +140,7 @@ pub(super) const fn parties(conveyance: &Conveyance) -> [ShardId; 2] {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::Span;
 
     use super::Turn;
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn a_shard_takes_only_the_turn_to_its_next_epoch() {
         let at = |space, id, epoch| {
-            let (space, id) = (NamespaceId::new(space), ShardId::new(id));
+            let (space, id) = (SpaceId::new(space), ShardId::new(id));
             Shard::new(space, id, Span::FULL, Epoch::new(epoch))
         };
         let shard = at(1, 2, 3);
@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(taken, Some((next, None)));
         for (other, why) in [
             (at(1, 7, 4), "another shard"),
-            (at(7, 2, 4), "of another namespace"),
+            (at(7, 2, 4), "of another space"),
             (at(1, 2, 3), "as it is"),
             (at(1, 2, 5), "a turn ahead"),
         ] {

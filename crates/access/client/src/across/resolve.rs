@@ -21,9 +21,9 @@ use crate::shards::Shards;
 /// What became of the transaction that holds `lock`, as its primary tells
 /// without deciding it: `None` when it did not tell.
 async fn fate(shards: &impl Shards, lock: &Lock) -> Option<Fate> {
-    let namespace = lock.primary().namespace();
-    let primary = shards.locate(namespace, lock.primary().key())?;
-    if shards.assurance(namespace) != Some(Assurance::Cft) {
+    let space = lock.primary().space();
+    let primary = shards.locate(space, lock.primary().key())?;
+    if shards.assurance(space) != Some(Assurance::Cft) {
         #[cfg(feature = "bft")]
         return proved(shards, primary, lock).await;
         // Without Byzantine fault tolerant shards, none proves anything.
@@ -71,13 +71,13 @@ pub(crate) async fn settle(shards: &impl Shards, shard: ShardId, lock: &Lock) ->
 /// Tells `shard`, which `lock` is on, that the primary `decided` the
 /// transaction so.
 async fn tell(shards: &impl Shards, shard: ShardId, lock: &Lock, decided: Decided) {
-    let namespace = lock.primary().namespace();
-    let Some(at) = shards.locate(namespace, lock.primary().key()) else {
+    let space = lock.primary().space();
+    let Some(at) = shards.locate(space, lock.primary().key()) else {
         return;
     };
     let outcome = lock.decided(decision(decided));
     let at = [at];
-    let witnesses = proving(shards.assurance(namespace), &at);
+    let witnesses = proving(shards.assurance(space), &at);
     let _decided: Option<Decided> = decide(shards, shard, outcome, witnesses).await;
 }
 
@@ -86,7 +86,7 @@ async fn tell(shards: &impl Shards, shard: ShardId, lock: &Lock, decided: Decide
 ///
 /// The primary's log orders that abort and its coordinator's commit, so
 /// whichever came first stands. When the client knows no shards of the
-/// primary's namespace, the lock is left.
+/// primary's space, the lock is left.
 pub async fn resolve(shards: &impl Shards, shard: ShardId, lock: &Lock) {
     // The shard decides as the primary did.
     if let Some(decided) = end(shards, lock).await {
@@ -98,7 +98,7 @@ pub async fn resolve(shards: &impl Shards, shard: ShardId, lock: &Lock) {
 /// where it was not decided yet: `None` when that did not say.
 pub(crate) async fn end(shards: &impl Shards, lock: &Lock) -> Option<Decided> {
     let primary = lock.primary();
-    let primary = shards.locate(primary.namespace(), primary.key())?;
+    let primary = shards.locate(primary.space(), primary.key())?;
     // The primary aborts on no grounds.
     let abort = lock.decided(Decision::Abort);
     decide(shards, primary, abort, &[]).await
@@ -141,7 +141,7 @@ const GROUNDING_ROUNDS: u32 = 8;
 const GROUNDING_PAUSE: Duration = Duration::from_millis(500);
 
 /// Those of `witnesses` that prove where a transaction stands, decided in
-/// a namespace kept as `assurance` says: all, or none for one that is not
+/// a space kept as `assurance` says: all, or none for one that is not
 /// Byzantine fault tolerant, whose decision every shard takes on the
 /// coordinator's word. A Byzantine fault tolerant primary has no part of
 /// another assurance beside it.
@@ -246,7 +246,7 @@ mod tests {
 
     use futures_util::FutureExt as _;
     use oleaph_meta::Assurance;
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Shard, ShardId, SpaceId};
     use oleaph_storage::{
         Abort, Command, Deadline, Decision, Lock, Outcome, Primary, Stamp, TxnId, Version,
     };
@@ -267,8 +267,8 @@ mod tests {
     const SECOND: ShardId = ShardId::new(2);
 
     impl Shards for Decided {
-        fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
-            if namespace != NamespaceId::DEFAULT {
+        fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
+            if space != SpaceId::DEFAULT {
                 return None;
             }
             Some(if key < b"m".as_slice() {
@@ -278,8 +278,8 @@ mod tests {
             })
         }
 
-        fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
-            (namespace == NamespaceId::DEFAULT).then_some(Assurance::Cft)
+        fn assurance(&self, space: SpaceId) -> Option<Assurance> {
+            (space == SpaceId::DEFAULT).then_some(Assurance::Cft)
         }
 
         async fn refresh(&self) -> Vec<Shard> {
@@ -306,9 +306,9 @@ mod tests {
         }
     }
 
-    /// `a` of the default namespace, as a primary.
+    /// `a` of the default space, as a primary.
     fn primary() -> Primary {
-        Primary::new(NamespaceId::DEFAULT, "a")
+        Primary::new(SpaceId::DEFAULT, "a")
     }
 
     /// The lock of a transaction decided at `primary`, until `deadline`.
@@ -365,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lock_is_decided_in_its_primary_s_namespace() {
+    fn a_lock_is_decided_in_its_primary_s_space() {
         let shards = Decided::default();
         let abort = locked(99);
         let resolved = resolve_expired(&shards, ShardId::new(9), &abort);
@@ -378,13 +378,13 @@ mod tests {
                 Decision::Committed(Deadline::from_millis(7)),
             ),
         ];
-        assert_eq!(told, expected, "asked in the default namespace");
+        assert_eq!(told, expected, "asked in the default space");
     }
 
     #[test]
-    fn a_lock_whose_primary_namespace_is_unknown_is_left() {
+    fn a_lock_whose_primary_space_is_unknown_is_left() {
         let shards = Decided::default();
-        let abort = locked_at(Primary::new(NamespaceId::new(4), "a"), 99);
+        let abort = locked_at(Primary::new(SpaceId::new(4), "a"), 99);
         let resolved = resolve_expired(&shards, SECOND, &abort);
         assert!(resolved.now_or_never().unwrap(), "expired");
         assert!(shards.told.lock().is_empty(), "nothing told");
@@ -435,11 +435,11 @@ mod tests {
     }
 
     impl Shards for Grounding {
-        fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
-            Decided::default().locate(namespace, key)
+        fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
+            Decided::default().locate(space, key)
         }
 
-        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
             Some(Assurance::Bft)
         }
 

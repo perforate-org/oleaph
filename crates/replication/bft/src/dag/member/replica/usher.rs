@@ -1,12 +1,12 @@
 //! Which lane each command clients hand to a replica waits in.
 //!
-//! On a shard that many namespaces share, a command waits with the others
-//! of the namespace it is for if one of the namespace's writers signed it.
+//! On a shard that many spaces share, a command waits with the others
+//! of the space it is for if one of the space's writers signed it.
 //! Whatever anyone else sends waits with that of all others like them: were
-//! a name enough, anyone could have the writers of a namespace wait behind
+//! a name enough, anyone could have the writers of a space wait behind
 //! what they send for it.
 //!
-//! Who may write to a namespace the ledger says, which is busy while a
+//! Who may write to a space the ledger says, which is busy while a
 //! height applies. So the replica remembers whom it lately said that of,
 //! for [`KEPT`] at most: one who may write no more is told so as their
 //! commands apply, and until then waits with those who may.
@@ -23,7 +23,7 @@ use crate::order::{Gist, Order};
 use crate::replica::{Residence, Tenant};
 use crate::view::Time;
 
-/// How long it is taken that one who may write to a namespace still may.
+/// How long it is taken that one who may write to a space still may.
 const KEPT: Duration = Duration::from_secs(10);
 
 /// How many writers are remembered: with more, all are looked up anew.
@@ -34,7 +34,7 @@ const MOST: usize = 4096;
 pub(super) enum Usher {
     /// Nobody shares the shard: all wait together.
     Alone,
-    /// Namespaces share it. These writers were lately found to be ones, at
+    /// Spaces share it. These writers were lately found to be ones, at
     /// these times.
     Shared(Mutex<BTreeMap<(Tenant, Principal), Time>>),
 }
@@ -87,12 +87,12 @@ impl Usher {
     }
 }
 
-/// The namespace whose keys alone `command` is of, with its `sender`.
+/// The space whose keys alone `command` is of, with its `sender`.
 fn writer((sender, command): (Principal, Command)) -> Option<(Tenant, Principal)> {
     Some((Tenant::of(&command)?, sender))
 }
 
-/// Whether `writer` may write to that namespace, as `holding` says now or
+/// Whether `writer` may write to that space, as `holding` says now or
 /// it is `known` to have said shortly before.
 fn writes(
     known: &Mutex<BTreeMap<(Tenant, Principal), Time>>,

@@ -80,7 +80,7 @@ fn answering(dir: &Path, options: &[&str]) -> (Console, String) {
 }
 
 /// Has the client of `asks` ask until it is told `sign`, which it is once the
-/// cluster has a leader and names the namespace.
+/// cluster has a leader and names the space.
 fn until(console: &mut Console, sign: &str, asks: impl Fn() -> String) {
     let mut answer = String::new();
     assert!(

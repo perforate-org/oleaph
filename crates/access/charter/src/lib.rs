@@ -6,7 +6,7 @@
 //! shard <id>
 //! registry | shared <directory shard id> [<units each> <units more>] | steward <principal>
 //! opener <principal>
-//! namespace <id> <name>
+//! space <id> <name>
 //! member <id> <addr> <transport key> <vote key> <operator>
 //! writer <principal>
 //! controller <principal>
@@ -27,8 +27,8 @@
 //! only the changes its rules allow (see `oleaph-node`'s registrations), not
 //! data. Every member must read the same line.
 //!
-//! A charter with a `shared` line charters a shard that many namespaces
-//! share, each with its own writers, as the directory of namespaces that
+//! A charter with a `shared` line charters a shard that many spaces
+//! share, each with its own writers, as the directory of spaces that
 //! the shard it names keeps places them there ([`oleaph_bft::Shared`]).
 //! It may say how much they use of the shard in a second: so many units
 //! each, and so many more for all of them together, where a write is a unit,
@@ -40,24 +40,24 @@
 //! With a line `prepaid <principal> <credits> <credits> <days>` they pay for
 //! the shard ahead, and that principal signs how much each paid
 //! ([`oleaph_bft::Till`]): so many credits for each unit, and so many for
-//! each GiB held for a second, where a namespace itself counts as
+//! each GiB held for a second, where a space itself counts as
 //! [`Prices::FRAME`] bytes. What it pays to hold what it holds for so
 //! many days, each keeps aside, and only removes once it has no more. With
 //! another `<days>` after that, one that used that up as well is erased, once
 //! nobody pays for what it holds for that many days more; without, none is.
 //! One with `steward` lines charters such a directory: anyone opens
-//! namespaces in it, on the shards those principals name
+//! spaces in it, on the shards those principals name
 //! ([`Tenants`]). With `opener` lines too, only those principals open them,
-//! for whomever they name: whom the namespaces pay is one then, so that nobody
+//! for whomever they name: whom the spaces pay is one then, so that nobody
 //! takes names and places for nothing. Neither takes `writer` lines, and
 //! neither splits. Every member must read the same lines.
 //!
-//! A charter with a `namespace` line makes a Byzantine fault tolerant
-//! namespace of that id and name, which the shard holds all of; a member
+//! A charter with a `space` line makes a Byzantine fault tolerant
+//! space of that id and name, which the shard holds all of; a member
 //! that holds a replica of the meta shard records it there, so that
 //! clients find it. The meta shard takes the ids only if it never handed
 //! them out, so pick them above the ones in use. Without the line, the
-//! shard is a shard of the default namespace that no client is routed to.
+//! shard is a shard of the default space that no client is routed to.
 //!
 //! A charter with `writer` lines lets only those principals write to the
 //! shard, each in the text form the Internet Computer gives them
@@ -121,7 +121,7 @@
 //! A shard starts on proven grounds: it decides its part of a transaction
 //! across shards only on proof of how the transaction stands elsewhere,
 //! from shards whose committees its terms name as peers. Its committee
-//! amends the terms as other shards are chartered and namespaces are let
+//! amends the terms as other shards are chartered and spaces are let
 //! mix; see `oleaph-node`'s amendments.
 //!
 //! A charter names the shard's first committee, and stays the same
@@ -146,8 +146,8 @@ use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{Callers, Principal, Trust, VerifyingKey, from_hex};
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::Tenants;
-use oleaph_meta::{Chartered, NamespaceName};
-use oleaph_shard::{Ceiling, NamespaceId, ShardId};
+use oleaph_meta::{Chartered, SpaceName};
+use oleaph_shard::{Ceiling, ShardId, SpaceId};
 
 /// Why a charter's file did not read.
 #[derive(Debug, thiserror::Error)]
@@ -171,7 +171,7 @@ pub enum Error {
 pub struct Charter {
     shard: ShardId,
     keeps: Keeps,
-    namespace: Option<(NamespaceId, NamespaceName)>,
+    space: Option<(SpaceId, SpaceName)>,
     first: Change,
     writers: Writers,
     controllers: BTreeSet<Principal>,
@@ -211,13 +211,13 @@ pub enum CharterError {
     #[error("an `ic-root-key` line needs `callers classical`: Internet Identity signs classically")]
     RootKeyWithoutClassical,
     /// `writer` lines for a shard whose own rules say who writes what.
-    #[error("a shard many namespaces share, or their directory, takes no `writer` line")]
+    #[error("a shard many spaces share, or their directory, takes no `writer` line")]
     WritersOfShared,
-    /// A `prepaid` line for a shard that no namespaces share.
-    #[error("a `prepaid` line needs a `shared <shard>` line: only namespaces that share pay")]
+    /// A `prepaid` line for a shard that no spaces share.
+    #[error("a `prepaid` line needs a `shared <shard>` line: only spaces that share pay")]
     Unshared,
     /// `opener` lines for a shard that keeps no directory.
-    #[error("an `opener` line needs a `steward` line: only a directory opens namespaces")]
+    #[error("an `opener` line needs a `steward` line: only a directory opens spaces")]
     OpenersOfNone,
     /// The node's archive keeps more days than the charter lets it.
     #[error(
@@ -245,9 +245,9 @@ pub enum Problem {
     /// A second shard line.
     #[error("the file names one shard")]
     SecondShard,
-    /// A second namespace line.
-    #[error("a charter names one namespace")]
-    SecondNamespace,
+    /// A second space line.
+    #[error("a charter names one space")]
+    SecondSpace,
     /// A second epoch line.
     #[error("a proposal names one epoch")]
     SecondEpoch,
@@ -298,7 +298,7 @@ pub enum Problem {
     #[error("a charter says one thing its shard keeps")]
     SecondKeeping,
     /// A second `prepaid` line.
-    #[error("a charter says once how its namespaces pay")]
+    #[error("a charter says once how its spaces pay")]
     SecondTill,
     /// A steward named twice.
     #[error("{0} is a steward already")]
@@ -318,10 +318,10 @@ pub enum Keeps {
     Data,
     /// The registry: the shard is the global meta shard.
     Registry,
-    /// The namespaces that share the shard, as the directory in this other
+    /// The spaces that share the shard, as the directory in this other
     /// shard places them there.
     Shared(Shared),
-    /// The directory of the namespaces that share shards.
+    /// The directory of the spaces that share shards.
     Directory(Tenants),
 }
 
@@ -346,7 +346,7 @@ impl std::fmt::Display for Form {
             Self::Charter => {
                 "`shard <id>`, `registry`, `shared <shard id> [<units each> <units more> [<size each> [<size>]]]`, \
                  `steward <principal>`, `opener <principal>`, \
-                 `namespace <id> <name>`, \
+                 `space <id> <name>`, \
                  `member <id> <addr> <transport key> <vote key> <operator>`, \
                  `writer <principal>`, `controller <principal>`, `callers classical`, \
                  `ic-root-key <mainnet or DER in hex>`, `pace <milliseconds>`, \
@@ -360,14 +360,14 @@ impl std::fmt::Display for Form {
             Self::Registration => {
                 "`registry <id>`, `shard <id>`, `operator <key>`, \
                  `node <id> <enrolment key> <operator>`, \
-                 `namespace <id> <name> [<operator>]`, `leave <namespace id> <operator>`, \
+                 `space <id> <name> [<operator>]`, `leave <space id> <operator>`, \
                  `region <operator> <serial>`, `entry <id> <addr> <transport key>`, `epoch <n>`, \
                  `member <id> <addr> <transport key> <vote key> <operator>`, \
                  `endorsement <id> <signature>`, `vouch <id> <signature>` or \
                  `signature <signature>`"
             }
             Self::Amendment => {
-                "`shard <id>`, `serial <n>`, `prove`, `mix <namespace id>`, \
+                "`shard <id>`, `serial <n>`, `prove`, `mix <space id>`, \
                  `peer <shard id> <domain>`, `follow <registry id>`, \
                  `control <principal>`, `relinquish <principal>`, \
                  `voter <id> <vote key>` or \
@@ -466,7 +466,7 @@ impl Seats {
 struct Draft {
     shard: Option<ShardId>,
     keeps: Option<Keeps>,
-    namespace: Option<(NamespaceId, NamespaceName)>,
+    space: Option<(SpaceId, SpaceName)>,
     seats: Seats,
     writers: BTreeSet<Principal>,
     controllers: BTreeSet<Principal>,
@@ -523,11 +523,11 @@ impl Draft {
             }
             ["steward", principal] => self.steward(principal),
             ["opener", principal] => name(&mut self.openers, principal, Problem::SameOpener),
-            ["namespace", id, name] => {
+            ["space", id, name] => {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
                 let name = name.parse().map_err(|_| Problem::Unreadable)?;
-                match self.namespace.replace((NamespaceId::new(id), name)) {
-                    Some(_) => Err(Problem::SecondNamespace),
+                match self.space.replace((SpaceId::new(id), name)) {
+                    Some(_) => Err(Problem::SecondSpace),
                     None => Ok(()),
                 }
             }
@@ -629,7 +629,7 @@ impl Draft {
         Ok(Charter {
             shard,
             keeps,
-            namespace: self.namespace,
+            space: self.space,
             first,
             writers,
             controllers: self.controllers,
@@ -706,11 +706,11 @@ impl Charter {
         Standing::new(vouchers, self.first.peers().clone())
     }
 
-    /// The namespace the shard holds all of, and its name, if the charter
+    /// The space the shard holds all of, and its name, if the charter
     /// names one.
     #[must_use]
-    pub const fn namespace(&self) -> Option<&(NamespaceId, NamespaceName)> {
-        self.namespace.as_ref()
+    pub const fn space(&self) -> Option<&(SpaceId, SpaceName)> {
+        self.space.as_ref()
     }
 
     /// What the shard keeps.
@@ -719,13 +719,13 @@ impl Charter {
         &self.keeps
     }
 
-    /// The namespace the shard holds all of, for the meta shard to
+    /// The space the shard holds all of, for the meta shard to
     /// record, if the charter names one.
     #[must_use]
     pub fn chartered(&self) -> Option<Chartered> {
-        let (namespace, name) = self.namespace.clone()?;
+        let (space, name) = self.space.clone()?;
         let members = self.first.peers().keys().copied().collect();
-        Some(Chartered::new(name, namespace, self.shard, members))
+        Some(Chartered::new(name, space, self.shard, members))
     }
 
     /// Where each member is reached, and its transport key.
@@ -743,7 +743,7 @@ impl Charter {
     /// The terms the shard starts on: proven grounds, its apps controlled
     /// by whom the charter names.
     ///
-    /// A shard many namespaces share follows their directory, once it
+    /// A shard many spaces share follows their directory, once it
     /// believes the directory's committee. A directory follows itself, as it
     /// acts on what its shards prove.
     #[must_use]
@@ -759,7 +759,7 @@ impl Charter {
             Keeps::Directory(_) => {
                 let own = Vouchers::first(self.shard, &self.first);
                 terms
-                    .with(Setting::Peer(self.shard, NamespaceId::DEFAULT, own))
+                    .with(Setting::Peer(self.shard, SpaceId::DEFAULT, own))
                     .with(Setting::Follow(self.shard))
             }
             Keeps::Data | Keeps::Registry => terms,
@@ -840,7 +840,7 @@ mod tests {
     use oleaph_crypto::ic::RootKey;
     use oleaph_crypto::{Callers, KeyPurpose, NodeSecret, Principal, Trust};
     use oleaph_meta::Chartered;
-    use oleaph_shard::{NamespaceId, ShardId};
+    use oleaph_shard::{ShardId, SpaceId};
 
     use super::{
         Charter, CharterError, Form, Keeps, KeysIn, Pace, Prices, Problem, Quota, Shared, Slack,
@@ -867,7 +867,7 @@ mod tests {
         );
         let charter = Charter::parse(&text).unwrap();
         assert_eq!(charter.shard(), ShardId::new(40), "shard");
-        assert_eq!(charter.chartered(), None, "no namespace");
+        assert_eq!(charter.chartered(), None, "no space");
         assert_eq!(charter.first().committee().size(), 2, "members");
         let peer = &charter.peers()[&NodeId::new(2)];
         assert_eq!(peer.addr().port(), 7002, "addr");
@@ -899,7 +899,7 @@ mod tests {
     }
 
     #[test]
-    fn a_charter_says_whether_namespaces_share_the_shard() {
+    fn a_charter_says_whether_spaces_share_the_shard() {
         let [ann, bob] = [1, 2].map(|id| Principal::of(&secret(id).public_key(KeyPurpose::Caller)));
         let parse = |lines: &str| Charter::parse(&format!("shard 40\n{lines}\n{}", member(1, "a")));
         let keeps = |lines: &str| parse(lines).unwrap().keeps().clone();
@@ -991,9 +991,9 @@ mod tests {
     }
 
     #[test]
-    fn a_charter_may_make_a_namespace() {
+    fn a_charter_may_make_a_space() {
         let text = format!(
-            "shard 40\nnamespace 7 ledger\n{}\n{}",
+            "shard 40\nspace 7 ledger\n{}\n{}",
             member(2, "bob"),
             member(1, "alice")
         );
@@ -1001,11 +1001,11 @@ mod tests {
         let members = [NodeId::new(1), NodeId::new(2)].into();
         let expected = Chartered::new(
             "ledger".parse().unwrap(),
-            NamespaceId::new(7),
+            SpaceId::new(7),
             ShardId::new(40),
             members,
         );
-        assert_eq!(chartered, Some(expected), "the namespace and its committee");
+        assert_eq!(chartered, Some(expected), "the space and its committee");
     }
 
     #[test]
@@ -1250,20 +1250,14 @@ mod tests {
                 line(1, Problem::Unknown(Form::Charter)),
             ),
             (
-                "namespace 7".to_owned(),
+                "space 7".to_owned(),
                 line(1, Problem::Unknown(Form::Charter)),
             ),
+            ("space x ledger".to_owned(), line(1, Problem::Unreadable)),
+            ("space 7 Ledger".to_owned(), line(1, Problem::Unreadable)),
             (
-                "namespace x ledger".to_owned(),
-                line(1, Problem::Unreadable),
-            ),
-            (
-                "namespace 7 Ledger".to_owned(),
-                line(1, Problem::Unreadable),
-            ),
-            (
-                "namespace 7 a\nnamespace 8 b".to_owned(),
-                line(2, Problem::SecondNamespace),
+                "space 7 a\nspace 8 b".to_owned(),
+                line(2, Problem::SecondSpace),
             ),
             ("member 1 nowhere".to_owned(), line(1, Problem::Unreadable)),
             (

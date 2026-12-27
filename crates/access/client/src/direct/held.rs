@@ -5,7 +5,7 @@
 //!
 //! Which nodes these are, and which part of the chunk each keeps, is what
 //! [`Seats`] says: the keepers a layout seats, a piece each, for a crash
-//! fault tolerant namespace of a cluster that has enough of them; otherwise
+//! fault tolerant space of a cluster that has enough of them; otherwise
 //! the replicas of the shard that holds the object's key, the whole chunk
 //! each, or, for a Byzantine fault tolerant one, the members of that shard's
 //! committee, a piece each. `specs/pieces/pieces.qnt` checks that a chunk named
@@ -21,7 +21,7 @@ use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::keepers::layout::Layout;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 
 use self::seats::Lacking;
 pub use self::seats::{Audited, Seats};
@@ -54,7 +54,7 @@ enum Sought {
 }
 
 impl<S: Shards> Direct<'_, S> {
-    /// Has `chunk` of `namespace`, of an object at `key`, kept by the nodes
+    /// Has `chunk` of `space`, of an object at `key`, kept by the nodes
     /// that are to: its name, once enough of them hold their parts durably
     /// for it to outlast the faults the shard of `key` tolerates. It does
     /// not wait for the rest.
@@ -67,20 +67,15 @@ impl<S: Shards> Direct<'_, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Unmapped`] when the client knows no shard of `namespace`,
+    /// [`Error::Unmapped`] when the client knows no shard of `space`,
     /// or no replicas of it even once it learned afresh, and
     /// [`Error::Unheld`] when too few hold the chunk.
-    pub async fn hold(
-        self,
-        namespace: NamespaceId,
-        key: &[u8],
-        chunk: &Chunk,
-    ) -> Result<ChunkName, Error> {
+    pub async fn hold(self, space: SpaceId, key: &[u8], chunk: &Chunk) -> Result<ChunkName, Error> {
         let name = chunk.name();
-        let replicas = self.replicas(namespace, key).await?;
+        let replicas = self.replicas(space, key).await?;
         let faults = replicas.faults();
         let whole = || replicas.hold(self.shards, chunk, faults);
-        let Some(keepers) = self.keepers(namespace, name, Layouts::now) else {
+        let Some(keepers) = self.keepers(space, name, Layouts::now) else {
             return whole().await.map(|()| name);
         };
         let pieces = pin!(keepers.hold(self.shards, chunk, faults));
@@ -96,7 +91,7 @@ impl<S: Shards> Direct<'_, S> {
         .map(|()| name)
     }
 
-    /// The chunk named `name` of `namespace`, of an object at `key`, if the
+    /// The chunk named `name` of `space`, of an object at `key`, if the
     /// caller knows one, from the nodes that are to keep it, or, when they do not have enough of
     /// it, from any others that do: those that kept it before, and one whose
     /// replica left. `None` when every node answered, and they do not make
@@ -107,16 +102,16 @@ impl<S: Shards> Direct<'_, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Unmapped`] when the client knows no shard of `namespace`,
+    /// [`Error::Unmapped`] when the client knows no shard of `space`,
     /// or no replicas of it, and [`Error::Unanswered`] when those that
     /// answered do not have enough of it, and one did not answer.
     pub async fn chunk(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         key: Option<&[u8]>,
         name: ChunkName,
     ) -> Result<Option<Chunk>, Error> {
-        let (found, lacking) = self.find(namespace, key, Gathered::new(name)).await?;
+        let (found, lacking) = self.find(space, key, Gathered::new(name)).await?;
         if let (Some(chunk), Some(lacking)) = (&found, lacking) {
             // One that does not take it is left for the next read.
             let _held = lacking.hand(self.shards, chunk).await;
@@ -124,7 +119,7 @@ impl<S: Shards> Direct<'_, S> {
         Ok(found)
     }
 
-    /// The part `part` of the chunk named `name` of `namespace`, of an
+    /// The part `part` of the chunk named `name` of `space`, of an
     /// object at `key`, for a node that is to keep it and has `own` of the
     /// chunk, which it trusts: cut from the whole if it has that, or else
     /// from the one that kept it before, or one that has the chunk whole, or
@@ -136,7 +131,7 @@ impl<S: Shards> Direct<'_, S> {
     /// Those of [`Direct::chunk`].
     pub async fn share(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         (key, name): (&[u8], ChunkName),
         part: Part,
         own: Vec<Share>,
@@ -148,38 +143,33 @@ impl<S: Shards> Direct<'_, S> {
         }
         // A copy of the whole is as near anywhere.
         if part != Part::Whole
-            && let Some(before) = self.keepers(namespace, name, Layouts::before)
+            && let Some(before) = self.keepers(space, name, Layouts::before)
             && let Some(share) = before.share(self.shards, &gathered, part).await
         {
             return Ok(Some(share));
         }
         // One that has it whole cuts it.
-        let replicas = self.replicas(namespace, key).await?;
+        let replicas = self.replicas(space, key).await?;
         if let Some(share) = replicas.share(self.shards, &gathered, part).await {
             return Ok(Some(share));
         }
-        let (found, _lacking) = self.find(namespace, Some(key), gathered).await?;
+        let (found, _lacking) = self.find(space, Some(key), gathered).await?;
         Ok(found.and_then(cut))
     }
 
-    /// The nodes that are to keep the chunk named `name` of `namespace`, of
+    /// The nodes that are to keep the chunk named `name` of `space`, of
     /// an object at `key`, as far as the client knows: `None` when it does
     /// not know. Without a key, only the keepers a layout seats, as they are
     /// the same for every object.
     #[must_use]
-    pub fn seats(
-        self,
-        namespace: NamespaceId,
-        key: Option<&[u8]>,
-        name: ChunkName,
-    ) -> Option<Seats> {
-        self.keepers(namespace, name, Layouts::now).or_else(|| {
-            let shard = self.shards.locate(namespace, key?)?;
-            self.of_shard(namespace, shard)
+    pub fn seats(self, space: SpaceId, key: Option<&[u8]>, name: ChunkName) -> Option<Seats> {
+        self.keepers(space, name, Layouts::now).or_else(|| {
+            let shard = self.shards.locate(space, key?)?;
+            self.of_shard(space, shard)
         })
     }
 
-    /// Has every node that is to keep the chunk named `name` of `namespace`,
+    /// Has every node that is to keep the chunk named `name` of `space`,
     /// of an object at `key`, say that it read its part whole and keeps it
     /// as one held now. Those that lack theirs are handed it out of the
     /// chunk that `whole` gives, which is waited for only then. A member of
@@ -194,13 +184,13 @@ impl<S: Shards> Direct<'_, S> {
     /// did not take it.
     pub async fn affirm(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         (key, name): (&[u8], ChunkName),
         whole: impl Future<Output = Option<Chunk>>,
     ) -> Result<(), Error> {
-        let seats = match self.keepers(namespace, name, Layouts::now) {
+        let seats = match self.keepers(space, name, Layouts::now) {
             Some(keepers) => keepers,
-            None => self.replicas(namespace, key).await?,
+            None => self.replicas(space, key).await?,
         };
         let lacking = seats.lacking(self.shards, name).await?;
         if lacking.is_empty() {
@@ -235,20 +225,20 @@ impl<S: Shards> Direct<'_, S> {
         seats.audit(self.shards, own, (node, draw)).await
     }
 
-    /// The chunk of `namespace` that `gathered` is of, of an object at `key`,
+    /// The chunk of `space` that `gathered` is of, of an object at `key`,
     /// if the caller knows one, made with what that has already, as
     /// [`Direct::chunk`] gives it, and those that are to keep it and said that
     /// they lack their part, if the client knows who is to.
     async fn find(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         key: Option<&[u8]>,
         mut gathered: Gathered,
     ) -> Result<(Option<Chunk>, Option<Lacking>), Error> {
         let name = gathered.name();
         let mut seats = Vec::new();
-        seats.extend(self.keepers(namespace, name, Layouts::now));
-        seats.extend(self.keepers(namespace, name, Layouts::before));
+        seats.extend(self.keepers(space, name, Layouts::now));
+        seats.extend(self.keepers(space, name, Layouts::before));
         let mut lacking = None;
         for keepers in seats {
             let (found, lack) = keepers.gather(self.shards, &mut gathered).await;
@@ -258,14 +248,14 @@ impl<S: Shards> Direct<'_, S> {
             }
         }
         if let Some(key) = key {
-            let replicas = self.replicas(namespace, key).await?;
+            let replicas = self.replicas(space, key).await?;
             let (found, lack) = replicas.gather(self.shards, &mut gathered).await;
             let _lacking = lacking.get_or_insert(lack);
             if found.is_some() {
                 return Ok((found, lacking));
             }
         }
-        match self.everywhere(namespace, &mut gathered).await {
+        match self.everywhere(space, &mut gathered).await {
             Sought::Found(chunk) => Ok((Some(chunk), lacking)),
             // If none of those that are to keep it said that it lacks it,
             // one that was not asked, as it is not known, may have it.
@@ -279,7 +269,7 @@ impl<S: Shards> Direct<'_, S> {
     /// Asks every node this client knows for whatever it has of the chunk
     /// that `gathered` is of: one that is not to keep it any more may be the
     /// only one that has it still.
-    async fn everywhere(self, namespace: NamespaceId, gathered: &mut Gathered) -> Sought {
+    async fn everywhere(self, space: SpaceId, gathered: &mut Gathered) -> Sought {
         let any = Sharing::Any(gathered.name());
         let nodes = self.shards.nodes();
         // One that knows no node yet cannot tell.
@@ -291,7 +281,7 @@ impl<S: Shards> Direct<'_, S> {
         let mut answers = stream::iter(nodes)
             .map(|node| {
                 self.shards
-                    .ask_one(node, Request::Share(namespace, any.clone()))
+                    .ask_one(node, Request::Share(space, any.clone()))
             })
             .buffer_unordered(SOUGHT_AT_ONCE);
         while let Some(answer) = answers.next().await {
@@ -311,7 +301,7 @@ impl<S: Shards> Direct<'_, S> {
         sought
     }
 
-    /// What has the node `me` keep chunks of each namespace with one of
+    /// What has the node `me` keep chunks of each space with one of
     /// `shards`, as far as the client knows, and of each of `kept`, which it
     /// keeps chunks of already.
     #[must_use]
@@ -319,72 +309,72 @@ impl<S: Shards> Direct<'_, S> {
         self,
         me: NodeId,
         shards: Vec<Shard>,
-        kept: Vec<NamespaceId>,
-    ) -> BTreeMap<NamespaceId, Stake> {
+        kept: Vec<SpaceId>,
+    ) -> BTreeMap<SpaceId, Stake> {
         let layouts = self.shards.layouts();
         let is_seated = layouts
             .now()
             .is_some_and(|now| now.shares().contains_key(&me));
-        let layout = |namespace| {
-            let version = self.may_seat_keepers(namespace).then(|| layouts.version());
+        let layout = |space| {
+            let version = self.may_seat_keepers(space).then(|| layouts.version());
             version.unwrap_or_default()
         };
-        let new = |namespace| Stake::new(BTreeMap::new(), layout(namespace));
+        let new = |space| Stake::new(BTreeMap::new(), layout(space));
         let mut stakes: BTreeMap<_, _> = kept.into_iter().map(|id| (id, new(id))).collect();
         for shard in shards {
-            let namespace = shard.namespace();
+            let space = shard.space();
             let holders = self.shards.holders(shard.id());
             if let Some(holders) = holders.filter(|holders| holders.contains(&me)) {
-                let stake = stakes.entry(namespace).or_insert_with(|| new(namespace));
+                let stake = stakes.entry(space).or_insert_with(|| new(space));
                 stake.hold(shard.id(), holders);
-            } else if is_seated && layout(namespace) > 0 {
-                let _stake = stakes.entry(namespace).or_insert_with(|| new(namespace));
+            } else if is_seated && layout(space) > 0 {
+                let _stake = stakes.entry(space).or_insert_with(|| new(space));
             }
         }
         stakes
     }
 
-    /// Whether nodes that hold no shard of `namespace` may keep its chunks:
+    /// Whether nodes that hold no shard of `space` may keep its chunks:
     /// where it is crash fault tolerant, as a keeper is trusted not to lie.
-    fn may_seat_keepers(self, namespace: NamespaceId) -> bool {
-        self.shards.assurance(namespace) == Some(Assurance::Cft)
+    fn may_seat_keepers(self, space: SpaceId) -> bool {
+        self.shards.assurance(space) == Some(Assurance::Cft)
     }
 
     /// The keepers that `layout` of the cluster's layouts seats for the
-    /// chunk named `name` of `namespace`: `None` when there is none, or the
-    /// namespace may have none.
+    /// chunk named `name` of `space`: `None` when there is none, or the
+    /// space may have none.
     fn keepers(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         name: ChunkName,
         layout: fn(&Layouts) -> Option<&Layout>,
     ) -> Option<Seats> {
-        if !self.may_seat_keepers(namespace) {
+        if !self.may_seat_keepers(space) {
             return None;
         }
         let layouts = self.shards.layouts();
-        Some(Seats::of_keepers(namespace, layout(&layouts)?, name))
+        Some(Seats::of_keepers(space, layout(&layouts)?, name))
     }
 
-    /// Those of `namespace` that hold `shard`, as far as the client knows.
-    fn of_shard(self, namespace: NamespaceId, shard: ShardId) -> Option<Seats> {
+    /// Those of `space` that hold `shard`, as far as the client knows.
+    fn of_shard(self, space: SpaceId, shard: ShardId) -> Option<Seats> {
         let nodes = self.shards.holders(shard)?;
-        Seats::of_shard(shard, self.shards.assurance(namespace)?, nodes)
+        Seats::of_shard(shard, self.shards.assurance(space)?, nodes)
     }
 
-    /// The replicas of the shard that holds `key` of `namespace`: as the
+    /// The replicas of the shard that holds `key` of `space`: as the
     /// client knows them, or, when it knows none, as it learns afresh. A
     /// young cluster, such as one that is brought back what another lost,
     /// tells of a shard some seconds before it tells of who holds it.
-    async fn replicas(self, namespace: NamespaceId, key: &[u8]) -> Result<Seats, Error> {
-        let shard = self.locate(namespace, key)?;
+    async fn replicas(self, space: SpaceId, key: &[u8]) -> Result<Seats, Error> {
+        let shard = self.locate(space, key)?;
         let mut pauses = pauses();
         loop {
-            if let Some(replicas) = self.of_shard(namespace, shard) {
+            if let Some(replicas) = self.of_shard(space, shard) {
                 return Ok(replicas);
             }
             let Some(pause) = pauses.next() else {
-                return Err(Error::Unmapped(namespace));
+                return Err(Error::Unmapped(space));
             };
             self.shards.pause(pause).await;
             let _shards = self.shards.refresh().await;

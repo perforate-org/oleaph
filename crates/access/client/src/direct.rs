@@ -24,7 +24,7 @@ use oleaph_graph::{
     GlobalVertexId, Refusal,
 };
 use oleaph_meta::Assurance;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
     Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Script, Settling, Span, Stamp, Version,
@@ -62,7 +62,7 @@ pub enum Next {
     Delete,
 }
 
-/// The keys of one stretch of a namespace, as [`Direct::page`] reads
+/// The keys of one stretch of a space, as [`Direct::page`] reads
 /// them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
@@ -123,7 +123,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Self { shards }
     }
 
-    /// The value of `key` of `namespace`, as of the newest version its
+    /// The value of `key` of `space`, as of the newest version its
     /// shard's leader applied: in one round on a crash fault tolerant
     /// shard, and on a Byzantine fault tolerant one as one member proves
     /// it. Else a Byzantine fault tolerant shard's members agree on a
@@ -132,23 +132,23 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// # Errors
     ///
     /// When no leader answered, or the shard kept refusing.
-    pub async fn get(self, namespace: NamespaceId, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        match self.shards.assurance(namespace) {
+    pub async fn get(self, space: SpaceId, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        match self.shards.assurance(space) {
             Some(Assurance::Cft) => {}
             Some(Assurance::Bft | _) => {
-                let shard = self.locate(namespace, key)?;
+                let shard = self.locate(space, key)?;
                 if let Some([value]) = self.newest(shard, key).await {
                     return Ok(value);
                 }
-                return Ok(self.read(namespace, key).await?.1);
+                return Ok(self.read(space, key).await?.1);
             }
-            None => return Err(Error::Unmapped(namespace)),
+            None => return Err(Error::Unmapped(space)),
         }
-        let mut values = self.latest(namespace, &[key.to_vec()]).await?;
+        let mut values = self.latest(space, &[key.to_vec()]).await?;
         Ok(values.pop().flatten())
     }
 
-    /// The values of `keys` of `namespace`, in their order. The keys that
+    /// The values of `keys` of `space`, in their order. The keys that
     /// one shard holds are read at one version of it, the newest its
     /// leader applied, in one round on a crash fault tolerant shard; keys
     /// on different shards at whatever version each had applied.
@@ -158,29 +158,25 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// As [`Direct::get`].
     pub async fn get_all(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         keys: &[Vec<u8>],
     ) -> Result<Vec<Option<Vec<u8>>>, Error> {
-        match self.shards.assurance(namespace) {
-            Some(Assurance::Cft) => self.latest(namespace, keys).await,
-            Some(Assurance::Bft | _) => self.versioned(namespace, keys).await,
-            None => Err(Error::Unmapped(namespace)),
+        match self.shards.assurance(space) {
+            Some(Assurance::Cft) => self.latest(space, keys).await,
+            Some(Assurance::Bft | _) => self.versioned(space, keys).await,
+            None => Err(Error::Unmapped(space)),
         }
     }
 
-    /// [`Direct::get_all`] on a crash fault tolerant namespace: a
+    /// [`Direct::get_all`] on a crash fault tolerant space: a
     /// [`Call::Latest`] to each shard the keys lie on, again for the keys
     /// of a shard that split meanwhile.
-    async fn latest(
-        self,
-        namespace: NamespaceId,
-        keys: &[Vec<u8>],
-    ) -> Result<Vec<Option<Vec<u8>>>, Error> {
+    async fn latest(self, space: SpaceId, keys: &[Vec<u8>]) -> Result<Vec<Option<Vec<u8>>>, Error> {
         let mut read = vec![Slot::Unread; keys.len()];
         let mut pauses = pauses();
         loop {
             let mut error = None;
-            for (shard, places) in self.unread(namespace, keys, &read)? {
+            for (shard, places) in self.unread(space, keys, &read)? {
                 error = self
                     .latest_on(shard, keys, &places, &mut read)
                     .await?
@@ -196,11 +192,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// The places of the `keys` of `namespace` not `read` yet, by the
+    /// The places of the `keys` of `space` not `read` yet, by the
     /// shard that holds them, at most [`MOST_LATEST`] to a call.
     fn unread(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         keys: &[Vec<u8>],
         read: &[Slot],
     ) -> Result<Vec<(ShardId, Vec<usize>)>, Error> {
@@ -211,10 +207,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             .enumerate()
             .filter(|(_, (_, slot))| **slot == Slot::Unread);
         for (at, (key, _)) in unread {
-            shards
-                .entry(self.locate(namespace, key)?)
-                .or_default()
-                .push(at);
+            shards.entry(self.locate(space, key)?).or_default().push(at);
         }
         let mut calls = Vec::new();
         for (shard, places) in shards {
@@ -253,18 +246,18 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Ok(None)
     }
 
-    /// [`Direct::get_all`] on a Byzantine fault tolerant namespace: each
+    /// [`Direct::get_all`] on a Byzantine fault tolerant space: each
     /// shard's keys read at the version its leader names first.
     async fn versioned(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         keys: &[Vec<u8>],
     ) -> Result<Vec<Option<Vec<u8>>>, Error> {
         let mut versions: BTreeMap<ShardId, (Shard, Version)> = BTreeMap::new();
         let mut values = Vec::with_capacity(keys.len());
         let shards = keys
             .iter()
-            .map(|key| self.locate(namespace, key))
+            .map(|key| self.locate(space, key))
             .collect::<Result<Vec<_>, _>>()?;
         for (key, shard) in keys.iter().zip(&shards) {
             let shard = *shard;
@@ -288,18 +281,18 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Ok(values)
     }
 
-    /// The entries of `namespace` from `start` on: about a megabyte of
+    /// The entries of `space` from `start` on: about a megabyte of
     /// them, all from one shard, read at the newest version its leader
     /// applied, and where the next page starts.
     ///
     /// # Errors
     ///
     /// As [`Direct::get`].
-    pub async fn page(self, namespace: NamespaceId, start: &[u8]) -> Result<Page, Error> {
+    pub async fn page(self, space: SpaceId, start: &[u8]) -> Result<Page, Error> {
         let rest = Span::new(start, End::Unbounded).unwrap_or(Span::FULL);
         let mut pauses = pauses();
         loop {
-            let shard = self.locate(namespace, start)?;
+            let shard = self.locate(space, start)?;
             let error = match self.page_on(shard, &rest).await {
                 Ok(page) => return Ok(page),
                 Err(error) => misrouted(error)?,
@@ -329,11 +322,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Ok(Page::of(tail.as_ref(), parcel))
     }
 
-    /// The passages of `namespace` that best match `search`, best first,
+    /// The passages of `space` that best match `search`, best first,
     /// ranked as `quality` says. Each shard's leader answers from the index
     /// its node keeps, in one round a shard, and the hits of all are merged
     /// by score. In a reranked search ([`Quality::Reranked`], or
-    /// [`Quality::Declared`] in a namespace searchable as reranked), that
+    /// [`Quality::Declared`] in a space searchable as reranked), that
     /// node also reads the best of them to rank them. A judged search
     /// ([`Quality::Judged`], or declared likewise) then has a node that runs a judge order the best [`MOST_JUDGED`] of every
     /// shard's together, in one more round.
@@ -341,21 +334,21 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// # Errors
     ///
     /// As [`Direct::get`], [`Error::Unanswered`] when a shard's leader
-    /// keeps no index of it (the namespace is not searchable, or the
+    /// keeps no index of it (the space is not searchable, or the
     /// leader has not indexed it yet), [`Error::Failed`] when a reranked
     /// search meets a node that has no reranker, and [`Error::Unjudged`]
     /// when a judged one finds no judge.
     pub async fn search(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         search: &Search,
         quality: Quality,
     ) -> Result<Vec<Hit>, Error> {
-        if let Some(depth) = quality.depth(self.shards.searchable(namespace)) {
-            return self.found(namespace, &search.clone().at(depth)).await;
+        if let Some(depth) = quality.depth(self.shards.searchable(space)) {
+            return self.found(space, &search.clone().at(depth)).await;
         }
         let candidates = self
-            .found(namespace, &Search::new(search.query(), MOST_JUDGED))
+            .found(space, &Search::new(search.query(), MOST_JUDGED))
             .await?;
         if candidates.is_empty() {
             return Ok(candidates);
@@ -381,15 +374,15 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             .collect())
     }
 
-    /// The passages of `namespace` that best match `search` in words and
+    /// The passages of `space` that best match `search` in words and
     /// in meaning, best first: each shard's best, merged by score.
-    async fn found(self, namespace: NamespaceId, search: &Search) -> Result<Vec<Hit>, Error> {
+    async fn found(self, space: SpaceId, search: &Search) -> Result<Vec<Hit>, Error> {
         let mut hits = Vec::new();
         // A shard answers for all its keys at once, wherever they are.
         let mut asked = BTreeMap::<ShardId, Shard>::new();
         let mut rest = Some(Span::FULL);
         while let Some(left) = rest.take() {
-            let shard = self.locate(namespace, left.start())?;
+            let shard = self.locate(space, left.start())?;
             let held = match asked.entry(shard) {
                 Entry::Occupied(held) => held.into_mut(),
                 Entry::Vacant(vacant) => {
@@ -418,8 +411,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Ok((held, found))
     }
 
-    /// The answer to `question` from what `namespace` holds. On a crash
-    /// fault tolerant namespace the leader of its first shard routes it
+    /// The answer to `question` from what `space` holds. On a crash
+    /// fault tolerant space the leader of its first shard routes it
     /// first, among the procedures its apps say they have: to one that
     /// only reads, whose reply answers it ([`Answered::Called`]), or that
     /// needs more from the asker ([`Answered::NeedsInput`]). The call runs
@@ -432,19 +425,19 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// As [`Direct::search`] and [`Direct::run_call`].
     pub async fn ask(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         question: &str,
         quality: Quality,
     ) -> Result<Answered, Error> {
-        if self.shards.assurance(namespace) == Some(Assurance::Cft) {
-            let first = self.locate(namespace, &[])?;
+        if self.shards.assurance(space) == Some(Assurance::Cft) {
+            let first = self.locate(space, &[])?;
             let reply = self.call(first, Call::Route(question.to_owned())).await?;
             let Reply::Routed(routed) = reply else {
                 return Err(Error::of(reply));
             };
             match routed {
                 Routed::Call(chosen) => {
-                    let called = self.run_call(namespace, &chosen.call()).await?;
+                    let called = self.run_call(space, &chosen.call()).await?;
                     return Ok(Answered::Called(chosen, called));
                 }
                 Routed::NeedsInput(asking) => return Ok(Answered::NeedsInput(asking)),
@@ -453,23 +446,23 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
         let search = Search::new(question, ASKED_PASSAGES);
         Ok(Answered::Passages(
-            self.search(namespace, &search, quality).await?,
+            self.search(space, &search, quality).await?,
         ))
     }
 
-    /// The procedures of `namespace`'s apps that only read, as their
+    /// The procedures of `space`'s apps that only read, as their
     /// cards say them, which [`Direct::invoke`] calls: as the leader of
-    /// its first shard reads them on a crash fault tolerant namespace,
+    /// its first shard reads them on a crash fault tolerant space,
     /// none on another, whose shards run no such procedures.
     ///
     /// # Errors
     ///
     /// As [`Direct::get`].
-    pub async fn procedures(self, namespace: NamespaceId) -> Result<Vec<Procedure>, Error> {
-        if self.shards.assurance(namespace) != Some(Assurance::Cft) {
+    pub async fn procedures(self, space: SpaceId) -> Result<Vec<Procedure>, Error> {
+        if self.shards.assurance(space) != Some(Assurance::Cft) {
             return Ok(Vec::new());
         }
-        let first = self.locate(namespace, &[])?;
+        let first = self.locate(space, &[])?;
         let reply = self.call(first, Call::Procedures).await?;
         let Reply::Procedures(procedures) = reply else {
             return Err(Error::of(reply));
@@ -477,7 +470,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Ok(procedures)
     }
 
-    /// Calls the procedure `procedure` of `app` in `namespace`, one of
+    /// Calls the procedure `procedure` of `app` in `space`, one of
     /// [`Direct::procedures`], with the arguments `given` spells by name
     /// as its card's kinds read them: what it answers
     /// ([`Answered::Called`]), or which required arguments `given` left
@@ -486,16 +479,16 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Failed`] when the namespace has no such procedure, and as
+    /// [`Error::Failed`] when the space has no such procedure, and as
     /// [`Direct::run_call`].
     pub async fn invoke(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         app: &AppName,
         procedure: &str,
         given: &BTreeMap<String, String>,
     ) -> Result<Answered, Error> {
-        let procedures = self.procedures(namespace).await?;
+        let procedures = self.procedures(space).await?;
         let Some(called) = procedures
             .iter()
             .find(|offered| offered.app() == app && offered.card().name() == procedure)
@@ -510,7 +503,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 .and_then(|text| parameter.kind().argument(text))
         }) {
             Routed::Call(chosen) => {
-                let answer = self.run_call(namespace, &chosen.call()).await?;
+                let answer = self.run_call(space, &chosen.call()).await?;
                 Ok(Answered::Called(chosen, answer))
             }
             Routed::NeedsInput(asking) => Ok(Answered::NeedsInput(asking)),
@@ -518,7 +511,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// The entries of `span` of `namespace`, in key order, all at one
+    /// The entries of `span` of `space`, in key order, all at one
     /// version of the shard that holds them: the newest its leader
     /// applied, in one round on a crash fault tolerant shard. A Byzantine
     /// fault tolerant shard's members agree on a version first.
@@ -528,11 +521,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// [`Error::Misrouted`] when no one shard holds all of `span`, as when
     /// it runs past where its first key's shard ends, and as
     /// [`Direct::get`].
-    pub async fn range(self, namespace: NamespaceId, span: &Span) -> Result<Vec<KeyValue>, Error> {
+    pub async fn range(self, space: SpaceId, span: &Span) -> Result<Vec<KeyValue>, Error> {
         let mut pauses = pauses();
         loop {
-            let shard = self.locate(namespace, span.start())?;
-            let error = match self.window_on(namespace, shard, span.clone().into()).await {
+            let shard = self.locate(space, span.start())?;
+            let error = match self.window_on(space, shard, span.clone().into()).await {
                 Ok(entries) => return Ok(entries),
                 Err(error) => misrouted(error)?,
             };
@@ -550,26 +543,22 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// The entries `window` of `namespace` asks for, in its order: from one
+    /// The entries `window` of `space` asks for, in its order: from one
     /// shard after another in that order, as [`Direct::range`] reads each,
     /// until it is full. Each shard's are at a version of its own.
     ///
     /// # Errors
     ///
     /// As [`Direct::get`].
-    pub async fn window(
-        self,
-        namespace: NamespaceId,
-        window: &Window,
-    ) -> Result<Vec<KeyValue>, Error> {
+    pub async fn window(self, space: SpaceId, window: &Window) -> Result<Vec<KeyValue>, Error> {
         let (order, mut limit) = (window.order(), window.limit());
         let mut entries = Vec::new();
         let mut rest = Some(window.span().clone());
         let mut pauses = pauses();
         while let Some(left) = rest.take().filter(|_| !limit.is_reached()) {
-            let (piece, shard) = self.first_part(namespace, &left, order)?;
+            let (piece, shard) = self.first_part(space, &left, order)?;
             let asked = Window::new(piece.clone(), order, limit);
-            let error = match self.window_on(namespace, shard, asked).await {
+            let error = match self.window_on(space, shard, asked).await {
                 Ok(found) => {
                     limit = found
                         .iter()
@@ -589,39 +578,39 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Ok(entries)
     }
 
-    /// The part of `span` of `namespace` that comes first in `order` of
+    /// The part of `span` of `space` that comes first in `order` of
     /// those one shard holds, with that shard.
     fn first_part(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         span: &Span,
         order: Order,
     ) -> Result<(Span, ShardId), Error> {
-        let mut parts = self.shards.parts(namespace, span).into_iter();
+        let mut parts = self.shards.parts(space, span).into_iter();
         let first = match order {
             Order::Ascending => parts.next(),
             Order::Descending => parts.next_back(),
         };
-        first.ok_or(Error::Unmapped(namespace))
+        first.ok_or(Error::Unmapped(space))
     }
 
-    /// The entries `window` of `namespace` asks for, all on `shard`: at the
+    /// The entries `window` of `space` asks for, all on `shard`: at the
     /// newest version its leader applied, in one round on a crash fault
     /// tolerant shard, and otherwise at one its members agree on first.
     async fn window_on(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         shard: ShardId,
         window: Window,
     ) -> Result<Vec<KeyValue>, Error> {
-        let reply = match self.shards.assurance(namespace) {
+        let reply = match self.shards.assurance(space) {
             Some(Assurance::Cft) => self.call(shard, Call::LatestRange(window)).await?,
             Some(Assurance::Bft | _) => {
                 let begun = self.begin(shard, |changed| changed.meets(window.span()));
                 let (held, at) = begun.await?;
                 self.call(held.id(), Call::Scan { at, window }).await?
             }
-            None => return Err(Error::Unmapped(namespace)),
+            None => return Err(Error::Unmapped(space)),
         };
         if let Reply::Entries(entries) = reply {
             Ok(entries)
@@ -630,7 +619,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// What `slicing` finds in `span` of `namespace`, as of the newest version the
+    /// What `slicing` finds in `span` of `space`, as of the newest version the
     /// leader of the shard that holds the span applied, in one round.
     ///
     /// # Errors
@@ -639,18 +628,18 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// [`Direct::range`].
     pub async fn slice(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         span: &Span,
         slicing: &Slicing,
     ) -> Result<Slice, Error> {
-        if self.shards.assurance(namespace) != Some(Assurance::Cft) {
+        if self.shards.assurance(space) != Some(Assurance::Cft) {
             return Err(Error::Failed(
                 "one member cannot vouch for a slice".to_owned(),
             ));
         }
         let mut pauses = pauses();
         loop {
-            let shard = self.locate(namespace, span.start())?;
+            let shard = self.locate(space, span.start())?;
             let reply = self
                 .call(shard, Call::LatestSlice(span.clone(), slicing.clone()))
                 .await?;
@@ -666,7 +655,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// What `ranking` finds in its sorted set of `namespace`, as of one
+    /// What `ranking` finds in its sorted set of `space`, as of one
     /// version of the shard that holds it: the newest its leader applied,
     /// in one round on a crash fault tolerant shard, where the leader
     /// counts down its tree. A Byzantine fault tolerant shard's members
@@ -675,17 +664,17 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// # Errors
     ///
     /// As [`Direct::range`].
-    pub async fn rank(self, namespace: NamespaceId, ranking: &Ranking) -> Result<Ranked, Error> {
+    pub async fn rank(self, space: SpaceId, ranking: &Ranking) -> Result<Ranked, Error> {
         let mut pauses = pauses();
         loop {
-            let shard = self.locate(namespace, ranking.key())?;
-            let reply = match self.shards.assurance(namespace) {
+            let shard = self.locate(space, ranking.key())?;
+            let reply = match self.shards.assurance(space) {
                 Some(Assurance::Cft) => {
                     self.call(shard, Call::LatestRanking(ranking.clone()))
                         .await?
                 }
                 Some(Assurance::Bft | _) => self.rank_agreed(shard, ranking).await?,
-                None => return Err(Error::Unmapped(namespace)),
+                None => return Err(Error::Unmapped(space)),
             };
             let error = if let Reply::Ranked(ranked) = reply {
                 return Ok(ranked);
@@ -729,28 +718,24 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Ok(Ok(entries.into_iter().collect()))
     }
 
-    /// What `indexing` finds in its list of `namespace`, as of one
+    /// What `indexing` finds in its list of `space`, as of one
     /// version of the shard that holds it, as [`Direct::rank`] reads a
     /// sorted set.
     ///
     /// # Errors
     ///
     /// As [`Direct::range`].
-    pub async fn index(
-        self,
-        namespace: NamespaceId,
-        indexing: &Indexing,
-    ) -> Result<Indexed, Error> {
+    pub async fn index(self, space: SpaceId, indexing: &Indexing) -> Result<Indexed, Error> {
         let mut pauses = pauses();
         loop {
-            let shard = self.locate(namespace, indexing.key())?;
-            let reply = match self.shards.assurance(namespace) {
+            let shard = self.locate(space, indexing.key())?;
+            let reply = match self.shards.assurance(space) {
                 Some(Assurance::Cft) => {
                     self.call(shard, Call::LatestIndexing(indexing.clone()))
                         .await?
                 }
                 Some(Assurance::Bft | _) => self.index_agreed(shard, indexing).await?,
-                None => return Err(Error::Unmapped(namespace)),
+                None => return Err(Error::Unmapped(space)),
             };
             let error = if let Reply::Indexed(indexed) = reply {
                 return Ok(indexed);
@@ -764,7 +749,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// What `ask` finds in the graph of `namespace`, as the shard that holds
+    /// What `ask` finds in the graph of `space`, as the shard that holds
     /// the vertex's partition applied it last: on a Byzantine fault tolerant
     /// shard, as enough of its members answer alike. Why the graph read
     /// nothing, as a refusal.
@@ -775,14 +760,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// [`Direct::range`].
     pub async fn read_graph<A: Ask>(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         ask: A,
     ) -> Result<Result<A::Found, Refusal>, Error> {
         let read = ask.read();
         let start = partition_start(read.vgp())?;
         let mut pauses = pauses();
         loop {
-            let shard = self.locate(namespace, &start)?;
+            let shard = self.locate(space, &start)?;
             let reply = self.call(shard, Call::LatestGraph(read)).await?;
             let error = if let Reply::Graph(finding) = reply {
                 return answer_to::<A>(finding);
@@ -808,7 +793,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         })
     }
 
-    /// Applies `batch` to `namespace`: as one command when one shard
+    /// Applies `batch` to `space`: as one command when one shard
     /// holds all its keys, otherwise as one transaction across the shards
     /// that do. The version it applied at on the shard that decided.
     ///
@@ -816,12 +801,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// [`Error::Uncertain`] when it may or may not have applied, and as
     /// [`Direct::get`].
-    pub async fn write(self, namespace: NamespaceId, batch: WriteBatch) -> Result<Version, Error> {
+    pub async fn write(self, space: SpaceId, batch: WriteBatch) -> Result<Version, Error> {
         let mut pauses = pauses();
         let keys = || batch.ops().iter().map(KvOp::key);
         loop {
-            let Some(shard) = self.one_shard(namespace, keys())? else {
-                return self.across(namespace, &batch).await;
+            let Some(shard) = self.one_shard(space, keys())? else {
+                return self.across(space, &batch).await;
             };
             let error = match self
                 .propose(shard, Command::Kv(batch.clone()), committed)
@@ -838,18 +823,18 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// Applies `batch` to `namespace`, as [`Direct::write`] does, without
+    /// Applies `batch` to `space`, as [`Direct::write`] does, without
     /// telling the version: so a batch that only sets or removes keys,
-    /// none for a while, on one shard of a namespace that takes writes on
+    /// none for a while, on one shard of a space that takes writes on
     /// the fast path, takes one round trip where it would take two.
     ///
     /// # Errors
     ///
     /// As [`Direct::write`]. A write on the fast path that did not apply
     /// is [`Error::Uncertain`]: a new leader may still take it back.
-    pub async fn store(self, namespace: NamespaceId, batch: WriteBatch) -> Result<(), Error> {
+    pub async fn store(self, space: SpaceId, batch: WriteBatch) -> Result<(), Error> {
         if batch.lasts()
-            && let Some(shard) = self.one_shard(namespace, batch.ops().iter().map(KvOp::key))?
+            && let Some(shard) = self.one_shard(space, batch.ops().iter().map(KvOp::key))?
             && let Some(write) = self.shards.fast(shard)
         {
             // Given up on unless it ends otherwise, as when the caller
@@ -872,7 +857,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 }
             }
         }
-        self.write(namespace, batch).await.map(drop)
+        self.write(space, batch).await.map(drop)
     }
 
     /// Settles `write` of `batch` on `shard`, which came to `sent`: asks
@@ -911,7 +896,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// `keys` of `namespace`, watched for a script to run while they stand
+    /// `keys` of `space`, watched for a script to run while they stand
     /// ([`Direct::run_watching`]), as Redis `WATCH` does: at the newest
     /// version the leader of their shard applied, so that a write to one after this call, or
     /// one this caller saw before it, cannot stand behind it. One round
@@ -921,13 +906,13 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// [`Error::Scattered`] when the keys lie on several shards, and as
     /// [`Direct::get`].
-    pub async fn watch(self, namespace: NamespaceId, keys: &[Vec<u8>]) -> Result<Watched, Error> {
-        let Some(assurance) = self.shards.assurance(namespace) else {
-            return Err(Error::Unmapped(namespace));
+    pub async fn watch(self, space: SpaceId, keys: &[Vec<u8>]) -> Result<Watched, Error> {
+        let Some(assurance) = self.shards.assurance(space) else {
+            return Err(Error::Unmapped(space));
         };
         let mut pauses = pauses();
         loop {
-            let Some(shard) = self.one_shard(namespace, keys.iter().map(Vec::as_slice))? else {
+            let Some(shard) = self.one_shard(space, keys.iter().map(Vec::as_slice))? else {
                 return Err(Error::Scattered);
             };
             let error = match self.watch_on(shard, keys, assurance).await? {
@@ -941,7 +926,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// The value `key` of `namespace` holds, and the key watched as it was
+    /// The value `key` of `space` holds, and the key watched as it was
     /// read, for a script to run while that value stands
     /// ([`Direct::run_watching`]): [`Direct::watch`] and [`Direct::get`] in
     /// one, so that a caller decides on the value in its own time. One
@@ -952,10 +937,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// As [`Direct::get`].
     pub async fn look(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         key: &[u8],
     ) -> Result<(Option<Vec<u8>>, Watched), Error> {
-        let ((shard, at), value) = self.read(namespace, key).await?;
+        let ((shard, at), value) = self.read(space, key).await?;
         Ok((value, Watched::new(shard, at, [key.to_vec()])))
     }
 
@@ -982,7 +967,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// Returns once one of `keys` of `namespace` holds a value, or once
+    /// Returns once one of `keys` of `space` holds a value, or once
     /// about `within` passed, whichever comes first: what a caller blocked
     /// on empty keys waits for before it looks again. The leader of a
     /// crash fault tolerant shard keeps it waiting until a write to the
@@ -994,21 +979,21 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// [`Direct::get`].
     pub async fn wait(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         keys: &[Vec<u8>],
         within: Duration,
     ) -> Result<(), Error> {
-        match self.shards.assurance(namespace) {
+        match self.shards.assurance(space) {
             Some(Assurance::Cft) => {}
             Some(Assurance::Bft | _) => {
                 self.shards.pause(within.min(LOOK_AGAIN)).await;
                 return Ok(());
             }
-            None => return Err(Error::Unmapped(namespace)),
+            None => return Err(Error::Unmapped(space)),
         }
         let mut pauses = pauses();
         loop {
-            let Some(shard) = self.one_shard(namespace, keys.iter().map(Vec::as_slice))? else {
+            let Some(shard) = self.one_shard(space, keys.iter().map(Vec::as_slice))? else {
                 return Err(Error::Scattered);
             };
             let call = Call::Await {
@@ -1027,7 +1012,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// Runs `script` on `namespace`, on the shard that holds all its keys,
+    /// Runs `script` on `space`, on the shard that holds all its keys,
     /// as one command: the shard runs its operations as it applies it, on
     /// the values the keys hold then, so it takes one round trip and one
     /// round of replication. What each operation answered, in order.
@@ -1037,8 +1022,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// [`Error::Scattered`] when the keys it acts on lie on several shards,
     /// [`Error::Refused`] with [`Abort::Failed`] when an operation could not
     /// run on what its key held, and as [`Direct::write`].
-    pub async fn run(self, namespace: NamespaceId, script: Script) -> Result<Vec<Answer>, Error> {
-        self.run_on(namespace, script, None).await
+    pub async fn run(self, space: SpaceId, script: Script) -> Result<Vec<Answer>, Error> {
+        self.run_on(space, script, None).await
     }
 
     /// Runs `script` as [`Direct::run`] does, but only while `watched`
@@ -1052,24 +1037,24 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// several shards, and as [`Direct::run`].
     pub async fn run_watching(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         script: Script,
         watched: Watched,
     ) -> Result<Vec<Answer>, Error> {
-        self.run_on(namespace, script, Some(watched)).await
+        self.run_on(space, script, Some(watched)).await
     }
 
     /// Runs `script` where its keys are, while `watched` stands, if any is.
     async fn run_on(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         script: Script,
         watched: Option<Watched>,
     ) -> Result<Vec<Answer>, Error> {
         let mut pauses = pauses();
         loop {
             let keys = watched.iter().flat_map(Watched::keys).chain(script.keys());
-            let Some(shard) = self.one_shard(namespace, keys)? else {
+            let Some(shard) = self.one_shard(space, keys)? else {
                 return Err(Error::Scattered);
             };
             let script = match &watched {
@@ -1088,7 +1073,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// Applies `change` to the graph of `namespace`: as one command, on the
+    /// Applies `change` to the graph of `space`: as one command, on the
     /// shard that holds the partitions it changes, or, an edge between
     /// two, as a transaction across them. What the graph answered, a
     /// refusal among them.
@@ -1103,28 +1088,24 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// [`Error::Failed`] when a partition names no slot, and as
     /// [`Direct::write`].
-    pub async fn change_graph(
-        self,
-        namespace: NamespaceId,
-        change: Change,
-    ) -> Result<GraphAnswer, Error> {
+    pub async fn change_graph(self, space: SpaceId, change: Change) -> Result<GraphAnswer, Error> {
         let starts = change
             .vgps()
             .map(partition_start)
             .collect::<Result<Vec<_>, _>>()?;
         let mut pauses = pauses();
         loop {
-            let on = self.one_shard(namespace, starts.iter().map(<[u8; 3]>::as_slice))?;
+            let on = self.one_shard(space, starts.iter().map(<[u8; 3]>::as_slice))?;
             let error = if let Some(shard) = on {
                 let command = Command::Graph(change.clone());
                 match self.propose(shard, command, graphed).await {
-                    Ok(Ok(answer)) => return self.finish(namespace, answer).await,
+                    Ok(Ok(answer)) => return self.finish(space, answer).await,
                     Ok(Err(abort)) => self.refused(shard, abort).await?,
                     Err(error) => misrouted(error)?,
                 }
             } else {
                 let edge = change.intent().ok_or(Error::Scattered)?;
-                let made = self.change_edges(namespace, &edge.into()).await?;
+                let made = self.change_edges(space, &edge.into()).await?;
                 return Ok(made.map(|()| edge).into());
             };
             let Some(pause) = pauses.next() else {
@@ -1134,7 +1115,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// Makes `changes` to the graph of `namespace`, all of them or none, in
+    /// Makes `changes` to the graph of `space`, all of them or none, in
     /// one transaction: that it did, or why the graph refused one of them.
     ///
     /// Many edges added so take far less than each on its own: a shard is
@@ -1146,13 +1127,13 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// shard told in time whether they were made, all of them, or not.
     pub async fn change_edges(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         changes: &EdgeIntents,
     ) -> Result<Result<(), Refusal>, Error> {
         let mut pauses = pauses();
         loop {
-            let mut across = Coordinator::new(self.shards).begin(namespace);
-            let settled = match across.draw_in(namespace, changes).await {
+            let mut across = Coordinator::new(self.shards).begin(space);
+            let settled = match across.draw_in(space, changes).await {
                 Ok(()) => across.settle_graph().await,
                 Err(error) => Err(error),
             };
@@ -1168,7 +1149,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// Adds a vertex with `labels` to the graph of `namespace`, near
+    /// Adds a vertex with `labels` to the graph of `space`, near
     /// `neighbors`, the vertices its edges will lead to or from: the vertex,
     /// or why the graph took none. It takes one command, as
     /// [`Direct::change_graph`].
@@ -1184,15 +1165,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// As [`Direct::change_graph`].
     pub async fn add_vertex(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         labels: &[NodeLabel],
         neighbors: &[GlobalVertexId],
     ) -> Result<Result<GlobalVertexId, Refusal>, Error> {
         let anywhere = basis::placing::draw(self.shards);
         let mut pauses = pauses();
         loop {
-            let (shard, place) =
-                basis::placing::place(self.shards, namespace, neighbors, anywhere)?;
+            let (shard, place) = basis::placing::place(self.shards, space, neighbors, anywhere)?;
             let labels = labels.to_vec();
             let command = Command::Graph(Change::PlaceNode { place, labels });
             let error = match self.propose(shard, command, graphed).await {
@@ -1210,25 +1190,21 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     }
 
     /// Does what `answer`, of one shard to a change to the graph of
-    /// `namespace`, leaves to do: it cannot remove a vertex alone whose
+    /// `space`, leaves to do: it cannot remove a vertex alone whose
     /// edges lead elsewhere, or are too many. What the graph answers in the
     /// end.
-    async fn finish(
-        self,
-        namespace: NamespaceId,
-        answer: GraphAnswer,
-    ) -> Result<GraphAnswer, Error> {
+    async fn finish(self, space: SpaceId, answer: GraphAnswer) -> Result<GraphAnswer, Error> {
         let Some(mut removing) = Removing::after(answer) else {
             return Ok(answer);
         };
         let mut pauses = pauses();
         loop {
-            let edges = match self.read_graph(namespace, removing.read()).await? {
+            let edges = match self.read_graph(space, removing.read()).await? {
                 Ok(edges) => edges,
                 Err(refusal) => return Ok(GraphAnswer::Refused(refusal)),
             };
-            let mut across = Coordinator::new(self.shards).begin(namespace);
-            let settled = match removing.change(&mut across, namespace, &edges).await {
+            let mut across = Coordinator::new(self.shards).begin(space);
+            let settled = match removing.change(&mut across, space, &edges).await {
                 Ok(()) => across.settle_graph().await,
                 Err(error) => Err(error),
             };
@@ -1251,7 +1227,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// Runs `call`, a script of another language, on `namespace`, on the
+    /// Runs `call`, a script of another language, on `space`, on the
     /// shard that holds its slot or, for a Wasm procedure, the keys it
     /// declares, as one command: every replica runs it
     /// as it applies it. Whether it ended well, and what it replied, in
@@ -1263,21 +1239,21 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// no body of its digest and it carries none: send it again with the
     /// body; with [`Abort::Undeclared`] when it touched a key of no name
     /// or prefix it declares; [`Error::Failed`] for a script on a
-    /// Byzantine fault tolerant namespace, whose shards run only the apps
+    /// Byzantine fault tolerant space, whose shards run only the apps
     /// they installed, or when the keys a call by digest may touch lie on
     /// more than one shard. A call of an app whose keys do runs ahead in a
     /// transaction across them: here ([`Across::run_in`]), or, on a
-    /// Byzantine fault tolerant namespace, at the members of one of them,
+    /// Byzantine fault tolerant space, at the members of one of them,
     /// each shard then running it again itself; as many times as writes to
     /// what it read come first: [`Error::Contended`] when they always do;
     /// and as [`Direct::write`]. One that delivers a message runs once: the
     /// shard of its first key answers any later delivery as the first.
     pub async fn run_call(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
-        let (reply, _at) = self.run_told(namespace, call).await?;
+        let (reply, _at) = self.run_told(space, call).await?;
         Ok(reply)
     }
 
@@ -1291,14 +1267,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// shard does not tell: another delivery comes to the same.
     pub async fn run_seen(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<(Interpreted, Deadline), Error> {
-        let (reply, at) = self.run_told(namespace, call).await?;
+        let (reply, at) = self.run_told(space, call).await?;
         if let Some(at) = at {
             return Ok((reply, at));
         }
-        let told = self.recall(namespace, call).await?;
+        let told = self.recall(space, call).await?;
         told.ok_or(Error::Uncertain)
     }
 
@@ -1306,46 +1282,46 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// the clock of the shard that ran it showed then, when one shard did.
     async fn run_told(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<(Interpreted, Option<Deadline>), Error> {
         // A Byzantine fault tolerant shard's members hold the bodies of
         // the apps it has installed, and run no other.
-        if self.shards.assurance(namespace) != Some(Assurance::Cft) && call.app_name().is_none() {
+        if self.shards.assurance(space) != Some(Assurance::Cft) && call.app_name().is_none() {
             return Err(Error::Failed(
-                "scripts of another language run on crash fault tolerant namespaces".to_owned(),
+                "scripts of another language run on crash fault tolerant spaces".to_owned(),
             ));
         }
         let key = call.home();
         // No shard runs it alone, and asking one first would cost a write
         // that comes to nothing.
-        let held = self.shards.located(namespace, &key);
+        let held = self.shards.located(space, &key);
         if call.app_name().is_some() && held.is_some_and(|held| overlaps(call, &key, &held)) {
-            return Ok((self.run_across(namespace, call).await?, None));
+            return Ok((self.run_across(space, call).await?, None));
         }
         // One that only reads takes no place in the shard's blocks.
-        if self.shards.assurance(namespace) != Some(Assurance::Cft)
+        if self.shards.assurance(space) != Some(Assurance::Cft)
             && call.access() == Access::Read
             && is_told(call)
         {
-            return Ok((self.query(namespace, call).await?, None));
+            return Ok((self.query(space, call).await?, None));
         }
         let mut pauses = pauses();
         loop {
-            let shard = self.locate(namespace, &key)?;
+            let shard = self.locate(space, &key)?;
             let error = match self
                 .propose(shard, Command::Call(call.clone()), called)
                 .await
             {
                 Ok(Ok((reply, at))) => return Ok((reply, Some(at.moment()))),
                 Ok(Err(abort)) if strays(call, &abort) => {
-                    return Ok((self.run_across(namespace, call).await?, None));
+                    return Ok((self.run_across(space, call).await?, None));
                 }
                 Ok(Err(abort)) => self.refused(shard, abort).await?,
                 Err(error) => misrouted(error)?,
             };
             if spans(call, &key, &error) {
-                return Ok((self.run_across(namespace, call).await?, None));
+                return Ok((self.run_across(space, call).await?, None));
             }
             let Some(pause) = pauses.next() else {
                 return Err(error);
@@ -1355,17 +1331,17 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     }
 
     /// Runs `call` of an app, which only reads, on a Byzantine fault
-    /// tolerant shard of `namespace`: its members agree on a version, and
+    /// tolerant shard of `space`: its members agree on a version, and
     /// on what the call replies as of it.
     async fn query(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
         let key = call.home();
         let mut pauses = pauses();
         loop {
-            let shard = self.locate(namespace, &key)?;
+            let shard = self.locate(space, &key)?;
             let meets = |changed: &Changed| changed.meets_call(call);
             caught_up_on(self.shards, shard, meets).await;
             // The committee vouches for a state a little later than its
@@ -1390,7 +1366,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             let beyond = matches!(&error, Error::Refused(abort) if strays(call, abort));
             if beyond || spans(call, &key, &error) {
-                return self.run_across(namespace, call).await;
+                return self.run_across(space, call).await;
             }
             let retried = misrouted(error)?;
             let Some(pause) = pauses.next() else {
@@ -1412,19 +1388,15 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self.call(held.id(), Call::Query(Box::new(query))).await
     }
 
-    /// The digest of the body of `app` that the shards of `namespace`
+    /// The digest of the body of `app` that the shards of `space`
     /// installed, and how it meets the web, as they tell.
     ///
     /// # Errors
     ///
     /// [`Error::Refused`] with [`Abort::Uninstalled`] when they have not,
     /// and as [`Direct::get`].
-    pub async fn face(
-        self,
-        namespace: NamespaceId,
-        app: &AppName,
-    ) -> Result<(Digest, Faced), Error> {
-        let shard = self.locate(namespace, &[])?;
+    pub async fn face(self, space: SpaceId, app: &AppName) -> Result<(Digest, Faced), Error> {
+        let shard = self.locate(space, &[])?;
         let reply = self.call(shard, Call::Face(app.clone())).await?;
         if let Reply::Face(digest, faced) = reply {
             Ok((digest, faced))
@@ -1440,7 +1412,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// vertex from, with its vertices elsewhere.
     async fn run_across(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
         let Some(app) = call.app_name() else {
@@ -1449,7 +1421,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             ));
         };
         let kept = || {
-            let installed = self.shards.installed(namespace, app);
+            let installed = self.shards.installed(space, app);
             let (digest, allowance) = installed.ok_or(Error::Refused(Abort::Uninstalled))?;
             let body = oleaph_storage::module(digest);
             Ok(oleaph_storage::Kept::installed(body, allowance, digest))
@@ -1458,7 +1430,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let mut pauses = pauses();
         loop {
             let coordinator = Coordinator::new(self.shards);
-            let ran = ahead::run(coordinator, namespace, (call, settling), kept).await;
+            let ran = ahead::run(coordinator, space, (call, settling), kept).await;
             let error = match ran {
                 Ok(Ok((reply, Ending::Out(Transacted::Committed(_))))) => return Ok(reply),
                 Ok(Ok((_, Ending::Out(Transacted::Aborted)))) => Error::Contended,
@@ -1470,7 +1442,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 }
                 Ok(Ok((_, Ending::Out(Transacted::Unknown)))) => return Err(Error::Uncertain),
                 Ok(Ok((_, Ending::Refused(Abort::Delivered)))) => {
-                    match self.recall(namespace, call).await? {
+                    match self.recall(space, call).await? {
                         Some((reply, _at)) => return Ok(reply),
                         None => Error::Contended,
                     }
@@ -1482,7 +1454,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 // What stopped it may be what it did itself, as it was
                 // delivered before.
                 Ok(Err(abort)) => {
-                    let before = self.recall(namespace, call).await?;
+                    let before = self.recall(space, call).await?;
                     let (reply, _at) = before.ok_or(Error::Refused(abort))?;
                     return Ok(reply);
                 }
@@ -1506,20 +1478,20 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// clock shows as it tells.
     async fn recall(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Option<(Interpreted, Deadline)>, Error> {
         if call.delivery().is_none() {
             return Ok(None);
         }
-        let shard = self.locate(namespace, &call.home())?;
+        let shard = self.locate(space, &call.home())?;
         let asked = Command::Call(call.clone());
         let told = self.propose(shard, asked, called).await;
         let told = told.ok().and_then(Result::ok);
         Ok(told.map(|(reply, at)| (reply, at.moment())))
     }
 
-    /// Changes `key` of `namespace` as `change` says given its value: the
+    /// Changes `key` of `space` as `change` says given its value: the
     /// change commits only if no write to the key came between the read
     /// and it, and is tried again on the new value when one did. What
     /// `change` answered on the try that stood.
@@ -1533,13 +1505,13 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// time, and as [`Direct::write`].
     pub async fn change<T>(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         key: &[u8],
         mut change: impl FnMut(Option<&[u8]>) -> (Next, T),
     ) -> Result<T, Error> {
         let mut pauses = pauses();
         loop {
-            let ((shard, at), now) = self.read(namespace, key).await?;
+            let ((shard, at), now) = self.read(space, key).await?;
             let (next, answer) = change(now.as_deref());
             let mut draft = Draft::new(at);
             draft.note_read(key);
@@ -1578,15 +1550,15 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         <[Option<Vec<u8>>; 1]>::try_from(read).ok()
     }
 
-    /// The shard `key` of `namespace` is on, the newest version it applied,
+    /// The shard `key` of `space` is on, the newest version it applied,
     /// and the key's value there.
-    async fn read(self, namespace: NamespaceId, key: &[u8]) -> Result<Read, Error> {
-        let Some(assurance) = self.shards.assurance(namespace) else {
-            return Err(Error::Unmapped(namespace));
+    async fn read(self, space: SpaceId, key: &[u8]) -> Result<Read, Error> {
+        let Some(assurance) = self.shards.assurance(space) else {
+            return Err(Error::Unmapped(space));
         };
         let mut pauses = pauses();
         loop {
-            let shard = self.locate(namespace, key)?;
+            let shard = self.locate(space, key)?;
             let error = match self.read_on(shard, key, assurance).await {
                 Ok(read) => return Ok(read),
                 Err(error) => misrouted(error)?,
@@ -1753,21 +1725,19 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         glance(self.shards, shard, call).await
     }
 
-    /// The shard that holds `key` of `namespace`.
-    fn locate(self, namespace: NamespaceId, key: &[u8]) -> Result<ShardId, Error> {
-        self.shards
-            .locate(namespace, key)
-            .ok_or(Error::Unmapped(namespace))
+    /// The shard that holds `key` of `space`.
+    fn locate(self, space: SpaceId, key: &[u8]) -> Result<ShardId, Error> {
+        self.shards.locate(space, key).ok_or(Error::Unmapped(space))
     }
 
-    /// The one shard that holds every one of `keys` of `namespace`, or
+    /// The one shard that holds every one of `keys` of `space`, or
     /// `None` when they lie on several.
     fn one_shard<'key>(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         keys: impl Iterator<Item = &'key [u8]>,
     ) -> Result<Option<ShardId>, Error> {
-        let mut shards = keys.map(|key| self.locate(namespace, key));
+        let mut shards = keys.map(|key| self.locate(space, key));
         let Some(first) = shards.next().transpose()? else {
             return Err(Error::Failed("nothing to do".to_owned()));
         };
@@ -1781,11 +1751,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
 
     /// Applies `batch` as one transaction across the shards that hold its
     /// keys.
-    async fn across(self, namespace: NamespaceId, batch: &WriteBatch) -> Result<Version, Error> {
+    async fn across(self, space: SpaceId, batch: &WriteBatch) -> Result<Version, Error> {
         let mut pauses = pauses();
         loop {
-            let mut txn = Coordinator::new(self.shards).begin(namespace);
-            stage(&mut txn, namespace, batch).await?;
+            let mut txn = Coordinator::new(self.shards).begin(space);
+            stage(&mut txn, space, batch).await?;
             match txn.try_commit().await? {
                 Transacted::Committed(version) => return Ok(version),
                 Transacted::Rejected => return Err(Error::Unanswered),
@@ -1804,7 +1774,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
 /// Writes the operations of `batch` in `txn`.
 async fn stage<S: Shards>(
     txn: &mut Across<'_, S>,
-    namespace: NamespaceId,
+    space: SpaceId,
     batch: &WriteBatch,
 ) -> Result<(), Error> {
     for op in batch.ops() {
@@ -1814,8 +1784,7 @@ async fn stage<S: Shards>(
                 value,
                 lifetime,
             } => {
-                txn.put_in_for(namespace, key, value.clone(), *lifetime)
-                    .await?;
+                txn.put_in_for(space, key, value.clone(), *lifetime).await?;
             }
             KvOp::Delete { .. } | _ => txn.delete(op.key()).await?,
         }

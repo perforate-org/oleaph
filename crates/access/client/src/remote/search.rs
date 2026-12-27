@@ -17,7 +17,7 @@ use super::{Asking, Chosen, FOUND, JUDGED, SEARCH, put_count};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Quality {
-    /// As the namespace declares: judged when it is searchable as
+    /// As the space declares: judged when it is searchable as
     /// [`Judged`](oleaph_storage::Searchable::Judged), reranked when as
     /// [`Reranked`](oleaph_storage::Searchable::Reranked), fast otherwise.
     #[default]
@@ -32,7 +32,7 @@ pub enum Quality {
     /// As [`Quality::Fast`], and then by a judge that reads the best passages together
     /// and orders them by how likely each answers the query: seconds, on
     /// any node that runs a judge (a decision model on a GPU), which need
-    /// hold none of the namespace's shards.
+    /// hold none of the space's shards.
     Judged,
 }
 
@@ -49,7 +49,7 @@ impl Quality {
         }
     }
 
-    /// How deep the nodes that search a namespace searchable as `declared`
+    /// How deep the nodes that search a space searchable as `declared`
     /// rank what they find; `None` when a judge ranks it after them.
     pub(crate) const fn depth(self, declared: Option<Searchable>) -> Option<Depth> {
         match (self, declared) {
@@ -398,7 +398,7 @@ mod tests {
         assert_eq!(
             Quality::default(),
             Quality::Declared,
-            "as the namespace declares unless asked"
+            "as the space declares unless asked"
         );
         assert_eq!("judged".parse(), Ok(Quality::Judged));
         assert_eq!("fast".parse(), Ok(Quality::Fast));

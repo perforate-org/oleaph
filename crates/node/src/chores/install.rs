@@ -1,6 +1,6 @@
-//! Installing on each shard the apps its namespace's records say.
+//! Installing on each shard the apps its space's records say.
 //!
-//! The operator records the apps of a namespace, who may write it, the
+//! The operator records the apps of a space, who may write it, the
 //! fuel a call in it may burn, where its apps may call out to, whether
 //! its replicas index its values for search, what its apps may reach
 //! outside their spaces and what they may spend, in the meta shard,
@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_meta::{Day, Installing, NamespaceName, Registry, module};
+use oleaph_meta::{Day, Installing, Registry, SpaceName, module};
 use oleaph_net::{Replica, Store};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
@@ -30,39 +30,39 @@ use oleaph_storage::{
     Searchable, Unadmitted, Writers,
 };
 
-use crate::namespace::KEPT_EVERY;
+use crate::space::KEPT_EVERY;
 
-/// The meta shard recorded nothing to install in a namespace.
+/// The meta shard recorded nothing to install in a space.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unrecorded {
     /// Its committee trusts no meta shard's record.
     #[error("{0}'s apps are its controllers' to install, with `oleaph apps`")]
-    Chartered(NamespaceName),
-    /// There is no namespace of this name.
-    #[error("there is no namespace {0}")]
-    Unknown(NamespaceName),
-    /// The namespace lets no app be so.
+    Chartered(SpaceName),
+    /// There is no space of this name.
+    #[error("there is no space {0}")]
+    Unknown(SpaceName),
+    /// The space lets no app be so.
     #[error("{0} takes no such app: {1}")]
-    Unadmitted(NamespaceName, Unadmitted),
-    /// Whoever asked is no controller of the namespace.
+    Unadmitted(SpaceName, Unadmitted),
+    /// Whoever asked is no controller of the space.
     #[error("this client is no controller of {0}: its operator names them with `controllers`")]
-    Uncontrolled(NamespaceName),
-    /// That guards the machines the namespace is on.
+    Uncontrolled(SpaceName),
+    /// That guards the machines the space is on.
     #[error("only {0}'s operator says that, at the console")]
-    Reserved(NamespaceName),
+    Reserved(SpaceName),
     /// Something else came of it.
     #[error("unexpected {0}")]
     Unexpected(String),
 }
 
-/// What the meta shard did with what the namespace `name` was to install,
+/// What the meta shard did with what the space `name` was to install,
 /// as whoever asked is told.
 ///
 /// # Errors
 ///
 /// When it recorded nothing, as [`Unrecorded`] says.
-pub fn told(name: &NamespaceName, installing: Installing) -> Result<String, Unrecorded> {
+pub fn told(name: &SpaceName, installing: Installing) -> Result<String, Unrecorded> {
     let name = name.clone();
     match installing {
         Installing::Installed(_) => Ok(format!(
@@ -79,7 +79,7 @@ pub fn told(name: &NamespaceName, installing: Installing) -> Result<String, Unre
 }
 
 /// Proposes what makes the apps, the writers and the fuel of each shard
-/// this node leads those its namespace's records say.
+/// this node leads those its space's records say.
 ///
 /// How many changes applied; `None` when this node holds no replica of
 /// the meta shard, or its records do not read.
@@ -117,7 +117,7 @@ fn installs(replica: &Replica) -> bool {
 }
 
 /// Proposes on `replica`, which this node leads, what makes its shard
-/// as `registry` records its namespace: how many changes applied.
+/// as `registry` records its space: how many changes applied.
 async fn install_on(
     replica: &Replica,
     registry: &Registry,
@@ -133,9 +133,9 @@ async fn install_on(
 }
 
 /// What makes the shard of `replica` as `registry` records its
-/// namespace, with the versions that are `ready`.
+/// space, with the versions that are `ready`.
 fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool) -> Vec<Install> {
-    let (namespace, installed) = replica.read_local(|state| {
+    let (space, installed) = replica.read_local(|state| {
         let kv = state.kv();
         let installed = Shape {
             apps: kv
@@ -152,30 +152,30 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
                 .collect(),
             curbs: kv.curbs().map(|(app, curb)| (app.clone(), curb)).collect(),
         };
-        (state.shard().namespace(), installed)
+        (state.shard().space(), installed)
     });
     let recorded = Shape {
         apps: registry
-            .apps(namespace)
+            .apps(space)
             .map(|(app, digest)| (app.clone(), digest))
             .collect(),
-        writers: registry.writers(namespace),
-        allowance: registry.allowance(namespace),
-        destinations: registry.destinations(namespace),
-        searchable: registry.searchable(namespace),
+        writers: registry.writers(space),
+        allowance: registry.allowance(space),
+        destinations: registry.destinations(space),
+        searchable: registry.searchable(space),
         grants: registry
-            .grants(namespace)
+            .grants(space)
             .map(|(app, grants)| (app.clone(), grants.clone()))
             .collect(),
         curbs: registry
-            .curbs(namespace, Day::today())
+            .curbs(space, Day::today())
             .map(|(app, curb)| (app.clone(), curb))
             .collect(),
     };
     changes(recorded, &installed, ready)
 }
 
-/// What a shard has installed, or what its namespace's records say it
+/// What a shard has installed, or what its space's records say it
 /// should.
 #[derive(Debug, Clone, Default)]
 struct Shape {

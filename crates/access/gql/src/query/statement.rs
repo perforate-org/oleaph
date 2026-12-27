@@ -20,7 +20,7 @@ use crate::query::answer::Answer;
 /// A query and its parameters.
 ///
 /// The functions that make one say what it answers. Nodes go by their
-/// `ELEMENT_ID`s. A name that the namespace does not have finds nothing, and
+/// `ELEMENT_ID`s. A name that the space does not have finds nothing, and
 /// is given a number when it is written.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Statement {

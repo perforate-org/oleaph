@@ -20,7 +20,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(bridge::connect, module)?)?;
     module.add_function(wrap_pyfunction!(bridge::client_key, module)?)?;
     module.add_class::<bridge::Cluster>()?;
-    module.add_class::<bridge::Namespace>()?;
+    module.add_class::<bridge::Space>()?;
     module.add_class::<bridge::Snapshot>()?;
     module.add_class::<bridge::Look>()
 }

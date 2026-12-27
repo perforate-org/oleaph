@@ -1,4 +1,4 @@
-//! Namespaces that share a shard, through a client: a directory and a shard,
+//! Spaces that share a shard, through a client: a directory and a shard,
 //! each a ledger that four members keep alike.
 
 use std::collections::BTreeMap;
@@ -17,10 +17,10 @@ use oleaph_bft::{
 use oleaph_codec::Order as Way;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::{Ask, Phase, Tenants};
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
+use oleaph_shard::{Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{
     Abort, Barred, Deadline, End, KvState, Limit, Span, Version, Window, WriteBatch,
 };
@@ -42,7 +42,7 @@ const WEST: ShardId = ShardId::new(92);
 /// The key of the directory's steward.
 const STEWARD: u8 = 98;
 
-/// A directory and the shards it places namespaces on, whose members are
+/// A directory and the shards it places spaces on, whose members are
 /// nodes 1 to 4 each.
 #[derive(Debug)]
 struct Town {
@@ -77,7 +77,7 @@ impl Town {
         Self::under(Shared::new(DIRECTORY))
     }
 
-    /// One whose namespaces pay the steward: a credit for each unit.
+    /// One whose spaces pay the steward: a credit for each unit.
     fn charging() -> Arc<Self> {
         let till = Till::new(principal(&key(STEWARD)), Prices::new(1, 0, 1));
         Self::under(Shared::new(DIRECTORY).paid_at(till))
@@ -264,9 +264,9 @@ fn principal(key: &SigningKey) -> Principal {
 fn ledger(shard: ShardId, peers: [ShardId; 2]) -> Ledger {
     let first = Terms::first().with(Setting::Prove);
     let terms = peers.into_iter().fold(first, |terms, peer| {
-        terms.with(Setting::Peer(peer, NamespaceId::DEFAULT, vouchers()))
+        terms.with(Setting::Peer(peer, SpaceId::DEFAULT, vouchers()))
     });
-    let whole = Shard::whole(NamespaceId::DEFAULT, shard);
+    let whole = Shard::whole(SpaceId::DEFAULT, shard);
     Ledger::new(ShardState::new(whole, KvState::default())).on(terms)
 }
 
@@ -307,26 +307,21 @@ fn ready<F: Future>(future: F) -> F::Output {
     polled.take(100).flatten().next().expect("nothing waits")
 }
 
-fn name(name: &str) -> NamespaceName {
+fn name(name: &str) -> SpaceName {
     name.parse().unwrap()
 }
 
-fn get(client: &Client<Roads, Noon>, namespace: NamespaceId, key: &[u8]) -> Option<Vec<u8>> {
-    ready(Direct::new(client).get(namespace, key)).unwrap()
+fn get(client: &Client<Roads, Noon>, space: SpaceId, key: &[u8]) -> Option<Vec<u8>> {
+    ready(Direct::new(client).get(space, key)).unwrap()
 }
 
-fn put(
-    client: &Client<Roads, Noon>,
-    namespace: NamespaceId,
-    key: &str,
-    value: &str,
-) -> Result<(), Error> {
+fn put(client: &Client<Roads, Noon>, space: SpaceId, key: &str, value: &str) -> Result<(), Error> {
     let batch = WriteBatch::new().put(key, value);
-    ready(Direct::new(client).write(namespace, batch)).map(drop)
+    ready(Direct::new(client).write(space, batch)).map(drop)
 }
 
 #[test]
-fn a_namespace_is_written_and_read_as_soon_as_it_is_open() {
+fn a_space_is_written_and_read_as_soon_as_it_is_open() {
     let town = Town::new();
     let [ann, bob] = [1, 2].map(|seed| client(&town, seed));
     let shop = ready(ann.open(&name("shop"))).unwrap();
@@ -344,7 +339,7 @@ fn a_namespace_is_written_and_read_as_soon_as_it_is_open() {
 }
 
 #[test]
-fn a_window_ends_where_the_namespace_s_own_keys_fill_it() {
+fn a_window_ends_where_the_space_s_own_keys_fill_it() {
     let town = Town::new();
     let ann = client(&town, 1);
     let shop = ready(ann.open(&name("shop"))).unwrap();
@@ -394,7 +389,7 @@ fn a_shard_is_asked_on_only_where_it_stopped_too_soon() {
             at: Version::new(1),
             window: Window::new(Span::FULL, Way::Ascending, limit),
         };
-        let own = Shard::whole(NamespaceId::DEFAULT, EAST);
+        let own = Shard::whole(SpaceId::DEFAULT, EAST);
         let _read = ready(Home::new(tenant, EAST).call(own, scan, shard)).unwrap();
         asked.into_inner()
     };
@@ -408,7 +403,7 @@ fn a_shard_is_asked_on_only_where_it_stopped_too_soon() {
 }
 
 #[test]
-fn a_client_finds_a_namespace_by_its_name_alone() {
+fn a_client_finds_a_space_by_its_name_alone() {
     let town = Town::new();
     let ann = client(&town, 1);
     let shop = ready(ann.open(&name("shop"))).unwrap();
@@ -485,7 +480,7 @@ fn a_client_goes_by_what_it_followed_a_shard_to_itself() {
 }
 
 #[test]
-fn a_namespace_is_its_owner_s_alone() {
+fn a_space_is_its_owner_s_alone() {
     let town = Town::new();
     let [ann, bob] = [1, 2].map(|seed| client(&town, seed));
     let shop = ready(ann.open(&name("shop"))).unwrap();
@@ -501,7 +496,7 @@ fn a_namespace_is_its_owner_s_alone() {
 }
 
 #[test]
-fn a_namespace_opened_for_another_is_that_one_s_alone() {
+fn a_space_opened_for_another_is_that_one_s_alone() {
     let town = Town::new();
     let [ann, bob] = [1, 2].map(|seed| client(&town, seed));
     let [hers, his] = [1, 2].map(|seed| principal(&key(seed)));
@@ -571,7 +566,7 @@ fn a_guest_does_with_its_own_what_anyone_does_and_sees_no_other_s() {
 }
 
 #[test]
-fn a_guest_whose_namespace_is_not_there_yet_is_told_to_wait() {
+fn a_guest_whose_space_is_not_there_yet_is_told_to_wait() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = guest(&town, 1);
@@ -590,7 +585,7 @@ fn a_guest_whose_namespace_is_not_there_yet_is_told_to_wait() {
 }
 
 #[test]
-fn a_guest_waits_for_a_namespace_on_its_way_that_it_is_not_shown_yet() {
+fn a_guest_waits_for_a_space_on_its_way_that_it_is_not_shown_yet() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = guest(&town, 1);
@@ -605,7 +600,7 @@ fn a_guest_waits_for_a_namespace_on_its_way_that_it_is_not_shown_yet() {
 }
 
 #[test]
-fn an_erased_namespace_goes_by_its_name_no_more() {
+fn an_erased_space_goes_by_its_name_no_more() {
     let town = Town::new();
     let ann = client(&town, 1);
     assert_eq!(ready(ann.erase(&name("shop"))), Err(Unopened::Unnamed));
@@ -622,7 +617,7 @@ fn an_erased_namespace_goes_by_its_name_no_more() {
 }
 
 #[test]
-fn a_namespace_its_shard_did_not_open_yet_is_told_pending() {
+fn a_space_its_shard_did_not_open_yet_is_told_pending() {
     let town = Town::new();
     let ann = client(&town, 1);
     town.lost.store(u32::MAX, Ordering::Relaxed);
@@ -661,7 +656,7 @@ fn asked(town: &Arc<Town>, ask: &Ask) {
     assert!(super::committed(&reply).is_some(), "{ask:?}: {reply:?}");
 }
 
-/// Has the directory place namespaces on `shard`, and tell where it stands.
+/// Has the directory place spaces on `shard`, and tell where it stands.
 fn shares(town: &Arc<Town>, shard: ShardId) {
     asked(town, &Ask::Stand(shard, Box::new(standing())));
     asked(town, &Ask::Share(shard));
@@ -714,7 +709,7 @@ fn learn(town: &Arc<Town>, tenant: Tenant) {
 const SHOP: Tenant = Tenant::new(1);
 
 #[test]
-fn a_client_follows_a_namespace_that_moves() {
+fn a_client_follows_a_space_that_moves() {
     let town = Town::new();
     shares(&town, WEST);
     let [ann, bob] = [1, 2].map(|seed| client(&town, seed));
@@ -758,7 +753,7 @@ fn steward(town: &Arc<Town>) -> Client<Roads, Noon> {
 }
 
 #[test]
-fn a_steward_moves_a_namespace_at_once() {
+fn a_steward_moves_a_space_at_once() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = client(&town, 1);
@@ -783,7 +778,7 @@ fn a_steward_moves_a_namespace_at_once() {
 }
 
 #[test]
-fn whom_the_namespaces_pay_says_how_much_was_paid() {
+fn whom_the_spaces_pay_says_how_much_was_paid() {
     let town = Town::charging();
     shares(&town, WEST);
     let ann = client(&town, 1);
@@ -839,7 +834,7 @@ fn a_deposit_that_is_not_answered_is_not_said_to_be_refused() {
 }
 
 #[test]
-fn what_is_paid_for_a_namespace_that_moves_waits_until_it_came() {
+fn what_is_paid_for_a_space_that_moves_waits_until_it_came() {
     let town = Town::charging();
     shares(&town, WEST);
     let ann = client(&town, 1);
@@ -854,7 +849,7 @@ fn what_is_paid_for_a_namespace_that_moves_waits_until_it_came() {
 }
 
 #[test]
-fn a_namespace_that_goes_elsewhere_is_not_said_to_be_moved_here() {
+fn a_space_that_goes_elsewhere_is_not_said_to_be_moved_here() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = client(&town, 1);
@@ -865,18 +860,18 @@ fn a_namespace_that_goes_elsewhere_is_not_said_to_be_moved_here() {
 }
 
 #[test]
-fn a_namespace_found_where_it_was_is_routed_as_before() {
+fn a_space_found_where_it_was_is_routed_as_before() {
     let mut homes = Homes::default();
     let home = Home::new(SHOP, EAST);
     let first = homes.house(&BTreeMap::new(), None, home).unwrap();
-    let known = first.namespace();
+    let known = first.space();
     let maps = BTreeMap::from([(known, first.clone())]);
     let again = homes.house(&maps, Some(known), home).unwrap();
     assert!(again.iter().eq(first.iter()), "{again:?}");
 }
 
 #[test]
-fn whoever_moves_a_namespace_waits_until_the_directory_knows_from_anyone() {
+fn whoever_moves_a_space_waits_until_the_directory_knows_from_anyone() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = client(&town, 1);
@@ -937,7 +932,7 @@ fn a_move_goes_on_where_it_stopped() {
 }
 
 #[test]
-fn only_a_steward_moves_a_namespace_and_only_where_some_share() {
+fn only_a_steward_moves_a_space_and_only_where_some_share() {
     let town = Town::new();
     let ann = client(&town, 1);
     let shop = ready(ann.open(&name("shop"))).unwrap();
@@ -950,7 +945,7 @@ fn only_a_steward_moves_a_namespace_and_only_where_some_share() {
 }
 
 #[test]
-fn a_steward_reserves_a_shard_for_a_namespace_at_once() {
+fn a_steward_reserves_a_shard_for_a_space_at_once() {
     let town = Town::new();
     let ann = client(&town, 1);
     let shop = ready(ann.open(&name("shop"))).unwrap();
@@ -981,7 +976,7 @@ fn a_steward_reserves_a_shard_for_a_namespace_at_once() {
 }
 
 #[test]
-fn a_shard_is_reserved_for_a_namespace_that_is_on_its_way_there() {
+fn a_shard_is_reserved_for_a_space_that_is_on_its_way_there() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = client(&town, 1);
@@ -997,7 +992,7 @@ fn a_shard_is_reserved_for_a_namespace_that_is_on_its_way_there() {
 }
 
 #[test]
-fn what_began_before_a_namespace_moved_does_not_commit_after() {
+fn what_began_before_a_space_moved_does_not_commit_after() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = client(&town, 1);
@@ -1018,7 +1013,7 @@ fn what_began_before_a_namespace_moved_does_not_commit_after() {
 }
 
 #[test]
-fn a_client_does_not_take_an_erased_namespace_for_an_empty_one() {
+fn a_client_does_not_take_an_erased_space_for_an_empty_one() {
     let town = Town::new();
     let ann = client(&town, 1);
     let shop = ready(ann.open(&name("shop"))).unwrap();
@@ -1030,7 +1025,7 @@ fn a_client_does_not_take_an_erased_namespace_for_an_empty_one() {
 }
 
 #[test]
-fn a_client_waits_for_the_shard_to_open_its_namespace() {
+fn a_client_waits_for_the_shard_to_open_its_space() {
     let town = Town::new();
     let ann = client(&town, 1);
     town.lost.store(16, Ordering::Relaxed);
@@ -1044,7 +1039,7 @@ fn a_client_waits_for_the_shard_to_open_its_namespace() {
 }
 
 #[test]
-fn a_name_opened_anew_is_another_namespace() {
+fn a_name_opened_anew_is_another_space() {
     let town = Town::new();
     let ann = client(&town, 1);
     let house = |tenant, shard| {
@@ -1056,11 +1051,11 @@ fn a_name_opened_anew_is_another_namespace() {
     let second = house(2, EAST);
     assert_ne!(second, first, "erased, and opened again");
     assert_eq!(house(2, EAST), second, "found again");
-    assert_eq!(ann.namespace(&name("shop")), Some(second), "by its name");
+    assert_eq!(ann.space(&name("shop")), Some(second), "by its name");
 }
 
 #[test]
-fn a_namespace_that_shares_a_shard_takes_calls_about_keys_alone() {
+fn a_space_that_shares_a_shard_takes_calls_about_keys_alone() {
     let town = Town::new();
     let ann = client(&town, 1);
     let shop = ready(ann.open(&name("shop"))).unwrap();
@@ -1107,7 +1102,7 @@ fn a_transaction_on_a_shared_shard_commits_whole_or_not_at_all() {
 }
 
 #[test]
-fn a_transaction_across_namespaces_that_share_a_shard_is_refused() {
+fn a_transaction_across_spaces_that_share_a_shard_is_refused() {
     let town = Town::new();
     let ann = client(&town, 1);
     let [shop, game] = ["shop", "game"].map(|named| ready(ann.open(&name(named))).unwrap());

@@ -70,7 +70,7 @@ default = ["lua", "wasm"]
 # Lua scripts (`EVAL`, `EVALSHA`): every node of a cluster must run them
 # alike, so build every node with or without this.
 lua = ["dep:oleaph-lua"]
-# Wasm procedures, the apps a namespace installs: as with Lua, build
+# Wasm procedures, the apps a space installs: as with Lua, build
 # every node of a cluster with or without this.
 wasm = ["dep:oleaph-wasm"]
 

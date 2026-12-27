@@ -1,20 +1,20 @@
-//! Who installs the apps of a crash fault tolerant namespace from outside
+//! Who installs the apps of a crash fault tolerant space from outside
 //! the cluster.
 //!
-//! The operator lists the controllers of a namespace, by the keys they
+//! The operator lists the controllers of a space, by the keys they
 //! join the cluster with as clients. A controller says which apps the
-//! namespace runs, what those reach of its keys and who else writes them;
+//! space runs, what those reach of its keys and who else writes them;
 //! what guards the machines that run them, such as the fuel a call may
 //! burn or where an app may call out to, stays the operator's. A client
 //! that is no controller changes neither, whatever it may read or write.
 //!
-//! The meta shard records them apart from the namespace:
+//! The meta shard records them apart from the space:
 //!
 //! ```text
 //! controllers/<id u32 BE>  the keys, as text, one after another
 //! ```
 //!
-//! A Byzantine fault tolerant namespace's controllers are those its
+//! A Byzantine fault tolerant space's controllers are those its
 //! charter names.
 
 use std::fmt;
@@ -23,17 +23,17 @@ use std::str::FromStr;
 use oleaph_codec::DecodeError;
 use oleaph_consensus::Transaction;
 use oleaph_crypto::VerifyingKey;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::Install;
 
 use crate::Result;
 
-/// The prefix of every namespace's controllers' key.
+/// The prefix of every space's controllers' key.
 const CONTROLLERS: &[u8] = b"controllers/";
 /// How no controllers read.
 const NONE: &str = "none";
 
-/// The controllers of a namespace, by the keys they join the cluster with.
+/// The controllers of a space, by the keys they join the cluster with.
 ///
 /// Its text form is the keys, one after another, or `none`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -84,7 +84,7 @@ impl fmt::Display for Controllers {
     }
 }
 
-/// Who has a namespace install something.
+/// Who has a space install something.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Installer<'key> {
     /// The operator, at a node.
@@ -93,30 +93,30 @@ pub(crate) enum Installer<'key> {
     Client(&'key VerifyingKey),
 }
 
-/// Whether an installer may have a namespace install something.
+/// Whether an installer may have a space install something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Leave {
     /// It may.
     Given,
-    /// It is no controller of the namespace.
+    /// It is no controller of the space.
     Uncontrolled,
     /// That is the operator's to say.
     Reserved,
 }
 
 impl Installer<'_> {
-    /// Whether it may have `namespace` install `install`, by the
+    /// Whether it may have `space` install `install`, by the
     /// controllers `txn` reads.
     pub(crate) fn leave(
         self,
         txn: &mut impl Transaction,
-        namespace: NamespaceId,
+        space: SpaceId,
         install: &Install,
     ) -> Result<Leave> {
         let Self::Client(key) = self else {
             return Ok(Leave::Given);
         };
-        if !read(txn, namespace)?.lists(key) {
+        if !read(txn, space)?.lists(key) {
             return Ok(Leave::Uncontrolled);
         }
         // The rest guards the machines.
@@ -135,13 +135,9 @@ impl Installer<'_> {
     }
 }
 
-/// Records `controllers` as those of `namespace` in `txn`.
-pub(crate) fn record(
-    txn: &mut impl Transaction,
-    namespace: NamespaceId,
-    controllers: &Controllers,
-) {
-    let key = controllers_key(namespace);
+/// Records `controllers` as those of `space` in `txn`.
+pub(crate) fn record(txn: &mut impl Transaction, space: SpaceId, controllers: &Controllers) {
+    let key = controllers_key(space);
     if *controllers == Controllers::NONE {
         txn.delete(key);
     } else {
@@ -149,9 +145,9 @@ pub(crate) fn record(
     }
 }
 
-/// The controllers `txn` reads of `namespace`.
-pub(crate) fn read(txn: &mut impl Transaction, namespace: NamespaceId) -> Result<Controllers> {
-    let Some(record) = txn.get(&controllers_key(namespace))? else {
+/// The controllers `txn` reads of `space`.
+pub(crate) fn read(txn: &mut impl Transaction, space: SpaceId) -> Result<Controllers> {
+    let Some(record) = txn.get(&controllers_key(space))? else {
         return Ok(Controllers::NONE);
     };
     let controllers = std::str::from_utf8(&record)
@@ -161,9 +157,9 @@ pub(crate) fn read(txn: &mut impl Transaction, namespace: NamespaceId) -> Result
     Ok(controllers)
 }
 
-/// The key of the controllers of the namespace `namespace`.
-fn controllers_key(namespace: NamespaceId) -> Vec<u8> {
-    [CONTROLLERS, &namespace.get().to_be_bytes()].concat()
+/// The key of the controllers of the space `space`.
+fn controllers_key(space: SpaceId) -> Vec<u8> {
+    [CONTROLLERS, &space.get().to_be_bytes()].concat()
 }
 
 #[cfg(test)]

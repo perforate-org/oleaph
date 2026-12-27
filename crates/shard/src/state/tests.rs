@@ -19,7 +19,7 @@ use oleaph_graph::{
 };
 
 use super::{Admission, Applied, Cursor, Mark, Reading, ShardState, ShardStateOn, Taken, Unsplit};
-use crate::id::{Epoch, NamespaceId, ShardId};
+use crate::id::{Epoch, ShardId, SpaceId};
 use crate::shard::{Shard, Split};
 
 fn put(key: &str) -> Command {
@@ -288,7 +288,7 @@ impl Notes for Wrote {
 #[test]
 fn commands_apply_in_lanes_as_one_after_another() {
     let span = Span::new("b", End::Before(b"y".to_vec())).unwrap();
-    let shard = Shard::new(NamespaceId::DEFAULT, ShardId::new(1), span, Epoch::new(1));
+    let shard = Shard::new(SpaceId::DEFAULT, ShardId::new(1), span, Epoch::new(1));
     let mut serial = ShardState::new(shard, KvState::default());
     let mut laned = serial.clone();
     let hands = NonZeroUsize::new(4).unwrap();
@@ -400,7 +400,7 @@ fn states_that_differ_in_one_part_are_not_the_same() {
     assert_ne!(graph, moved, "another graph");
     assert_ne!(keys, state, "other keys");
     let mut shard = state.clone();
-    shard.shard = Shard::whole(NamespaceId::new(7), ShardId::new(3));
+    shard.shard = Shard::whole(SpaceId::new(7), ShardId::new(3));
     assert_ne!(shard, state, "another shard");
     // What it remembers of its graph is no part of it.
     let forgot = ShardState {
@@ -571,7 +571,7 @@ impl Interpret for Putting {
 /// request names as the app `notes`, granted `grants`.
 fn handling(span: Span, grants: &str) -> ShardState {
     let _given = interpret_with(Language::Wasm, Arc::new(Putting));
-    let shard = Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO);
+    let shard = Shard::new(SpaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO);
     let mut state = ShardStateOn::new(shard, KvState::default().into_medium());
     let notes: AppName = "notes".parse().unwrap();
     let installs = [
@@ -628,7 +628,7 @@ fn a_handler_reaches_the_keys_its_grants_open_on_its_shard() {
 fn a_write_is_admitted_inside_the_span_and_clear_of_locks() {
     let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
     let mut state = ShardState::new(
-        Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO),
+        Shard::new(SpaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO),
         KvState::default(),
     );
     let write = |key: &str| WriteBatch::new().put(key, "v");
@@ -638,9 +638,9 @@ fn a_write_is_admitted_inside_the_span_and_clear_of_locks() {
     draft.put("apple", "v");
     let prepare = Prepare::alone(
         TxnId::new(1),
-        Primary::new(NamespaceId::DEFAULT, "apple"),
+        Primary::new(SpaceId::DEFAULT, "apple"),
         Deadline::ZERO,
-        draft.into_part(NamespaceId::DEFAULT),
+        draft.into_part(SpaceId::DEFAULT),
     );
     let _prepared = state
         .apply(Version::new(1), Command::Prepare(prepare.unwrap()))
@@ -683,9 +683,9 @@ fn a_split_waits_for_a_prepared_transaction() {
     draft.put("zucchini", "v");
     let prepare = Prepare::alone(
         TxnId::new(1),
-        Primary::new(NamespaceId::DEFAULT, "zucchini"),
+        Primary::new(SpaceId::DEFAULT, "zucchini"),
         Deadline::ZERO,
-        draft.into_part(NamespaceId::DEFAULT),
+        draft.into_part(SpaceId::DEFAULT),
     );
     let prepare = Command::Prepare(prepare.unwrap());
     let prepared = state.apply(Version::new(1), prepare).sure();
@@ -706,7 +706,7 @@ fn a_split_waits_for_a_prepared_transaction() {
     assert_eq!(state.shard(), &Shard::first(), "unchanged");
     let decide = Command::Decide(Decide::new(
         TxnId::new(1),
-        Primary::new(NamespaceId::DEFAULT, "zucchini"),
+        Primary::new(SpaceId::DEFAULT, "zucchini"),
         Deadline::ZERO,
         Decision::Commit(Deadline::ZERO),
     ));
@@ -729,7 +729,7 @@ fn a_state_with_a_key_outside_its_span_does_not_decode() {
     let _outcome = kv.apply(Version::new(1), put("z")).sure();
     let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
     let state = ShardState::new(
-        Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO),
+        Shard::new(SpaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO),
         kv,
     );
     assert_eq!(reassembled(&state), Err(DecodeError::Invalid), "outside");

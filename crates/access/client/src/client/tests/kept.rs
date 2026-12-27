@@ -8,14 +8,14 @@ use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_meta::Registry;
 use oleaph_meta::keepers::Layouts;
-use oleaph_shard::{NamespaceId, Shard};
+use oleaph_shard::{Shard, SpaceId};
 
 use super::{Node, Nodes, client, registry};
 use crate::Direct;
 use crate::remote::{ChunkName, Reply, Request, Sharing};
 use crate::shards::Shards as _;
 
-const HERE: NamespaceId = NamespaceId::DEFAULT;
+const HERE: SpaceId = SpaceId::DEFAULT;
 
 /// `registry`, with one layout, in which node `i` keeps piece `i` of 1+2 of
 /// every chunk.

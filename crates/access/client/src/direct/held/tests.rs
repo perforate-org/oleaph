@@ -6,7 +6,7 @@ use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
 use oleaph_meta::keepers::{Keeper, Layouts, Room};
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{Deadline, TxnId};
 use parking_lot::Mutex;
 
@@ -18,7 +18,7 @@ use crate::shards::{Error, Shards};
 
 use Mood::{Confused, Down, Fine, Full, Hangs, Left};
 
-const HERE: NamespaceId = NamespaceId::DEFAULT;
+const HERE: SpaceId = SpaceId::DEFAULT;
 
 /// How a node answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,11 +218,11 @@ impl World {
 }
 
 impl Shards for World {
-    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+    fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
         Some(ShardId::FIRST)
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         Some(self.assurance)
     }
 
@@ -470,7 +470,7 @@ fn as_many_keepers_may_fail_as_replicas_could() {
 }
 
 #[test]
-fn keepers_are_not_trusted_with_a_byzantine_fault_tolerant_namespace() {
+fn keepers_are_not_trusted_with_a_byzantine_fault_tolerant_space() {
     let wanted = chunk(1);
     let mut world = World::new(&[Fine; 6], 4, seated(&Layouts::default(), 6));
     world.assurance = Assurance::Bft;
@@ -761,10 +761,10 @@ fn a_majority_of_replicas_and_a_quorum_of_a_committee_hold_a_chunk() {
 
 #[test]
 fn a_node_has_a_stake_where_it_holds_a_shard_or_is_to_keep_pieces() {
-    let [notes, other] = [HERE, NamespaceId::new(7)];
+    let [notes, other] = [HERE, SpaceId::new(7)];
     // The first two nodes hold the shard, and three keep pieces.
     let mut world = World::new(&[Fine; 4], 2, seated(&Layouts::default(), 3));
-    let of = |laid: &World, me, kept: &[NamespaceId]| {
+    let of = |laid: &World, me, kept: &[SpaceId]| {
         let shards = vec![Shard::first()];
         Direct::new(laid).stakes(NodeId::new(me), shards, kept.to_vec())
     };

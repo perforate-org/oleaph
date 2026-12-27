@@ -17,7 +17,7 @@ of them cheat. Both kinds live in the same database, side by side.
 
 ## What it offers
 
-- **Trust chosen per namespace.** Decide for each part of your data whether you trust one operator
+- **Trust chosen per space.** Decide for each part of your data whether you trust one operator
   or need a committee whose members check each other.
 - **One graph, two languages.** Write a row in SQL and follow its edges in GQL. Both read the same
   data, and each query sees the data as it was at one moment.
@@ -76,7 +76,7 @@ and Python.
 
 ## Choose whom to trust
 
-Data lives in namespaces, and each is one of two kinds:
+Data lives in spaces, and each is one of two kinds:
 
 | | `cft` | `bft` |
 | --- | --- | --- |
@@ -88,11 +88,11 @@ Data lives in namespaces, and each is one of two kinds:
 | State | works | prototype; no independent operators run it yet |
 
 One transaction can span both kinds, if an operator allows it.
-[Namespaces](docs/cluster.md#namespaces) and [committees](docs/bft.md) have their own pages.
+[Spaces](docs/cluster.md#spaces) and [committees](docs/bft.md) have their own pages.
 
 ## Services
 
-Oleaph DB is the base. The services keep their state in its namespaces.
+Oleaph DB is the base. The services keep their state in its spaces.
 
 | Service | What it is | State |
 | --- | --- | --- |

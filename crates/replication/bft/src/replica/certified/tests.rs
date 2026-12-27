@@ -8,8 +8,8 @@ use oleaph_codec::{Order, Reader};
 use oleaph_shard::{Epoch, ShardId, ShardState, Split};
 use oleaph_storage::{
     Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, KvState, Lifetime, Limit,
-    NamespaceId, Prepare, Primary, Retention, Span, Stage, Stamp, Standing, TxnId, Unreadable,
-    Version, Window, WriteBatch,
+    Prepare, Primary, Retention, SpaceId, Span, Stage, Stamp, Standing, TxnId, Unreadable, Version,
+    Window, WriteBatch,
 };
 
 use super::tree::{Known, RECENT};
@@ -710,8 +710,8 @@ fn ordered(command: Command, nonce: u8) -> Vec<u8> {
 fn alone(id: TxnId) -> Prepare {
     let mut draft = Draft::new(Version::new(4));
     draft.put("d", "d");
-    let primary = Primary::new(NamespaceId::DEFAULT, "a");
-    let part = draft.into_part(NamespaceId::DEFAULT);
+    let primary = Primary::new(SpaceId::DEFAULT, "a");
+    let part = draft.into_part(SpaceId::DEFAULT);
     Prepare::alone(id, primary, Deadline::from_millis(1_000), part).unwrap()
 }
 
@@ -736,7 +736,7 @@ fn a_transaction_is_proved_at_an_earlier_height_until_it_comes_further() {
         "prepared, then as now"
     );
     assert_eq!(absent.txn(root, unknown), Ok(None), "unknown then");
-    let primary = Primary::new(NamespaceId::DEFAULT, "a");
+    let primary = Primary::new(SpaceId::DEFAULT, "a");
     let decide = Decide::new(id, primary, Deadline::from_millis(1_000), Decision::Abort);
     let decide = ordered(Command::Decide(decide), 21);
     let _aborted = ledger.apply(&block(5, vec![decide]), &vouchers());
@@ -748,7 +748,7 @@ fn a_transaction_is_proved_at_an_earlier_height_until_it_comes_further() {
 fn a_proof_shows_how_far_a_transaction_came() {
     let mut ledger = ledger();
     let id = TxnId::new(7);
-    let primary = Primary::new(NamespaceId::DEFAULT, "a");
+    let primary = Primary::new(SpaceId::DEFAULT, "a");
     let deadline = Deadline::from_millis(1_000);
     let prepare = alone(id);
     let outline = prepare.outline().digest();

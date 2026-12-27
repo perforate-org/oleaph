@@ -1,9 +1,9 @@
-//! What becomes of a namespace that holds what nobody pays for.
+//! What becomes of a space that holds what nobody pays for.
 //!
 //! Its shard does nothing by itself: whoever likes has it see to one, by a
 //! command that says no more than which ([`Overdue`]), and the shard goes by its
 //! own records and its own clock. The first time, it writes down that the
-//! namespace owes, which its owner can read. Once it does for as long after
+//! space owes, which its owner can read. Once it does for as long after
 //! that as the [`Till`] says, it has [ended](Standing::Ended). What is paid
 //! before then, if it is enough, has it start from the beginning.
 //!
@@ -25,7 +25,7 @@ use crate::rejection::{Faulty as _, Undone};
 /// What a [`Overdue`] starts with. No command of the key-value model does.
 const DUE: &[u8] = b"due";
 
-/// Has a shard see to it that a namespace there holds what nobody pays for:
+/// Has a shard see to it that a space there holds what nobody pays for:
 /// anyone's to send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Overdue(Tenant);
@@ -37,7 +37,7 @@ impl Overdue {
         Self(tenant)
     }
 
-    /// The command that says so: `due`, then the namespace's number, `u64`.
+    /// The command that says so: `due`, then the space's number, `u64`.
     #[must_use]
     pub fn to_bytes(self) -> Vec<u8> {
         [DUE, &self.0.get().to_le_bytes()].concat()
@@ -51,7 +51,7 @@ impl Overdue {
         Some(Self(tenant))
     }
 
-    /// What it does to `kv` at `now`, where namespaces pay at `till`.
+    /// What it does to `kv` at `now`, where spaces pay at `till`.
     pub(super) fn read(
         self,
         kv: &FieldedState,
@@ -74,7 +74,7 @@ impl Overdue {
     }
 }
 
-/// Which namespaces of the shard whose state is `kv` a [`Overdue`] changes at
+/// Which spaces of the shard whose state is `kv` a [`Overdue`] changes at
 /// `now`, where they pay at `till`: of `most` of them at most, others each
 /// `turn`, so that one turn costs no more on a shard that has many.
 ///
@@ -108,7 +108,7 @@ pub(super) fn overdue(
     Ok(found)
 }
 
-/// The first namespace `kv` holds anything of, from `number` on.
+/// The first space `kv` holds anything of, from `number` on.
 fn next(kv: &FieldedState, number: u64) -> Result<Option<Tenant>, Undone<Disallowed>> {
     let first = Tenant::new(number).record();
     let mut held = kv.range(Bound::Included(&first), Bound::Excluded(SPARE_USED));
@@ -116,7 +116,7 @@ fn next(kv: &FieldedState, number: u64) -> Result<Option<Tenant>, Undone<Disallo
     Ok(entry.and_then(|(key, _)| Tenant::whose(&key)))
 }
 
-/// The last namespace `kv` holds anything of.
+/// The last space `kv` holds anything of.
 fn last(kv: &FieldedState) -> Result<Option<Tenant>, Undone<Disallowed>> {
     // No shard gets as far as the numbers that lie past its own keys.
     let all = Span::new(Tenant::new(0).record(), End::Before(SPARE_USED.to_vec()));
@@ -332,7 +332,7 @@ mod tests {
     fn each_turn_looks_at_others_until_all_were() {
         let numbers = [3, 4, 9, 10, 11, 20];
         let mut kv = shard(numbers.map(|number| (Tenant::new(number), holding(0))));
-        // The shard's own lists are no namespace.
+        // The shard's own lists are no space.
         apply(
             &mut kv,
             Command::Kv(WriteBatch::new().put(Roll::ENDED.key(), "")),

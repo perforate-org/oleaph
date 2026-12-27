@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-grants"
-description = "Who sees what of a namespace's graph: the permits that GRANT gives and REVOKE takes back, and how they lie in the namespace"
+description = "Who sees what of a space's graph: the permits that GRANT gives and REVOKE takes back, and how they lie in the space"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

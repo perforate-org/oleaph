@@ -30,7 +30,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 use oleaph_client::{Audited, ChunkName, Direct, Part, Seats, Shards, Share};
 use oleaph_consensus::NodeId;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 use super::depot::Depot;
 use super::marking::Marked;
@@ -118,7 +118,7 @@ impl Doubt {
     }
 }
 
-/// The parts of a namespace's chunks that a node found others not to have, to
+/// The parts of a space's chunks that a node found others not to have, to
 /// ask for again.
 #[derive(Debug, Default)]
 pub struct Doubts(BTreeMap<Charge, Doubt>);
@@ -210,9 +210,9 @@ impl<'a, S: Shards> Auditing<'a, S> {
         seed: Seed,
         doubts: &mut Doubts,
     ) -> io::Result<Audits> {
-        let (namespace, now) = (marked.namespace(), marked.at());
+        let (space, now) = (marked.space(), marked.at());
         let depot = Arc::clone(self.depot);
-        let kept = blocking(move || depot.kept(namespace)).await?;
+        let kept = blocking(move || depot.kept(space)).await?;
         let named = kept.into_keys();
         let named: BTreeSet<ChunkName> = named.filter(|name| marked.marks().names(*name)).collect();
         let mut asked = BTreeMap::<ChunkName, Asked>::new();
@@ -236,7 +236,7 @@ impl<'a, S: Shards> Auditing<'a, S> {
         }
         let mut audits = Audits::default();
         let mut answers = stream::iter(asked)
-            .map(|(name, asked)| self.ask(namespace, name, asked, seed))
+            .map(|(name, asked)| self.ask(space, name, asked, seed))
             .buffer_unordered(AT_ONCE);
         while let Some(answered) = answers.next().await {
             for (charge, found) in answered {
@@ -252,7 +252,7 @@ impl<'a, S: Shards> Auditing<'a, S> {
         let direct = Direct::new(self.shards);
         let mut asked = Asked::new();
         for key in marked.marks().keys(name) {
-            let Some(seats) = direct.seats(marked.namespace(), Some(key), name) else {
+            let Some(seats) = direct.seats(marked.space(), Some(key), name) else {
                 continue;
             };
             let others = seats.nodes().filter(|node| *node != self.me);
@@ -268,13 +268,13 @@ impl<'a, S: Shards> Auditing<'a, S> {
     /// found of each. Of what this node cannot tell it finds nothing.
     async fn ask(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         name: ChunkName,
         asked: Asked,
         seed: Seed,
     ) -> Vec<(Charge, Audited)> {
         let depot = Arc::clone(self.depot);
-        let own = blocking(move || depot.shares(namespace, name)).await;
+        let own = blocking(move || depot.shares(space, name)).await;
         // One that it cannot read is for its own mending.
         let own: Vec<Share> = own.unwrap_or_default();
         let direct = Direct::new(self.shards);

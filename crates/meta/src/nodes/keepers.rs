@@ -1,5 +1,5 @@
 //! The keepers of chunks: the nodes that keep pieces of the chunks of
-//! crash fault tolerant namespaces, and which piece of which chunk each
+//! crash fault tolerant spaces, and which piece of which chunk each
 //! keeps.
 //!
 //! A chunk of an object lies outside the shards. Where a cluster has nodes

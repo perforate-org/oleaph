@@ -1,4 +1,4 @@
-//! A span of a shard's keys handed to another shard of its namespace,
+//! A span of a shard's keys handed to another shard of its space,
 //! with the partitions of the graph that go with them, while both go on
 //! serving (`specs/handover/handover.qnt`).
 //!
@@ -263,7 +263,7 @@ mod tests {
     use super::{Passage, Piece};
     use crate::across::{Deadline, Primary, TxnId};
     use crate::lifetime::{Lifetime, Parcel, Stored};
-    use crate::span::{End, NamespaceId, Span};
+    use crate::span::{End, SpaceId, Span};
 
     fn span(start: &[u8], end: &[u8]) -> Span {
         Span::new(start.to_vec(), End::Before(end.to_vec())).unwrap()
@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn a_handover_is_renewed_only_by_itself_until_later() {
-        let primary = |key: &[u8]| Primary::new(NamespaceId::new(1), key.to_vec());
+        let primary = |key: &[u8]| Primary::new(SpaceId::new(1), key.to_vec());
         let passage = |id, key: &[u8], until, end: &[u8]| {
             Passage::new(
                 TxnId::new(id),

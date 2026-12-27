@@ -418,7 +418,7 @@ mod tests {
     use crate::draft::Draft;
     use crate::group::Slot;
     use crate::outcome::Abort;
-    use crate::span::{End, NamespaceId, Span};
+    use crate::span::{End, SpaceId, Span};
     use crate::version::Version;
 
     fn decode(encoded: &[u8]) -> Result<Standing, DecodeError> {
@@ -449,7 +449,7 @@ mod tests {
     }
 
     fn lock(id: u128) -> Lock {
-        let primary = Primary::new(NamespaceId::new(2), "p");
+        let primary = Primary::new(SpaceId::new(2), "p");
         Lock::new(TxnId::new(id), primary, Deadline::from_millis(7))
     }
 
@@ -518,7 +518,7 @@ mod tests {
     fn prepared(part: Part) -> Prepare {
         Prepare::alone(
             TxnId::new(1),
-            Primary::new(NamespaceId::DEFAULT, "p"),
+            Primary::new(SpaceId::DEFAULT, "p"),
             Deadline::from_millis(7),
             part,
         )
@@ -530,13 +530,13 @@ mod tests {
         let mut draft = Draft::new(Version::new(1));
         draft.note_read(b"r");
         draft.put("m", "1");
-        draft.into_part(NamespaceId::DEFAULT)
+        draft.into_part(SpaceId::DEFAULT)
     }
 
     /// A part that gives away the keys from `start` to `end`.
     fn giving(way: Way, start: &[u8], end: &[u8]) -> Part {
         let span = Span::new(start, End::Before(end.to_vec())).unwrap();
-        let part = Draft::new(Version::new(1)).into_part(NamespaceId::DEFAULT);
+        let part = Draft::new(Version::new(1)).into_part(SpaceId::DEFAULT);
         part.handing(Handing::new(way, span, Contents::new([7; 32])))
     }
 
@@ -591,8 +591,8 @@ mod tests {
 
     #[test]
     fn a_standing_shows_what_it_was_made_of() {
-        let primary = Primary::new(NamespaceId::new(2), "p");
-        assert_eq!(primary.namespace(), NamespaceId::new(2), "its namespace");
+        let primary = Primary::new(SpaceId::new(2), "p");
+        assert_eq!(primary.space(), SpaceId::new(2), "its space");
         assert_eq!(primary.key(), b"p", "its key");
         let stage = Stage::Prepared {
             outline: OutlineDigest::new([1; 32]),
@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn a_standing_at_the_primary_decides_a_part() {
-        let primary = Primary::new(NamespaceId::DEFAULT, "p");
+        let primary = Primary::new(SpaceId::DEFAULT, "p");
         let (ours, theirs) = (OutlineDigest::new([1; 32]), OutlineDigest::new([2; 32]));
         let at = |stage| Standing::new(primary.clone(), Deadline::from_millis(1), stage);
         let decided = |outline, decided| at(Stage::Decided { outline, decided });
@@ -645,7 +645,7 @@ mod tests {
         ] {
             assert_eq!(standing.decides(&primary, ours), decision, "{what}");
         }
-        let elsewhere = Primary::new(NamespaceId::DEFAULT, "q");
+        let elsewhere = Primary::new(SpaceId::DEFAULT, "q");
         assert_eq!(
             decided(Some(ours), committed).decides(&elsewhere, ours),
             None,
@@ -655,7 +655,7 @@ mod tests {
 
     #[test]
     fn a_standing_shows_a_part_prepared() {
-        let primary = Primary::new(NamespaceId::DEFAULT, "p");
+        let primary = Primary::new(SpaceId::DEFAULT, "p");
         let outline = OutlineDigest::new([1; 32]);
         let part = PartDigest::new([2; 32]);
         let standing = Standing::new(
@@ -682,7 +682,7 @@ mod tests {
             standing.prepared_at(&primary, another, part).is_none(),
             "another outline"
         );
-        let elsewhere = Primary::new(NamespaceId::DEFAULT, "q");
+        let elsewhere = Primary::new(SpaceId::DEFAULT, "q");
         assert!(
             standing.prepared_at(&elsewhere, outline, part).is_none(),
             "another primary"
@@ -693,7 +693,7 @@ mod tests {
     fn only_known_stages_decode() {
         let mut encoded = Vec::new();
         let standing = Standing::new(
-            Primary::new(NamespaceId::DEFAULT, "p"),
+            Primary::new(SpaceId::DEFAULT, "p"),
             Deadline::from_millis(1),
             Stage::Decided {
                 outline: None,
@@ -714,12 +714,12 @@ mod tests {
     proptest! {
         #[test]
         fn standings_roundtrip(
-            namespace in any::<u32>(),
+            space in any::<u32>(),
             key in proptest::collection::vec(any::<u8>(), 0..8),
             deadline in any::<u64>(),
             stage in stage(),
         ) {
-            let primary = Primary::new(NamespaceId::new(namespace), key);
+            let primary = Primary::new(SpaceId::new(space), key);
             let standing = Standing::new(primary, Deadline::from_millis(deadline), stage);
             let mut encoded = Vec::new();
             standing.encode(&mut encoded).unwrap();

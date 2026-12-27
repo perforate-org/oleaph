@@ -1,6 +1,6 @@
-//! Bringing the namespaces that a directory moves to where they go, at once.
+//! Bringing the spaces that a directory moves to where they go, at once.
 //!
-//! Nobody writes to a namespace from when its shard gave it until the shard
+//! Nobody writes to a space from when its shard gave it until the shard
 //! it goes to holds it. By the [rounds](super::carry) of the two shards' own
 //! members, that takes a round or more, which is far longer than to copy what
 //! it holds. So the member of the directory whose turn it is, which looks
@@ -24,12 +24,12 @@ use tokio::task::JoinSet;
 use super::{MOST, on_turn};
 use crate::charter::Committees;
 
-/// How often a member whose turn it is looks for namespaces that its
+/// How often a member whose turn it is looks for spaces that its
 /// directory moves: each second one is on its way, nobody writes to it.
 pub const EVERY: Duration = Duration::from_secs(1);
 
 /// What this node brings to where it goes for each directory it keeps, one
-/// namespace at a time.
+/// space at a time.
 #[derive(Debug)]
 pub struct Movers {
     /// What brings them.
@@ -39,7 +39,7 @@ pub struct Movers {
 }
 
 impl Movers {
-    /// Those that bring namespaces with `client`, which signs, and believes
+    /// Those that bring spaces with `client`, which signs, and believes
     /// the shards that the charters this node was given are of. It brings
     /// nothing between others.
     #[must_use]
@@ -79,7 +79,7 @@ impl Movers {
     }
 }
 
-/// Brings each namespace that the directory of `replica` moves with `client`,
+/// Brings each space that the directory of `replica` moves with `client`,
 /// until it moves none that was not tried.
 async fn bring(client: Arc<Client<Near, Wall>>, replica: Arc<BftReplica>) {
     let directory = replica.shard().id();
@@ -90,7 +90,7 @@ async fn bring(client: Arc<Client<Near, Wall>>, replica: Arc<BftReplica>) {
     }
 }
 
-/// The first namespace that the directory of `replica` moves, but for those
+/// The first space that the directory of `replica` moves, but for those
 /// `tried`, of which it is one then.
 async fn next(replica: &BftReplica, tried: &mut BTreeSet<Tenant>) -> Option<Tenant> {
     let read = replica.read(|state| Tenants::pending(state.kv(), MOST));

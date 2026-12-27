@@ -190,7 +190,7 @@ impl Query<'_> {
     /// # Errors
     ///
     /// [`Refusal::Unindexed`] when there is no index where the call runs: the
-    /// namespace is not searchable, or was not a moment ago, or has Byzantine
+    /// space is not searchable, or was not a moment ago, or has Byzantine
     /// fault tolerant shards, or the call reaches for more than one shard.
     /// [`Refusal::Writing`] when the call may write. As [`Self::range`]
     /// besides.
@@ -207,7 +207,7 @@ impl Query<'_> {
         find(map, query, (range.start(), range.end()), limit)
     }
 
-    /// The namespace's graph, to read: with what the call changed before.
+    /// The space's graph, to read: with what the call changed before.
     #[must_use]
     pub const fn graph(&self) -> Graph<'_> {
         Graph::__new()
@@ -264,7 +264,7 @@ impl Query<'_> {
     }
 
     /// The graph as whoever made the call may see it, by what `GRANT` gave
-    /// them: the app itself sees all that the namespace grants it.
+    /// them: the app itself sees all that the space grants it.
     #[cfg(feature = "gql")]
     #[must_use]
     pub const fn for_caller(&self) -> ForCaller<'_> {
@@ -291,7 +291,7 @@ impl Query<'_> {
 /// They are answered as if there were nothing else: what is hidden is in no
 /// count and on no path, and its names are as names that nobody wrote. One who
 /// proved nothing sees what is granted to `PUBLIC`. All of the graph is seen
-/// where the namespace never granted anything.
+/// where the space never granted anything.
 #[cfg(feature = "gql")]
 #[derive(Debug, Clone, Copy)]
 pub struct ForCaller<'call> {
@@ -458,7 +458,7 @@ impl Update<'_> {
         gql::write(statement)
     }
 
-    /// The namespace's graph, to read and to change.
+    /// The space's graph, to read and to change.
     pub const fn graph(&mut self) -> GraphMut<'_> {
         GraphMut::__new()
     }
