@@ -66,6 +66,15 @@ impl Making {
         let work = self.0.as_ref()?;
         (work.manifest == *manifest).then(|| work.body())
     }
+
+    /// Waits for the thread to be done with the body.
+    #[cfg(test)]
+    pub(super) fn wait(&self) {
+        let busy = |work: &Arc<Work>| Arc::strong_count(work) > 1;
+        while self.0.as_ref().is_some_and(busy) {
+            thread::yield_now();
+        }
+    }
 }
 
 impl Work {

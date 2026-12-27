@@ -603,7 +603,7 @@ impl Shard {
     }
 
     /// The moment its clock is at.
-    fn moment(&self) -> u64 {
+    const fn moment(&self) -> u64 {
         self.state.now().millis().div_euclid(MOMENT)
     }
 

@@ -141,11 +141,8 @@ fn a_body_is_made_ready_before_it_is_put_together() {
     assert_eq!(bodies.read(ready, later), Ok(Command::Tick), "no app's yet");
     bodies.advance(Time::new(NOW.get() + LOOSE_FOR));
     assert_eq!(bodies.loose.len(), 2, "the parts stay, as if sent again");
-    let begun = (0..1_000).any(|_| {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        prepared(b"to be ready")
-    });
-    assert!(begun, "apart from the ledger");
+    bodies.making.wait();
+    assert!(prepared(b"to be ready"), "apart from the ledger");
     assert_eq!(
         bodies.read(assembly(&[b"to be ", b"ready"]), NOW),
         Ok(whole(b"to be ready"))

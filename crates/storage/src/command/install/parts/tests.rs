@@ -327,7 +327,7 @@ fn a_part_packs_as_hard_and_as_far_back_as_was_settled() {
         },
         BrotliEncoderParams {
             lgwin: plain.lgwin,
-            ..settled.clone()
+            ..settled
         },
     ] {
         assert!(packed != by(&other, &part), "{other:?}");
