@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 
 use oleaph_aside::aside;
 use oleaph_cft::{
-    ChangeError, Edit, Fast, HandError, Handle, Index, Journal, Node, NotLeader, Outcome, Pace,
-    Part, Patience, Record, Standing, Start, Status, Syncs, Term, Ticket, Time, Trail, Trailed,
+    ChangeError, Edit, Fast, HandError, Handle, Index, Journal, Left, Node, NotLeader, Outcome,
+    Pace, Part, Patience, Record, Standing, Start, Status, Syncs, Term, Ticket, Time, Trail,
+    Trailed,
 };
 use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
@@ -118,6 +119,8 @@ pub struct Replica<C: Config> {
     waiters: Waiters,
     /// What it applied lately, when its settings ask for it.
     trail: Option<Trail>,
+    /// Whether the members had left it out as it opened.
+    left: Left,
     config: std::marker::PhantomData<fn() -> C>,
 }
 
@@ -151,7 +154,13 @@ impl<C: Config> Replica<C> {
         // Checksummed until its space asks for signatures (see
         // `Replica::protect`); a log signed before goes on signed till then.
         options.integrity = Integrity::Keyed(Keyring::of(member.secret()));
-        let journal = Journal::open(ground.home().log(), options);
+        let journal = Journal::open(ground.home().log(), options).map_err(journal_failed)?;
+        let left = journal.1.left();
+        if left == Left::Now {
+            // A crash may have come between its log and its state.
+            ground.home().clear()?;
+        }
+        ground.home().enter()?;
         let machine = ShardMachine::open(ground.clone(), shard)?;
         for (peer_id, peer) in machine.peers() {
             directory.learn(peer_id, &peer);
@@ -216,6 +225,7 @@ impl<C: Config> Replica<C> {
             answered: Answered::nothing(),
             waiters: Waiters::default(),
             trail,
+            left,
             config: std::marker::PhantomData,
         })
     }
@@ -759,14 +769,19 @@ impl<C: Config> Replica<C> {
     /// [`Error::NotCaughtUp`] when `id` is not a learner that caught up,
     /// and otherwise as [`Replica::add_learner`].
     pub async fn promote(&self, id: NodeId) -> Result<u64> {
+        self.may_vote(id)?;
+        self.edit(Edit::Vote(id)).await
+    }
+
+    /// `Ok` if the learner `id` caught up, as far as this leader heard.
+    fn may_vote(&self, id: NodeId) -> Result<()> {
         match self.progress(id) {
-            Progress::CaughtUp => {}
-            Progress::Unknown => return Err(self.not_leader()),
+            Progress::CaughtUp => Ok(()),
+            Progress::Unknown => Err(self.not_leader()),
             progress @ (Progress::Stranger | Progress::Voter | Progress::Behind { .. }) => {
-                return Err(Error::NotCaughtUp { node: id, progress });
+                Err(Error::NotCaughtUp { node: id, progress })
             }
         }
-        self.edit(Edit::Vote(id)).await
     }
 
     /// Removes `id`, voter or learner. Once the change commits, `id` gets
@@ -823,6 +838,44 @@ impl<C: Config> Replica<C> {
             }
             C::Runtime::sleep(self.pulse).await;
         }
+    }
+
+    /// Makes the learner `by`, once it caught up, vote in place of `gone`,
+    /// which is no member from then on, in one change: the shard never
+    /// counts on more voters than it did before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replica::promote`].
+    pub async fn replace(&self, gone: NodeId, by: NodeId) -> Result<u64> {
+        self.may_vote(by)?;
+        self.edit(Edit::Replace { gone, by }).await
+    }
+
+    /// Asks the shard's members, those its log names and `others`, whether
+    /// they still name it, unless it leads. Once their leader says that a
+    /// committed change left it out, the store it is in removes its state.
+    pub fn inquire(&self, others: impl IntoIterator<Item = (NodeId, Peer)>) {
+        let others = others
+            .into_iter()
+            .map(|(id, peer)| {
+                self.directory.learn(id, &peer);
+                id
+            })
+            .collect();
+        self.handle.inquire(others);
+        self.synced();
+    }
+
+    /// Whether it stopped as the members left it out and it dropped its
+    /// log: its state is to be removed.
+    pub(crate) fn dropped(&self) -> bool {
+        self.handle.dropped()
+    }
+
+    /// Whether the members had left it out as it opened.
+    pub(crate) const fn left(&self) -> Left {
+        self.left
     }
 
     /// Every voter and learner its log names, committed or not: none
@@ -899,7 +952,11 @@ impl<C: Config> Replica<C> {
         self.node
             .lock()
             .take()
-            .map_or(Ok(()), |node| node.stop().map_err(stopped))
+            .map_or(Ok(()), |node| match node.stop() {
+                // It did what it was told.
+                Ok(()) | Err(oleaph_cft::Stopped::Dropped) => Ok(()),
+                Err(failure) => Err(stopped(failure)),
+            })
     }
 
     /// The error of a proposal, change or read that came to `outcome`.
@@ -1227,10 +1284,9 @@ fn progress(status: &Status, id: NodeId) -> Progress {
 /// vote, which it keeps: without the base it would have the state and not
 /// know who its members are.
 fn founded(
-    opened: std::result::Result<(Journal, oleaph_cft::Recovered), oleaph_cft::JournalError>,
+    (mut journal, mut recovered): (Journal, oleaph_cft::Recovered),
     machine: &ShardMachine,
 ) -> Result<((Journal, oleaph_cft::Recovered), Planted)> {
-    let (mut journal, mut recovered) = opened.map_err(journal_failed)?;
     let planted = if recovered == oleaph_cft::Recovered::default() {
         Planted::Now
     } else {

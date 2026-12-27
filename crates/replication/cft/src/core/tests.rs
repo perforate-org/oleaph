@@ -15,6 +15,7 @@ use crate::message::{Answer, Append, Message, Plea, Verdict};
 use crate::position::{Incarnation, Index, Position, Term};
 
 mod fast;
+mod leaving;
 mod sprout;
 
 const HEARTBEAT: u64 = 50;
@@ -186,6 +187,12 @@ impl Cluster {
                     .collect();
                 replica.applied = upto;
                 replica.base = base;
+            }
+            Some(Snapshot::Dropped) => {
+                replica.unsynced.clear();
+                replica.disk.clear();
+                replica.applied = Index::ZERO;
+                replica.base = Base::default();
             }
             _ => {}
         }
@@ -554,31 +561,6 @@ fn run_handing(voters: u64, seed: u64, (crashes, handovers): (Crashes, Handovers
         cluster.step(&mut draws, crashes);
     }
     cluster.settle();
-}
-
-/// Random runs of three voters and two more replicas, with changes of
-/// members now and then.
-fn run_with_changes(seed: u64) {
-    let mut cluster = Cluster::new(3, seed);
-    for id in [4, 5] {
-        cluster.join(node(id), seed.wrapping_add(id));
-    }
-    let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    for _ in 0..3000 {
-        if draws.chance(3) {
-            cluster.reconfigure(&mut draws);
-        } else {
-            cluster.step(&mut draws, Crashes::Some);
-        }
-    }
-    cluster.settle();
-}
-
-#[test]
-fn random_runs_with_changes_of_members_keep_the_properties_and_recover() {
-    for seed in 0..100 {
-        run_with_changes(seed);
-    }
 }
 
 #[test]
@@ -1252,6 +1234,8 @@ fn a_follower_acknowledges_growth_once_and_every_heartbeat() {
     cluster.handle(node(1), Event::Tick(deadline));
     deliver(&mut cluster);
     assert_eq!(acks(&cluster), 1, "a heartbeat gets an answer");
+    let next = cluster.replicas[&node(1)].core.deadline;
+    assert_eq!(next, deadline.after(HEARTBEAT), "the next one");
 }
 
 #[test]
@@ -1391,7 +1375,9 @@ fn a_replica_compacts_only_what_it_committed_and_its_disk_holds() {
     );
     let step = core.compact(Index::new(2)).unwrap();
     assert_eq!(
-        step.snapshot().map(|snapshot| snapshot.tail().len()),
+        step.snapshot()
+            .cloned()
+            .map(|snapshot| snapshot.into_parts().1.len()),
         Some(1),
         "the log keeps the command after the blank entry"
     );
