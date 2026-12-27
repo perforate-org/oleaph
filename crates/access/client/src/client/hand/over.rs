@@ -194,7 +194,8 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
     /// Hands the write to one member of the committee, the first of its
     /// turn, and meanwhile has as many members after it as must agree with
     /// it watch for its ingresses, until they do: what they tell goes to
-    /// `hearing`. A member that cannot be reached is replaced by the next.
+    /// `hearing`. A member that cannot be reached is replaced by the next,
+    /// and where those asked differ, as when one lies, the next watches too.
     /// Once the write takes much longer than most do ([`Usual`]), it is
     /// handed to the next member too: that settles it though the first, or
     /// one that watches, just stopped. Meanwhile too, members that went away
@@ -243,14 +244,13 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
         asked.extend(hand(handed.clone()));
         let watching =
             watch(self.write.asks()).map(|watching| Request::Shard(self.write.shard(), watching));
+        let watched = |member: Option<(NodeId, Peer)>| {
+            let request = watching.clone()?;
+            Some(self.heard(member?, request, self.write.slots()).boxed())
+        };
         for member in members.by_ref().take(self.write.wanted().saturating_sub(1)) {
-            if let Some(request) = &watching {
-                waits.asked([&member]);
-                asked.push(
-                    self.heard(member, request.clone(), self.write.slots())
-                        .boxed(),
-                );
-            }
+            waits.asked([&member]);
+            asked.extend(watched(Some(member)));
         }
         let overdue = self.through.usual().overdue(self.write.shard());
         while !hearing.heard() {
@@ -271,7 +271,13 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
             };
             waits.answered(id);
             match answer {
-                Ok(reply) => hearing.hear(id, &slots, reply),
+                Ok(reply) => {
+                    hearing.hear(id, &slots, reply);
+                    // Members that differ leave it to another which is right.
+                    let more = members.next_if(|_| hearing.differ(self.write.wanted()));
+                    waits.asked(more.iter());
+                    asked.extend(watched(more));
+                }
                 // Only the member handed the write is replaced: a watcher
                 // that cannot be reached leaves the rest to the rounds
                 // after.

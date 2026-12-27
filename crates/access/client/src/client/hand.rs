@@ -185,6 +185,13 @@ impl Hearing {
             .collect()
     }
 
+    /// Whether as many as `wanted`, who would be enough if they agreed, told
+    /// of an ingress and do not.
+    fn differ(&self, wanted: usize) -> bool {
+        let mut told = self.told.iter().zip(&self.counted);
+        told.any(|(told, counted)| told.is_none() && counted.len() >= wanted)
+    }
+
     /// Whether enough agree on each ingress.
     pub(super) fn heard(&self) -> bool {
         self.told.iter().all(Option::is_some)

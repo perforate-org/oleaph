@@ -171,6 +171,25 @@ fn a_write_that_takes_long_goes_to_one_member_more_and_the_silent_one_is_passed_
 }
 
 #[test]
+fn members_that_differ_on_a_write_leave_it_to_the_next() {
+    let applied = |version| {
+        let outcome = Outcome::Committed(Version::new(version));
+        Reply::Status(crate::Status::Applied(outcome))
+    };
+    let honest = |id| (id, Node::says(applied(5)));
+    let client = signing(&[honest(1), (2, Node::says(applied(9))), honest(3), honest(4)]);
+    let agree = Some(Reply::Applied(Outcome::Committed(Version::new(5))));
+    assert_eq!(agreed(&client, write()), agree, "the liar watches");
+    assert_eq!(client.reach.calls(), [1, 2, 3]);
+    client.reach.asked.lock().clear();
+    assert_eq!(agreed(&client, write()), agree, "the liar carries it");
+    assert_eq!(client.reach.calls(), [2, 3, 4]);
+    client.reach.asked.lock().clear();
+    assert_eq!(agreed(&client, write()), agree, "it is not asked");
+    assert_eq!(client.reach.calls(), [3, 4], "nor another");
+}
+
+#[test]
 fn a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then() {
     let committed = Outcome::Committed(Version::new(5));
     let client = signing(&[
