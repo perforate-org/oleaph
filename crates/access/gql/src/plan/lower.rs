@@ -15,7 +15,9 @@ use lara_graph::EdgeLabel;
 use leaph_gql::Value;
 use leaph_gql::ast;
 use leaph_gql::ast::SetOp;
+use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
+use leaph_gql_eval::postgres::eval_postgres_function;
 use leaph_gql_planner::PhysicalPlan;
 use leaph_gql_planner::output_schema::derive_output_schema;
 use leaph_gql_planner::plan::{
@@ -338,7 +340,8 @@ impl Lower<'_> {
                 scope.close(steps);
                 steps.push(project(columns, (*distinct).into(), scope));
             }
-            PlanOp::Window { window } => {
+            PlanOp::Window { window, first } => {
+                let window = (&**window, first.as_ref());
                 steps.push(window::window(&mut self.terms, window, scope)?);
             }
             PlanOp::Sort { order_by } => steps.push(Step::Sort(self.terms.order(order_by, scope)?)),
@@ -804,13 +807,37 @@ impl Lower<'_> {
         scope: &mut Scope,
     ) -> Result<Step, Refused> {
         let mut number = |given: Option<&ast::Expr>| {
-            given.map(|given| self.terms.expr(given, scope)).transpose()
+            let number = given.map(|given| self.terms.expr(given, scope));
+            Ok(number.transpose()?.map(at_once))
         };
         Ok(Step::Slice {
             skip: number(skip)?,
             most: number(most)?,
         })
     }
+}
+
+/// `number`, already worked out if it is the greatest of values that are given:
+/// so the planner says that a number of rows is not less than none.
+fn at_once(number: Expr) -> Expr {
+    let of = if let Expr::Local(_, of) = &number {
+        of
+    } else {
+        &number
+    };
+    let Expr::Apply(Function::Postgres(greatest @ PostgresFunction::Greatest), of) = of else {
+        return number;
+    };
+    let given = of.iter().map(|value| {
+        if let Expr::Constant(value) = value {
+            Some(value.clone())
+        } else {
+            None
+        }
+    });
+    let given: Option<Vec<_>> = given.collect();
+    let greatest = given.and_then(|given| eval_postgres_function(*greatest, &given).ok());
+    greatest.map_or(number, Expr::Constant)
 }
 
 /// Has the step among `steps` that gives a row for each entry of the list in
@@ -932,12 +959,14 @@ fn refused(op: &PlanOp) -> Refused {
 mod tests {
     use std::collections::BTreeMap;
 
+    use leaph_gql::Value;
     use leaph_gql::parser;
     use leaph_gql::type_check::NoSchema;
     use leaph_gql_planner::build_block_plan;
 
     use super::{Purpose, each_step, lower};
     use crate::catalog::{Catalog, Named};
+    use crate::plan::ranked::sliced;
     use crate::plan::{Slot, Step, Unnested};
 
     /// The places of the columns that `query` comes to.
@@ -988,5 +1017,22 @@ mod tests {
         });
         assert_eq!(newest.len(), 1);
         assert_eq!(left, newest);
+    }
+
+    #[test]
+    fn a_number_of_rows_that_is_given_is_worked_out_at_once() {
+        let query = "SELECT n FROM (SELECT n, row_number() OVER (ORDER BY n) AS r \
+                     FROM generate_series(1, 9) AS n) AS t WHERE r <= $1";
+        let plan = leaph_sql::plan(query, &NoSchema, None).unwrap();
+        let numbers = [-1, 4].map(|most| {
+            let given = BTreeMap::from([("1".to_owned(), Value::Int64(most))]);
+            let mut lowered = lower(&plan, Purpose::Read, &Catalog::default(), &given).unwrap();
+            let mut numbers = Vec::new();
+            each_step(&mut lowered.plan.steps, &mut |step| {
+                numbers.extend(sliced(step));
+            });
+            numbers
+        });
+        assert_eq!(numbers, [[0], [4]]);
     }
 }
