@@ -1,19 +1,26 @@
 //! Following the registry: a shard whose terms follow one takes, now and
 //! then, what its committee lists for the shard.
 //!
+//! The registry's committee changes too, and then only the new one certifies
+//! what the registry lists. So each member first offers the word of the
+//! committee its shard believes that another decides after it, one epoch at
+//! a time.
+//!
 //! Each member of the shard asks for the proofs on its own: from its own
 //! replica of the registry, when the node keeps one, or else from the
 //! members of the committee its terms believe for the registry. It offers
 //! them only when they list a later version than the terms follow, so
 //! members offer nothing while the registry stands still.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use oleaph_bft::Listed;
 use oleaph_shard::ShardId;
 
+use super::record::went_on;
 use crate::charter::Committees;
-use crate::{Net, listed};
+use crate::{Net, client, listed};
 
 /// How often the node asks whether its shards' registries moved on.
 pub const EVERY: Duration = Duration::from_secs(10);
@@ -61,6 +68,13 @@ pub async fn follow(
         .terms()
         .following()
         .ok_or(Unfollowed::Unfollowing(shard))?;
+    if let Some(vouchers) = replica.terms().believes(registry) {
+        let at = (vouchers, &BTreeMap::new());
+        for succession in went_on(committees, &client(net), registry, at).await {
+            // Another member may have offered it.
+            let _offered = replica.succeed(&succession).await;
+        }
+    }
     let takes = |listed: &Listed| replica.listing(listed).is_ok();
     let listed = listed(net, committees, shard, takes)
         .await

@@ -75,7 +75,6 @@ pub struct Config {
     /// knows the member by.
     key: Option<SigningKey>,
     vouchers: Vouchers,
-    epoch: Epoch,
     rota: Rota,
     rest: Rest,
     quota: Quota,
@@ -227,8 +226,8 @@ impl Config {
     /// It paces itself [`Cadence::STRICT`]. If that is not the key the
     /// committee knows it by, it is a [`Config::follower`].
     #[must_use]
-    pub fn new(node: NodeId, key: SigningKey, vouchers: Vouchers, epoch: Epoch) -> Self {
-        Self::follower(node, vouchers, epoch).voting(Some(key))
+    pub fn new(node: NodeId, key: SigningKey, vouchers: Vouchers) -> Self {
+        Self::follower(node, vouchers).voting(Some(key))
     }
 
     /// The same member, which votes with `key`, if that is the key its
@@ -244,13 +243,12 @@ impl Config {
     /// Node `node`, which follows what the committee of `vouchers` decides
     /// in `epoch` and has no key to vote with.
     #[must_use]
-    pub fn follower(node: NodeId, vouchers: Vouchers, epoch: Epoch) -> Self {
+    pub fn follower(node: NodeId, vouchers: Vouchers) -> Self {
         let rota = Rota::new(vouchers.committee().members(), Rank::TOP);
         Self {
             node,
             key: None,
             vouchers,
-            epoch,
             rota,
             rest: Rest::Idle,
             quota: Quota::default(),
@@ -334,7 +332,7 @@ impl Config {
     /// The epoch of the committee it sits in.
     #[must_use]
     pub const fn epoch(&self) -> Epoch {
-        self.epoch
+        self.vouchers.epoch()
     }
 
     /// The committee it sits in, and the domain the committee signs in.
@@ -694,15 +692,15 @@ impl Core {
             .vouchers
             .committee()
             .members()
-            .map(|member| (BlockId::genesis(domain, config.epoch, member), member))
+            .map(|member| (BlockId::genesis(domain, config.epoch(), member), member))
             .collect();
         let turns = Turns::new(config.vouchers.committee().members(), domain);
-        let ledger = Ledger::new(turns, config.tolerance()).of(config.epoch, config.led.clone());
+        let ledger = Ledger::new(turns, config.tolerance()).of(config.epoch(), config.led.clone());
         let witnesses = Witnesses::new(config.tolerance());
         let members = config.vouchers.committee().members();
         let drain = Drain::new(members, config.tolerance());
         Self {
-            own: BlockId::genesis(domain, config.epoch, config.node),
+            own: BlockId::genesis(domain, config.epoch(), config.node),
             taken: Round::FIRST,
             dag: Dag::founded(first)
                 .within(config.quota)
@@ -836,7 +834,7 @@ impl Core {
             self.config.vouchers.domain(),
         );
         let ledger = Ledger::new(turns, self.config.tolerance());
-        let ledger = ledger.of(self.config.epoch, self.config.led.clone());
+        let ledger = ledger.of(self.config.epoch(), self.config.led.clone());
         self.ledger = ledger.resumed(&base);
         self.base = Some(base);
     }
@@ -1227,7 +1225,7 @@ impl Core {
     /// the block waits for, and then the blocks that waited for it.
     fn receive(&mut self, block: Block, step: &mut Step, known: Known) -> Result<(), Unfit> {
         let epoch = block.header().epoch();
-        if epoch != self.config.epoch {
+        if epoch != self.config.epoch() {
             return Err(Unfit::OtherEpoch(epoch));
         }
         // A block it holds is nothing new, however often it comes.
@@ -1632,7 +1630,7 @@ impl Core {
         let header = BlockHeader::new(
             Origin::new(
                 self.config.node,
-                self.config.epoch,
+                self.config.epoch(),
                 rules.round(),
                 self.now.max(last),
             ),

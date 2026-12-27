@@ -57,7 +57,7 @@ fn meta_shard() -> Shard {
 fn meta() -> Vouchers {
     let first = committee(&[1, 2, 3, 4]);
     let domain = Domain::of(ShardId::META, &first);
-    Vouchers::new(first, domain)
+    Vouchers::new(Epoch::FIRST, first, domain)
 }
 
 /// The charter of `shard` with a first committee of `members`, signed
@@ -390,7 +390,6 @@ fn a_charter_with_both_sides_consent_is_recorded() {
     assert_eq!(
         meta.standing(0),
         Some(Standing::new(
-            Epoch::FIRST,
             self::meta(),
             change(0, &[1, 2, 3, 4]).peers().clone()
         )),
@@ -412,14 +411,10 @@ fn a_charter_with_both_sides_consent_is_recorded() {
         None,
         "no record of none"
     );
-    let first = Vouchers::new(committee(&members), domain_of(7, &members));
+    let first = Vouchers::new(Epoch::FIRST, committee(&members), domain_of(7, &members));
     assert_eq!(
         meta.standing(7),
-        Some(Standing::new(
-            Epoch::FIRST,
-            first,
-            change(0, &members).peers().clone()
-        )),
+        Some(Standing::new(first, change(0, &members).peers().clone())),
         "chartered"
     );
     assert_eq!(
@@ -580,13 +575,13 @@ fn a_committee_changes_with_a_quorum_of_today_s() {
     let next = handover(7, domain, 1, &[21, 22, 23, 24], &[11, 12, 13]);
     assert_eq!(meta.make(&next), meta.applied(2));
     let today = Vouchers::new(
+        Epoch::new(1),
         committee(&[21, 22, 23, 24]),
         domain.next(&change(1, &[21, 22, 23, 24])),
     );
     assert_eq!(
         meta.standing(7),
         Some(Standing::new(
-            Epoch::new(1),
             today.clone(),
             change(1, &[21, 22, 23, 24]).peers().clone()
         )),
@@ -1725,7 +1720,7 @@ fn a_committee_splits_its_shard_s_span_into_a_new_shard() {
         first.vouchers(),
         &{
             let heirs = heirs(&committee(&members));
-            Vouchers::new(heirs.clone(), Domain::of(right, &heirs))
+            Vouchers::new(Epoch::FIRST, heirs.clone(), Domain::of(right, &heirs))
         },
         "the same members under keys of their own there, in its domain"
     );

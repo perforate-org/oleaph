@@ -240,7 +240,7 @@ fn domain(id: u64) -> Domain {
 
 /// The committee of shard `id`.
 pub(crate) fn peer(id: u64) -> Vouchers {
-    Vouchers::new(committee(), domain(id))
+    Vouchers::new(crate::view::Epoch::FIRST, committee(), domain(id))
 }
 
 /// Terms that prove, believing the committees of shards 1 and 2.
