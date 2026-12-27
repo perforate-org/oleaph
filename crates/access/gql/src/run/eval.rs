@@ -152,7 +152,7 @@ impl<'f> Sight<'f> {
     pub(super) fn eval(&self, expr: &Expr, row: &Row) -> Result<Value, Fault> {
         match expr {
             Expr::Constant(value) => Ok(value.clone()),
-            Expr::Bound(slot) => Ok(row.get(*slot).into_owned()),
+            Expr::Bound(slot) => Ok(row.held(*slot).value().into_owned()),
             Expr::Property(of, property) => self.property(of, property, row),
             Expr::Labeled(of, labels) => self.labeled(of, labels, row),
             Expr::And(both) => self.either(both, scalar::eval_and_expr, row),

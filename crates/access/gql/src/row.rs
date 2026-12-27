@@ -27,7 +27,7 @@ impl Held {
     const NOTHING: Self = Self::Value(Value::Null);
 
     /// The value it is.
-    fn value(&self) -> Cow<'_, Value> {
+    pub(crate) fn value(&self) -> Cow<'_, Value> {
         match self {
             Self::Element(element) => Cow::Owned(element.clone().into_value()),
             Self::Value(value) => Cow::Borrowed(value),
@@ -86,12 +86,7 @@ impl Row {
         Self::default().with(values)
     }
 
-    /// What `slot` holds, as a value.
-    pub(crate) fn get(&self, slot: Slot) -> Cow<'_, Value> {
-        self.held(slot).value()
-    }
-
-    /// What `slot` holds, as the row has it.
+    /// What `slot` holds.
     pub(crate) fn held(&self, slot: Slot) -> &Held {
         self.0.get(slot.get()).unwrap_or(&Held::NOTHING)
     }
@@ -185,7 +180,7 @@ mod tests {
         let row = Row::of([(Slot::FIRST, Element::Node(vertex))]);
         let value = Element::Node(vertex).into_value();
         assert_eq!(Row::of([(Slot::FIRST, value.clone())]), row);
-        assert_eq!(*row.get(Slot::FIRST), value);
+        assert_eq!(*row.held(Slot::FIRST).value(), value);
         assert_eq!(row.held(Slot::FIRST).vertex(), Some(vertex));
         assert_eq!(row.held(Slot::FIRST.next()).vertex(), None);
     }

@@ -156,7 +156,7 @@ fn turn(
         return None;
     }
     let mut most = paging.first;
-    if let Some(cursor) = Cursor::of(&row.get(paging.rest)) {
+    if let Some(cursor) = Cursor::of(&row.held(paging.rest).value()) {
         most = cursor.most;
         match way {
             Way::Ascending => stretch.start = [&cursor.key[..], &[0]].concat(),
@@ -223,7 +223,7 @@ pub(in crate::run) async fn paged<G: Graph>(
         .iter()
         .map(|turn| page(turn.vertex, turn.stretch.clone(), way, turn.most));
     let Some(held) = held(known, index, pages.collect()).await? else {
-        let is_begun = |row: &Row| Cursor::of(&row.get(paging.rest)).is_some();
+        let is_begun = |row: &Row| Cursor::of(&row.held(paging.rest).value()).is_some();
         if rows.iter().any(is_begun) {
             // It was to go by before, and all is of one moment.
             return Err(Broken::Lost);
@@ -299,7 +299,7 @@ impl Ahead {
     pub(in crate::run) fn of(rest: Slot, rows: &mut [Row]) -> Self {
         let mut ahead = Vec::new();
         for row in rows {
-            if let Some(cursor) = Cursor::of(&row.get(rest)) {
+            if let Some(cursor) = Cursor::of(&row.held(rest).value()) {
                 ahead.push((cursor, row.clone()));
                 row.put(rest, Value::Null);
             }

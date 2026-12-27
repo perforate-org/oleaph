@@ -148,7 +148,7 @@ fn first(most: usize, keys: &[(Expr, Order)], rows: Vec<Row>) -> Vec<Row> {
     let key = |row: &Row| -> Vec<_> {
         slots
             .iter()
-            .map(|slot| row.get(*slot).into_owned())
+            .map(|slot| row.held(*slot).value().into_owned())
             .collect()
     };
     let keyed = (0_usize..).zip(rows.iter().map(key));
@@ -186,7 +186,7 @@ pub(crate) fn last(most: usize, keys: &[(Expr, Order)], rows: &[Row]) -> Option<
     let key = |row: &Row| -> Vec<_> {
         slots
             .iter()
-            .map(|slot| row.get(*slot).into_owned())
+            .map(|slot| row.held(*slot).value().into_owned())
             .collect()
     };
     let sorted = try_sort_by(rows.iter().map(key).collect(), |left, right| {
@@ -226,7 +226,9 @@ mod tests {
     fn wanted(steps: &[Step]) -> Vec<i128> {
         let rows = [3, 1, 2, 1].map(|held| Row::of([(Slot::FIRST, Value::Int64(held))]));
         let rows = Wanted::by(steps).of(rows.to_vec());
-        let held = rows.iter().map(|row| row.get(Slot::FIRST).as_i128());
+        let held = rows
+            .iter()
+            .map(|row| row.held(Slot::FIRST).value().as_i128());
         held.collect::<Option<_>>().unwrap()
     }
 

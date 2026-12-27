@@ -50,7 +50,9 @@ type Group = Vec<GroupKey>;
 
 /// The group of `row` by what it holds in `slots`.
 fn group_of(slots: &[Slot], row: &Row) -> Group {
-    let values = slots.iter().map(|slot| row.get(*slot).into_owned());
+    let values = slots
+        .iter()
+        .map(|slot| row.held(*slot).value().into_owned());
     values.map(GroupKey::new).collect()
 }
 
@@ -203,7 +205,7 @@ pub(super) fn combine(how: SetOp, slots: &[Slot], rows: Vec<Row>, others: Vec<Ro
 /// How many rows `row` stands for, as it has in `slot`: itself, if it says
 /// nothing.
 fn times(slot: Slot, row: &Row) -> NonZeroU64 {
-    let times = if let Value::Uint64(times) = &*row.get(slot) {
+    let times = if let Value::Uint64(times) = &*row.held(slot).value() {
         NonZeroU64::new(*times)
     } else {
         None

@@ -595,7 +595,7 @@ impl Way {
                 let at = usize::try_from(placed.step).unwrap_or(usize::MAX);
                 before(steps.get(at..).unwrap_or_default(), after.clone())
             });
-            held.extend(slots.iter().map(|slot| placed.row.get(*slot)));
+            held.extend(slots.iter().map(|slot| placed.row.held(*slot).value()));
         }
         held
     }

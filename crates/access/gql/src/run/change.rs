@@ -232,7 +232,7 @@ async fn upsert<G: Graph>(
             let matched = known.filter(conditions, matched.into()).await?;
             let nodes = matched
                 .iter()
-                .map(|row| vec![vec![row.get(*slot).into_owned()]]);
+                .map(|row| vec![vec![row.held(*slot).value().into_owned()]]);
             met_again |= group::unlike(nodes.collect()).len() < matched.len();
             matched
         }
@@ -254,7 +254,9 @@ fn key(
     (ends, with): (&[Slot], &[Expr]),
     row: &Row,
 ) -> Result<Vec<Value>, Fault> {
-    let ends = ends.iter().map(|end| Ok(row.get(*end).into_owned()));
+    let ends = ends
+        .iter()
+        .map(|end| Ok(row.held(*end).value().into_owned()));
     let with = with.iter().map(|value| {
         let value = sight.eval(value, row)?;
         if value == Value::Null {
@@ -372,7 +374,7 @@ impl Doomed {
         let mut doomed = Self::default();
         for (slot, leaving) in all {
             for row in rows {
-                doomed.add(&row.get(*slot), *leaving)?;
+                doomed.add(&row.held(*slot).value(), *leaving)?;
             }
         }
         let is_there = |vertex: &GlobalVertexId| facts.is_there(*vertex).is_ok();
@@ -462,7 +464,7 @@ fn outcomes(sight: &Sight<'_>, all: &[Written<'_>]) -> Result<Vec<Outcome>, Faul
             .iter()
             .flat_map(|row| items.iter().map(move |item| (row, item)))
         {
-            if let Some(owner) = target(&row.get(*slot), rewrite)? {
+            if let Some(owner) = target(&row.held(*slot).value(), rewrite)? {
                 let rewriting = written.entry(owner).or_default();
                 rewriting.add(sight, rewrite, row)?;
             }
