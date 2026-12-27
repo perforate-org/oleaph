@@ -55,8 +55,11 @@ enum Found {
 /// The keys from one bound to another.
 type Stretch = (Bound<Vec<u8>>, Bound<Vec<u8>>);
 
+/// A [`Stretch`] of someone else.
+type Lent<'keys> = (Bound<&'keys [u8]>, Bound<&'keys [u8]>);
+
 /// `stretch`, borrowed.
-fn lent((start, end): &Stretch) -> (Bound<&[u8]>, Bound<&[u8]>) {
+fn lent((start, end): &Stretch) -> Lent<'_> {
     (
         start.as_ref().map(Vec::as_slice),
         end.as_ref().map(Vec::as_slice),
@@ -228,7 +231,7 @@ struct Asking<'trials, H> {
 
 impl<H> Asking<'_, H> {
     /// The keys of `stretch`, unless a call before wrote some of them.
-    fn among(&self, (start, end): (Bound<&[u8]>, Bound<&[u8]>)) -> Result<Stretch, Untold> {
+    fn among(&self, (start, end): Lent<'_>) -> Result<Stretch, Untold> {
         let written = self.written.read().unwrap_or_else(PoisonError::into_inner);
         if written
             .keys()
