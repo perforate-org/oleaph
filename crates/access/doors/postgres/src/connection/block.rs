@@ -65,20 +65,7 @@ impl<S: Shards> Client<'_, S> {
         }
     }
 
-    /// The answer to `text`, which only reads.
-    async fn read(
-        &self,
-        namespace: NamespaceId,
-        text: Text,
-        parameters: &BTreeMap<String, Value>,
-    ) -> Result<Answer, Unanswered> {
-        match self {
-            Self::Whole(queries) => queries.read(namespace, text, parameters).await,
-            Self::Reads(reads) => reads.read(namespace, text, parameters).await,
-        }
-    }
-
-    /// The same, as of a moment.
+    /// The answer to `text`, which only reads, as of a moment.
     async fn read_at(
         &self,
         at: (NamespaceId, Deadline),
@@ -210,7 +197,7 @@ impl<'a, S: Shards> Block<'a, S> {
         settings: &Settings,
     ) -> Result<Answer, Refusal> {
         self.check()?;
-        let parameters = &*self.told(text, parameters, settings);
+        let parameters = &*settings.placed(self.told(text, parameters, settings));
         if verb != Verb::Select && matches!(self.client, Client::Reads(_)) {
             let said =
                 format!("permission denied: you may read here, and {verb} changes something");
@@ -222,8 +209,13 @@ impl<'a, S: Shards> Block<'a, S> {
                     let asked = queries.ask(self.namespace, text.clone(), parameters);
                     Ok(asked.await?)
                 }
-                Client::Whole(_) | Client::Reads(_) => {
-                    let asked = self.client.read(self.namespace, text.clone(), parameters);
+                Client::Whole(queries) => {
+                    // It may change something on the way to its rows.
+                    let asked = queries.ask(self.namespace, text.clone(), parameters);
+                    entry.unless_stopped(asked).await
+                }
+                Client::Reads(reads) => {
+                    let asked = reads.read(self.namespace, text.clone(), parameters);
                     entry.unless_stopped(asked).await
                 }
             };

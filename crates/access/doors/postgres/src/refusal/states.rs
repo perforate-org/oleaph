@@ -93,7 +93,7 @@ impl From<&PlannerError> for State {
 impl From<&SqlError> for State {
     fn from(why: &SqlError) -> Self {
         match why {
-            SqlError::Unsupported { .. } => Self::Unsupported,
+            SqlError::Unsupported { .. } | SqlError::NoReturning(_) => Self::Unsupported,
             SqlError::TooDeep { .. } => Self::TooDeep,
             SqlError::UnknownColumn { .. } => Self::UndefinedColumn,
             SqlError::NoTable { .. } | SqlError::UnknownTable(_) => Self::UndefinedTable,
@@ -112,7 +112,7 @@ impl From<&SqlError> for State {
                 ..
             } => Self::WrongObject,
             SqlError::Number(_) => Self::OutOfRange,
-            SqlError::UngroupedColumn(_) => Self::Ungrouped,
+            SqlError::UngroupedColumn(_) | SqlError::Grouping => Self::Ungrouped,
             SqlError::Recursion { .. } => Self::Recursion,
             SqlError::Window { .. } => Self::Window,
             SqlError::Position(_) | SqlError::NotUnique { .. } | SqlError::ColumnNames { .. } => {
@@ -251,6 +251,7 @@ impl From<ExprEvaluationError> for State {
             ExprEvaluationError::NumericOverflow
             | ExprEvaluationError::NumericPrecisionOverflow
             | ExprEvaluationError::NonFiniteNumeric => Self::OutOfRange,
+            ExprEvaluationError::UnknownTimeZone => Self::BadSetting,
             ExprEvaluationError::InvalidValue
             | ExprEvaluationError::IncomparableValues
             | ExprEvaluationError::UnsupportedNumericConversion => Self::Mistyped,
@@ -381,6 +382,7 @@ mod tests {
             (SqlError::NotLabel(some()), State::WrongObject),
             (SqlError::Number(some()), State::OutOfRange),
             (SqlError::UngroupedColumn(some()), State::Ungrouped),
+            (SqlError::Grouping, State::Ungrouped),
             (SqlError::NoWindow(some()), State::NoSetting),
             (SqlError::Position(some()), State::BadPosition),
             (SqlError::Plan(planned()), State::Unsupported),
@@ -465,6 +467,7 @@ mod tests {
             (Wrong::NumericOverflow, State::OutOfRange),
             (Wrong::NumericPrecisionOverflow, State::OutOfRange),
             (Wrong::NonFiniteNumeric, State::OutOfRange),
+            (Wrong::UnknownTimeZone, State::BadSetting),
             (Wrong::InvalidValue, State::Mistyped),
             (Wrong::IncomparableValues, State::Mistyped),
             (Wrong::UnsupportedNumericConversion, State::Mistyped),

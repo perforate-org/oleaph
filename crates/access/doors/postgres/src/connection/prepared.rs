@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Session, Set, SetTo, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Parsed, Shape, Unfit};
@@ -262,7 +263,8 @@ impl Prepared {
         }
     }
 
-    /// The values of its parameters, which a client wrote in `formats`.
+    /// The values of its parameters, which a client whose clocks are set to
+    /// `zone` wrote in `formats`.
     ///
     /// # Errors
     ///
@@ -271,6 +273,7 @@ impl Prepared {
         &self,
         written: &[Option<Vec<u8>>],
         formats: &Formats,
+        zone: Option<&SessionZone>,
     ) -> Result<Vec<Value>, Refusal> {
         let (count, wanted) = (written.len(), self.parameters.len());
         if count != wanted {
@@ -281,7 +284,7 @@ impl Prepared {
         let values = each.map(|(place, (bytes, parameter))| {
             let read = |given: &Vec<u8>| {
                 let format = formats.at(place);
-                value::read(parameter.told, format, given, parameter.wanted)
+                value::read((parameter.told, parameter.wanted), format, given, zone)
             };
             bytes.as_ref().map_or(Ok(Value::Null), read)
         });

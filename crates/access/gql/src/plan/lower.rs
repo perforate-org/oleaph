@@ -19,8 +19,8 @@ use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_planner::PhysicalPlan;
 use leaph_gql_planner::output_schema::derive_output_schema;
 use leaph_gql_planner::plan::{
-    AggregateSpec, EdgeLabelRef, FixpointRows, InlineProcedureScope, PlanOp, ProjectColumn,
-    VarLenSpec, WcojEdge,
+    AggregateSpec, EdgeLabelRef, FixpointRows, GroupingSet, InlineProcedureScope, MergeBy, PlanOp,
+    ProjectColumn, VarLenSpec, WcojEdge,
 };
 
 use self::expr::Terms;
@@ -35,8 +35,8 @@ use crate::plan::narrow::narrow;
 use crate::plan::ranked::ranked;
 use crate::plan::seek::seek;
 use crate::plan::{
-    Along, Branch, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Slot, Step, Taken,
-    Unmatched, Unnested, Walks,
+    Along, Aside, Branch, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot, Step,
+    Taken, Unmatched, Unnested, Walks,
 };
 
 /// Why a query is not one this crate answers.
@@ -125,13 +125,13 @@ pub(crate) fn lower(
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Lowered, Refused> {
     let mut lower = Lower {
-        terms: Terms::new(catalog, parameters),
+        terms: Terms::new(catalog, parameters)?,
         purpose,
     };
     let mut scope = Scope::default();
     let mut steps = seek(lower.steps(plan.ops(), &mut scope)?, catalog);
     lower.terms.learned()?;
-    if steps.iter_mut().any(changes_within) {
+    if steps.iter_mut().any(nests_change) {
         return Err(Refused::unsupported("a change within a query"));
     }
     let columns = match purpose {
@@ -165,6 +165,15 @@ pub(crate) fn lower(
     })
 }
 
+/// Whether a list of steps within `step`, one of the outermost, changes
+/// anything that it may not: those that stand beside the others may.
+fn nests_change(step: &mut Step) -> bool {
+    if let Step::Aside(aside) = step {
+        return aside.steps.iter_mut().any(changes_within);
+    }
+    changes_within(step)
+}
+
 /// Whether a list of steps within `step` changes anything.
 fn changes_within(step: &mut Step) -> bool {
     let mut within = step.within().into_iter().flatten();
@@ -195,6 +204,26 @@ struct Walked<'q> {
     near: Option<&'q str>,
     far: Option<&'q str>,
     path: Option<&'q str>,
+}
+
+/// The groupings `sets` by those of the keys `by`, each of them a place.
+fn several(by: &[Expr], sets: &[GroupingSet]) -> Result<Sets, Refused> {
+    let keys = by.iter().map(|key| {
+        if let Expr::Bound(slot) = key {
+            return Some(*slot);
+        }
+        None
+    });
+    let keys = keys.collect::<Option<_>>();
+    let keys = keys.ok_or_else(|| Refused::unsupported("grouping sets of no variables"))?;
+    let each = sets.iter().map(|set| {
+        let places = set.items.iter().map(|place| usize::try_from(*place));
+        places.filter_map(Result::ok).collect()
+    });
+    Ok(Sets {
+        keys,
+        each: each.collect(),
+    })
 }
 
 impl Lower<'_> {
@@ -295,10 +324,15 @@ impl Lower<'_> {
             } => {
                 steps.push(self.fixpoint([first, step], newest, *kept, scope)?);
             }
+            PlanOp::Aside { variable, body } => {
+                steps.push(self.aside(body.ops(), variable, scope)?);
+            }
+            PlanOp::Current => steps.push(Step::Current),
             PlanOp::Aggregate {
                 group_by,
+                sets,
                 aggregates,
-            } => self.group(group_by, aggregates, scope, steps)?,
+            } => self.group((group_by, sets), aggregates, scope, steps)?,
             PlanOp::Project { columns, distinct } | PlanOp::Materialize { columns, distinct } => {
                 let columns = self.columns(op, columns, scope)?;
                 scope.close(steps);
@@ -326,11 +360,7 @@ impl Lower<'_> {
                 on_create,
             } if self.purpose != Purpose::Read => {
                 scope.close(steps);
-                let before = scope.clone();
-                let matcher = self.branch(matcher, scope)?;
-                let made = (on_create.as_slice(), before);
-                let merge = change::merge(&mut self.terms, (by, on_match), made, scope)?;
-                steps.push(Step::Merge(matcher, Box::new(merge)));
+                steps.push(self.merge((by, matcher), [on_match, on_create], scope)?);
             }
             other if other.is_dml() && self.purpose != Purpose::Read => {
                 scope.close(steps);
@@ -420,13 +450,14 @@ impl Lower<'_> {
     /// in when the scope closes.
     fn group(
         &mut self,
-        keys: &[ast::Expr],
+        (keys, sets): (&[ast::Expr], &[GroupingSet]),
         aggregates: &[AggregateSpec],
         scope: &mut Scope,
         steps: &mut Vec<Step>,
     ) -> Result<(), Refused> {
         scope.close(steps);
         let by = self.terms.exprs(keys, scope)?;
+        let sets = (!sets.is_empty()).then(|| several(&by, sets)).transpose()?;
         let mut folds = Vec::new();
         for aggregate in aggregates {
             let fold = self.terms.fold(&expr::Aggregate::from(aggregate), scope)?;
@@ -435,6 +466,7 @@ impl Lower<'_> {
         scope.fold(steps.len(), folds);
         steps.push(Step::Fold {
             by,
+            sets,
             folds: Vec::new(),
             times: scope.fresh(),
         });
@@ -699,6 +731,43 @@ impl Lower<'_> {
                 FixpointRows::Every => Repeats::Kept,
                 FixpointRows::Distinct => Repeats::Dropped,
             },
+        })))
+    }
+
+    /// What finds the pattern `matcher`, and what is changed for the rows that
+    /// it finds and for the others.
+    fn merge(
+        &mut self,
+        (by, matcher): (&MergeBy, &[PlanOp]),
+        [on_match, on_create]: [&[PlanOp]; 2],
+        scope: &mut Scope,
+    ) -> Result<Step, Refused> {
+        let before = scope.clone();
+        let matcher = self.branch(matcher, scope)?;
+        let made = (on_create, before);
+        let merge = change::merge(&mut self.terms, (by, on_match), made, scope)?;
+        Ok(Step::Merge(matcher, Box::new(merge)))
+    }
+
+    /// The change that `ops` make beside the others, what they return being a
+    /// list by the name `variable`.
+    fn aside(
+        &mut self,
+        ops: &[PlanOp],
+        variable: &str,
+        scope: &mut Scope,
+    ) -> Result<Step, Refused> {
+        let mut within = scope.apart();
+        let steps = self.steps(ops, &mut within)?;
+        let returns = derive_output_schema(ops).columns;
+        Ok(Step::Aside(Box::new(Aside {
+            steps,
+            columns: if returns.is_empty() {
+                Vec::new()
+            } else {
+                within.visible()
+            },
+            rows: scope.bind(variable),
         })))
     }
 

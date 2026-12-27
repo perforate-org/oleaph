@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
+use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
@@ -13,6 +14,7 @@ use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use leaph_gql::types::LabelExpr;
 use leaph_gql_eval::cast::eval_cast_expr;
+use leaph_gql_eval::postgres::SessionZone;
 use leaph_gql_planner::plan::AggregateSpec;
 use oleaph_data::PropertyId;
 
@@ -24,7 +26,7 @@ use crate::catalog::table::preset::{Giving, Mint};
 use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
-use crate::plan::given::{NOW, USER};
+use crate::plan::given::{NOW, USER, ZONE};
 use crate::plan::{Repeats, Slot};
 
 /// The parts of an aggregate, whether the planner found it or it stands
@@ -56,6 +58,8 @@ impl<'q> From<&'q AggregateSpec> for Aggregate<'q> {
 pub(super) struct Terms<'q> {
     catalog: &'q Catalog,
     parameters: &'q BTreeMap<String, Value>,
+    /// The zone that the clocks are set to; `None` when that is UTC.
+    zone: Option<Arc<SessionZone>>,
     known: BTreeSet<Name>,
     unknown: Vec<String>,
     /// What is to be written and has no number yet.
@@ -64,13 +68,35 @@ pub(super) struct Terms<'q> {
 
 impl<'q> Terms<'q> {
     /// Terms of a query with `parameters`, its names read in `catalog`.
-    pub(super) const fn new(catalog: &'q Catalog, parameters: &'q BTreeMap<String, Value>) -> Self {
-        Self {
+    pub(super) fn new(
+        catalog: &'q Catalog,
+        parameters: &'q BTreeMap<String, Value>,
+    ) -> Result<Self, Refused> {
+        let zone = parameters.get(ZONE).map(|name| {
+            let name = if let Value::Text(name) = name {
+                name.as_str()
+            } else {
+                ""
+            };
+            let zone = SessionZone::named(name);
+            zone.ok_or_else(|| Refused::unsupported("a time zone of this name"))
+        });
+        let zone = zone.transpose()?.filter(|zone| !zone.is_utc());
+        Ok(Self {
             catalog,
             parameters,
+            zone: zone.map(Arc::new),
             known: BTreeSet::new(),
             unknown: Vec::new(),
             unlearned: BTreeSet::new(),
+        })
+    }
+
+    /// `expr`, a function of values or a `CAST`, by the clocks of whoever asks.
+    fn local(&self, expr: Expr) -> Expr {
+        match &self.zone {
+            Some(zone) => Expr::Local(Arc::clone(zone), Box::new(expr)),
+            None => expr,
         }
     }
 
@@ -150,7 +176,10 @@ impl<'q> Terms<'q> {
     /// What time it is, as a `target`.
     fn now(&self, target: &ValueType) -> Result<Expr, Refused> {
         let now = self.given(NOW)?;
-        let now = eval_cast_expr(now.clone(), target);
+        let now = self.zone.as_ref().map_or_else(
+            || eval_cast_expr(now.clone(), target),
+            |zone| zone.cast(now.clone(), target),
+        );
         now.map(Expr::Constant)
             .map_err(|_| Refused::unsupported("a time that is none"))
     }
@@ -277,8 +306,8 @@ impl<'q> Terms<'q> {
             ExprKind::And(left, right) => self.pair(left, right, scope).map(Expr::And),
             ExprKind::Or(left, right) => self.pair(left, right, scope).map(Expr::Or),
             ExprKind::Cast { expr: of, target } => {
-                let cast = |value| Expr::Cast(Box::new(value), target.clone());
-                self.expr(of, scope).map(cast)
+                let of = Box::new(self.expr(of, scope)?);
+                Ok(self.local(Expr::Cast(of, target.clone())))
             }
             ExprKind::Coalesce(of) => self.exprs(of, scope).map(Expr::Coalesce),
             ExprKind::CaseSimple {
@@ -412,7 +441,12 @@ impl<'q> Terms<'q> {
         for argument in arguments {
             values.push(self.expr(argument, scope)?);
         }
-        Ok(Expr::Apply(function, values))
+        let made = Expr::Apply(function, values);
+        let is_by_clocks = matches!(
+            function,
+            Function::Json(_) | Function::Postgres(_) | Function::Binary(_)
+        );
+        Ok(if is_by_clocks { self.local(made) } else { made })
     }
 
     /// The `property` of `of`.
@@ -588,7 +622,7 @@ pub(crate) fn preset(
     catalog: &Catalog,
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Expr, Refused> {
-    let mut terms = Terms::new(catalog, parameters);
+    let mut terms = Terms::new(catalog, parameters)?;
     terms.expr(preset, &mut Scope::default())
 }
 
@@ -599,7 +633,7 @@ pub(crate) fn clause(clause: &Clause) -> Result<(Expr, Vec<(PropertyId, Slot)>),
     let (catalog, nothing) = (Catalog::default(), BTreeMap::new());
     let mut scope = Scope::default();
     let (says, reads) = clause.over(|column| scope.bind(column));
-    let says = Terms::new(&catalog, &nothing).expr(says, &mut scope)?;
+    let says = Terms::new(&catalog, &nothing)?.expr(says, &mut scope)?;
     Ok((says, reads))
 }
 

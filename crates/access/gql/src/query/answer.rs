@@ -71,6 +71,18 @@ impl Answer {
         &self.rows
     }
 
+    /// It, with what `make` makes of each of its values.
+    ///
+    /// # Errors
+    ///
+    /// The first of `make`.
+    pub fn map<E>(mut self, make: impl Fn(Value) -> Result<Value, E>) -> Result<Self, E> {
+        for value in self.rows.iter_mut().flatten() {
+            *value = make(std::mem::replace(value, Value::Null))?;
+        }
+        Ok(self)
+    }
+
     /// Appends it to `out`.
     ///
     /// # Errors
@@ -237,6 +249,28 @@ mod tests {
             assert_eq!(Answer::decode(&mut reader), Ok(answer));
             assert_eq!(reader.finish(), Ok(()));
         }
+    }
+
+    #[test]
+    fn an_answer_is_made_of_other_values_in_the_same_places() {
+        let columns = || vec![ResultColumn::new("a".to_owned())];
+        let answer = |values: [Value; 2]| {
+            let rows = values.map(|value| vec![value]);
+            Answer::new(columns(), rows.to_vec())
+        };
+        let listed = |value| {
+            if value == Value::Null {
+                return Err("nothing to list");
+            }
+            Ok(Value::List(vec![value]))
+        };
+        let [one, two] = [1, 2].map(Value::Int64);
+        let lists = [&one, &two].map(|value| Value::List(vec![value.clone()]));
+        assert_eq!(answer([one.clone(), two]).map(listed), Ok(answer(lists)));
+        assert_eq!(
+            answer([one, Value::Null]).map(listed),
+            Err("nothing to list")
+        );
     }
 
     #[test]

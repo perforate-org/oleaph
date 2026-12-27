@@ -1,5 +1,8 @@
 //! Rows that are alike: groups of them, sets, and what is made of a group.
 
+mod sets;
+pub(super) mod window;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
@@ -13,7 +16,7 @@ use super::eval::Sight;
 use super::fault::Fault;
 use super::function::known;
 use crate::plan::expr::{Expr, Fold};
-use crate::plan::{Repeats, Slot};
+use crate::plan::{Repeats, Sets, Slot};
 use crate::row::{Held, Row};
 
 /// The very values that a row holds, of which one row can stand for all with
@@ -209,13 +212,19 @@ fn times(slot: Slot, row: &Row) -> NonZeroU64 {
 }
 
 /// How many rows `folds` hold of `rows` to make something of, those that
-/// one of these stands for each by itself.
-pub(super) fn held(folds: &[(Slot, Fold)], slot: Slot, rows: &[Row]) -> Result<usize, Fault> {
+/// one of these stands for each by itself. Each of several `sets` holds them.
+pub(super) fn held(
+    (folds, sets): (&[(Slot, Fold)], &Option<Sets>),
+    slot: Slot,
+    rows: &[Row],
+) -> Result<usize, Fault> {
     for (_, fold) in folds {
         if accumulator(fold)?.holds_every_row() {
             let all = rows.iter().map(|row| times(slot, row).get());
             let all = all.fold(0, u64::saturating_add);
-            return Ok(usize::try_from(all).unwrap_or(usize::MAX));
+            let all = usize::try_from(all).unwrap_or(usize::MAX);
+            let groupings = sets.as_ref().map_or(1, |sets| sets.each.len());
+            return Ok(all.saturating_mul(groupings));
         }
     }
     Ok(rows.len())
@@ -304,14 +313,17 @@ pub(super) fn counted(slot: Slot, rows: &[Row]) -> Vec<Row> {
 
 /// The first of each group of `rows`, which `by` tells apart, and what
 /// `folds` make of the group. A row counts as many times as it has in
-/// `slot`.
+/// `slot`. Of several groupings `sets`, those of each.
 pub(super) fn fold(
     sight: &Sight<'_>,
-    by: &[Expr],
+    (by, sets): (&[Expr], &Option<Sets>),
     folds: &[(Slot, Fold)],
     slot: Slot,
     rows: &[Row],
 ) -> Result<Vec<Row>, Fault> {
+    if let Some(sets) = sets {
+        return sets::fold(sight, (by, sets), folds, slot, rows);
+    }
     let mut groups = Groups::default();
     for row in rows {
         let key = by.iter().map(|key| sight.eval(key, row).map(GroupKey::new));

@@ -208,7 +208,7 @@ fn sealed(place: &Place, seal: &Path) -> io::Result<Sealed> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Archival {
     place: Place,
-    kept: Duration,
+    days: NonZeroU32,
 }
 
 impl Archival {
@@ -221,7 +221,13 @@ impl Archival {
     /// How long before now the moments it keeps begin.
     #[must_use]
     pub const fn kept(&self) -> Duration {
-        self.kept
+        DAY.saturating_mul(self.days.get())
+    }
+
+    /// How many days that is.
+    #[must_use]
+    pub const fn days(&self) -> NonZeroU32 {
+        self.days
     }
 }
 
@@ -271,7 +277,7 @@ impl Told {
         match (place, self.days) {
             (Some(place), days) => Ok(Some(Archival {
                 place,
-                kept: DAY.saturating_mul(days.unwrap_or(ARCHIVED).get()),
+                days: days.unwrap_or(ARCHIVED),
             })),
             (None, None) => Ok(None),
             (None, Some(_)) => Err(UsageError::Without("--archive-days", "--archive")),

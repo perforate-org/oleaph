@@ -6,7 +6,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_eval::json::eval_json_function;
-use leaph_gql_eval::postgres::eval_postgres_function;
+use leaph_gql_eval::postgres::{SessionZone, eval_postgres_function};
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
@@ -47,6 +47,28 @@ pub(super) fn apply(function: Function, arguments: Vec<Value>) -> Result<Value, 
         (Some(one), None) => unary(function, one),
         (Some(one), Some(other)) => binary(function, one, other),
         (None, _) => Err(INVALID),
+    }
+}
+
+/// What `function` makes of `arguments` where the clocks are set to `zone`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the functions not named here do not go by clocks"
+)]
+pub(super) fn local(
+    zone: &SessionZone,
+    function: Function,
+    arguments: Vec<Value>,
+) -> Result<Value, Fault> {
+    known(&arguments)?;
+    match function {
+        Function::Json(function) => Ok(zone.json(function, arguments)?),
+        Function::Postgres(function) => Ok(zone.function(function, arguments)?),
+        Function::Binary(op) => {
+            let [left, right] = <[Value; 2]>::try_from(arguments).map_err(|_| INVALID)?;
+            Ok(zone.combine(left, op, right)?)
+        }
+        function => apply(function, arguments),
     }
 }
 

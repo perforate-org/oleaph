@@ -265,7 +265,8 @@
 //! cluster from such an archive, every shard as it was at `<moment>`, such
 //! as `2026-12-23T15:00:00+09:00`; it archives, if at all, to another one.
 //! `oleaph archive` shows which moments an archive gives back: at least
-//! those of the last seven days, or as many as `--archive-days` says.
+//! those of the last seven days, or as many as `--archive-days` says, which
+//! is no more than any charter's `archive` line lets the node keep.
 //!
 //! `--archive-seal` names a file of keys that every file of the archive is
 //! sealed with before it is sent ([`oleaph_seal`]): whoever keeps the

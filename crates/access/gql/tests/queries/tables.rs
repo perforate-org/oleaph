@@ -1,9 +1,12 @@
 //! The graph as tables: SQL whose answers are written out.
 
 mod aggregates;
+mod asides;
 mod documents;
 mod functions;
+mod groupings;
 mod joins;
+mod operators;
 mod recursive;
 mod windows;
 
@@ -11,7 +14,35 @@ use std::collections::BTreeMap;
 
 use oleaph_gql::{Answer, ResultColumn, Text, Unfit, Value};
 
+use crate::graph::asked::Asked;
 use crate::graph::{Failed, Held};
+
+/// Tables of people and cities, and who lives where.
+const TABLES: &[&str] = &[
+    "CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT, age INTEGER, city TEXT)",
+    "CREATE TABLE city (id INTEGER PRIMARY KEY, name TEXT, size INTEGER)",
+    "CREATE EDGE TABLE lives (FROM person TO city, since INTEGER)",
+];
+
+/// What is in them.
+const ROWS: &[&str] = &[
+    "INSERT INTO person VALUES
+     (1, 'ann', 30, 'oslo'), (2, 'bob', 41, 'rome'), (3, 'cid', NULL, 'pisa'), (4, 'dan', 25, NULL)",
+    "INSERT INTO city VALUES (10, 'oslo', 7), (20, 'rome', NULL), (30, 'bern', 1)",
+    "INSERT INTO lives (src, dst, since) VALUES (1, 10, 2001), (1, 20, 2002), (2, 20, 2003), (4, 30, 2004)",
+];
+
+/// Those tables with their rows.
+fn people() -> Asked {
+    let mut asked = Asked::default();
+    for table in TABLES {
+        asked.does(table);
+    }
+    for rows in ROWS {
+        asked.changes(rows);
+    }
+    asked
+}
 
 /// People in towns, some of whom know others.
 fn towns() -> Held {

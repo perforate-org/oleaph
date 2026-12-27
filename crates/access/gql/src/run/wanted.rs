@@ -258,6 +258,7 @@ mod tests {
         let [held, times] = [Slot::FIRST, Slot::FIRST.next()];
         let fold = Step::Fold {
             by: Vec::new(),
+            sets: None,
             folds: Vec::new(),
             times,
         };

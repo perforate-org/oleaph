@@ -128,6 +128,8 @@ fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             | Step::Sort(_)
             | Step::Slice { .. }
             | Step::Combine { .. }
+            | Step::Aside(_)
+            | Step::Current
             | Step::Change(_)
             | Step::Merge(..) => return met,
         }

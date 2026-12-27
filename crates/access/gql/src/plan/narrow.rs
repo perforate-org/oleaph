@@ -203,6 +203,7 @@ mod tests {
     fn fold() -> Step {
         Step::Fold {
             by: Vec::new(),
+            sets: None,
             folds: Vec::new(),
             times: slot(0),
         }
