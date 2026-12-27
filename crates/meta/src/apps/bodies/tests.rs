@@ -1,0 +1,197 @@
+use std::cell::RefCell;
+
+use futures_util::FutureExt as _;
+use oleaph_codec::Reader;
+use oleaph_consensus::{Replicated as _, Transaction as _};
+use oleaph_storage::{Digest, Manifest, Packed, Unadmitted};
+use proptest::prelude::*;
+
+use super::{Consignment, SENDS, module, part_key};
+use crate::alone::Alone;
+use crate::apps::Installing;
+use crate::apps::controllers::Installer;
+use crate::client::{deliver, install};
+use crate::namespace::{Namespace, NamespaceName};
+use crate::{MetaError, Result};
+
+const PART: usize = Packed::PART;
+
+pub(crate) fn digests() -> impl Strategy<Value = Vec<Digest>> {
+    let bodies = proptest::collection::vec(any::<u8>(), 0..4);
+    bodies.prop_map(|seeds| {
+        seeds
+            .iter()
+            .map(|seed| Digest::component(&[*seed]))
+            .collect()
+    })
+}
+
+/// Consignments, whatever their parts are.
+pub(crate) fn consignments() -> impl Strategy<Value = Consignment> {
+    let parts = proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..8), 0..4);
+    ("[a-z]{1,8}", digests(), parts).prop_map(|(app, digests, parts)| Consignment {
+        app: app.parse().expect("a name"),
+        manifest: Manifest::new(Digest::component(app.as_bytes()), digests),
+        parts: parts.iter().map(|part| Packed::kept(part)).collect(),
+    })
+}
+
+/// That of the shop's `body` with the parts `sent`.
+fn consignment(body: &[u8], sent: &[&[u8]]) -> Consignment {
+    Consignment {
+        app: "shop".parse().unwrap(),
+        manifest: Manifest::of(body).0,
+        parts: sent.iter().map(|part| Packed::new(part)).collect(),
+    }
+}
+
+/// What delivering `sent` to `meta` came to.
+fn delivered(meta: &Alone, sent: &Consignment) -> Installing {
+    let name = NamespaceName::default_name();
+    let ended = deliver(meta, &name, sent, Installer::Operator).now_or_never();
+    ended.unwrap().unwrap()
+}
+
+/// The body `meta` keeps as that of `digest`.
+fn kept(meta: &Alone, digest: Digest) -> Option<Vec<u8>> {
+    let read = meta.read(|state| module(state.kv(), digest)).now_or_never();
+    read?.ok()?.ok()??.body()
+}
+
+fn installed() -> Installing {
+    Installing::Installed(Namespace::founding())
+}
+
+#[test]
+fn a_version_is_recorded_once_all_its_parts_are_there() {
+    let meta = Alone::empty();
+    let [one, two] = [1, 2].map(|byte| vec![byte; PART]);
+    let named = |parts: &[&[u8]]| -> Vec<Digest> {
+        let mut named: Vec<_> = parts.iter().map(|part| Digest::component(part)).collect();
+        named.sort_unstable();
+        named
+    };
+    let first = [one.as_slice(), &two, &one].concat();
+    let lacking = Installing::Lacking(named(&[&one, &two]));
+    assert_eq!(delivered(&meta, &consignment(&first, &[])), lacking);
+    // What was sent is no less lacking until all of it is recorded.
+    assert_eq!(delivered(&meta, &consignment(&first, &[&two])), lacking);
+    let digest = Digest::component(&first);
+    assert_eq!(kept(&meta, digest), None, "nothing yet");
+    let sent = consignment(&first, &[&two, &one, b"of no manifest"]);
+    assert_eq!(delivered(&meta, &sent), installed());
+    assert!(kept(&meta, digest) == Some(first), "put together");
+    // The next version shares a part.
+    let next = [one.as_slice(), b"end"].concat();
+    let end = Installing::Lacking(named(&[b"end"]));
+    assert_eq!(delivered(&meta, &consignment(&next, &[])), end);
+    assert_eq!(
+        delivered(&meta, &consignment(&next, &[b"end"])),
+        installed()
+    );
+    assert_eq!(kept(&meta, Digest::component(&next)), Some(next));
+    let stray = part_key(Digest::component(b"of no manifest"));
+    let read = meta.read(|state| state.kv().get(&stray).unwrap().is_some());
+    assert!(!read.now_or_never().unwrap().unwrap(), "kept by none");
+}
+
+#[test]
+fn parts_that_make_no_body_are_not_admitted() {
+    let meta = Alone::empty();
+    let manifest = Manifest::new(
+        Digest::component(b"another"),
+        vec![Digest::component(b"a part")],
+    );
+    let sent = Consignment {
+        manifest,
+        ..consignment(b"a part", &[b"a part"])
+    };
+    let Installing::Unadmitted(_, Unadmitted::Unfit(says)) = delivered(&meta, &sent) else {
+        panic!("another body");
+    };
+    assert!(says.contains("another body"), "{says}");
+    let mut txn = meta.begin().now_or_never().unwrap().unwrap();
+    txn.put(
+        b"sizes/\0\0\0\0".to_vec(),
+        b"body 5 code 1 functions 1 globals 1".to_vec(),
+    );
+    let _version = txn.commit().now_or_never().unwrap().unwrap();
+    let large = delivered(&meta, &consignment(b"a part", &[b"a part"]));
+    assert!(
+        matches!(&large, Installing::Unadmitted(_, Unadmitted::Exceeds(_))),
+        "{large:?}"
+    );
+}
+
+/// What sending `body` comes to when each time it is answered the next of
+/// `answers`, and how many parts went each time.
+fn sending(body: &[u8], answers: Vec<Installing>) -> (Result<Installing>, Vec<usize>) {
+    let answers = RefCell::new(answers.into_iter());
+    let went = RefCell::new(Vec::new());
+    let app = "shop".parse().unwrap();
+    let ended = Consignment::send(&app, body, |sent| {
+        assert_eq!(sent.manifest.body(), Digest::component(body));
+        went.borrow_mut().push(sent.parts.len());
+        std::future::ready(Ok(answers.borrow_mut().next().unwrap()))
+    });
+    let ended = ended.now_or_never().unwrap();
+    (ended, went.into_inner())
+}
+
+#[test]
+fn a_body_is_sent_in_the_parts_said_to_be_lacking() {
+    let [one, two] = [1, 2].map(|byte| vec![byte; PART]);
+    let body = [one.as_slice(), &two, &one].concat();
+    let lacks = |part: &[u8]| Installing::Lacking(vec![Digest::component(part)]);
+    let (ended, went) = sending(&body, vec![lacks(&one), installed()]);
+    assert_eq!((ended.unwrap(), went), (installed(), vec![0, 1]));
+    let (given_up, tries) = sending(&body, vec![lacks(&two); SENDS]);
+    assert!(
+        matches!(given_up, Err(MetaError::Contended)),
+        "{given_up:?}"
+    );
+    assert_eq!(tries, [0, 1, 1, 1]);
+}
+
+#[test]
+fn a_body_that_the_records_do_not_make_is_none() {
+    let meta = Alone::empty();
+    let body = b"a body with one part";
+    let digest = Digest::component(body);
+    let app = "shop".parse().unwrap();
+    let whole = oleaph_storage::Install::App {
+        app,
+        body: body.to_vec(),
+    };
+    let name = NamespaceName::default_name();
+    let ended = install(&meta, &name, &whole).now_or_never().unwrap();
+    assert_eq!(ended.unwrap(), installed());
+    assert_eq!(kept(&meta, digest).as_deref(), Some(body.as_slice()));
+    let put = |key: Vec<u8>, value: Vec<u8>| {
+        let mut txn = meta.begin().now_or_never().unwrap().unwrap();
+        txn.put(key, value);
+        let _version = txn.commit().now_or_never().unwrap().unwrap();
+        kept(&meta, digest)
+    };
+    let part = part_key(digest);
+    assert_eq!(
+        put(part.clone(), Packed::new(b"another").bytes().to_vec()),
+        None
+    );
+    assert_eq!(
+        put(part, Packed::new(body).bytes().to_vec()).as_deref(),
+        Some(body.as_slice())
+    );
+    assert_eq!(put(super::module_key(digest), vec![1]), None, "no manifest");
+}
+
+proptest! {
+    #[test]
+    fn a_consignment_survives_its_encoding(sent in consignments()) {
+        let mut bytes = Vec::new();
+        sent.encode(&mut bytes).unwrap();
+        let mut reader = Reader::new(&bytes);
+        prop_assert_eq!(Consignment::decode(&mut reader), Ok(sent));
+        prop_assert_eq!(reader.finish(), Ok(()));
+    }
+}

@@ -20,7 +20,7 @@ use oleaph_storage::{
 
 use super::{answering, held_apart};
 use crate::remote::procedure::utf8;
-use crate::remote::{FACED, QUERY, READIED, READINESS, Reply, failed};
+use crate::remote::{FACED, QUERY, READIED, READINESS, Reply, failed, put_count};
 
 const PROCEDURES: u8 = 0;
 const HANDLER: u8 = 1;
@@ -239,6 +239,44 @@ pub(in crate::remote) fn put_face(out: &mut Vec<u8>, digest: Digest, faced: Face
 pub(in crate::remote) fn put_asked(out: &mut Vec<u8>, digest: Digest) {
     out.push(READINESS);
     digest.encode(out);
+}
+
+/// Appends `tag | count u32 | digest*`: the parts of bodies `digests` name.
+pub(in crate::remote) fn put_digests(
+    out: &mut Vec<u8>,
+    tag: u8,
+    digests: &[Digest],
+) -> io::Result<()> {
+    out.push(tag);
+    put_count(out, digests.len())?;
+    for digest in digests {
+        digest.encode(out);
+    }
+    Ok(())
+}
+
+/// Reads what [`put_digests`] wrote past its tag.
+pub(in crate::remote) fn read_digests(reader: &mut Reader<'_>) -> Result<Vec<Digest>, DecodeError> {
+    let mut digests = Vec::new();
+    for _ in 0..reader.read::<u32>()? {
+        digests.push(Digest::decode(reader)?);
+    }
+    Ok(digests)
+}
+
+/// Which of `parts` lie in no body of an app the shard of `replica`
+/// installed.
+pub(super) async fn lacking(replica: &impl Replicated, parts: &[Digest]) -> Reply {
+    let versions = replica
+        .read(|state| {
+            let apps = state.kv().apps();
+            apps.map(|(_, version)| version).collect::<Vec<_>>()
+        })
+        .await;
+    match versions {
+        Ok(versions) => Reply::Lacking(oleaph_storage::lacking_parts(versions, parts)),
+        Err(error) => failed(error),
+    }
 }
 
 /// Appends how ready an app's body is, tagged.
