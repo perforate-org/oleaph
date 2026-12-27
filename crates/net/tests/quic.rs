@@ -23,7 +23,7 @@ use oleaph_meta::{
     Answer, Ask as _, Call, Meta, MetaError, Placement, Registry, Reported, SpaceName,
 };
 use oleaph_net::{
-    Endpoint, Holding as _, Leading, Offer, Quic, Replica, Server, Steer, Steered, Store,
+    Endpoint, Holding as _, Leading, Offer, Quic, Replica, Server, Steer, Steered, Store, Telling,
     Unsearched, Wall,
 };
 use oleaph_raft::{
@@ -1118,6 +1118,30 @@ async fn client_requests() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_tells_how_busy_its_leaders_are_and_hands_one_over() {
     within(steering()).await;
+}
+
+/// Says that the node is well.
+#[derive(Debug)]
+struct Well;
+
+impl Telling for Well {
+    fn tell(&self) -> Vec<u8> {
+        b"well".to_vec()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_says_how_it_fares_once_it_can() {
+    within(async {
+        let nodes = three_nodes().await;
+        let (from, to) = (&nodes[&1], &nodes[&2]);
+        let look = || from.quic.steer(NodeId::new(2), &to.peer, &Steer::Look);
+        let untold = look().await.unwrap();
+        assert!(matches!(untold, Steered::Failed(_)), "{untold:?}");
+        to.server.tell_with(Arc::new(Well));
+        assert_eq!(look().await.unwrap(), Steered::Seen(b"well".to_vec()));
+    })
+    .await;
 }
 
 async fn steering() {

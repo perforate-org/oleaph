@@ -8,7 +8,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::Method;
 use hyper::header::{COOKIE, HeaderMap, HeaderName, HeaderValue};
 use oleaph_objects::{Access, Catalog, Holder, Moment, Secret, Upload, Voucher, Vouchers, When};
-use oleaph_storage::Response;
+use oleaph_storage::{Digest, Edition, Response};
 
 use super::{Echo, NOW, exchange, request, request_with, signer_of, soon};
 
@@ -441,4 +441,86 @@ async fn an_object_goes_in_the_smallest_form_the_browser_reads() {
     let whole = [("accept-encoding", "br")];
     let request = request_with("GET", "/games/site/file/gone", "", &headers(&whole));
     assert_eq!(status(&exchange(&apps, &request).await), "404");
+}
+
+/// The versions of `site` that ran before.
+pub(super) fn earlier() -> [Edition; 3] {
+    ["three", "two", "one"].map(|body| Edition::of(Digest::component(body.as_bytes())))
+}
+
+/// What the handler of `site`, in its version `edition` or the one that runs,
+/// responds to a request whose path names a file of some versions.
+pub(super) fn left(edition: Option<Edition>, args: &[u8]) -> Option<Response> {
+    let asks = |path: &str| args.windows(path.len()).any(|part| part == path.as_bytes());
+    let [three, two, one] = earlier().map(Some);
+    let respond = |status, headers: &[(&str, &str)], body: &str| {
+        let headers = headers.iter();
+        let headers = headers.map(|(name, value)| ((*name).into(), value.as_bytes().to_vec()));
+        Response::new(status, headers.collect(), body.as_bytes().to_vec())
+    };
+    let lost = respond(404, &[("Oleaph-Earlier", "ask")], "lost");
+    if asks("/left/two") {
+        let found = |body| respond(200, &[("x-accel-redirect", "/_objects/open/a.txt")], body);
+        Some(match edition {
+            of if of == two => found("two"),
+            of if of == one => respond(200, &[], "one"),
+            _ => lost,
+        })
+    } else if asks("/left/never") {
+        Some(lost)
+    } else if asks("/left/unsaid") && edition != three {
+        Some(respond(404, &[("oleaph-earlier", "no")], "unsaid"))
+    } else {
+        asks("/left/").then(|| respond(200, &[], "of another"))
+    }
+}
+
+#[tokio::test]
+async fn a_version_that_ran_before_still_has_its_files() {
+    let apps = Arc::new(Echo::default());
+    let now = UNIX_EPOCH.checked_add(Duration::from_millis(NOW)).unwrap();
+    let catalog = Catalog::new(apps.objects.clone());
+    let open = "open".parse().unwrap();
+    catalog.create(&open, now).await.unwrap();
+    let at = (&open, &"a.txt".parse().unwrap());
+    let upload = Upload::of(b"a script".to_vec());
+    let _put = catalog.put(at, upload, When::Always, now).await.unwrap();
+    apps.hosting
+        .set("https://apps.example".parse().unwrap())
+        .unwrap();
+    let asked = async |method: &str, host: &str, path: &str| {
+        let request =
+            format!("{method} {path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n\r\n");
+        exchange(&apps, request.as_bytes()).await
+    };
+    let home = "site.games.apps.example";
+    let found = asked("GET", home, "/left/two").await;
+    assert_eq!(status(&found), "200", "{found}");
+    assert!(found.ends_with("\r\n\r\na script"), "{found}");
+    let head = asked("HEAD", home, "/left/two").await;
+    assert!(head.contains("content-length: 8\r\n"), "{head}");
+    let called = || {
+        let calls = std::mem::take(&mut *apps.calls.lock().unwrap());
+        let of = calls.iter().map(|(_, call)| call.edition());
+        of.collect::<Vec<_>>()
+    };
+    let [three, two, one] = earlier().map(Some);
+    let twice = [None, three, two, None, three, two];
+    assert_eq!(called(), twice, "the last first");
+
+    let never = asked("GET", home, "/left/never").await;
+    assert_eq!(status(&never), "404", "{never}");
+    assert!(never.ends_with("\r\n\r\nlost"), "{never}");
+    assert!(!never.contains("earlier"), "the node's to know: {never}");
+    assert_eq!(called(), [None, three, two, one], "each");
+    let beside = format!("0{}-{home}", earlier()[2]);
+    for (method, host, path) in [
+        ("GET", home, "/left/unsaid"),
+        ("POST", home, "/left/never"),
+        ("GET", beside.as_str(), "/left/never"),
+    ] {
+        let lost = asked(method, host, path).await;
+        assert_eq!(status(&lost), "404", "{lost}");
+        assert_eq!(called().len(), 1, "{method} {host}{path}");
+    }
 }

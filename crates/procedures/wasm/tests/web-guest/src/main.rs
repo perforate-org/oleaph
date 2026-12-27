@@ -156,6 +156,22 @@ impl Procedures for Replies {
 
 oleaph_procedure::procedures!(Replies);
 
+/// The one file that a version has. A test makes another version of the
+/// component by writing another name of the same length over it.
+static FILE: &str = "the-file-of-one";
+
+/// The file `name`, if it is the one of this version: an earlier one may have
+/// it otherwise.
+async fn left(
+    Path(name): Path<String>,
+) -> Result<String, (StatusCode, [(&'static str, &'static str); 1])> {
+    if std::hint::black_box(FILE) == name {
+        Ok(name)
+    } else {
+        Err((StatusCode::NOT_FOUND, [("oleaph-earlier", "ask")]))
+    }
+}
+
 #[wstd_axum::http_server]
 fn main() -> Router {
     Router::new()
@@ -253,6 +269,7 @@ fn main() -> Router {
                 axum::body::Body::from_stream(futures_lite::stream::iter(parts))
             }),
         )
+        .route("/left/{name}", get(left))
         .route("/full", get(|| async { vec![b'x'; 1 << 20] }))
         .route("/big", get(|| async { vec![b'x'; 2 << 20] }))
         .route(
