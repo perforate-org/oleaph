@@ -7,7 +7,7 @@ use oleaph_codec::{DecodeError, Reader};
 
 use super::{
     BROTLI, Backed, BadPart, COMPONENT, CORE_MODULE, Lacked, Manifest, NESTED, OVER, PLAIN, Packed,
-    SECTION, Unpacked, parts,
+    SECTION, Unpacked, WINDOW_OVER, deflated, parts,
 };
 use crate::command::body::Digest;
 use crate::command::install::{Sizes, Unmade};
@@ -273,6 +273,26 @@ fn a_part_too_far_from_the_one_before_packs_over_none() {
     assert_eq!(Packed::over(&far, base), Packed::new(&far));
     let broken = (base.0, &Packed::kept(b""));
     assert_eq!(Packed::over(&before, broken), Packed::new(&before));
+}
+
+#[test]
+fn a_part_packs_over_one_more_than_twice_as_large() {
+    let mut twice = 0;
+    for length in 60..200 {
+        let before = noise(1, length);
+        let base = (Digest::component(&before), &Packed::plain(&before));
+        let part = [&before[1..], b"x"].concat();
+        let packed = deflated(&part, WINDOW_OVER, &before).unwrap();
+        // Ahead of it go the way, the length and the digest.
+        let mut over = vec![OVER, 0, 0, 0, 0];
+        base.0.encode(&mut over);
+        let over = over.len() + packed.len();
+        let whole = base.1.bytes().len();
+        let chosen = Packed::over(&part, base).base().is_some();
+        assert_eq!(chosen, over * 2 < whole, "{over} of {whole}");
+        twice += usize::from(over * 2 == whole);
+    }
+    assert!(twice > 0, "one that is half as large was among them");
 }
 
 /// The digest of a part called `name`.

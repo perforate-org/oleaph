@@ -1373,6 +1373,8 @@ mod tests {
     use super::{Answer, Call, Chartered, Creation, HOPS, follow};
     use oleaph_storage::{AppName, Digest, Install, Packed, ParcelDigest, Span, Spent, Writers};
 
+    use crate::NamespaceName;
+    use crate::alone::Alone;
     use crate::apps::{Day, Spending};
 
     use crate::apps::Installing;
@@ -1691,6 +1693,37 @@ mod tests {
             Answer::NotLeader(Some(NodeId::new(node.get().saturating_add(1))))
         });
         assert_eq!(asked.len(), HOPS, "at most {HOPS} asks");
+    }
+
+    #[test]
+    fn a_version_installed_by_calls_goes_over_the_one_before() {
+        let meta = Alone::empty();
+        let name = NamespaceName::default_name();
+        let ask = |call: Call| {
+            let meta = &meta;
+            async move { Ok(super::answer(meta, &call).await) }
+        };
+        // It packs badly, so that one over it is worth it.
+        let mut state = 1_u32;
+        let mut body: Vec<u8> = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state.to_be_bytes()[0]
+        })
+        .take(1_000)
+        .collect();
+        let first = Digest::component(&body);
+        for base in [None, Some(first)] {
+            let version = Install::App {
+                app: "shop".parse().unwrap(),
+                body: body.clone(),
+            };
+            let ended = super::install_by(name.clone(), version, ask).now_or_never();
+            assert!(matches!(ended, Some(Ok(Installing::Installed(_)))));
+            let part = Call::Part(name.clone(), Digest::component(&body));
+            let part = ask(part).now_or_never().unwrap().and_then(super::parted);
+            assert_eq!(part.unwrap().unwrap().base(), base);
+            body[0] ^= 1;
+        }
     }
 
     #[test]
