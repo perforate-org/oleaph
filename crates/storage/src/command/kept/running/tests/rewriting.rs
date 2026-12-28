@@ -316,6 +316,14 @@ fn a_change_that_fails_stops_the_app_there() {
 }
 
 #[test]
+fn what_stopped_an_app_is_told_in_words() {
+    let value = Snag::Value(b"orders/\x07".to_vec());
+    assert_eq!(value.to_string(), "at the value of `orders/\\x07`");
+    let change = Snag::Change(format(3));
+    assert_eq!(change.to_string(), "at the change to format 3");
+}
+
+#[test]
 fn a_change_does_nothing_where_the_first_key_of_the_app_is_not() {
     let does = "formats once 2\nonce 2 set at 2";
     let mut state = holding(&[("n1", b"a")]);

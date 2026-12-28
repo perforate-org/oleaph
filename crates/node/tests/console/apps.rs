@@ -452,6 +452,8 @@ fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
         console.ask("history default lost", 1).trim(),
         "ok: lost has no history"
     );
+    let (asked, formats) = installs(&["migrations", "shop"]);
+    assert!(asked && formats.starts_with("writes "), "{formats}");
     let publisher =
         "shop github https://token.actions.githubusercontent.com 12 3 deploy.yml live branch:main";
     let enrols = [

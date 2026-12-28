@@ -495,11 +495,12 @@ fn go_on(
         txn.put(app_key(of.0, of.1), versions(&after));
         return record(txn, of, &data);
     }
-    if data.present.len() > 1 {
+    let written = BTreeSet::from([writing.format()]);
+    if data.present != written {
         if !everywhere(txn, of, |look| look.is_done_with(writing.changed()))? {
             return Ok(());
         }
-        data.present = BTreeSet::from([writing.format()]);
+        data.present = written;
     }
     let back = data.goal.take().and_then(|goal| goal.back);
     record(txn, of, &data)?;
