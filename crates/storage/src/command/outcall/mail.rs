@@ -365,7 +365,7 @@ impl Dispatch {
         self.request.encode(out)
     }
 
-    /// Reads what [`Dispatch::encode`] wrote off the front of `reader`.
+    /// Reads what `Dispatch::encode` wrote off the front of `reader`.
     ///
     /// # Errors
     ///
