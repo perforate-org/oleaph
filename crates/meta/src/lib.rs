@@ -78,6 +78,7 @@ pub use apps::bodies::{Consignment, Module, module};
 pub use apps::controllers::{BadControllers, Controllers};
 pub use apps::publications::{Admission, Inadmissible, Publication, Published, Standing};
 pub use apps::publishers::{BadEnrolment, Enrolled, Enrolling, Enrolment, Publishers};
+pub use apps::stand_ins::{Leaving, stand_in, stands_for};
 pub use apps::{Day, Installing, Spending};
 pub use client::{
     Controlling, Created, Keeping, Mixing, Protecting, allocate, announce, charter, control,
