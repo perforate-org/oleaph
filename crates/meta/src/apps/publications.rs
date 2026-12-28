@@ -23,12 +23,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
-use oleaph_jobs::{Ask, PublisherId, Refused, Right, Vouched};
+use oleaph_jobs::{Ask, Origin, PublisherId, Refused, Right, Vouched};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Debut, Digest};
 
 use super::Installing;
 use super::bodies::Consignment;
+use super::history::{Act, Author};
 use super::publishers::{self, Enrolment};
 use super::stand_ins::{self, Room, Tenure, stand_in};
 use crate::{Result, Space};
@@ -46,6 +47,7 @@ pub(crate) const LIFE: u64 = 15 * 60;
 pub struct Publication {
     publisher: PublisherId,
     token: Slip,
+    origin: Origin,
     deed: Deed,
 }
 
@@ -157,6 +159,7 @@ pub enum Inadmissible {
 pub struct Admission {
     publisher: PublisherId,
     token: Slip,
+    origin: Origin,
     /// The app that it does it to.
     app: AppName,
     asked: Asked,
@@ -214,6 +217,7 @@ impl Admission {
                 from: vouched.from(),
                 until: vouched.until(),
             },
+            origin: Origin::of(vouched),
             app: enrolment.app_for(ask.right()).ok_or(Inadmissible::Long)?,
             asked,
         })
@@ -252,6 +256,7 @@ impl Admission {
         Ok(Publication {
             publisher: self.publisher,
             token: self.token,
+            origin: self.origin,
             deed,
         })
     }
@@ -268,20 +273,27 @@ impl Admission {
         Ok(Publication {
             publisher: self.publisher,
             token: self.token,
+            origin: self.origin,
             deed: Deed::Closing { number },
         })
     }
 }
 
 impl Publication {
+    /// That its job does it at `now`.
+    pub(crate) fn act(&self, now: u64) -> Act {
+        Act::new(Author::Publisher(self.publisher, self.origin.clone()), now)
+    }
+
     /// Appends the publisher's number, the token's hash, from when until when
-    /// it holds, and what is done.
+    /// it holds, `bytes(origin)`, which is of the job as text, and what is done.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.extend_from_slice(self.publisher.as_bytes());
         out.extend_from_slice(&self.token.id);
         for number in [self.token.from, self.token.until] {
             out.extend_from_slice(&number.to_le_bytes());
         }
+        put_bytes(out, self.origin.to_string().as_bytes())?;
         self.deed.encode(out)
     }
 
@@ -294,9 +306,17 @@ impl Publication {
                 from: reader.read()?,
                 until: reader.read()?,
             },
+            origin: origin(reader)?,
             deed: Deed::decode(reader)?,
         })
     }
+}
+
+/// Reads where a version came from off the front of `reader`.
+fn origin(reader: &mut Reader<'_>) -> std::result::Result<Origin, DecodeError> {
+    let text = std::str::from_utf8(reader.bytes()?).ok();
+    let origin = text.and_then(|text| text.parse().ok());
+    origin.ok_or(DecodeError::Invalid)
 }
 
 /// What came of a [`Publication`].
