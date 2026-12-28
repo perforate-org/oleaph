@@ -456,34 +456,36 @@ impl Table {
     }
 }
 
+/// The table `goods`, whose documents are named by `key`.
+#[cfg(test)]
+pub(crate) fn goods(key: &[(&str, &str)], conditions: &[&str]) -> Table {
+    let column = |name: &str, type_id, kind| Column {
+        name: name.to_owned(),
+        type_id,
+        kind,
+    };
+    let owned = |&(name, kind): &(&str, &str)| (name.to_owned(), kind.to_owned());
+    Table {
+        id: 7,
+        name: "public.goods".to_owned(),
+        columns: vec![
+            column("shop", 25, Kind::Text),
+            column("no", 23, Kind::Number),
+        ],
+        key: key.iter().map(owned).collect(),
+        told: vec![
+            ("raw".to_owned(), 17),
+            ("shop".to_owned(), 25),
+            ("no".to_owned(), 23),
+        ],
+        conditions: conditions.iter().map(|&text| text.to_owned()).collect(),
+        telling: Telling::Rows,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Cell, Column, Key, Kind, Layout, Table, Telling, recent, shown_of};
-
-    fn table(key: &[(&str, &str)], conditions: &[&str]) -> Table {
-        let column = |name: &str, type_id, kind| Column {
-            name: name.to_owned(),
-            type_id,
-            kind,
-        };
-        let owned = |&(name, kind): &(&str, &str)| (name.to_owned(), kind.to_owned());
-        Table {
-            id: 7,
-            name: "public.goods".to_owned(),
-            columns: vec![
-                column("shop", 25, Kind::Text),
-                column("no", 23, Kind::Number),
-            ],
-            key: key.iter().map(owned).collect(),
-            told: vec![
-                ("raw".to_owned(), 17),
-                ("shop".to_owned(), 25),
-                ("no".to_owned(), 23),
-            ],
-            conditions: conditions.iter().map(|&text| text.to_owned()).collect(),
-            telling: Telling::Rows,
-        }
-    }
+    use super::{Cell, Key, Kind, Layout, Table, Telling, goods, recent, shown_of};
 
     fn key(values: &[&str]) -> Key {
         Key::new(values.iter().map(|&value| value.to_owned()).collect())
@@ -499,12 +501,12 @@ mod tests {
 
     #[test]
     fn a_table_is_read_a_part_at_a_time() {
-        let one = table(&[("no", "integer")], &[]);
+        let one = goods(&[("no", "integer")], &[]);
         assert_eq!(
             one.rows_after(None, 5),
             r#"SELECT "shop", "no" FROM public.goods ORDER BY "no" LIMIT 5"#
         );
-        let two = table(
+        let two = goods(
             &[("shop", "text"), ("no", "integer")],
             &["no > 1", "a OR b"],
         );
@@ -529,7 +531,7 @@ mod tests {
 
     #[test]
     fn rows_of_another_layout_only_say_that_they_changed() {
-        let table = table(&[("no", "integer")], &[]);
+        let table = goods(&[("no", "integer")], &[]);
         let layout = |columns: &[(&str, u32)]| Layout {
             table: table.id(),
             columns: columns
@@ -557,7 +559,7 @@ mod tests {
 
     #[test]
     fn rows_that_were_read_are_documents() {
-        let table = table(&[("no", "integer")], &[]);
+        let table = goods(&[("no", "integer")], &[]);
         let row = |shop: Option<&str>, no: &str| vec![shop.map(str::to_owned), Some(no.to_owned())];
         let (documents, last) = table
             .documents(vec![row(Some("a"), "1"), row(None, "2")])

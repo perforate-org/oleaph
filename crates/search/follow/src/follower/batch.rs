@@ -256,7 +256,151 @@ impl Batch {
 
 #[cfg(test)]
 mod tests {
-    use super::{Batch, FULL, Fate};
+    use super::{Batch, FULL, Fate, Lsn, Sent, Snapshot, Table, Touched};
+    use crate::table::goods;
+
+    /// What the log says of `goods`, one message after another.
+    struct Log {
+        batch: Batch,
+        table: Table,
+        now: Snapshot,
+        touched: Touched,
+    }
+
+    impl Log {
+        /// One within a transaction, whose rows are laid out as the table is.
+        fn new() -> Self {
+            let mut log = Self {
+                batch: Batch::new(),
+                table: goods(&[("no", "integer")], &[]),
+                now: "10:12:".parse().unwrap(),
+                touched: Touched::default(),
+            };
+            log.take(b"B\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x0b");
+            log.take(&layout(7, b"raw"));
+            log
+        }
+
+        fn take(&mut self, message: &[u8]) {
+            self.send(Sent::Change(message.to_vec().into()));
+        }
+
+        fn send(&mut self, sent: Sent) {
+            let took = self
+                .batch
+                .take(sent, &self.table, &self.now, &mut self.touched);
+            took.unwrap();
+        }
+
+        /// The documents that were changed, each with what of it is known.
+        fn fates(&mut self) -> Vec<(String, String)> {
+            let fates = self.batch.empty().into_fates().into_iter();
+            fates
+                .map(|(id, fate)| {
+                    let fate = match fate {
+                        Fate::Gone => "gone".to_owned(),
+                        Fate::Row(_, row) => format!("{:?}", row.told()),
+                        Fate::Unsaid(_) => "unsaid".to_owned(),
+                    };
+                    (id, fate)
+                })
+                .collect()
+        }
+    }
+
+    /// The layout of the table `id`, whose first column is `first`.
+    fn layout(id: u8, first: &[u8]) -> Vec<u8> {
+        let columns: [(&[u8], u8); 3] = [(first, 17), (b"shop", 25), (b"no", 23)];
+        let mut told = [b"R\0\0\0", &[id][..], b"public\0goods\0d\0\x03"].concat();
+        for (name, kind) in columns {
+            told.extend([b"\0", name, b"\0\0\0\0", &[kind], b"\xff\xff\xff\xff"].concat());
+        }
+        told
+    }
+
+    /// A row numbered `no`, of a `shop` as it was if none is told.
+    fn row(shop: Option<u8>, no: u8) -> Vec<u8> {
+        let shop = shop.map(|letter| [b"t\0\0\0\x01", &[letter][..]].concat());
+        [
+            b"\0\x03n",
+            &shop.unwrap_or_else(|| b"u".to_vec())[..],
+            b"t\0\0\0\x01",
+            &[no],
+        ]
+        .concat()
+    }
+
+    fn fated(fates: &[(&str, &str)]) -> Vec<(String, String)> {
+        let owned = |&(id, fate): &(&str, &str)| (id.to_owned(), fate.to_owned());
+        fates.iter().map(owned).collect()
+    }
+
+    #[test]
+    fn a_row_is_known_unless_the_document_it_was_is_another() {
+        let mut log = Log::new();
+        log.take(&[b"U\0\0\0\x07N", &row(None, b'1')[..]].concat());
+        for (shop, no) in [(None, b'3'), (Some(b'a'), b'5')] {
+            let (old, new) = (row(None, no), row(shop, no + 1));
+            log.take(&[b"U\0\0\0\x07K", &old[..], b"N", &new[..]].concat());
+        }
+        let wanted = [
+            ("1", "InPart"),
+            ("3", "gone"),
+            ("4", "unsaid"),
+            ("5", "gone"),
+            ("6", "Whole"),
+        ];
+        assert_eq!(log.fates(), fated(&wanted));
+    }
+
+    #[test]
+    fn what_is_of_another_table_is_left_out() {
+        let mut log = Log::new();
+        log.take(&layout(8, b"other"));
+        assert!(!log.batch.is_laid_out_otherwise());
+        let one = row(Some(b'a'), b'1');
+        log.take(&[b"I\0\0\0\x08N", &one[..]].concat());
+        log.take(&[b"U\0\0\0\x08N", &one[..]].concat());
+        log.take(&[b"D\0\0\0\x08K", &one[..]].concat());
+        log.take(b"T\0\0\0\x01\0\0\0\0\x08");
+        let gathered = log.batch.empty();
+        assert!(!gathered.is_emptied());
+        assert_eq!((gathered.changes(), gathered.into_fates().len()), (0, 0));
+        log.take(&[b"I\0\0\0\x07N", &one[..]].concat());
+        assert_eq!(log.fates(), fated(&[("1", "Whole")]));
+    }
+
+    #[test]
+    fn rows_are_known_as_the_table_was_looked_at() {
+        let mut log = Log::new();
+        let insert = [b"I\0\0\0\x07N", &row(Some(b'a'), b'1')[..]].concat();
+        log.take(&layout(7, b"other"));
+        assert!(log.batch.is_laid_out_otherwise());
+        log.take(&insert);
+        assert_eq!(log.fates(), fated(&[("1", "unsaid")]));
+        log.batch.lay_out(&log.table);
+        assert!(!log.batch.is_laid_out_otherwise());
+        log.take(&layout(7, b"raw"));
+        log.take(&insert);
+        assert_eq!(log.fates(), fated(&[("1", "Whole")]));
+        // It was looked at again, and may be another than the log told of.
+        log.batch.lay_out(&log.table);
+        log.take(&insert);
+        assert_eq!(log.fates(), fated(&[("1", "unsaid")]));
+    }
+
+    #[test]
+    fn all_was_sent_once_no_transaction_is_open() {
+        let mut log = Log::new();
+        let at = Lsn::new(9);
+        log.send(Sent::Reached(at));
+        assert_eq!(log.batch.reached(), None);
+        log.take(&[b"C", &[0; 25][..]].concat());
+        log.send(Sent::Reached(at));
+        assert_eq!(log.batch.reached(), Some(at));
+        log.take(b"Y");
+        assert_eq!(log.batch.reached(), None);
+    }
 
     #[test]
     fn a_batch_is_full_of_documents_or_of_bytes() {

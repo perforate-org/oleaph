@@ -20,6 +20,13 @@ pub(crate) struct Place {
     pub table: TableId,
 }
 
+impl Place {
+    /// Whether the table of `other` is in the same database.
+    pub(crate) fn is_beside(&self, other: &Self) -> bool {
+        self.system == other.system && self.database == other.database
+    }
+}
+
 /// What is done after the rows were copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Then {
@@ -123,6 +130,18 @@ mod tests {
             database: "d".to_owned(),
             table: 7,
         };
+        assert!(place.is_beside(&Place {
+            timeline: "2".to_owned(),
+            table: 8,
+            ..place.clone()
+        }));
+        for (system, database) in [("2", "d"), ("1", "e")] {
+            assert!(!place.is_beside(&Place {
+                system: system.to_owned(),
+                database: database.to_owned(),
+                ..place.clone()
+            }));
+        }
         let new = |rest| Record::new(&source(rest), place.clone(), Vec::new(), Then::Follow);
         let (ours, theirs) = (new(""), new(r#", "publication": "p""#));
         assert_ne!(ours.slot, theirs.slot);
