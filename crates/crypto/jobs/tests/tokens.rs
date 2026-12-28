@@ -351,7 +351,7 @@ fn github_tells_whose_code_runs() {
     );
     for (event, reference) in [
         ("push", "refs/pull/12/merge"),
-        ("pull_request", "refs/heads/main"),
+        ("pull_request", "refs/tags/v1"),
         ("pull_request", "refs/pull/x/merge"),
         ("pull_request", "refs/pull/12/head"),
     ] {
@@ -500,8 +500,33 @@ fn a_publisher_has_the_rights_it_was_given() {
         rights(Grant::PullRequests, &of_pull_request()),
         [Ok(()), no, no]
     );
-    let other = publisher(Grant::PullRequests).admits(&of_pull_request(), Right::PullRequest(13));
-    assert_eq!(other, Err(Refused::PullRequest));
+    let pulls = publisher(Grant::PullRequests);
+    assert_eq!(pulls.admits(&of_pull_request(), Right::Closing(12)), Ok(()));
+    for other in [Right::PullRequest(13), Right::Closing(13)] {
+        let refused = pulls.admits(&of_pull_request(), other);
+        assert_eq!(refused, Err(Refused::PullRequest));
+    }
+    let live = publisher(Grant::Live(main())).admits(&job, Right::Closing(12));
+    assert_eq!(live, no);
+}
+
+/// GitHub gives the branch that a pull request was merged into for the ref of
+/// the job that this starts, and no number.
+#[test]
+fn a_merged_pull_request_may_only_be_closed() {
+    let of = |reference: &str| on_github(&json!({"event_name": "pull_request", "ref": reference}));
+    let merged = of("refs/heads/main").unwrap();
+    let trigger = Trigger::Merged("main".to_owned());
+    assert_eq!(merged.job().trigger(), &trigger);
+    let pulls = publisher(Grant::PullRequests);
+    assert_eq!(pulls.admits(&merged, Right::Closing(12)), Ok(()));
+    let puts = pulls.admits(&merged, Right::PullRequest(12));
+    assert_eq!(puts, Err(Refused::PullRequest));
+    let main = Source::Branch("main".to_owned());
+    for right in [Right::Live, Right::Candidate, Right::Closing(12)] {
+        let refused = publisher(Grant::Live(main.clone())).admits(&merged, right);
+        assert!(refused.is_err(), "{right:?}");
+    }
 }
 
 #[test]

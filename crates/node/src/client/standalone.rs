@@ -296,7 +296,7 @@ impl Indexed {
         }
         for _ in 0..LOOKS {
             // The node does so now and then too.
-            let _applied = install(&self.inbox).await;
+            let _applied = install(&self.inbox, &self.quic).await;
             let is_so = |replica: &Arc<Replica>| {
                 replica.read_local(|state| state.kv().searchable()) == searchable
             };
