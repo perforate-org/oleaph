@@ -358,14 +358,16 @@ impl Table {
     }
 
     /// Has each member at `seats` that waits for the leaders of a
-    /// round wait no longer.
+    /// round wait no longer, in as many rounds as one leads on end.
     fn expire(&mut self, seats: &[usize]) {
-        let waited = |seat: usize| Some((seat, self.timers[seat].take()?));
-        let waited: Vec<(usize, Round)> = seats.iter().copied().filter_map(waited).collect();
-        for (seat, round) in waited {
-            self.tell(seat, Told::Expired(round));
+        for _ in 0..3 {
+            let waited = |seat: usize| Some((seat, self.timers[seat].take()?));
+            let waited: Vec<(usize, Round)> = seats.iter().copied().filter_map(waited).collect();
+            for (seat, round) in waited {
+                self.tell(seat, Told::Expired(round));
+            }
+            self.carry();
         }
-        self.carry();
     }
 
     /// Stops the member at `seat`, which starts again with its journal
@@ -627,7 +629,9 @@ fn a_member_brought_blocks_at_once_asks_each_sender_for_what_its_own_refers_to()
         blocks.flatten().collect()
     };
     let cited = |block: &Block| -> BTreeSet<BlockId> {
+        // The first round's refer to those of round 0, which all hold.
         let cited = block.vertex().cited().iter();
+        let cited = cited.filter(|cited| cited.round() > Round::new(0));
         cited.map(|cited| cited.id()).collect()
     };
     let (first, second) = (lost(1), lost(2));

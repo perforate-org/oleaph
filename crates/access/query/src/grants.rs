@@ -4,10 +4,13 @@ use std::borrow::Cow;
 
 use oleaph_client::{Basis, Direct, Next, Shards};
 use oleaph_codec::DecodeError;
-use oleaph_gql::{Changes, Permission};
+use oleaph_gql::{Allowed, Changes, Permission};
 use oleaph_grants::{Grants, Mistaken};
 use oleaph_shard::SpaceId;
 use oleaph_storage::group;
+use oleaph_system::Standing;
+
+use crate::asker::Asker;
 
 /// Why who sees what could not be read or changed.
 #[derive(Debug, thiserror::Error)]
@@ -33,19 +36,26 @@ pub enum Ungranted {
 pub(crate) struct Regranted(Option<Grants>);
 
 impl Regranted {
+    /// Who may do what in the transaction over `basis`.
+    pub(crate) async fn held<S: Shards>(
+        &self,
+        basis: &Basis<'_, S>,
+    ) -> Result<Cow<'_, Grants>, Ungranted> {
+        if let Some(grants) = &self.0 {
+            return Ok(Cow::Borrowed(grants));
+        }
+        let held = basis.value(&group::grants()).await;
+        Ok(Cow::Owned(Grants::decode(held?.as_deref())?))
+    }
+
     /// Does as `permission` says as well, in the transaction over `basis`.
     pub(crate) async fn grant<S: Shards>(
         &mut self,
         basis: &Basis<'_, S>,
         permission: &Permission,
     ) -> Result<(), Ungranted> {
-        let held = if let Some(grants) = &self.0 {
-            Cow::Borrowed(grants)
-        } else {
-            let held = basis.value(&group::grants()).await;
-            Cow::Owned(Grants::decode(held?.as_deref())?)
-        };
-        self.0 = Some(after(&held, permission)?);
+        let after = after(&*self.held(basis).await?, permission)?;
+        self.0 = Some(after);
         Ok(())
     }
 
@@ -63,6 +73,30 @@ impl Regranted {
         }
         Ok(())
     }
+}
+
+/// What `asker` is told of who may do what by `grants`.
+pub(crate) fn standing(asker: &Asker, grants: &Grants) -> Standing {
+    let each = || grants.each().into_iter().flatten();
+    let asker = match asker {
+        Asker::Trusted => {
+            let named = each().map(|(who, allowed)| {
+                let name = who.map(ToString::to_string);
+                (name, allowed.clone())
+            });
+            return Standing::of_owner(named);
+        }
+        Asker::Caller(caller) => caller.as_ref(),
+        Asker::Signed(caller, _) => Some(caller),
+    };
+    let of = |who| {
+        let mut each = each();
+        each.find_map(|(other, allowed)| (other == who).then(|| allowed.clone()))
+    };
+    let everyone = of(None).unwrap_or_else(Allowed::to_read);
+    let own = asker.and_then(|asker| of(Some(asker)));
+    let name = asker.map(ToString::to_string);
+    Standing::of_other(name, everyone, own.unwrap_or_default())
 }
 
 /// `grants` once all that `permission` says is done.

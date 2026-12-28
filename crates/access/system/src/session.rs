@@ -1,21 +1,29 @@
-//! Who asks, and what their connection is set to.
+//! What a connection is to, and what it is set to.
 
 use std::collections::BTreeMap;
 
 use leaph_sql::Setting;
-use oleaph_gql::{USER, Value};
+use oleaph_gql::Value;
 
 /// The parameter that says what a connection is set to: a record of texts, by
 /// the names of the settings in lower case.
 pub const SETTINGS: &str = "session.settings";
 
-/// What everyone is called who does not say.
-const SOMEONE: &str = "oleaph";
+/// What everyone and everything is called where nobody says.
+pub(crate) const SOMEONE: &str = "oleaph";
 
-/// Who asks.
+/// The text that `parameters` have by `name`.
+pub(crate) fn text<'p>(parameters: &'p BTreeMap<String, Value>, name: &str) -> Option<&'p str> {
+    if let Some(Value::Text(text)) = parameters.get(name) {
+        Some(text)
+    } else {
+        None
+    }
+}
+
+/// A connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Session {
-    user: String,
     database: String,
     settings: BTreeMap<String, String>,
 }
@@ -23,13 +31,6 @@ pub(crate) struct Session {
 impl Session {
     /// The one that `parameters` tell of.
     pub(crate) fn of(parameters: &BTreeMap<String, Value>) -> Self {
-        let text = |name: &str| {
-            if let Some(Value::Text(text)) = parameters.get(name) {
-                text.clone()
-            } else {
-                SOMEONE.to_owned()
-            }
-        };
         let settings = match parameters.get(SETTINGS) {
             Some(Value::Record(settings)) => settings.as_slice(),
             _ => &[],
@@ -42,15 +43,11 @@ impl Session {
             }
         });
         Self {
-            user: text(USER),
-            database: text(Setting::Database.parameter()),
+            database: text(parameters, Setting::Database.parameter())
+                .unwrap_or(SOMEONE)
+                .to_owned(),
             settings: settings.collect(),
         }
-    }
-
-    /// The name of who asks. All that there is belongs to them.
-    pub(crate) fn user(&self) -> &str {
-        &self.user
     }
 
     /// The database that they are connected to.

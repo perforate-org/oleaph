@@ -7,6 +7,7 @@ pub(crate) mod constraint;
 pub(crate) mod enumerated;
 pub(crate) mod index;
 pub(crate) mod made;
+pub(crate) mod privilege;
 pub(crate) mod relation;
 pub(crate) mod sequence;
 pub(crate) mod view;
@@ -20,10 +21,12 @@ use self::column::Column;
 use self::comment::{Comment, Shelf};
 use self::constraint::Constraint;
 use self::enumerated::Enumerated;
+use self::privilege::Privileges;
 use self::relation::{Relation, Shape};
 use self::view::View;
 use crate::kind::Kind;
 use crate::object::{Oid, Sort};
+use crate::roles::{Roles, Standing};
 
 /// The schema that something is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,11 +197,13 @@ pub(crate) struct Schema {
     declared: Vec<Relation>,
     constraints: Vec<Constraint>,
     comments: Vec<Comment>,
+    privileges: Privileges,
 }
 
 impl Schema {
-    /// What `catalog` declares.
-    pub(crate) fn of(catalog: &Catalog) -> Self {
+    /// What `catalog` declares, and who of `roles` may do what with it by
+    /// `standing`.
+    pub(crate) fn of(catalog: &Catalog, standing: &Standing, roles: &Roles) -> Self {
         let enumerated: Vec<_> = catalog.types().filter_map(Enumerated::new).collect();
         let (declared, constraints) = made::made(catalog, &enumerated);
         let mut made = Self {
@@ -206,6 +211,7 @@ impl Schema {
             declared,
             constraints,
             comments: Vec::new(),
+            privileges: Privileges::of(catalog, standing, roles),
         };
         let comments = catalog.comments();
         let comments = comments.filter_map(|(subject, text)| {
@@ -257,6 +263,11 @@ impl Schema {
     /// The enumerated types that are declared.
     pub(crate) fn enumerated(&self) -> &[Enumerated] {
         &self.enumerated
+    }
+
+    /// Who may do what with the tables who does not own them.
+    pub(crate) const fn privileges(&self) -> &Privileges {
+        &self.privileges
     }
 
     /// What is declared.

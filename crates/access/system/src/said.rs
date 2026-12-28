@@ -1,5 +1,7 @@
 //! Names and expressions in the words of `PostgreSQL`.
 
+pub(crate) mod condition;
+
 use leaph_gql::ast::{BinaryOp, Expr, ExprKind, UnaryOp};
 use leaph_gql::format::{FormatOptions, format_expr};
 use leaph_gql::postgres::PostgresFunction;
@@ -9,6 +11,9 @@ use oleaph_gql::Value;
 
 use crate::kind::Kind;
 use crate::scalar::Scalar;
+
+/// What the columns of an edge are called that say its ends.
+pub(crate) const ENDS: [&str; 2] = ["src", "dst"];
 
 /// How a definition is worded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,10 +60,10 @@ fn number(value: &Value) -> Option<String> {
     value.is_numeric().then(|| value.to_string())
 }
 
-/// What `expression` is that a column of `kind` has where a row says nothing.
+/// What `expression` is, whose value is to be of `kind` when that is known.
 /// What `PostgreSQL` has no words for is said in GQL.
-pub(crate) fn default(expression: &Expr, kind: Kind) -> String {
-    said(expression, Some(kind)).unwrap_or_else(|| {
+pub(crate) fn expression(expression: &Expr, kind: Option<Kind>) -> String {
+    said(expression, kind).unwrap_or_else(|| {
         let said = format_expr(expression, &FormatOptions::default());
         said.unwrap_or_default()
     })
@@ -168,7 +173,7 @@ fn said(expression: &Expr, kind: Option<Kind>) -> Option<String> {
 mod tests {
     use leaph_gql::parser::parse_expr;
 
-    use super::{default, literal, quoted};
+    use super::{expression, literal, quoted};
     use crate::kind::Kind;
     use crate::scalar::Scalar;
 
@@ -188,7 +193,7 @@ mod tests {
 
     #[test]
     fn a_default_is_said_as_postgresql_does() {
-        for (expression, scalar, whole) in [
+        for (text, scalar, whole) in [
             ("5", Scalar::Int8, "5"),
             ("-5", Scalar::Int4, "'-5'::integer"),
             ("-1.5", Scalar::Numeric, "'-1.5'::numeric"),
@@ -234,8 +239,9 @@ mod tests {
             ),
             ("upper('x')", Scalar::Text, "UPPER('x')"),
         ] {
-            let parsed = parse_expr(expression).unwrap();
-            assert_eq!(default(&parsed, Kind::one(scalar)), whole, "{expression}");
+            let parsed = parse_expr(text).unwrap();
+            let said = expression(&parsed, Some(Kind::one(scalar)));
+            assert_eq!(said, whole, "{text}");
         }
     }
 }
