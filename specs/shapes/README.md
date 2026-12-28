@@ -7,7 +7,10 @@ _formats_ have the numbers 1 and 2, and each value says which one it is in. A ve
 says which formats it reads and which it can write. The new version here reads both and can write
 both. The old one knows format 1 alone.
 
-This is a design. The code does not do it yet. The model is [`shapes.qnt`](shapes.qnt).
+The model is [`shapes.qnt`](shapes.qnt). The records of the model are the meta shard's
+([`apps/data.rs`](../../crates/meta/src/apps/data.rs)), and each shard rewrites its values with
+[`Rewriter`](../../crates/storage/src/state/holding/rewriting.rs). How to use it is in
+[Oleaph Apps](../../docs/apps.md#change-the-data-an-app-keeps).
 
 ## How a change goes
 
@@ -22,6 +25,13 @@ This is a design. The code does not do it yet. The model is [`shapes.qnt`](shape
 To run the old version again after step 2, the app first switches back to format 1 and rewrites its
 values. A version that cannot write format 1 skips step 1: it runs for everyone at once, and there
 is no way back.
+
+A Byzantine fault tolerant space trusts no meta shard with its apps, so a client of the space's
+controller takes the place of the records
+([`Controller`](../../crates/access/client/src/direct/installs.rs)). It tells every shard to run the
+version, and only then tells each to write format 2. A shard itself refuses a version that cannot
+read what it keeps. Nobody waits for every shard to forget format 1, so a new version is first put on
+each shard as a candidate, and none runs it if one shard refuses.
 
 ## What it checks
 

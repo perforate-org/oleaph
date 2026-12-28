@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use oleaph_data::Map;
 
-use super::apps::{GUEST, edition_of, http, http_until};
+use super::apps::{GUEST, committee_of_one, edition_of, http, http_until, on_ledger};
 use super::{Console, ask_for};
 
 /// The guest with its `from`, wherever that is, as `to`, of the same length: a
@@ -165,5 +165,65 @@ fn an_app_changes_its_data_while_it_runs_and_goes_back() {
         sum.ends_with("\r\n\r\n6")
     });
     assert!(back, "{sum}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_committee_changes_the_data_of_an_app_as_its_controller_says() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = (client_dir.path(), client_dir.path());
+    let (mut console, addr, charter) = committee_of_one(dir.path(), keys);
+    let apps = |rest: &[&str]| on_ledger(("apps", client_dir.path(), charter.as_str()), rest);
+    let installs = |file: &str| {
+        let (done, said) = apps(&["install", "shop", file]);
+        assert!(done, "{said}");
+    };
+    let mut until = |expected: &str| {
+        let mut last = String::new();
+        let came = console.rounds_until("send", |_| {
+            (_, last) = apps(&["migrations", "shop"]);
+            last.contains(expected)
+        });
+        assert!(came, "{expected}: {last}");
+    };
+    let old = version(
+        dir.path(),
+        "old.wasm",
+        ("oleaph:migrations", "oleaph:unspecific"),
+    );
+    installs(&old);
+    let ann = escaped(&Map::<String, u64>::named("waits").key(&"ann".to_owned()));
+    let order = escaped(&Map::<u64, String>::named("orders").key(&7));
+    let puts = |key: &str, value: &str| {
+        let target = format!("/ledger/shop/set-get?key={key}");
+        let set = http(&addr, "POST", &target, value);
+        assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
+    };
+    puts(&ann, "3");
+    puts(&order, "");
+    until("s40 done");
+
+    installs(GUEST);
+    until("s40 stopped at the value of `app/shop/orders");
+    let twice = http(&addr, "POST", "/ledger/shop/wait-twice?arg=ann", "");
+    assert!(twice.ends_with("\r\n\r\n3000 6000"), "{twice}");
+    let first = edition_of(&old).to_string();
+    let (done, why) = apps(&["switch", "shop", &first]);
+    assert!(!done && why.contains("an order of nothing"), "{why}");
+
+    puts(&order, "tea");
+    let new = version(
+        dir.path(),
+        "new.wasm",
+        ("an order of nothing", "an order of no-thing"),
+    );
+    installs(&new);
+    until("s40 done");
+    // It waits until the first reads all there is.
+    let (done, said) = apps(&["switch", "shop", &first]);
+    assert!(done, "{said}");
+    let add = format!("/ledger/shop/add?key={ann}&arg=0&arg=");
+    let sum = http(&addr, "POST", &add, "");
+    assert!(sum.ends_with("\r\n\r\n6"), "{sum}");
     assert!(console.quit().is_empty(), "nothing more");
 }

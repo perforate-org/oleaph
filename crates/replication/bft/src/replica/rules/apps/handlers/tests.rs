@@ -104,7 +104,10 @@ fn parts(call: &Call, moment: u64) -> [Command; 2] {
 /// The same, of a transaction decided at `primary`.
 fn parts_at(primary: &Primary, call: &Call, moment: u64) -> [Command; 2] {
     let made = (SpaceId::DEFAULT, call.clone());
-    let ran = (Digest::component(b"asks"), Deadline::from_millis(moment));
+    let ran = (
+        Digest::component(b"asks").into(),
+        Deadline::from_millis(moment),
+    );
     let mut read = Scout::default();
     read.read(b"app/shop/count".to_vec(), None);
     let shards = [1, 2].map(|id| (side(HALF, id).keys().clone(), Version::new(1)));

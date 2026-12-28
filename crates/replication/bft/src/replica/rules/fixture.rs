@@ -177,8 +177,10 @@ impl Interpret for Shop {
             return None;
         }
         let values = call.args().iter().skip(1).step_by(2);
-        let batch = call
-            .rewrites()
+        let keys = call.args().iter().step_by(2);
+        let area = call.area().unwrap();
+        let batch = keys
+            .map(|key| [area.as_slice(), key].concat())
             .zip(values)
             .fold(WriteBatch::new(), |batch, (key, value)| {
                 let (_, value) = unmarked(value).unwrap();

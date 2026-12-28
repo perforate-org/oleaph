@@ -293,6 +293,7 @@ pub enum Command {
     Controllers(SpaceName),
     /// Shows which versions an app of a space was given, when, and by whom.
     History(SpaceName, AppName),
+    /// Tells how far an app of a space is with the data it keeps.
     Migrations(SpaceName, AppName),
     /// Asks or changes who may put versions of a space's apps from a CI
     /// service.

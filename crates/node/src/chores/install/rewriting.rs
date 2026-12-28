@@ -15,8 +15,8 @@ use futures_util::future::join_all;
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{Far, Left, Look, Looked, Migration, Registry};
 use oleaph_net::{Inbox, Replica};
-use oleaph_shard::ShardStateOn;
-use oleaph_storage::{AppName, Command, Install, Medium, Outcome, Spans};
+use oleaph_shard::{ShardId, ShardStateOn};
+use oleaph_storage::{AppName, Command, Install, Medium, Outcome};
 
 use super::installs;
 
@@ -69,7 +69,7 @@ fn looks(replica: &Replica, registry: &Registry) -> Vec<Looked> {
         let changing: BTreeSet<_> = registry.changing(space).map(|(app, _)| app).collect();
         let there = kv.apps().filter(|(app, _)| changing.contains(app));
         let looks = there.map(|(app, editions)| {
-            let keys = app.keys().within(&Spans::from(state.shard().keys()));
+            let keys = app.keys().within(state.shard().keys());
             let look = Look::new(editions.writing(), keys, Left::of(kv, app));
             Looked::new((space, app.clone()), shard, look)
         });
@@ -81,7 +81,7 @@ fn looks(replica: &Replica, registry: &Registry) -> Vec<Looked> {
 /// writes, those that its data may be in, what it is to come to, and a line for
 /// each shard while its format changes.
 #[must_use]
-pub fn rewritten(migration: &Migration) -> String {
+pub(crate) fn rewritten(migration: &Migration) -> String {
     let data = migration.data();
     let present: Vec<String> = data.present().map(|format| format.to_string()).collect();
     let mut lines = vec![
@@ -94,11 +94,17 @@ pub fn rewritten(migration: &Migration) -> String {
             None => format!("next {goal}, once every shard runs this version"),
         });
     }
-    lines.extend(migration.shards().map(|(shard, far)| match far {
+    lines.extend(migration.shards().map(|(shard, far)| of_shard(shard, far)));
+    lines.join("\n")
+}
+
+/// The line that tells how `far` a `shard` is.
+#[must_use]
+pub(crate) fn of_shard(shard: ShardId, far: Far<'_>) -> String {
+    match far {
         Far::Behind => format!("{shard} waits for this version"),
         Far::Rewriting => format!("{shard} rewrites"),
         Far::Stopped(reason) => format!("{shard} stopped {reason}"),
         Far::Done | _ => format!("{shard} done"),
-    }));
-    lines.join("\n")
+    }
 }

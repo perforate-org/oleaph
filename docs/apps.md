@@ -76,6 +76,70 @@ currency = "JPY"
 - A CI job sends no config. Say it once on the console or with `oleaph apps`. The app for a
   [pull request](#show-a-pull-request) is set up with the config of the app itself.
 
+### Change the data an app keeps
+
+A new version of an app may keep its data in another format than the one before. Say a customer had
+a first and a last name, and now has one full name:
+
+```ts
+import { change, defineData, defineMap, t } from "@oleaph/app";
+
+type Before = { first: string; last: string };
+type Customer = { name: string };
+
+const customers = defineMap("customers", t.text, t.json<Customer>());
+
+defineData({
+  migrations: {
+    2: change(customers, {
+      up: ({ first, last }: Before): Customer => ({ name: `${first} ${last}` }),
+      down: ({ name }: Customer): Before => ({ first: name, last: "" }),
+    }),
+  },
+});
+```
+
+The app's code reads and writes the new format alone. The number names the format that a migration
+leads to. The data starts in format 1, so the first migration is 2, the next one 3, and so on.
+
+You install the new version like any other. The app keeps running, and Oleaph does the rest:
+
+1. While the version before may still run on a shard, the new one writes with `down`, so that both can
+   read all that is there.
+2. Once every shard runs the new version, it writes the new format.
+3. Each shard then rewrites its old values with `up`, some at a time between the calls. A call that
+   reads one of them before that gets it from `up`.
+
+| Migration | What it does |
+| --- | --- |
+| `change(map, { up, down })` | gives the values of a map another format |
+| `each(map, (key, value) => …)` | runs for each value that was there before, for example to fill a second map |
+| `once(() => …)` | runs once for the space, on the shard that holds the app's first key |
+| `settled(map)` | takes the place of a migration whose code you removed, once no old value is left |
+
+In Rust it is [`Procedures::migrations`](../crates/procedures/guest/src/migrations.rs).
+
+`migrations <space> <app>` at the console, or `oleaph apps … migrations <app>` as a controller, tells
+how far the shards are. Here one of two is done:
+
+```text
+writes 2
+holds 1 2
+s3 done
+s4 rewrites
+```
+
+- **To go back**, use `switch` or `rollback` as [below](#try-a-version-and-go-back). If the data is
+  already in a format that the older version cannot read, the shards first rewrite it with `down`, and
+  then change the version. Without `down` there is no way back.
+- **When a migration throws**, that shard stops rewriting and `migrations` tells the key and the
+  reason. The app keeps running. Install a version that handles the value, and it goes on.
+- **A version that cannot read all the data is refused**, for example one that lacks a migration. Remove
+  the code of a migration only after `migrations` tells that no older format is left, and put
+  `settled` in its place.
+- What `each` writes must be on the shard of the value, as keys of the same plot are.
+- Migrations change the app's own keys, not the vertices and edges of a graph.
+
 ## Deploy a site
 
 A site is an app and the files it answers from. A framework's build leaves both in one folder, as
@@ -327,8 +391,9 @@ data and writes nothing:
 - Search engines are told not to index it, by `x-robots-tag: noindex`. Whoever knows the address
   can open it.
 
-`rollback` changes the version alone. What the app wrote stays, so when the shape of its data
-changes, keep it one that the version before can read.
+`rollback` keeps what the app wrote. If the version before cannot read all of it, the app's
+[migrations](#change-the-data-an-app-keeps) change the data back first. Without them the version
+before reads the data as it is, so keep it in a format that it knows.
 
 ## Limits
 
@@ -433,6 +498,10 @@ connection closed is not signed: treat it as a hint.
 - A call that may write goes through consensus, and every member runs it at the same height. One
   that only reads does not: it is answered once `f + 1` members give the same answer at the same
   version.
+- An app is changed by a controller's client alone, so `oleaph apps` has to run until it says `ok`:
+  it tells each shard to run the version, and then to write the
+  [new format](#change-the-data-an-app-keeps). Run the same command again if it was interrupted.
+  `migrations` tells a line for each shard, without the formats.
 - Timers, and messages between apps of one shard, run at the start and the end of a height, at its
   time.
 - A call that spans shards may read 2 MiB in all. Each committee checks the values that are its own

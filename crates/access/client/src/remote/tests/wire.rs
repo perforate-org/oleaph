@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_crypto::{Algorithm, SigningKey};
-use oleaph_meta::Registry;
+use oleaph_meta::{Left, Registry};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Limit, Order, Outcome,

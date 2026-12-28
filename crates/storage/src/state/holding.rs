@@ -291,6 +291,13 @@ impl<M> KvStateOn<M> {
         self.procedures.configs()
     }
 
+    /// How far the shard is with the values of `app` that may be in a format of
+    /// before, if any may.
+    #[must_use]
+    pub fn rewriting(&self, app: &AppName) -> Option<&Rewriting> {
+        self.procedures.rewriting(app)
+    }
+
     /// The apps whose values here may be in a format of before, each with how
     /// far the shard is with them.
     pub fn rewritings(&self) -> impl Iterator<Item = (&AppName, &Rewriting)> {
