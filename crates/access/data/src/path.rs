@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn a_path_is_what_its_keys_begin_with_whoever_owns_its_parts() {
         let of = |path: Path| {
-            let key = path.clone().holding::<u32, u32>(Standard::Map).key(&7);
+            let key = path.holding::<u32, u32>(Standard::Map).key(&7);
             assert!(path.prefix().len() > 4 && key.starts_with(path.prefix()));
             key
         };
