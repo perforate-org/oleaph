@@ -605,7 +605,7 @@ impl Held {
         let answered = async { query.spread(&viewed).await?.answer(view.catalog()).await };
         let answered = answered.now_or_never().unwrap();
         let sure = viewed.sure();
-        let all = Gathered(self);
+        let all = Gathered::new(self);
         let viewed = Viewed::new(&view, &all);
         let together = async { query.spread(&viewed).await?.answer(view.catalog()).await };
         let together = self.uncounted(|| together.now_or_never().unwrap());
@@ -631,7 +631,7 @@ impl Held {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Failed> {
         let query = Query::new(&Parsed::gql(text)?, &self.catalog, parameters)?;
-        let all = Gathered(self);
+        let all = Gathered::new(self);
         let answered = async { query.spread(&all).await?.answer(&self.catalog).await };
         named(answered.now_or_never().unwrap()?)
     }
@@ -660,7 +660,7 @@ impl Held {
     fn asked_apart(&self, query: &Query) -> Result<Answer, Failed> {
         let answered = async { query.spread(self).await?.answer(&self.catalog).await };
         let apart = answered.now_or_never().unwrap();
-        let all = Gathered(self);
+        let all = Gathered::new(self);
         let answered = async { query.spread(&all).await?.answer(&self.catalog).await };
         let together = self.uncounted(|| answered.now_or_never().unwrap());
         if self.turns > 0 {

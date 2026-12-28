@@ -1,16 +1,18 @@
 //! A graph that is all in one part, which answers whole queries.
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
-    Apart, Carried, Distance, Effort, Fragment, Graph, Listing, Page, Paged, Parted, Question,
-    RecordOf, Stretch, Told, Uuid, Uuids,
+    Apart, Carried, Distance, Effort, Fragment, Graph, Listing, Named, Page, Paged, Parsed, Parted,
+    Query, Question, RecordOf, Stretch, Told, Uuid, Uuids,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 
-use super::Held;
+use super::{Held, Link, Node, name, named};
 
 /// How many rows a question may take and make at first.
 const FEW: usize = 12;
@@ -60,7 +62,20 @@ impl Graph for All<'_> {
 }
 
 /// A [`Held`] of one part.
-pub(crate) struct Gathered<'h>(pub &'h Held);
+pub(crate) struct Gathered<'h> {
+    held: &'h Held,
+    /// How many questions took more than a little effort.
+    strained: AtomicUsize,
+}
+
+impl<'h> Gathered<'h> {
+    pub(crate) const fn new(held: &'h Held) -> Self {
+        Self {
+            held,
+            strained: AtomicUsize::new(0),
+        }
+    }
+}
 
 impl Graph for Gathered<'_> {
     type Error = Infallible;
@@ -69,33 +84,33 @@ impl Graph for Gathered<'_> {
         &self,
         asks: &[A],
     ) -> Result<Vec<Result<A::Found, Refusal>>, Infallible> {
-        self.0.read(asks).await
+        self.held.read(asks).await
     }
 
     async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Infallible> {
-        self.0.records(records).await
+        self.held.records(records).await
     }
 
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Infallible> {
-        self.0.vertices(label).await
+        self.held.vertices(label).await
     }
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Infallible> {
-        self.0.listing(stretches).await
+        self.held.listing(stretches).await
     }
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Infallible> {
-        self.0.paged(pages).await
+        self.held.paged(pages).await
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Infallible> {
-        self.0.uuids(uuids, count)
+        self.held.uuids(uuids, count)
     }
 }
 
 impl Parted for Gathered<'_> {
     async fn carry(&self, fragment: Fragment) -> Result<Carried, Infallible> {
-        self.0.carry(fragment).await
+        self.held.carry(fragment).await
     }
 
     /// Answers over the wire, with little effort if that is enough.
@@ -105,12 +120,55 @@ impl Parted for Gathered<'_> {
         assert_eq!(received, question);
         let posed = received.posed().unwrap();
         for effort in [Effort::rows(FEW), Effort::ANY] {
-            let Ok(told) = posed.answer(&All(self.0), effort).await;
+            let Ok(told) = posed.answer(&All(self.held), effort).await;
             if let Told::Answered(carried) = told {
                 let told = Carried::decode(&carried.encode().unwrap()).unwrap();
                 return Ok(Some(told));
             }
+            let _before = self.strained.fetch_add(1, Ordering::Relaxed);
         }
         panic!("any effort is not too much");
     }
+}
+
+#[test]
+fn a_hop_makes_no_row_that_the_edge_which_closes_the_circle_would_drop() {
+    let node = |label| Node {
+        labels: vec![label],
+        properties: BTreeMap::new(),
+    };
+    let link = |from, to| Link {
+        from,
+        label: "LED",
+        to,
+    };
+    let names = [
+        Named::NodeLabel(name("First")),
+        Named::NodeLabel(name("Other")),
+        Named::EdgeLabel(name("LED")),
+    ];
+    let mut nodes = vec![node("First"), node("Other")];
+    let mut links = vec![link(0, 1), link(2, 0)];
+    for to in 2..30 {
+        nodes.push(node("Other"));
+        links.push(link(1, to));
+    }
+    let held = Held::new(&names, &nodes, &links);
+    let all = Gathered::new(&held);
+    let ask = |text| {
+        let parsed = Parsed::gql(text).unwrap();
+        let query = Query::new(&parsed, held.catalog(), &BTreeMap::new()).unwrap();
+        let answered = async { query.spread(&all).await?.answer(held.catalog()).await };
+        let answer = named(answered.now_or_never().unwrap().unwrap()).unwrap();
+        (answer.rows().len(), all.strained.load(Ordering::Relaxed))
+    };
+    for text in [
+        "MATCH (a:First)-[:LED]->(b)-[:LED]->(c)-[:LED]->(a) RETURN c",
+        "MATCH (a:First)-[:LED]->(b)-[e:LED]->(c)-[:LED]->(a) RETURN e",
+    ] {
+        assert_eq!(ask(text), (1, 0), "{text}");
+    }
+    // It is by much less that they are not too much.
+    let open = "MATCH (a:First)-[:LED]->(b)-[:LED]->(c) RETURN c";
+    assert_eq!(ask(open), (28, 1));
 }

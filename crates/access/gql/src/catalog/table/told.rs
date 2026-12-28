@@ -230,7 +230,7 @@ mod tests {
         assert_eq!(id.since(&read), id.since(&ready));
 
         for (sql, column) in [
-            ("CREATE TABLE both (a INT, b INT, PRIMARY KEY (a, b))", "a"),
+            ("CREATE TABLE pairs (a INT, b INT, PRIMARY KEY (a, b))", "a"),
             ("CREATE TABLE sums (no DECIMAL(5, 2) PRIMARY KEY)", "no"),
         ] {
             let (catalog, rows) = done(&Catalog::default(), sql);

@@ -1,6 +1,7 @@
 //! Vertices and edges found by what an index tells of them, or by a look at
 //! all that there are.
 
+mod closing;
 pub(super) mod near;
 pub(super) mod paged;
 pub(super) mod walk;
@@ -12,6 +13,7 @@ use lara_graph::NodeLabel;
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
+pub(super) use self::closing::MOST_FOR_EACH;
 use self::walk::by_edge;
 use super::eval::function;
 use super::eval::known::Known;

@@ -177,6 +177,14 @@ impl Batch {
         self.columns.get(slot.get())?.as_ref()
     }
 
+    /// The vertices in `slot`, if each row has one there.
+    pub(super) fn nodes(&self, slot: Slot) -> Option<&Nodes> {
+        match &**self.column(slot)? {
+            Column::Nodes(nodes) => Some(nodes),
+            Column::Edges(_) | Column::Counts(_) | Column::Beside(_) | Column::Mixed(_) => None,
+        }
+    }
+
     /// The column of the vertices that all is of what the rows hold in the
     /// places `read`, if it is of one of each row.
     pub(super) fn base(&self, read: &BTreeSet<Slot>) -> Option<&Arc<Column>> {

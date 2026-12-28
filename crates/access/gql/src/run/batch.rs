@@ -7,10 +7,12 @@
 //! is wrong with one, is for the rows one by one.
 
 mod alike;
+mod closing;
 mod column;
 mod fold;
 mod hop;
 mod nodes;
+mod sides;
 mod values;
 
 use std::collections::BTreeSet;

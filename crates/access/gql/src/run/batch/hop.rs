@@ -1,20 +1,20 @@
 //! Hops of one edge from the vertices of all rows of a batch.
 
-use std::iter::once;
-
-use oleaph_graph::{Ends, Fans, GlobalVertexId};
+use oleaph_graph::{Ends, GlobalVertexId};
 
 use super::Times;
+use super::closing::Closed;
 use super::column::{Batch, Column};
 use super::nodes::Nodes;
+use super::sides::{Sides, degrees};
 use super::values::or_apart;
 use crate::plan::{Along, Hop, Landing, Slot, Taken};
 use crate::row::element::Edge;
-use crate::run::facts::{Way, carrying, ways};
 use crate::run::graph::Graph;
 use crate::run::{Run, is_within_bounds};
 
 /// Where rows lead: the row, the vertex there, and the edge if it is wanted.
+#[derive(Default)]
 struct Led {
     rows: Vec<u32>,
     others: Vec<GlobalVertexId>,
@@ -40,14 +40,6 @@ impl Led {
     }
 }
 
-/// The vertices in `slot`, if all of `rows` have one there.
-fn nodes(rows: &Batch, slot: Slot) -> Option<&Nodes> {
-    match &**rows.column(slot)? {
-        Column::Nodes(nodes) => Some(nodes),
-        Column::Edges(_) | Column::Counts(_) | Column::Beside(_) | Column::Mixed(_) => None,
-    }
-}
-
 /// A row for each place that `hop` leads each of `rows` to, which goes on with
 /// what `kept`, as many rows, holds.
 pub(super) async fn hop<G: Graph>(
@@ -55,7 +47,7 @@ pub(super) async fn hop<G: Graph>(
     hop: &Hop,
     (rows, kept): (&Batch, &Batch),
 ) -> Result<Option<Batch>, G::Error> {
-    let Some(from) = nodes(rows, hop.from) else {
+    let Some(from) = rows.nodes(hop.from) else {
         return Ok(None);
     };
     let edge = match hop.edge {
@@ -64,74 +56,52 @@ pub(super) async fn hop<G: Graph>(
         None => None,
     };
     let led = match hop.to {
-        Landing::Meet(slot) => match nodes(rows, slot) {
+        Landing::Meet(slot) => match rows.nodes(slot) {
             Some(to) => across(run, hop, from.each(), to.each()).await?,
             None => None,
         },
-        Landing::Fill(_) if edge.is_some() => by_edges(run, hop, from.each()).await?,
-        Landing::Fill(_) => fanned(run, hop, from).await?,
+        Landing::Fill(_) if edge.is_some() => by_edges(run, hop, (rows, from.each())).await?,
+        Landing::Fill(_) => fanned(run, hop, (rows, from)).await?,
     };
     Ok(led.and_then(|led| led.into_batch(kept, hop.to.filled(), edge)))
 }
 
-/// Where `hop` leads from each of `from`, whatever the edges.
+/// Where `hop` leads from each of `from`, one for each of `rows`, whatever the
+/// edges.
 async fn fanned<G: Graph>(
     run: &Run<'_, G>,
     hop: &Hop,
-    from: &Nodes,
+    (rows, from): (&Batch, &Nodes),
 ) -> Result<Option<Led>, G::Error> {
     let Taken::Of(label) = hop.taken else {
         return Ok(None);
     };
     let distinct = from.distinct();
-    let from = from.each();
     let graph = run.graph();
-    let mut sides: Vec<(Way, Fans)> = Vec::new();
-    for number in once(label).chain(carrying(label)) {
-        for way in ways(hop.along) {
-            let fans = graph.fans(&distinct.vertices, number, way.direction());
-            let Some(fans) = fans.await? else {
-                return Ok(None);
-            };
-            if !fans.others().is_empty() {
-                sides.push((*way, fans));
-            }
-        }
-    }
-    let ends = (0..from.len()).map(|row| {
-        let place = distinct.place(row);
-        let ends = sides.iter().map(|(_, fans)| fans.at(place).len());
-        ends.fold(0, usize::saturating_add)
-    });
-    let ends = ends.fold(0, usize::saturating_add);
-    if !is_within_bounds(ends) {
+    let sides = Sides::of(graph, &distinct.vertices, (label, hop.along)).await?;
+    let Some(sides) = sides else {
         return Ok(None);
-    }
-    let mut rows = Vec::with_capacity(ends);
-    let mut others = Vec::with_capacity(ends);
-    for ((number, row), vertex) in (0_u32..).zip(0..).zip(from) {
-        let place = distinct.place(row);
-        for (way, fans) in &sides {
-            let fan = fans.at(place);
-            match way {
-                Way::Out | Way::In => others.extend_from_slice(fan),
-                Way::Back => others.extend(fan.iter().filter(|other| *other != vertex)),
-            }
-            rows.resize(others.len(), number);
+    };
+    let places = |row| sides.most(distinct.place(row));
+    let closed = Closed::of(graph, hop, (rows, places)).await?;
+    let mut led = Led::default();
+    for ((number, row), vertex) in (0_u32..).zip(0..).zip(from.each()) {
+        let ends = sides.from((distinct.place(row), *vertex));
+        led.others.extend(ends.filter(|end| closed.has(row, *end)));
+        led.rows.resize(led.others.len(), number);
+        if !is_within_bounds(led.rows.len()) {
+            return Ok(None);
         }
     }
-    Ok(Some(Led {
-        rows,
-        others,
-        edges: None,
-    }))
+    Ok(Some(led))
 }
 
-/// Where `hop` leads from each of `from`, with the edges that lead there.
+/// Where `hop` leads from each of `from`, one for each of `rows`, with the
+/// edges that lead there.
 async fn by_edges<G: Graph>(
     run: &Run<'_, G>,
     hop: &Hop,
-    from: &[GlobalVertexId],
+    (rows, from): (&Batch, &[GlobalVertexId]),
 ) -> Result<Option<Led>, G::Error> {
     let (graph, facts) = run.known.parts();
     let all = from.iter().copied().collect();
@@ -139,18 +109,22 @@ async fn by_edges<G: Graph>(
     let Some(edges) = or_apart(edges)? else {
         return Ok(None);
     };
-    let mut led = Led {
-        rows: Vec::new(),
-        others: Vec::new(),
-        edges: None,
+    let places = |row| {
+        let edges = from.get(row).and_then(|vertex| edges.get(vertex));
+        edges.map_or(0, Vec::len)
     };
+    let closed = Closed::of(graph, hop, (rows, places)).await?;
+    let mut led = Led::default();
     let mut taken = Vec::new();
-    for (row, vertex) in (0_u32..).zip(from) {
+    for ((number, row), vertex) in (0_u32..).zip(0..).zip(from) {
         for edge in edges.get(vertex).into_iter().flatten() {
             let (from, to) = (edge.from(), edge.to());
-            led.rows.push(row);
-            led.others.push(if from == *vertex { to } else { from });
-            taken.push(*edge);
+            let end = if from == *vertex { to } else { from };
+            if closed.has(row, end) {
+                led.rows.push(number);
+                led.others.push(end);
+                taken.push(*edge);
+            }
         }
         if !is_within_bounds(taken.len()) {
             return Ok(None);
@@ -215,23 +189,15 @@ pub(super) async fn tally<G: Graph>(
 ) -> Result<Option<Batch>, G::Error> {
     let graph = run.graph();
     let (Taken::Of(label), Some(from), true) =
-        (&hop.taken, nodes(rows, hop.from), graph.sees_every_end())
+        (&hop.taken, rows.nodes(hop.from), graph.sees_every_end())
     else {
         return Ok(None);
     };
     let distinct = from.distinct();
-    let mut degrees = vec![0_u64; distinct.vertices.len()];
-    for number in once(*label).chain(carrying(*label)) {
-        for way in ways(hop.along) {
-            let some = graph.degrees(&distinct.vertices, number, way.direction());
-            let Some(some) = some.await? else {
-                return Ok(None);
-            };
-            for (sum, degree) in degrees.iter_mut().zip(some) {
-                *sum = sum.saturating_add(degree.into());
-            }
-        }
-    }
+    let degrees = degrees(graph, &distinct.vertices, (*label, hop.along)).await?;
+    let Some(degrees) = degrees else {
+        return Ok(None);
+    };
     let before = Times::of(rows, times);
     let mut led = Vec::new();
     let mut counts = Vec::new();

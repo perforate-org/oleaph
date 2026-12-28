@@ -4,6 +4,7 @@
 //! never skipped: a query is answered as it is written or not at all.
 
 mod change;
+mod closing;
 mod declared;
 mod drawing;
 mod expr;
@@ -27,6 +28,7 @@ use leaph_gql_planner::plan::{
     ProjectColumn, VarLenSpec, WcojEdge,
 };
 
+use self::closing::closing;
 use self::declared::{Declared, declared};
 use self::drawing::Draws;
 use self::expr::Terms;
@@ -174,10 +176,10 @@ pub(crate) fn lower(
             let slots: Vec<_> = columns.iter().map(|(_, slot)| *slot).collect();
             let Declared { steps, told } = declared(steps, catalog);
             Declared {
-                steps: ranked(
+                steps: closing(ranked(
                     narrow(early(counting_rows(steps), &slots), catalog),
                     catalog,
-                ),
+                )),
                 told,
             }
         }
@@ -680,6 +682,7 @@ impl<'q> Lower<'q> {
             along: along(expansion.direction),
             taken,
             reach,
+            closing: Vec::new(),
         })
     }
 
