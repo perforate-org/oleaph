@@ -40,9 +40,7 @@ pub(super) async fn open<S: Sink>(
         .map_err(|error| Trouble::Shelf(error.to_string()))?;
     let left = known
         .as_ref()
-        .filter(|known| {
-            known.place.system != place.system || known.place.database != place.database
-        })
+        .filter(|known| !known.place.is_beside(&place))
         .map(|known| {
             let removal = known.removal();
             format!("the database that was followed before still keeps its log for this: {removal}")
@@ -178,7 +176,7 @@ async fn go_on<S: Sink>(
     if is_same && (matches!(known.phase, Phase::Opening(_)) || is_kept(asking, &known).await?) {
         return Ok(known);
     }
-    if known.place.system == place.system && known.place.database == place.database {
+    if known.place.is_beside(&place) {
         let _removed = asking.ask(&known.removal()).await?;
     }
     if known.key != key {

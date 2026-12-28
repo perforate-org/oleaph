@@ -299,6 +299,37 @@ async fn a_table_that_is_altered_is_copied_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn another_database_is_copied_and_the_one_before_is_told_of() {
+    let Some(server) = Server::start("max_slot_wal_keep_size = 1GB") else {
+        return;
+    };
+    let table = "CREATE TABLE t (id int PRIMARY KEY, name text);; INSERT INTO t VALUES";
+    server.tell(&format!("{table} (1, 'a'), (2, 'b')"));
+    let shelf = Shelf::default();
+    let address = server.address("owner");
+    let mut follower = Follower::new(&at(&address, ""), &shelf);
+    let status = follower
+        .until(|status| status.state == State::Following)
+        .await;
+    assert_eq!(status.advice, None);
+    drop(follower);
+    let slot = server.ask("SELECT slot_name FROM pg_replication_slots");
+    server.tell("CREATE DATABASE next");
+    server.tell(&format!("\\c next;;{table} (2, 'b'), (3, 'c')"));
+    let (machine, _) = address.rsplit_once('/').unwrap();
+    let mut next = Follower::new(&at(&format!("{machine}/next"), ""), &shelf);
+    let documents = [
+        ("2", r#"{"id":2,"name":"b"}"#),
+        ("3", r#"{"id":3,"name":"c"}"#),
+    ];
+    next.fill(&shelf, || map(&documents)).await;
+    let there = next.until(|now| now.state == State::Following).await;
+    let advice = there.advice.unwrap();
+    assert!(advice.contains(&slot), "{advice}");
+    assert_eq!(server.ask("SELECT count(*) FROM pg_replication_slots"), "2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lost_slot_is_made_again_and_what_is_gone_is_removed() {
     let Some(server) = Server::start("") else {
         return;
@@ -316,14 +347,14 @@ async fn a_lost_slot_is_made_again_and_what_is_gone_is_removed() {
     server.resume();
     server.tell(
         "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots;;
-         DELETE FROM t WHERE id % 3 = 0;; UPDATE t SET name = 'x' WHERE id % 3 = 1",
+         DELETE FROM t WHERE id % 3 = 0;; UPDATE t SET name = 'x' WHERE id % 6 = 1",
     );
     let changes = shelf.changes();
     let mut later = Follower::new(&ours, &shelf);
     later.fill(&shelf, || rows(&server, NAMED)).await;
     assert_eq!(
         shelf.changes(),
-        changes + 2000,
+        changes + 1500,
         "what is as it was is left alone"
     );
     let _again = later.until(|status| status.state == State::Following).await;
@@ -446,6 +477,7 @@ async fn a_change_that_others_do_not_see_yet_is_not_undone() {
         .until(|status| status.changes >= 3 && status.behind > 0)
         .await;
     assert_eq!(behind.state, State::Following);
+    assert!(behind.behind < 1 << 20, "{behind:?}");
     server.tell("SELECT pg_sleep(0.3)");
     // The log has the changes as they are, and is kept for one who comes
     // later.
