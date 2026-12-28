@@ -10,6 +10,7 @@ use crate::catalog::index::entry::Unordered;
 use crate::catalog::permit::writable::Act;
 use crate::catalog::system::Untold;
 use crate::catalog::table::rules::Breach;
+use crate::catalog::table::sequence::Sequence;
 
 /// Why something could not be computed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -90,6 +91,17 @@ pub enum Fault {
     /// catalog the query goes by.
     #[error("an edge has its properties with it in a way that the catalog does not say")]
     Unlaid,
+    /// A sequence that gave all of its numbers.
+    #[error("nextval: reached the last number of the sequence, {}", last(.0))]
+    Spent(Sequence),
+    /// A number that a sequence cannot go on with.
+    #[error(
+        "setval: value {} is out of bounds for the sequence ({}..{})",
+        .1,
+        .0.steps().least(),
+        .0.steps().most()
+    )]
+    Beyond(Sequence, i64),
     /// What the system has nothing to tell of.
     #[error("{0}")]
     Untold(Untold),
@@ -110,6 +122,16 @@ pub enum Fault {
     /// asked for it does not see enough of that to be told why.
     #[error("this does not go with something that you have no permit to see")]
     Unfitting,
+}
+
+/// The number that `sequence` ends at.
+const fn last(sequence: &Sequence) -> i64 {
+    let steps = sequence.steps();
+    if steps.by().is_negative() {
+        steps.least()
+    } else {
+        steps.most()
+    }
 }
 
 impl From<ExprEvaluationError> for Fault {

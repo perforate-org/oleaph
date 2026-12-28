@@ -115,7 +115,11 @@ impl Within<'_> {
                 let (of, by) = numbered(&self.catalog, &of, &by);
                 self.index(&name, (of, &by), sharing)
             }
-            TableChange::Narrow(..)
+            TableChange::Count(..)
+            | TableChange::Own(..)
+            | TableChange::Restart(..)
+            | TableChange::Uncount(..)
+            | TableChange::Narrow(..)
             | TableChange::Alter(..)
             | TableChange::Require(..)
             | TableChange::Bind(..)

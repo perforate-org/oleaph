@@ -15,7 +15,7 @@ use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
     Answer, Answered, Catalog, Defining, Fault, Found, Graph, IndexChange, Pace, Parsed, Query,
-    Shape, Statement, Text, Unfit, Value, Viewed, numbered,
+    Sequence, Shape, Statement, Text, Unfit, Value, Viewed, numbered,
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, Delivery};
@@ -327,6 +327,20 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// are.
     pub async fn shape(&self, space: SpaceId, parsed: &Parsed) -> Result<Shape, Unanswered> {
         self.access.shape(space, parsed).await
+    }
+
+    /// The sequence that `names` name, as [`Catalog::sequence_by`], of those
+    /// that whoever asks sees.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::gql`], and when there is none.
+    pub async fn sequence<N: AsRef<str> + Sync>(
+        &self,
+        space: SpaceId,
+        names: &[N],
+    ) -> Result<Option<Sequence>, Unanswered> {
+        self.access.sequence(space, names).await
     }
 
     /// Makes the changes that `defining` says to the tables of `space`: one

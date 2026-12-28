@@ -360,7 +360,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
                 Ok(done) => done,
                 Err(unmade) => return Ok(Err(unmade)),
             };
-            answers.push(answer);
+            answers.push(hand.recalling(answer, graph.recalled()));
             draft = after;
         }
         let concluded = self.conclude(basis.space(), draft, &hand).await?;

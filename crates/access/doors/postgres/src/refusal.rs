@@ -51,6 +51,8 @@ pub(crate) enum State {
     Mistyped,
     /// A text that says no value of its type.
     Unreadable,
+    /// Rows of a `COPY` that are none.
+    Miscopied,
     OutOfRange,
     TooLong,
     DivisionByZero,
@@ -98,6 +100,18 @@ pub(crate) enum State {
     Canceled,
     /// Something is in the way that is to go.
     Busy,
+    /// A sequence gave all of its numbers.
+    Spent,
+    /// The connection had no number of a sequence yet.
+    Unset,
+    /// Others hold a lock, and went on doing so.
+    NoLock,
+    /// Several wait for each other.
+    Deadlock,
+    /// It is given back, and was not held.
+    Unowned,
+    /// The connection is not what it was.
+    Lost,
     Unavailable,
     /// A thing that ought not to happen.
     Internal,
@@ -116,6 +130,8 @@ impl State {
             Self::AmbiguousColumn => "42702",
             Self::Ungrouped => "42803",
             Self::DuplicateTable => "42P07",
+            Self::Spent => "2200H",
+            Self::Unset => "55000",
             Self::DuplicateObject => "42710",
             Self::InvalidTable => "42P16",
             Self::DuplicateAlias => "42712",
@@ -131,6 +147,7 @@ impl State {
             Self::TooDeep => "54001",
             Self::Mistyped => "42804",
             Self::Unreadable => "22P02",
+            Self::Miscopied => "22P04",
             Self::OutOfRange => "22003",
             Self::TooLong => "22001",
             Self::DivisionByZero => "22012",
@@ -162,6 +179,10 @@ impl State {
             Self::BadSetting => "22023",
             Self::Canceled => "57014",
             Self::Busy => "55006",
+            Self::NoLock => "55P03",
+            Self::Deadlock => "40P01",
+            Self::Unowned => "01000",
+            Self::Lost => "57P01",
             Self::Unavailable => "57P03",
             Self::Internal => "XX000",
         }
@@ -187,6 +208,8 @@ pub(crate) struct Refusal {
     severity: Severity,
     state: State,
     said: String,
+    /// Where it was, if there is more to say of that than which statement.
+    place: Option<String>,
 }
 
 impl Refusal {
@@ -196,6 +219,15 @@ impl Refusal {
             severity: Severity::Error,
             state,
             said: said.into(),
+            place: None,
+        }
+    }
+
+    /// It, where something at `place` is why.
+    pub(crate) fn at(self, place: String) -> Self {
+        Self {
+            place: Some(place),
+            ..self
         }
     }
 
@@ -244,12 +276,15 @@ impl Refusal {
             Severity::Notice => "00000",
             Severity::Error | Severity::Fatal | Severity::Warning => self.state.code(),
         };
-        vec![
+        let mut fields = vec![
             (b'S', severity.to_owned()),
             (b'V', severity.to_owned()),
             (b'C', code.to_owned()),
             (b'M', self.said.clone()),
-        ]
+        ];
+        let place = self.place.iter();
+        fields.extend(place.map(|place| (b'W', place.clone())));
+        fields
     }
 }
 

@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
+use leaph_sql::catalog::own_name;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{AnyProperty, EdgeValue, PropertyValue, Vgp};
@@ -39,6 +40,7 @@ use self::table::alteration::Alteration;
 use self::table::condition::Condition;
 use self::table::key::Key;
 use self::table::reference::Reference;
+use self::table::sequence::{Owner, Separate, Sequence, Unsequenced};
 use self::table::{Column, More, Rows, Step, Storage, Table, Tables, Undeclared};
 
 /// Which number each name of a space's graph goes by: its node labels,
@@ -386,17 +388,214 @@ impl Catalog {
         self.tables.standing()
     }
 
-    /// Whether a column gives the numbers of the
-    /// [`Sequence`](crate::Sequence) that is told by `name`.
+    /// The sequence that is told from all others by `name`, as
+    /// [`Sequence::name`] has it.
     #[must_use]
-    pub fn has_sequence(&self, name: &[u8]) -> bool {
-        self.tables.iter().any(|(rows, table)| {
-            let sequences = table.columns().iter();
-            let sequences = sequences.filter_map(|column| column.sequence(rows));
-            sequences
-                .map(|sequence| sequence.name())
-                .any(|of| of == name)
+    pub fn sequence_told(&self, name: &[u8]) -> Option<Sequence> {
+        let mut all = self.tables.each_sequence();
+        all.find(|sequence| sequence.name() == name)
+    }
+
+    /// The sequences that it has and `other` has not.
+    pub fn sequences_without<'c>(&'c self, other: &'c Self) -> impl Iterator<Item = Sequence> + 'c {
+        let all = self.tables.each_sequence();
+        all.filter(|sequence| other.sequence_told(&sequence.name()).is_none())
+    }
+
+    /// The sequences that are there by themselves, with their names.
+    pub fn separate(&self) -> impl Iterator<Item = (&Name, &Separate)> {
+        self.tables.separate()
+    }
+
+    /// The sequences of columns that number their rows by themselves, with
+    /// what they are called after those.
+    fn owned(&self) -> impl Iterator<Item = (String, Sequence)> {
+        self.tables.iter().flat_map(move |(rows, table)| {
+            let columns = table.columns().iter();
+            columns.filter_map(move |column| {
+                let sequence = column.sequence(rows)?;
+                Some((self.sequence_name((rows, column.property())), sequence))
+            })
         })
+    }
+
+    /// What the sequence is called with which `column` numbers its rows by
+    /// itself.
+    fn sequence_name(&self, (rows, property): Owner) -> String {
+        format!(
+            "{}_{}_seq",
+            self.called(rows),
+            self.property_called(property)
+        )
+    }
+
+    /// What `sequence` is called, if it is there.
+    #[must_use]
+    pub fn sequence_called(&self, sequence: Sequence) -> Option<String> {
+        let mut separate = self.separate();
+        let separate = separate.find(|(_, separate)| separate.sequence() == sequence);
+        let separate = separate.map(|(name, _)| name.to_string());
+        separate.or_else(|| {
+            let mut owned = self.owned();
+            let found = owned.find(|(_, other)| *other == sequence);
+            found.map(|(name, _)| name)
+        })
+    }
+
+    /// The sequence called `name`, whatever the case of its ASCII letters where
+    /// none is called just so.
+    #[must_use]
+    pub fn sequence(&self, name: &str) -> Option<Sequence> {
+        let own = |is_it: &dyn Fn(&str) -> bool| {
+            let mut owned = self.owned();
+            let found = owned.find(|(other, _)| is_it(other));
+            found.map(|(_, sequence)| sequence)
+        };
+        let named = Name::new(name).ok();
+        let separate = named.and_then(|named| self.tables.separate_named(&named));
+        let separate = separate.map(|(_, separate)| separate.sequence());
+        separate
+            .or_else(|| own(&|other| other == name))
+            .or_else(|| own(&|other| other.eq_ignore_ascii_case(name)))
+    }
+
+    /// The sequence that goes with the column for `property` of the table of
+    /// `rows`: its own, or one that belongs to it.
+    #[must_use]
+    pub fn sequence_of(&self, rows: Rows, property: PropertyId) -> Option<Sequence> {
+        self.tables.sequence_of(rows, property)
+    }
+
+    /// The sequence that `names` name, as `nextval` has them: its own name, or
+    /// that of a table and of a column of it, both as SQL writes them. None for
+    /// a column that nothing numbers.
+    ///
+    /// # Errors
+    ///
+    /// [`Unsequenced`], also when there is no such column.
+    pub fn sequence_by<N: AsRef<str>>(&self, names: &[N]) -> Result<Option<Sequence>, Unsequenced> {
+        let none = || {
+            let names: Vec<_> = names.iter().map(AsRef::as_ref).collect();
+            Unsequenced::new(names.join("."))
+        };
+        match names {
+            [name] => {
+                let found = own_name(name.as_ref()).and_then(|name| self.sequence(&name));
+                found.map(Some).ok_or_else(none)
+            }
+            [table, column] => {
+                let called = own_name(table.as_ref()).and_then(|name| Name::new(&name).ok());
+                let of = called.zip(Name::new(column.as_ref()).ok());
+                let of = of.and_then(|(of, part)| self.column_called(&of, &part));
+                let (rows, property) = of.ok_or_else(none)?;
+                Ok(self.sequence_of(rows, property))
+            }
+            _ => Err(none()),
+        }
+    }
+
+    /// Nothing, unless a sequence that is there by itself is called what the
+    /// table of `rows` is, or what the sequence would be with which one of
+    /// `columns` numbers its rows by itself.
+    fn is_uncalled<'c>(
+        &self,
+        rows: Rows,
+        columns: impl IntoIterator<Item = &'c Column>,
+    ) -> Result<(), Undeclared> {
+        let columns = columns.into_iter();
+        let columns = columns.filter(|column| column.sequence(rows).is_some());
+        let names = columns.map(|column| self.sequence_name((rows, column.property())));
+        let mut names = names.chain([self.called(rows).to_string()]);
+        let taken = names.find_map(|name| {
+            let (taken, _) = self.tables.separate_named(&Name::new(&name).ok()?)?;
+            Some(taken.clone())
+        });
+        taken.map_or(Ok(()), |name| Err(Undeclared::SequenceExists(name)))
+    }
+
+    /// The next catalog, with the sequence `separate`, called `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::SequenceExists`], [`Undeclared::Exists`] when a table is
+    /// called so, and [`Undeclared::Unnumbered`] when it is to go with a column
+    /// that is not there to stay.
+    pub fn count(&self, name: &Name, separate: &Separate) -> Result<Self, Undeclared> {
+        if self.sequence(name.as_str()).is_some() {
+            return Err(Undeclared::SequenceExists(name.clone()));
+        }
+        let nodes = self.node_label(name).map(Rows::Nodes);
+        let mut rows = nodes
+            .into_iter()
+            .chain(self.edge_label(name).map(Rows::Edges));
+        if rows.any(|rows| self.table(rows).is_some()) {
+            return Err(Undeclared::Exists(name.clone()));
+        }
+        let next = self.version.saturating_add(1);
+        let tables = self.tables.counting(name, separate, next);
+        let tables = tables.owning(name, separate.owner())?;
+        Ok(self.numbered(tables))
+    }
+
+    /// The next catalog, in which the sequence called `name`, which is there by
+    /// itself, belongs to `owner` and goes with that: this one, when it does.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::NoSequence`], and [`Undeclared::Unnumbered`] when that
+    /// column is not there to stay.
+    pub fn own(&self, name: &Name, owner: Option<Owner>) -> Result<Self, Undeclared> {
+        Ok(self.numbered(self.tables.owning(name, owner)?))
+    }
+
+    /// The next catalog, without the sequence called `name`, which is there by
+    /// itself.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::NoSequence`], and [`Undeclared::Numbering`] when a column
+    /// has its next number as default.
+    pub fn uncount(&self, name: &Name) -> Result<Self, Undeclared> {
+        Ok(self.numbered(self.tables.uncounting(name)?))
+    }
+
+    /// The next catalog, in which no column has the next number of the sequence
+    /// called `name` as default: this one, when none has.
+    #[must_use]
+    pub fn unnumber(&self, name: &Name) -> Self {
+        self.numbered(self.tables.unnumbered(name))
+    }
+
+    /// The next catalog, with `tables`, of whose rows nothing else is said:
+    /// this one, when it has these. Whoever asks a sequence for a number hears
+    /// there that it is gone, so that no partition is to be marked.
+    fn numbered(&self, tables: Tables) -> Self {
+        if tables == *self.tables {
+            return self.clone();
+        }
+        Self {
+            version: self.version.saturating_add(1),
+            tables: Arc::new(tables),
+            ..self.clone()
+        }
+    }
+
+    /// The rows of the declared table that is called `name`.
+    #[must_use]
+    pub(crate) fn rows_called(&self, name: &Name) -> Option<Rows> {
+        let nodes = self.node_label(name).map(Rows::Nodes);
+        let edges = self.edge_label(name).map(Rows::Edges);
+        let mut declared = nodes.into_iter().chain(edges);
+        declared.find(|rows| self.table(*rows).is_some())
+    }
+
+    /// The column called `name` of the declared table called `table`.
+    #[must_use]
+    pub(crate) fn column_called(&self, table: &Name, name: &Name) -> Option<Owner> {
+        let rows = self.rows_called(table)?;
+        let property = self.property(name)?;
+        let column = self.table(rows)?.column(property)?;
+        Some((rows, column.property()))
     }
 
     /// What is declared of `rows`.
@@ -434,6 +633,7 @@ impl Catalog {
         if let Some(end) = ends.find(|end| self.table(*end).is_some_and(Table::is_leaving)) {
             return Err(Undeclared::Busy(self.called(end)));
         }
+        self.is_uncalled(rows, table.columns())?;
         let tables = self.after(rows, Step::Declare(table))?;
         Ok(self.tabled(tables, &self.indexes))
     }
@@ -455,6 +655,7 @@ impl Catalog {
             return Err(Undeclared::Laid(self.called(rows)));
         }
         let name = self.property_called(column.property());
+        self.is_uncalled(rows, [column])?;
         let tables = self.after(rows, Step::Widen(column, more, &name))?;
         Ok(self.tabled(tables, &self.indexes))
     }
@@ -483,6 +684,7 @@ impl Catalog {
     /// its type, and [`Undeclared::Busy`], also when it is not what that has it be before.
     pub fn alter(&self, rows: Rows, alteration: &Alteration) -> Result<Self, Undeclared> {
         let name = self.property_called(alteration.after().property());
+        self.is_uncalled(rows, [alteration.after()])?;
         let tables = self.after(rows, Step::Alter(alteration, &name))?;
         Ok(self.tabled(tables, &self.indexes))
     }
@@ -904,6 +1106,12 @@ impl Catalog {
             }
         }
         Writable::new((allowed, told), names.map(AsRef::as_ref), || self.layouts())
+    }
+
+    /// The sequences that number columns for whoever may change what is
+    /// `writable`: by making a row that has one, or writing it.
+    pub(crate) fn countable(&self, writable: &Writable) -> BTreeSet<Sequence> {
+        self.tables.countable(writable)
     }
 
     /// What it says of what is `visible`: nothing tells the names of the rest
@@ -1347,8 +1555,8 @@ mod tests {
                 oleaph_codec::put_bytes(&mut bytes, name.as_bytes()).unwrap();
             }
             // No edge labels, no properties, no index was ever made, no
-            // tables, no layouts, no columns.
-            bytes.extend_from_slice(&[0; 40]);
+            // tables, no sequences, no layouts, no columns.
+            bytes.extend_from_slice(&[0; 44]);
             Catalog::decode(&bytes).map(|catalog| catalog.node_labels().count())
         };
         assert_eq!(labels(&[(1, "a"), (2, "b"), (0xFFFE, "c")]), Ok(3));
@@ -1361,7 +1569,7 @@ mod tests {
         ] {
             assert_eq!(labels(&entries), Err(DecodeError::Invalid), "{why}");
         }
-        assert_eq!(Catalog::decode(&[0; 55]), Err(DecodeError::Trailing));
-        assert_eq!(Catalog::decode(&[0; 53]), Err(DecodeError::Truncated));
+        assert_eq!(Catalog::decode(&[0; 59]), Err(DecodeError::Trailing));
+        assert_eq!(Catalog::decode(&[0; 57]), Err(DecodeError::Truncated));
     }
 }

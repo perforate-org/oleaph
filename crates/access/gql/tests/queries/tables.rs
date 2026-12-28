@@ -3,6 +3,7 @@
 mod aggregates;
 mod asides;
 mod beside;
+mod compared;
 mod documents;
 mod drawn;
 mod functions;

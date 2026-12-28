@@ -6,6 +6,7 @@ mod conditions;
 mod inline;
 mod keys;
 mod references;
+mod sequences;
 mod together;
 
 use std::collections::{BTreeMap, BTreeSet};

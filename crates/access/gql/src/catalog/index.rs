@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use lara_graph::{EdgeLabel, NodeLabel};
-use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
+use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::Record;
 use oleaph_graph::{GlobalVertexId, Vgp};
 
@@ -300,7 +300,7 @@ impl Index {
     /// Appends `name | carriers u8 | label u16 | by | use u8 | purpose u8 |
     /// phase u8 | since u64`.
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        put_bytes(out, self.name.as_str().as_bytes())?;
+        self.name.encode(out)?;
         out.push(self.of.tag());
         out.extend_from_slice(&self.of.number().to_le_bytes());
         self.by.encode(out);
@@ -316,12 +316,12 @@ impl Index {
 
     /// Reads what [`Self::encode`] wrote.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let name = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
+        let name = Name::decode(reader)?;
         let of = Carriers::of(reader.read()?, reader.read()?).ok_or(DecodeError::Invalid)?;
         let by = By::decode(reader)?;
         let (sharing, sought) = Self::use_of(reader.read()?).ok_or(DecodeError::Invalid)?;
         Ok(Self {
-            name: Name::new(name).map_err(|_| DecodeError::Invalid)?,
+            name,
             of,
             by,
             sharing,

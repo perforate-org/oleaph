@@ -5,7 +5,32 @@ use oleaph_data::PropertyId;
 
 use super::Slot;
 use super::expr::Expr;
-use crate::catalog::table::preset::Mint;
+use crate::catalog::table::preset::{Mint, Uuids};
+use crate::catalog::table::sequence::Sequence;
+
+/// What is drawn for each row, though nothing of the graph changes by it.
+#[derive(Debug, Clone)]
+pub(crate) enum Drawing {
+    /// A UUID.
+    Uuid(Uuids),
+    /// A number from 0 up to 1, without 1.
+    Fraction,
+    /// The next number of a sequence.
+    Next(Sequence),
+    /// The first of these, which the sequence is set to, unless either is
+    /// null. It goes on after that where the second is true, else with it.
+    Set(Sequence, Box<[Expr; 2]>),
+}
+
+impl Drawing {
+    /// What it computes of each row.
+    pub(crate) fn exprs(&mut self) -> &mut [Expr] {
+        match self {
+            Self::Uuid(_) | Self::Fraction | Self::Next(_) => &mut [],
+            Self::Set(_, exprs) => &mut **exprs,
+        }
+    }
+}
 
 /// A change, made for all rows at once: whatever it computes is of the
 /// graph before any row changed it.

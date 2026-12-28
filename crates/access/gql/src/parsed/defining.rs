@@ -4,6 +4,7 @@ mod column;
 mod conditions;
 mod keys;
 mod references;
+mod sequences;
 
 use std::collections::BTreeMap;
 
@@ -24,6 +25,7 @@ use crate::catalog::table::alteration::Alteration;
 use crate::catalog::table::condition::Condition;
 use crate::catalog::table::key::Key;
 use crate::catalog::table::reference::Reference;
+use crate::catalog::table::sequence::{Owner, Separate, Sequence};
 use crate::catalog::table::{Column, More, Openness, Orphan, Rows, Storage, Table, Undeclared};
 use crate::catalog::{Catalog, Named};
 use crate::plan::lower::{self, Refused};
@@ -56,9 +58,12 @@ pub enum Pace {
     AtOnce,
 }
 
-/// What is to become of a table, by the numbers of a catalog.
+/// What is to become of a table, or of a sequence, by the numbers of a catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(clippy::exhaustive_enums, reason = "a table comes, changes or goes")]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "whoever makes them has to know all"
+)]
 pub enum TableChange {
     /// There is to be one.
     Make(Rows, Table, Otherwise),
@@ -80,6 +85,14 @@ pub enum TableChange {
     Drop(Rows, Dependents, Otherwise),
     /// It is an index that comes or goes, of a table or not.
     Index(IndexChange),
+    /// There is to be a sequence of this name by itself.
+    Count(Name, Separate, Otherwise),
+    /// The sequence of this name is to go with that column, or with none.
+    Own(Name, Option<Owner>),
+    /// The sequence is to go on with this number.
+    Restart(Sequence, i64),
+    /// There is to be no sequence of this name any more.
+    Uncount(Name, Dependents, Otherwise),
     /// It is of something that is not there.
     Astray(Undeclared, Otherwise),
 }
@@ -111,7 +124,8 @@ impl TableChange {
         match self {
             Self::Narrow(_, _, dependents, _)
             | Self::Unbind(_, _, dependents, _)
-            | Self::Drop(_, dependents, _) => *dependents,
+            | Self::Drop(_, dependents, _)
+            | Self::Uncount(_, dependents, _) => *dependents,
             Self::Make(..)
             | Self::Widen(..)
             | Self::Alter(..)
@@ -119,6 +133,9 @@ impl TableChange {
             | Self::Refer(..)
             | Self::Require(..)
             | Self::Index(_)
+            | Self::Count(..)
+            | Self::Own(..)
+            | Self::Restart(..)
             | Self::Astray(..) => Dependents::Hold,
         }
     }
@@ -195,18 +212,23 @@ impl Definition {
     /// How it is carried out.
     #[must_use]
     pub fn pace(&self) -> Pace {
-        let SchemaChange::AlterTable(alter) = &self.0 else {
-            return Pace::Staged;
-        };
-        let retypes = |change: &Altered| {
+        let is_whole = |change: &Altered| {
             let Altered::AlterColumn(column) = change else {
                 return false;
             };
-            matches!(column.said(), ColumnChange::Type(_))
+            let said = column.said();
+            matches!(said, ColumnChange::Type(_) | ColumnChange::Restart(_))
         };
-        match alter.changes() {
-            [change] if !retypes(change) => Pace::Staged,
-            _ => Pace::AtOnce,
+        match &self.0 {
+            SchemaChange::AlterTable(alter) => match alter.changes() {
+                [change] if !is_whole(change) => Pace::Staged,
+                _ => Pace::AtOnce,
+            },
+            // What it counts begins or ends with the sequence itself.
+            SchemaChange::CreateSequence(_)
+            | SchemaChange::AlterSequence(_)
+            | SchemaChange::DropSequence(_) => Pace::AtOnce,
+            _ => Pace::Staged,
         }
     }
 
@@ -214,6 +236,7 @@ impl Definition {
     pub fn pieces(&self) -> impl Iterator<Item = Piece<'_>> {
         let count = match &self.0 {
             SchemaChange::AlterTable(alter) => alter.changes().len(),
+            SchemaChange::AlterSequence(alter) => alter.changes().len(),
             _ => 1,
         };
         let whole = &self.0;
@@ -251,7 +274,7 @@ impl Piece<'_> {
             SchemaChange::DropTable(drop) => {
                 let table = name(drop.table())?;
                 let otherwise = missing(drop.missing());
-                let rows = rows(catalog, &table);
+                let rows = catalog.rows_called(&table);
                 Ok(rows.map_or_else(
                     || TableChange::Astray(Undeclared::Missing(table), otherwise),
                     |rows| TableChange::Drop(rows, dependents(drop.dependents()), otherwise),
@@ -259,7 +282,7 @@ impl Piece<'_> {
             }
             SchemaChange::CreateIndex(create) => {
                 let table = name(create.table())?;
-                let of = rows(catalog, &table);
+                let of = catalog.rows_called(&table);
                 let Some((rows, of)) = of.and_then(|rows| Some((rows, catalog.table(rows)?)))
                 else {
                     let missing = Undeclared::Missing(table);
@@ -273,6 +296,9 @@ impl Piece<'_> {
                 sharing: None,
                 otherwise: missing(drop.missing()),
             })),
+            SchemaChange::CreateSequence(create) => sequences::made(create, catalog),
+            SchemaChange::AlterSequence(alter) => sequences::altered(alter, self.place, catalog),
+            SchemaChange::DropSequence(drop) => sequences::dropped(drop, catalog),
             _ => Err(refused("this change of a table").into()),
         }
     }
@@ -285,7 +311,7 @@ fn altered(
     catalog: &Catalog,
 ) -> Result<TableChange, Unmade> {
     let of = name(alter.table())?;
-    let held = rows(catalog, &of);
+    let held = catalog.rows_called(&of);
     let Some((rows, table)) = held.and_then(|rows| Some((rows, catalog.table(rows)?))) else {
         return Ok(TableChange::Astray(
             Undeclared::Missing(of),
@@ -361,7 +387,10 @@ fn altered(
                     Otherwise::Fails,
                 ));
             };
-            let now = column::altered(was, change.said(), catalog)?;
+            if let Some(restarted) = sequences::restarted((rows, was), change.said()) {
+                return restarted;
+            }
+            let now = column::altered((rows, was), change.said(), catalog)?;
             let is_keyed = catalog.is_indexed(rows, now.property());
             if is_keyed && column::has_documents(now.kind()) {
                 return Err(refused("an index of a column of this type").into());
@@ -415,14 +444,6 @@ const fn existing(existing: OnExisting) -> Otherwise {
     }
 }
 
-/// The rows of the declared table that `catalog` calls `name`.
-fn rows(catalog: &Catalog, name: &Name) -> Option<Rows> {
-    let nodes = catalog.node_label(name).map(Rows::Nodes);
-    let edges = catalog.edge_label(name).map(Rows::Edges);
-    let mut declared = nodes.into_iter().chain(edges);
-    declared.find(|rows| catalog.table(*rows).is_some())
-}
-
 /// The table that `table` declares, and what its rows are.
 #[expect(
     clippy::wildcard_enum_match_arm,
@@ -432,10 +453,8 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Unmade
     let unnamed = || refused("a table whose name has no number");
     let label = name(table.name())?;
     let node = |text| catalog.node_label(&name(text)?).ok_or_else(unnamed);
-    let columns = table
-        .columns()
-        .iter()
-        .map(|written| column::declared(written, catalog));
+    let columns = table.columns().iter();
+    let columns = columns.map(|written| column::declared(written, catalog));
     let columns = columns.collect::<Result<Vec<_>, _>>()?;
     let having = |rows| -> Result<_, Unmade> {
         let keys = Keys::new(catalog, rows, (&columns, &[]));

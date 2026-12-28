@@ -6,6 +6,7 @@
 
 pub(crate) mod adapt;
 pub(super) mod conform;
+pub(super) mod draw;
 pub(crate) mod fill;
 mod meet;
 pub(crate) mod outline;
@@ -24,6 +25,7 @@ use leaph_gql::Value;
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{Ends, GlobalVertexId};
 
+use self::draw::minted;
 use super::branch::filled;
 use super::eval::Sight;
 use super::facts::Facts;
@@ -141,30 +143,6 @@ async fn mint<G: Graph>(
         }
     }
     Ok(rows)
-}
-
-/// `count` new ones of `mint`, as `graph` makes them.
-async fn minted<G: Graph>(
-    graph: &G,
-    mint: Mint,
-    count: usize,
-) -> Result<Vec<Value>, Broken<G::Error>> {
-    let made: Vec<_> = match mint {
-        Mint::Number(sequence) => {
-            let numbers = graph.numbers(sequence, count).await;
-            let numbers = numbers.map_err(Broken::Unread)?;
-            numbers.into_iter().map(Value::Int64).collect()
-        }
-        Mint::Uuid(uuids) => {
-            let uuids = graph.uuids(uuids, count).map_err(Broken::Unread)?;
-            uuids.into_iter().map(Value::Uuid).collect()
-        }
-    };
-    if made.len() == count {
-        Ok(made)
-    } else {
-        Err(Broken::Lost)
-    }
 }
 
 /// What `matched`, the rows of matches of `merge`, and `unmatched`, those

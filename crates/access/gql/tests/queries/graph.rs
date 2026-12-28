@@ -18,9 +18,9 @@ use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
     Allowed, Answer, Answered, Apart, BadName, Bond, Broken, Carried, Carriers, Catalog, Changes,
-    Distance, End, Fault, Fragment, Going, Graph, Listing, Mark, Name, Named, Numbered, Outline,
-    Page, Paged, Parsed, Parted, Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared,
-    Unfit, Unindexed, Unkept, Uuids, Value, View, Viewed,
+    Counted, Distance, End, Fault, Fragment, Going, Graph, Listing, Mark, Name, Named, Numbered,
+    Outline, Page, Paged, Parsed, Parted, Phase, Query, RecordOf, Seen, Sequence, Sharing, Stretch,
+    Text, Undeclared, Unfit, Unindexed, Unkept, Uuids, Value, View, Viewed,
 };
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors,
@@ -756,6 +756,18 @@ impl Graph for Held {
             }
         });
         Ok(found.collect())
+    }
+
+    /// The first `count`, as it keeps none; those that are idle give none.
+    async fn numbers(
+        &self,
+        sequence: Sequence,
+        count: usize,
+    ) -> Result<Counted<Vec<i64>>, Infallible> {
+        let given = if self.turns == 0 { 0 } else { count };
+        let next = sequence.after(0, count);
+        let next = next.map(|next| Counted::Done(sequence.given(next, given)));
+        Ok(next.unwrap_or(Counted::Spent))
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Infallible> {

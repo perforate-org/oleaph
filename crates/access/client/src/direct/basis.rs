@@ -335,10 +335,7 @@ fn settled(ending: Ending) -> Result<(), Unmade> {
     match ending {
         Ending::Out(Transacted::Committed(_)) => Ok(()),
         Ending::Out(Transacted::Aborted) => Err(Unmade::Outrun(Error::Contended)),
-        Ending::Out(Transacted::Rejected) => {
-            let why = "the transaction is too large".to_owned();
-            Err(Unmade::Failed(Error::Failed(why)))
-        }
+        Ending::Out(Transacted::Rejected) => Err(Unmade::Failed(Error::TooLarge)),
         Ending::Out(Transacted::Barred(why)) => Err(refused(why.into())),
         Ending::Out(Transacted::Unknown) => Err(Unmade::Failed(Error::Uncertain)),
         Ending::Refused(abort) => Err(refused(abort)),
