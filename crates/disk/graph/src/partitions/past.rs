@@ -633,7 +633,7 @@ fn undo_labels<'a>(unseen: impl DoubleEndedIterator<Item = &'a Done>, labels: &m
 mod tests {
     use lara_graph::{EdgeLabel, NodeId};
 
-    use super::Past;
+    use super::{Id as _, Past, Place, Turn};
     use crate::id::{Ends, GlobalVertexId, Vgp};
     use crate::intent::EdgeIntent;
     use crate::partitions::{Applied, Effect};
@@ -666,5 +666,18 @@ mod tests {
         assert!(past.done.is_empty() && past.reaches(5), "as it is now");
         past.forget_past(5, 0);
         assert_eq!(past.first(), 5, "nothing more");
+    }
+
+    #[test]
+    fn what_was_done_last_at_a_vertex_comes_first() {
+        let vertex = GlobalVertexId::new(Vgp::new(1), NodeId::new(2));
+        let keys = [2, 1, 0].map(|turn| {
+            let turn = Turn(turn);
+            let place = Place { vertex, turn };
+            let key = place.key().as_ref().to_vec();
+            assert_eq!(Place::of(&key), Some(place));
+            key
+        });
+        assert!(keys.is_sorted(), "{keys:?}");
     }
 }

@@ -62,12 +62,16 @@ fn all(lead: &Lead, (begin, end): (u8, u8), least: usize, most: usize) -> BTreeS
 /// `search` once it wants no more of `edges`.
 fn over(mut search: Shortest<u8, usize>, edges: &[Edge], taking: Taking) -> Shortest<u8, usize> {
     let leads = [Side::Begin, Side::End].map(|side| lead(edges, taking, side));
-    while !search.is_over() {
+    // A way passes each vertex once at most.
+    for _ in 0..=usize::from(u8::MAX) {
+        if search.is_over() {
+            return search;
+        }
         let begin = told(&leads[0], &search.wanted(Side::Begin));
         let end = told(&leads[1], &search.wanted(Side::End));
         search.found(&begin, &end);
     }
-    search
+    panic!("it goes on forever")
 }
 
 fn edges() -> impl Strategy<Value = Vec<Edge>> {
@@ -205,6 +209,7 @@ fn read(beside: usize) -> usize {
     let mut search = Shortest::new([(0, 4)], Kept::One, None);
     let mut read = Vec::new();
     while !search.is_over() {
+        assert!(read.len() < 100, "it goes on forever");
         let [begin, end] = [Side::Begin, Side::End].map(|side| {
             let wanted = search.wanted(side);
             read.push(wanted.len());
