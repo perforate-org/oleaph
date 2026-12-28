@@ -861,14 +861,17 @@ fn what_takes_too_long_is_stopped_by_another_connection() {
     over(11, async |server| {
         let mut client = Client::of(server).await;
         fill(&mut client).await;
-        // Many statements, one after another, so that one still runs when it
-        // is stopped, which stops those after it too.
-        let long = ["SELECT k FROM t"; 32].join("; ");
-        client.send(Asks::default().query(&long)).await;
+        assert_eq!(
+            client.sql("CREATE SEQUENCE s").await,
+            "CREATE SEQUENCE, idle"
+        );
+        // It waits for the replicas to keep the number, so it still runs when
+        // it is stopped.
+        let long = Asks::default().query("SELECT nextval('s')");
+        client.send(long).await;
         let mut other = Client::dialed(server);
         other.cancel(client.key()).await;
-        let told = client.until(b'Z').await;
-        assert!(told.ends_with("error 57014, idle"), "{told}");
+        assert_eq!(client.until(b'Z').await, "error 57014, idle");
         // Nothing runs, so there is nothing to stop.
         let mut late = Client::dialed(server);
         late.cancel(client.key()).await;
