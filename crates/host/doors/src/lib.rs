@@ -9,7 +9,8 @@
 //! Nor may those from one network take all of that room, or those who come
 //! by one door leave none for those who come by another: an operator still
 //! gets in while strangers crowd a public door. A client that is gone, or
-//! that takes nothing of what it is sent, loses its place.
+//! that takes nothing of what it is sent, loses its place. One that a door
+//! shuts on hears why, even while it is still sending: see [`Guest`].
 //!
 //! What clients send a process holds in memory until it answers, which they
 //! share alike: a [`Load`] is what it holds of one request, and [`Patience`]
@@ -21,17 +22,18 @@ mod network;
 mod room;
 
 use std::io;
+use std::mem::MaybeUninit;
 use std::net::IpAddr;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::LazyLock;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::{Sleep, sleep};
+use tokio::time::{Instant, Sleep, sleep};
 
 pub use files::widen;
 pub use load::{Full, Load, Patience, Store, allow_unanswered};
@@ -49,6 +51,11 @@ const QUIET: Duration = Duration::from_secs(60);
 const ASKED: Duration = Duration::from_secs(15);
 /// How long a client may take nothing of what waits to be sent to it.
 const STALLED: Duration = Duration::from_secs(60);
+/// How long a client that was told all may go on, and how long it may say
+/// nothing until then, before its connection closes.
+const PARTING: Duration = Duration::from_secs(30);
+/// See [`PARTING`].
+const SILENT: Duration = Duration::from_secs(5);
 
 /// The room of this process.
 static HERE: LazyLock<Room> = LazyLock::new(|| Room::of(files::for_clients(widen())));
@@ -100,6 +107,7 @@ impl Door {
                 return Guest {
                     stream,
                     stall: Stall::default(),
+                    parting: None,
                     place,
                 };
             }
@@ -126,13 +134,61 @@ impl Stall {
     }
 }
 
+/// A client that was told all there is to tell, and may still be sending.
+#[derive(Debug)]
+struct Parting {
+    /// When it is let go whatever it does.
+    last: Instant,
+    /// When it is unless it says something.
+    silent: Pin<Box<Sleep>>,
+}
+
+impl Parting {
+    fn begin() -> Self {
+        let now = Instant::now();
+        Self {
+            last: after(now, PARTING),
+            silent: Box::pin(sleep(SILENT)),
+        }
+    }
+
+    /// Hears `stream` out, and forgets what it says: ready once it is to be
+    /// closed.
+    fn poll(&mut self, cx: &mut Context<'_>, stream: &mut TcpStream) -> Poll<()> {
+        let mut said = [MaybeUninit::uninit(); 4096];
+        loop {
+            let mut said = ReadBuf::uninit(&mut said);
+            let Poll::Ready(heard) = Pin::new(&mut *stream).poll_read(cx, &mut said) else {
+                return self.silent.as_mut().poll(cx);
+            };
+            let now = Instant::now();
+            if heard.is_err() || said.filled().is_empty() || now >= self.last {
+                return Poll::Ready(());
+            }
+            let silent = after(now, SILENT).min(self.last);
+            self.silent.as_mut().reset(silent);
+        }
+    }
+}
+
+/// `long` after `now`.
+fn after(now: Instant, long: Duration) -> Instant {
+    now.checked_add(long).unwrap_or(now)
+}
+
 /// A client's connection, which takes a place in its [`Room`] for as long
 /// as it is open.
+///
+/// Shutting it down tells the client that nothing more comes, and then hears
+/// it out for a while. Were it closed while the client is still sending, the
+/// system would reset the connection, and the client might never read the last
+/// that it was told, such as why it was refused (RFC 9112, 9.6).
 #[derive(Debug)]
 pub struct Guest {
     // Dropped first: a place is free once its file is closed.
     stream: TcpStream,
     stall: Stall,
+    parting: Option<Parting>,
     place: Place,
 }
 
@@ -184,7 +240,12 @@ impl AsyncWrite for Guest {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
+        let this = &mut *self;
+        if this.parting.is_none() {
+            ready!(Pin::new(&mut this.stream).poll_shutdown(cx))?;
+        }
+        let parting = this.parting.get_or_insert_with(Parting::begin);
+        parting.poll(cx, &mut this.stream).map(Ok)
     }
 
     fn poll_write_vectored(
