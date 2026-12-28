@@ -7,6 +7,8 @@ use crate::job::number;
 use crate::word::{Issuing, Word, issuer, name};
 use crate::{Issuer, Trigger, Vouched};
 
+mod json;
+
 /// The job that put a version of an app, and the commit that it ran on, as its
 /// service told of them.
 ///

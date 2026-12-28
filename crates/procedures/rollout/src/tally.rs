@@ -110,7 +110,27 @@ impl FromStr for Tally {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_cohort::{Cohort, Failed, Person};
+
     use super::*;
+
+    #[test]
+    fn whom_the_version_before_failed_counts_in_the_shadow_and_after() {
+        let mut failing = Failing::new(1);
+        let nobody = Cohort::new(1, Share::NOBODY);
+        failing.count(nobody, Failed::InShadow(Person::named(b"in the shadow")));
+        for named in ["one", "another"] {
+            failing.count(nobody, Failed::Truly(Person::named(named.as_bytes())));
+        }
+        assert_eq!(Tally::of(&failing).to_string(), "0/2+1");
+        let half = Cohort::new(1, "50%".parse().unwrap());
+        for number in 0..100_u8 {
+            failing.count(half, Failed::Truly(Person::named(&[number])));
+        }
+        let tally = Tally::of(&failing);
+        let all = tally.new_version().saturating_add(tally.old_version());
+        assert_eq!((all, tally.in_shadow()), (102, 1));
+    }
 
     #[test]
     fn a_tally_reads_as_it_is_written() {

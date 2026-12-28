@@ -13,6 +13,9 @@ use openraft_rt_sim::SimRuntime;
 use crate::graph::{HERE, MIDDLE, cluster, slot};
 use crate::moved::hand_over;
 
+mod led;
+mod sought;
+
 /// The rows that `text` comes to.
 pub(crate) async fn ask(cluster: &Cluster, text: &str) -> Vec<Vec<Value>> {
     let answer = Queries::new(cluster)

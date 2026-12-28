@@ -129,6 +129,20 @@ impl Grip {
         })
     }
 
+    /// The channels that `events` have the connection listen on before they do
+    /// anything else.
+    pub(super) fn first_channels(&self, events: &[Event]) -> Vec<String> {
+        let subscribed = events.iter().map_while(|event| {
+            if let Event::Text(text) = event
+                && let Said::Control(Control::Subscribe { channel }) = self.read(text)
+            {
+                return Some(channel);
+            }
+            None
+        });
+        subscribed.collect()
+    }
+
     /// What `text`, a message from the handler, says.
     pub(super) fn read(&self, text: &[u8]) -> Said {
         if let Some(control) = text.strip_prefix(CONTROL) {
@@ -158,6 +172,21 @@ mod tests {
         assert_eq!(bare.read(b"hi"), Said::Message(b"hi".to_vec()));
         let named = grip("GRIP; message-prefix=say:").unwrap();
         assert_eq!(named.read(b"say:hi"), Said::Message(b"hi".to_vec()));
+    }
+
+    #[test]
+    fn the_first_channels_are_those_before_anything_else() {
+        let grip = grip("grip").unwrap();
+        let text = |text: &str| Event::Text(text.as_bytes().to_vec());
+        let [room, hall] = ["room", "hall"]
+            .map(|name| text(&format!(r#"c:{{"type":"subscribe","channel":"{name}"}}"#)));
+        let both = [room.clone(), hall.clone()];
+        assert_eq!(grip.first_channels(&both), ["room", "hall"]);
+        let said = r#"c:{"type":"publish","channel":"hall","content":"hi"}"#;
+        for other in [text("m:hi"), text(said), text("hi"), Event::Open] {
+            let events = [room.clone(), other, hall.clone()];
+            assert_eq!(grip.first_channels(&events), ["room"]);
+        }
     }
 
     #[test]

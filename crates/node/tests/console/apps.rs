@@ -3,7 +3,6 @@
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 
-use oleaph_node::chores::outcall::{EVERY, PATIENCE};
 use oleaph_storage::{Digest, Edition};
 
 use super::{
@@ -52,7 +51,7 @@ pub(super) fn http_to(
 }
 
 /// Sends what [`http`] does until the response starts with `status`,
-/// through at most [`ROUNDS`](super::ROUNDS) rounds of the node's `keep`,
+/// for at most [`LONG`](super::LONG), through rounds of the node's `keep`,
 /// which installs what the meta shard records: the response.
 pub(super) fn http_until(
     console: &mut Console,
@@ -571,14 +570,11 @@ fn an_app_calls_out_where_its_space_lets_it_and_takes_the_answer() {
     let target = format!("/default/shop/fetch?key=k&arg=http://127.0.0.1:{port}/price");
     let asked = http_until(&mut console, (addr, "POST", &target), "HTTP/1.1 200 ");
     assert!(asked.ends_with("\r\n\r\nasked"), "{asked}");
-    // A request in flight may take the sender's whole patience, and
-    // sending looks again every few moments: wait through as many looks
-    // as that patience lasts, twice over.
-    let flight = PATIENCE.as_millis().div_ceil(EVERY.as_millis());
-    let looks = usize::try_from(flight).unwrap().saturating_mul(2);
+    // A request in flight may take the sender's whole patience, of ten
+    // seconds.
     let mut taken = String::new();
     assert!(
-        console.rounds_within("send", looks, |_| {
+        console.rounds_until("send", |_| {
             taken = http(addr, "POST", "/default/shop/take?key=k", "");
             taken.ends_with("\r\n\r\nctx 200 price")
         }),
@@ -638,7 +634,7 @@ fn an_app_sends_a_message_to_another_and_takes_its_reply() {
     assert!(sent.ends_with("\r\n\r\nsent"), "{sent}");
     let mut taken = String::new();
     assert!(
-        console.rounds_within("send", 50, |_| {
+        console.rounds_until("send", |_| {
             taken = http(addr, "POST", "/default/shop/take?key=k", "");
             taken.ends_with("\r\n\r\nctx ok hi")
         }),
@@ -688,7 +684,7 @@ fn an_app_sets_a_timer_and_its_handler_runs_once_it_is_due() {
     assert!(set.ends_with("\r\n\r\nset"), "{set}");
     let mut taken = String::new();
     assert!(
-        console.rounds_within("send", 50, |_| {
+        console.rounds_until("send", |_| {
             taken = http(addr, "POST", "/default/shop/take?key=k", "");
             taken.ends_with("\r\n\r\nctx rang")
         }),
@@ -700,7 +696,7 @@ fn an_app_sets_a_timer_and_its_handler_runs_once_it_is_due() {
     assert!(both.ends_with("\r\n\r\nset"), "{both}");
     for key in ["a", "z"] {
         let take = format!("/default/shop/take?key={key}");
-        let took = console.rounds_within("send", 50, |_| {
+        let took = console.rounds_until("send", |_| {
             taken = http(addr, "POST", &take, "");
             taken.ends_with("\r\n\r\nctx rang")
         });
@@ -1253,7 +1249,7 @@ fn what_an_app_publishes_reaches_its_websockets_whoever_calls_it() {
     // A timer for a moment long past fires on the leader's next look.
     let set = http(addr, "POST", "/default/site/later", "1");
     assert!(set.ends_with("\r\n\r\nset"), "{set}");
-    assert!(console.rounds_within("send", 1, |_| true), "a look");
+    console.after("send");
     assert_eq!(heard(&mut socket), "rang 10", "by a timer's procedure");
     assert!(console.quit().is_empty(), "nothing more");
 }
@@ -1351,7 +1347,7 @@ fn an_app_on_a_bft_space_calls_out_and_takes_the_answer() {
     assert!(asked.ends_with("\r\n\r\nasked"), "{asked}");
     let mut taken = String::new();
     assert!(
-        console.rounds_within("send", 100, |_| {
+        console.rounds_until("send", |_| {
             taken = http(&addr, "POST", "/ledger/shop/take?key=k", "");
             taken.ends_with("\r\n\r\nctx 200 price")
         }),
@@ -1412,7 +1408,7 @@ fn what_an_app_on_a_bft_space_publishes_reaches_the_websockets_of_every_node() {
         1,
         "ok",
     ));
-    let served = gate.rounds_within("send", 100, |_| {
+    let served = gate.rounds_until("send", |_| {
         http(&gate_addr, "GET", "/ledger/site/", "").starts_with("HTTP/1.1 200 ")
     });
     assert!(served, "the gateway serves the committee's app");
@@ -1422,7 +1418,7 @@ fn what_an_app_on_a_bft_space_publishes_reaches_the_websockets_of_every_node() {
     // published before reaches no one at the other.
     let briefly = std::time::Duration::from_millis(500);
     far.set_read_timeout(Some(briefly)).unwrap();
-    let reached = console.rounds_within("send", 100, |_| {
+    let reached = console.rounds_until("send", |_| {
         let said = http(&addr, "POST", "/ledger/site/say", "hi");
         assert!(said.ends_with("\r\n\r\nsaid"), "{said}");
         far.peek(&mut [0]).is_ok()
@@ -1432,7 +1428,7 @@ fn what_an_app_on_a_bft_space_publishes_reaches_the_websockets_of_every_node() {
     // What no request at either asked for: a timer long due.
     let set = http(&gate_addr, "POST", "/ledger/site/later", "1");
     assert!(set.ends_with("\r\n\r\nset"), "{set}");
-    assert!(console.rounds_within("send", 1, |_| true), "a look");
+    console.after("send");
     for stream in [&mut near, &mut far] {
         assert_eq!(heard(stream), "hi");
         let after = std::iter::repeat_with(|| heard(stream)).find(|text| text != "hi");
@@ -1469,7 +1465,7 @@ fn turned_on_ledger(
     assert!(!runs(&other), "{other}");
     assert_eq!(apps(&["rollback", "shop"]), of(old), "back");
     let mut again = String::new();
-    let turned = console.rounds_within("send", 100, |_| {
+    let turned = console.rounds_until("send", |_| {
         again = echoed();
         runs(&again)
     });
@@ -1521,7 +1517,7 @@ fn a_controller_installs_on_a_bft_space() {
     let count = http(&addr, "GET", "/ledger/web/count", "");
     assert!(count.ends_with("\r\n\r\n1"), "its handler reads: {count}");
     drop(http(&addr, "POST", "/ledger/web/later", "1"));
-    let rang = console.rounds_within("send", 50, |_| {
+    let rang = console.rounds_until("send", |_| {
         http(&addr, "GET", "/ledger/web/count", "").ends_with("\r\n\r\n11")
     });
     assert!(rang, "its handler adds ten");
@@ -1529,7 +1525,7 @@ fn a_controller_installs_on_a_bft_space() {
     // make no block.
     let began = http(&addr, "POST", "/ledger/web/every", "");
     assert!(began.ends_with("\r\n\r\ndone"), "{began}");
-    let twice = console.rounds_within("send", 100, |_| {
+    let twice = console.rounds_until("send", |_| {
         let counting = http(&addr, "GET", "/ledger/web/count", "");
         let sum = counting.rsplit("\r\n").next().unwrap();
         sum.parse::<i64>().unwrap() >= 211
@@ -1711,7 +1707,7 @@ fn an_app_on_a_bft_space_hands_messages_and_answers_on_after_a_split() {
         let sent = http(&addr, "POST", &target, "");
         assert!(sent.ends_with("\r\n\r\nsent"), "{sent}");
         let mut taken = String::new();
-        let took = console.rounds_within("send", 100, |_| {
+        let took = console.rounds_until("send", |_| {
             taken = http(&addr, "POST", &format!("/ledger/{from}/take?{keys}"), "");
             taken.ends_with("\r\n\r\nctx ok hi")
         });
@@ -1730,7 +1726,7 @@ fn an_app_on_a_bft_space_hands_messages_and_answers_on_after_a_split() {
     for key in ["a", "z"] {
         let take = format!("/ledger/shop/take?key={key}");
         let mut taken = String::new();
-        let took = console.rounds_within("send", 100, |_| {
+        let took = console.rounds_until("send", |_| {
             taken = http(&addr, "POST", &take, "");
             taken.ends_with("\r\n\r\nctx rang")
         });
@@ -1924,7 +1920,7 @@ fn an_app_searches_what_one_of_its_users_keeps_and_tells_nothing_of_the_others()
     drop(ask_for(&mut console, "searchable default text", 1, "ok"));
     let indexed = |node: &mut Console, whose: u64, last: &str| {
         let mut found = String::new();
-        let round = node.rounds_until("index", |_| {
+        let round = node.rounds_until("keep index", |_| {
             found = find(addr, whose, "green%20tea");
             found.starts_with("200 ") && found.contains(last)
         });

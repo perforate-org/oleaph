@@ -18,7 +18,7 @@ use super::{Console, ask_for, key_of, once};
 pub(super) fn answers(console: &mut Console, chore: &str, site: (&str, &str), asked: (&str, &str)) {
     let target = format!("{}/{}", site.1, asked.0);
     let mut shown = String::new();
-    let answered = console.rounds_within(chore, 100, |_| {
+    let answered = console.rounds_until(chore, |_| {
         shown = http(site.0, "GET", &target, "");
         shown.starts_with("HTTP/1.1 200 ") && shown.ends_with(&format!("\r\n\r\n{}", asked.1))
     });
@@ -184,13 +184,14 @@ fn a_controller_deploys_on_a_bft_space() {
     console.after("record");
     let console = RefCell::new(console);
     let on = |command: &str, rest: &[&str]| on_ledger((command, afar.path(), &charter), rest);
+    let deploy = |rest: &[&str]| {
+        let afar = afar.path().to_str().unwrap();
+        let joins = ["site", "--dir", afar, "--charter", &charter];
+        let named = ["--space", "ledger"];
+        once("deploy", &[joins.as_slice(), &named, rest].concat())
+    };
     deploys(
-        |rest| {
-            let afar = afar.path().to_str().unwrap();
-            let joins = ["site", "--dir", afar, "--charter", &charter];
-            let named = ["--space", "ledger"];
-            once("deploy", &[joins.as_slice(), &named, rest].concat())
-        },
+        deploy,
         |target, answer| {
             let site = (addr.as_str(), "/ledger/site");
             answers(&mut console.borrow_mut(), "send", site, (target, answer));

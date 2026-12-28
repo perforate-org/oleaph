@@ -40,6 +40,7 @@ mod job;
 mod key;
 mod origin;
 mod publisher;
+mod shape;
 mod token;
 mod word;
 

@@ -197,6 +197,18 @@ mod tests {
         assert_eq!(["5%", "25%", "50%"].map(stopped_after), [3, 6, 12]);
     }
 
+    /// How much more likely one who fails is to have the new version, or the
+    /// old one, by hand: the mean over all of [`WORSE`].
+    #[test]
+    fn one_who_fails_is_evidence_by_how_likely_that_was() {
+        for (at, of_new, of_old) in [("50%", 1.679_233, 0.320_767), ("25%", 2.753_764, 0.415_412)] {
+            for (failed, by_hand) in [((1, 0), of_new), ((0, 1), of_old)] {
+                let factor = Evidence::NONE.and(share(at), failed).factor();
+                assert!((factor - by_hand).abs() < 1e-5, "{at} {failed:?}: {factor}");
+            }
+        }
+    }
+
     #[test]
     fn two_that_are_alike_are_hardly_ever_told_apart() {
         let stopped = stops(1.0, &["5%", "25%", "50%"], 300, 4_000);

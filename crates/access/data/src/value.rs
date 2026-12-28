@@ -45,6 +45,21 @@ impl Value for String {
     }
 }
 
+/// Nothing: what a map's keys hold when only they matter. It is no bytes.
+impl Value for () {
+    fn to_bytes(&self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn from_bytes(bytes: Vec<u8>) -> Result<Self, Malformed> {
+        if bytes.is_empty() {
+            Ok(())
+        } else {
+            Err(Malformed::Trailing)
+        }
+    }
+}
+
 impl Value for bool {
     fn to_bytes(&self) -> Vec<u8> {
         vec![if *self { b'1' } else { b'0' }]
@@ -110,6 +125,13 @@ mod tests {
             prop_assert_eq!(String::from_bytes(text.to_bytes()), Ok(text));
             prop_assert_eq!(Vec::<u8>::from_bytes(bytes.to_bytes()), Ok(bytes));
         }
+    }
+
+    #[test]
+    fn nothing_is_no_bytes() {
+        assert_eq!(().to_bytes(), b"");
+        assert_eq!(<()>::from_bytes(Vec::new()), Ok(()));
+        assert_eq!(<()>::from_bytes(vec![0]), Err(Malformed::Trailing));
     }
 
     #[test]
