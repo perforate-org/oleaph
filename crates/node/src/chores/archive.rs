@@ -588,6 +588,9 @@ mod tests {
         assert!(!archiving.is_busy(0), "unless somebody waits for it");
     }
 
+    //= docs/backup.md#backup-and-restore
+    //# A node with `--archive` sends what was committed to an archive every
+    //# ten seconds, or sooner under many writes.
     #[test]
     fn a_round_comes_every_ten_seconds_or_once_much_waits() {
         let mut pace = Pace { since: None };
@@ -682,6 +685,8 @@ mod tests {
         }
     }
 
+    //= docs/backup.md#backup-and-restore
+    //# Older files are removed every hour.
     #[tokio::test]
     async fn old_files_are_removed_every_hour() {
         let root = tempfile::tempdir().unwrap();

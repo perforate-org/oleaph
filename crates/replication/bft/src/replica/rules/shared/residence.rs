@@ -117,18 +117,19 @@ impl Awaited {
     }
 }
 
-/// What has the shard whose state is `kv` expect `tenant` by the move `by`.
+/// `batch`, which also has the shard whose state is `kv` expect `tenant` by the
+/// move `by`.
 ///
 /// # Errors
 ///
 /// As [`Awaited::all`], or when a record does not encode.
 pub(super) fn expect(
     kv: &FieldedState,
-    tenant: Tenant,
-    by: Move,
+    (tenant, by): (Tenant, Move),
+    batch: WriteBatch,
 ) -> Result<WriteBatch, Undone<Disallowed>> {
     let awaited = Residence::Awaited(Awaited { by, came: None });
-    awaited.put(tenant, Roll::AWAITED.with(kv, tenant, WriteBatch::new())?)
+    awaited.put(tenant, Roll::AWAITED.with(kv, tenant, batch)?)
 }
 
 /// What a shard's record of a space says.
@@ -250,6 +251,24 @@ impl Residence {
         let record = proofs.value(shard, &tenant.record());
         let residence = record.and_then(|record| Self::from_bytes(&record).ok());
         matches!(residence, Some(Self::Here { since, .. }) if since == number)
+    }
+
+    /// Where `tenant` is, as the record of `shard` says that `proofs` show;
+    /// `None` when they show that it has none.
+    ///
+    /// # Errors
+    ///
+    /// When they show neither.
+    pub fn shown(
+        proofs: &Proofs<'_>,
+        shard: ShardId,
+        tenant: Tenant,
+    ) -> Result<Option<Self>, Disallowed> {
+        let unshown =
+            || Disallowed::new(format_args!("no proof shows what {shard} has of {tenant}"));
+        let (_, record) = proofs.held(shard, &tenant.record()).ok_or_else(unshown)?;
+        let residence = record.map(|record| Self::from_bytes(&record)).transpose();
+        residence.map_err(|_| unshown())
     }
 
     /// Whether `proofs` show that `tenant` [ended](Standing::Ended) on
@@ -645,7 +664,7 @@ mod tests {
     fn a_shard_lists_what_is_on_its_way_to_it() {
         let mut kv = FieldedState::default();
         for tenant in [GAME, SHOP] {
-            let batch = expect(&kv, tenant, BY).unwrap();
+            let batch = expect(&kv, (tenant, BY), WriteBatch::new()).unwrap();
             apply(&mut kv, batch);
         }
         assert_eq!(Awaited::all(&kv).unwrap(), [SHOP, GAME].into());
