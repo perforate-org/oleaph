@@ -23,12 +23,12 @@ use oleaph_storage::{
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 
-use super::{Lines, lasting, ticked};
+use super::{AHEAD, Lines, lasting, ticked};
 use crate::args::seating::Seating;
 use crate::charter::Committees;
 use crate::charter::chronicle::{Chronicle, Untold};
 use crate::charter::founding;
-use crate::charter::lineage::Adoption;
+use crate::charter::lineage::{Adoption, Removed};
 use crate::charter::votes::Votes;
 use crate::chores::archive::unsent;
 
@@ -417,4 +417,52 @@ async fn a_state_that_holds_a_later_change_is_none_to_start_from() {
     let kept = chronicle.states().unwrap().pop().unwrap().time();
     assert!(kept < ahead, "it was kept before that");
     assert_eq!(alone.then(&chronicle, kept).unwrap().unwrap(), b"1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_record_of_a_shard_that_is_gone_goes_with_its_last_moment() {
+    let alone = Alone::start(64 * MIB);
+    let mut lines = alone.lines();
+    let first = alone.put(b"1".to_vec()).await;
+    lines
+        .record(&alone.committees, clock(first, Duration::ZERO))
+        .unwrap();
+    let state = alone.keep(Height::ZERO).await;
+    let last = alone.put(b"2".to_vec()).await;
+    lines
+        .record(&alone.committees, clock(last, Duration::ZERO))
+        .unwrap();
+    let chronicle = alone.chronicle();
+    let at = clock(last, Duration::from_secs(1));
+    Removed::new(SHARD, alone.replica.founded(), at)
+        .note(alone.dir.path())
+        .unwrap();
+    let kept = KEPT + AHEAD;
+
+    // No moment before the state that serves the first one kept is.
+    let none = Committees::new();
+    let mut later = alone.lines();
+    later.record(&none, at).unwrap();
+    assert_eq!(chronicle.pages().unwrap().len(), 2, "all of it");
+    assert_eq!(alone.then(&chronicle, first).unwrap().unwrap(), b"1");
+    let serves = clock(chronicle.states().unwrap()[0].time(), kept);
+    later.record(&none, serves).unwrap();
+    assert_eq!(states(&chronicle), [state], "it serves the last ones");
+    assert_eq!(chronicle.pages().unwrap().len(), 1, "with what came after");
+    let over = at + kept;
+    lines.record(&alone.committees, over).unwrap();
+    assert_eq!(states(&chronicle), [state], "it still runs");
+    later
+        .record(&none, over - Duration::from_millis(2))
+        .unwrap();
+    assert_eq!(states(&chronicle), [state], "not before");
+    later.record(&none, over).unwrap();
+    let left = fs::read_dir(alone.dir.path().join("archive/bft")).unwrap();
+    for line in left {
+        for kind in fs::read_dir(line.unwrap().path()).unwrap() {
+            let kind = kind.unwrap().path();
+            assert_eq!(fs::read_dir(&kind).unwrap().count(), 0, "{kind:?}");
+        }
+    }
+    later.record(&none, over).unwrap();
 }
