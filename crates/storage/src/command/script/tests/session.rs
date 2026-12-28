@@ -109,6 +109,23 @@ fn entries_are_the_keys_living_now_as_the_session_left_them() {
 }
 
 #[test]
+fn the_first_keys_are_those_the_session_left() {
+    let mut held = living();
+    let mut session = Session::new(Deadline::from_millis(7), &mut held);
+    let removed = Op::Take { key: b"a".to_vec() };
+    assert!(ran(&mut session, &removed).is_ok());
+    assert!(ran(&mut session, &set("bb", "2")).is_ok());
+    let within = (Bound::Unbounded, Bound::Included(b"bb".as_slice()));
+    let mut first = |order| {
+        let first: Result<_, Infallible> = session.first(order, within, 1);
+        let Ok(first) = first;
+        first
+    };
+    assert_eq!(first(Order::Ascending), [b"b"], "past the one taken");
+    assert_eq!(first(Order::Descending), [b"bb"], "the one written");
+}
+
+#[test]
 fn a_run_of_ops_that_fails_undoes_its_own_writes_and_no_others() {
     let mut held = living();
     let mut session = Session::new(Deadline::ZERO, &mut held);
@@ -285,6 +302,7 @@ fn keys_beside_the_graph_are_read_as_the_session_left_them() {
     let [a, b] = ["a", "b"].map(|value| Some(value.as_bytes().to_vec()));
     let before = vec![b.clone(), None, a];
     assert_eq!(session.read_beside(&keys), Ok(before));
+    assert_eq!(session.toll(), 2, "a byte of each it holds");
     let writes = [
         (b"a".to_vec(), None),
         (b"c".to_vec(), Some(b"new".to_vec())),
@@ -310,6 +328,9 @@ fn windows_beside_the_graph_are_read_as_the_session_left_them() {
     let both = [span("a", "c"), span("d", "f")].map(Window::from);
     let before = vec![vec![entry("a"), entry("b")], vec![entry("d")]];
     assert_eq!(session.windows_beside(&both, 3), Ok(Some(before)));
+    assert_eq!(session.toll(), 303, "three keys, and a byte of each");
+    session.burn(7);
+    assert_eq!((session.toll(), session.burned()), (303, 310));
     assert_eq!(session.windows_beside(&both, 2), Ok(None));
     let writes = [("b", None), ("e", Some(b"e".to_vec()))];
     let writes = writes.map(|(key, value)| (key.as_bytes().to_vec(), value));

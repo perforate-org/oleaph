@@ -9,7 +9,8 @@ use futures_util::{FutureExt as _, StreamExt as _};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_shard::ShardId;
 
-use super::{Budget, Hearing, Usual, Write, handed_on};
+use super::held::Held;
+use super::{Budget, Hearing, Usual, Write};
 use crate::client::Missed;
 use crate::client::agree::Asks;
 use crate::remote::{Reply, Request};
@@ -122,7 +123,8 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
     /// settle: what they agreed on, with `hearing` to hear them.
     async fn settle(&self, mut hearing: Hearing) -> Vec<Option<Reply>> {
         let began = self.time.now();
-        self.hand_in(&mut hearing).await;
+        let mut held = Held::default();
+        self.hand_in(&mut hearing, &mut held).await;
         // Members that take longer to settle an ingress than the client
         // waits still hand it on: the client watches for what became of
         // it, as enough members agree once a height they apply settles it,
@@ -130,13 +132,13 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
         // watch that ends unsettled sooner than a pause is not asked again
         // before the pause is over. In some rounds the write is handed to
         // one more member too, in case the one that took it did not pass
-        // it on.
+        // it on, or none holds it.
         for round in 0..STATUS_POLLS {
             if hearing.heard() {
                 break;
             }
             let asked = self.time.now();
-            self.ask_round(&mut hearing, round).await;
+            self.ask_round((&mut hearing, &mut held), round).await;
             let took = self.time.now().since(asked);
             let left = STATUS_PAUSE.checked_sub(took).filter(|_| !hearing.heard());
             if let Some(left) = left {
@@ -154,9 +156,10 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
     /// One round, the `round`-th, of asking after the write once it was
     /// handed in: as many members as must agree, in the turn `round`
     /// after its own, watch for the ingresses that `hearing` lacks; in
-    /// some rounds ([`handed_on`]) one more member is handed the write too.
+    /// some rounds one more member is handed the write too, as `held` says
+    /// ([`Held::again`]).
     /// It waits for none of them once enough agree.
-    async fn ask_round(&self, hearing: &mut Hearing, round: u128) {
+    async fn ask_round(&self, (hearing, held): (&mut Hearing, &mut Held), round: u128) {
         let unheard = hearing.unheard();
         let watching = watch(
             unheard
@@ -177,23 +180,20 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
                     .collect()
             })
             .unwrap_or_default();
-        // A member busy with many writes takes long to settle each, and
-        // handing them to more members only adds to its load: the write
-        // goes to more members ever more seldom, and only as often as the
-        // client's writes settle.
-        let again = handed_on(round)
-            .and_then(|more| {
-                let from = self.write.turn().saturating_add(more);
-                self.by_turn(from).next()
-            })
-            .filter(|_| self.through.budget().spend());
+        let away = |id| self.through.away(id);
+        let again = held.again(round, away, || self.spends());
+        let again =
+            again.and_then(|more| self.by_turn(self.write.turn().saturating_add(more)).next());
         if let Some(member) = again {
+            held.handed([member.0]);
             let request = Request::Shard(self.write.shard(), self.write.submit().clone());
             asked.push(self.heard(member, request, self.write.slots()).boxed());
         }
         while let Some((id, slots, answer)) = asked.next().await {
-            if let Ok(reply) = answer {
-                hearing.hear(id, &slots, reply);
+            match answer {
+                Ok(reply) => hearing.hear(id, &slots, reply),
+                Err(Missed::Unanswered) => held.lost(id),
+                Err(Missed::Late) => {}
             }
             if hearing.heard() {
                 break;
@@ -209,10 +209,11 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
     /// Once the write takes much longer than most do ([`Usual`]), it is
     /// handed to the next member too: that settles it though the first, or
     /// one that watches, just stopped. Meanwhile too, members that went away
-    /// are asked whether they are back, which nothing here waits for.
-    async fn hand_in(&self, hearing: &mut Hearing) {
+    /// are asked whether they are back, which nothing here waits for. Notes
+    /// in `held` who holds the write.
+    async fn hand_in(&self, hearing: &mut Hearing, held: &mut Held) {
         let probing = std::pin::pin!(self.probe());
-        let handing = std::pin::pin!(self.hand_over(hearing));
+        let handing = std::pin::pin!(self.hand_over(hearing, held));
         match futures_util::future::select(probing, handing).await {
             futures_util::future::Either::Left(((), handing)) => handing.await,
             futures_util::future::Either::Right(((), _probing)) => {}
@@ -238,7 +239,7 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
     }
 
     /// As [`Handing::hand_in`], but asks no member whether it is back.
-    async fn hand_over(&self, hearing: &mut Hearing) {
+    async fn hand_over(&self, hearing: &mut Hearing, held: &mut Held) {
         let mut members = self.by_turn(self.write.turn()).peekable();
         let handing = Request::Shard(self.write.shard(), self.write.submit().clone());
         let mut asked = FuturesUnordered::new();
@@ -251,6 +252,7 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
             })
         };
         waits.asked(handed.iter());
+        held.handed(handed.iter().map(|(to, _)| *to));
         asked.extend(hand(handed.clone()));
         let watching =
             watch(self.write.asks()).map(|watching| Request::Shard(self.write.shard(), watching));
@@ -272,6 +274,7 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
                 waits.overdue();
                 let more = members.next_if(|_| self.hands_on(handed.as_ref()));
                 waits.asked(more.iter());
+                held.handed(more.iter().map(|(to, _)| *to));
                 asked.extend(hand(more.clone()));
                 handed = more.or(handed);
                 continue;
@@ -280,6 +283,9 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
                 return;
             };
             waits.answered(id);
+            if matches!(answer, Err(Missed::Unanswered)) {
+                held.lost(id);
+            }
             match answer {
                 Ok(reply) => {
                     hearing.hear(id, &slots, reply);
@@ -294,6 +300,7 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
                 Err(Missed::Unanswered) if handed.as_ref().is_some_and(|(to, _)| *to == id) => {
                     handed = members.next();
                     waits.asked(handed.iter());
+                    held.handed(handed.iter().map(|(to, _)| *to));
                     asked.extend(hand(handed.clone()));
                 }
                 Err(Missed::Unanswered | Missed::Late) => {}
@@ -306,7 +313,12 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
     /// `handed`: one that went away meanwhile is replaced, as one that cannot
     /// be reached is, and one that did not costs of the budget.
     fn hands_on(&self, handed: Option<&(NodeId, Peer)>) -> bool {
-        handed.is_some_and(|(to, _)| self.through.away(*to)) || self.through.budget().spend()
+        handed.is_some_and(|(to, _)| self.through.away(*to)) || self.spends()
+    }
+
+    /// Whether the budget has one hand more, which this takes.
+    fn spends(&self) -> bool {
+        self.through.budget().spend(self.time.now())
     }
 
     /// Makes `request` on the member `id`, reached at `peer`, about the

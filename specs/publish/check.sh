@@ -32,6 +32,10 @@ if runs mutants; then
     "a pass of any age|s/now < p.until,\n//"
     "a pass outlives its publisher|s/publishers.keys\(\).contains\(p.of\),\n    passes'/passes'/"
     "a push over one it did not see|s/p.ask.turn == live.turn,\n//"
+    "a version for some first over one it did not see|s/(\"first\"\) all \{\s+)p.ask.turn == live.turn,\n/\$1/"
+    "that some get one first not counted|s/turn: live.turn \+ 1, some: Set\(body\)/turn: live.turn, some: Set(body)/"
+    "that it is stopped not counted|s/turn: live.turn \+ 1, some: Set\(\) \}/turn: live.turn, some: Set() }/"
+    "that everybody has it counted|s/body\), turn: live.turn,/body), turn: live.turn + 1,/"
     "a signature over a change it did not see|s/s.turn == live.turn,\n//"
     "a signature of any age|s/now < s.until,\n//"
     "a signature of anyone|s/s.by == \"controller\",\n//"
@@ -69,8 +73,8 @@ if runs simulate; then
   simulate "$spec" n4live n4candidate
   simulate "$stand_ins" behind
   # The runs above say little unless they reach these.
-  for reached in "$spec":n4live:nonePushed "$spec":n4candidate:noneApproved \
-    "$spec":n4live:noneForged "$stand_ins":behind:noneFollowed; do
+  for reached in "$spec":n4live:nonePushed "$spec":n4live:noneFirst \
+    "$spec":n4candidate:noneApproved "$spec":n4live:noneForged "$stand_ins":behind:noneFollowed; do
     IFS=: read -r in main witness <<< "$reached"
     step "simulation of $main reaches: not $witness"
     if quint run "${backend[@]}" --main "$main" --invariant "$witness" \
