@@ -210,6 +210,32 @@ fn calls() -> impl Strategy<Value = Call> {
     ]
 }
 
+/// What became of an install.
+fn installings() -> impl Strategy<Value = Installing> {
+    prop_oneof![
+        spaces().prop_map(Installing::Installed),
+        spaces().prop_map(Installing::Uninstalled),
+        names().prop_map(Installing::Unknown),
+        spaces().prop_map(Installing::Uncontrolled),
+        spaces().prop_map(Installing::Reserved),
+        spaces().prop_map(Installing::Unkept),
+        spaces().prop_map(Installing::Lent),
+        crate::apps::bodies::tests::lacked().prop_map(Installing::Lacking),
+        (spaces(), any::<u32>())
+            .prop_map(|(space, format)| Installing::Returning(space, Format::new(format))),
+        (spaces(), crate::apps::data::tests::unreadable())
+            .prop_map(|(space, why)| Installing::Unreadable(space, why)),
+        (spaces(), ".{0,8}").prop_map(|(space, says)| Installing::Unadmitted(
+            space,
+            oleaph_storage::Unadmitted::Unfit(says)
+        )),
+        spaces().prop_map(|space| Installing::Unadmitted(
+            space,
+            oleaph_storage::Unadmitted::Uninterpreted
+        )),
+    ]
+}
+
 fn answers() -> impl Strategy<Value = Answer> {
     prop_oneof![
         any::<u64>().prop_map(|id| Answer::Allocated(ShardId::new(id))),
@@ -241,15 +267,7 @@ fn answers() -> impl Strategy<Value = Answer> {
         }),
         spaces().prop_map(|space| Answer::Protecting(Protecting::Unprotected(space))),
         names().prop_map(|name| Answer::Protecting(Protecting::Unknown(name))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Installed(space))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Uninstalled(space))),
-        names().prop_map(|name| Answer::Installing(Installing::Unknown(name))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Uncontrolled(space))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Reserved(space))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Unkept(space))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Lent(space))),
-        crate::apps::bodies::tests::lacked()
-            .prop_map(|parts| Answer::Installing(Installing::Lacking(parts))),
+        installings().prop_map(Answer::Installing),
         Just(Answer::Parted(None)),
         proptest::collection::vec(any::<u8>(), 0..8)
             .prop_map(|part| Answer::Parted(Some(Packed::kept(&part)))),
@@ -277,24 +295,11 @@ fn answers() -> impl Strategy<Value = Answer> {
         ]
         .prop_map(Answer::Progress),
         proptest::option::of(crate::apps::data::tests::migrations()).prop_map(Answer::Migration),
-        (spaces(), any::<u32>()).prop_map(|(space, format)| {
-            Answer::Installing(Installing::Returning(space, Format::new(format)))
-        }),
-        (spaces(), crate::apps::data::tests::unreadable())
-            .prop_map(|(space, why)| Answer::Installing(Installing::Unreadable(space, why))),
         (crate::apps::publishers::tests::enrolments(), any::<u64>())
             .prop_map(|(of, turn)| Answer::Standing(Some(Standing::new(of, turn)))),
         spaces().prop_map(|space| Answer::Enrolled(Enrolled::Uncontrolled(space))),
         spaces().prop_map(|space| Answer::Enrolled(Enrolled::Unrecorded(space))),
         names().prop_map(|name| Answer::Enrolled(Enrolled::Unknown(name))),
-        (spaces(), ".{0,8}").prop_map(|(space, says)| Answer::Installing(Installing::Unadmitted(
-            space,
-            oleaph_storage::Unadmitted::Unfit(says)
-        ))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Unadmitted(
-            space,
-            oleaph_storage::Unadmitted::Uninterpreted
-        ))),
         Just(Answer::Operating(Operating::Handed)),
         Just(Answer::Operating(Operating::Unhanded(Unhanded::Forged))),
         any::<u64>()

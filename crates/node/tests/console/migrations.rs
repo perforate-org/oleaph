@@ -10,16 +10,18 @@ use super::{Console, ask_for};
 /// The guest with its `from`, wherever that is, as `to`, of the same length: a
 /// version of it that differs in this alone.
 fn version(dir: &std::path::Path, name: &str, (from, to): (&str, &str)) -> String {
-    assert_eq!(from.len(), to.len());
+    assert_eq!(from.len(), to.len(), "the lengths in the body stay");
     let mut body = std::fs::read(GUEST).unwrap();
-    let mut changed = 0;
-    for at in 0..=body.len() - from.len() {
-        if body[at..].starts_with(from.as_bytes()) {
-            body[at..at + from.len()].copy_from_slice(to.as_bytes());
-            changed += 1;
+    let windows = body.windows(from.len()).enumerate();
+    let found: Vec<_> = windows
+        .filter_map(|(at, bytes)| (bytes == from.as_bytes()).then_some(at))
+        .collect();
+    assert!(!found.is_empty(), "{from}");
+    for at in found {
+        for (kept, byte) in body.iter_mut().skip(at).zip(to.bytes()) {
+            *kept = byte;
         }
     }
-    assert!(changed > 0, "{from}");
     let file = dir.join(name);
     std::fs::write(&file, body).unwrap();
     file.to_str().unwrap().to_owned()
@@ -101,20 +103,14 @@ fn an_app_changes_its_data_while_it_runs_and_goes_back() {
     ));
     let ann = escaped(&Map::<String, u64>::named("waits").key(&"ann".to_owned()));
     let order = escaped(&Map::<u64, String>::named("orders").key(&7));
-    let set = http(
-        addr,
-        "POST",
-        &format!("/default/shop/set-get?key={ann}"),
-        "3",
-    );
-    assert!(set.ends_with("\r\n\r\n3"), "{set}");
-    let set = http(
-        addr,
-        "POST",
-        &format!("/default/shop/set-get?key={order}"),
-        "",
-    );
-    assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
+    let set = |key: &str, value: &str| {
+        let path = format!("/default/shop/set-get?key={key}");
+        http(addr, "POST", &path, value)
+    };
+    let wait = set(&ann, "3");
+    assert!(wait.ends_with("\r\n\r\n3"), "{wait}");
+    let nothing = set(&order, "");
+    assert!(nothing.starts_with("HTTP/1.1 200 "), "{nothing}");
     assert_eq!(told(&mut console), "writes 1\nholds 1");
 
     // An order of nothing stops it, but no call.
@@ -132,13 +128,8 @@ fn an_app_changes_its_data_while_it_runs_and_goes_back() {
     assert!(twice.ends_with("\r\n\r\n3000 6000"), "{twice}");
 
     // Another version goes on, once the order is of something.
-    let set = http(
-        addr,
-        "POST",
-        &format!("/default/shop/set-get?key={order}"),
-        "tea",
-    );
-    assert!(set.ends_with("\r\n\r\ntea"), "{set}");
+    let tea = set(&order, "tea");
+    assert!(tea.ends_with("\r\n\r\ntea"), "{tea}");
     let new = version(
         dir.path(),
         "new.wasm",

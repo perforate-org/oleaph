@@ -387,6 +387,13 @@ fn put_named(out: &mut Vec<u8>, tag: u8, name: &SpaceName) -> io::Result<()> {
     put_bytes(out, name.as_str().as_bytes())
 }
 
+/// Writes `tag`, `bytes(name)` and `bytes(app)`, which the questions about one app
+/// are.
+fn put_app(out: &mut Vec<u8>, tag: u8, (name, app): (&SpaceName, &AppName)) -> io::Result<()> {
+    put_named(out, tag, name)?;
+    put_bytes(out, app.as_str().as_bytes())
+}
+
 /// Writes what [`Call::Keep`] did, tagged.
 fn put_keeping(out: &mut Vec<u8>, keeping: &Keeping) -> io::Result<()> {
     match keeping {
@@ -578,14 +585,8 @@ impl Call {
                 out.push(SPEND);
                 spending.encode(&mut out)?;
             }
-            Self::Progress(name, app) => {
-                put_named(&mut out, PROGRESS, name)?;
-                put_bytes(&mut out, app.as_str().as_bytes())?;
-            }
-            Self::Migration(name, app) => {
-                put_named(&mut out, MIGRATION, name)?;
-                put_bytes(&mut out, app.as_str().as_bytes())?;
-            }
+            Self::Progress(name, app) => put_app(&mut out, PROGRESS, (name, app))?,
+            Self::Migration(name, app) => put_app(&mut out, MIGRATION, (name, app))?,
             Self::Looked(looked) => {
                 out.push(LOOKED);
                 looked.encode(&mut out)?;
@@ -610,10 +611,7 @@ impl Call {
                 put_named(&mut out, STANDING, name)?;
                 out.extend_from_slice(id.as_bytes());
             }
-            Self::History(name, app) => {
-                put_named(&mut out, HISTORY, name)?;
-                put_bytes(&mut out, app.as_str().as_bytes())?;
-            }
+            Self::History(name, app) => put_app(&mut out, HISTORY, (name, app))?,
             Self::Controllers(name) => put_named(&mut out, CONTROLLERS, name)?,
         }
         Ok(out)

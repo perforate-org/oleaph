@@ -178,7 +178,7 @@ impl Interpret for Shop {
         }
         let values = call.args().iter().skip(1).step_by(2);
         let keys = call.args().iter().step_by(2);
-        let area = call.area().unwrap();
+        let area = call.area()?;
         let batch = keys
             .map(|key| [area.as_slice(), key].concat())
             .zip(values)

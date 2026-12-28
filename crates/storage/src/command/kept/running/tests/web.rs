@@ -196,9 +196,9 @@ fn a_handler_that_gives_no_response_fails() {
 fn a_call_of_a_handler_with_no_request_fails() {
     let mut state = installed("echo");
     let asked = incoming(Method::Get);
-    let call = Call::web(shop(), &asked).unwrap();
+    let whole = Call::web(shop(), &asked).unwrap();
     let mut encoded = Vec::new();
-    call.encode(&mut encoded).unwrap();
+    whole.encode(&mut encoded).unwrap();
     let carried = Vec::try_from(&asked).unwrap();
     let mut places = encoded.windows(carried.len());
     let at = places.position(|bytes| bytes == carried).unwrap();

@@ -442,6 +442,13 @@ fn proof() -> impl Strategy<Value = Proof> {
     })
 }
 
+fn editions() -> impl Strategy<Value = Reply> {
+    (any::<[u8; 20]>(), any::<Option<String>>()).prop_map(|(digest, stopped)| {
+        let left = stopped.map_or(Left::Some, Left::Stopped);
+        Reply::Editions(Box::new(Editions::new(Digest::new(digest))), left)
+    })
+}
+
 fn reply() -> impl Strategy<Value = Reply> {
     let node = proptest::option::of(any::<u64>().prop_map(NodeId::new));
     prop_oneof![
@@ -506,10 +513,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         bytes().prop_map(Reply::Listed),
         bytes().prop_map(Reply::Successions),
         bytes().prop_map(Reply::Reshaped),
-        (any::<[u8; 20]>(), any::<Option<String>>()).prop_map(|(digest, stopped)| {
-            let left = stopped.map_or(Left::Some, Left::Stopped);
-            Reply::Editions(Editions::new(Digest::new(digest)), left)
-        }),
+        editions(),
         (any::<[u8; 20]>(), faced())
             .prop_map(|(digest, faced)| Reply::Face(Digest::new(digest), faced)),
         proptest::option::of(prop_oneof![

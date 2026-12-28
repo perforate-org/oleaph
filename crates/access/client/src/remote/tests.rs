@@ -1308,7 +1308,7 @@ fn a_replica_tells_which_versions_of_an_app_it_keeps() {
     assert_eq!(
         kept(&with_app(bare, b"procedures")),
         Reply::Editions(
-            oleaph_storage::Editions::new(body),
+            Box::new(oleaph_storage::Editions::new(body)),
             oleaph_meta::Left::Nothing
         )
     );
