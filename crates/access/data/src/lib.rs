@@ -12,7 +12,7 @@
 //!
 //! In an app's own area a value may also say which [`Format`] it is in, so
 //! that an app may change the format of its data as it runs
-//! ([`Map::change`]).
+//! ([`Map::change`]), and [`Formats`] says all of those it was in.
 //!
 //! The layout is the same wherever a map is read: through a client
 //! (`oleaph-sdk`) or inside a Wasm procedure (`oleaph-procedure`), so a
@@ -31,12 +31,14 @@
 mod beside;
 mod error;
 mod format;
+mod formats;
 mod history;
 mod key;
 mod map;
 mod mark;
 mod node;
 mod record;
+mod steps;
 mod value;
 
 pub use beside::{
@@ -44,6 +46,7 @@ pub use beside::{
 };
 pub use error::{Malformed, TooLarge};
 pub use format::Format;
+pub use formats::{BadFormats, Formats};
 pub use key::{Key, KeyPart, KeyReader, Raw};
 pub use map::{Map, Range};
 pub use mark::{marked, unmarked};
