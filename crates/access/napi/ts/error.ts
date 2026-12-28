@@ -13,6 +13,8 @@ export type ErrorCode =
   | "closed"
   | "io"
   | "unavailable"
+  | "incompatible-release"
+  | "unauthenticated"
   | "space-not-found"
   | "missing-charter"
   | "already-exists"

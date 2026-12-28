@@ -1,14 +1,18 @@
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_client::{Reach as _, Request};
+use oleaph_client::{Mismatch, Reach as _, Request};
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_raft::{Member, NodeId, Settings, Transport as _};
+use quinn::crypto::rustls::QuicServerConfig;
 
 use super::{Channel, DIAL_TIMEOUT, Post, REDIAL, resting};
 use crate::Endpoint;
 use crate::Store;
+use crate::roster::{Roster, Strangers};
+use crate::tls::{ALPN, Identity};
 
 const LOOPBACK: &str = "127.0.0.1:0";
 
@@ -137,6 +141,68 @@ async fn a_node_a_request_did_not_wait_for_is_connected_to_all_the_same() {
     };
     let connected = tokio::time::timeout(DIAL_TIMEOUT * 2, connected).await;
     assert!(connected.is_ok(), "for the next request");
+    drop(server);
+    store.shutdown().unwrap();
+}
+
+/// Asks the node at `peer` for its map, as the holder of `secret(9)`: what
+/// keeps the two from talking, and whether the node got the request.
+async fn turned(peer: &oleaph_raft::Peer) -> (Option<Mismatch>, io::ErrorKind) {
+    let client = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
+    let asked = client.transport();
+    let error = asked.reach(NodeId::new(1), peer, &Request::Map).await;
+    let error = error.unwrap_err();
+    (Mismatch::of(&error), error.kind())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_is_told_that_a_key_is_wrong() {
+    let (store, server, peer, _dir) = alone();
+    let unsent = io::ErrorKind::NotConnected;
+    assert_eq!(turned(&peer).await, (Some(Mismatch::Stranger), unsent));
+    let other = secret(2).public_key(KeyPurpose::Transport);
+    let impostor = oleaph_raft::Peer::new(peer.addr(), other);
+    assert_eq!(turned(&impostor).await, (Some(Mismatch::Impostor), unsent));
+    drop(server);
+    store.shutdown().unwrap();
+}
+
+/// A node of the release `alpn` names, which answers whoever asks what no
+/// client can read.
+fn foreign(alpn: &[u8], store: &Store) -> oleaph_raft::Peer {
+    let known = vec![secret(9).public_key(KeyPurpose::Transport)];
+    let strangers = Strangers::TurnedAway;
+    let memberships = store.inbox().memberships();
+    let roster = Roster::new(BTreeMap::new(), memberships, None, (known, strangers));
+    let mut tls = Identity::new(&secret(1))
+        .unwrap()
+        .server(Arc::new(roster))
+        .unwrap();
+    tls.alpn_protocols = vec![alpn.to_vec()];
+    let crypto = QuicServerConfig::try_from(tls).unwrap();
+    let config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+    let endpoint = quinn::Endpoint::server(config, LOOPBACK.parse().unwrap()).unwrap();
+    let addr = endpoint.local_addr().unwrap();
+    drop(tokio::spawn(async move {
+        let connection = endpoint.accept().await?.await.ok()?;
+        let (mut send, _recv) = connection.accept_bi().await.ok()?;
+        send.write_all(&[u8::MAX]).await.ok()?;
+        send.finish().ok()?;
+        Some(connection.closed().await)
+    }));
+    Member::new(NodeId::new(1), secret(1)).peer(addr)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_is_told_that_a_node_is_of_another_release() {
+    let (store, server, _peer, _dir) = alone();
+    let release = Some(Mismatch::Release);
+    let other = foreign(b"oleaph/9999.0/", &store);
+    let unsent = io::ErrorKind::NotConnected;
+    assert_eq!(turned(&other).await, (release, unsent), "by its name");
+    let unread = foreign(ALPN, &store);
+    let sent = io::ErrorKind::InvalidData;
+    assert_eq!(turned(&unread).await, (release, sent), "by its answer");
     drop(server);
     store.shutdown().unwrap();
 }

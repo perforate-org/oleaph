@@ -23,7 +23,7 @@ use super::Unresolved;
 use super::{ASK_TIMEOUT, CALL_TIMEOUT, Client, ROUTE_TRIES, RUN_TIMEOUT, Time, once, whole};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, Query, Reach, Reply, Request};
+use crate::remote::{Call, Mismatch, Query, Reach, Reply, Request, Unheard};
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
 
@@ -193,6 +193,8 @@ enum Node {
     Down,
     /// It gets a request, and its answer is lost.
     Loses,
+    /// Is there, and does not talk to the client.
+    Turns(Mismatch),
     /// It does not lead a shard, and names the leader it knows of. It
     /// does tell where the shards are.
     Follows(Option<NodeId>),
@@ -332,6 +334,7 @@ impl Reach for Nodes {
         match (behaviour.unwrap_or(Node::Down), request) {
             (Node::Down, _) => Err(io::ErrorKind::NotConnected.into()),
             (Node::Loses, _) => Err(io::Error::other("lost")),
+            (Node::Turns(why), _) => Err(io::Error::new(io::ErrorKind::NotConnected, why)),
             #[cfg(feature = "bft")]
             (Node::Hangs, Request::Shard(..)) => std::future::pending().await,
             #[cfg(feature = "bft")]
@@ -624,6 +627,29 @@ fn a_client_keeps_its_map_when_no_node_answers() {
     let client = client(nodes, &[1]);
     assert!(!client.learn().now_or_never().unwrap(), "no map");
     assert_eq!(client.shards(), [Shard::first()], "the founding map");
+}
+
+#[test]
+fn a_client_tells_why_no_node_answered() {
+    let learned = |behaviour: &[(u8, Node)], entry: &[u8]| {
+        let client = client(Nodes::new(behaviour, registry(&halves())), entry);
+        client.try_learn().now_or_never().unwrap()
+    };
+    let down = learned(&[(1, Node::Down), (2, Node::Loses)], &[1, 2]);
+    assert_eq!(down, Err(Unheard::Silent), "none is there");
+    let turned = [
+        (1, Node::Down),
+        (2, Node::Turns(Mismatch::Stranger)),
+        (3, Node::Turns(Mismatch::Release)),
+    ];
+    let mismatched = Unheard::Mismatched {
+        node: NodeId::new(2),
+        peer: peers(&[2])[&NodeId::new(2)].clone(),
+        why: Mismatch::Stranger,
+    };
+    assert_eq!(learned(&turned, &[1, 2, 3]), Err(mismatched), "the first");
+    let another = [(1, Node::Turns(Mismatch::Release)), (2, Node::Leads)];
+    assert_eq!(learned(&another, &[1, 2]), Ok(()), "another answers");
 }
 
 #[test]

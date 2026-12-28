@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 
 import {
   Batch,
+  clientKey,
   type Cluster,
   connect,
   defineMap,
@@ -214,4 +218,27 @@ test("what cannot be reached says why", async () => {
   brief[Symbol.dispose]();
   assert.deepEqual(await begun, utf8.encode("yes"));
   await assert.rejects(left.get(everything, utf8.encode("started")), failing("closed"));
+});
+
+test("a node that does not go by the keys given is told from one that is not there", async () => {
+  const { client: keyDir, peer, charter } = node;
+  const stranger = mkdtempSync(join(tmpdir(), "oleaph-stranger-"));
+  try {
+    const turned = { code: "unauthenticated", message: /^node 1 at .* does not let this client's key in$/ };
+    await assert.rejects(connect({ keyDir: stranger, peers: [peer] }), turned);
+    // A client that starts from a charter hears of it once it reads.
+    const chartered = await connect({ keyDir: stranger, peers: [peer], charters: [charter] });
+    const space = await chartered.space("ledger");
+    await assert.rejects(space.get(notes, "one"), turned);
+    chartered.close();
+  } finally {
+    rmSync(stranger, { recursive: true });
+  }
+  const [address] = peer.split(",");
+  const other = `${address},${clientKey(keyDir)}`;
+  await assert.rejects(connect({ keyDir, peers: [other] }), failing("unauthenticated"));
+  await assert.rejects(
+    connect({ keyDir, peers: [peer.replace(/:\d+,/, ":1,")] }),
+    failing("unavailable"),
+  );
 });

@@ -68,6 +68,7 @@ mod chunk;
 #[cfg(feature = "json")]
 pub mod json;
 mod locked;
+mod mismatch;
 mod moving;
 mod places;
 mod procedure;
@@ -84,6 +85,7 @@ pub use self::chunk::sample::{Leaf, Proof};
 pub(crate) use self::chunk::share::Gathered;
 pub use self::chunk::share::{NotAPart, Part, Piece, Share, Sharing};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
+pub use self::mismatch::{Mismatch, Unheard};
 pub use self::moving::{Moved, Moving};
 use self::places::Body;
 pub use self::places::Swept;
@@ -1818,7 +1820,8 @@ pub trait Reach: Sync {
     /// # Errors
     ///
     /// Of kind [`io::ErrorKind::NotConnected`] when `node` did not get
-    /// `request`; of any other, it may have.
+    /// `request`; of any other, it may have. One of a [`Mismatch`] says
+    /// why the two cannot talk.
     fn reach(
         &self,
         node: NodeId,

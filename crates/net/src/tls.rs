@@ -39,8 +39,19 @@ use rustls::{
 
 use super::roster::Roster;
 
-/// The ALPN protocol id: the version of the message encoding.
-pub(crate) const ALPN: &[u8] = b"oleaph-raft/1";
+/// The ALPN protocol id: the release, by its first two numbers and what it
+/// is a trial of, if of any. What nodes and clients say to one another
+/// carries no version of its own, so releases that differ in those do not
+/// talk at all, rather than misread one another.
+pub(crate) const ALPN: &[u8] = concat!(
+    "oleaph/",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    "/",
+    env!("CARGO_PKG_VERSION_PRE"),
+)
+.as_bytes();
 
 /// The TLS signature scheme of `algorithm`, if TLS 1.3 has one.
 fn scheme(algorithm: Algorithm) -> Option<SignatureScheme> {

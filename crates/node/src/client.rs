@@ -37,6 +37,7 @@ use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
     Across, Client, Controller, Coordinator, Direct, Faced, Shards as _, Time as _, Transacted,
+    Unheard,
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
@@ -897,7 +898,7 @@ async fn found(
     client: &Client<Near, Wall>,
     names: &[&SpaceName],
 ) -> Result<Vec<SpaceId>, NodeError> {
-    let mut missed = NodeError::from(oleaph_join::Error::Unreached);
+    let mut missed = NodeError::from(oleaph_join::Error::from(Unheard::Silent));
     for _ in 0..FINDS {
         if client.learn().await {
             match ids(client, names).await {
