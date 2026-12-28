@@ -17,7 +17,7 @@ use crate::document::{Document, Id};
 use crate::grant::Grant;
 use crate::key::{Key, KeyId};
 use crate::name::IndexName;
-use crate::shelf::{Found, Kept, Unserved};
+use crate::shelf::{Found, Kept, Sourced, Unserved};
 use crate::showing::{Showing, Shown};
 
 /// What a request is answered.
@@ -151,6 +151,10 @@ impl Answer {
         Self::json(StatusCode::OK, &json!({ "indexes": names }))
     }
 
+    pub(crate) fn sources(sources: &[Sourced]) -> Self {
+        Self::json(StatusCode::OK, &json!({ "sources": sources }))
+    }
+
     /// The keys `made`, but for what they are.
     pub(crate) fn keys(made: &[Grant]) -> Self {
         let keys: Vec<_> = made.iter().map(Grant::shown).collect();
@@ -229,6 +233,7 @@ impl Answer {
     pub(crate) fn unserved(unserved: &Unserved) -> Self {
         let status = match unserved {
             Unserved::NoIndex(_) => StatusCode::NOT_FOUND,
+            Unserved::Sourced(_) => StatusCode::CONFLICT,
             Unserved::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Unserved::Uncertain => StatusCode::GATEWAY_TIMEOUT,
             Unserved::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
