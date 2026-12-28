@@ -294,6 +294,6 @@ fn a_leader_that_another_came_before_looks_again() {
     let (one, two) = (cluster.mailbox("bot"), cluster.mailbox("bot"));
     let (first, second) = ([letter(mail(1, 1))], [letter(mail(2, 1))]);
     let both = join(one.bring(&first), two.bring(&second));
-    let (first, second) = cluster.runtime.block_on(both);
-    first.and(second).unwrap();
+    let (brought, too) = cluster.runtime.block_on(both);
+    brought.and(too).unwrap();
 }
