@@ -3926,6 +3926,7 @@ dependencies = [
  "hyper",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-data",
  "oleaph-deploy",
  "oleaph-fetch",
  "oleaph-jobs",
