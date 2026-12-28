@@ -399,6 +399,9 @@ jobs:
   quint:
     name: quint specs
     if: github.event_name != 'merge_group'
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/quint-specs.yml
 
   # The simulations' tests, built once for the jobs below: each built them
