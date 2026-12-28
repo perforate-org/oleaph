@@ -431,6 +431,20 @@ fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
         reserved.contains("only default's operator says that"),
         "{reserved}"
     );
+    let (recounted, history) = installs(&["history", "shop"]);
+    assert!(recounted, "{history}");
+    let (at, what) = history.trim().split_once(' ').unwrap();
+    assert!(at.starts_with("20") && at.ends_with('Z'), "{at}");
+    let done = format!("live {} controller ", edition_of(GUEST));
+    assert!(what.starts_with(&done), "{what}");
+    assert_eq!(
+        console.ask("history default shop", 1).trim(),
+        history.trim()
+    );
+    assert_eq!(
+        console.ask("history default lost", 1).trim(),
+        "ok: lost has no history"
+    );
     let publisher =
         "shop github https://token.actions.githubusercontent.com 12 3 deploy.yml live branch:main";
     let enrols = [
@@ -456,6 +470,9 @@ fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
     drop(ask_for(&mut console, "controllers default none", 1, "ok"));
     let (read, uncontrolled) = installs(&["publishers"]);
     assert!(!read, "a controller's to read: {uncontrolled}");
+    let (retold, unknown) = installs(&["history", "shop"]);
+    assert!(!retold, "and this too: {unknown}");
+    assert!(unknown.contains("no controller of default"), "{unknown}");
     let (removed, past) = installs(&["uninstall", "shop"]);
     assert!(!removed, "a controller no more: {past}");
     assert!(console.quit().is_empty(), "nothing more");
@@ -1464,6 +1481,7 @@ fn turned_on_ledger(
     };
     refused(&["rollback", "shop"], "no version of shop from before");
     refused(&["versions", "lost"], "lost is not installed");
+    refused(&["history", "shop"], "a committee keeps it");
     refused(&["try", "lost", WEB_GUEST], "no app of that name");
 }
 

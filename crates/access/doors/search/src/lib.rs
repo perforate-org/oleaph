@@ -11,6 +11,7 @@
 //! POST   /indexes/<index>/documents/delete
 //! POST   /indexes/<index>/search
 //! POST   /search
+//! GET    /sources
 //! GET    /keys
 //! POST   /keys
 //! DELETE /keys/<id>
@@ -77,6 +78,11 @@
 //! `index`: `{"searches": [{"index": "goods", "q": "shirt"}, …]}`. It answers
 //! `{"results": [{"hits": …}, …]}` in the same order, or with why one of them
 //! has no answer.
+//!
+//! An index may have its documents from elsewhere, such as a table of a
+//! database. They are changed there alone: what puts or removes any here is
+//! answered `409 Conflict`. `/sources` answers how each of these indexes
+//! does, `{"sources": [{"index": "goods", "state": "following", …}, …]}`.
 //!
 //! What cannot be answered is told as RFC 9457 has it, in
 //! `application/problem+json`: `{"status": 404, "title": "Not Found",
@@ -145,7 +151,7 @@ pub use crate::document::{BadId, Document, Id};
 pub use crate::grant::Grant;
 pub use crate::key::{BadKey, Key, KeyId};
 pub use crate::name::{BadIndexName, IndexName};
-pub use crate::shelf::{Found, Hit, Kept, Shelf, Unserved};
+pub use crate::shelf::{Found, Hit, Kept, Shelf, Sourced, Unserved};
 pub use oleaph_index::{Facet, Query, Words};
 
 use crate::access::{Barred, Gate, Keys};
@@ -263,6 +269,7 @@ impl<S: Shelf> Server<S> {
                 let found = try_join_all(found).await?;
                 written(move || Answer::each_found(&found)).await?
             }
+            Asked::Sources => Answer::sources(&self.shelf.sources().await?),
             Asked::Keys => Answer::keys(&self.gate.keys()?.made()),
             Asked::Make(terms) => self.make(self.gate.keys()?, terms).await?,
             Asked::Forget(id) => self.forget(self.gate.keys()?, &id).await?,
