@@ -79,9 +79,18 @@ impl Told {
 
 pub(super) const KEY: &str = "--key";
 const REPOSITORY: &str = "--repository";
-const BRANCH: &str = "--branch";
+pub(super) const BRANCH: &str = "--branch";
 
 impl Keyed {
+    /// The one with its key in `dir`, whose checkout tells the rest.
+    pub(super) const fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            repository: None,
+            branch: None,
+        }
+    }
+
     /// The directory of its key.
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
