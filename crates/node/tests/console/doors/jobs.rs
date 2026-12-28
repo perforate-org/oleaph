@@ -237,6 +237,18 @@ fn a_gitlab_of_ones_own_publishes_an_app_and_shows_its_merge_requests() {
     let again = gitlab.token(&audience(&to(&live)), pushed);
     let since = "told by what changed since older ones: 1";
     deploys(&to(&live), &again, since);
+    // Both put the same body, which came to run once.
+    let told = console.ask("history default site", 1);
+    let origin = format!(
+        "publisher {live} gitlab {} 20 my-group/my-project branch:main \
+         714a629c0b401fdce83e847fc9589983fc6f46bc 574 1",
+        gitlab.url
+    );
+    let told = told.trim();
+    assert!(
+        told.contains("Z live ") && told.ends_with(&origin),
+        "{told}"
+    );
     assert_ne!(
         console.ask(&noted, 1),
         as_it_was,
