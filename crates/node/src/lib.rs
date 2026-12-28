@@ -104,6 +104,12 @@ pub enum NodeError {
     /// The project's settings do not say how to deploy an app.
     #[error(transparent)]
     Unsettled(#[from] args::installation::Unsettled),
+    /// No repository was linked to an app.
+    #[error(transparent)]
+    Unlinked(#[from] client::installing::linking::Unlinked),
+    /// The jobs of a repository cannot be told how to deploy an app.
+    #[error(transparent)]
+    Pipeless(#[from] oleaph_link::Unlinked),
     /// A CI job has nothing to show whose it is.
     #[error(
         "the job has no token: GitHub Actions needs `permissions: id-token: write`, and other \
