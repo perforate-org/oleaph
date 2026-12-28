@@ -240,11 +240,11 @@ pub(crate) fn blocks(file: &mut (impl Read + Seek)) -> io::Result<Vec<Placed>> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
     use proptest::prelude::*;
 
-    use super::{FULL, Filling, SUMMARY, blocks};
+    use super::{FULL, Filling, MOST, SUMMARY, blocks, crc32c};
     use crate::entry::tests::{entry, said};
     use crate::{Entry, Level, Moment};
 
@@ -295,6 +295,7 @@ mod tests {
             filling.push(&entry).unwrap();
         }
         assert!(filling.raw.len() >= FULL);
+        assert!(filling.raw.len() > 200_000, "of many calls");
         assert!(filling.sealed(0, NOW).unwrap().len() < 5000, "compressed");
     }
 
@@ -308,6 +309,38 @@ mod tests {
         }
         assert_eq!(blocks(&mut Cursor::new(&two)).unwrap().len(), 2);
         assert_eq!(blocks(&mut Cursor::new([0; 200])).unwrap(), []);
+    }
+
+    #[test]
+    fn a_block_that_claims_more_than_one_holds_is_none() {
+        let one = sealed(&[said(1, &[])], 0);
+        for (raw, found) in [(MOST, 1), (MOST + 1, 0)] {
+            let mut bytes = one.clone();
+            bytes[30..34].copy_from_slice(&raw.to_le_bytes());
+            let crc = crc32c(&bytes[..SUMMARY - 4]);
+            bytes[SUMMARY - 4..SUMMARY].copy_from_slice(&crc.to_le_bytes());
+            assert_eq!(blocks(&mut Cursor::new(bytes)).unwrap().len(), found);
+        }
+    }
+
+    /// A file on a disk that fails.
+    struct Failing;
+
+    impl Read for Failing {
+        fn read(&mut self, _into: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("the disk"))
+        }
+    }
+
+    impl Seek for Failing {
+        fn seek(&mut self, _to: SeekFrom) -> io::Result<u64> {
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn a_disk_that_fails_is_no_end_of_a_file() {
+        assert!(blocks(&mut Failing).is_err());
     }
 
     #[test]

@@ -476,6 +476,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_entry_tells_where_it_ran_and_what_it_cost() {
+        let took = Duration::from_micros(7);
+        let entry = said(1, &[]).on(3).costing(took, 5);
+        assert_eq!((entry.shard(), entry.fuel()), (3, 5));
+        assert_eq!((entry.at().millis(), entry.took()), (1, took));
+    }
+
+    #[test]
     fn what_went_well_and_said_nothing_is_quiet() {
         let quiet = said(1, &[]);
         let millis = Duration::from_millis;

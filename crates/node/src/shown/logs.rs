@@ -22,10 +22,8 @@ const SHARE: u64 = 10;
 /// When they cannot be opened.
 pub fn open(dir: &Path) -> io::Result<Arc<Logs>> {
     let limits = Limits::default();
-    let limits = match size_of_disk(dir).and_then(|bytes| bytes.checked_div(SHARE)) {
-        Some(part) => limits.within(part),
-        None => limits,
-    };
+    let part = size_of_disk(dir).and_then(|bytes| bytes.checked_div(SHARE));
+    let limits = part.map_or(limits, |part| limits.within(part));
     let logs = Arc::new(Logs::open(dir.join(APPS.join("/")), limits)?);
     let scribe: Arc<dyn Scribe> = Arc::<Logs>::clone(&logs);
     // Another node of this process may keep them already, in a test.
