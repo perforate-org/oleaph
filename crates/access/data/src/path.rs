@@ -376,6 +376,20 @@ mod tests {
     }
 
     #[test]
+    fn a_path_is_what_its_keys_begin_with_whoever_owns_its_parts() {
+        let of = |path: Path| {
+            let key = path.clone().holding::<u32, u32>(Standard::Map).key(&7);
+            assert!(path.prefix().len() > 4 && key.starts_with(path.prefix()));
+            key
+        };
+        let game = Path::named("game");
+        let (text, bytes) = ("lobby".to_owned(), vec![1_u8, 2]);
+        assert_eq!(of(game.of(&text)), of(game.of("lobby")));
+        assert_eq!(of(game.of(&bytes)), of(game.of(bytes.as_slice())));
+        assert_ne!(of(game.of(&text)), of(game.of(&bytes)));
+    }
+
+    #[test]
     fn what_is_no_scope_s_key_stays_as_it_is() {
         for odd in [
             b"".as_slice(),
