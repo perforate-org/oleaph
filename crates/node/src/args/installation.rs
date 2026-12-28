@@ -9,16 +9,8 @@ use oleaph_storage::{
     ReadFuel, Role, Searchable, Sizes, Writers,
 };
 
-use self::publishing::Publishing;
-pub use self::settings::Unsettled;
-use self::steering::Steer;
-
-pub mod deploying;
-pub mod job;
-pub mod linking;
-pub mod publishing;
-pub(crate) mod settings;
-pub mod steering;
+use crate::args::project::publishing::Publishing;
+use crate::args::project::steering::Steer;
 
 /// What to install could not be told from what an installation says.
 #[derive(Debug, thiserror::Error)]

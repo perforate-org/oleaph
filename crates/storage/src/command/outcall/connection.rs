@@ -6,7 +6,7 @@
 //! so no one else, not even a node, tells the handler of anything it said.
 
 use super::Header;
-use crate::command::install::Caller;
+use super::caller::Caller;
 use oleaph_crypto::Principal;
 
 /// The header that names a connection to the handler, the same in each
@@ -40,13 +40,13 @@ fn owner(name: &[u8]) -> Option<Principal> {
 
 /// Whether `caller` may tell an app's handler of the connection that
 /// `headers` name, if they name one, that `body` happened on it.
-pub(crate) fn tells(caller: Caller, headers: &[Header], body: &[u8]) -> bool {
+pub(crate) fn tells(caller: &Caller, headers: &[Header], body: &[u8]) -> bool {
     body == DISCONNECTED
         || headers
             .iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case(CONNECTION_ID))
             .filter_map(|(_, name)| owner(name))
-            .all(|owner| caller == Caller::Principal(owner))
+            .all(|owner| *caller == Caller::Principal(owner))
 }
 
 #[cfg(test)]

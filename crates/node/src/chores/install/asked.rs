@@ -11,9 +11,9 @@ use oleaph_storage::{AppName, Curb, Edition, Editions, Grants, Limits, Role, Spe
 use super::versions::{listed, naming, steered};
 use super::{Unrecorded, enlisted, publishers_told, recounted, told};
 use crate::NodeError;
-use crate::args::installation::publishing::Publishing;
-use crate::args::installation::steering::Steer;
 use crate::args::installation::{Inquiry, Installation, Untold};
+use crate::args::project::publishing::Publishing;
+use crate::args::project::steering::Steer;
 
 /// The apps of a space, as an operator of the node changes them.
 pub(crate) struct Operated<'node> {

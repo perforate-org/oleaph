@@ -9,7 +9,7 @@ use oleaph_rollout::{Evidence, Underway};
 use oleaph_storage::{AppName, Deadline, Digest, Edition, Editions, Install, Others, Share};
 
 use super::Unrecorded;
-use crate::args::installation::steering::Steer;
+use crate::args::project::steering::Steer;
 
 /// Asks through `send` what `steer` says of the version of `app` in `space`
 /// that is on its way to everybody, and tells what became of it.

@@ -486,15 +486,19 @@ const fn refused(abort: &Abort) -> StatusCode {
         Abort::Guarded | Abort::Ungranted | Abort::Barred(Barred::Unallowed) => {
             StatusCode::FORBIDDEN
         }
-        Abort::Full | Abort::Barred(Barred::Full) => StatusCode::INSUFFICIENT_STORAGE,
+        Abort::Full | Abort::Overcalled | Abort::Barred(Barred::Full) => {
+            StatusCode::INSUFFICIENT_STORAGE
+        }
         Abort::Barred(Barred::Unpaid) => StatusCode::PAYMENT_REQUIRED,
         Abort::Exhausted | Abort::Crowded | Abort::Barred(Barred::Spent) => {
             StatusCode::TOO_MANY_REQUESTS
         }
         Abort::Expired => StatusCode::UNAUTHORIZED,
-        Abort::Conflict { .. } | Abort::Locked { .. } | Abort::Held { .. } | Abort::Reinstalled => {
-            StatusCode::CONFLICT
-        }
+        Abort::Conflict { .. }
+        | Abort::Locked { .. }
+        | Abort::Held { .. }
+        | Abort::Reinstalled
+        | Abort::Unrecalled => StatusCode::CONFLICT,
         Abort::Uninterpreted | Abort::Misdigested | Abort::Unscripted | _ => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
@@ -579,6 +583,11 @@ mod tests {
                 Error::Refused(Barred::Full.into()),
                 StatusCode::INSUFFICIENT_STORAGE,
             ),
+            (
+                Error::Refused(Abort::Overcalled),
+                StatusCode::INSUFFICIENT_STORAGE,
+            ),
+            (Error::Refused(Abort::Unrecalled), StatusCode::CONFLICT),
             (
                 Error::Refused(Abort::Exhausted),
                 StatusCode::TOO_MANY_REQUESTS,
