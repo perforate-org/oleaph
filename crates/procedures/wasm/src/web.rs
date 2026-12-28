@@ -45,7 +45,7 @@ use wasmtime_wasi_http::{
 use crate::host::printed::Printed;
 use crate::host::{Host, Hosting, Procedures};
 use crate::mailbox::Mailbox;
-use crate::{Ran, Refused};
+use crate::{Ran, Refused, done};
 
 /// The most bytes a handler may ask `wasi:random` for at once.
 const MOST_RANDOM: u64 = 1 << 16;
@@ -305,13 +305,14 @@ type Set = Arc<Mutex<Option<Result<hyper::Response<HyperOutgoingBody>, ErrorCode
 
 /// Runs `handler` in `store` with `request`, whose response may be as
 /// large as `bodies` lets it, doing each errand the host
-/// leaves in `mailbox` on `session`, and reads the response it sets as it
-/// writes it: the response, or what the call came to instead.
+/// leaves in `mailbox` on `session` while they are within `fuel`, and reads
+/// the response it sets as it writes it: the response, or what the call came to instead.
 pub(crate) fn serve(
     store: &mut Store<Visitor>,
     handler: &ProxyPre<Visitor>,
     (request, bodies): (http::Request<WasiBody>, Bodies),
     (mailbox, call, session): (&Mailbox, &Call, &mut Calling<'_, '_>),
+    fuel: u64,
 ) -> Result<Response, Ran> {
     let set = Set::default();
     let Ok((incoming, out)) = handed(store.data_mut(), request, Arc::clone(&set)) else {
@@ -355,9 +356,7 @@ pub(crate) fn serve(
         }
         if let Some(errand) = mailbox.asked() {
             wakes = 0;
-            if errand(session, call).is_err() {
-                return Err(Ran::Refused(Refused::Unread));
-            }
+            done(errand, (session, call), fuel)?;
         } else if woken.taken() && wakes < MOST_WAKES {
             wakes = wakes.saturating_add(1);
         } else if ended {

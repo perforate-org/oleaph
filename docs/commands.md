@@ -35,6 +35,7 @@ the page that explains it. A test compares this page with the program.
 | `oleaph prune <places>` | removes what is too old from the copies |
 | `oleaph operator key <file>` | makes a secret for an operator, in a file of its own, and prints its public keys |
 | `oleaph operator sign <file> <statement>` | signs with it what `vouch` prints for a [registration](bft.md#record-something) |
+| `oleaph --version` | prints the release, which nodes and clients [have to share](install.md#which-versions-go-together) |
 
 A command that joins a cluster takes `--dir <dir>`, the directory of the client's secret, then
 `--peer <id>=<addr>,<key>` or `--charter <file>` to say where to start, and `--space <name>`
