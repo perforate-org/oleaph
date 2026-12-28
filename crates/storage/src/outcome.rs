@@ -651,10 +651,7 @@ impl Abort {
             Self::Skewed(id) => put_txn(out, SKEWED, *id),
             Self::Crowded => out.push(CROWDED),
             Self::Starting => out.push(STARTING),
-            Self::Unstarted(reason) => {
-                out.push(UNSTARTED);
-                put_bytes(out, reason)?;
-            }
+            Self::Unstarted(reason) => put_told(out, UNSTARTED, reason)?,
             Self::Overcalled => out.push(OVERCALLED),
             Self::Unhanded(why) => {
                 out.push(UNHANDED);
@@ -670,10 +667,7 @@ impl Abort {
                 out.push(FAILED);
                 failure.encode(out)?;
             }
-            Self::Expiring(key) => {
-                out.push(EXPIRING);
-                put_bytes(out, key)?;
-            }
+            Self::Expiring(key) => put_told(out, EXPIRING, key)?,
             Self::Withheld => out.push(WITHHELD),
             Self::Unscripted => out.push(UNSCRIPTED),
             Self::Uninterpreted => out.push(UNINTERPRETED),
@@ -700,10 +694,7 @@ impl Abort {
                 out.push(UNHEARD);
                 out.extend_from_slice(&space.get().to_le_bytes());
             }
-            Self::Undeclared(key) => {
-                out.push(UNDECLARED);
-                put_bytes(out, key)?;
-            }
+            Self::Undeclared(key) => put_told(out, UNDECLARED, key)?,
             Self::Unreadable(unreadable) => {
                 out.push(UNREADABLE);
                 put_unreadable(out, *unreadable);
@@ -820,6 +811,12 @@ fn read_unreadable(reader: &mut Reader<'_>) -> Result<Unreadable, DecodeError> {
         },
         other => return Err(DecodeError::Tag(other)),
     })
+}
+
+/// Appends `tag`, then the key it is about, or the reason.
+fn put_told(out: &mut Vec<u8>, tag: u8, told: &[u8]) -> io::Result<()> {
+    out.push(tag);
+    put_bytes(out, told)
 }
 
 /// Appends `tag`, then the transaction it is about.
