@@ -24,6 +24,11 @@ export class TypedCell<V> implements Of<TypedCell<V>> {
     return new TypedCell(this.#scope.inPlot(type, plot), this.#type);
   }
 
+  /** @internal The map that keeps its value, under one key. */
+  get held(): TypedMap<true, V> {
+    return this.#held;
+  }
+
   /** Its key. */
   get prefix(): Uint8Array {
     return this.#held.prefix;
