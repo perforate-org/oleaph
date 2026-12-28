@@ -230,6 +230,11 @@ fn the_system_tells_of_labels() {
                 ],
             ),
             (
+                "SELECT attname, attlen, attalign, attstorage FROM pg_attribute \
+                 WHERE attrelid = 'person'::regclass ORDER BY attnum",
+                vec!["id 4 i p", "m 4 i p", "each -1 i x"],
+            ),
+            (
                 "SELECT column_name, data_type, udt_schema, udt_name FROM \
                  information_schema.columns WHERE table_name = 'person' ORDER BY ordinal_position",
                 vec![
