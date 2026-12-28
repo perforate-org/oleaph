@@ -212,7 +212,7 @@ impl Answer {
             Unasked::Barred(Barred::Elsewhere | Barred::Unallowed | Barred::Filter(_)) => {
                 StatusCode::FORBIDDEN
             }
-            Unasked::TooLong => StatusCode::PAYLOAD_TOO_LARGE,
+            Unasked::Unread(unread) => unread.status(),
             Unasked::Path | Unasked::Barred(Barred::NoKeys) => StatusCode::NOT_FOUND,
             Unasked::Method => StatusCode::METHOD_NOT_ALLOWED,
             Unasked::Name(_)

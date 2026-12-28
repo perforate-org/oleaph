@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http_body_util::{BodyExt as _, Full};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::Bytes;
 use hyper::client::conn::{http1, http2};
 use hyper::{Request, Response};
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -18,7 +18,7 @@ use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{ClientConfig, ClientConnection, RootCertStore};
 
-use super::super::{Answered, Entrance, Moved};
+use super::super::{Answered, Arriving, Entrance, Moved};
 
 /// Longer than a request takes.
 const LONG: Duration = Duration::from_secs(10);
@@ -80,7 +80,7 @@ impl Edge {
 }
 
 /// Answers with what the request `asked` says.
-async fn told(asked: Request<Incoming>) -> Answered {
+async fn told(asked: Request<Arriving>) -> Answered {
     let mut told = format!("{} {}", asked.method(), asked.uri());
     for name in ["host", "x-forwarded-for", "x-forwarded-proto"] {
         let value = asked.headers().get(name).map(|value| value.to_str());

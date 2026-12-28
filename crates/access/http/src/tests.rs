@@ -4,10 +4,11 @@ use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use http_body_util::Full;
-use hyper::body::{Bytes, Incoming as Arriving};
+use hyper::body::Bytes;
 use hyper::{Request, StatusCode};
 use oleaph_client::{Answered, Chunk, ChunkName, Error, Faced, Hit, Quality, Search};
 use oleaph_crypto::Principal;
+use oleaph_edge::Arriving;
 use oleaph_objects::{Failed, Found, Put, Store, When};
 use oleaph_query::json::Request as Query;
 use oleaph_query::{
@@ -512,6 +513,27 @@ async fn what_cannot_be_called_answers_why() {
             response.starts_with(&format!("HTTP/1.1 {status} ")),
             "{status}: {response}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_body_that_would_be_read_in_vain_is_not_waited_for() {
+    let apps = Arc::new(Echo::default());
+    let past = oleaph_storage::Deadline::from_millis(NOW - 1);
+    let (signer, _) = signer_of(1);
+    let target = "/games/shop/buy";
+    let headers = signer
+        .headers((&hyper::Method::POST, "x", target), b"whole", past)
+        .unwrap();
+    let late = request_with("POST", target, "whole", &headers);
+    for (whole, status) in [
+        (request("POST", "/other/shop/buy", "whole"), "404"),
+        (late, "401"),
+    ] {
+        let begun = whole.strip_suffix(b"hole").unwrap();
+        let answer = exchange(&apps, begun).await;
+        let line = answer.lines().next().unwrap();
+        assert!(line.starts_with(&format!("HTTP/1.1 {status} ")), "{line}");
     }
 }
 

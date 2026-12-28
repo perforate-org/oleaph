@@ -56,7 +56,7 @@ impl Line for &Wire<'_> {
         let mut to_node = request.map(Full::new);
         let path = to_node.uri().path_and_query().unwrap().as_str().parse();
         *to_node.uri_mut() = path.unwrap();
-        let answer = self.entrance.intake.answer(to_node).await;
+        let answer = self.entrance.intake.answer(arriving(to_node)).await;
         let (parts, body) = answer.into_parts();
         let body = body.collect().await.unwrap().to_bytes().to_vec();
         Ok(Response::from_parts(parts, body))
@@ -245,7 +245,10 @@ async fn the_entrance_takes_no_file_that_is_not_what_it_says() {
         let request = Request::builder().method(method).uri(url);
         let request = request.header(AUTHORIZATION, &bearer);
         let body = Full::new(Bytes::copy_from_slice(body));
-        let response = entrance.intake.answer(request.body(body).unwrap()).await;
+        let response = entrance
+            .intake
+            .answer(arriving(request.body(body).unwrap()))
+            .await;
         let status = response.status().as_u16();
         (
             status,

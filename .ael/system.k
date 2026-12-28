@@ -33,7 +33,7 @@ ael.Component("metrics") {
 
 ael.Component("doors") {
     title = "Doors for clients"
-    statement = "Takes the clients that connect over TCP, and no more at once than leave the process the files it needs open for itself. Those from one network never take all of that room, and each door keeps some of it for those who come by it."
+    statement = "Takes the clients that connect over TCP, and no more at once than leave the process the files it needs open for itself. Those from one network never take all of that room, and each door keeps some of it for those who come by it. What clients send is held within one bound until it is answered, of which nobody takes so much that nothing is left."
 }
 
 ael.Component("tls") {

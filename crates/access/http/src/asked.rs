@@ -1,7 +1,6 @@
 //! What a request asks: the call of an app's procedure on a space,
 //! a search of its passages, a question, or a query.
 
-mod body;
 mod domains;
 pub(crate) mod earlier;
 mod hosted;
@@ -17,7 +16,6 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Call, Edition, Face, Shown};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
-pub(crate) use self::body::whole;
 pub use self::domains::LISTED;
 pub(crate) use self::domains::{Domain, Domains, FORWARDED};
 pub use self::hosted::{Hosting, NotHosting};
@@ -224,6 +222,11 @@ impl Visit {
             shown,
             mounted: Mounted::hosted(target_of(uri)),
         }
+    }
+
+    /// The space it is to, as the request calls it.
+    pub(crate) fn space(&self) -> &str {
+        &self.space
     }
 
     /// The app it is to.

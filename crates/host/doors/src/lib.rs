@@ -10,8 +10,14 @@
 //! by one door leave none for those who come by another: an operator still
 //! gets in while strangers crowd a public door. A client that is gone, or
 //! that takes nothing of what it is sent, loses its place.
+//!
+//! What clients send a process holds in memory until it answers, which they
+//! share alike: a [`Load`] is what it holds of one request, and [`Patience`]
+//! how long it waits for the rest.
 
 mod files;
+mod load;
+mod network;
 mod room;
 
 use std::fmt;
@@ -29,7 +35,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Sleep, sleep};
 
 pub use files::widen;
-pub use room::{Network, Room};
+pub use load::{Full, Load, Patience, Store, allow_unanswered};
+pub use network::Network;
+pub use room::Room;
 use room::{Place, Ward};
 
 /// How long a door waits after it fails to take a client, before it tries
@@ -84,7 +92,7 @@ impl Door {
                 sleep(PAUSE).await;
                 continue;
             };
-            if let Some(place) = self.ward.place(from.ip()) {
+            if let Some(place) = self.ward.place(Network::of(from.ip())) {
                 // Without it an answer may only take longer to arrive.
                 let _delayed = stream.set_nodelay(true);
                 // Without it one that is gone may keep its place.
@@ -93,7 +101,7 @@ impl Door {
                 return Guest {
                     stream,
                     stall: Stall::default(),
-                    _place: place,
+                    place,
                 };
             }
         }
@@ -132,7 +140,7 @@ pub struct Guest {
     // Dropped first: a place is free once its file is closed.
     stream: TcpStream,
     stall: Stall,
-    _place: Place,
+    place: Place,
 }
 
 impl Guest {
@@ -141,6 +149,12 @@ impl Guest {
     #[must_use]
     pub fn is_local(&self) -> bool {
         self.origin().is_some_and(|origin| origin.is_loopback())
+    }
+
+    /// The network it comes from, `None` for this machine.
+    #[must_use]
+    pub const fn network(&self) -> Option<Network> {
+        self.place.network()
     }
 
     /// The address it comes from, that of whatever passed it on if something

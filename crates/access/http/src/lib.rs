@@ -328,7 +328,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use http_body_util::Full;
-use hyper::body::{Bytes, Incoming};
+use hyper::body::Bytes;
 use hyper::header::HeaderValue;
 use hyper::http::request::Parts;
 use hyper::upgrade::OnUpgrade;
@@ -337,7 +337,8 @@ use oleaph_client::Error;
 use oleaph_client::{Answered, Faced, Hit, Quality, Search};
 use oleaph_coding::Taking;
 use oleaph_crypto::{Principal, Trust};
-use oleaph_edge::Entrance;
+use oleaph_doors::Load;
+use oleaph_edge::{Arriving, Entrance};
 use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
@@ -350,7 +351,7 @@ use crate::asked::{Asked, Domains, Visit, earlier};
 use crate::fetched::Fetch;
 pub use crate::pages::Keeping;
 use crate::pages::{Address, Pages};
-use crate::signed::Signing;
+use crate::signed::{Claim, Signing};
 use crate::socket::Opening;
 
 pub use answer::{EARLIER, PACKED, POINTER};
@@ -428,7 +429,7 @@ impl fmt::Display for Door {
 
 /// What came of a request that a server hands to another: the response, or
 /// the request, handed back.
-pub type Handed = ControlFlow<Response<Full<Bytes>>, Request<Incoming>>;
+pub type Handed = ControlFlow<Response<Full<Bytes>>, Request<Arriving>>;
 
 /// The spaces and the calls of their apps a server reaches.
 pub trait Apps: Send + Sync + 'static {
@@ -543,7 +544,7 @@ pub trait Apps: Send + Sync + 'static {
     /// The response to `request`, which is not to the origin of an app, if
     /// it asks to put a version of one: it is handed back unless the server
     /// says otherwise.
-    fn publish(&self, request: Request<Incoming>) -> impl Future<Output = Handed> + Send {
+    fn publish(&self, request: Request<Arriving>) -> impl Future<Output = Handed> + Send {
         std::future::ready(ControlFlow::Continue(request))
     }
 
@@ -584,7 +585,7 @@ pub async fn serve_with<A: Apps>(
         pages: Arc::new(Pages::new(keeping)),
         domains: Arc::default(),
     };
-    let answered = move |request: Request<Incoming>| {
+    let answered = move |request: Request<Arriving>| {
         let taking = Taking::of(request.headers());
         let answer = answer((Arc::clone(&apps), kept.clone()), request);
         async move { Ok(taking.sent(answer.await?).await) }
@@ -603,7 +604,7 @@ struct Kept {
 /// The response to `request`.
 async fn answer<A: Apps>(
     (apps, kept): (Arc<A>, Kept),
-    request: Request<Incoming>,
+    request: Request<Arriving>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let hosted = apps
         .hosting()
@@ -631,9 +632,9 @@ async fn answer<A: Apps>(
 /// that is tried.
 async fn answered<A: Apps>(
     (apps, kept): (Arc<A>, Kept),
-    request: Request<Incoming>,
+    request: Request<Arriving>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
-    let (mut parts, body) = request.into_parts();
+    let (mut parts, arriving) = request.into_parts();
     if let Some(answer) = kept.domains.come(&apps, &mut parts).await {
         return Ok(answer.into_response());
     }
@@ -656,15 +657,13 @@ async fn answered<A: Apps>(
         None => None,
     };
     let bodies = met.map_or(Bodies::DEFAULT, |(_, faced)| faced.bodies());
-    let body = match asked::whole(body, bodies).await {
-        Ok(body) => body,
-        Err(unread) => return Ok(unread.into_response()),
-    };
-    let asking = (&parts.method, &parts.uri);
-    let checking = (Deadline::of(apps.now()), apps.trust());
-    let signing = match Signing::of(asking, &parts.headers, &body, checking) {
-        Ok(signing) => signing,
-        Err(forged) => return Ok(Answer::forged(forged).into_response()),
+    if let (Some(visit), None) = (&visit, met) {
+        return Ok(Answer::unnamed(visit.space()).into_response());
+    }
+    let read = read(apps, &parts, (arriving, bodies)).await;
+    let (body, signing, _load) = match read {
+        Ok(read) => read,
+        Err(refused) => return Ok(refused.into_response()),
     };
     if let Some(fetch) = fetch {
         let answer = match fetch {
@@ -733,6 +732,25 @@ async fn answered<A: Apps>(
         Err(unasked) => Answer::unasked(unasked),
     };
     Ok(answer.into_response())
+}
+
+/// The bytes of the body `arriving` of a request with `parts`, at most what `bodies`
+/// lets it have, with who signed the request, if anyone, and what counts the
+/// bytes: to be kept until it is answered. What the head alone shows to be in
+/// vain is not waited for.
+async fn read(
+    apps: &impl Apps,
+    parts: &Parts,
+    (arriving, bodies): (Arriving, Bodies),
+) -> Result<(Vec<u8>, Option<Signing>, Load), Answer> {
+    let asking = (&parts.method, &parts.uri);
+    let checking = || (Deadline::of(apps.now()), apps.trust());
+    let claim = Claim::of(asking, &parts.headers, checking()).map_err(Answer::forged)?;
+    let whole = arriving.whole(bodies.request()).await;
+    let (body, load) = whole.map_err(Answer::unread)?;
+    let signing = claim.map(|claim| claim.proven(&body, checking()));
+    let signing = signing.transpose().map_err(Answer::forged)?;
+    Ok((body, signing, load))
 }
 
 /// Where a browser that visits an app's handler at

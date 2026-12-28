@@ -129,14 +129,14 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use futures_util::future::try_join_all;
-use http_body_util::{BodyExt as _, Full, Limited};
-use hyper::body::{Bytes, Incoming};
+use http_body_util::Full;
+use hyper::body::Bytes;
 use hyper::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
     ACCESS_CONTROL_MAX_AGE, HeaderValue,
 };
 use hyper::{Method, Request, Response};
-use oleaph_edge::Entrance;
+use oleaph_edge::{Arriving, Entrance};
 use tokio::net::TcpListener;
 use tokio::task::spawn_blocking;
 
@@ -209,7 +209,7 @@ impl<S: Shelf> Server<S> {
     /// The response to `request`.
     async fn respond(
         self: Arc<Self>,
-        request: Request<Incoming>,
+        request: Request<Arriving>,
     ) -> Result<Response<Full<Bytes>>, Infallible> {
         let is_preflight = request.method() == Method::OPTIONS;
         let mut response = if is_preflight && self.gate.keys().is_ok() {
@@ -233,7 +233,7 @@ impl<S: Shelf> Server<S> {
         Ok(response)
     }
 
-    async fn answer(&self, request: Request<Incoming>) -> Result<Answer, Untold> {
+    async fn answer(&self, request: Request<Arriving>) -> Result<Answer, Untold> {
         Ok(match self.read(request).await? {
             Asked::Health => Answer::healthy(),
             Asked::Names(among) => {
@@ -276,7 +276,7 @@ impl<S: Shelf> Server<S> {
     }
 
     /// What `request` asks, as far as whoever sent it may.
-    async fn read(&self, request: Request<Incoming>) -> Result<Asked, Unasked> {
+    async fn read(&self, request: Request<Arriving>) -> Result<Asked, Unasked> {
         let (parts, body) = request.into_parts();
         let (method, path) = (&parts.method, parts.uri.path());
         if self.gate.keys().is_ok() && path == "/health" {
@@ -285,8 +285,7 @@ impl<S: Shelf> Server<S> {
         }
         // Before the body, which may be long.
         let pass = self.gate.pass(&parts.headers)?;
-        let body = Limited::new(body, MOST_BODY).collect().await;
-        let body = body.map_err(|_| Unasked::TooLong)?.to_bytes();
+        let (body, _load) = body.whole(MOST_BODY).await?;
         Ok(pass.admit(Asked::new(method, path, &body)?)?)
     }
 

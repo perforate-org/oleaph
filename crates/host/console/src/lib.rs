@@ -51,10 +51,10 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use http_body_util::{BodyExt as _, Full, Limited};
-use hyper::body::{Bytes, Incoming};
+use http_body_util::Full;
+use hyper::body::Bytes;
 use hyper::{Request, Response, StatusCode};
-use oleaph_edge::Entrance;
+use oleaph_edge::{Arriving, Entrance};
 use oleaph_storage::Deadline;
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -145,14 +145,13 @@ where
 /// for a disk.
 async fn respond<W: Watched>(
     console: Arc<Console<W>>,
-    request: Request<Incoming>,
+    request: Request<Arriving>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let (parts, body) = request.into_parts();
-    let Ok(body) = Limited::new(body, MOST_BODY).collect().await else {
-        let refused = answer::refused(StatusCode::PAYLOAD_TOO_LARGE, "the body is too long");
-        return Ok(refused);
+    let (body, _load) = match body.whole(MOST_BODY).await {
+        Ok(whole) => whole,
+        Err(unread) => return Ok(answer::refused(unread.status(), &unread.to_string())),
     };
-    let body = body.to_bytes();
     let answering = tokio::task::spawn_blocking(move || {
         let now = Deadline::of(SystemTime::now());
         console.answer(&parts, &body, now)

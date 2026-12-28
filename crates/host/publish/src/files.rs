@@ -5,6 +5,7 @@ use std::time::SystemTime;
 use hyper::body::{Body, Bytes};
 use hyper::{Method, StatusCode};
 use oleaph_deploy::{Bucket, FileName, Taken, Unrecorded};
+use oleaph_edge::Arriving;
 use oleaph_jobs::Contents;
 use oleaph_meta::{Enrolment, SpaceName};
 use oleaph_objects::{ObjectKey, Store};
@@ -70,9 +71,13 @@ impl<'a, L: Ledger> Files<'a, L> {
     }
 
     /// The answer to a job that asks `asked`, and brings `body`.
-    pub(crate) async fn answered<B>(&self, asked: Asked, body: B) -> Result<Answer, Answer>
+    pub(crate) async fn answered<B>(
+        &self,
+        asked: Asked,
+        body: Arriving<B>,
+    ) -> Result<Answer, Answer>
     where
-        B: Body<Data = Bytes, Error: Into<Box<dyn std::error::Error + Send + Sync>>> + Send + Unpin,
+        B: Body<Data = Bytes, Error: Send> + Send + Unpin,
     {
         let name = self.enrolment.bucket().ok_or_else(|| {
             let why = "the publisher was given no bucket for files";
@@ -85,14 +90,18 @@ impl<'a, L: Ledger> Files<'a, L> {
         let bucket = Bucket::open(catalog, name.clone()).await;
         let bucket = bucket.map_err(|error| unkept(&error))?;
         match asked {
-            Asked::List => self.listed(&bucket, &whole(body).await?).await,
+            Asked::List => {
+                let (body, _load) = whole(body).await?;
+                self.listed(&bucket, &body).await
+            }
             Asked::Give(wanted) => {
                 let file = bucket.file(&wanted).await.map_err(|error| unkept(&error))?;
                 let none = || Answer::why(StatusCode::NOT_FOUND, "there is no such file");
                 file.map(Answer::file).ok_or_else(none)
             }
             Asked::Take(key) => {
-                let taken = bucket.take(&key, whole(body).await?).await;
+                let (body, _load) = whole(body).await?;
+                let taken = bucket.take(&key, body).await;
                 match taken.map_err(|error| unkept(&error))? {
                     Taken::Kept => Ok(Answer::good(json!({"kept": key.as_str()}))),
                     Taken::Early => {
