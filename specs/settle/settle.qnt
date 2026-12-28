@@ -259,6 +259,8 @@ module settling {
   // Safety
   // ------------------------------------------------------------------
 
+  //= docs/bft.md#change-the-committee
+  //# A new member starts with the same charter and catches up from the others.
   /// Whoever lags is sent a block or a state by someone, or finds that its
   /// epoch ended where it is. All of them catch up in the end, so a quorum
   /// speaks for a state again and again, and what is kept stays little.

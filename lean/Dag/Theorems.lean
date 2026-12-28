@@ -15,6 +15,8 @@ namespace Dag
 variable {K : Committee} {B : Type} [DecidableEq B] {C : Content K B}
 variable {faulty : Fin K.n → Bool} {S T : State K B}
 
+--= docs/bft.md#byzantine-fault-tolerant-spaces
+--# With `3f + 1` members, the data stays correct
 /-- Two members never decide the slots differently: of what one decided at one
 time and another at that time or later, one list begins with the other.
 (`agreement` in `dag.qnt`.) -/
