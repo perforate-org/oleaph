@@ -103,6 +103,11 @@ impl<'s, M: Keys> Part<'s, M> {
         Ok(self.state.vertices_as_of(self.moment, roster)?)
     }
 
+    /// How many vertices `roster` would list, were it to want them all.
+    pub(super) fn count_listed(&self, roster: &Roster) -> Result<u64, Unread<M::Error>> {
+        Ok(self.state.count_as_of(self.moment, roster)?)
+    }
+
     /// What `key` held.
     pub(super) fn value(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Unread<M::Error>> {
         let view = self.state.as_of(self.moment)?;
