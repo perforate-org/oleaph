@@ -547,7 +547,9 @@ impl Apps {
             failed: by_space(reader, &installs, |reader| {
                 filled(decode_named(reader, spelled)?)
             })?,
-            changing: by_space(reader, &installs, |reader| filled(decode_data(reader)?))?,
+            changing: by_space(reader, &installs, |reader| {
+                filled(by_name(reader, Data::decode)?)
+            })?,
         })
     }
 }
@@ -598,45 +600,16 @@ fn decode_spent(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, Spent>, Dec
 fn decode_limits(
     reader: &mut Reader<'_>,
 ) -> Result<BTreeMap<AppName, (Limits, Window)>, DecodeError> {
-    let mut apps: BTreeMap<AppName, (Limits, Window)> = BTreeMap::new();
-    for _ in 0..reader.read::<u32>()? {
-        let app = spelled(reader.bytes()?)?;
-        if apps.last_key_value().is_some_and(|(last, _)| *last >= app) {
-            return Err(DecodeError::Invalid);
-        }
+    by_name(reader, |reader| {
         let limits: Limits = spelled(reader.bytes()?)?;
-        let window = Window::decode(reader.take(16)?)?;
-        let _new = apps.insert(app, (limits, window));
-    }
-    Ok(apps)
+        Ok((limits, Window::decode(reader.take(16)?)?))
+    })
 }
 
 /// Reads `count u32 | (name | until u64)*` off the front of `reader`, the
 /// names in order.
 fn decode_stands(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, u64>, DecodeError> {
-    let mut apps: BTreeMap<AppName, u64> = BTreeMap::new();
-    for _ in 0..reader.read::<u32>()? {
-        let app = spelled(reader.bytes()?)?;
-        if apps.last_key_value().is_some_and(|(last, _)| *last >= app) {
-            return Err(DecodeError::Invalid);
-        }
-        let _new = apps.insert(app, reader.read()?);
-    }
-    Ok(apps)
-}
-
-/// Reads `count u32 | (name | data)*` off the front of `reader`, the names in
-/// order.
-fn decode_data(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, Data>, DecodeError> {
-    let mut apps: BTreeMap<AppName, Data> = BTreeMap::new();
-    for _ in 0..reader.read::<u32>()? {
-        let app = spelled(reader.bytes()?)?;
-        if apps.last_key_value().is_some_and(|(last, _)| *last >= app) {
-            return Err(DecodeError::Invalid);
-        }
-        let _new = apps.insert(app, Data::decode(reader)?);
-    }
-    Ok(apps)
+    by_name(reader, |reader| reader.read())
 }
 
 /// Reads `count u32 | (name | bytes(value))*` off the front of `reader`, the
@@ -645,13 +618,22 @@ fn decode_named<V>(
     reader: &mut Reader<'_>,
     value: impl Fn(&[u8]) -> Result<V, DecodeError>,
 ) -> Result<BTreeMap<AppName, V>, DecodeError> {
+    by_name(reader, |reader| value(reader.bytes()?))
+}
+
+/// Reads `count u32 | (name | value)*` off the front of `reader`, the names in
+/// order, and each value as `value` reads it off there.
+fn by_name<V>(
+    reader: &mut Reader<'_>,
+    value: impl Fn(&mut Reader<'_>) -> Result<V, DecodeError>,
+) -> Result<BTreeMap<AppName, V>, DecodeError> {
     let mut apps: BTreeMap<AppName, V> = BTreeMap::new();
     for _ in 0..reader.read::<u32>()? {
         let app = spelled(reader.bytes()?)?;
         if apps.last_key_value().is_some_and(|(last, _)| *last >= app) {
             return Err(DecodeError::Invalid);
         }
-        let _new = apps.insert(app, value(reader.bytes()?)?);
+        let _new = apps.insert(app, value(reader)?);
     }
     Ok(apps)
 }

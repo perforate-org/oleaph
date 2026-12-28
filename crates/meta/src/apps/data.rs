@@ -52,6 +52,12 @@ pub(super) const DATA_END: &[u8] = b"data0";
 pub struct Unreadable(Format);
 
 impl Unreadable {
+    /// What is said of a version that cannot read the values in `format`.
+    #[must_use]
+    pub const fn new(format: Format) -> Self {
+        Self(format)
+    }
+
     pub(crate) fn encode(self, out: &mut Vec<u8>) {
         put(out, self.0);
     }

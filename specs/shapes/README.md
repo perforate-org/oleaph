@@ -9,7 +9,7 @@ both. The old one knows format 1 alone.
 
 The model is [`shapes.qnt`](shapes.qnt). The records of the model are the meta shard's
 ([`apps/data.rs`](../../crates/meta/src/apps/data.rs)), and each shard rewrites its values with
-[`Rewriter`](../../crates/storage/src/state/holding/rewriting.rs). How to use it is in
+what [`rewriting.rs`](../../crates/storage/src/state/holding/rewriting.rs) says. How to use it is in
 [Oleaph Apps](../../docs/apps.md#change-the-data-an-app-keeps).
 
 ## How a change goes
