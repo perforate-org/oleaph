@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 
 use lara_graph::low_level::{LowLevel, NodeState};
 use lara_graph::memory::{Memory, PAGE_SIZE};
-use lara_graph::{Direction, Graph, NodeId};
+use lara_graph::{Direction, Graph, NodeId, NodeLabel};
 
 use super::contents::Columns;
 use super::edges::Joined;
@@ -202,6 +202,19 @@ pub(super) fn list_in<M: Memory>(
             { live }.try_for_each(&mut list).break_value()
         }
     };
+}
+
+/// How many vertices of `graph` carry `label`, or how many it has without one.
+pub(super) fn count_in<M: Memory>(graph: &Graph<M>, label: Option<NodeLabel>) -> u64 {
+    match label {
+        // Those that carry it are no vertices.
+        Some(GHOST) => 0,
+        Some(label) => graph.node_label_count(label).into(),
+        None => {
+            let live = u64::try_from(graph.live_node_count()).unwrap_or(u64::MAX);
+            live.saturating_sub(graph.node_label_count(GHOST).into())
+        }
+    }
 }
 
 /// How many nodes `graph` numbered: what it numbers the next with.
