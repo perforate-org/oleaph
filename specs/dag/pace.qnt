@@ -7,10 +7,10 @@
 /// which blocks come in time and timers outlast them. What the model
 /// assumes from that moment on is all in `lap`: the members make their
 /// blocks of a round in step, each once it holds every block that a
-/// correct member held when it made its last. A member whose slots stay
-/// undecided for long waits its whole timer each round to bring that
-/// about (`Core::in_step`); that waits of twice the longest delay do is
-/// proved in `lean/Dag/Live.lean`, for committees of any size.
+/// correct member held when it made its last. A member that commits
+/// nothing for long waits its whole timer each round to bring that about
+/// (`Core::in_step`). `lean/Dag/Progress.lean` proves that a timer longer
+/// than two deliveries does, for committees of any size.
 ///
 /// - Before that moment anything goes (`loose`): the members make blocks
 ///   when they may, hold what they happen to, and may be rounds apart.
