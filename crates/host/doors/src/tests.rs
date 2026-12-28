@@ -1,26 +1,28 @@
+use std::io;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
-use super::{Guest, Room, files, next, widen};
+use super::{Door, Guest, Room, STALLED, files, widen};
 
 const SOON: Duration = Duration::from_secs(5);
 
-async fn door() -> TcpListener {
-    TcpListener::bind("127.0.0.1:0").await.unwrap()
+async fn door(room: &Room) -> Door {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    Door::into_room(listener, room)
 }
 
-async fn visitor(door: &TcpListener) -> TcpStream {
-    TcpStream::connect(door.local_addr().unwrap())
+async fn visitor(door: &Door) -> TcpStream {
+    TcpStream::connect(door.listener.local_addr().unwrap())
         .await
         .unwrap()
 }
 
-/// The next guest that `room` takes in by `door`.
-async fn guest(room: &Room, door: &TcpListener) -> Guest {
-    timeout(SOON, room.next(door)).await.expect("there is room")
+/// The next guest that comes in by `door`.
+async fn guest(door: &Door) -> Guest {
+    timeout(SOON, door.next()).await.expect("there is room")
 }
 
 /// Reads as many bytes as `heard` holds from `from`.
@@ -43,14 +45,15 @@ async fn talk(guest: &mut Guest, visitor: &mut TcpStream) {
 
 #[tokio::test]
 async fn one_client_too_many_is_turned_away_until_another_leaves() {
-    let (room, front, back) = (Room::of(2), door().await, door().await);
+    let room = Room::of(2);
+    let (front, back) = (door(&room).await, door(&room).await);
     let mut first = visitor(&front).await;
-    let mut one = guest(&room, &front).await;
+    let mut one = guest(&front).await;
     let mut second = visitor(&back).await;
-    let mut two = guest(&room, &back).await;
+    let mut two = guest(&back).await;
 
     let mut third = visitor(&front).await;
-    let waiting = room.next(&front);
+    let waiting = front.next();
     let turned_away = async {
         let mut rest = Vec::new();
         // The system may tell it that the connection was reset.
@@ -67,20 +70,17 @@ async fn one_client_too_many_is_turned_away_until_another_leaves() {
 
     drop(one);
     let mut fourth = visitor(&front).await;
-    let mut four = guest(&room, &front).await;
+    let mut four = guest(&front).await;
     talk(&mut four, &mut fourth).await;
 }
 
 #[tokio::test]
 async fn a_guest_that_ends_what_it_says_is_heard_to_the_end() {
-    let door = door().await;
+    let door = door(&Room::of(9)).await;
     let mut visitor = visitor(&door).await;
-    let mut guest = timeout(SOON, next(&door)).await.expect("there is room");
+    let mut guest = guest(&door).await;
     assert!(guest.is_write_vectored());
-    let said = [
-        std::io::IoSlice::new(b"good"),
-        std::io::IoSlice::new(b"bye"),
-    ];
+    let said = [io::IoSlice::new(b"good"), io::IoSlice::new(b"bye")];
     assert_eq!(guest.write_vectored(&said).await.unwrap(), 7);
     guest.shutdown().await.unwrap();
     let mut heard = Vec::new();
@@ -91,9 +91,9 @@ async fn a_guest_that_ends_what_it_says_is_heard_to_the_end() {
 
 #[tokio::test]
 async fn a_guest_is_local_that_comes_from_this_machine() {
-    let door = door().await;
+    let door = door(&Room::of(9)).await;
     let visitor = visitor(&door).await;
-    let mut guest = timeout(SOON, next(&door)).await.expect("there is room");
+    let mut guest = guest(&door).await;
     assert!(guest.is_local());
     // Once it is gone for good, the system does not know where it was.
     visitor.set_zero_linger().unwrap();
@@ -101,6 +101,45 @@ async fn a_guest_is_local_that_comes_from_this_machine() {
     let gone = timeout(SOON, guest.read_u8()).await.expect("it is told");
     assert!(gone.is_err());
     assert!(!guest.is_local());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_guest_that_takes_nothing_of_what_it_is_sent_is_given_up() {
+    let door = door(&Room::of(9)).await;
+    let mut visitor = visitor(&door).await;
+    let mut guest = guest(&door).await;
+    let began = Instant::now();
+    let more = vec![0; 1 << 20];
+    let sending = async {
+        loop {
+            guest.write_all(&more).await?;
+        }
+    };
+    let sent: io::Result<()> = timeout(4 * STALLED, sending).await.expect("in time");
+    assert_eq!(sent.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!(began.elapsed() >= STALLED, "it had that long");
+
+    // One that takes some has as long again.
+    let mut some = vec![0; 1 << 20];
+    hear(&mut visitor, &mut some).await;
+    let again = Instant::now();
+    let pieces = [io::IoSlice::new(&more)];
+    let resending = async {
+        loop {
+            let _length = guest.write_vectored(&pieces).await?;
+        }
+    };
+    let resent: io::Result<()> = timeout(4 * STALLED, resending).await.expect("in time");
+    assert_eq!(resent.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!(again.elapsed() >= STALLED);
+}
+
+#[tokio::test]
+async fn whether_a_guest_is_still_there_is_asked() {
+    let door = door(&Room::of(9)).await;
+    let _visitor = visitor(&door).await;
+    let guest = guest(&door).await;
+    assert!(socket2::SockRef::from(&guest.stream).keepalive().unwrap());
 }
 
 #[test]

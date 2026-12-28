@@ -214,6 +214,16 @@ fn times(slot: Slot, row: &Row) -> NonZeroU64 {
     times.unwrap_or(NonZeroU64::MIN)
 }
 
+/// `rows`, each of which stands for so many times as many as before; none
+/// where that is none.
+pub(super) fn multiplied<'r>(slot: Slot, rows: impl Iterator<Item = (&'r Row, u64)>) -> Vec<Row> {
+    let multiplied = rows.filter_map(|(row, count)| {
+        let times = times(slot, row).saturating_mul(NonZeroU64::new(count)?);
+        Some(row.with([(slot, Value::Uint64(times.get()))]))
+    });
+    multiplied.collect()
+}
+
 /// How many rows `folds` hold of `rows` to make something of, those that
 /// one of these stands for each by itself. Each of several `sets` holds them.
 pub(super) fn held(
