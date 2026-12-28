@@ -1912,4 +1912,20 @@ mod tests {
         assert_eq!(Catalog::decode(&[0; 71]), Err(DecodeError::Trailing));
         assert_eq!(Catalog::decode(&[0; 69]), Err(DecodeError::Truncated));
     }
+
+    #[test]
+    fn a_catalog_knows_what_has_each_of_its_names() {
+        let to = |of, right| std::iter::once(Permit::new(of, right)).collect::<Allowed>();
+        let node = || Selected::Nodes(name("N"));
+        let age = Right::Read(Extent::Property(name("age")));
+        let new = Catalog::default();
+        assert!(new.knows(&Allowed::to_read()), "names nothing");
+        assert!(!new.knows(&to(node(), Right::See)));
+        assert!(!new.knows(&to(Selected::Edges(name("N")), Right::See)));
+        let named = new.learn([&Named::NodeLabel(name("N"))]).unwrap();
+        assert!(named.knows(&to(node(), Right::See)));
+        assert!(!named.knows(&to(node(), age.clone())));
+        let named = named.learn([&Named::Property(name("age"))]).unwrap();
+        assert!(named.knows(&to(node(), age)));
+    }
 }

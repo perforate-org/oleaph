@@ -206,7 +206,8 @@ mod tests {
     use proptest::option;
     use proptest::prelude::{Strategy, any, proptest};
 
-    use super::{Name, SubGraph, Test};
+    use super::super::condition::Proviso;
+    use super::{Allowed, Extent, Name, Permit, Right, Selected, SubGraph, Test};
     use crate::Comparison;
 
     fn name(name: &str) -> Name {
@@ -288,5 +289,54 @@ mod tests {
         };
         assert_eq!(of(&["A", "B"]).among(&of(&["B", "C"])), of(&["B"]));
         assert_eq!(of(&["A"]).of_nodes([]), of(&[]), "one after the other");
+    }
+
+    /// That `age` is less than 18.
+    fn young() -> Test {
+        Test::new(name("age"), Comparison::Less, &Value::Int64(18)).unwrap()
+    }
+
+    /// What `permit` is of that is in the part with the nodes and the edges
+    /// `L` that are young.
+    fn in_part(permit: Permit) -> Vec<Permit> {
+        let those = || [(name("L"), vec![young()])];
+        let part = SubGraph::default().of_nodes(those()).of_edges(those());
+        let within = part.of(&std::iter::once(permit).collect::<Allowed>());
+        within.iter().cloned().collect()
+    }
+
+    fn if_young(permit: Permit) -> Permit {
+        let young = Proviso::new(vec![young()], None).unwrap();
+        permit.when(young).unwrap()
+    }
+
+    #[test]
+    fn what_is_read_of_a_node_is_of_one_in_the_part() {
+        let some = || Extent::Property(name("age"));
+        for right in [
+            Right::See,
+            Right::Read(some()),
+            Right::Select(some()),
+            Right::Delete,
+        ] {
+            let labeled = Permit::new(Selected::Nodes(name("L")), right.clone());
+            for of in [Selected::AllNodes, Selected::Nodes(name("L"))] {
+                let within = in_part(Permit::new(of, right.clone()));
+                assert_eq!(within, [if_young(labeled.clone())]);
+            }
+            let other = Permit::new(Selected::Nodes(name("M")), right);
+            assert_eq!(in_part(other), []);
+        }
+    }
+
+    #[test]
+    fn what_is_read_of_an_edge_is_where_one_sees_it() {
+        let edge = |right| Permit::new(Selected::Edges(name("L")), right);
+        let read = || edge(Right::Read(Extent::Property(name("age"))));
+        let select = edge(Right::Select(Extent::Property(name("age"))));
+        assert_eq!(in_part(read()), [read()]);
+        assert_eq!(in_part(select), [if_young(edge(Right::See)), read()]);
+        let all = || edge(Right::Select(Extent::All));
+        assert_eq!(in_part(all()), [if_young(all())]);
     }
 }
