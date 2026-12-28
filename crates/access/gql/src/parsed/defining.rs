@@ -1,38 +1,49 @@
 //! The statements that declare tables, change them and drop them.
 
 mod column;
+mod comments;
 mod conditions;
 mod keys;
 mod references;
 mod sequences;
+pub(crate) mod types;
+mod views;
 
 use std::collections::BTreeMap;
 
 use leaph_sql::schema::{
-    AlterTable, ColumnChange, Dependents as Needing, Mode, OnDelete, OnExisting, OnMissing, Rule,
-    SchemaChange, Shape, Table as Declared, TableChange as Altered,
+    AlterTable, ColumnChange, Dependents as Needing, Dropped, Mode, OnDelete, OnExisting,
+    OnMissing, Rule, SchemaChange, Shape, Table as Declared, TableChange as Altered,
 };
 use leaph_sql::{Lowered, SqlError, Verb};
 
 use self::conditions::Requiring;
 use self::keys::Keys;
 use self::references::Referring;
+use self::types::Relabelling;
+use super::Unfit;
 use super::indexing::{Dependents, IndexChange, Otherwise};
 use super::tables::Named as Schema;
+use super::views::by;
 use crate::catalog::layout::{Layout, Unlaid};
 use crate::catalog::name::Name;
 use crate::catalog::table::alteration::Alteration;
+use crate::catalog::table::comment::Subject;
 use crate::catalog::table::condition::Condition;
 use crate::catalog::table::key::Key;
 use crate::catalog::table::reference::Reference;
 use crate::catalog::table::sequence::{Owner, Separate, Sequence};
+use crate::catalog::table::view::{Instead, Virtual};
 use crate::catalog::table::{Column, More, Openness, Orphan, Rows, Storage, Table, Undeclared};
 use crate::catalog::{Catalog, Named};
 use crate::plan::lower::{self, Refused};
 
 /// A statement that parsed, which declares something.
 #[derive(Debug)]
-pub struct Defining(Box<leaph_sql::Parsed>);
+pub struct Defining {
+    text: Box<str>,
+    parsed: Box<leaph_sql::Parsed>,
+}
 
 /// What a statement declares, by names: what it means is for a catalog to
 /// say that has all of [`Self::names`].
@@ -93,21 +104,39 @@ pub enum TableChange {
     Restart(Sequence, i64),
     /// There is to be no sequence of this name any more.
     Uncount(Name, Dependents, Otherwise),
+    /// There is to be a view of this name, and one that is there does that.
+    Show(Name, Box<Virtual>, Instead),
+    /// There is to be no view of this name any more.
+    Unshow(Name, Dependents, Otherwise),
+    /// There is to be an enumerated type of this name, with these labels.
+    Enumerate(Name, Vec<String>),
+    /// An enumerated type is to have other labels, or another name.
+    Relabel(Relabelling),
+    /// There is to be no enumerated type of this name any more.
+    Unenumerate(Name, Dependents, Otherwise),
+    /// This is to be said of that, or nothing.
+    Remark(Subject, Option<Box<str>>),
     /// It is of something that is not there.
     Astray(Undeclared, Otherwise),
 }
 
 /// Why a statement comes to no change.
 enum Unmade {
-    /// It is not done here.
-    Refused(Refused),
+    /// It means nothing, or is not done here.
+    Unfit(Unfit),
     /// It is of something that is not there.
     Astray(Undeclared),
 }
 
 impl From<Refused> for Unmade {
     fn from(refused: Refused) -> Self {
-        Self::Refused(refused)
+        Self::Unfit(refused.into())
+    }
+}
+
+impl From<Unfit> for Unmade {
+    fn from(unfit: Unfit) -> Self {
+        Self::Unfit(unfit)
     }
 }
 
@@ -118,6 +147,25 @@ impl From<Undeclared> for Unmade {
 }
 
 impl TableChange {
+    /// Whether it takes the table of `rows` away.
+    #[must_use]
+    pub fn is_of_table(&self, rows: Rows) -> bool {
+        matches!(self, Self::Drop(gone, ..) if *gone == rows)
+    }
+
+    /// Whether it has to be made before another that is refused for `why`: it takes away what
+    /// needs that, by the names of `catalog`.
+    #[must_use]
+    pub fn goes_first(&self, why: &Undeclared, catalog: &Catalog) -> bool {
+        match (self, why) {
+            (Self::Unshow(gone, ..), Undeclared::Viewed(name)) => gone.is_same(name),
+            (Self::Drop(gone, ..), Undeclared::Needed(name)) => {
+                catalog.rows_called(name) == Some(*gone)
+            }
+            _ => false,
+        }
+    }
+
     /// What becomes of the references that need what is to go.
     #[must_use]
     pub const fn dependents(&self) -> Dependents {
@@ -125,7 +173,9 @@ impl TableChange {
             Self::Narrow(_, _, dependents, _)
             | Self::Unbind(_, _, dependents, _)
             | Self::Drop(_, dependents, _)
-            | Self::Uncount(_, dependents, _) => *dependents,
+            | Self::Uncount(_, dependents, _)
+            | Self::Unshow(_, dependents, _)
+            | Self::Unenumerate(_, dependents, _) => *dependents,
             Self::Make(..)
             | Self::Widen(..)
             | Self::Alter(..)
@@ -136,21 +186,26 @@ impl TableChange {
             | Self::Count(..)
             | Self::Own(..)
             | Self::Restart(..)
+            | Self::Show(..)
+            | Self::Enumerate(..)
+            | Self::Relabel(_)
+            | Self::Remark(..)
             | Self::Astray(..) => Dependents::Hold,
         }
     }
 }
 
 impl Defining {
-    /// `sql`, if it declares anything.
-    pub(super) const fn new(sql: Box<leaph_sql::Parsed>) -> Self {
-        Self(sql)
+    /// `text`, which [reads](read) as `parsed`, if that declares anything.
+    pub(super) fn new(text: &str, parsed: Box<leaph_sql::Parsed>) -> Self {
+        let text = text.into();
+        Self { text, parsed }
     }
 
     /// What kind of statement it is.
     #[must_use]
     pub fn verb(&self) -> Verb {
-        self.0.verb()
+        self.parsed.verb()
     }
 }
 
@@ -166,7 +221,12 @@ impl Definition {
     ///
     /// [`SqlError`].
     pub fn of(defining: &Defining, catalog: &Catalog) -> Result<Self, SqlError> {
-        if let Lowered::Schema(change) = defining.0.lower(&Schema::new(catalog))? {
+        // What it means may be for the enumerated types of the catalog to say.
+        let mut types = defining.parsed.mentions().types();
+        let opened = types.next().map(|_| by(&defining.text, catalog));
+        let opened = opened.transpose()?;
+        let parsed = opened.as_ref().unwrap_or(&defining.parsed);
+        if let Lowered::Schema(change) = parsed.lower(&Schema::new(catalog))? {
             Ok(Self(change))
         } else {
             Err(SqlError::SchemaStatement)
@@ -224,10 +284,24 @@ impl Definition {
                 [change] if !is_whole(change) => Pace::Staged,
                 _ => Pace::AtOnce,
             },
+            // All of them go, or none.
+            SchemaChange::DropTable(drop) | SchemaChange::DropIndex(drop)
+                if drop.names().len() == 1 =>
+            {
+                Pace::Staged
+            }
+            SchemaChange::DropTable(_)
+            | SchemaChange::DropIndex(_)
             // What it counts begins or ends with the sequence itself.
-            SchemaChange::CreateSequence(_)
+            | SchemaChange::CreateSequence(_)
             | SchemaChange::AlterSequence(_)
-            | SchemaChange::DropSequence(_) => Pace::AtOnce,
+            | SchemaChange::DropSequence(_)
+            | SchemaChange::CreateView(_)
+            | SchemaChange::DropView(_)
+            | SchemaChange::CreateType(_)
+            | SchemaChange::AlterType(_)
+            | SchemaChange::DropType(_)
+            | SchemaChange::Comment(_) => Pace::AtOnce,
             _ => Pace::Staged,
         }
     }
@@ -237,10 +311,49 @@ impl Definition {
         let count = match &self.0 {
             SchemaChange::AlterTable(alter) => alter.changes().len(),
             SchemaChange::AlterSequence(alter) => alter.changes().len(),
+            SchemaChange::DropTable(drop)
+            | SchemaChange::DropIndex(drop)
+            | SchemaChange::DropSequence(drop)
+            | SchemaChange::DropView(drop)
+            | SchemaChange::DropType(drop) => drop.names().len(),
             _ => 1,
         };
         let whole = &self.0;
         (0..count).map(move |place| Piece { whole, place })
+    }
+
+    /// Those of its changes that are to go together, by the numbers of `catalog`: what a `DROP`
+    /// of several things takes away, each once. None of them holds another. There are none when
+    /// its [pieces](Self::pieces) are to be made one after another instead.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`].
+    pub fn together(&self, catalog: &Catalog) -> Result<Vec<TableChange>, Unfit> {
+        let mut together = Vec::new();
+        if matches!(
+            self.0,
+            SchemaChange::AlterTable(_) | SchemaChange::AlterSequence(_)
+        ) || self.pieces().nth(1).is_none()
+        {
+            return Ok(together);
+        }
+        for piece in self.pieces() {
+            let change = match piece.change(catalog)? {
+                // What is there may have gone before its turn, when it was in the way.
+                TableChange::Drop(rows, dependents, _) => {
+                    TableChange::Drop(rows, dependents, Otherwise::Holds)
+                }
+                TableChange::Unshow(name, dependents, _) if catalog.view(&name).is_some() => {
+                    TableChange::Unshow(name, dependents, Otherwise::Holds)
+                }
+                other => other,
+            };
+            if !together.contains(&change) {
+                together.push(change);
+            }
+        }
+        Ok(together)
     }
 }
 
@@ -249,12 +362,12 @@ impl Piece<'_> {
     ///
     /// # Errors
     ///
-    /// [`Refused`].
-    pub fn change(&self, catalog: &Catalog) -> Result<TableChange, Refused> {
+    /// [`Unfit`].
+    pub fn change(&self, catalog: &Catalog) -> Result<TableChange, Unfit> {
         match self.made(catalog) {
             Ok(change) => Ok(change),
             Err(Unmade::Astray(why)) => Ok(TableChange::Astray(why, Otherwise::Fails)),
-            Err(Unmade::Refused(refused)) => Err(refused),
+            Err(Unmade::Unfit(unfit)) => Err(unfit),
         }
     }
 
@@ -272,7 +385,7 @@ impl Piece<'_> {
                 altered((alter, change), catalog)
             }
             SchemaChange::DropTable(drop) => {
-                let table = name(drop.table())?;
+                let table = self.named(drop)?;
                 let otherwise = missing(drop.missing());
                 let rows = catalog.rows_called(&table);
                 Ok(rows.map_or_else(
@@ -292,15 +405,29 @@ impl Piece<'_> {
                 Ok(TableChange::Index(index?))
             }
             SchemaChange::DropIndex(drop) => Ok(TableChange::Index(IndexChange::Drop {
-                name: name(drop.name())?,
+                name: self.named(drop)?,
                 finds: None,
                 otherwise: missing(drop.missing()),
             })),
             SchemaChange::CreateSequence(create) => sequences::made(create, catalog),
             SchemaChange::AlterSequence(alter) => sequences::altered(alter, self.place, catalog),
-            SchemaChange::DropSequence(drop) => sequences::dropped(drop, catalog),
+            SchemaChange::DropSequence(drop) => {
+                sequences::dropped(self.named(drop)?, drop, catalog)
+            }
+            SchemaChange::CreateView(create) => views::made(create, catalog),
+            SchemaChange::DropView(drop) => Ok(views::dropped(self.named(drop)?, drop)),
+            SchemaChange::CreateType(create) => types::made(create),
+            SchemaChange::AlterType(alter) => types::altered(alter),
+            SchemaChange::DropType(drop) => Ok(types::dropped(self.named(drop)?, drop)),
+            SchemaChange::Comment(comment) => comments::made(comment, catalog),
             _ => Err(refused("this change of a table").into()),
         }
+    }
+
+    /// The name of what goes, of those that `drop` has.
+    fn named(&self, drop: &Dropped) -> Result<Name, Unmade> {
+        let named = drop.names().get(self.place);
+        Ok(name(named.ok_or_else(|| refused("a DROP of nothing"))?)?)
     }
 }
 

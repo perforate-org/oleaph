@@ -5,12 +5,16 @@
 
 mod altered;
 mod columns;
+mod comments;
 mod conditions;
+mod enums;
+mod gone;
 mod inline;
 mod keys;
 mod references;
 mod sequences;
 mod together;
+mod views;
 mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
