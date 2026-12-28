@@ -2,6 +2,7 @@
 //! block that decides it round after round.
 
 use super::*;
+use crate::dag::rota::Rota;
 
 /// The blocks of member 1, a leader, come to member 2 at once and to the
 /// others only once they have made their next. Two of four vote for each,
@@ -41,9 +42,9 @@ fn a_member_that_decides_no_slot_for_long_waits_until_its_timer_runs_out() {
     let mut split = Split::new(never);
     split.run(1..=20);
     assert_eq!(split.decided, 0);
-    // Whatever it holds, once the first slot is 16 rounds back.
+    // Whatever it holds, once no leader block committed for 16 rounds.
     let waited: Vec<u64> = split.waited.iter().map(|wait| wait.round().get()).collect();
-    assert_eq!(waited, [17, 18, 19, 20]);
+    assert_eq!(waited, [16, 17, 18, 19, 20]);
     let of_leaders = |wait: &Wait| wait.patience() == Patience::Leaders;
     assert!(split.waited.iter().all(of_leaders));
     // Or once a quorum went on.
@@ -62,6 +63,49 @@ fn a_member_that_decides_no_slot_for_long_waits_until_its_timer_runs_out() {
         let _heard = receive(two, &[&gone]);
     }
     assert_eq!(two.round(), next);
+}
+
+/// One member leads every round, and its block comes to the others late: they
+/// skip its slot, each round. Every slot is decided, and nothing ever commits.
+#[test]
+fn members_that_skip_every_slot_for_long_wait_until_their_timer_runs_out() {
+    // Whether member 2 goes on at once when it holds every block of the last
+    // of `rounds` rounds.
+    let leader = NodeId::new(1);
+    let goes_on = |rounds: u64| {
+        let led = |node| {
+            let mut config = config(node);
+            config.rota = Rota::new([leader], Rank::TOP);
+            Core::new(config)
+        };
+        let mut cores: Vec<Core> = (1..=4).map(led).collect();
+        let start = |core: &mut Core| one(&core.handle(Event::Start));
+        let mut made: Vec<Block> = cores.iter_mut().map(start).collect();
+        let mut skipped = 0;
+        for round in (1..rounds).map(Round::new) {
+            let (late, soon): (Vec<Block>, Vec<Block>) = std::mem::take(&mut made)
+                .into_iter()
+                .partition(|block| block.header().author() == leader);
+            for told in [&soon, &late] {
+                for core in &mut cores {
+                    let mut steps: Vec<Step> =
+                        told.iter().map(|one| receive(core, &[one])).collect();
+                    steps.push(core.handle(Event::Expired(round)));
+                    for step in steps {
+                        made.extend(step.made().to_vec());
+                        skipped += step.decided().len();
+                        assert!(step.committed().is_empty(), "no slot commits");
+                    }
+                }
+            }
+            assert_eq!(made.len(), 4, "each made its block after {round:?}");
+        }
+        assert!(skipped >= usize::try_from(rounds - 4).unwrap() * 4, "{skipped} are skipped");
+        let mut told = made.iter().map(|one| receive(&mut cores[1], &[one]));
+        told.any(|step| !step.made().is_empty())
+    };
+    assert!(goes_on(15), "it holds the leader's block");
+    assert!(!goes_on(16), "but it waits, once none committed for 16 rounds");
 }
 
 /// Four members, which hear the blocks of the first late but for the

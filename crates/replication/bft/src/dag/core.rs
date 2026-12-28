@@ -171,10 +171,10 @@ const LAGGING: u64 = 32;
 /// merely far away or slow for a moment is a few rounds behind.
 const SILENT: u64 = 8;
 
-/// How many rounds past the first slot it has not decided a member goes
+/// How many rounds past the last leader block it committed a member goes
 /// before it takes the committee to be stuck, and [keeps step].
 ///
-/// Members that hear each other in time decide a slot two or three rounds
+/// Members that hear each other in time commit a leader block two rounds
 /// on, and one whose votes split once a leader block three rounds on
 /// commits: a turn of the leaders' later at the most.
 ///
@@ -1462,11 +1462,11 @@ impl Core {
         }
     }
 
-    /// Whether the slots wait too long to be decided: the first it has not
-    /// decided is of [`STUCK`] rounds before `round` or more.
+    /// Whether no leader block commits for too long: the last it committed
+    /// is of [`STUCK`] rounds before `round` or more. The slots since wait
+    /// to be decided, or each was skipped, which commits nothing either.
     fn stuck(&self, round: Round) -> bool {
-        let (open, _) = self.open;
-        open.get().saturating_add(STUCK) <= round.get()
+        self.dag.committed().get().saturating_add(STUCK) <= round.get()
     }
 
     /// Whether, stuck, it may go on past `round`: once its timer ran out,
