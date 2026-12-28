@@ -2,9 +2,13 @@
 //! shard records them:
 //!
 //! ```text
-//! module/<digest [u8; 32]> the manifest of the body, kept once recorded
+//! module/<digest [u8; 32]> the manifest of the body
 //! part/<digest [u8; 32]>  a part of a body, packed
+//! over/<base><part>       nothing: the part is packed over the base, both by
+//!                         their digests
 //! ```
+//!
+//! until nothing needs it any more, which `disuse.rs` tells.
 //!
 //! A body lies here in the parts its [`Manifest`] names, so what apps have
 //! in common, such as the engine of their language, is kept once. Whoever
@@ -15,15 +19,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::ops::ControlFlow;
+use std::ops::{Bound, ControlFlow};
 
 use futures_util::future::try_join_all;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    AppName, Backed, Debut, Digest, Install, KvStateOn, Lacked, Language, Manifest, Medium, Packed,
-    Sizes, Unadmitted, Unmade,
+    AppName, Backed, Debut, Digest, End, Install, KvStateOn, Lacked, Language, Manifest, Medium,
+    Packed, Sizes, Unadmitted, Unmade, WriteBatch,
 };
 
 use super::Installing;
@@ -33,8 +37,12 @@ use crate::{MetaError, Result, Space};
 
 /// What the key of the body of a version begins with.
 const MODULES: &[u8] = b"module/";
+/// The first key after those.
+const MODULES_END: &[u8] = b"module0";
 /// What the key of a part of a body begins with.
 const PARTS: &[u8] = b"part/";
+/// What the key of the record that a part is packed over another begins with.
+const OVER: &[u8] = b"over/";
 /// How often one body is sent before it is given up: once to be told what
 /// is lacking, once with that, and again if others changed the records.
 const SENDS: usize = 4;
@@ -367,6 +375,38 @@ pub fn module<M: Medium>(
     Ok(Some(Module { manifest, parts }))
 }
 
+/// What records the body of `digest` elsewhere as the meta shard's state `kv`
+/// does, if it does.
+///
+/// # Errors
+///
+/// When the medium fails.
+pub fn carried<M: Medium>(
+    kv: &KvStateOn<M>,
+    digest: Digest,
+) -> std::result::Result<Option<WriteBatch>, M::Error> {
+    let Some(record) = kv.get(&module_key(digest))? else {
+        return Ok(None);
+    };
+    let Ok(manifest) = Manifest::decode(&mut Reader::new(&record)) else {
+        return Ok(None);
+    };
+    let mut batch = WriteBatch::new().put(module_key(digest), record.into_owned());
+    let mut parts = manifest.parts().to_vec();
+    while let Some(named) = parts.pop() {
+        let Some(part) = kv.get(&part_key(named))? else {
+            return Ok(None);
+        };
+        let part = Packed::kept(&part);
+        batch = batch.put(part_key(named), part.bytes());
+        if let Some(base) = part.base() {
+            batch = batch.put(over_key(base, named), []);
+            parts.push(base);
+        }
+    }
+    Ok(Some(batch))
+}
+
 /// The part of `digest`, packed as `txn` reads it recorded.
 ///
 /// # Errors
@@ -411,6 +451,9 @@ pub(crate) fn keep_part(txn: &mut impl Transaction, digest: Digest, part: &Packe
     let key = part_key(digest);
     if txn.get(&key)?.is_none() {
         txn.put(key, part.bytes().to_vec());
+        if let Some(base) = part.base() {
+            txn.put(over_key(base, digest), []);
+        }
     }
     Ok(())
 }
@@ -425,6 +468,53 @@ pub(crate) fn record(txn: &mut impl Transaction, manifest: &Manifest) -> Result<
     manifest.encode(&mut record).map_err(io::Error::other)?;
     txn.put(module_key(manifest.body()), record);
     Ok(())
+}
+
+/// Deletes the bodies `gone`, and each part of theirs unless a body left is
+/// of it or a part left is packed over it.
+pub(super) fn delete(txn: &mut impl Transaction, gone: &BTreeSet<Digest>) -> Result<()> {
+    let mut needed = BTreeSet::new();
+    let mut parts = Vec::new();
+    for (_, record) in txn.range(Bound::Included(MODULES), Bound::Excluded(MODULES_END))? {
+        let manifest = Manifest::decode(&mut Reader::new(&record))?;
+        if gone.contains(&manifest.body()) {
+            parts.extend_from_slice(manifest.parts());
+        } else {
+            needed.extend(manifest.parts().iter().copied());
+        }
+    }
+    for body in gone {
+        txn.delete(module_key(*body));
+    }
+    while let Some(named) = parts.pop() {
+        if needed.contains(&named) || is_under(txn, named)? {
+            continue;
+        }
+        let Some(part) = part(txn, named)? else {
+            continue;
+        };
+        txn.delete(part_key(named));
+        // Its base may have been there for it alone.
+        if let Some(base) = part.base() {
+            txn.delete(over_key(base, named));
+            parts.push(base);
+        }
+    }
+    Ok(())
+}
+
+/// Whether a part is packed over that of `digest`.
+fn is_under(txn: &mut impl Transaction, digest: Digest) -> Result<bool> {
+    let first = [OVER, digest.bytes()].concat();
+    let last = End::past_prefix(&first);
+    let over = txn.range(Bound::Included(&first), last.bound())?;
+    Ok(!over.is_empty())
+}
+
+/// The key of the record that the part of `digest` is packed over that of
+/// `base`.
+fn over_key(base: Digest, digest: Digest) -> Vec<u8> {
+    [OVER, base.bytes(), digest.bytes()].concat()
 }
 
 /// The key of the body of the version of `digest`.

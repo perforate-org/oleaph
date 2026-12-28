@@ -24,6 +24,7 @@ mod pledge;
 
 use super::{Inbox, Memberships, Replica, Store};
 use crate::backup::Backup;
+use crate::backup::archive::library::Find;
 use crate::config::Settings;
 use crate::error::Error;
 use crate::network::rpc::{Message, Response};
@@ -36,6 +37,9 @@ use crate::types::testing::peer;
 use crate::types::{Flush, NodeId, Peer, Recall};
 
 crate::declare_config!(Test, SimRuntime, moment);
+
+/// Finds no body: the shards of these tests call no app.
+const BARE: Find = |_, _| None;
 
 thread_local! {
     /// The moment proposals are stamped with, when a test sets it.

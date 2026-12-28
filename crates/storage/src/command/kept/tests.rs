@@ -8,7 +8,8 @@ use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::body::Digest;
 use crate::command::install::{
-    Allowance, AppName, Bodies, Curb, Editions, Fuel, Heap, Install, ReadFuel, Searchable,
+    Allowance, AppName, Bodies, Curb, Editions, Fuel, Heap, Install, Lineup, Listed, ReadFuel,
+    Revision, Searchable,
 };
 use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
@@ -97,21 +98,97 @@ fn a_shard_keeps_an_apps_digest_and_not_its_body() {
     assert_eq!(Procedures::decode(&mut Reader::new(&out)), Ok(procedures));
 }
 
+/// The lineup after `changes` changes: the apps that run the version of a
+/// body, and those left as they are.
+fn lineup(changes: u64, apps: &[(&str, Option<&[u8]>)]) -> Install {
+    let listed = |body: Option<&[u8]>| {
+        body.map_or(Listed::Awaited, |body| {
+            Listed::Recorded(Editions::new(Digest::component(body)))
+        })
+    };
+    let apps = apps
+        .iter()
+        .map(|&(name, body)| (name.parse().unwrap(), listed(body)));
+    Install::Versions(Lineup::new(Revision::new(changes), apps.collect()))
+}
+
+/// The apps of `procedures`, each with the version it runs.
+fn running(procedures: &Procedures) -> Vec<(&str, Digest)> {
+    procedures
+        .apps()
+        .map(|(app, editions)| (app.as_str(), editions.live()))
+        .collect()
+}
+
 #[test]
-fn a_version_installs_its_app_as_its_body_would() {
-    let shop: AppName = "shop".parse().unwrap();
-    let body = b"a body the log carried".to_vec();
-    let mut carried = Procedures::default();
-    carried.install(Install::App {
-        app: shop.clone(),
-        body: body.clone(),
-    });
-    let mut named = Procedures::default();
-    named.install(Install::Versions {
-        app: shop,
-        editions: Editions::new(Digest::component(&body)),
-    });
-    assert_eq!(named, carried);
+fn a_lineup_replaces_every_app_and_what_one_gone_was_granted() {
+    let [one, two, cart] = [b"one".as_slice(), b"two", b"cart"];
+    let mut procedures = Procedures::default();
+    procedures.install(lineup(1, &[("cart", Some(cart)), ("shop", Some(one))]));
+    for app in ["cart", "shop"] {
+        procedures.install(Install::Grants {
+            app: app.parse().unwrap(),
+            grants: "read:users/".parse().unwrap(),
+        });
+    }
+    procedures.install(lineup(3, &[("mail", Some(cart)), ("shop", Some(two))]));
+    assert_eq!(
+        running(&procedures),
+        [
+            ("mail", Digest::component(cart)),
+            ("shop", Digest::component(two))
+        ]
+    );
+    assert_eq!(procedures.revision(), Revision::new(3));
+    let granted: Vec<&str> = procedures.grants().map(|(app, _)| app.as_str()).collect();
+    assert_eq!(granted, ["shop"], "one that stays keeps its grants");
+    let mut out = Vec::new();
+    procedures.encode(&mut out).unwrap();
+    assert_eq!(Procedures::decode(&mut Reader::new(&out)), Ok(procedures));
+}
+
+#[test]
+fn a_lineup_of_an_earlier_revision_changes_nothing() {
+    let [old, new] = [b"old".as_slice(), b"new"];
+    let mut procedures = Procedures::default();
+    procedures.install(lineup(4, &[("shop", Some(new))]));
+    let now = procedures.clone();
+    procedures.install(lineup(3, &[("shop", Some(old))]));
+    assert_eq!(procedures, now);
+}
+
+#[test]
+fn an_app_that_went_alone_comes_back_with_the_lineup_it_was_in() {
+    let mut procedures = Procedures::default();
+    let whole = lineup(4, &[("shop", Some(b"new".as_slice()))]);
+    procedures.install(whole.clone());
+    let before = procedures.clone();
+    procedures.install(Install::Erasure("shop".parse().unwrap()));
+    assert_eq!(running(&procedures), []);
+    assert_eq!(procedures.revision(), Revision::new(4));
+    procedures.install(whole);
+    assert_eq!(procedures, before);
+}
+
+#[test]
+fn a_shard_is_at_a_revision_once_it_took_every_app_of_it() {
+    let [old, new, cart] = [b"old".as_slice(), b"new", b"cart"];
+    let mut procedures = Procedures::default();
+    procedures.install(lineup(1, &[("shop", Some(old))]));
+    let part = [("cart", Some(cart)), ("mail", None), ("shop", None)];
+    procedures.install(lineup(2, &part));
+    assert_eq!(
+        running(&procedures),
+        [
+            ("cart", Digest::component(cart)),
+            ("shop", Digest::component(old))
+        ]
+    );
+    assert_eq!(procedures.revision(), Revision::new(1), "shop is behind");
+    procedures.install(lineup(2, &[("cart", Some(cart)), ("shop", Some(new))]));
+    assert_eq!(procedures.revision(), Revision::new(2));
+    let half = procedures.split_off(b"m", Usage::default());
+    assert_eq!(half.revision(), Revision::new(2), "as both halves are");
 }
 
 #[test]
@@ -273,11 +350,23 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     );
     let mut bytes = Vec::new();
     one.encode(&mut bytes).unwrap();
-    // No bodies, no apps, anyone writes, the fuel, no destinations, not
-    // searchable: then the outbox.
-    let (head, outbox) = bytes.split_at(4 + 4 + 1 + 8 + 4 + 1);
-    let entry = &outbox[4..];
-    let twice = [head, &2_u32.to_le_bytes(), entry, entry].concat();
+    let mut none = Vec::new();
+    Procedures::default().encode(&mut none).unwrap();
+    // The count of the outbox is where the two part, and its entry is all
+    // that one is longer by.
+    let head = bytes
+        .iter()
+        .zip(&none)
+        .position(|(with, without)| with != without)
+        .unwrap();
+    let (head, outbox) = bytes.split_at(head);
+    let (entry, rest) = outbox[4..].split_at(bytes.len() - none.len());
+    let listed = |entries: &[&[u8]]| {
+        let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
+        [head, &count, &entries.concat(), rest].concat()
+    };
+    assert_eq!(listed(&[entry]), bytes);
+    let twice = listed(&[entry, entry]);
     assert_eq!(
         Procedures::decode(&mut Reader::new(&twice)),
         Err(DecodeError::Invalid),

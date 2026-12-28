@@ -1,12 +1,15 @@
 //! Checking an archive while its cluster runs: whether each base of a shard
 //! is what the one before it and the entries between them give.
 
+use std::sync::Arc;
+
 use oleaph_cft::Index;
 use oleaph_codec::Reader;
 use oleaph_shard::ShardId;
 use oleaph_storage::Deadline;
 
 use crate::backup::archive::format::{Manifest, Section, sections};
+use crate::backup::archive::library::Find;
 use crate::backup::archive::{Archive, Broken, Early, LOG, Result, bases, moment, named, number};
 use crate::backup::rewind::{Played, Replay, Unplayable};
 use crate::replica::cft::machine::Held;
@@ -75,13 +78,14 @@ impl Audit {
     /// Checks the first base of `shard` that was not checked against the
     /// one before it, and notes the verdict in the archive.
     ///
-    /// The shard's state is made again in memory: run one check at a time.
+    /// The bodies of the apps it called are those that `find` finds in the
+    /// meta shard. The shard's state is made again in memory: run one check at a time.
     ///
     /// # Errors
     ///
     /// When the archive cannot be read or written. A file that is damaged
     /// or missing is a verdict.
-    pub fn check(&self, shard: ShardId) -> Result<Checkup> {
+    pub fn check(&self, shard: ShardId, find: Find) -> Result<Checkup> {
         let folder = bases(shard);
         let checks = checks(shard);
         let names = self.0.vault.names(&folder)?;
@@ -100,7 +104,7 @@ impl Audit {
         if held < last {
             return Ok(Checkup::Pending);
         }
-        let verdict = match self.gives(shard, (before, from), (name, last)) {
+        let verdict = match self.gives(shard, (before, from), (name, last), find) {
             Ok(verdict) => verdict,
             Err(Broken::Io(error)) => return Err(error.into()),
             // Trimmed meanwhile, with what it needs.
@@ -145,13 +149,16 @@ impl Audit {
         shard: ShardId,
         (before, from): (&str, Deadline),
         (name, last): (&str, Index),
+        find: Find,
     ) -> Result<Verdict> {
         let folder = bases(shard);
         let wanted = self.0.read(&folder, name, Manifest::decode)?;
         if is_large(&wanted) {
             return Ok(Verdict::Large);
         }
-        let mut replay = Replay::of(&self.0.image(&folder, before)?, last)?;
+        let to = moment(name).unwrap_or(Deadline::MAX);
+        let library = Arc::new(self.0.library(to, find));
+        let mut replay = Replay::of(&self.0.image(&folder, before)?, last, library)?;
         let mut early = Early::default();
         for page in self.0.pages(from)? {
             if replay.is_there() {

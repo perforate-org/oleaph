@@ -406,16 +406,21 @@ impl oleaph_storage::Modules for FromMeta {
     /// replica of its shard does.
     fn fetch(&self, digest: oleaph_storage::Digest) -> Option<Arc<[u8]>> {
         loop {
-            let recorded = self.0.replica(ShardId::META).and_then(|meta| {
-                meta.read_local(|state| oleaph_meta::module(state.kv(), digest))
-                    .ok()
-                    .flatten()
-            });
-            if let Some(body) = recorded.and_then(oleaph_meta::Module::body) {
-                return Some(body.into());
+            if let Some(body) = self.find(digest) {
+                return Some(body);
             }
             std::thread::sleep(MODULE_WAIT);
         }
+    }
+
+    fn find(&self, digest: oleaph_storage::Digest) -> Option<Arc<[u8]>> {
+        let meta = self.0.replica(ShardId::META)?;
+        let recorded = meta.read_local(|state| oleaph_meta::module(state.kv(), digest));
+        let body = recorded
+            .ok()
+            .flatten()
+            .and_then(oleaph_meta::Module::body)?;
+        Some(body.into())
     }
 }
 
@@ -554,6 +559,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .transpose()?;
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
+    let mut discarding = install::discard::Discarding::default();
     let mut seating = balance::seat::Seating::default();
     let mut placing = space::Placing::default();
     let mut flushes = space::Flushes::default();
@@ -662,6 +668,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     // A lead or shard left as it is moves on a later check.
                     let _stepped = balancing.next(&store, &quic, &settings).await;
                     let _seated = seating.next(&store, &quic, settings.id()).await;
+                    let archive = archiving.as_ref().map(archive::Archiving::archive);
+                    discarding.next(&store, archive).await;
                     turns.end(Chore::Check);
                 }
                 Some(birth) = born.recv() => {

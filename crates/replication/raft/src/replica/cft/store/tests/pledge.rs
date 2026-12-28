@@ -9,7 +9,7 @@ use oleaph_storage::{Deadline, Unsettled, WriteBatch};
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 
-use super::{MOMENT, Posts, Test, holds, id, leader, member, open_with, peer, settings};
+use super::{BARE, MOMENT, Posts, Test, holds, id, leader, member, open_with, peer, settings};
 use crate::backup::archive::Archive;
 use crate::backup::archive::audit::{Audit, Checkup, Verdict};
 use crate::replica::cft::Replica;
@@ -191,7 +191,7 @@ fn the_next_leader_writes_past_what_the_last_may_have_answered() {
         }
         sent(day);
         for (to, value) in [(PLEDGED, "one"), (PLEDGED.next(), "two")] {
-            let backup = archive.rewind(to).unwrap();
+            let backup = archive.rewind(to, BARE).unwrap();
             let state = backup
                 .shards()
                 .find(|state| state.shard().id() == ShardId::FIRST);
@@ -199,7 +199,7 @@ fn the_next_leader_writes_past_what_the_last_may_have_answered() {
             assert_eq!(held.as_deref(), Some(value.as_bytes()), "{to}");
         }
         let audit = Audit::of(archive.clone());
-        let Checkup::Checked(check) = audit.check(ShardId::FIRST).unwrap() else {
+        let Checkup::Checked(check) = audit.check(ShardId::FIRST, BARE).unwrap() else {
             panic!("two bases");
         };
         assert!(

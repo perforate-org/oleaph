@@ -74,16 +74,17 @@ mod registry;
 mod remote;
 mod space;
 
-pub use apps::bodies::{Consignment, Module, module};
+pub use apps::bodies::{Consignment, Module, carried, module};
 pub use apps::controllers::{BadControllers, Controllers, Controlling};
+pub use apps::disuse::{Archived, is_any_left, restarted};
 pub use apps::history::{Author, BadEntry, Change, Entry, History};
 pub use apps::publications::{Admission, Inadmissible, Publication, Published, Standing};
 pub use apps::publishers::{BadEnrolment, Enrolled, Enrolling, Enrolment, Publishers};
 pub use apps::stand_ins::{Leaving, stand_in, stands_for};
 pub use apps::{Day, Installing, Spending};
 pub use client::{
-    Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, enrol,
-    install, keep, mix, protect, registry, report, seat, spend,
+    Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, discard,
+    enrol, install, keep, mix, protect, registry, report, seat, spend,
 };
 pub use moving::operator::{Handover, Operating, Unhanded};
 pub use moving::{
@@ -92,6 +93,7 @@ pub use moving::{
     operate, order,
 };
 pub use nodes::announcement::{Announcement, Gateway, JudgeNode, Model};
+pub use nodes::image::ImageReport;
 pub use nodes::keepers;
 pub use nodes::place::{BadLabel, BadPlace, Label, Place};
 pub use nodes::placement::{Placement, Reported};

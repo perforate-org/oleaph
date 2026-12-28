@@ -72,6 +72,11 @@ impl Placement {
         &self.replicas
     }
 
+    /// The entry of the shard's log that made those its members.
+    pub(crate) const fn membership(&self) -> u64 {
+        self.membership
+    }
+
     /// Whether this placement is newer than `other`, a placement of the
     /// same shard: a later epoch, or the same epoch and a later membership.
     #[must_use]

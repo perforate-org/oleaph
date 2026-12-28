@@ -59,7 +59,7 @@ use std::time::Duration;
 use oleaph_cft::{Index, Term, Trailed};
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_shard::ShardId;
+use oleaph_shard::{ShardId, ShardState};
 use oleaph_storage::Deadline;
 use oleaph_vault::{Directory, Vault};
 
@@ -72,11 +72,13 @@ use crate::types::NodeId;
 
 use self::format::{Digest, Manifest, Mark, Marks, Section, page, sections};
 use self::last::Last;
+use self::library::{Find, Library};
 
 pub(crate) mod audit;
 mod format;
 pub(crate) mod held;
 pub(crate) mod last;
+pub(crate) mod library;
 pub(crate) mod trim;
 
 const LOG: &str = "log";
@@ -253,14 +255,16 @@ impl Archive {
         Ok(self.marks()?.until())
     }
 
-    /// Every shard as it was at the moment `to`.
+    /// Every shard as it was at the moment `to`, with the apps of then: their
+    /// bodies are those that `find` finds in the meta shard.
     ///
     /// # Errors
     ///
     /// [`Broken::Unplayable`] when the archive does not cover the moment,
     /// and otherwise when it cannot be read, or a file is damaged.
-    pub fn rewind(&self, to: Deadline) -> Result<Backup> {
-        let mut rewind = Rewind::to(to);
+    pub fn rewind(&self, to: Deadline, find: Find) -> Result<Backup> {
+        let library = self.library(to, find);
+        let mut rewind = Rewind::to(to).reading_from(Arc::new(library));
         let serving = self.serving(to)?;
         for Serving { shard, name, .. } in &serving {
             rewind.start(&self.image(&bases(*shard), name)?)?;
@@ -281,6 +285,60 @@ impl Archive {
         Ok(rewind.finish()?)
     }
 
+    /// The meta shard as it was at `at` or up to ten minutes after, as far as
+    /// the archive reaches: `None` when it has no image of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Archive::rewind`].
+    pub fn recorded(&self, at: Deadline) -> Result<Option<ShardState>> {
+        let to = at.after(APART);
+        let Some(base) = self.last_base(ShardId::META, to)? else {
+            return Ok(None);
+        };
+        let mut rewind = Rewind::to(to);
+        rewind.start(&self.image(&bases(base.shard), &base.name)?)?;
+        let mut early = Early::default();
+        for page in self.pages(base.clock)? {
+            if rewind.is_there() {
+                break;
+            }
+            let mut sections = self.read(LOG, &page, sections)?;
+            sections.retain(|section| section.shard() == ShardId::META);
+            early.extend(sections);
+            early.play(|section| play(&mut rewind, section))?;
+        }
+        // Its entries may end before.
+        Ok(rewind.into_state(ShardId::META))
+    }
+
+    /// The bodies that the meta shard had at the moment `at`, or shortly
+    /// after: its clock may be behind that of a shard which ran an app just
+    /// installed.
+    fn library(&self, at: Deadline, find: Find) -> Library {
+        let archive = self.clone();
+        // One that cannot be read lacks them all, which whoever plays the
+        // shard tells.
+        Library::new(move || archive.recorded(at).ok().flatten(), find)
+    }
+
+    /// The moment, by any node's clock, that the last image of each of
+    /// `shards` was taken after: `None` when one has none.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read.
+    pub fn grounded(&self, shards: impl IntoIterator<Item = ShardId>) -> Result<Option<Deadline>> {
+        let mut oldest = Deadline::MAX;
+        for shard in shards {
+            let Some(last) = self.last_base(shard, Deadline::MAX)? else {
+                return Ok(None);
+            };
+            oldest = oldest.min(last.clock);
+        }
+        Ok(Some(oldest.ago(APART)))
+    }
+
     /// The last base of each shard that is not after `to`.
     fn serving(&self, to: Deadline) -> Result<Vec<Serving>> {
         let mut serving = Vec::new();
@@ -288,12 +346,17 @@ impl Archive {
             let Some(shard) = number(&shard).map(ShardId::new) else {
                 continue;
             };
-            let names = self.vault.names(&bases(shard))?.into_iter();
-            let mut names = names.filter_map(|name| Some((moment(&name)?, name)));
-            let last = names.rfind(|(clock, _)| *clock <= to);
-            serving.extend(last.map(|(clock, name)| Serving { shard, clock, name }));
+            serving.extend(self.last_base(shard, to)?);
         }
         Ok(serving)
+    }
+
+    /// The last base of `shard` that is not after `to`.
+    fn last_base(&self, shard: ShardId, to: Deadline) -> Result<Option<Serving>> {
+        let names = self.vault.names(&bases(shard))?.into_iter();
+        let mut names = names.filter_map(|name| Some((moment(&name)?, name)));
+        let last = names.rfind(|(clock, _)| *clock <= to);
+        Ok(last.map(|(clock, name)| Serving { shard, clock, name }))
     }
 
     /// The pages that may hold entries applied at `clock` or later, in

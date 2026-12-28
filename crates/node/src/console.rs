@@ -181,8 +181,6 @@ use oleaph_meta::{
     Mixing, Protecting, Protection, Reported, Space, SpaceName,
 };
 use oleaph_net::{BftReplica, Quic, Replica, Store};
-use oleaph_objects::Depot;
-use oleaph_raft::Backup;
 use oleaph_raft::Busy;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::group::Slot;
@@ -192,12 +190,12 @@ use tokio::time::{Sleep, sleep};
 use crate::args::installation::Installation;
 use crate::args::installation::publishing::Publishing;
 use crate::args::{addr, key};
-use crate::bodies::{self, Asked, CHUNKS, Source};
+use crate::bodies::Asked;
 use crate::charter::amendment::{AmendmentFile, peer_lines};
 use crate::charter::directory::Asking;
 use crate::charter::proposal::{self, Proposal};
 use crate::charter::registries::{listening, register, registry, replacements, turns, vouch};
-use crate::charter::restore::Unrestored;
+use crate::charter::restore;
 use crate::charter::votes::Credentials;
 use crate::chores::Chore;
 use crate::chores::committees::convey::Wanted;
@@ -709,30 +707,10 @@ async fn back_up(
     dir: &Path,
 ) -> String {
     let source = Asked::through(crate::client((store, quic, anchors)));
-    match Box::pin(written(store, &source, dir)).await {
+    match Box::pin(restore::written(store, &source, dir)).await {
         Ok(written) => format!("ok: {written}{}", unwritten(committees)),
         Err(error) => format!("error: {error}"),
     }
-}
-
-/// Writes every CFT shard of `store` to `dir`, and beside them the chunks that
-/// the objects they name lie in, from `source`: what it wrote, in words.
-async fn written(
-    store: &Store,
-    source: &(impl Source + Sync),
-    dir: &Path,
-) -> Result<String, Unrestored> {
-    let backup = Backup::of(store)?;
-    let writing = backup.writing(dir)?;
-    let depot = Depot::open(writing.path().join(CHUNKS))?;
-    let gathered = bodies::gathered(&backup, source, &depot).await;
-    let lost = gathered.map_err(|(space, error)| Unrestored::Bodies(space, error))?;
-    writing.finish()?;
-    let written = format!("{} shards in {}", backup.shards().count(), dir.display());
-    Ok(match lost {
-        0 => written,
-        lost => format!("{written}, but for {lost} chunks of large objects, which no node keeps"),
-    })
 }
 
 /// What a backup does not hold of `committees`, in words.

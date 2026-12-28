@@ -5,7 +5,7 @@ use std::net::UdpSocket;
 use std::path::Path;
 use std::process::Command;
 
-use super::apps::{on_ledger, registered_committee_with};
+use super::apps::{WEB_GUEST, http, http_until, on_ledger, padded, registered_committee_with};
 use super::{
     Console, OLEAPH, alone, ask_for, client, http_get, key_of, member_line, metrics_at, once,
     split_ledger,
@@ -179,6 +179,58 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
     let mut again = Console::start(&rewind, new.path());
     assert_eq!(ask_for(&mut again, "get kiwi", 1, "brown"), "brown", "kept");
     assert!(again.quit().is_empty(), "nothing more");
+}
+
+/// The log of a shard says only that an app was called, and which version it
+/// ran is what the shard was then. The restoring process has none of them.
+#[test]
+fn an_archive_plays_the_calls_of_apps_with_the_versions_of_then() {
+    let (old, new, archives) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let archive = archives.path().join("all");
+    let archive_arg = archive.to_str().unwrap();
+    let start = |id, more: &[&str], dir: &Path| {
+        let ports = ["--listen", "127.0.0.1:0", "--http", "127.0.0.1:0"];
+        let console = Console::start(&[&["--id", id], &ports[..], more].concat(), dir);
+        let calling = console.read(1);
+        let addr = calling.strip_prefix("calling apps over HTTP at http://");
+        let addr = addr.unwrap_or_else(|| panic!("calling: {calling:?}"));
+        (console, addr.to_owned())
+    };
+    let (mut first, addr) = start("1", &["--archive", archive_arg, "--found"], old.path());
+    // The bases come before any app does.
+    assert!(
+        first.rounds_until("archive", |_| !archived(&[archive_arg])
+            .starts_with("nothing")),
+        "a round sends"
+    );
+    let later = archives.path().join("later.wasm");
+    std::fs::write(&later, padded(10)).unwrap();
+    for (version, count) in [(WEB_GUEST, 1), (later.to_str().unwrap(), 2)] {
+        let install = format!("install default site {version}");
+        drop(ask_for(&mut first, &install, 1, "ok: "));
+        let hello = (addr.as_str(), "GET", "/default/site/");
+        drop(http_until(&mut first, hello, "HTTP/1.1 200 "));
+        assert_eq!(first.ask("after keep", 1), "ok: keep ran", "it runs");
+        let added = http(&addr, "POST", "/default/site/count", "");
+        assert!(added.ends_with(&format!("\r\n\r\n{count}")), "{added}");
+    }
+    for _ in 0..2 {
+        assert_eq!(first.ask("after archive", 1), "ok: archive ran");
+    }
+    let shown = archived(&[archive_arg]);
+    let then = archived_until(&shown);
+    assert!(first.quit().is_empty(), "nothing more");
+
+    let restore = ["--restore", archive_arg, "--at", then];
+    let (mut second, again) = start("2", &restore, new.path());
+    let count = (again.as_str(), "GET", "/default/site/count");
+    let counted = http_until(&mut second, count, "HTTP/1.1 200 ");
+    assert!(counted.ends_with("\r\n\r\n2"), "{counted}");
+    assert!(second.quit().is_empty(), "nothing more");
 }
 
 /// Runs archive rounds until `archive` gives s40 back past `moment`, and

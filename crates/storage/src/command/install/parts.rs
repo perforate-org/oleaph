@@ -162,8 +162,9 @@ impl Packed {
     }
 
     /// `part`, packed over the part `base` packs, of the digest `named`, or
-    /// over none unless that makes it less than half of what `base` is: who
-    /// keeps it keeps `base` for it, however far the versions drift apart.
+    /// over none unless that makes it less than half of what `base` is, and
+    /// of what it is itself: who keeps it keeps `base` for it, however far
+    /// the versions drift apart, and however little is in it.
     fn over(part: &[u8], (named, base): (Digest, &Self)) -> Self {
         let over = || {
             let dictionary = base.unpack().ok()?;
@@ -172,7 +173,8 @@ impl Packed {
             named.encode(&mut named_first);
             named_first.extend(packed);
             let over = Self::tagged(OVER, part, &named_first);
-            (over.0.len().saturating_mul(2) < base.0.len()).then_some(over)
+            let most = base.0.len().min(part.len());
+            (over.0.len().saturating_mul(2) < most).then_some(over)
         };
         over().unwrap_or_else(|| Self::new(part))
     }

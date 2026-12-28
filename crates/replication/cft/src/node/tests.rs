@@ -1311,6 +1311,20 @@ fn a_replica_restarts_from_its_machine_and_the_entries_after_its_snapshot() {
 }
 
 #[test]
+fn a_replica_takes_a_snapshot_when_told_to() {
+    let cluster = Cluster::new();
+    let handle = |of: &Cluster| of.handles.lock().unwrap()[&node(1)].clone();
+    let snapshotted = |of: &Cluster| handle(of).status().unwrap().snapshotted();
+    let mut attempts = 0..ATTEMPTS;
+    // Its imager takes the image, then the core the snapshot.
+    while snapshotted(&cluster) == Index::ZERO {
+        assert!(attempts.next().is_some(), "n1 never took a snapshot");
+        let _at = cluster.commit(b"one");
+        handle(&cluster).compact();
+    }
+}
+
+#[test]
 fn a_replica_whose_machine_lost_its_snapshot_does_not_start() {
     let mut cluster = Cluster::compacting(Compaction::every(2));
     let lost = node(3);

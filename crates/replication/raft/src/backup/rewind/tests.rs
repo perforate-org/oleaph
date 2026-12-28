@@ -8,12 +8,14 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use oleaph_cft::{Entry, Fast, FastId, GivenUp, Index, Machine as _, Payload, Term};
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState, ShardStateOn, SpaceId, Split};
 use oleaph_storage::{
-    AnyMedium, Command, Deadline, Decide, Decision, Draft, Outcome, Outline, Part, Prepare,
-    Primary, TxnId, Version, WriteBatch,
+    AnyMedium, Command, Deadline, Decide, Decision, Digest, Draft, Editions, Install, Lineup,
+    Listed, Modules, Outcome, Outline, Part, Prepare, Primary, Revision, TxnId, Version,
+    WriteBatch,
 };
 use proptest::prelude::*;
 
@@ -21,6 +23,7 @@ use super::{Played, Rewind, Unplayable};
 use crate::backup::Backup;
 use crate::layout::Layout;
 use crate::proposal::Proposal;
+use crate::replica::cft::machine::herald::testing::{chat, install, say};
 use crate::replica::cft::machine::{Ground, Held, Heralds, Nursery, ShardMachine};
 use crate::replica::cft::order::Order;
 use crate::snapshot::SnapshotBytes;
@@ -372,6 +375,36 @@ fn an_entry_of_a_shard_not_made_yet_plays_nothing() {
     let early = Entry::new(Term::ZERO, early);
     assert_eq!(rewind.play(THIRD, Index::new(9), &early), Ok(Played::After));
     assert!(rewind.finish().is_ok());
+}
+
+/// Has no body.
+#[derive(Debug)]
+struct Bare;
+
+impl Modules for Bare {
+    fn fetch(&self, _digest: Digest) -> Option<Arc<[u8]>> {
+        None
+    }
+}
+
+#[test]
+fn a_shard_that_calls_an_app_whose_body_is_gone_is_refused() {
+    let _chat = install();
+    let gone = Digest::component(b"gone");
+    let apps = [(chat(), Listed::Recorded(Editions::new(gone)))];
+    let lineup = Lineup::new(Revision::new(1), apps.into());
+    let mut rewind = Rewind::to(moment(9)).reading_from(Arc::new(Bare));
+    rewind.found(Shard::whole(SpaceId::DEFAULT, FIRST), Index::new(1));
+    let mut play = |index, command, now| {
+        let order = Payload::Command(encoded(command, now).into());
+        rewind.play(FIRST, Index::new(index), &Entry::new(Term::ZERO, order))
+    };
+    let _installed = play(2, Command::Install(Install::Versions(lineup)), 1).unwrap();
+    let called = play(3, say("hi"), 2);
+    assert!(
+        matches!(called, Err(Unplayable::Lacking { shard: FIRST, body, .. }) if body == gone),
+        "{called:?}"
+    );
 }
 
 #[test]

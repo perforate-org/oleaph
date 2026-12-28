@@ -12,8 +12,11 @@ space keeps gets a _stamp_, one more than the last. A shard logs the versions to
 stamp. Each replica reports the stamp in the image on its disk. A body that was left at a stamp is
 deleted once every replica's image is of that stamp or later.
 
-This is a design. The code does not delete bodies yet: it keeps every one, in
-[`bodies.rs`](../../crates/meta/src/apps/bodies.rs). The model is [`disuse.qnt`](disuse.qnt).
+The code calls a stamp a `Revision`. A shard takes all the apps of its space with one, in a
+[`Lineup`](../../crates/storage/src/command/install/lineup.rs), and each replica tells the meta
+shard what its image says, in an [`ImageReport`](../../crates/meta/src/nodes/image.rs).
+[`disuse.rs`](../../crates/meta/src/apps/disuse.rs) deletes the bodies. The model is
+[`disuse.qnt`](disuse.qnt).
 
 ## What it checks
 
@@ -46,9 +49,22 @@ This is a design. The code does not delete bodies yet: it keeps every one, in
 
 - A member that is down holds back the deletion until it returns or is replaced. That is on
   purpose: bodies kept too long cost space, and a body deleted too early stops a replica.
-- A quiet shard rarely writes an image. It needs to write one when it holds a body back.
-- Restoring a space to a past moment. The archive has to keep its own copies of the bodies.
+- A quiet shard rarely writes an image. A replica writes one an hour after a change of its apps,
+  if it has not by then.
+- Restoring a space to a past moment. The archive has old images too, and a restore runs the log
+  from one of them. The bodies come from the archive's copy of the meta shard, so a body stays
+  there until the archive has an image of every shard from after the last replica was past it.
 - An app's kept versions are only those it runs. The rule is the same for those before it.
+- A space has one app. With more, a leader may lack the compiled version of one, and then logs the
+  others at once with that app marked as left alone. The shard keeps its old stamp then, since it
+  may still run a version that was left since.
+- An app that shows a pull request goes from a shard at a time, with its data, and the records may
+  still have it. So the code takes the versions of the shard's own stamp again, if the shard lacks
+  any: they are the same as before.
+- Restoring a cluster can bring back shards with a later stamp than the records. The records then
+  start again one past the latest.
+- When the space is free. The meta shard keeps the values of its last 4,096 versions for the
+  transactions that read them, a deleted body's too.
 - That the replicas agree on their log is checked by [`raft`](../raft/README.md).
 
 CockroachDB does something similar inside one group of replicas. It keeps large files beside the

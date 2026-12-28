@@ -38,6 +38,8 @@ pub(crate) use self::gates::{Gates, Passage};
 use self::herald::Announcing;
 pub use self::herald::Herald;
 pub(crate) use self::herald::Heralds;
+pub use self::imprint::Footing;
+pub(crate) use self::imprint::Imprint;
 pub(crate) use self::nursery::{Ground, Nursery};
 use super::order::Logged;
 use super::pledge::Pledge;
@@ -45,6 +47,7 @@ use super::pledge::Pledge;
 mod feed;
 mod gates;
 pub(crate) mod herald;
+mod imprint;
 mod nursery;
 
 /// What a replica's state holds besides its keys: how far it holds the
@@ -211,26 +214,34 @@ struct Stored {
     /// The last index the stored image, or the pages' checkpoint that took
     /// its place, holds the log up to.
     at: Index,
+    /// What that says.
+    imprint: Imprint,
 }
 
 impl Stored {
-    /// Stores `drafted`, the image that holds the log up to `at`, in place
-    /// of the one it stores, unless that one is newer: an image taken
-    /// outside the state's lock may come after a leader's.
-    fn store(&mut self, drafted: Drafted, at: Index) -> io::Result<Imaged<Pieces>> {
+    /// Stores `drafted`, the image that holds the log up to `at` and says
+    /// `imprint`, in place of the one it stores, unless that one is newer:
+    /// an image taken outside the state's lock may come after a leader's.
+    fn store(
+        &mut self,
+        drafted: Drafted,
+        (at, imprint): (Index, Imprint),
+    ) -> io::Result<Imaged<Pieces>> {
         if self.at > at {
             return Ok(Imaged::Overtaken);
         }
         let pieces = self.dir.put(drafted)?;
-        self.at = at;
+        (self.at, self.imprint) = (at, imprint);
         Ok(Imaged::At(at, pieces))
     }
 
     /// Removes the stored image: the pages' checkpoint that holds the log
-    /// up to `at` takes its place.
-    fn remove(&mut self, at: Index) -> Result<()> {
+    /// up to `at` and says `imprint` takes its place.
+    fn remove(&mut self, at: Index, imprint: Imprint) -> Result<()> {
         self.dir.remove()?;
-        self.at = self.at.max(at);
+        if self.at <= at {
+            (self.at, self.imprint) = (at, imprint);
+        }
         Ok(())
     }
 }
@@ -268,6 +279,7 @@ impl ShardMachine {
         let snapshots = Arc::new(Mutex::new(Stored {
             dir: snapshots,
             at: held.applied,
+            imprint: Imprint::of(&state),
         }));
         Ok(Self(Arc::new(RwLock::new(Inner {
             state,
@@ -362,6 +374,13 @@ impl ShardMachine {
         restrata
     }
 
+    /// What the state on its disk says, which it opens on again.
+    pub(crate) fn imprint(&self) -> Imprint {
+        let snapshots = Arc::clone(&self.0.read().snapshots);
+        let stored = snapshots.lock();
+        stored.imprint.clone()
+    }
+
     /// How far its leaders may answer past the shard's clock, as far as it
     /// applied.
     pub(crate) fn pledge(&self) -> Pledge {
@@ -380,11 +399,11 @@ impl ShardMachine {
     }
 
     /// Stores the image of the state in `chunks`, which `held` is kept
-    /// with, a chunk at a time. Its chunks are read from its file from then
+    /// with and which says `imprint`, a chunk at a time. Its chunks are read from its file from then
     /// on, so none stays in memory.
     fn store_image<C: AsRef<[u8]>>(
         &self,
-        held: &Held,
+        (held, imprint): (&Held, Imprint),
         chunks: impl IntoIterator<Item = io::Result<C>>,
     ) -> io::Result<Imaged<ShardImage>> {
         // The log this image stands in for sows the seeds of its splits
@@ -393,7 +412,7 @@ impl ShardMachine {
         let snapshots = Arc::clone(&self.0.read().snapshots);
         let dir = snapshots.lock().dir.clone();
         let drafted = dir.draft(held, chunks)?;
-        let stored = snapshots.lock().store(drafted, held.applied)?;
+        let stored = snapshots.lock().store(drafted, (held.applied, imprint))?;
         let (_, meta) = meta_of(held);
         Ok(stored.map(|pieces| ShardImage { meta, pieces }))
     }
@@ -532,7 +551,7 @@ impl Inner {
             return Err(stored.dir.damaged(SnapshotDamage::MetaMismatch));
         }
         self.held = opened;
-        stored.remove(held.applied)
+        stored.remove(held.applied, Imprint::of(&self.state))
     }
 
     /// Takes `state` in place of the applied one, on the medium the
@@ -686,9 +705,10 @@ impl Machine for ShardMachine {
                     .map_err(io::Error::other)?;
                 inner.held = held.clone();
                 inner.install(assembled).map_err(Error::into_io)?;
+                let imprint = Imprint::of(&inner.state);
                 let mut stored = inner.snapshots.lock();
                 let drafted = stored.dir.draft(&held, chunks.iter().map(Ok))?;
-                let imaged = stored.store(drafted, at);
+                let imaged = stored.store(drafted, (at, imprint));
                 drop(stored);
                 imaged.map(drop)
             }
@@ -734,21 +754,26 @@ impl Imaging for ShardImaging {
     fn take(self) -> io::Result<Imaged<ShardImage>> {
         let Self { machine, shared } = self;
         if let Some(Frozen { state, held }) = shared {
-            return machine.store_image(&held, cut(&state));
+            return machine.store_image((&held, Imprint::of(&state)), cut(&state));
         }
         // A split while it cuts starts it again, after the split.
-        let (held, taken) =
-            ShardStateOn::cut(|| machine.0.write(), |inner: &Inner| meta_of(&inner.held))
-                .map_err(|error| Error::from(error).into_io())?;
+        let says = |inner: &Inner| {
+            let (held, meta) = meta_of(&inner.held);
+            ((held, Imprint::of(&inner.state)), meta)
+        };
+        let ((held, imprint), taken) = ShardStateOn::cut(|| machine.0.write(), says)
+            .map_err(|error| Error::from(error).into_io())?;
         match taken {
-            Taken::Chunks(chunks) => machine.store_image(&held, chunks.into_iter().map(Ok)),
+            Taken::Chunks(chunks) => {
+                machine.store_image((&held, imprint), chunks.into_iter().map(Ok))
+            }
             Taken::Checkpoint(checkpoint) => {
                 machine.nursery().sown_through(held.applied)?;
                 // The pages hold it durably: a stored image is older.
                 let snapshots = Arc::clone(&machine.0.read().snapshots);
                 snapshots
                     .lock()
-                    .remove(held.applied)
+                    .remove(held.applied, imprint)
                     .map_err(Error::into_io)?;
                 let pieces = Pieces::checkpoint(&checkpoint, &mut |_| ())?;
                 let (_, meta) = meta_of(&held);

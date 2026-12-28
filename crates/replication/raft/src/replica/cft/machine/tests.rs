@@ -8,7 +8,9 @@ use oleaph_cft::{
     Image as _, Imaged, Imaging as _, Index, Machine as _, Members, Position, Stage as _, Term,
 };
 use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState, SpaceId, Split};
-use oleaph_storage::{Abort, Command, Deadline, End, Outcome, Span, Spans, WriteBatch};
+use oleaph_storage::{
+    Abort, Command, Deadline, End, Install, Lineup, Outcome, Revision, Span, Spans, WriteBatch,
+};
 
 use super::herald::testing::{Heard, install, say};
 use super::{Ground, Held, Heralds, Nursery, ShardImage, ShardMachine};
@@ -712,4 +714,55 @@ fn a_machine_passes_on_only_what_the_last_command_published_if_its_own() {
     );
     machine.proposed_here();
     assert_eq!(heard.so_far(), ["own"], "nor what came before a fast write");
+}
+
+/// A machine's image taken by its replica, for its disk alone.
+fn taken(machine: &mut ShardMachine) {
+    let at = machine.applied();
+    let _image = machine.image(at).unwrap();
+}
+
+fn lined_up(machine: &mut ShardMachine, changes: u64) {
+    let lineup = Lineup::new(Revision::new(changes), std::collections::BTreeMap::new());
+    let index = Index::new(machine.applied().get().checked_add(1).unwrap());
+    let installed = order(Command::Install(Install::Versions(lineup)));
+    assert!(machine.apply(index, &installed).is_ok());
+}
+
+/// The revision that the state on the disk of `machine` says.
+fn on_disk(machine: &ShardMachine) -> u64 {
+    let footing = machine.imprint().among(BTreeSet::new(), 0);
+    footing.revision().get()
+}
+
+fn a_machine_tells_what_its_disk_says(keys: Keys) {
+    let replica = Replica::new(keys);
+    let mut machine = filled(&replica, 2);
+    lined_up(&mut machine, 3);
+    assert_eq!(on_disk(&machine), 0, "no image was taken yet");
+    taken(&mut machine);
+    assert_eq!(on_disk(&machine), 3);
+    lined_up(&mut machine, 7);
+    assert_eq!(on_disk(&machine), 3, "a crash would take it back there");
+    drop(machine);
+    let mut again = replica.open();
+    assert_eq!(on_disk(&again), 3, "as it did");
+    assert_eq!(again.read(|state| state.kv().revision()).get(), 3);
+    lined_up(&mut again, 9);
+    let follower = Replica::new(keys);
+    let mut other = follower.open();
+    send(&mut again, &mut other);
+    assert_eq!(on_disk(&other), 9, "an image from another");
+    drop(other);
+    assert_eq!(on_disk(&follower.open()), 9);
+}
+
+#[test]
+fn a_machine_in_memory_tells_what_its_disk_says() {
+    a_machine_tells_what_its_disk_says(Keys::InMemory);
+}
+
+#[test]
+fn a_machine_in_pages_tells_what_its_disk_says() {
+    a_machine_tells_what_its_disk_says(Keys::InPages);
 }

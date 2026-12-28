@@ -1,10 +1,11 @@
 //! Calls of apps by name, and shards whose keys only apps may write.
 
+use std::sync::Arc;
+
 use oleaph_codec::Reader;
 use oleaph_crypto::Principal;
 
 use super::{apply, called, interpreting};
-use crate::Editions;
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::body::Digest;
@@ -18,6 +19,7 @@ use crate::group;
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::state::{KvState, Memory};
 use crate::version::Version;
+use crate::{Editions, Lineup, Listed, Modules, Revision};
 
 pub(super) fn shop() -> AppName {
     "shop".parse().unwrap()
@@ -114,6 +116,37 @@ fn a_call_of_an_app_runs_the_body_where_the_shard_keeps_it() {
     let kept = format!("{:p}", &raw const *kept);
     // A body is megabytes, too many to copy for each call.
     assert_eq!(apply(&mut state, 2, of_shop()), called(1, &kept));
+}
+
+/// Has the body `echo` at once, and no other.
+#[derive(Debug)]
+struct Echo;
+
+impl Modules for Echo {
+    fn fetch(&self, digest: Digest) -> Option<Arc<[u8]>> {
+        const BODY: &[u8] = b"echo";
+        digest.names_component(BODY).then(|| BODY.into())
+    }
+}
+
+#[test]
+fn a_state_reading_from_a_source_tells_what_that_lacked() {
+    interpreting();
+    let runs = |body: &[u8]| {
+        let editions = Editions::new(Digest::component(body));
+        let apps = [(shop(), Listed::Recorded(editions))];
+        Install::Versions(Lineup::new(Revision::new(1), apps.into()))
+    };
+    let ran = |body: &[u8]| {
+        let mut state = KvState::default().reading_from(Arc::new(Echo));
+        let _installed = install(&mut state, 1, runs(body));
+        assert_eq!(state.lacked(), None, "not called yet");
+        let outcome = apply(&mut state, 2, of_shop());
+        (matches!(outcome, Outcome::Called { .. }), state.lacked())
+    };
+    assert_eq!(ran(b"echo"), (true, None));
+    let gone = b"a version recorded no more";
+    assert_eq!(ran(gone).1, Some(Digest::component(gone)));
 }
 
 #[test]

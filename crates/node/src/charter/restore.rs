@@ -8,14 +8,19 @@
 //! An archive that lacks a shard which existed at the moment is refused: a
 //! part of the keys would be gone without a word.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 use std::io;
 use std::path::Path;
 
-use oleaph_meta::{Assurance, Placement, Registry, SpaceName, Unread};
+use oleaph_meta::{Assurance, Placement, Registry, SpaceName, Unread, carried, module, restarted};
+use oleaph_net::Store;
 use oleaph_objects::Depot;
-use oleaph_raft::{Archive, Audit, Backup, Broken, Check, Deadline, Held, NodeId, Peer, Verdict};
-use oleaph_shard::{ShardId, SpaceId};
+use oleaph_raft::{
+    Archive, Audit, Backup, Broken, Check, Deadline, Find, Held, NodeId, Peer, Verdict,
+};
+use oleaph_shard::{ShardId, ShardState, SpaceId};
+use oleaph_storage::{Digest, Edition, Revision, Sure as _};
 
 use crate::args::archival::moment::Moment;
 use crate::bodies::{self, CHUNKS, Source, Uncarried};
@@ -37,6 +42,9 @@ pub enum Unrestored {
     /// The bodies of a space's objects do not come back.
     #[error("the objects of {0}: {1}")]
     Bodies(SpaceId, Uncarried),
+    /// The body of a version that a shard keeps is not there.
+    #[error("the body of version {0} of an app is missing")]
+    Lacking(Edition),
     /// A record cannot be encoded.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -48,6 +56,22 @@ pub enum Unrestored {
     )]
     Partial(Option<SpaceName>),
 }
+
+impl Unrestored {
+    /// The version whose body is of `digest` is lacking.
+    fn lacking(digest: Digest) -> Self {
+        Self::Lacking(Edition::of(digest))
+    }
+}
+
+impl<E: Display> From<Unread<E>> for Unrestored {
+    fn from(error: Unread<E>) -> Self {
+        Self::Registry(error.to_string())
+    }
+}
+
+/// How the bodies of apps are found in a meta shard that an archive has.
+pub const BODIES: Find = |meta, digest| module(meta, digest).ok()??.body();
 
 /// Plants the backup in `from` in the node directory `dir`, with `node`,
 /// reached as `peer`, as the only voter of every shard, and the chunks of the
@@ -70,7 +94,7 @@ pub async fn backup(
     }
     let backup = Backup::read(from)?;
     // A backup of a node that held some shards alone gives those back.
-    let backup = match reconciled(backup.clone(), node) {
+    let backup = match reconciled(backup.clone(), node, || Ok(None)) {
         Err(Unrestored::Partial(_)) => backup,
         reconciled => reconciled?,
     };
@@ -102,7 +126,8 @@ pub async fn rewound(
     if Backup::is_planted(dir)? {
         return Ok(0);
     }
-    let backup = reconciled(from.rewind(at.deadline())?, node)?;
+    let at = at.deadline();
+    let backup = reconciled(from.rewind(at, BODIES)?, node, || Ok(from.recorded(at)?))?;
     let lost = bodies(&backup, &Held::of(from.clone()), dir).await?;
     backup.plant(dir, node, peer)?;
     Ok(lost)
@@ -182,9 +207,81 @@ pub fn unsound(check: &Check) -> Option<String> {
     ))
 }
 
+/// Writes every CFT shard of `store` to `dir`, and beside them the chunks that
+/// the objects they name lie in, from `source`: what it wrote, in words.
+///
+/// # Errors
+///
+/// When a shard or a chunk is not read or written, or no replica of the meta
+/// shard here has the body of an app that a shard keeps.
+pub async fn written(
+    store: &Store,
+    source: &(impl Source + Sync),
+    dir: &Path,
+) -> Result<String, Unrestored> {
+    let mut backup = Backup::of(store)?;
+    // The meta shard's copy is the first, so it may lack an app that a shard
+    // installed meanwhile.
+    completed(&mut backup, || {
+        let meta = store.inbox().replica(ShardId::META);
+        Ok(meta.map(|meta| meta.copied()).transpose()?)
+    })?;
+    let writing = backup.writing(dir)?;
+    let depot = Depot::open(writing.path().join(CHUNKS))?;
+    let gathered = bodies::gathered(&backup, source, &depot).await;
+    let lost = gathered.map_err(|(space, error)| Unrestored::Bodies(space, error))?;
+    writing.finish()?;
+    let written = format!("{} shards in {}", backup.shards().count(), dir.display());
+    Ok(match lost {
+        0 => written,
+        lost => format!("{written}, but for {lost} chunks of large objects, which no node keeps"),
+    })
+}
+
+/// Records in the meta shard of `backup` the bodies that its shards lack.
+///
+/// They are those of the versions of apps that the shards keep, from
+/// `source`, which is the meta shard of about that time: the clocks of
+/// shards differ a little. Without a meta shard there is nothing to put
+/// right.
+///
+/// # Errors
+///
+/// [`Unrestored::Lacking`] when it is not there either.
+fn completed(
+    backup: &mut Backup,
+    source: impl FnOnce() -> Result<Option<ShardState>, Unrestored>,
+) -> Result<(), Unrestored> {
+    let Ok(meta) = meta(backup) else {
+        return Ok(());
+    };
+    let mut lacking = BTreeSet::new();
+    for shard in backup.shards() {
+        let kept = shard.kv().apps().flat_map(|(_, versions)| versions.all());
+        lacking.extend(kept.filter(|digest| module(meta.kv(), *digest).sure().is_none()));
+    }
+    let Some(first) = lacking.first() else {
+        return Ok(());
+    };
+    let source = source()?.ok_or_else(|| Unrestored::lacking(*first))?;
+    for digest in lacking {
+        let found = carried(source.kv(), digest).sure();
+        backup.amend(
+            ShardId::META,
+            found.ok_or_else(|| Unrestored::lacking(digest))?,
+        )?;
+    }
+    Ok(())
+}
+
 /// `backup` with the records of its meta shard put right, as the module
-/// says, for `node` to hold every shard alone.
-fn reconciled(mut backup: Backup, node: NodeId) -> Result<Backup, Unrestored> {
+/// says, for `node` to hold every shard alone. What it lacks of the bodies of
+/// apps is in `source`.
+fn reconciled(
+    mut backup: Backup,
+    node: NodeId,
+    source: impl FnOnce() -> Result<Option<ShardState>, Unrestored>,
+) -> Result<Backup, Unrestored> {
     let registry = registry(&backup)?;
     let known: BTreeSet<SpaceId> = registry.spaces().map(|(_, space)| space.id()).collect();
     let mut planted = Vec::new();
@@ -203,8 +300,12 @@ fn reconciled(mut backup: Backup, node: NodeId) -> Result<Backup, Unrestored> {
     for shard in strange {
         backup.leave_out(shard);
     }
-    backup.amend(ShardId::META, registry.reconcile(&planted)?)?;
+    let ahead = revisions(&backup);
+    backup.amend(ShardId::META, registry.reconcile(&planted, &ahead)?)?;
     let righted = self::registry(&backup)?;
+    let restarted = restarted(meta(&backup)?.kv(), |space| righted.revision(space));
+    backup.amend(ShardId::META, restarted?)?;
+    completed(&mut backup, source)?;
     for (name, space) in righted.spaces() {
         if space.assurance() == Assurance::Cft && righted.map(space.id()).is_none() {
             return Err(Unrestored::Partial(Some(name.clone())));
@@ -213,23 +314,38 @@ fn reconciled(mut backup: Backup, node: NodeId) -> Result<Backup, Unrestored> {
     Ok(backup)
 }
 
+/// The latest revision of its space's apps that any shard of `backup` is at.
+fn revisions(backup: &Backup) -> BTreeMap<SpaceId, Revision> {
+    let mut latest: BTreeMap<SpaceId, Revision> = BTreeMap::new();
+    for state in backup.shards() {
+        let kept = latest.entry(state.shard().space()).or_default();
+        *kept = state.kv().revision().max(*kept);
+    }
+    latest
+}
+
 /// What the meta shard of `backup` records.
 fn registry(backup: &Backup) -> Result<Registry, Unrestored> {
-    let meta = backup
-        .shards()
-        .find(|state| state.shard().id() == ShardId::META)
-        .ok_or(Unrestored::Partial(None))?;
-    Registry::read(meta.kv()).map_err(|error: Unread<_>| Unrestored::Registry(error.to_string()))
+    Ok(Registry::read(meta(backup)?.kv())?)
+}
+
+/// The meta shard of `backup`.
+fn meta(backup: &Backup) -> Result<&ShardState, Unrestored> {
+    let mut shards = backup.shards();
+    let meta = shards.find(|state| state.shard().id() == ShardId::META);
+    meta.ok_or(Unrestored::Partial(None))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use oleaph_consensus::NodeId;
     use oleaph_raft::{Archive, Backup, Check, Deadline, Verdict};
     use oleaph_shard::{Epoch, Shard, ShardId, ShardState, SpaceId, Split};
-    use oleaph_storage::{Command, KvState, Memory, Sure as _, Version, WriteBatch};
+    use oleaph_storage::{
+        Command, Install, KvState, Lineup, Memory, Revision, Sure as _, Version, WriteBatch,
+    };
 
     use super::{Unrestored, reconciled, registry};
 
@@ -284,7 +400,7 @@ mod tests {
         let strange = Shard::whole(SpaceId::new(9), ShardId::new(5));
         let strange = (ShardState::new(strange, KvState::default()), 7);
         let backup = Backup::new([meta(), left, right, strange]);
-        let righted = reconciled(backup, NodeId::new(4)).unwrap();
+        let righted = reconciled(backup, NodeId::new(4), || Ok(None)).unwrap();
         let registry = registry(&righted).unwrap();
         assert_eq!(registry.next(), ShardId::new(3), "after the last");
         for shard in [ShardId::FIRST, ShardId::new(2)] {
@@ -301,16 +417,28 @@ mod tests {
     }
 
     #[test]
+    fn records_of_apps_go_past_the_shard_furthest_ahead() {
+        let [(mut left, last), right] = halves();
+        let lineup = Lineup::new(Revision::new(4), BTreeMap::new());
+        let installed = Command::Install(Install::Versions(lineup));
+        let _applied = left.apply(Version::new(2), installed);
+        let backup = Backup::new([meta(), (left, last), right]);
+        let righted = reconciled(backup, NodeId::new(4), || Ok(None)).unwrap();
+        let revision = registry(&righted).unwrap().revision(SpaceId::DEFAULT);
+        assert_eq!(revision, Revision::new(5));
+    }
+
+    #[test]
     fn a_part_of_the_shards_is_refused() {
         let [left, right] = halves();
         for part in [vec![meta(), left], vec![meta(), right.clone()]] {
             assert!(matches!(
-                reconciled(Backup::new(part), NodeId::new(4)),
+                reconciled(Backup::new(part), NodeId::new(4), || Ok(None)),
                 Err(Unrestored::Partial(Some(_)))
             ));
         }
         assert!(matches!(
-            reconciled(Backup::new([right]), NodeId::new(4)),
+            reconciled(Backup::new([right]), NodeId::new(4), || Ok(None)),
             Err(Unrestored::Partial(None))
         ));
         assert_eq!(

@@ -846,7 +846,7 @@ fn an_operator_reads_why_an_app_failed_and_how_long_its_pages_took() {
 
 /// The handler, with a custom section of `more` bytes after it, which
 /// changes nothing it does.
-fn padded(more: usize) -> Vec<u8> {
+pub(super) fn padded(more: usize) -> Vec<u8> {
     let named = [b"\x06images".as_slice(), &vec![7; more]].concat();
     let mut left = u32::try_from(named.len()).unwrap();
     let mut length = Vec::new();
