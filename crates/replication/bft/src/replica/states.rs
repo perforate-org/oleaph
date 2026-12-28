@@ -1136,7 +1136,7 @@ mod tests {
     use oleaph_storage::{Command, Fielded, Gathers as _, Housing as _, Version, WriteBatch};
 
     use super::super::imports::Imports;
-    use super::super::pieces::{Helping, grain};
+    use super::super::pieces::{Grain, Helping};
     use super::super::receipts::Receipts;
     use super::super::rules::apps::Apps;
     use super::{
@@ -1220,7 +1220,10 @@ mod tests {
         };
         assert_eq!(sizes(100).len(), 1, "a small one is whole");
         let sizes = sizes(20_000);
-        assert!(sizes.iter().all(|size| *size <= grain(0)), "{sizes:?}");
+        assert!(
+            sizes.iter().all(|size| !Grain::of(0).is_less_than(*size)),
+            "{sizes:?}"
+        );
         assert!(sizes.len() >= 8 && sizes.len() <= 32, "{sizes:?}");
     }
 
