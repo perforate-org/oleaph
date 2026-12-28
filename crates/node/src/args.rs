@@ -12,7 +12,7 @@
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
 //! oleaph recover <archive> --recovery <file>... --to <file> [--archive-keys <file>]
 //! oleaph reseal <archive> --archive-seal <file> [--archive-keys <file>]
-//! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
+//! oleaph rewind <archive>... --charter <charter> [--shard <id>] --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
 //! oleaph deploy <app> [--preview] [--from <folder>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
@@ -365,7 +365,9 @@
 //! and prints the `restored` line that has a new charter start from it
 //! ([`charter`](crate::charter)). When the space lay in several shards by
 //! then, the state is that of them all; those whose committees no one member
-//! was in all of take the archives of several.
+//! was in all of take the archives of several. A shard that spaces share is
+//! taken back alone, and `--shard` takes back one that was founded beside it,
+//! which has no charter, instead.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -496,6 +498,7 @@ pub enum Invocation {
 pub struct Rewinding {
     from: Vec<Place>,
     charter: PathBuf,
+    shard: Option<ShardId>,
     at: Moment,
     to: PathBuf,
 }
@@ -511,6 +514,12 @@ impl Rewinding {
     #[must_use]
     pub fn charter(&self) -> &Path {
         &self.charter
+    }
+
+    /// The shard, if it is another than the charter's.
+    #[must_use]
+    pub const fn shard(&self) -> Option<ShardId> {
+        self.shard
     }
 
     /// The moment.
@@ -1404,12 +1413,16 @@ fn alone(
 fn rewind(mut args: impl Iterator<Item = String>) -> Result<Rewinding, UsageError> {
     let mut from = Vec::new();
     let mut opening = Opening::default();
-    let (mut charter, mut at, mut to) = (None, None, None);
+    let (mut charter, mut shard, mut at, mut to) = (None, None, None, None);
     while let Some(option) = args.next() {
         let mut value = |of| args.next().ok_or(UsageError::Missing(of));
         match option.as_str() {
             "--archive-keys" | "--archive-seal" => opening.note(&option, value)?,
             "--charter" => charter = Some(value("--charter")?.into()),
+            "--shard" => {
+                let id = |id: &str| id.parse().ok().map(ShardId::new);
+                shard = Some(read("--shard", &value("--shard")?, id)?);
+            }
             "--at" => at = Some(read("--at", &value("--at")?, |text| text.parse().ok())?),
             "--to" => to = Some(value("--to")?.into()),
             _ if !option.starts_with("--") => from.push(option),
@@ -1423,6 +1436,7 @@ fn rewind(mut args: impl Iterator<Item = String>) -> Result<Rewinding, UsageErro
     Ok(Rewinding {
         from: from.into_iter().map(place).collect::<Result<_, _>>()?,
         charter: charter.ok_or(UsageError::Missing("--charter"))?,
+        shard,
         at: at.ok_or(UsageError::Missing("--at"))?,
         to: to.ok_or(UsageError::Missing("--to"))?,
     })

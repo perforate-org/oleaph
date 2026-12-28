@@ -71,11 +71,37 @@ export function get<K, V>(map: Placed<K, V>, key: K): V | undefined {
   return held === undefined ? undefined : typed.value.fromBytes(held);
 }
 
-/** Sets `key` of `map` to `value`: the value it held. */
-export function put<K, V>(map: Placed<K, V>, key: K, value: V): V | undefined {
+/** How `put` writes. */
+export interface PutOptions {
+  /** How long the value lives, in milliseconds. Without it, the value lasts. */
+  expiresIn?: number;
+}
+
+/**
+ * Sets `key` of `map` to `value`: the value it held.
+ *
+ * ```ts
+ * db.put(sessions, id, user, { expiresIn: 30 * 60_000 }); // half an hour
+ * ```
+ *
+ * Once a value expires, its key holds nothing, and the database frees what it
+ * took. A later `put` without `expiresIn` has it last, and `add` leaves it its
+ * end.
+ */
+export function put<K, V>(map: Placed<K, V>, key: K, value: V, { expiresIn }: PutOptions = {}): V | undefined {
   const [typed, keys] = place(map);
-  const held = asking(() => keys.put(typed.key(key), typed.value.toBytes(value)));
+  const [name, bytes] = [typed.key(key), typed.value.toBytes(value)];
+  const lives = expiresIn === undefined ? undefined : milliseconds(expiresIn);
+  const held = asking(() => (lives === undefined ? keys.put(name, bytes) : keys.putExpiring(name, bytes, lives)));
   return held === undefined ? undefined : typed.value.fromBytes(held);
+}
+
+/** `length` in whole milliseconds, no shorter than it is. */
+function milliseconds(length: number): bigint {
+  if (!(length >= 0 && length <= Number.MAX_SAFE_INTEGER)) {
+    throw new RangeError(`expiresIn is ${length}, not a number of milliseconds`);
+  }
+  return BigInt(Math.ceil(length));
 }
 
 /** Deletes `key` of `map`: the value it held. */
