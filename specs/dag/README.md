@@ -139,8 +139,9 @@ that rule, a slot whose leader made two blocks could wait for its vote for ever.
   together again before the protocol sees it. A section on its own promises nothing.
 - **The limit in bytes** on waiting commands. The model counts blocks only.
 
-The safety of the combination itself is not proved. Each paper proves its own protocol, and none
-proves these together.
+Each paper proves its own protocol, and none proves these together. [`lean`](../../lean/README.md)
+does: `agreement`, `ordered` and `votesBind` hold for committees of every size and runs of every
+length. A change to the rules here changes them there too.
 
 ## In the code only
 
