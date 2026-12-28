@@ -42,6 +42,10 @@ fn a_call_that_only_reads_is_refused_a_write_and_so_is_none() {
     assert_eq!(write(), refused(Refusal::Undeclared));
 }
 
+//= docs/app-data.md#values-that-expire
+//# After that time the key holds nothing
+//= docs/app-data.md#test-without-a-node
+//# Its clock stands still until the test moves it
 #[test]
 fn values_live_until_their_time_is_over() {
     let held = Cell::<i64>::named("held");
@@ -79,6 +83,8 @@ fn an_add_refuses_what_is_no_integer_or_would_overflow() {
     assert_eq!(add("-3", -4), Ok(-7));
 }
 
+//= docs/app-data.md#set
+//# each post has a set of its own
 #[test]
 fn a_set_holds_each_thing_once_apart_for_each_key_and_place() {
     let likes = Set::<String>::named("likes");
@@ -221,6 +227,9 @@ fn does(update: &mut Update<'_>, map: &Map<u8, u8>, model: &mut BTreeMap<u8, u8>
 }
 
 proptest! {
+    //= docs/app-data.md#map
+    //# A map is sorted by its keys, so it also gives its two ends and clears
+    //# a part of itself
     #[test]
     fn a_map_does_what_a_sorted_map_does(steps in steps()) {
         let (map, mut model) = (Map::named("map"), BTreeMap::new());

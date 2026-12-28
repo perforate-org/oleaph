@@ -1106,6 +1106,9 @@ fn store(shards: &Scripted, batch: WriteBatch) -> Result<(), Error> {
         .expect("ready")
 }
 
+//= docs/architecture.md#consensus
+//# a superquorum of the voters records a write as the leader appends it, and
+//# the client has its answer after one round trip
 #[test]
 fn a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round() {
     let recorded = Witnessed::Recorded(3);

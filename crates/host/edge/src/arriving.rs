@@ -196,6 +196,9 @@ mod tests {
         Full::new(vec![7; length].into())
     }
 
+    //= docs/protection.md#memory-for-requests
+    //# **A request that finds no room is refused**, with `503` over HTTP
+    //# and `OOM` over Redis
     #[tokio::test]
     async fn a_body_is_held_until_its_load_is_dropped() {
         let store = Store::of(20);
@@ -203,6 +206,7 @@ mod tests {
         assert_eq!(bytes, [7; 8]);
         let crowded = arriving(full(8), &store).whole(8).await.unwrap_err();
         assert_eq!(crowded, Unread::Crowded, "it would leave less than it took");
+        assert_eq!(crowded.status().as_u16(), 503);
         drop(load);
         assert!(arriving(full(8), &store).whole(8).await.is_ok());
     }

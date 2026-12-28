@@ -10,6 +10,9 @@ use super::{Scripted, shard};
 use crate::remote::{Call, Reply};
 use crate::shards::{Error, Shards};
 
+//= docs/apps.md#byzantine-fault-tolerant-spaces
+//# it is answered once `f + 1` members give the same answer at the same
+//# version
 #[test]
 fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
     use oleaph_storage::{Access, Caller};
