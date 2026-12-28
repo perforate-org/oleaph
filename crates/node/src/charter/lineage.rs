@@ -1,42 +1,47 @@
-//! Lineage: the shards that splits of this node's BFT replicas make.
+//! Lineage: the shards that splits of this node's BFT replicas make, or that
+//! their committees found beside them.
 //!
 //! A replica hands each one on as the decided block that split it
-//! applies. The node keeps it, as `<shard>.birth` beside the replicas'
-//! journals, before it starts a replica of the new shard there, so that
-//! it starts the replica again when it starts again: the shard it split
-//! from holds none of its keys any more. A birth the node kept already
-//! changes nothing, since every replay of the split hands it on again.
+//! applies, and each one founded as the block does that follows the
+//! directory which tells of it. The node keeps it, as `<shard>.birth` beside
+//! the replicas' journals, before it starts a replica of the new shard there,
+//! so that it starts the replica again when it starts again: the shard it
+//! split from holds none of its keys any more. A birth the node kept already
+//! changes nothing, since every replay of the block hands it on again.
 //!
 //! The new shard's replica starts like the chartered shard it descends
 //! from ([`Kin`]), and reaches the members of its first committee where
 //! the replica it split from reaches them.
 //!
-//! A replica that took the state of its shard past a split, from the
-//! others, hands on nothing: the node learns of the shard the split made
-//! from the registry, and adopts it ([`Adoption`]), as `<shard>.adopted`.
+//! A replica that took the state of its shard past such a block, from the
+//! others, hands on nothing: the node learns of the new shard from the
+//! registry or the directory, and adopts it ([`Adoption`]), as `<shard>.adopted`.
 //! Its replica starts blank, and takes the state at a checkpoint the new
 //! shard's committee certified.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use oleaph_bft::{Listed, Parted, Terms, Vouchers};
+use oleaph_charter::Keeps;
 use oleaph_codec::Reader;
 use oleaph_consensus::Replicated as _;
 use oleaph_net::{Birth, Replicas, Taken};
 use oleaph_raft::{NodeId, Peer};
-use oleaph_shard::{ShardId, Split};
+use oleaph_shard::ShardId;
 
 use crate::charter::{Committees, Kin};
 use crate::{Net, NodeError};
 
-/// What starts the replicas of the shards splits make: the place their
-/// journals are kept, and what each shard's replicas start like.
+/// What starts the replicas of the shards splits make, or that are founded:
+/// the place their journals are kept, and what each shard's replicas start
+/// like.
 #[derive(Debug)]
 pub struct Lineage {
     dir: PathBuf,
+    chartered: BTreeSet<ShardId>,
     kin: BTreeMap<ShardId, Kin>,
 }
 
@@ -44,8 +49,33 @@ impl Lineage {
     /// The replicas' journals in `dir`, of the chartered shards `kin`
     /// names.
     #[must_use]
-    pub const fn new(dir: PathBuf, kin: BTreeMap<ShardId, Kin>) -> Self {
-        Self { dir, kin }
+    pub fn new(dir: PathBuf, kin: BTreeMap<ShardId, Kin>) -> Self {
+        Self {
+            dir,
+            chartered: kin.keys().copied().collect(),
+            kin,
+        }
+    }
+
+    /// The shards it knows that many spaces share, or that keep a
+    /// directory of those, each with what it keeps.
+    #[must_use]
+    pub fn shared(&self) -> BTreeMap<ShardId, Keeps> {
+        let keeps = self.kin.iter().map(|(shard, kin)| (*shard, kin.keeps()));
+        keeps
+            .filter(|(_, keeps)| matches!(keeps, Keeps::Shared(_) | Keeps::Directory(_)))
+            .map(|(shard, keeps)| (shard, keeps.clone()))
+            .collect()
+    }
+
+    /// How many of the shards it knows were founded beside others: those that
+    /// spaces share, which never split, and no charter names.
+    #[must_use]
+    pub fn founded(&self) -> usize {
+        let founded = self.kin.iter().filter(|(shard, kin)| {
+            !self.chartered.contains(shard) && matches!(kin.keeps(), Keeps::Shared(_))
+        });
+        founded.count()
     }
 
     /// Starts a replica of the shard `birth` names among `replicas`,
@@ -53,7 +83,7 @@ impl Lineage {
     ///
     /// # Errors
     ///
-    /// When the node runs no replica of the shard it split from, or the
+    /// When the node runs no replica of the shard it came of, or the
     /// birth cannot be kept, or the replica cannot start.
     pub fn bear(&mut self, birth: &Birth, replicas: &Replicas) -> Result<Taken, NodeError> {
         let shard = birth.parted().shard();
@@ -88,7 +118,7 @@ impl Lineage {
         Ok(replicas.insert(shard, replica)?)
     }
 
-    /// What the replica of `shard`, which split from `from`, starts like,
+    /// What the replica of `shard`, which came of `from`, starts like,
     /// and where it reaches its first committee: where the node's replica
     /// of `from` reaches its own.
     fn kin(
@@ -109,28 +139,37 @@ impl Lineage {
     }
 
     /// Starts a replica of each shard a birth or an adoption kept in its
-    /// place names, earliest first, so that each starts after the one it
-    /// split from.
+    /// place names, each after the one it came of.
     ///
     /// # Errors
     ///
     /// As [`Lineage::bear`], or when a kept birth or adoption does not
     /// read.
     pub fn restart(&mut self, replicas: &Replicas) -> Result<(), NodeError> {
-        for kept in kept(&self.dir)?.values() {
-            let _taken = match kept {
-                Kept::Born(birth) => self.bear(birth, replicas)?,
-                Kept::Adopted(adoption) => self.adopt(adoption, replicas)?,
+        let mut left: Vec<_> = kept(&self.dir)?.into_values().collect();
+        while !left.is_empty() {
+            let next = next(&left, |shard| self.kin.contains_key(&shard));
+            let _taken = match left.swap_remove(next) {
+                Kept::Born(birth) => self.bear(&birth, replicas)?,
+                Kept::Adopted(adoption) => self.adopt(&adoption, replicas)?,
             };
         }
         Ok(())
     }
 }
 
-/// The shards splits of `shard` made that this node, `node`, belongs to
-/// but runs no replica of: it took `shard`'s state past those splits.
+/// Which of `left` to start first: one that came of a shard that `runs`. If
+/// none did, any, which then does not start.
+fn next(left: &[Kept], runs: impl Fn(ShardId) -> bool) -> usize {
+    let ready = left.iter().position(|kept| runs(kept.from()));
+    ready.unwrap_or(0)
+}
+
+/// The shards that splits of `shard` made, or that are founded beside it,
+/// which this node, `node`, belongs to but runs no replica of: it took
+/// `shard`'s state past the blocks that handed them on.
 ///
-/// The registry `shard` follows records the splits, and `shard`'s terms
+/// The registry or directory `shard` follows records them, and `shard`'s terms
 /// believe the new shards' committees. The replica is among
 /// `committees`, and the registry's members are asked through `net`. A shard that follows no registry, or whose
 /// registry no member proves, has none.
@@ -144,39 +183,39 @@ pub async fn missed(
         return Vec::new();
     };
     let terms = replica.terms();
-    let takes = |listed: &Listed| replica.splits(listed).is_ok();
-    let splits = crate::listed(net, committees, shard, takes)
+    let takes = |listed: &Listed| replica.issue_of(listed).is_ok();
+    let issue = crate::listed(net, committees, shard, takes)
         .await
-        .and_then(|listed| replica.splits(&listed).ok())
+        .and_then(|listed| replica.issue_of(&listed).ok())
         .unwrap_or_default();
     let held = |right: &ShardId| committees.contains_key(right);
-    adoptions(shard, &splits, &terms, node, held)
+    adoptions(shard, &issue, &terms, node, held)
 }
 
-/// What `node` adopts of the shards `splits` of `from` made: each it does
+/// What `node` adopts of `issue`, the shards that came of `from`: each it does
 /// not hold already, and whose committee, as `terms` believe it, it
 /// belongs to.
 fn adoptions(
     from: ShardId,
-    splits: &[Split],
+    issue: &[ShardId],
     terms: &Terms,
     node: NodeId,
     held: impl Fn(&ShardId) -> bool,
 ) -> Vec<Adoption> {
-    splits
+    issue
         .iter()
-        .map(Split::right)
-        .filter(|right| !held(right))
-        .filter_map(|right| {
-            let vouchers = terms.believes(right)?;
+        .filter(|shard| !held(shard))
+        .filter_map(|shard| {
+            let vouchers = terms.believes(*shard)?;
             let _member = vouchers.committee().key(node)?;
-            Some(Adoption::new(from, right, vouchers.clone()))
+            Some(Adoption::new(from, *shard, vouchers.clone()))
         })
         .collect()
 }
 
-/// A shard a split made, which this node adopts: it replicates the shard
-/// though its replica of the one that split took the state past the split.
+/// A shard a split made, or that was founded, which this node adopts: it
+/// replicates the shard though its replica of the one it came of took the
+/// state past the block that handed it on.
 ///
 /// The replica starts blank, and takes the state at a checkpoint the
 /// shard's committee certified.
@@ -188,7 +227,7 @@ pub struct Adoption {
 }
 
 impl Adoption {
-    /// `shard`, which a split of `from` made, and whose first committee
+    /// `shard`, which came of `from`, and whose first committee
     /// is `vouchers`', as the registry listed it to `from`.
     #[must_use]
     pub const fn new(from: ShardId, shard: ShardId, vouchers: Vouchers) -> Self {
@@ -212,10 +251,10 @@ impl Adoption {
     }
 }
 
-/// A shard a split made, as the node keeps it to start its replica again.
+/// A shard that came of another, as the node keeps it to start its replica again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kept {
-    /// Handed on by a split the node's replica made: `<shard>.birth`,
+    /// Handed on by the node's replica of the other: `<shard>.birth`,
     /// as `from u64 | parted`.
     Born(Box<Birth>),
     /// Learned of from the registry: `<shard>.adopted`, as
@@ -229,6 +268,14 @@ impl Kept {
         match self {
             Self::Born(_) => BORN,
             Self::Adopted(_) => ADOPTED,
+        }
+    }
+
+    /// The shard it came of.
+    const fn from(&self) -> ShardId {
+        match self {
+            Self::Born(birth) => birth.from(),
+            Self::Adopted(adoption) => adoption.from,
         }
     }
 
@@ -366,7 +413,7 @@ mod tests {
 
     use oleaph_bft::{Parted, Terms};
     use oleaph_net::Birth;
-    use oleaph_shard::{Epoch, Shard, ShardId, ShardState, SpaceId, Split};
+    use oleaph_shard::{Epoch, Shard, ShardId, ShardState, SpaceId};
     use oleaph_storage::{Command, End, KvState, Span, Version, WriteBatch};
 
     use std::collections::BTreeMap;
@@ -377,7 +424,9 @@ mod tests {
     use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_raft::NodeId;
 
-    use super::{ADOPTED, Adoption, BORN, Kept, Lineage, adoptions, keep, kept, origin, path};
+    use super::{
+        ADOPTED, Adoption, BORN, Kept, Lineage, adoptions, keep, kept, next, origin, path,
+    };
     use crate::NodeError;
 
     /// Shard `id`, from `m` on, split from shard 7, holding `value` at `m`.
@@ -482,9 +531,22 @@ mod tests {
     }
 
     #[test]
+    fn a_shard_starts_again_after_the_one_it_came_of() {
+        let of = |from, shard| {
+            let adoption = Adoption::new(ShardId::new(from), ShardId::new(shard), vouchers(1));
+            Kept::Adopted(adoption)
+        };
+        let left = [of(9, 8), of(7, 9), of(6, 10)];
+        let runs = |running: &'static [u64]| move |shard: ShardId| running.contains(&shard.get());
+        assert_eq!(next(&left, runs(&[7])), 1);
+        assert_eq!(next(&left, runs(&[7, 9])), 0);
+        assert_eq!(next(&left, runs(&[6])), 2);
+        assert_eq!(next(&left, runs(&[])), 0, "none that starts");
+    }
+
+    #[test]
     fn a_node_adopts_the_new_shards_of_its_committees_it_holds_no_replica_of() {
-        let split = |right| Split::new("m", ShardId::new(right), Epoch::new(right));
-        let splits = [split(8), split(9), split(10), split(11)];
+        let issue = [8, 9, 10, 11].map(ShardId::new);
         // s8 is held, s9 is node 2's, s10 is unlisted, s11 is to adopt.
         let terms = Terms::first()
             .with(Setting::Peer(
@@ -505,7 +567,7 @@ mod tests {
         let held = |shard: &ShardId| *shard == ShardId::new(8);
         let from = ShardId::new(7);
         assert_eq!(
-            adoptions(from, &splits, &terms, NodeId::new(1), held),
+            adoptions(from, &issue, &terms, NodeId::new(1), held),
             [Adoption::new(from, ShardId::new(11), vouchers(1))]
         );
     }

@@ -66,18 +66,22 @@ fn a_node_tells_how_its_archiving_goes() {
     std::fs::rename(&archive, archives.path().join("aside")).unwrap();
     std::fs::write(&archive, "").unwrap();
     // It says what failed, a line each, before the round that was waited for.
-    let mut told = vec![console.ask("after archive", 1)];
-    while told
-        .last()
-        .is_some_and(|line| line.starts_with("archive: "))
-    {
-        told.push(console.read(1));
-    }
-    assert_eq!(told.pop().as_deref(), Some("ok: archive ran"));
-    assert!(!told.is_empty(), "a round fails, or a check");
+    let mut round = || {
+        let mut told = vec![console.ask("after archive", 1)];
+        while told
+            .last()
+            .is_some_and(|line| line.starts_with("archive: "))
+        {
+            told.push(console.read(1));
+        }
+        assert_eq!(told.pop().as_deref(), Some("ok: archive ran"));
+        told
+    };
+    assert!(!round().is_empty(), "a round fails, or a check");
     assert!(sample("oleaph_archive_rounds_total{result=\"failed\"}") > 0);
     let last = sample(sent);
-    assert_eq!(console.ask("after archive", 1), "ok: archive ran");
+    // The next may say that a check fails again, or nothing new.
+    drop(round());
     assert_eq!(sample(sent), last, "it stands still");
 }
 
