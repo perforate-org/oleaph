@@ -14,7 +14,8 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::command::install::AppName;
-use crate::command::outcall::daemon::{DaemonCall, DaemonName, DaemonTurn, Place, Served};
+use crate::command::outcall::caller::DaemonName;
+use crate::command::outcall::daemon::{DaemonCall, DaemonTurn, Place, Served};
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{End, Span};
 use crate::version::Version;

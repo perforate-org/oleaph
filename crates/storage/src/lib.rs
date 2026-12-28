@@ -63,9 +63,9 @@ pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
     Allowance, AppName, Backed, BadAppName, BadBodies, BadCurb, BadDestination, BadEdition,
     BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes, BadWriters,
-    Bodies, Caller, Curb, Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel,
-    Grant, Grants, Heap, Install, Lacked, Limits, Manifest, Measure, Packed, ReadFuel, Searchable,
-    Shown, Sizes, Unmade, Unpacked, Writers, is_label,
+    Bodies, Curb, Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel, Grant,
+    Grants, Heap, Install, Lacked, Limits, Manifest, Measure, Packed, ReadFuel, Searchable, Shown,
+    Sizes, Unmade, Unpacked, Writers, is_label,
 };
 pub use command::kept::bucket::{BadBucketName, BucketName};
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
@@ -74,9 +74,10 @@ pub use command::kept::modules::{
     Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::usage::Spent;
+pub use command::outcall::caller::{BadDaemonName, Caller, DaemonName};
 pub use command::outcall::cause::Cause;
 pub use command::outcall::connection::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
-pub use command::outcall::daemon::{BadDaemonName, DaemonCall, DaemonName, DaemonTurn};
+pub use command::outcall::daemon::{DaemonCall, DaemonTurn};
 pub use command::outcall::inbound::Incoming;
 pub use command::outcall::journal::{Fault, Page, ROUTE, Told};
 pub use command::outcall::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};

@@ -24,12 +24,12 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::body::{Access, Card, Digest};
 use super::install::{
-    Allowance, AppName, Bodies, Caller, Edition, Editions, Exceeds, Fuel, Heap, Measure, Shown,
-    Sizes,
+    Allowance, AppName, Bodies, Edition, Editions, Exceeds, Fuel, Heap, Measure, Shown, Sizes,
 };
+use super::outcall::caller::{Caller, DaemonName};
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
-use super::outcall::daemon::{DaemonCall, DaemonName, Served};
+use super::outcall::daemon::{DaemonCall, Served};
 use super::outcall::inbound::Incoming;
 use super::outcall::journal::{self, Noting};
 use super::outcall::keeping::given_by;
@@ -1769,7 +1769,7 @@ impl Kept {
     #[must_use]
     pub fn answering(self, access: Access) -> Self {
         let allowance = match access {
-            Access::Read => self.allowance.burning(self.allowance.read_fuel().fuel()),
+            Access::Read => self.allowance.of_read(),
             Access::Write => self.allowance,
         };
         Self { allowance, ..self }.aside()

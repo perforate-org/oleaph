@@ -6,7 +6,7 @@
 //! so no one else, not even a node, tells the handler of anything it said.
 
 use super::Header;
-use crate::command::install::Caller;
+use super::caller::Caller;
 use oleaph_crypto::Principal;
 
 /// The header that names a connection to the handler, the same in each

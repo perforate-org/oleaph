@@ -10,10 +10,13 @@
 //! fault tolerant shard names the sender of the signed ingress instead, or
 //! the signer of the request the call carries, which its members check.
 
+mod daemon;
+
+pub use self::daemon::{BadDaemonName, DaemonName};
+
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
 
-use crate::command::outcall::daemon::DaemonName;
 use crate::error::{Error, Result};
 
 /// Who made a call of an app.
