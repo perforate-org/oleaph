@@ -17,7 +17,7 @@ use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{Carried, Fragment, Mark, Page, Stretch, Uuids};
 use oleaph_graph::{
-    Ask, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
+    Ask, Common, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
 };
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group;
@@ -26,7 +26,7 @@ use oleaph_storage::{Deadline, KeyValue, Span, Unsettled, Version};
 use super::swept::{Entries, Sweeping};
 use super::{Direct, answer_to, misrouted};
 use crate::across::partition_start;
-use crate::remote::{AsOf, Call, Common, Look, MOST_LATEST, Reached, Reply, Sight, Walk};
+use crate::remote::{AsOf, Call, Look, MOST_LATEST, Reached, Reply, Sight, Walk};
 use crate::shards::pauses::{Pauses, pauses};
 use crate::shards::{Error, Shards};
 
