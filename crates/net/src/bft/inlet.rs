@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn what_was_checked_waits_behind_what_was_passed_on() {
-        let (passes, passed) = sync_channel(AHEAD);
+        let (passes, waiting) = sync_channel(AHEAD);
         let (taken, took) = std_mpsc::channel();
         let (_, backlog) = alone();
         let way = Way {
@@ -324,7 +324,7 @@ mod tests {
         way.pass((2, Vec::new())).unwrap();
         way.walk((3, Vec::new())).unwrap();
         assert!(took.try_recv().is_err(), "it overtook the one before");
-        let order: Vec<u8> = passed.try_iter().map(|(one, _)| one).collect();
+        let order: Vec<u8> = waiting.try_iter().map(|(one, _)| one).collect();
         assert_eq!(order, vec![2, 3]);
     }
 
