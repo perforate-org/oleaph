@@ -77,6 +77,17 @@ fn until_on(console: &mut Console, count: usize, nodes: &str) {
     assert!(settles, "never{nodes}: {shards}");
 }
 
+//= docs/cluster.md#add-and-remove-nodes
+//# Once three do, the node takes in `s0` alone, and shards move to it on
+//# their own.
+//= docs/cluster.md#add-and-remove-nodes
+//# The other nodes take its replicas over first, so every shard keeps three
+//# replicas throughout.
+//= docs/cluster.md#where-replicas-are
+//# Once it has not answered for 30 minutes, the other nodes copy its shards
+//# from the replicas that are left.
+//= docs/cluster.md#where-replicas-are
+//# If the node comes back later, it drops the replicas it no longer owns
 #[test]
 fn a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained() {
     let nodes = Nodes::new(4);
