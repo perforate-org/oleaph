@@ -3468,6 +3468,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-edge",
  "oleaph-fetch",
+ "oleaph-meta",
  "oleaph-objects",
  "oleaph-query",
  "oleaph-shard",

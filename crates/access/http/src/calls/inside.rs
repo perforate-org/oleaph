@@ -135,3 +135,6 @@ fn visit(
     let shown = app.clone().into();
     Mounted::hosted(target).visit(shown, method.as_str(), headers, body.into())
 }
+
+#[cfg(test)]
+mod tests;
