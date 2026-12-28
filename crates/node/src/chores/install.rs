@@ -25,7 +25,8 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{
-    Day, Enrolled, Entry, History, Installing, Leaving, Meta, Registry, SpaceName, module,
+    Day, Enrolled, Entry, History, Installing, Leaving, Meta, Publishers, Registry, SpaceName,
+    module,
 };
 use oleaph_net::{Inbox, Quic, Replica};
 use oleaph_raft::Deadline;
@@ -112,22 +113,16 @@ pub fn told(name: &SpaceName, installing: Installing) -> Result<String, Unrecord
     }
 }
 
-/// The publishers of the space `name` as whoever asked is told, a line each:
-/// the number, the app and the publisher.
+/// The publishers that the space `name` has, by what the meta shard did with
+/// them.
 ///
 /// # Errors
 ///
 /// When the meta shard changed and told nothing, as [`Unrecorded`] says.
-pub fn enlisted(name: &SpaceName, enrolled: Enrolled) -> Result<String, Unrecorded> {
+pub fn enlisted(name: &SpaceName, enrolled: Enrolled) -> Result<Publishers, Unrecorded> {
     let name = name.clone();
     match enrolled {
-        Enrolled::Enrolled(_, publishers) => {
-            let lines = publishers.to_string();
-            Ok(match lines.trim_end() {
-                "" => format!("ok: {name} has no publishers"),
-                lines => lines.to_owned(),
-            })
-        }
+        Enrolled::Enrolled(_, publishers) => Ok(publishers),
         Enrolled::Taken(_) => Err(Unrecorded::Taken),
         Enrolled::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
         Enrolled::Unrecorded(_) => Err(Unrecorded::Unpublished(name)),
@@ -136,6 +131,14 @@ pub fn enlisted(name: &SpaceName, enrolled: Enrolled) -> Result<String, Unrecord
     }
 }
 
+/// `publishers` of the space `name` as whoever asked is told, a line each: the
+/// number, the app and the publisher.
+fn publishers_told(name: &SpaceName, publishers: &Publishers) -> String {
+    match publishers.to_string().trim_end() {
+        "" => format!("ok: {name} has no publishers"),
+        lines => lines.to_owned(),
+    }
+}
 /// The changes of the versions of `app` as whoever asked is told.
 ///
 /// There is a line for each, the newest first: when, `live`, `tried` or

@@ -22,14 +22,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use http_body_util::Full;
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{COOKIE, FORWARDED, HOST, HeaderMap, HeaderName, HeaderValue, LOCATION};
 use hyper::http::uri::Authority;
 use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode, Uri};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use oleaph_doors::Guest;
+use oleaph_doors::{Door, Guest};
 use oleaph_tls::{Spoken, Tls, TlsStream};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -39,6 +39,10 @@ use tokio::time::timeout;
 const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How long a connection stays open that asks for nothing.
 const IDLE: Duration = Duration::from_secs(60);
+/// How long one does that may be a proxy's: longer than proxies keep a
+/// connection they do not use, or one could send a request by it just as it
+/// is closed. Also how long the head of a request may take there.
+const IDLE_PLAIN: Duration = Duration::from_secs(180);
 /// How often a connection over which nothing comes is asked whether the
 /// client is still there, and how long it has to say so.
 const ALIVE: Duration = Duration::from_secs(20);
@@ -76,12 +80,12 @@ pub fn target_of(uri: &Uri) -> &str {
 }
 
 /// What a request is answered with: nothing an answer comes to is no answer.
-pub type Answered = Result<Response<Full<Bytes>>, Infallible>;
+pub type Answered<B = Full<Bytes>> = Result<Response<B>, Infallible>;
 
 /// Where the clients of a server come in.
 #[derive(Debug)]
 pub struct Entrance {
-    listener: TcpListener,
+    door: Door,
     line: Line,
 }
 
@@ -99,18 +103,18 @@ impl Entrance {
     /// By `listener`, in HTTP/1.1 as it is. What a request says of whom it
     /// comes from is let be: a proxy may have said it.
     #[must_use]
-    pub const fn plain(listener: TcpListener) -> Self {
+    pub fn plain(listener: TcpListener) -> Self {
         Self {
-            listener,
+            door: Door::new(listener),
             line: Line::Plain,
         }
     }
 
     /// By `listener`, over `tls` ([`Entrance::SPOKEN`]).
     #[must_use]
-    pub const fn edge(listener: TcpListener, tls: Tls) -> Self {
+    pub fn edge(listener: TcpListener, tls: Tls) -> Self {
         Self {
-            listener,
+            door: Door::new(listener),
             line: Line::Edge(tls),
         }
     }
@@ -119,19 +123,21 @@ impl Entrance {
     pub const SPOKEN: &'static [Spoken] = &[Spoken::Http2, Spoken::Http1];
 
     /// Has `answer` answer each request of whoever comes in, for good.
-    pub async fn each<F>(
+    pub async fn each<F, B>(
         self,
         answer: impl Fn(Request<Incoming>) -> F + Clone + Send + Sync + 'static,
-    ) where
-        F: Future<Output = Answered> + Send + 'static,
+    ) -> Infallible
+    where
+        F: Future<Output = Answered<B>> + Send + 'static,
+        B: Sent,
     {
         loop {
-            let guest = oleaph_doors::next(&self.listener).await;
+            let guest = self.door.next().await;
             let answer = answer.clone();
             match &self.line {
                 Line::Plain => drop(tokio::spawn(async move {
                     // A connection that breaks ends; the others go on.
-                    let _ended = http1::Builder::new()
+                    let _ended = http1(IDLE_PLAIN)
                         .serve_connection(TokioIo::new(guest), service_fn(answer))
                         .with_upgrades()
                         .await;
@@ -142,11 +148,34 @@ impl Entrance {
     }
 }
 
+/// The body of an answer that can be sent.
+pub trait Sent: Body<Data: Send, Error: std::error::Error + Send + Sync> + Send + 'static {}
+
+impl<B> Sent for B
+where
+    B: Body + Send + 'static,
+    B::Data: Send,
+    B::Error: std::error::Error + Send + Sync,
+{
+}
+
+/// What speaks HTTP/1.1 with a client, whose next request has `idle` to begin
+/// and for its head to arrive.
+fn http1(idle: Duration) -> http1::Builder {
+    let mut speaking = http1::Builder::new();
+    let _same = speaking.timer(TokioTimer::new()).header_read_timeout(idle);
+    speaking
+}
+
 /// Has `answer` answer each request of `guest`, once it agreed with `tls` in
 /// time how to speak.
-async fn admit<F>(guest: Guest, tls: Tls, answer: impl Fn(Request<Incoming>) -> F + Send + 'static)
-where
-    F: Future<Output = Answered> + Send + 'static,
+async fn admit<F, B>(
+    guest: Guest,
+    tls: Tls,
+    answer: impl Fn(Request<Incoming>) -> F + Send + 'static,
+) where
+    F: Future<Output = Answered<B>> + Send + 'static,
+    B: Sent,
 {
     let origin = guest.origin();
     if let Ok(stream) = agreed(guest, &tls).await {
@@ -163,14 +192,15 @@ async fn agreed(guest: Guest, tls: &Tls) -> io::Result<TlsStream<Guest>> {
 
 /// Has `answer` answer each request that comes over `stream`, in what its
 /// client said it speaks, until it leaves or asks for nothing for [`IDLE`].
-async fn meet<F>(stream: TlsStream<Guest>, answer: impl Fn(Request<Incoming>) -> F + Send + 'static)
-where
-    F: Future<Output = Answered> + Send + 'static,
+async fn meet<F, B>(
+    stream: TlsStream<Guest>,
+    answer: impl Fn(Request<Incoming>) -> F + Send + 'static,
+) where
+    F: Future<Output = Answered<B>> + Send + 'static,
+    B: Sent,
 {
     if !oleaph_tls::is_agreed(&stream, Spoken::Http2) {
-        let _ended = http1::Builder::new()
-            .timer(TokioTimer::new())
-            .header_read_timeout(IDLE)
+        let _ended = http1(IDLE)
             .serve_connection(TokioIo::new(stream), service_fn(answer))
             .with_upgrades()
             .await;
@@ -305,11 +335,11 @@ impl Moved {
     }
 
     /// Does so for everyone who comes by `listener`, for good.
-    pub async fn serve(self, listener: TcpListener) {
+    pub async fn serve(self, listener: TcpListener) -> Infallible {
         let moved = move |request: Request<Incoming>| {
             std::future::ready(Ok(self.answer(request.uri(), request.headers())))
         };
-        Entrance::plain(listener).each(moved).await;
+        Entrance::plain(listener).each(moved).await
     }
 
     /// Where a request for `uri` with `headers` goes. It is asked again there

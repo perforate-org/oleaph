@@ -2,6 +2,7 @@
 //! procedure may do or try, written with `oleaph-procedure`.
 
 use std::ops::Bound;
+use std::time::Duration;
 
 use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Direction, EdgeLabel, Error, Failed, Fault, Fired, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Raw, Refusal, Reply, Request, Returned, Shared, Timer, Upload, Voucher, When};
 
@@ -157,6 +158,20 @@ impl Procedures for Guest {
                     return Err(Failed::with("not enough stamina"));
                 }
                 Ok(update.add(&stamina(), &player, -cost)?.to_string().into_bytes())
+            }
+            // Sets the prefix's key to the first argument for as many
+            // milliseconds as the second says, or users/1 outside the app's
+            // area when the call names no prefix: the value it held.
+            "lend" => {
+                let lent = Duration::from_millis(integer(&call, 1, 0).unsigned_abs());
+                let named = !call.prefixes().is_empty();
+                let mut update = call.update();
+                let held = if named {
+                    update.put_expiring(&raw(), &at(b""), &first, lent)
+                } else {
+                    update.put_expiring(&Shared::of(&raw()), &Raw::new("users/1"), &first, lent)
+                };
+                replied(held.map(Option::unwrap_or_default))
             }
             // Takes the prefix's key, and says what it held.
             "take" => {

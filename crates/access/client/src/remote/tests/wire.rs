@@ -42,19 +42,21 @@ fn look() -> impl Strategy<Value = Look> {
     let roster = |carried: Option<u16>, one: u16, other: u16, most: u32| {
         let [first, last] = [one.min(other), one.max(other)].map(oleaph_graph::Vgp::new);
         let labeled = carried.map(lara_graph::NodeLabel::new);
-        Look::Vertices(oleaph_graph::Roster::new(labeled, first..=last, most))
+        oleaph_graph::Roster::new(labeled, first..=last, most)
     };
+    let rosters = (
+        any::<(Option<u16>, u16, u16)>(),
+        1..=oleaph_graph::Roster::MOST,
+    )
+        .prop_map(move |((carried, one, other), most)| roster(carried, one, other, most));
     prop_oneof![
         any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Vertex(neighbors_of(
             vertex(vgp, node),
             label,
             direction
         ))),
-        (
-            any::<(Option<u16>, u16, u16)>(),
-            1..=oleaph_graph::Roster::MOST
-        )
-            .prop_map(move |((carried, one, other), most)| roster(carried, one, other, most)),
+        rosters.clone().prop_map(Look::Vertices),
+        rosters.prop_map(Look::Count),
         bytes().prop_map(Look::Value),
         bytes().prop_map(Look::Start),
         any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Walk(crate::Walk::new(
@@ -92,6 +94,7 @@ fn sight() -> impl Strategy<Value = Sight> {
                     .collect(),
             )
         }),
+        any::<u64>().prop_map(Sight::Count),
         proptest::option::of(bytes()).prop_map(Sight::Value),
         (any::<u64>(), any::<u64>()).prop_map(|(epoch, at)| Sight::Start {
             shard: Shard::new(

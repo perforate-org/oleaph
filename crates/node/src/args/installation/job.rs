@@ -1,8 +1,8 @@
 //! A CI job that puts versions of an app, as a publisher of it.
 
-use std::io;
 use std::net::IpAddr;
 use std::str::FromStr;
+use std::{fmt, io};
 
 use hyper::Uri;
 use oleaph_jobs::{PublisherId, Right};
@@ -21,6 +21,12 @@ pub struct Origin(String);
 #[error("not https://<host>, without a path")]
 #[non_exhaustive]
 pub struct Unsafe;
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
 impl FromStr for Origin {
     type Err = Unsafe;
