@@ -15,6 +15,7 @@ pub(crate) mod kind;
 pub(crate) mod naming;
 pub(crate) mod preset;
 pub(crate) mod reference;
+pub(crate) mod rows;
 pub(crate) mod rules;
 pub(crate) mod sequence;
 pub(crate) mod source;
@@ -36,138 +37,15 @@ use self::key::{Key, Rank};
 use self::kind::Kind;
 use self::preset::{Filling, Giving, Mint, Preset};
 use self::reference::Reference;
+pub use self::rows::Rows;
 use self::sequence::{Owner, Separate, Sequence, Sequences};
 use super::by::By;
 use super::fixed::Fixed;
-use super::index::Carriers;
 use super::layout::{Layout, Unlaid};
 use super::mark::Mark;
 use super::name::Name;
 use super::permit::visible::Visible;
 use super::permit::writable::Writable;
-
-/// What the rows of a table are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[expect(clippy::exhaustive_enums, reason = "a graph has nothing else")]
-pub enum Rows {
-    /// The vertices that carry a label.
-    Nodes(NodeLabel),
-    /// The edges that do.
-    Edges(EdgeLabel),
-}
-
-impl Rows {
-    /// What an index of them is of.
-    #[must_use]
-    pub const fn carriers(self) -> Carriers {
-        match self {
-            Self::Nodes(label) => Carriers::Nodes(label),
-            Self::Edges(label) => Carriers::Edges(label),
-        }
-    }
-
-    /// Those that `carriers` are, whichever end tells them.
-    #[must_use]
-    pub const fn under(carriers: Carriers) -> Self {
-        match carriers {
-            Carriers::Nodes(label) => Self::Nodes(label),
-            Carriers::Edges(label) | Carriers::EdgesAt(_, label) => Self::Edges(label),
-        }
-    }
-
-    /// Whether `carriers` are these, or they as an end tells them.
-    pub(super) fn are(self, carriers: Carriers) -> bool {
-        Self::under(carriers) == self
-    }
-
-    pub(super) const fn number(self) -> u16 {
-        match self {
-            Self::Nodes(label) => label.id(),
-            Self::Edges(label) => label.id(),
-        }
-    }
-
-    /// How many tags there are: this is that of nothing.
-    const TAGS: u8 = 2;
-
-    const fn tag(self) -> u8 {
-        match self {
-            Self::Nodes(_) => 0,
-            Self::Edges(_) => 1,
-        }
-    }
-
-    const fn of(tag: u8, number: u16) -> Option<Self> {
-        match tag {
-            0 => Some(Self::Nodes(NodeLabel::new(number))),
-            1 => Some(Self::Edges(EdgeLabel::new(number))),
-            _ => None,
-        }
-    }
-
-    /// Whether they are `visible`.
-    fn are_seen(self, visible: &Visible) -> bool {
-        match self {
-            Self::Nodes(label) => visible.has_nodes(label),
-            Self::Edges(label) => visible.has_edges(label),
-        }
-    }
-
-    /// Whether a permit to change them names them.
-    fn are_named(self, writable: &Writable) -> bool {
-        match self {
-            Self::Nodes(label) => writable.names_nodes(label),
-            Self::Edges(label) => writable.names_edges(label),
-        }
-    }
-
-    /// Whether some of them may be made with `property` or get another.
-    fn may_be_written(self, writable: &Writable, property: PropertyId) -> bool {
-        self.are_named(writable)
-            && match self {
-                Self::Nodes(label) => writable.may_write_nodes(label, property),
-                Self::Edges(label) => writable.may_write_edges(label, property),
-            }
-    }
-
-    /// Whether some of them may be made.
-    fn may_be_made(self, writable: &Writable) -> bool {
-        match self {
-            Self::Nodes(label) => writable.may_make_nodes(label),
-            Self::Edges(label) => writable.may_make_edges(label),
-        }
-    }
-
-    /// Whether what all of them have under each property of `by` is `visible`.
-    fn show(self, visible: &Visible, by: &By) -> bool {
-        by.properties()
-            .all(|property| self.are_shown(visible, property))
-    }
-
-    /// Whether what all of them that are seen have under `property` is
-    /// `visible`.
-    fn are_shown(self, visible: &Visible, property: PropertyId) -> bool {
-        match self {
-            Self::Nodes(label) => visible.nodes_show(label, property),
-            Self::Edges(label) => visible.edge_shows(label, property),
-        }
-    }
-
-    /// Whether whoever sees what is `visible` knows of them, and what some of them
-    /// have under `property` if that is asked.
-    pub(super) fn are_told(self, visible: &Visible, property: Option<PropertyId>) -> bool {
-        self.are_seen(visible)
-            && property.is_none_or(|property| self.may_be_shown(visible, property))
-    }
-
-    /// Whether what some of them have there may be.
-    fn may_be_shown(self, visible: &Visible, property: PropertyId) -> bool {
-        match self {
-            Self::Nodes(label) => visible.nodes_may_show(label, property),
-            Self::Edges(label) => visible.edge_shows(label, property),
-        }
-    }
-}
 
 /// Whether there has to be a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
