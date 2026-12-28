@@ -116,6 +116,36 @@ fn whoever_took_numbers_ahead_heeds_that_they_are_set() {
         assert_eq!(number_of(&asked, "SELECT setval('s', 1000)").await, 1000);
         SimRuntime::sleep(Duration::from_millis(1100)).await;
         assert_eq!(next().await, [1001]);
+        // Whoever sets them does so at once.
+        let mut within = Within::new(&queries);
+        within.does(&["ALTER SEQUENCE s RESTART WITH 5000"]).await;
+        within.commit().await;
+        assert_eq!(next().await, [5000]);
+    });
+}
+
+#[test]
+fn the_last_numbers_are_given_though_there_are_none_to_take_ahead() {
+    over(714, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE SEQUENCE s AS integer").await;
+        let queries = Queries::new(cluster);
+        let ask = async |text: &str| {
+            let none = BTreeMap::new();
+            let answer = queries.ask(HERE, Text::sql(text), &none).await;
+            answer.map(|answer| numbers(answer.rows()))
+        };
+        // Whoever asks again and again takes more of them ahead.
+        for wanted in 1..=4 {
+            assert_eq!(ask("SELECT nextval('s')").await.unwrap(), [wanted]);
+        }
+        let last = i64::from(i32::MAX);
+        let set = format!("SELECT setval('s', {})", last - 2);
+        assert_eq!(ask(&set).await.unwrap(), [last - 2]);
+        for wanted in [last - 1, last] {
+            assert_eq!(ask("SELECT nextval('s')").await.unwrap(), [wanted]);
+        }
+        let _spent = ask("SELECT nextval('s')").await.unwrap_err();
     });
 }
 

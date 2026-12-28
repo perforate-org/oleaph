@@ -140,11 +140,13 @@ impl<'a, S: Shards> Connection<'a, S> {
     /// What it waits for is boxed: whatever waits for this in turn would hold
     /// it, and without optimization move it about on its stack.
     async fn one(&mut self, message: Message, company: Company, replies: &mut Replies) -> After {
+        if matches!(message, Message::Terminate) {
+            return After::Close;
+        }
         if let Some(arriving) = self.arriving.take() {
             return Box::pin(self.arrive(arriving, message, replies)).await;
         }
         match (self.heeds, message) {
-            (_, Message::Terminate) => return After::Close,
             (_, Message::Sync) => {
                 self.heeds = Heeds::All;
                 Box::pin(self.settle(replies)).await;
@@ -450,7 +452,6 @@ impl<'a, S: Shards> Connection<'a, S> {
             reason = "nothing else is expected while there are rows to come"
         )]
         let done = match message {
-            Message::Terminate => return After::Close,
             // Many clients say so before they know that there are rows to send.
             Message::Flush | Message::Sync => {
                 self.arriving = Some(arriving);
@@ -499,9 +500,9 @@ impl<'a, S: Shards> Connection<'a, S> {
                 let asked = self.block.ask(statement, &parameters, with, &self.settings);
                 arriving.count(asked.await?.count());
             }
-            if load == Load::Part {
+            let Load::Full = load else {
                 return Ok(());
-            }
+            };
         }
     }
 

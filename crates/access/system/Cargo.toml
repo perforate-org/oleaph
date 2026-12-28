@@ -11,7 +11,6 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-lara-graph.workspace = true
 leaph-gql = { workspace = true }
 leaph-gql-eval.workspace = true
 leaph-sql.workspace = true
@@ -20,6 +19,7 @@ oleaph-gql.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
+lara-graph.workspace = true
 
 [lints]
 workspace = true

@@ -225,18 +225,19 @@ impl Virtuals {
         let mut left = self.clone();
         let is_told = |view: &Virtual| view.types().all(&is_type);
         left.0.retain(|_, view| is_told(view));
-        loop {
-            let is_left = |source: &Name| left.get(source).is_some();
-            let gone = left.iter().filter(|(_, view)| {
+        let lost = |among: &Self| {
+            let is_left = |source: &Name| among.get(source).is_some();
+            let mut lost = among.iter().filter(|(_, view)| {
                 let mut sources = view.sources();
                 !sources.all(|of| is_left(of.0) || is_whole(of, &is_there))
             });
-            let gone: BTreeSet<_> = gone.map(|(name, _)| name.clone()).collect();
-            if gone.is_empty() {
-                return left;
-            }
-            left.0.retain(|name, _| !gone.contains(name));
+            lost.next().map(|(name, _)| name.clone())
+        };
+        // Each time there is one fewer.
+        while let Some(name) = lost(&left) {
+            let _gone = left.0.remove(&name);
         }
+        left
     }
 
     /// Appends `count u32 | (name | since u64 | query | columns | types |
