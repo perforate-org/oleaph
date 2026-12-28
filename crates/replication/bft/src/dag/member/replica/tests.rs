@@ -1904,6 +1904,9 @@ fn a_shard_that_rests_lets_keys_go_from_its_nodes_memory() {
     assert_eq!(replica.height(), height, "it still rests");
 }
 
+//= docs/bft.md#read-and-write
+//# It then hands the writes it is given to the others, and the page says `1`
+//# until it caught up.
 #[test]
 fn a_replica_that_hears_late_is_behind_until_it_hears_in_time() {
     let cluster = Cluster::new();
