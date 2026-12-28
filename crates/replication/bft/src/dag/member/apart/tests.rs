@@ -20,7 +20,7 @@ use crate::dag::member::{Holding, Ran};
 use crate::dag::{Base, BlockId, Config, Making, Round, Slot, Standing, Subdag};
 use crate::fixture::{change_to, ingress, key, order, vouchers};
 use crate::order::Order;
-use crate::replica::fixture::{called, installed};
+use crate::replica::fixture::{TOLD, called, installed};
 use crate::replica::{Depot, Ledger, Parted, Settled};
 use crate::view::{Rank, Time};
 
@@ -493,7 +493,7 @@ fn a_height_tells_what_fuel_its_calls_burned() {
             .unwrap()
             .burned()
     };
-    assert_eq!(burned(&["7", "5"]), 12);
+    assert_eq!(burned(&["7", "5"]), 12 + 2 * TOLD);
     assert_eq!(burned(&[]), 0);
 }
 
