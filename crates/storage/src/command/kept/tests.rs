@@ -9,6 +9,7 @@ use crate::across::Deadline;
 use crate::command::body::Digest;
 use crate::command::install::{
     Allowance, AppName, Bodies, Config, Curb, Editions, Fuel, Heap, Install, ReadFuel, Searchable,
+    Start,
 };
 use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
@@ -478,6 +479,24 @@ fn an_app_writes_no_entry_that_charges_another() {
         procedures.written_by(&shop, digest.into(), (&deleted, &EdgeIntents::default())),
         Ok(())
     );
+}
+
+#[test]
+fn an_app_that_is_not_set_up_writes_nothing() {
+    use crate::command::txn::WriteBatch;
+    let shop: AppName = "shop".parse().unwrap();
+    let digest = Digest::component(b"an app with a setup");
+    let written = |start: Start| {
+        let mut procedures = Procedures::default();
+        procedures.install(Install::Versions {
+            app: shop.clone(),
+            editions: Editions::new(digest).at(start),
+        });
+        let batch = WriteBatch::new().put(shop.area(), "v");
+        procedures.written_by(&shop, digest.into(), (&batch, &EdgeIntents::default()))
+    };
+    assert_eq!(written(Start::Starting(1)), Err(Abort::Starting));
+    assert_eq!(written(Start::Running), Ok(()));
 }
 
 #[test]
