@@ -14,6 +14,8 @@ $K daemon twitch-bot --dir client --peer $P1 --twitch-credentials credentials.tx
 
 `$K` and `$P1` are those of [Running a cluster](cluster.md). The nodes must allow the key in
 `--dir` with `--client`. The program never sees the real tokens.
+`--discord`, `--slack`, `--telegram` and `--twitch` name another server of the service, such as a
+simulated one for tests.
 
 Programs run in Node.js, Python, or Bun 1.5 and later. Executables that `bun build --compile` made
 and programs that call `Bun.fetch` or `Bun.connect` do not work; plain `fetch` does.

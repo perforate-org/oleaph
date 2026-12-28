@@ -454,3 +454,40 @@ fn a_tree_shows_what_its_plots_held_before() {
         .witness_open(sealed, everything, |plot| leaves(plot, &state.fields).ok());
     assert_eq!(was, Some(tree_over(model).witness(everything)));
 }
+
+#[test]
+fn a_key_written_again_takes_no_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(dir.path(), Bounds::ALL);
+    state.write(some(0..2000, 1));
+    let _merged = state.merge(0..0, BTreeMap::new());
+    state.write(some(100..103, 2));
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(entry.unwrap().path());
+        file.unwrap().set_len(0).unwrap();
+    }
+    let digests = |byte, keys| -> Vec<Written> {
+        let digest = |held: Option<Vec<u8>>| held.map(|held| Digest::of(&held));
+        let writes = some(keys, byte).into_iter();
+        writes.map(|(key, held)| (key, digest(held))).collect()
+    };
+    let mut tend = |written: &[Written]| tend(&mut state.tree, written, &state.fields, HANDS);
+    tend(&digests(3, 100..103)).unwrap();
+    tend(&digests(4, 101..102)).unwrap();
+    let cold = tend(&digests(3, 103..104));
+    assert!(matches!(cold, Err(FieldError::Io(_))), "{cold:?}");
+    let mut model = state.model.clone();
+    model.extend(
+        some(100..103, 3)
+            .into_iter()
+            .map(|(key, held)| (key, held.unwrap())),
+    );
+    model.extend(
+        some(101..102, 4)
+            .into_iter()
+            .map(|(key, held)| (key, held.unwrap())),
+    );
+    assert_eq!(state.tree.root(), tree_over(&model).root());
+}

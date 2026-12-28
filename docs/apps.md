@@ -3,7 +3,7 @@
 An app is a Wasm component, written in [JavaScript](../crates/procedures/js/README.md) or in Rust
 with [`oleaph-procedure`](../crates/procedures/guest), that a space holds. Its procedures run
 inside the database, next to the data. A call that writes runs on every replica alike, as part of
-applying the write.
+applying the write. [What an app keeps](app-data.md) shows the types it keeps its data in.
 
 ## Install an app
 

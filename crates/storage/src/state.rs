@@ -39,7 +39,7 @@ pub use self::medium::{
     PagedRange, Past, Record, Restrata, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata,
     StrataRange, Stratified, Sure, Swept, Unshown, Written,
 };
-use self::medium::{Due, Forgetting, is_ordered};
+use self::medium::{Due, Forgetting};
 pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::transit::{Belongings, Moving, Tile};
