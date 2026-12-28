@@ -10,6 +10,7 @@ mod page;
 pub(crate) mod queue;
 mod walk;
 
+use std::iter::repeat_n;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use oleaph_data::Map;
 
 use crate::area::pages::{Pages, Slot};
 use crate::error::{Error, Refusal};
-use page::{Page, Place, taken};
+use page::{Page, Place, ROOM, taken};
 
 /// The records under a prefix.
 #[derive(Debug, Clone)]
@@ -143,10 +144,9 @@ impl Records {
                 rest = page.add(&bytes, now);
             }
             state.next = state.next.checked_add(1).ok_or(Error::OutOfBounds)?;
-            let mut rest = rest.unwrap_or_default();
-            while !rest.is_empty() {
+            for part in rest.unwrap_or_default().chunks(ROOM) {
                 full(&mut page, state.next).ok_or(Error::OutOfBounds)?;
-                rest = page.run_on(rest);
+                page.run_on(part);
             }
         }
         written.push((Slot::Page(at), page.encode()));
@@ -198,15 +198,17 @@ impl Records {
     fn find(&self, pages: Range<u32>, end: u64, number: u64) -> Result<u32, Error> {
         // Which record begins at the start of `low` and of `high`, or before.
         let (mut low, mut high) = ((0, 0), (pages.end, end));
-        let mut looks = [Look::Guess; 3]
-            .into_iter()
-            .chain([Look::Halve, Look::Guess].into_iter().cycle());
-        while low.0.max(pages.start) < high.0 {
+        let looks = [Look::Guess; 3].into_iter();
+        let in_turn = repeat_n([Look::Halve, Look::Guess], HALVES).flatten();
+        for look in looks.chain(in_turn) {
             let least = low.0.max(pages.start);
+            if least >= high.0 {
+                break;
+            }
             let most = high.0.saturating_sub(1);
-            let at = match looks.next() {
-                Some(Look::Guess) => between(low, high, number).clamp(least, most),
-                Some(Look::Halve) | None => least.midpoint(most),
+            let at = match look {
+                Look::Guess => between(low, high, number).clamp(least, most),
+                Look::Halve => least.midpoint(most),
             };
             let Some(page) = self.page(at)? else {
                 // It expired, and so did those before it.
@@ -233,6 +235,9 @@ enum Look {
     Guess,
     Halve,
 }
+
+/// How often pages can be halved until none is left.
+const HALVES: usize = 33;
 
 /// The page that `number` lies in when records lie evenly between two pages,
 /// each with the number of the record that begins it.

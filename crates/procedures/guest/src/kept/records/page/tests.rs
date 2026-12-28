@@ -18,7 +18,7 @@ fn a_length_takes_no_more_bytes_than_it_needs() {
 #[test]
 fn a_page_encodes_as_its_layout_says() {
     let mut page = Page::new(0x0102);
-    assert_eq!(page.run_on(b"end"), b"");
+    page.run_on(b"end");
     assert_eq!(page.add(b"ab", 7), Some(&b""[..]));
     assert_eq!(page.add(b"\0", 7 + 300), Some(&b""[..]));
     let head = b"\x02\x01\0\0\0\0\0\0\x02\0\x03\0\x0B\0\x07\0\0\0\0\0\0\0\x33\x01\0\0\0\0\0\0";
@@ -41,7 +41,7 @@ fn a_record_too_long_for_its_page_runs_on() {
     assert!(!record.is_whole());
     assert_eq!((after.number(), after.at()), (6, ROOM));
     let mut next = Page::new(6);
-    assert_eq!(next.run_on(rest), b"");
+    next.run_on(rest);
     assert_eq!((next.start(), next.next()), (Place::new(6, 13), 6));
     record.read_on(&next);
     assert!(record.is_whole());
