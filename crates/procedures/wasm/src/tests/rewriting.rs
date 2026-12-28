@@ -2,8 +2,8 @@
 
 use oleaph_data::{Format, Map};
 use oleaph_storage::{
-    AppName, Command, Digest, Editions, Install, KvState, Outcome, Snag, Sure as _, Version,
-    WriteBatch, Writing, keep_module,
+    AppName, Command, Deadline, Digest, Editions, Install, KvState, Lifetime, Outcome, Snag,
+    Sure as _, Version, WriteBatch, Writing, keep_module,
 };
 
 use super::{GUEST, interpreting};
@@ -34,13 +34,19 @@ fn apply(state: &mut KvState, version: u64, command: Command) {
 /// A shard where the shop kept `entries` in the first format, and is to write
 /// that of the change 4 now.
 fn switched(entries: &[(Vec<u8>, &[u8])]) -> KvState {
-    let mut state = KvState::default();
     // Before the app is there, which alone writes there from then on.
-    let batch = entries
-        .iter()
-        .fold(WriteBatch::new(), |batch, (key, value)| {
-            batch.put(of_shop(key), value.to_vec())
-        });
+    switched_with(
+        entries
+            .iter()
+            .fold(WriteBatch::new(), |batch, (key, value)| {
+                batch.put(of_shop(key), value.to_vec())
+            }),
+    )
+}
+
+/// The same where the shop kept what `batch` writes.
+fn switched_with(batch: WriteBatch) -> KvState {
+    let mut state = KvState::default();
     apply(&mut state, 1, Command::Kv(batch));
     keep_module(Digest::component(GUEST), GUEST.to_vec().into());
     let runs = |writing| {
@@ -108,4 +114,14 @@ fn a_visit_that_fails_leaves_the_value_as_it_is() {
     assert_eq!(at, Snag::Value(of_shop(&order)));
     assert_eq!(String::from_utf8(why).unwrap(), "an order of nothing");
     assert_eq!(kept(&state, &order).as_deref(), Some(b"".as_slice()));
+}
+
+#[test]
+fn a_value_in_another_format_lives_as_long_as_it_did() {
+    let ann = of_shop(&waits().key(&"ann".to_owned()));
+    let ends = Lifetime::Until(Deadline::from_millis(9_000));
+    let mut state = switched_with(WriteBatch::new().put_for(ann.clone(), b"3", ends));
+    assert_eq!(rewritten(&mut state), None);
+    let stored = state.latest().stored(&ann).sure();
+    assert_eq!(stored, Some((b"\xC1\x023000".to_vec(), ends)));
 }
