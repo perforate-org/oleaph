@@ -36,7 +36,7 @@ use crate::committee::{
 use crate::dag::member::tests::When;
 use crate::dag::{
     Applying, BlockId, Config, Depth, Given, Lane, Laned, Member, Message, Parcel, Parting, Passed,
-    Round, Trailed, Voter, Weight, Words,
+    Round, Standing, Trailed, Voter, Weight, Words,
 };
 use crate::fixture::{
     caller, change_in, change_to, committee, ingress, kept, key, key_in, keyring, peers, shard,
@@ -1884,3 +1884,14 @@ mod renew;
 mod sharing;
 mod split;
 mod stolen;
+
+#[test]
+fn a_replica_that_hears_late_is_behind_until_it_hears_in_time() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(1);
+    assert_eq!(replica.standing(), Standing::Abreast);
+    replica.hears(Standing::Behind);
+    assert_eq!(replica.standing(), Standing::Behind);
+    replica.hears(Standing::Abreast);
+    assert_eq!(replica.standing(), Standing::Abreast);
+}
