@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
+use oleaph_meta::Left;
 use oleaph_shard::Reading;
 use oleaph_storage::{
     Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions, Face,
@@ -218,16 +219,17 @@ pub(in crate::remote) async fn face(replica: &impl Replicated, shown: &Shown) ->
     }
 }
 
-/// The answer of `replica` to which versions of `app` its shard keeps.
+/// The answer of `replica` to which versions of `app` its shard keeps, and what
+/// it has left of a change of its data.
 pub(in crate::remote) async fn editions(replica: &impl Replicated, app: AppName) -> Reply {
     let kept = replica
         .read(|state| {
             let kept = state.kv().apps().find(|(name, _)| **name == app);
-            kept.map(|(_, editions)| editions.clone())
+            kept.map(|(_, editions)| (editions.clone(), Left::of(state.kv(), &app)))
         })
         .await;
     match kept {
-        Ok(Some(editions)) => Reply::Editions(editions),
+        Ok(Some((editions, left))) => Reply::Editions(editions, left),
         Ok(None) => Reply::Refused(Abort::Uninstalled),
         Err(error) => failed(error),
     }
@@ -256,12 +258,6 @@ pub(in crate::remote) fn put_face(out: &mut Vec<u8>, digest: Digest, faced: Face
 pub(in crate::remote) fn put_asked(out: &mut Vec<u8>, digest: Digest) {
     out.push(READINESS);
     digest.encode(out);
-}
-
-/// Appends the versions of an app after `tag`.
-pub(in crate::remote) fn put_editions(out: &mut Vec<u8>, tag: u8, editions: &Editions) {
-    out.push(tag);
-    editions.encode(out);
 }
 
 /// Appends how ready an app's body is, tagged.

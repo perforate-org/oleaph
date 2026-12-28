@@ -408,3 +408,85 @@ fn an_app_that_is_full_rewrites_what_it_has() {
     finish(&mut state, 5);
     assert_eq!(value(&state, "n1").0, 2);
 }
+
+/// That the shop goes on to the newest format it knows with the version of
+/// `body`.
+fn with(body: &str) -> Install {
+    let with = Digest::component(body.as_bytes());
+    Install::Format { app: shop(), with }
+}
+
+fn writes(state: &KvState) -> u32 {
+    let (_, editions) = state.apps().next().unwrap();
+    editions.writing().format().get()
+}
+
+#[test]
+fn a_controller_has_an_app_go_on_to_the_newest_format_and_back() {
+    let mut state = holding(&[("n1", b"a")]);
+    assert_eq!(
+        install(&mut state, 3, with("other")),
+        Outcome::Aborted(Abort::Uninstalled),
+        "it keeps no such version"
+    );
+    assert_eq!(install(&mut state, 3, version(NEW)), committed(3));
+    assert_eq!((writes(&state), left(&state)), (1, None), "not by itself");
+    assert_eq!(install(&mut state, 4, with(NEW)), committed(4));
+    assert_eq!((writes(&state), left(&state)), (2, Some(1)));
+    let back = Install::Switch {
+        app: shop(),
+        digest: Digest::component(b"echo"),
+    };
+    let unreadable = Outcome::Aborted(Abort::Outdated(format(2)));
+    assert_eq!(install(&mut state, 5, back.clone()), unreadable);
+    finish(&mut state, 5);
+    assert_eq!(value(&state, "n1"), (2, "a+".to_owned()));
+    assert_eq!(install(&mut state, 10, back.clone()), unreadable);
+    assert_eq!(install(&mut state, 10, with(NEW)), committed(10));
+    assert_eq!(left(&state), None, "it writes that already");
+
+    assert_eq!(install(&mut state, 11, with("echo")), committed(11));
+    assert_eq!(writes(&state), 1);
+    assert_eq!(
+        install(&mut state, 12, back.clone()),
+        Outcome::Aborted(Abort::Outdated(format(1))),
+        "some is still in the second"
+    );
+    finish(&mut state, 12);
+    assert_eq!(value(&state, "n1"), (1, "a+".to_owned()));
+    assert_eq!(install(&mut state, 20, back), committed(20));
+}
+
+#[test]
+fn a_version_that_lacks_a_format_kept_here_is_not_taken() {
+    let mut state = holding(&[("n1", b"a")]);
+    assert_eq!(install(&mut state, 3, version(NEW)), committed(3));
+    let (later, only) = ("formats map 6e 2 3\necho", "formats map 6e 2\necho");
+    let unreadable = |number| Outcome::Aborted(Abort::Outdated(format(number)));
+    let trial = |body: &str| Install::Trial {
+        app: shop(),
+        body: body.as_bytes().to_vec(),
+    };
+    assert_eq!(install(&mut state, 4, version(later)), unreadable(1));
+    assert_eq!(install(&mut state, 4, trial(only)), unreadable(1));
+    assert_eq!(install(&mut state, 4, with(NEW)), committed(4));
+    assert_eq!(
+        install(&mut state, 5, version(later)),
+        unreadable(2),
+        "one is left in the first"
+    );
+    finish(&mut state, 5);
+    assert_eq!(install(&mut state, 10, version(later)), committed(10));
+    assert_eq!(writes(&state), 2);
+}
+
+#[test]
+fn a_version_with_no_way_back_writes_its_format_at_once() {
+    let mut state = holding(&[("n1", b"a")]);
+    let only = "formats map 6e 1 2!\necho";
+    assert_eq!(install(&mut state, 3, version(only)), committed(3));
+    assert_eq!((writes(&state), left(&state)), (2, Some(1)));
+    finish(&mut state, 4);
+    let none = Outcome::Aborted(Abort::Outdated(format(2)));
+    assert_eq!(install(&mut state, 10, with("echo")), none);
+}

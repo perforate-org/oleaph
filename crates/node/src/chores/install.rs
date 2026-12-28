@@ -22,6 +22,9 @@
 //! that shard tells the meta shard what came of it, which has the others let
 //! the app take calls, or takes the app out of its records.
 //!
+//! What an app keeps is rewritten as [`rewriting`] says when a version of it
+//! changes the format.
+//!
 //! Each node with a replica that does not lead starts to
 //! compile the new version as soon as it sees it recorded.
 
@@ -33,7 +36,7 @@ use std::time::{Duration, SystemTime};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{
     Came, Day, Enrolled, Entry, History, Installing, Leaving, Meta, Publishers, Registry,
-    SpaceName, Started, module,
+    SpaceName, Started, Unreadable, module,
 };
 use oleaph_net::{Inbox, Quic, Replica};
 use oleaph_raft::Deadline;
@@ -75,6 +78,9 @@ pub enum Unrecorded {
          days after that one was closed"
     )]
     Lent(SpaceName),
+    /// The version does not read all of the data that the app has.
+    #[error("{0}: `migrations` tells which there are")]
+    Unreadable(#[from] Unreadable),
     /// A committee keeps the space, and takes versions of its apps from its
     /// controllers alone.
     #[error("{0} is kept by a committee, and has no publishers")]
@@ -110,6 +116,11 @@ pub fn told(name: &SpaceName, installing: Installing) -> Result<String, Unrecord
         Installing::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
         Installing::Reserved(_) => Err(Unrecorded::Reserved(name)),
         Installing::Lent(_) => Err(Unrecorded::Lent(name)),
+        Installing::Unreadable(_, unreadable) => Err(Unrecorded::Unreadable(unreadable)),
+        Installing::Returning(_, format) => Ok(format!(
+            "ok: {name}'s shards rewrite its data in format {format} first, which that version \
+             reads: `migrations` tells how far they are"
+        )),
         other @ (Installing::Lacking(_) | _) => Err(Unrecorded::Unexpected(format!("{other:?}"))),
     }
 }
@@ -224,6 +235,10 @@ pub async fn install(inbox: &Inbox, ask: &Quic) -> Option<usize> {
             // versions here too.
             drop(wanted(&replica, &registry, ready));
         }
+    }
+    for looked in rewriting::rewrite(inbox, &registry).await {
+        // So it does this, which the meta shard may have forgotten since.
+        let _reported = Meta::new(&meta, ask).looked(looked).await;
     }
     Some(applied)
 }
@@ -588,5 +603,6 @@ fn differing<'a, V: Clone + Default + PartialEq>(
 }
 
 pub(crate) mod asked;
+pub(crate) mod rewriting;
 #[cfg(test)]
 mod tests;

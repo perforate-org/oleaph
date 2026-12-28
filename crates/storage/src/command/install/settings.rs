@@ -62,7 +62,8 @@ impl Settings {
             | Install::Versions { .. }
             | Install::Trial { .. }
             | Install::Switch { .. }
-            | Install::Rewriting(_) => {}
+            | Install::Rewriting(_)
+            | Install::Format { .. } => {}
         }
     }
 

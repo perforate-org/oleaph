@@ -1307,7 +1307,10 @@ fn a_replica_tells_which_versions_of_an_app_it_keeps() {
     let body = oleaph_storage::Digest::component(b"procedures");
     assert_eq!(
         kept(&with_app(bare, b"procedures")),
-        Reply::Editions(oleaph_storage::Editions::new(body))
+        Reply::Editions(
+            oleaph_storage::Editions::new(body),
+            oleaph_meta::Left::Nothing
+        )
     );
 }
 

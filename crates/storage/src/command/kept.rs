@@ -436,6 +436,15 @@ impl Procedures {
         let _was = self.apps.insert(app, editions);
     }
 
+    /// The app writes its data in `format` from now on.
+    pub(crate) fn write_in(&mut self, app: &AppName, format: Format) {
+        let kept = self.apps.get(app).cloned();
+        if let Some(kept) = kept.filter(|kept| kept.writing().format() != format) {
+            let writing = kept.writing().switched(format);
+            self.put(app.clone(), kept.writes(writing));
+        }
+    }
+
     /// The version that `app` runs, if it is installed.
     pub(crate) fn running(&self, app: &AppName) -> Option<Release> {
         self.apps.get(app)?.release(None)
@@ -485,7 +494,7 @@ impl Procedures {
     pub(crate) fn meets(&self, install: &Install) -> bool {
         match install {
             Install::Trial { app, .. } | Install::Rewriting(app) => self.apps.contains_key(app),
-            Install::Switch { app, digest } => {
+            Install::Switch { app, digest } | Install::Format { app, with: digest } => {
                 let kept = self.apps.get(app);
                 kept.is_some_and(|editions| editions.all().any(|held| held == *digest))
             }
@@ -568,7 +577,8 @@ impl Procedures {
             | Install::Part(_)
             | Install::Assembly { .. }
             | Install::Preparation(_)
-            | Install::Rewriting(_) => {}
+            | Install::Rewriting(_)
+            | Install::Format { .. } => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
             | Install::ReadFuel(_)

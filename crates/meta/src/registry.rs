@@ -19,6 +19,7 @@ use oleaph_wal::{Protection, Signer};
 
 use crate::MetaError;
 use crate::Unread;
+use crate::apps::data::Data;
 use crate::apps::stand_ins::Leaving;
 use crate::apps::{Apps, Day, publications};
 
@@ -443,6 +444,12 @@ impl Registry {
     /// Why each app of `space` is not installed whose setup failed, by name.
     pub fn failed(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &str)> {
         self.apps.failed(space)
+    }
+
+    /// The formats of the data of each app of `space` whose shards are to say
+    /// how far they are with a change of it, by name.
+    pub fn changing(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Data)> {
+        self.apps.changing(space)
     }
 
     /// What each app of `space` that spent anything spent on all its
@@ -959,13 +966,13 @@ mod tests {
         );
         let mixed_wire = |pairs: &[Mix]| {
             let mut listed = wire(&[("ledger", 3), ("payments", 4)]);
-            let at = listed.len().saturating_sub(90);
+            let at = listed.len().saturating_sub(94);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(pairs.len()).unwrap().to_le_bytes());
             for pair in pairs {
                 pair.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 86]);
+            listed.extend_from_slice(&[0; 90]);
             let mut rest = Reader::new(&listed);
             let decoded = Registry::decode(&mut rest)?;
             rest.finish().map(|()| decoded)
@@ -1038,14 +1045,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(86);
+            let at = listed.len().saturating_sub(90);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 82]);
+            listed.extend_from_slice(&[0; 86]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -1122,14 +1129,14 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(82);
+            let at = listed.len().saturating_sub(86);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 listed.push(1);
             }
-            listed.extend_from_slice(&[0; 78]);
+            listed.extend_from_slice(&[0; 82]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -1261,7 +1268,7 @@ mod tests {
         // area or spent anything or stands in for another, no node serves
         // Redis clients, none runs a judge, and none keeps pieces, nor ever
         // did.
-        out.extend_from_slice(&[0; 90]);
+        out.extend_from_slice(&[0; 94]);
         out
     }
 

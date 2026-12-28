@@ -53,7 +53,7 @@ use std::time::Duration;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_graph::{Finding, GraphRead};
-use oleaph_meta::Registry;
+use oleaph_meta::{Left, Registry};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
@@ -450,7 +450,8 @@ pub enum Call {
     /// Which version of an app the shard installed, and how it meets the web: a
     /// [`Reply::Face`].
     Face(Shown),
-    /// Which versions of an app the shard keeps: a [`Reply::Editions`].
+    /// Which versions of an app the shard keeps, and which of its data is in a
+    /// format of before there: a [`Reply::Editions`].
     Editions(AppName),
     /// How ready the node is to run the app's body of a digest, which a
     /// controller asks each member of a Byzantine fault tolerant shard
@@ -628,7 +629,7 @@ pub enum Reply {
     /// The answer to [`Call::Face`]: the digest of the app's body, too.
     Face(Digest, Faced),
     /// The answer to [`Call::Editions`].
-    Editions(Editions),
+    Editions(Editions, Left),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
@@ -1152,7 +1153,7 @@ impl Reply {
             | Self::Routed(_)
             | Self::Procedures(_)
             | Self::Face(..)
-            | Self::Editions(_)
+            | Self::Editions(..)
             | Self::Readiness(_)
             | Self::Parted(_)
             | Self::Ran(_)
@@ -1267,7 +1268,11 @@ impl Reply {
             Self::Judged(placed) => search::put_judged(&mut out, placed)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
-            Self::Editions(editions) => query::put_editions(&mut out, KEPT, editions),
+            Self::Editions(editions, left) => {
+                out.push(KEPT);
+                editions.encode(&mut out);
+                left.encode(&mut out)?;
+            }
             Self::Face(digest, face) => query::put_face(&mut out, *digest, *face),
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Parted(told) => told.encode(&mut out)?,
@@ -1361,7 +1366,7 @@ impl Reply {
             JUDGED => Self::Judged(search::read_judged(&mut reader)?),
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
             REHEARSED => Self::Rehearsed(Box::new(Rehearsed::decode(&mut reader)?)),
-            KEPT => Self::Editions(Editions::decode(&mut reader)?),
+            KEPT => Self::Editions(Editions::decode(&mut reader)?, Left::decode(&mut reader)?),
             FACED => {
                 let (digest, face) = query::read_face(&mut reader)?;
                 Self::Face(digest, face)

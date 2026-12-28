@@ -4,10 +4,11 @@
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
+use std::time::Duration;
 
-use oleaph_meta::Assurance;
+use oleaph_meta::{Assurance, Left};
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{Abort, AppName, Command, Debut, Editions, Install, Lacked, Outcome};
+use oleaph_storage::{Abort, AppName, Command, Debut, Digest, Editions, Install, Lacked, Outcome};
 
 use super::{Direct, pauses};
 use crate::remote::{Call, Reply};
@@ -18,6 +19,9 @@ mod readying;
 mod shipment;
 
 use self::shipment::Shipment;
+
+/// How long a controller waits before it asks again how far the shards are.
+const LOOKED_EVERY: Duration = Duration::from_millis(500);
 
 /// Changes what Byzantine fault tolerant spaces install, through the
 /// shards `S` reaches, as the controller that signs its writes.
@@ -37,7 +41,10 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     /// `install`, an app's version, its removal, or what else a controller
     /// tells of apps. A body goes in parts ([`oleaph_storage::Manifest`]), of
     /// which a shard is sent those it lacks, and it runs the version before
-    /// until its members are ready to run this one.
+    /// until its members are ready to run this one. Once all run it, they go on
+    /// to the newest format that it knows of the app's data, which they then
+    /// rewrite; where a version to go back to does not read that, they write the
+    /// data back first, and this takes as long.
     /// Installing it twice changes nothing, so one that failed on the way
     /// is made again.
     ///
@@ -64,6 +71,63 @@ impl<'shards, S: Shards> Controller<'shards, S> {
                 "a byzantine fault tolerant space takes no limits or sizes".to_owned(),
             ));
         }
+        match install {
+            Install::App { app, body } => {
+                let kept = self.kept(space, app).await?;
+                if kept.iter().any(|(_, _, left)| *left != Left::Nothing) {
+                    // One shard may have done with a format of before that
+                    // another has yet to: none runs it unless all would.
+                    let (app, body) = (app.clone(), body.clone());
+                    self.on_each(space, &Install::Trial { app, body }).await?;
+                }
+                self.on_each(space, install).await?;
+                self.go_on(space, (app, Digest::component(body))).await
+            }
+            Install::Switch { app, digest } => {
+                let ended = self.on_each(space, install).await;
+                if matches!(ended, Err(Error::Refused(Abort::Outdated(_)))) {
+                    self.go_on(space, (app, *digest)).await?;
+                    self.rewritten(space, app).await?;
+                    self.on_each(space, install).await?;
+                } else {
+                    ended?;
+                }
+                self.go_on(space, (app, *digest)).await
+            }
+            Install::Removal(_) | _ => self.on_each(space, install).await,
+        }
+    }
+
+    /// Has `app` write its data on every shard of `space`, which all run a
+    /// version of it, in the newest format that this and the one of `digest`
+    /// know.
+    async fn go_on(&self, space: SpaceId, (app, digest): (&AppName, Digest)) -> Result<(), Error> {
+        let (app, with) = (app.clone(), digest);
+        self.on_each(space, &Install::Format { app, with }).await
+    }
+
+    /// Waits until no shard of `space` has any of the data of `app` left in a
+    /// format of before.
+    async fn rewritten(&self, space: SpaceId, app: &AppName) -> Result<(), Error> {
+        loop {
+            let kept = self.kept(space, app).await?;
+            let mut left = kept.iter().map(|(shard, _, left)| (shard, left));
+            let stopped = left.clone().find_map(|(shard, left)| match left {
+                Left::Stopped(reason) => Some(format!("{shard} cannot rewrite {app}: {reason}")),
+                Left::Nothing | Left::Some => None,
+            });
+            if let Some(stopped) = stopped {
+                return Err(Error::Failed(stopped));
+            }
+            if left.all(|(_, left)| *left == Left::Nothing) {
+                return Ok(());
+            }
+            self.shards.pause(LOOKED_EVERY).await;
+        }
+    }
+
+    /// Has every shard of `space` install `install`.
+    async fn on_each(&self, space: SpaceId, install: &Install) -> Result<(), Error> {
         let mut shipment = match install {
             Install::App { app, body } => Some(((app, Debut::Live), Shipment::of(body))),
             Install::Trial { app, body } => Some(((app, Debut::Trial), Shipment::of(body))),
@@ -117,11 +181,34 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         let direct = Direct::new(self.shards);
         let shard = direct.locate(space, &[])?;
         let reply = direct.call(shard, Call::Editions(app.clone())).await?;
-        if let Reply::Editions(editions) = reply {
+        if let Reply::Editions(editions, _) = reply {
             Ok(editions)
         } else {
             Err(Error::of(reply))
         }
+    }
+
+    /// The versions of `app` that each shard of `space` keeps which has it, and
+    /// what that has left of the app's data in a format of before, as they tell.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::get`].
+    pub async fn kept(
+        &self,
+        space: SpaceId,
+        app: &AppName,
+    ) -> Result<Vec<(ShardId, Editions, Left)>, Error> {
+        let direct = Direct::new(self.shards);
+        let mut kept = Vec::new();
+        for shard in self.listed(space).await {
+            match direct.call(shard, Call::Editions(app.clone())).await? {
+                Reply::Editions(editions, left) => kept.push((shard, editions, left)),
+                Reply::Refused(Abort::Uninstalled) => {}
+                other => return Err(Error::of(other)),
+            }
+        }
+        Ok(kept)
     }
 
     /// The shards of `space`, as learned afresh.

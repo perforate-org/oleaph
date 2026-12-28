@@ -17,6 +17,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::command::body::Digest;
 use crate::error::{Error, Result};
+use crate::span::{End, Span, Spans};
 
 mod allowance;
 mod bodies;
@@ -99,6 +100,14 @@ impl AppName {
     #[must_use]
     pub fn area(&self) -> Vec<u8> {
         [AREA, self.0.as_bytes(), b"/"].concat()
+    }
+
+    /// The keys of the app's [area](AppName::area).
+    #[must_use]
+    pub fn keys(&self) -> Spans {
+        let area = self.area();
+        let end = End::past_prefix(&area);
+        Span::new(area, end).map_or(Spans::EMPTY, Spans::from)
     }
 
     /// What follows the app's [area](AppName::area) in `key`, if it lies
@@ -496,6 +505,17 @@ pub enum Install {
     /// written in that one, as the app's own code does it, a few for each
     /// command that says so: a shard with none left takes no notice.
     Rewriting(AppName),
+    /// The app, which is installed, writes from now on the newest format that
+    /// both the version it runs and the one of this digest, which it keeps,
+    /// can write. It is for a Byzantine fault tolerant shard, whose controller
+    /// says it once every shard of the space runs the version, as the meta
+    /// shard's records do elsewhere ([`Install::Versions`]).
+    Format {
+        /// Its name.
+        app: AppName,
+        /// The digest of a version: the one that runs, or one to go back to.
+        with: Digest,
+    },
 }
 
 /// The tag of [`Install::App`].
@@ -542,6 +562,8 @@ const ERASURE: u8 = 19;
 const CONFIG: u8 = 20;
 /// The tag of [`Install::Rewriting`].
 const REWRITING: u8 = 21;
+/// The tag of [`Install::Format`].
+const FORMAT: u8 = 22;
 
 /// Appends `tag | name | body` for a version of `app` with its `body`.
 fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Result<()> {
@@ -567,8 +589,9 @@ impl Install {
     /// much a call that only reads may run, `17 | name | body` for a version
     /// to try, `18 | name | digest` for one to switch to, `19 | name` for one
     /// that goes with all its keys, `20 | name | config` for what a setup
-    /// is told, or `21 | name` for one whose values are to be in the format
-    /// it writes now, the name, the body and the config length prefixed.
+    /// is told, `21 | name` for one whose values are to be in the format
+    /// it writes now, or `22 | name | digest` for one that writes what that
+    /// version knows, the name, the body and the config length prefixed.
     ///
     /// # Errors
     ///
@@ -669,6 +692,11 @@ impl Install {
                 out.push(REWRITING);
                 app.encode(out)?;
             }
+            Self::Format { app, with } => {
+                out.push(FORMAT);
+                app.encode(out)?;
+                with.encode(out);
+            }
         }
         Ok(())
     }
@@ -730,6 +758,10 @@ impl Install {
                 digest: Digest::decode(reader)?,
             }),
             REWRITING => Ok(Self::Rewriting(AppName::decode(reader)?)),
+            FORMAT => Ok(Self::Format {
+                app: AppName::decode(reader)?,
+                with: Digest::decode(reader)?,
+            }),
             other => Err(DecodeError::Tag(other)),
         }
     }

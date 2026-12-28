@@ -338,6 +338,7 @@ impl Interpret for Wasm {
             // Those that say formats have both.
             Duty::Rewriting => own::REWRITE,
             Duty::Change => own::ONCE,
+            _ => return None,
         };
         Some(self.run(body, name, call, session).into())
     }

@@ -20,15 +20,16 @@ use std::ops::ControlFlow;
 use futures_util::future::try_join_all;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
+use oleaph_data::Formats;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    AppName, Backed, Debut, Digest, Install, KvStateOn, Lacked, Language, Manifest, Medium, Packed,
-    Sizes, Unadmitted, Unmade,
+    Allowance, AppName, Backed, Body, Debut, Digest, Install, KvStateOn, Lacked, Language,
+    Manifest, Medium, Packed, Sizes, Unadmitted, Uncatalogued, Unmade,
 };
 
-use super::Installing;
 use super::history::Act;
 use super::stand_ins::{self, Tenure};
+use super::{Installing, data};
 use crate::{MetaError, Result, Space};
 
 /// What the key of the body of a version begins with.
@@ -224,14 +225,14 @@ impl Consignment {
             )));
         }
         Ok(match admit(&self.manifest, parts, sizes) {
-            Ok(()) => Weighed::Fit(fresh),
+            Ok(formats) => Weighed::Fit(fresh, formats),
             Err(unadmitted) => Weighed::Unadmitted(unadmitted),
         })
     }
 
     /// Records in `txn` that the app of `space` has this version, whose parts
-    /// [`keep_part`] kept, by `act`, and is there from then on for what `tenure`
-    /// says: whether it does.
+    /// [`keep_part`] kept and whose data knows `formats`, by `act`, and is there
+    /// from then on for what `tenure` says: whether it does.
     ///
     /// # Errors
     ///
@@ -240,19 +241,17 @@ impl Consignment {
         &self,
         txn: &mut impl Transaction,
         space: Space,
-        tenure: Tenure,
+        (tenure, formats): (Tenure, &Formats),
         act: &Act,
     ) -> Result<Installing> {
         let id = space.id();
         if !stand_ins::hold(txn, id, &self.app, (tenure, act.at()))? {
             return Ok(Installing::Lent(space));
         }
-        let kept = super::record_version(txn, (id, &self.app), (&self.manifest, self.debut), act)?;
-        Ok(if kept {
-            Installing::Installed(space)
-        } else {
-            Installing::Unkept(space)
-        })
+        data::know(txn, self.body(), formats);
+        let version = (&self.manifest, self.debut);
+        let turned = super::record_version(txn, (id, &self.app), version, act)?;
+        Ok(turned.of(space))
     }
 
     /// Appends `bytes(app) | debut u8 | manifest | count u32 | bytes(part)*`.
@@ -298,17 +297,17 @@ pub(crate) enum Weighed {
     Lacking(Vec<Lacked>),
     /// The parts make no body that may be installed there.
     Unadmitted(Unadmitted),
-    /// They do. These are not recorded yet.
-    Fit(BTreeMap<Digest, Packed>),
+    /// They do, whose data knows these formats. These are not recorded yet.
+    Fit(BTreeMap<Digest, Packed>, Formats),
 }
 
-/// Why `manifest` and `parts` make no body of an app in a space whose
-/// sizes are `sizes`.
+/// The formats of the data of the body that `manifest` and `parts` make, or why
+/// it is none of an app in a space whose sizes are `sizes`.
 fn admit(
     manifest: &Manifest,
     parts: Vec<Backed>,
     sizes: &Sizes,
-) -> std::result::Result<(), Unadmitted> {
+) -> std::result::Result<Formats, Unadmitted> {
     let body = manifest.make(parts, sizes).map_err(|unmade| match unmade {
         Unmade::Large(exceeds) => Unadmitted::Exceeds(exceeds),
         other @ (Unmade::Other(_) | _) => Unadmitted::Unfit(other.to_string()),
@@ -316,9 +315,14 @@ fn admit(
     match oleaph_storage::admit(Language::Wasm, &body, sizes) {
         // A process that reads no Wasm measures only the body: the shards,
         // which do, refuse to run what is no app.
-        Err(Unadmitted::Uninterpreted) => Ok(()),
-        admitted => admitted,
+        Err(Unadmitted::Uninterpreted) => return Ok(Formats::default()),
+        admitted => admitted?,
     }
+    let read = Body::new(manifest.body(), &body, Allowance::DEFAULT);
+    oleaph_storage::formats(Language::Wasm, read).map_err(|unread| match unread {
+        Uncatalogued::Uninterpreted => Unadmitted::Uninterpreted,
+        other @ (Uncatalogued::Unread(_) | _) => Unadmitted::Unfit(other.to_string()),
+    })
 }
 
 /// A body as the meta shard records it: read quickly, and put together

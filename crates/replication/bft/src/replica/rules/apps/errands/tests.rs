@@ -1,7 +1,8 @@
+use oleaph_data::{Format, unmarked};
 use oleaph_shard::Applied;
-use oleaph_storage::{Call, Command, Deadline, Outcome};
+use oleaph_storage::{Abort, Call, Command, Deadline, Digest, Install, Outcome, WriteBatch};
 
-use super::super::super::fixture::{called, installed, shop};
+use super::super::super::fixture::{ANEW, called, installed, shop};
 use crate::fixture::{Tick, committee, tick, vouchers};
 use crate::replica::ledger::{Ledger, Settled};
 use crate::view::Time;
@@ -87,4 +88,58 @@ fn what_apps_ask_for_takes_half_a_height_s_fuel_at_most() {
     assert_eq!(ledger.errand(&committee()), Some(Deadline::ZERO));
     empty(&mut ledger, 1);
     assert_eq!(noted(&ledger).0, 3, "the rest later, each once");
+}
+
+/// Has the controller install `install`, and says what came of it.
+fn told(ledger: &mut Ledger, nonce: u8, install: Install) -> Outcome {
+    let settled = ledger.apply(&tick(nonce, vec![Command::Install(install)]), &vouchers());
+    match settled.into_iter().next() {
+        Some(Settled::Applied(Applied::Data(outcome))) => outcome,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_members_rewrite_what_an_app_keeps_while_there_is_some() {
+    let mut ledger = installed();
+    let entries = (0..40).fold(WriteBatch::new(), |batch, number| {
+        batch.put(format!("app/shop/m{number:02}"), b"a".to_vec())
+    });
+    let _put = ledger.apply(&tick(1, vec![Command::Kv(entries)]), &vouchers());
+    let anew = Install::App {
+        app: shop(),
+        body: ANEW.to_vec(),
+    };
+    assert!(matches!(told(&mut ledger, 2, anew), Outcome::Committed(_)));
+    assert_eq!(ledger.errand(&committee()), None, "it writes the first yet");
+    let format = |with: &[u8]| Install::Format {
+        app: shop(),
+        with: Digest::component(with),
+    };
+    let formats = |ledger: &Ledger| {
+        let of = |number| {
+            let key = format!("app/shop/m{number:02}");
+            let kept = ledger.kv().get(key.as_bytes()).unwrap().unwrap();
+            unmarked(&kept).unwrap().0
+        };
+        (of(0), of(39))
+    };
+    let (first, second) = (Format::FIRST, Format::new(2));
+    assert!(matches!(
+        told(&mut ledger, 3, format(ANEW)),
+        Outcome::Committed(_)
+    ));
+    assert_eq!(formats(&ledger), (second, first), "some at a height");
+    assert_eq!(ledger.errand(&committee()), Some(Deadline::ZERO));
+    let back = Install::Switch {
+        app: shop(),
+        digest: Digest::component(b"asks"),
+    };
+    let refused = Outcome::Aborted(Abort::Outdated(second));
+    assert_eq!(told(&mut ledger, 4, back), refused);
+    for millis in 1..9 {
+        empty(&mut ledger, millis);
+    }
+    assert_eq!(formats(&ledger), (second, second));
+    assert_eq!(ledger.errand(&committee()), None);
 }

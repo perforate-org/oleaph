@@ -104,13 +104,6 @@ impl Rewriting {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Rewritings(BTreeMap<AppName, Rewriting>);
 
-/// The keys that `app` keeps its own.
-fn area_of(app: &AppName) -> Spans {
-    let area = app.area();
-    let end = End::past_prefix(&area);
-    Span::new(area, end).map_or(Spans::EMPTY, Spans::from)
-}
-
 impl Rewritings {
     /// How far the shard is with `app`, if it has any of its values left.
     pub(super) fn of(&self, app: &AppName) -> Option<&Rewriting> {
@@ -124,13 +117,13 @@ impl Rewritings {
 
     /// None of the values of `app` was looked at.
     pub(super) fn begin(&mut self, app: &AppName) {
-        self.add(app, &area_of(app));
+        self.add(app, &app.keys());
         self.resume(app);
     }
 
     /// Those of `app` in `span` were not looked at.
     pub(super) fn add(&mut self, app: &AppName, span: &Spans) {
-        let came = area_of(app).within(span);
+        let came = app.keys().within(span);
         if came.is_empty() {
             return;
         }

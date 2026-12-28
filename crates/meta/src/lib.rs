@@ -75,6 +75,8 @@ mod space;
 
 pub use apps::bodies::{Consignment, Module, module};
 pub use apps::controllers::{BadControllers, Controllers, Controlling};
+pub use apps::data::looked::{Far, Left, Look, Looked};
+pub use apps::data::{Data, Migration, Unreadable};
 pub use apps::history::{Author, BadEntry, Change, Entry, History};
 pub use apps::publications::{Admission, Inadmissible, Publication, Published, Standing};
 pub use apps::publishers::{BadEnrolment, Enrolled, Enrolling, Enrolment, Publishers};
@@ -95,7 +97,7 @@ pub use oleaph_wal::Protection;
 pub use registry::Registry;
 pub use remote::client::{
     Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, enrol,
-    install, keep, mix, protect, registry, report, seat, spend, started,
+    install, keep, looked, mix, protect, registry, report, seat, spend, started,
 };
 pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, Outside, answer, answer_client};
 pub use space::durability::{BadDurability, Durability, Period};

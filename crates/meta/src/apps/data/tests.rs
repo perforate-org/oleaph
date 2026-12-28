@@ -1,0 +1,444 @@
+use std::collections::BTreeSet;
+
+use oleaph_codec::{DecodeError, Reader};
+use oleaph_consensus::Transaction as _;
+use oleaph_data::Format;
+use oleaph_shard::{ShardId, SpaceId};
+use oleaph_storage::{
+    Debut, Digest, Edition, End, Install, KvState, Manifest, Span, Spans, Start, Writing,
+};
+use proptest::prelude::*;
+
+use super::looked::{Far, Left, Look, Looked};
+use super::{Data, Goal, Migration, Unreadable, hear, know, migration};
+use crate::apps::history::{Act, Author, Change};
+use crate::apps::starting::{Came, Started, settle};
+use crate::apps::tests::{Applying, recording, shop};
+use crate::apps::{Apps, Turned, history, record_version, switch_version};
+
+const GAMES: SpaceId = SpaceId::new(2);
+
+/// The versions of `specs/shapes`, and the formats that each says it knows.
+/// `ONE` knows the first only, `TWO` both and can write both. `RASH` is `TWO`
+/// without the way back, and `THREE` dropped the first.
+const ONE: &str = "one";
+const TWO: &str = "two";
+const RASH: &str = "rash";
+const THREE: &str = "three";
+
+const fn says(version: &str) -> &'static str {
+    match version.as_bytes() {
+        b"two" => "map 75 1 2\nsettled 1\n",
+        b"rash" => "map 75 1 2!\nsettled 1\n",
+        b"three" => "map 75 2 3\nsettled 1\n",
+        _ => "settled 1\n",
+    }
+}
+
+fn format(number: u32) -> Format {
+    Format::new(number)
+}
+
+fn digest(version: &str) -> Digest {
+    Digest::component(version.as_bytes())
+}
+
+fn act() -> Act {
+    Act::new(Author::Operator, 7)
+}
+
+/// The meta shard's records, and the shards of the space, each with the keys
+/// that it holds.
+struct Region {
+    kv: KvState,
+}
+
+/// All of the shop's keys, those before `m`, and the others.
+fn keys(which: &str) -> Spans {
+    let at = [shop().area(), b"m".to_vec()].concat();
+    let before = Span::new(Vec::new(), End::Before(at.clone())).unwrap();
+    let after = Span::new(at, End::Unbounded).unwrap();
+    match which {
+        "first" => shop().keys().within(&Spans::from(before)),
+        "second" => shop().keys().within(&Spans::from(after)),
+        _ => shop().keys(),
+    }
+}
+
+impl Region {
+    /// One where the shop runs `version`, set up.
+    fn with(version: &str) -> Self {
+        let mut region = Self {
+            kv: KvState::default(),
+        };
+        assert_eq!(region.puts(version, Debut::Live), Turned::Made);
+        region.comes(1, Came::Up);
+        region
+    }
+
+    fn comes(&mut self, number: u64, came: Came) {
+        let said = Started::new((GAMES, shop()), number, came);
+        assert!(settle(&mut Applying::new(&mut self.kv), &said).unwrap());
+    }
+
+    fn puts(&mut self, version: &str, debut: Debut) -> Turned {
+        let mut txn = Applying::new(&mut self.kv);
+        let (manifest, _) = Manifest::of(version.as_bytes());
+        know(&mut txn, digest(version), &says(version).parse().unwrap());
+        record_version(&mut txn, (GAMES, &shop()), (&manifest, debut), &act()).unwrap()
+    }
+
+    fn deploys(&mut self, version: &str) -> Turned {
+        self.puts(version, Debut::Live)
+    }
+
+    fn switches(&mut self, version: &str) -> Turned {
+        let mut txn = Applying::new(&mut self.kv);
+        switch_version(&mut txn, (GAMES, &shop()), digest(version), &act()).unwrap()
+    }
+
+    fn apps(&self) -> Apps {
+        Apps::read(&self.kv, Ok).unwrap()
+    }
+
+    fn writing(&self) -> Writing {
+        let apps = self.apps();
+        let (_, editions) = apps.of(GAMES).next().unwrap();
+        editions.writing()
+    }
+
+    fn live(&self) -> Digest {
+        self.apps().of(GAMES).next().unwrap().1.live()
+    }
+
+    fn told(&mut self) -> Migration {
+        let read = migration(&mut Applying::new(&mut self.kv), (GAMES, &shop()));
+        read.unwrap().unwrap()
+    }
+
+    fn present(&mut self) -> Vec<u32> {
+        self.told().data().present().map(Format::get).collect()
+    }
+
+    /// The shard `which` says that it goes by `writing`, with `left`.
+    fn says(&mut self, which: &str, writing: Writing, left: Left) -> bool {
+        let shard = ShardId::new(if which == "second" { 6 } else { 5 });
+        let look = Look::new(writing, keys(which), left);
+        let looked = Looked::new((GAMES, shop()), shard, look);
+        hear(&mut Applying::new(&mut self.kv), &looked).unwrap()
+    }
+
+    /// The shard `which` took the records of now, and has values left if they
+    /// changed the format since it said so last.
+    fn hears(&mut self, which: &str, left: Left) -> bool {
+        self.says(which, self.writing(), left)
+    }
+
+    /// The one shard ran `two`, and the format changed.
+    fn changed() -> Self {
+        let mut region = Self::with(ONE);
+        assert_eq!(region.deploys(TWO), Turned::Made);
+        assert_eq!(region.writing().format(), format(1), "the one of before");
+        assert_eq!(region.present(), [1]);
+        assert!(region.hears("all", Left::Nothing));
+        assert_eq!(region.writing().format(), format(2));
+        assert_eq!(region.present(), [1, 2]);
+        region
+    }
+
+    /// The same, and all is rewritten.
+    fn rewritten() -> Self {
+        let mut region = Self::changed();
+        assert!(region.hears("all", Left::Some));
+        assert_eq!(region.present(), [1, 2]);
+        assert!(region.hears("all", Left::Nothing));
+        assert_eq!(region.present(), [2]);
+        region
+    }
+}
+
+fn unread(number: u32) -> Turned {
+    Turned::Unreadable(Unreadable(format(number)))
+}
+
+#[test]
+fn a_change_ends_once_all_is_rewritten_and_the_next_version_drops_the_old_format() {
+    let mut region = Region::rewritten();
+    assert_eq!(region.apps().changing(GAMES).count(), 0, "it is over");
+    assert_eq!(region.told().shards().count(), 0);
+    let changed = region.writing();
+    assert!(!region.hears("all", Left::Nothing), "nobody waits for that");
+    assert_eq!(region.writing(), changed);
+    assert_eq!(region.deploys(THREE), Turned::Made);
+    assert_eq!(region.told().data().goal(), Some(format(3)));
+}
+
+#[test]
+fn an_unfinished_change_keeps_the_old_format() {
+    let mut region = Region::changed();
+    let before = region.writing();
+    assert_eq!(region.deploys(THREE), unread(1));
+    assert_eq!(region.puts(THREE, Debut::Trial), unread(1));
+    assert_eq!((region.live(), region.writing()), (digest(TWO), before));
+    // What a shard said before it had the change does not end it.
+    assert!(region.says("all", Writing::FIRST, Left::Nothing));
+    assert!(region.hears("all", Left::Stopped("no name".into())));
+    assert_eq!(region.present(), [1, 2]);
+    let told = region.told();
+    let far = told.shards().next();
+    assert_eq!(far, Some((ShardId::new(5), Far::Stopped("no name"))));
+}
+
+#[test]
+fn the_format_waits_for_every_shard() {
+    let mut region = Region::with(ONE);
+    let before = region.writing();
+    assert_eq!(region.deploys(TWO), Turned::Made);
+    assert!(region.hears("first", Left::Nothing));
+    assert!(
+        region.says("second", before, Left::Nothing),
+        "one of before"
+    );
+    assert_eq!(region.writing().format(), format(1));
+    assert_eq!(region.apps().changing(GAMES).count(), 1);
+    let told = region.told();
+    let far: Vec<_> = told.shards().map(|(_, far)| far).collect();
+    assert_eq!(far, [Far::Done, Far::Behind]);
+    assert!(region.hears("second", Left::Nothing));
+    assert_eq!(region.writing().format(), format(2));
+    assert!(region.hears("second", Left::Some));
+    let told = region.told();
+    let far: Vec<_> = told.shards().map(|(_, far)| far).collect();
+    assert_eq!(far, [Far::Rewriting], "the first has yet to say");
+    assert!(region.hears("first", Left::Nothing));
+    assert_eq!(region.present(), [1, 2], "the second has some left");
+    assert!(!region.hears("first", Left::Nothing), "it said so");
+    assert!(region.hears("second", Left::Nothing));
+    assert_eq!(region.present(), [2]);
+}
+
+#[test]
+fn before_the_change_the_last_version_runs_again_at_once() {
+    let mut region = Region::with(ONE);
+    assert_eq!(region.deploys(TWO), Turned::Made);
+    assert_eq!(region.switches(ONE), Turned::Made);
+    assert_eq!(region.told().data().goal(), None);
+    assert!(!region.hears("all", Left::Nothing));
+    assert_eq!(region.writing().format(), format(1));
+}
+
+#[test]
+fn after_it_the_last_version_runs_once_all_is_written_back() {
+    let mut region = Region::changed();
+    assert!(region.hears("all", Left::Some));
+    assert_eq!(region.switches(ONE), Turned::Returning(format(1)));
+    let data = region.told().data().clone();
+    assert_eq!(data.back(), Some(Edition::of(digest(ONE))));
+    assert_eq!(region.live(), digest(TWO), "it writes the data back");
+    // Every shard runs it still, as this one said before: it says so again.
+    assert_eq!(region.told().shards().count(), 0);
+    assert!(region.hears("all", Left::Nothing));
+    assert_eq!(region.writing().format(), format(1));
+    assert!(region.hears("all", Left::Some));
+    assert_eq!(region.live(), digest(TWO));
+    assert!(region.hears("all", Left::Nothing));
+    assert_eq!((region.live(), region.present()), (digest(ONE), vec![1]));
+    assert_eq!(region.told().data().goal(), None);
+    let mut txn = Applying::new(&mut region.kv);
+    let told = history::read(&mut txn, GAMES, &shop()).unwrap();
+    let last = told.iter().next().unwrap();
+    assert_eq!((last.change(), last.at()), (Change::Switched, 7));
+    assert_eq!(last.version(), Edition::of(digest(ONE)));
+    // What it writes then is rewritten in the next change.
+    assert_eq!(region.switches(TWO), Turned::Made);
+    assert!(region.hears("all", Left::Nothing));
+    assert_eq!(region.present(), [1, 2]);
+}
+
+#[test]
+fn going_back_is_given_up_for_the_version_that_runs() {
+    let mut region = Region::rewritten();
+    assert_eq!(region.switches(ONE), Turned::Returning(format(1)));
+    assert_eq!(region.switches(TWO), Turned::Made);
+    assert_eq!(region.told().data().goal(), None);
+    // Halfway back, it comes to its newest format again.
+    assert_eq!(region.switches(ONE), Turned::Returning(format(1)));
+    assert!(region.hears("all", Left::Nothing));
+    assert_eq!(region.writing().format(), format(1));
+    assert_eq!(region.switches(TWO), Turned::Made);
+    assert_eq!(region.told().data().goal(), Some(format(2)));
+}
+
+#[test]
+fn a_version_without_a_way_back_writes_its_format_at_once() {
+    let mut region = Region::with(ONE);
+    assert_eq!(region.deploys(RASH), Turned::Made);
+    let writing = region.writing();
+    assert_eq!(writing.format(), format(2));
+    assert_eq!(writing.changed(), writing.stamp());
+    assert_eq!(region.present(), [1, 2]);
+    assert_eq!(region.switches(ONE), unread(2));
+    assert!(region.hears("all", Left::Nothing));
+    assert_eq!(region.present(), [2]);
+    assert_eq!(region.switches(ONE), unread(2), "nor is there one later");
+}
+
+#[test]
+fn one_tried_changes_no_format() {
+    let mut region = Region::with(ONE);
+    let before = region.writing();
+    assert_eq!(region.puts(TWO, Debut::Trial), Turned::Made);
+    assert_eq!(region.writing(), before);
+    assert_eq!(region.told().data().goal(), None);
+    assert_eq!(region.puts(THREE, Debut::Trial), unread(1));
+}
+
+#[test]
+fn an_app_begins_in_the_newest_format() {
+    let mut region = Region::with(TWO);
+    assert_eq!(region.writing().format(), format(2));
+    assert_eq!(region.writing().changed(), 0);
+    assert_eq!(region.present(), [2]);
+    assert_eq!(region.told().data().goal(), None);
+}
+
+#[test]
+fn what_an_app_left_there_is_known_when_it_comes_again() {
+    let mut region = Region::changed();
+    let before = region.writing();
+    recording(&mut region.kv, GAMES, &Install::Removal(shop()));
+    assert_eq!(
+        region.apps().changing(GAMES).count(),
+        1,
+        "some is in the first"
+    );
+    assert_eq!(region.deploys(ONE), unread(2));
+    assert_eq!(region.deploys(TWO), Turned::Made);
+    assert!(region.writing().stamp() > before.stamp());
+    assert!(region.writing().changed() > 0, "all is looked at");
+    assert_eq!(region.present(), [1, 2]);
+    region.comes(2, Came::Up);
+    assert!(region.hears("all", Left::Nothing));
+    assert_eq!(region.present(), [2]);
+    recording(&mut region.kv, GAMES, &Install::Removal(shop()));
+    assert_eq!(region.deploys(TWO), Turned::Made);
+    assert_eq!(region.writing().changed(), 0, "there is nothing to rewrite");
+}
+
+#[test]
+fn an_app_that_never_was_set_up_left_nothing_there() {
+    let mut region = Region {
+        kv: KvState::default(),
+    };
+    assert_eq!(region.deploys(TWO), Turned::Made);
+    region.comes(1, Came::Failed("no currency".into()));
+    assert_eq!(region.deploys(ONE), Turned::Made);
+    assert_eq!(region.writing().format(), format(1));
+    // One that was replaced or removed first may have been.
+    assert_eq!(region.deploys(TWO), Turned::Made);
+    assert_eq!(region.present(), [1, 2]);
+    recording(&mut region.kv, GAMES, &Install::Removal(shop()));
+    assert_eq!(region.deploys(ONE), unread(2));
+}
+
+#[test]
+fn one_removed_before_it_was_set_up_may_have_left_something() {
+    let mut region = Region {
+        kv: KvState::default(),
+    };
+    assert_eq!(region.deploys(TWO), Turned::Made);
+    recording(&mut region.kv, GAMES, &Install::Removal(shop()));
+    assert_eq!(region.deploys(ONE), unread(2));
+    super::forget(&mut Applying::new(&mut region.kv), (GAMES, &shop())).unwrap();
+    assert_eq!(region.deploys(ONE), Turned::Made);
+    let start = region.apps().of(GAMES).next().unwrap().1.start();
+    assert_eq!(start, Start::Starting(2));
+}
+
+#[test]
+fn the_records_carry_the_changes_under_way() {
+    let mut region = Region::changed();
+    assert_eq!(region.switches(ONE), Turned::Returning(format(1)));
+    let apps = region.apps();
+    let mut encoded = Vec::new();
+    apps.encode(&mut encoded).unwrap();
+    let mut reader = Reader::new(&encoded);
+    assert_eq!(Apps::decode(&mut reader, Ok), Ok(apps));
+    assert!(reader.finish().is_ok());
+}
+
+#[test]
+fn nothing_is_told_of_an_app_that_is_not_there() {
+    let mut kv = KvState::default();
+    let mut txn = Applying::new(&mut kv);
+    assert_eq!(migration(&mut txn, (GAMES, &shop())).unwrap(), None);
+    let look = Look::new(Writing::FIRST, keys("all"), Left::Nothing);
+    let looked = Looked::new((GAMES, shop()), ShardId::new(5), look);
+    assert!(!hear(&mut txn, &looked).unwrap());
+    let all = txn.range(std::ops::Bound::Unbounded, std::ops::Bound::Unbounded);
+    assert_eq!(all.unwrap(), []);
+}
+
+#[test]
+fn what_is_out_of_order_or_missing_is_no_data() {
+    let read = |bytes: &[&[u8]]| Data::decode(&mut Reader::new(&bytes.concat()));
+    let (one, two) = (1_u32.to_le_bytes(), 2_u32.to_le_bytes());
+    assert!(read(&[&two, &one, &two, &[0]]).is_ok());
+    assert_eq!(read(&[&two, &two, &one, &[0]]), Err(DecodeError::Invalid));
+    assert_eq!(read(&[&two, &one, &one, &[0]]), Err(DecodeError::Invalid));
+    assert_eq!(read(&[&[0; 4], &[0]]), Err(DecodeError::Invalid));
+    assert_eq!(read(&[&one, &[0; 4], &[0]]), Err(DecodeError::Invalid));
+    assert_eq!(read(&[&one, &one, &[2]]), Err(DecodeError::Tag(2)));
+    let look = [&[0; 16][..], &[0; 4], &[3]].concat();
+    let look = Look::decode(&mut Reader::new(&look));
+    assert_eq!(look, Err(DecodeError::Tag(3)));
+}
+
+pub(crate) fn unreadable() -> impl Strategy<Value = Unreadable> {
+    (1..9_u32).prop_map(|number| Unreadable(format(number)))
+}
+
+fn data() -> impl Strategy<Value = Data> {
+    let back = proptest::option::of(any::<u8>());
+    let goal = proptest::option::of((1..9_u32, any::<u64>(), back));
+    (proptest::collection::btree_set(1..9_u32, 1..4), goal).prop_map(|(present, goal)| Data {
+        present: present.into_iter().map(format).collect::<BTreeSet<_>>(),
+        goal: goal.map(|(to, since, back)| Goal {
+            format: format(to),
+            since,
+            back: back.map(|seed| (Digest::component(&[seed]), act())),
+        }),
+    })
+}
+
+fn looks() -> impl Strategy<Value = Look> {
+    let left = prop_oneof![
+        Just(Left::Nothing),
+        Just(Left::Some),
+        ".{0,8}".prop_map(Left::Stopped),
+    ];
+    let which = prop_oneof![Just("all"), Just("first"), Just("second")];
+    (which, left, 0..9_u64).prop_map(|(which, left, number)| {
+        let writing = Writing::begun(format(1), number).switched(format(2));
+        Look::new(writing.stamped(), keys(which), left)
+    })
+}
+
+pub(crate) fn reports() -> impl Strategy<Value = Looked> {
+    (any::<u32>(), any::<u64>(), looks()).prop_map(|(space, shard, look)| {
+        let of = (SpaceId::new(space), shop());
+        Looked::new(of, ShardId::new(shard), look)
+    })
+}
+
+pub(crate) fn migrations() -> impl Strategy<Value = Migration> {
+    let looks = proptest::collection::vec((any::<u64>(), looks()), 0..3);
+    (1..9_u32, data(), looks).prop_map(|(writing, data, looks)| Migration {
+        writing: Writing::begun(format(writing), 3).stamped(),
+        data,
+        looks: looks
+            .into_iter()
+            .map(|(shard, look)| (ShardId::new(shard), look))
+            .collect(),
+    })
+}

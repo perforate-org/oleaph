@@ -5,11 +5,12 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use oleaph_consensus::NodeId;
+use oleaph_data::{BadFormats, Formats, marked, unmarked};
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    AppName, Body, Call, Calling, Command, Deadline, Digest, End, Install, Interpret, Interpreted,
-    KvState, Language, Library, Message, Outcall, Published, Readiness, Recipient, Request, Said,
-    SpaceId, Span, WriteBatch,
+    AppName, Body, Call, Calling, Command, Deadline, Digest, Duty, End, Install, Interpret,
+    Interpreted, KvState, Language, Library, Message, Outcall, Published, Readiness, Recipient,
+    Request, Said, SpaceId, Span, WriteBatch,
 };
 
 use crate::committee::{Domain, Vouchers};
@@ -155,6 +156,38 @@ impl Interpret for Shop {
         Interpreted::Replied(Vec::new())
     }
 
+    /// The body `asks anew` says that its values under `m` changed once.
+    fn formats(&self, body: Body<'_>) -> Result<Formats, String> {
+        let says = match body.bytes() {
+            ANEW => "map 6d 1 2",
+            _ => "",
+        };
+        says.parse().map_err(|bad: BadFormats| bad.to_string())
+    }
+
+    /// Puts the values that it is given in the format it writes, as they are.
+    fn own(
+        &self,
+        duty: Duty,
+        body: Body<'_>,
+        call: &Call,
+        session: &mut Calling<'_, '_>,
+    ) -> Option<Interpreted> {
+        if duty != Duty::Rewriting {
+            return None;
+        }
+        let values = call.args().iter().skip(1).step_by(2);
+        let batch = call
+            .rewrites()
+            .zip(values)
+            .fold(WriteBatch::new(), |batch, (key, value)| {
+                let (_, value) = unmarked(value).unwrap();
+                batch.put(key, marked(body.writing(), value.to_vec()))
+            });
+        session.write(batch);
+        Some(Interpreted::Replied(Vec::new()))
+    }
+
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
         Err("no libraries".to_owned())
     }
@@ -176,6 +209,9 @@ pub(crate) fn called(procedure: &str, arg: &str) -> Command {
     let procedure = procedure.as_bytes().to_vec();
     Command::Call(Call::app(shop(), procedure, Vec::new(), args))
 }
+
+/// The body of a version of the app whose data changed its format.
+pub(crate) const ANEW: &[u8] = b"asks anew";
 
 /// Installs the app.
 pub(crate) fn install() -> Command {

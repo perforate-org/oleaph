@@ -54,9 +54,9 @@ use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
-    Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KeyValue,
-    KvOp, Leaving, Lifetime, Limit, Lock, Missing, Outcome, Outline, Part as Piece, PartDigest,
-    Prepare, Primary, Release, Scout, Span, TxnId, Version, Whole, Window, WriteBatch, run_apart,
+    Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Draft, KeyValue, KvOp,
+    Leaving, Lifetime, Limit, Lock, Missing, Outcome, Outline, Part as Piece, PartDigest, Prepare,
+    Primary, Release, Scout, Span, TxnId, Version, Whole, Window, WriteBatch, run_apart,
 };
 
 use self::ahead::too_many;

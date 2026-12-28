@@ -13,9 +13,8 @@ use std::ops::Bound;
 use oleaph_data::{Format, Formats, unmarked};
 
 use super::setup;
-use crate::command::call::{Body, Call, Language, Uncatalogued, formats};
-use crate::command::install::{AppName, Release};
-use crate::command::kept::modules;
+use crate::command::call::Call;
+use crate::command::install::AppName;
 use crate::command::kept::rewriting::{Snag, Stopped};
 use crate::command::script::graphing::Graphing;
 use crate::command::txn::{KeyRange, ReadSet, WriteBatch};
@@ -83,7 +82,7 @@ impl<'state, M: Medium> Rewriter<'state, M> {
         let Some(release) = release else {
             return self.state.write(self.version, WriteBatch::new(), noted);
         };
-        let formats = match self.formats_of(release) {
+        let formats = match self.state.formats_of(release.digest()) {
             Ok(formats) => formats,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
@@ -152,17 +151,6 @@ impl<'state, M: Medium> Rewriter<'state, M> {
             }
         }
         Ok(None)
-    }
-
-    /// The formats of the data of the app that `release` is.
-    fn formats_of(&self, release: Release) -> Result<Formats, Abort> {
-        let digest = release.digest();
-        let bytes = modules::body(digest).ok_or(Abort::Unscripted)?;
-        let body = Body::new(digest, &bytes, self.state.procedures.allowance());
-        formats(Language::Wasm, body).map_err(|unread| match unread {
-            Uncatalogued::Uninterpreted => Abort::Uninterpreted,
-            Uncatalogued::Unread(says) => Abort::Unstarted(says.into_bytes()),
-        })
     }
 
     /// The first change that did not do yet what it does once, if this shard,

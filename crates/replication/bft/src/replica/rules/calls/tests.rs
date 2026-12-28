@@ -246,6 +246,17 @@ fn no_controller_installs_a_version_whose_body_no_member_was_sent() {
 }
 
 #[test]
+fn no_controller_has_an_app_rewrite_its_data() {
+    let mut ledger = installed();
+    let step = Command::Install(Install::Rewriting(shop()));
+    let ended = settled(&mut ledger, 1, vec![step]);
+    assert!(
+        matches!(ended.as_slice(), [Settled::Disallowed(_)]),
+        "{ended:?}"
+    );
+}
+
+#[test]
 fn a_reply_burns_of_its_height_by_the_whole_kibibyte() {
     let mut burned = Burned::new();
     burned.reply(1023);
