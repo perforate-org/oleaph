@@ -91,8 +91,8 @@ fn left(state: &KvState) -> Option<usize> {
 /// Whether the shard has yet to look at the key `name` of the shop.
 fn awaits(state: &KvState, name: &str) -> bool {
     let key = [shop().area().as_slice(), name.as_bytes()].concat();
-    let mut all = state.rewritings();
-    all.any(|(app, rewriting)| *app == shop() && rewriting.left().contains(&key))
+    let rewriting = state.rewriting(&shop());
+    rewriting.is_some_and(|rewriting| rewriting.left().contains(&key))
 }
 
 /// What stopped the shop, and why.
