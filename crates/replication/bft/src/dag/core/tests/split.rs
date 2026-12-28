@@ -1,0 +1,124 @@
+//! Members whose blocks some hear late, for ever: no slot may wait for a
+//! block that decides it round after round.
+
+use super::*;
+
+/// The blocks of member 1, a leader, come to member 2 at once and to the
+/// others only once they have made their next. Two of four vote for each,
+/// and two to skip it, which decides nothing by itself: the members decide
+/// those slots by the leader blocks of others three rounds on.
+#[test]
+fn a_leader_whose_votes_split_each_round_holds_up_no_epoch() {
+    let all = |node| config(node).led_by_all();
+    // The first epoch, one leading a round or all, and a later one.
+    let shapes: [(&dyn Fn(u64) -> Config, usize); 4] = [
+        (&config, 1),
+        (&all, 4),
+        (&|node| config(node).led_after(&votes()), 1),
+        (&|node| all(node).led_after(&votes()), 3),
+    ];
+    for (member, ranks) in shapes {
+        let mut split = Split::new(member);
+        split.run(1..=40);
+        // Two rounds on at the soonest, and after a turn of member 1 at
+        // the top at the latest.
+        let decided = split.decided;
+        assert!(decided > ranks * 30, "{decided} of {ranks} a round");
+        assert!(split.waited.is_empty(), "it goes on as soon as it may");
+    }
+}
+
+/// With a new member at the top each round, of three, the leader three
+/// rounds on is always the same: no slot of those is ever decided.
+fn never(node: u64) -> Config {
+    let mut config = config(node).led_after(&votes());
+    config.rota = config.rota.changing();
+    config
+}
+
+#[test]
+fn a_member_that_decides_no_slot_for_long_waits_until_its_timer_runs_out() {
+    let mut split = Split::new(never);
+    split.run(1..=20);
+    assert_eq!(split.decided, 0);
+    // Whatever it holds, once the first slot is 16 rounds back.
+    let waited: Vec<u64> = split.waited.iter().map(|wait| wait.round().get()).collect();
+    assert_eq!(waited, [17, 18, 19, 20]);
+    let of_leaders = |wait: &Wait| wait.patience() == Patience::Leaders;
+    assert!(split.waited.iter().all(of_leaders));
+    // Or once a quorum went on.
+    let (last, next) = (Round::new(21), Round::new(22));
+    let [one, two, three, four] = &mut split.cores[..] else {
+        panic!("four members");
+    };
+    let blocks: Vec<&Block> = split.made.iter().collect();
+    let held = receive(two, &blocks);
+    assert_eq!(held.timer().map(|wait| wait.round()), Some(last));
+    for core in [one, three, four] {
+        assert_eq!(two.round(), last, "no quorum went on yet");
+        let _soon = receive(core, &blocks[1..]);
+        let gone = self::one(&core.handle(Event::Expired(last)));
+        assert_eq!(gone.header().round(), next);
+        let _heard = receive(two, &[&gone]);
+    }
+    assert_eq!(two.round(), next);
+}
+
+/// Four members, which hear the blocks of the first late but for the
+/// second.
+struct Split {
+    cores: Vec<Core>,
+    /// The blocks of the last round, of which none was told.
+    made: Vec<Block>,
+    /// How many slots member 2 decided.
+    decided: usize,
+    /// The waits of member 2 with every block of the round in hand.
+    waited: Vec<Wait>,
+}
+
+impl Split {
+    fn new(member: impl Fn(u64) -> Config) -> Self {
+        let mut cores: Vec<Core> = (1..=4).map(|node| Core::new(member(node))).collect();
+        let start = |core: &mut Core| one(&core.handle(Event::Start));
+        let made = cores.iter_mut().map(start).collect();
+        Self {
+            cores,
+            made,
+            decided: 0,
+            waited: Vec::new(),
+        }
+    }
+
+    /// Each round, each member hears of the others' last blocks, and waits
+    /// no longer; and only then of that of member 1, but for member 2.
+    fn run(&mut self, rounds: std::ops::RangeInclusive<u64>) {
+        for round in rounds.map(Round::new) {
+            let last = std::mem::take(&mut self.made);
+            let (late, soon): (Vec<Block>, Vec<Block>) = last
+                .into_iter()
+                .partition(|block| block.header().author() == NodeId::new(1));
+            for core in &mut self.cores {
+                let near = core.node() == NodeId::new(2);
+                let told = soon.iter().chain(late.iter().filter(|_| near));
+                let told: Vec<&Block> = told.collect();
+                let mut steps: Vec<Step> = told.iter().map(|one| receive(core, &[one])).collect();
+                if near {
+                    self.waited.extend(steps.last().and_then(Step::timer));
+                }
+                steps.push(core.handle(Event::Expired(round)));
+                for step in steps {
+                    self.made.extend(step.made().to_vec());
+                    if near {
+                        self.decided += step.decided().len();
+                    }
+                }
+            }
+            // They come in the end.
+            for core in &mut self.cores {
+                let step = receive(core, &late.iter().collect::<Vec<_>>());
+                assert!(step.made().is_empty(), "it made its block before");
+            }
+            assert_eq!(self.made.len(), 4, "each made its block after {round:?}");
+        }
+    }
+}
