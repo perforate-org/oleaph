@@ -421,11 +421,11 @@ fn a_silent_members_slots_are_skipped() {
     let decided = network.agreed();
     assert!(decided.len() >= 6, "{decided:?}");
     for (slot, decision) in &decided {
-        let silent = slot.round().get() % 4 == 1;
+        let silent = slot.round().get() % 12 <= 3;
         assert_eq!(
             *decision == Decision::Skip,
             silent,
-            "member 1 leads rounds 1, 5 and 9: {slot:?}"
+            "member 1 leads rounds 1 to 3: {slot:?}"
         );
     }
 }
@@ -462,14 +462,18 @@ fn a_wait_lasts_twice_as_long_for_each_that_ran_out_since_a_commit() {
     };
     assert!(later.starts(Some(wait(0))));
     assert!(wait(0).starts(None));
-    // Three members wait for the fourth, silent, each time it leads,
-    // and commit the others' slots between: each wait is a first one.
+    // Three members wait for the fourth, silent, in each round of its
+    // turn to lead, and commit the others' slots before its next: the
+    // first wait of each turn is a first one.
     let mut network = Network::new(CALM, &[1]);
-    network.run(10);
-    let waits = &network.seats[0].waits;
-    let rounds: BTreeSet<u64> = waits.iter().map(|one| one.round().get()).collect();
-    assert_eq!(rounds, BTreeSet::from([1, 5, 9]));
-    assert!(waits.iter().all(|one| one.lasts(first, most) == first));
+    network.run(16);
+    let waits: BTreeMap<u64, Duration> = network.seats[0]
+        .waits
+        .iter()
+        .map(|one| (one.round().get(), one.lasts(first, most)))
+        .collect();
+    let turn = |from: u64| (from..).zip([first, first * 2, first * 4]);
+    assert_eq!(waits, turn(1).chain(turn(13)).collect());
 }
 
 #[test]
@@ -736,8 +740,10 @@ fn a_member_asks_for_every_block_it_lacks_that_a_new_one_refers_to() {
     let mut network = Network::new(Weather { seed: 5, lost: 0 }, &[]);
     network.run(4);
     let first = made(&network, 1, 1);
-    let second = made(&network, 3, 2);
-    let third = made(&network, 3, 3);
+    let third = made(&network, 1, 3);
+    let of_another = |cited: &&Cited| cited.round().get() == 2 && cited.author().get() != 1;
+    let of_second = third.cited().iter().find(of_another).unwrap();
+    let second = made(&network, of_second.author().get(), 2);
     let lacked = |block: &Block, held: &[&Block]| -> BTreeSet<Cited> {
         block
             .cited()
@@ -1233,8 +1239,8 @@ fn a_member_takes_a_block_in_once_it_holds_the_parcel_the_block_names() {
     assert_eq!(still.lacking(), &lacking);
     assert_eq!(cores[1].parcel(other.named()), None);
     assert_eq!(cores[1].block(id), None);
-    // Member 3 holds the parcel, and its block of round 3, which it
-    // leads, refers to the one that names it.
+    // Member 3 holds the parcel, and its block of round 3 refers to the
+    // one that names it, of the leader of round 2.
     let third = one(&receive(&mut cores[2], &[&first[0], &first[1]]));
     let _waits = receive(&mut cores[2], &[&named]);
     let came = cores[2].handle(Event::Delivered(NodeId::new(1), load.clone()));
@@ -1272,7 +1278,7 @@ fn a_member_starts_again_with_the_parcels_it_kept() {
     let mut early = Core::new(config(4));
     let _own = early.handle(Event::Start);
     let _kept = early.handle(Event::Delivered(NodeId::new(1), load));
-    let _first = receive(&mut early, &[&kept[0], &kept[1]]);
+    let _first = receive(&mut early, &[&kept[0], &kept[1], &kept[2]]);
     assert_eq!(receive(&mut early, &[&named]).lacking(), &BTreeSet::new());
     assert_eq!(early.block(named.header().id()), Some(&named));
     // Without the parcel it does not hold its own block.
@@ -1285,10 +1291,14 @@ fn a_block_that_waits_for_a_parcel_asks_for_the_blocks_it_refers_to_too() {
     let load = parcel(7, 1);
     let (mut cores, first, named) = consigned(&load);
     // Member 3 has no block of round 1 but its own: the block of round
-    // 2 waits for those, and for the parcel.
+    // 2, of its leader, waits for the others, and for the parcel.
     let waits = receive(&mut cores[2], &[&named]);
     assert_eq!(waits.lacking().len(), 1);
-    assert_eq!(waits.wanted().len(), 1, "that of member 2: {first:?}");
+    assert_eq!(
+        waits.wanted().len(),
+        2,
+        "those of members 1 and 2: {first:?}"
+    );
 }
 
 #[test]
@@ -1500,11 +1510,13 @@ fn a_block_waits_for_its_authors_last_until_a_later_leader_block_is_committed() 
     // The last rounds first: it takes all in at once, with the first.
     let mut all: Vec<&Block> = held.iter().collect();
     all.sort_by_key(|block| std::cmp::Reverse(block.header().round()));
-    let caught = receive(&mut late, &all);
-    let waited = caught
-        .timer()
-        .map(|wait| late.handle(Event::Expired(wait.round())));
-    let again = one(waited.as_ref().unwrap_or(&caught));
+    let mut caught: Vec<Step> = all
+        .iter()
+        .map(|block| receive(&mut late, &[block]))
+        .collect();
+    let waits = caught.iter().filter_map(Step::timer).next_back();
+    caught.extend(waits.map(|wait| late.handle(Event::Expired(wait.round()))));
+    let again = caught.iter().flat_map(Step::made).next().unwrap().clone();
     let own: Vec<BlockId> = again
         .cited()
         .iter()
@@ -1529,7 +1541,9 @@ fn a_block_waits_for_its_authors_last_until_a_later_leader_block_is_committed() 
     assert!(new.block(early.header().id()).is_none());
     // It starts again with the blocks it took in, that one too: it
     // finds the leader blocks committed again first.
-    let kept = held.iter().cloned().chain([again.clone()]);
+    let last = new.made(new.node(), new.round());
+    let last = last.filter_map(|(id, _)| new.block(id).cloned());
+    let kept = held.iter().cloned().chain([again.clone()]).chain(last);
     let back = Core::recover(shallow(1), kept, []);
     assert!(back.block(again.header().id()).is_some());
     assert_eq!(back.round(), new.round());
@@ -1763,6 +1777,7 @@ fn a_member_that_let_old_blocks_go_starts_again_where_its_node_holds_the_state()
         // It gives the decisions after that, and the heights go on
         // from the one it starts at, the same as the others'.
         heights(&mut network, 6..=8);
+        network.run(46);
         let decided = network.agreed();
         assert!(commits(&decided) > 30, "seed {seed}");
         let again = &network.seats[2];
@@ -1774,7 +1789,10 @@ fn a_member_that_let_old_blocks_go_starts_again_where_its_node_holds_the_state()
             .filter_map(Subdag::height)
             .map(Height::get)
             .collect();
-        assert_eq!(run, (1..=8).collect::<Vec<u64>>(), "seed {seed}");
+        // Two commands may share a height.
+        assert!((6..=8).contains(&run.len()), "seed {seed}: {run:?}");
+        assert!(run.iter().copied().eq((1..).take(run.len())), "{run:?}");
+        assert_eq!(again.ran.last().map(|ran| ran[0]), Some(8), "seed {seed}");
     }
 }
 
@@ -1865,15 +1883,19 @@ fn in_epoch(epoch: u64) -> Vouchers {
     Vouchers::new(Epoch::new(epoch), committee(), DOMAIN)
 }
 
-/// A member of the shard's third epoch, whose leaders the votes of the
-/// second pick: member 2 gave the one there was.
-fn later(node: u64) -> Config {
+/// The votes of an epoch in which member 2 gave the one there was.
+fn votes() -> Scores {
     let mut votes = 1_u32.to_le_bytes().to_vec();
     votes.extend(2_u64.to_le_bytes());
     votes.extend(1_u64.to_le_bytes());
-    let votes = Scores::decode(&mut Reader::new(&votes)).unwrap();
+    Scores::decode(&mut Reader::new(&votes)).unwrap()
+}
+
+/// A member of the shard's third epoch, whose leaders the votes of the
+/// second pick.
+fn later(node: u64) -> Config {
     let config = Config::new(NodeId::new(node), key(node), in_epoch(2));
-    config.led_after(&votes).restless()
+    config.led_after(&votes()).restless()
 }
 
 #[test]
@@ -1972,5 +1994,6 @@ mod foreseen;
 mod pace;
 mod parcels;
 mod resting;
+mod split;
 mod standing;
 mod stolen;

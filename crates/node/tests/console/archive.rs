@@ -398,6 +398,9 @@ impl Four {
     }
 }
 
+//= docs/bft.md#other-lines
+//# A node that would keep its [archive](backup.md) longer than this does not
+//# start.
 /// Each operator goes by the record of their own member alone, and they come
 /// to the same state.
 #[test]
