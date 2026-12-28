@@ -3622,6 +3622,7 @@ dependencies = [
  "postcard",
  "proptest",
  "serde",
+ "thiserror",
  "tokio",
 ]
 

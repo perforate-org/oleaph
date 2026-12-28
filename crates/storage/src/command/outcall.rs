@@ -199,6 +199,11 @@ impl Request {
         self.limit
     }
 
+    /// Whether whoever sent it takes `response`, whose body may be too long.
+    pub(crate) fn takes(&self, response: &Response) -> bool {
+        u32::try_from(response.body.len()).is_ok_and(|len| len <= self.limit)
+    }
+
     /// Appends `method u8 | url | count u32 | (name | value)* | body |
     /// limit u32`, the url, each name and value, and the body length
     /// prefixed.
