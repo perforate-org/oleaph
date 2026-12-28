@@ -12,6 +12,7 @@
 //! once for the process among its [`modules`]. Both halves of a split
 //! keep every app.
 
+pub(crate) mod bucket;
 pub(crate) mod charge;
 pub(crate) mod leaving;
 pub(crate) mod modules;

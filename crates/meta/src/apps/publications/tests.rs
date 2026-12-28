@@ -398,6 +398,16 @@ fn a_node_admits_what_the_token_was_asked_for() {
 
     let asks = ask(Right::Live, b"one");
     let token = vouched("a", &asks.audience());
+    let admission = Admission::of(&live, &asks, &token).unwrap();
+    for (now, holds) in [
+        (NOW - 1, false),
+        (NOW, true),
+        (NOW + HOLDS - 1, true),
+        (NOW + HOLDS, false),
+    ] {
+        let at = UNIX_EPOCH.checked_add(Duration::from_secs(now)).unwrap();
+        assert_eq!(admission.holds_at(at), holds, "{now}");
+    }
     let of = |id| {
         let vouched = vouched(id, &asks.audience());
         admits(&live, &asks, &vouched, Debut::Live)

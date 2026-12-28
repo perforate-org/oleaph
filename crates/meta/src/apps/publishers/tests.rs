@@ -18,10 +18,15 @@ pub(crate) fn enrolments() -> impl Strategy<Value = Enrolment> {
         Just(Grant::PullRequests),
         ".{1,8}".prop_map(|branch| Grant::Live(Source::Branch(branch))),
     ];
-    ("[a-z]{1,8}", any::<(u64, u64)>(), ".{1,8}", grants).prop_map(
-        |(app, (repository, owner), workflow, grant)| {
+    let names = ("[a-z]{1,8}", proptest::option::of("[a-z.]{3,8}"));
+    (names, any::<(u64, u64)>(), ".{1,8}", grants).prop_map(
+        |((app, bucket), (repository, owner), workflow, grant)| {
             let publisher = Publisher::new(Issuer::github(), repository, owner, workflow, grant);
-            Enrolment::new(app.parse().unwrap(), publisher.unwrap())
+            let enrolment = Enrolment::new(app.parse().unwrap(), publisher.unwrap());
+            match bucket.and_then(|bucket| bucket.parse().ok()) {
+                Some(bucket) => enrolment.with_files(bucket),
+                None => enrolment,
+            }
         },
     )
 }
@@ -50,6 +55,17 @@ proptest! {
     }
 }
 
+const PUBLISHER: &str = "github https://token.actions.githubusercontent.com 1 2 a.yml live tags";
+
+#[test]
+fn a_publisher_has_a_bucket_for_the_files_or_none() {
+    let read = |app: &str| format!("{app} {PUBLISHER}").parse::<Enrolment>().unwrap();
+    assert_eq!(read("shop").bucket(), None);
+    let site = read("shop bucket:site");
+    assert_eq!(site.bucket(), Some(&"site".parse().unwrap()));
+    assert_eq!(site, read("shop").with_files("site".parse().unwrap()));
+}
+
 #[test]
 fn what_says_nothing_of_publishers_does_not_read() {
     let id = "0".repeat(32);
@@ -60,6 +76,9 @@ fn what_says_nothing_of_publishers_does_not_read() {
         "remove 0",
         "add shop",
         &format!("add {id} shop"),
+        &format!("add {id} shop bucket:site"),
+        &format!("add {id} shop bucket:S {PUBLISHER}"),
+        &format!("add {id} shop bucket: {PUBLISHER}"),
     ] {
         assert_eq!(wrong.parse::<Enrolling>(), Err(BadEnrolment), "{wrong}");
     }

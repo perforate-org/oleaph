@@ -13,6 +13,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::{self, PemObject as _};
 use rustls::{ClientConfig, RootCertStore};
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::timeout;
@@ -39,35 +40,63 @@ const PAUSES: [Duration; 4] = [
     Duration::from_millis(6_400),
 ];
 
-/// How servers elsewhere are spoken with over TLS: those whose certificates
-/// the roots vouch for that Mozilla trusts.
-///
-/// # Errors
-///
-/// When TLS refuses the configuration.
-pub fn tls() -> Result<ClientConfig, rustls::Error> {
-    tls_trusting([])
+/// Whose word counts for the certificates of servers elsewhere: the roots that
+/// Mozilla trusts, and those that are added.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Authorities(Vec<CertificateDer<'static>>);
+
+/// A file does not name authorities.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum BadAuthorities {
+    /// It is not PEM.
+    #[error("not certificates in PEM: {0}")]
+    Pem(#[from] pem::Error),
+    /// It holds no certificate.
+    #[error("no certificate in PEM")]
+    None,
+    /// One of its certificates cannot vouch for others.
+    #[error("not the certificate of an authority: {0}")]
+    Certificate(#[from] rustls::Error),
 }
 
-/// As [`tls`], where the certificates `others` vouch for others as well.
-///
-/// # Errors
-///
-/// When TLS refuses the configuration, or one of `others`.
-pub fn tls_trusting(
-    others: impl IntoIterator<Item = CertificateDer<'static>>,
-) -> Result<ClientConfig, rustls::Error> {
-    let mut roots = RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    for other in others {
-        roots.add(other)?;
+impl Authorities {
+    /// These, and those whose certificates `pem` holds.
+    ///
+    /// # Errors
+    ///
+    /// When it holds none, or something else.
+    pub fn and(mut self, pem: &[u8]) -> Result<Self, BadAuthorities> {
+        let mut added = RootCertStore::empty();
+        for certificate in CertificateDer::pem_slice_iter(pem) {
+            let certificate = certificate?;
+            added.add(certificate.clone())?;
+            self.0.push(certificate);
+        }
+        if added.is_empty() {
+            return Err(BadAuthorities::None);
+        }
+        Ok(self)
     }
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
-    Ok(ClientConfig::builder_with_provider(provider.into())
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth())
+
+    /// How the servers they vouch for are spoken with over TLS.
+    ///
+    /// # Errors
+    ///
+    /// When TLS refuses the configuration.
+    pub fn tls(self) -> Result<ClientConfig, rustls::Error> {
+        let mut roots = RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        for added in self.0 {
+            roots.add(added)?;
+        }
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        Ok(ClientConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth())
+    }
 }
 
 /// What a server answered, all of it.
@@ -93,13 +122,23 @@ impl Fetcher {
     ///
     /// When its thread cannot start, or TLS refuses its configuration.
     pub fn new(thread: &str) -> io::Result<Self> {
+        Self::trusting(thread, Authorities::default())
+    }
+
+    /// One whose own thread is named `thread`, which asks the servers that
+    /// `authorities` vouch for.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new).
+    pub fn trusting(thread: &str, authorities: Authorities) -> io::Result<Self> {
         let runtime = Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name(thread)
             .enable_all()
             .build()?;
         let connector = HttpsConnectorBuilder::new()
-            .with_tls_config(tls().map_err(io::Error::other)?)
+            .with_tls_config(authorities.tls().map_err(io::Error::other)?)
             .https_or_http()
             .enable_http1()
             .build();
@@ -201,7 +240,7 @@ mod tests {
     use hyper::{Request, StatusCode};
     use tokio::runtime::Builder;
 
-    use super::{Fetcher, causes, patience};
+    use super::{Authorities, BadAuthorities, Fetcher, causes, patience};
 
     /// A server that answers one request after the other with `answers`, each
     /// on a connection of its own.
@@ -311,5 +350,15 @@ mod tests {
         }
         let deep = Outer(io::Error::other("inner"));
         assert_eq!(causes(&deep), "outer: inner");
+    }
+
+    #[test]
+    fn what_is_no_authority_is_told() {
+        let and = |pem: &str| Authorities::default().and(pem.as_bytes()).unwrap_err();
+        assert!(matches!(and(""), BadAuthorities::None));
+        let of =
+            |inside| format!("-----BEGIN CERTIFICATE-----\n{inside}\n-----END CERTIFICATE-----\n");
+        assert!(matches!(and(&of("AAAA")), BadAuthorities::Certificate(_)));
+        assert!(matches!(and(&of("!")), BadAuthorities::Pem(_)));
     }
 }
