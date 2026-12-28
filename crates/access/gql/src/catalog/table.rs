@@ -483,11 +483,6 @@ impl Table {
         labels.all(|other| other == label).then_some(label)
     }
 
-    /// Whether rows may lack `property` still, or have it of another type.
-    fn is_changing(&self, property: PropertyId) -> bool {
-        self.is_new(property) || self.stage == Stage::Altered(property)
-    }
-
     /// Its columns, in the order they were declared.
     #[must_use]
     pub fn columns(&self) -> &[Column] {

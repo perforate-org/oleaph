@@ -74,10 +74,10 @@ impl<'c> Said<'c> {
         let table = self.standing_table(Rows::Nodes(label));
         let is_key = table.is_some_and(|table| {
             let key = table.primary().and_then(|key| key.by().alone());
+            // A primary key is declared with its table, so no row lacks it.
             let mut columns = table.column(property).into_iter();
             table.telling == Telling::All
                 && key == Some(property)
-                && !table.is_changing(property)
                 && columns.any(|column| is_exact(column.kind()))
         });
         is_key && self.one_by(label, property).is_some()

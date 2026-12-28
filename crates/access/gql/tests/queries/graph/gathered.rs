@@ -7,12 +7,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
-    Apart, Carried, Distance, Effort, Fragment, Graph, Listing, Named, Page, Paged, Parsed, Parted,
-    Posed, Query, Question, RecordOf, Stretch, Told, Uuid, Uuids,
+    Allowed, Apart, Carried, Distance, Effort, Fragment, Graph, Listing, Named, Page, Paged,
+    Parsed, Parted, Posed, Query, Question, RecordOf, Stretch, Told, Uuid, Uuids, View, Viewed,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 
 use super::{Held, Link, Node, name, named};
+use crate::written::people;
 
 /// How many rows a question may take and make at first.
 const FEW: usize = 12;
@@ -178,4 +179,17 @@ fn a_hop_makes_no_row_that_the_edge_which_closes_the_circle_would_drop() {
     // It is by much less that they are not too much.
     let open = "MATCH (a:First)-[:LED]->(b)-[:LED]->(c) RETURN c";
     assert_eq!(ask(open), (28, 1));
+}
+
+#[test]
+fn whoever_does_not_see_all_is_answered_at_once_too() {
+    let (held, _) = people();
+    let view = View::new(&Allowed::default(), held.catalog());
+    let parsed = Parsed::gql("MATCH (a)-[:KNOWS]->(b) RETURN b.name").unwrap();
+    let query = Query::new(&parsed, view.catalog(), &BTreeMap::new()).unwrap();
+    let all = Gathered::new(&held);
+    let viewed = Viewed::new(&view, &all);
+    let found = query.spread(&viewed).now_or_never().unwrap();
+    assert!(found.is_ok(), "nothing, for all they know");
+    assert_eq!(held.trips(), 0, "no rows went from part to part");
 }
