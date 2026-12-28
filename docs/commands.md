@@ -35,6 +35,7 @@ the page that explains it. A test compares this page with the program.
 | `oleaph prune <places>` | removes what is too old from the copies |
 | `oleaph operator key <file>` | makes a secret for an operator, in a file of its own, and prints its public keys |
 | `oleaph operator sign <file> <statement>` | signs with it what `vouch` prints for a [registration](bft.md#record-something) |
+| `oleaph --version` | prints the release, which nodes and clients [have to share](install.md#which-versions-go-together) |
 
 A command that joins a cluster takes `--dir <dir>`, the directory of the client's secret, then
 `--peer <id>=<addr>,<key>` or `--charter <file>` to say where to start, and `--space <name>`
@@ -181,6 +182,8 @@ may be larger than memory, or move a range to another space:
 | `install`, `try`, `switch`, `rollback`, `uninstall` | change the version that an app runs |
 | `apps` | lists the apps of every space, their limits and what they used |
 | `errors <name> <app>`, `pages <name> <app>` | show [why it failed, and how its pages were answered](apps.md#watch-an-app) |
+| `config <name> <app> <file>` | gives an app's [setup](apps.md#set-an-app-up-once) what it reads, or `none` |
+| `migrations <name> <app>` | tells how far [the app's data](apps.md#change-the-data-an-app-keeps) is with a change of its format |
 | `history <name> <app>` | tells [who published which version, and when](apps.md#see-who-published-what) |
 | `controllers <name>` | lists or sets the keys that may change the apps from elsewhere |
 | `publishers <name>` | lists, adds or removes the [CI jobs](apps.md#let-a-ci-service-publish-an-app) that may |

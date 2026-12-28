@@ -12,7 +12,7 @@ use oleaph_storage::{
 use super::interpreting;
 
 /// The handler of `tests/web-guest/src/main.rs`, built by its `build.sh`.
-const WEB_GUEST: &[u8] = include_bytes!("../../tests/web-guest.wasm");
+pub(super) const WEB_GUEST: &[u8] = include_bytes!("../../tests/web-guest.wasm");
 
 fn web() -> AppName {
     "web".parse().unwrap()
@@ -57,7 +57,7 @@ fn visit(
 }
 
 /// The status and body of the response `reply` holds.
-fn answered(reply: &Interpreted) -> (u16, String) {
+pub(super) fn answered(reply: &Interpreted) -> (u16, String) {
     let Interpreted::Replied(bytes) = reply else {
         panic!("no response: {reply:?}");
     };

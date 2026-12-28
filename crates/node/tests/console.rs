@@ -78,6 +78,13 @@ fn key_prints_the_same_key_every_time() {
 }
 
 #[test]
+fn the_program_says_its_version() {
+    let (went, said) = once("--version", &[]);
+    assert!(went);
+    assert_eq!(said, concat!("oleaph ", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
 fn a_bad_command_line_fails_with_a_message() {
     let output = Command::new(OLEAPH).arg("serve").output().unwrap();
     assert!(!output.status.success(), "fails");
@@ -305,6 +312,11 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
         "error on s0: Raft refused the request: the members would stay as they are",
         "a voter is no learner"
     );
+    let other = tempfile::tempdir().unwrap();
+    let add = format!("add 4 127.0.0.1:1 {}", key_of(other.path()));
+    let added = console.ask(&add, 1);
+    assert!(added.starts_with("ok on s0, s1"), "{added}");
+    assert_eq!(console.ask(&add, 1), added, "asked again, it is one still");
     payments_settings(&mut console, dir.path());
     operator_moves_keys(&mut console, dir.path());
     assert!(console.quit().is_empty(), "says nothing after quit");
