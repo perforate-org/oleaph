@@ -219,7 +219,11 @@ impl Graphing for Look<'_> {
         let every = every_held(self.keys, label)?;
         self.reaches()?;
         let at = self.at.get();
-        let page = |roster: &_| Ok(self.past.list(self.graph, roster, |version| version <= at));
+        let page = |roster: &_| {
+            Ok(self
+                .past
+                .list(self.graph, roster, (at, |version| version <= at)))
+        };
         every.whole(MOST_LISTED, page)
     }
 

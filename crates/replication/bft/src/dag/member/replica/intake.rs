@@ -138,6 +138,12 @@ impl Intake {
         Arc::clone(&self.foresight.lock())
     }
 
+    /// Checks signatures as `member` does at `now` from here on.
+    pub(super) fn look(&self, member: &Member, now: Time) {
+        let foresight = Arc::new(Foresight::of(member, now));
+        *self.foresight.lock() = foresight;
+    }
+
     /// Hands `handed` in after the others. Whose turn it is then has to
     /// [take](Self::take) them all.
     pub(super) fn put(&self, handed: Handed) -> Charge {
@@ -152,7 +158,7 @@ impl Intake {
     /// All that were handed in, in that order, for `member` to take in
     /// at `now`.
     pub(super) fn take(&self, member: &Member, now: Time) -> Vec<Handed> {
-        *self.foresight.lock() = Arc::new(Foresight::of(member, now));
+        self.look(member, now);
         take(&mut self.handed.lock())
     }
 }
