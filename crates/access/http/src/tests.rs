@@ -698,6 +698,8 @@ async fn a_signed_update_calls_as_its_signer_and_is_delivered_once() {
     assert_ne!(theirs.delivery(), Some(delivery));
 }
 
+//= docs/apps.md#who-calls
+//# the app then sees who made it. Without one, the caller is nobody.
 #[tokio::test]
 async fn a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one() {
     use hyper::Method;

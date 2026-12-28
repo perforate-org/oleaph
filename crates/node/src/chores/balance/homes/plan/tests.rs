@@ -76,6 +76,12 @@ fn replace(shard: u64, gone: u64, by: u64) -> (u64, Act) {
 
 const META: u64 = 0;
 
+//= docs/cluster.md#where-replicas-are
+//# Once it has not answered for 30 minutes, the other nodes copy its shards
+//# from the replicas that are left.
+//= docs/cluster.md#where-replicas-are
+//# A replica is copied before the one it replaces goes, and both change
+//# places in one step, so a shard never counts on fewer votes than before.
 #[test]
 fn a_lost_node_is_replaced_by_the_one_that_holds_the_least() {
     let cluster = || {
@@ -126,6 +132,8 @@ fn a_node_that_is_quiet_for_a_while_keeps_its_shards_but_takes_none() {
     );
 }
 
+//= docs/cluster.md#where-replicas-are
+//# While more than a third do not answer, nothing is copied
 #[test]
 fn nothing_is_copied_while_more_than_a_third_are_silent_or_in_a_small_cluster() {
     let lost = || in_presence(Presence::Lost);
@@ -205,6 +213,10 @@ fn a_node_takes_in_one_shard_at_a_time() {
     );
 }
 
+//= docs/cluster.md#where-replicas-are
+//# If a shard needs a new replica and no node has room,
+//# `oleaph_shards_without_room` on the `--metrics` page of the node that
+//# leads `s0` is above zero
 #[test]
 fn a_shard_is_stuck_while_no_node_has_room_for_it() {
     let full = || Host::new(Presence::Here, Some(room(100, 1_000)), None);
@@ -225,6 +237,8 @@ fn a_shard_is_stuck_while_no_node_has_room_for_it() {
     assert_eq!(stuck(hosts(small), whole()), 0, "the operator says");
 }
 
+//= docs/cluster.md#where-replicas-are
+//# No replica moves to a node whose disk is more than 80 % full
 #[test]
 fn a_node_keeps_a_fifth_of_its_disk_free() {
     let with = |free| Host {
@@ -320,6 +334,8 @@ fn a_shard_of_a_grown_cluster_gets_three_voters() {
     );
 }
 
+//= docs/cluster.md#where-replicas-are
+//# Replicas of a shard are spread over as many `--place`s as there are.
 #[test]
 fn voters_stand_in_as_many_data_centers_as_they_can() {
     let lost = Host {
@@ -349,6 +365,11 @@ fn voters_stand_in_as_many_data_centers_as_they_can() {
     );
 }
 
+//= docs/cluster.md#add-and-remove-nodes
+//# Once three do, the node takes in `s0` alone, and shards move to it on
+//# their own.
+//= docs/cluster.md#where-replicas-are
+//# Replicas move from the fullest nodes to those with the most room.
 #[test]
 fn a_shard_moves_from_a_full_node_to_an_empty_one() {
     let cluster = || hosts([here(), here(), here(), here()]);
@@ -450,6 +471,8 @@ fn a_larger_disk_takes_more() {
     assert_eq!(acts(cluster(unknown), shards()), [invite(1, 5)]);
 }
 
+//= docs/cluster.md#where-replicas-are
+//# Three of them vote, or five in a cluster of five nodes or more.
 #[test]
 fn the_meta_shard_keeps_three_or_five_voters_and_every_node() {
     let of = |third| hosts([here(), here(), in_presence(third), here(), here()]);
@@ -487,6 +510,9 @@ fn the_meta_shard_keeps_three_or_five_voters_and_every_node() {
     );
 }
 
+//= docs/cluster.md#where-replicas-are
+//# In a cluster of more than 12 nodes, each shares shards with about ten
+//# others.
 #[test]
 fn a_node_is_crowded_by_an_eleventh_partner() {
     // Node 1 of 13 shares a shard with each of `partners`.
@@ -507,6 +533,9 @@ fn a_node_is_crowded_by_an_eleventh_partner() {
     assert_eq!(crowded(&eleven, 2), 0, "one it shares with already");
 }
 
+//= docs/cluster.md#where-replicas-are
+//# In a cluster of more than 12 nodes, each shares shards with about ten
+//# others.
 #[test]
 fn a_node_of_a_large_cluster_shares_shards_with_few_others() {
     // Node 1 shares shards with 2 to 11.
@@ -629,6 +658,15 @@ fn models() -> impl Strategy<Value = Model> {
 }
 
 proptest! {
+    //= docs/cluster.md#add-and-remove-nodes
+    //# The other nodes take its replicas over first, so every shard keeps
+    //# three replicas throughout.
+    //= docs/cluster.md#where-replicas-are
+    //# Replicas of a shard are spread over as many `--place`s as there are.
+    //= docs/cluster.md#where-replicas-are
+    //# A replica is copied before the one it replaces goes, and both change
+    //# places in one step, so a shard never counts on fewer votes than
+    //# before.
     #[test]
     fn a_cluster_settles_with_every_shard_on_nodes_that_stay(model in models()) {
         let mut model = model;

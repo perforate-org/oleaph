@@ -24,6 +24,8 @@ fn takes(directory: &Side) -> [Taking; 2] {
     sharers.map(|(_, taking)| taking)
 }
 
+//= docs/shared-shards.md#empty-a-shard
+//# No new space goes to shard 91 after that.
 #[test]
 fn a_shard_that_is_to_be_empty_takes_no_space_until_it_is_shared_again() {
     let [mut directory, east, _] = laden();
@@ -61,6 +63,9 @@ fn a_shard_that_nobody_shares_is_not_emptied() {
     assert_eq!(refusal(&own), "s3 is reserved for t1");
 }
 
+//= docs/shared-shards.md#empty-a-shard
+//# The directory's nodes move those that are there to the other shared shards,
+//# many at a time, but fill none of these to 80% or more.
 #[test]
 fn many_spaces_leave_at_a_time_as_far_as_there_is_room() {
     let [mut directory, mut east, mut west] = laden();
@@ -145,6 +150,9 @@ fn a_shard_that_is_to_be_empty_relieves_none() {
     unrelieved(&relieve(&mut directory, &east, &west));
 }
 
+//= docs/shared-shards.md#empty-a-shard
+//# The directory's nodes move those that are there to the other shared shards,
+//# many at a time, but fill none of these to 80% or more.
 #[test]
 fn those_that_leave_are_spread_over_where_there_is_room() {
     let [_, east, west] = laden();
