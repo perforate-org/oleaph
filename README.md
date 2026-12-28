@@ -113,8 +113,9 @@ Oleaph DB is the base. The services keep their state in its spaces.
 
 ## Documentation
 
-- **Use it**: [getting a node](docs/install.md) · [cluster](docs/cluster.md) · [Redis](docs/redis.md) · [GQL and SQL](docs/queries.md)
-  · [tables](docs/tables.md) · [PostgreSQL](docs/postgresql.md) · [search](docs/search.md)
+- **Use it**: [getting a node](docs/install.md) · [cluster](docs/cluster.md) ·
+  [Redis](docs/redis.md) · [GQL and SQL](docs/queries.md) · [tables](docs/tables.md) ·
+  [PostgreSQL](docs/postgresql.md) · [search](docs/search.md)
 - **Operate it**: [HTTPS](docs/https.md) · [backup and restore](docs/backup.md) ·
   [copies elsewhere](docs/copies.md) · [`bft` committees](docs/bft.md) ·
   [sharing a shard](docs/shared-shards.md)

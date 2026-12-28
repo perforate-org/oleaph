@@ -62,8 +62,9 @@ oleaph run --id 1 --dir data/node --listen 127.0.0.1:7001 --client "$CLIENT" --f
 ```
 
 The node is up once it says `ready`, and stops when you type `quit`. To start it again, leave out
-`--found`, which makes a new cluster. Give the program `data/client` as its key directory, and the line
-in `data/peer`, whose keys are long, as its peer. The clients' pages start with such a program.
+`--found`, which makes a new cluster. Give the program `data/client` as its key directory, and the
+line in `data/peer`, whose keys are long, as its peer. The clients' pages start with such a
+program.
 
 Then [run three nodes](cluster.md), which go on when one stops.
 
