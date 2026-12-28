@@ -466,6 +466,8 @@ module curp {
   // Properties
   // ------------------------------------------------------------------
 
+  //= docs/cluster.md#durability
+  //# as safe as `sync`
   /// A write done is in the log.
   val doneStays: bool = done.subseteq(ids(log))
 

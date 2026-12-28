@@ -88,6 +88,8 @@ mod tests {
         assert!(people().all(|person| cohort(7, "100%").holds(person)));
     }
 
+    //= docs/apps.md#who-gets-it
+    //# the next version starts with other people
     #[test]
     fn another_rollout_starts_with_other_people() {
         let (one, next) = (cohort(1, "5%"), cohort(2, "5%"));

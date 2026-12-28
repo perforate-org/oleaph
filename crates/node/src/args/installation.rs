@@ -4,13 +4,13 @@
 use std::io;
 use std::path::PathBuf;
 
+use oleaph_rollout::{Pace, Plan};
 use oleaph_storage::{
     AppName, Bodies, Destinations, Edition, Editions, Fuel, Grants, Heap, Install, Limits,
     ReadFuel, Role, Searchable, Sizes, Writers,
 };
 
 use crate::args::project::publishing::Publishing;
-use crate::args::project::steering::Steer;
 
 /// What to install could not be told from what an installation says.
 #[derive(Debug, thiserror::Error)]
@@ -153,6 +153,42 @@ impl Installation {
             Self::Grants(app, grants) => Install::Grants { app, grants },
             Self::Limits(app, limits) => Install::Limits { app, limits },
             Self::Sizes(sizes) => Install::Sizes(sizes),
+        })
+    }
+}
+
+/// What is to become of the version of an app that is on its way to everybody.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Steer {
+    /// How far it is.
+    Tell,
+    /// To set out: the version, which the app keeps, by the plan.
+    Begin(Edition, Plan),
+    /// To take its next step now.
+    Next,
+    /// To go on once its step's time is over, or not to.
+    Pace(Pace),
+    /// To go to nobody any more.
+    Abort,
+}
+
+impl Steer {
+    /// What `words` ask, those after the app: `begin <version> [<plan>]`,
+    /// `next`, `hold`, `resume`, `abort` or none.
+    #[must_use]
+    pub fn parse(words: &[&str]) -> Option<Self> {
+        Some(match words {
+            [] => Self::Tell,
+            ["begin", version] => Self::Begin(version.parse().ok()?, Plan::default()),
+            ["begin", version, plan @ ..] => {
+                Self::Begin(version.parse().ok()?, plan.join(" ").parse().ok()?)
+            }
+            ["next"] => Self::Next,
+            ["hold"] => Self::Pace(Pace::Held),
+            ["resume"] => Self::Pace(Pace::Going),
+            ["abort"] => Self::Abort,
+            _ => return None,
         })
     }
 }
