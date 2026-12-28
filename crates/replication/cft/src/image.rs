@@ -38,6 +38,12 @@ const CHUNK_CONTEXT: &str = "oleaph 2026-12 cft image chunk";
 /// offer of the same image makes it ask again.
 const ASK_AGAIN: u64 = 200;
 
+/// How many chunks a replica has the leader send before the first of them
+/// is in, and one more for each that is. The leader reads what it sends
+/// between the writes it takes, and its other mail waits behind it, so an
+/// image of any size takes a bounded share of its memory and its time.
+const AHEAD: usize = 8;
+
 /// The hash of a chunk.
 type Hash = [u8; 32];
 
@@ -450,8 +456,10 @@ impl<S> Default for Assembly<S> {
 
 /// One chunk of an image being assembled.
 enum Part {
-    /// Still to come.
+    /// Still to ask for.
     Lacking,
+    /// Asked for, and still to come.
+    Asked,
     /// In, kept until the chunks before it are in the stage.
     In(Vec<u8>),
     /// In the stage.
@@ -490,8 +498,7 @@ impl<S: Stage> Assembly<S> {
                 return Ok(Assembled::Nothing);
             }
             partial.term = partial.term.max(term);
-            partial.asked = now;
-            return Ok(Assembled::Ask(partial.want()));
+            return Ok(partial.ask_again(now));
         }
         let mut parts = Vec::new();
         for (named, _) in &manifest.chunks {
@@ -507,21 +514,16 @@ impl<S: Stage> Assembly<S> {
             next: 0,
             asked: now,
         });
-        if let Some(whole) = self.advance()? {
-            return Ok(whole);
-        }
-        Ok(self
-            .partial
-            .as_ref()
-            .map_or(Assembled::Nothing, |partial| Assembled::Ask(partial.want())))
+        self.go_on(now)
     }
 
-    /// Takes chunk `index` of the image at `at`.
+    /// Takes chunk `index` of the image at `at`, and asks for the next.
     pub(crate) fn chunk(
         &mut self,
         at: Position,
         index: u32,
         bytes: Vec<u8>,
+        now: Time,
     ) -> io::Result<Assembled<S>> {
         let Some(partial) = &mut self.partial else {
             return Ok(Assembled::Nothing);
@@ -538,7 +540,7 @@ impl<S: Stage> Assembly<S> {
         ) else {
             return Ok(Assembled::Nothing);
         };
-        if !matches!(part, Part::Lacking) {
+        if !matches!(part, Part::Lacking | Part::Asked) {
             return Ok(Assembled::Nothing);
         }
         if hash(&bytes) != *named {
@@ -547,7 +549,16 @@ impl<S: Stage> Assembly<S> {
             return Ok(Assembled::Nothing);
         }
         *part = Part::In(bytes);
-        Ok(self.advance()?.unwrap_or(Assembled::Nothing))
+        self.go_on(now)
+    }
+
+    /// Hands the image over if it is whole by now, or asks for more of it.
+    fn go_on(&mut self, now: Time) -> io::Result<Assembled<S>> {
+        if let Some(whole) = self.advance()? {
+            return Ok(whole);
+        }
+        let partial = self.partial.as_mut();
+        Ok(partial.map_or(Assembled::Nothing, |partial| partial.ask(now)))
     }
 
     /// Puts the chunks that are in, in order, into the stage, and hands
@@ -578,17 +589,40 @@ impl<S: Stage> Assembly<S> {
 }
 
 impl<S> Partial<S> {
-    /// The request for the chunks still to come.
-    fn want(&self) -> Transfer {
-        let lacks = (0..)
-            .zip(&self.parts)
-            .filter_map(|(index, part)| matches!(part, Part::Lacking).then_some(index))
-            .collect();
-        Transfer::Want {
+    /// Asks at `now` also for what was asked for and did not come.
+    fn ask_again(&mut self, now: Time) -> Assembled<S> {
+        for part in &mut self.parts {
+            if matches!(part, Part::Asked) {
+                *part = Part::Lacking;
+            }
+        }
+        self.ask(now)
+    }
+
+    /// Asks at `now` for the next chunks, so that [`AHEAD`] are to come, if
+    /// any are left to ask for.
+    fn ask(&mut self, now: Time) -> Assembled<S> {
+        // The chunks before `next` are in.
+        let rest = || (0..).zip(&self.parts).skip(self.next);
+        let coming = rest().filter(|(_, part)| matches!(part, Part::Asked));
+        let more = AHEAD.saturating_sub(coming.count());
+        let lacking = rest().filter(|(_, part)| matches!(part, Part::Lacking));
+        let lacks: Vec<u32> = lacking.map(|(index, _)| index).take(more).collect();
+        self.asked = now;
+        if lacks.is_empty() {
+            return Assembled::Nothing;
+        }
+        for index in &lacks {
+            let slot = usize::try_from(*index).ok();
+            if let Some(part) = slot.and_then(|slot| self.parts.get_mut(slot)) {
+                *part = Part::Asked;
+            }
+        }
+        Assembled::Ask(Transfer::Want {
             term: self.term,
             at: self.base.last(),
             lacks,
-        }
+        })
     }
 }
 

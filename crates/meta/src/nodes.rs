@@ -2,6 +2,7 @@
 //! where it stands, which of them hold each shard, and how far back each
 //! goes should it start again.
 
+pub(crate) mod absence;
 pub(crate) mod announcement;
 pub(crate) mod image;
 pub mod keepers;

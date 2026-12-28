@@ -21,6 +21,10 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep};
 
+/// How often the node looks at how the meta shard records that its spaces are
+/// kept, and keeps its replicas so.
+pub const KEPT_EVERY: Duration = Duration::from_secs(5);
+
 /// One of the chores a node does on its own, each on its own interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
@@ -114,6 +118,8 @@ pub struct Rounds {
     chore: Chore,
     every: Duration,
     last: Option<Instant>,
+    /// How long after the last the next comes.
+    rest: Duration,
 }
 
 impl Rounds {
@@ -124,6 +130,7 @@ impl Rounds {
             chore,
             every,
             last: None,
+            rest: every,
         }
     }
 
@@ -137,11 +144,19 @@ impl Rounds {
                 rest(SOONEST).await;
             };
             tokio::select! {
-                () = rest(self.every) => {}
+                () = rest(self.rest) => {}
                 () = hurried => {}
             }
         }
         self.last = Some(Instant::now());
+        self.rest = self.every;
+    }
+
+    /// Has the next come `soon` from now, unless it comes sooner anyway.
+    pub fn hasten(&mut self, soon: Duration) {
+        if let Some(last) = self.last {
+            self.rest = self.rest.min(last.elapsed().saturating_add(soon));
+        }
     }
 }
 
@@ -295,6 +310,26 @@ mod tests {
             every + SOONEST + every,
             "every so often again"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hastened_round_comes_sooner_and_the_next_as_ever() {
+        let every = Duration::from_secs(10);
+        let second = Duration::from_secs(1);
+        let turns = Turns::default();
+        let mut rounds = Rounds::new(Chore::Check, every);
+        rounds.next(&turns).await;
+        let start = Instant::now();
+        tokio::time::advance(second * 3).await;
+        rounds.hasten(second);
+        rounds.next(&turns).await;
+        assert_eq!(start.elapsed(), second * 4, "a second from when it was");
+        rounds.next(&turns).await;
+        assert_eq!(start.elapsed(), second * 14, "every so often again");
+        tokio::time::advance(second * 9).await;
+        rounds.hasten(second * 5);
+        rounds.next(&turns).await;
+        assert_eq!(start.elapsed(), second * 24, "no later than it would");
     }
 
     #[tokio::test(start_paused = true)]

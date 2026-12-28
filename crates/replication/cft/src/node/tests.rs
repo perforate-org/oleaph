@@ -911,6 +911,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         logged: 0,
         imager: Imager::AtOnce,
         assembly: Assembly::default(),
+        fetched: None,
         compaction: Compaction::never(),
         trail: None,
     }
@@ -1743,6 +1744,7 @@ fn proposals_of_a_member_stay_waiting() {
 }
 
 mod fast;
+mod fetching;
 mod leaving;
 mod paced;
 

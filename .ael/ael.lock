@@ -5,7 +5,7 @@
         "crates::meta::src::registry::tests::a_crash_fault_tolerant_space_signs_as_its_record_says": {
           "file": "crates/meta/src/registry.rs",
           "signature_hash": "7ee5f2ca63017ccc3d064401231a9ea869687afeca33339fe9aaba1c690688c3",
-          "body_hash": "8247d6f5b07eec50c03d31bca787e3e390e6fe21914bc550253648d324c15867"
+          "body_hash": "4e4ed9ef4568e4d83318a4517a718b4cab504fb26bf6c85f1f51177dc9d359b2"
         }
       }
     },
