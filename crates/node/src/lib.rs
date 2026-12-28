@@ -10,7 +10,6 @@
 //! ```
 
 pub mod args;
-pub mod bodies;
 pub mod charter;
 pub mod chores;
 pub mod client;
@@ -57,13 +56,13 @@ use crate::charter::lineage::{self, Lineage};
 use crate::charter::restore;
 use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Kin, Seat};
+use crate::chores::balance::fare::Witness;
 use crate::chores::committees::{self, errand, follow};
 use crate::chores::install::Unrecorded;
 use crate::chores::{
     Chore, Rounds, Turns, archive, balance, index, install, outcall, reap, report, split, sweep,
 };
 use crate::console::{Reply, execute};
-use crate::shown::fare::Witness;
 use crate::shown::overview::{Desk, Doors, Protocol, View};
 use crate::space::Uncreated;
 use oleaph_charter::{Charter, Keeps};
@@ -527,7 +526,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut checks = Rounds::new(Chore::Check, split::EVERY);
     let mut records = Rounds::new(Chore::Record, report::EVERY);
     let mut follows = Rounds::new(Chore::Follow, follow::EVERY);
-    let mut keeps = Rounds::new(Chore::Keep, space::KEPT_EVERY);
+    let mut keeps = Rounds::new(Chore::Keep, chores::KEPT_EVERY);
     let mut replaces = Rounds::new(Chore::Endorse, committees::endorse::EVERY);
     let mut errands = Rounds::new(Chore::Errand, errand::EVERY);
     let starts = Starts::new(&anchors, &credentials);
@@ -556,6 +555,11 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
     let mut seating = balance::seat::Seating::default();
+    let witness = Witness::new(
+        (settings.id(), settings.dir(), settings.upkeep().reserve()),
+        store.inbox(),
+        replicas.clone(),
+    );
     let mut placing = space::Placing::default();
     let mut flushes = space::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
@@ -593,6 +597,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     if archiving.is_none() {
         turns.over(Chore::Archive);
     }
+    let mut homes = balance::homes::Round::default();
     let chores = async {
         loop {
             // A shard founded since the last round is among them.
@@ -652,7 +657,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     // A scraper that failed asks again on its next scrape.
                     if let Ok(stream) = connection {
                         let held = replicas.all();
-                        let beside = shown::metrics::Beside::new((&chunks, archiving.as_ref()), (&held, &views));
+                        let beside = shown::metrics::Beside::new((&chunks, archiving.as_ref()), (&held, &views), &homes);
                         drop(shown::metrics::answer(&store, beside, stream).await);
                     }
                 }
@@ -662,7 +667,14 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     drop(split::grow(&store, &quic, settings.ceilings()).await);
                     // A lead or shard left as it is moves on a later check.
                     let _stepped = balancing.next(&store, &quic, &settings).await;
+                    // A replica not placed is on a later one, too.
+                    balance::homes::inquire(&store);
+                    homes =
+                        balance::homes::next((&store, &quic), &witness, settings.upkeep().lost_after()).await;
                     let _seated = seating.next(&store, &quic, settings.id()).await;
+                    if homes.pace() == balance::homes::Pace::Moving {
+                        checks.hasten(balance::homes::SOON);
+                    }
                     turns.end(Chore::Check);
                 }
                 Some(birth) = born.recv() => {
@@ -1183,7 +1195,7 @@ async fn desk(
     (store, committees, quic): (&Store, &Replicas, &Quic),
 ) -> Result<Option<Desk>, NodeError> {
     let witness = Witness::new(
-        (settings.id(), settings.dir()),
+        (settings.id(), settings.dir(), settings.upkeep().reserve()),
         store.inbox(),
         committees.clone(),
     );
@@ -1376,7 +1388,7 @@ async fn open(
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let server = endpoint.serve(store.inbox())?;
     let chunks = Arc::new(client::chunks::Chunks::open(
-        &settings.dir().join(bodies::CHUNKS),
+        &settings.dir().join(charter::bodies::CHUNKS),
         settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room),
     )?);
     server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
@@ -1491,7 +1503,7 @@ async fn bft(
     let said = match &founding {
         // One that ran before holds what it started from, or let it go.
         Some(founding) if !dir.exists() => {
-            let depot = Depot::open(settings.dir().join(bodies::CHUNKS))?;
+            let depot = Depot::open(settings.dir().join(charter::bodies::CHUNKS))?;
             let missing = founding::unstash(founding, &parsed, path, &depot).await;
             founding::without(shard, missing.map_err(Unfounded::from)?)
         }

@@ -11,8 +11,8 @@ use oleaph_storage::AppName;
 
 use crate::NodeError;
 use crate::args::Joining;
+use crate::args::installation::linking::Linking;
 use crate::args::installation::settings::Settings;
-use crate::args::linking::Linking;
 
 use super::{Joined, SETTINGS};
 

@@ -3810,6 +3810,7 @@ dependencies = [
  "oleaph-wal",
  "oleaph-wasm",
  "parking_lot",
+ "proptest",
  "rcgen",
  "rustix",
  "rustls",
@@ -3925,6 +3926,7 @@ dependencies = [
  "oleaph-data",
  "oleaph-gql",
  "oleaph-graph",
+ "proptest",
  "thiserror",
  "wit-bindgen 0.64.1",
 ]

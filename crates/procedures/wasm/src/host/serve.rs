@@ -16,6 +16,7 @@ use oleaph_storage::{
     Op, Order, Outcall, Published, Recipient, Seek, Span, Unread, When,
 };
 
+use crate::host::packed::Entry;
 use crate::host::{
     Asked, Found, Message, Refusal, Request, Said, Timer, Unfound, Unpublished, Unsent, Untold,
 };
@@ -58,6 +59,48 @@ pub(crate) fn put(
         lives: Lives::Ending(ends),
     };
     run(session, call, &op).map(|ran| ran.map(held))
+}
+
+/// The value each of `keys` holds.
+pub(crate) fn get_many(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    naming: Naming,
+    keys: &[Vec<u8>],
+) -> Served<Vec<Option<Vec<u8>>>> {
+    let mut values = Vec::with_capacity(keys.len());
+    for key in keys {
+        match get(session, call, naming, key)? {
+            Ok(value) => values.push(value),
+            Err(refusal) => return Ok(Err(refusal)),
+        }
+    }
+    Ok(Ok(values))
+}
+
+/// Sets the key of each of `entries` to its value, which lives until it
+/// `ends`: all of them, or none where one is refused.
+pub(crate) fn put_many(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    naming: Naming,
+    (entries, ends): (Vec<Entry>, Ends),
+) -> Served<()> {
+    let Some(area) = Area::of(call, naming) else {
+        return Ok(Err(Refusal::Undeclared));
+    };
+    let refused = entries
+        .iter()
+        .find_map(|(key, _)| reaches(call, &area.rooted(key), Reach::Write).err());
+    if let Some(refusal) = refused {
+        return Ok(Err(refusal));
+    }
+    for (key, value) in entries {
+        if let Err(refusal) = put(session, call, naming, &key, (value, ends))? {
+            return Ok(Err(refusal));
+        }
+    }
+    Ok(Ok(()))
 }
 
 /// Removes `key`: the value it held.
@@ -125,16 +168,7 @@ pub(crate) fn entries(
         return Ok(Err(Refusal::Undeclared));
     }
     let most = u64::from(within.limit);
-    let mut keys = match order {
-        Order::Ascending => session.keys(start, end, 0, most)?,
-        Order::Descending => {
-            let before = session.count(start, end)?.saturating_sub(most);
-            session.keys(start, end, before, most)?
-        }
-    };
-    if order == Order::Descending {
-        keys.reverse();
-    }
+    let keys = session.first(order, (start, end), most)?;
     let mut entries = Vec::with_capacity(keys.len());
     for key in keys {
         if let Some(value) = session.value(&key)? {
@@ -142,6 +176,36 @@ pub(crate) fn entries(
         }
     }
     Ok(Ok(entries))
+}
+
+/// Removes the first keys that `within` asks for: how many held a value.
+pub(crate) fn remove_entries(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    naming: Naming,
+    within: &Within,
+) -> Served<u32> {
+    let Some(area) = Area::of(call, naming) else {
+        return Ok(Err(Refusal::Undeclared));
+    };
+    let first = area.rooted(&within.start);
+    let past = area.end(within.end.as_deref());
+    let (start, end) = (Bound::Included(first.as_slice()), past.bound());
+    if !call.declares_between(start, end) {
+        return Ok(Err(Refusal::Undeclared));
+    }
+    // Refused also where there is nothing to remove.
+    if call.access() == Access::Read {
+        return Ok(Err(Refusal::ReadOnly));
+    }
+    let mut removed = 0_u32;
+    for key in session.keys(start, end, 0, u64::from(within.limit))? {
+        match run(session, call, &Op::Take { key })? {
+            Ok(answer) => removed = removed.saturating_add(held(answer).map_or(0, |_| 1)),
+            Err(refusal) => return Ok(Err(refusal)),
+        }
+    }
+    Ok(Ok(removed))
 }
 
 /// What `query` finds, best first, among the keys `within` names from the

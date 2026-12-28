@@ -7,7 +7,7 @@ use std::sync::Arc;
 use oleaph_logs::{Limits, Logs};
 use oleaph_storage::Scribe;
 
-use super::fare::size_of_disk;
+use crate::chores::balance::fare::size_of_disk;
 
 /// Where the logs of apps lie, within the directory of a node.
 const APPS: [&str; 2] = ["logs", "apps"];

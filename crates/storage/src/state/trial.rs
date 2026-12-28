@@ -17,6 +17,7 @@ use std::ops::{Bound, RangeBounds as _};
 use std::sync::{PoisonError, RwLock};
 
 use lara_graph::NodeLabel;
+use oleaph_codec::Order;
 use oleaph_graph::{Answer, Change, Finding, GlobalVertexId, GraphRead, Place, Touched};
 
 use super::{Keys, KvStateOn};
@@ -49,6 +50,8 @@ enum Found {
     Held(Vec<u8>, Option<Held>),
     /// The keys of a stretch that hold a value, after some and at most some.
     Some(Stretch, (u64, u64), Vec<Vec<u8>>),
+    /// The first of them in an order, at most some.
+    First(Stretch, (Order, u64), Vec<Vec<u8>>),
     /// The one at an index among them.
     Nth(Stretch, u64, Option<Vec<u8>>),
     /// How many they are.
@@ -77,6 +80,9 @@ impl Found {
             Self::Some(stretch, (skip, take), keys) => {
                 let (start, end) = lent(stretch);
                 holding.some_between(start, end, *skip, *take)? == *keys
+            }
+            Self::First(stretch, (order, take), keys) => {
+                holding.first_between(*order, lent(stretch), *take)? == *keys
             }
             Self::Nth(stretch, index, key) => {
                 let (start, end) = lent(stretch);
@@ -297,6 +303,20 @@ impl<H: Holding> Holding for Asking<'_, H> {
         Ok(count)
     }
 
+    fn first_between(
+        &mut self,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, Untold> {
+        let stretch = self.among((start, end))?;
+        let keys = self.holding.first_between(order, (start, end), take);
+        let keys = keys.map_err(|_unread| Untold)?;
+        self.found
+            .push(Found::First(stretch, (order, take), keys.clone()));
+        Ok(keys)
+    }
+
     fn some_between(
         &mut self,
         start: Bound<&[u8]>,
@@ -369,6 +389,8 @@ mod tests {
     use std::ops::Bound::{Excluded, Included, Unbounded};
     use std::sync::RwLock;
 
+    use oleaph_codec::Order;
+
     use super::{Asking, Found, Unmet};
     use crate::command::Command;
     use crate::command::script::Holding as _;
@@ -406,17 +428,19 @@ mod tests {
         );
         assert_eq!(asking.some_between(start, end, 1, 1).unwrap(), [b"c"]);
         assert_eq!(asking.keys_between(Unbounded, end).unwrap(), [b"b", b"c"]);
+        let last = asking.first_between(Order::Descending, (start, end), 1);
+        assert_eq!(last.unwrap(), [b"c"]);
         let found = asking.found;
         let stand = |keys: &[&str]| {
             let other = holding(keys);
             let stand = found.iter().map(|found| found.stands(&mut &other).unwrap());
             stand.collect::<Vec<_>>()
         };
-        assert_eq!(stand(&["b", "c"]), [true; 4], "e lies past them");
-        assert_eq!(stand(&["b", "c", "d"]), [false, true, true, false]);
-        assert_eq!(stand(&["a", "b", "c"]), [true, true, true, false]);
-        assert_eq!(stand(&["b", "d"]), [true, true, false, false]);
-        assert_eq!(stand(&["bb", "c"]), [true, false, true, false]);
+        assert_eq!(stand(&["b", "c"]), [true; 5], "e lies past them");
+        assert_eq!(stand(&["b", "c", "d"]), [false, true, true, false, false]);
+        assert_eq!(stand(&["a", "b", "c"]), [true, true, true, false, true]);
+        assert_eq!(stand(&["b", "d"]), [true, true, false, false, false]);
+        assert_eq!(stand(&["bb", "c"]), [true, false, true, false, true]);
         assert!(matches!(
             found.as_slice(),
             [Found::Count(..), Found::Nth(..), ..]
@@ -447,6 +471,8 @@ mod tests {
         assert!(asking.count_between(start, over).is_err());
         assert!(asking.nth_between(start, over, 0).is_err());
         assert!(asking.some_between(start, over, 0, 1).is_err());
+        let last = asking.first_between(Order::Descending, (start, over), 1);
+        assert!(last.is_err());
         assert!(asking.keys_between(start, over).is_err());
         assert_eq!(asking.held(b"c").unwrap(), None);
         assert_eq!(asking.found.len(), 2);

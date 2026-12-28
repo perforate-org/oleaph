@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use oleaph_consensus::Replicated as _;
 use oleaph_meta::{Meta, MetaError, Placement};
-use oleaph_net::{Quic, Store};
-use oleaph_shard::{Halves, ShardId};
+use oleaph_net::{Quic, Steer, Steered, Store};
+use oleaph_shard::{Halves, ShardId, SpaceId};
 
 use crate::args::Ceilings;
 
@@ -44,6 +44,13 @@ pub enum Unsplit {
     /// heartbeat reports it.
     #[error("split, but not recorded: {0}")]
     Unrecorded(MetaError),
+    /// The meta shard does not record which shard holds the key: one may
+    /// just have split.
+    #[error("no shard is recorded to hold the key")]
+    Unknown,
+    /// No node that holds the shard split it: the last reason.
+    #[error("no node split it: {0}")]
+    Elsewhere(String),
 }
 
 /// Splits `shard` at `at` under an id the meta shard allocates, and
@@ -75,6 +82,48 @@ pub async fn split(
         }
     }
     Ok(halves)
+}
+
+/// Has the leader of the shard of `space` that holds the key `at`, on
+/// another node, split it there, under an id the meta shard allocates.
+///
+/// Returns the ids of both halves, the new one last. The leader reports them
+/// on its next heartbeat.
+///
+/// # Errors
+///
+/// As [`Unsplit`] says.
+pub async fn elsewhere(
+    store: &Store,
+    ask: &Quic,
+    space: SpaceId,
+    at: &[u8],
+) -> Result<(ShardId, ShardId), Unsplit> {
+    let meta = store
+        .inbox()
+        .replica(ShardId::META)
+        .ok_or(Unsplit::NoMeta)?;
+    let meta = Meta::new(&meta, ask);
+    let registry = meta.registry().await.map_err(Unsplit::Allocate)?;
+    let map = registry.map(space).ok_or(Unsplit::Unknown)?;
+    let shard = map.locate(at).id();
+    let placement = registry.placement(shard).ok_or(Unsplit::Unknown)?;
+    let right = meta.allocate().await.map_err(Unsplit::Allocate)?;
+    let steer = Steer::Split(shard, at.to_vec(), right);
+    let nodes = store.inbox().memberships().nodes();
+    let mut last = "no node that holds it is known".to_owned();
+    for node in placement.replicas() {
+        let Some(peer) = nodes.get(node) else {
+            continue;
+        };
+        match ask.steer(*node, peer, &steer).await {
+            Ok(Steered::Halved) => return Ok((shard, right)),
+            Ok(Steered::Failed(why)) => last = why,
+            Ok(_) => {}
+            Err(error) => last = error.to_string(),
+        }
+    }
+    Err(Unsplit::Elsewhere(last))
 }
 
 /// Splits each shard but the meta shard that `store` leads and that grew

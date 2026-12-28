@@ -263,8 +263,9 @@ async fn act(
         }
         _ => {
             let pause = Duration::from_millis(rng.between(10, 2000));
+            cluster.inquire();
             SimRuntime::sleep(pause).await;
-            format!("pause {pause:?}")
+            format!("inquire, pause {pause:?}")
         }
     };
     Ok(event)

@@ -34,8 +34,10 @@ This is a design. The code does not delete bodies yet: it keeps every one, in
 - The shards that reported must cover all keys. Otherwise a shard that has just split off could be
   overlooked.
 - A node taken into a shard always starts from the image of a member. A node that was left out and
-  comes back may still have its old log, and the bodies for that may be gone.
-- Members change one at a time: the next change waits until the last new member has started.
+  comes back may still have its old log, and the bodies for that may be gone. It drops that log
+  ([`raft`](../raft/README.md)).
+- A change of members leaves one that has started, for new members to start from. In the code, the
+  voters that commit the change hold the log up to it.
 - A body stays while another kept body is packed over it.
 - While a new version goes to [some people first](../rollout/README.md), the app runs two versions,
   and both bodies stay. One that is stopped was left at that moment, like any other.
