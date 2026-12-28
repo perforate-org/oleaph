@@ -405,3 +405,81 @@ impl Cutting<'_> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::ops::Bound;
+
+    use super::{Crowded, Cutting, MOST, Tallies, Tally};
+    use crate::state::{History, Version, Versions};
+
+    /// What a key of one byte weighs that holds `len` bytes.
+    fn tally(key: u8, len: usize) -> Tally {
+        Tally::of(&[key], &held(len))
+    }
+
+    fn held(len: usize) -> Versions {
+        Versions::once(Version::new(1), &vec![7; len])
+    }
+
+    /// The first key of each stretch.
+    fn starts(tallies: &Tallies) -> Vec<Vec<u8>> {
+        let each = tallies.each.range(Bound::Unbounded, Bound::Unbounded);
+        each.map(|(start, _)| start.to_vec()).collect()
+    }
+
+    #[test]
+    fn keys_go_into_stretches_of_half_of_what_one_may_weigh() {
+        const LEN: usize = 400 << 10;
+        let keys: Vec<[u8; 1]> = (0..5).map(|key| [key]).collect();
+        let all = keys
+            .iter()
+            .map(|key| (key.as_slice(), Cow::Owned(held(LEN))));
+        let tallies = Tallies::of(all);
+        assert_eq!(starts(&tallies), [[0], [2], [4]], "two of them in each");
+        let whole: u64 = (0..5).map(|key| tally(key, LEN).weight.bytes()).sum();
+        assert_eq!(tallies.weight().bytes(), whole);
+        assert_eq!(tallies.after(&[0]), Some(vec![2]));
+        assert_eq!(tallies.after(&[2]), Some(vec![4]));
+        assert_eq!(tallies.after(&[4]), None);
+        assert!(whole > MOST.div_euclid(2), "more than one holds");
+    }
+
+    #[test]
+    fn a_stretch_that_weighs_too_much_is_to_become_two_unless_of_one_key() {
+        let one = tally(0, 100).weight.bytes();
+        let mut tallies = Tallies::default().of_at_most(one.saturating_mul(2));
+        let mut come = |key, len| tallies.shift(&[key], Tally::default(), tally(key, len));
+        assert_eq!(come(0, 100), None);
+        assert_eq!(come(1, 100), None, "as much as it may");
+        let crowded = come(2, 100).unwrap();
+        assert_eq!(crowded.bytes, one.saturating_mul(3));
+        let mut lone = Tallies::default().of_at_most(one);
+        assert_eq!(lone.shift(&[0], Tally::default(), tally(0, 900)), None);
+    }
+
+    #[test]
+    fn a_stretch_is_cut_where_half_of_it_is_reached() {
+        let one = tally(0, 100).weight.bytes();
+        let keys = |lens: &'static [usize]| {
+            let keys = (0_u8..).zip(lens);
+            keys.map(|(key, len)| {
+                let versions = History::from(held(*len));
+                Ok((Cow::Owned(vec![key]), versions))
+            })
+        };
+        let cut = |lens: &'static [usize], bytes: u64| {
+            let start = vec![0];
+            let crowded = Crowded { start, bytes };
+            let cut = Cutting::Middle(&crowded).of(keys(lens)).unwrap();
+            cut.map(|(at, before)| (at, before.weight.keys()))
+        };
+        let four = one.saturating_mul(4);
+        assert_eq!(cut(&[100; 4], four), Some((vec![2], 2)), "just half");
+        let less = four.saturating_sub(2);
+        assert_eq!(cut(&[100; 4], less), Some((vec![1], 1)), "a bit less");
+        assert_eq!(cut(&[900, 100], one), Some((vec![1], 1)), "not before one");
+        assert_eq!(cut(&[900], one), None);
+    }
+}
