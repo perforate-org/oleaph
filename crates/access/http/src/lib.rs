@@ -327,8 +327,8 @@
 
 mod answer;
 mod asked;
+mod calls;
 mod fetched;
-mod outcall;
 mod pages;
 mod signed;
 mod socket;
@@ -371,8 +371,8 @@ use crate::socket::Opening;
 
 pub use answer::{EARLIER, PACKED, POINTER};
 pub use asked::{Hosting, LISTED, Names, NotHosting};
+pub use calls::{Inside, Sender, Unmade, is_public};
 pub use oleaph_web::PERSON;
-pub use outcall::{Sender, Unmade, is_public};
 pub use pages::{Viewed, Views};
 pub use signed::{Forged, Signer, Witness, caller};
 pub use socket::{Channels, ID as CONNECTION_ID, Relay, SIGNED, Speaking};

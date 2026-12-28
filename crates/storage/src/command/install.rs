@@ -20,7 +20,6 @@ use crate::error::{Error, Result};
 
 mod allowance;
 mod bodies;
-mod caller;
 mod curb;
 mod destinations;
 mod editions;
@@ -34,7 +33,6 @@ mod steer;
 
 pub use allowance::{Allowance, BadHeap, Heap};
 pub use bodies::{BadBodies, Bodies};
-pub use caller::Caller;
 pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
 pub use editions::{BadEdition, BadShown, Candidate, Debut, Edition, Editions, Role, Shown};

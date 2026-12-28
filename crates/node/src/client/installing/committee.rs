@@ -10,7 +10,7 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Edition, Steer as Told};
 
 use crate::NodeError;
-use crate::args::installation::steering::Steer;
+use crate::args::project::steering::Steer;
 use crate::chores::install::Unrecorded;
 use crate::chores::install::versions::{now, on_its_way, settled};
 
