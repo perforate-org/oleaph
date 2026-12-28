@@ -11,6 +11,7 @@ pub(super) use self::absent::Absent;
 pub(super) use self::budget::Budget;
 pub(super) use self::on::{Keepers, hand_on};
 pub(super) use self::over::{Hands, settle};
+pub(super) use self::usual::Usual;
 use super::agree::Tally;
 use crate::remote::{Call, Reply};
 use crate::signed::settled;
@@ -19,6 +20,7 @@ mod absent;
 mod budget;
 mod on;
 mod over;
+mod usual;
 
 /// How many members more than the first a write that did not settle has
 /// been handed to once the client hands it on in the `round`-th round of
@@ -183,6 +185,13 @@ impl Hearing {
         told.filter(|(_, told)| told.is_none())
             .map(|(slot, _)| slot)
             .collect()
+    }
+
+    /// Whether as many as `wanted`, who would be enough if they agreed, told
+    /// of an ingress and do not.
+    fn differ(&self, wanted: usize) -> bool {
+        let mut told = self.told.iter().zip(&self.counted);
+        told.any(|(told, counted)| told.is_none() && counted.len() >= wanted)
     }
 
     /// Whether enough agree on each ingress.
