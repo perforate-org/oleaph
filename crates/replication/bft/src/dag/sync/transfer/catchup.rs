@@ -217,6 +217,8 @@ pub(crate) struct Catchup<C> {
     keys: Keys,
     /// The parts asked for and not yet taken in.
     asked: BTreeSet<Part>,
+    /// How many came since it last looked whether some were lost.
+    came: usize,
     /// How many asks it sent, to ask each member in turn.
     turn: usize,
 }
@@ -235,6 +237,7 @@ impl<C> Catchup<C> {
                 ..Keys::default()
             },
             asked: BTreeSet::new(),
+            came: 0,
             turn: 0,
         }
     }
@@ -259,10 +262,20 @@ impl<C> Catchup<C> {
         self.state
     }
 
-    /// Forgets what it asked for, so that it asks again: the answers may
-    /// have been lost.
+    /// Forgets what it asked for, so that it asks again, if nothing came
+    /// since the last time: the answers may have been lost. While some come,
+    /// the others are on their way, and one that has much to send would only
+    /// have more to do if it were asked twice.
     pub(crate) fn again(&mut self) {
-        self.asked.clear();
+        if std::mem::take(&mut self.came) == 0 {
+            self.asked.clear();
+        }
+    }
+
+    /// Notes that the part `is_it` tells came.
+    fn came(&mut self, is_it: impl Fn(&Part) -> bool) {
+        self.came = self.came.saturating_add(1);
+        self.asked.retain(|part| !is_it(part));
     }
 
     /// The parts it lacks, in the order it asks for them.
@@ -299,7 +312,7 @@ impl<C> Catchup<C> {
             && height == self.height()
             && manifest.root() == self.state.root();
         if named {
-            let _asked = self.asked.remove(&Part::Manifest);
+            self.came(|part| *part == Part::Manifest);
             // A tree of no keys has no subtree to ask for.
             if Twig::root(&[]) != Some(manifest.keys()) {
                 self.keys.start(manifest.keys());
@@ -327,7 +340,7 @@ impl<C> Catchup<C> {
                 .as_ref()
                 .is_some_and(|manifest| manifest.holds(index, &bytes));
         if named {
-            let _asked = self.asked.remove(&Part::Chunk(index));
+            self.came(|part| *part == Part::Chunk(index));
             drop(self.chunks.insert(index, bytes));
         }
         named
@@ -344,8 +357,7 @@ impl<C> Catchup<C> {
     ) -> bool {
         let named = height == self.height() && self.keys.portions(&way, portions, own);
         if named {
-            let is_it = |part: &Part| matches!(part, Part::Keys(at, _) if *at == way);
-            self.asked.retain(|part| !is_it(part));
+            self.came(|part| matches!(part, Part::Keys(at, _) if *at == way));
         }
         named
     }
@@ -464,10 +476,29 @@ mod tests {
                 "only missing ones"
             );
         }
+        assert!(catchup.parts().next().is_none(), "all of it");
         let (certified, haul) = catchup.finish(&none).unwrap();
         assert_eq!(certified, "certified", "the certificate");
         assert_eq!(haul.framed(), Framed::frame(&chunks).unwrap(), "the state");
         assert_eq!(haul.parts().count(), 0, "no keys");
+    }
+
+    #[test]
+    fn it_asks_twice_only_when_nothing_comes() {
+        let (chunks, (certificate, named)) = state();
+        let mut catchup = Catchup::new(certificate, named, Spare::default());
+        assert!(catchup.manifest(Height::new(9), manifest(&chunks)));
+        catchup.again();
+        let first = wanted(&catchup.asks(&[NodeId::new(1)]));
+        assert_eq!(first.len(), WINDOW);
+        assert!(catchup.chunk(Height::new(9), 1, chunks[1].clone()));
+        catchup.again();
+        let next = wanted(&catchup.asks(&[NodeId::new(1)]));
+        assert_eq!(next, [Part::Chunk(8)], "the others may be on their way");
+        catchup.again();
+        let lost = wanted(&catchup.asks(&[NodeId::new(1)]));
+        assert_eq!(lost.len(), WINDOW, "none came");
+        assert_eq!(lost[..2], [Part::Chunk(0), Part::Chunk(2)]);
     }
 
     #[test]
@@ -677,7 +708,11 @@ mod tests {
     /// Takes all the keys that `from` has, and says how many leaves came.
     fn take(catchup: &mut Catchup<()>, from: &Larder, own: &impl Owns) -> usize {
         let mut came = Vec::new();
-        while let Some((_, part)) = catchup.asks(&[NodeId::new(1)]).pop() {
+        let mut asks = Vec::new();
+        while let Some((_, part)) = {
+            asks.extend(catchup.asks(&[NodeId::new(1)]));
+            asks.pop()
+        } {
             let Part::Keys(way, tips) = part else {
                 panic!("it has the rest");
             };
@@ -687,7 +722,6 @@ mod tests {
                 Portion::Leaves(leaves) => leaves.len(),
             }));
             assert!(catchup.portions((HEIGHT, way), portions, own));
-            catchup.again();
         }
         came.into_iter().sum()
     }

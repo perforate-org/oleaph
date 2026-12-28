@@ -169,6 +169,11 @@ impl Long {
     pub(crate) const fn size(&self) -> usize {
         self.len
     }
+
+    /// Its digest.
+    pub(crate) const fn digest(&self) -> Digest {
+        self.digest
+    }
 }
 
 /// What a leaf of a page holds.
@@ -182,6 +187,14 @@ pub enum Held<'p> {
 }
 
 impl Held<'_> {
+    /// The content, if it lies after its page.
+    pub(crate) const fn long(&self) -> Option<Long> {
+        match self {
+            Self::Short(_) => None,
+            Self::Long(long) => Some(*long),
+        }
+    }
+
     /// The digest of the content, as `naming` makes it.
     #[must_use]
     pub fn digest(&self, naming: Naming) -> Digest {
