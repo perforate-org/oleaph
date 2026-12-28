@@ -3,7 +3,7 @@
 use lara_graph::NodeLabel;
 use oleaph_graph::{
     Answer, Change, Draft, Drafted, EdgeIntent, EdgeIntents, Finding, GlobalVertexId, GraphRead,
-    Partitions, Past, Place, Roster, Touched, Vgp,
+    Numbered, Partitions, Past, Place, Roster, Touched, Vgp,
 };
 use oleaph_storage::group::{
     Slot, Slots, holds_partition, holds_partitions, holds_reached, roster,
@@ -131,7 +131,7 @@ impl Graphing for Sketch<'_> {
         let near = near.iter().map(|vertex| vertex.vgp());
         Ok(Place::among(near.filter(|vgp| holds(*vgp)), drawn, holds)
             .or_else(|| Place::among(self.last, drawn, holds))
-            .unwrap_or_else(|| Place::anywhere(drawn, holds)))
+            .unwrap_or_else(|| Place::anywhere(drawn, Numbered::InTurn, holds)))
     }
 
     fn touched(&self) -> &Touched {

@@ -33,8 +33,8 @@
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Answer, Apart, Change, EdgeIntents, Finding, Gathered, GlobalVertexId, GraphRead, Place,
-    Roster, Touched, Vgp,
+    Answer, Apart, Change, EdgeIntents, Finding, Gathered, GlobalVertexId, GraphRead, Numbered,
+    Place, Roster, Touched, Vgp,
 };
 
 use crate::across::{Deadline, Primary, TxnId};
@@ -200,7 +200,7 @@ impl Graphing for Afar<'_> {
         });
         Ok(near
             .or_else(|| Place::among(last, drawn, anywhere))
-            .unwrap_or_else(|| Place::anywhere(drawn, anywhere)))
+            .unwrap_or_else(|| Place::anywhere(drawn, Numbered::Ahead, anywhere)))
     }
 
     /// Nothing: each shard finds what stands in the way of its part.
