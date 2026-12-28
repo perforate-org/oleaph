@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, override
 
 from . import _ask
-from ._ask import Direction, Properties, Step
+from ._ask import Direction, Properties, Selection, Step
 from ._frame import Reader
 from ._shape import integer
 from ._value import QueryParameter
@@ -135,14 +135,15 @@ class Graph(GraphReads):
     ``NodeNotFoundError``.
     """
 
-    __slots__ = ("_inner",)
+    __slots__ = ("_inner", "_within")
 
-    def __init__(self, native: "_native.Space") -> None:
+    def __init__(self, native: "_native.Space", within: bytes = b"") -> None:
         self._inner = native
+        self._within = within
 
     @override
     def _query(self, asked: bytes) -> Awaitable[bytes | None]:
-        return self._inner.query(asked)
+        return self._inner.query(self._within + asked)
 
     async def add_node(
         self,
@@ -233,6 +234,32 @@ class Graph(GraphReads):
         """Removes every edge of ``label`` from ``from_`` to ``to``: how many."""
         return await self._count(_ask.remove_edges(from_, to, label), "removed")
 
+    def sub_graph(
+        self, *, nodes: Selection | None = None, edges: Selection | None = None
+    ) -> "SubGraph":
+        """A part of the graph: some of its nodes and edges, or all of either.
+
+        They are chosen by label and by their properties. An edge is in it only
+        if both of its ends are.
+
+        ::
+
+            open = graph.sub_graph(
+                nodes={"Person": {"public": True}, "Post": {}},
+                edges=["FOLLOWS", "WROTE"],
+            )
+            await open.neighbors(alice, label="FOLLOWS")  # those who are public
+
+        It is read and changed as if nothing else were there. What would leave
+        something outside of it, as a new node that it does not choose, fails as
+        ``ConstraintViolationError``. Only a node that is removed, or made one
+        with another, takes edges with it that are outside.
+
+        It copies nothing, and follows what others change. A part of a part has
+        what both choose.
+        """
+        return SubGraph(self._inner, self._within + _ask.within(nodes, edges))
+
     def snapshot(self) -> "Snapshot":
         """The graph as it is now, for reads that must agree with each other.
 
@@ -242,7 +269,24 @@ class Graph(GraphReads):
         Byzantine fault tolerant shard, whose time trails the clocks of its
         replicas, before the snapshot is first read there.
         """
-        return Snapshot(self._inner.snapshot())
+        return Snapshot(self._inner.snapshot(), self._within)
+
+
+class SubGraph(Graph):
+    """A part of a space's graph, as :meth:`Graph.sub_graph` chose it."""
+
+    __slots__ = ()
+
+    async def gql(self, query: str, /, **parameters: QueryParameter) -> QueryResult:
+        """What it answers ``query``, as ``Space.gql`` does.
+
+        Nothing else is found or changed.
+        """
+        return await self._result(_ask.gql(query, parameters))
+
+    async def sql(self, query: str, /, *parameters: QueryParameter) -> QueryResult:
+        """What it answers ``query``, as ``Space.sql`` does."""
+        return await self._result(_ask.sql(query, parameters))
 
 
 class Snapshot(GraphReads):
@@ -254,14 +298,15 @@ class Snapshot(GraphReads):
     new snapshot may do.
     """
 
-    __slots__ = ("_inner",)
+    __slots__ = ("_inner", "_within")
 
-    def __init__(self, native: "_native.Snapshot") -> None:
+    def __init__(self, native: "_native.Snapshot", within: bytes) -> None:
         self._inner = native
+        self._within = within
 
     @override
     def _query(self, asked: bytes) -> Awaitable[bytes | None]:
-        return self._inner.query(asked)
+        return self._inner.query(self._within + asked)
 
     async def gql(self, query: str, /, **parameters: QueryParameter) -> QueryResult:
         """What the graph as it was answers ``query``, as ``Space.gql`` does.

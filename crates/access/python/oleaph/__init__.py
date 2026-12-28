@@ -9,7 +9,7 @@ from ._json import Json
 from .batch import Batch
 from .client import Cluster, Space, client_key, connect
 from .errors import DecodeError, OleaphError
-from .graph import Direction, Graph, Snapshot, Step
+from .graph import Direction, Graph, Snapshot, Step, SubGraph
 from .maps import Bounds, Map, RangeOptions
 from .nodes import NodeId
 from .query import Edge, Node, Path, QueryResult
@@ -33,6 +33,7 @@ __all__ = [
     "Snapshot",
     "Space",
     "Step",
+    "SubGraph",
     "client_key",
     "connect",
     "errors",

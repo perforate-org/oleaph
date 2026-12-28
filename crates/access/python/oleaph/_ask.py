@@ -3,10 +3,10 @@
 ``crates/access/gql/src/query/statement/frame.rs`` is the other side.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Literal
+from typing import Literal, TypedDict, cast
 
 from ._frame import BYTE, NODE, UNSIGNED, sized
 from ._value import QueryParameter, encode_record, encode_value
@@ -17,6 +17,34 @@ type Direction = Literal["out", "in", "both"]
 
 type Properties = Mapping[str, QueryParameter]
 """Values by the names of properties."""
+
+
+class Comparison(TypedDict, total=False):
+    """How a property compares: every one that is given holds.
+
+    ``eq`` is equal, ``ne`` is not, ``lt`` and ``gt`` are less and greater, and
+    ``le`` and ``ge`` or equal.
+    """
+
+    eq: QueryParameter
+    ne: QueryParameter
+    lt: QueryParameter
+    le: QueryParameter
+    gt: QueryParameter
+    ge: QueryParameter
+
+
+type Conditions = Mapping[str, QueryParameter | Comparison]
+"""What holds of a node or an edge, by its properties.
+
+Each equals the value given, or compares as said, and none does that is not
+there. A record to equal is given as ``{"eq": record}``.
+"""
+
+type Selection = Iterable[str] | Mapping[str, Conditions]
+"""Nodes or edges of some labels: all of them, or where the conditions hold."""
+
+_COMPARISONS = {"eq": 0, "ne": 1, "lt": 2, "le": 3, "gt": 4, "ge": 5}
 
 _WAYS: dict[Direction, int] = {"out": 0, "in": 1, "both": 2}
 
@@ -51,6 +79,7 @@ class _Tag(IntEnum):
     SHORTEST = 15
     MERGE_NODES = 16
     ADD_EDGE_ACYCLIC = 17
+    WITHIN = 18
 
 
 def _asking(tag: _Tag, *parts: bytes) -> bytes:
@@ -82,6 +111,49 @@ def _hop(step: Step) -> bytes:
     if way is None:
         raise ValueError(f'{step.direction!r} is no direction: "out", "in" or "both"')
     return BYTE.pack(way) + _names([] if step.label is None else [step.label])
+
+
+def within(nodes: Selection | None, edges: Selection | None) -> bytes:
+    """Comes before what is then asked of a part of the graph alone.
+
+    ``crates/access/gql/src/catalog/permit/sub_graph.rs`` reads the part.
+    """
+    return _asking(_Tag.WITHIN, _selection(nodes), _selection(edges))
+
+
+def _selection(selection: Selection | None) -> bytes:
+    if selection is None:
+        return BYTE.pack(0)
+    if isinstance(selection, str):
+        raise TypeError(f"labels are a list, as [{selection!r}]")
+    each: Mapping[str, Conditions] = (
+        cast("Mapping[str, Conditions]", selection)
+        if isinstance(selection, Mapping)
+        else {label: {} for label in selection}
+    )
+    labels = (
+        _name(label) + _many(_tests(conditions)) for label, conditions in each.items()
+    )
+    return BYTE.pack(1) + _many(labels)
+
+
+def _tests(conditions: Conditions) -> Iterator[bytes]:
+    for name, condition in conditions.items():
+        compared: Mapping[str, QueryParameter] = (
+            cast("Mapping[str, QueryParameter]", condition)
+            if isinstance(condition, Mapping)
+            else {"eq": condition}
+        )
+        for how, value in compared.items():
+            tag = _COMPARISONS.get(how)
+            if tag is None:
+                known = ", ".join(_COMPARISONS)
+                raise ValueError(f"{name}: {how!r} is no comparison: {known}")
+            if value is None:
+                raise ValueError(f"{name}: nothing compares with None")
+            # One value to compare with, where a grant may have several.
+            one = BYTE.pack(1) + _many([sized(encode_value(value))])
+            yield _name(name) + BYTE.pack(tag) + one
 
 
 def gql(text: str, parameters: Properties) -> bytes:

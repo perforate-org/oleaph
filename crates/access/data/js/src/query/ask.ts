@@ -8,6 +8,7 @@ import { type Reader, Writer } from "../frame.ts";
 import type { NodeId } from "../node.ts";
 import * as t from "./column.ts";
 import { type QueryResult, readResult } from "./result.ts";
+import { putSubGraph, type SubGraphOptions } from "./sub-graph.ts";
 import { putParameter, putRecord, type QueryParameter } from "./value.ts";
 
 /** Something to ask: the `frame` that does, and what `read` makes of the answer. */
@@ -65,6 +66,7 @@ const Tag = {
   shortest: 15,
   mergeNodes: 16,
   addEdgeAcyclic: 17,
+  within: 18,
 } as const;
 
 const asking = (what: keyof typeof Tag): Writer => new Writer().byte(Tag[what]);
@@ -96,6 +98,18 @@ const change = (out: Writer): Ask<void> => ask(out, () => undefined);
 /** The number in the column `name` of the only row, or zero if there is no row. */
 function count(result: QueryResult, name: string): number {
   return result.as({ [name]: t.number })[0]?.[name] ?? 0;
+}
+
+/** What is asked of a graph, of a part of it instead. */
+export type Within = <T>(ask: Ask<T>) => Ask<T>;
+
+/** Asks all of a graph. */
+export const all: Within = (ask) => ask;
+
+/** Asks what `options` say is in a part, of all that `within` asks of. */
+export function part(within: Within, options: SubGraphOptions): Within {
+  const { frame: laid } = putSubGraph(asking("within"), options);
+  return ({ frame, read }) => within({ frame: new Writer().raw(laid).raw(frame).frame, read });
 }
 
 /** The query `text`, in GQL, whose parameters `$name` are the values of `parameters`. */

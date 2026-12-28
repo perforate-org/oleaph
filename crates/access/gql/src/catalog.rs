@@ -148,6 +148,16 @@ impl Catalog {
         self.properties.number(name).map(PropertyId::new)
     }
 
+    /// Whether something goes by each name in what is `allowed`.
+    #[must_use]
+    pub fn knows(&self, allowed: &Allowed) -> bool {
+        allowed.named().all(|named| match named {
+            Named::NodeLabel(name) => self.node_label(&name).is_some(),
+            Named::EdgeLabel(name) => self.edge_label(&name).is_some(),
+            Named::Property(name) => self.property(&name).is_some(),
+        })
+    }
+
     /// What `label` is called.
     #[must_use]
     pub fn node_label_name(&self, label: NodeLabel) -> Option<&Name> {

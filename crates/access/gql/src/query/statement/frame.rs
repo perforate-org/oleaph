@@ -35,6 +35,7 @@ use oleaph_graph::GlobalVertexId;
 
 use super::{Hop, Statement, Way};
 use crate::catalog::name::{BadName, Name};
+use crate::catalog::permit::sub_graph::SubGraph;
 use crate::parsed::text::{Text, numbered};
 
 /// Why a frame says no statement.
@@ -67,45 +68,61 @@ const SQL: u8 = 14;
 const SHORTEST: u8 = 15;
 const MERGE_NODES: u8 = 16;
 const ADD_EDGE_ACYCLIC: u8 = 17;
+const WITHIN: u8 = 18;
 
 /// The statement that `frame` asks for.
 pub(super) fn decode(frame: &[u8]) -> Result<Statement, Misread> {
     let mut reader = Reader::new(frame);
-    let statement = match reader.read::<u8>()? {
-        GQL => Statement::new(Text::gql(text(&mut reader)?), record(&mut reader)?),
-        SQL => Statement::new(Text::sql(text(&mut reader)?), list(&mut reader)?),
+    let mut tag = reader.read::<u8>()?;
+    let mut within: Option<SubGraph> = None;
+    while tag == WITHIN {
+        let inner = SubGraph::decode(&mut reader)?;
+        within = Some(within.unwrap_or_default().among(&inner));
+        tag = reader.read()?;
+    }
+    let statement = asked(tag, &mut reader)?;
+    reader.finish()?;
+    Ok(match within {
+        None => statement,
+        Some(within) => statement.within(within),
+    })
+}
+
+/// The statement of `tag` whose rest is all of `reader`.
+fn asked(tag: u8, reader: &mut Reader<'_>) -> Result<Statement, Misread> {
+    Ok(match tag {
+        GQL => Statement::new(Text::gql(text(reader)?), record(reader)?),
+        SQL => Statement::new(Text::sql(text(reader)?), list(reader)?),
         ADD_NODE => {
-            let labels = many(&mut reader, name)?;
-            let near = many(&mut reader, id)?;
-            Statement::add_node(&labels, &properties(&mut reader)?, &near)
+            let labels = many(reader, name)?;
+            let near = many(reader, id)?;
+            Statement::add_node(&labels, &properties(reader)?, &near)
         }
-        REMOVE_NODE => Statement::remove_node(id(&mut reader)?),
+        REMOVE_NODE => Statement::remove_node(id(reader)?),
         ADD_EDGE => {
-            let ends = pair(&mut reader)?;
-            let label = name(&mut reader)?;
-            Statement::add_edge(ends, &label, &properties(&mut reader)?)
+            let ends = pair(reader)?;
+            let label = name(reader)?;
+            Statement::add_edge(ends, &label, &properties(reader)?)
         }
         ADD_EDGE_ACYCLIC => {
-            let ends = pair(&mut reader)?;
-            let label = name(&mut reader)?;
-            Statement::add_edge_acyclic(ends, &label, &properties(&mut reader)?)
+            let ends = pair(reader)?;
+            let label = name(reader)?;
+            Statement::add_edge_acyclic(ends, &label, &properties(reader)?)
         }
-        REMOVE_EDGES => Statement::remove_edges(pair(&mut reader)?, &name(&mut reader)?),
-        SET => Statement::set(id(&mut reader)?, &properties(&mut reader)?),
-        ADD_LABELS => Statement::add_labels(id(&mut reader)?, &many(&mut reader, name)?),
-        REMOVE_LABELS => Statement::remove_labels(id(&mut reader)?, &many(&mut reader, name)?),
-        NODES => Statement::nodes(&many(&mut reader, id)?),
-        NEIGHBORS => Statement::neighbors(&many(&mut reader, id)?, &hop(&mut reader)?),
-        EDGES => Statement::edges(&many(&mut reader, id)?, &hop(&mut reader)?),
-        DEGREES => Statement::degrees(&many(&mut reader, id)?, &hop(&mut reader)?),
-        LINKED => Statement::linked(pair(&mut reader)?, &name(&mut reader)?),
-        FOLLOW => Statement::follow(&many(&mut reader, id)?, &many(&mut reader, hop)?),
-        SHORTEST => Statement::shortest(pair(&mut reader)?, &hop(&mut reader)?),
-        MERGE_NODES => Statement::merge_nodes(pair(&mut reader)?),
+        REMOVE_EDGES => Statement::remove_edges(pair(reader)?, &name(reader)?),
+        SET => Statement::set(id(reader)?, &properties(reader)?),
+        ADD_LABELS => Statement::add_labels(id(reader)?, &many(reader, name)?),
+        REMOVE_LABELS => Statement::remove_labels(id(reader)?, &many(reader, name)?),
+        NODES => Statement::nodes(&many(reader, id)?),
+        NEIGHBORS => Statement::neighbors(&many(reader, id)?, &hop(reader)?),
+        EDGES => Statement::edges(&many(reader, id)?, &hop(reader)?),
+        DEGREES => Statement::degrees(&many(reader, id)?, &hop(reader)?),
+        LINKED => Statement::linked(pair(reader)?, &name(reader)?),
+        FOLLOW => Statement::follow(&many(reader, id)?, &many(reader, hop)?),
+        SHORTEST => Statement::shortest(pair(reader)?, &hop(reader)?),
+        MERGE_NODES => Statement::merge_nodes(pair(reader)?),
         other => return Err(DecodeError::Tag(other).into()),
-    };
-    reader.finish()?;
-    Ok(statement)
+    })
 }
 
 fn text<'frame>(reader: &mut Reader<'frame>) -> Result<&'frame str, DecodeError> {
@@ -176,7 +193,8 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::{any, proptest};
 
-    use super::{BadName, Hop, Misread, Name, Statement, Text, Way};
+    use super::{BadName, Hop, Misread, Name, Statement, SubGraph, Text, Way};
+    use crate::{Comparison, Test};
 
     fn text(text: &str) -> Vec<u8> {
         let mut out = Vec::new();
@@ -216,6 +234,30 @@ mod tests {
         assert_eq!(Statement::decode(&frame), Ok(statement), "{tag}");
         frame.push(0);
         assert!(Statement::decode(&frame).is_err(), "{tag} and more");
+    }
+
+    #[test]
+    fn a_frame_asks_within_all_the_parts_it_names() {
+        let adults = Value::Int64(18);
+        let adults = Test::new(name("age"), Comparison::AtLeast, &adults).unwrap();
+        let of = |label: &str, tests| SubGraph::default().of_nodes([(name(label), tests)]);
+        let known = of("Person", Vec::new()).of_edges([(name("KNOWS"), Vec::new())]);
+        let grown = of("Person", vec![adults]);
+        let nodes = || Statement::nodes(&[node(7)]);
+        let mut frame = Vec::new();
+        for part in [&known, &grown] {
+            frame.push(super::WITHIN);
+            part.encode(&mut frame).unwrap();
+        }
+        let before = frame.len();
+        frame.extend([vec![super::NODES], ids(7)].concat());
+        let both = nodes().within(known.among(&grown));
+        assert_eq!(Statement::decode(&frame), Ok(both.clone()));
+        assert_ne!(both, nodes().within(grown));
+        for end in 0..frame.len() {
+            assert!(Statement::decode(&frame[..end]).is_err(), "{end}");
+        }
+        assert!(Statement::decode(&frame[..before]).is_err(), "asks nothing");
     }
 
     #[test]
@@ -331,7 +373,7 @@ mod tests {
         let null = Value::Null.to_binary_bytes().unwrap();
         for (frame, why) in [
             (vec![], DecodeError::Truncated.into()),
-            (vec![18], DecodeError::Tag(18).into()),
+            (vec![19], DecodeError::Tag(19).into()),
             (vec![2, 0], DecodeError::Truncated.into()),
             (
                 [vec![0], text("RETURN 1"), null.clone()].concat(),

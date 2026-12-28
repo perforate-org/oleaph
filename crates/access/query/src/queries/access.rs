@@ -18,7 +18,7 @@ use oleaph_system::{Standing, Told};
 
 use super::TRIES;
 use super::sight::{Sight, When};
-use crate::asker::Asker;
+use crate::asker::{Asker, Asking};
 use crate::catalogs::{self, Catalogs};
 use crate::grants::{Ungranted, standing};
 use crate::known::Known;
@@ -31,7 +31,7 @@ use crate::unanswered::Unanswered;
 pub(crate) struct Access<'shards, S> {
     shards: &'shards S,
     known: Arc<Known>,
-    asker: Asker,
+    asking: Asking,
 }
 
 impl<'shards, S: Shards> Access<'shards, S> {
@@ -40,22 +40,22 @@ impl<'shards, S: Shards> Access<'shards, S> {
         Self {
             shards,
             known,
-            asker: Asker::Trusted,
+            asking: Asking::new(Asker::Trusted),
         }
     }
 
-    /// The same, for `asker`.
-    pub(super) fn of(&self, asker: Asker) -> Self {
+    /// The same, for whoever is `asking`.
+    pub(super) fn of(&self, asking: Asking) -> Self {
         Self {
             shards: self.shards,
             known: Arc::clone(&self.known),
-            asker,
+            asking,
         }
     }
 
     /// The same, for as long as the shards.
     pub(super) fn again(&self) -> Self {
-        self.of(self.asker)
+        self.of(self.asking.clone())
     }
 
     /// Where the spaces are.
@@ -65,12 +65,22 @@ impl<'shards, S: Shards> Access<'shards, S> {
 
     /// Who asks.
     pub(crate) const fn asker(&self) -> &Asker {
-        &self.asker
+        self.asking.asker()
+    }
+
+    /// The same, and of what.
+    pub(crate) const fn asking(&self) -> &Asking {
+        &self.asking
     }
 
     /// Whether that is one whom the space is open to.
     pub(crate) fn is_trusted(&self) -> bool {
-        self.asker == Asker::Trusted
+        *self.asker() == Asker::Trusted
+    }
+
+    /// Whether whoever asks may change tables, indexes and grants.
+    pub(super) fn may_declare(&self) -> bool {
+        self.is_trusted() && self.asking.part().is_none()
     }
 
     /// What time it is, since the Unix epoch.
@@ -134,7 +144,7 @@ impl<'shards, S: Shards> Access<'shards, S> {
     /// [`Queries::shape`]: super::Queries::shape
     pub(crate) async fn shape(&self, space: SpaceId, parsed: &Parsed) -> Result<Shape, Unanswered> {
         let grants = self.settled(space).await?;
-        let shape = |catalog| parsed.shape(Sight::of(&self.asker, &grants, catalog).names());
+        let shape = |catalog| parsed.shape(Sight::of(&self.asking, &grants, catalog).names());
         let known = shape(self.latest(space));
         // What was declared since may tell more. It is looked at once for
         // each statement: what is not declared is so for good, mostly.
@@ -157,7 +167,7 @@ impl<'shards, S: Shards> Access<'shards, S> {
     ) -> Result<Option<Sequence>, Unanswered> {
         let grants = self.settled(space).await?;
         let find = |catalog| {
-            let sight = Sight::of(&self.asker, &grants, catalog);
+            let sight = Sight::of(&self.asking, &grants, catalog);
             sight.names().sequence_by(names)
         };
         if let Ok(found) = find(self.latest(space)) {
@@ -196,8 +206,8 @@ impl<'shards, S: Shards> Access<'shards, S> {
         query: &SystemQuery,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let seen = Sight::of(&self.asker, grants, catalog);
-        let standing = standing(&self.asker, grants);
+        let seen = Sight::of(&self.asking, grants, catalog);
+        let standing = standing(self.asker(), grants);
         told((seen.names(), &standing), query, parameters).await
     }
 

@@ -195,6 +195,20 @@ fn a_procedure_makes_one_node_of_two() {
 }
 
 #[test]
+fn a_procedure_finds_and_changes_a_part_of_the_graph_alone() {
+    let mut state = ShardState::default();
+    let (a, b, _) = befriend(&mut state, 1);
+    assert_eq!(
+        text(&apply(&mut state, 2, call("grown", &[], &[&a, &b]))),
+        "(true, true, 1, false, 0, Some(Refused(Missing)), Some(2), true, \
+         Some(Refused(Missing)))\n\
+         [Some(Outside), Some(Outside), Some(Outside), Some(Outside), Some(Outside), \
+         Some(Refused(Missing)), Some(Refused(Missing)), Some(Refused(Missing))]\n\
+         Some(Refused(Missing)) (false, false, Some(Outside), false, 0, 2, Some(6))"
+    );
+}
+
+#[test]
 fn a_procedure_closes_no_cycle() {
     let mut state = ShardState::default();
     let (a, b, _) = befriend(&mut state, 1);

@@ -925,6 +925,19 @@ fn a_js_app_changes_the_graph_by_its_names_without_a_query() {
 }
 
 #[test]
+fn a_js_app_finds_and_changes_a_part_of_the_graph_alone() {
+    let mut state = granted();
+    let call = Call::app(js(), "part".into(), Vec::new(), Vec::new());
+    let wanted = concat!(
+        r#"{"follows":["cid"],"blocks":false,"members":[{"members":"2n"}],"inner":true,"#,
+        r#""refused":["constraint-violation","constraint-violation","node-not-found"],"#,
+        r#""removed":[false,true],"left":1}"#,
+    );
+    let said = replied(&mut state, 3, Access::Write, call);
+    assert_eq!(said, Interpreted::Replied(wanted.as_bytes().to_vec()));
+}
+
+#[test]
 fn a_js_app_asks_sql_of_the_engine_it_carries() {
     let mut state = granted();
     let call = Call::app(js(), "tables".into(), Vec::new(), Vec::new());

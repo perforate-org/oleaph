@@ -10,8 +10,9 @@ import type {
   Path,
   QueryParameter,
   QueryResult,
+  SubGraphOptions,
 } from "@oleaph/data";
-import { type Ask, asks } from "@oleaph/data/wire";
+import { type Ask, asks, type Within } from "@oleaph/data/wire";
 
 import type * as native from "../native/binding.cjs";
 import type { Calls } from "./calls.ts";
@@ -103,15 +104,19 @@ export class Graph extends GraphReads {
   readonly #native: native.Space;
   readonly #calls: Calls;
 
+  readonly #within: Within;
+
   /** @internal */
-  constructor(space: native.Space, calls: Calls) {
+  constructor(space: native.Space, calls: Calls, within: Within = asks.all) {
     super();
     this.#native = space;
     this.#calls = calls;
+    this.#within = within;
   }
 
   /** @internal */
-  protected override async ask<T>({ frame, read }: Ask<T>): Promise<T> {
+  protected override async ask<T>(ask: Ask<T>): Promise<T> {
+    const { frame, read } = this.#within(ask);
     return read(await this.#calls.read((id) => this.#native.query(id, frame)));
   }
 
@@ -201,6 +206,31 @@ export class Graph extends GraphReads {
   }
 
   /**
+   * A part of the graph: the nodes and edges that `options` choose, by label
+   * and by their properties, or all of either. An edge is in it only if both of
+   * its ends are.
+   *
+   * ```ts
+   * const open = graph.subGraph({
+   *   nodes: { Person: { public: true }, Post: {} },
+   *   edges: ["FOLLOWS", "WROTE"],
+   * });
+   * await open.neighbors(alice, { label: "FOLLOWS" }); // those who are public
+   * ```
+   *
+   * It is read and changed as if nothing else were there. What would leave
+   * something outside of it, as a new node that it does not choose, fails as
+   * `"constraint-violation"`. Only a node that is removed, or made one with
+   * another, takes edges with it that are outside.
+   *
+   * It copies nothing, and follows what others change. A part of a part has what
+   * both choose.
+   */
+  subGraph(options: SubGraphOptions): SubGraph {
+    return new SubGraph(this.#native, this.#calls, asks.part(this.#within, options));
+  }
+
+  /**
    * The graph as it is now, for reads that must agree with each other.
    *
    * Now is a millisecond on this client's clock. A change made after this,
@@ -210,7 +240,20 @@ export class Graph extends GraphReads {
    * replicas, before the snapshot is first read there.
    */
   snapshot(): Snapshot {
-    return new Snapshot(returned(() => this.#native.snapshot()), this.#calls);
+    return new Snapshot(returned(() => this.#native.snapshot()), this.#calls, this.#within);
+  }
+}
+
+/** A part of a space's graph, as {@link Graph.subGraph} chose it. */
+export class SubGraph extends Graph {
+  /** What it answers `query`, as {@link Space.gql} does: nothing else is found or changed. */
+  gql(query: string, parameters: Properties = {}): Promise<QueryResult> {
+    return this.ask(asks.gql(query, parameters));
+  }
+
+  /** The same in SQL, as {@link Space.sql} has it. */
+  sql(query: string, parameters: readonly QueryParameter[] = []): Promise<QueryResult> {
+    return this.ask(asks.sql(query, parameters));
   }
 }
 
@@ -226,15 +269,19 @@ export class Snapshot extends GraphReads {
   readonly #native: native.Snapshot;
   readonly #calls: Calls;
 
+  readonly #within: Within;
+
   /** @internal */
-  constructor(snapshot: native.Snapshot, calls: Calls) {
+  constructor(snapshot: native.Snapshot, calls: Calls, within: Within) {
     super();
     this.#native = snapshot;
     this.#calls = calls;
+    this.#within = within;
   }
 
   /** @internal */
-  protected override async ask<T>({ frame, read }: Ask<T>): Promise<T> {
+  protected override async ask<T>(ask: Ask<T>): Promise<T> {
+    const { frame, read } = this.#within(ask);
     return read(await this.#calls.read((id) => this.#native.query(id, frame)));
   }
 

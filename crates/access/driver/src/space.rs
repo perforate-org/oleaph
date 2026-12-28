@@ -181,7 +181,8 @@ impl Snapshot {
         self.space.answer(move |here, joined| async move {
             let asked = asked?;
             let queries = Queries::knowing(joined.client(), joined.known());
-            let answer = asked.answered(async |text, parameters| {
+            let answer = asked.answered(async |within, text, parameters| {
+                let queries = queries.within(within);
                 Ok::<_, Failure>(queries.read_at((here, moment), text, parameters).await?)
             });
             Ok(Some(oleaph_query::frame::answer(&answer.await?)?))

@@ -6,6 +6,7 @@ use leaph_gql::Value;
 use leaph_gql::ast::CmpOp;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
+use crate::catalog::Named;
 use crate::catalog::name::Name;
 
 /// The most edges that a [`Trail`] takes.
@@ -481,6 +482,12 @@ impl Proviso {
         Ok(Self { own, trail, ends })
     }
 
+    /// It, where each of `tests` is to be true of the same as well.
+    pub(super) fn and(mut self, tests: &[Test]) -> Self {
+        self.own.extend_from_slice(tests);
+        self
+    }
+
     /// What is to be so of the vertices that an edge leaves and enters.
     #[must_use]
     pub const fn ends(&self) -> &[Option<Tip>; 2] {
@@ -502,6 +509,23 @@ impl Proviso {
     #[must_use]
     pub const fn trail(&self) -> Option<&Trail> {
         self.trail.as_ref()
+    }
+
+    /// Each name in it.
+    pub(super) fn named(&self) -> impl Iterator<Item = Named> {
+        let last = self.trail.iter().flat_map(Trail::last);
+        let legs = self.trail.iter().flat_map(|trail| &trail.legs);
+        let ends = || self.ends.iter().flatten();
+        let tests = self.own.iter().chain(last);
+        let tests = tests.chain(ends().flat_map(|end| &end.tests));
+        let passed = legs.flat_map(|leg| {
+            let edge = Named::EdgeLabel(leg.edge.clone());
+            [edge, Named::NodeLabel(leg.to.clone())]
+        });
+        tests
+            .map(|test| Named::Property(test.property.clone()))
+            .chain(passed)
+            .chain(ends().map(|end| Named::NodeLabel(end.label.clone())))
     }
 
     /// Whether it is another for each who asks.
@@ -574,12 +598,12 @@ impl Proviso {
     }
 }
 
-fn encode_tests(tests: &[Test], out: &mut Vec<u8>) -> std::io::Result<()> {
+pub(super) fn encode_tests(tests: &[Test], out: &mut Vec<u8>) -> std::io::Result<()> {
     put_count(out, tests.len())?;
     tests.iter().try_for_each(|test| test.encode(out))
 }
 
-fn decode_tests(reader: &mut Reader<'_>) -> Result<Vec<Test>, DecodeError> {
+pub(super) fn decode_tests(reader: &mut Reader<'_>) -> Result<Vec<Test>, DecodeError> {
     let tests = (0..reader.read::<u32>()?).map(|_| Test::decode(reader));
     tests.collect()
 }

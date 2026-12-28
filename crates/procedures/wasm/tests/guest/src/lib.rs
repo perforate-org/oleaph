@@ -5,9 +5,9 @@ use std::ops::Bound;
 use std::time::Duration;
 
 use oleaph_procedure::{
-    Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired,
+    Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired,  GraphMut,
     Journal, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Queue, Raw,
-    Refusal, Reply, Request, Returned, Scope, Set, Shared, Timer, Upload, Volume, Voucher, When,
+    Refusal, Reply, Request, Returned, Scope, Set, Shared, SubGraph, Timer, Upload, Volume, Voucher, When,
 };
 
 struct Guest;
@@ -784,6 +784,14 @@ impl Procedures for Guest {
                     Ok(format!("{seen:?}").into_bytes())
                 })())
             }
+            // What is found and changed of the players of a level over 5
+            // alone, by the two that the arguments name, who are friends, and a
+            // new one of too low a level whom both know.
+            "grown" => {
+                let (a, b) = (node(&call, 0)?, node(&call, 1)?);
+                let mut update = call.update();
+                replied(grown(&mut update.graph(), [a, b]).map(String::into_bytes))
+            }
             // Has the first player the arguments name lead the second, whom
             // nobody that the second one leads may lead.
             "lead" => {
@@ -868,3 +876,55 @@ impl Procedures for Guest {
 }
 
 oleaph_procedure::procedures!(Guest);
+
+/// What there is of `a`, `b` and a third in the part of `graph` that has players
+/// of a level over 5 alone, and their friendships, and what may be done there.
+fn grown(graph: &mut GraphMut<'_>, [a, b]: [NodeId; 2]) -> Result<String, Error> {
+    let low = graph.add_node_with_labels(&[PLAYER])?;
+    for (player, level) in [(a, 7), (b, 9), (low, 3)] {
+        graph.set_property(player, LEVEL, level)?;
+    }
+    for (from, to) in [(a, low), (low, b), (b, a)] {
+        graph.add_edge(from, to, FRIEND)?;
+    }
+    graph.add_node_label(a, RETIRED)?;
+    let out = Direction::Outgoing;
+    let chosen = SubGraph::default().nodes_where(PLAYER, LEVEL, |level| level > 5);
+    let mut grown = graph.sub_graph(chosen.edges(FRIEND));
+    let read = (
+        grown.neighbors(a, FRIEND)? == [b],
+        grown.neighbors_each(&[b, a], FRIEND, out)? == [[a], [b]],
+        grown.degree(a, FRIEND, out)?,
+        grown.contains_edge(a, b, RATED)?,
+        grown.edges_directed(a, RATED, out)?.len(),
+        grown.neighbors(low, FRIEND).err(),
+        grown.shortest_path(a, b, FRIEND, out)?.map(|path| path.len()),
+        grown.node_labels(a)? == [PLAYER],
+        grown.property(low, LEVEL).err(),
+    );
+    let refused = [
+        grown.set_property(a, LEVEL, 5).err(),
+        grown.remove_property(a, LEVEL).err(),
+        grown.remove_node_label(a, PLAYER).err(),
+        grown.add_node_with_labels(&[PLAYER]).err(),
+        grown.add_edge_with_value(a, b, RATED, 1.0).err(),
+        grown.add_edge(a, low, FRIEND).err(),
+        grown.remove_node(low).err(),
+        grown.merge_nodes(a, low).err(),
+    ];
+    grown.set_property(a, LEVEL, 6)?;
+    let one = grown.sub_graph(SubGraph::default().nodes(RETIRED));
+    let none = one.neighbors(a, FRIEND).err();
+    let mut retired = graph.sub_graph(SubGraph::default().nodes(RETIRED));
+    let new = retired.add_node_near(&[a], &[RETIRED])?;
+    let changed = (
+        retired.has_node_label(a, PLAYER)?,
+        retired.remove_edge(a, new, FRIEND)?,
+        retired.add_node_label(new, PLAYER).err(),
+        retired.remove_node_label(a, PLAYER)?,
+        retired.degree(a, FRIEND, out)?,
+        graph.degree(a, FRIEND, out)?,
+        graph.property(a, LEVEL)?,
+    );
+    Ok(format!("{read:?}\n{refused:?}\n{none:?} {changed:?}"))
+}

@@ -27,7 +27,7 @@ use self::permits::Wants;
 use self::wrote::Wrote;
 use crate::catalog::permit::Allowed;
 use crate::catalog::permit::visible::Visible;
-use crate::catalog::permit::writable::Writable;
+use crate::catalog::permit::writable::{Act, Writable};
 use crate::catalog::table::{Column, Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::lower::unseen_presets;
@@ -48,6 +48,16 @@ pub struct Writer {
     writable: Writable,
     /// The names of all of the graph.
     whole: Catalog,
+    unseen: Unseen,
+}
+
+/// What it is that a [`Writer`] does not see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unseen {
+    /// Nothing that they may be told of.
+    Secret,
+    /// What they themselves left out.
+    LeftOut,
 }
 
 /// What an [`Edit`] of a [`Writer`] came to.
@@ -90,7 +100,24 @@ impl Writer {
             view: View::of(allowed, catalog, Some(&writable)),
             whole: catalog.clone(),
             writable,
+            unseen: Unseen::Secret,
         }
+    }
+
+    /// The same, for one who left out what they do not see, and might as well
+    /// see it: they may do what an error could tell them of that for, and hear
+    /// of any error.
+    #[must_use]
+    pub fn openly(self) -> Self {
+        let unseen = Unseen::LeftOut;
+        Self { unseen, ..self }
+    }
+
+    /// Why they cannot write by names that they may not have anything go by,
+    /// where they may be told more than that nothing does.
+    #[must_use]
+    pub fn unnamed(&self) -> Option<Fault> {
+        (self.unseen == Unseen::LeftOut).then_some(Fault::Outside(Act::Create))
     }
 
     /// The names that they know, for an [`Edit`] of theirs to go by.
@@ -106,7 +133,8 @@ impl Writer {
     ///
     /// As [`Edit::run`], with [`Fault::Forbidden`] when they may not do it, with
     /// [`Fault::Unwitting`] when an error would tell them of what they do not
-    /// see, and with [`Fault::Unfitting`] when it does not go with that.
+    /// see, and with [`Fault::Unfitting`] when it does not go with that. Where
+    /// they left that out themselves, only with [`Fault::Outside`].
     pub async fn run<'run, G: Graph>(
         &self,
         (edit, parameters): (&Edit, &BTreeMap<String, Value>),
@@ -122,7 +150,8 @@ impl Writer {
             replayed.map_err(|broken| self.heard(broken))?;
             let after = run.known().facts();
             let judge = Judge::new((graph, Some(after)), &self.writable);
-            done.after.permitted(&self.writable, &judge).await?;
+            let permitted = done.after.permitted(&self.writable, &judge).await;
+            permitted.map_err(|broken| self.heard(broken))?;
             run.conform().await.map_err(|broken| self.heard(broken))?;
         }
         Ok(Ran {
@@ -154,12 +183,16 @@ impl Writer {
         let wrote = Wrote::of(&deeds, self.catalog());
         let labels = viewed.seen_labels(wrote.old_vertices()).await?;
         let labels = labels.into_iter().collect();
-        let [before, after] = Wants::of(&wrote, &labels);
+        let [before, mut after] = Wants::of(&wrote, &labels);
+        if self.unseen == Unseen::LeftOut {
+            after.keep(&wrote, &labels);
+        }
         let judge = Judge::new((graph, Some(facts)), &self.writable);
-        before.permitted(&self.writable, &judge).await?;
+        let permitted = before.permitted(&self.writable, &judge).await;
+        permitted.map_err(|broken| self.heard(broken))?;
         let shows = |owner, property| viewed.shows(owner, property);
         let known = (&self.whole, self.view.visible());
-        if unwitting::tells(known, (&wrote, &labels), shows) {
+        if self.unseen == Unseen::Secret && unwitting::tells(known, (&wrote, &labels), shows) {
             return Err(Fault::Unwitting.into());
         }
         Ok(Done {
@@ -176,6 +209,13 @@ impl Writer {
         let Broken::Fault(fault) = broken else {
             return broken;
         };
+        if self.unseen == Unseen::LeftOut {
+            return Broken::Fault(if let Fault::Forbidden(act) = fault {
+                Fault::Outside(act)
+            } else {
+                fault
+            });
+        }
         // What only tells of what they said, or was found to be theirs to know
         // before anything was done.
         let is_told = matches!(

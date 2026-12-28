@@ -102,6 +102,10 @@ pub enum Error {
     /// An edge that is to close no cycle would close one.
     #[error("the edge would close a cycle")]
     Cycle,
+    /// A change that would leave something outside of the
+    /// [part of the graph](crate::GraphMut::sub_graph) that was to be changed.
+    #[error("it would be outside of the part of the graph")]
+    Outside,
 }
 
 /// Why a procedure failed: the caller gets its bytes, and none of the

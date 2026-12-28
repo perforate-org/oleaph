@@ -282,6 +282,36 @@ export const { call, catalog } = procedures(
       };
       return shown(seen);
     },
+    /** What is found and changed in a part of the graph, whose rest is not there. */
+    part() {
+      const { graph } = db;
+      const named = (name: string, open: boolean) => graph.addNode({ labels: ["Member"], properties: { name, open } });
+      const [ann, bob, cid] = [named("ann", true), named("bob", false), named("cid", true)];
+      graph.addEdge(ann, bob, "FOLLOWS");
+      graph.addEdge(ann, cid, "FOLLOWS");
+      graph.addEdge(ann, cid, "BLOCKS");
+      const open = graph.subGraph({ nodes: { Member: { open: true } }, edges: ["FOLLOWS"] });
+      const fails = (change: () => void) => {
+        try {
+          return change();
+        } catch (error) {
+          return error instanceof GraphError && error.code;
+        }
+      };
+      return shown({
+        follows: open.neighbors(ann).map((id) => open.getNode(id)?.properties.name),
+        blocks: open.hasEdge(ann, cid, "BLOCKS"),
+        members: open.gql("MATCH (m:Member) RETURN COUNT(*) AS members").rows,
+        inner: open.subGraph({ nodes: { Member: { name: { gt: "ann" } } } }).getNode(ann) === undefined,
+        refused: [
+          fails(() => open.setProperties(ann, { open: false })),
+          fails(() => open.addEdge(ann, cid, "BLOCKS")),
+          fails(() => open.addEdge(ann, bob, "FOLLOWS")),
+        ],
+        removed: [open.removeNode(bob), open.removeNode(cid)],
+        left: graph.degree(ann),
+      });
+    },
     /** How a change to a node that is not there fails, and a query that does not parse. */
     failing() {
       const { graph } = db;
