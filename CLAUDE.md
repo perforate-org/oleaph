@@ -63,6 +63,10 @@ lean/check.sh                            # Lean proofs of the consensus (lean/RE
 and operate each part is in `docs/`, a page for each task, in plain English.
 A change that users see changes its page in the same pull request.
 
+`docs/support/` lists what works and what does not, each with an example that a test runs, and
+`docs/commands.md` every command and option. When something starts to work, its `no` becomes a `yes`:
+the test fails until it does.
+
 ## Design decisions in `.ael/` (trial)
 
 `.ael/` binds some design decisions to the code they govern, with AEL
