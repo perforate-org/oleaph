@@ -5,7 +5,7 @@
 use std::net::UdpSocket;
 use std::path::PathBuf;
 
-use super::{Console, ask_for, key_of};
+use super::{Console, LONG, ask_for, key_of};
 
 /// The nodes of a cluster, whose directories lie under a root of their own.
 struct Nodes {
@@ -72,8 +72,8 @@ fn until_on(console: &mut Console, count: usize, nodes: &str) {
         shards = asked.ask("shards", count);
         shards.lines().all(|shard| shard.ends_with(nodes))
     };
-    // Each beat takes two seconds, and each round of the checks ten.
-    let settles = console.rounds_within("beat", 60, &mut settled);
+    // Each round of the checks takes ten seconds, unless replicas move.
+    let settles = console.rounds_within("beat", 2 * LONG, &mut settled);
     assert!(settles, "never{nodes}: {shards}");
 }
 
@@ -118,7 +118,7 @@ fn a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained() {
     let out = first.ask("drain 3", 1);
     assert_eq!(out, "ok: n3 holds no shard; `remove` takes it out");
     let mut back = nodes.start(3, &[]);
-    let drops = back.rounds_within("check", 6, |back| {
+    let drops = back.rounds_until("check", |back| {
         back.ask("lead 1 1", 1) == "error: this node holds no replica of s1"
             && back.ask("lead 2 1", 1) == "error: this node holds no replica of s2"
     });
@@ -126,7 +126,7 @@ fn a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained() {
 
     assert_eq!(first.ask("undrain 3", 1), "ok");
     // The node that is drained next leads, and is to hand its lead over.
-    let leads = first.rounds_within("beat", 30, |first| {
+    let leads = first.rounds_until("beat", |first| {
         for console in [&mut *first, &mut fourth] {
             let _unless_it_follows = console.ask("lead 1 2", 1);
         }
@@ -152,7 +152,7 @@ fn a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained() {
     // The second holds nothing of the space, and asks who does.
     drop(ask_for(&mut first, "searchable notes text", 1, "ok"));
     let mut found = String::new();
-    let finds = second.rounds_within("beat", 60, |second| {
+    let finds = second.rounds_within("beat", 2 * LONG, |second| {
         found = second.ask("search notes sweet", 1);
         found == "pear #0 sweet"
     });

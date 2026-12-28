@@ -7,8 +7,8 @@ use std::process::Command;
 
 use super::apps::{on_ledger, registered_committee_with};
 use super::{
-    Console, OLEAPH, SLOW_ROUNDS, alone, ask_for, client, http_get, key_of, member_line,
-    metrics_at, once, split_ledger,
+    Console, OLEAPH, alone, ask_for, client, http_get, key_of, member_line, metrics_at, once,
+    split_ledger,
 };
 
 /// What `oleaph archive` shows with `args`.
@@ -133,13 +133,13 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
     rounds(&mut first);
     let checked = archive.join("check").join(format!("{:016x}", 1));
     assert!(
-        first.rounds_within("archive", SLOW_ROUNDS, |_| std::fs::read_dir(&checked)
+        first.rounds_until("archive", |_| std::fs::read_dir(&checked)
             .is_ok_and(|checks| checks.count() > 0)),
         "the new base is checked"
     );
     let marked = archive.join("gone").join(&stray);
     assert!(
-        first.rounds_within("archive", SLOW_ROUNDS, |_| marked.exists()),
+        first.rounds_until("archive", |_| marked.exists()),
         "what nothing names is to go"
     );
     assert!(
@@ -620,7 +620,7 @@ fn a_sealed_archive_restores_with_its_key_alone_even_once_lost() {
     drop(ask_for(&mut first, "put apple crimson", 1, "ok at"));
     let mut shown = String::new();
     assert!(
-        first.rounds_within("archive", SLOW_ROUNDS, |_| {
+        first.rounds_until("archive", |_| {
             shown = archived(&[&[place], &opened_by[..]].concat());
             shown.contains(" to ")
         }),

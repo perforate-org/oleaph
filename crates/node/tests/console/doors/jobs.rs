@@ -218,8 +218,7 @@ fn a_gitlab_of_ones_own_publishes_an_app_and_shows_its_merge_requests() {
     let elsewhere = gitlab.token(&asked, ("push", "refs/heads/other"));
     let (done, why) = job(&to(&live), &elsewhere);
     assert!(!done && why.contains("answered 403"), "{why}");
-    let token = gitlab.token(&asked, pushed);
-    deploys(&to(&live), &token, "files: 1 sent");
+    deploys(&to(&live), &gitlab.token(&asked, pushed), "files: 1 sent");
     let site = (web.as_str(), "/default/site");
     answers(&mut console, "keep", site, ("echo?arg=a", "a"));
     let kept = console.ask(&format!("get objects/pages/k/{script}"), 1);
@@ -233,7 +232,7 @@ fn a_gitlab_of_ones_own_publishes_an_app_and_shows_its_merge_requests() {
     answers(&mut console, "keep", stand_in, ("echo?arg=b", "b"));
     deploys(&closed, &gitlab.token(&audience(&closed), merging), "ok: ");
     let mut left = String::new();
-    let gone = console.rounds_within("keep", 100, |_| {
+    let gone = console.rounds_until("keep", |_| {
         left = http(&web, "GET", "/default/site-pr-7/echo?arg=b", "");
         left.starts_with("HTTP/1.1 404 ")
     });
@@ -256,9 +255,11 @@ fn a_gitlab_of_ones_own_publishes_an_app_and_shows_its_merge_requests() {
 
     // The node tells the next one what the versions kept have.
     let _next = built(folder.path(), GUEST, "// two");
-    let again = gitlab.token(&audience(&to(&live)), pushed);
-    let since = "told by what changed since older ones: 1";
-    deploys(&to(&live), &again, since);
+    let deploy = |told| {
+        let to = to(&live);
+        deploys(&to, &gitlab.token(&audience(&to), pushed), told);
+    };
+    deploy("told by what changed since older ones: 1");
     // Both put the same body, which came to run once.
     let told = console.ask("history default site", 1);
     let origin = format!(
@@ -271,11 +272,13 @@ fn a_gitlab_of_ones_own_publishes_an_app_and_shows_its_merge_requests() {
         told.contains("Z live ") && told.ends_with(&origin),
         "{told}"
     );
-    assert_ne!(
-        console.ask(&noted, 1),
-        as_it_was,
-        "the node knows that the space keeps no such version"
-    );
+    // It notes that the space keeps no such version as a job comes once it
+    // looked at the registry again.
+    let is_noted = console.rounds_until("keep", |console| {
+        deploy("");
+        console.ask(&noted, 1) != as_it_was
+    });
+    assert!(is_noted, "the space keeps no such version");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
