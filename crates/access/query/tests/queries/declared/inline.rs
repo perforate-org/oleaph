@@ -311,7 +311,7 @@ fn whoever_sees_some_of_it_reads_what_edges_carry_as_it_is_declared_now() {
         }
         let none = BTreeMap::new();
         let seen = async |reader: &Queries<'_, Cluster>, text: &str| {
-            let answer = reader.read_as(HERE, None, Text::gql(text), &none).await;
+            let answer = reader.by(None).ask(HERE, Text::gql(text), &none).await;
             answer.unwrap().rows().to_vec()
         };
         let many = "MATCH (:person {no: 1})-[m:met]->() RETURN count(m), count(m.on_day)";

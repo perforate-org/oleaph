@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The checks of founding.qnt, how the committee of a shard founds another
-# beside it. Run through specs/check.sh, which runs every spec's checks.
+# beside it, and how that is removed. Run through specs/check.sh, which runs
+# every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=../common.sh
@@ -29,6 +30,11 @@ if runs mutants; then
     "a member that holds the id consents|s/    not\(holds\(node, asked.shard\)\),\n//"
     "a member starts one whose id it holds|s/ and not\(holds\(node, f.shard\)\)\)/)/"
     "only those that consented start it|s/if \(f.beside == beside and/if (consented.contains((node, f)) and f.beside == beside and/"
+    "removed while a space is there|s/    stands.keys\(\).contains\(id\),\n    not\(placed.contains\(id\)\),/    stands.keys().contains(id),/"
+    "an id used again|s/      not\(removed.contains\(id\)\),\n//"
+    "one that waits is removed and waited for|s/(action remove(?:.|\n)*?)waits' = waits.keys.*?\n/\$1waits' = waits,\n/"
+    "deleted before it is removed|s/    removed.contains\(id\),\n    runs' =/    runs' =/"
+    "a node forgets what it deleted|s/    deleted.contains\(\(node, id\)\),\n//"
   )
   check_mutants "$spec" n4 n4all
 fi
@@ -36,7 +42,7 @@ fi
 if runs simulate; then
   simulate "$spec" n4 n4all
   # The runs above say little unless they reach these.
-  for witness in nonePlaced noneRefounded; do
+  for witness in nonePlaced noneRefounded noneDeleted; do
     step "simulation of n4 reaches: not $witness"
     if quint run "${backend[@]}" --main n4 --invariant "$witness" \
       --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then

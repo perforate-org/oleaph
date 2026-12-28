@@ -18,7 +18,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::json;
 
-use super::apps::{GUEST, controlled_with, edition_of};
+use super::apps::{GUEST, controlled_with, edition_of, http};
 use super::deploying::{answers, built};
 use super::postgres::certified;
 use super::{OLEAPH, once};
@@ -147,7 +147,7 @@ fn job(args: &[&str], token: &str) -> (bool, String) {
 }
 
 #[test]
-fn a_gitlab_of_ones_own_publishes_an_app() {
+fn a_gitlab_of_ones_own_publishes_an_app_and_shows_its_merge_requests() {
     let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let its = tempfile::tempdir().unwrap();
     let _trusting = certified(its.path());
@@ -155,39 +155,75 @@ fn a_gitlab_of_ones_own_publishes_an_app() {
     let vouching = its.path().join("cert.pem");
     let options = ["--http-publish-ca", vouching.to_str().unwrap()];
     let (mut console, web, _) = controlled_with(&options, dir.path(), afar.path());
-    let publisher = format!("gitlab {} 20 72 .gitlab-ci.yml", gitlab.url);
-    let adding = format!("publishers default add site bucket:pages {publisher} live branch:main");
-    let listed = console.ask(&adding, 1);
-    let (live, _) = listed.split_once(' ').unwrap();
+    let mut enrol = |right: &str, lines| {
+        let publisher = format!("gitlab {} 20 72 .gitlab-ci.yml {right}", gitlab.url);
+        let adding = format!("publishers default add site bucket:pages {publisher}");
+        let listed = console.ask(&adding, lines);
+        let mut numbered = listed.lines().filter_map(|line| line.split_once(' '));
+        let added = numbered.find(|(_, said)| said.ends_with(right));
+        added.unwrap_or_else(|| panic!("{listed}")).0.to_owned()
+    };
+    let live = enrol("live branch:main", 1);
+    let previews = enrol("pr", 2);
 
     let folder = tempfile::tempdir().unwrap();
     let script = built(folder.path(), GUEST, "// one");
     let node = format!("http://{web}");
     let from = folder.path().to_str().unwrap();
-    let to = ["site", "--to", &node, "--publisher", live, "--from", from];
+    let to = |publisher| {
+        [
+            "site",
+            "--to",
+            &node,
+            "--publisher",
+            publisher,
+            "--from",
+            from,
+        ]
+    };
     // A job before the one that deploys tells what the token is to be for.
-    let audience = || {
-        let (told, audience) = once("deploy", &[to.as_slice(), &["--audience"]].concat());
+    let audience = |args: &[&str]| {
+        let (told, audience) = once("deploy", &[args, &["--audience"]].concat());
         assert!(told, "{audience}");
         audience
     };
-    let asked = audience();
-    let (done, why) = job(&to, &gitlab.token(&asked, ("push", "refs/heads/other")));
-    assert!(!done && why.contains("answered 403"), "{why}");
+    let deploys = |args: &[&str], token: &str, says: &str| {
+        let (done, said) = job(args, token);
+        assert!(done && said.contains(says), "{said}");
+    };
     let pushed = ("push", "refs/heads/main");
-    let (first, said) = job(&to, &gitlab.token(&asked, pushed));
-    assert!(first && said.contains("files: 1 sent"), "{said}");
+    let asked = audience(&to(&live));
+    let elsewhere = gitlab.token(&asked, ("push", "refs/heads/other"));
+    let (done, why) = job(&to(&live), &elsewhere);
+    assert!(!done && why.contains("answered 403"), "{why}");
+    let token = gitlab.token(&asked, pushed);
+    deploys(&to(&live), &token, "files: 1 sent");
     let site = (web.as_str(), "/default/site");
     answers(&mut console, "keep", site, ("echo?arg=a", "a"));
     let kept = console.ask(&format!("get objects/pages/k/{script}"), 1);
     assert!(!kept.starts_with("ok: nothing"), "{kept}");
+
+    let merging = ("merge_request_event", "refs/merge-requests/7/head");
+    let shown = [to(&previews).as_slice(), &["--pr", "7"]].concat();
+    let closed = [shown.as_slice(), &["--close"]].concat();
+    deploys(&shown, &gitlab.token(&audience(&shown), merging), "ok: ");
+    let stand_in = (web.as_str(), "/default/site-pr-7");
+    answers(&mut console, "keep", stand_in, ("echo?arg=b", "b"));
+    deploys(&closed, &gitlab.token(&audience(&closed), merging), "ok: ");
+    let mut left = String::new();
+    let gone = console.rounds_within("keep", 100, |_| {
+        left = http(&web, "GET", "/default/site-pr-7/echo?arg=b", "");
+        left.starts_with("HTTP/1.1 404 ")
+    });
+    assert!(gone, "{left}");
+    answers(&mut console, "keep", site, ("echo?arg=a", "a"));
 
     // What is no app is refused once the node noted its files.
     let broken = its.path().join("broken.wasm");
     std::fs::write(&broken, "none").unwrap();
     let broken = broken.to_str().unwrap();
     let _same = built(folder.path(), broken, "// one");
-    let (put, refused) = job(&to, &gitlab.token(&audience(), pushed));
+    let (put, refused) = job(&to(&live), &gitlab.token(&audience(&to(&live)), pushed));
     assert!(!put, "{refused}");
     let noted = format!(
         "get objects/pages/k/versions/site/{}.json",
@@ -198,9 +234,9 @@ fn a_gitlab_of_ones_own_publishes_an_app() {
 
     // The node tells the next one what the versions kept have.
     let _next = built(folder.path(), GUEST, "// two");
-    let (second, told) = job(&to, &gitlab.token(&audience(), pushed));
+    let again = gitlab.token(&audience(&to(&live)), pushed);
     let since = "told by what changed since older ones: 1";
-    assert!(second && told.contains(since), "{told}");
+    deploys(&to(&live), &again, since);
     assert_ne!(
         console.ask(&noted, 1),
         as_it_was,

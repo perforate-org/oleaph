@@ -548,6 +548,67 @@ fn a_node_founds_a_shard_for_a_space_and_brings_it_there() {
     drop(again.quit());
 }
 
+#[test]
+fn a_node_deletes_the_shard_it_founded_for_a_space_that_is_erased() {
+    let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let keys = [key_of(ann.path())];
+    let let_one = ["--founding", "1"];
+    let (mut console, charters, args) =
+        hosting(node.path(), &keys, ("steward OWN", "100 0"), &let_one);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let directory = &charters[..1];
+    assert!(lodge(ann.path(), directory, &["open", "shop"]).0, "opened");
+    let found = console.ask("tenant 90 reserve 1 93 like 91", 1);
+    assert_eq!(found, "ok", "asked");
+    let is_there = console.rounds_within("errand", FOUNDS, |console| {
+        console.ask("tenants 90", 1).contains("s93 open")
+    });
+    assert!(is_there, "{}", console.ask("tenant 90 shards", 2));
+    // What the node keeps of the shard `id`: its journal, what it started from,
+    // and the keys it votes with there.
+    let kept = |id: u64| {
+        let bft = node.path().join("bft");
+        let places = [
+            bft.join(id.to_string()),
+            bft.join(format!("{id}.birth")),
+            node.path().join("votes").join(id.to_string()),
+        ];
+        places.map(|place| place.exists())
+    };
+    assert_eq!(kept(93), [true; 3]);
+    let early = console.ask("tenant 90 remove 93", 1);
+    let holds = "error: s93 holds spaces, or is yet to erase some";
+    assert_eq!(early, holds);
+    let never = console.ask("tenant 90 remove 91", 1);
+    assert_eq!(never, "error: s91 was not founded beside another");
+
+    // Another waits until there is room for it, which its owner makes.
+    assert_eq!(console.ask("tenant 90 share 94 like 91", 1), "ok", "asked");
+    assert!(lodge(ann.path(), directory, &["erase", "shop"]).0, "erased");
+    let is_deleted = console.rounds_within("endorse", FOUNDS, |_| kept(93) == [false; 3]);
+    assert!(is_deleted, "{:?}", kept(93));
+    let is_shared = console.rounds_within("errand", FOUNDS, |console| {
+        console.ask("tenant 90 shards", 2) == "s91 epoch 0 shared\ns94 epoch 0 shared"
+    });
+    assert!(is_shared, "{}", console.ask("tenant 90 shards", 2));
+    assert_eq!(kept(94), [true; 3]);
+    let used = console.ask("tenant 90 share 93 like 91", 1);
+    assert_eq!(used, "error: s93 was removed, and its id is not used again");
+    assert!(console.quit().is_empty(), "nothing more");
+
+    // It starts it no more, though the one it was founded beside hands it on
+    // again.
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let mut again = Console::start(&args, node.path());
+    drop(again.ask("after follow", 1));
+    assert_eq!(kept(93), [false; 3], "not again");
+    assert_eq!(again.ask("tenant 90 remove 94", 1), "ok", "a steward's");
+    let is_gone = again.rounds_within("endorse", FOUNDS, |_| kept(94) == [false; 3]);
+    assert!(is_gone, "{:?}", kept(94));
+    assert_eq!(again.ask("tenant 90 shards", 1), "s91 epoch 0 shared");
+    assert!(again.quit().is_empty(), "nothing more");
+}
+
 /// How many of a node's shortest rounds, of a second, it may take to bring a
 /// space to where it goes: less than there is between two rounds of
 /// errands.

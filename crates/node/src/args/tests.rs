@@ -3,12 +3,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::args::archival::{Archival, Place};
-use crate::args::installation::deploying::{Doing, Way};
+use crate::args::installation::deploying::{Deploying, Way};
+use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::{Inquiry, Installation};
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
+use oleaph_jobs::Right;
 use oleaph_meta::SpaceName;
 use oleaph_raft::{NodeId, Waiting};
 
@@ -684,25 +686,29 @@ fn a_line_changes_the_apps_of_a_space() {
     }
 }
 
+/// What `line` deploys, by itself.
+fn deploying(line: &str) -> Deploying {
+    let Ok(Invocation::Deploy(deploying)) = parse(args(line)) else {
+        panic!("parses: {line}");
+    };
+    deploying
+}
+
 #[test]
 fn a_line_deploys_an_app_from_where_it_was_built() {
     let common = "deploy site --dir c --charter r --space ledger";
-    let read = |line: &str| {
-        let Ok(Invocation::Deploy(deploying)) = parse(args(line)) else {
-            panic!("parses: {line}");
-        };
-        deploying
-    };
+    let read = |line: &str| deploying(line).settle(Path::new("none.toml")).unwrap();
     let built = read(common);
     assert_eq!(built.app().as_str(), "site", "app");
-    let Way::Joining(joining) = built.way() else {
+    let Way::Joining(joining, debut) = built.way() else {
         panic!("it joins the cluster");
     };
     assert_eq!(joining.space().as_str(), "ledger", "space");
-    assert_eq!(built.debut(), Debut::Live, "it is to run");
+    assert_eq!(*debut, Debut::Live, "it is to run");
     assert_eq!(built.folder(), Path::new("dist/oleaph"), "a build's own");
     let tried = read(&format!("{common} --preview --from out"));
-    assert_eq!(tried.debut(), Debut::Trial, "beside the one that runs");
+    let beside = matches!(tried.way(), Way::Joining(_, Debut::Trial));
+    assert!(beside, "beside the one that runs");
     assert_eq!(tried.folder(), Path::new("out"), "folder");
     for (bad, error) in [
         ("deploy", UsageError::Missing("deploy <app>")),
@@ -724,27 +730,27 @@ fn a_line_deploys_an_app_from_where_it_was_built() {
 fn a_ci_job_deploys_without_a_key() {
     let id = "0123456789abcdef".repeat(2);
     let job = |line: &str| {
-        let Ok(Invocation::Deploy(deploying)) = parse(args(line)) else {
-            panic!("parses: {line}");
-        };
-        let Way::Job(job) = deploying.way() else {
-            panic!("a job: {line}");
-        };
-        job.clone()
+        let deployment = deploying(line).settle(Path::new("none.toml")).unwrap();
+        deployment.way().clone()
+    };
+    let asks = |node: &str, space: &str, doing| {
+        let whose = (space.parse().unwrap(), id.parse().unwrap());
+        Way::Job(Job::new(node.parse().unwrap(), whose, (doing, Right::Live)))
     };
     let common = format!("deploy site --publisher {id} --to");
-    let puts = job(&format!("{common} https://db.example/"));
-    assert_eq!(puts.node(), "https://db.example");
-    assert_eq!(puts.space(), &SpaceName::default_name());
-    assert_eq!(puts.publisher().to_string(), id);
-    assert_eq!(puts.doing(), Doing::Putting);
-    let tells = job(&format!(
-        "{common} http://127.0.0.1:80 --space games --audience"
-    ));
-    assert_eq!(tells.space().as_str(), "games");
-    assert_eq!(tells.doing(), Doing::Telling);
+    assert_eq!(
+        job(&format!("{common} https://db.example/")),
+        asks("https://db.example", "default", Doing::Putting)
+    );
+    assert_eq!(
+        job(&format!(
+            "{common} http://127.0.0.1:80 --space games --audience"
+        )),
+        asks("http://127.0.0.1:80", "games", Doing::Telling)
+    );
     for here in ["http://localhost:1", "http://[::1]:1"] {
-        assert_eq!(job(&format!("{common} {here}")).node(), here);
+        let puts = asks(here, "default", Doing::Putting);
+        assert_eq!(job(&format!("{common} {here}")), puts);
     }
     for clear in [
         "http://db.example",
@@ -774,11 +780,68 @@ fn a_ci_job_deploys_without_a_key() {
             format!("{to} --publisher {id} --dir c"),
             UsageError::Both("--publisher", "--dir"),
         ),
+        (
+            "--dir c --charter r --pr 1".to_owned(),
+            UsageError::Without("--pr", "--publisher"),
+        ),
+        ("--pr".to_owned(), UsageError::Missing("--pr")),
+        ("--close".to_owned(), UsageError::Without("--close", "--pr")),
+        (
+            "--pr 1 --preview".to_owned(),
+            UsageError::Both("--pr", "--preview"),
+        ),
         ("--to".to_owned(), UsageError::Missing("--to")),
         ("--publisher".to_owned(), UsageError::Missing("--publisher")),
     ] {
         assert_eq!(parse(args(&format!("deploy site {bad}"))), Err(error));
     }
+}
+
+#[test]
+fn what_a_line_says_not_the_settings_do() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("oleaph.toml");
+    let id = "0123456789abcdef".repeat(2);
+    let shows = "fedcba9876543210".repeat(2);
+    let shop = format!("to = 'https://db.example'\npublisher = '{id}'\nfrom = 'out'");
+    let settings = format!("[deploy.shop]\n{shop}\n[deploy.bare]\n{shop}\n");
+    let settings = settings.replacen("from", &format!("pr-publisher = '{shows}'\nfrom"), 1);
+    std::fs::write(&file, settings).unwrap();
+    let job = |doing, right| {
+        let previews = matches!(right, Right::PullRequest(_) | Right::Closing(_));
+        let publisher = if previews { &shows } else { &id };
+        let whose = (SpaceName::default_name(), publisher.parse().unwrap());
+        Way::Job(Job::new(
+            "https://db.example".parse().unwrap(),
+            whose,
+            (doing, right),
+        ))
+    };
+    for (line, doing, right) in [
+        ("", Doing::Putting, Right::Live),
+        (" --audience", Doing::Telling, Right::Live),
+        (" --preview", Doing::Putting, Right::Candidate),
+        (" --pr 12", Doing::Putting, Right::PullRequest(12)),
+        (" --close --pr 12", Doing::Putting, Right::Closing(12)),
+        (
+            " --pr 12 --audience",
+            Doing::Telling,
+            Right::PullRequest(12),
+        ),
+    ] {
+        let settled = deploying(&format!("deploy shop{line}")).settle(&file);
+        let settled = settled.unwrap();
+        assert_eq!(settled.way(), &job(doing, right), "{line}");
+        assert_eq!(settled.folder(), Path::new("out"), "{line}");
+    }
+    let own = deploying("deploy shop --from mine --dir c --charter r");
+    let own = own.settle(&file).unwrap();
+    assert!(matches!(own.way(), Way::Joining(..)), "as the line says");
+    assert_eq!(own.folder(), Path::new("mine"), "as the line says");
+    let lost = deploying("deploy site").settle(&file).unwrap_err();
+    assert!(lost.to_string().contains("[deploy.site]"), "{lost}");
+    let bare = deploying("deploy bare --pr 12").settle(&file).unwrap_err();
+    assert!(bare.to_string().contains("pr-publisher"), "{bare}");
 }
 
 #[test]

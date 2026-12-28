@@ -331,6 +331,24 @@ async fn another_apps_files_are_its_own() {
 }
 
 #[tokio::test]
+async fn an_app_installed_no_more_leaves_no_files_after_a_day() {
+    let space = Space::new().await;
+    let bucket = &space.bucket;
+    assert_eq!(bucket.apps().await.unwrap(), BTreeSet::new());
+    let build = Build::of("v1", &[("a", "1"), ("b", "2")]);
+    let _first = space.live(&build).await;
+    let shop: AppName = "shop".parse().unwrap();
+    assert_eq!(bucket.apps().await.unwrap(), BTreeSet::from([shop.clone()]));
+    let day = 24 * 60 * 60;
+    for (after, removed) in [(0, 0), (day - 1, 0), (day, 2)] {
+        let now = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(after));
+        let left = bucket.leave(&shop, now.unwrap()).await.unwrap();
+        assert_eq!(left, removed, "after {after} s");
+    }
+    assert_eq!(bucket.apps().await.unwrap(), BTreeSet::new());
+}
+
+#[tokio::test]
 async fn an_app_that_is_refused_leaves_its_files_known() {
     let space = Space::new().await;
     let _first = space.live(&Build::of("v1", &[("a", "1")])).await;
