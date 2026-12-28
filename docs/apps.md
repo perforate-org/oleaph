@@ -52,7 +52,8 @@ oleaph deploy shop --preview --dir me --charter ledger.charter --space ledger
   access key of S3.
 - Files that compress are kept in Brotli too, and next to a script or a style that replaces one of
   the last four versions, what changed since that one. Browsers get the smallest form they read.
-- `--preview` leaves the version that runs, and keeps the new one beside it to [try](#try-a-version-and-go-back).
+- `--preview` leaves the version that runs, and keeps the new one beside it to
+  [try](#try-a-version-and-go-back).
 - The files of a version stay while the space keeps it, and for a day more. Then the next
   deploy removes them.
 - Several deploys may go to one bucket at once.
@@ -71,8 +72,8 @@ against its name before anything is sent, and links are not followed.
 
 ## Let a CI service publish an app
 
-In a `cft` space, the operator or a controller says which jobs of GitHub Actions or GitLab CI may put
-versions of an app. The jobs need no key: the service signs a token that says which job it is.
+In a `cft` space, the operator or a controller says which jobs of GitHub Actions or GitLab CI may
+put versions of an app. The jobs need no key: the service signs a token that says which job it is.
 
 ```text
 publishers default                    # who may, a line each: the number, the app and the publisher
@@ -190,11 +191,13 @@ versions a `cft` space's app was given, the newest first:
 ```
 
 Each line says when, whether the version was put live, put to be `tried` or `switched` to, which one
-it is, and who did it. A version that goes to [some people first](#give-a-new-version-to-some-people-first)
-has a line for each share, such as `5%`, and for when it was `held`, `resumed` or `stopped`. What it did
-by itself says `rollout 12/0`: how many people the new version had failed, and how many the old one. For a job that is the number of its publisher, then the service, the
-repository's number and name, the branch, tag or pull request, the commit, and the numbers of the run
-and of the account that started it. The last 100 are kept, until the app is uninstalled.
+it is, and who did it. A version that goes to [some people
+first](#give-a-new-version-to-some-people-first) has a line for each share, such as `5%`, and for
+when it was `held`, `resumed` or `stopped`. What it did by itself says `rollout 12/0`: how many
+people the new version had failed, and how many the old one. For a job that is the number of its
+publisher, then the service, the repository's number and name, the branch, tag or pull request, the
+commit, and the numbers of the run and of the account that started it. The last 100 are kept, until
+the app is uninstalled.
 
 ### Link a repository
 
@@ -267,8 +270,8 @@ jobs:
   earliest.
 
 A token is short-lived, and good for one version and its files. A job is refused when the live
-version changed after the job looked, so a slow job does not undo a newer one or a rollback.
-The node keeps a file only if it is what its name says, so a job that may not change the live version
+version changed after the job looked, so a slow job does not undo a newer one or a rollback. The
+node keeps a file only if it is what its name says, so a job that may not change the live version
 cannot change its files either. `crates/host/publish` describes the requests and the answers.
 
 This works for the apps of `cft` spaces. In a `bft` space the controllers sign each version
@@ -284,10 +287,10 @@ to more, and stop by itself when it fails too many of them:
 rollout = "shadow 5m, 5% 10m, 25% 10m, 50% 10m"
 ```
 
-Then `oleaph deploy shop` tries the new version [in the shadow](#in-the-shadow) for five minutes, and
-gives it to 5% of the people for ten minutes, then to 25%, then to 50%, and then to everybody. This holds for a CI job with the right `live` too. Without that line,
-`--gradual` does it once, by the steps above. `--now` gives a version to everybody at once, for a fix
-that cannot wait.
+Then `oleaph deploy shop` tries the new version [in the shadow](#in-the-shadow) for five minutes,
+and gives it to 5% of the people for ten minutes, then to 25%, then to 50%, and then to everybody.
+This holds for a CI job with the right `live` too. Without that line, `--gradual` does it once, by
+the steps above. `--now` gives a version to everybody at once, for a fix that cannot wait.
 
 `oleaph apps rollout shop`, with the options of `oleaph apps`, tells how far it is:
 
@@ -311,18 +314,18 @@ takes its place.
 ### In the shadow
 
 While a plan is at `shadow`, which can only be its first step, everybody gets the old version. Once
-that answered a request, the node runs the request again with both versions, on a copy of the data, and
-drops their answers and all that they write or send. Nobody notices.
+that answered a request, the node runs the request again with both versions, on a copy of the data,
+and drops their answers and all that they write or send. Nobody notices.
 
-- A request counts against the new version when the old one answers it and the new one does not, twice
-  over. Once requests of 3 people do, the new version is taken back.
-- One request in 20 is tried, and at least one a second when there are fewer. An app that nobody uses
-  learns nothing here.
+- A request counts against the new version when the old one answers it and the new one does not,
+  twice over. Once requests of 3 people do, the new version is taken back.
+- One request in 20 is tried, and at least one a second when there are fewer. An app that nobody
+  uses learns nothing here.
 - A shard tries one request at a time and rests three times as long as that took. The app is not
   charged for it.
 - The console's `errors` marks what failed so with `failed in the shadow`.
-- Only HTTP requests that one shard answers are tried. Calls to other services are not made, so what a
-  handler does with their answers is not seen.
+- Only HTTP requests that one shard answers are tried. Calls to other services are not made, so what
+  a handler does with their answers is not seen.
 
 ### Who gets it
 
@@ -333,23 +336,23 @@ the header `oleaph-person`.
 
 ### When it stops by itself
 
-A person counts as failed once the app answered them with a status of 500 or more, or with nothing at
-all. Each is counted once, so a single broken device does not stop a version.
+A person counts as failed once the app answered them with a status of 500 or more, or with nothing
+at all. Each is counted once, so a single broken device does not stop a version.
 
 - **The new version fails more people than the old one.** It is taken back. When only the new one
-  fails, this takes 3 people at 5%, 6 at 25% and 12 at 50%. When it fails people twice as often as the
-  old one, it takes a few hundred. Two versions that are alike are confused once in 1,000 rollouts at
-  most.
-- **The old version also begins to fail far more often than in the hour before.** The new version may
-  have written something that the old one cannot read, or a service that both need may be down. The
-  version is held where it is, for you to decide.
+  fails, this takes 3 people at 5%, 6 at 25% and 12 at 50%. When it fails people twice as often as
+  the old one, it takes a few hundred. Two versions that are alike are confused once in 1,000
+  rollouts at most.
+- **The old version also begins to fail far more often than in the hour before.** The new version
+  may have written something that the old one cannot read, or a service that both need may be down.
+  The version is held where it is, for you to decide.
 - **A shard has not told that it has this step.** The version waits for it.
 
-When too few people were failed to compare the two, `rollout` says so. The version still goes on, so for an
-app with few users, look at it yourself. Errors that happen only in the browser are not seen.
+When too few people were failed to compare the two, `rollout` says so. The version still goes on, so
+for an app with few users, look at it yourself. Errors that happen only in the browser are not seen.
 
-Going back changes the version alone. What the new version wrote stays, so keep it something that the
-old version can read.
+Going back changes the version alone. What the new version wrote stays, so keep it something that
+the old version can read.
 
 ## Try a version, and go back
 
