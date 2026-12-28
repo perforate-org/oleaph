@@ -1,0 +1,289 @@
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::Mutex;
+
+use futures_util::FutureExt as _;
+use lara_graph::NodeLabel;
+use leaph_gql::Value;
+use oleaph_data::{Record, Value as _};
+use oleaph_graph::{
+    Applied, Ask, Change, Ends, GlobalVertexId, GraphRead, Partitions, Refusal, SharedMemory, Vgp,
+};
+
+use super::{Batch, Effort, Inner, Taking, batched};
+use crate::catalog::index::entry::Stretch;
+use crate::catalog::mark::Mark;
+use crate::catalog::name::Name;
+use crate::catalog::{Catalog, Named};
+use crate::parsed::Parsed;
+use crate::plan::Step;
+use crate::plan::lower::{Lowered, Purpose};
+use crate::row::{Held, Row};
+use crate::run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
+use crate::run::{Broken, Run};
+
+const HERE: Vgp = Vgp::new(1);
+
+fn name(text: &str) -> Name {
+    Name::new(text).unwrap()
+}
+
+/// What a [`Small`] was asked for.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Asked {
+    /// Whose neighbors, how many together each time.
+    neighbors: Vec<usize>,
+    /// How many records together each time.
+    records: Vec<usize>,
+}
+
+/// A graph at hand, of people who know one another.
+struct Small {
+    partitions: Partitions<SharedMemory>,
+    records: BTreeMap<RecordOf, Vec<u8>>,
+    catalog: Catalog,
+    asked: Mutex<Asked>,
+}
+
+impl Small {
+    /// People whose `x` is each of `held`, those of every other also called
+    /// `Odd`, who know those at the other places in `known`.
+    fn of(held: &[i64], known: &[(usize, usize)]) -> Self {
+        let names = [
+            Named::NodeLabel(name("P")),
+            Named::NodeLabel(name("Odd")),
+            Named::EdgeLabel(name("K")),
+            Named::Property(name("x")),
+        ];
+        let catalog = Catalog::default().learn(&names).unwrap();
+        let mut partitions = Partitions::default();
+        partitions.hold_new(HERE).unwrap();
+        let mut records = BTreeMap::new();
+        let x = catalog.property(&name("x")).unwrap();
+        let mut people = Vec::new();
+        for (place, held) in held.iter().enumerate() {
+            let odd = (place % 2 == 1).then_some("Odd");
+            let labels = ["P"].into_iter().chain(odd);
+            let labels = labels.map(|label| catalog.node_label(&name(label)).unwrap());
+            let labels = labels.collect();
+            let added = partitions.apply(&Change::AddNode { vgp: HERE, labels });
+            let Applied::Added(vertex) = added.unwrap() else {
+                panic!("a node is added")
+            };
+            let field = (x, Value::Int64(*held).to_binary_bytes().unwrap());
+            let record = Record::of([field]).unwrap().to_bytes();
+            let _none = records.insert(RecordOf::vertex(vertex), record);
+            people.push(vertex);
+        }
+        let knows = catalog.edge_label(&name("K")).unwrap();
+        for (from, to) in known {
+            let ends = Ends::new(people[*from], knows, people[*to]);
+            let _linked = partitions.apply(&Change::AddEdge(ends)).unwrap();
+        }
+        Self {
+            partitions,
+            records,
+            catalog,
+            asked: Mutex::default(),
+        }
+    }
+
+    /// Few people, one of whom nobody knows, one who knows themself, and two
+    /// who know each other twice.
+    fn few() -> Self {
+        let known = [
+            (0, 1),
+            (0, 2),
+            (1, 2),
+            (2, 0),
+            (2, 3),
+            (3, 3),
+            (3, 4),
+            (3, 4),
+        ];
+        Self::of(&[5, 3, 5, 1, 4, 2], &known)
+    }
+
+    fn lowered(&self, text: &str) -> Lowered {
+        let parsed = Parsed::gql(text).unwrap();
+        let read = Purpose::Read;
+        let (lowered, _) = parsed
+            .answered(read, &self.catalog, &BTreeMap::new())
+            .unwrap();
+        lowered
+    }
+
+    /// What was asked for since this was last told.
+    fn told(&self) -> Asked {
+        std::mem::take(&mut self.asked.lock().unwrap())
+    }
+
+    /// How many rows `text` comes to for no more than `effort`.
+    fn rows(&self, text: &str, effort: &Effort) -> Result<usize, Broken<Infallible>> {
+        let lowered = self.lowered(text);
+        let mut run = Run::new(self, lowered.layouts.clone());
+        let began = vec![Row::default()];
+        let rows = batched(&mut run, &lowered.plan.steps, began, effort);
+        rows.now_or_never().unwrap().map(|rows| rows.len())
+    }
+}
+
+impl Graph for Small {
+    type Error = Infallible;
+
+    const DISTANCE: Distance = Distance::Near;
+
+    async fn read<A: Ask + Send + Sync>(
+        &self,
+        asks: &[A],
+    ) -> Result<Vec<Result<A::Found, Refusal>>, Infallible> {
+        if let Some(GraphRead::Neighbors(_)) = asks.first().map(|ask| ask.read()) {
+            self.asked.lock().unwrap().neighbors.push(asks.len());
+        }
+        let found = asks.iter().map(|ask| {
+            let found = self.partitions.read(&ask.read())?;
+            Ok(A::found(found).unwrap())
+        });
+        Ok(found.collect())
+    }
+
+    async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Infallible> {
+        self.asked.lock().unwrap().records.push(records.len());
+        let held = records.iter().map(|of| self.records.get(of).cloned());
+        Ok(held.collect())
+    }
+
+    async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Infallible> {
+        let all = self.records.keys().map(RecordOf::beside);
+        let carries = |vertex: &GlobalVertexId| {
+            label.is_none_or(|label| {
+                let labels = self.labeled(&[*vertex], label).now_or_never().unwrap();
+                labels == Ok(Some(vec![true]))
+            })
+        };
+        Ok(all.filter(carries).collect())
+    }
+
+    async fn listing(&self, _: &[Stretch]) -> Result<Listing, Infallible> {
+        Ok(Listing {
+            mark: Mark::default(),
+            entries: Vec::new(),
+        })
+    }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Infallible> {
+        let nothing = pages.iter().map(|_| Paged {
+            mark: Mark::default(),
+            entries: Vec::new(),
+        });
+        Ok(nothing.collect())
+    }
+}
+
+/// What each of `rows` holds, up to the last place with anything.
+fn held(rows: Vec<Row>) -> Vec<Vec<Held>> {
+    let held = rows.into_iter().map(|row| {
+        let mut held: Vec<_> = row.into_iter().collect();
+        while held.pop_if(|last| *last == Held::NOTHING).is_some() {}
+        held
+    });
+    held.collect()
+}
+
+/// `rows` in an order that tells nothing.
+fn sorted(rows: &[Vec<Held>]) -> Vec<String> {
+    let mut rows: Vec<_> = rows.iter().map(|row| format!("{row:?}")).collect();
+    rows.sort_unstable();
+    rows
+}
+
+#[test]
+fn each_step_makes_of_all_rows_at_once_what_it_makes_of_each() {
+    let small = Small::few();
+    for text in [
+        "MATCH (a:P)-[:K]->(b)-[:K]->(c) RETURN a.x, c.x",
+        "MATCH (a:P)-[e:K]->(b)<-[f:K]-(c) RETURN a.x, e, f",
+        "MATCH (a:P)-[:K]-(b) RETURN a.x, b.x",
+        "MATCH (a:P)-[:K]->(b)-[:K]->(c)-[:K]->(a) RETURN a.x, b.x, c.x",
+        "MATCH (a:P)-[e:K]->(b)-[:K]->(c)-[:K]->(a) RETURN a.x, e, ELEMENT_ID(b)",
+        "MATCH (a:P)-[:K]->(b:Odd) RETURN a.x + b.x AS sum",
+        "MATCH (a:P)-[:K]->(b) WHERE b.x > 2 AND a.x <> b.x RETURN b.x",
+        "MATCH (a:P)-[:K]->(b) LET y = a.x * 2 RETURN y, b.x",
+        "MATCH (a:P)-[:K]->(b) RETURN DISTINCT b.x",
+        "MATCH (a:P)-[:K]->(b) RETURN DISTINCT b",
+        "MATCH (a:P)-[:K]->(b) RETURN b.x AS x ORDER BY x DESC, a.x LIMIT 3",
+        "MATCH (a:P)-[:K]->(b) RETURN b.x AS x ORDER BY x OFFSET 2 LIMIT 3",
+        "MATCH (a:P)-[:K]->(b) RETURN count(*) AS all, count(b.x) AS some, sum(b.x) AS sum",
+        "MATCH (a:P)-[:K]->(b) RETURN count(DISTINCT b) AS nodes, count(DISTINCT b.x) AS xs",
+        "MATCH (a:P)-[:K]->(b) LET x = a.x RETURN x, count(*) AS all, max(b.x) AS most GROUP BY x",
+        "MATCH (a:P)-[:K]->(b) LET x = a.x RETURN x, count(DISTINCT b) AS nodes GROUP BY x",
+        "MATCH (a:P)-[:K]->(b) LET x = a.x RETURN x, count(DISTINCT b.x) AS xs GROUP BY x",
+        "MATCH (a:P)-[:K]->(b)-[:K]->(c)-[:K]->(d) RETURN count(*) AS all",
+        "MATCH (a:P)-[:K]->(b)-[:K]->(c) LET x = b.x RETURN x, count(*) AS all, sum(b.x) AS sum GROUP BY x",
+    ] {
+        let lowered = small.lowered(text);
+        let mut run = Run::new(&small, lowered.layouts.clone());
+        let began = vec![Row::default()];
+        let mut rows = began.clone();
+        let mut ahead = &lowered.plan.steps[..];
+        while let [step, after @ ..] = ahead {
+            let batch = Batch::of(rows.clone());
+            let at_once = Taking(&mut run).step(ahead, &batch).now_or_never().unwrap();
+            let Ok(Some(at_once)) = at_once else {
+                panic!("{step:?} of {text} is not taken at once")
+            };
+            let mut alone = Run::new(&small, lowered.layouts.clone());
+            let each = alone.step(ahead, Cow::Owned(rows), &began, &Inner(&Effort::ANY));
+            let each = each.now_or_never().unwrap().unwrap();
+            let (at_once, alone) = (held(at_once.into_rows()), held(each.clone()));
+            if matches!(step, Step::Sort(_)) {
+                assert_eq!(at_once, alone, "{step:?} of {text}");
+            } else {
+                assert_eq!(sorted(&at_once), sorted(&alone), "{step:?} of {text}");
+            }
+            rows = each;
+            ahead = after;
+        }
+    }
+}
+
+#[test]
+fn a_query_takes_no_more_than_the_rows_it_may() {
+    let small = Small::few();
+    // Of each step, the rows it takes and those it makes.
+    let text = "MATCH (a:P) WHERE a.x > 2 RETURN a.x";
+    let enough = (0..).find(|most| small.rows(text, &Effort::rows(*most)).is_ok());
+    assert_eq!(enough, Some((1 + 6) + (6 + 4) + (4 + 4)));
+    let far = "MATCH (a:P)-[:K]->{1,3}(b) RETURN b";
+    assert!(small.rows(far, &Effort::ANY).unwrap() > 8);
+    let told = small.rows(far, &Effort::rows(1 << 20));
+    assert!(matches!(told, Err(Broken::TooMuch)), "{told:?}");
+}
+
+#[test]
+fn what_is_of_a_vertex_is_read_once_for_all_its_rows() {
+    let small = Small::few();
+    // An edge goes by one of three numbers.
+    for (text, neighbors, records) in [
+        (
+            "MATCH (a:P)-[:K]->(b) WHERE b.x > 2 RETURN a",
+            vec![6; 3],
+            vec![5],
+        ),
+        (
+            "MATCH (a:P)-[:K]->(b) RETURN DISTINCT b.x",
+            vec![6; 3],
+            vec![5],
+        ),
+        (
+            "MATCH (a:P)-[:K]->(b)-[:K]->(c) RETURN b, c",
+            [vec![6; 3], vec![5; 3]].concat(),
+            vec![],
+        ),
+    ] {
+        let _before = small.told();
+        let _rows = small.rows(text, &Effort::ANY).unwrap();
+        assert_eq!(small.told(), Asked { neighbors, records }, "{text}");
+    }
+}

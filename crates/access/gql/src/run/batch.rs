@@ -428,3 +428,6 @@ fn counted(alike: &Alike, times: &Times, groups: usize, count: impl Fn(usize) ->
     }
     counts
 }
+
+#[cfg(test)]
+mod tests;
