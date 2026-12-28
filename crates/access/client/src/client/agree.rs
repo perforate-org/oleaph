@@ -16,7 +16,7 @@
 //! says nothing, and a transaction begins at the floor at the earliest,
 //! which is decided, as the client saw it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 
 use futures_util::StreamExt as _;
@@ -131,6 +131,21 @@ impl Tally {
         }
     }
 
+    /// Whether `reply` is that of a member which is behind, and may tell more
+    /// in a moment.
+    fn behind(&self, reply: &Reply) -> bool {
+        let old = matches!(reply, Reply::Values(at, _) if *at < self.floor);
+        old || matches!(
+            reply,
+            Reply::NoReplica | Reply::Refused(Abort::Unreadable(Unreadable::Ahead { .. }))
+        )
+    }
+
+    /// Whether any member told of the decided state.
+    const fn told(&self) -> bool {
+        !self.alike.is_empty() || !self.begun.is_empty()
+    }
+
     /// `f + 1`: enough that one of them is honest.
     const fn weak(&self) -> usize {
         self.tolerance.one_honest()
@@ -201,10 +216,14 @@ pub(super) struct Canvass {
     tally: Tally,
     /// Those asked that did not answer yet.
     waiting: BTreeSet<NodeId>,
-    /// A member whose answer was lost is asked once more, after the rest:
-    /// with as many members up as must agree, one lost message would leave
-    /// them short.
+    /// A member whose answer was lost, or did not come in time, is asked
+    /// again, after the rest: with as many members up as must agree, one lost
+    /// message, or one that stood still a while, would leave them short.
     lost: Lost,
+    /// Those that were behind, the first to say so first.
+    behind: VecDeque<(NodeId, Peer)>,
+    /// How many times more one of them may be asked.
+    catches_up: u8,
 }
 
 impl Canvass {
@@ -215,6 +234,8 @@ impl Canvass {
             tally: Tally::new(members)?.above(floor),
             waiting: BTreeSet::new(),
             lost: Lost::default(),
+            behind: VecDeque::new(),
+            catches_up: CATCHES_UP,
         })
     }
 
@@ -223,14 +244,31 @@ impl Canvass {
         self.tally.wanted(call)
     }
 
-    /// Those asked that did not answer yet.
-    pub(super) const fn waiting(&self) -> &BTreeSet<NodeId> {
-        &self.waiting
+    /// Whether all that did not answer yet are of `members`.
+    fn waits_only_for(&self, members: &BTreeSet<NodeId>) -> bool {
+        self.waiting.is_subset(members)
     }
 
-    /// A member whose answer was lost, to ask once more.
+    /// Tells `through` of those that did not answer yet.
+    fn miss(&self, through: &impl Asks) {
+        through.missed(&self.waiting);
+    }
+
+    /// A member that gave no answer, to ask again.
     pub(super) fn again(&mut self) -> Option<(NodeId, Peer)> {
         self.lost.again()
+    }
+
+    /// A member that was behind, to ask again a [`STATUS_PAUSE`] after the
+    /// last: with another down the rest are just as many as must agree, and
+    /// each of them falls behind for a moment at times. Where no member tells
+    /// of the state, the committee may keep the shard no more, and none is
+    /// waited for.
+    fn catching_up(&mut self) -> Option<(NodeId, Peer)> {
+        let left = self.catches_up.checked_sub(1)?;
+        let member = self.behind.pop_front().filter(|_| self.tally.told())?;
+        self.catches_up = left;
+        Some(member)
     }
 
     /// Notes that `id` was asked.
@@ -246,13 +284,43 @@ impl Canvass {
     ) -> Option<Reply> {
         let _waited = self.waiting.remove(&id);
         match answer {
-            Ok(reply) => self.tally.add(reply),
-            Err(Missed::Unanswered) => {
+            Ok(reply) => {
+                if self.tally.behind(&reply) {
+                    self.behind.push_back((id, peer));
+                }
+                self.tally.add(reply)
+            }
+            Err(Missed::Unanswered | Missed::Late) => {
                 self.lost.lose(id, peer);
                 None
             }
-            Err(Missed::Late) => None,
         }
+    }
+
+    /// Those of `committee`, which has `shard`, that did not answer yet and
+    /// do not say that they are there in time. `through` is told of them.
+    async fn gone(
+        &self,
+        through: &(impl Asks + Sync),
+        time: &impl Time,
+        (committee, shard): (&BTreeSet<NodeId>, ShardId),
+    ) -> BTreeSet<NodeId> {
+        // What a member answers off hand, without a look at its state.
+        let request = Request::Shard(shard, Call::Readiness(Digest::component(b"")));
+        let asking = &request;
+        let members = through.in_turn(committee, shard).into_iter();
+        let there =
+            members
+                .filter(|(id, _)| self.waiting.contains(id))
+                .map(|(id, peer)| async move {
+                    let answer = through.answer(id, peer, asking);
+                    let there = time.within(STATUS_PAUSE, answer).await;
+                    there.is_some_and(|said| said.is_ok()).then_some(id)
+                });
+        let there: BTreeSet<_> = join_all(there).await.into_iter().flatten().collect();
+        let gone = self.waiting.difference(&there).copied().collect();
+        through.missed(&gone);
+        gone
     }
 }
 
@@ -261,35 +329,17 @@ impl Canvass {
 /// member that runs it answers in time, and one that lies may never.
 const LULLS: u8 = 12;
 
-/// Those of `waiting`, members of `shard`, that do not say that they are there
-/// in time.
-async fn gone(
-    through: &(impl Asks + Sync),
-    time: &impl Time,
-    (committee, shard): (&BTreeSet<NodeId>, ShardId),
-    waiting: &BTreeSet<NodeId>,
-) -> BTreeSet<NodeId> {
-    // What a member answers off hand, without a look at its state.
-    let request = Request::Shard(shard, Call::Readiness(Digest::component(b"")));
-    let asking = &request;
-    let members = through.in_turn(committee, shard).into_iter();
-    let there = members
-        .filter(|(id, _)| waiting.contains(id))
-        .map(|(id, peer)| async move {
-            let answer = through.answer(id, peer, asking);
-            let there = time.within(STATUS_PAUSE, answer).await;
-            there.is_some_and(|said| said.is_ok()).then_some(id)
-        });
-    let there: BTreeSet<_> = join_all(there).await.into_iter().flatten().collect();
-    waiting.difference(&there).copied().collect()
-}
+/// How many times members that are behind are asked again, one
+/// [`STATUS_PAUSE`] after another: for some three seconds.
+const CATCHES_UP: u8 = 12;
 
 /// Makes `call` on the members of `committee`, a Byzantine fault
 /// tolerant shard's: the reply enough of them give alike, or `None`
 /// when they do not agree. It asks as many as must agree, and once
 /// they all answered without agreeing, or none did for a while, one more
 /// at a time: in place of one that was silent, behind, or answered
-/// otherwise. One that still runs what takes long is not silent while it says
+/// otherwise. Once all were asked, those that were behind are asked again, as they
+/// catch up. One that still runs what takes long is not silent while it says
 /// that it is there. Members that went away are asked now and then beside the
 /// others, and none waits for them. The shard is one this client saw at the version beside it.
 pub(super) async fn agree(
@@ -330,23 +380,31 @@ pub(super) async fn agree(
             canvass.hear(heard)
         } else if takes == Takes::Long {
             // Boxed: few calls take long, and each would be larger for it.
-            let gone = Box::pin(gone(through, time, (committee, shard), canvass.waiting())).await;
-            through.missed(&gone);
+            let gone = Box::pin(canvass.gone(through, time, (committee, shard))).await;
             silent = match (gone.is_empty(), lulls.next()) {
                 (true, Some(_)) => false,
                 (true, None) | (false, _) => true,
             };
             None
         } else {
-            through.missed(canvass.waiting());
+            canvass.miss(through);
             None
         };
         if agreed.is_some() {
             return agreed;
         }
-        let more = silent || canvass.waiting().is_subset(&probed);
+        let more = silent || canvass.waits_only_for(&probed);
         let next = || rest.next().or_else(|| canvass.again());
         if let Some(member) = more.then(next).flatten() {
+            canvass.ask(member.0);
+            asked.push(ask(member));
+        } else if (silent || asked.is_empty())
+            && let Some(member) = canvass.catching_up()
+        {
+            // What was silent took a pause already.
+            if !silent {
+                time.pause(STATUS_PAUSE).await;
+            }
             canvass.ask(member.0);
             asked.push(ask(member));
         }
@@ -354,20 +412,27 @@ pub(super) async fn agree(
     None
 }
 
-/// The members whose answers to a call were lost: each is asked again
-/// once, after the rest.
+/// How often a member that gave no answer is asked again. One that stood still
+/// may be back within the time that the whole call has, which holds three waits
+/// for an answer; and it forgot the connection by then, which the next request
+/// on that finds.
+const REPEATS: u8 = 3;
+
+/// The members that gave no answer to a call: each is asked again, after the
+/// rest.
 #[derive(Debug, Default)]
 struct Lost {
     /// Those to ask again, the last lost first.
     lost: Vec<(NodeId, Peer)>,
-    /// Those asked again already.
-    again: BTreeSet<NodeId>,
+    /// How often each was asked again already.
+    again: BTreeMap<NodeId, u8>,
 }
 
 impl Lost {
-    /// Notes that the answer of `id`, reached at `peer`, was lost.
+    /// Notes that `id`, reached at `peer`, gave no answer.
     fn lose(&mut self, id: NodeId, peer: Peer) {
-        if !self.again.contains(&id) {
+        let asked = self.again.get(&id).copied().unwrap_or(0);
+        if asked < REPEATS {
             self.lost.push((id, peer));
         }
     }
@@ -375,7 +440,8 @@ impl Lost {
     /// The member to ask again, if any is left.
     fn again(&mut self) -> Option<(NodeId, Peer)> {
         let (id, peer) = self.lost.pop()?;
-        let _first = self.again.insert(id);
+        let asked = self.again.entry(id).or_default();
+        *asked = asked.saturating_add(1);
         Some((id, peer))
     }
 }
@@ -393,7 +459,10 @@ mod tests {
     use parking_lot::Mutex;
 
     use super::super::tests::{Stopped, node, peer};
-    use super::{Asks, BTreeSet, Canvass, LULLS, Missed, NodeId, Peer, Request, Tally, agree};
+    use super::{
+        Asks, BTreeSet, CATCHES_UP, Canvass, LULLS, Missed, NodeId, Peer, REPEATS, Request, Tally,
+        agree,
+    };
     use crate::remote::{Call, Query, Reply};
 
     /// Members that run a query until they were looked at so many times, or
@@ -499,6 +568,100 @@ mod tests {
             (agreed, three, BTreeSet::new()),
             "another beside one that is there and never answers"
         );
+    }
+
+    /// Members of which the first is down, which it takes [`REPEATS`] more asks to
+    /// give up on, and the second behind until it was asked so many times.
+    #[derive(Debug)]
+    struct Behind {
+        until: usize,
+        asked: Mutex<Vec<u64>>,
+        others: Reply,
+    }
+
+    impl Asks for Behind {
+        fn in_turn(&self, committee: &BTreeSet<NodeId>, _shard: ShardId) -> Vec<(NodeId, Peer)> {
+            committee.iter().map(|id| (*id, peer(1))).collect()
+        }
+
+        fn probed(&self, _members: &[(NodeId, Peer)]) -> BTreeSet<NodeId> {
+            BTreeSet::new()
+        }
+
+        async fn answer(
+            &self,
+            id: NodeId,
+            _peer: Peer,
+            _request: &Request,
+        ) -> Result<Reply, Missed> {
+            let mut asked = self.asked.lock();
+            asked.push(id.get());
+            match id.get() {
+                1 => Err(Missed::Late),
+                2 if asked.iter().filter(|of| **of == 2).count() < self.until => {
+                    Ok(Reply::NoReplica)
+                }
+                2 => Ok(begun(&Shard::first(), 5)),
+                _ => Ok(self.others.clone()),
+            }
+        }
+
+        fn missed(&self, _members: &BTreeSet<NodeId>) {}
+    }
+
+    impl Behind {
+        /// What the members come to, whom of them was asked in order, and how
+        /// many pauses it took.
+        fn begins(until: usize, others: Reply) -> (Option<Reply>, Vec<u64>, u32) {
+            let asked = Mutex::default();
+            let members = Self {
+                until,
+                asked,
+                others,
+            };
+            let committee = (1..=4).map(node).collect();
+            let shard = (ShardId::FIRST, Version::ZERO);
+            let time = Stopped::default();
+            let agreed = agree(&members, &time, &committee, Call::Begin, shard)
+                .now_or_never()
+                .unwrap();
+            (agreed, members.asked.into_inner(), time.paused())
+        }
+    }
+
+    #[test]
+    fn a_member_that_is_behind_is_asked_again_as_it_catches_up() {
+        let told = begun(&Shard::first(), 5);
+        assert_eq!(
+            Behind::begins(3, told.clone()),
+            (Some(told.clone()), vec![1, 2, 3, 4, 1, 1, 1, 2, 2], 2),
+            "with another down it takes this one"
+        );
+        let tries = usize::from(CATCHES_UP);
+        let (agreed, asked, pauses) = Behind::begins(tries + 2, told);
+        let repeats = usize::from(REPEATS);
+        let asks = 4 + repeats + tries;
+        assert_eq!((agreed, asked.len()), (None, asks), "not for good");
+        assert_eq!(pauses, u32::from(CATCHES_UP));
+        assert_eq!(
+            Behind::begins(2, Reply::NoReplica),
+            (None, vec![1, 2, 3, 4, 1, 1, 1], 0),
+            "where none keeps the shard there is nothing to wait for"
+        );
+    }
+
+    #[test]
+    fn a_member_is_behind_that_tells_of_what_was() {
+        let tally = committee_of(4).above(Version::new(5));
+        let ahead = Reply::Refused(Abort::Unreadable(Unreadable::Ahead {
+            at: Version::new(9),
+            newest: Version::new(3),
+        }));
+        let latest = |at| Reply::Values(Version::new(at), vec![None]);
+        assert!(tally.behind(&ahead));
+        assert!(tally.behind(&latest(4)));
+        assert!(!tally.behind(&latest(5)), "as new as the client saw");
+        assert!(!tally.behind(&value(1)));
     }
 
     #[track_caller]
@@ -619,8 +782,21 @@ mod tests {
         let [one, two] = [1, 2].map(node);
         canvass.ask(one);
         canvass.ask(two);
-        assert_eq!(*canvass.waiting(), [one, two].into());
+        assert_eq!(canvass.waiting, [one, two].into());
         assert_eq!(canvass.hear((one, peer(1), Err(Missed::Late))), None);
-        assert_eq!(*canvass.waiting(), [two].into());
+        assert_eq!(canvass.waiting, [two].into());
+    }
+
+    #[test]
+    fn a_member_that_gave_no_answer_is_asked_again() {
+        let mut canvass = Canvass::new(1, Version::ZERO).unwrap();
+        let (one, at) = (node(1), peer(1));
+        for missed in [Missed::Late, Missed::Late, Missed::Unanswered] {
+            assert_eq!(canvass.hear((one, at.clone(), Err(missed))), None);
+            assert_eq!(canvass.again(), Some((one, at.clone())), "{missed:?}");
+            assert_eq!(canvass.again(), None, "once for each");
+        }
+        assert_eq!(canvass.hear((one, at, Err(Missed::Late))), None);
+        assert_eq!(canvass.again(), None, "not for good");
     }
 }

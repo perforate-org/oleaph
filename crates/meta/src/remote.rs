@@ -24,6 +24,7 @@
 //!        | 18 controllers bytes(name) | 21 enrol bytes(name) bytes(enrolling)
 //!        | 22 publish bytes(name) publication
 //!        | 23 standing bytes(name) publisher [u8; 16]
+//!        | 24 history bytes(name) bytes(app)
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
 //!        | 6 created created | 7 mixing mixing | 8 keeping keeping
@@ -33,6 +34,7 @@
 //!        | 17 parted option(bytes(part))
 //!        | 18 enrolled enrolled | 19 published published
 //!        | 20 standing (0 none | 1 some standing)
+//!        | 21 history (0 none | 1 some bytes(history))
 //! nodes    = count u32 u64*, strictly ascending
 //! reported = 1 recorded | 2 stale
 //! created  = 1 founded shard | 2 taken bytes(space) | 3 spent
@@ -79,19 +81,20 @@ use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_crypto::VerifyingKey;
 use oleaph_jobs::PublisherId;
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{Digest, Install, Packed};
+use oleaph_storage::{AppName, Digest, Install, Packed};
 use oleaph_wal::Protection;
 
 use crate::apps::Installing;
 use crate::apps::Spending;
 use crate::apps::bodies::Consignment;
-use crate::apps::controllers::{Controllers, Installer};
+use crate::apps::controllers::{Controllers, Controlling, Installer};
+use crate::apps::history::History;
 use crate::apps::publications::{Publication, Published, Standing, seconds};
 use crate::apps::publishers::{Enrolled, Enrolling};
 use crate::client::{
-    Controlling, Created, Keeping, Mixing, Protecting, allocate, announce, charter, control,
-    controllers, create, deliver, enrol, enrol_as, install_as, keep, mix, part, protect, publish,
-    registry, report, spend, standing,
+    Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, deliver,
+    enrol, enrol_as, history, install_as, keep, mix, part, protect, publish, registry, report,
+    spend, standing,
 };
 #[cfg(doc)]
 use crate::moving::Flushed;
@@ -104,7 +107,7 @@ use crate::nodes::placement::{Placement, Reported};
 use crate::registry::Registry;
 use crate::space::durability::Durability;
 use crate::space::mix::Mix;
-use crate::space::signing;
+use crate::space::signing::{self, Protecting};
 use crate::space::{Space, SpaceName};
 use crate::{MetaError, Result};
 
@@ -131,6 +134,7 @@ const PART: u8 = 20;
 const ENROL: u8 = 21;
 const PUBLISH: u8 = 22;
 const STANDING: u8 = 23;
+const HISTORY: u8 = 24;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -152,6 +156,7 @@ const PARTED: u8 = 17;
 const ENROLLED: u8 = 18;
 const PUBLISHED: u8 = 19;
 const STANDS: u8 = 20;
+const RECOUNTED: u8 = 21;
 
 const RECORDED: u8 = 1;
 const STALE: u8 = 2;
@@ -166,12 +171,6 @@ const UNKNOWN: u8 = 3;
 
 const KEPT: u8 = 1;
 const UNKEPT: u8 = 2;
-
-const PROTECTED: u8 = 1;
-const UNPROTECTED: u8 = 2;
-
-const CONTROLLED: u8 = 1;
-const CHARTERED: u8 = 2;
 
 const NONE: u8 = 0;
 const SOME: u8 = 1;
@@ -233,6 +232,8 @@ pub enum Call {
     Publish(SpaceName, Publication),
     /// Read how the publisher with this number of the space so called stands.
     Standing(SpaceName, PublisherId),
+    /// Read the changes of the versions of an app in the space so called.
+    History(SpaceName, AppName),
 }
 
 /// What [`create`] is asked to make: a crash fault tolerant space's
@@ -324,14 +325,6 @@ impl Chartered {
     }
 }
 
-/// Writes `nodes` as the module documentation lays `nodes` out.
-/// Writes `bytes(space)`.
-fn put_space(out: &mut Vec<u8>, space: Space) -> io::Result<()> {
-    let mut encoded = Vec::new();
-    space.encode(&mut encoded)?;
-    put_bytes(out, &encoded)
-}
-
 /// Appends an [`Answer::Created`].
 fn put_created(out: &mut Vec<u8>, created: &Created) -> io::Result<()> {
     match created {
@@ -341,7 +334,7 @@ fn put_created(out: &mut Vec<u8>, created: &Created) -> io::Result<()> {
         }
         Created::Taken(space) => {
             out.extend_from_slice(&[CREATED, TAKEN]);
-            put_space(out, *space)
+            space.put(out)
         }
         Created::Spent => {
             out.extend_from_slice(&[CREATED, SPENT]);
@@ -350,53 +343,40 @@ fn put_created(out: &mut Vec<u8>, created: &Created) -> io::Result<()> {
     }
 }
 
-/// Writes what [`Call::Protect`] did, tagged.
-fn put_protecting(out: &mut Vec<u8>, protecting: &Protecting) -> io::Result<()> {
-    match protecting {
-        Protecting::Protected(space, protection) => {
-            out.extend_from_slice(&[PROTECTING, PROTECTED]);
-            put_space(out, *space)?;
-            signing::encode(*protection, out);
+/// Writes `tag` and `bytes(name)`, which the calls about one space begin with.
+fn put_named(out: &mut Vec<u8>, tag: u8, name: &SpaceName) -> io::Result<()> {
+    out.push(tag);
+    put_bytes(out, name.as_str().as_bytes())
+}
+
+/// Writes what [`Call::Keep`] did, tagged.
+fn put_keeping(out: &mut Vec<u8>, keeping: &Keeping) -> io::Result<()> {
+    match keeping {
+        Keeping::Kept(space, durability) => {
+            out.extend_from_slice(&[KEEPING, KEPT]);
+            space.put(out)?;
+            durability.encode(out);
         }
-        Protecting::Unprotected(space) => {
-            out.extend_from_slice(&[PROTECTING, UNPROTECTED]);
-            put_space(out, *space)?;
+        Keeping::Unkept(space) => {
+            out.extend_from_slice(&[KEEPING, UNKEPT]);
+            space.put(out)?;
         }
-        Protecting::Unknown(name) => {
-            out.extend_from_slice(&[PROTECTING, UNKNOWN]);
+        Keeping::Unknown(name) => {
+            out.extend_from_slice(&[KEEPING, UNKNOWN]);
             put_bytes(out, name.as_str().as_bytes())?;
         }
     }
     Ok(())
 }
 
-/// Writes what [`Call::Control`] or [`Call::Controllers`] found, tagged.
-fn put_controlling(out: &mut Vec<u8>, controlling: &Controlling) -> io::Result<()> {
-    match controlling {
-        Controlling::Controlled(space, controllers) => {
-            out.extend_from_slice(&[CONTROLLING, CONTROLLED]);
-            put_space(out, *space)?;
-            put_bytes(out, controllers.to_string().as_bytes())
-        }
-        Controlling::Chartered(space) => {
-            out.extend_from_slice(&[CONTROLLING, CHARTERED]);
-            put_space(out, *space)
-        }
-        Controlling::Unknown(name) => {
-            out.extend_from_slice(&[CONTROLLING, UNKNOWN]);
-            put_bytes(out, name.as_str().as_bytes())
-        }
-    }
-}
-
-/// Reads what [`put_controlling`] wrote after its first tag.
-fn read_controlling(reader: &mut Reader<'_>) -> std::result::Result<Controlling, DecodeError> {
-    Ok(match reader.read::<u8>()? {
-        CONTROLLED => Controlling::Controlled(Space::decode(reader.bytes()?)?, read_text(reader)?),
-        CHARTERED => Controlling::Chartered(Space::decode(reader.bytes()?)?),
-        UNKNOWN => Controlling::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
-        other => return Err(DecodeError::Tag(other)),
-    })
+/// Writes what [`Call::History`] found, tagged.
+fn put_history(out: &mut Vec<u8>, history: Option<&History>) -> io::Result<()> {
+    let Some(history) = history else {
+        out.extend_from_slice(&[RECOUNTED, NONE]);
+        return Ok(());
+    };
+    out.extend_from_slice(&[RECOUNTED, SOME]);
+    put_bytes(out, history.to_string().as_bytes())
 }
 
 /// Reads `bytes(…)` of what has a text form.
@@ -407,6 +387,7 @@ fn read_text<T: FromStr>(reader: &mut Reader<'_>) -> std::result::Result<T, Deco
         .ok_or(DecodeError::Invalid)
 }
 
+/// Writes `nodes` as the module documentation lays `nodes` out.
 fn put_nodes(out: &mut Vec<u8>, nodes: &BTreeSet<NodeId>) -> io::Result<()> {
     let count = u32::try_from(nodes.len()).map_err(io::Error::other)?;
     out.extend_from_slice(&count.to_le_bytes());
@@ -473,6 +454,9 @@ pub enum Answer {
     Enrolled(Enrolled),
     /// What [`Call::Publish`] did.
     Published(Published),
+    /// What [`Call::History`] read, if there is such a space and whoever asked
+    /// may install apps there.
+    History(Option<History>),
     /// The publisher [`Call::Standing`] read, if it is one.
     Standing(Option<Standing>),
 }
@@ -508,28 +492,23 @@ impl Call {
                 put_bytes(&mut out, other.as_str().as_bytes())?;
             }
             Self::Keep(name, durability) => {
-                out.push(KEEP);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
+                put_named(&mut out, KEEP, name)?;
                 durability.encode(&mut out);
             }
             Self::Protect(name, protection) => {
-                out.push(PROTECT);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
+                put_named(&mut out, PROTECT, name)?;
                 signing::encode(*protection, &mut out);
             }
             Self::Install(name, install) => {
-                out.push(INSTALL);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
+                put_named(&mut out, INSTALL, name)?;
                 install.encode(&mut out).map_err(io::Error::other)?;
             }
             Self::Deliver(name, consignment) => {
-                out.push(DELIVER);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
+                put_named(&mut out, DELIVER, name)?;
                 consignment.encode(&mut out)?;
             }
             Self::Part(name, digest) => {
-                out.push(PART);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
+                put_named(&mut out, PART, name)?;
                 digest.encode(&mut out);
             }
             Self::Operate(handover) => {
@@ -558,28 +537,27 @@ impl Call {
                 spending.encode(&mut out)?;
             }
             Self::Control(name, controllers) => {
-                out.push(CONTROL);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
+                put_named(&mut out, CONTROL, name)?;
                 put_bytes(&mut out, controllers.to_string().as_bytes())?;
             }
             Self::Enrol(name, enrolling) => {
-                out.push(ENROL);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
+                put_named(&mut out, ENROL, name)?;
                 put_bytes(&mut out, enrolling.to_string().as_bytes())?;
             }
             Self::Publish(name, publication) => {
-                out.push(PUBLISH);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
+                put_named(&mut out, PUBLISH, name)?;
                 publication.encode(&mut out)?;
             }
             Self::Standing(name, id) => {
-                out.push(STANDING);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
+                put_named(&mut out, STANDING, name)?;
                 out.extend_from_slice(id.as_bytes());
             }
+            Self::History(name, app) => {
+                put_named(&mut out, HISTORY, name)?;
+                put_bytes(&mut out, app.as_str().as_bytes())?;
+            }
             Self::Controllers(name) => {
-                out.push(CONTROLLERS);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
+                put_named(&mut out, CONTROLLERS, name)?;
             }
         }
         Ok(out)
@@ -645,6 +623,10 @@ impl Call {
                 SpaceName::from_bytes(reader.bytes()?)?,
                 PublisherId::new(reader.read()?),
             ),
+            HISTORY => Self::History(
+                SpaceName::from_bytes(reader.bytes()?)?,
+                read_text(&mut reader)?,
+            ),
             CONTROLLERS => Self::Controllers(SpaceName::from_bytes(reader.bytes()?)?),
             other => return Err(DecodeError::Tag(other)),
         };
@@ -701,25 +683,19 @@ impl Answer {
                 out.extend_from_slice(&[MIXING, UNKNOWN]);
                 put_bytes(&mut out, name.as_str().as_bytes())?;
             }
-            Self::Keeping(Keeping::Kept(space, durability)) => {
-                out.extend_from_slice(&[KEEPING, KEPT]);
-                put_space(&mut out, *space)?;
-                durability.encode(&mut out);
+            Self::Keeping(keeping) => put_keeping(&mut out, keeping)?,
+            Self::Protecting(protecting) => {
+                out.push(PROTECTING);
+                protecting.encode(&mut out)?;
             }
-            Self::Keeping(Keeping::Unkept(space)) => {
-                out.extend_from_slice(&[KEEPING, UNKEPT]);
-                put_space(&mut out, *space)?;
-            }
-            Self::Keeping(Keeping::Unknown(name)) => {
-                out.extend_from_slice(&[KEEPING, UNKNOWN]);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
-            }
-            Self::Protecting(protecting) => put_protecting(&mut out, protecting)?,
             Self::Installing(installing) => {
                 out.push(INSTALLING);
                 installing.encode(&mut out)?;
             }
-            Self::Controlling(controlling) => put_controlling(&mut out, controlling)?,
+            Self::Controlling(controlling) => {
+                out.push(CONTROLLING);
+                controlling.encode(&mut out)?;
+            }
             Self::Parted(None) => out.extend_from_slice(&[PARTED, NONE]),
             Self::Parted(Some(part)) => {
                 out.extend_from_slice(&[PARTED, SOME]);
@@ -738,6 +714,7 @@ impl Answer {
                 out.extend_from_slice(&[STANDS, SOME]);
                 standing.encode(&mut out)?;
             }
+            Self::History(history) => put_history(&mut out, history.as_ref())?,
             Self::Operating(operating) => {
                 out.push(OPERATING);
                 operating.encode(&mut out);
@@ -806,17 +783,9 @@ impl Answer {
                 UNKNOWN => Keeping::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
-            PROTECTING => Self::Protecting(match reader.read::<u8>()? {
-                PROTECTED => Protecting::Protected(
-                    Space::decode(reader.bytes()?)?,
-                    signing::decode(&mut reader)?,
-                ),
-                UNPROTECTED => Protecting::Unprotected(Space::decode(reader.bytes()?)?),
-                UNKNOWN => Protecting::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            PROTECTING => Self::Protecting(Protecting::decode(&mut reader)?),
             INSTALLING => Self::Installing(Installing::decode(&mut reader)?),
-            CONTROLLING => Self::Controlling(read_controlling(&mut reader)?),
+            CONTROLLING => Self::Controlling(Controlling::decode(&mut reader)?),
             PARTED => Self::Parted(match reader.read::<u8>()? {
                 NONE => None,
                 SOME => Some(Packed::kept(reader.bytes()?)),
@@ -827,6 +796,11 @@ impl Answer {
             STANDS => Self::Standing(match reader.read::<u8>()? {
                 NONE => None,
                 SOME => Some(Standing::decode(&mut reader)?),
+                other => return Err(DecodeError::Tag(other)),
+            }),
+            RECOUNTED => Self::History(match reader.read::<u8>()? {
+                NONE => None,
+                SOME => Some(read_text(&mut reader)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
             OPERATING => Self::Operating(Operating::decode(&mut reader)?),
@@ -870,9 +844,14 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         Call::Install(name, install) => crate::client::install(meta, name, install)
             .await
             .map(Answer::Installing),
-        Call::Deliver(name, sent) => deliver(meta, name, sent, Installer::Operator)
-            .await
-            .map(Answer::Installing),
+        Call::Deliver(name, sent) => deliver(
+            meta,
+            name,
+            sent,
+            (Installer::Operator, seconds(SystemTime::now())),
+        )
+        .await
+        .map(Answer::Installing),
         Call::Part(name, digest) => part(meta, name, *digest, Installer::Operator)
             .await
             .map(Answer::Parted),
@@ -895,6 +874,9 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
                 .map(Answer::Published)
         }
         Call::Standing(name, id) => standing(meta, name, *id).await.map(Answer::Standing),
+        Call::History(name, app) => history(meta, (name, app), Installer::Operator)
+            .await
+            .map(Answer::History),
     };
     settled(answered)
 }
@@ -902,8 +884,8 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
 /// Runs `call` as [`answer`] does, for whoever joined with `key`.
 ///
 /// `None` when it is not a client's to ask. A client reads who controls a
-/// space, and has it install what a controller may, and enrols its
-/// publishers, if `key` is one's.
+/// space, and has it install what a controller may, enrols its publishers, and
+/// reads the history of its apps, if `key` is one's.
 pub async fn answer_client(
     meta: &impl Replicated,
     call: &Call,
@@ -914,7 +896,8 @@ pub async fn answer_client(
         return Some(settled(installed.map(Answer::Installing)));
     }
     if let Call::Deliver(name, sent) = call {
-        let installed = deliver(meta, name, sent, Installer::Client(key)).await;
+        let by = (Installer::Client(key), seconds(SystemTime::now()));
+        let installed = deliver(meta, name, sent, by).await;
         return Some(settled(installed.map(Answer::Installing)));
     }
     if let Call::Enrol(name, enrolling) = call {
@@ -924,6 +907,10 @@ pub async fn answer_client(
     if let Call::Part(name, digest) = call {
         let found = part(meta, name, *digest, Installer::Client(key)).await;
         return Some(settled(found.map(Answer::Parted)));
+    }
+    if let Call::History(name, app) = call {
+        let told = history(meta, (name, app), Installer::Client(key)).await;
+        return Some(settled(told.map(Answer::History)));
     }
     if matches!(call, Call::Controllers(_)) {
         return Some(answer(meta, call).await);
@@ -1223,6 +1210,17 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
         Ok(standing)
     }
 
+    /// The changes of the versions of `app` in the space called `name`, the
+    /// newest first, as the meta shard's leader records them: none when there is
+    /// no such space, or a committee keeps it.
+    ///
+    /// # Errors
+    ///
+    /// As [`controllers`], and as [`Meta::call`].
+    pub async fn history(&self, name: SpaceName, app: AppName) -> Result<Option<History>> {
+        told(self.call(Call::History(name, app)).await?)
+    }
+
     async fn created(&self, call: Call) -> Result<Created> {
         let answer = self.call(call).await?;
         let Answer::Created(created) = answer else {
@@ -1316,6 +1314,14 @@ fn enrolled(answer: Answer) -> Result<Enrolled> {
     Ok(enrolled)
 }
 
+/// The history of an app, as `answer` says.
+fn told(answer: Answer) -> Result<Option<History>> {
+    let Answer::History(history) = answer else {
+        return Err(unanswered(answer));
+    };
+    Ok(history)
+}
+
 /// The meta shard as a controller sees it, which joined the cluster as a
 /// client and holds no replica: the nodes it knows, and an [`Ask`] to
 /// reach them.
@@ -1363,6 +1369,18 @@ impl<'client, A: Ask> Outside<'client, A> {
         let (leader, _found) = self.found(&Call::Controllers(name.clone())).await?;
         let call = Call::Enrol(name, enrolling);
         enrolled(follow(Some(leader), |node| self.ask_on(node, &call)).await?)
+    }
+
+    /// As [`Meta::history`], as a controller: none when it is none of the
+    /// space called `name` either.
+    ///
+    /// # Errors
+    ///
+    /// As [`Outside::install`].
+    pub async fn history(&self, name: SpaceName, app: AppName) -> Result<Option<History>> {
+        let (leader, _found) = self.found(&Call::Controllers(name.clone())).await?;
+        let call = Call::History(name, app);
+        told(follow(Some(leader), |node| self.ask_on(node, &call)).await?)
     }
 
     /// What `question` finds of who controls a space, and the leader
@@ -1437,6 +1455,7 @@ fn unanswered(answer: Answer) -> MetaError {
         | Answer::Enrolled(_)
         | Answer::Published(_)
         | Answer::Standing(_)
+        | Answer::History(_)
         | Answer::Operating(_)
         | Answer::Ordered(_)
         | Answer::Moves(_)
@@ -1469,11 +1488,11 @@ mod tests {
 
     use crate::apps::Installing;
     use crate::apps::controllers::Controllers;
+    use crate::apps::controllers::Controlling;
     use crate::apps::publications::tests::publications;
     use crate::apps::publications::{Published, Standing};
     use crate::apps::publishers::Enrolled;
-    use crate::client::Controlling;
-    use crate::client::{Created, Keeping, Mixing, Protecting};
+    use crate::client::{Created, Keeping, Mixing};
     use crate::moving::operator::tests::{operator, signer};
     use crate::moving::operator::{Handover, Operating, Unhanded};
     use crate::moving::tests::stages;
@@ -1488,6 +1507,7 @@ mod tests {
     use crate::registry::Registry;
     use crate::space::durability::tests::durabilities;
     use crate::space::mix::tests::mixes;
+    use crate::space::signing::Protecting;
     use crate::space::signing::tests::protections;
     use crate::space::tests::{names, spaces};
 
@@ -1517,8 +1537,8 @@ mod tests {
         // No spaces, mixes, durabilities, signers, apps, guarded
         // spaces, fuels, fuels of reads, heaps, bodies, destinations, searchable
         // spaces, grants
-        // or spending.
-        out.extend_from_slice(&[0; 60]);
+        // spending, or stand-ins.
+        out.extend_from_slice(&[0; 64]);
         out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
         for gateway in by_node.values() {
             gateway.encode(&mut out);
@@ -1621,6 +1641,8 @@ mod tests {
             (names(), crate::apps::publishers::tests::enrollings())
                 .prop_map(|(name, enrolling)| Call::Enrol(name, enrolling)),
             (names(), publications()).prop_map(|(name, sent)| Call::Publish(name, sent)),
+            (names(), "[a-z]{1,8}")
+                .prop_map(|(name, app)| Call::History(name, app.parse().unwrap())),
             (names(), any::<[u8; 16]>())
                 .prop_map(|(name, id)| Call::Standing(name, PublisherId::new(id))),
             (any::<u8>(), any::<u64>()).prop_map(|(seed, serial)| {
@@ -1684,6 +1706,7 @@ mod tests {
             spaces().prop_map(|space| Answer::Installing(Installing::Uncontrolled(space))),
             spaces().prop_map(|space| Answer::Installing(Installing::Reserved(space))),
             spaces().prop_map(|space| Answer::Installing(Installing::Unkept(space))),
+            spaces().prop_map(|space| Answer::Installing(Installing::Lent(space))),
             crate::apps::bodies::tests::lacked()
                 .prop_map(|parts| Answer::Installing(Installing::Lacking(parts))),
             Just(Answer::Parted(None)),
@@ -1704,6 +1727,8 @@ mod tests {
             Just(Answer::Published(Published::Expired)),
             any::<u64>().prop_map(|turn| Answer::Published(Published::Overtaken(turn))),
             Just(Answer::Standing(None)),
+            proptest::option::of(crate::apps::history::tests::histories())
+                .prop_map(Answer::History),
             (crate::apps::publishers::tests::enrolments(), any::<u64>())
                 .prop_map(|(of, turn)| Answer::Standing(Some(Standing::new(of, turn)))),
             spaces().prop_map(|space| Answer::Enrolled(Enrolled::Uncontrolled(space))),
@@ -1835,20 +1860,25 @@ mod tests {
     fn a_part_is_there_or_not() {
         assert_eq!(Answer::decode(&[17, 0]), Ok(Answer::Parted(None)));
         assert_eq!(Answer::decode(&[17, 2]), Err(DecodeError::Tag(2)));
+        assert_eq!(
+            Answer::decode(&[21, 2]),
+            Err(DecodeError::Tag(2)),
+            "history"
+        );
     }
 
     #[test]
     fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-        assert_eq!(Call::decode(&[24]), Err(DecodeError::Tag(24)), "call");
+        assert_eq!(Call::decode(&[25]), Err(DecodeError::Tag(25)), "call");
         assert_eq!(
             Call::decode(&[7, 1, 0, 0, 0, b'a', 4]),
             Err(DecodeError::Tag(4)),
             "durability"
         );
-        assert_eq!(Answer::decode(&[21]), Err(DecodeError::Tag(21)), "answer");
+        assert_eq!(Answer::decode(&[22]), Err(DecodeError::Tag(22)), "answer");
         assert_eq!(
-            Answer::decode(&[15, 9]),
-            Err(DecodeError::Tag(9)),
+            Answer::decode(&[15, 10]),
+            Err(DecodeError::Tag(10)),
             "installing"
         );
         assert_eq!(

@@ -43,6 +43,8 @@ impl Held {
 #[derive(Debug, Default)]
 pub(super) struct Blocks {
     held: BTreeMap<BlockId, Held>,
+    /// Their names, by round.
+    rounds: BTreeSet<(Round, BlockId)>,
     /// Those held whole, by round.
     whole: BTreeSet<(Round, BlockId)>,
 }
@@ -68,6 +70,15 @@ impl Blocks {
         self.held.iter().map(|(id, held)| (*id, held.vertex()))
     }
 
+    /// Those of `round`, by name. The others ask for the blocks of round
+    /// after round of a member that is behind, which holds thousands: to look
+    /// through them all for each would take all its time.
+    pub(super) fn of(&self, round: Round) -> impl Iterator<Item = (BlockId, &Vertex)> {
+        let names = (round, BlockId::new([0; 32]))..=(round, BlockId::new([u8::MAX; 32]));
+        let names = self.rounds.range(names);
+        names.filter_map(|(_, id)| Some((*id, self.vertex(*id)?)))
+    }
+
     /// The blocks held whole, by name.
     pub(super) fn wholes(&self) -> impl Iterator<Item = (BlockId, &Block)> {
         let held = self.held.iter();
@@ -76,14 +87,18 @@ impl Blocks {
 
     /// Holds `block`, whose name is `id`.
     pub(super) fn insert(&mut self, id: BlockId, block: Block) {
-        let _new = self.whole.insert((block.header().round(), id));
+        let round = block.header().round();
+        let _named = self.rounds.insert((round, id));
+        let _whole = self.whole.insert((round, id));
         let _none = self.held.insert(id, Held::Whole(block));
     }
 
     /// Lets go of the block `id`, if it is here.
     pub(super) fn remove(&mut self, id: BlockId) -> Option<Vertex> {
         let vertex = self.held.remove(&id)?.vertex().clone();
-        let _whole = self.whole.remove(&(vertex.header().round(), id));
+        let named = (vertex.header().round(), id);
+        let _here = self.rounds.remove(&named);
+        let _whole = self.whole.remove(&named);
         Some(vertex)
     }
 
@@ -179,6 +194,8 @@ mod tests {
             assert!(blocks.contains(*id) && blocks.laden(*id));
             assert_eq!(blocks.vertex(*id), Some(block.vertex()));
             assert_eq!(blocks.made_at(*id), Some(block.header().proposed_at()));
+            let of: Vec<_> = blocks.of(block.header().round()).collect();
+            assert_eq!(of, [(*id, block.vertex())], "whole or not");
         }
         // One that is let go is not bared after.
         assert_eq!(blocks.remove(ids[3]).as_ref(), Some(made[3].1.vertex()));
@@ -186,5 +203,6 @@ mod tests {
         assert_eq!(blocks.bare(Round::new(6), ids[4]), BTreeSet::new());
         assert!(!blocks.contains(ids[3]) && !blocks.laden(ids[3]));
         assert_eq!(blocks.made_at(ids[3]), None);
+        assert_eq!(blocks.of(Round::new(4)).count(), 0);
     }
 }

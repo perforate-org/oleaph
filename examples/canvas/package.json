@@ -1,0 +1,18 @@
+{
+  "name": "oleaph-example-canvas",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "page": "npm ci --omit=dev --no-audit --no-fund --prefix ../../crates/access/http/js && rolldown --config page.config.js"
+  },
+  "dependencies": {
+    "@noble/hashes": "1.8.0",
+    "@oleaph/signer": "file:../../crates/access/http/js",
+    "rolldown": "^1.5.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7"
+  }
+}

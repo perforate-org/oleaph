@@ -39,6 +39,8 @@ This is a design. The code does not delete bodies yet: it keeps every one, in
 - A change of members leaves one that has started, for new members to start from. In the code, the
   voters that commit the change hold the log up to it.
 - A body stays while another kept body is packed over it.
+- While a new version goes to [some people first](../rollout/README.md), the app runs two versions,
+  and both bodies stay. One that is stopped was left at that moment, like any other.
 
 ## What it leaves out
 
@@ -46,7 +48,7 @@ This is a design. The code does not delete bodies yet: it keeps every one, in
   purpose: bodies kept too long cost space, and a body deleted too early stops a replica.
 - A quiet shard rarely writes an image. It needs to write one when it holds a body back.
 - Restoring a space to a past moment. The archive has to keep its own copies of the bodies.
-- An app's kept versions are only the one it runs. The rule is the same for those before it.
+- An app's kept versions are only those it runs. The rule is the same for those before it.
 - That the replicas agree on their log is checked by [`raft`](../raft/README.md).
 
 CockroachDB does something similar inside one group of replicas. It keeps large files beside the

@@ -8,9 +8,9 @@ of a space register jobs as publishers of an app, each with a right:
 
 | Right | What the job may do |
 | --- | --- |
-| `pr` | put versions of a separate app for a pull request, which has data of its own |
+| `pr` | put versions of a separate app for a pull request, which has data of its own, or close it |
 | `candidate` | put a version next to the live one, for a controller to make live |
-| `live` | make a version live, or put a candidate |
+| `live` | make a version live, for everybody at once or for [some people first](../rollout/README.md), or put a candidate |
 
 `crates/crypto/jobs` reads the tokens and says which jobs may publish an app. For `cft` spaces the
 meta shard takes them (`crates/meta/src/apps/publications.rs`). The ledger of a `bft` shard does not
@@ -29,6 +29,10 @@ yet: for it, the design comes before the code. The model is [`publish.qnt`](publ
 - **A change by hand needs a controller's signature**, also for one exact change. This covers making
   a candidate live and going back to an earlier version.
 
+- **A version for some people first counts as a change when it begins, and when it is stopped.** So
+  a late push does not bring back what was stopped. It does not count when everybody has it: a push
+  made in the meantime knew of it.
+
 ## What it checks
 
 | Invariant | Meaning |
@@ -44,6 +48,22 @@ yet: for it, the design comes before the code. The model is [`publish.qnt`](publ
 controller goes back to version 1 while a push made for version 1 is still on its way. The live
 version is the one the push expects, but the push must not undo the controller's change.
 
+## What a pull request leaves behind
+
+The second model, [`stand_ins.qnt`](stand_ins.qnt), asks when a shard may erase the data of the app
+for a pull request. That app, such as `shop-pr-12`, goes with all it kept when the pull request is
+closed, or when no job has put a version of it for `Lasts` ticks. The node that leads the shard goes
+by its own copy of the records and by its own clock, and both may be late. It must not erase the data
+of an app that an administrator has since installed under the same name.
+
+- **A shard erases the data only for `Erasing` ticks** after the app's end. Later it only uninstalls
+  the app.
+- **The name stays taken for `Taken` ticks**, which is longer than any copy of the records is late.
+
+`safety` says that data is never erased while an app in its own right has the name. The code is in
+`crates/meta/src/apps/stand_ins.rs` and `crates/node/src/chores/install.rs`. A node there also asks
+the leader of the meta shard before it erases anything, so its copy is late by one question at most.
+
 ## What it assumes
 
 - The service signs only what is true. After it takes a key off its list, nobody else has the key
@@ -57,7 +77,9 @@ version is the one the push expects, but the push must not undo the controller's
 
 - A build that was poisoned, for example by a dependency. It counts as built from the push. Only a
   person who looks at the candidate can stop it.
-- The data of the apps for pull requests, how tokens are read, and how a version arrives in parts.
+- How tokens are read, and how a version arrives in parts.
+- What is left when no node led the shard while the data was to be erased. It stays, and an app that
+  gets the name later finds it.
 - `cft` spaces. They follow the same rules, but trust the leader of the meta shard where a `bft`
   shard asks a quorum.
 

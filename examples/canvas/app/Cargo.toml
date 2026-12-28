@@ -1,0 +1,27 @@
+[package]
+name = "oleaph-canvas"
+description = "An Oleaph app: a picture that everyone paints"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Built for wasm32-wasip2 on its own, apart from the workspace.
+[workspace]
+
+[dependencies]
+axum = { version = "0.8.6", default-features = false, features = ["json", "query"] }
+ic_principal = "0.1.2"
+oleaph-procedure = { path = "../../../crates/procedures/guest" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wstd = "=0.6.8"
+wstd-axum = "=0.6.8"
+
+# What `wstd_axum::http_server` expands to names it.
+[package.metadata.cargo-machete]
+ignored = ["wstd"]
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1

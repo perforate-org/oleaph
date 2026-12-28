@@ -11,6 +11,10 @@ So a member keeps the last state a quorum signed for, and every block after it, 
 for a later one. The signatures that end an epoch name its final state too, so that state can be
 shown to the members of the next committee.
 
+A member takes in blocks only while a quorum of its committee says that it is still in the same epoch
+([`tenure`](../tenure/README.md)). A member that ended the epoch and waits for others to do so says
+yes too. Otherwise the others could not get the last blocks they need to end it.
+
 The code is `dag::Member`, `Depot` and `Transfer` in `crates/replication/bft`. The model is
 [`settle.qnt`](settle.qnt).
 
@@ -18,7 +22,7 @@ The code is `dag::Member`, `Depot` and `Transfer` in `crates/replication/bft`. T
 
 | Invariant | Meaning |
 | --- | --- |
-| `helped` | somebody can always send a member that is behind its next block, or a signed state, however many epochs it missed |
+| `helped` | somebody can always send a member that is behind its next block, or a signed state, however many epochs it missed; if members of its committee are an epoch behind it, they are helped first |
 | `provable` | a member can show the state it settled on to somebody who knows only the first committee |
 
 `helped` says that help exists. That the member asks for it and receives it is not checked.

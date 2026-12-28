@@ -2,12 +2,13 @@
 
 use leaph_gql::ast::{
     CmpOp, GrantChain, GrantChainDirection, GrantComparison, GrantCondition,
-    GrantConditionSelector, GrantPrivilege, GrantResourceSelector, GrantSubjectLiteral,
-    GrantTarget, GrantValueExpr, ObjectName, SimpleQueryStatement, Statement, StatementBlock,
+    GrantConditionSelector, GrantEdgeEnd, GrantPrivilege, GrantResourceSelector,
+    GrantSubjectLiteral, GrantTarget, GrantValueExpr, ObjectName, SimpleQueryStatement, Statement,
+    StatementBlock,
 };
 
 use super::indexing::named;
-use crate::catalog::permit::condition::{Heading, Leg, Proviso, Test, Trail, Unconditional};
+use crate::catalog::permit::condition::{Heading, Leg, Proviso, Test, Tip, Trail, Unconditional};
 use crate::catalog::permit::{Extent, Permit, Right, Selected};
 use crate::plan::lower::Refused;
 
@@ -35,6 +36,15 @@ pub enum Granting {
         /// Who.
         from: Whom,
         /// What, which is at least one thing.
+        permits: Vec<Permit>,
+    },
+    /// Whatever these permits cover is taken back, be it nothing, which is how
+    /// `REVOKE` goes in SQL.
+    Clear {
+        /// From whom.
+        from: Whom,
+        /// What: each stands for all of the same that are some of its right, on
+        /// whichever condition unless it has one.
         permits: Vec<Permit>,
     },
 }
@@ -101,6 +111,16 @@ fn permits(target: &GrantTarget) -> Result<Vec<Permit>, Refused> {
     };
     let is_of_edges = matches!(of, Selected::AllEdges | Selected::Edges(_));
     let permit = |right| Permit::new(of.clone(), right);
+    let each = |properties: &[String], right: fn(Extent) -> Right| {
+        if properties.is_empty() {
+            return Ok(vec![permit(right(Extent::All))]);
+        }
+        let each = properties.iter().map(|property| {
+            let property = Extent::Property(named(property)?);
+            Ok(permit(right(property)))
+        });
+        each.collect()
+    };
     let permits: Result<Vec<_>, Refused> = match privilege {
         GrantPrivilege::Match => Ok(vec![permit(Right::See)]),
         GrantPrivilege::Traverse { direction: None } if is_of_edges => Ok(vec![permit(Right::See)]),
@@ -109,19 +129,10 @@ fn permits(target: &GrantTarget) -> Result<Vec<Permit>, Refused> {
         GrantPrivilege::Traverse { direction: Some(_) } => {
             refuse("TRAVERSE in one direction alone")
         }
-        GrantPrivilege::Read { properties } if properties.is_empty() => {
-            Ok(vec![permit(Right::Read(Extent::All))])
-        }
-        GrantPrivilege::Read { properties } => {
-            let each = properties.iter().map(|property| {
-                let property = Extent::Property(named(property)?);
-                Ok(permit(Right::Read(property)))
-            });
-            each.collect()
-        }
-        GrantPrivilege::Create { .. } | GrantPrivilege::Update { .. } | GrantPrivilege::Delete => {
-            refuse("a permit to change the graph")
-        }
+        GrantPrivilege::Read { properties } => each(properties, Right::Read),
+        GrantPrivilege::Create { properties } => each(properties, Right::Create),
+        GrantPrivilege::Update { properties } => each(properties, Right::Update),
+        GrantPrivilege::Delete => Ok(vec![permit(Right::Delete)]),
     };
     let Some(said) = condition else {
         return permits;
@@ -132,7 +143,7 @@ fn permits(target: &GrantTarget) -> Result<Vec<Permit>, Refused> {
     permits.collect::<Result<_, _>>().map_err(refused)
 }
 
-fn refused(why: Unconditional) -> Refused {
+pub(super) fn refused(why: Unconditional) -> Refused {
     Refused::Unsupported(format!("a permit with this condition: {why}"))
 }
 
@@ -157,7 +168,27 @@ fn conditional(said: &GrantCondition, of: &Selected) -> Result<Proviso, Refused>
         }
     });
     let own = tests(&said.predicate.conjuncts)?;
+    if let GrantConditionSelector::Edge {
+        ends: Some(ends), ..
+    } = &said.selector
+    {
+        let ends = [end(ends.source.as_ref())?, end(ends.destination.as_ref())?];
+        return match trail {
+            None => Proviso::between(own, ends).map_err(refused),
+            Some(_) => Err(refused(Unconditional::Misplaced)),
+        };
+    }
     Proviso::new(own, trail.transpose()?).map_err(refused)
+}
+
+fn end(said: Option<&GrantEdgeEnd>) -> Result<Option<Tip>, Refused> {
+    let end = said.map(|said| {
+        Ok(Tip {
+            label: named(&said.label)?,
+            tests: tests(&said.conjuncts)?,
+        })
+    });
+    end.transpose()
 }
 
 fn trail(chain: &GrantChain) -> Result<Trail, Refused> {
@@ -202,10 +233,12 @@ mod tests {
     use leaph_gql::Value;
 
     use super::{
-        Extent, Granting, Heading, Leg, Permit, Proviso, Right, Selected, Test, Trail, Whom,
+        Extent, Granting, Heading, Leg, Permit, Proviso, Right, Selected, Test, Tip, Trail, Whom,
     };
+    use crate::catalog::Catalog;
     use crate::catalog::name::Name;
     use crate::catalog::permit::condition::Comparison;
+    use crate::parsed::permitting::Permission;
     use crate::parsed::{Parsed, Unfit};
 
     fn name(name: &str) -> Name {
@@ -214,7 +247,10 @@ mod tests {
 
     fn granting(text: &str) -> Granting {
         match Parsed::gql(text) {
-            Err(Unfit::Granting(granting)) => granting,
+            Err(Unfit::Granting(permitting)) => {
+                let all = Permission::of(&permitting, &Catalog::default()).unwrap();
+                all.iter().next().unwrap().clone()
+            }
             other => panic!("{text}: {other:?}"),
         }
     }
@@ -270,6 +306,74 @@ mod tests {
             let rights = rights.into_iter();
             let expected: Vec<_> = rights.map(|right| Permit::new(of.clone(), right)).collect();
             assert_eq!(permits(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_grant_may_be_to_change_the_graph() {
+        let post = || Selected::Nodes(name("Post"));
+        let some = |property| Extent::Property(name(property));
+        for (text, of, rights) in [
+            (
+                "CREATE ON GRAPH CURRENT_GRAPH NODES *",
+                Selected::AllNodes,
+                vec![Right::Create(Extent::All)],
+            ),
+            (
+                "CREATE ON GRAPH CURRENT_GRAPH NODES Post {title, body}",
+                post(),
+                vec![Right::Create(some("title")), Right::Create(some("body"))],
+            ),
+            (
+                "UPDATE ON GRAPH CURRENT_GRAPH EDGES KNOWS {since}",
+                Selected::Edges(name("KNOWS")),
+                vec![Right::Update(some("since"))],
+            ),
+            (
+                "UPDATE ON GRAPH CURRENT_GRAPH EDGES *",
+                Selected::AllEdges,
+                vec![Right::Update(Extent::All)],
+            ),
+            (
+                "DELETE ON GRAPH CURRENT_GRAPH NODES Post",
+                post(),
+                vec![Right::Delete],
+            ),
+        ] {
+            let rights = rights.into_iter();
+            let expected: Vec<_> = rights.map(|right| Permit::new(of.clone(), right)).collect();
+            assert_eq!(permits(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_an_edge_may_go_by_its_ends() {
+        let end = |label, tests| {
+            let label = name(label);
+            Some(Tip { label, tests })
+        };
+        let me = || Test::asker(name("id"));
+        let since = || Test::new(name("since"), Comparison::More, &Value::Int64(5)).unwrap();
+        for (pattern, says, own, ends) in [
+            (
+                "(a:User)-[f:FOLLOWS]->(b:User)",
+                "a.id = MSG_CALLER()",
+                vec![],
+                [end("User", vec![me()]), end("User", vec![])],
+            ),
+            (
+                "()<-[f:FOLLOWS]-(b:Bot)",
+                "b.id = MSG_CALLER() AND f.since > 5",
+                vec![since()],
+                [end("Bot", vec![me()]), None],
+            ),
+        ] {
+            let permits = permits(&format!(
+                "DELETE ON GRAPH CURRENT_GRAPH EDGES FOLLOWS FOR {pattern} WHERE {says}"
+            ));
+            let permit = Permit::new(Selected::Edges(name("FOLLOWS")), Right::Delete);
+            let when = Proviso::between(own, ends).unwrap();
+            assert_eq!(permits, [permit.when(when).unwrap()], "{pattern}");
         }
     }
 
@@ -395,9 +499,10 @@ mod tests {
                 "TRAVERSE ON GRAPH CURRENT_GRAPH NODES *",
                 "TRAVERSE of nodes",
             ),
-            ("CREATE ON GRAPH CURRENT_GRAPH NODES *", "change the graph"),
-            ("UPDATE ON GRAPH CURRENT_GRAPH NODES *", "change the graph"),
-            ("DELETE ON GRAPH CURRENT_GRAPH NODES *", "change the graph"),
+            (
+                "MATCH ON GRAPH CURRENT_GRAPH EDGES K FOR (a:A)-[e:K]->() WHERE a.b = 1",
+                "cannot have this condition",
+            ),
             ("EXECUTE ON PREPARED QUERY q", "anything but the graph"),
         ] {
             let both = [

@@ -16,8 +16,8 @@ use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use oleaph_jobs::{
-    Grant, Incomplete, Issuer, Job, Keyring, Malformed, Protection, Publisher, Refused, Right,
-    Service, ServiceKey, Source, Token, Trigger, Untold, Untrusted, Unvouched, Vouched,
+    Grant, Incomplete, Issuer, Job, Keyring, Malformed, Origin, Protection, Publisher, Refused,
+    Right, Service, ServiceKey, Source, Token, Trigger, Untold, Untrusted, Unvouched, Vouched,
 };
 use proptest::prelude::{any, proptest};
 use serde_json::{Value, json};
@@ -182,6 +182,11 @@ fn github_vouches_for_a_job() {
     assert_eq!(job.environment(), Some("prod"));
     assert_eq!(job.commit(), "example-sha");
     assert_eq!((job.run(), job.actor()), (9001, 12));
+    assert_eq!(
+        Origin::of(&vouched).to_string(),
+        "github https://token.actions.githubusercontent.com 74 octo-org/octo-repo \
+         branch:main example-sha 9001 12"
+    );
 }
 
 #[test]
@@ -196,6 +201,13 @@ fn gitlab_vouches_for_a_job() {
     assert_eq!(job.environment(), None);
     assert_eq!(job.commit(), "714a629c0b401fdce83e847fc9589983fc6f46bc");
     assert_eq!((job.run(), job.actor()), (574, 1));
+    let origin = Origin::of(&vouched).to_string();
+    assert_eq!(
+        origin,
+        "gitlab https://gitlab.example.com 20 my-group/my-project branch:main \
+         714a629c0b401fdce83e847fc9589983fc6f46bc 574 1",
+        "and nothing of who that is"
+    );
 }
 
 #[test]
@@ -351,7 +363,7 @@ fn github_tells_whose_code_runs() {
     );
     for (event, reference) in [
         ("push", "refs/pull/12/merge"),
-        ("pull_request", "refs/heads/main"),
+        ("pull_request", "refs/tags/v1"),
         ("pull_request", "refs/pull/x/merge"),
         ("pull_request", "refs/pull/12/head"),
     ] {
@@ -500,8 +512,33 @@ fn a_publisher_has_the_rights_it_was_given() {
         rights(Grant::PullRequests, &of_pull_request()),
         [Ok(()), no, no]
     );
-    let other = publisher(Grant::PullRequests).admits(&of_pull_request(), Right::PullRequest(13));
-    assert_eq!(other, Err(Refused::PullRequest));
+    let pulls = publisher(Grant::PullRequests);
+    assert_eq!(pulls.admits(&of_pull_request(), Right::Closing(12)), Ok(()));
+    for other in [Right::PullRequest(13), Right::Closing(13)] {
+        let refused = pulls.admits(&of_pull_request(), other);
+        assert_eq!(refused, Err(Refused::PullRequest));
+    }
+    let live = publisher(Grant::Live(main())).admits(&job, Right::Closing(12));
+    assert_eq!(live, no);
+}
+
+/// GitHub gives the branch that a pull request was merged into for the ref of
+/// the job that this starts, and no number.
+#[test]
+fn a_merged_pull_request_may_only_be_closed() {
+    let of = |reference: &str| on_github(&json!({"event_name": "pull_request", "ref": reference}));
+    let merged = of("refs/heads/main").unwrap();
+    let trigger = Trigger::Merged("main".to_owned());
+    assert_eq!(merged.job().trigger(), &trigger);
+    let pulls = publisher(Grant::PullRequests);
+    assert_eq!(pulls.admits(&merged, Right::Closing(12)), Ok(()));
+    let puts = pulls.admits(&merged, Right::PullRequest(12));
+    assert_eq!(puts, Err(Refused::PullRequest));
+    let main = Source::Branch("main".to_owned());
+    for right in [Right::Live, Right::Candidate, Right::Closing(12)] {
+        let refused = publisher(Grant::Live(main.clone())).admits(&merged, right);
+        assert!(refused.is_err(), "{right:?}");
+    }
 }
 
 #[test]

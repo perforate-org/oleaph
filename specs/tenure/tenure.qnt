@@ -33,6 +33,12 @@
 ///   knows for a state signed just now, and again whenever its last such
 ///   check is older than `Window`. In between, `f + 1` members vouch for
 ///   a state, as one of them is honest.
+/// - A member that lags is in the client's place: a thief with more than
+///   `F` keys of its epoch makes up blocks that have it decide what nobody
+///   else did (`specs/dag` has at most `F` that lie). So it takes blocks in
+///   only while a quorum of the committee said within the last `Window` that
+///   it has not gone on. One that closed the epoch and waits for others to
+///   says so too: it holds its key still, and they may need its blocks.
 /// - A shard's ledger has no clock to ask by, and may know a committee long
 ///   succeeded. It takes the word of a quorum, which counts for good.
 ///
@@ -108,6 +114,9 @@ module tenures {
   var over: int -> int
   var clock: int
   var client: Client
+  /// When a quorum of its epoch's committee last told each member that it
+  /// had not gone on, or -1.
+  var asked: int -> int
 
   def tip: int = line.length() - 1
   def epochs: Set[int] = 0.to(MaxEpoch).filter(e => e <= tip)
@@ -142,6 +151,10 @@ module tenures {
     val lately = closings.filter(w => w.epoch == epoch and stopped.get(w.node) == clock)
     lost(epoch).union(running(epoch)).union(lately.map(w => w.node))
 
+  /// Whose word can be had that they have not gone on from `epoch`.
+  def staying(epoch: int): Set[int] =
+    lost(epoch).union(line[epoch].keys().intersect(Honest).filter(m => at.get(m) == epoch))
+
   /// The honest members of `epoch` that `there` has in a later epoch where
   /// their key is another, or none, and whose key was not stolen before.
   def gone(epoch: int, there: int -> int): Set[int] =
@@ -165,7 +178,7 @@ module tenures {
       held' = held.put(n, held.get(n).union(Set(drawn))),
       stolen' = if (Corrupt.contains(n)) stolen.union(Set((n, drawn))) else stolen,
       line' = line, consents' = consents, closings' = closings, stopped' = stopped,
-      at' = at, over' = over, clock' = clock, client' = client,
+      at' = at, over' = over, clock' = clock, client' = client, asked' = asked,
     }
 
   /// The change that seats `members` next, each with the last key it
@@ -187,7 +200,7 @@ module tenures {
       not(who.subseteq(consents.filter(w => w.epoch == tip and w.heirs == heirs).map(w => w.node))),
       consents' = consents.union(who.map(m => { epoch: tip, node: m, heirs: heirs })),
       line' = line, closings' = closings, stopped' = stopped, at' = at, held' = held,
-      posted' = posted, stolen' = stolen, over' = over, clock' = clock, client' = client,
+      posted' = posted, stolen' = stolen, over' = over, clock' = clock, client' = client, asked' = asked,
     }
 
   /// The committee makes the change to `heirs`, which a quorum consented
@@ -201,7 +214,7 @@ module tenures {
       heirs.keys().filter(m => stolen.contains((m, heirs.get(m)))).size() <= F,
       line' = line.append(heirs),
       consents' = consents, closings' = closings, stopped' = stopped, at' = at, held' = held,
-      posted' = posted, stolen' = stolen, over' = over, clock' = clock, client' = client,
+      posted' = posted, stolen' = stolen, over' = over, clock' = clock, client' = client, asked' = asked,
     }
 
   /// `n` applied the block that ended its epoch: it signs its closing.
@@ -213,7 +226,7 @@ module tenures {
       closings' = closings.union(Set({ epoch: epoch, node: n, heirs: line[epoch + 1] })),
       stopped' = stopped.put(n, clock),
       line' = line, consents' = consents, at' = at, held' = held, posted' = posted,
-      stolen' = stolen, over' = over, clock' = clock, client' = client,
+      stolen' = stolen, over' = over, clock' = clock, client' = client, asked' = asked,
     }
 
   /// `n` is shown how its epoch ended: it enters the next, and erases its
@@ -235,7 +248,21 @@ module tenures {
       ).mapBy(e => if (over.keys().contains(e)) over.get(e) else clock),
       line' = line, consents' = consents, closings' = closings, stopped' = stopped,
       posted' = posted, stolen' = stolen, clock' = clock, client' = client,
+      asked' = asked.put(n, -1),
     }
+
+  /// `n` asks its committee whether it has gone on, and a quorum says that
+  /// it has not.
+  action ask(n: int): bool = all {
+    asked.get(n) < clock,
+    staying(at.get(n)).size() >= Quorum,
+    asked' = asked.put(n, clock),
+    line' = line, consents' = consents, closings' = closings, stopped' = stopped, at' = at,
+    held' = held, posted' = posted, stolen' = stolen, over' = over, clock' = clock, client' = client,
+  }
+
+  /// Whether `n` takes in blocks of its epoch.
+  def listening(n: int): bool = asked.get(n) >= 0 and clock <= asked.get(n) + Window
 
   // ------------------------------------------------------------------
   // The thief
@@ -252,7 +279,7 @@ module tenures {
       loot != stolen,
       stolen' = loot,
       line' = line, consents' = consents, closings' = closings, stopped' = stopped, at' = at,
-      held' = held, posted' = posted, over' = over, clock' = clock, client' = client,
+      held' = held, posted' = posted, over' = over, clock' = clock, client' = client, asked' = asked,
     }
 
   // ------------------------------------------------------------------
@@ -260,7 +287,7 @@ module tenures {
   // ------------------------------------------------------------------
 
   action told(c: Client): bool = all {
-    client' = c,
+    client' = c, asked' = asked,
     line' = line, consents' = consents, closings' = closings, stopped' = stopped, at' = at,
     held' = held, posted' = posted, stolen' = stolen, over' = over, clock' = clock,
   }
@@ -286,7 +313,7 @@ module tenures {
     clock < MaxClock,
     clock' = clock + 1,
     line' = line, consents' = consents, closings' = closings, stopped' = stopped, at' = at,
-    held' = held, posted' = posted, stolen' = stolen, over' = over, client' = client,
+    held' = held, posted' = posted, stolen' = stolen, over' = over, client' = client, asked' = asked,
   }
 
   // ------------------------------------------------------------------
@@ -305,6 +332,7 @@ module tenures {
     over' = Map(),
     clock' = 0,
     client' = { epoch: 0, checked: -1 },
+    asked' = Everyone.mapBy(_ => -1),
   }
 
   action step: bool = any {
@@ -320,6 +348,7 @@ module tenures {
     },
     { nondet n = Honest.oneOf() close(n) },
     { nondet n = Honest.oneOf() enter(n) },
+    { nondet n = Honest.oneOf() ask(n) },
     { nondet n = Honest.oneOf() steal(n) },
     follow,
     check,
@@ -330,6 +359,13 @@ module tenures {
   // Safety
   // ------------------------------------------------------------------
 
+  //= docs/bft.md#start-a-committee
+  //# A node makes a new vote key for each epoch of each shard and deletes the
+  //# last one, so that whoever breaks into it later cannot sign a false history
+  //# in the name of an earlier committee.
+  //= docs/bft.md#read-and-write
+  //# It starts from the first committee in the charter, and follows the changes
+  //# that each committee signed over to the next.
   /// Nobody is ever shown that an epoch ended with a change its committee
   /// did not make: neither one it consented to, nor (`Map()`) any other.
   val oneLine: bool = epochs.forall(e =>
@@ -359,13 +395,21 @@ module tenures {
   /// one is honest.
   val vouched: bool = trusting implies lost(client.epoch).size() <= F
 
+  //= docs/bft.md#start-a-committee
+  //# A node makes a new vote key for each epoch of each shard and deletes the
+  //# last one, so that whoever breaks into it later cannot sign a false history
+  //# in the name of an earlier committee.
   /// A quorum of an epoch, however long ago it ended, has an honest member
   /// whose key the thief does not have: whoever cannot tell whether a
   /// committee sits still, as another shard's ledger or a member that lags,
   /// takes its word for a state from a quorum (`Weight::Quorum`).
   val lasting: bool = epochs.forall(e => lost(e).size() < Quorum)
 
-  val safety: bool = and { oneLine, quiet, provable, closes, vouched, lasting }
+  /// While a member takes in blocks, at most `F` keys of its epoch sign
+  /// what their members did not: what `specs/dag` and `lean` rest on.
+  val guarded: bool = Honest.forall(n => listening(n) implies lost(at.get(n)).size() <= F)
+
+  val safety: bool = and { oneLine, quiet, provable, closes, vouched, lasting, guarded }
 
   // Witnesses: states the simulations should reach.
   val neverRenewed: bool = tip < 2
@@ -487,6 +531,28 @@ module n4c0 {
   run plunderedCheckTest = plunderedTest.then(check).fail()
   run plunderedFollowTest =
     plunderedTest.then(follow).then(check).expect(client.epoch == 1 and trusting and safety)
+
+  /// Nor do they have a member that lags take in blocks: neither one that
+  /// asks now, nor one that did before the others went on.
+  run laggardAsksTest = plunderedTest.expect(not(listening(3))).then(ask(3)).fail()
+  run laggardAskedTest =
+    closed
+      .then(ask(3))
+      .then(enter(1)).then(enter(2)).then(enter(5))
+      .then(tick)
+      .expect(listening(3) and safety)
+      .then(tick)
+      .then(steal(4)).then(steal(3))
+      .expect(not(listening(3)) and safety)
+
+  /// One that closed the epoch says that it has not gone on, so the others
+  /// take in the blocks they need to close it too.
+  run closedStaysTest =
+    posting
+      .then(consent(Set(1, 2, 3), moved)).then(make(change(moved)))
+      .then(close(1)).then(close(2))
+      .then(ask(3))
+      .expect(listening(3) and safety)
 
   /// Not before the window passed.
   run plunderedTooSoonTest =

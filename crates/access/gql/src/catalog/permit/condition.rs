@@ -39,6 +39,30 @@ impl Comparison {
         Self::AtLeast,
     ];
 
+    /// What is so where this is not, of what can be compared.
+    pub(crate) const fn opposite(self) -> Self {
+        match self {
+            Self::Equal => Self::Unequal,
+            Self::Unequal => Self::Equal,
+            Self::Less => Self::AtLeast,
+            Self::AtMost => Self::More,
+            Self::More => Self::AtMost,
+            Self::AtLeast => Self::Less,
+        }
+    }
+
+    /// The same of the two the other way round.
+    pub(crate) const fn turned(self) -> Self {
+        match self {
+            Self::Equal => Self::Equal,
+            Self::Unequal => Self::Unequal,
+            Self::Less => Self::More,
+            Self::AtMost => Self::AtLeast,
+            Self::More => Self::Less,
+            Self::AtLeast => Self::AtMost,
+        }
+    }
+
     /// The operator that says so.
     pub(crate) const fn op(self) -> CmpOp {
         match self {
@@ -164,11 +188,24 @@ impl Test {
         comparison: Comparison,
         value: &Value,
     ) -> Result<Self, Unconditional> {
-        let kept = Kept::of(value).ok_or(Unconditional::Unkept)?;
+        Self::any(property, comparison, std::slice::from_ref(value))
+    }
+
+    /// That what is under `property` compares so with one of `values`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unconditional::Unkept`].
+    pub(crate) fn any(
+        property: Name,
+        comparison: Comparison,
+        values: &[Value],
+    ) -> Result<Self, Unconditional> {
+        let kept = values.iter().map(Kept::of).collect::<Option<_>>();
         Ok(Self {
             property,
             comparison,
-            with: With::Any(vec![kept]),
+            with: With::Any(kept.ok_or(Unconditional::Unkept)?),
         })
     }
 
@@ -343,11 +380,38 @@ impl Trail {
     }
 }
 
+/// What has to be so of a vertex at an end of an edge.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_structs, reason = "that is all there is to it")]
+pub struct Tip {
+    /// A label that it carries.
+    pub label: Name,
+    /// What is true of it besides, which may be nothing.
+    pub tests: Vec<Test>,
+}
+
+impl Tip {
+    /// Appends `label | tests`.
+    fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        self.label.encode(out)?;
+        encode_tests(&self.tests, out)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            label: Name::decode(reader)?,
+            tests: decode_tests(reader)?,
+        })
+    }
+}
+
 /// What has to be so of a vertex or an edge: all of it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Proviso {
     own: Vec<Test>,
     trail: Option<Trail>,
+    /// Of the vertex that an edge leaves, and of the one that it enters.
+    ends: [Option<Tip>; 2],
 }
 
 impl Proviso {
@@ -361,8 +425,33 @@ impl Proviso {
         if own.is_empty() && trail.is_none() {
             Err(Unconditional::Nothing)
         } else {
-            Ok(Self { own, trail })
+            let ends = [None, None];
+            Ok(Self { own, trail, ends })
         }
+    }
+
+    /// That each of `own` is true of an edge, and that the vertices that it
+    /// leaves and enters are as `ends` say.
+    ///
+    /// # Errors
+    ///
+    /// [`Unconditional::Nothing`].
+    pub fn between(own: Vec<Test>, ends: [Option<Tip>; 2]) -> Result<Self, Unconditional> {
+        if own.is_empty() && ends.iter().all(Option::is_none) {
+            return Err(Unconditional::Nothing);
+        }
+        let trail = None;
+        Ok(Self { own, trail, ends })
+    }
+
+    /// What is to be so of the vertices that an edge leaves and enters.
+    pub(super) const fn ends(&self) -> &[Option<Tip>; 2] {
+        &self.ends
+    }
+
+    /// Whether something is to be so of them.
+    pub(super) fn is_of_ends(&self) -> bool {
+        self.ends.iter().any(Option::is_some)
     }
 
     /// What is to be true of itself.
@@ -378,7 +467,8 @@ impl Proviso {
     /// Whether it is another for each who asks.
     fn asks_who(&self) -> bool {
         let last = self.trail.iter().flat_map(Trail::last);
-        let mut tests = self.own.iter().chain(last);
+        let ends = self.ends.iter().flatten().flat_map(|end| &end.tests);
+        let mut tests = self.own.iter().chain(last).chain(ends);
         tests.any(|test| test.with == With::Asker)
     }
 
@@ -391,24 +481,35 @@ impl Proviso {
             let tests = tests.into_iter();
             tests.map(|test| test.asked_by(names)).collect()
         };
-        let Self { own, trail } = self.clone();
+        let Self { own, trail, ends } = self.clone();
         Cow::Owned(Self {
             own: asked(own),
             trail: trail.map(|Trail { legs, last }| Trail {
                 legs,
                 last: asked(last),
             }),
+            ends: ends.map(|end| {
+                end.map(|Tip { label, tests }| Tip {
+                    label,
+                    tests: asked(tests),
+                })
+            }),
         })
     }
 
-    /// Appends `tests | legs u32 (leg* tests)?`, where `tests` is `count u32 |
-    /// test*`.
+    /// Appends `tests | legs u32 (leg* tests)? | (0 | 1 end) (0 | 1 end)`, where
+    /// `tests` is `count u32 | test*`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         encode_tests(&self.own, out)?;
         match &self.trail {
-            None => put_count(out, 0),
-            Some(trail) => trail.encode(out),
+            None => put_count(out, 0)?,
+            Some(trail) => trail.encode(out)?,
         }
+        for end in &self.ends {
+            out.push(u8::from(end.is_some()));
+            end.iter().try_for_each(|end| end.encode(out))?;
+        }
+        Ok(())
     }
 
     /// Reads what [`Self::encode`] wrote.
@@ -418,7 +519,18 @@ impl Proviso {
             0 => None,
             count => Some(Trail::decode(count, reader)?),
         };
-        Self::new(own, trail).map_err(|_| DecodeError::Invalid)
+        let mut end = || match reader.read::<u8>()? {
+            0 => Ok(None),
+            1 => Tip::decode(reader).map(Some),
+            other => Err(DecodeError::Tag(other)),
+        };
+        let ends = [end()?, end()?];
+        let proviso = match (trail, &ends) {
+            (trail, [None, None]) => Self::new(own, trail),
+            (None, _) => Self::between(own, ends),
+            (Some(_), _) => Err(Unconditional::Misplaced),
+        };
+        proviso.map_err(|_| DecodeError::Invalid)
     }
 }
 
@@ -440,9 +552,10 @@ pub(super) mod tests {
     use leaph_gql::ast::CmpOp;
     use oleaph_codec::Reader;
     use proptest::collection::vec;
+    use proptest::option;
     use proptest::prelude::*;
 
-    use super::{Comparison, Heading, Kept, Leg, Proviso, Test, Trail, Unconditional};
+    use super::{Comparison, Heading, Kept, Leg, Proviso, Test, Tip, Trail, Unconditional};
     use crate::catalog::name::Name;
 
     fn names() -> impl Strategy<Value = Name> {
@@ -475,7 +588,13 @@ pub(super) mod tests {
         let alone = (vec(tests(), 1..3), Just(None));
         let led = (vec(tests(), 0..3), trails().prop_map(Some));
         let both = prop_oneof![alone, led];
-        both.prop_map(|(own, trail)| Proviso::new(own, trail).unwrap())
+        let both = both.prop_map(|(own, trail)| Proviso::new(own, trail).unwrap());
+        let end = || (names(), vec(tests(), 0..2)).prop_map(|(label, tests)| Tip { label, tests });
+        let ends = (vec(tests(), 0..2), option::of(end()), option::of(end()));
+        let ends = ends.prop_filter_map("of nothing", |(own, from, to)| {
+            Proviso::between(own, [from, to]).ok()
+        });
+        prop_oneof![both, ends]
     }
 
     #[test]
@@ -505,6 +624,35 @@ pub(super) mod tests {
         let trail = |legs, tests| Trail::new(vec![leg(); legs], vec![test(); tests]).is_ok();
         let fit = [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1)].map(|(legs, tests)| trail(legs, tests));
         assert_eq!(fit, [false, false, true, true, false]);
+    }
+
+    #[test]
+    fn a_condition_of_an_edge_leads_nowhere_else() {
+        let test = Test::asker(Name::new("a").unwrap());
+        let name = |text| Name::new(text).unwrap();
+        let leg = Leg {
+            edge: name("e"),
+            heading: Heading::Onward,
+            to: name("b"),
+        };
+        let trail = Trail::new(vec![leg], vec![test.clone()]).unwrap();
+        let tip = Tip {
+            label: name("b"),
+            tests: vec![test.clone()],
+        };
+        let is_read = |led, ends| {
+            let when = Proviso {
+                own: vec![test.clone()],
+                trail: led,
+                ends,
+            };
+            let mut bytes = Vec::new();
+            when.encode(&mut bytes).unwrap();
+            Proviso::decode(&mut Reader::new(&bytes)) == Ok(when)
+        };
+        assert!(is_read(Some(trail.clone()), [None, None]));
+        assert!(is_read(None, [None, Some(tip.clone())]));
+        assert!(!is_read(Some(trail), [None, Some(tip)]));
     }
 
     #[test]

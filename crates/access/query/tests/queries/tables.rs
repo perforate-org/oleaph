@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use oleaph_gql::Parsed;
-use oleaph_query::{Queries, ResultColumn, Text, Unanswered, Unfit, Value};
+use oleaph_query::{Queries, ResultColumn, Text, Transaction, Unanswered, Unfit, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 
@@ -110,5 +110,8 @@ fn the_shape_of_what_is_known_is_told_without_asking() {
         let _declared = sql(&other, "CREATE TABLE bare (k INT)").await;
         assert_eq!(told(&early, &bare).await, unknown, "it asked once");
         assert_ne!(told(&other, &bare).await, unknown);
+        let transaction = Transaction::new(&other, HERE);
+        let within = transaction.shape(&bare).await.unwrap();
+        assert_eq!(format!("{:?}", within.columns), told(&other, &bare).await);
     });
 }

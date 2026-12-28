@@ -21,6 +21,7 @@ use oleaph_storage::group;
 use super::live::{Live, every_partition};
 use super::{Greatest, Pass, Site};
 use crate::catalogs::{Error, kept};
+use crate::grants::Regranted;
 use crate::numbers::{Counts, Looked, Numbering, Onward, key};
 use crate::unanswered::{Broken, Unanswered};
 
@@ -34,6 +35,8 @@ pub(crate) struct Own {
     ending: BTreeSet<IndexId>,
     /// The sequences that may be gone then.
     dropped: Vec<Sequence>,
+    /// Who may do what from then on.
+    grants: Regranted,
 }
 
 impl Own {
@@ -47,7 +50,13 @@ impl Own {
             base,
             ending: BTreeSet::new(),
             dropped: Vec::new(),
+            grants: Regranted::default(),
         })
+    }
+
+    /// Who may do what once it comes to pass.
+    pub(crate) const fn grants_mut(&mut self) -> &mut Regranted {
+        &mut self.grants
     }
 
     /// It as it is now.
@@ -186,12 +195,12 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
 
     /// Makes all that is changed of it, over `basis`, unless something else is
     /// there by now after `tries`; and in `live`, the same space, what
-    /// could not be done before. The catalog that it has then.
+    /// could not be done before.
     pub(crate) async fn commit(
         self,
         (basis, tries): (&Basis<'_, S>, Tries),
         live: Live<'_, S>,
-    ) -> Result<Arc<Catalog>, Unanswered> {
+    ) -> Result<(), Unanswered> {
         let Self {
             graph,
             written,
@@ -202,15 +211,15 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
         let mut changes = concluded.map_err(|broken| own.told(broken))?;
         let counts = graph.counts();
         own.beside(basis, &counts, &mut changes)?;
+        own.grants.beside(basis, &mut changes)?;
         // Whoever changes tables seldom asks again, and others may write to the
         // same partitions all the time.
         Box::pin(basis.insist(&changes, tries)).await?;
         graph.leave(&counts);
-        let latest = Arc::clone(&own.latest);
         // All of it came to pass. Indexes that are left half dropped are as
         // those of whoever stopped while dropping them.
         let _finished = Box::pin(own.finish(live)).await;
-        Ok(latest)
+        Ok(())
     }
 
     /// `graph` with what was written so far, which is to go by the latest

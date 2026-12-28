@@ -21,7 +21,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`raft`](raft/README.md) | Do the replicas of a `cft` shard agree on one log, and never lose a committed write? |
 | [`curp`](curp/README.md) | Can a `cft` write be complete after one round trip, before the log commits it? |
 | [`early`](early/README.md) | When may a leader answer a write before a majority has it? |
-| [`dag`](dag/README.md) | Do the honest members of a `bft` shard agree, though some members lie? |
+| [`dag`](dag/README.md) | Do the honest members of a `bft` shard agree, though some members lie, and do they always go on to decide? |
 | [`attest`](attest/README.md) | When can a client believe what one `bft` member says about the shard's state? |
 | [`tenure`](tenure/README.md) | Can keys stolen from an old `bft` committee be used to rewrite history? |
 | [`settle`](settle/README.md) | Can a `bft` member that fell behind always get what it is missing? |
@@ -44,7 +44,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`indexes`](indexes/README.md) | Does an index give the same answer as reading every vertex? |
 | [`tables`](tables/README.md) | Does every row follow its table's declaration while nodes hold old catalogs? |
 | [`references`](references/README.md) | Does a foreign key always name a row that exists? |
-| [`grants`](grants/README.md) | Is anyone shown data they were not allowed to see? |
+| [`grants`](grants/README.md) | Does anyone see or change data they were not allowed to? |
 | [`locks`](locks/README.md) | Do connections to different nodes ever hold the same `pg_advisory_lock` at once? |
 
 ### Moving data and spaces
@@ -69,6 +69,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`letters`](letters/README.md) | Is that still true between `bft` shards, when whoever carries the message lies? |
 | [`publish`](publish/README.md) | Can a CI job put a new version of an app without keeping a key? |
 | [`pages`](pages/README.md) | Is a cached page ever older than what the visitor should see? |
+| [`rollout`](rollout/README.md) | Can a new version go to some people first, and be stopped, while nodes know different things? |
 | [`disuse`](disuse/README.md) | When can the body of an old version of an app be deleted? |
 
 ### Files

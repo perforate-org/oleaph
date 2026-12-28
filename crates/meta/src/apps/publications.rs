@@ -13,7 +13,9 @@
 //! does the rest. It takes a token once, while it holds, and gives it a pass
 //! that lasts [`LIFE`], for the version to arrive in. Then it puts the version
 //! in place, if the publisher is one still, and, for one to go live, if the
-//! live version has changed as often as the job knew of.
+//! live version has changed as often as the job knew of. A version for a pull
+//! request goes to the app's [stand-in](super::stand_ins) instead, if there is
+//! room for one.
 
 use std::io;
 use std::ops::Bound;
@@ -21,13 +23,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
-use oleaph_jobs::{Ask, PublisherId, Refused, Right, Vouched};
+use oleaph_jobs::{Ask, Origin, PublisherId, Refused, Right, Vouched};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Debut, Digest};
 
 use super::Installing;
 use super::bodies::Consignment;
+use super::history::{Act, Author};
 use super::publishers::{self, Enrolment};
+use super::stand_ins::{self, Room, Tenure, stand_in};
 use crate::{Result, Space};
 
 /// What the key of how often an app's live version changed begins with.
@@ -43,8 +47,79 @@ pub(crate) const LIFE: u64 = 15 * 60;
 pub struct Publication {
     publisher: PublisherId,
     token: Slip,
-    turn: u64,
-    consignment: Consignment,
+    origin: Origin,
+    deed: Deed,
+}
+
+/// What a job does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Deed {
+    /// It puts a version of the publisher's app, after this many changes of
+    /// the live one.
+    Version { turn: u64, consignment: Consignment },
+    /// It puts a version of the app's stand-in for a pull request.
+    StandIn {
+        number: u64,
+        consignment: Consignment,
+    },
+    /// It removes that.
+    Closing { number: u64 },
+}
+
+const VERSION: u8 = 1;
+const STAND_IN: u8 = 2;
+const CLOSING: u8 = 3;
+
+impl Deed {
+    /// Which app this is done to, for a publisher of `app`: none if its name
+    /// is too long.
+    fn done_to(&self, app: &AppName) -> Option<AppName> {
+        match self {
+            Self::Version { .. } => Some(app.clone()),
+            Self::StandIn { number, .. } | Self::Closing { number } => stand_in(app, *number),
+        }
+    }
+
+    /// The version it brings, if it brings any.
+    const fn consignment(&self) -> Option<&Consignment> {
+        match self {
+            Self::Version { consignment, .. } | Self::StandIn { consignment, .. } => {
+                Some(consignment)
+            }
+            Self::Closing { .. } => None,
+        }
+    }
+
+    /// Appends `1 version turn u64 consignment | 2 stand-in number u64
+    /// consignment | 3 closing number u64`.
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        let (tag, number) = match self {
+            Self::Version { turn, .. } => (VERSION, turn),
+            Self::StandIn { number, .. } => (STAND_IN, number),
+            Self::Closing { number } => (CLOSING, number),
+        };
+        out.push(tag);
+        out.extend_from_slice(&number.to_le_bytes());
+        self.consignment()
+            .map_or(Ok(()), |consignment| consignment.encode(out))
+    }
+
+    /// Reads what [`Deed::encode`] wrote off the front of `reader`.
+    fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
+        let (tag, number) = (reader.read()?, reader.read()?);
+        Ok(match tag {
+            VERSION => Self::Version {
+                turn: number,
+                consignment: Consignment::decode(reader)?,
+            },
+            STAND_IN => Self::StandIn {
+                number,
+                consignment: Consignment::decode(reader)?,
+            },
+            CLOSING => Self::Closing { number },
+            other => return Err(DecodeError::Tag(other)),
+        })
+    }
 }
 
 /// A token as the records know it.
@@ -73,21 +148,36 @@ pub enum Inadmissible {
     /// The token is for something else than what was sent with it.
     #[error("the token is for something else")]
     Otherwise,
-    /// An app has no stand-ins for pull requests yet.
-    #[error("versions of pull requests are not taken yet")]
-    PullRequest,
+    /// The app's name with the pull request's number is too long for that of
+    /// an app.
+    #[error("the app's name is too long for one to stand in for it")]
+    Long,
 }
 
-/// What a node found that a job may put: a version, which is still to come.
+/// What a node found that a job may do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Admission {
     publisher: PublisherId,
     token: Slip,
-    turn: u64,
+    origin: Origin,
+    /// The app that it does it to.
     app: AppName,
-    debut: Debut,
-    /// The hash of the app.
-    body: [u8; 32],
+    asked: Asked,
+}
+
+/// What a job may do, whose version is still to come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// Put the version of this body, after `turn` changes.
+    Version {
+        turn: u64,
+        debut: Debut,
+        body: [u8; 32],
+    },
+    /// Put it in the stand-in for a pull request.
+    StandIn { number: u64, body: [u8; 32] },
+    /// Remove that.
+    Closing { number: u64 },
 }
 
 impl Admission {
@@ -102,15 +192,24 @@ impl Admission {
         ask: &Ask,
         vouched: &Vouched,
     ) -> std::result::Result<Self, Inadmissible> {
-        let debut = match ask.right() {
-            Right::Live => Debut::Live,
-            Right::Candidate => Debut::Trial,
-            Right::PullRequest(_) | _ => return Err(Inadmissible::PullRequest),
-        };
         enrolment.publisher().admits(vouched, ask.right())?;
         if vouched.audience() != ask.audience() {
             return Err(Inadmissible::Otherwise);
         }
+        let (turn, body) = (ask.turn(), *ask.contents().body());
+        let asked = match ask.right() {
+            Right::Live => {
+                let debut = Debut::Live;
+                Asked::Version { turn, debut, body }
+            }
+            Right::Candidate => {
+                let debut = Debut::Trial;
+                Asked::Version { turn, debut, body }
+            }
+            Right::PullRequest(number) => Asked::StandIn { number, body },
+            Right::Closing(number) => Asked::Closing { number },
+            _ => return Err(Inadmissible::Otherwise),
+        };
         Ok(Self {
             publisher: ask.publisher(),
             token: Slip {
@@ -118,17 +217,16 @@ impl Admission {
                 from: vouched.from(),
                 until: vouched.until(),
             },
-            turn: ask.turn(),
-            app: enrolment.app().clone(),
-            debut,
-            body: *ask.contents().body(),
+            origin: Origin::of(vouched),
+            app: enrolment.app_for(ask.right()).ok_or(Inadmissible::Long)?,
+            asked,
         })
     }
 
-    /// Whether the token holds at `now`.
+    /// Whether the token that it is by holds at `at`.
     #[must_use]
-    pub fn holds_at(&self, now: SystemTime) -> bool {
-        self.token.holds_at(seconds(now))
+    pub fn holds_at(&self, at: SystemTime) -> bool {
+        self.token.holds_at(seconds(at))
     }
 
     /// The version it is of, that `consignment` brings.
@@ -140,31 +238,63 @@ impl Admission {
         self,
         consignment: Consignment,
     ) -> std::result::Result<Publication, Inadmissible> {
-        let is_it = consignment.is_of(&self.app)
-            && consignment.debut() == self.debut
-            && consignment.makes(&self.body);
-        if !is_it {
-            return Err(Inadmissible::Otherwise);
-        }
+        let is_it = |debut, body: &[u8]| {
+            consignment.is_of(&self.app) && consignment.debut() == debut && consignment.makes(body)
+        };
+        let deed = match self.asked {
+            Asked::Version { turn, debut, body } if is_it(debut, &body) => {
+                Deed::Version { turn, consignment }
+            }
+            Asked::StandIn { number, body } if is_it(Debut::Live, &body) => Deed::StandIn {
+                number,
+                consignment,
+            },
+            Asked::Version { .. } | Asked::StandIn { .. } | Asked::Closing { .. } => {
+                return Err(Inadmissible::Otherwise);
+            }
+        };
         Ok(Publication {
             publisher: self.publisher,
             token: self.token,
-            turn: self.turn,
-            consignment,
+            origin: self.origin,
+            deed,
+        })
+    }
+
+    /// That a stand-in is removed, if it is of that.
+    ///
+    /// # Errors
+    ///
+    /// When it is of a version.
+    pub fn closes(self) -> std::result::Result<Publication, Inadmissible> {
+        let Asked::Closing { number } = self.asked else {
+            return Err(Inadmissible::Otherwise);
+        };
+        Ok(Publication {
+            publisher: self.publisher,
+            token: self.token,
+            origin: self.origin,
+            deed: Deed::Closing { number },
         })
     }
 }
 
 impl Publication {
+    /// That its job does it at `now`.
+    pub(crate) fn act(&self, now: u64) -> Act {
+        Act::new(Author::Publisher(self.publisher, self.origin.clone()), now)
+    }
+
     /// Appends the publisher's number, the token's hash, from when until when
-    /// it holds, the turn, and the consignment.
+    /// it holds, `bytes(origin)`, which is of the job as text, and what is done.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.extend_from_slice(self.publisher.as_bytes());
         out.extend_from_slice(&self.token.id);
-        for number in [self.token.from, self.token.until, self.turn] {
+        for number in [self.token.from, self.token.until] {
             out.extend_from_slice(&number.to_le_bytes());
         }
-        self.consignment.encode(out)
+        put_bytes(out, self.origin.to_string().as_bytes())?;
+        self.deed.encode(out)
     }
 
     /// Reads what [`Publication::encode`] wrote off the front of `reader`.
@@ -176,10 +306,17 @@ impl Publication {
                 from: reader.read()?,
                 until: reader.read()?,
             },
-            turn: reader.read()?,
-            consignment: Consignment::decode(reader)?,
+            origin: origin(reader)?,
+            deed: Deed::decode(reader)?,
         })
     }
+}
+
+/// Reads where a version came from off the front of `reader`.
+fn origin(reader: &mut Reader<'_>) -> std::result::Result<Origin, DecodeError> {
+    let text = std::str::from_utf8(reader.bytes()?).ok();
+    let origin = text.and_then(|text| text.parse().ok());
+    origin.ok_or(DecodeError::Invalid)
 }
 
 /// What came of a [`Publication`].
@@ -195,16 +332,24 @@ pub enum Published {
     /// The live version has changed as often as this, which the job did not
     /// know. Nothing changed.
     Overtaken(u64),
+    /// The app has as many stand-ins for pull requests as it may. Nothing
+    /// changed.
+    Crowded,
+    /// An app that stands in for none has the name of the stand-in. Nothing
+    /// changed.
+    Occupied,
 }
 
 const INSTALLING: u8 = 1;
 const STRUCK: u8 = 2;
 const EXPIRED: u8 = 3;
 const OVERTAKEN: u8 = 4;
+const CROWDED: u8 = 5;
+const OCCUPIED: u8 = 6;
 
 impl Published {
     /// Appends `1 installing installing | 2 struck | 3 expired |
-    /// 4 overtaken u64`.
+    /// 4 overtaken u64 | 5 crowded | 6 occupied`.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Installing(installing) => {
@@ -217,6 +362,8 @@ impl Published {
                 out.push(OVERTAKEN);
                 out.extend_from_slice(&turn.to_le_bytes());
             }
+            Self::Crowded => out.push(CROWDED),
+            Self::Occupied => out.push(OCCUPIED),
         }
         Ok(())
     }
@@ -228,6 +375,8 @@ impl Published {
             STRUCK => Self::Struck,
             EXPIRED => Self::Expired,
             OVERTAKEN => Self::Overtaken(reader.read()?),
+            CROWDED => Self::Crowded,
+            OCCUPIED => Self::Occupied,
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -295,9 +444,12 @@ pub(crate) fn standing(
 
 /// What is left to do for a publication, by the records.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Due {
-    /// To put its version in place, once it is all there.
-    Placing,
+pub(crate) enum Due<'a> {
+    /// To put this version in place, once it is all there, for an app that is
+    /// there for what this says.
+    Placing(&'a Consignment, Tenure),
+    /// To remove the app of this name, if it is a stand-in.
+    Closing(AppName),
     /// Nothing: this came of it.
     Settled(Published),
 }
@@ -310,16 +462,22 @@ pub(crate) fn seconds(at: SystemTime) -> u64 {
 
 /// Takes the token of `publication`, for `space`, in `txn`, at `now`, in
 /// seconds since 1970, or finds its pass.
-pub(crate) fn redeem(
+pub(crate) fn redeem<'a>(
     txn: &mut impl Transaction,
     space: Space,
-    publication: &Publication,
+    publication: &'a Publication,
     now: u64,
-) -> Result<Due> {
+) -> Result<Due<'a>> {
     let id = space.id();
     let stands = standing(txn, id, publication.publisher)?;
-    let is_its = |standing: &Standing| publication.consignment.is_of(standing.enrolment.app());
-    let Some(standing) = stands.filter(is_its) else {
+    let done = stands.and_then(|standing| {
+        let to = publication.deed.done_to(standing.enrolment.app())?;
+        let brings = publication.deed.consignment();
+        brings
+            .is_none_or(|consignment| consignment.is_of(&to))
+            .then_some((standing, to))
+    });
+    let Some((standing, to)) = done else {
         return Ok(Due::Settled(Published::Struck));
     };
     let key = pass_key(id, &publication.token.id);
@@ -347,13 +505,27 @@ pub(crate) fn redeem(
             txn.put(key, pass.encode());
         }
     }
-    if publication.consignment.debut() == Debut::Live && standing.turn != publication.turn {
-        return Ok(Due::Settled(Published::Overtaken(standing.turn)));
+    match &publication.deed {
+        Deed::Version { turn, consignment }
+            if consignment.debut() == Debut::Live && standing.turn != *turn =>
+        {
+            Ok(Due::Settled(Published::Overtaken(standing.turn)))
+        }
+        Deed::Version { consignment, .. } => Ok(Due::Placing(consignment, Tenure::Own)),
+        Deed::Closing { .. } => Ok(Due::Closing(to)),
+        Deed::StandIn { consignment, .. } => {
+            stand_ins::sweep(txn, id, now)?;
+            let room = stand_ins::room(txn, id, (standing.enrolment.app(), &to), now)?;
+            Ok(match room {
+                Room::Free => Due::Placing(consignment, Tenure::Lent),
+                Room::Full => Due::Settled(Published::Crowded),
+                Room::Taken => Due::Settled(Published::Occupied),
+            })
+        }
     }
-    Ok(Due::Placing)
 }
 
-/// Uses the pass of `publication`, whose version `txn` puts in place.
+/// Uses the pass of `publication`, which `txn` does.
 pub(crate) fn spend(
     txn: &mut impl Transaction,
     space: SpaceId,
@@ -368,11 +540,6 @@ pub(crate) fn spend(
         txn.put(key, pass.encode());
     }
     Ok(())
-}
-
-/// The version of `publication`.
-pub(crate) const fn version(publication: &Publication) -> &Consignment {
-    &publication.consignment
 }
 
 /// A token that was taken.
