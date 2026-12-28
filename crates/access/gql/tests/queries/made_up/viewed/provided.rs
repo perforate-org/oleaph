@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use oleaph_gql::{
-    Allowed, Broken, Column, Fault, Granting, Need, Parsed, Permit, Rows, Sharing, Text, Unfit,
-    Value, View,
+    Allowed, Broken, Catalog, Column, Fault, Granting, Need, Parsed, Permission, Permit, Rows,
+    Sharing, Text, Unfit, Value, View,
 };
 
 use super::{edges, gql, nodes, read, read_all, see, sql, text};
@@ -34,7 +34,13 @@ pub(super) fn granted(said: &[&str], who: Option<&str>) -> Vec<Permit> {
     let permits = said.iter().flat_map(|said| {
         let said = said.replacen(" ON ", " ON GRAPH CURRENT_GRAPH ", 1);
         match Parsed::gql(&format!("GRANT {said} TO PUBLIC")) {
-            Err(Unfit::Granting(Granting::Grant { permits, .. })) => permits,
+            Err(Unfit::Granting(permitting)) => {
+                let granting = Permission::of(&permitting, &Catalog::default()).unwrap();
+                let Some(Granting::Grant { permits, .. }) = granting.iter().next() else {
+                    panic!("{said}: {granting:?}");
+                };
+                permits.clone()
+            }
             other => panic!("{said}: {other:?}"),
         }
     });
