@@ -41,6 +41,9 @@ pub enum Fault {
     /// Labels of something that has none.
     #[error("only a node or an edge has labels")]
     NoLabels,
+    /// A parameter that the query was given nothing for.
+    #[error("a parameter has no value")]
+    NotGiven,
     /// Entries of what is no list.
     #[error("only a list has entries")]
     NotAList,

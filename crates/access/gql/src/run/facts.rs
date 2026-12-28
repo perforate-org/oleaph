@@ -44,6 +44,7 @@ use crate::catalog::table::naming::{Owed, Party, Same, Through};
 use crate::catalog::table::reference::Reference;
 use crate::catalog::table::rules::{self, Breach, Doubt};
 use crate::catalog::table::{Orphan, Rows, Table, Tables};
+use crate::plan::given::Given;
 use crate::plan::{Along, Hop, Taken};
 use crate::row::element::{Edge, Owner};
 
@@ -51,6 +52,8 @@ use crate::row::element::{Edge, Owner};
 /// how the rest differs from what a read finds.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
+    /// The values of the query's parameters.
+    given: Given,
     labels: BTreeMap<GlobalVertexId, Vec<NodeLabel>>,
     /// Those that the graph does not have.
     absent: BTreeSet<GlobalVertexId>,
@@ -122,6 +125,16 @@ impl Facts {
         }
     }
 
+    /// These, for a query whose parameters have the values `given`.
+    pub(super) fn for_given(self, given: Given) -> Self {
+        Self { given, ..self }
+    }
+
+    /// The value of the query's parameter `name`.
+    pub(super) fn given(&self, name: &str) -> Result<&Value, Fault> {
+        self.given.get(name).ok_or(Fault::NotGiven)
+    }
+
     /// Nothing, of the system's tables, of which `lore` can tell more.
     pub(super) fn of_system(lore: Arc<dyn Lore>) -> Self {
         Self {
@@ -175,6 +188,7 @@ impl Facts {
     /// Nothing, of a graph whose edges have them as those of this one do.
     pub(super) fn apart(&self) -> Self {
         Self {
+            given: self.given.clone(),
             properties: self.properties.apart(),
             ..Self::default()
         }

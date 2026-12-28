@@ -1,16 +1,16 @@
 //! A query as it is handed on: its text, and all that its plan depends on.
 
-use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 
-use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
-use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
-use crate::parsed::text::{Language, Text};
+use crate::kept::handed::Handed;
+use crate::parsed::prepared::Prepared;
+use crate::parsed::text::Text;
 use crate::parsed::{Parsed, Unfit};
-use crate::plan::lower::{Lowered, Purpose};
+use crate::plan::given::Given;
 use crate::row::{put_value, read_value};
 
 /// A query's text, the values of its parameters, and the numbers of the
@@ -19,60 +19,54 @@ use crate::row::{put_value, read_value};
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Asked {
     text: Text,
-    parameters: BTreeMap<String, Value>,
-    names: Catalog,
+    given: Given,
+    names: Arc<Handed>,
 }
 
 impl Asked {
-    /// The query `text`, that `lowered` came of by `catalog`.
-    pub(crate) fn new(
-        text: &Text,
-        parameters: &BTreeMap<String, Value>,
-        catalog: &Catalog,
-        lowered: &Lowered,
-    ) -> Self {
-        Self {
-            text: text.clone(),
-            parameters: parameters.clone(),
-            // What a statement in SQL means is for the tables to say too.
-            names: match text.language() {
-                Language::Gql => catalog.only_read(&lowered.known),
-                Language::Sql | Language::Counted => catalog.only_tables(&lowered.known),
-            },
-        }
+    /// The query `text`, whose parameters have the values `given`, by the `names` that
+    /// are in it.
+    pub(crate) const fn new(text: Text, given: Given, names: Arc<Handed>) -> Self {
+        Self { text, given, names }
     }
 
     /// The mark of the indexes that its plan may go by.
     pub(crate) fn mark(&self) -> Mark {
-        self.names.mark()
+        self.names.catalog().mark()
+    }
+
+    /// The values of its parameters.
+    pub(crate) const fn given(&self) -> &Given {
+        &self.given
     }
 
     /// Its plan.
-    pub(crate) fn lowered(&self) -> Result<Lowered, Unfit> {
-        Parsed::of(self.text.clone())?.lowered(Purpose::Read, &self.names, &self.parameters)
+    pub(crate) fn prepared(&self) -> Result<Arc<Prepared>, Unfit> {
+        Parsed::of(&self.text)?.prepared(self.names.catalog(), self.given.all())
     }
 
     /// Appends it: `text | count u32 (name value)* | names`.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         self.text.encode(out)?;
-        put_count(out, self.parameters.len())?;
-        for (name, value) in &self.parameters {
+        let given = self.given.all();
+        put_count(out, given.len())?;
+        for (name, value) in given {
             put_bytes(out, name.as_bytes())?;
             put_value(out, value)?;
         }
-        put_bytes(out, &self.names.encode_seen()?)
+        put_bytes(out, self.names.bytes()?)
     }
 
     /// Reads what [`Self::encode`] wrote.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let text = Text::decode(reader)?;
-        let parameters = (0..reader.read::<u32>()?)
+        let given = (0..reader.read::<u32>()?)
             .map(|_| Ok((read_text(reader)?, read_value(reader)?)))
             .collect::<Result<_, DecodeError>>()?;
-        let names = Catalog::decode(reader.bytes()?)?;
+        let names = Handed::read(reader.bytes()?)?;
         Ok(Self {
             text,
-            parameters,
+            given: Given::new(given),
             names,
         })
     }

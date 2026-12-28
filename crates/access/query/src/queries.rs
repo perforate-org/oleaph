@@ -188,7 +188,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let parsed = match Parsed::of(text) {
+        let parsed = match Parsed::of(&text) {
             Err(Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_))
                 if !self.access.is_trusted() =>
             {
@@ -244,7 +244,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let (mut parsed, mut given) = (Vec::new(), Vec::new());
         let now = self.access.now();
         for (text, parameters) in queries {
-            let one = Parsed::of(text.clone())?;
+            let one = Parsed::of(text)?;
             given.push(one.timed(parameters, || now));
             parsed.push(one);
         }
@@ -298,7 +298,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let parsed = Parsed::of(text)?;
+        let parsed = Parsed::of(&text)?;
         let parameters = &*parsed.timed(parameters, || self.access.now());
         Box::pin(self.look(space, (&parsed, parameters), When::Now)).await
     }
@@ -320,7 +320,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let parsed = Parsed::of(text)?;
+        let parsed = Parsed::of(&text)?;
         let parameters = &*parsed.timed(parameters, || Duration::from_nanos(moment.nanos()));
         let when = When::Then(moment);
         Box::pin(self.look(space, (&parsed, parameters), when)).await

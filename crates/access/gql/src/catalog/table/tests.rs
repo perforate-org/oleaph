@@ -28,7 +28,7 @@ fn name(text: &str) -> Name {
 
 /// What `sql` changes, and `catalog` with the names that it needs.
 fn defined(catalog: &Catalog, sql: &str) -> (TableChange, Catalog) {
-    let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(sql)) else {
+    let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(sql)) else {
         panic!("{sql} declares nothing");
     };
     let definition = Definition::of(&defining, catalog).unwrap();
@@ -98,7 +98,7 @@ fn a_column_gets_another_type_at_one_moment() {
         ("DROP COLUMN age, DROP COLUMN name", Pace::AtOnce),
     ] {
         let sql = format!("ALTER TABLE person {change}");
-        let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(&sql)) else {
+        let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(&sql)) else {
             panic!("{sql} declares nothing");
         };
         let definition = Definition::of(&defining, &people).unwrap();

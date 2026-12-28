@@ -31,8 +31,8 @@ use leaph_gql_planner::plan::{
 use self::closing::closing;
 use self::declared::{Declared, declared};
 use self::drawing::Draws;
-use self::expr::Terms;
 pub(crate) use self::expr::{Filler, clause, preset, unseen_presets};
+use self::expr::{Hearing, Terms};
 use self::names::Scope;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
@@ -102,6 +102,8 @@ pub(crate) struct Lowered {
     pub sure: Mark,
     /// The names of it that the catalog has a number for.
     pub known: BTreeSet<Name>,
+    /// The parameters whose values it is made by, and those: it is a plan for no others.
+    pub settled: BTreeMap<String, Option<Value>>,
     /// Names the catalog has no number for. Nothing goes by them, unless
     /// the catalog is an old one.
     pub unknown: Vec<String>,
@@ -155,7 +157,10 @@ pub(crate) fn lower(
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Lowered, Refused> {
     let mut lower = Lower {
-        terms: Terms::new(catalog, parameters)?,
+        terms: Terms::new(catalog, parameters)?.heard(match purpose {
+            Purpose::Read => Hearing::Later,
+            Purpose::Change(_) => Hearing::Now,
+        }),
         purpose,
         sequences: BTreeSet::new(),
     };
@@ -170,6 +175,7 @@ pub(crate) fn lower(
         Purpose::Read | Purpose::Change(Ending::Result) => scope.visible(),
     };
     let sequences = std::mem::take(&mut lower.sequences);
+    let settled = lower.terms.settled();
     let (known, unknown) = lower.terms.into_names();
     let Declared { steps, told } = match purpose {
         Purpose::Read => {
@@ -207,6 +213,7 @@ pub(crate) fn lower(
             .filter_map(|name| Some((catalog.edge_label(name)?, name.clone())))
             .collect(),
         known,
+        settled,
         unknown,
     })
 }
@@ -859,7 +866,11 @@ impl<'q> Lower<'q> {
     ) -> Result<Step, Refused> {
         let mut number = |given: Option<&ast::Expr>| {
             let number = given.map(|given| self.terms.expr(given, scope));
-            Ok(number.transpose()?.map(at_once))
+            let mut number = number.transpose()?;
+            if let Some(number) = &mut number {
+                self.terms.settle(number);
+            }
+            Ok(number.map(at_once))
         };
         Ok(Step::Slice {
             skip: number(skip)?,

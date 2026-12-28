@@ -228,15 +228,15 @@ pub(crate) fn named<K: Into<String>>(
 /// What `answer` answers to `statement`.
 fn ask(
     statement: &Statement,
-    answer: fn(Text, &Parameters) -> Result<Answer, Error>,
+    answer: fn(&Text, &Parameters) -> Result<Answer, Error>,
 ) -> Result<Answer, Error> {
-    let answered = statement.answered(|text, parameters| ready(answer(text, parameters)));
+    let answered = statement.answered(|text, parameters| ready(answer(&text, parameters)));
     // Nothing here waits: a host call returns with what it found.
     answered.now_or_never().ok_or(Refusal::Declined)?
 }
 
 /// The answer to the query `text`, which only reads, for `parameters`.
-fn find_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
+fn find_out(text: &Text, parameters: &Parameters) -> Result<Answer, Error> {
     found(&Parsed::of(text)?, parameters, &*names()?, &Beside)
 }
 
@@ -259,7 +259,7 @@ fn found<G: Graph<Error = Refusal>>(
 
 /// The answer to the query `text`, which may change the graph, for
 /// `parameters`.
-fn carry_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
+fn carry_out(text: &Text, parameters: &Parameters) -> Result<Answer, Error> {
     let parsed = Parsed::of(text)?;
     if !parsed.is_edit() {
         // It has better ways to read what none of its parts changes; the host

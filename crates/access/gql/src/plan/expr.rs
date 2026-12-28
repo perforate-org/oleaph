@@ -189,6 +189,9 @@ pub(crate) enum Function {
 pub(crate) enum Expr {
     /// The same of each.
     Constant(Value),
+    /// What a parameter of the query was given: the same of each, too, but
+    /// for the plan to be made without knowing it.
+    Given(Arc<str>),
     /// What a variable is.
     Bound(Slot),
     /// What a vertex or a record has under a property.
@@ -222,7 +225,7 @@ impl Expr {
     /// The expressions it is made of.
     pub(crate) fn children(&mut self) -> Vec<&mut Self> {
         match self {
-            Self::Constant(_) | Self::Bound(_) => Vec::new(),
+            Self::Constant(_) | Self::Given(_) | Self::Bound(_) => Vec::new(),
             Self::Property(of, _)
             | Self::Labeled(of, _)
             | Self::Cast(of, _)

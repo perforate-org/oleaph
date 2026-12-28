@@ -121,7 +121,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let so_far = self.so_far.take().ok_or(Unanswered::Undone)?;
-        let parsed = match Parsed::of(text) {
+        let parsed = match Parsed::of(&text) {
             Err(Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_))
                 if !self.access.is_trusted() =>
             {

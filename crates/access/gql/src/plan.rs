@@ -27,6 +27,7 @@ use leaph_gql::ast::{CmpOp, SetOp};
 use self::change::{Change, Drawing, Merge};
 use self::column::ResultColumn;
 use self::expr::{Expr, Fold, Labels, Order};
+use self::given::Given;
 use self::lower::Ending;
 use self::window::Window;
 use crate::catalog::index::readable::Readable;
@@ -69,13 +70,23 @@ pub(crate) struct Plan {
 pub struct SystemQuery {
     plan: Plan,
     columns: Vec<ResultColumn>,
+    given: Given,
 }
 
 impl SystemQuery {
     /// The one that `plan` is, by the names of the system, whose answer has
-    /// `columns`.
-    pub(crate) const fn new(plan: Plan, columns: Vec<ResultColumn>) -> Self {
-        Self { plan, columns }
+    /// `columns`, for parameters that have the values `given`.
+    pub(crate) const fn new(plan: Plan, columns: Vec<ResultColumn>, given: Given) -> Self {
+        Self {
+            plan,
+            columns,
+            given,
+        }
+    }
+
+    /// The values of its parameters.
+    pub(crate) const fn given(&self) -> &Given {
+        &self.given
     }
 
     /// What it does.

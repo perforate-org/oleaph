@@ -13,16 +13,19 @@ pub(crate) mod system;
 pub(crate) mod writer;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use leaph_gql::Value;
 
 use self::answer::{Answered, Unplaced};
 use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
+use crate::parsed::prepared::Prepared;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::Plan;
 use crate::plan::column::ResultColumn;
-use crate::plan::lower::{Ending, Lowered, Purpose};
+use crate::plan::given::Given;
+use crate::plan::lower::Ending;
 use crate::row::Row;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
@@ -34,8 +37,7 @@ use crate::spread::{Parted, Spread};
 #[derive(Debug)]
 pub struct Query {
     asked: Asked,
-    lowered: Lowered,
-    columns: Vec<ResultColumn>,
+    prepared: Arc<Prepared>,
 }
 
 impl Query {
@@ -50,34 +52,31 @@ impl Query {
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Self, Unfit> {
-        let (lowered, columns) = parsed.answered(Purpose::Read, catalog, parameters)?;
-        let asked = Asked::new(parsed.text(), parameters, catalog, &lowered);
-        Ok(Self {
-            asked,
-            lowered,
-            columns,
-        })
+        let prepared = parsed.prepared(catalog, parameters)?;
+        let given = Given::new(parameters.clone());
+        let asked = Asked::new(parsed.text().clone(), given, Arc::clone(prepared.names()));
+        Ok(Self { asked, prepared })
     }
 
     /// The names in it that the catalog has no number for. Nothing goes by
     /// them, unless the catalog is an old one.
     #[must_use]
     pub fn unknown(&self) -> &[String] {
-        &self.lowered.unknown
+        &self.prepared.lowered().unknown
     }
 
     /// Whether the edges that it names go by the same numbers in `newer`, a
     /// newer catalog than the one that it went by.
     #[must_use]
     pub fn holds_by(&self, newer: &Catalog) -> bool {
-        self.lowered.holds_by(newer)
+        self.prepared.lowered().holds_by(newer)
     }
 
     /// Whether it leaves out to look at what the tables of its catalog say
     /// already.
     #[must_use]
     pub fn heeds(&self) -> bool {
-        !self.lowered.told.is_empty()
+        !self.prepared.lowered().told.is_empty()
     }
 
     /// Whether a graph that had `mark` for whoever queries it is as the tables
@@ -85,7 +84,7 @@ impl Query {
     /// they held, and by [`Catalog::unheeded`] the query finds what is there.
     #[must_use]
     pub fn is_sure(&self, mark: Option<Mark>) -> bool {
-        !self.heeds() || mark >= Some(self.lowered.sure)
+        !self.heeds() || mark >= Some(self.prepared.lowered().sure)
     }
 
     /// What it finds in `graph`: a part that is the whole graph answers it,
@@ -98,8 +97,8 @@ impl Query {
         &'q self,
         graph: &'q G,
     ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
-        let plan = &self.lowered.plan;
-        let mut run = Run::new(graph, self.lowered.layouts.clone());
+        let mut run = self.begun(graph);
+        let plan = &self.prepared.lowered().plan;
         let spread = Spread::new(graph, &self.asked);
         let rows = if let Some(rows) = spread.found(&mut run).await? {
             rows
@@ -110,7 +109,7 @@ impl Query {
         };
         Ok(Found {
             run,
-            columns: &self.columns,
+            columns: self.prepared.columns(),
             plan,
             rows,
         })
@@ -125,8 +124,14 @@ impl Query {
         &'q self,
         graph: &'q G,
     ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
-        let Lowered { plan, layouts, .. } = &self.lowered;
-        Found::of(plan, &self.columns, Run::new(graph, layouts.clone())).await
+        let plan = &self.prepared.lowered().plan;
+        Found::of(plan, self.prepared.columns(), self.begun(graph)).await
+    }
+
+    /// It in `graph`, of which it has read nothing yet.
+    fn begun<'g, G: Graph>(&self, graph: &'g G) -> Run<'g, G> {
+        let layouts = self.prepared.lowered().layouts.clone();
+        Run::new(graph, layouts).given(self.asked.given().clone())
     }
 }
 

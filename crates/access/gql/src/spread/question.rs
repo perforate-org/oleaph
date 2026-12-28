@@ -12,11 +12,14 @@
 
 use std::error::Error;
 use std::io;
+use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::catalog::permit::visible::Visible;
 use crate::parsed::Unfit;
+use crate::parsed::prepared::Prepared;
+use crate::plan::given::Given;
 use crate::plan::lower::Lowered;
 use crate::row::Row;
 use crate::run::batch::{Effort, batched};
@@ -92,28 +95,17 @@ impl Question {
         };
         Ok(Self { asked, seen })
     }
-
-    /// Its plan, and what is seen of the graph, if not all of it, with what the
-    /// query goes by there.
-    ///
-    /// # Errors
-    ///
-    /// [`Unfit`] when it cannot be asked.
-    pub(super) fn lowered(self) -> Result<(Lowered, Option<(Visible, Known)>), Unfit> {
-        let lowered = self.asked.lowered()?;
-        let known = || Known::new(self.asked.mark(), lowered.layouts.clone());
-        let seen = self.seen.map(|visible| (visible, known()));
-        Ok((lowered, seen))
-    }
 }
+
+/// What is seen of the graph, if not all of it, and what the query goes by there.
+pub(super) type Seen = Option<(Visible, Known)>;
 
 /// A [`Question`] whose plan is made.
 #[derive(Debug)]
 pub struct Posed {
-    lowered: Lowered,
-    /// What is seen of the graph, if not all of it, and what the query goes
-    /// by there.
-    seen: Option<(Visible, Known)>,
+    prepared: Arc<Prepared>,
+    given: Given,
+    seen: Seen,
 }
 
 /// What became of a [`Posed`] question.
@@ -133,8 +125,20 @@ impl Posed {
     ///
     /// [`Unfit`] when it cannot be asked.
     pub fn new(question: Question) -> Result<Self, Unfit> {
-        let (lowered, seen) = question.lowered()?;
-        Ok(Self { lowered, seen })
+        let Question { asked, seen } = question;
+        let prepared = asked.prepared()?;
+        let known = || Known::new(asked.mark(), prepared.lowered().layouts.clone());
+        let seen = seen.map(|visible| (visible, known()));
+        Ok(Self {
+            prepared,
+            given: asked.given().clone(),
+            seen,
+        })
+    }
+
+    /// Its plan, the values of its parameters, and what is seen of the graph.
+    pub(super) fn into_parts(self) -> (Arc<Prepared>, Given, Seen) {
+        (self.prepared, self.given, self.seen)
     }
 
     /// Its answer in `graph`, all of which is there, for no more than
@@ -180,8 +184,8 @@ impl Posed {
         E: Error + Send,
         G: Graph<Error = Apart<E>>,
     {
-        let Lowered { plan, layouts, .. } = &self.lowered;
-        let mut run = Run::new(graph, layouts.clone());
+        let Lowered { plan, layouts, .. } = self.prepared.lowered();
+        let mut run = Run::new(graph, layouts.clone()).given(self.given.clone());
         let began = vec![Row::default()];
         let rows = batched(&mut run, &plan.steps, began, &effort).await?;
         // Whoever goes by an old catalog is to learn of it.

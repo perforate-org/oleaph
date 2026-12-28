@@ -232,13 +232,13 @@ mod tests {
             ("SELECT id FROM person", Verb::Select, false),
             ("DELETE FROM person", Verb::Delete, true),
         ] {
-            let parsed = Parsed::of(Text::sql(sql)).unwrap();
+            let parsed = Parsed::of(&Text::sql(sql)).unwrap();
             assert_eq!(parsed.verb(), Some(verb), "{sql}");
             assert_eq!(parsed.is_edit(), is_edit, "{sql}");
             let shape = parsed.shape(&catalog).unwrap();
             assert_eq!(shape.columns.is_empty(), is_edit, "{sql}");
         }
-        let gql = Parsed::of(Text::gql("MATCH (p:person) RETURN p.id")).unwrap();
+        let gql = Parsed::of(&Text::gql("MATCH (p:person) RETURN p.id")).unwrap();
         assert_eq!((gql.verb(), gql.is_edit()), (None, false));
     }
 }
