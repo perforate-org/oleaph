@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use oleaph_gql::{
-    Allowed, Catalog, Granting, Parsed, Permission, Permitting, Text, Unfit, Value, Whom,
+    Allowed, Catalog, Definition, Granting, Parsed, Permission, Permitting, TableChange, Text,
+    Unfit, Value, Whom,
 };
 use oleaph_system::Standing;
 
@@ -49,7 +50,10 @@ fn office() -> Catalog {
 }
 
 fn owner(grants: &[Text]) -> Client {
-    let catalog = office();
+    owner_of(office(), grants)
+}
+
+fn owner_of(catalog: Catalog, grants: &[Text]) -> Client {
     let standing = Standing::of_owner(granted(&catalog, grants));
     Client {
         standing,
@@ -59,7 +63,10 @@ fn owner(grants: &[Text]) -> Client {
 
 /// One who is not the owner, called `name`.
 fn other(name: Option<&str>, grants: &[Text]) -> Client {
-    let catalog = office();
+    other_of(office(), name, grants)
+}
+
+fn other_of(catalog: Catalog, name: Option<&str>, grants: &[Text]) -> Client {
     let mut granted = granted(&catalog, grants);
     let everyone = granted.remove(&None).unwrap_or_default();
     let name = name.map(str::to_owned);
@@ -348,4 +355,68 @@ fn whoever_may_do_something_has_the_privilege() {
          has_column_privilege('bob', 'person', 'name', 'SELECT')",
     );
     assert_eq!(bob, ["true | false | true"]);
+}
+
+/// `catalog` once the sequence that `text` declares is there.
+fn counting(catalog: &Catalog, text: &str) -> Catalog {
+    let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(text)) else {
+        panic!("{text} declares no sequence");
+    };
+    let definition = Definition::of(&defining, catalog).unwrap();
+    let mut counting = catalog.learn(&definition.names().unwrap()).unwrap();
+    for piece in definition.pieces() {
+        let change = piece.change(&counting).unwrap();
+        let made = if let TableChange::Count(name, separate, _) = &change {
+            counting.count(name, separate)
+        } else if let TableChange::Own(name, owner) = &change {
+            counting.own(name, *owner)
+        } else {
+            panic!("{text} does {change:?}")
+        };
+        counting = made.unwrap();
+    }
+    counting
+}
+
+#[test]
+fn numbers_are_for_whoever_may_make_or_write_what_has_them() {
+    let mut catalog = Catalog::default();
+    for made in [
+        "CREATE TABLE made (id serial, note text)",
+        "CREATE TABLE kept (id serial, much int)",
+    ] {
+        catalog = declared(&catalog, made);
+    }
+    for made in [
+        "CREATE SEQUENCE own OWNED BY kept.much",
+        "CREATE SEQUENCE alone",
+    ] {
+        catalog = counting(&catalog, made);
+    }
+    let grants = [
+        Text::sql("GRANT SELECT ON made TO PUBLIC"),
+        Text::sql("GRANT SELECT, UPDATE (much) ON kept TO PUBLIC"),
+        Text::sql("GRANT INSERT (note) ON made TO bob"),
+    ];
+    let clients = [
+        owner_of(catalog.clone(), &grants),
+        other_of(catalog.clone(), Some("bob"), &grants),
+        other_of(catalog, None, &grants),
+    ];
+    for (asked, wanted) in [
+        ("'made_id_seq', 'USAGE'", [true, true, false]),
+        ("'made_id_seq', 'update, usage'", [true, true, false]),
+        ("'made_id_seq', 'UPDATE'", [true, false, false]),
+        ("'kept_id_seq', 'USAGE'", [true, false, false]),
+        ("'own', 'USAGE'", [true, true, true]),
+        ("'own', 'SELECT'", [true, false, false]),
+        ("'alone', 'USAGE'", [true, false, false]),
+        ("'bob', 'made_id_seq', 'USAGE, UPDATE'", [true, true, false]),
+    ] {
+        let told = clients.each_ref().map(|client| {
+            let answer = client.ask(&format!("SELECT has_sequence_privilege({asked})"));
+            answer.unwrap()[0][0] == Value::Bool(true)
+        });
+        assert_eq!(told, wanted, "{asked}");
+    }
 }

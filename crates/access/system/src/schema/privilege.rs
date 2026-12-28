@@ -124,6 +124,14 @@ impl Holder {
         })
     }
 
+    /// Whether they may take the numbers that `column` of some rows has: that is
+    /// for whoever may make such a row, or write the column.
+    pub(crate) fn may_count(&self, column: &str) -> bool {
+        let mut rights = self.permits.iter().map(Permit::right);
+        rights.any(|right| Privilege::Insert.is_of_rows(right))
+            || self.may(Privilege::Update, Part::Column(column))
+    }
+
     /// What they may do that `may` says of, as `PostgreSQL` writes it where
     /// `owner` granted it; `None` when that is nothing.
     fn listed(&self, owner: &str, may: impl Fn(Privilege) -> bool) -> Option<String> {
