@@ -57,6 +57,12 @@ fn start(state: &KvState) -> Option<Start> {
         .map(|(_, editions)| editions.start())
 }
 
+//= docs/apps.md#set-an-app-up-once
+//# It runs when a space installs the app for the first time, before the first
+//# call.
+//= docs/apps.md#set-an-app-up-once
+//# The setup runs once. A new version does not run it again, nor does the same
+//# app when it is uninstalled and installed again, as its data stays.
 #[test]
 fn a_setup_runs_once_before_any_call() {
     interpreting();
@@ -76,6 +82,8 @@ fn a_setup_runs_once_before_any_call() {
     );
 }
 
+//= docs/apps.md#set-an-app-up-once
+//# When it fails, the app is not installed, and nothing that it wrote is kept.
 #[test]
 fn a_setup_that_fails_leaves_nothing() {
     interpreting();
