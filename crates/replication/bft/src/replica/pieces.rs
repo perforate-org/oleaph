@@ -143,10 +143,19 @@ impl Roll {
     }
 }
 
-/// How many bytes of keys a twig of a checkpoint holds, about, at most: few
-/// enough that a member behind takes little that it has, and enough that the
-/// twigs are few beside the keys.
-pub(crate) const GRAIN: u64 = 262_144;
+/// How many bytes of keys a twig of a checkpoint holds, about, at most, unless
+/// there are [many](grain): few enough that a member behind takes little that
+/// it has, and enough that the twigs are few beside the keys.
+const GRAIN: u64 = 262_144;
+
+/// Into how many twigs, about, keys of any size go at least before one holds
+/// more than [`GRAIN`]: a member stands still while it finds them.
+const TWIGS: u64 = 1024;
+
+/// How many bytes a twig holds, about, at most, of keys that take `held`.
+pub(crate) fn grain(held: u64) -> u64 {
+    held.div_euclid(TWIGS).max(GRAIN)
+}
 
 /// How many twigs one message names at most.
 pub(crate) const FAN: usize = 256;
@@ -232,7 +241,7 @@ mod tests {
         Command, Fielded, FieldedState, Housing as _, Retention, Stock, Version, WriteBatch,
     };
 
-    use super::{FAN, Helping, LOAD, Larder, Piece, Roll};
+    use super::{FAN, GRAIN, Helping, LOAD, Larder, Piece, Roll, grain};
 
     /// Keys, each with a value of so many bytes, kept in `dir`.
     fn larder(dir: &std::path::Path, sizes: &[usize], every: usize) -> Larder {
@@ -295,6 +304,13 @@ mod tests {
         let mut runs = roll.runs.iter().zip(&copy.runs);
         assert!(runs.all(|(run, copied)| Arc::ptr_eq(run, copied)));
         assert_eq!(copy.unfilled(), entry.repeat(9));
+    }
+
+    #[test]
+    fn the_twigs_of_many_keys_are_larger_not_more() {
+        assert_eq!(grain(0), GRAIN);
+        assert_eq!(grain(GRAIN * 1024), GRAIN);
+        assert_eq!(grain(GRAIN * 4096), GRAIN * 4);
     }
 
     #[test]

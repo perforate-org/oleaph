@@ -1,15 +1,16 @@
 //! A ledger that keeps its keys in files, beside one that keeps them in
 //! memory: no one can tell them apart.
 
+use std::mem;
 use std::path::Path;
 
-use oleaph_shard::{Epoch as ShardEpoch, ShardId, ShardState, Split};
+use oleaph_shard::{Applied, Epoch as ShardEpoch, ShardId, ShardState, Split};
 use oleaph_storage::{Command, End, Gathered, Gathers as _, Span, WriteBatch};
 use proptest::prelude::*;
 
 use crate::checkpoint::Height;
 use crate::fixture::{Tick, ingress, order, vouchers};
-use crate::replica::certified::{Claim, Touched};
+use crate::replica::certified::Claim;
 use crate::replica::ledger::part;
 use crate::replica::{KeysIn, Ledger, Slack};
 
@@ -196,7 +197,11 @@ fn a_shard_in_files_splits_as_one_in_memory() {
     let late = write(&files).unwrap();
     let split = Split::new(key(777), ShardId::new(2), ShardEpoch::ZERO);
     let rights = [&mut memory, &mut files].map(|ledger| {
-        let mut touched = Touched::default();
+        // Of one height: the tree learns of what the first wrote afterwards.
+        let first = [776, 777, 778].map(key);
+        let first = first.iter().fold(WriteBatch::new(), |b, k| b.put(k, "v"));
+        let _applied: Option<Applied> = ledger.write(Command::Kv(first)).unwrap();
+        let mut touched = mem::take(&mut ledger.touched);
         let right = part(&mut ledger.state, &mut touched, &split);
         ledger.touched = touched;
         ledger.grow().unwrap();

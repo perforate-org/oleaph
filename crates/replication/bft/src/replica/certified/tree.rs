@@ -90,9 +90,8 @@ impl Touched {
 
     /// The leaves of every key from `at` on, which went as the shard split.
     pub(crate) fn parted(&mut self, at: &[u8]) {
-        if self.parted.as_deref().is_none_or(|first| at < first) {
-            self.parted = Some(at.to_vec());
-        }
+        let before = self.parted.take();
+        self.parted = before.into_iter().chain([at.to_vec()]).min();
     }
 
     /// The leaf of `page` of receipts.
