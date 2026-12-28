@@ -509,6 +509,35 @@ fn fields_move_without_the_names_of_their_files() {
     }
 }
 
+/// The name of what is left of a field says which of its plots show: they
+/// are among those it has.
+#[test]
+fn a_name_that_shows_plots_a_field_lacks_opens_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(dir.path(), Bounds::ALL);
+    state.write(some(0..25_000, 1));
+    let _merged = state.merge(0..0, BTreeMap::new());
+    let (at, _) = state.model.iter().nth(100).unwrap();
+    let (_right, _freed) = state.fields.split_off(at).unwrap();
+    let name = state.fields.names().last().unwrap();
+    let mut whole = Vec::new();
+    name.encode(&mut whole).unwrap();
+    let plots = whole.split_off(whole.len().checked_sub(8).unwrap());
+    let showing = |start: u32, end: u32| {
+        let plots = [start.to_le_bytes(), end.to_le_bytes()].concat();
+        let bytes = [whole.as_slice(), &plots].concat();
+        let name = StripName::decode(&mut Reader::new(&bytes)).unwrap();
+        let names = [name];
+        Fields::open(dir.path(), Bounds::ALL, &names, Naming::WHOLE)
+    };
+    let [start, end] = [plots.get(..4), plots.get(4..)]
+        .map(|plot| u32::from_le_bytes(plot.unwrap().try_into().unwrap()));
+    assert!(showing(start, end).is_ok());
+    let lacks = |opened: Result<Fields, FieldError>| matches!(opened, Err(FieldError::Order));
+    assert!(lacks(showing(1, 0)), "it ends before it starts");
+    assert!(lacks(showing(0, 1 << 20)), "there are fewer");
+}
+
 /// Splitting fields writes nothing: both sides hold all they are of, but for
 /// a plot across the key, and both are of every key.
 #[test]
