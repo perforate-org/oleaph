@@ -3,6 +3,8 @@
 use super::client::{Asks, Client, over};
 use super::follow;
 
+//= docs/tables.md#enumerated-types
+//# PostgreSQL's clients are told that the values are texts.
 #[test]
 fn labels_go_as_texts() {
     over(70, async |server| {

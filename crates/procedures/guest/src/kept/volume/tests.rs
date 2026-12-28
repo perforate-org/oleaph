@@ -37,6 +37,8 @@ fn a_volume_grows_by_pages_of_zeros() {
     assert_eq!(most, Err(Error::OutOfBounds));
 }
 
+//= docs/app-data.md#volume
+//# read and written at any byte
 #[test]
 fn what_is_written_is_read_across_pages() {
     let mut db = TestDb::new();
@@ -53,6 +55,8 @@ fn what_is_written_is_read_across_pages() {
     assert_eq!(read(&db, 0, 4091), Ok(vec![0; 4091]), "nothing before it");
 }
 
+//= docs/app-data.md#volume
+//# A read or a write past the end fails
 #[test]
 fn nothing_is_read_or_written_out_of_bounds() {
     let mut db = TestDb::new();
@@ -87,6 +91,8 @@ fn pages_dropped_from_the_front_are_gone_and_the_rest_stay() {
     assert_eq!(kept.map(|kept| kept.len()), Ok(0));
 }
 
+//= docs/app-data.md#volume
+//# A page of zeros takes no space.
 #[test]
 fn a_page_keeps_no_zeros_it_ends_in() {
     let mut db = TestDb::new();

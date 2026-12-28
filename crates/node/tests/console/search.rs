@@ -232,6 +232,9 @@ pub(super) fn an_ai_remembers_and_asks_over_mcp(console: &mut Console, dir: &str
     drop(ask_for(console, "searchable default none", 1, "ok"));
 }
 
+//= docs/search.md#over-http
+//# a node answers only for the spaces that a `--http-search` names, and `403`
+//# for others
 #[test]
 fn a_node_answers_searches_over_http() {
     let dir = tempfile::tempdir().unwrap();
@@ -293,6 +296,8 @@ fn a_node_answers_searches_over_http() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/search.md#search
+//# has a model read the best results again and order them
 #[test]
 fn a_node_with_a_reranker_reads_what_a_reranked_search_found() {
     let dir = tempfile::tempdir().unwrap();

@@ -21,6 +21,8 @@ macro_rules! structure {
 structure!(One, "one");
 structure!(Other, "other");
 
+//= docs/app-data.md#what-an-app-keeps
+//# both lay it out in the same bytes
 /// The layout the JS SDK's tests expect of the same, byte for byte.
 #[test]
 fn a_scope_lies_as_the_js_sdk_lays_it_out() {
@@ -65,6 +67,8 @@ fn a_scope_lies_as_the_js_sdk_lays_it_out() {
     );
 }
 
+//= docs/app-data.md#a-type-of-your-own
+//# Two types never share a key, whatever they are called.
 #[test]
 fn nothing_shares_a_key_with_another() {
     let game = Scope::named("game");

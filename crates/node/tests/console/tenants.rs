@@ -120,6 +120,8 @@ fn hosting(
     (console, [directory, east, west], args)
 }
 
+//= docs/shared-shards.md#use-a-space
+//# Only that key reads, writes and erases it.
 #[test]
 fn whoever_opens_a_space_reads_and_writes_it_alone() {
     let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -164,6 +166,10 @@ fn whoever_opens_a_space_reads_and_writes_it_alone() {
     starts((&bob, "game", &both), "a = axe\nb = (none)\n");
 }
 
+//= docs/shared-shards.md#charge-for-it
+//# only that principal opens spaces
+//= docs/shared-shards.md#charge-for-it
+//# It can neither write nor erase it afterwards.
 #[test]
 fn where_openers_are_named_only_they_open_spaces() {
     let [node, ann, cashier] = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -195,6 +201,9 @@ fn where_openers_are_named_only_they_open_spaces() {
     assert!(stolen.starts_with("refused: "), "{stolen}");
 }
 
+//= docs/shared-shards.md#set-it-up
+//# Such a guest can read the directory, and open, read and write a space of
+//# its own, and nothing else.
 #[test]
 fn a_guest_reads_and_writes_what_is_its_own_alone() {
     let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -229,6 +238,10 @@ fn a_guest_reads_and_writes_what_is_its_own_alone() {
     assert!(!shown.contains("a = "), "{shown}");
 }
 
+//= docs/shared-shards.md#charge-for-it
+//# A space that never paid cannot be written.
+//= docs/shared-shards.md#charge-for-it
+//# Each space counts as 2 KiB even when empty.
 #[test]
 fn a_space_that_is_not_paid_for_is_read_and_not_written() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -280,6 +293,8 @@ fn a_space_that_is_not_paid_for_is_read_and_not_written() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/shared-shards.md#charge-for-it
+//# that many days after the balance reached zero, the nodes delete it
 /// A credit lasts a byte for a second, the space itself is 2,048 of them,
 /// and nobody is given time to pay.
 #[test]
@@ -303,6 +318,8 @@ fn a_node_erases_a_space_that_nobody_pays_for_by_itself() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/shared-shards.md#use-a-space
+//# It counts as stored until the members delete it, and that deletion is free.
 /// Nobody reads it again: its member finds it.
 #[test]
 fn a_value_that_expired_costs_its_space_nothing_more() {
@@ -404,6 +421,9 @@ fn nodes_that_share_no_shard_carry_errands_between_theirs() {
     }
 }
 
+//= docs/shared-shards.md#where-spaces-go
+//# Data, owner and usage stay the same, and clients find the new place without
+//# a change.
 #[test]
 fn a_steward_moves_a_space_and_its_owner_finds_it() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -501,6 +521,9 @@ fn a_steward_gives_a_space_a_shard_to_itself() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+//# a node agrees only if it was started with `--founding <n>`, and to at most
+//# `<n>` shards
 #[test]
 fn a_node_founds_a_shard_for_a_space_and_brings_it_there() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -559,6 +582,9 @@ fn a_node_founds_a_shard_for_a_space_and_brings_it_there() {
     drop(again.quit());
 }
 
+//= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+//# goes by itself within a minute or so after the space moved away or was
+//# erased
 #[test]
 fn a_node_deletes_the_shard_it_founded_for_a_space_that_is_erased() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -744,6 +770,9 @@ fn a_node_moves_a_space_off_a_shard_that_is_about_to_be_full() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/shared-shards.md#empty-a-shard
+//# The directory's nodes move those that are there to the other shared shards,
+//# many at a time, but fill none of these to 80% or more.
 #[test]
 fn a_node_moves_the_spaces_off_a_shard_that_is_to_be_empty() {
     let node = tempfile::tempdir().unwrap();
@@ -786,6 +815,8 @@ fn a_node_with_no_shared_shard_and_no_charter_has_no_errands_nor_records() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/shared-shards.md#set-it-up
+//# clients need only the directory's charter
 #[test]
 fn the_directory_s_charter_leads_to_shards_whose_committees_changed() {
     let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -851,6 +882,10 @@ fn renew(console: &mut Console, dir: &Path, shard: u64) {
     assert_eq!(changed, on, "changed");
 }
 
+//= docs/backup.md#restore-a-bft-space
+//# Shards that [spaces share](shared-shards.md) are taken out one by one.
+//= docs/backup.md#restore-a-bft-space
+//# It works for any moment at which that shard already knew the other.
 #[test]
 fn shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one() {
     let [node, states] = [(); 2].map(|()| tempfile::tempdir().unwrap());

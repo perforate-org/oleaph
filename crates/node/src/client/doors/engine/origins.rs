@@ -129,6 +129,8 @@ mod tests {
 
     use super::Origin;
 
+    //= docs/search-engine.md#from-postgresql
+    //# It never shows a password.
     #[test]
     fn what_is_told_of_a_source_has_no_password() {
         let text = r#"{"a": {"postgres": "postgres://u:secret@h", "table": "t"}}"#;

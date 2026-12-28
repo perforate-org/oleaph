@@ -168,6 +168,8 @@ fn slack(named: &platform::Slack) -> std::io::Result<Slack> {
 mod tests {
     use super::host;
 
+    //= docs/daemons.md#calling-an-app
+    //# The address is `http://`, the app's name, then `.oleaph.internal`.
     #[test]
     fn an_app_is_at_a_host_of_its_own() {
         assert_eq!(host(&"shop".parse().unwrap()), "shop.oleaph.internal");
