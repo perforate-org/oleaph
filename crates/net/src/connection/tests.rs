@@ -193,6 +193,10 @@ fn foreign(alpn: &[u8], store: &Store) -> oleaph_raft::Peer {
     Member::new(NodeId::new(1), secret(1)).peer(addr)
 }
 
+//= docs/install.md#which-versions-go-together
+//# Nodes talk to each other, and clients to nodes, only if the first two
+//# numbers of their versions are the same. A trial version, such as
+//# `0.1.0-alpha.1`, talks only to the very same one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_is_told_that_a_node_is_of_another_release() {
     let (store, server, _peer, _dir) = alone();

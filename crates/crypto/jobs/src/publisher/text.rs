@@ -203,6 +203,9 @@ mod tests {
         assert_eq!(publisher.to_string(), text);
     }
 
+    //= docs/apps.md#publish-from-a-machine-of-your-own
+    //# The right is `pr`, `candidate` or `live`, as for a job but with no
+    //# source
     #[test]
     fn a_machine_is_a_line() {
         let anonymous = Principal::from_bytes(&[4]).unwrap();

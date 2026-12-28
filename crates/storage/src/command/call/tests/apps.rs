@@ -260,6 +260,8 @@ fn a_call_of_an_app_that_is_no_procedure_does_not_decode() {
     );
 }
 
+//= docs/apps.md#limits
+//# who writes the space: its apps alone, or `anyone`
 #[test]
 fn only_apps_write_a_guarded_shard_and_anyone_reads_it() {
     interpreting();
@@ -658,6 +660,8 @@ fn of_bot(position: u64, place: u8) -> Call {
     of_shop().from_daemon(bot, Some(numbered))
 }
 
+//= docs/daemons.md#calling-an-app
+//# The app does not run it a second time: the program gets the first reply.
 #[test]
 fn a_daemon_s_call_runs_once_until_its_next_turn() {
     interpreting();
@@ -701,6 +705,8 @@ fn a_daemon_s_call_runs_once_until_its_next_turn() {
     assert_eq!(call(&mut state, 7, of_bot(1, 1)), late, "one that is over");
 }
 
+//= docs/daemons.md#calling-an-app
+//# A call that only reads is not kept, and reads again.
 #[test]
 fn a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number() {
     let bot: DaemonName = "bot".parse().unwrap();

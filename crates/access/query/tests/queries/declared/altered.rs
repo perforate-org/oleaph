@@ -54,6 +54,8 @@ fn a_column_is_declared_anew_or_stays_as_it_was() {
     });
 }
 
+//= docs/postgresql.md#transactions
+//# `ALTER TABLE` takes several changes separated by commas, all or none.
 #[test]
 fn a_statement_makes_all_of_its_changes_or_none() {
     over(371, async |cluster| {

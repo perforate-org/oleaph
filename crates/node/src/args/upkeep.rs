@@ -90,6 +90,8 @@ impl Default for Reserve {
 mod tests {
     use super::Reserve;
 
+    //= docs/cluster.md#where-replicas-are
+    //# No replica moves to a node whose disk is more than 80 % full
     #[test]
     fn a_reserve_is_a_part_of_the_disk() {
         assert_eq!(Reserve::percent("99").map(|kept| kept.of(1_000)), Some(990));
