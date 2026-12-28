@@ -3,105 +3,94 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_meta::{Day, Meta, Registry, SpaceName};
+use oleaph_link::Roll;
+use oleaph_meta::{Day, Enrolling, Meta, Publishers, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
 use oleaph_storage::{AppName, Curb, Edition, Editions, Grants, Limits, Role, Spent};
 
 use super::versions::{listed, naming, rolled};
-use super::{Unrecorded, enlisted, recounted, told};
+use super::{Unrecorded, enlisted, publishers_told, recounted, told};
+use crate::NodeError;
 use crate::args::installation::publishing::Publishing;
 use crate::args::installation::steering::Steer;
 use crate::args::installation::{Inquiry, Installation, Untold};
 
-/// Does what `inquiry` asks of the apps of the space `name`, and tells what
-/// came of it.
-pub(crate) async fn inquire(
-    meta: &Meta<'_, Replica, Quic>,
-    name: SpaceName,
-    inquiry: Inquiry,
-) -> String {
-    match inquiry {
-        Inquiry::Change(installation) => install(meta, name, installation).await,
-        Inquiry::Versions(app) => match meta.registry().await {
-            Ok(registry) => kept(&registry, &name, &app).map_or_else(
-                || format!("error: {}", Untold::Uninstalled(app)),
-                |kept| listed(&kept),
-            ),
-            Err(error) => format!("error: {error}"),
-        },
-        Inquiry::History(app) => history(meta, name, app).await,
-        Inquiry::Rollout(app, steer) => rollout(meta, (name, app), steer).await,
-        Inquiry::Publishers(publishing) => publishers(meta, name, publishing).await,
-    }
+/// The apps of a space, as an operator of the node changes them.
+pub(crate) struct Operated<'node> {
+    meta: Meta<'node, Replica, Quic>,
+    space: SpaceName,
 }
 
-/// Has the shards of the space `name` install `installation`.
-async fn install(
-    meta: &Meta<'_, Replica, Quic>,
-    name: SpaceName,
-    installation: Installation,
-) -> String {
-    let kept = match installation.turns() {
-        Some(app) => match meta.registry().await {
-            Ok(registry) => kept(&registry, &name, app),
-            Err(error) => return format!("error: {error}"),
-        },
-        None => None,
-    };
-    let install = match installation.read(kept.as_ref()) {
-        Ok(install) => install,
-        Err(error) => return format!("error: {error}"),
-    };
-    let named = naming(&install, "");
-    match Box::pin(meta.install(name.clone(), install)).await {
-        Ok(installing) => match told(&name, installing) {
-            Ok(installed) => format!("{installed}{named}"),
-            Err(uninstalled) => format!("error: {uninstalled}"),
-        },
-        Err(error) => format!("error: {error}"),
+impl<'node> Operated<'node> {
+    /// Those of `space`, by `meta`.
+    pub(crate) const fn new(meta: Meta<'node, Replica, Quic>, space: SpaceName) -> Self {
+        Self { meta, space }
     }
-}
 
-/// Asks or changes who the publishers of the space `name` are.
-async fn publishers(
-    meta: &Meta<'_, Replica, Quic>,
-    name: SpaceName,
-    publishing: Publishing,
-) -> String {
-    let enrolling = match publishing.numbered() {
-        Ok(enrolling) => enrolling,
-        Err(error) => return format!("error: {error}"),
-    };
-    match Box::pin(meta.enrol(name.clone(), enrolling)).await {
-        Ok(enrolled) => {
-            enlisted(&name, enrolled).unwrap_or_else(|unrecorded| format!("error: {unrecorded}"))
+    /// Does what `inquiry` asks of them, and tells what came of it.
+    pub(crate) async fn inquire(self, inquiry: Inquiry) -> Result<String, NodeError> {
+        match inquiry {
+            Inquiry::Change(installation) => self.install(installation).await,
+            Inquiry::Versions(app) => {
+                let kept = kept(&self.meta.registry().await?, &self.space, &app);
+                Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?))
+            }
+            Inquiry::History(app) => self.history(app).await,
+            Inquiry::Rollout(app, steer) => self.steer(app, steer).await,
+            Inquiry::Publishers(publishing) => publishers(&self, &self.space, publishing).await,
         }
-        Err(error) => format!("error: {error}"),
+    }
+
+    /// Has the shards of the space install `installation`.
+    async fn install(self, installation: Installation) -> Result<String, NodeError> {
+        let kept = match installation.turns() {
+            Some(app) => kept(&self.meta.registry().await?, &self.space, app),
+            None => None,
+        };
+        let install = installation.read(kept.as_ref())?;
+        let named = naming(&install, "");
+        let installing = Box::pin(self.meta.install(self.space.clone(), install)).await?;
+        let installed = told(&self.space, installing)?;
+        Ok(format!("{installed}{named}"))
+    }
+
+    /// Tells which versions `app` was given, when, and by whom.
+    async fn history(self, app: AppName) -> Result<String, NodeError> {
+        let history = self.meta.history(self.space.clone(), app.clone()).await?;
+        let history = history.ok_or(Unrecorded::Untold(self.space))?;
+        Ok(recounted(&app, &history))
+    }
+
+    /// Asks what `steer` says of the version of `app` that is on its way to
+    /// everybody.
+    async fn steer(self, app: AppName, steer: Steer) -> Result<String, NodeError> {
+        let send = async |steering| {
+            let steered = self.meta.steer(self.space.clone(), app.clone(), steering);
+            steered.await
+        };
+        let rolling = Box::pin(steer.ask(send)).await?;
+        Ok(rolled((&self.space, &app), rolling)?)
     }
 }
 
-/// Tells which versions `app` of the space `name` was given, when, and by whom.
-async fn history(meta: &Meta<'_, Replica, Quic>, name: SpaceName, app: AppName) -> String {
-    match meta.history(name.clone(), app.clone()).await {
-        Ok(Some(history)) => recounted(&app, &history),
-        Ok(None) => format!("error: {}", Unrecorded::Untold(name)),
-        Err(error) => format!("error: {error}"),
+impl Roll for Operated<'_> {
+    type Error = NodeError;
+
+    async fn enrol(&self, enrolling: Enrolling) -> Result<Publishers, NodeError> {
+        let enrolled = Box::pin(self.meta.enrol(self.space.clone(), enrolling)).await?;
+        Ok(enlisted(&self.space, enrolled)?)
     }
 }
 
-/// Asks what `steer` says of the version of `app` in the space `name` that is on
-/// its way to everybody.
-async fn rollout(
-    meta: &Meta<'_, Replica, Quic>,
-    (name, app): (SpaceName, AppName),
-    steer: Steer,
-) -> String {
-    let send = async |steering| meta.steer(name.clone(), app.clone(), steering).await;
-    match Box::pin(steer.ask(send)).await {
-        Ok(rolling) => rolled((&name, &app), rolling)
-            .unwrap_or_else(|unrecorded| format!("error: {unrecorded}")),
-        Err(error) => format!("error: {error}"),
-    }
+/// Asks or changes, as `publishing` says, who the publishers of the space
+/// `name` are, which `roll` keeps.
+pub(crate) async fn publishers<R: Roll<Error = NodeError>>(
+    roll: &R,
+    name: &SpaceName,
+    publishing: Publishing,
+) -> Result<String, NodeError> {
+    let publishers = roll.enrol(publishing.numbered()?).await?;
+    Ok(publishers_told(name, &publishers))
 }
 
 /// The versions of `app` that the space `name` keeps, as `registry` says,

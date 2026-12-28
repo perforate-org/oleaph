@@ -154,6 +154,9 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
         Look::Vertices(roster) if part.holds_all(&roster.partitions()) => {
             Ok(Sight::Vertices(part.list(roster)?))
         }
+        Look::Count(roster) if part.holds_all(&roster.partitions()) => {
+            Ok(Sight::Count(part.count_listed(roster)?))
+        }
         Look::Value(key) if part.holds_key(key) => Ok(Sight::Value(part.value(key)?)),
         Look::Start(key) if part.holds_key(key) => Ok(Sight::Start {
             shard: part.shard().clone(),
@@ -168,6 +171,7 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
         )),
         Look::Vertex(_)
         | Look::Vertices(_)
+        | Look::Count(_)
         | Look::Value(_)
         | Look::Rows(_)
         | Look::Start(_)

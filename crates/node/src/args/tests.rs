@@ -1,16 +1,19 @@
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::args::Joining;
 use crate::args::archival::{Archival, Place};
 use crate::args::installation::deploying::{Deploying, Going, Way};
 use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::{Inquiry, Installation};
+use crate::args::linking::Linking;
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
-use oleaph_jobs::Right;
+use oleaph_jobs::{PublisherId, Right};
+use oleaph_link::{Publishing, Repository, Wish};
 use oleaph_meta::SpaceName;
 use oleaph_raft::{NodeId, Waiting};
 use oleaph_rollout::Plan;
@@ -342,7 +345,7 @@ fn a_run_line_parses() {
     let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
     let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
     let line = format!(
-        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --founding 3 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --console 127.0.0.1:7500 --redis 127.0.0.1:6379 --awake 100 --found"
+        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --connections-each 5000 --founding 3 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --console 127.0.0.1:7500 --redis 127.0.0.1:6379 --awake 100 --found"
     );
     let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
         panic!("parses");
@@ -359,6 +362,8 @@ fn a_run_line_parses() {
     assert_eq!(peer.key(), &peer_key, "peer key");
     assert_eq!(settings.clients(), [client_key], "client");
     assert_eq!(settings.guests().map(NonZeroU32::get), Some(100), "guests");
+    let each = settings.connections_each().map(NonZeroUsize::get);
+    assert_eq!(each, Some(5000), "connections");
     assert_eq!(settings.founding(), 3, "founding");
     assert_eq!(
         settings.charters(),
@@ -427,6 +432,7 @@ fn a_run_line_parses() {
     assert!(waiting.peers().is_empty(), "no peers");
     assert!(waiting.clients().is_empty(), "no clients");
     assert_eq!(waiting.guests(), None, "nor guests");
+    assert_eq!(waiting.connections_each(), None, "nor how many each may");
     assert!(waiting.charters().is_empty(), "no BFT shards");
     assert_eq!(
         waiting.ceilings(),
@@ -1443,4 +1449,65 @@ fn a_shard_splits_above_the_ceiling_of_where_it_keeps_its_keys() {
         "128 MiB"
     );
     assert_eq!(Ceiling::PAGED.bytes().get(), 8 << 30, "8 GiB it is");
+}
+
+#[test]
+fn a_repository_is_linked_as_the_line_says() {
+    let link = |rest: &str| -> (Joining, Linking) {
+        let line = format!("link site --dir c --charter r {rest}");
+        let Ok(Invocation::Link(linking)) = parse(args(&line)) else {
+            panic!("{line}");
+        };
+        *linking
+    };
+    let (joining, least) = link("--to https://db.example");
+    assert_eq!(joining.space().to_string(), "default");
+    assert_eq!(least.authority(), None);
+    let origin: Repository = "https://github.com/octocat/shop".parse().unwrap();
+    let its = Wish::new("site".parse().unwrap(), origin.clone());
+    assert_eq!(least.wish(|| Ok::<_, ()>(origin)), Ok(its));
+    assert_eq!(least.wish(|| Err("no remote")), Err("no remote"));
+
+    let (there, all) = link(
+        "--space games --to http://[::1]:8080 --repository git@github.com:octocat/site.git \
+         --branch trunk --candidate --bucket pages --build make --ca own.pem",
+    );
+    let ids = [[1; 16], [2; 16]].map(PublisherId::new);
+    let section = format!(
+        "[deploy.site]\nto = \"http://[::1]:8080\"\nspace = \"games\"\npublisher = \"{}\"\n\
+         pr-publisher = \"{}\"\n",
+        ids[0], ids[1]
+    );
+    assert_eq!(all.section(ids), section);
+    assert_eq!(there.space().to_string(), "games");
+    let named = "https://github.com/octocat/site".parse().unwrap();
+    let mut wish = Wish::new("site".parse().unwrap(), named);
+    wish.branch = Some("trunk".parse().unwrap());
+    wish.publishing = Publishing::Candidate;
+    wish.bucket = Some("pages".parse().unwrap());
+    "make".clone_into(&mut wish.build);
+    assert_eq!(all.wish(|| Err("not asked")), Ok(wish));
+    assert_eq!(all.authority(), Some(Path::new("own.pem")));
+
+    let to = "--to https://db.example";
+    for (bad, error) in [
+        ("link".to_owned(), UsageError::Missing("link <app>")),
+        (
+            "link site --dir c --charter r".to_owned(),
+            UsageError::Missing("--to"),
+        ),
+        (
+            format!("link site {to} --branch"),
+            UsageError::Missing("--branch"),
+        ),
+        (
+            format!("link site {to} --pr"),
+            UsageError::Option("--pr".to_owned()),
+        ),
+    ] {
+        assert_eq!(parse(args(&bad)), Err(error), "{bad}");
+    }
+    for bad in ["--repository octocat", "--branch a*", "--to db"] {
+        assert!(parse(args(&format!("link site {bad}"))).is_err(), "{bad}");
+    }
 }

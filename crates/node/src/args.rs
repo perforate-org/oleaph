@@ -4,7 +4,7 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
@@ -16,6 +16,7 @@
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
 //! oleaph deploy <app> [--preview] [--from <folder>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph deploy <app> [--preview | --pr <number> [--close]] [--from <folder>] [--audience] [--to <https url> --publisher <number> [--space <name>]]
+//! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
 //! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
@@ -72,6 +73,11 @@
 //! publishers: it asks the node at `--to`, or the one that `oleaph.toml` in
 //! the folder it runs in says, and `--audience`
 //! prints what its token is to be for.
+//!
+//! `oleaph link` has the CI jobs of a repository at GitHub or a GitLab do that
+//! from then on: as one of the space's controllers it adds them to the app's
+//! publishers, and it writes `oleaph.toml` and the service's file into the
+//! folder it runs in.
 //!
 //! `oleaph space` opens a space that shares its shard with others,
 //! or erases one with all it holds, as whoever owns it: it signs with its
@@ -183,6 +189,11 @@
 //! those whose keys it does not know, and each reads and writes what the
 //! rules of a BFT shard let whoever it shows it speaks for: on a shard that
 //! many spaces share, its own. No other shard shows a guest anything.
+//!
+//! `--connections-each` is how many connections over TCP the node takes at
+//! once from one address, or from one network of the internet protocol's
+//! sixth version: more than what it takes by itself ([`oleaph_doors`]) where
+//! many clients share one, as behind a proxy on another machine.
 //!
 //! `--founding` lets the node found so many shards beside those it keeps, that
 //! many spaces share, as their directories ask it to: without it, none.
@@ -362,7 +373,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -385,6 +396,7 @@ use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Inquiry;
 use crate::args::installation::deploying::Deploying;
 use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
+use crate::args::linking::Linking;
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
 use crate::args::tending::{Carrying, Checking, Pruning};
@@ -394,6 +406,7 @@ mod doors;
 pub mod installation;
 mod inviting;
 pub mod keeping;
+pub mod linking;
 mod offer;
 pub mod platform;
 pub mod seating;
@@ -453,6 +466,8 @@ pub enum Invocation {
     /// Put an app and its files in place, as one of the controllers of its
     /// space or as a CI job.
     Deploy(Deploying),
+    /// Have the CI jobs of a repository deploy an app.
+    Link(Box<(Joining, Linking)>),
     /// Open or erase a space that shares its shard with others.
     Space(Lodger),
     /// Serve a space of a cluster to Redis clients.
@@ -860,10 +875,14 @@ struct Callers {
     clients: Vec<VerifyingKey>,
     /// How many connections it takes of those it does not, if any.
     guests: Option<NonZeroU32>,
+    /// How many connections over TCP it takes of those from one network, if
+    /// not as many as by itself.
+    each: Option<NonZeroUsize>,
 }
 
 impl Callers {
-    /// Notes the `value` of `option`, `--client` or `--guests`.
+    /// Notes the `value` of `option`, `--client`, `--guests` or
+    /// `--connections-each`.
     fn note(
         &mut self,
         option: &str,
@@ -877,6 +896,11 @@ impl Callers {
             "--guests" => {
                 let most = read("--guests", &value("--guests")?, |text| text.parse().ok())?;
                 self.guests = Some(most);
+            }
+            "--connections-each" => {
+                let most = value("--connections-each")?;
+                let most = read("--connections-each", &most, |text| text.parse().ok())?;
+                self.each = Some(most);
             }
             other => return Err(UsageError::Option(other.to_owned())),
         }
@@ -1013,6 +1037,13 @@ impl Settings {
     #[must_use]
     pub const fn guests(&self) -> Option<NonZeroU32> {
         self.callers.guests
+    }
+
+    /// How many connections over TCP it takes of those from one network, if
+    /// not as many as by itself.
+    #[must_use]
+    pub const fn connections_each(&self) -> Option<NonZeroUsize> {
+        self.callers.each
     }
 
     /// How many shards it founds beside those it keeps, as the directories of
@@ -1225,6 +1256,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
         Some("deploy") => Deploying::parse(args).map(Invocation::Deploy),
+        Some("link") => Linking::parse(args).map(|asked| Invocation::Link(Box::new(asked))),
         Some("space") => lodger(args).map(Invocation::Space),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),
@@ -1273,7 +1305,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--dir" => dir = Some(PathBuf::from(value("--dir")?)),
             "--listen" => listen = Some(read("--listen", &value("--listen")?, addr)?),
             "--peer" => peers.push(read("--peer", &value("--peer")?, peer)?),
-            "--client" | "--guests" => callers.note(&arg, value)?,
+            "--client" | "--guests" | "--connections-each" => callers.note(&arg, value)?,
             "--founding" => founding = read("--founding", &value("--founding")?, count)?,
             "--bft" => charters.push(PathBuf::from(value("--bft")?)),
             "--charter" => trusted.push(PathBuf::from(value("--charter")?)),

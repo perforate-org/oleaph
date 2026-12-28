@@ -75,6 +75,19 @@ impl Comparison {
         }
     }
 
+    /// That operator, as both languages write it.
+    #[must_use]
+    pub const fn sign(self) -> &'static str {
+        match self {
+            Self::Equal => "=",
+            Self::Unequal => "<>",
+            Self::Less => "<",
+            Self::AtMost => "<=",
+            Self::More => ">",
+            Self::AtLeast => ">=",
+        }
+    }
+
     const fn tag(self) -> u8 {
         match self {
             Self::Equal => 0,
@@ -220,6 +233,28 @@ impl Test {
         }
     }
 
+    /// What it is true of.
+    #[must_use]
+    pub const fn property(&self) -> &Name {
+        &self.property
+    }
+
+    /// How that is to compare.
+    #[must_use]
+    pub const fn comparison(&self) -> Comparison {
+        self.comparison
+    }
+
+    /// The values with one of which it is to compare so; `None` for whoever
+    /// asks.
+    #[must_use]
+    pub fn values(&self) -> Option<Vec<Value>> {
+        match &self.with {
+            With::Asker => None,
+            With::Any(any) => Some(any.iter().map(Kept::value).collect()),
+        }
+    }
+
     /// What is under which property, how it is to compare, and with which;
     /// `None` when nobody asks who could be told.
     pub(super) fn wants(&self) -> Option<(&Name, Comparison, &[Kept])> {
@@ -346,12 +381,14 @@ impl Trail {
     }
 
     /// The edges.
-    pub(super) fn legs(&self) -> &[Leg] {
+    #[must_use]
+    pub fn legs(&self) -> &[Leg] {
         &self.legs
     }
 
     /// What is true of where they lead.
-    pub(super) fn last(&self) -> &[Test] {
+    #[must_use]
+    pub fn last(&self) -> &[Test] {
         &self.last
     }
 
@@ -445,7 +482,8 @@ impl Proviso {
     }
 
     /// What is to be so of the vertices that an edge leaves and enters.
-    pub(super) const fn ends(&self) -> &[Option<Tip>; 2] {
+    #[must_use]
+    pub const fn ends(&self) -> &[Option<Tip>; 2] {
         &self.ends
     }
 
@@ -455,12 +493,14 @@ impl Proviso {
     }
 
     /// What is to be true of itself.
-    pub(super) fn own(&self) -> &[Test] {
+    #[must_use]
+    pub fn own(&self) -> &[Test] {
         &self.own
     }
 
     /// Where its edges are to lead.
-    pub(super) const fn trail(&self) -> Option<&Trail> {
+    #[must_use]
+    pub const fn trail(&self) -> Option<&Trail> {
         self.trail.as_ref()
     }
 
@@ -609,6 +649,17 @@ pub(super) mod tests {
         ];
         assert_eq!(ops.map(Comparison::from), Comparison::ALL);
         assert_eq!(Comparison::ALL.map(Comparison::op), ops);
+        let signs = ["=", "<>", "<", "<=", ">", ">="];
+        assert_eq!(Comparison::ALL.map(Comparison::sign), signs);
+    }
+
+    #[test]
+    fn a_test_tells_with_which_values() {
+        let name = || Name::new("a").unwrap();
+        assert_eq!(Test::asker(name()).values(), None);
+        let two = [1, 2].map(Value::Int64);
+        let any = Test::any(name(), Comparison::Equal, &two).unwrap();
+        assert_eq!(any.values(), Some(two.to_vec()));
     }
 
     #[test]
