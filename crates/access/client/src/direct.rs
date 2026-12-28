@@ -21,7 +21,7 @@ use lara_graph::NodeLabel;
 use oleaph_consensus::GivenUp;
 use oleaph_graph::{
     Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntents, Finding,
-    GlobalVertexId, Refusal,
+    GlobalVertexId, Numbered, Refusal,
 };
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
@@ -1172,7 +1172,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let anywhere = basis::placing::draw(self.shards);
         let mut pauses = pauses();
         loop {
-            let (shard, place) = basis::placing::place(self.shards, space, neighbors, anywhere)?;
+            let drawn = (anywhere, Numbered::InTurn);
+            let (shard, place) = basis::placing::place(self.shards, space, neighbors, drawn)?;
             let labels = labels.to_vec();
             let command = Command::Graph(Change::PlaceNode { place, labels });
             let error = match self.propose(shard, command, graphed).await {
