@@ -263,6 +263,9 @@ impl Node {
             *left = less;
             return Some(Err(io::ErrorKind::NotConnected.into()));
         }
+        if matches!(request, Request::Map) {
+            return None;
+        }
         if matches!(request, Request::Shard(_, Call::Submit(_))) {
             let settles = Self::Settles(Outcome::Committed(Version::new(5)));
             for each in nodes.values_mut() {
@@ -712,6 +715,22 @@ fn a_client_tells_why_no_node_answered() {
     assert_eq!(learned(&turned, &[1, 2, 3]), Err(mismatched), "the first");
     let another = [(1, Node::Turns(Mismatch::Release)), (2, Node::Leads)];
     assert_eq!(learned(&another, &[1, 2]), Ok(()), "another answers");
+}
+
+#[test]
+fn a_client_that_enters_asks_again_while_no_node_answers() {
+    let entered = |node: Node| {
+        let client = client(Nodes::new(&[(1, node)], registry(&halves())), &[1]);
+        let told = client.learn_patiently().now_or_never().unwrap();
+        (told, client.reach.asked.lock().len())
+    };
+    assert_eq!(entered(Node::Leads), (Ok(()), 1), "at once");
+    assert_eq!(entered(Node::Down), (Err(Unheard::Silent), 21), "a while");
+    let (told, asked) = entered(Node::Turns(Mismatch::Release));
+    assert!(matches!(told, Err(Unheard::Mismatched { .. })), "{told:?}");
+    assert_eq!(asked, 1, "it never will");
+    #[cfg(feature = "bft")]
+    assert_eq!(entered(Node::Boots(3)), (Ok(()), 4), "once it is up");
 }
 
 #[test]
