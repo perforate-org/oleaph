@@ -168,6 +168,7 @@ mod every;
 #[cfg(feature = "gql")]
 pub mod gql;
 mod graph;
+mod migrations;
 mod objects;
 mod outcall;
 mod place;
@@ -203,6 +204,7 @@ pub use error::{Error, Failed, Refusal};
 pub use every::{Due, Every};
 pub use graph::{Graph, GraphMut};
 pub use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value as GraphValue, ValueKind};
+pub use migrations::{Migrations, Visited};
 pub use objects::{Bucket, Fault, Object, Upload, Voucher, When};
 pub use oleaph_data::{
     Counter, Key, KeyPart, KeyReader, Malformed, Map, NodeId, Range, Raw, Value,
@@ -232,6 +234,13 @@ pub trait Procedures {
         None
     }
 
+    /// How the data that the app keeps changed since its first version: not
+    /// at all unless it says. See [`Migrations`].
+    #[must_use]
+    fn migrations() -> Migrations {
+        Migrations::new()
+    }
+
     /// The cards of the procedures a question may be answered by: none
     /// unless it names some.
     #[must_use]
@@ -254,22 +263,28 @@ macro_rules! procedures {
                 prefixes: ::std::vec::Vec<::std::vec::Vec<u8>>,
                 args: ::std::vec::Vec<::std::vec::Vec<u8>>,
             ) -> ::std::result::Result<::std::vec::Vec<u8>, ::std::vec::Vec<u8>> {
-                $crate::Setup::__call(
-                    <$procedures as $crate::Procedures>::setup(),
-                    $crate::Call::__new(name, prefixes, args),
-                    <$procedures as $crate::Procedures>::call,
-                )
-                .map_err($crate::Failed::into_bytes)
+                let procedures = |call| {
+                    $crate::Setup::__call(
+                        <$procedures as $crate::Procedures>::setup(),
+                        call,
+                        <$procedures as $crate::Procedures>::call,
+                    )
+                };
+                <$procedures as $crate::Procedures>::migrations()
+                    .__call($crate::Call::__new(name, prefixes, args), procedures)
+                    .map_err($crate::Failed::into_bytes)
             }
 
             fn catalog() -> ::std::vec::Vec<$crate::__bindings::oleaph::db::cards::Card> {
-                $crate::Setup::__cards(
+                let cards = $crate::Setup::__cards(
                     <$procedures as $crate::Procedures>::setup(),
                     <$procedures as $crate::Procedures>::catalog(),
-                )
-                .into_iter()
-                .map($crate::Card::__into_inner)
-                .collect()
+                );
+                <$procedures as $crate::Procedures>::migrations()
+                    .__cards(cards)
+                    .into_iter()
+                    .map($crate::Card::__into_inner)
+                    .collect()
             }
         }
 

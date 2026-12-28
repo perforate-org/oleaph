@@ -46,7 +46,7 @@ pub use beside::{
 };
 pub use error::{Malformed, TooLarge};
 pub use format::Format;
-pub use formats::{BadFormats, Formats};
+pub use formats::{BadFormats, Formats, in_a_plot};
 pub use key::{Key, KeyPart, KeyReader, Raw};
 pub use map::{Map, Range};
 pub use mark::{marked, unmarked};
