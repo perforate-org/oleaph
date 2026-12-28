@@ -27,6 +27,8 @@ use oleaph_storage::{
 use parking_lot::{Mutex, MutexGuard};
 
 use self::desk::Desk;
+pub use self::foreseen::Foreseen;
+use self::foreseen::Sighted;
 use self::foresight::Foresight;
 use self::intake::{Charge, Handed, Intake, Waiter};
 use self::listeners::Listeners;
@@ -253,6 +255,8 @@ pub struct Replica<H> {
     pace: Pace,
     /// The commands handed in that the member is yet to be given.
     intake: Intake,
+    /// The blocks whose signatures it checked ahead lately.
+    sighted: Mutex<Sighted>,
     /// The commands the node issues that wait to be signed.
     desk: Desk,
     /// Which lane each command handed in waits in.
@@ -290,6 +294,7 @@ impl<H: Host> Replica<H> {
             host,
             pace,
             intake,
+            sighted: Mutex::default(),
             desk: Desk::default(),
             usher,
             listeners,
@@ -315,37 +320,39 @@ impl<H: Host> Replica<H> {
 
     /// Takes in `message`, which the transport authenticated as `from`'s.
     pub fn receive(&self, from: NodeId, message: Message) {
-        self.receive_all([(from, message)]);
+        self.receive_all([self.foresee([(from, message)])]);
     }
 
-    /// Takes in each of `messages`, in order, under one hold of its
-    /// state: what a transport gathered while the replica was busy. The
-    /// signatures they carry are checked before the hold.
-    pub fn receive_all(&self, messages: impl IntoIterator<Item = (NodeId, Message)>) {
+    /// Checks the signatures `messages` carry, which the transport
+    /// authenticated as each sender's, ahead of [`Replica::receive_all`]. It
+    /// waits for nobody who holds the replica's state, so a transport may
+    /// check the next while the replica takes in the last.
+    pub fn foresee(&self, messages: impl IntoIterator<Item = (NodeId, Message)>) -> Foreseen {
         let messages: Vec<(NodeId, Message)> = messages.into_iter().collect();
-        if messages
-            .iter()
-            .any(|(_, message)| Foresight::signed(message))
-        {
-            // A block it checked already, or that came twice, is not
-            // checked again: a member that catches up is sent the same
-            // blocks by each of the others.
-            let mut checked = Foresight::named(messages.iter().map(|(_, message)| message));
+        let carried = || messages.iter().map(|(_, message)| message);
+        if carried().any(Foresight::signed) {
+            // A block that came before is not checked again: a member that
+            // catches up is sent the same blocks by each of the others.
+            let whole = Foresight::whole(carried());
+            let mut checked = self.sighted.lock().among(&whole);
+            let foresight = self.intake.foresight();
             let now = self.host.now();
-            let foresight = {
-                let inner = self.inner.lock();
-                checked.retain(|id| inner.member.knows(*id));
-                Foresight::of(&inner.member, now)
-            };
             let mut due = Vec::new();
-            for (_, message) in &messages {
+            for message in carried() {
                 foresight.gather(message, now, &mut checked, &mut due);
             }
             let _good = foresight.check(due);
+            self.sighted.lock().add(whole);
         }
+        Foreseen::new(messages)
+    }
+
+    /// Takes in each message of `foreseen`, in order, under one hold of its
+    /// state: what a transport gathered while the replica was busy.
+    pub fn receive_all(&self, foreseen: impl IntoIterator<Item = Foreseen>) {
         let inner = &mut self.inner.lock();
         let mut brought = Vec::new();
-        for (from, message) in messages {
+        for (from, message) in foreseen.into_iter().flat_map(Foreseen::into_messages) {
             match message.supply() {
                 Ok(load) => brought.push((from, load)),
                 Err(message) => {
@@ -355,6 +362,7 @@ impl<H: Host> Replica<H> {
             }
         }
         self.bring(inner, &mut brought);
+        self.intake.look(&inner.member, self.host.now());
     }
 
     /// Has the member take in all that was `brought` at once, if anything
@@ -1615,6 +1623,7 @@ fn misrouted(shard: Shard) -> Error {
 }
 
 mod desk;
+mod foreseen;
 mod foresight;
 mod intake;
 mod listeners;

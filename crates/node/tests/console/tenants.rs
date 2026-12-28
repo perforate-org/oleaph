@@ -738,6 +738,36 @@ fn a_node_moves_a_space_off_a_shard_that_is_about_to_be_full() {
 }
 
 #[test]
+fn a_node_moves_the_spaces_off_a_shard_that_is_to_be_empty() {
+    let node = tempfile::tempdir().unwrap();
+    let (mut console, charters) = landlord(node.path(), &[], None);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let names = ["shop", "game", "blog"];
+    for name in names {
+        assert!(lodge(node.path(), &charters, &["open", name]).0, "{name}");
+        let put = ask(node.path(), &charters, (name, &["put", "a", name])).1;
+        assert!(put.starts_with("committed at"), "{put}");
+    }
+    assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
+    assert_eq!(console.ask("tenant 90 empty 91", 1), "ok", "emptied");
+    let shards = "s91 epoch 0 emptying\ns92 epoch 0 shared";
+    assert_eq!(console.ask("tenant 90 shards", 2), shards);
+
+    let mut shown = String::new();
+    let have_left = console.rounds_within("errand", 2 * SLOW_ROUNDS, |asked| {
+        shown = asked.ask("tenants 90", names.len());
+        shown.matches(" s92 open ").count() == names.len()
+    });
+    assert!(have_left, "{shown}");
+    for name in names {
+        let held = ask(node.path(), &charters, (name, &["get", "a"])).1;
+        assert!(held.starts_with(&format!("a = {name}")), "{held}");
+    }
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared again");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
 fn a_node_with_no_shared_shard_and_no_charter_has_no_errands_nor_records() {
     let dir = tempfile::tempdir().unwrap();
     let args = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];
