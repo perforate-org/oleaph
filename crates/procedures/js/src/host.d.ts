@@ -5,6 +5,7 @@
 declare module "oleaph:db/keys@0.1.0" {
   export function get(key: Uint8Array): Uint8Array | undefined;
   export function put(key: Uint8Array, value: Uint8Array): Uint8Array | undefined;
+  export function putExpiring(key: Uint8Array, value: Uint8Array, expiresIn: bigint): Uint8Array | undefined;
   export function take(key: Uint8Array): Uint8Array | undefined;
   export function add(key: Uint8Array, by: bigint): bigint;
   export function entries(
@@ -22,6 +23,7 @@ declare module "oleaph:db/keys@0.1.0" {
 declare module "oleaph:db/shared@0.1.0" {
   export function get(key: Uint8Array): Uint8Array | undefined;
   export function put(key: Uint8Array, value: Uint8Array): Uint8Array | undefined;
+  export function putExpiring(key: Uint8Array, value: Uint8Array, expiresIn: bigint): Uint8Array | undefined;
   export function take(key: Uint8Array): Uint8Array | undefined;
   export function add(key: Uint8Array, by: bigint): bigint;
   export function entries(
