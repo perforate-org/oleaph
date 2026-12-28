@@ -202,11 +202,18 @@ async fn a_client_that_sends_half_a_request_is_let_go_and_a_quiet_one_is_not() {
     ];
     half.write_all(b"PING\r\n*2\r\n").await.expect("write");
     let began = tokio::time::Instant::now();
+    let whole = read_to(&mut half, "+PONG\r\n").await;
+    assert_eq!(whole, "+PONG\r\n", "it is answered");
+    // A byte more buys next to no time.
+    tokio::time::sleep(Patience::MOST / 2).await;
+    half.write_all(b"$").await.expect("write");
     let mut heard = Vec::new();
     let ended = tokio::time::timeout(3 * Patience::MOST, half.read_to_end(&mut heard));
     let _length = ended.await.expect("in time").expect("read");
-    assert_eq!(heard, b"+PONG\r\n", "what was whole is answered");
-    assert!(began.elapsed() >= Patience::MOST, "it had that long");
+    assert!(heard.is_empty(), "{heard:?}");
+    let lasted = began.elapsed();
+    assert!(lasted >= Patience::MOST, "it had that long: {lasted:?}");
+    assert!(lasted * 5 < Patience::MOST * 6, "no longer: {lasted:?}");
 
     quiet.write_all(b"PING\r\n").await.expect("write");
     let answered = tokio::time::timeout(Patience::MOST, read_to(&mut quiet, "+PONG\r\n"));

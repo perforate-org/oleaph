@@ -228,6 +228,7 @@ mod tests {
         assert_eq!(most(&mut store.load(1, Portion::Half)), 150);
         store.allow(600);
         assert_eq!(one.hold(451), Err(Full));
+        assert_eq!(one.hold(450), Ok(()), "it keeps what it has");
         one.hold(200).unwrap();
         assert_eq!(most(&mut one), 300);
     }
