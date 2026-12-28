@@ -333,7 +333,7 @@ fn a_run_line_parses() {
     let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
     let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
     let line = format!(
-        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --founding 3 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --console 127.0.0.1:7500 --redis 127.0.0.1:6379 --awake 100 --found"
+        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --founding 3 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --lost-after 90 --keep-free 7 --metrics 127.0.0.1:9100 --console 127.0.0.1:7500 --redis 127.0.0.1:6379 --awake 100 --found"
     );
     let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
         panic!("parses");
@@ -364,6 +364,9 @@ fn a_run_line_parses() {
         "ceilings"
     );
     assert_eq!(settings.ceilings().heat(), heat, "how busy");
+    let upkeep = settings.upkeep();
+    assert_eq!(upkeep.lost_after(), Duration::from_secs(90), "lost");
+    assert_eq!(upkeep.reserve().of(100), 7, "kept free");
     assert_eq!(
         settings.metrics().map(|addr| addr.port()),
         Some(9100),

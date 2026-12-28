@@ -31,12 +31,13 @@ command lists them all, and [`console.rs`](../crates/node/src/console.rs) explai
 ```text
 put <key> <value> | del <key> | get <key> | split <key>    (each may end with: in <space>)
 shards | space <name> cft | spaces
-status | members | add <id> <addr> <key> | promote <id> | remove <id> | collect | quit
+status | members | add <id> <addr> <key> | promote <id>
+drain <id> | undrain <id> | remove <id> | collect | quit
 ```
 
 - Reads and writes happen on the node that leads the shard of the key. `status` shows who leads
   what.
-- Membership changes apply to every shard the node holds, the meta shard `s0` among them.
+- Every node holds a replica of the meta shard `s0`, which records where the other shards are.
 - `split m` cuts the shard that holds `m` there: `m` and what follows become a new shard. Nodes
   also split shards on their own, once they grow too large (`--split-above`) or too busy
   (`--split-busier`).
@@ -47,15 +48,50 @@ To see the cluster in a browser instead, serve [the console there](browser.md) w
 
 ## Add and remove nodes
 
-To add a fourth node, start it with the others as `--peer` and without `--found`. Then, on the
-leader:
+To add a fourth node, start it with the others as `--peer` and without `--found`. Then, on any
+node that holds a replica of the meta shard `s0`:
 
 ```text
 add 4 127.0.0.1:7004 <public key of 4>
-promote 4
 ```
 
-`promote` answers `cannot vote yet` until the node has caught up. `remove <id>` takes a node out.
+What `add` does depends on how many nodes vote in `s0`:
+
+- While fewer than three do, the node takes in every shard, without a vote. `promote 4` gives it
+  one, and answers `cannot vote yet` until the node has caught up.
+- Once three do, the node takes in `s0` alone, and shards move to it on their own. There is
+  nothing to promote.
+
+To take a node out, `drain 4`, wait until `shards` no longer lists it, and then `remove 4`. The
+other nodes take its replicas over first, so every shard keeps three replicas throughout. To
+change your mind, `undrain 4`. A cluster of three nodes or fewer has nowhere to move replicas to,
+so there `remove` alone takes the node out of every shard.
+
+## Where replicas are
+
+In a cluster of four nodes or more, each shard has three replicas, and the nodes decide among
+themselves which nodes hold them:
+
+- **A node is lost.** Once it has not answered for 30 minutes, the other nodes copy its shards
+  from the replicas that are left. Change how long they wait with `--lost-after <seconds>`, the
+  same on every node. If the node comes back later, it drops the replicas it no longer owns and
+  takes new ones.
+- **Many nodes are silent.** While more than a third do not answer, nothing is copied: the network
+  is more likely at fault than the nodes.
+- **A disk fills up.** Replicas move from the fullest nodes to those with the most room. No
+  replica moves to a node whose disk is more than 80 % full (`--keep-free <percent>` changes
+  that). If a shard needs a new replica and no node has room, `oleaph_shards_without_room` on the
+  `--metrics` page of the node that leads `s0` is above zero: add a node, or free some disk.
+- **Data centers.** Replicas of a shard are spread over as many `--place`s as there are.
+- **Many nodes.** In a cluster of more than 12 nodes, each shares shards with about ten others.
+  Should three nodes fail for good at once, it is then less likely that some shard had all its
+  replicas on them.
+
+The meta shard `s0` has a replica on every node. Three of them vote, or five in a cluster of five
+nodes or more.
+
+A replica is copied before the one it replaces goes, and both change places in one step, so a
+shard never counts on fewer votes than before.
 
 ## Spaces
 
@@ -74,7 +110,7 @@ There are two choices, named after the faults they survive:
   spaces](bft.md).
 
 ```text
-space payments cft       # make the space payments, on the voters of the meta shard
+space payments cft       # make the space payments, on the three nodes with the most room
 put melon red in payments
 get melon in payments        # red
 get melon                    # the melon of default, which is other data

@@ -20,8 +20,8 @@ use crate::args::installation::deploying::{Deploying, Doing, Job, Way};
 use crate::args::installation::publishing::Publishing;
 use crate::args::installation::{Inquiry, Untold, listed, naming};
 use crate::args::{Installing, Joining};
+use crate::chores::KEPT_EVERY;
 use crate::chores::install::{enlisted, told};
-use crate::space::KEPT_EVERY;
 
 /// A space whose cluster a controller joined.
 #[derive(Debug)]

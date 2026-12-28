@@ -23,6 +23,7 @@ use std::time::Duration;
 use oleaph_client::{Reach, Reply, Request};
 use oleaph_meta::{Answer, Ask, Call};
 use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Said, Transport};
+use oleaph_shard::ShardId;
 use parking_lot::Mutex;
 use quinn::crypto::rustls::QuicClientConfig;
 use tokio::time::{Instant, timeout};
@@ -52,6 +53,8 @@ pub(crate) enum Channel {
     /// Messages published on channels at another node, posted one after
     /// another and answered by nothing.
     Publish,
+    /// The id of a shard its node leads, answered by a copy of it.
+    Copy,
 }
 
 impl Channel {
@@ -62,6 +65,7 @@ impl Channel {
     const STEER: u8 = 5;
     const PUBLISH: u8 = 6;
     const INTRODUCED: u8 = 7;
+    const COPY: u8 = 8;
 
     const fn tag(self) -> u8 {
         match self {
@@ -72,6 +76,7 @@ impl Channel {
             Self::Steer => Self::STEER,
             Self::Publish => Self::PUBLISH,
             Self::Introduced => Self::INTRODUCED,
+            Self::Copy => Self::COPY,
         }
     }
 
@@ -86,6 +91,7 @@ impl Channel {
             Self::STEER => Self::Steer,
             Self::PUBLISH => Self::Publish,
             Self::INTRODUCED => Self::Introduced,
+            Self::COPY => Self::Copy,
             _ => return None,
         };
         Some((channel, rest))
@@ -95,6 +101,10 @@ impl Channel {
 /// How long a call on the meta shard may take, the leader's commit
 /// included.
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a node that copies a shard may send nothing of it: it reads
+/// all of the shard's keys first.
+const COPY_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// How many microseconds each byte of a request is given to travel: an app
 /// a controller installs from afar holds tens of megabytes.
@@ -193,6 +203,36 @@ impl Quic {
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         Steered::decode(&reply).map_err(io::Error::other)
+    }
+
+    /// Asks `node`, reached as `peer`, for a copy of `shard`, for a backup
+    /// ([`Backup::add`](oleaph_raft::Backup::add)): `None` unless it leads
+    /// the shard.
+    ///
+    /// # Errors
+    ///
+    /// When the node cannot be reached, or stops sending.
+    pub async fn copy(
+        &self,
+        node: NodeId,
+        peer: &Peer,
+        shard: ShardId,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let late = |_| io::Error::from(io::ErrorKind::TimedOut);
+        let mut link = self.connect(node, peer);
+        let id = shard.get().to_le_bytes();
+        let asked = link.asked(Channel::Copy, &id);
+        let mut answer = timeout(ASK_TIMEOUT, asked).await.map_err(late)??;
+        // Longer than any other answer may be, so read as it comes.
+        let mut copy = Vec::new();
+        while let Some(chunk) = timeout(COPY_TIMEOUT, answer.read_chunk(usize::MAX, true))
+            .await
+            .map_err(late)?
+            .map_err(io::Error::other)?
+        {
+            copy.extend_from_slice(&chunk.bytes);
+        }
+        Ok((!copy.is_empty()).then_some(copy))
     }
 
     pub(crate) fn new(
@@ -408,16 +448,23 @@ impl QuicLink {
 
     /// Sends `request` on `channel` on a new stream and reads the answer.
     async fn exchange(&mut self, channel: Channel, request: &[u8]) -> io::Result<Vec<u8>> {
+        let mut recv = self.asked(channel, request).await?;
+        recv.read_to_end(MAX_MESSAGE)
+            .await
+            .map_err(io::Error::other)
+    }
+
+    /// Sends `request` on `channel` on a new stream, on which the answer
+    /// comes.
+    async fn asked(&mut self, channel: Channel, request: &[u8]) -> io::Result<quinn::RecvStream> {
         let connection = self.connection().await?;
-        let (mut send, mut recv) = connection.open_bi().await.map_err(io::Error::other)?;
+        let (mut send, recv) = connection.open_bi().await.map_err(io::Error::other)?;
         send.write_all(&[channel.tag()])
             .await
             .map_err(io::Error::other)?;
         send.write_all(request).await.map_err(io::Error::other)?;
         send.finish().map_err(io::Error::other)?;
-        recv.read_to_end(MAX_MESSAGE)
-            .await
-            .map_err(io::Error::other)
+        Ok(recv)
     }
 
     /// Sends a client's `request` and reads the answer, saying whom the
