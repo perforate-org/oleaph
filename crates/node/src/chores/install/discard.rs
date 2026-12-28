@@ -47,15 +47,22 @@ pub struct Discarding {
 impl Discarding {
     /// Does what is due of it now. What fails is tried again on a later round.
     pub async fn next(&mut self, store: &Store, archive: Option<&Archive>) {
-        self.catch_up(store);
-        let look = match archive {
+        let now = Deadline::of(SystemTime::now());
+        self.catch_up(store, now);
+        let _gone: Option<usize> = discard(store, self.look(archive, now)).await;
+    }
+
+    /// What a round at `now` does about `archive`.
+    fn look<'archive>(
+        &mut self,
+        archive: Option<&'archive Archive>,
+        now: Deadline,
+    ) -> Look<'archive> {
+        match archive {
             None => Look::Nowhere,
-            Some(archive) if self.is_look_due(Deadline::of(SystemTime::now())) => {
-                Look::Into(archive)
-            }
+            Some(archive) if self.is_look_due(now) => Look::Into(archive),
             Some(_) => Look::Later,
-        };
-        let _gone: Option<usize> = discard(store, look).await;
+        }
     }
 
     /// Whether to look into the archive again at `now`.
@@ -67,10 +74,9 @@ impl Discarding {
         due
     }
 
-    /// Has each replica of `store` that has been behind for [`PATIENCE`] write
-    /// an image. Until every replica did, no body goes.
-    fn catch_up(&mut self, store: &Store) {
-        let now = Deadline::of(SystemTime::now());
+    /// Has each replica of `store` that has been behind for [`PATIENCE`] at
+    /// `now` write an image. Until every replica did, no body goes.
+    fn catch_up(&mut self, store: &Store, now: Deadline) {
         for replica in store.replicas() {
             let Some(footing) = replica.footing() else {
                 continue;
@@ -139,10 +145,83 @@ async fn grounded(archive: Archive, registry: &Registry) -> Option<Option<Deadli
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Deadline, Discarding, LOOKS, PATIENCE, Revision, ShardId};
+pub(crate) mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use oleaph_consensus::Replicated as _;
+    use oleaph_crypto::NodeSecret;
+    use oleaph_net::{Endpoint, Replica, Server};
+    use oleaph_raft::{Member, NodeId, Role, Settings};
+    use oleaph_storage::{Command, Install, Lineup, WriteBatch};
+
+    use super::{Archive, Deadline, Discarding, LOOKS, Look, PATIENCE, Revision, ShardId, Store};
 
     const START: Deadline = Deadline::from_millis(1_000);
+
+    /// A node in `dir` that founded a cluster of its own, serving until the
+    /// server goes.
+    pub(crate) fn founded(dir: &Path) -> (Store, Server) {
+        let member = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
+        let here = "127.0.0.1:0".parse().unwrap();
+        let endpoint = Endpoint::bind(here, member.secret(), BTreeMap::new()).unwrap();
+        let peer = member.peer(endpoint.local_addr().unwrap());
+        let located = member.at(peer.addr());
+        let store = Store::open(located, dir, Settings::default(), endpoint.transport()).unwrap();
+        let server = endpoint.serve(store.inbox()).unwrap();
+        store.found([(NodeId::new(1), peer)]).unwrap();
+        (store, server)
+    }
+
+    /// The replica of `shard` in `store`, once it leads.
+    pub(crate) async fn leading(store: &Store, shard: ShardId) -> Arc<Replica> {
+        let replica = store.inbox().replica(shard).unwrap();
+        loop {
+            let change = replica.changes();
+            if replica.status().role() == Role::Leader {
+                return replica;
+            }
+            change.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replica_behind_for_long_writes_an_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _server) = founded(dir.path());
+        let first = leading(&store, ShardId::FIRST).await;
+        let lineup = Lineup::new(Revision::new(4), BTreeMap::new());
+        let changed = Command::Install(Install::Versions(lineup));
+        let _done = first.propose(changed).await.unwrap();
+        let revision = || first.footing().unwrap().revision();
+        let mut discarding = Discarding::default();
+        discarding.catch_up(&store, START);
+        discarding.catch_up(&store, START.after(PATIENCE));
+        // It writes the image beside them, and they are too few for one.
+        let mut tries = 0..1_000;
+        while revision() < Revision::new(4) && tries.next().is_some() {
+            let put = Command::Kv(WriteBatch::new().put("a", "1"));
+            let _put = first.propose(put).await.unwrap();
+        }
+        assert_eq!(revision(), Revision::new(4));
+    }
+
+    #[test]
+    fn a_round_looks_into_an_archive_when_it_is_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = Archive::new(dir.path().to_owned());
+        let mut discarding = Discarding::default();
+        assert!(matches!(discarding.look(None, START), Look::Nowhere));
+        assert!(matches!(
+            discarding.look(Some(&archive), START),
+            Look::Into(_)
+        ));
+        assert!(matches!(
+            discarding.look(Some(&archive), START),
+            Look::Later
+        ));
+    }
 
     #[test]
     fn a_replica_is_overdue_once_it_was_behind_for_long() {

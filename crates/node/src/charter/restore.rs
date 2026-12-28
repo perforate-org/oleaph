@@ -312,10 +312,12 @@ mod tests {
     use oleaph_raft::{Archive, Backup, Check, Deadline, Verdict};
     use oleaph_shard::{Epoch, Shard, ShardId, ShardState, SpaceId, Split};
     use oleaph_storage::{
-        Command, Install, KvState, Lineup, Memory, Revision, Sure as _, Version, WriteBatch,
+        AppName, Command, Digest, Editions, Install, KvState, Lineup, Listed, Memory, Revision,
+        Sure as _, Version, WriteBatch,
     };
 
-    use super::{Unrestored, reconciled, registry};
+    use super::{SpaceName, Unrestored, completed, module, reconciled, registry};
+    use crate::chores::install::discard::tests::{founded, leading};
 
     #[test]
     fn an_archive_covers_nothing_before_it_reaches_its_first_base() {
@@ -394,6 +396,37 @@ mod tests {
         let righted = reconciled(backup, NodeId::new(4), || Ok(None)).unwrap();
         let revision = registry(&righted).unwrap().revision(SpaceId::DEFAULT);
         assert_eq!(revision, Revision::new(5));
+    }
+
+    #[tokio::test]
+    async fn a_meta_shard_gets_the_bodies_that_the_shards_need() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _server) = founded(dir.path());
+        let source = leading(&store, ShardId::META).await;
+        let app: AppName = "shop".parse().unwrap();
+        let body = b"shop 1".to_vec();
+        let digest = Digest::component(&body);
+        let install = Install::App {
+            app: app.clone(),
+            body,
+        };
+        let space = SpaceName::default_name();
+        let _done = oleaph_meta::install(&*source, &space, &install)
+            .await
+            .unwrap();
+
+        let [(mut left, last), right] = halves();
+        let runs = BTreeMap::from([(app, Listed::Recorded(Editions::new(digest)))]);
+        let lineup = Lineup::new(Revision::new(1), runs);
+        let _applied = left.apply(Version::new(2), Command::Install(Install::Versions(lineup)));
+        let mut backup = Backup::new([meta(), (left, last), right]);
+        assert!(matches!(
+            completed(&mut backup, || Ok(None)),
+            Err(Unrestored::Lacking(_))
+        ));
+        completed(&mut backup, || Ok(Some(source.copied()?))).unwrap();
+        let recorded = super::meta(&backup).unwrap();
+        assert!(module(recorded.kv(), digest).sure().is_some());
     }
 
     #[test]
