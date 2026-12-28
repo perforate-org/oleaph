@@ -85,6 +85,9 @@ fn a_call_that_claims_what_its_sender_cannot_show_is_refused() {
     assert_eq!(ledger.kv().version(), version, "nothing ran");
 }
 
+//= docs/apps.md#limits
+//# A `bft` shard burns at most 1 billion a height on calls that may write;
+//# the rest wait for the next height.
 #[test]
 fn a_height_runs_calls_until_they_burned_its_fuel() {
     let mut ledger = installed();

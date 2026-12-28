@@ -14,6 +14,20 @@ These pages promise things. Here is what each promise rests on:
 A promise can say more than what backs it. The links show what was checked exactly. Only the pages
 below are covered so far.
 
+## [What an app keeps](app-data.md)
+
+| Promise | Backed by |
+| --- | --- |
+| Everything a call writes applies together, or not at all when it fails. | Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
+| both lay it out in the same bytes | Test: [`a_scope_lies_as_the_js_sdk_lays_it_out`](../crates/procedures/guest/src/kept/scope/tests.rs); Test: [`a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out`](../crates/procedures/wasm/src/tests.rs) |
+| A map is sorted by its keys, so it also gives its two ends and clears a part of itself | Test: [`a_map_does_what_a_sorted_map_does`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_map_gives_its_ends_and_removes_a_range`](../crates/procedures/wasm/src/tests.rs); Test: [`a_map_gives_its_ends_and_deletes_a_range`](../crates/procedures/wasm/tests/js.rs) |
+| `getMany` and `putMany` do in one step what `get` and `put` would do once for each entry. | Test: [`many_entries_are_put_and_got_at_once`](../crates/procedures/wasm/tests/js.rs) |
+| For a thousand entries they take about half the time | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
+| After that time the key holds nothing | Test: [`values_live_until_their_time_is_over`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_value_put_to_expire_lives_until_then`](../crates/procedures/wasm/src/tests.rs); Test: [`a_value_put_to_expire_lives_until_then`](../crates/procedures/wasm/tests/js.rs) |
+| each post has a set of its own | Test: [`a_set_holds_each_thing_once_apart_for_each_key_and_place`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_set_holds_each_thing_once_and_apart_for_each_key`](../crates/procedures/wasm/src/tests.rs); Test: [`a_set_and_a_cell_are_apart_for_each_key`](../crates/procedures/wasm/tests/js.rs) |
+| Two types never share a key, whatever they are called. | Test: [`nothing_shares_a_key_with_another`](../crates/procedures/guest/src/kept/scope/tests.rs) |
+| Its clock stands still until the test moves it | Test: [`values_live_until_their_time_is_over`](../crates/procedures/guest/src/testing/tests.rs) |
+
 ## [Oleaph Apps](apps.md)
 
 | Promise | Backed by |
@@ -46,7 +60,9 @@ below are covered so far.
 | `GET`, `HEAD`, `OPTIONS` and `QUERY` are answered, any other method gets a `403`, and no WebSocket opens. | Test: [`a_version_tried_answers_at_an_origin_of_its_own_and_only_reads`](../crates/access/http/src/tests/hosted.rs); Test: [`a_version_tried_opens_no_websocket`](../crates/access/http/src/tests/hosted.rs) |
 | what one app stores, and burns a day | Test: [`an_app_over_its_limits_is_curbed_until_its_day_is_over`](../crates/meta/src/apps/tests.rs); Test: [`a_curbed_app_runs_only_what_its_curb_lets_it`](../crates/procedures/wasm/src/tests.rs) |
 | who writes the space: its apps alone, or `anyone` | Test: [`only_apps_write_a_guarded_shard_and_anyone_reads_it`](../crates/storage/src/command/call/tests/apps.rs) |
-| A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for the next height. | Test: [`a_call_across_shards_burns_its_height_s_fuel`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_controller_lets_no_call_burn_more_than_a_height`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
+| A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the values it reads or writes | Test: [`a_call_burns_a_unit_for_each_byte_it_writes_or_reads`](../crates/procedures/wasm/src/tests/fuel.rs); Test: [`a_handler_burns_what_it_writes_too`](../crates/procedures/wasm/src/tests/fuel.rs) |
+| One that burns more than it has stops, and none of its writes apply. | Test: [`a_call_stops_at_the_read_that_takes_it_past_its_fuel`](../crates/procedures/wasm/src/tests/fuel.rs) |
+| A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for the next height. | Test: [`a_call_across_shards_burns_its_height_s_fuel`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_controller_lets_no_call_burn_more_than_a_height`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_height_runs_calls_until_they_burned_its_fuel`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
 | There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB. | Test: [`a_controller_lets_no_call_burn_more_than_a_height`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_controller_lets_no_request_be_larger_than_an_order_holds`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
 | `key` is a prefix of the keys that the call may touch | Test: [`a_procedure_reaches_only_the_prefixes_it_declares`](../crates/procedures/wasm/src/tests.rs) |
 | `422` when it fails, in which case nothing is written | Test: [`a_call_that_ended_well_or_failed_answers_its_reply`](../crates/access/http/src/answer.rs); Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
@@ -138,6 +154,7 @@ below are covered so far.
 | Without a charter, reads and writes of the space fail. | Test: [`a_charter_makes_a_bft_space_clients_are_routed_to`](../crates/node/tests/console.rs) |
 | hands it to `f + 1` members, so that no single one can change it or make up the answer | Model: [`clientsBelieveOnlyTheTruth`](../specs/attest/attest.qnt); Test: [`a_member_cannot_lie_about_a_write`](../crates/access/client/src/client/tests/signed.rs) |
 | When a member stops, the writes it held go to another | Test: [`a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then`](../crates/access/client/src/client/tests/signed.rs) |
+| It then hands the writes it is given to the others, and the page says `1` until it caught up. | Test: [`a_replica_is_behind_once_all_it_takes_in_waited_long_for_a_while`](../crates/net/src/bft/backlog.rs); Test: [`a_replica_that_hears_late_is_behind_until_it_hears_in_time`](../crates/replication/bft/src/dag/member/replica/tests.rs) |
 | No more members than the faults it survives may keep their old vote key. | Test: [`a_change_lets_no_more_seats_keep_their_key_than_may_be_faulty`](../crates/replication/bft/src/committee.rs) |
 | A new member starts with the same charter and catches up from the others. | Model: [`helped`](../specs/settle/settle.qnt) |
 | It checks each record it reads by one member's proof, or by `f + 1` members that agree. | Model: [`clientsBelieveOnlyTheTruth`](../specs/attest/attest.qnt); Test: [`a_lying_member_is_outvoted`](../crates/access/client/src/client/tests.rs); Test: [`one_member_s_proof_answers_a_read`](../crates/access/client/src/client/tests.rs) |
@@ -155,10 +172,14 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | A link works once, within ten minutes. | Test: [`a_browser_signs_in_with_a_link_and_then_with_its_key`](../crates/host/console/src/tests.rs); Test: [`an_invitation_lasts_ten_minutes`](../crates/host/console/src/tests.rs) |
+| Each has the version that is live, those kept to try or to go back to, its [publishers](apps.md#let-a-ci-service-publish-an-app), and its history | Test: [`an_operator_links_a_repository_and_sees_what_it_deploys`](../crates/node/tests/console/browser.rs) |
 | One that does not answer within three seconds | **Nothing yet.** No test has a node answer late. |
 | is shown as "No response", with what it said last and when | Test: [`what_a_node_said_last_is_kept_once_it_is_silent`](../crates/node/src/shown/others.rs) |
+| The page then shows the files to add to the repository. | Test: [`an_operator_links_a_repository_and_sees_what_it_deploys`](../crates/node/tests/console/browser.rs) |
+| A private repository needs an access token that may read it. | Test: [`an_operator_links_a_repository_and_sees_what_it_deploys`](../crates/node/tests/console/browser.rs) |
 | Each node writes down its own, in `console/history` in its directory, and removes it after a day. | Test: [`a_day_is_kept_and_no_more`](../crates/host/console/src/history.rs) |
 | Remove the file to shut the browser out at once. | Test: [`an_operator_whose_file_is_removed_is_none`](../crates/host/console/src/tests.rs) |
+| An operator can link a repository to any app | Test: [`an_operator_links_a_repository_and_nobody_else`](../crates/host/console/src/tests.rs) |
 | The page therefore opens on any node that runs, even when the others are gone. | Test: [`a_console_opens_while_no_shard_has_a_leader`](../crates/node/tests/console/browser.rs) |
 | Browsers sign only on `localhost` or over HTTPS. | Test: [`a_console_is_opened_where_a_browser_signs`](../crates/host/console/src/origin.rs) |
 
@@ -252,6 +273,13 @@ below are covered so far.
 | The nodes seal what is there by the first key as they read it | Test: [`what_nodes_share_is_sealed_by_a_new_key_as_a_node_starts`](../crates/node/tests/console/doors/edge.rs) |
 | goes as the app made it | Test: [`what_is_to_go_as_it_is_does`](../crates/host/coding/src/taking.rs) |
 | An answer goes uncompressed to a request with a cookie or an `authorization` header that another site has the browser make. | Test: [`what_another_site_may_have_a_user_ask_goes_as_it_is`](../crates/host/coding/src/taking.rs) |
+
+## [Getting a node](install.md)
+
+| Promise | Backed by |
+| --- | --- |
+| Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
+| Otherwise a client fails with `incompatible-release`. | Test: [`a_node_that_a_client_cannot_talk_to_is_named`](../crates/access/driver/src/failure.rs) |
 
 ## [PostgreSQL clients](postgresql.md)
 

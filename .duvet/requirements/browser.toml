@@ -22,6 +22,10 @@ target = "docs/browser.md#who-can-sign-in"
 quote = "The page therefore opens on any node that runs, even when the others are gone."
 
 [[spec]]
+target = "docs/browser.md#who-can-sign-in"
+quote = "An operator can link a repository to any app"
+
+[[spec]]
 target = "docs/browser.md#from-another-machine"
 quote = "Browsers sign only on `localhost` or over HTTPS."
 
@@ -35,3 +39,15 @@ quote = "One that does not answer within three seconds"
 target = "docs/browser.md#what-it-shows"
 quote = "One that does not answer within three seconds"
 reason = "No test has a node answer late."
+
+[[spec]]
+target = "docs/browser.md#what-it-shows"
+quote = "Each has the version that is live, those kept to try or to go back to, its [publishers](apps.md#let-a-ci-service-publish-an-app), and its history"
+
+[[spec]]
+target = "docs/browser.md#link-a-repository"
+quote = "The page then shows the files to add to the repository."
+
+[[spec]]
+target = "docs/browser.md#link-a-repository"
+quote = "A private repository needs an access token that may read it."
