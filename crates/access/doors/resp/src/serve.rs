@@ -6,10 +6,12 @@
 
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
-use oleaph_doors::Guest;
+use oleaph_doors::{Door, Guest};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::time::sleep;
 
 use crate::connection::{After, Connection, Databases, Server};
 use crate::frame::{Malformed, Reader, Request};
@@ -20,6 +22,10 @@ use crate::reply::Reply;
 /// How much a connection reads at once, at most.
 const READ_SIZE: usize = 16 << 10;
 
+/// How long nothing may come of a request that began to arrive. Between
+/// requests a client may say nothing for as long as it likes.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 /// Answers each client that connects to `listener` with the keys of
 /// `databases`, as a connection of `server`, until the task that runs it
 /// is dropped.
@@ -29,8 +35,9 @@ pub async fn serve<K: Keyspace + Send + 'static>(
     server: Arc<Server>,
 ) {
     let mut last = 0_u64;
+    let door = Door::new(listener);
     loop {
-        let stream = oleaph_doors::next(&listener).await;
+        let stream = door.next().await;
         last = last.wrapping_add(1);
         let id = last;
         let databases = Arc::clone(&databases);
@@ -63,6 +70,7 @@ async fn answer<K: Keyspace>(
         let length = loop {
             tokio::select! {
                 length = stream.read(&mut read) => break length?,
+                () = sleep(PATIENCE), if arrived.is_amid() => return Ok(()),
                 heard = connection.heard(&mut replies) => {
                     stream.write_all(&replies).await?;
                     replies.clear();

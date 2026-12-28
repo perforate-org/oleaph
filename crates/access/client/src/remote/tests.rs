@@ -553,21 +553,24 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
     let _later = replica.apply(Command::Kv(WriteBatch::new().put("k", "w")));
     replica.tick(30);
     let _latest = replica.apply(Command::Kv(WriteBatch::new().put("other", "x")));
-    let list = |first, last| {
+    let roster = |first, last| {
         let vgps = [first, last].map(oleaph_graph::Vgp::new);
-        Look::Vertices(oleaph_graph::Roster::new(None, vgps[0]..=vgps[1], 9))
+        oleaph_graph::Roster::new(None, vgps[0]..=vgps[1], 9)
     };
+    let list = |first, last| Look::Vertices(roster(first, last));
+    let count = |first, last| Look::Count(roster(first, last));
     let looks = |moment| {
         let moment = Deadline::from_millis(moment);
         let value = |key: &str| Look::Value(key.into());
         Call::AsOf(AsOf::new(
             moment,
-            vec![value("k"), list(0, 9), Look::Start("k".into())],
+            vec![value("k"), count(0, 9), list(0, 9), Look::Start("k".into())],
         ))
     };
-    let found = |value: Option<&str>, listed, at| {
+    let found = |value: Option<&str>, listed: Vec<_>, at| {
         Reply::AsOf(vec![
             Sight::Value(value.map(Into::into)),
+            Sight::Count(u64::try_from(listed.len()).unwrap()),
             Sight::Vertices(listed),
             Sight::Start {
                 shard: Shard::whole(SpaceId::DEFAULT, ShardId::new(5)),
@@ -590,7 +593,7 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
     half.tick(20);
     let alone = |look| Call::AsOf(AsOf::new(Deadline::from_millis(10), vec![look]));
     let start = Look::Start("z".into());
-    for unheld in [Look::Value("z".into()), list(0, 9), start] {
+    for unheld in [Look::Value("z".into()), list(0, 9), count(0, 9), start] {
         assert_eq!(
             ask(&half, alone(unheld)),
             Reply::Misrouted(left()),

@@ -171,19 +171,17 @@
 //! it leads once they pass their ceiling, every
 //! [`split::EVERY`](crate::chores::split::EVERY).
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_bft::dag::Track;
-use oleaph_bft::{Committee, Settled, Tenure};
+use oleaph_bft::Tenure;
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
 use oleaph_http::Views;
-use oleaph_meta::global::{Found, Refusal, Registry};
+use oleaph_meta::global::Found;
 use oleaph_meta::{
     Announcement, Assurance, Controllers, Controlling, Durability, Keeping, Meta, MetaError, Mix,
     Mixing, Protecting, Protection, Reported, Space, SpaceName,
@@ -192,10 +190,9 @@ use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_objects::Depot;
 use oleaph_raft::Backup;
 use oleaph_raft::Busy;
-use oleaph_shard::Applied;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{AppName, FieldedState, Outcome, WriteBatch};
+use oleaph_storage::{AppName, WriteBatch};
 use tokio::time::{Sleep, sleep};
 
 use crate::Net;
@@ -205,14 +202,14 @@ use crate::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
 use crate::charter::directory::Asking;
 use crate::charter::proposal::{self, Proposal};
-use crate::charter::registration::Registration;
+use crate::charter::registries::{listening, register, registry, replacements, turns, vouch};
 use crate::charter::restore::Unrestored;
 use crate::charter::votes::Credentials;
 use crate::chores::Chore;
 use crate::chores::committees::convey::Wanted;
 use crate::chores::committees::follow;
 use crate::chores::index::{self, Indexes};
-use crate::chores::install::asked;
+use crate::chores::install::asked::{self, Operated};
 use crate::chores::report;
 use crate::client::gql;
 use crate::client::watch::Watch;
@@ -552,10 +549,7 @@ pub async fn execute(
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
         Command::Protection(name, protection) => protect(store, ask, name, protection).await,
-        Command::Inquire(name, inquiry) => match meta(store).await {
-            Some(meta) => asked::inquire(&Meta::new(&meta, ask), name, inquiry).await,
-            None => no_meta(),
-        },
+        Command::Inquire(name, inquiry) => inquire(store, ask, name, inquiry).await,
         Command::Control(name, controllers) => control(store, ask, name, controllers).await,
         Command::Controllers(name) => controllers(store, ask, name).await,
         Command::Apps => apps(store, ask).await,
@@ -611,6 +605,16 @@ pub async fn execute(
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
+}
+
+/// Does what `inquiry` asks of the apps of `space`, and tells what came of it.
+async fn inquire(store: &Store, ask: &Quic, space: SpaceName, inquiry: Inquiry) -> String {
+    let Some(meta) = meta(store).await else {
+        return no_meta();
+    };
+    let apps = Operated::new(Meta::new(&meta, ask), space);
+    let told = apps.inquire(inquiry).await;
+    told.unwrap_or_else(|error| format!("error: {error}"))
 }
 
 /// Lists the installed apps.
@@ -792,202 +796,6 @@ async fn amend(committees: &Committees, file: &Path) -> String {
         }
         Err(error) => error,
     }
-}
-
-/// The registration in `file`.
-fn registration(file: &Path) -> Result<Registration, String> {
-    let text = std::fs::read_to_string(file)
-        .map_err(|error| format!("error: {}: {error}", file.display()))?;
-    Registration::parse(&text).map_err(|error| format!("error: {}: {error}", file.display()))
-}
-
-/// The lines this node signs of the registration in `file`: as a member
-/// of the shard's committee, and of the registry's.
-fn vouch(committees: &Committees, credentials: &Credentials, file: &Path) -> String {
-    let registration = match registration(file) {
-        Ok(registration) => registration,
-        Err(error) => return error,
-    };
-    let endorsed = registration
-        .shard()
-        .and_then(|shard| committees.get(&shard))
-        .and_then(|replica| registration.endorse(replica, credentials))
-        .map(|signed| signed.unwrap_or_else(|error| format!("error: {error}")));
-    let registry = committees.get(&registration.registry());
-    let vouched = registry.and_then(|replica| registration.vouch(replica));
-    let vouched =
-        vouched.map(|signed| signed.unwrap_or_else(|rejection| format!("error: {rejection}")));
-    let mut lines: Vec<String> = [endorsed, vouched].into_iter().flatten().collect();
-    let domain = |shard| {
-        committees
-            .get(&shard)
-            .map(|replica| replica.vouchers().domain())
-    };
-    lines.extend(registration.statement(domain).map(|statement| {
-        format!(
-            "# for its operator: oleaph operator sign <secret> {}",
-            statement.iter().fold(String::new(), |mut text, byte| {
-                // Writing to a string does not fail.
-                let _written = std::fmt::Write::write_fmt(&mut text, format_args!("{byte:02x}"));
-                text
-            })
-        )
-    }));
-    if lines.is_empty() {
-        "error: this node signs none of it".to_owned()
-    } else {
-        lines.join("\n")
-    }
-}
-
-/// Submits the registration in `file` to the registry through this
-/// node's replica of it, and waits until the registry decides it.
-async fn register(committees: &Committees, file: &Path) -> String {
-    let registration = match registration(file) {
-        Ok(registration) => registration,
-        Err(error) => return error,
-    };
-    let Some(replica) = committees.get(&registration.registry()) else {
-        return format!("error: no replica of {} here", registration.registry());
-    };
-    let mutation = match registration.mutation() {
-        Ok(mutation) => mutation,
-        Err(error) => return format!("error: {}: {error}", file.display()),
-    };
-    let command = match mutation.encode() {
-        Ok(command) => command,
-        Err(error) => return format!("error: {error}"),
-    };
-    match replica.issue(command).await {
-        Ok(Settled::Applied(Applied::Data(Outcome::Committed(_)))) => {
-            let version = replica.read(|state| Registry::version(state.kv())).await;
-            match version {
-                Ok(Ok(version)) => format!("ok: the registry is at version {version}"),
-                Ok(Err(refusal)) => format!("error: {refusal}"),
-                Err(error) => format!("error: {error}"),
-            }
-        }
-        Ok(Settled::Disallowed(disallowed)) => format!("error: {disallowed}"),
-        Ok(other) => format!("error: the registration settled as {other:?}"),
-        Err(error) => format!("error: {error}"),
-    }
-}
-
-/// Every shard the registry that `shard` keeps records, as this node's
-/// replica of it decided.
-async fn registry(committees: &Committees, shard: ShardId) -> String {
-    let Some(replica) = committees.get(&shard) else {
-        return format!("error: no replica of {shard} here");
-    };
-    match replica
-        .read(|state| Registry::recorded_shards(state.kv()))
-        .await
-    {
-        Ok(Ok(shards)) if shards.is_empty() => "none recorded".to_owned(),
-        Ok(Ok(shards)) => shards
-            .iter()
-            .map(|(id, standing)| {
-                format!(
-                    "{id} {} domain {} members {}",
-                    standing.epoch(),
-                    standing.vouchers().domain(),
-                    listening(standing.peers())
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Ok(Err(refusal)) => format!("error: {refusal}"),
-        Err(error) => format!("error: {error}"),
-    }
-}
-
-/// For each member of each of `committees`, how many of its own last
-/// turns it missed, of how many it had, such as `s40 1 missed 0 of 12`.
-fn turns(committees: &Committees) -> String {
-    committees
-        .iter()
-        .flat_map(|(shard, replica)| {
-            replica.tracks().into_iter().map(move |(member, track)| {
-                format!(
-                    "{shard} {} missed {} of {}",
-                    member.get(),
-                    track.missed(),
-                    track.turns()
-                )
-            })
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// For each member of each of `committees` to replace, by what the
-/// registry that `registry` keeps requires, how it lapsed and the standby
-/// node to seat in its place, such as
-/// `s40 4 stopped: replace with 5@127.0.0.1:7005`.
-async fn replacements(committees: &Committees, registry: ShardId) -> String {
-    let Some(keeper) = committees.get(&registry) else {
-        return format!("error: no replica of {registry} here");
-    };
-    let mut lines = Vec::new();
-    for (shard, replica) in committees {
-        let tracks = replica.tracks();
-        let committee = replica.vouchers().committee().clone();
-        match keeper
-            .read(move |state| replacing(state.kv(), &tracks, &committee))
-            .await
-        {
-            Ok(Ok(found)) => lines.extend(found.into_iter().map(|line| format!("{shard} {line}"))),
-            Ok(Err(refusal)) => return format!("error: {refusal}"),
-            Err(error) => return format!("error: {error}"),
-        }
-    }
-    if lines.is_empty() {
-        "none to replace".to_owned()
-    } else {
-        lines.join("\n")
-    }
-}
-
-/// The members of `committee` to replace by `tracks`, their own last
-/// turns, as the registry in `kv` judges them, each with how it lapsed
-/// and the standby node to seat in its place.
-fn replacing(
-    kv: &FieldedState,
-    tracks: &BTreeMap<NodeId, Track>,
-    committee: &Committee,
-) -> Result<Vec<String>, Refusal> {
-    let assessment = Registry::requirements(kv)?.lapses().assess(tracks);
-    let mut lines = Vec::new();
-    for (how, members) in [
-        ("stopped", assessment.stopped()),
-        ("lapsed", assessment.lapsed()),
-    ] {
-        for member in members {
-            let with = Registry::replacement(kv, committee, *member)?.map_or_else(
-                || "no standby node fits".to_owned(),
-                |successor| {
-                    let listening = successor.listening();
-                    format!(
-                        "replace with {}@{}",
-                        listening.node().get(),
-                        listening.peer().addr()
-                    )
-                },
-            );
-            lines.push(format!("{} {how}: {with}", member.get()));
-        }
-    }
-    Ok(lines)
-}
-
-/// Each of `peers` as its node and where it listens, such as
-/// `1@127.0.0.1:7001`.
-fn listening(peers: &BTreeMap<NodeId, Peer>) -> String {
-    peers
-        .iter()
-        .map(|(node, peer)| format!("{}@{}", node.get(), peer.addr()))
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// Where the space `name` lives, as a client that starts from the
@@ -1589,7 +1397,7 @@ mod tests {
     use oleaph_meta::{Assurance, Mix, Space, SpaceName};
     use oleaph_shard::SpaceId;
 
-    use super::{Command, Inquiry, Key, Region, Slot, members, replacing};
+    use super::{Command, Inquiry, Key, Region, Slot, members};
 
     /// The line that changes this of the apps of a space.
     fn changes(name: SpaceName, installation: Installation) -> Command {
@@ -1604,31 +1412,6 @@ mod tests {
     fn peer(id: u8) -> Peer {
         let key = NodeSecret::from_seed([id; 32]).public_key(KeyPurpose::Transport);
         Peer::new(format!("127.0.0.1:700{id}").parse().unwrap(), key)
-    }
-
-    #[test]
-    fn a_member_that_stopped_is_shown_with_its_replacement() {
-        let keys = (1..=4)
-            .map(|id| {
-                let key = NodeSecret::from_seed([id; 32]).public_key(KeyPurpose::Enrolment);
-                (NodeId::new(u64::from(id)), key)
-            })
-            .collect();
-        let committee = oleaph_bft::Committee::new(keys).unwrap();
-        let kept = oleaph_bft::dag::Track::new(20, 0).unwrap();
-        let mut tracks: BTreeMap<NodeId, oleaph_bft::dag::Track> =
-            (1..=3).map(|id| (NodeId::new(id), kept)).collect();
-        let kv = oleaph_storage::FieldedState::default();
-        assert_eq!(replacing(&kv, &tracks, &committee), Ok(Vec::new()), "none");
-        let _stopped = tracks.insert(
-            NodeId::new(4),
-            oleaph_bft::dag::Track::new(5, 0b111).unwrap(),
-        );
-        assert_eq!(
-            replacing(&kv, &tracks, &committee),
-            Ok(vec!["4 stopped: no standby node fits".to_owned()]),
-            "a registry that records no node"
-        );
     }
 
     #[test]
