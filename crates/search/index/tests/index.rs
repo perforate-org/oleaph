@@ -46,6 +46,9 @@ fn found(index: &Index, query: &str) -> Result<Vec<String>, IndexError> {
         .collect())
 }
 
+//= docs/search.md#search
+//# A space can index the text of its values and answer searches by words, in
+//# Japanese and English, and by meaning.
 #[test]
 fn a_document_is_found_by_its_words_until_it_changes() {
     let index = Index::new(Encoder::Lexical);
@@ -220,6 +223,9 @@ fn embeddings_find_what_words_find_and_follow_changes() {
     );
 }
 
+//= docs/search.md#search
+//# A space can index the text of its values and answer searches by words, in
+//# Japanese and English, and by meaning.
 #[test]
 fn embeddings_find_passages_that_share_no_word_with_the_query() {
     let index = Index::new(tiny().unwrap());

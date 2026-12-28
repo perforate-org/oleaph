@@ -181,8 +181,12 @@ module edits {
   // Properties
   // ------------------------------------------------------------------
 
+  //= docs/queries.md#changing-the-graph
+  //# A statement changes nothing at all if any part of it was not granted.
   /// Whatever is changed for somebody is changed while they may.
   val permitted: bool = changes.forall(c => c.isAllowed)
+  //= docs/queries.md#over-http
+  //# Such a request takes effect once, however often it arrives.
   /// No request is done twice, and no change is lost under another.
   val once: bool = and {
     Writers.forall(who => changes.filter(c => c.who == who).size() <= 1),

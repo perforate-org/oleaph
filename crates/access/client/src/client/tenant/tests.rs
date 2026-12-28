@@ -1271,6 +1271,8 @@ fn lists(town: &Town, tenant: Tenant) -> (ShardId, Phase) {
 const APPLE: Option<&[u8]> = Some(b"apple");
 const PEAR: Option<&[u8]> = Some(b"pear");
 
+//= docs/backup.md#replace-a-shared-shard
+//# Clients need no change, and the owners of the spaces do nothing.
 #[test]
 fn a_client_goes_on_where_its_shard_is_gone() {
     let town = Town::new();
@@ -1392,6 +1394,8 @@ fn a_space_whose_giver_is_gone_is_nowhere_until_the_other_tells() {
     }
 }
 
+//= docs/backup.md#replace-a-shared-shard
+//# One that had left is untouched, and its old copy on shard 93 is deleted.
 #[test]
 fn what_left_before_is_erased_where_the_shard_goes_on() {
     let town = Town::new();

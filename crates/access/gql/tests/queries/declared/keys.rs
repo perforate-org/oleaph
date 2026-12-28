@@ -235,6 +235,9 @@ fn a_query_reads_no_more_of_an_index_than_its_columns_say() {
     assert_eq!(numbers(&asked.sql(last)), [29, 28, 27]);
 }
 
+//= docs/tables.md#indexes
+//# an index that starts with `src` or `dst` keeps the edges of each node in
+//# order
 #[test]
 fn the_edges_of_a_node_have_an_index_of_their_own() {
     let mut asked = Asked::default();

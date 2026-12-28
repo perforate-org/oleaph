@@ -371,6 +371,8 @@ fn mail_from(sender: u64) -> Message {
     Message::new(ShardId::FIRST, mail)
 }
 
+//= docs/architecture.md#consensus
+//# know each other by their public keys
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_trusted_keys_get_through_and_only_as_themselves() {
     within(authentication()).await;
@@ -518,6 +520,9 @@ async fn meta_calls() {
     panic!("a follower names the leader");
 }
 
+//= docs/cluster.md#clients
+//# A trusted client can read everything the node holds, but cannot take part
+//# in consensus.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_trusted_client_writes_and_reads_through_the_leader() {
     Box::pin(within(client_requests())).await;

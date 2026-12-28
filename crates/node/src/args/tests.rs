@@ -39,6 +39,8 @@ fn args(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_owned).collect()
 }
 
+//= docs/cluster.md#the-console
+//# or too busy (`--split-busier`)
 #[test]
 fn a_shard_is_busy_enough_to_split_by_writes_or_by_reads() {
     let heat = Heat::new(NonZeroU64::new(32).unwrap(), NonZeroU64::new(1000).unwrap());
@@ -173,6 +175,8 @@ fn a_node_reranks_with_the_model_its_digest_names() {
     assert_eq!(without.reranker(), None, "none unless asked");
 }
 
+//= docs/search-engine.md#keys
+//# Without keys, the server answers only programs on its own machine.
 #[test]
 fn a_search_engine_runs_alone_on_this_machine() {
     let Ok(Invocation::Run(settings)) = parse(args("search --dir d")) else {
@@ -341,11 +345,22 @@ fn a_node_serves_spaces_as_numbered_databases() {
 }
 
 #[test]
+fn a_run_line_says_how_much_clients_may_take() {
+    let line =
+        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --connections-each 5000 --unanswered 64";
+    let Ok(Invocation::Run(settings)) = parse(args(line)) else {
+        panic!("parses");
+    };
+    let bounds = [settings.connections_each(), settings.unanswered()];
+    assert_eq!(bounds, [5000, 64 << 20].map(NonZeroUsize::new));
+}
+
+#[test]
 fn a_run_line_parses() {
     let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
     let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
     let line = format!(
-        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --connections-each 5000 --founding 3 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --lost-after 90 --keep-free 7 --metrics 127.0.0.1:9100 --console 127.0.0.1:7500 --redis 127.0.0.1:6379 --awake 100 --found"
+        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --founding 3 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --lost-after 90 --keep-free 7 --metrics 127.0.0.1:9100 --console 127.0.0.1:7500 --redis 127.0.0.1:6379 --awake 100 --found"
     );
     let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
         panic!("parses");
@@ -362,8 +377,6 @@ fn a_run_line_parses() {
     assert_eq!(peer.key(), &peer_key, "peer key");
     assert_eq!(settings.clients(), [client_key], "client");
     assert_eq!(settings.guests().map(NonZeroU32::get), Some(100), "guests");
-    let each = settings.connections_each().map(NonZeroUsize::get);
-    assert_eq!(each, Some(5000), "connections");
     assert_eq!(settings.founding(), 3, "founding");
     assert_eq!(
         settings.charters(),
@@ -423,7 +436,8 @@ fn a_run_line_parses() {
     assert!(waiting.peers().is_empty(), "no peers");
     assert!(waiting.clients().is_empty(), "no clients");
     assert_eq!(waiting.guests(), None, "nor guests");
-    assert_eq!(waiting.connections_each(), None, "nor how many each may");
+    let unbounded = (waiting.connections_each(), waiting.unanswered());
+    assert_eq!(unbounded, (None, None), "nor how much others may take");
     assert!(waiting.charters().is_empty(), "no BFT shards");
     assert_eq!(
         waiting.ceilings(),
@@ -433,6 +447,18 @@ fn a_run_line_parses() {
     assert_eq!(waiting.metrics(), None, "no metrics");
     assert_eq!(waiting.console(), None, "no console");
     assert_eq!(waiting.redis(), None, "no Redis clients");
+}
+
+//= docs/cluster.md#where-replicas-are
+//# Once it has not answered for 30 minutes, the other nodes copy its shards
+//# from the replicas that are left.
+#[test]
+fn a_node_waits_half_an_hour_for_another_unless_told() {
+    let Ok(Invocation::Run(settings)) = parse(args("run --id 4 --dir d --listen [::1]:1")) else {
+        panic!("parses");
+    };
+    assert_eq!(settings.upkeep().lost_after(), Duration::from_mins(30));
+    assert_eq!(settings.upkeep().reserve().of(100), 20, "a fifth is free");
 }
 
 #[test]
@@ -1210,6 +1236,8 @@ fn a_recovery_key_is_made_and_used() {
     }
 }
 
+//= docs/backup.md#backup-and-restore
+//# It goes back seven days, or as many as `--archive-days <n>` says.
 #[test]
 fn an_archive_is_looked_at_alone() {
     assert_eq!(

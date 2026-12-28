@@ -78,6 +78,22 @@ const FIRST_RTT: Duration = Duration::from_millis(100);
 /// and the connection slows down, as after any loss.
 const FIRST_WINDOW: u64 = 1_048_576;
 
+/// How much of one stream may be under way before its reader took any of it:
+/// 16 MiB, the longest burst of blocks a member sends another. QUIC's usual,
+/// 1.25 MB, is what a path of 100 ms there and back carries at 100 Mbit/s: a
+/// member sends its blocks, of up to 1 MiB each, to another on one stream,
+/// and members on two continents would wait for each other's word with the
+/// path all but empty.
+const STREAM_WINDOW: quinn::VarInt = quinn::VarInt::from_u32(16 << 20);
+
+/// How much of all streams of a connection may be: four streams' worth. The
+/// node holds no more of a member or a client that it did not read yet.
+const WINDOW: quinn::VarInt = quinn::VarInt::from_u32(64 << 20);
+
+/// How much of what it sent on a connection the node holds until its peer
+/// says it came: two streams' worth.
+const UNHEARD: u64 = 32 << 20;
+
 /// How its connections are kept, in either direction.
 fn tuned() -> io::Result<quinn::TransportConfig> {
     let mut window = quinn::congestion::CubicConfig::default();
@@ -87,6 +103,9 @@ fn tuned() -> io::Result<quinn::TransportConfig> {
         .congestion_controller_factory(Arc::new(window))
         .keep_alive_interval(Some(KEEP_ALIVE))
         .initial_rtt(FIRST_RTT)
+        .stream_receive_window(STREAM_WINDOW)
+        .receive_window(WINDOW)
+        .send_window(UNHEARD)
         .max_idle_timeout(Some(
             quinn::IdleTimeout::try_from(IDLE_TIMEOUT).map_err(io::Error::other)?,
         ));
@@ -218,7 +237,9 @@ impl Endpoint {
         #[cfg(feature = "bft")]
         let (strangers, transport) = if self.guests.is_some() {
             let mut unknown = tuned()?;
-            let _least = unknown.receive_window(guests::UNREAD);
+            let _least = unknown
+                .receive_window(guests::UNREAD)
+                .send_window(guests::UNHEARD);
             (Strangers::Guests, Arc::new(unknown))
         } else {
             (Strangers::TurnedAway, self.transport)
@@ -463,7 +484,7 @@ async fn connection<Knock>(
     let guest = match (&serving.guests, roster.identify(&key)) {
         (Some(guests), Some(Caller::Guest)) => guests.seat(&connection, Arc::clone(&key)),
         (Some(_), Some(Caller::Node(_) | Caller::Member(_) | Caller::Client)) => {
-            connection.set_receive_window(quinn::VarInt::MAX);
+            connection.set_receive_window(WINDOW);
             None
         }
         (None, _) | (_, None) => None,
