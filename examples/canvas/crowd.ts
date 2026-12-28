@@ -1,16 +1,19 @@
 // The crowd: programs that paint together as people would, each waiting for
-// its stroke to be confirmed before the next.
+// its stroke to be confirmed before the next, and signing with a key of its own.
 
 import { Agent, request } from "node:http";
+
+import { SessionKey, Signer } from "@oleaph/signer";
 
 import type { Audit } from "./audit.ts";
 import { CELLS, SCENES, SIDE } from "./scenes.ts";
 
-/** A cell that was painted, as the app tells it. */
+/** A cell that was painted, as the app tells it: the painter by their number. */
 export interface Stroke {
   cell: number;
   color: string;
   count: number;
+  painter: number;
 }
 
 /** How long a person's stroke stays. */
@@ -26,6 +29,8 @@ export class Crowd {
   readonly #held = new Int8Array(CELLS).fill(-1);
   readonly #kept = new Float64Array(CELLS);
   readonly #asked = new Set<number>();
+  /** Who each painter is. */
+  readonly #signers: Promise<Signer>[] = [];
   #scene = 0;
   #painters = 0;
   #size = 0;
@@ -65,7 +70,8 @@ export class Crowd {
       const color = SCENES[this.#scene]?.[cell] ?? 0;
       this.#asked.add(cell);
       const began = performance.now();
-      const stroke = await this.#ask({ cell, color });
+      const signer = await (this.#signers[painter] ??= SessionKey.generate().then(Signer.of));
+      const stroke = await this.#ask(signer, { cell, color });
       // What is told of a stroke may come after the answer to it.
       setTimeout(() => this.#asked.delete(cell), 1_000);
       if (stroke === undefined) {
@@ -73,7 +79,7 @@ export class Crowd {
         await new Promise((resolve) => setTimeout(resolve, 100));
       } else {
         this.#held[cell] = color;
-        this.#audit.confirmed(stroke, color, performance.now() - began);
+        this.#audit.confirmed(stroke, { color, painter: signer.principal }, performance.now() - began);
       }
     }
     this.#painters -= 1;
@@ -102,9 +108,15 @@ export class Crowd {
   }
 
   /** The stroke the app confirms, unless it does not. */
-  #ask(stroke: { cell: number; color: number }): Promise<Stroke | undefined> {
+  async #ask(signer: Signer, stroke: { cell: number; color: number }): Promise<Stroke | undefined> {
+    const body = JSON.stringify(stroke);
+    const signed = await signer.request(this.#app, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    const headers = Object.fromEntries(signed.headers);
     return new Promise((resolve) => {
-      const headers = { "content-type": "application/json" };
       const asking = request(this.#app, { method: "POST", agent: this.#agent, headers }, (answer) => {
         const parts: Buffer[] = [];
         answer.on("data", (part: Buffer) => parts.push(part));
@@ -114,7 +126,7 @@ export class Crowd {
         );
       });
       asking.on("error", () => resolve(undefined));
-      asking.end(JSON.stringify(stroke));
+      asking.end(body);
     });
   }
 }
