@@ -27,7 +27,10 @@ parking_lot.workspace = true
 [dev-dependencies]
 oleaph-data.workspace = true
 oleaph-graph.workspace = true
+oleaph-raft.workspace = true
 proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true
