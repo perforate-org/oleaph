@@ -33,6 +33,8 @@ use oleaph_meta::SpaceName;
 use oleaph_net::{Endpoint, NetError, Quic, Wall};
 use oleaph_shard::SpaceId;
 
+use crate::secret::SecretFile;
+
 pub use anchors::Anchors;
 
 /// Why a client did not join a cluster, or found no space in it.
@@ -121,7 +123,7 @@ impl Entry {
     /// When the secret cannot be read or the endpoint cannot start, a
     /// charter cannot be read, or no node tells where the shards are.
     pub async fn join(&self) -> Result<(Endpoint, Client<Quic, Wall>), Error> {
-        let (secret, _) = secret::load_or_create(&self.dir)?;
+        let (secret, _) = SecretFile::of_node(&self.dir).load_or_create()?;
         let first = self.peers.first().map(|(_, peer)| peer.addr());
         let endpoint = Endpoint::bind(local(first), &secret, BTreeMap::new())?;
         let entry = self.peers.iter().cloned().collect();
