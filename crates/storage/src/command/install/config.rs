@@ -59,6 +59,9 @@ mod tests {
 
     use super::{BadConfig, Config};
 
+    //= docs/apps.md#set-an-app-up-once
+    //# What differs from one space to another goes in a config, as JSON of up
+    //# to 64 KiB.
     #[test]
     fn one_that_is_too_long_is_refused_and_does_not_decode() {
         let longest = Config::new(vec![b'1'; Config::MOST]).unwrap();

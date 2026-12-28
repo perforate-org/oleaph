@@ -601,9 +601,8 @@ fn a_pull_request_has_an_app_of_its_own_until_it_closes() {
     assert_eq!(names(&meta, NOW + 3)[1], Vec::<String>::new());
 }
 
-//= docs/apps.md#show-a-pull-request
-//# An app of your own gets such a name two days after the app for the pull
-//# request went, at the earliest.
+//= docs/apps.md#set-an-app-up-once
+//# is set up with the config of the app itself.
 #[test]
 fn a_stand_in_is_set_up_as_its_app_is() {
     let meta = for_pulls();
@@ -633,6 +632,9 @@ fn a_stand_in_is_set_up_as_its_app_is() {
     assert_eq!(told("shop-pr-1"), None, "as its app is now");
 }
 
+//= docs/apps.md#show-a-pull-request
+//# An app of your own gets such a name two days after the app for the pull
+//# request went, at the earliest.
 #[test]
 fn an_app_in_its_own_right_never_goes_with_a_pull_request() {
     let meta = for_pulls();

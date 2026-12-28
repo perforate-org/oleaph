@@ -40,6 +40,8 @@ fn an_app_starts_with_what_its_setup_writes() {
     assert_eq!(kept.as_deref(), Some(&b"JPY"[..]));
 }
 
+//= docs/apps.md#set-an-app-up-once
+//# When it fails, the app is not installed, and nothing that it wrote is kept.
 #[test]
 fn an_app_whose_setup_fails_is_not_installed() {
     let mut state = KvState::default();
