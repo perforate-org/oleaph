@@ -11,6 +11,16 @@
 /// the app's shard, which hands it to the app and takes the mail out of its
 /// outbox in one write. Only then does the mailbox forget it.
 ///
+/// A Byzantine fault tolerant shard has no leader that the mailbox would
+/// believe, and its members may be nobody the daemon's space lets in. There
+/// the daemon's runner comes for the mails: it has a member show, with a proof,
+/// what the outbox held at some moment, brings all of that to the mailbox in
+/// one write, and sends back what came of each. A member may show an old
+/// moment. So the runner never takes an outbox for the last word that a mail
+/// is gone: only what the shard makes of what is sent back tells that. And if
+/// no runner comes for long after a mail's time is over, the shard gives the
+/// mail up, and the app is told that nobody knows what came of it.
+///
 /// Every step may be repeated, by a leader that was replaced or one that
 /// heard no answer. No clock decides whether a mail was brought before. It
 /// is told by its number:
@@ -58,6 +68,9 @@ module mailbox {
   /// were sent, and no shard decides by it.
   type Mail = { id: int, key: int, line: int, number: int }
 
+  /// What the mailbox holds.
+  type Box = { arrived: int -> Arrived, waiting: List[Mail], arrivals: List[Mail] }
+
   /// What of a line arrived: all up to `floor`, and those `beyond`.
   type Arrived = { floor: int, beyond: Set[int] }
 
@@ -81,6 +94,10 @@ module mailbox {
   var mails: int
   /// The mails on their way, each of which may come any number of times.
   var brought: Set[Mail]
+  /// What members can show that outboxes held at some moment.
+  var shown: Set[Set[Mail]]
+  /// The mails that their shard gave up.
+  var lapsed: Set[int]
   /// What the mailbox knows of each line.
   var arrived: int -> Arrived
   /// The mails that wait for the program, in the order they arrived.
@@ -117,11 +134,23 @@ module mailbox {
     { floor: floor, beyond: beyond.filter(n => n > floor) }
   }
 
+  /// The mailbox once `mail` is brought to it.
+  pure def taking(box: Box, mail: Mail): Box = {
+    val known = box.arrived.get(mail.line)
+    if (isKnown(known, mail.number)) box else {
+      arrived: box.arrived.set(mail.line, including(known, mail.number)),
+      waiting: box.waiting.append(mail),
+      arrivals: box.arrivals.append(mail),
+    }
+  }
+
   // ------------------------------------------------------------------
   // Actions
   // ------------------------------------------------------------------
 
   action keysStay: bool = all { holder' = holder, lines' = lines, lineCount' = lineCount }
+
+  action noneShown: bool = all { shown' = shown, lapsed' = lapsed }
 
   action boxStays: bool = all {
     arrived' = arrived,
@@ -147,6 +176,7 @@ module mailbox {
       brought' = brought,
       returned' = returned,
       handed' = handed,
+      noneShown,
       keysStay,
       boxStays,
     }
@@ -167,33 +197,74 @@ module mailbox {
     heard' = heard,
     returned' = returned,
     handed' = handed,
+    noneShown,
     keysStay,
     boxStays,
   }
 
   /// A copy of `mail` comes to the mailbox.
   action arrive(mail: Mail): bool = {
-    val known = arrived.get(mail.line)
+    val box = taking({ arrived: arrived, waiting: waiting, arrivals: arrivals }, mail)
     all {
-      if (isKnown(known, mail.number)) all {
-        arrived' = arrived,
-        waiting' = waiting,
-        arrivals' = arrivals,
-      } else all {
-        arrived' = arrived.set(mail.line, including(known, mail.number)),
-        waiting' = waiting.append(mail),
-        arrivals' = arrivals.append(mail),
-      },
-      over' = over,
-      done' = done,
+      changes(box),
+      noneShown,
+    }
+  }
+
+  /// The mailbox becomes `box`, and nothing else changes but what is shown.
+  action changes(box: Box): bool = all {
+    arrived' = box.arrived,
+    waiting' = box.waiting,
+    arrivals' = box.arrivals,
+    over' = over,
+    done' = done,
+    brought' = brought,
+    outbox' = outbox,
+    last' = last,
+    mails' = mails,
+    heard' = heard,
+    returned' = returned,
+    handed' = handed,
+    keysStay,
+  }
+
+  /// A member shows what the outbox of `shard` holds, up to the mail `latest`.
+  action show(shard: int, latest: int): bool = {
+    val front = outbox.get(shard).filter(mail => mail.id <= latest)
+    all {
+      front != Set(),
+      shown' = shown.union(Set(front)),
+      lapsed' = lapsed,
+      changes({ arrived: arrived, waiting: waiting, arrivals: arrivals }),
+    }
+  }
+
+  /// A runner brings `those`, which some outbox held at some moment, in the
+  /// order they were sent.
+  action fetch(those: Set[Mail]): bool = all {
+    val box = 0.to(MaxMails - 1).fold({ arrived: arrived, waiting: waiting, arrivals: arrivals },
+      (box, id) => those.filter(mail => mail.id == id).fold(box, (box, mail) => taking(box, mail)))
+    changes(box),
+    noneShown,
+  }
+
+  /// The shard that holds the key of `mail` gives it up, long after its time:
+  /// the app is told that nobody knows what came of it.
+  action lapse(mail: Mail): bool = {
+    val shard = holder.get(mail.key)
+    all {
+      outbox.get(shard).contains(mail),
+      outbox' = outbox.setBy(shard, held => held.exclude(Set(mail))),
+      heard' = heard.setBy(shard, held => held.exclude(Set(mail))),
+      handed' = handed.setBy(mail.id, n => n + 1),
+      lapsed' = lapsed.union(Set(mail.id)),
+      shown' = shown,
+      returned' = returned,
       brought' = brought,
-      outbox' = outbox,
       last' = last,
       mails' = mails,
-      heard' = heard,
-      returned' = returned,
-      handed' = handed,
       keysStay,
+      boxStays,
     }
   }
 
@@ -211,6 +282,7 @@ module mailbox {
       mails' = mails,
       returned' = returned,
       handed' = handed,
+      noneShown,
       keysStay,
       boxStays,
     }
@@ -235,6 +307,7 @@ module mailbox {
     heard' = heard,
     returned' = returned,
     handed' = handed,
+    noneShown,
     keysStay,
   }
 
@@ -248,6 +321,7 @@ module mailbox {
     mails' = mails,
     heard' = heard,
     handed' = handed,
+    noneShown,
     keysStay,
     boxStays,
   }
@@ -271,6 +345,7 @@ module mailbox {
       brought' = brought,
       last' = last,
       mails' = mails,
+      noneShown,
       keysStay,
       boxStays,
     }
@@ -294,6 +369,7 @@ module mailbox {
     mails' = mails,
     heard' = heard,
     handed' = handed,
+    noneShown,
     keysStay,
   }
 
@@ -314,6 +390,7 @@ module mailbox {
     brought' = brought,
     returned' = returned,
     handed' = handed,
+    noneShown,
     boxStays,
   }
 
@@ -330,6 +407,7 @@ module mailbox {
     brought' = brought,
     returned' = returned,
     handed' = handed,
+    noneShown,
     boxStays,
   }
 
@@ -342,6 +420,8 @@ module mailbox {
     heard' = Map(0 -> Set(), 1 -> Set()),
     mails' = 0,
     brought' = Set(),
+    shown' = Set(),
+    lapsed' = Set(),
     arrived' = 0.to(MaxSplits).mapBy(_ => Nothing),
     waiting' = [],
     over' = Set(),
@@ -370,23 +450,37 @@ module mailbox {
     forget(mail),
     split,
     join,
+    nondet shard = Set(0, 1).oneOf()
+    nondet latest = 0.to(MaxMails - 1).oneOf()
+    show(shard, latest),
+    nondet those = shown.oneOf()
+    fetch(those),
+    nondet shard = Set(0, 1).oneOf()
+    nondet mail = outbox.get(shard).oneOf()
+    lapse(mail),
   }
 
   // ------------------------------------------------------------------
   // Properties
   // ------------------------------------------------------------------
 
-  /// No mail is done twice, nor handed back twice, nor before it was done.
+  /// No mail is done twice, nor handed back twice, nor before it was done
+  /// unless its shard gave it up.
   val once: bool = done.keys().forall(id => and {
     done.get(id) <= 1,
-    handed.get(id) <= done.get(id),
+    handed.get(id) <= 1,
+    handed.get(id) <= done.get(id) or lapsed.contains(id),
   })
 
   /// The mails of one key arrive in the order they were sent, and so are
-  /// done in it.
-  val inOrder: bool = arrivals.indices().forall(i => arrivals.indices().forall(j =>
-    (i < j and arrivals[i].key == arrivals[j].key) implies arrivals[i].id < arrivals[j].id
-  ))
+  /// done in it: but for one that its shard gave up, which may come late from
+  /// an old outbox.
+  val inOrder: bool = {
+    val kept = arrivals.select(mail => not(lapsed.contains(mail.id)))
+    kept.indices().forall(i => kept.indices().forall(j =>
+      (i < j and kept[i].key == kept[j].key) implies kept[i].id < kept[j].id
+    ))
+  }
 
   /// A mail that the app was not told of yet is not lost: its shard has it,
   /// and if the mailbox takes it for one that arrived, it waits or is over.
@@ -405,6 +499,8 @@ module mailbox {
   // Witnesses: a simulation finds a state where each is false.
   val handedBack: bool = not(handed.keys().exists(id => handed.get(id) == 1))
   val outOfOrder: bool = not(arrived.keys().exists(line => arrived.get(line).beyond != Set()))
+  /// The app knows what came of a mail that a runner came for.
+  val fetched: bool = not(mails > 0 and brought == Set() and handed.get(0) == 1 and not(lapsed.contains(0)))
   val newLine: bool = not(arrivals.indices().exists(i => arrivals[i].line > 0))
 }
 
@@ -496,6 +592,42 @@ module b4 {
         arrive(it),
       })
       .then(all { assert(waiting.length() == 2), assert(safety), finish })
+
+  /// A runner that is shown an old outbox brings nothing a second time, and
+  /// all mails of a new one in order.
+  run anOldOutboxChangesNothingTest = {
+    val one = mail(0, 1, 0, 1)
+    val two = mail(1, 1, 0, 2)
+    init
+      .then(post(1))
+      .then(show(0, 3))
+      .then(post(1))
+      .then(show(0, 3))
+      .then(fetch(Set(one, two)))
+      .then(all { assert(waiting == [one, two]), finish })
+      .then(give(one))
+      .then(take(one))
+      .then(forget(one))
+      .then(fetch(Set(one)))
+      .then(all { assert(waiting == [two]), assert(over == Set()), assert(safety), finish })
+  }
+
+  /// What came of a mail that its shard gave up is forgotten once the shard
+  /// said so.
+  run aMailGivenUpIsForgottenTest = {
+    val it = mail(0, 1, 0, 1)
+    init
+      .then(post(1))
+      .then(show(0, 3))
+      .then(fetch(Set(it)))
+      .then(lapse(it))
+      .then(finish)
+      .then(give(it))
+      .then(take(it))
+      .then(all { assert(handed.get(0) == 1), forget(it) })
+      .then(fetch(Set(it)))
+      .then(all { assert(waiting == []), assert(over == Set()), assert(safety), post(1) })
+  }
 
   /// What came of a mail finds the shard its key went to.
   run whatCameOfAMailFollowsItsKeyTest = {
