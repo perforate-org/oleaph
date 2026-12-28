@@ -13,6 +13,7 @@ use oleaph_gql::{
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
 
+use crate::grants::standing;
 use crate::indexing::Indexing;
 use crate::numbers::Counts;
 use crate::queries::{self, Access, Editor, Fitted, Hand, Queries, edits, told, unlearned};
@@ -256,7 +257,9 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         }
         let edits = match edits {
             Err(Unfit::System(query)) => {
-                let answer = told(own.latest(), &query, parameters).await?;
+                let grants = own.grants().held(&self.basis).await?;
+                let standing = standing(self.access.asker(), &grants);
+                let answer = told((own.latest(), &standing), &query, parameters).await?;
                 self.so_far = Some(SoFar::of(before, Names::Own(own, counted)));
                 return Ok(answer);
             }

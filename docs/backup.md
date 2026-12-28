@@ -119,5 +119,10 @@ The members of a committee each keep an archive of their own. A restore starts a
 3. Write a new charter with that line in it, and with another shard id than before.
 4. Put the charter into `restored/`, and have every member start with it as `--bft`.
 
+Shards that [spaces share](shared-shards.md) are taken out one by one. For one that was started with
+`like`, and so has no charter, pass the charter of the shard beside it, and `--shard <id>`. It works
+for any moment at which that shard already knew the other. A directory does not yet lead clients to
+a shard that was restored: the spaces in it have to be opened anew.
+
 If the space had split and one member's archive does not cover all of it, pass the archives of
 several. The [registry](bft.md#the-registry) cannot be restored; start with an empty one.

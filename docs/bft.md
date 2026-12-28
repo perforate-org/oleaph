@@ -2,7 +2,8 @@
 
 A `bft` space is kept by a committee of operators who need not trust each other. With `3f + 1`
 members, the data stays correct and available even if up to `f` of them stop, lie or sign two
-different things. This part of Oleaph DB is a prototype: no independent operators run it yet.
+different things. It takes writes as long as the other members can reach each other in time. This
+part of Oleaph DB is a prototype: no independent operators run it yet.
 
 | Page | About |
 | --- | --- |

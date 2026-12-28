@@ -1,7 +1,9 @@
 //! Objects that a text names, and the names that they have.
 
 use leaph_sql::catalog::name_parts;
-use oleaph_gql::Missed;
+use oleaph_gql::{Missed, Untold, Value};
+
+use super::object;
 
 use crate::kind::Kind;
 use crate::object::Oid;
@@ -45,10 +47,25 @@ impl Asked {
         }
     }
 
+    /// The one that `value` names or is the number of; `None` when there is
+    /// none.
+    pub(super) fn find(
+        self,
+        value: &Value,
+        schema: &Schema,
+        database: &str,
+    ) -> Result<Option<Oid>, Untold> {
+        if let Value::Text(text) = value {
+            Ok(self.named(text, schema, database))
+        } else {
+            object(value).map(Some)
+        }
+    }
+
     /// The one that `text` names, or the number that it is, for a connection
     /// to `database`: a name may begin with that of the database, if it is
     /// this one.
-    pub(super) fn named(self, text: &str, schema: &Schema, database: &str) -> Option<Oid> {
+    fn named(self, text: &str, schema: &Schema, database: &str) -> Option<Oid> {
         if text == "-" {
             return Some(Oid::NONE);
         }

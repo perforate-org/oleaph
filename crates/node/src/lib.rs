@@ -104,6 +104,12 @@ pub enum NodeError {
     /// The project's settings do not say how to deploy an app.
     #[error(transparent)]
     Unsettled(#[from] args::installation::Unsettled),
+    /// No repository was linked to an app.
+    #[error(transparent)]
+    Unlinked(#[from] client::installing::linking::Unlinked),
+    /// The jobs of a repository cannot be told how to deploy an app.
+    #[error(transparent)]
+    Pipeless(#[from] oleaph_link::Unlinked),
     /// A CI job has nothing to show whose it is.
     #[error(
         "the job has no token: GitHub Actions needs `permissions: id-token: write`, and other \
@@ -477,6 +483,9 @@ async fn judge(settings: &Settings) -> Result<Option<Arc<oleaph_judge::Judge>>, 
 pub async fn run(settings: Settings) -> Result<(), NodeError> {
     // A node that serves no clients itself opens many files all the same.
     let _files = oleaph_doors::widen();
+    if let Some(most) = settings.connections_each() {
+        oleaph_doors::allow_each(most);
+    }
     let (secret, _) = secret::load_or_create(settings.dir())?;
     let credentials = Credentials::new(settings.id(), &secret, settings.dir());
     let Opened {
@@ -1162,7 +1171,7 @@ async fn desk(
     settings: &Settings,
     (me, serving): (&Peer, &Serving),
     (store, committees, quic): (&Store, &Replicas, &Quic),
-) -> io::Result<Option<Desk>> {
+) -> Result<Option<Desk>, NodeError> {
     let witness = Witness::new(
         (settings.id(), settings.dir()),
         store.inbox(),
@@ -1174,13 +1183,15 @@ async fn desk(
     let Some(addr) = settings.console() else {
         return Ok(None);
     };
+    let vouching = settings.http().and_then(|http| http.services());
     let listener = TcpListener::bind(addr).await?;
     let view = View::new(
         (settings.id(), me),
         serving.doors(),
         (witness, quic.clone()),
+        client::installing::linking::authorities(vouching)?,
     );
-    Desk::start(listener, settings.dir(), view).map(Some)
+    Ok(Some(Desk::start(listener, settings.dir(), view)?))
 }
 
 /// Has each shard follow its registry, and finds the shards node `me`

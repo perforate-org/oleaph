@@ -5,12 +5,17 @@
 //! is asked of them is how many they are, or which vertices they come to,
 //! one row does for all of them, and a query takes as long as the graph is
 //! large, not as there are paths in it.
+//!
+//! Where nothing reads which vertices a scan or a hop comes to, but only how
+//! many, no row is made for each: the graph knows how many there are.
 
 use std::collections::BTreeSet;
 
+use leaph_gql::ast::AggregateFunc;
+
 use super::early::{mentions, reads};
-use super::expr::Expr;
-use super::{Landing, Reach, Repeats, Slot, Step};
+use super::expr::{Expr, Fold};
+use super::{Along, Hop, Landing, Reach, Repeats, Slot, Step, Taken};
 
 /// `steps`, with a [`Step::Alike`] before each that makes many rows of one
 /// where rows may be alike by then, if what looks at all of them in the end
@@ -43,13 +48,83 @@ pub(super) fn narrow(steps: Vec<Step>) -> Vec<Step> {
     out
 }
 
+/// `steps`, where a count of what a scan or a hop put in a place is one of the
+/// rows: it is there in each of them.
+pub(super) fn counting_rows(mut steps: Vec<Step>) -> Vec<Step> {
+    let mut there = BTreeSet::new();
+    for step in &mut steps {
+        if let Step::Fold { folds, .. } = step {
+            for (_, fold) in folds {
+                count_rows(fold, &there);
+            }
+            there.clear();
+        } else if let Step::Project(columns, _) = step {
+            let is_there =
+                |value: &Expr| matches!(value, Expr::Bound(slot) if there.contains(slot));
+            let columns = columns.iter().filter(|(_, value)| is_there(value));
+            there = columns.map(|(slot, _)| *slot).collect();
+        } else if let Step::Combine { .. } = step {
+            there.clear();
+        } else if let Step::Scan(slot, _) = step {
+            there.extend([*slot]);
+        } else if let Step::Hop(hop) = step
+            && hop.reach == Reach::One
+        {
+            there.extend(hop.to.filled());
+            there.extend(hop.edge.and_then(Landing::filled));
+        }
+    }
+    steps
+}
+
+/// Has `fold` count rows if it counts what is in one of the places `there`,
+/// none of which is ever NULL.
+fn count_rows(fold: &mut Fold, there: &BTreeSet<Slot>) {
+    let is_there = matches!(&fold.value, Some(Expr::Bound(slot)) if there.contains(slot));
+    if is_there && fold.function == AggregateFunc::Count && fold.repeats == Repeats::Kept {
+        fold.function = AggregateFunc::CountStar;
+        fold.value = None;
+    }
+}
+
+/// `step`, after which the places `live` are read, as one that has a row stand
+/// for all that come of it, with how many they are in `times`, if none of them
+/// is read.
+fn summed(step: Step, live: &BTreeSet<Slot>, times: Slot) -> Step {
+    if let Step::Scan(slot, listed) = step
+        && !live.contains(&slot)
+    {
+        return Step::Census(listed, times);
+    }
+    if let Step::Hop(hop) = &step
+        && is_unread(hop, live)
+    {
+        return Step::Tally(hop.clone(), times);
+    }
+    step
+}
+
+/// Whether the edges that `hop` takes are only to be counted, each of them one
+/// that the graph counts, where the places `live` are read after it.
+fn is_unread(hop: &Hop, live: &BTreeSet<Slot>) -> bool {
+    let is_unread =
+        |landing: Landing| matches!(landing, Landing::Fill(slot) if !live.contains(&slot));
+    // Both ways, a loop would count twice.
+    matches!(hop.along, Along::Out | Along::In)
+        && matches!(hop.taken, Taken::Of(_))
+        && hop.reach == Reach::One
+        && is_unread(hop.to)
+        && hop.edge.is_none_or(is_unread)
+}
+
 /// `run`, whose rows are taken one for several with how many they are in
 /// `times`.
 fn narrowed(mut run: Vec<Step>, times: Option<Slot>) -> Vec<Step> {
     let ahead = live(&mut run);
+    let afterwards: Vec<_> = ahead.iter().skip(1).cloned().chain([None]).collect();
     let mut out = Vec::with_capacity(run.len());
     let mut held = Held::default();
-    for (mut step, live) in run.into_iter().zip(ahead) {
+    for ((mut step, live), after) in run.into_iter().zip(ahead).zip(afterwards) {
         if is_widening(&step)
             && let Some(live) = live
             && held.has_more_than(&live)
@@ -62,6 +137,9 @@ fn narrowed(mut run: Vec<Step>, times: Option<Slot>) -> Vec<Step> {
             columns.extend(times);
         }
         held.add(&mut step);
+        if let (Some(times), Some(after)) = (times, after) {
+            step = summed(step, &after, times);
+        }
         out.push(step);
     }
     out
@@ -147,8 +225,11 @@ impl Held {
 }
 #[cfg(test)]
 mod tests {
-    use super::narrow;
-    use crate::plan::expr::Expr;
+    use lara_graph::EdgeLabel;
+    use leaph_gql::ast::AggregateFunc;
+
+    use super::{counting_rows, narrow};
+    use crate::plan::expr::{Expr, Fold};
     use crate::plan::{
         Along, Branch, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken, Walks,
     };
@@ -172,6 +253,7 @@ mod tests {
             along: Along::Out,
             taken: Taken::None,
             reach,
+            closing: Vec::new(),
         })
     }
 
@@ -307,6 +389,149 @@ mod tests {
         assert_eq!(before_distinct(steps, &[2]), [(4, vec![1])]);
         let same = [scan(0), one(0, 1), project(&[1], Repeats::Kept), one(1, 2)];
         assert_eq!(before_distinct(same, &[1, 2]), []);
+    }
+
+    /// Asserts that a query that counts the rows of a scan and `then` makes
+    /// `wanted` of the last of these steps.
+    fn assert_counted(then: Option<Step>, wanted: &Step) {
+        let rows = [project(&[], Repeats::Kept), fold()];
+        let steps = std::iter::once(scan(0)).chain(then).chain(rows);
+        let narrowed = narrow(steps.collect());
+        let [.., last, Step::Project(..), Step::Fold { .. }] = &narrowed[..] else {
+            panic!("{narrowed:?}");
+        };
+        assert_eq!(format!("{last:?}"), format!("{wanted:?}"));
+    }
+
+    /// A hop from 0 to 1 by the edge 2, along edges of a label.
+    fn labeled() -> Hop {
+        Hop {
+            from: slot(0),
+            to: Landing::Fill(slot(1)),
+            edge: Some(Landing::Fill(slot(2))),
+            along: Along::Out,
+            taken: Taken::Of(EdgeLabel::new(3)),
+            reach: Reach::One,
+            closing: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn what_is_only_counted_is_not_listed() {
+        assert_counted(None, &Step::Census(Listed::Every, slot(1)));
+        for along in [Along::Out, Along::In] {
+            let hop = Hop { along, ..labeled() };
+            let tally = Step::Tally(hop.clone(), slot(3));
+            assert_counted(Some(Step::Hop(hop)), &tally);
+        }
+        let nameless = Hop {
+            edge: None,
+            ..labeled()
+        };
+        let tally = Step::Tally(nameless.clone(), slot(2));
+        assert_counted(Some(Step::Hop(nameless)), &tally);
+        // Nobody asks how many rows these are, but for the rows.
+        let listed = narrow(vec![scan(0), project(&[], Repeats::Kept)]);
+        assert!(matches!(listed[..], [Step::Scan(..), _]), "{listed:?}");
+    }
+
+    #[test]
+    fn what_is_read_or_not_counted_as_the_graph_does_is_listed() {
+        let read = |at| [project(&[at], Repeats::Kept), fold()];
+        let scanned = narrow(std::iter::once(scan(0)).chain(read(0)).collect());
+        assert!(matches!(scanned[..], [Step::Scan(..), ..]), "{scanned:?}");
+        for at in [1, 2] {
+            let steps = [scan(0), Step::Hop(labeled())].into_iter();
+            let narrowed = narrow(steps.chain(read(at)).collect());
+            assert!(
+                matches!(narrowed[..], [_, Step::Hop(_), ..]),
+                "{narrowed:?}"
+            );
+        }
+        let met = Landing::Meet(slot(0));
+        let hops = [
+            Hop {
+                to: met,
+                ..labeled()
+            },
+            Hop {
+                edge: Some(met),
+                ..labeled()
+            },
+            Hop {
+                along: Along::Either,
+                ..labeled()
+            },
+            Hop {
+                taken: Taken::None,
+                ..labeled()
+            },
+            Hop {
+                reach: many(),
+                ..labeled()
+            },
+        ];
+        for hop in hops.map(Step::Hop) {
+            assert_counted(Some(hop.clone()), &hop);
+        }
+    }
+
+    /// What `function` of the value in `of` is taken for after `steps`: whether
+    /// it counts the rows.
+    fn counts_rows(
+        steps: impl IntoIterator<Item = Step>,
+        (function, repeats): (AggregateFunc, Repeats),
+        of: usize,
+    ) -> bool {
+        let told = Fold {
+            function,
+            repeats,
+            value: Some(Expr::Bound(slot(of))),
+            fraction: None,
+            filter: None,
+            order: Vec::new(),
+        };
+        let last = Step::Fold {
+            by: Vec::new(),
+            sets: None,
+            folds: vec![(slot(9), told)],
+            times: slot(8),
+        };
+        let steps = counting_rows(steps.into_iter().chain([last]).collect());
+        let Some(Step::Fold { folds, .. }) = steps.last() else {
+            panic!("{steps:?}");
+        };
+        let [(_, made)] = &folds[..] else {
+            panic!("{folds:?}");
+        };
+        made.function == AggregateFunc::CountStar && made.value.is_none()
+    }
+
+    #[test]
+    fn a_count_of_what_is_always_there_is_one_of_rows() {
+        let count = (AggregateFunc::Count, Repeats::Kept);
+        let path = || vec![scan(0), Step::Hop(labeled())];
+        for of in [0, 1, 2] {
+            assert!(counts_rows(path(), count, of), "{of}");
+        }
+        assert!(!counts_rows(path(), count, 3), "nothing put it there");
+        assert!(!counts_rows(
+            path(),
+            (AggregateFunc::Count, Repeats::Dropped),
+            1
+        ));
+        assert!(!counts_rows(path(), (AggregateFunc::Max, Repeats::Kept), 1));
+        let after = |step: Step| path().into_iter().chain([step]).collect::<Vec<_>>();
+        let renamed = Step::Project(vec![(slot(4), Expr::Bound(slot(1)))], Repeats::Kept);
+        assert!(counts_rows(after(renamed.clone()), count, 4));
+        assert!(!counts_rows(after(renamed), count, 1), "it is gone");
+        assert!(!counts_rows(after(fold()), count, 1), "it is gone");
+        let optional = Step::Optional(Branch {
+            mark: slot(7),
+            steps: vec![one(1, 5)],
+        });
+        assert!(!counts_rows(after(optional), count, 5), "it may be NULL");
+        assert!(!counts_rows([scan(0), hop(0, 1, None, many())], count, 1));
     }
 
     #[test]

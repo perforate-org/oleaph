@@ -110,7 +110,9 @@ fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             Step::Filter(conditions) => met.extend(conditions),
             // These add to a row, or drop it.
             Step::Scan(..)
+            | Step::Census(..)
             | Step::Hop(_)
+            | Step::Tally(..)
             | Step::Near(..)
             | Step::Page(..)
             | Step::Let(..)
