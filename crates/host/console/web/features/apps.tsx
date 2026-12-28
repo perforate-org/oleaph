@@ -1,0 +1,269 @@
+// The apps of a space, and one of them: its versions, what may put more, and what was done to it.
+import { computed, type JSX, signal, Text, View } from "nsh";
+
+import { Chip, Fact, Facts, Out, PageHeader, Panel, Small, Status } from "@/components/console/parts";
+import { Button } from "@/components/ui/button";
+import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "@/components/ui/item";
+import { Spinner } from "@/components/ui/spinner";
+import { ChevronRight, Icon } from "@/lib/ui/icons";
+import { colors } from "@/lib/ui/theme";
+import type { App, Apps, Author, Change, Overview } from "./api";
+import { counted } from "./spaces";
+import { apps, turnTo } from "./state";
+import {
+  ago,
+  authorOf,
+  codeOf,
+  comesTo,
+  commitUrl,
+  dated,
+  done,
+  listed,
+  type Named,
+  serviceOf,
+  standing,
+  type Supplier,
+  suppliersOf,
+  type Version,
+  versionsOf,
+} from "./versions";
+
+/** How many changes are shown until the others are asked for. */
+const SOME = 10;
+
+/** What names a version. */
+function Edition(props: { children: string }) {
+  return (
+    <Text class="select-text font-mono text-[13px] leading-[20px] font-medium text-foreground">{props.children}</Text>
+  );
+}
+
+/** Who put a version, and from which code. */
+function From(props: { by: Author }) {
+  const job = () => (props.by.kind === "publisher" ? props.by : null);
+  return (
+    <View class="flex-row flex-wrap items-center gap-x-3">
+      <Small>{authorOf(props.by)}</Small>
+      <If when={job()}>
+        {(ran) => (
+          <>
+            <Small>{codeOf(ran().code)}</Small>
+            <If when={commitUrl(ran())} else={<Small class="font-mono">{ran().commit.slice(0, 7)}</Small>}>
+              {(url) => <Out to={url()}>{ran().commit.slice(0, 7)}</Out>}
+            </If>
+          </>
+        )}
+      </If>
+    </View>
+  );
+}
+
+/** What the node knows of the space's apps, once it said. */
+function Told(props: { seen: Overview; children: (apps: () => Apps) => JSX.Element }) {
+  return (
+    <If
+      when={apps()}
+      else={
+        <If when={props.seen.cluster === null} else={<Spinner tint={colors.foreground} accessibilityLabel="Asking the node" />}>
+          <Small>{`Not known to node ${props.seen.node.id}`}</Small>
+        </If>
+      }
+    >
+      {(all) => props.children(all)}
+    </If>
+  );
+}
+
+function AppRow(props: { of: Named; now: number }) {
+  return (
+    <Item
+      variant="outline"
+      size="sm"
+      role="link"
+      accessibilityLabel={props.of.name}
+      onPress={() => turnTo("apps", props.of.name)}
+      class="hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+    >
+      <ItemContent>
+        <View class="flex-row flex-wrap items-center gap-2">
+          <ItemTitle>{props.of.name}</ItemTitle>
+          <Status tone={standing(props.of.app).tone}>{standing(props.of.app).word}</Status>
+          <If when={props.of.app.tried.length > 0}>
+            <Chip>{counted(props.of.app.tried.length, "candidate")}</Chip>
+          </If>
+        </View>
+        <If when={props.of.since}>{(since) => <Small>{authorOf(since().by)}</Small>}</If>
+      </ItemContent>
+      <ItemActions>
+        <View class="items-end">
+          <If when={props.of.app.live}>{(live) => <Edition>{live()}</Edition>}</If>
+          <If when={props.of.since}>{(since) => <Small>{ago(since().at, props.now)}</Small>}</If>
+        </View>
+        <Icon icon={ChevronRight} size={16} tint={colors.mutedForeground} />
+      </ItemActions>
+    </Item>
+  );
+}
+
+export function AppsPage(props: { seen: Overview }) {
+  return (
+    <View class="gap-6 max-md:gap-4">
+      <PageHeader title="Apps">
+        <If when={apps()}>{(all) => <Chip>{counted(listed(all()).length, "app")}</Chip>}</If>
+        <Button size="sm" onPress={() => turnTo("link")}>
+          Link repository
+        </Button>
+      </PageHeader>
+      <Told seen={props.seen}>
+        {(all) => (
+          <If when={listed(all()).length > 0} else={<Small>No apps</Small>}>
+            <ItemGroup class="gap-2">
+              <Each of={listed(all())} key={({ name }) => name}>
+                {(one) => <AppRow of={one()} now={props.seen.asOf} />}
+              </Each>
+            </ItemGroup>
+          </If>
+        )}
+      </Told>
+    </View>
+  );
+}
+
+const STANDINGS = { live: "Live", candidate: "Candidate", previous: "Previous" } as const;
+
+function VersionRow(props: { of: Version; now: number }) {
+  return (
+    <Item variant="outline" size="sm">
+      <ItemContent>
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Edition>{props.of.id}</Edition>
+          <If when={props.of.standing === "live"} else={<Chip>{STANDINGS[props.of.standing]}</Chip>}>
+            <Status tone="ok">{STANDINGS.live}</Status>
+          </If>
+        </View>
+        <If when={props.of.put}>{(put) => <From by={put().by} />}</If>
+      </ItemContent>
+      <ItemActions>
+        <If when={props.of.put}>{(put) => <Small>{ago(put().at, props.now)}</Small>}</If>
+      </ItemActions>
+    </Item>
+  );
+}
+
+function SupplierEntry(props: { of: Supplier }) {
+  return (
+    <View role="group" accessibilityLabel={props.of.name} class="gap-3">
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Text class="text-[14px] leading-[20px] font-medium text-foreground">{props.of.name}</Text>
+        <Chip>{serviceOf(props.of)}</Chip>
+      </View>
+      <Each of={props.of.publishers} key={({ id }) => id}>
+        {(publisher) => (
+          <View class="rounded-lg border border-border px-4 py-3">
+            <Facts>
+              <If when={publisher().workflow !== null}>
+                <Fact label="Code" value={codeOf(publisher().code)} />
+              </If>
+              <Fact label="Goes to" value={comesTo(publisher())} />
+              <If when={publisher().workflow}>{(workflow) => <Fact label="Workflow" value={workflow()} />}</If>
+              <Fact label="File bucket" value={publisher().bucket ?? "None"} />
+            </Facts>
+          </View>
+        )}
+      </Each>
+    </View>
+  );
+}
+
+function ChangeRow(props: { of: Change }) {
+  return (
+    <View class="flex-row items-start gap-4 border-t border-border py-3 max-md:flex-col max-md:gap-1">
+      <View class="min-w-0 flex-1 gap-0.5">
+        <View class="flex-row flex-wrap items-center gap-x-2">
+          <Text class="text-[14px] leading-[20px] text-foreground">{done(props.of)}</Text>
+          <Edition>{props.of.version}</Edition>
+        </View>
+        <From by={props.of.by} />
+      </View>
+      <Small class="tabular-nums">{dated(props.of.at)}</Small>
+    </View>
+  );
+}
+
+function History(props: { of: readonly Change[] }) {
+  const whole = signal(false);
+  const shown = () => (whole() ? props.of : props.of.slice(0, SOME));
+  return (
+    <Panel title="History">
+      <View>
+        <Each of={shown()} key="index">
+          {(change) => <ChangeRow of={change()} />}
+        </Each>
+        <If when={shown().length < props.of.length}>
+          <View class="flex-row border-t border-border pt-4">
+            <Button variant="outline" size="sm" onPress={() => whole.set(true)}>
+              {`Show all ${props.of.length}`}
+            </Button>
+          </View>
+        </If>
+      </View>
+    </Panel>
+  );
+}
+
+function Shown(props: { seen: Overview; name: string; app: App }) {
+  const versions = computed(() => versionsOf(props.app));
+  const suppliers = computed(() => suppliersOf(props.app));
+  return (
+    <>
+      <PageHeader
+        title={props.name}
+        state={<Status tone={standing(props.app).tone}>{standing(props.app).word}</Status>}
+      >
+        <If when={props.app.live}>{(live) => <Chip>{live()}</Chip>}</If>
+      </PageHeader>
+      <Panel title="Versions">
+        <If when={versions().length > 0} else={<Small>None</Small>}>
+          <ItemGroup class="gap-2">
+            <Each of={versions()} key={({ id }) => id}>
+              {(version) => <VersionRow of={version()} now={props.seen.asOf} />}
+            </Each>
+          </ItemGroup>
+        </If>
+      </Panel>
+      <Panel
+        title="Publishers"
+        action={
+          <Button variant="outline" size="sm" onPress={() => turnTo("link", props.name)}>
+            Link repository
+          </Button>
+        }
+      >
+        <If when={suppliers().length > 0} else={<Small>None</Small>}>
+          <View class="gap-6">
+            <Each of={suppliers()} key={({ issuer, repository }) => `${issuer} ${repository}`}>
+              {(supplier) => <SupplierEntry of={supplier()} />}
+            </Each>
+          </View>
+        </If>
+      </Panel>
+      <If when={props.app.history.length > 0}>
+        <History of={props.app.history} />
+      </If>
+    </>
+  );
+}
+
+export function AppPage(props: { seen: Overview; name: string }) {
+  return (
+    <View class="gap-6 max-md:gap-4">
+      <Told seen={props.seen}>
+        {(all) => (
+          <If when={all()[props.name]} else={<Small>{`No app ${props.name}`}</Small>}>
+            {(app) => <Shown seen={props.seen} name={props.name} app={app()} />}
+          </If>
+        )}
+      </Told>
+    </View>
+  );
+}

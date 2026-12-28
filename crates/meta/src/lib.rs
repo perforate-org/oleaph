@@ -92,6 +92,7 @@ pub use moving::{
     Mark, Medium, Moves, Note, Noted, Order, Ordered, Pick, Stage, Unordered, advance, moves, note,
     operate, order,
 };
+pub use nodes::absence::{Absence, Away};
 pub use nodes::announcement::{Announcement, Gateway, JudgeNode, Model};
 pub use nodes::image::ImageReport;
 pub use nodes::keepers;

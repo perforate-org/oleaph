@@ -18,9 +18,9 @@ mod archive;
 mod browser;
 #[path = "console/daemon.rs"]
 mod daemon;
-#[path = "console/deploying.rs"]
+#[path = "console/apps/deploying.rs"]
 mod deploying;
-#[path = "console/disuse.rs"]
+#[path = "console/apps/disuse.rs"]
 mod disuse;
 #[path = "console/doors/edge.rs"]
 mod edge;
@@ -36,6 +36,8 @@ mod jobs;
 mod lasting;
 #[path = "console/ledger.rs"]
 mod ledger;
+#[path = "console/nodes.rs"]
+mod nodes;
 #[path = "console/objects.rs"]
 mod objects;
 #[path = "console/doors/postgres.rs"]

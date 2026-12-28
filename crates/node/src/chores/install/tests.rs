@@ -7,7 +7,7 @@ use oleaph_storage::{
     Install, Lineup, Listed, Outcome, ReadFuel, Revision, Searchable, Version, Writers,
 };
 
-use super::{ERASING, Shape, Step, Steps, asserted, changes, naming, recounted};
+use super::{ERASING, Shape, Step, Steps, asserted, changes, listed, naming, recounted};
 
 fn app(name: &str) -> AppName {
     name.parse().unwrap()
@@ -353,4 +353,14 @@ fn whoever_installs_a_version_is_told_which() {
     );
     let removal = Install::Removal(app("shop"));
     assert_eq!(naming(&removal, "ok"), "ok");
+}
+
+#[test]
+fn the_versions_kept_are_listed() {
+    let [a, b, c] = [b"a", b"b", b"c"].map(|body| Digest::component(body));
+    let mut kept = Editions::new(a);
+    kept.take(b, Debut::Live);
+    kept.take(c, Debut::Trial);
+    let [a, b, c] = [a, b, c].map(Edition::of);
+    assert_eq!(listed(&kept), format!("live {b}\nbefore {a}\ntried {c}"));
 }

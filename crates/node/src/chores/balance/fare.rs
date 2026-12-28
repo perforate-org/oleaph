@@ -5,7 +5,7 @@
 //! An id is a decimal string, as JavaScript's numbers do not hold them all;
 //! a moment is in milliseconds since the Unix epoch.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -13,13 +13,13 @@ use std::time::SystemTime;
 use oleaph_bft::dag::Standing;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _, Role};
 use oleaph_console::{Measure, Measures};
+use oleaph_meta::Registry;
 use oleaph_net::{BftReplica, Inbox, Replica, Replicas, Telling};
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::Deadline;
 use serde::{Deserialize, Serialize};
 
-use super::apps::{self, Apps};
-use super::cluster::Cluster;
+use crate::args::upkeep::Reserve;
 
 /// What sees how this node fares.
 #[derive(Debug, Clone)]
@@ -27,27 +27,33 @@ pub struct Witness {
     me: NodeId,
     started: Deadline,
     dir: PathBuf,
+    reserve: Reserve,
     inbox: Inbox,
     committees: Replicas,
 }
 
 impl Witness {
-    /// That of the node `me`, which starts now, keeps its files in `dir`, and holds
-    /// the CFT replicas that `inbox` reaches and the BFT replicas
+    /// That of the node `me`, which starts now, keeps its files in `dir`,
+    /// on a disk of which `reserve` is to stay free, and holds the CFT replicas that `inbox` reaches and the BFT replicas
     /// `committees`.
     #[must_use]
-    pub fn new((me, dir): (NodeId, &Path), inbox: Inbox, committees: Replicas) -> Self {
+    pub fn new(
+        (me, dir, reserve): (NodeId, &Path, Reserve),
+        inbox: Inbox,
+        committees: Replicas,
+    ) -> Self {
         Self {
             me,
             started: now(),
             dir: dir.to_owned(),
+            reserve,
             inbox,
             committees,
         }
     }
 
     /// How the node fares now.
-    pub(super) fn look(&self) -> Fare {
+    pub(crate) fn look(&self) -> Fare {
         let held = self.inbox.replicas().into_iter();
         let held = held.filter(|replica| replica.is_initialized());
         let kept = self.committees.all().into_values();
@@ -58,13 +64,14 @@ impl Witness {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             started: self.started.millis(),
             room: room(&self.dir),
+            reserve: self.reserve,
             shards: shards.collect(),
         }
     }
 
     /// The other nodes of the shards it holds replicas of, and where it
     /// reaches them.
-    pub(super) fn others(&self) -> BTreeMap<NodeId, Peer> {
+    pub(crate) fn others(&self) -> BTreeMap<NodeId, Peer> {
         let mut others = self.inbox.memberships().nodes();
         for replica in self.committees.all().into_values() {
             let members = replica.members();
@@ -74,24 +81,20 @@ impl Witness {
         others
     }
 
-    /// The cluster, if it holds a replica of the meta shard.
-    pub(super) fn cluster(&self) -> Option<Cluster> {
-        Cluster::seen(&self.inbox)
-    }
-
-    /// The apps of `space`, as the node's replica of the meta shard knows
-    /// them, if it knows the space.
-    pub(super) fn apps(&self, space: u64) -> Option<Apps> {
-        apps::seen(&self.inbox, space)
+    /// The registry, as its replica of the meta shard knows it, if it holds one
+    /// with a state.
+    pub(crate) fn registry(&self) -> Option<Registry> {
+        let meta = self.meta()?;
+        meta.read_local(|state| Registry::read(state.kv())).ok()
     }
 
     /// The node's replica of the meta shard, if it holds one.
-    pub(super) fn meta(&self) -> Option<Arc<Replica>> {
+    pub(crate) fn meta(&self) -> Option<Arc<Replica>> {
         self.inbox.replica(ShardId::META)
     }
 
     /// What it serves of each space as a leader.
-    pub(super) fn measures(&self) -> Measures {
+    pub(crate) fn measures(&self) -> Measures {
         let mut measures = Measures::new();
         for replica in self.inbox.replicas() {
             if !serves(replica.shard().id(), replica.status().role()) {
@@ -114,7 +117,7 @@ impl Telling for Witness {
 }
 
 /// The moment it is.
-pub(super) fn now() -> Deadline {
+pub(crate) fn now() -> Deadline {
     Deadline::of(SystemTime::now())
 }
 
@@ -126,8 +129,43 @@ pub struct Fare {
     started: u64,
     /// That of the disk it keeps its files on, if the system tells.
     room: Option<Room>,
+    /// How much of that it keeps free.
+    #[serde(default)]
+    reserve: Reserve,
     /// The shards it holds a replica of.
     shards: Vec<HeldShard>,
+}
+
+/// A shard that a node leads, as it says itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Led {
+    /// The shard.
+    pub shard: ShardId,
+    /// The nodes whose replicas vote.
+    pub voters: BTreeSet<NodeId>,
+    /// The nodes whose replicas do not.
+    pub learners: BTreeSet<NodeId>,
+    /// The bytes its data takes, or none if they were not read.
+    pub bytes: u64,
+}
+
+impl Fare {
+    /// What another node `told`, if it reads.
+    pub(crate) fn told(told: &[u8]) -> Option<Self> {
+        serde_json::from_slice(told).ok()
+    }
+
+    /// The bytes free on the disk of its files, all it has, and how many it
+    /// keeps free.
+    pub(crate) fn disk(&self) -> Option<(u64, u64, u64)> {
+        let kept = |room: Room| self.reserve.of(room.total);
+        self.room.map(|room| (room.free, room.total, kept(room)))
+    }
+
+    /// The CFT shards it leads, the meta shard among them.
+    pub(crate) fn led(&self) -> impl Iterator<Item = Led> {
+        self.shards.iter().filter_map(HeldShard::led)
+    }
 }
 
 /// How many bytes a disk has.
@@ -135,6 +173,7 @@ pub struct Fare {
 struct Room {
     /// Those the node may still fill.
     free: u64,
+    /// Those, and the ones that are filled.
     total: u64,
 }
 
@@ -147,9 +186,14 @@ fn room(dir: &Path) -> Option<Room> {
     #[cfg(unix)]
     {
         let disk = rustix::fs::statvfs(dir).ok()?;
+        // Not all that is free may be filled: root keeps some, and there
+        // may be a quota. As `df` counts, that is no part of the whole.
+        let filled = disk.f_blocks.saturating_sub(disk.f_bfree);
         Some(Room {
             free: disk.f_bavail.saturating_mul(disk.f_frsize),
-            total: disk.f_blocks.saturating_mul(disk.f_frsize),
+            total: filled
+                .saturating_add(disk.f_bavail)
+                .saturating_mul(disk.f_frsize),
         })
     }
     #[cfg(not(unix))]
@@ -243,7 +287,7 @@ enum Pace {
 }
 
 /// What a member does as the shard decides.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Votes {
     /// It votes.
@@ -281,6 +325,29 @@ impl HeldShard {
             members: members.peers().map(seat).collect(),
             replica,
         }
+    }
+
+    /// The shard, if this is the replica that leads it. An id that does not
+    /// read names nobody.
+    fn led(&self) -> Option<Led> {
+        let Stand::Cft {
+            role: Part::Leader,
+            bytes,
+            ..
+        } = &self.replica
+        else {
+            return None;
+        };
+        let those = |votes| {
+            let seats = self.members.iter().filter(move |seat| seat.votes == votes);
+            seats.filter_map(|seat| seat.id.parse().ok()).collect()
+        };
+        Some(Led {
+            shard: ShardId::new(self.id.parse().ok()?),
+            voters: those(Votes::Voter),
+            learners: those(Votes::Learner),
+            bytes: bytes.unwrap_or_default(),
+        })
     }
 
     /// The shard of `replica`.
@@ -353,10 +420,10 @@ impl From<Role> for Part {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_consensus::Role;
+    use oleaph_consensus::{NodeId, Role};
     use oleaph_shard::ShardId;
 
-    use super::serves;
+    use super::{Fare, Led, serves};
 
     #[test]
     fn only_the_leader_of_a_shard_of_data_serves_it() {
@@ -365,5 +432,44 @@ mod tests {
         assert!(!serves(data, Role::Follower));
         assert!(!serves(ShardId::META, Role::Leader));
         assert!(!serves(ShardId::META, Role::Follower));
+    }
+
+    #[test]
+    fn a_node_tells_the_room_of_its_disk_and_the_shards_it_leads() {
+        let shard = |id: u64, role: &str| {
+            serde_json::json!({
+                "id": id.to_string(),
+                "space": "0",
+                "members": [
+                    {"id": "1", "addr": "a", "votes": "voter"},
+                    {"id": "2", "addr": "b", "votes": "voter"},
+                    {"id": "3", "addr": "c", "votes": "learner"},
+                ],
+                "replica": {
+                    "assurance": "cft",
+                    "role": role,
+                    "term": 1,
+                    "bytes": 7,
+                    "load": {"reads": 0, "writes": 0, "bytes": 0},
+                },
+            })
+        };
+        let told = serde_json::json!({
+            "version": "1",
+            "started": 0,
+            "room": {"free": 300, "total": 900},
+            "reserve": 10,
+            "shards": [shard(4, "leader"), shard(5, "follower")],
+        });
+        let fare = Fare::told(told.to_string().as_bytes()).unwrap();
+        assert_eq!(fare.disk(), Some((300, 900, 90)));
+        let led = Led {
+            shard: ShardId::new(4),
+            voters: [1, 2].map(NodeId::new).into(),
+            learners: [NodeId::new(3)].into(),
+            bytes: 7,
+        };
+        assert_eq!(fare.led().collect::<Vec<_>>(), [led]);
+        assert_eq!(Fare::told(b"{}"), None);
     }
 }

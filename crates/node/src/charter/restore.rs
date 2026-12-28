@@ -14,7 +14,6 @@ use std::io;
 use std::path::Path;
 
 use oleaph_meta::{Assurance, Placement, Registry, SpaceName, Unread, carried, module, restarted};
-use oleaph_net::Store;
 use oleaph_objects::Depot;
 use oleaph_raft::{
     Archive, Audit, Backup, Broken, Check, Deadline, Find, Held, NodeId, Peer, Verdict,
@@ -23,7 +22,7 @@ use oleaph_shard::{ShardId, ShardState, SpaceId};
 use oleaph_storage::{Digest, Edition, Revision, Sure as _};
 
 use crate::args::archival::moment::Moment;
-use crate::bodies::{self, CHUNKS, Source, Uncarried};
+use crate::charter::bodies::{self, CHUNKS, Source, Uncarried};
 use crate::charter::chronicle::Chronicle;
 
 /// Why no cluster was founded from a backup or an archive.
@@ -207,37 +206,6 @@ pub fn unsound(check: &Check) -> Option<String> {
     ))
 }
 
-/// Writes every CFT shard of `store` to `dir`, and beside them the chunks that
-/// the objects they name lie in, from `source`: what it wrote, in words.
-///
-/// # Errors
-///
-/// When a shard or a chunk is not read or written, or no replica of the meta
-/// shard here has the body of an app that a shard keeps.
-pub async fn written(
-    store: &Store,
-    source: &(impl Source + Sync),
-    dir: &Path,
-) -> Result<String, Unrestored> {
-    let mut backup = Backup::of(store)?;
-    // The meta shard's copy is the first, so it may lack an app that a shard
-    // installed meanwhile.
-    completed(&mut backup, || {
-        let meta = store.inbox().replica(ShardId::META);
-        Ok(meta.map(|meta| meta.copied()).transpose()?)
-    })?;
-    let writing = backup.writing(dir)?;
-    let depot = Depot::open(writing.path().join(CHUNKS))?;
-    let gathered = bodies::gathered(&backup, source, &depot).await;
-    let lost = gathered.map_err(|(space, error)| Unrestored::Bodies(space, error))?;
-    writing.finish()?;
-    let written = format!("{} shards in {}", backup.shards().count(), dir.display());
-    Ok(match lost {
-        0 => written,
-        lost => format!("{written}, but for {lost} chunks of large objects, which no node keeps"),
-    })
-}
-
 /// Records in the meta shard of `backup` the bodies that its shards lack.
 ///
 /// They are those of the versions of apps that the shards keep, from
@@ -248,7 +216,7 @@ pub async fn written(
 /// # Errors
 ///
 /// [`Unrestored::Lacking`] when it is not there either.
-fn completed(
+pub fn completed(
     backup: &mut Backup,
     source: impl FnOnce() -> Result<Option<ShardState>, Unrestored>,
 ) -> Result<(), Unrestored> {

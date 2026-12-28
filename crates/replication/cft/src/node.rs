@@ -76,6 +76,10 @@ mod reads;
 mod status;
 mod trail;
 
+/// How long after it last asked for chunks of an image a replica is still
+/// taken to fetch it, in milliseconds: it asks again well before.
+const FETCHES: u64 = 2_000;
+
 /// Carries messages to the other replicas of the shard.
 ///
 /// A replica calls its link while it holds its core, so a link hands
@@ -988,6 +992,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             logged: 0,
             imager,
             assembly: Assembly::default(),
+            fetched: None,
             compaction,
             trail,
         };
@@ -1325,6 +1330,8 @@ struct Driver<L, M: Machine> {
     imager: Imager<M::Imaging>,
     /// The image a leader is sending it.
     assembly: Assembly<M::Stage>,
+    /// When another replica last asked for chunks of its image.
+    fetched: Option<Time>,
     compaction: Compaction,
     /// Where it keeps what it applied, for whoever copies its log.
     trail: Option<Trail>,
@@ -1637,15 +1644,24 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// Puts a snapshot in place of the entries applied, once there are
     /// enough of them.
     fn compact_if_due(&mut self) -> Result<(), Stopped> {
-        let imaged = self.held.as_ref().map_or(0, Held::size);
-        let growth = (self.logged, imaged);
-        if self
-            .compaction
-            .due(self.core.snapshotted(), self.applied, growth)
-        {
+        if self.due() {
             self.compact()?;
         }
         Ok(())
+    }
+
+    /// Whether enough entries are applied for a snapshot, and no replica
+    /// is fetching the last.
+    fn due(&self) -> bool {
+        let imaged = self.held.as_ref().map_or(0, Held::size);
+        let growth = (self.logged, imaged);
+        let now = self.clock.now();
+        let fetching = self.fetched.is_some_and(|at| now < at.after(FETCHES));
+        let put_off = fetching && self.compaction.put_off(growth);
+        !put_off
+            && self
+                .compaction
+                .due(self.core.snapshotted(), self.applied, growth)
     }
 
     /// Has the machine take an image of the entries applied, if the core
@@ -1737,7 +1753,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
                     return Ok(());
                 }
                 self.assembly
-                    .chunk(at, index, bytes)
+                    .chunk(at, index, bytes, self.clock.now())
                     .map_err(Stopped::Machine)?
             }
         };
@@ -1771,6 +1787,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         if term != self.core.term() || !held.ends_at(at) {
             return Ok(());
         }
+        self.fetched = Some(self.clock.now());
         for chunk in held.chunks(term, lacks).map_err(Stopped::Machine)? {
             self.link.send(to, Mail::Image(chunk));
         }
