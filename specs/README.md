@@ -67,6 +67,8 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`ahead`](ahead/README.md) | Does an app's call across `bft` shards run once, even if its coordinator lies? |
 | [`messages`](messages/README.md) | Is a message between apps handled at most once? |
 | [`letters`](letters/README.md) | Is that still true between `bft` shards, when whoever carries the message lies? |
+| [`calls`](calls/README.md) | Does an app run each call of a daemon once, when the daemon's machine may stop at any moment? |
+| [`mailbox`](mailbox/README.md) | Is what an app asks of a daemon done once, in order, and never lost? |
 | [`publish`](publish/README.md) | Can a CI job put a new version of an app without keeping a key? |
 | [`pages`](pages/README.md) | Is a cached page ever older than what the visitor should see? |
 | [`rollout`](rollout/README.md) | Can a new version go to some people first, and be stopped, while nodes know different things? |
@@ -129,8 +131,8 @@ longer runs.
 | Event | Checks |
 | --- | --- |
 | Pull request | `mutants`, `simulate` and `verify` (2 steps) of the specifications it changes; `replay` when it changes the specification or the code replayed |
-| Push to `main` | `mutants`, `simulate` and `replay` of every specification; `verify` (3 steps) of every one if anything in `specs/` changed |
-| Every night | `verify` (3 steps) of every specification, and `replay` with 1,000 runs of 80 steps |
+| Push to `main` | As a pull request, for what changed since the last push that passed; `verify` (3 steps) of every specification if anything in `specs/` changed |
+| Every night | Every check of every specification: `verify` with 3 steps, and `replay` again with 1,000 runs of 80 steps |
 
 A change to the shared scripts counts as a change to every specification. A change to Markdown
 counts for none.

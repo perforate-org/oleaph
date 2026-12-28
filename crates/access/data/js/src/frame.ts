@@ -51,6 +51,14 @@ export class Writer {
     return this;
   }
 
+  /** What `write` appends, after its length. */
+  sized(write: () => void): this {
+    const at = this.#place(4);
+    write();
+    this.#view.setUint32(at, this.#length - at - 4, LITTLE);
+    return this;
+  }
+
   /** Bytes as they are. */
   raw(value: ArrayLike<number>): this {
     const at = this.#place(value.length);
@@ -90,6 +98,12 @@ export class Writer {
   /** Text, as {@link Writer.bytes} lays its UTF-8. */
   text(value: string): this {
     return this.bytes(TO_UTF8.encode(value));
+  }
+
+  /** Lays bytes out anew, in the same room: what {@link frame} gave is written over. */
+  clear(): this {
+    this.#length = 0;
+    return this;
   }
 
   /** What was laid out so far. */

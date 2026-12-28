@@ -1,0 +1,48 @@
+# Deploys shop, and shows its pull requests. `oleaph link` wrote it for you to change.
+name: oleaph-shop
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+permissions:
+  contents: read
+concurrency: oleaph-shop-${{ github.event.number || github.ref }}
+jobs:
+  build:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: "npm ci && npm run \"build\""
+      - uses: actions/upload-artifact@v6
+        with:
+          name: built
+          path: dist/oleaph
+  # It may ask for a token, so it runs nothing of the repository, whose settings
+  # cargo would read too. GitHub gives no token to a pull request from a fork.
+  deploy:
+    needs: build
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - run: cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: built
+          path: dist/oleaph
+      - run: oleaph deploy shop ${{ github.event.number && format('--pr {0}', github.event.number) }}
+  close:
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - run: cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node
+      - uses: actions/checkout@v6
+      - run: oleaph deploy shop --pr ${{ github.event.number }} --close
