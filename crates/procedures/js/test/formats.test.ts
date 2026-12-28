@@ -4,7 +4,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { defineMap, t, wholeMap } from "@oleaph/data";
+import { defineCell } from "../src/cell.ts";
+import * as db from "../src/db.ts";
 import { change, defineData, isChanged, keptOf, settled } from "../src/formats.ts";
+import { Scope } from "../src/scope.ts";
+import { testDb } from "../src/testing.ts";
 
 type UserV1 = { first: string; last: string };
 type UserV3 = { name: string };
@@ -17,12 +21,17 @@ const users = defineMap("users", t.text, t.json<User>());
 const waits = defineMap("waits", t.text, t.u64);
 const orders = defineMap("orders", t.u32, t.text);
 const plain = defineMap("plain", t.u32, t.bytes);
+const rooms = defineCell("rooms", t.u64);
+const game = Scope.named("game");
+const scores = (room: string) => game.of(room).map("scores", t.text, t.u64);
 
 const toUserV3 = change(users, {
   up: ({ first, last }: UserV1): UserV3 => ({ name: `${first} ${last}` }),
   down: ({ name }): UserV1 => ({ first: name, last: "" }),
 });
 const waitsInMs = change(waits, { from: t.text, up: (seconds) => BigInt(seconds) * 1000n });
+const doubled = <K>(map: Parameters<typeof change<K, bigint, bigint>>[0]) =>
+  change(map, { up: (one: bigint) => one * 2n, down: (two) => two / 2n });
 const toUser = change(users, {
   up: ({ name }: UserV3): User => ({ name, words: name.split(" ").length }),
   down: ({ name }): UserV3 => ({ name }),
@@ -35,7 +44,7 @@ test("migrations are numbered from 2 on, without a gap", () => {
 });
 
 test("a value is read in the format that it says, and written in the one asked for", () => {
-  defineData({ migrations: { 5: toUser, 2: toUserV3, 3: settled(orders), 4: waitsInMs } });
+  defineData({ migrations: { 5: toUser, 2: toUserV3, 3: settled(orders), 4: waitsInMs, 6: doubled(rooms), 7: doubled(scores("any")) } });
   assert.throws(() => defineData({}), /already/);
   assert.deepEqual([isChanged(users), isChanged(waits), isChanged(orders), isChanged(plain)], [true, true, true, false]);
 
@@ -84,4 +93,27 @@ test("a map without changes keeps its bytes as they are, but those that would sa
   assert.deepEqual(kept.fromBytes(kept.toBytes(like)), like);
   assert.throws(() => kept.fromBytes(like), /does not know format 2/);
   assert.deepEqual(keptOf(wholeMap(t.raw, t.bytes), assert.fail).fromBytes(like), like, "every key");
+});
+
+test("a change is of every cell and map that a key or a plot tells apart", () => {
+  testDb.clear();
+  assert.deepEqual([isChanged(rooms.of("a", 7).inPlot(t.u8, 1).held), isChanged(scores("b"))], [true, true]);
+  assert.equal(isChanged(game.map("others", t.text, t.u64)), false);
+  const lobby = rooms.of("lobby");
+  assert.equal(lobby.set(8n), undefined);
+  assert.equal(lobby.get(), 8n);
+  assert.throws(() => lobby.add(1n), /integer/);
+});
+
+test("many values at once are each in the format that they say", () => {
+  testDb.clear();
+  const board = scores("lobby");
+  const { host } = testDb;
+  (host["keys"] as { put: (key: Uint8Array, value: Uint8Array) => void }).put(board.key("ann"), utf8.encode("5"));
+  db.putMany(board, [["bob", 7n]]);
+  assert.deepEqual(db.getMany(board, ["bob", "cat", "ann"]), [7n, undefined, 10n]);
+  assert.deepEqual(db.range(board), [["ann", 10n], ["bob", 7n]]);
+  assert.deepEqual(db.first(board), ["ann", 10n]);
+  assert.deepEqual(db.popLast(board), ["bob", 7n]);
+  assert.equal(db.put(board, "ann", 1n), 10n);
 });

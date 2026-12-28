@@ -61,6 +61,29 @@ impl<K: Key, V: Value> Map<K, V> {
         }
     }
 
+    /// The keys that begin with `prefix`, for what lays out keys of its own.
+    /// It ends with a byte that can be raised, and no key of another map
+    /// begins with it.
+    #[must_use]
+    pub const fn under(prefix: Vec<u8>) -> Self {
+        Self {
+            prefix,
+            history: History::First,
+            types: PhantomData,
+        }
+    }
+
+    /// The map whose keys begin with `prefix`, as those that [`under`](Self::under)
+    /// gives do, and whose values are kept as this one's: in the same formats.
+    #[must_use]
+    pub fn moved(&self, prefix: Vec<u8>) -> Self {
+        Self {
+            prefix,
+            history: self.history.clone(),
+            types: PhantomData,
+        }
+    }
+
     /// Every key, under no prefix: with [`Raw`](crate::Raw) keys, what
     /// Redis commands see.
     #[must_use]
