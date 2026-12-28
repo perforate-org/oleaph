@@ -116,17 +116,20 @@ impl<'j, G: Graph> Judge<'j, G> {
         })
     }
 
-    /// Of which of those that each rule is `asked` of it holds.
-    pub(super) async fn held(&self, asked: Held) -> Result<Held, Broken<G::Error>> {
-        let asked = asked.into_iter().filter(|(_, of)| !of.is_empty());
-        let each = asked.map(|(id, of)| async move {
-            let held = match self.visible.rule(id) {
-                Some(rule) => self.holds(rule, of).await?,
-                None => BTreeSet::new(),
-            };
-            Ok::<_, Broken<G::Error>>((id, held))
-        });
-        Ok(try_join_all(each).await?.into_iter().collect())
+    /// Of which of those that each rule is `asked` of it holds. It is boxed as
+    /// [`Self::after`] is.
+    pub(super) fn held(&self, asked: Held) -> BoxFuture<'_, Result<Held, Broken<G::Error>>> {
+        Box::pin(async move {
+            let asked = asked.into_iter().filter(|(_, of)| !of.is_empty());
+            let each = asked.map(|(id, of)| async move {
+                let held = match self.visible.rule(id) {
+                    Some(rule) => self.holds(rule, of).await?,
+                    None => BTreeSet::new(),
+                };
+                Ok::<_, Broken<G::Error>>((id, held))
+            });
+            Ok(try_join_all(each).await?.into_iter().collect())
+        })
     }
 
     /// Those of `asked` of which `rule` holds.

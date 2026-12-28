@@ -58,8 +58,8 @@ use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
-    MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Readiness, Shown, Span, Stage, TxnId,
-    Unsettled, Version, Window, WriteBatch,
+    MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Prepare, Readiness, Shown, Span, Stage,
+    TxnId, Unsettled, Version, Window, WriteBatch,
 };
 
 mod answering;
@@ -190,6 +190,7 @@ pub(in crate::remote) const LOCKS: u8 = 44;
 const PROOF: u8 = 45;
 const PARTED: u8 = 46;
 const KEPT: u8 = 47;
+const TOO_LARGE: u8 = 48;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -270,7 +271,8 @@ pub enum Request {
 pub(crate) enum Takes {
     /// As long as a read of a few keys, or a write.
     Moments,
-    /// As long as an app runs that only reads: until its fuel is burned.
+    /// As long as an app runs that only reads, until its fuel is burned, or as
+    /// a transaction of many writes.
     Long,
 }
 
@@ -604,6 +606,9 @@ pub enum Reply {
     Refused(Abort),
     /// This node holds no replica of the shard.
     NoReplica,
+    /// The command is longer than one entry of the shard's log may be: it
+    /// never applies.
+    TooLarge,
     /// Something else went wrong.
     Failed(String),
     /// The answer to [`Call::Submit`] and [`Call::Status`].
@@ -848,9 +853,8 @@ impl Call {
 
     /// How long the call may take where it runs.
     pub(crate) fn takes(&self) -> Takes {
-        let reads = |command: &Command| matches!(command, Command::Call(call) if call.access() == Access::Read);
         if matches!(self, Self::Query(_))
-            || matches!(self, Self::Propose(command) if reads(command))
+            || matches!(self, Self::Propose(command) if is_long(command))
         {
             Takes::Long
         } else {
@@ -1140,6 +1144,7 @@ impl Reply {
             | Self::Applied(_)
             | Self::Misrouted(_)
             | Self::Refused(_)
+            | Self::TooLarge
             | Self::Failed(_)
             | Self::Status(_)
             | Self::Statuses(_)
@@ -1252,6 +1257,7 @@ impl Reply {
                 abort.encode(&mut out).map_err(io::Error::other)?;
             }
             Self::NoReplica => out.push(NO_REPLICA),
+            Self::TooLarge => out.push(TOO_LARGE),
             Self::Failed(reason) => put_tagged(&mut out, FAILED, reason.as_bytes())?,
             Self::Status(status) => {
                 out.push(STATUSED);
@@ -1337,6 +1343,7 @@ impl Reply {
             MISROUTED => Self::Misrouted(Shard::decode(&mut reader)?),
             REFUSED => Self::Refused(Abort::decode(&mut reader)?),
             NO_REPLICA => Self::NoReplica,
+            TOO_LARGE => Self::TooLarge,
             FAILED => Self::Failed(
                 String::from_utf8(reader.bytes()?.to_vec()).map_err(|_| DecodeError::Invalid)?,
             ),
@@ -1887,6 +1894,21 @@ pub(crate) const fn bounds(span: &Span) -> (Bound<&[u8]>, Bound<&[u8]>) {
     (Bound::Included(span.start()), end)
 }
 
+/// How many writes a transaction makes at least that takes long. The most that
+/// fit in one entry of a log take about two seconds on one machine, and longer
+/// where others keep the shard too: hardly less than a client waits for what
+/// takes moments.
+const MANY: usize = 1 << 16;
+
+/// Whether `command` takes long where it runs: a call that only reads, or a
+/// transaction of many writes.
+fn is_long(command: &Command) -> bool {
+    let many = |prepare: &Prepare| prepare.transaction().writes().ops().len() >= MANY;
+    matches!(command, Command::Call(call) if call.access() == Access::Read)
+        || matches!(command, Command::Whole(whole) if many(whole.prepare()))
+        || matches!(command, Command::Prepare(prepare) if many(prepare))
+}
+
 /// The reply for a call that failed with `error`.
 fn failed(error: oleaph_consensus::Error) -> Reply {
     match error {
@@ -1896,6 +1918,7 @@ fn failed(error: oleaph_consensus::Error) -> Reply {
         | oleaph_consensus::Error::Lost { leader } => Reply::NotLeader(leader),
         oleaph_consensus::Error::Discarded { leader } => Reply::Discarded(leader),
         oleaph_consensus::Error::Misrouted { shard } => Reply::Misrouted(*shard),
+        oleaph_consensus::Error::Storage(oleaph_storage::Error::BatchTooLarge) => Reply::TooLarge,
         other @ (oleaph_consensus::Error::Storage(_) | oleaph_consensus::Error::Failed(_) | _) => {
             Reply::Failed(other.to_string())
         }

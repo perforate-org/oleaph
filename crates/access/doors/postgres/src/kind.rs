@@ -3,6 +3,8 @@
 //! A client is told a type of each parameter and of each column, by its
 //! number in `PostgreSQL`, and writes and reads values as that type has them.
 
+use std::fmt;
+
 use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::type_check::Type;
 use leaph_sql::Column;
@@ -17,6 +19,16 @@ pub(crate) enum Kind {
     One(Scalar),
     /// An array of them.
     Many(Scalar),
+}
+
+/// As it is written in SQL.
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::One(scalar) => f.write_str(scalar.names().1),
+            Self::Many(scalar) => write!(f, "{}[]", scalar.names().1),
+        }
+    }
 }
 
 /// The type of the language that is closest to `scalar`.

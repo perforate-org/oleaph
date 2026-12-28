@@ -163,6 +163,37 @@ impl Replies {
         failed
     }
 
+    /// The client is to send rows of `width` values, each in `format`.
+    pub(crate) fn copies_in(&mut self, format: Format, width: usize) {
+        self.copies(b'G', format, width);
+    }
+
+    /// Rows of `width` values are to be sent, each in `format`.
+    pub(crate) fn copies_out(&mut self, format: Format, width: usize) {
+        self.copies(b'H', format, width);
+    }
+
+    fn copies(&mut self, tag: u8, format: Format, width: usize) {
+        self.message(tag, |body| {
+            let is_binary = format == Format::Binary;
+            body.push(u8::from(is_binary));
+            body.extend_from_slice(&short(width));
+            for _ in 0..width {
+                body.extend_from_slice(&u16::from(is_binary).to_be_bytes());
+            }
+        });
+    }
+
+    /// A part of such rows, which `write` appends.
+    pub(crate) fn copied(&mut self, write: impl FnOnce(&mut Vec<u8>)) {
+        self.message(b'd', write);
+    }
+
+    /// Those were all.
+    pub(crate) fn copied_all(&mut self) {
+        self.message(b'c', |_| {});
+    }
+
     /// A statement is done: `tag` says which, and of how many rows.
     pub(crate) fn done(&mut self, tag: &str) {
         self.message(b'C', |body| text(body, tag));

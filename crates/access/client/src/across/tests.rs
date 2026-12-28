@@ -342,6 +342,27 @@ fn a_shard_that_refused_to_prepare_is_not_told() {
 }
 
 #[test]
+fn a_transaction_with_a_part_too_large_for_its_log_is_not_tried_again() {
+    for shard in [ShardId::FIRST, ShardId::new(2)] {
+        let shards = Two::new(Some((shard, Reply::TooLarge)));
+        assert_eq!(put_a_and_z(&shards), Transacted::Rejected, "on {shard}");
+        let decided = shards.decided.lock().clone();
+        assert_eq!(
+            decided.first(),
+            Some(&(ShardId::FIRST, Decision::Abort)),
+            "the parts that were prepared are let go: {shard}"
+        );
+        let batch = WriteBatch::new().put("a", "1").put("z", "1");
+        let written = Direct::new(&shards).write(SpaceId::DEFAULT, batch);
+        assert_eq!(
+            written.now_or_never(),
+            Some(Err(Error::TooLarge)),
+            "on {shard}"
+        );
+    }
+}
+
+#[test]
 fn a_shard_whose_rules_bar_a_part_tells_why() {
     for shard in [ShardId::FIRST, ShardId::new(2)] {
         for why in [Barred::Unallowed, Barred::Spent] {
@@ -450,6 +471,21 @@ impl Shards for Lone {
 }
 
 #[test]
+fn a_change_to_a_graph_too_large_for_the_log_is_not_tried_again() {
+    let shards = Lone {
+        whole: Reply::TooLarge,
+        decided: None,
+        asked: Mutex::new(Vec::new()),
+    };
+    let ended = async {
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
+        txn.put(b"a", "1").await.unwrap();
+        txn.settle_graph().await
+    };
+    assert_eq!(ended.now_or_never(), Some(Err(Error::TooLarge)));
+}
+
+#[test]
 fn a_transaction_on_one_shard_commits_in_one_command() {
     let done = |outcome| Reply::Applied(outcome);
     let rolled_back = || done(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
@@ -486,6 +522,13 @@ fn a_transaction_on_one_shard_commits_in_one_command() {
             None,
             None,
             Some(Barred::Spent.into()),
+            false,
+        ),
+        (
+            Reply::TooLarge,
+            None,
+            Some(Transacted::Rejected),
+            None,
             false,
         ),
         (

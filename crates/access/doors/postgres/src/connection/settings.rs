@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Access, Setting};
@@ -67,6 +68,9 @@ const IDLE: [&str; 6] = [
     "row_security",
 ];
 
+/// How long a statement waits for a lock: for good, at first.
+const PATIENCE: (&str, &str) = ("lock_timeout", "0");
+
 /// The settings of a connection.
 #[derive(Debug, Default)]
 pub(super) struct Settings {
@@ -98,7 +102,7 @@ impl Settings {
     /// All of them, as a statement is told that asks about them.
     pub(super) fn all(&self) -> Value {
         let fixed = TOLD.into_iter().chain(ASKED);
-        let first = fixed.chain(IDLE.map(|name| (name, "")));
+        let first = fixed.chain(IDLE.map(|name| (name, ""))).chain([PATIENCE]);
         let mut all: BTreeMap<_, _> = first
             .map(|(name, value)| (name.to_ascii_lowercase(), value))
             .collect();
@@ -119,7 +123,7 @@ impl Settings {
         if let Some(value) = self.set.get(&name.to_ascii_lowercase()) {
             return Ok(value);
         }
-        let mut fixed = TOLD.iter().chain(&ASKED);
+        let mut fixed = TOLD.iter().chain(&ASKED).chain([&PATIENCE]);
         let fixed = fixed.find(|(known, _)| is_called(known));
         if let Some((_, value)) = fixed {
             return Ok(value);
@@ -171,6 +175,14 @@ impl Settings {
             let _was = self.set.insert(name, called.clone());
             return Ok(Heard::Changed(TIME_ZONE, called));
         }
+        if name == PATIENCE.0 {
+            if length(&value).is_none() {
+                let said = format!("invalid value for parameter \"{name}\": \"{value}\"");
+                return Err(Refusal::new(State::BadSetting, said));
+            }
+            let _was = self.set.insert(name, value);
+            return Ok(Heard::Quiet);
+        }
         let mut fixed = TOLD.iter().chain(&ASKED);
         if let Some((called, only)) = fixed.find(|(known, _)| known.eq_ignore_ascii_case(&name)) {
             if is_same(&name, &value, only) {
@@ -204,6 +216,12 @@ impl Settings {
     /// The zone that its clocks are set to, unless that is UTC.
     pub(super) const fn zone(&self) -> Option<&SessionZone> {
         self.zone.as_ref()
+    }
+
+    /// How long a statement waits for a lock, unless that is for good.
+    pub(super) fn patience(&self) -> Option<Duration> {
+        let set = self.set.get(PATIENCE.0)?;
+        length(set).filter(|length| !length.is_zero())
     }
 
     /// `parameters`, and the zone that a statement is to go by.
@@ -252,6 +270,24 @@ const READ_ONLY: &str = "default_transaction_read_only";
 const ON: &str = "on";
 const OFF: &str = "off";
 
+/// How long `text` says, a number of milliseconds or of the unit after it.
+fn length(text: &str) -> Option<Duration> {
+    let text = text.trim();
+    let digits = text.find(|letter: char| !letter.is_ascii_digit());
+    let (number, unit) = text.split_at_checked(digits.unwrap_or(text.len()))?;
+    let number = number.parse::<u64>().ok()?;
+    let micros = match unit.trim() {
+        "us" => 1,
+        "" | "ms" => 1_000,
+        "s" => 1_000_000,
+        "min" => 60_000_000,
+        "h" => 3_600_000_000,
+        "d" => 86_400_000_000,
+        _ => return None,
+    };
+    number.checked_mul(micros).map(Duration::from_micros)
+}
+
 /// Whether `value` says of `name` that it is to be `only`, in other words.
 fn is_same(name: &str, value: &str, only: &str) -> bool {
     let bare = |text: &str| {
@@ -277,6 +313,7 @@ fn is_same(name: &str, value: &str, only: &str) -> bool {
 mod tests {
     use std::borrow::Cow;
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     use leaph_sql::Access;
     use oleaph_query::{Value, ZONE};
@@ -396,5 +433,32 @@ mod tests {
         let back = Heard::Changed("default_transaction_read_only", "off".to_owned());
         assert_eq!(settings.set(name, None), Ok(back));
         assert_eq!(settings.get(name), Ok("off"));
+    }
+
+    #[test]
+    fn a_lock_is_waited_for_as_long_as_is_set() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.patience(), None);
+        for (said, micros) in [
+            ("7us", 7),
+            ("7", 7_000),
+            (" 7 ms ", 7_000),
+            ("7s", 7_000_000),
+            ("7min", 420_000_000),
+            ("2h", 7_200_000_000),
+            ("2d", 172_800_000_000),
+        ] {
+            assert!(set(&mut settings, "Lock_Timeout", said).is_some(), "{said}");
+            let patience = settings.patience();
+            assert_eq!(patience, Some(Duration::from_micros(micros)), "{said}");
+        }
+        for wrong in ["", "s", "-1", "1.5s", "7 weeks", "99999999999999999d"] {
+            assert!(
+                set(&mut settings, "lock_timeout", wrong).is_none(),
+                "{wrong}"
+            );
+        }
+        assert!(set(&mut settings, "lock_timeout", "0s").is_some());
+        assert_eq!(settings.patience(), None);
     }
 }

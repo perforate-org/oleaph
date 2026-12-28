@@ -152,6 +152,14 @@ mod tests {
             ),
             "too large"
         );
+        let told = oleaph_consensus::Error::from(Error::ProposalTooLarge { len: 1 });
+        assert!(
+            matches!(
+                told,
+                oleaph_consensus::Error::Storage(oleaph_storage::Error::BatchTooLarge)
+            ),
+            "as a command that is too long itself"
+        );
     }
 
     #[test]

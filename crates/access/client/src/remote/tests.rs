@@ -134,6 +134,10 @@ impl Replicated for Fake {
         self.shard.clone()
     }
 
+    fn moment(&self) -> Deadline {
+        Deadline::ZERO
+    }
+
     const READS: Reads = Reads::Linearizable;
 
     fn route(&self) -> Route {
@@ -766,6 +770,14 @@ fn a_write_on_the_fast_path_is_appended_applied_or_witnessed() {
         Reply::Misrouted(left()),
         "misrouted"
     );
+}
+
+#[test]
+fn a_command_that_no_log_takes_is_told_apart() {
+    let large = oleaph_consensus::Error::Storage(oleaph_storage::Error::BatchTooLarge);
+    assert_eq!(super::failed(large), Reply::TooLarge);
+    let empty = oleaph_consensus::Error::Storage(oleaph_storage::Error::EmptyBatch);
+    assert!(matches!(super::failed(empty), Reply::Failed(_)));
 }
 
 #[test]

@@ -23,9 +23,8 @@ use std::collections::BTreeSet;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::{CmpOp, SetOp};
-use leaph_gql::postgres::Drawn;
 
-use self::change::{Change, Merge};
+use self::change::{Change, Drawing, Merge};
 use self::column::ResultColumn;
 use self::expr::{Expr, Fold, Labels, Order};
 use self::lower::Ending;
@@ -479,7 +478,7 @@ pub(crate) enum Step {
         columns: Vec<(Slot, Slot)>,
     },
     /// The same rows, each with a value that nobody can tell before.
-    Draw(Slot, Drawn),
+    Draw(Slot, Drawing),
     /// The same rows, after a change of the graph.
     Change(Change),
     /// A row for each match of a branch, or the row itself with what is made
@@ -594,6 +593,7 @@ impl Step {
                 exprs
             }
             Self::Project(columns, _) => columns.iter_mut().map(|(_, value)| value).collect(),
+            Self::Draw(_, drawing) => drawing.exprs().iter_mut().collect(),
             Self::Window(window) => window.exprs(),
             Self::Sort(keys) => keys.iter_mut().map(|(key, _)| key).collect(),
             Self::Leading(leading) => leading.by.iter_mut().map(|(key, _)| key).collect(),
@@ -610,7 +610,6 @@ impl Step {
             | Self::Combine { .. }
             | Self::Aside(_)
             | Self::Current
-            | Self::Draw(..)
             | Self::Change(_)
             | Self::Merge(..) => Vec::new(),
         }
@@ -740,7 +739,7 @@ impl Step {
 
 #[cfg(test)]
 mod tests {
-    use leaph_gql::postgres::Drawn;
+    use super::change::Drawing;
 
     use super::{
         Around, Beside, Branch, Fixpoint, Leading, Listed, Repeats, Slot, Step, Unmatched,
@@ -795,7 +794,7 @@ mod tests {
 
     #[test]
     fn a_step_draws_if_either_of_its_parts_does() {
-        let drawing = || vec![Step::Draw(Slot(1), Drawn::Random)];
+        let drawing = || vec![Step::Draw(Slot(1), Drawing::Fraction)];
         for of in PARTED {
             assert!(of([drawing(), Vec::new()]).draws());
             assert!(of([Vec::new(), drawing()]).draws());

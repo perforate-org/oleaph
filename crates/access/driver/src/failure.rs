@@ -75,7 +75,7 @@ codes! {
     /// between nodes that it may not go between.
     ConstraintViolation = "constraint-violation",
     /// The part of the graph a node lies in, the node, or the space
-    /// holds no more.
+    /// holds no more, or a transaction is too large.
     LimitExceeded = "limit-exceeded",
     /// A shard no longer knows what it held at a snapshot's moment: a new
     /// snapshot may do.
@@ -144,6 +144,7 @@ impl From<ClientError> for Failure {
             ClientError::Scattered => Code::CrossShard,
             ClientError::Unsettled(_) => Code::SnapshotExpired,
             ClientError::Overread => Code::QueryFailed,
+            ClientError::TooLarge => Code::LimitExceeded,
             ClientError::Unjudged
             | ClientError::Recorded(_)
             | ClientError::Unmixed(_)
@@ -404,6 +405,7 @@ mod tests {
             (ClientError::Contended, Code::Conflict),
             (ClientError::Scattered, Code::CrossShard),
             (ClientError::Overread, Code::QueryFailed),
+            (ClientError::TooLarge, Code::LimitExceeded),
             (
                 ClientError::Unsettled(Unsettled::Forgotten),
                 Code::SnapshotExpired,

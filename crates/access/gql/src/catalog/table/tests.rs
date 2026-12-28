@@ -4,12 +4,16 @@ use lara_graph::EdgeLabel;
 use leaph_gql::Value;
 use oleaph_codec::Reader;
 
-use super::{Column, Orphan, Rows, Sequence, Stage, Table, Tables, Undeclared};
+use leaph_sql::schema::Steps;
+
+use super::sequence::{Sequence, Sequences};
+use super::{Column, Orphan, Rows, Stage, Table, Tables, Undeclared};
 use crate::catalog::Catalog;
 use crate::catalog::by::By;
 use crate::catalog::index::{IndexId, Phase, Sharing};
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
+use crate::catalog::permit::{Extent, Permit, Right, Selected};
 use crate::parsed::{Parsed, Unfit};
 use crate::{Definition, Pace, TableChange, Text};
 
@@ -46,7 +50,12 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
         TableChange::Bind(rows, key) => (catalog.bind(rows, &key), rows),
         TableChange::Unbind(rows, name, ..) => (catalog.unbind(rows, &name), rows),
         TableChange::Drop(rows, ..) => (catalog.leave(rows), rows),
-        TableChange::Index(_) | TableChange::Astray(..) => panic!("{sql} is of nothing"),
+        TableChange::Index(_)
+        | TableChange::Count(..)
+        | TableChange::Own(..)
+        | TableChange::Restart(..)
+        | TableChange::Uncount(..)
+        | TableChange::Astray(..) => panic!("{sql} is of no table"),
     }
 }
 
@@ -167,12 +176,15 @@ fn a_column_that_numbers_rows_has_numbers_of_its_own() {
         let sequence = column.sequence(rows).unwrap();
         assert_eq!(sequence.ahead(), ahead, "{kind}");
         let of = (rows, column.property());
-        let own = Sequence::new(of, &column.kind, since(&catalog, rows));
+        let own = Sequence::new(of, Steps::of(&column.kind), since(&catalog, rows));
         assert_eq!(sequence, own, "it begins with its table");
-        assert!(catalog.has_sequence(&sequence.name()), "{kind}");
+        assert!(
+            catalog.sequence_told(&sequence.name()) == Some(sequence),
+            "{kind}"
+        );
         assert!(names.insert(sequence.name()), "{kind}");
     }
-    assert!(!catalog.has_sequence(&[]), "none is called so");
+    assert!(catalog.sequence_told(&[]).is_none(), "none is called so");
 }
 
 #[test]
@@ -545,4 +557,57 @@ fn a_query_is_told_the_tables_that_it_is_of() {
     assert_eq!(told.property(&name("id")), all.property(&name("id")));
     let table: Option<&Table> = told.table(nodes);
     assert_eq!(table, all.table(nodes));
+}
+
+/// `catalog` with the sequence that `sql` makes.
+fn counting(catalog: &Catalog, sql: &str) -> Catalog {
+    match defined(catalog, sql) {
+        (TableChange::Count(name, separate, _), catalog) => {
+            catalog.count(&name, &separate).unwrap()
+        }
+        (change, _) => panic!("{sql}: {change:?}"),
+    }
+}
+
+#[test]
+fn a_sequence_is_seen_with_the_column_that_it_belongs_to() {
+    let (mut catalog, _) = done(&Catalog::default(), PERSON);
+    for sql in [
+        "CREATE SEQUENCE alone",
+        "CREATE SEQUENCE of_age OWNED BY person.age",
+        "CREATE SEQUENCE of_name OWNED BY person.name",
+    ] {
+        catalog = counting(&catalog, sql);
+    }
+    let person = || Selected::Nodes(name("person"));
+    let see = Permit::new(person(), Right::See);
+    let age = Extent::Property(name("age"));
+    let read = Permit::new(person(), Right::Read(age));
+    let seen = |permits: &[&Permit]| {
+        let allowed = permits.iter().copied().cloned().collect();
+        let seen = catalog.seen(&catalog.visible(&allowed));
+        let all = seen.separate().map(|(name, _)| name.to_string());
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(seen(&[&see, &read]), ["of_age"]);
+    for some in [&see, &read] {
+        assert!(seen(&[some]).is_empty(), "{some:?}");
+    }
+}
+
+#[test]
+fn sequences_are_kept_in_the_order_of_their_names() {
+    let entry = |named: &str| {
+        let catalog = counting(&Catalog::default(), &format!("CREATE SEQUENCE {named}"));
+        let mut bytes = Vec::new();
+        catalog.tables.sequences.encode(&mut bytes).unwrap();
+        bytes.split_off(4)
+    };
+    let [a, b] = ["a", "b"].map(entry);
+    for (entries, count) in [([&a, &b], Some(2)), ([&b, &a], None), ([&a, &a], None)] {
+        let mut bytes = 2_u32.to_le_bytes().to_vec();
+        bytes.extend(entries.into_iter().flatten());
+        let read = Sequences::decode(&mut Reader::new(&bytes));
+        assert_eq!(read.ok().map(|all| all.iter().count()), count);
+    }
 }
