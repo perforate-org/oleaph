@@ -1,7 +1,7 @@
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use oleaph_codec::Reader;
+use oleaph_codec::{Order, Reader};
 use oleaph_graph::{Change, Found, GraphRead, Vgp};
 use proptest::prelude::*;
 
@@ -514,6 +514,11 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
             .unwrap(),
         [group::key(b"a", b"y")]
     );
+    let within = (Included(first.as_slice()), Excluded(past.as_slice()));
+    assert_eq!(
+        keys.first_between(Order::Descending, within, 1).unwrap(),
+        [group::key(b"a", b"y")]
+    );
     let (ok, strayed) = keys.into_parts();
     assert!(ok.is_none() && strayed.is_none(), "nothing strayed");
 
@@ -532,6 +537,8 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
         assert!(outside.count_between(start, end).is_err());
         assert!(outside.nth_between(start, end, 0).is_err());
         assert!(outside.some_between(start, end, 0, 1).is_err());
+        let ahead = outside.first_between(Order::Ascending, (start, end), 1);
+        assert!(ahead.is_err());
         assert!(outside.into_parts().1.is_some(), "strayed");
     }
     let mut past_it = Declared::new(&declaring, &mut held);

@@ -210,6 +210,14 @@ impl Cluster {
             self.carry(id, settled);
         }
         self.check_leaders();
+        self.check_return(id);
+    }
+
+    /// `id` holds no change that brought it back beside what it had before
+    /// it was left out: it dropped that.
+    fn check_return(&self, id: NodeId) {
+        let core = &self.replicas[&id].core;
+        assert_eq!(core.returned(), None, "{id} goes on with its old log");
     }
 
     /// Has the leader, if any, start a change to random voters and

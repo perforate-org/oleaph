@@ -34,6 +34,10 @@ export type {
   QueryValue,
   TemporalValue,
 } from "@oleaph/data";
+export { type Of, Scope, type ScopeKey } from "./scope.ts";
+export { defineSet, TypedSet } from "./set.ts";
+export { defineCell, TypedCell } from "./cell.ts";
+export { defineType, type Defined } from "./structure.ts";
 export { Call, Failed } from "./call.ts";
 export { Card, type Kind, type Parameter } from "./cards.ts";
 export { fired, answer, reply, type Answer, type Fired, type Reply, type Unanswered } from "./replies.ts";

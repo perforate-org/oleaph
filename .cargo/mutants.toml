@@ -1,5 +1,9 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # `()` is its own default, and no bytes are the same empty list however
+    # they are written.
+    "replace <impl KeyPart for \\(\\)>::read -> .* with Ok\\(Default::default\\(\\)\\)",
+    "replace <impl Value for \\(\\)>::to_bytes -> Vec<u8> with vec!\\[\\]",
     # A slot of a sharing map is never packed, so none is unpacked, and an
     # empty one is the default.
     "replace <impl Pack for Slot<V>>::unpack -> Self with Default::default\\(\\)",
@@ -32,14 +36,14 @@ exclude_re = [
     "disk/wal/src/at/windows.rs",
     "node/src/client/daemon.rs",
     # A bucket's operations on objects are the host's imports as well.
-    "procedures/guest/src/objects.rs.*Bucket::",
+    "procedures/guest/src/kept/objects.rs.*Bucket::",
     # So too for the search of a map: the web guest's `/find` runs it.
-    "procedures/guest/src/search.rs.*replace find ",
+    "procedures/guest/src/area/search.rs.*replace find ",
     # So too for a job's start, stop and firing, which read and write its
     # maps and set its timers; the web guest's job runs them
     # (a_handlers_job_runs_every_period_until_it_stops).
-    "procedures/guest/src/every.rs.*Every::(running|start|start_at|stop|fired|set)",
-    "procedures/guest/src/every.rs.*replace (running|started) -> Map",
+    "procedures/guest/src/kept/every.rs.*Every::(running|start|start_at|stop|fired|set)",
+    "procedures/guest/src/kept/every.rs.*replace (running|started) -> Map",
     # A call's catalog neither holds nor reads chunks: it puts only bodies
     # that lie in the entry and reads only those, so nothing asks these.
     "replace <impl Store for Shared>::(hold|chunk) ",
