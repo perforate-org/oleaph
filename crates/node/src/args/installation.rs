@@ -142,8 +142,8 @@ impl Installation {
             }
             Self::Rollback(app) => {
                 let kept = kept.ok_or_else(|| Untold::Uninstalled(app.clone()))?;
-                match kept.before().first() {
-                    Some(&digest) => Install::Switch { app, digest },
+                match kept.previous() {
+                    Some(digest) => Install::Switch { app, digest },
                     None => return Err(Untold::Unprecedented(app)),
                 }
             }
@@ -211,13 +211,11 @@ pub fn naming(install: &Install, done: &str) -> String {
 }
 
 /// The versions of an app that `kept` says are, a line each, the one it runs
-/// first: `live`, `before` or `tried`, and the version.
+/// first: what it is kept for ([`Role`](oleaph_storage::Role)), and the version.
 #[must_use]
 pub fn listed(kept: &Editions) -> String {
-    let line = |stage: &str, digest: Digest| format!("{stage} {}", Edition::of(digest));
-    std::iter::once(line("live", kept.live()))
-        .chain(kept.before().iter().map(|digest| line("before", *digest)))
-        .chain(kept.tried().iter().map(|digest| line("tried", *digest)))
+    kept.roles()
+        .map(|(role, digest)| format!("{role} {}", Edition::of(digest)))
         .collect::<Vec<_>>()
         .join("\n")
 }

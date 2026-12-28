@@ -227,7 +227,7 @@ pub(in crate::remote) async fn editions(replica: &impl Replicated, app: AppName)
         })
         .await;
     match kept {
-        Ok(Some(editions)) => Reply::Editions(editions),
+        Ok(Some(editions)) => Reply::Editions(Box::new(editions)),
         Ok(None) => Reply::Refused(Abort::Uninstalled),
         Err(error) => failed(error),
     }

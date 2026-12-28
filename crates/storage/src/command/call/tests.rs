@@ -800,6 +800,7 @@ fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
 
 mod ahead;
 mod apps;
+mod rollout;
 mod tried;
 mod web;
 

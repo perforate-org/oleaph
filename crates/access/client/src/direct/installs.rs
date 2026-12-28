@@ -96,7 +96,7 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         let shard = direct.locate(space, &[])?;
         let reply = direct.call(shard, Call::Editions(app.clone())).await?;
         if let Reply::Editions(editions) = reply {
-            Ok(editions)
+            Ok(*editions)
         } else {
             Err(Error::of(reply))
         }

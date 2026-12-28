@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use futures_util::FutureExt as _;
 use oleaph_meta::Leaving;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Debut, Destinations, Digest, Editions, Fuel, Heap, Install,
-    Outcome, ReadFuel, Searchable, Version, Writers,
+    Allowance, AppName, Bodies, Candidate, Debut, Destinations, Digest, Editions, Fuel, Heap,
+    Install, Outcome, ReadFuel, Searchable, Version, Writers,
 };
 
 use super::{ERASING, Shape, Step, Steps, asserted, changes, recounted};

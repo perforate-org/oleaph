@@ -187,7 +187,10 @@ impl Procedures {
         if let Some(app) = by_app {
             let home = call.home();
             let sent = outcalls.into_iter();
-            let sent = sent.map(|outcall| (home.clone(), Sent::new(app.clone(), outcall)));
+            let sent = sent.map(|outcall| {
+                let by_call = Sent::new(app.clone(), outcall).of_person(call.person());
+                (home.clone(), by_call)
+            });
             self.send((at, now), sent);
         }
         if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {
@@ -242,7 +245,7 @@ impl Procedures {
     /// # Errors
     ///
     /// [`Abort::Uninstalled`] when the app is not installed here,
-    /// [`Abort::Reinstalled`] when it is at another version,
+    /// [`Abort::Reinstalled`] when it runs that version no more,
     /// [`Abort::Ungranted`] when `writes` holds a key outside its area
     /// that its grants do not open, or they do not let it do `drawn` in the
     /// graph, and [`Abort::Full`] or
@@ -255,7 +258,9 @@ impl Procedures {
     ) -> Result<(), Abort> {
         match self.apps.get(app) {
             None => Err(Abort::Uninstalled),
-            Some(installed) if installed.live() != digest => Err(Abort::Reinstalled),
+            Some(installed) if !installed.running().any(|run| run == digest) => {
+                Err(Abort::Reinstalled)
+            }
             Some(_) if self.steps_out(app, writes) || self.draws_past(app, drawn) => {
                 Err(Abort::Ungranted)
             }
@@ -402,7 +407,7 @@ impl Procedures {
                 let _kept = kept.is_some_and(|editions| editions.switch(digest));
             }
             Install::Versions { app, editions } => {
-                modules::expect([editions.live()]);
+                modules::expect(editions.running());
                 let _was = self.apps.insert(app, editions);
             }
             Install::Removal(app) | Install::Erasure(app) => {

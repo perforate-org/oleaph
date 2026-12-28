@@ -628,7 +628,7 @@ pub enum Reply {
     /// The answer to [`Call::Face`]: the digest of the app's body, too.
     Face(Digest, Faced),
     /// The answer to [`Call::Editions`].
-    Editions(Editions),
+    Editions(Box<Editions>),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
@@ -1361,7 +1361,7 @@ impl Reply {
             JUDGED => Self::Judged(search::read_judged(&mut reader)?),
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
             REHEARSED => Self::Rehearsed(Box::new(Rehearsed::decode(&mut reader)?)),
-            KEPT => Self::Editions(Editions::decode(&mut reader)?),
+            KEPT => Self::Editions(Box::new(Editions::decode(&mut reader)?)),
             FACED => {
                 let (digest, face) = query::read_face(&mut reader)?;
                 Self::Face(digest, face)

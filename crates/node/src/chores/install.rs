@@ -373,8 +373,8 @@ struct Shape {
 }
 
 /// What makes a shard that is as `installed` says as `recorded` says,
-/// with each version that is `ready`: an app whose version to run is not is
-/// left for a later round.
+/// with each version that is `ready`: an app is left for a later round while
+/// a version it is to run is not, be it for some people only.
 fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -> Vec<Install> {
     let mut changes: Vec<Install> = recorded
         .apps
@@ -389,7 +389,9 @@ fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -
                 .tried()
                 .first()
                 .is_some_and(|digest| ready(*digest));
-            ready(editions.live())
+            // Each begins to be made ready, whether the first is or not.
+            let lacking = editions.running().filter(|digest| !ready(*digest));
+            lacking.count() == 0
         })
         .map(|(app, editions)| Install::Versions {
             app: app.clone(),

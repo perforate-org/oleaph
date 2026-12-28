@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use oleaph_meta::{Day, Meta, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
-use oleaph_storage::{AppName, Curb, Digest, Edition, Editions, Grants, Limits, Spent};
+use oleaph_storage::{AppName, Curb, Edition, Editions, Grants, Limits, Role, Spent};
 
 use super::{Unrecorded, enlisted, recounted, told};
 use crate::args::installation::publishing::Publishing;
@@ -100,17 +100,14 @@ pub(crate) async fn apps(meta: &Meta<'_, Replica, Quic>) -> String {
                         let curbed = curbs
                             .get(app)
                             .map_or_else(String::new, |curb| format!(" curbed {curb}"));
-                        let shown = |stage: &str, versions: &[Digest]| {
-                            versions
-                                .iter()
-                                .map(|digest| format!(" {stage} {}", Edition::of(*digest)))
-                                .collect::<Vec<_>>()
-                                .concat()
-                        };
-                        let before = shown("before", editions.before());
-                        let tried = shown("tried", editions.tried());
+                        let beside: Vec<String> = editions
+                            .roles()
+                            .filter(|(role, _)| *role != Role::Live)
+                            .map(|(role, digest)| format!(" {role} {}", Edition::of(digest)))
+                            .collect();
+                        let beside = beside.concat();
                         format!(
-                            "{app} {}{before}{tried}{granted} burned {} stores {}{limited}{curbed}",
+                            "{app} {}{beside}{granted} burned {} stores {}{limited}{curbed}",
                             editions.live().hex(),
                             used.fuel(),
                             used.stored()
