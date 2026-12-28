@@ -1120,12 +1120,12 @@ fn numbered_alike(edges: impl Iterator<Item = Edge>) -> impl Iterator<Item = Edg
 
 #[cfg(test)]
 mod tests {
-    use lara_graph::{EdgeLabel, NodeId};
+    use lara_graph::{EdgeLabel, NodeId, NodeLabel};
     use leaph_gql::Value;
     use oleaph_data::{PropertyId, Record};
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
-    use super::{Edge, Edges, Facts, Owner, Want, told_apart};
+    use super::{Edge, Edges, Facts, Glimpsed, Owner, Want, told_apart};
     use crate::catalog::Catalog;
     use crate::catalog::index::{Indexes, Purpose, Sharing};
     use crate::catalog::name::Name;
@@ -1169,6 +1169,33 @@ mod tests {
         let edges = [edge(known, 1), edge(known, 2), edge(other, 3)].into();
         let unknown = Want::Record(Owner::Edge(edge(known, 2)));
         assert_eq!(facts.unindexed_edges(&edges), [unknown].into());
+    }
+
+    /// Sees nothing.
+    struct Blind;
+
+    impl Glimpsed for Blind {
+        fn labels(&self, _vertex: GlobalVertexId) -> Option<Vec<NodeLabel>> {
+            None
+        }
+
+        fn has(&self, _edge: Edge) -> bool {
+            false
+        }
+
+        fn record(&self, _owner: Owner, _record: &Record) -> Record {
+            Record::default()
+        }
+    }
+
+    #[test]
+    fn who_sees_little_of_the_changes_hears_what_the_graph_said_of_its_indexes() {
+        let catalog = Catalog::default();
+        let mut facts = Facts::keeping(&catalog);
+        assert_eq!(facts.seen_by(&catalog, &Blind).mark(), None);
+        let mark = Some(catalog.mark().next());
+        facts.meet(mark);
+        assert_eq!(facts.seen_by(&catalog, &Blind).mark(), mark);
     }
 
     #[test]
