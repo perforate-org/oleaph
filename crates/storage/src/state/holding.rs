@@ -14,6 +14,7 @@ use std::sync::Arc;
 use oleaph_data::Format;
 use oleaph_graph::Touched;
 
+use self::rewriting::Turn;
 use self::setup::Mark;
 pub use self::trial::{Trials, Tried};
 use super::medium::is_ordered;
@@ -451,14 +452,14 @@ impl<M: Medium> KvStateOn<M> {
             return self.rewrite((app, version), graph, noted);
         }
         if let Install::Format { app, with } = &install {
-            let format = match self.format_with(app, *with) {
+            let format = match reading::format_with(&self.procedures, app, *with) {
                 Ok(format) => format,
                 Err(abort) => return Ok(Outcome::Aborted(abort)),
             };
             self.procedures.write_in(app, format);
             return self.write(version, WriteBatch::new(), noted);
         }
-        let turning = match self.turning(&install) {
+        let turning = match reading::turning(&self.procedures, &install) {
             Ok(turning) => turning,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
@@ -720,6 +721,69 @@ impl<M: Medium> KvStateOn<M> {
     /// spent anything: see [`Spent`].
     pub fn usage(&self) -> impl Iterator<Item = (&AppName, Spent)> {
         self.procedures.usage()
+    }
+
+    /// Has `app` rewrite some of the values that may be in a format of
+    /// before, if any are left and it did not stop at one.
+    fn rewrite(
+        &mut self,
+        (app, version): (&AppName, Version),
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error> {
+        let state = (&self.latest(), &self.locks);
+        let turn = match Turn::next(state, &self.procedures, app, graph.keys())? {
+            Ok(Some(turn)) => turn,
+            Ok(None) => return self.write(version, WriteBatch::new(), noted),
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
+        };
+        let Some(call) = turn.call() else {
+            turn.done(&mut self.procedures, 0);
+            return self.write(version, WriteBatch::new(), noted);
+        };
+        let (failed, burned) = self.have(&call, version, graph, noted)?;
+        match failed {
+            None => {
+                match turn.missed(&self.latest(), &call)? {
+                    None => turn.done(&mut self.procedures, burned),
+                    Some(stopped) => self.procedures.faltered(app, 1, stopped),
+                }
+                Ok(Outcome::Committed(version))
+            }
+            Some(Abort::Unstarted(reason)) => {
+                turn.failed(&mut self.procedures, reason);
+                self.write(version, WriteBatch::new(), noted)
+            }
+            // This may pass.
+            Some(abort) => Ok(Outcome::Aborted(abort)),
+        }
+    }
+
+    /// Has an app do what `call` says at `version`: why it did not, if it did
+    /// not, and the fuel that it burned.
+    fn have(
+        &mut self,
+        call: &Call,
+        version: Version,
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<(Option<Abort>, u64), M::Error> {
+        let call = graph
+            .keys()
+            .map_or_else(|| call.clone(), |held| self.opened(call, held).into_owned());
+        let mut burned = 0;
+        let ended = self.call(version, (&call, None), graph, &mut |note| {
+            if let Noted::Burned(fuel) = note {
+                burned = fuel;
+            }
+            noted(note);
+        })?;
+        let failed = setup::failed(ended);
+        if failed.is_none() && self.version < version {
+            // It wrote nothing, and what the shard knows of it changes.
+            let _committed: Outcome = self.write(version, WriteBatch::new(), noted)?;
+        }
+        Ok((failed, burned))
     }
 
     /// The outcalls the shard awaits answers to, in the order they were

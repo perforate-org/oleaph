@@ -530,7 +530,7 @@ pub(super) fn leave(
     kept: Option<&Editions>,
 ) -> Result<()> {
     let begun = kept.filter(|kept| kept.start() != Start::Running);
-    let begun = begun.map(|kept| Data::all(kept.writing().format()));
+    let begun = begun.map(|editions| Data::all(editions.writing().format()));
     if let Some(mut data) = read(txn, of)?.or(begun) {
         data.goal = None;
         record(txn, of, &data)?;

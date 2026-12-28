@@ -182,7 +182,7 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         let shard = direct.locate(space, &[])?;
         let reply = direct.call(shard, Call::Editions(app.clone())).await?;
         if let Reply::Editions(editions, _) = reply {
-            Ok(editions)
+            Ok(*editions)
         } else {
             Err(Error::of(reply))
         }
@@ -202,10 +202,11 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         let direct = Direct::new(self.shards);
         let mut kept = Vec::new();
         for shard in self.listed(space).await {
-            match direct.call(shard, Call::Editions(app.clone())).await? {
-                Reply::Editions(editions, left) => kept.push((shard, editions, left)),
-                Reply::Refused(Abort::Uninstalled) => {}
-                other => return Err(Error::of(other)),
+            let reply = direct.call(shard, Call::Editions(app.clone())).await?;
+            if let Reply::Editions(editions, left) = reply {
+                kept.push((shard, *editions, left));
+            } else if !matches!(reply, Reply::Refused(Abort::Uninstalled)) {
+                return Err(Error::of(reply));
             }
         }
         Ok(kept)

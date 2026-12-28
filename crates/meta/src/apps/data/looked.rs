@@ -130,7 +130,7 @@ impl Look {
     }
 
     /// How far the shard is, where the records say `writing`.
-    pub(super) fn far(&self, writing: Writing) -> Far<'_> {
+    pub(super) const fn far(&self, writing: Writing) -> Far<'_> {
         if self.stamp < writing.stamp() {
             return Far::Behind;
         }

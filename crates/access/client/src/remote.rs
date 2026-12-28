@@ -629,7 +629,7 @@ pub enum Reply {
     /// The answer to [`Call::Face`]: the digest of the app's body, too.
     Face(Digest, Faced),
     /// The answer to [`Call::Editions`].
-    Editions(Editions, Left),
+    Editions(Box<Editions>, Left),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
@@ -1268,11 +1268,7 @@ impl Reply {
             Self::Judged(placed) => search::put_judged(&mut out, placed)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
-            Self::Editions(editions, left) => {
-                out.push(KEPT);
-                editions.encode(&mut out);
-                left.encode(&mut out)?;
-            }
+            Self::Editions(editions, left) => query::put_editions(&mut out, editions, left)?,
             Self::Face(digest, face) => query::put_face(&mut out, *digest, *face),
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Parted(told) => told.encode(&mut out)?,
@@ -1366,7 +1362,10 @@ impl Reply {
             JUDGED => Self::Judged(search::read_judged(&mut reader)?),
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
             REHEARSED => Self::Rehearsed(Box::new(Rehearsed::decode(&mut reader)?)),
-            KEPT => Self::Editions(Editions::decode(&mut reader)?, Left::decode(&mut reader)?),
+            KEPT => Self::Editions(
+                Box::new(Editions::decode(&mut reader)?),
+                Left::decode(&mut reader)?,
+            ),
             FACED => {
                 let (digest, face) = query::read_face(&mut reader)?;
                 Self::Face(digest, face)

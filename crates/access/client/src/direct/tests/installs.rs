@@ -64,7 +64,7 @@ fn committees(looks: &[&[u64]], replies: Vec<Reply>) -> Scripted {
     // What an app keeps is asked for first.
     let (first, last) = (looks.first(), looks.last());
     let each = first.into_iter().chain(looks);
-    let looks = each.chain(last.into_iter().cycle().take(16)).map(|ids| {
+    let found = each.chain(last.into_iter().cycle().take(16)).map(|ids| {
         ids.iter()
             .map(|id| Shard::whole(SpaceId::DEFAULT, ShardId::new(*id)))
             .chain([Shard::whole(SpaceId::new(9), ShardId::new(99))])
@@ -72,7 +72,7 @@ fn committees(looks: &[&[u64]], replies: Vec<Reply>) -> Scripted {
     });
     Scripted {
         assurance: Some(Assurance::Bft),
-        looks: Mutex::new(looks.collect()),
+        looks: Mutex::new(found.collect()),
         data: Some(Data::default()),
         ..Scripted::new(replies)
     }
@@ -507,7 +507,7 @@ fn a_controller_learns_which_versions_of_an_app_are_kept() {
     };
     let editions = Editions::new(Digest::component(b"shop 1"));
     assert_eq!(
-        kept(Reply::Editions(editions.clone(), Left::Nothing)),
+        kept(Reply::Editions(Box::new(editions.clone()), Left::Nothing)),
         Ok(editions)
     );
     assert_eq!(
@@ -541,7 +541,7 @@ fn having(left: &[Left], replies: Vec<Reply>) -> Scripted {
     let editions = Editions::new(Digest::component(b"shop 1"));
     let kept = left
         .iter()
-        .map(|left| Reply::Editions(editions.clone(), left.clone()));
+        .map(|left| Reply::Editions(Box::new(editions.clone()), left.clone()));
     Scripted {
         data: Some(Data {
             kept: Mutex::new(kept.collect()),
@@ -623,18 +623,18 @@ fn a_switch_waits_for_the_data_to_be_as_the_version_reads_it() {
         (Ok(()), vec![1, 1, 2], "f1f2k1k2k1k2f1f2".to_owned(), 1),
         "once each has no other"
     );
-    let left = [Left::Some, Left::Stopped("no tea".to_owned())];
-    let (ended, on, asked, _) = switched(&left, replies);
+    let stopping = [Left::Some, Left::Stopped("no tea".to_owned())];
+    let (ended, on, asked, _) = switched(&stopping, replies);
     let Err(Error::Failed(why)) = ended else {
         panic!("{ended:?}");
     };
     assert_eq!(why, "s2 cannot rewrite shop: no tea");
     assert_eq!((on, asked), (vec![1], "f1f2k1k2".to_owned()));
     let refused = switched(&[], vec![aborted(Abort::Uninstalled)]);
-    let ended = Err(Error::Refused(Abort::Uninstalled));
+    let uninstalled = Err(Error::Refused(Abort::Uninstalled));
     assert_eq!(
         refused,
-        (ended, vec![1], String::new(), 0),
+        (uninstalled, vec![1], String::new(), 0),
         "another reason"
     );
 }

@@ -561,10 +561,15 @@ const REWRITING: u8 = 21;
 /// The tag of [`Install::Format`].
 const FORMAT: u8 = 22;
 
+/// Appends `tag | name` for what is done to `app`.
+fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
+    out.push(tag);
+    app.encode(out)
+}
+
 /// Appends `tag | name | body` for a version of `app` with its `body`.
 fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Result<()> {
-    out.push(tag);
-    app.encode(out)?;
+    put_app(out, tag, app)?;
     put_bytes(out, body).map_err(Error::too_large)
 }
 
@@ -595,14 +600,8 @@ impl Install {
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         match self {
             Self::App { app, body } => put_body(out, APP, (app, body))?,
-            Self::Removal(app) => {
-                out.push(REMOVAL);
-                app.encode(out)?;
-            }
-            Self::Erasure(app) => {
-                out.push(ERASURE);
-                app.encode(out)?;
-            }
+            Self::Removal(app) => put_app(out, REMOVAL, app)?,
+            Self::Erasure(app) => put_app(out, ERASURE, app)?,
             Self::Writers(writers) => {
                 out.push(WRITERS);
                 writers.encode(out);
@@ -684,10 +683,7 @@ impl Install {
                 app.encode(out)?;
                 digest.encode(out);
             }
-            Self::Rewriting(app) => {
-                out.push(REWRITING);
-                app.encode(out)?;
-            }
+            Self::Rewriting(app) => put_app(out, REWRITING, app)?,
             Self::Format { app, with } => {
                 out.push(FORMAT);
                 app.encode(out)?;

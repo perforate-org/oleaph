@@ -116,6 +116,14 @@ impl Region {
         read.unwrap().unwrap()
     }
 
+    /// Asserts how far each shard is that said anything.
+    #[track_caller]
+    fn assert_far(&mut self, expected: &[Far<'_>]) {
+        let told = self.told();
+        let far: Vec<_> = told.shards().map(|(_, far)| far).collect();
+        assert_eq!(far, expected);
+    }
+
     fn present(&mut self) -> Vec<u32> {
         self.told().data.present().map(Format::get).collect()
     }
@@ -201,15 +209,12 @@ fn the_format_waits_for_every_shard() {
     );
     assert_eq!(region.writing().format(), format(1));
     assert_eq!(region.apps().changing(GAMES).count(), 1);
-    let told = region.told();
-    let far: Vec<_> = told.shards().map(|(_, far)| far).collect();
-    assert_eq!(far, [Far::Done, Far::Behind]);
+    region.assert_far(&[Far::Done, Far::Behind]);
     assert!(region.hears("second", Left::Nothing));
     assert_eq!(region.writing().format(), format(2));
     assert!(region.hears("second", Left::Some));
-    let told = region.told();
-    let far: Vec<_> = told.shards().map(|(_, far)| far).collect();
-    assert_eq!(far, [Far::Rewriting], "the first has yet to say");
+    // The first has yet to say.
+    region.assert_far(&[Far::Rewriting]);
     assert!(region.hears("first", Left::Nothing));
     assert_eq!(region.present(), [1, 2], "the second has some left");
     assert!(!region.hears("first", Left::Nothing), "it said so");
@@ -232,7 +237,7 @@ fn after_it_the_last_version_runs_once_all_is_written_back() {
     let mut region = Region::changed();
     assert!(region.hears("all", Left::Some));
     assert_eq!(region.switches(ONE), Turned::Returning(format(1)));
-    let data = region.told().data.clone();
+    let data = region.told().data;
     assert_eq!(data.back(), Some(Edition::of(digest(ONE))));
     assert_eq!(region.live(), digest(TWO), "it writes the data back");
     // Every shard runs it still, as this one said before: it says so again.
@@ -400,13 +405,13 @@ pub(crate) fn unreadable() -> impl Strategy<Value = Unreadable> {
 
 fn data() -> impl Strategy<Value = Data> {
     let back = proptest::option::of(any::<u8>());
-    let goal = proptest::option::of((1..9_u32, any::<u64>(), back));
-    (proptest::collection::btree_set(1..9_u32, 1..4), goal).prop_map(|(present, goal)| Data {
+    let goals = proptest::option::of((1..9_u32, any::<u64>(), back));
+    (proptest::collection::btree_set(1..9_u32, 1..4), goals).prop_map(|(present, goal)| Data {
         present: present.into_iter().map(format).collect::<BTreeSet<_>>(),
-        goal: goal.map(|(to, since, back)| Goal {
+        goal: goal.map(|(to, since, seed)| Goal {
             format: format(to),
             since,
-            back: back.map(|seed| (Digest::component(&[seed]), act())),
+            back: seed.map(|seed| (Digest::component(&[seed]), act())),
         }),
     })
 }

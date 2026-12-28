@@ -15,13 +15,13 @@ use oleaph_consensus::Replicated;
 use oleaph_meta::Left;
 use oleaph_shard::Reading;
 use oleaph_storage::{
-    Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Face, Language,
-    Medium, Outcome, Readiness, Searched, Shown, Stamp, Unreadable, Version,
+    Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions, Face,
+    Language, Medium, Outcome, Readiness, Searched, Shown, Stamp, Unreadable, Version,
 };
 
 use super::{answering, held_apart};
 use crate::remote::procedure::utf8;
-use crate::remote::{FACED, QUERY, READIED, READINESS, Reply, failed};
+use crate::remote::{FACED, KEPT, QUERY, READIED, READINESS, Reply, failed};
 
 const PROCEDURES: u8 = 0;
 const HANDLER: u8 = 1;
@@ -229,7 +229,7 @@ pub(in crate::remote) async fn editions(replica: &impl Replicated, app: AppName)
         })
         .await;
     match kept {
-        Ok(Some((editions, left))) => Reply::Editions(editions, left),
+        Ok(Some((editions, left))) => Reply::Editions(Box::new(editions), left),
         Ok(None) => Reply::Refused(Abort::Uninstalled),
         Err(error) => failed(error),
     }
@@ -239,6 +239,17 @@ pub(in crate::remote) async fn editions(replica: &impl Replicated, app: AppName)
 /// them.
 pub(in crate::remote) fn read_shown(reader: &mut Reader<'_>) -> Result<Shown, DecodeError> {
     utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)
+}
+
+/// Appends the `editions` of an app and what is `left` of its data, tagged.
+pub(in crate::remote) fn put_editions(
+    out: &mut Vec<u8>,
+    editions: &Editions,
+    left: &Left,
+) -> io::Result<()> {
+    out.push(KEPT);
+    editions.encode(out);
+    left.encode(out)
 }
 
 /// Appends the `digest` of an app's body and how it is `faced`, tagged.

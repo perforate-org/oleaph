@@ -118,11 +118,11 @@ fn the_members_rewrite_what_an_app_keeps_while_there_is_some() {
         app: shop(),
         with: Digest::component(with),
     };
-    let formats = |ledger: &Ledger| {
+    let formats = |kept: &Ledger| {
         let of = |number| {
             let key = format!("app/shop/m{number:02}");
-            let kept = ledger.kv().get(key.as_bytes()).unwrap().unwrap();
-            unmarked(&kept).unwrap().0
+            let value = kept.kv().get(key.as_bytes()).unwrap().unwrap();
+            unmarked(&value).unwrap().0
         };
         (of(0), of(39))
     };

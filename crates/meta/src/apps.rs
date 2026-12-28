@@ -609,7 +609,7 @@ fn decode_limits(
 /// Reads `count u32 | (name | until u64)*` off the front of `reader`, the
 /// names in order.
 fn decode_stands(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, u64>, DecodeError> {
-    by_name(reader, |reader| reader.read())
+    by_name(reader, Reader::read)
 }
 
 /// Reads `count u32 | (name | bytes(value))*` off the front of `reader`, the
@@ -623,9 +623,9 @@ fn decode_named<V>(
 
 /// Reads `count u32 | (name | value)*` off the front of `reader`, the names in
 /// order, and each value as `value` reads it off there.
-fn by_name<V>(
-    reader: &mut Reader<'_>,
-    value: impl Fn(&mut Reader<'_>) -> Result<V, DecodeError>,
+fn by_name<'bytes, V>(
+    reader: &mut Reader<'bytes>,
+    value: impl Fn(&mut Reader<'bytes>) -> Result<V, DecodeError>,
 ) -> Result<BTreeMap<AppName, V>, DecodeError> {
     let mut apps: BTreeMap<AppName, V> = BTreeMap::new();
     for _ in 0..reader.read::<u32>()? {
@@ -806,7 +806,14 @@ impl Installing {
                 out.extend_from_slice(&format.get().to_le_bytes());
                 Ok(())
             }
-            _ => Ok(()),
+            Self::Installed(_)
+            | Self::Uninstalled(_)
+            | Self::Unknown(_)
+            | Self::Lacking(_)
+            | Self::Uncontrolled(_)
+            | Self::Reserved(_)
+            | Self::Unkept(_)
+            | Self::Lent(_) => Ok(()),
         }
     }
 
