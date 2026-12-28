@@ -259,6 +259,8 @@ mod tests {
         assert_eq!(version.version(), Digest::component(b"new"));
     }
 
+    //= docs/apps.md#in-a-bft-space
+    //# No shard is more than one step ahead of another.
     #[test]
     fn it_goes_on_only_once_every_other_shard_is_as_far() {
         let there = Some(Elsewhere::There);

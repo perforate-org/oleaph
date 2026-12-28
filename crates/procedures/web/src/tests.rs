@@ -275,6 +275,9 @@ fn a_handler_is_told_of_what_the_signature_covers() {
     }
 }
 
+//= docs/apps.md#who-gets-it
+//# In a `bft` space it goes by what the signature covers: the header, which
+//# `@oleaph/signer` sets from the page's cookie, or else who signed it.
 #[test]
 fn a_call_is_of_whom_the_covered_header_names() {
     let of = |headers: &[(&str, &[u8])]| {
