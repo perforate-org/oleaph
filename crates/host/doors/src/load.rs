@@ -125,6 +125,12 @@ mod tests {
 
     #[test]
     fn how_much_this_process_holds_can_be_said() {
+        let half = 256 << 20;
+        assert!(
+            Load::from(None).hold(half + 1).is_err(),
+            "unless it is said"
+        );
+        Load::from(None).hold(half).unwrap();
         super::allow_unanswered(std::num::NonZeroUsize::new(900).unwrap());
         assert!(Load::from(None).hold(451).is_err());
     }

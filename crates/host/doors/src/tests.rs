@@ -5,7 +5,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite as _, AsyncWriteExt as 
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, timeout};
 
-use super::{Door, Guest, Room, STALLED, files, widen};
+use super::{Door, Guest, Network, Room, STALLED, files, widen};
 
 const SOON: Duration = Duration::from_secs(5);
 
@@ -101,6 +101,18 @@ async fn a_guest_is_local_that_comes_from_this_machine() {
     let gone = timeout(SOON, guest.read_u8()).await.expect("it is told");
     assert!(gone.is_err());
     assert!(!guest.is_local());
+}
+
+#[tokio::test]
+async fn a_guest_is_of_the_network_whose_place_it_took() {
+    let room = Room::of(64);
+    let door = door(&room).await;
+    let _visitor = visitor(&door).await;
+    let mut guest = guest(&door).await;
+    assert_eq!(guest.network(), None, "of this machine");
+    let network = Network::of([192, 0, 2, 1].into());
+    guest.place = room.ward().place(network).unwrap();
+    assert_eq!(guest.network(), network);
 }
 
 #[tokio::test(start_paused = true)]
