@@ -194,6 +194,11 @@ fn each_is_told_of_what_is_their_own() {
     });
 }
 
+//= docs/tables.md#views
+//# To whoever may not see one of the tables or columns that it reads, the
+//# view itself is not there.
+//= docs/tables.md#comments
+//# show it to those who may see what it is on
 //= docs/postgresql.md#say-who-may-connect
 //# Hidden tables and columns are missing from `pg_catalog` too.
 #[test]
