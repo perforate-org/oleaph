@@ -93,6 +93,31 @@ test("a link lets a browser in, which stays signed in until it signs out", async
   assert.deepEqual(wrong, []);
 });
 
+test("an operator sees what puts an app, and is told why a repository was not linked", async () => {
+  const page = await browser.newPage();
+  const shown = (text: string) => page.getByText(text, { exact: true }).first().waitFor();
+  const [link = ""] = execFileSync(OLEAPH, ["console", join(dir, "n1")], { encoding: "utf8" }).split("\n");
+  await page.goto(link);
+  await page.getByRole("link", { name: "Apps" }).click();
+  await shown("No apps");
+  const jobs = "github https://token.actions.githubusercontent.com 1296269 583231 .github/workflows/shop.yml";
+  node.stdin?.write(`publishers default add shop ${jobs} live branch:main\n`);
+  await page.getByRole("link", { name: "shop" }).click();
+  await shown("Repository 1296269");
+  await shown("Branch main");
+  await shown("No version");
+
+  // An app has an address of its own, too.
+  await page.reload();
+  await shown("Repository 1296269");
+  await page.getByRole("button", { name: "Link repository" }).click();
+  await page.getByRole("textbox", { name: "URL", exact: true }).fill("https://github.com/octocat/shop");
+  await page.getByRole("textbox", { name: "Cluster URL" }).fill("http://db.example.com");
+  await page.getByRole("button", { name: "Link", exact: true }).click();
+  await shown("Not linked");
+  await page.getByText("not https://<host>", { exact: false }).waitFor();
+});
+
 test("what was seen stays while the node is away", async () => {
   const page = await browser.newPage();
   const [link = ""] = execFileSync(OLEAPH, ["console", join(dir, "n1")], { encoding: "utf8" }).split("\n");

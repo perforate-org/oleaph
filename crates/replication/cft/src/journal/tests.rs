@@ -124,7 +124,7 @@ fn a_replica_left_out_keeps_where_its_log_ended() {
     assert_eq!(before.left(), Left::Never);
     let hard = Hard::new(Term::new(3), Some(NodeId::new(2)))
         .incarnated(Incarnation::new(4))
-        .dropped(Position::new(Index::new(2), Term::new(1)));
+        .dropped(Position::new(Index::new(2), Term::new(1)), Index::new(7));
     let dropped = write_one(Record::Restart {
         hard,
         base: &Base::default(),

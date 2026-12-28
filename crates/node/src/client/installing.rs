@@ -21,11 +21,11 @@ use oleaph_storage::{Abort, AppName, Config, Debut, Digest, Edition, Editions, I
 use crate::NodeError;
 use crate::args::installation::deploying::{Deploying, Deployment, Way};
 use crate::args::installation::job::{Doing, Job};
-use crate::args::installation::{Inquiry, Untold, listed};
+use crate::args::installation::{Inquiry, Untold};
 use crate::args::{Installing, Joining};
+use crate::chores::KEPT_EVERY;
 use crate::chores::install::asked::publishers;
-use crate::chores::install::{Unrecorded, enlisted, naming, recounted, told};
-use crate::space::KEPT_EVERY;
+use crate::chores::install::{Unrecorded, enlisted, listed, naming, recounted, told};
 
 pub mod linking;
 
