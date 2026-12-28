@@ -1226,7 +1226,7 @@ async fn desk(
     let vouching = settings.http().and_then(|http| http.services());
     let listener = TcpListener::bind(addr).await?;
     let view = View::new(
-        (settings.id(), me),
+        (settings.id(), me, settings.dir()),
         serving.doors(),
         (witness, quic.clone()),
         client::installing::linking::authorities(vouching)?,
