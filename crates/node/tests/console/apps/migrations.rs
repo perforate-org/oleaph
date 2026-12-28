@@ -65,6 +65,9 @@ fn until_told(console: &mut Console, expected: &str) {
     assert!(came, "{expected}: {last}");
 }
 
+//= docs/apps.md#change-the-data-an-app-keeps
+//# If the data is already in a format that the older version cannot read, the
+//# shards first rewrite it with `down`, and then change the version.
 #[test]
 fn an_app_changes_its_data_while_it_runs_and_goes_back() {
     let dir = tempfile::tempdir().unwrap();

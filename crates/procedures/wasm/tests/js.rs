@@ -165,6 +165,8 @@ fn get(state: &mut KvState, version: u64, target: &str) -> (u16, String) {
     visit(state, (version, 1_000), (Method::Get, target, ""))
 }
 
+//= docs/apps.md#change-the-data-an-app-keeps
+//# A call that reads one of them before that gets it from `up`.
 #[test]
 fn an_app_reads_the_format_from_before_and_writes_its_newest() {
     let mut state = KvState::default();

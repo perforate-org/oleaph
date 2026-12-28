@@ -199,6 +199,9 @@ fn an_unfinished_change_keeps_the_old_format() {
     assert_eq!(far, Some((ShardId::new(5), Far::Stopped("no name"))));
 }
 
+//= docs/apps.md#change-the-data-an-app-keeps
+//# While the version before may still run on a shard, the new one writes with
+//# `down`, so that both can read all that is there.
 #[test]
 fn the_format_waits_for_every_shard() {
     let mut region = Region::with(ONE);
@@ -234,6 +237,9 @@ fn before_the_change_the_last_version_runs_again_at_once() {
     assert_eq!(region.writing().format(), format(1));
 }
 
+//= docs/apps.md#change-the-data-an-app-keeps
+//# If the data is already in a format that the older version cannot read, the
+//# shards first rewrite it with `down`, and then change the version.
 #[test]
 fn after_it_the_last_version_runs_once_all_is_written_back() {
     let mut region = Region::changed();
