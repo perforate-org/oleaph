@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::iter;
 use std::sync::Mutex;
 
 use futures_util::FutureExt as _;
@@ -62,23 +63,23 @@ impl Small {
         let mut records = BTreeMap::new();
         let x = catalog.property(&name("x")).unwrap();
         let mut people = Vec::new();
-        for (place, held) in held.iter().enumerate() {
+        for (place, number) in held.iter().enumerate() {
             let odd = (place % 2 == 1).then_some("Odd");
-            let labels = ["P"].into_iter().chain(odd);
+            let labels = iter::once("P").chain(odd);
             let labels = labels.map(|label| catalog.node_label(&name(label)).unwrap());
             let labels = labels.collect();
             let added = partitions.apply(&Change::AddNode { vgp: HERE, labels });
             let Applied::Added(vertex) = added.unwrap() else {
                 panic!("a node is added")
             };
-            let field = (x, Value::Int64(*held).to_binary_bytes().unwrap());
+            let field = (x, Value::Int64(*number).to_binary_bytes().unwrap());
             let record = Record::of([field]).unwrap().to_bytes();
             let _none = records.insert(RecordOf::vertex(vertex), record);
             people.push(vertex);
         }
-        let knows = catalog.edge_label(&name("K")).unwrap();
+        let edge = catalog.edge_label(&name("K")).unwrap();
         for (from, to) in known {
-            let ends = Ends::new(people[*from], knows, people[*to]);
+            let ends = Ends::new(people[*from], edge, people[*to]);
             let _linked = partitions.apply(&Change::AddEdge(ends)).unwrap();
         }
         Self {
@@ -184,9 +185,9 @@ impl Graph for Small {
 /// What each of `rows` holds, up to the last place with anything.
 fn held(rows: Vec<Row>) -> Vec<Vec<Held>> {
     let held = rows.into_iter().map(|row| {
-        let mut held: Vec<_> = row.into_iter().collect();
-        while held.pop_if(|last| *last == Held::NOTHING).is_some() {}
-        held
+        let mut places: Vec<_> = row.into_iter().collect();
+        while places.pop_if(|last| *last == Held::NOTHING).is_some() {}
+        places
     });
     held.collect()
 }
@@ -236,11 +237,11 @@ fn each_step_makes_of_all_rows_at_once_what_it_makes_of_each() {
             let mut alone = Run::new(&small, lowered.layouts.clone());
             let each = alone.step(ahead, Cow::Owned(rows), &began, &Inner(&Effort::ANY));
             let each = each.now_or_never().unwrap().unwrap();
-            let (at_once, alone) = (held(at_once.into_rows()), held(each.clone()));
+            let (at_once, one_by_one) = (held(at_once.into_rows()), held(each.clone()));
             if matches!(step, Step::Sort(_)) {
-                assert_eq!(at_once, alone, "{step:?} of {text}");
+                assert_eq!(at_once, one_by_one, "{step:?} of {text}");
             } else {
-                assert_eq!(sorted(&at_once), sorted(&alone), "{step:?} of {text}");
+                assert_eq!(sorted(&at_once), sorted(&one_by_one), "{step:?} of {text}");
             }
             rows = each;
             ahead = after;
@@ -253,7 +254,7 @@ fn a_query_takes_no_more_than_the_rows_it_may() {
     let small = Small::few();
     // Of each step, the rows it takes and those it makes.
     let text = "MATCH (a:P) WHERE a.x > 2 RETURN a.x";
-    let enough = (0..).find(|most| small.rows(text, &Effort::rows(*most)).is_ok());
+    let enough = (0..100).find(|most| small.rows(text, &Effort::rows(*most)).is_ok());
     assert_eq!(enough, Some((1 + 6) + (6 + 4) + (4 + 4)));
     let far = "MATCH (a:P)-[:K]->{1,3}(b) RETURN b";
     assert!(small.rows(far, &Effort::ANY).unwrap() > 8);
