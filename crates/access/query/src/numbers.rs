@@ -10,6 +10,7 @@
 //! set goes on from there everywhere soon after.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -91,17 +92,14 @@ impl Numbers {
         count: usize,
     ) -> Result<Counted<Vec<i64>>, Error> {
         let of = (home.1, sequence);
-        let (mut taken, wanted, more) = self.with(of, |held| {
+        let (mut taken, lacking) = self.with(of, |held| {
             let first = held.first(count, home.0.now());
-            let wanted = count.saturating_sub(first.len());
-            let more = if wanted > 0 {
-                held.next(wanted, sequence.ahead())
-            } else {
-                0
-            };
-            (first, wanted, more)
+            let lacking = NonZeroUsize::new(count.saturating_sub(first.len()));
+            let lacking = lacking.map(NonZeroUsize::get);
+            let more = |wanted| (wanted, held.next(wanted, sequence.ahead()));
+            (first, lacking.map(more))
         });
-        if wanted > 0 {
+        if let Some((wanted, more)) = lacking {
             let mut found = add(home, sequence, more).await?;
             if found == Counted::Spent {
                 // There may be as many as are needed, though no more.
@@ -170,25 +168,47 @@ async fn add<S: Shards>(
     }
 }
 
-/// Has the numbers of `sequence`, of `space` on `shards`, that are still
-/// to come be after `number`, where none was given yet.
-pub(crate) async fn pass<S: Shards>(
+/// How a sequence goes on, whatever it gave so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Onward {
+    /// With none up to this one, if it was not past that already.
+    Past(i64),
+    /// With this one.
+    With(i64),
+}
+
+/// Has `sequence`, of `space` on `shards`, go on as `onward` says. To be past
+/// a number is asked for where none was given yet.
+pub(crate) async fn go_on<S: Shards>(
     (shards, space): (&S, SpaceId),
     sequence: Sequence,
-    number: i64,
+    onward: Onward,
 ) -> Result<(), Unanswered> {
-    let Some(more) = sequence.past(number) else {
-        return Ok(());
+    let script = match onward {
+        // What is passed twice leaves some out.
+        Onward::Past(number) => match sequence.past(number) {
+            Some(more) => Script::new().add(key(sequence), more),
+            None => return Ok(()),
+        },
+        Onward::With(number) => placed(sequence, sequence.kept(number, Resume::With)),
     };
     let mut tries = Tries::default();
     loop {
-        let script = Script::new().add(key(sequence), more);
-        match Direct::new(shards).run(space, script).await {
-            Ok(_passed) => return Ok(()),
-            // What is passed twice leaves some out.
+        match Direct::new(shards).run(space, script.clone()).await {
+            Ok(_gone_on) => return Ok(()),
             Err(error) => tries.again(shards, error.into()).await?,
         }
     }
+}
+
+/// What has `sequence` go on from what is `kept`.
+fn placed(sequence: Sequence, kept: i64) -> Script {
+    let when = if sequence.is_kept() {
+        When::Present
+    } else {
+        When::Always
+    };
+    Script::new().put(key(sequence), kept.to_string(), when)
 }
 
 /// Has `sequence`, of `space` on `shards`, go on from what is `kept`.
@@ -197,12 +217,7 @@ async fn set<S: Shards>(
     sequence: Sequence,
     kept: i64,
 ) -> Result<Counted<()>, Error> {
-    let when = if sequence.is_kept() {
-        When::Present
-    } else {
-        When::Always
-    };
-    let script = Script::new().put(key(sequence), kept.to_string(), when);
+    let script = placed(sequence, kept);
     match Direct::new(shards).run(space, script).await {
         Ok(answers) => Ok(match answers.first() {
             Some(Answer::Value(None)) if sequence.is_kept() => Counted::Gone,
@@ -211,22 +226,6 @@ async fn set<S: Shards>(
         // It comes to the same when it is set again.
         Err(Error::Uncertain) => Err(Error::Contended),
         Err(error) => Err(error),
-    }
-}
-
-/// Has `sequence`, of `space` on `shards`, go on with `number`.
-pub(crate) async fn restart<S: Shards>(
-    home: (&S, SpaceId),
-    sequence: Sequence,
-    number: i64,
-) -> Result<(), Unanswered> {
-    let mut tries = Tries::default();
-    let kept = sequence.kept(number, Resume::With);
-    loop {
-        match set(home, sequence, kept).await {
-            Ok(Counted::Done(()) | Counted::Spent | Counted::Gone) => return Ok(()),
-            Err(error) => tries.again(home.0, error.into()).await?,
-        }
     }
 }
 
@@ -269,6 +268,12 @@ impl Counting {
             return None;
         }
         Some(change(counts.0.entry(sequence).or_default()))
+    }
+
+    /// Has it count by itself how far it comes with `sequence`, from `kept`.
+    fn begin(&self, sequence: Sequence, kept: i64) {
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let _before = counts.0.insert(sequence, kept);
     }
 }
 
@@ -343,16 +348,6 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
         all.push(recalled);
     }
 
-    /// Has `sequence` go on with `number` for the transaction, and for all
-    /// others once it came to pass.
-    pub(crate) fn restart(&self, sequence: Sequence, number: i64) {
-        if let Some(own) = &self.own {
-            let mut counts = own.counts.lock().unwrap_or_else(PoisonError::into_inner);
-            let kept = sequence.kept(number, Resume::With);
-            let _before = counts.0.insert(sequence, kept);
-        }
-    }
-
     /// Leaves out the numbers of the sequences of `counts` that were taken
     /// before they began anew.
     pub(crate) fn leave(&self, counts: &Counts) {
@@ -361,21 +356,26 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
         }
     }
 
-    /// Has the numbers of `sequence` that are still to come be after
-    /// `number`.
-    pub(crate) async fn pass(&self, sequence: Sequence, number: i64) -> Result<(), Unanswered> {
-        let own = self.own.as_ref();
-        let passed = own.and_then(|own| {
-            own.with(sequence, |kept| {
+    /// Has `sequence` go on as `onward` says: for the transaction, and for all
+    /// others once it came to pass, where it counts by itself or is to begin
+    /// anew.
+    pub(crate) async fn go_on(&self, sequence: Sequence, onward: Onward) -> Result<(), Unanswered> {
+        let gone_on = self.own.as_ref().and_then(|own| match onward {
+            Onward::Past(number) => own.with(sequence, |kept| {
                 let both = [Some(*kept), sequence.past(number)];
                 *kept = sequence
                     .last_of(both.into_iter().flatten())
                     .unwrap_or(*kept);
-            })
+            }),
+            Onward::With(number) => {
+                let kept = sequence.kept(number, Resume::With);
+                own.begin(sequence, kept);
+                Some(())
+            }
         });
-        match passed {
+        match gone_on {
             Some(()) => Ok(()),
-            None => pass(self.home(), sequence, number).await,
+            None => go_on(self.home(), sequence, onward).await,
         }
     }
 

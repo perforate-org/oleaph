@@ -52,6 +52,15 @@ fn a_connection_may_ask_for_the_numbers_that_it_was_given() {
         follow(&mut one, &script).await;
         follow(&mut other, &[("SELECT lastval()", "error 55000, idle")]).await;
         let forgotten = [
+            // One that is still to be given is none that it was given.
+            (
+                "SELECT setval('s', 9, false) AS n",
+                "gives [n:20], (9), SELECT 1, idle",
+            ),
+            (
+                "SELECT currval('s') AS n",
+                "gives [n:20], (1), SELECT 1, idle",
+            ),
             ("DISCARD ALL", "DISCARD ALL, idle"),
             ("SELECT currval('s')", "error 55000, idle"),
         ];
