@@ -308,6 +308,7 @@ mod tests {
     use crate::error::Malformed;
     use crate::format::Format;
     use crate::key::Raw;
+    use crate::mark::marked;
 
     fn users() -> Map<u32, String> {
         Map::named("users")
@@ -415,7 +416,7 @@ mod tests {
         for unknown in [4, 6] {
             let format = Format::new(unknown);
             assert_eq!(
-                users.read(&format.mark(b"1".to_vec())),
+                users.read(&marked(format, b"1".to_vec())),
                 Err(Malformed::Format(format))
             );
         }
@@ -462,7 +463,9 @@ mod tests {
 
     #[test]
     fn a_key_outside_the_map_does_not_read_and_an_empty_range_is_none() {
-        assert!(format!("{:?}", users()).starts_with("Map {"), "debug");
+        let shown = format!("{:?}", users().settled(2));
+        assert!(shown.starts_with("Map {"), "{shown}");
+        assert!(shown.contains("Format(2)"), "{shown}");
         assert_eq!(users().prefix(), b"users\x00\x01", "the name as a part");
         let other: Map<u32, String> = Map::named("posts");
         assert!(users().read_key(&other.key(&1)).is_err(), "outside");

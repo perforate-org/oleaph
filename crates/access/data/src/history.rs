@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::error::Malformed;
 use crate::format::Format;
+use crate::mark::{marked, unmarked};
 use crate::value::Value;
 
 type Up<V> = dyn Fn(Format, &[u8]) -> Result<V, Malformed> + Send + Sync;
@@ -101,7 +102,7 @@ impl<V: Value> History<V> {
         if matches!(self, Self::Whole) {
             return V::from_bytes(kept.to_vec());
         }
-        let (format, value) = Format::split(kept)?;
+        let (format, value) = unmarked(kept)?;
         self.read_in(format, value)
     }
 
@@ -111,10 +112,9 @@ impl<V: Value> History<V> {
         }
         let unknown = Malformed::Format(format);
         match self {
-            Self::Changed(last) if format < last.format => {
-                last.up.as_ref().ok_or(unknown)?(format, value)
-            }
-            Self::Whole | Self::First | Self::Changed(_) => Err(unknown),
+            // One that is newer than all of them no change before knows either.
+            Self::Changed(last) => last.up.as_ref().ok_or(unknown)?(format, value),
+            Self::Whole | Self::First => Err(unknown),
         }
     }
 
@@ -126,7 +126,7 @@ impl<V: Value> History<V> {
                 last.down.as_ref().ok_or(Malformed::Format(format))?(value, format)
             }
             Self::Whole => Ok(value.to_bytes()),
-            Self::First | Self::Changed(_) => Ok(self.newest().mark(value.to_bytes())),
+            Self::First | Self::Changed(_) => Ok(marked(self.newest(), value.to_bytes())),
         }
     }
 }

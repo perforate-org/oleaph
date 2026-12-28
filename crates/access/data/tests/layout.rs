@@ -8,7 +8,9 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_data::{Format, Key as _, KeyPart, Malformed, Map, NodeId, Raw, Value};
+use oleaph_data::{
+    Format, Key as _, KeyPart, Malformed, Map, NodeId, Raw, Value, marked, unmarked,
+};
 use serde_json::Value as Json;
 
 fn layout() -> Json {
@@ -174,11 +176,11 @@ fn values_say_their_formats_as_the_layout_says() {
         let format = Format::new(each["format"].as_u64().unwrap().try_into().unwrap());
         let value = unhex(each["value"].as_str().unwrap());
         let kept = each["hex"].as_str().unwrap();
-        assert_eq!(hex(&format.mark(value.clone())), kept);
-        assert_eq!(Format::split(&unhex(kept)), Ok((format, value.as_slice())));
+        assert_eq!(hex(&marked(format, value.clone())), kept);
+        assert_eq!(unmarked(&unhex(kept)), Ok((format, value.as_slice())));
     }
     for each in layout["marks"].as_array().unwrap() {
         let kept = unhex(each.as_str().unwrap());
-        assert_eq!(Format::split(&kept), Err(Malformed::Mark), "{each}");
+        assert_eq!(unmarked(&kept), Err(Malformed::Mark), "{each}");
     }
 }

@@ -498,11 +498,12 @@ fn an_app_reads_the_format_from_before_and_writes_its_newest() {
     );
     assert_eq!(
         apply(&mut state, 3, call("wait-twice")),
-        called(2, b"6000 12000")
+        called(3, b"6000 12000")
     );
     assert_eq!(
         apply(&mut state, 4, call("wait-more")),
-        called(0, b"refused: not an integer")
+        called(3, b"refused: not an integer"),
+        "as of the last write"
     );
     let held = state
         .get(&waits.key(&"ann".to_owned()))

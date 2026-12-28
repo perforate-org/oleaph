@@ -162,3 +162,33 @@ impl Place {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_data::Map;
+
+    use super::{Placed as _, Shared};
+
+    #[test]
+    fn a_map_of_the_first_format_keeps_values_without_asking_which() {
+        let waits = Map::<String, u64>::named("waits");
+        assert_eq!(waits.__write(&300).as_deref(), Ok(b"300".as_slice()));
+        assert_eq!(waits.__read(b"300"), Ok(300));
+    }
+
+    #[test]
+    fn a_shared_map_says_its_format_once_it_changed() {
+        let words = Map::<String, Vec<u8>>::named("words");
+        let first = Shared::of(&words);
+        let marked = b"\xC1\x02ann".as_slice();
+        let kept = first.__write(&marked.to_vec());
+        assert_eq!(kept.as_deref(), Ok(marked), "as it is");
+        assert_eq!(first.__read(marked).as_deref(), Ok(marked), "as it is");
+
+        let words = words.clone().settled(2);
+        let second = Shared::of(&words);
+        let ann = b"ann".as_slice();
+        assert_eq!(second.__write(&ann.to_vec()).as_deref(), Ok(marked));
+        assert_eq!(second.__read(marked).as_deref(), Ok(ann));
+    }
+}
