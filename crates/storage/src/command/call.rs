@@ -29,6 +29,7 @@ use super::install::{
 };
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
+use super::outcall::daemon::{DaemonCall, DaemonName, Served};
 use super::outcall::inbound::Incoming;
 use super::outcall::journal::{self, Noting};
 use super::outcall::keeping::given_by;
@@ -296,7 +297,7 @@ impl Call {
     pub fn caller(&self) -> Caller {
         self.beyond
             .as_ref()
-            .map_or(Caller::Anonymous, |beyond| beyond.caller)
+            .map_or(Caller::Anonymous, |beyond| beyond.caller.clone())
     }
 
     /// The call, carrying `request`, which its caller signed and which asks
@@ -340,7 +341,7 @@ impl Call {
     pub fn is_its_to_tell(&self) -> bool {
         self.incoming().is_none_or(|incoming| {
             let (_, _, headers, body) = incoming.into_parts();
-            tells(self.caller(), &headers, &body)
+            tells(&self.caller(), &headers, &body)
         })
     }
 
@@ -357,6 +358,18 @@ impl Call {
     #[must_use]
     pub fn delivering(self, delivery: Delivery) -> Self {
         self.brought(Cause::Message(delivery))
+    }
+
+    /// The call as the program of `daemon` makes it: as `numbered` says, if
+    /// it is made in a turn and may write, so that it runs once.
+    #[must_use]
+    pub fn from_daemon(self, daemon: DaemonName, numbered: Option<DaemonCall>) -> Self {
+        let writes = self.access == Access::Write;
+        let call = self.by(Caller::Daemon(daemon));
+        match numbered.filter(|_| writes) {
+            Some(numbered) => call.brought(Cause::Daemon(numbered)),
+            None => call,
+        }
     }
 
     fn brought(mut self, cause: Cause) -> Self {
@@ -383,31 +396,38 @@ impl Call {
     #[must_use]
     pub fn delivery(&self) -> Option<Delivery> {
         match self.cause()? {
-            Cause::Message(delivery) => Some(delivery),
-            Cause::Answer(_) => None,
+            Cause::Message(delivery) => Some(*delivery),
+            Cause::Answer(_) | Cause::Daemon(_) => None,
         }
     }
 
     /// What brought it, if it runs once however often it is made.
     #[must_use]
-    pub fn cause(&self) -> Option<Cause> {
-        self.beyond.as_ref().and_then(|beyond| beyond.cause)
+    pub fn cause(&self) -> Option<&Cause> {
+        self.beyond
+            .as_ref()
+            .and_then(|beyond| beyond.cause.as_ref())
     }
 
     /// Whether a shard makes it, of a message or an answer it holds: no
     /// caller signed a request that tells another shard so.
     #[must_use]
     pub fn is_by_shard(&self) -> bool {
-        self.cause().is_some() && self.proof().is_none()
+        self.cause().is_some_and(Cause::is_shards) && self.proof().is_none()
     }
 
     /// That it ran and replied `reply`, if it is to run once.
     pub(crate) fn once(&self, reply: &Interpreted) -> Option<Once> {
         Some(match self.cause()? {
             Cause::Message(delivery) => {
-                Once::Message(Took::new(delivery, self.home(), reply.clone()))
+                Once::Message(Took::new(*delivery, self.home(), reply.clone()))
             }
-            Cause::Answer(id) => Once::Answer(id),
+            Cause::Answer(id) => Once::Answer(*id),
+            Cause::Daemon(call) => Once::Daemon(Served::new(
+                call.clone(),
+                self.app_name()?.clone(),
+                reply.clone(),
+            )),
         })
     }
 
@@ -887,7 +907,7 @@ impl Call {
             for prefix in shared {
                 put_bytes(out, prefix).map_err(Error::too_large)?;
             }
-            Cause::put(self.cause(), out);
+            Cause::put(self.cause(), out)?;
             self.caller().put(out)?;
             SignedRequest::put(self.proof(), out)?;
         }

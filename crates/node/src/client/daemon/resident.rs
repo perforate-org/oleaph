@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use lenticel_core::AmbiguousPolicy;
 use lenticel_core::Board;
+use lenticel_http::Destination;
 use lenticel_runner::{
     Discord, Hooks, Platform, Program, Slack, Stopped, Telegram, Twitch, TwitchCredentials, Worker,
     keep,
@@ -13,6 +14,7 @@ use oleaph_client::Shards as _;
 use oleaph_join::resolve;
 use oleaph_lenticel::{OleaphBoard, OleaphLease, OleaphPlot};
 use oleaph_meta::Assurance;
+use oleaph_storage::AppName;
 use tokio::runtime::Handle;
 use tokio::signal::ctrl_c;
 use tokio::signal::unix::{SignalKind, signal};
@@ -21,6 +23,7 @@ use tracing_subscriber::filter::LevelFilter;
 use crate::NodeError;
 use crate::args::Resident;
 use crate::args::platform::{self, Platform as Named};
+use crate::client::look;
 
 /// How long after a daemon's last sign of life another may take its place.
 const LEASE: Duration = Duration::from_secs(6);
@@ -59,6 +62,11 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     let (shards, runtime) = (Arc::new(client), Handle::current());
     let name = resident.daemon();
     let board = OleaphBoard::new(Arc::clone(&shards), space, name, runtime.clone());
+    let lease = OleaphLease::new(Arc::clone(&shards), space, name, runtime.clone());
+    let mut plot = OleaphPlot::new(Arc::clone(&shards), space, name, runtime).claimed_with(&lease);
+    if let Some(listener) = redis {
+        plot = plot.with_redis(listener);
+    }
     let worker = Worker::new(
         program.hooked(&hooks)?,
         connected(resident.platform(), board)?,
@@ -68,16 +76,17 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     // post a message twice, which is better than a program that no longer
     // answers.
     .on_ambiguity(AmbiguousPolicy::RetrySend);
-    let lease = OleaphLease::new(Arc::clone(&shards), space, name, runtime.clone());
-    let mut plot = OleaphPlot::new(shards, space, name, runtime).claimed_with(&lease);
-    if let Some(listener) = redis {
-        plot = plot.with_redis(listener);
-    }
+    let worker = resident.apps().fold(worker, |worker, app| {
+        let called = Destination::here(Arc::new(plot.app(app.clone())));
+        worker.with_service(&host(app), called)
+    });
     let mut ended = signal(SignalKind::terminate())?;
     let asked = async {
         tokio::select! {
             _ = ended.recv() => {}
             _ = ctrl_c() => {}
+            // Which versions of the apps the space runs changes meanwhile.
+            () = look(&shards, |_| {}) => {}
         }
     };
     let stopped = keep(&mut plot, &worker, lease, LEASE, asked).await;
@@ -86,6 +95,12 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     } else {
         Err(stopped.into())
     }
+}
+
+/// The host at which the program finds `app`. No name server knows one that
+/// ends so: the program's requests to it never leave the runner.
+fn host(app: &AppName) -> String {
+    format!("{app}.oleaph.internal")
 }
 
 /// `named` with the tokens in its file. Runners tell each other over `board`

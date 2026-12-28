@@ -10,6 +10,7 @@ use crate::command::call::{Call, Kept};
 use crate::command::install::Install;
 use crate::command::kept::leaving::Leaving;
 use crate::command::outcall::cause::Cause;
+use crate::command::outcall::daemon::{DaemonCall, DaemonName, DaemonTurn};
 use crate::command::outcall::message::{Delivery, MessageId};
 use crate::command::outcall::{OutcallId, Outcalled};
 use crate::command::script::asked::{Asked, Published, Said};
@@ -555,6 +556,44 @@ fn a_call_across_shards_takes_its_message_as_it_commits() {
     assert_eq!(command(&mut left, 8, taking(&delivered())), twice);
 }
 
+/// The call of the daemon `bot`, in its turn at `position`, whose first key is
+/// on the first shard.
+fn of_bot(position: u64) -> Call {
+    let bot: DaemonName = "bot".parse().unwrap();
+    let turn = DaemonTurn::new(1, position, 1);
+    call().from_daemon(bot.clone(), Some(DaemonCall::new(bot, turn, [7; 32])))
+}
+
+#[test]
+fn a_daemon_s_call_across_shards_runs_once() {
+    let mut states = shards(PUTS);
+    let claim = claim_of(of_bot(1), PUTS, read(&states, PUTS));
+    for (place, state) in states.iter_mut().enumerate() {
+        assert_eq!(send(state, &claim, place), prepared(), "shard {place}");
+    }
+    let [mut left, mut right] = states;
+    let whole = Command::Prepare(part(&left).clone());
+    let payload = whole.clone().encode().unwrap();
+    assert_eq!(Command::decode(payload.payload()), Ok(whole));
+    let again = Command::Call(of_bot(1));
+    assert_eq!(left.recalled(&again), None, "not yet");
+    let held = command(&mut left, 4, again.clone());
+    assert!(
+        matches!(held, Outcome::Aborted(Abort::Held { by: ID, .. })),
+        "whether it ran is not decided: {held:?}"
+    );
+    let commit = Decision::Commit(Deadline::from_millis(1));
+    for state in [&mut left, &mut right] {
+        assert!(matches!(decide(state, 6, commit), Outcome::Decided(_)));
+    }
+    let told = left.recalled(&again);
+    assert!(matches!(told, Some(Outcome::Called { .. })), "{told:?}");
+    assert_eq!(Some(command(&mut left, 7, again.clone())), told, "no run");
+    assert_eq!(right.recalled(&again), None, "the first key's shard alone");
+    let twice = command(&mut left, 8, taking(&of_bot(1)));
+    assert!(matches!(twice, Outcome::Aborted(_)), "{twice:?}");
+}
+
 #[test]
 fn a_call_across_shards_that_aborts_takes_no_message() {
     let [mut left, _] = delivering();
@@ -876,7 +915,7 @@ fn a_handler_across_shards_that_aborts_is_awaited_still() {
 #[test]
 fn a_call_that_hands_an_answer_on_round_trips() {
     let ([mut left, _], handler) = ringing();
-    assert_eq!(handler.cause(), Some(Cause::Answer(TIMER)));
+    assert_eq!(handler.cause(), Some(&Cause::Answer(TIMER)));
     assert_eq!(handler.delivery(), None, "no message");
     let sent = hand(&mut left, &handler, 0);
     assert!(matches!(sent, Outcome::Prepared(_)), "{sent:?}");
@@ -897,11 +936,17 @@ fn causes_are_the_same_by_what_brought_them() {
         Cause::Message(Delivery::new(id, Deadline::from_millis(until)))
     };
     let answer = |index| Cause::Answer(OutcallId::new(Version::new(3), index));
-    assert!(message(1, 5).is_of(message(1, 6)));
-    assert!(!message(1, 5).is_of(message(2, 5)));
-    assert!(answer(0).is_of(answer(0)));
-    assert!(!answer(0).is_of(answer(1)));
-    assert!(!answer(0).is_of(message(1, 5)) && !message(1, 5).is_of(answer(0)));
+    assert!(message(1, 5).is_of(&message(1, 6)));
+    assert!(!message(1, 5).is_of(&message(2, 5)));
+    assert!(answer(0).is_of(&answer(0)));
+    assert!(!answer(0).is_of(&answer(1)));
+    assert!(!answer(0).is_of(&message(1, 5)) && !message(1, 5).is_of(&answer(0)));
+    let called = |position| of_bot(position).cause().unwrap().clone();
+    assert!(called(1).is_of(&called(1)));
+    assert!(!called(1).is_of(&called(2)));
+    assert!(!called(1).is_of(&answer(0)) && !answer(0).is_of(&called(1)));
+    assert!(answer(0).is_shards() && message(1, 5).is_shards());
+    assert!(!called(1).is_shards(), "a program makes it");
 }
 
 #[test]

@@ -12,6 +12,9 @@ pub enum Caller {
     /// The principal whose key, or chain of delegations, signed the
     /// request.
     Principal(Principal),
+    /// The program of a daemon of the same space, which `oleaph daemon --app`
+    /// lets call the app: the daemon's name.
+    Daemon(String),
     /// The database itself: the call that takes an outcall's answer, a
     /// message's reply, a timer, or delivers a message.
     Shard,
@@ -41,7 +44,7 @@ impl Caller {
     /// The caller of the call that runs.
     pub(crate) fn current() -> Self {
         match caller::get() {
-            Told::Anonymous => Self::Anonymous,
+            Told::Anonymous => caller::daemon().map_or(Self::Anonymous, Self::Daemon),
             Told::Principal(bytes) => Self::Principal(Principal(bytes)),
             Told::Shard => Self::Shard,
         }
@@ -52,7 +55,7 @@ impl Caller {
     pub const fn principal(&self) -> Option<&Principal> {
         match self {
             Self::Principal(principal) => Some(principal),
-            Self::Anonymous | Self::Shard => None,
+            Self::Anonymous | Self::Daemon(_) | Self::Shard => None,
         }
     }
 }
@@ -70,5 +73,6 @@ mod tests {
         );
         assert_eq!(Caller::Anonymous.principal(), None);
         assert_eq!(Caller::Shard.principal(), None);
+        assert_eq!(Caller::Daemon("bot".to_owned()).principal(), None);
     }
 }

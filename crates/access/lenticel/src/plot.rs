@@ -12,13 +12,17 @@ use lenticel_core::{
 };
 use oleaph_client::{Error, Shards};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Abort, Answer, Bounds, Deadline, Ends, Failure, Lives, Op, Script, When};
+use oleaph_storage::{
+    Abort, Answer, AppName, Bounds, DaemonName, Deadline, Ends, Failure, Lives, Op, Script, When,
+};
 use tokio::runtime::Handle;
 
+use crate::app::OleaphApp;
 use crate::area::Area;
+use crate::birth::Birth;
 use crate::guard::{Fence, failed, unexpected};
 use crate::lease::{OleaphLease, Tenant};
-use crate::names::{DaemonName, Names, Single};
+use crate::names::{Names, Single};
 use crate::owned::Owned;
 use crate::reached::Reached;
 use crate::redis::Redis;
@@ -44,6 +48,8 @@ pub struct OleaphPlot<S> {
     owned: Option<Owned>,
     /// This runner, if only the holder of a lease may claim.
     tenant: Option<Tenant>,
+    /// Told to the apps the program calls.
+    birth: Birth,
     /// Where the program finds a Redis server, if it is to have one.
     redis: Option<Redis<S>>,
 }
@@ -65,6 +71,7 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
             names,
             owned: None,
             tenant: None,
+            birth: Birth::default(),
             redis: None,
         }
     }
@@ -99,13 +106,32 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
         self
     }
 
+    /// `app` of the space, as the program may call it: each call it makes in
+    /// a turn runs once, however often the turn starts over.
+    #[must_use]
+    pub fn app(&self, app: AppName) -> OleaphApp<S>
+    where
+        S: Sync,
+    {
+        let daemon = self.names.daemon().clone();
+        OleaphApp::new(self.reached.clone(), app, (daemon, self.birth.clone()))
+    }
+
     /// Raises the generation, and checks that this version can read the Plot.
+    /// The first claim of all notes when it is.
     fn raise(&self) -> Result<Generation, PlotError> {
         let guards = match &self.tenant {
             Some(tenant) => vec![tenant.has_lease().ok_or_else(without_lease)?],
             None => Vec::new(),
         };
         let guarded = guards.len();
+        let absent = |part, value| Op::Put {
+            key: self.names.single(part),
+            value,
+            when: When::Absent,
+            lives: Lives::Ending(Ends::Never),
+        };
+        let now = self.reached.now();
         let script = guards
             .into_iter()
             .fold(Script::new(), Script::then)
@@ -114,12 +140,8 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
                 by: 1,
                 within: Bounds::ANY,
             })
-            .then(Op::Put {
-                key: self.names.single(Single::Format),
-                value: FORMAT.to_vec(),
-                when: When::Absent,
-                lives: Lives::Ending(Ends::Never),
-            });
+            .then(absent(Single::Format, FORMAT.to_vec()))
+            .then(absent(Single::Birth, Birth::encoded(now)));
         let answers = self.sent_again(&script).map_err(|error| {
             if let Error::Refused(Abort::Failed(Failure::Overflow(_))) = error {
                 PlotError::GenerationOverflow
@@ -130,7 +152,14 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
                 failed(&error)
             }
         })?;
-        let Some([Answer::Integer(raised), Answer::Value(format)]) = answers.get(guarded..) else {
+        let Some(
+            [
+                Answer::Integer(raised),
+                Answer::Value(format),
+                Answer::Value(birth),
+            ],
+        ) = answers.get(guarded..)
+        else {
             return Err(unexpected(&answers));
         };
         if let Some(format) = format.as_deref().filter(|format| *format != FORMAT) {
@@ -140,6 +169,7 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
                 String::from_utf8_lossy(FORMAT),
             )));
         }
+        self.birth.learn(birth.as_deref(), now)?;
         u64::try_from(*raised)
             .ok()
             .and_then(Generation::from_raw)

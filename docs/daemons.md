@@ -44,6 +44,38 @@ to the Redis server that the environment variable `REDIS_URL` names. What it wri
 handles one message is stored once, when it is done, so a counter does not count twice after a
 crash. `oleaph redis` shows the data under names such as `{support-bot}:kv:<key>`.
 
+## Calling an app
+
+A program can call the [apps](apps.md) of its space with a plain HTTP request, as it would call
+any web service. Name each app it may call with `--app`:
+
+```sh
+$K daemon support-bot --dir client --peer $P1 --app shop --discord-token token.txt -- node bot.js
+```
+
+```js
+const order = await fetch("http://shop.oleaph.internal/orders", { method: "POST", body });
+```
+
+The address is `http://`, the app's name, then `.oleaph.internal`. The request never leaves the
+runner and its cluster, and needs no token or port. The app sees which daemon called: `db.caller()`
+is `{ kind: "daemon", daemon: "support-bot" }`, and a program cannot claim another name.
+
+**A call runs once.** When the machine dies in the middle of a message, another machine handles that
+message again and the program makes the same call again. The app does not run it a second time: the
+program gets the first reply. The app needs no idempotency key for this.
+
+- This holds for calls that the program makes while it handles a message. One that it makes while it
+  starts, or from a timer, may run twice when the machine dies.
+- It also needs the program to make the same calls again. A call whose path, query or body differs
+  the second time, for example because it holds the current time, is another call and runs too.
+- A call that only reads is not kept, and reads again.
+- The replies of the calls that write may take 16 MiB for one message. The call that would go beyond
+  answers `507`, and writes nothing.
+- A call waits up to a minute for a shard that has no leader, and then answers as an app does over
+  HTTP.
+- WebSockets, apps of other spaces, and apps in a `bft` space cannot be called this way yet.
+
 `SIGTERM` or Ctrl-C records the answers that are being sent and hands over to the next machine at
 once. How it works, and its limits, are described in
 [Lenticel](https://github.com/wiyota/lenticel).

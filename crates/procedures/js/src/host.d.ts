@@ -110,6 +110,7 @@ declare module "oleaph:db/caller@0.1.0" {
     | { tag: "principal"; val: Uint8Array }
     | { tag: "shard" };
   export function get(): Caller;
+  export function daemon(): string | undefined;
 }
 
 declare module "oleaph:db/gql@0.1.0" {

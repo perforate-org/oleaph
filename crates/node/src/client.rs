@@ -35,8 +35,8 @@ use hyper::body::Incoming;
 use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
-    Across, Client, Controller, Coordinator, Direct, Faced, Shards as _, Time as _, Transacted,
-    Unheard,
+    Across, Client, Controller, Coordinator, Direct, Faced, Reach, Shards as _, Time as _,
+    Transacted, Unheard,
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
@@ -610,7 +610,7 @@ impl Apps {
 
 /// Has `client` learn the spaces and where their shards are again
 /// every [`LOOK_EVERY`], for good, and `learned` what it learns each time.
-async fn look(client: &Client<Near, Wall>, learned: impl Fn(&Client<Near, Wall>)) {
+async fn look<R: Reach>(client: &Client<R, Wall>, learned: impl Fn(&Client<R, Wall>)) {
     let mut every = tokio::time::interval(LOOK_EVERY);
     loop {
         let _at = every.tick().await;

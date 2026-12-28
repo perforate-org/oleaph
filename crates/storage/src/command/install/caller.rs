@@ -3,7 +3,8 @@
 //!
 //! The node that takes a request in names the caller: a principal whose
 //! key, or chain of delegations, signed the request; no one, when nothing
-//! was signed; or the shard itself, for the calls it makes on its own.
+//! was signed; the shard itself, for the calls it makes on its own; or the
+//! daemon whose program makes it, which the runner of the program names.
 //! A replica of a crash fault tolerant shard believes the node that
 //! proposed the call, as it believes the rest of the call; a Byzantine
 //! fault tolerant shard names the sender of the signed ingress instead, or
@@ -12,10 +13,11 @@
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
 
+use crate::command::outcall::daemon::DaemonName;
 use crate::error::{Error, Result};
 
 /// Who made a call of an app.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Caller {
     /// No one proved who they are.
@@ -27,6 +29,8 @@ pub enum Caller {
     /// The shard itself: the call that takes an outcall's answer, a
     /// message's reply, a timer, or delivers a message.
     Shard,
+    /// The program of the daemon of the app's space that goes by this name.
+    Daemon(DaemonName),
 }
 
 /// The tag of [`Caller::Anonymous`].
@@ -35,11 +39,13 @@ const ANONYMOUS: u8 = 0;
 const PRINCIPAL: u8 = 1;
 /// The tag of [`Caller::Shard`].
 const SHARD: u8 = 2;
+/// The tag of [`Caller::Daemon`].
+const DAEMON: u8 = 3;
 
 impl Caller {
     /// Appends `0` for no one, `1 | principal` for a principal, length
-    /// prefixed, or `2` for the shard.
-    pub(crate) fn put(self, out: &mut Vec<u8>) -> Result<()> {
+    /// prefixed, `2` for the shard, or `3 | name` for a daemon.
+    pub(crate) fn put(&self, out: &mut Vec<u8>) -> Result<()> {
         match self {
             Self::Anonymous => out.push(ANONYMOUS),
             Self::Principal(principal) => {
@@ -47,6 +53,10 @@ impl Caller {
                 put_bytes(out, principal.as_bytes()).map_err(Error::too_large)?;
             }
             Self::Shard => out.push(SHARD),
+            Self::Daemon(daemon) => {
+                out.push(DAEMON);
+                daemon.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -59,6 +69,7 @@ impl Caller {
                 .map(Self::Principal)
                 .ok_or(DecodeError::Invalid),
             SHARD => Ok(Self::Shard),
+            DAEMON => DaemonName::decode(reader).map(Self::Daemon),
             other => Err(DecodeError::Tag(other)),
         }
     }

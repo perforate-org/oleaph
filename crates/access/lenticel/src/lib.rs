@@ -48,6 +48,7 @@
 //! | `{w}:__lenticel:ucur` | `s` | how far the events have arrived |
 //! | `{w}:__lenticel:sess` | `s` | the session the events arrive in |
 //! | `{w}:__lenticel:lease` | `s` | the number of the runner that holds the lease, in decimal |
+//! | `{w}:__lenticel:birth` | `s` | when the first runner claimed the Plot |
 //! | `{w}:__lenticel:inbox` | place, 8 bytes | an event that waits |
 //! | `{w}:__lenticel:known` | digest of its name | until when an event may come again |
 //! | `{w}:__lenticel:fx` | hash of the request | a request of the open turn |
@@ -64,7 +65,9 @@
 //!
 //! [`PlotStore`]: lenticel_core::PlotStore
 
+mod app;
 mod area;
+mod birth;
 mod board;
 mod guard;
 mod lease;
@@ -74,7 +77,8 @@ mod plot;
 mod reached;
 mod redis;
 
+pub use app::OleaphApp;
 pub use board::OleaphBoard;
 pub use lease::OleaphLease;
-pub use names::{DaemonName, InvalidName};
+pub use oleaph_storage::{BadDaemonName, DaemonName};
 pub use plot::OleaphPlot;

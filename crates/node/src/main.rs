@@ -57,7 +57,7 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
             return Ok(None);
         }
         Invocation::Daemon(resident) => {
-            client::daemon::run(&resident).await?;
+            Box::pin(client::daemon::run(&resident)).await?;
             return Ok(None);
         }
         Invocation::Keep(told) => client::keeping::keep(&told).await?,

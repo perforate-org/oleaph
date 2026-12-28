@@ -21,17 +21,19 @@ use lenticel_core::{
     PlotError, PlotStore as _, ReceivedEvent, Reception, SessionBootstrap, TurnCommit, TurnId,
     TurnOrigin, TurnTrigger, UpstreamCursor, WriteOp,
 };
-use oleaph_client::{Call, Reply, Shards};
+use oleaph_client::{Call, Faced, Reply, Shards};
 use oleaph_lenticel::{DaemonName, OleaphBoard, OleaphLease, OleaphPlot};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Command, Cut, Deadline, Export, KvState, Op, Outcome, Retention, Script, TxnId, Version, When,
+    Abort, Allowance, AppName, Body, Command, Cut, Deadline, Editions, Export, KvState, Language,
+    Op, Outcome, Retention, Script, TxnId, Version, When, WriteBatch,
 };
 use parking_lot::Mutex;
 use proptest::prelude::*;
 use tokio::runtime::Runtime;
 
+mod apps;
 mod redis;
 
 /// What becomes of the next writes.
@@ -54,6 +56,8 @@ struct OneShard {
     asked: AtomicU64,
     /// How many keys it told of, by their places.
     told: AtomicU64,
+    /// How many of the next calls of apps apply, but their answers are lost.
+    lost: AtomicU64,
 }
 
 impl OneShard {
@@ -64,6 +68,7 @@ impl OneShard {
             now: AtomicU64::new(1),
             asked: AtomicU64::new(0),
             told: AtomicU64::new(0),
+            lost: AtomicU64::new(0),
         }
     }
 
@@ -91,11 +96,47 @@ impl OneShard {
         answered.then_some(outcome)
     }
 
+    fn lose_answers_of_apps(&self, calls: u64) {
+        self.lost.store(calls, Ordering::Relaxed);
+    }
+
+    /// Whether the answer to a call of an app is lost.
+    fn loses_call(&self) -> bool {
+        let one_less = |lost: u64| lost.checked_sub(1);
+        let lost = (Ordering::Relaxed, Ordering::Relaxed);
+        self.lost.fetch_update(lost.0, lost.1, one_less).is_ok()
+    }
+
+    /// Deletes every key that has `name` in it.
+    fn delete_all(&self, name: &[u8]) {
+        let keys: Vec<_> = {
+            let state = &self.state.lock().0;
+            let held = state.range(Bound::Unbounded, Bound::Unbounded);
+            held.map(|entry| entry.unwrap().0.into_owned()).collect()
+        };
+        let named = |key: &Vec<u8>| key.windows(name.len()).any(|part| part == name);
+        let named = keys.into_iter().filter(named);
+        let batch = named.fold(WriteBatch::new(), WriteBatch::delete);
+        let _deleted = self.apply(Command::Kv(batch));
+    }
+
     /// How many keys hold a value.
     fn len(&self) -> usize {
         let state = &self.state.lock().0;
         let latest = state.latest_by(self.now());
         latest.range(Bound::Unbounded, Bound::Unbounded).count()
+    }
+
+    /// How `app` meets the web.
+    fn face(&self, app: &AppName) -> Reply {
+        let Some((editions, allowance)) = self.installed(SpaceId::DEFAULT, app) else {
+            return Reply::Refused(Abort::Uninstalled);
+        };
+        let digest = editions.shown(None).unwrap();
+        let body = self.state.lock().0.procedure(digest).unwrap();
+        let body = Body::new(digest, &body, allowance);
+        let face = oleaph_storage::face(Language::Wasm, body);
+        Reply::Face(digest, Faced::new(face, allowance.bodies()))
     }
 }
 
@@ -120,7 +161,12 @@ impl Shards for OneShard {
         let now = self.now();
         let _before = self.asked.fetch_add(1, Ordering::Relaxed);
         match call {
-            Call::Propose(command) => self.apply(command).map(Reply::Applied),
+            Call::Propose(command) => {
+                let calls = matches!(command, Command::Call(_));
+                let applied = self.apply(command).map(Reply::Applied);
+                applied.filter(|_| !(calls && self.loses_call()))
+            }
+            Call::Face(shown) => Some(self.face(shown.app())),
             Call::Latest(keys) => {
                 let state = &self.state.lock().0;
                 let latest = state.latest_by(now);
@@ -161,6 +207,12 @@ impl Shards for OneShard {
         }
     }
 
+    fn installed(&self, _space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {
+        let state = &self.state.lock().0;
+        let (_, editions) = state.apps().find(|(name, _)| *name == app)?;
+        Some((editions.clone(), state.allowance()))
+    }
+
     fn now(&self) -> Deadline {
         Deadline::from_millis(self.now.load(Ordering::Relaxed))
     }
@@ -183,6 +235,7 @@ impl Cluster {
     fn new() -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
+            .enable_all()
             .build()
             .unwrap();
         Self {

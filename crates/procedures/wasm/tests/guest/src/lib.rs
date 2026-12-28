@@ -299,6 +299,7 @@ impl Procedures for Guest {
             "caller" => Ok(match call.query().caller() {
                 Caller::Anonymous => b"anonymous".to_vec(),
                 Caller::Principal(principal) => [b"principal ".as_slice(), principal.as_bytes()].concat(),
+                Caller::Daemon(name) => [b"daemon ".as_slice(), name.as_bytes()].concat(),
                 Caller::Shard => b"shard".to_vec(),
                 _ => b"other".to_vec(),
             }),

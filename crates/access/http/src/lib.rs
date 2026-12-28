@@ -319,6 +319,7 @@
 mod answer;
 mod asked;
 mod fetched;
+mod inside;
 mod outcall;
 mod pages;
 mod signed;
@@ -361,6 +362,7 @@ use crate::socket::Opening;
 
 pub use answer::{EARLIER, PACKED, POINTER};
 pub use asked::{Hosting, LISTED, Names, NotHosting};
+pub use inside::Inside;
 pub use outcall::{Sender, Unmade, is_public};
 pub use pages::{Viewed, Views};
 pub use signed::{Forged, Signer, Witness, caller};
