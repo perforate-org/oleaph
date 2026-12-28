@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use criterion as _;
 use oleaph_logs::{Outcome as Ended, RequestId, Trigger};
 use oleaph_storage::{
-    Ahead, AppName, Body, Call, Calling, Claim, Command, Deadline, Delivery, Digest, End, Incoming,
-    Install, Interpret, Interpreted, KvState, Language, Level, Library, Lines, LogEntry, Method,
-    Noted, Outcome, Primary, Response, Scout, Scribe, Shown, SpaceId, Span, Spans, TxnId, Version,
+    Ahead, AppName, Body, Call, Calling, Claim, Command, DaemonCall, DaemonName, DaemonTurn,
+    Deadline, Delivery, Digest, End, Incoming, Install, Interpret, Interpreted, KvState, Language,
+    Level, Library, Lines, LogEntry, Method, Noted, Outcome, Primary, Response, Scout, Scribe,
+    Shown, SpaceId, Span, Spans, TxnId, Version,
 };
 
 /// An app that prints its arguments and replies, but for the procedure
@@ -154,6 +155,18 @@ fn a_request_leaves_its_path_without_its_query() {
     let work = entry.work();
     assert_eq!((work.trigger(), work.asked()), (Trigger::Http, "/pay"));
     assert_eq!(entry.outcome(), &Ended::Answered(201));
+}
+
+/// With a number of its own, as one made in a turn, or without.
+#[test]
+fn a_call_of_a_daemon_is_told_from_one_of_a_client() {
+    let bot: DaemonName = "bot".parse().unwrap();
+    let numbered = DaemonCall::new(bot.clone(), DaemonTurn::new(1, 2, 3), [4; 32]);
+    for number in [None, Some(numbered)] {
+        let entry = left(call("add", &["x"]).from_daemon(bot.clone(), number));
+        let work = entry.work();
+        assert_eq!((work.trigger(), work.asked()), (Trigger::Daemon, "add"));
+    }
 }
 
 /// Every replica gives a call the same number, and another to another.

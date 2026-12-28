@@ -863,7 +863,11 @@ impl Call {
         let trigger = match self.cause() {
             Some(Cause::Message(_)) => Trigger::Message,
             Some(Cause::Answer(_)) => Trigger::Answer,
-            None => Trigger::Procedure,
+            Some(Cause::Daemon(_)) => Trigger::Daemon,
+            None => match self.caller() {
+                Caller::Daemon(_) => Trigger::Daemon,
+                Caller::Anonymous | Caller::Principal(_) | Caller::Shard => Trigger::Procedure,
+            },
         };
         let name = self.procedure_name().unwrap_or_default();
         (trigger, String::from_utf8_lossy(name).into_owned())
