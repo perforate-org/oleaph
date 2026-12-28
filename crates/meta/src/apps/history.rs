@@ -18,7 +18,7 @@ use oleaph_consensus::Transaction;
 use oleaph_crypto::{Principal, VerifyingKey};
 use oleaph_jobs::{Origin, PublisherId};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Edition};
+use oleaph_storage::{AppName, Edition, Share};
 
 use super::controllers::Installer;
 use crate::Result;
@@ -39,6 +39,11 @@ pub enum Change {
     /// It was kept, and runs from then on: the app went back to it, or it had
     /// been tried.
     Switched,
+    /// This share of the people get it from then on: some, or everybody at the
+    /// end.
+    Shared(Share),
+    /// Some people got it, and nobody does from then on.
+    Stopped,
 }
 
 /// Who changed the versions of an app.
@@ -87,8 +92,8 @@ impl Act {
 
 /// One change of an app's versions.
 ///
-/// Its text form is a line: when, in seconds since 1970, `live`, `tried` or
-/// `switched`, the version, and `operator`, `controller <principal>` or
+/// Its text form is a line: when, in seconds since 1970, `live`, `tried`,
+/// `switched`, `stopped` or a share such as `5%`, the version, and `operator`, `controller <principal>` or
 /// `publisher <number>` and where the version [came from](Origin).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Entry {
@@ -134,6 +139,7 @@ impl Entry {
 const LIVE: &str = "live";
 const TRIED: &str = "tried";
 const SWITCHED: &str = "switched";
+const STOPPED: &str = "stopped";
 const OPERATOR: &str = "operator";
 const CONTROLLER: &str = "controller";
 const PUBLISHER: &str = "publisher";
@@ -144,6 +150,8 @@ impl fmt::Display for Change {
             Self::Live => LIVE,
             Self::Tried => TRIED,
             Self::Switched => SWITCHED,
+            Self::Shared(share) => return share.fmt(f),
+            Self::Stopped => STOPPED,
         })
     }
 }
@@ -156,7 +164,8 @@ impl FromStr for Change {
             LIVE => Ok(Self::Live),
             TRIED => Ok(Self::Tried),
             SWITCHED => Ok(Self::Switched),
-            _ => Err(BadEntry),
+            STOPPED => Ok(Self::Stopped),
+            share => share.parse().map(Self::Shared).map_err(|_| BadEntry),
         }
     }
 }

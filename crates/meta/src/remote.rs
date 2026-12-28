@@ -25,6 +25,7 @@
 //!        | 22 publish bytes(name) publication
 //!        | 23 standing bytes(name) publisher [u8; 16]
 //!        | 24 history bytes(name) bytes(app)
+//!        | 25 steer bytes(name) bytes(app) bytes(steering)
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
 //!        | 6 created created | 7 mixing mixing | 8 keeping keeping
@@ -34,7 +35,7 @@
 //!        | 17 parted option(bytes(part))
 //!        | 18 enrolled enrolled | 19 published published
 //!        | 20 standing (0 none | 1 some standing)
-//!        | 21 history (0 none | 1 some bytes(history))
+//!        | 21 history (0 none | 1 some bytes(history)) | 22 rolling rolling
 //! nodes    = count u32 u64*, strictly ascending
 //! reported = 1 recorded | 2 stale
 //! created  = 1 founded shard | 2 taken bytes(space) | 3 spent
@@ -65,8 +66,8 @@
 //! [`Flushed::encode`] and [`Announcement::encode`]
 //! write them, `install` as [`Install::encode`] does and `spending` as
 //! [`Spending::encode`] does; `controllers` are the text of
-//! [`Controllers`], `enrolling` that of [`Enrolling`] and `publishers` that
-//! of [`Publishers`](crate::Publishers). `publication`, `published`, `standing` and
+//! [`Controllers`], `enrolling` that of [`Enrolling`], `steering` that of [`Steering`] and `publishers` that
+//! of [`Publishers`](crate::Publishers). `publication`, `published`, `standing`, `rolling` and
 //! `installing` are as their own `encode` write them. An announce and a spend are answered as a
 //! report is.
 
@@ -91,10 +92,11 @@ use crate::apps::controllers::{Controllers, Controlling, Installer};
 use crate::apps::history::History;
 use crate::apps::publications::{Publication, Published, Standing, seconds};
 use crate::apps::publishers::{Enrolled, Enrolling};
+use crate::apps::rollouts::{Rolling, Steering};
 use crate::client::{
     Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, deliver,
     enrol, enrol_as, history, install_as, keep, mix, part, protect, publish, registry, report,
-    spend, standing,
+    spend, standing, steer,
 };
 #[cfg(doc)]
 use crate::moving::Flushed;
@@ -135,6 +137,7 @@ const ENROL: u8 = 21;
 const PUBLISH: u8 = 22;
 const STANDING: u8 = 23;
 const HISTORY: u8 = 24;
+const STEER: u8 = 25;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -157,6 +160,7 @@ const ENROLLED: u8 = 18;
 const PUBLISHED: u8 = 19;
 const STANDS: u8 = 20;
 const RECOUNTED: u8 = 21;
+const ROLLING: u8 = 22;
 
 const RECORDED: u8 = 1;
 const STALE: u8 = 2;
@@ -234,6 +238,8 @@ pub enum Call {
     Standing(SpaceName, PublisherId),
     /// Read the changes of the versions of an app in the space so called.
     History(SpaceName, AppName),
+    /// [`steer`] a version of an app in the space so called as this says.
+    Steer(SpaceName, AppName, Steering),
 }
 
 /// What [`create`] is asked to make: a crash fault tolerant space's
@@ -457,6 +463,8 @@ pub enum Answer {
     /// What [`Call::History`] read, if there is such a space and whoever asked
     /// may install apps there.
     History(Option<History>),
+    /// What [`steer`] did.
+    Rolling(Rolling),
     /// The publisher [`Call::Standing`] read, if it is one.
     Standing(Option<Standing>),
 }
@@ -556,6 +564,11 @@ impl Call {
                 put_named(&mut out, HISTORY, name)?;
                 put_bytes(&mut out, app.as_str().as_bytes())?;
             }
+            Self::Steer(name, app, steering) => {
+                put_named(&mut out, STEER, name)?;
+                put_bytes(&mut out, app.as_str().as_bytes())?;
+                put_bytes(&mut out, steering.to_string().as_bytes())?;
+            }
             Self::Controllers(name) => {
                 put_named(&mut out, CONTROLLERS, name)?;
             }
@@ -625,6 +638,11 @@ impl Call {
             ),
             HISTORY => Self::History(
                 SpaceName::from_bytes(reader.bytes()?)?,
+                read_text(&mut reader)?,
+            ),
+            STEER => Self::Steer(
+                SpaceName::from_bytes(reader.bytes()?)?,
+                read_text(&mut reader)?,
                 read_text(&mut reader)?,
             ),
             CONTROLLERS => Self::Controllers(SpaceName::from_bytes(reader.bytes()?)?),
@@ -715,6 +733,10 @@ impl Answer {
                 standing.encode(&mut out)?;
             }
             Self::History(history) => put_history(&mut out, history.as_ref())?,
+            Self::Rolling(rolling) => {
+                out.push(ROLLING);
+                rolling.encode(&mut out)?;
+            }
             Self::Operating(operating) => {
                 out.push(OPERATING);
                 operating.encode(&mut out);
@@ -803,6 +825,7 @@ impl Answer {
                 SOME => Some(read_text(&mut reader)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
+            ROLLING => Self::Rolling(Rolling::decode(&mut reader)?),
             OPERATING => Self::Operating(Operating::decode(&mut reader)?),
             ORDERED => Self::Ordered(Ordered::decode(&mut reader)?),
             MOVED => Self::Moves(Moves::decode(&mut reader)?),
@@ -877,6 +900,11 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         Call::History(name, app) => history(meta, (name, app), Installer::Operator)
             .await
             .map(Answer::History),
+        Call::Steer(name, app, steering) => {
+            let by = (Installer::Operator, seconds(SystemTime::now()));
+            let steered = steer(meta, (name, app), steering, by).await;
+            steered.map(Answer::Rolling)
+        }
     };
     settled(answered)
 }
@@ -884,8 +912,9 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
 /// Runs `call` as [`answer`] does, for whoever joined with `key`.
 ///
 /// `None` when it is not a client's to ask. A client reads who controls a
-/// space, and has it install what a controller may, enrols its publishers, and
-/// reads the history of its apps, if `key` is one's.
+/// space, and has it install what a controller may, enrols its publishers,
+/// reads the history of its apps, and steers their versions that are on their
+/// way, if `key` is one's.
 pub async fn answer_client(
     meta: &impl Replicated,
     call: &Call,
@@ -911,6 +940,11 @@ pub async fn answer_client(
     if let Call::History(name, app) = call {
         let told = history(meta, (name, app), Installer::Client(key)).await;
         return Some(settled(told.map(Answer::History)));
+    }
+    if let Call::Steer(name, app, steering) = call {
+        let by = (Installer::Client(key), seconds(SystemTime::now()));
+        let steered = steer(meta, (name, app), steering, by).await;
+        return Some(settled(steered.map(Answer::Rolling)));
     }
     if matches!(call, Call::Controllers(_)) {
         return Some(answer(meta, call).await);
@@ -1221,6 +1255,21 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
         told(self.call(Call::History(name, app)).await?)
     }
 
+    /// Does with the version of `app` in the space called `name` that is on its
+    /// way to everybody what `steering` says, on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`controllers`], and as [`Meta::call`].
+    pub async fn steer(
+        &self,
+        name: SpaceName,
+        app: AppName,
+        steering: Steering,
+    ) -> Result<Rolling> {
+        rolling(self.call(Call::Steer(name, app, steering)).await?)
+    }
+
     async fn created(&self, call: Call) -> Result<Created> {
         let answer = self.call(call).await?;
         let Answer::Created(created) = answer else {
@@ -1322,6 +1371,14 @@ fn told(answer: Answer) -> Result<Option<History>> {
     Ok(history)
 }
 
+/// What became of a version on its way, as `answer` says.
+fn rolling(answer: Answer) -> Result<Rolling> {
+    let Answer::Rolling(rolling) = answer else {
+        return Err(unanswered(answer));
+    };
+    Ok(rolling)
+}
+
 /// The meta shard as a controller sees it, which joined the cluster as a
 /// client and holds no replica: the nodes it knows, and an [`Ask`] to
 /// reach them.
@@ -1381,6 +1438,22 @@ impl<'client, A: Ask> Outside<'client, A> {
         let (leader, _found) = self.found(&Call::Controllers(name.clone())).await?;
         let call = Call::History(name, app);
         told(follow(Some(leader), |node| self.ask_on(node, &call)).await?)
+    }
+
+    /// As [`Meta::steer`], as a controller.
+    ///
+    /// # Errors
+    ///
+    /// As [`Outside::install`].
+    pub async fn steer(
+        &self,
+        name: SpaceName,
+        app: AppName,
+        steering: Steering,
+    ) -> Result<Rolling> {
+        let (leader, _found) = self.found(&Call::Controllers(name.clone())).await?;
+        let call = Call::Steer(name, app, steering);
+        rolling(follow(Some(leader), |node| self.ask_on(node, &call)).await?)
     }
 
     /// What `question` finds of who controls a space, and the leader
@@ -1456,6 +1529,7 @@ fn unanswered(answer: Answer) -> MetaError {
         | Answer::Published(_)
         | Answer::Standing(_)
         | Answer::History(_)
+        | Answer::Rolling(_)
         | Answer::Operating(_)
         | Answer::Ordered(_)
         | Answer::Moves(_)
@@ -1643,6 +1717,14 @@ mod tests {
             (names(), publications()).prop_map(|(name, sent)| Call::Publish(name, sent)),
             (names(), "[a-z]{1,8}")
                 .prop_map(|(name, app)| Call::History(name, app.parse().unwrap())),
+            (
+                names(),
+                "[a-z]{1,8}",
+                crate::apps::rollouts::tests::steerings()
+            )
+                .prop_map(|(name, app, steering)| {
+                    Call::Steer(name, app.parse().unwrap(), steering)
+                }),
             (names(), any::<[u8; 16]>())
                 .prop_map(|(name, id)| Call::Standing(name, PublisherId::new(id))),
             (any::<u8>(), any::<u64>()).prop_map(|(seed, serial)| {
@@ -1729,6 +1811,7 @@ mod tests {
             Just(Answer::Standing(None)),
             proptest::option::of(crate::apps::history::tests::histories())
                 .prop_map(Answer::History),
+            crate::apps::rollouts::tests::rollings(spaces(), names()).prop_map(Answer::Rolling),
             (crate::apps::publishers::tests::enrolments(), any::<u64>())
                 .prop_map(|(of, turn)| Answer::Standing(Some(Standing::new(of, turn)))),
             spaces().prop_map(|space| Answer::Enrolled(Enrolled::Uncontrolled(space))),
@@ -1869,13 +1952,13 @@ mod tests {
 
     #[test]
     fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-        assert_eq!(Call::decode(&[25]), Err(DecodeError::Tag(25)), "call");
+        assert_eq!(Call::decode(&[26]), Err(DecodeError::Tag(26)), "call");
         assert_eq!(
             Call::decode(&[7, 1, 0, 0, 0, b'a', 4]),
             Err(DecodeError::Tag(4)),
             "durability"
         );
-        assert_eq!(Answer::decode(&[22]), Err(DecodeError::Tag(22)), "answer");
+        assert_eq!(Answer::decode(&[23]), Err(DecodeError::Tag(23)), "answer");
         assert_eq!(
             Answer::decode(&[15, 10]),
             Err(DecodeError::Tag(10)),

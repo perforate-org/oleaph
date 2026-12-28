@@ -22,7 +22,8 @@
 //! and the bodies of the versions as [`bodies`] does, what apps spent as
 //! [`spending`] keeps it, and who else may install
 //! apps as [`controllers`], [`publishers`] and [`publications`] do. Who gave an
-//! app which version is told as [`history`] keeps it.
+//! app which version is told as [`history`] keeps it, and how far a version is
+//! that some people get first as [`rollouts`] does.
 //!
 //! A space without a `writers` record lets anyone write it, one
 //! without a `fuel` record gives each call [`Fuel::DEFAULT`], one
@@ -62,6 +63,7 @@ pub(crate) mod controllers;
 pub(crate) mod history;
 pub(crate) mod publications;
 pub(crate) mod publishers;
+pub(crate) mod rollouts;
 pub(crate) mod spending;
 pub(crate) mod stand_ins;
 
@@ -800,10 +802,30 @@ fn turn(
         return Ok(());
     }
     let (space, app) = of;
-    publications::count(txn, of, before.map(Editions::live), after.live())?;
+    if is_news(before, after) {
+        publications::count(txn, of)?;
+    }
+    if after.candidate().is_none() {
+        rollouts::forget(txn, space, app);
+    }
     history::note(txn, of, (change, Edition::of(digest)), act)?;
     txn.put(app_key(space, app), versions(after));
     Ok(())
+}
+
+/// Whether a job that was told of the versions `before` does not know what the
+/// app runs by `after`. It does when the candidate goes to more people, or to
+/// everybody: that is what a candidate is for.
+fn is_news(before: Option<&Editions>, after: &Editions) -> bool {
+    let Some(before) = before else {
+        return true;
+    };
+    match (before.candidate(), after.candidate()) {
+        (None, None) => before.live() != after.live(),
+        (None, Some(_)) => true,
+        (Some(had), None) => had.digest() != after.live(),
+        (Some(had), Some(has)) => had.turn() != has.turn(),
+    }
 }
 
 /// What the version of `app` that `space` runs is made of, as `txn`
@@ -841,6 +863,7 @@ pub(crate) fn record(
             txn.delete(window_key(space, app));
             publishers::forget(txn, space, app)?;
             publications::forget(txn, space, app);
+            rollouts::forget(txn, space, app);
             history::forget(txn, space, app)?;
         }
         Install::Limits { app, limits } => {

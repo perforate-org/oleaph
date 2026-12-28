@@ -260,6 +260,33 @@ fn a_version_tried_goes_with_the_one_that_runs_and_holds_it_up_for_nothing() {
 }
 
 #[test]
+fn a_version_for_some_people_goes_once_it_is_ready_too() {
+    let mut recorded = with(&[("shop", b"shop 1")]);
+    let installed = recorded.clone();
+    let shop = recorded.apps.get_mut(&app("shop")).unwrap();
+    let lost = Digest::component(b"lost");
+    assert!(shop.begin(Candidate::new(lost, 1, "5%".parse().unwrap())));
+    let asked = std::cell::RefCell::new(Vec::new());
+    let made = changes(recorded.clone(), &installed, |digest| {
+        asked.borrow_mut().push(digest);
+        digest != Digest::component(b"shop 1")
+    });
+    assert_eq!(made, [], "one of the two is not");
+    assert!(
+        asked.borrow().contains(&lost),
+        "though the other begins to be made ready"
+    );
+    assert_eq!(changes(recorded.clone(), &installed, ready), []);
+    assert_eq!(
+        changes(recorded.clone(), &installed, |_| true),
+        [Install::Versions {
+            app: app("shop"),
+            editions: recorded.apps[&app("shop")].clone(),
+        }]
+    );
+}
+
+#[test]
 fn a_history_is_told_in_lines_with_the_time_of_day() {
     let shop = "shop".parse().unwrap();
     let kept = "1798410840 live 3fa85f64a1b2 operator\n0 tried 0b9c2d7e44f1 operator\n";

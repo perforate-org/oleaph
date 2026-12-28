@@ -9,7 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::FutureExt as _;
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_jobs::{Contents, Grant, Issuer, Publisher, ServiceKey, Source, Token};
-use oleaph_storage::{Install, Lacked};
+use oleaph_storage::{Digest, Install, Lacked};
 use proptest::prelude::*;
 
 use super::*;
@@ -201,7 +201,7 @@ fn each_app_s_changes_are_counted_by_themselves() {
     for app in ["blog", "shop", "blog"] {
         let mut txn = meta.begin().now_or_never().unwrap().unwrap();
         let of = (Space::founding().id(), &app.parse().unwrap());
-        count(&mut txn, of, None, Digest::component(b"one")).unwrap();
+        count(&mut txn, of).unwrap();
         let _version = txn.commit().now_or_never().unwrap().unwrap();
     }
     assert_eq!(turns(&meta), 1, "the shop's");
