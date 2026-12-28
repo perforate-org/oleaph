@@ -720,6 +720,9 @@ jobs:
     name: quint model checking
     needs: changes
     if: needs.changes.outputs.specs == 'true'
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/quint-verify.yml
 
   # When the merge queue drops a group and builds its pull requests again

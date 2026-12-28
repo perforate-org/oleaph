@@ -1,5 +1,4 @@
-import Dag.Line
-import Dag.Progress
+import Dag.Handover
 import Dag.Turns
 
 /-!
@@ -162,6 +161,46 @@ theorem one_end (run : H.Steps H.start S) {n : Node} {e : Epoch B}
   have G := run.sane start_sane
   have few := ((G.way n).before was).few
   exact same_end (G.world _ few) (G.vouched few shown) (G.vouched few shown') over over'
+
+/-!
+## That its committees change
+
+If the committee of an epoch is asked to change, it does, whatever its `f`
+liars do and however late the blocks of an honest member come. What that takes
+of the network and the nodes, `Attends` in `Onward.lean` says in full, with
+`Consent.lean` and `Live.lean`.
+-/
+
+variable {R : Nat → Course Node B} {clock : Nat → Nat} {up : Node → Prop} {Key Change : Type}
+
+--= docs/bft.md#replacing-members-automatically
+--# It completes even if up to `f` members stop or lie, as long as the
+--# others can reach each other in time.
+/-- A change of the committee completes: once all nodes that are `up` came to an
+epoch whose committee is to change, that ends, and all of them go on to the
+one after it, from the same end. -/
+theorem changes_complete (goes : H.Goes R clock)
+    (seated : ∀ e v, H.loose e v = false → up (H.seat e v)) {e : Epoch B}
+    {N : Renewal (H.committee e) B Key Change} (came : ∀ n, up n → ∃ i, Reached R e i n)
+    (attends : H.Attends R clock up e N) :
+    ∃ L, H.ended e L = true ∧
+      ∀ n, up n → ∃ i, ∀ j, i ≤ j → e ++ [L] <+: ((R j).nodes n).epoch := by
+  obtain ⟨L, ended, all⟩ := goes.next seated came attends
+  exact ⟨L, ended, fun n hn => (all n hn).imp fun _ r _ hj => r.trans (goes.onward hj n)⟩
+
+/-- And so again and again, however often each committee is asked to. -/
+theorem changes_never_end (goes : H.Goes R clock)
+    (seated : ∀ e v, H.loose e v = false → up (H.seat e v))
+    (attends : ∀ e, (∀ n, up n → ∃ i, Reached R e i n) →
+      ∃ N : Renewal (H.committee e) B Key Change, H.Attends R clock up e N) (k : Nat) :
+    ∃ e : Epoch B, e.length = k ∧ ∀ n, up n → ∃ i, Reached R e i n := by
+  induction k with
+  | zero => exact ⟨[], rfl, fun _ _ => ⟨0, List.nil_prefix⟩⟩
+  | succ k ih =>
+    obtain ⟨e, rfl, came⟩ := ih
+    obtain ⟨N, a⟩ := attends e came
+    obtain ⟨L, _, all⟩ := goes.next seated came a
+    exact ⟨e ++ [L], by simp, all⟩
 
 end Shard
 end Dag
