@@ -16,9 +16,7 @@ use crate::cell::Cell as _;
 use crate::object::Oid;
 use crate::roles::{Roles, Standing};
 use crate::rows::{self, UTF8};
-use crate::said::quoted;
-use crate::schema::constraint::Constraint;
-use crate::schema::index::Naming;
+use crate::said::{Naming, quoted};
 use crate::schema::relation::{Relation, Shape};
 use crate::schema::sequence::Sequence;
 use crate::schema::{Home, Schema};
@@ -138,6 +136,29 @@ impl Told {
         Some(index.column(nth).unwrap_or_default())
     }
 
+    /// The query of the view that `of` names, or is the number of.
+    fn view(&self, of: &Value) -> Result<Option<String>, Untold> {
+        let id = self.find(Asked::Relation, of)?;
+        let relation = id.and_then(|id| self.schema.relation(id));
+        Ok(relation.and_then(|relation| match relation.shape() {
+            Shape::View(view) => view.definition(),
+            Shape::Table(..) | Shape::Index(_) | Shape::Sequence(_) => None,
+        }))
+    }
+
+    /// The rule known by `id` as a statement makes it: a view has the only one.
+    fn rule(&self, id: Oid, naming: Naming) -> Option<String> {
+        let relation = self.schema.relation(id)?;
+        let Shape::View(view) = relation.shape() else {
+            return None;
+        };
+        let (home, name) = (naming.home(), quoted(relation.name()));
+        let query = view.definition()?;
+        Some(format!(
+            "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO {home}{name} DO INSTEAD {query}"
+        ))
+    }
+
     /// The sequence that numbers `column` of the table that is `of`.
     fn sequence(&self, of: &Value, column: &str) -> Result<Option<String>, Untold> {
         let id = self.named(Asked::Relation, of)?;
@@ -170,29 +191,46 @@ impl Told {
         }
     }
 
+    /// What is said of the column of this number, or 0, of what `of` is known
+    /// by, in the table of the system called `among` if there is one.
+    fn comment(&self, of: &Value, column: i64, among: Option<&str>) -> Result<Value, Untold> {
+        let on = (object(of)?, column);
+        let mut comments = self.schema.comments().iter();
+        Ok(comments.find_map(|comment| comment.says(on, among)).cell())
+    }
+
     /// What `function` says of the definition of something.
     fn defined(&self, function: CatalogFunction, arguments: &[Value]) -> Result<Value, Untold> {
         match (function, arguments) {
             // It is kept as it is shown.
             (CatalogFunction::Expression, [expression, ..]) => Ok(expression.clone()),
-            (CatalogFunction::ConstraintDefinition, [id, ..]) => {
+            (CatalogFunction::ConstraintDefinition, [id, others @ ..]) => {
                 let id = object(id)?;
                 let mut constraints = self.schema.constraints().iter();
                 let found = constraints.find(|constraint| constraint.id() == id);
-                Ok(found.map(Constraint::definition).cell())
+                let naming = naming(others);
+                let said = found.map(|constraint| constraint.definition(naming));
+                Ok(said.cell())
             }
             (CatalogFunction::IndexDefinition, [id]) => {
                 Ok(self.index(object(id)?, 0, Naming::Whole).cell())
             }
-            (CatalogFunction::IndexDefinition, [id, nth, others @ ..]) => {
-                let naming = match others {
-                    [Value::Bool(true)] => Naming::Short,
-                    _ => Naming::Whole,
-                };
-                Ok(self.index(object(id)?, integer(nth)?, naming).cell())
+            (CatalogFunction::IndexDefinition, [id, nth, others @ ..]) => Ok(self
+                .index(object(id)?, integer(nth)?, naming(others))
+                .cell()),
+            (CatalogFunction::ViewDefinition, [view, ..]) => Ok(self.view(view)?.cell()),
+            (CatalogFunction::RuleDefinition, [rule, others @ ..]) => {
+                Ok(self.rule(object(rule)?, naming(others)).cell())
             }
             (CatalogFunction::SerialSequence, [table, Value::Text(column)]) => {
                 Ok(self.sequence(table, column)?.cell())
+            }
+            (CatalogFunction::ObjectDescription, [id]) => self.comment(id, 0, None),
+            (CatalogFunction::ObjectDescription, [id, Value::Text(among)]) => {
+                self.comment(id, 0, Some(among))
+            }
+            (CatalogFunction::ColumnDescription, [table, column]) if *column != Value::Null => {
+                self.comment(table, integer(column)?, Some("pg_class"))
             }
             // Also of what a table is a part of: there is no such, and a list
             // that is NULL has no rows.
@@ -218,6 +256,12 @@ impl Told {
                 let is_utf8 = integer(encoding)? == i64::from(UTF8);
                 Ok(if is_utf8 { "UTF8" } else { "" }.cell())
             }
+            (CatalogFunction::EncodingNumber, [Value::Text(name)]) => {
+                let is_utf8 = ["utf8", "utf-8", "unicode"].contains(&&*name.to_lowercase());
+                Ok(if is_utf8 { UTF8 } else { -1 }.cell())
+            }
+            // None has a directory of its own.
+            (CatalogFunction::TablespaceLocation, [_]) => Ok("".cell()),
             (CatalogFunction::PrettySize, [bytes]) => Ok(size(integer(bytes)?).cell()),
             (CatalogFunction::IsPublishable, [id]) => {
                 let relation = self.schema.relation(self.named(Asked::Relation, id)?);
@@ -232,6 +276,14 @@ impl Told {
             (CatalogFunction::SetSetting, [_, value, ..]) => Ok(value.clone()),
             _ => self.defined(function, arguments),
         }
+    }
+}
+
+/// How a definition is worded, of which `pretty` says whether it is for people.
+fn naming(pretty: &[Value]) -> Naming {
+    match pretty {
+        [Value::Bool(true)] => Naming::Short,
+        _ => Naming::Whole,
     }
 }
 
