@@ -17,7 +17,7 @@ use oleaph_codec::DecodeError;
 use oleaph_consensus::Transaction;
 use oleaph_crypto::{Principal, VerifyingKey};
 use oleaph_jobs::{Origin, PublisherId};
-use oleaph_rollout::Tally;
+use oleaph_rollout::{SHADOW, Tally};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Edition, Share};
 
@@ -41,7 +41,7 @@ pub enum Change {
     /// been tried.
     Switched,
     /// This share of the people get it from then on: some, or everybody at the
-    /// end.
+    /// end. Nobody does while it is tried in the shadow.
     Shared(Share),
     /// Some people got it, and nobody does from then on.
     Stopped,
@@ -101,7 +101,7 @@ impl Act {
 /// One change of an app's versions.
 ///
 /// Its text form is a line: when, in seconds since 1970, `live`, `tried`,
-/// `switched`, `stopped`, `held`, `resumed` or a share such as `5%`, the version,
+/// `switched`, `stopped`, `held`, `resumed`, `shadow` or a share such as `5%`, the version,
 /// and `operator`, `controller <principal>`, `publisher <number>` and where
 /// the version [came from](Origin), or `rollout` and a [`Tally`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -162,6 +162,7 @@ impl fmt::Display for Change {
             Self::Live => LIVE,
             Self::Tried => TRIED,
             Self::Switched => SWITCHED,
+            Self::Shared(Share::NOBODY) => SHADOW,
             Self::Shared(share) => return share.fmt(f),
             Self::Stopped => STOPPED,
             Self::Held => HELD,
@@ -181,6 +182,7 @@ impl FromStr for Change {
             STOPPED => Ok(Self::Stopped),
             HELD => Ok(Self::Held),
             RESUMED => Ok(Self::Resumed),
+            SHADOW => Ok(Self::Shared(Share::NOBODY)),
             share => share.parse().map(Self::Shared).map_err(|_| BadEntry),
         }
     }

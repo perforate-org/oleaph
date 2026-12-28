@@ -33,6 +33,8 @@ const WORSE: [f64; 8] = [1.5, 2.0, 3.0, 5.0, 10.0, 30.0, 100.0, f64::INFINITY];
 pub struct Evidence {
     /// The logarithm of what each of [`WORSE`] would give.
     each: [f64; WORSE.len()],
+    /// How many people the new version failed in the shadow.
+    shadowed: u32,
 }
 
 impl Evidence {
@@ -42,7 +44,15 @@ impl Evidence {
     /// None yet.
     pub const NONE: Self = Self {
         each: [0.0; WORSE.len()],
+        shadowed: 0,
     };
+
+    /// How many people a version has to fail in the shadow to be stopped.
+    ///
+    /// Each is one whose request the version before answered on the same
+    /// data, twice. So one is evidence enough that it fails something, and
+    /// the others that it is not one person's data alone.
+    const SHADOWED: u32 = 3;
 
     /// That of everyone whom `failing` counts.
     #[must_use]
@@ -53,11 +63,16 @@ impl Evidence {
 
     /// The evidence with that of more people who failed for the first time,
     /// while `share` of all got the new version: `new` who got it, and `old`
-    /// who did not. While nobody or everybody gets it, failures tell nothing.
+    /// who did not. While nobody gets it, those are of the shadow. Once
+    /// everybody does, failures tell nothing.
     #[must_use]
     pub fn and(self, share: Share, (new, old): (u32, u32)) -> Self {
-        if share == Share::NOBODY || share == Share::EVERYBODY {
+        if share == Share::EVERYBODY {
             return self;
+        }
+        if share == Share::NOBODY {
+            let shadowed = self.shadowed.saturating_add(new);
+            return Self { shadowed, ..self };
         }
         let share = f64::from(share.hundredths()) / f64::from(Share::EVERYBODY.hundredths());
         let mut each = self.each;
@@ -68,7 +83,7 @@ impl Evidence {
             *total += times(new, (of_new / share).ln())
                 + times(old, ((1.0 - of_new) / (1.0 - share)).ln());
         }
-        Self { each }
+        Self { each, ..self }
     }
 
     /// How many times likelier what was seen is if the new version is worse.
@@ -81,7 +96,7 @@ impl Evidence {
     /// Whether it is enough to stop the new version.
     #[must_use]
     pub fn is_enough(&self) -> bool {
-        self.factor() >= Self::ENOUGH
+        self.shadowed >= Self::SHADOWED || self.factor() >= Self::ENOUGH
     }
 }
 
@@ -155,6 +170,7 @@ mod tests {
             out.extend_from_slice(&[name; 16]);
             share(at).encode(&mut out);
         }
+        out.extend_from_slice(&0_u32.to_le_bytes());
         let failing = Failing::decode(&mut Reader::new(&out)).unwrap();
         let counts: Vec<_> = failing.counts().into_iter().collect();
         let [(few, one), (half, three)] = counts.as_slice() else {
@@ -164,6 +180,16 @@ mod tests {
         assert_eq!(Evidence::of(&failing), expected);
         assert_ne!(expected, Evidence::NONE);
         assert_eq!(Evidence::of(&Failing::new(1)), Evidence::NONE);
+    }
+
+    #[test]
+    fn three_in_the_shadow_stop_one() {
+        let shadowed = |new, old| Evidence::NONE.and(Share::NOBODY, (new, old));
+        assert!(!shadowed(2, 100).is_enough());
+        assert!(shadowed(3, 0).is_enough());
+        assert!(shadowed(2, 0).and(Share::NOBODY, (1, 0)).is_enough());
+        let later = shadowed(3, 0).and(share("50%"), (0, 9));
+        assert!(later.is_enough(), "what was seen stays so");
     }
 
     #[test]
@@ -214,10 +240,10 @@ mod tests {
     fn nothing_is_told_by_none_who_fail_or_by_a_share_that_compares_none() {
         assert!((Evidence::NONE.factor() - 1.0).abs() < 1e-9);
         assert_eq!(Evidence::NONE.and(share("5%"), (0, 0)), Evidence::NONE);
-        for at in [Share::NOBODY, Share::EVERYBODY] {
-            assert_eq!(Evidence::NONE.and(at, (50, 0)), Evidence::NONE);
-            assert_eq!(Evidence::NONE.and(at, (0, 50)), Evidence::NONE);
-        }
+        let every = Evidence::NONE.and(Share::EVERYBODY, (50, 50));
+        assert_eq!(every, Evidence::NONE);
+        let nobody = Evidence::NONE.and(Share::NOBODY, (0, 50));
+        assert_eq!(nobody, Evidence::NONE, "all got the old one");
         let of_old = Evidence::NONE.and(share("5%"), (0, 100));
         assert!(of_old.factor() < 1.0, "it speaks against it");
     }

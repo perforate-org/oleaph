@@ -15,12 +15,20 @@ const MOST: usize = 16;
 /// longest first.
 const UNITS: [(char, u32); 4] = [('d', 24 * 60 * 60), ('h', 60 * 60), ('m', 60), ('s', 1)];
 
+/// What stands for the share of a step that gives the version to nobody, but
+/// tries it in the shadow.
+pub const SHADOW: &str = "shadow";
+
 /// The longest a step may last, in seconds: 30 days.
 const LONGEST: u32 = 30 * 24 * 60 * 60;
 
 /// A share of the people, and how long they alone get the version.
 ///
-/// Its text form is `5% 10m`: the time is in days, hours, minutes or
+/// The share may be nobody: then the version is in the shadow, where it runs
+/// on requests that the one before it has answered, and all that comes of it
+/// is dropped.
+///
+/// Its text form is `5% 10m`, or `shadow 5m`: the time is in days, hours, minutes or
 /// seconds, `d`, `h`, `m` or `s`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Step {
@@ -30,11 +38,11 @@ pub struct Step {
 }
 
 impl Step {
-    /// The step for `share` of the people that lasts `seconds`, if some get
-    /// the version and some do not, and it does not last too long.
+    /// The step for `share` of the people that lasts `seconds`, if some do
+    /// not get the version, and it does not last too long.
     fn new(share: Share, seconds: u32) -> Option<Self> {
         let lasts = NonZeroU32::new(seconds).filter(|lasts| lasts.get() <= LONGEST)?;
-        (Share::NOBODY < share && share < Share::EVERYBODY).then_some(Self { share, lasts })
+        (share < Share::EVERYBODY).then_some(Self { share, lasts })
     }
 
     /// How many of the people get the version.
@@ -60,6 +68,9 @@ impl fmt::Display for Step {
         };
         // Seconds always are.
         let (count, unit) = UNITS.into_iter().find_map(whole).unwrap_or((seconds, 's'));
+        if self.share == Share::NOBODY {
+            return write!(f, "{SHADOW} {count}{unit}");
+        }
         write!(f, "{} {count}{unit}", self.share)
     }
 }
@@ -69,7 +80,12 @@ impl FromStr for Step {
 
     fn from_str(text: &str) -> Result<Self, BadPlan> {
         let (share, lasts) = text.trim().split_once(' ').ok_or(BadPlan::Step)?;
-        let share = share.parse().map_err(|_| BadPlan::Step)?;
+        let share = if share == SHADOW {
+            Share::NOBODY
+        } else {
+            let some = share.parse().ok().filter(|share| *share != Share::NOBODY);
+            some.ok_or(BadPlan::Step)?
+        };
         let lasts = lasts.trim_start();
         let seconds = UNITS
             .into_iter()
@@ -87,7 +103,7 @@ impl FromStr for Step {
 pub enum BadPlan {
     /// A part of it is no step.
     #[error(
-        "not a step: a share of the people above 0% and below 100%, and up to 30 days, as `5% 10m`"
+        "not a step: a share of the people above 0% and below 100%, or `shadow`, and up to 30 days, as `5% 10m`"
     )]
     Step,
     /// It has no step, or more than 16.
@@ -102,7 +118,8 @@ pub enum BadPlan {
 /// the last.
 ///
 /// Its text form is the steps, with commas between them:
-/// `5% 10m, 25% 10m, 50% 10m`, which is the default.
+/// `shadow 5m, 5% 10m, 25% 10m, 50% 10m`, which is the default. The shadow
+/// can be the first alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     /// One at least and [`MOST`] at most, each for more people than the one
@@ -168,7 +185,7 @@ impl Plan {
 impl Default for Plan {
     fn default() -> Self {
         let minutes = |share: &str| share.parse().ok();
-        let steps = ["5% 10m", "25% 10m", "50% 10m"].into_iter();
+        let steps = ["shadow 5m", "5% 10m", "25% 10m", "50% 10m"].into_iter();
         Self {
             steps: steps.filter_map(minutes).collect(),
         }
@@ -202,9 +219,12 @@ mod tests {
 
     #[test]
     fn the_default_is_as_documented() {
-        assert_eq!(plan("5% 10m, 25% 10m, 50% 10m"), Ok(Plan::default()));
+        assert_eq!(
+            plan("shadow 5m, 5% 10m, 25% 10m, 50% 10m"),
+            Ok(Plan::default())
+        );
         let steps: Vec<_> = Plan::default().steps().iter().map(Step::lasts).collect();
-        assert_eq!(steps, [Duration::from_secs(600); 3]);
+        assert_eq!(steps, [300, 600, 600, 600].map(Duration::from_secs));
     }
 
     #[test]
@@ -214,6 +234,8 @@ mod tests {
             ("1% 60m", "1% 1h"),
             ("1% 24h, 99.99% 1s", "1% 1d, 99.99% 1s"),
             ("1% 30d", "1% 30d"),
+            ("shadow  300s, 5% 10m", "shadow 5m, 5% 10m"),
+            ("shadow 1h", "shadow 1h"),
         ] {
             let read = plan(text).unwrap();
             assert_eq!(read.to_string(), written);
@@ -240,6 +262,8 @@ mod tests {
             "5 10m",
             "5% 0m",
             "0% 10m",
+            "shadow",
+            "shadow 5% 10m",
             "100% 10m",
             "5% 31d",
             "5% 2592001s",
@@ -249,6 +273,7 @@ mod tests {
             assert_eq!(plan(text), Err(BadPlan::Step), "{text}");
         }
         assert_eq!(plan("5% 1m, 5% 1m"), Err(BadPlan::Order));
+        assert_eq!(plan("5% 1m, shadow 1m"), Err(BadPlan::Order));
         assert_eq!(plan("5% 1m, 25% 1m, 10% 1m"), Err(BadPlan::Order));
         let steps = |count: u8| {
             let steps: Vec<_> = (1..=count).map(|share| format!("{share}% 1m")).collect();
@@ -267,9 +292,13 @@ mod tests {
             Plan::decode(&mut Reader::new(&[vec![count], steps.concat()].concat()))
         };
         assert!(decoded(1, &[step(500, 60)]).is_ok());
+        assert_eq!(
+            decoded(1, &[step(0, 60)]),
+            plan("shadow 1m").map_err(|_| DecodeError::Invalid)
+        );
         for (count, steps) in [
             (0, vec![]),
-            (1, vec![step(0, 60)]),
+            (2, vec![step(500, 60), step(0, 60)]),
             (1, vec![step(500, 0)]),
             (2, vec![step(500, 60), step(500, 60)]),
         ] {

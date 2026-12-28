@@ -79,9 +79,9 @@ impl Site {
         )
     }
 
-    /// Goes to the steps of 25% and 50%.
+    /// Goes to the steps of 5%, 25% and 50%.
     fn goes_on(&mut self) {
-        for share in ["25%", "50%"] {
+        for share in ["5%", "25%", "50%"] {
             let said = format!("ok: {share} of the people get version ");
             let _next = ask_for(&mut self.console, "rollout default site next", 3, &said);
         }
@@ -106,6 +106,17 @@ impl Site {
         told.lines().map(str::to_owned).collect()
     }
 
+    /// Whether [`WEB_GUEST`] is what everybody gets again, once the node had
+    /// some rounds after each time that people `ask` at the address given.
+    fn stops_by_itself(&mut self, mut ask: impl FnMut(&str)) -> bool {
+        let settled = everybody(edition_of(WEB_GUEST));
+        (0..ROUNDS).any(|_| {
+            ask(&self.web);
+            self.console.after("beat");
+            self.steers(&[]).1.trim() == settled
+        })
+    }
+
     fn quits(self) {
         assert!(self.console.quit().is_empty(), "nothing more");
         drop(self.dir);
@@ -127,10 +138,10 @@ fn some_people_get_a_version_before_everybody_does() {
         "there is none before it: {first}"
     );
     let begun = site.deploys(WEB_GUEST);
-    let few = format!("5% of the people get version {new} of site, the others {old}\n");
-    assert!(begun.contains(&few), "{begun}");
+    let tried = format!("nobody gets version {new} of site yet, everybody {old}: it is tried ");
+    assert!(begun.contains(&tried), "{begun}");
     assert!(
-        begun.contains("s, by 5% 10m, 25% 10m, 50% 10m\npeople failed so far: 0 "),
+        begun.contains("s, by shadow 5m, 5% 10m, 25% 10m, 50% 10m\npeople it would have failed "),
         "{begun}"
     );
     let shown = site.console.ask("apps", 1);
@@ -162,7 +173,7 @@ fn some_people_get_a_version_before_everybody_does() {
     assert_eq!(settled.trim(), everybody(new));
     let late = site.console.ask("rollout default site hold", 1);
     assert!(late.starts_with("error: no version of site is"), "{late}");
-    let told = site.history(9);
+    let told = site.history(10);
     let changes: Vec<_> = told
         .iter()
         .filter_map(|line| line.split(' ').nth(1))
@@ -170,7 +181,7 @@ fn some_people_get_a_version_before_everybody_does() {
     assert_eq!(
         changes,
         [
-            "100%", "50%", "stopped", "held", "50%", "25%", "5%", "tried", "live"
+            "100%", "50%", "stopped", "held", "50%", "25%", "5%", "shadow", "tried", "live"
         ],
         "{told:?}"
     );
@@ -190,20 +201,43 @@ fn a_version_that_fails_people_is_stopped_by_itself() {
     let _begun = site.deploys(broken.to_str().unwrap());
     site.goes_on();
     let mut asked = 0..;
-    let settled = everybody(edition_of(WEB_GUEST));
-    let is_stopped = (0..ROUNDS).any(|_| {
+    let is_stopped = site.stops_by_itself(|web| {
         for person in asked.by_ref().take(PEOPLE) {
-            let _answered = is_greeted(&site.web, person);
+            let _answered = is_greeted(web, person);
         }
-        site.console.after("beat");
-        site.steers(&[]).1.trim() == settled
     });
     assert!(is_stopped);
     let _again = site.greeted(|count| count == PEOPLE);
-    let told = site.history(6);
+    let told = site.history(7);
     assert!(
         told[0].contains(" stopped ") && told[0].contains(" rollout "),
         "{told:?}"
     );
+    site.quits();
+}
+
+#[test]
+fn a_version_that_fails_in_the_shadow_is_stopped_before_anybody_gets_it() {
+    let mut site = Site::new();
+    let _first = site.deploys(WEB_GUEST);
+    let _all = site.greeted(|count| count == PEOPLE);
+    let broken = site.afar.path().join("broken");
+    patched(b"/add", b"/big", &broken);
+    let _begun = site.deploys(broken.to_str().unwrap());
+    let mut asked = 0..;
+    let is_stopped = site.stops_by_itself(|web| {
+        // One request a second is tried at least.
+        let person = asked.next().unwrap();
+        assert!(is_greeted(web, person), "it fails nobody");
+    });
+    assert!(is_stopped);
+    let errors = site.console.ask("errors default site", 5);
+    assert!(errors.contains(" failed in the shadow "), "{errors}");
+    let told = site.history(4);
+    assert!(
+        told[0].contains(" stopped ") && told[0].contains(" rollout 0/0+3"),
+        "{told:?}"
+    );
+    assert!(told[1].contains(" shadow "), "{told:?}");
     site.quits();
 }

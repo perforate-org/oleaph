@@ -250,16 +250,16 @@ themselves.
 
 ## Give a new version to some people first
 
-In a `cft` space, a new version can go to a few people, then to more, and stop by itself when it
-fails too many of them:
+In a `cft` space, a new version can be tried without anybody noticing, then go to a few people, then
+to more, and stop by itself when it fails too many of them:
 
 ```toml
 [deploy.shop]
-rollout = "5% 10m, 25% 10m, 50% 10m"
+rollout = "shadow 5m, 5% 10m, 25% 10m, 50% 10m"
 ```
 
-Then `oleaph deploy shop` gives the new version to 5% of the people for ten minutes, then to 25%, then
-to 50%, and then to everybody. This holds for a CI job with the right `live` too. Without that line,
+Then `oleaph deploy shop` tries the new version [in the shadow](#in-the-shadow) for five minutes, and
+gives it to 5% of the people for ten minutes, then to 25%, then to 50%, and then to everybody. This holds for a CI job with the right `live` too. Without that line,
 `--gradual` does it once, by the steps above. `--now` gives a version to everybody at once, for a fix
 that cannot wait.
 
@@ -267,7 +267,7 @@ that cannot wait.
 
 ```text
 ok: 25% of the people get version 3fa85f64a1b2 of shop, the others 0b9c2d7e44f1
-the next step in 412s, by 5% 10m, 25% 10m, 50% 10m
+the next step in 412s, by shadow 5m, 5% 10m, 25% 10m, 50% 10m
 people failed so far: 1 with it, 9 with the other
 ```
 
@@ -281,6 +281,22 @@ people failed so far: 1 with it, 9 with the other
 
 At the console it is `rollout <space> <app> …`. One version can be on its way at a time: another one
 takes its place.
+
+### In the shadow
+
+While a plan is at `shadow`, which can only be its first step, everybody gets the old version. Once
+that answered a request, the node runs the request again with both versions, on a copy of the data, and
+drops their answers and all that they write or send. Nobody notices.
+
+- A request counts against the new version when the old one answers it and the new one does not, twice
+  over. Once requests of 3 people do, the new version is taken back.
+- One request in 20 is tried, and at least one a second when there are fewer. An app that nobody uses
+  learns nothing here.
+- A shard tries one request at a time and rests three times as long as that took. The app is not
+  charged for it.
+- The console's `errors` marks what failed so with `failed in the shadow`.
+- Only HTTP requests that one shard answers are tried. Calls to other services are not made, so what a
+  handler does with their answers is not seen.
 
 ### Who gets it
 

@@ -17,6 +17,7 @@ pub(crate) mod charge;
 pub(crate) mod leaving;
 pub(crate) mod modules;
 mod received;
+pub(crate) mod shadow;
 pub(crate) mod usage;
 
 use std::borrow::Cow;
@@ -26,19 +27,21 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_cohort::Share;
 use oleaph_cow::Sharing;
 use oleaph_graph::{EdgeIntents, Touched};
 
 use self::charge::Charge;
 use self::leaving::Leaving;
 use self::received::Received;
+use self::shadow::{Shadowing, Shadows, Trying};
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
 use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Kept};
 use crate::command::install::{
-    Allowance, AppName, Curb, Debut, Destinations, Editions, Grants, Install, Searchable, Settings,
-    Writers,
+    Allowance, AppName, Candidate, Curb, Debut, Destinations, Editions, Grants, Install,
+    Searchable, Settings, Writers,
 };
 use crate::command::outcall::cause::Once;
 use crate::command::outcall::journal::{Journal, Told};
@@ -79,6 +82,8 @@ pub(crate) struct Procedures {
     curbs: BTreeMap<AppName, Curb>,
     /// What the apps answered HTTP requests in this process.
     journal: Journal,
+    /// Which of those requests wait for a new version to be tried on.
+    shadows: Shadows,
 }
 
 impl Procedures {
@@ -125,6 +130,46 @@ impl Procedures {
             }
         };
         Ok(kept.reaching(grants.graph()).noted(noting))
+    }
+
+    /// The next request to try a new version on, see [`Shadowing`].
+    pub(crate) fn shadowing(&self) -> Option<Shadowing> {
+        self.shadows.next()
+    }
+
+    /// Has the version that is to replace the one that replied `reply` to
+    /// `call` at `at` be tried on it too, if that is how far it is.
+    pub(crate) fn answered(&self, call: &Call, reply: &Interpreted, at: Deadline) {
+        let Some(app) = call.app_name().filter(|_| call.edition().is_none()) else {
+            return;
+        };
+        let candidate = self.apps.get(app).and_then(Editions::candidate);
+        let nobody = |its: &Candidate| its.cohort().share() == Share::NOBODY;
+        if let Some(candidate) = candidate.filter(nobody)
+            && call.is_answered_by(reply)
+        {
+            self.shadows.offer(app, Shadowing::new(candidate, call, at));
+        }
+    }
+
+    /// What `shadowing` runs with to be tried as `trying` says: nothing when
+    /// it no longer runs, or the version to try is no longer how far it was.
+    pub(crate) fn in_shadow(&self, shadowing: &Shadowing, trying: Trying) -> Option<Kept> {
+        let app = shadowing.call().app_name()?;
+        let candidate = self.apps.get(app)?.candidate();
+        let candidate = candidate.filter(|candidate| *candidate == shadowing.candidate())?;
+        let before = self.resolve(shadowing.call()).ok()?;
+        let noting = match trying {
+            Trying::Before => return Some(before.unseen(None)),
+            Trying::After => None,
+            Trying::AfterForGood => {
+                let noting = self.journal.of(app);
+                Some(noting.shadowing(candidate, shadowing.call().person()))
+            }
+        };
+        let digest = candidate.digest();
+        let after = Kept::installed(modules::body(digest), before.allowance(), digest);
+        Some(after.reaching(before.granted()).unseen(noting))
     }
 
     /// What `app` answered HTTP requests in this process.
@@ -425,6 +470,7 @@ impl Procedures {
                 let _granted = self.grants.remove(&app);
                 let _stood = self.curbs.remove(&app);
                 self.journal.forget(&app);
+                self.shadows.forget(&app);
             }
             Install::Curb {
                 app,
@@ -526,6 +572,7 @@ impl Procedures {
             received: self.received.split_off(at),
             usage: self.usage.split_off(held),
             journal: Journal::default(),
+            shadows: Shadows::default(),
             ..self.clone()
         }
     }
@@ -781,6 +828,7 @@ impl Procedures {
             usage,
             curbs,
             journal: Journal::default(),
+            shadows: Shadows::default(),
         })
     }
 }

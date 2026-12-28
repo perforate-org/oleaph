@@ -161,7 +161,7 @@ impl Lately {
 mod tests {
     use std::time::Duration;
 
-    use oleaph_cohort::Person;
+    use oleaph_cohort::{Failed, Person};
 
     use super::*;
 
@@ -175,7 +175,7 @@ mod tests {
         let mut failing = Failing::new(turn);
         let people = (0_u32..).map(|name| Person::named(&name.to_le_bytes()));
         for person in people.filter(|one| !cohort.holds(*one)).take(count) {
-            failing.count(cohort, person);
+            failing.count(cohort, Failed::Truly(person));
         }
         let counted = failing.counts().into_values().collect::<Vec<_>>();
         let all = (0, u32::try_from(count).unwrap());

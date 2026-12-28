@@ -3,13 +3,16 @@
 use std::borrow::Cow;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_cohort::{Cohort, Failing, Share};
 
 use super::{apply, interpreting};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Callee, Language};
-use crate::command::install::{AppName, Edition, Install, Shown};
+use crate::command::install::{AppName, Candidate, Edition, Install, Shown};
+use crate::command::kept::modules::keep as keep_module;
+use crate::command::kept::shadow::{Shadowing, Trying};
 use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::{Method, Response};
 use crate::outcome::{Abort, Interpreted, Outcome};
@@ -221,6 +224,85 @@ fn granted(grants: &str) -> KvState {
         .unwrap_or_else(|never| match never {});
     assert_eq!(granting, Outcome::Committed(Version::new(2)));
     state
+}
+
+/// The shard of [`installed`] `body`, which is to be replaced by the version
+/// `next` that goes to `share` of the people.
+fn replacing(body: &str, next: &str, share: &str) -> KvState {
+    let mut state = installed(body);
+    let digest = Digest::component(next.as_bytes());
+    keep_module(digest, next.as_bytes().into());
+    let (_, editions) = state.apps().next().unwrap();
+    let mut editions = editions.clone();
+    let cohort = Cohort::new(3, share.parse().unwrap());
+    assert!(editions.begin(Candidate::new(digest, cohort)));
+    let versions = Install::Versions {
+        app: shop(),
+        editions,
+    };
+    let _done = state
+        .apply(Version::new(2), Command::Install(versions))
+        .unwrap_or_else(|never| match never {});
+    state
+}
+
+/// Whether the shard's `trying` of `shadowing` was answered.
+fn is_answered(state: &KvState, shadowing: &Shadowing, trying: Trying) -> bool {
+    let kept = state.in_shadow(shadowing, trying).unwrap();
+    let mut keys = state;
+    let ran = shadowing.call().run(shadowing.at(), &mut keys, &kept);
+    let ran = ran.unwrap_or_else(|never| match never {}).unwrap();
+    shadowing.call().is_answered_by(&ran.into_parts().0)
+}
+
+#[test]
+fn what_one_version_answered_the_next_is_tried_on() {
+    let mut state = replacing("echo", "fail", "0%");
+    assert!(state.shadowing().is_none(), "nothing was asked");
+    let call = Call::web(shop(), &incoming(Method::Get)).unwrap();
+    let _answered = answered(apply(&mut state, 3, call.clone()));
+    let shadowing = state.shadowing().unwrap();
+    assert_eq!(shadowing.call(), &call);
+    assert!(is_answered(&state, &shadowing, Trying::Before));
+    assert!(!is_answered(&state, &shadowing, Trying::After));
+    let failing = |of: &KvState| {
+        let told = of.told(&shop());
+        assert_eq!(told.failed(), 0, "it failed nobody");
+        told.failing().map(Failing::counts)
+    };
+    assert_eq!(failing(&state), None, "nothing is held against it yet");
+    assert!(!is_answered(&state, &shadowing, Trying::AfterForGood));
+    let counts = failing(&state).unwrap().into_iter().collect::<Vec<_>>();
+    assert_eq!(counts, [(Share::NOBODY, (1, 0))]);
+    assert!(
+        state.shadowing().is_none(),
+        "what is tried is not taken again"
+    );
+
+    let gone = replacing("echo", "lines", "0%");
+    assert_eq!(
+        gone.in_shadow(&shadowing, Trying::Before),
+        None,
+        "another is"
+    );
+    let wider = replacing("echo", "fail", "5%");
+    assert_eq!(
+        wider.in_shadow(&shadowing, Trying::After),
+        None,
+        "some get it"
+    );
+}
+
+#[test]
+fn what_no_version_answered_the_next_is_not_tried_on() {
+    for (live, path) in [("fail", "/"), ("lines", "/500")] {
+        let mut state = replacing(live, "echo", "0%");
+        let incoming = Incoming::new(Method::Get, path, Vec::new(), b"echo".to_vec());
+        let call = Call::web(shop(), &incoming).unwrap();
+        let _failed = apply(&mut state, 3, call);
+        assert_eq!(state.told(&shop()).failed(), 1);
+        assert!(state.shadowing().is_none(), "{live}");
+    }
 }
 
 /// The call of `shop`'s handler with a request of `method` that carries

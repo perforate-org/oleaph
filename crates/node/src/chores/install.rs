@@ -470,6 +470,7 @@ fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -
 }
 
 pub(crate) mod asked;
+pub mod shadow;
 #[cfg(test)]
 mod tests;
 pub(crate) mod versions;
