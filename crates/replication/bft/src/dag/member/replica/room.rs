@@ -27,9 +27,9 @@ use crate::dag::Lane;
 /// command expires.
 const MOST: usize = 0x1000_0000;
 
-/// How many bytes a command takes besides its own: what was read of it, and
-/// who waits for it.
-const EACH: usize = 1 << 10;
+/// How many bytes a command takes besides its own, 1 KiB: what was read of
+/// it, and who waits for it.
+const EACH: usize = 0x400;
 
 /// Whose commands share a part of the room.
 type Whose = (SpaceId, ShardId, Lane);
