@@ -607,6 +607,7 @@ jobs:
       crates: ${{ steps.mutants.outputs.crates }}
       verus: ${{ steps.paths.outputs.verus }}
       specs: ${{ steps.paths.outputs.specs }}
+      lean: ${{ steps.paths.outputs.lean }}
       lattices: ${{ steps.paths.outputs.lattices }}
     steps:
       - uses: actions/checkout@v4
@@ -626,6 +627,8 @@ jobs:
             # The crates with proofs, the proofs' setup, the dependencies.
             echo "verus=$(any '^crates/(codec|consensus|crypto|storage)/|^verus/|^Cargo\.lock$|^\.github/workflows/verus\.yml$')"
             echo "specs=$(any '^specs/|^\.github/workflows/quint-verify\.yml$')"
+            # The proofs in Lean, and the model they follow runs of.
+            echo "lean=$(any '^lean/|^specs/dag/|^\.github/workflows/lean\.yml$')"
             # What checks signatures, and with which crates.
             echo "lattices=$(any '^crates/crypto/|^vendor/|^Cargo\.lock$|^\.github/workflows/ci\.yml$')"
           } >> "$GITHUB_OUTPUT"
@@ -704,6 +707,12 @@ jobs:
     if: needs.changes.outputs.verus == 'true'
     uses: ./.github/workflows/verus.yml
 
+  lean:
+    name: lean
+    needs: changes
+    if: needs.changes.outputs.lean == 'true'
+    uses: ./.github/workflows/lean.yml
+
   quint-verify:
     name: quint model checking
     needs: changes
@@ -735,6 +744,7 @@ jobs:
       - lattices
       - mutants
       - verus
+      - lean
       - quint-verify
     runs-on: ubuntu-latest
     timeout-minutes: 5
