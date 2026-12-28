@@ -292,8 +292,8 @@ impl<'run, G: Graph> Run<'run, G> {
             Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
             Step::Census(listed, times) => self.census(*times, *listed, &rows).await,
             Step::Seek(slot, id) => self.seek(*slot, id, rows.into_owned()).await,
-            Step::Lookup(slot, label, lookup) => {
-                lookup::lookup(&mut self.known, (*slot, *label), lookup, &rows).await
+            Step::Lookup(slot, label, lookup, untold) => {
+                lookup::lookup(&mut self.known, (*slot, *label), (lookup, *untold), &rows).await
             }
             Step::Along(hop, lookup) => self.along(hop, lookup, &rows).await,
             Step::Hop(hop) => walk::hop(&mut self.known, hop, &rows).await,

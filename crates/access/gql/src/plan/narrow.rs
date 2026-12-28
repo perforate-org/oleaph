@@ -324,6 +324,7 @@ mod tests {
             taken: Taken::None,
             reach,
             closing: Vec::new(),
+            toward: None,
         })
     }
 
@@ -483,6 +484,7 @@ mod tests {
             taken: Taken::Of(EdgeLabel::new(3)),
             reach: Reach::One,
             closing: Vec::new(),
+            toward: None,
         }
     }
 

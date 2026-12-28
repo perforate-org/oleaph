@@ -164,6 +164,7 @@ fn hops(count: usize) -> Vec<Step> {
         taken: Taken::Of(LABEL),
         reach: Reach::One,
         closing: Vec::new(),
+        toward: None,
     };
     (0..count).map(hop).map(Step::Hop).collect()
 }
@@ -462,6 +463,7 @@ fn circle(back: Along) -> Vec<Step> {
         taken: Taken::Of(LABEL),
         reach: Reach::One,
         closing,
+        toward: None,
     };
     vec![
         Step::Hop(hop(1, Landing::Fill(slot(2)), Along::Out, vec![wanted])),

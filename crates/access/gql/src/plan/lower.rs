@@ -47,6 +47,7 @@ use crate::plan::expr::{Expr, Function, Labels};
 use crate::plan::narrow::{counting_rows, narrow};
 use crate::plan::ranked::ranked;
 use crate::plan::seek::seek;
+use crate::plan::seek::toward::toward;
 use crate::plan::{
     Along, Aside, Branch, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot, Step,
     Taken, Unmatched, Unnested, Walks,
@@ -166,6 +167,7 @@ pub(crate) fn lower(
     };
     let mut scope = Scope::default();
     let mut steps = beside(seek(lower.steps(plan.ops(), &mut scope)?, catalog));
+    steps = toward(steps, catalog, scope.free());
     lower.terms.learned()?;
     if steps.iter_mut().any(nests_change) {
         return Err(Refused::unsupported("a change within a query"));
@@ -689,6 +691,7 @@ impl<'q> Lower<'q> {
             taken,
             reach,
             closing: Vec::new(),
+            toward: None,
         })
     }
 

@@ -2,6 +2,7 @@
 
 mod beside;
 pub(crate) mod sought;
+mod toward;
 
 use std::collections::BTreeMap;
 
@@ -491,8 +492,8 @@ fn a_merge_looks_for_each_row_in_an_index() {
             "MATCH (c:Person {name: 'Cyd'}) \
              MERGE (a:Person {name: 'Bob', age: 25})-[:KNOWS]->(c) RETURN a.name",
             "Bob",
-            // From Cyd, over the edge.
-            [1, 0],
+            // For Cyd, and for Bob: whether an edge leads from one to the other.
+            [2, 0],
         ),
         (
             "FOR x IN ['Bob', 'New'] MERGE (a:Person {name: x}) \
