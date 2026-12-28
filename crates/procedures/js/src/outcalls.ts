@@ -24,6 +24,21 @@ export type Request = Handling & {
   limit: number;
 };
 
+/**
+ * An HTTP request an update asks of the program of a daemon of the same space:
+ * its answer goes to `handler`.
+ */
+export type DaemonRequest = Handling & {
+  /** Without it, `get`. */
+  method?: Method;
+  /** The path the program is asked at, with a query or not: `/digest?day=1`. */
+  path: string;
+  headers?: Array<[string, Uint8Array]>;
+  body?: Uint8Array;
+  /** The most bytes of the response's body to take: without it, 1 MiB. */
+  limit?: number;
+};
+
 /** A call of a procedure of another app: its reply goes to `handler`. */
 export type Message = Handling & {
   app: string;

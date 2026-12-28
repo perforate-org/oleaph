@@ -9,8 +9,10 @@ use crate::error::Failed;
 /// What a request asks the server to do.
 pub use outcalls::Method;
 
-/// An HTTP request a procedure asks for, and the procedure of its app
-/// that takes the answer.
+/// An HTTP request a procedure asks for, of a server
+/// ([`Update::call_out`](crate::Update::call_out)) or a daemon
+/// ([`Update::call_daemon`](crate::Update::call_daemon)), and the procedure
+/// of its app that takes the answer.
 #[derive(Debug, Clone)]
 pub struct Request(outcalls::Request);
 
@@ -90,10 +92,11 @@ pub enum Unanswered {
     /// The request could not be sent, or its answer read.
     Failed,
     /// The app a message called would not take it: it is not installed,
-    /// or the keys the message declares are not its to touch.
+    /// or the keys the message declares are not its to touch. Or the space
+    /// has no mailbox for a daemon.
     Refused,
-    /// The message was not delivered within the hour: it never ran, and
-    /// never will.
+    /// The message was not delivered within the hour, or the daemon's
+    /// program did not finish the request within four days.
     Expired,
     /// The app called no longer remembers whether it took the message, as
     /// every answer was lost until long after the hour: it ran once or
@@ -103,6 +106,8 @@ pub enum Unanswered {
     /// too few of them were answered alike: the server says something
     /// else each time, or answers a repeated request otherwise.
     Disagreed,
+    /// The daemon's program failed at the request each time it tried.
+    GivenUp,
 }
 
 /// Why a message or request brought back nothing, by the tag its
@@ -117,6 +122,7 @@ fn unanswered(status: &[u8]) -> Option<Unanswered> {
         [6] => Some(Unanswered::Expired),
         [10] => Some(Unanswered::Unknown),
         [11] => Some(Unanswered::Disagreed),
+        [12] => Some(Unanswered::GivenUp),
         _ => None,
     }
 }
@@ -369,6 +375,7 @@ mod tests {
             (3, Unanswered::TooLarge),
             (4, Unanswered::Failed),
             (11, Unanswered::Disagreed),
+            (12, Unanswered::GivenUp),
         ];
         for (tag, why) in unanswered {
             let failed = [b"ctx".to_vec(), vec![tag]];

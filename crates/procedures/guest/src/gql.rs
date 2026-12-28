@@ -76,7 +76,9 @@ impl From<Refusal> for Cause {
             Refusal::Mistyped => Self::Mistyped,
             Refusal::Taken => Self::Taken,
             Refusal::Crowded => Self::Failed,
-            Refusal::Unkept | Refusal::Reserved | Refusal::Misnamed => Self::Unfit,
+            Refusal::Unkept | Refusal::Reserved | Refusal::Misnamed | Refusal::TooLarge => {
+                Self::Unfit
+            }
             Refusal::ReadOnly
             | Refusal::Declined
             | Refusal::Undeclared

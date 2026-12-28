@@ -83,6 +83,7 @@ mod area;
 mod arrived;
 mod birth;
 mod board;
+mod courier;
 mod guard;
 mod lease;
 mod mailbox;
@@ -94,6 +95,7 @@ mod redis;
 
 pub use app::OleaphApp;
 pub use board::OleaphBoard;
+pub use courier::{Courier, Outbox, Round, Told};
 pub use lease::OleaphLease;
 pub use mailbox::{Letter, OleaphMailbox};
 pub use oleaph_storage::{BadDaemonName, DaemonName};

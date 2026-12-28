@@ -21,9 +21,13 @@ pub enum Refusal {
     /// The sum would overflow a signed 64-bit integer.
     #[error("the sum would overflow")]
     Overflow,
-    /// No app may have the name a message gives.
-    #[error("no app may have that name")]
+    /// No app may have the name a message gives, or no daemon the one that a
+    /// request is for.
+    #[error("no app or daemon may have that name")]
     Misnamed,
+    /// The request to a daemon takes more than 128 KiB.
+    #[error("the request is too large")]
+    TooLarge,
     /// A node named is not there.
     #[error("the node is not there")]
     Missing,

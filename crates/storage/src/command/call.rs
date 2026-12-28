@@ -446,6 +446,13 @@ impl Call {
         Self::app(app, handler, prefixes, args).by(Caller::Shard)
     }
 
+    /// The first key that the handler of `sent` may touch, or the first of
+    /// all when it may touch none: the shard that holds it awaits the answer.
+    #[must_use]
+    pub fn awaited_at(sent: &Sent) -> Vec<u8> {
+        Self::handling(sent).home()
+    }
+
     /// The first key it may touch and where they end.
     fn reached(&self) -> Option<(Vec<u8>, End)> {
         self.groups().reduce(|(first, past), (start, end)| {

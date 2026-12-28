@@ -637,6 +637,28 @@ interface outcalls {
   /// its reply, or why there was none.
   send-message: func(message: message) -> result<_, unsent>;
 
+  /// Why the host refused to ask something of a daemon.
+  enum unasked {
+    /// The call may not write, so may not ask: it runs as a query.
+    read-only,
+    /// No daemon may have that name.
+    misnamed,
+    /// The URL, headers and body of the request take more than 128 KiB.
+    too-large,
+  }
+
+  /// Asks for `request` of the program of `daemon`, of the same space, once
+  /// the call's writes apply. Its URL is a path, with a query or not. The
+  /// daemon's mailbox keeps it for up to four days, until the program
+  /// answered it: what the program stores in the space as it does, it stores
+  /// once. The handler is given the answer as that of any request, or, in
+  /// place of a status, `6` when nobody answered in those days, `5` when the
+  /// space has no mailboxes, or `12` when the program failed at each try.
+  ///
+  /// The call fails as it applies, and writes nothing, when 10,000 requests
+  /// or 64 MiB of them wait where it runs.
+  call-daemon: func(daemon: string, request: request) -> result<_, unasked>;
+
   /// A call of a procedure of the same app once the shard's clock reaches
   /// a moment.
   record timer {

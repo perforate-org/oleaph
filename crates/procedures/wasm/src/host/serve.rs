@@ -12,12 +12,13 @@
 use std::ops::Bound;
 
 use oleaph_storage::{
-    Access, Answer, AppName, Bounds, Call, Calling, Deadline, End, Ends, Failure, Lives, Method,
-    Op, Order, Outcall, Published, Recipient, Seek, Span, Unread, When,
+    Access, Answer, AppName, Bounds, Call, Calling, Deadline, End, Ends, Failure, LARGEST_MAIL,
+    Lives, Mail, Method, Op, Order, Outcall, Published, Recipient, Seek, Span, Unread, When,
 };
 
 use crate::host::{
-    Asked, Found, Message, Refusal, Request, Said, Timer, Unfound, Unpublished, Unsent, Untold,
+    Asked, Found, Message, Refusal, Request, Said, Timer, Unasked, Unfound, Unpublished, Unsent,
+    Untold,
 };
 
 /// What a host call answers, once the session could read its keys.
@@ -206,6 +207,51 @@ pub(crate) fn send(
     if call.access() == Access::Read {
         return Err(Unsent::ReadOnly);
     }
+    let (request, handling) = apart(request);
+    session.call_out(handling.of(Recipient::Web(request)));
+    Ok(())
+}
+
+/// Asks for `request` of the program of `daemon` once the call's writes
+/// apply, unless the call may not write, no daemon may have that name, or
+/// the request is too large.
+pub(crate) fn ask(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    daemon: &str,
+    request: Request,
+) -> Result<(), Unasked> {
+    if call.access() == Access::Read {
+        return Err(Unasked::ReadOnly);
+    }
+    let daemon = daemon.parse().map_err(|_| Unasked::Misnamed)?;
+    let (request, handling) = apart(request);
+    let mail = Mail::new(daemon, request);
+    if mail.size() > LARGEST_MAIL {
+        return Err(Unasked::TooLarge);
+    }
+    session.call_out(handling.of(Recipient::Daemon(mail)));
+    Ok(())
+}
+
+/// What takes the answer to an outcall.
+struct Handling {
+    handler: String,
+    prefixes: Vec<Vec<u8>>,
+    context: Vec<u8>,
+}
+
+impl Handling {
+    /// The outcall `to` whose answer it takes.
+    fn of(self, to: Recipient) -> Outcall {
+        Outcall::to(to, self.handler.as_bytes())
+            .with_prefixes(self.prefixes)
+            .with_context(self.context)
+    }
+}
+
+/// What `request` asks for, and what takes the answer.
+fn apart(request: Request) -> (oleaph_storage::Request, Handling) {
     let method = match request.method {
         Asked::Get => Method::Get,
         Asked::Head => Method::Head,
@@ -219,19 +265,15 @@ pub(crate) fn send(
         .into_iter()
         .map(|(name, value)| (name.into_boxed_str(), value))
         .collect();
-    session.call_out(
-        Outcall::to(
-            Recipient::Web(
-                oleaph_storage::Request::new(method, &request.url, request.limit)
-                    .with_headers(headers)
-                    .with_body(request.body),
-            ),
-            request.handler.as_bytes(),
-        )
-        .with_prefixes(request.prefixes)
-        .with_context(request.context),
-    );
-    Ok(())
+    let asked = oleaph_storage::Request::new(method, &request.url, request.limit)
+        .with_headers(headers)
+        .with_body(request.body);
+    let handling = Handling {
+        handler: request.handler,
+        prefixes: request.prefixes,
+        context: request.context,
+    };
+    (asked, handling)
 }
 
 /// Sends `message` once the call's writes apply, unless the call may not

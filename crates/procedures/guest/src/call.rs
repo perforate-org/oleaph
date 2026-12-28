@@ -534,6 +534,26 @@ impl Update<'_> {
         Ok(())
     }
 
+    /// Asks for `request`, whose URL is a path, of the program of `daemon`,
+    /// of the same space, once the call's writes apply. The program gets it
+    /// also when it runs only later, up to four days, and its answer comes as
+    /// a call of the handler. What it stores in the space as it handles the
+    /// request, it stores once, however often it starts over.
+    ///
+    /// # Errors
+    ///
+    /// When the call may not write, no daemon may have that name, or the
+    /// request takes more than 128 KiB.
+    pub fn call_daemon(&mut self, daemon: &str, request: Request) -> Result<(), Error> {
+        let asked = outcalls::call_daemon(daemon, &request.into_inner());
+        asked.map_err(|unasked| match unasked {
+            outcalls::Unasked::ReadOnly => Refusal::ReadOnly,
+            outcalls::Unasked::Misnamed => Refusal::Misnamed,
+            outcalls::Unasked::TooLarge => Refusal::TooLarge,
+        })?;
+        Ok(())
+    }
+
     /// Sets `timer` once the call's writes apply: its handler runs once,
     /// after the shard's clock reaches its moment. A timer that should
     /// come again sets the next one when it runs.
