@@ -158,7 +158,8 @@ pub enum Unreported {
 
 #[cfg(test)]
 mod tests {
-    use super::{ShardId, Told};
+    use super::{Revision, ShardId, Told, image};
+    use crate::chores::install::discard::tests::{founded, leading};
 
     #[test]
     fn the_meta_shard_lacks_what_it_was_not_told() {
@@ -169,5 +170,15 @@ mod tests {
         assert!(!told.lacks(three, &1));
         assert!(told.lacks(three, &2), "a later one");
         assert!(told.lacks(four, &1), "another shard's");
+    }
+
+    #[tokio::test]
+    async fn a_shard_whose_apps_never_changed_has_no_image_to_tell_of() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _server) = founded(dir.path());
+        let first = leading(&store, ShardId::FIRST).await;
+        let footing = first.footing().unwrap();
+        assert_eq!(footing.revision(), Revision::default());
+        assert!(image(store.id(), &first).is_none());
     }
 }
