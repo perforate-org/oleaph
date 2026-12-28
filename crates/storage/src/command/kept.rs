@@ -14,6 +14,7 @@
 
 pub(crate) mod bucket;
 pub(crate) mod charge;
+mod heard;
 pub(crate) mod leaving;
 pub(crate) mod modules;
 mod received;
@@ -30,6 +31,7 @@ use oleaph_cow::Sharing;
 use oleaph_graph::{EdgeIntents, Touched};
 
 use self::charge::Charge;
+use self::heard::Heard;
 use self::leaving::Leaving;
 use self::received::Received;
 use self::usage::{Spent, Usage};
@@ -40,7 +42,7 @@ use crate::command::install::{
     Allowance, AppName, Curb, Debut, Destinations, Editions, Grants, Install, Searchable, Settings,
     Writers,
 };
-use crate::command::outcall::cause::Once;
+use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::journal::{Journal, Told};
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Sent};
@@ -72,6 +74,8 @@ pub(crate) struct Procedures {
     /// The messages the shard's apps took, until each may no longer be
     /// delivered.
     received: Received,
+    /// The daemons that called the shard's apps, and what they were replied.
+    heard: Heard,
     /// What each app spent here.
     usage: Usage,
     /// How the apps that do not keep within what their space lets
@@ -466,6 +470,7 @@ impl Procedures {
         match ran {
             Once::Message(took) => self.received.took(took, at),
             Once::Answer(id) => self.forget(id),
+            Once::Daemon(served) => self.heard.served(served, at.0),
         }
     }
 
@@ -499,7 +504,8 @@ impl Procedures {
         self.outbox.get(&id)
     }
 
-    /// What the half of a split from `at` on keeps: every body and app,
+    /// What the half of a split from `at` on keeps: every body and app, all
+    /// that this half does of the daemons it heard of,
     /// the outcalls whose handlers' first keys lie there, which this half
     /// then no longer awaits, and the bytes `held` its keys hold, which
     /// this half then no longer counts.
@@ -517,7 +523,8 @@ impl Procedures {
 
     /// Takes over what `other`, of a shard whose keys came here at `at`,
     /// keeps for the same apps: the bodies, the outcalls it awaits, in the
-    /// order they were asked for, the messages it took and the fuel burned.
+    /// order they were asked for, the messages it took, the daemons it heard
+    /// of and the fuel burned.
     /// The apps installed, and what they may do, stay as they are here.
     pub(crate) fn join(&mut self, other: Self, at: Version) {
         self.bodies.extend(other.bodies);
@@ -526,16 +533,18 @@ impl Procedures {
         self.outbox
             .extend(sent.map(|(index, (_, sent))| (OutcallId::new(at, index), sent.clone())));
         self.received.join(&other.received);
+        self.heard.join(&other.heard);
         self.usage.join(&other.usage);
     }
 
     /// Whether an app awaits an answer, or remembers at `now` a message it
-    /// took, by a handler whose first key is in `span`: nothing carries either to
-    /// another shard.
+    /// took, by a handler whose first key is in `span`, or a daemon called an
+    /// app that has keys there: nothing carries any of that to another shard.
     pub(crate) fn is_at_work_in(&self, span: &Span, now: Deadline) -> bool {
         let mut awaited = self.outbox.iter();
         awaited.any(|(_, sent)| span.contains(Call::handling(sent).home().as_slice()))
             || self.received.is_from(span, now)
+            || self.heard.is_of(span)
     }
 
     /// The digest of the apps installed, the settings they run by and what
@@ -588,10 +597,33 @@ impl Procedures {
         self.received.admit(delivery, now)
     }
 
-    /// The version and reply of the call that took the message of
-    /// `delivery`, if one did and the shard remembers it.
-    pub(crate) fn recall(&self, delivery: Delivery) -> Option<(Version, Interpreted)> {
-        self.received.recall(delivery)
+    /// Whether a call that `cause` brought may run at `now`: `None` when it
+    /// may, or the version and reply of the call that it is again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Received::admit`] says of a message, [`Procedures::awaiting`] of
+    /// an answer, and [`Heard::admit`] of a daemon's call.
+    pub(crate) fn unmet(
+        &self,
+        cause: &Cause,
+        now: Deadline,
+    ) -> Result<Option<(Version, Interpreted)>, Abort> {
+        match cause {
+            Cause::Message(delivery) => self.admit(*delivery, now),
+            Cause::Answer(id) => self.awaiting(*id, now).map(|_sent| None),
+            Cause::Daemon(call) => self.heard.admit(call),
+        }
+    }
+
+    /// The version and reply of the call that `cause` brought before, if one
+    /// ran and the shard remembers it: it keeps no reply to an answer.
+    pub(crate) fn recall(&self, cause: &Cause) -> Option<(Version, Interpreted)> {
+        match cause {
+            Cause::Message(delivery) => self.received.recall(*delivery),
+            Cause::Answer(_) => None,
+            Cause::Daemon(call) => self.heard.recall(call),
+        }
     }
 
     /// Keeps what a call across shards that committed at `at`, on the
@@ -629,8 +661,8 @@ impl Procedures {
     /// name order, then the settings, as [`Settings`] encodes them,
     /// `count u32 | (id | sent)*` in id order, `count u32 | grants*` in app
     /// name order, each as the [`Install::Grants`] that made it, then the
-    /// messages taken and what each app spent, as [`Received`] and
-    /// [`Usage`] encode them, and `count u32 | curb*` in app name
+    /// messages taken, the daemons heard of and what each app spent, as
+    /// [`Received`], [`Heard`] and [`Usage`] encode them, and `count u32 | curb*` in app name
     /// order, each as the [`Install::Curb`] that made it.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.bodies.len()).map_err(io::Error::other)?;
@@ -668,6 +700,7 @@ impl Procedures {
             granting.encode(&mut buffer).map_err(io::Error::other)?;
         }
         self.received.encode(&mut buffer)?;
+        self.heard.encode(&mut buffer)?;
         self.usage.encode(&mut buffer)?;
         let curbed = u32::try_from(self.curbs.len()).map_err(io::Error::other)?;
         buffer.extend_from_slice(&curbed.to_le_bytes());
@@ -742,6 +775,7 @@ impl Procedures {
             let _new = grants.insert(app, granted);
         }
         let received = Received::decode(reader)?;
+        let heard = Heard::decode(reader)?;
         let usage = Usage::decode(reader)?;
         let mut curbs: BTreeMap<AppName, Curb> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
@@ -763,6 +797,7 @@ impl Procedures {
             outbox,
             grants,
             received,
+            heard,
             usage,
             curbs,
             journal: Journal::default(),
