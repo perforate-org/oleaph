@@ -259,3 +259,21 @@ pub(crate) fn is_across(first: &[u8], last: &[u8], at: &[u8]) -> bool {
     let reach = Reach::new(first, last);
     reach.takes(at) && reach.smallest().as_slice() < at
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_across;
+
+    #[test]
+    fn a_subtree_is_across_the_keys_after_its_smallest() {
+        // Those that start with `a` and one of `@` to `G` belong in it.
+        let (first, last) = (b"aA".as_slice(), b"aD".as_slice());
+        assert!(!is_across(first, last, b"a@"), "all are from there on");
+        assert!(is_across(first, last, b"aA"), "one may come before");
+        assert!(is_across(first, last, b"aG"));
+        assert!(!is_across(first, last, b"aH"), "all are before");
+        assert!(!is_across(first, last, b"b"));
+        assert!(!is_across(first, last, b"a"), "far before");
+        assert!(!is_across(first, first, first), "of one key");
+    }
+}
