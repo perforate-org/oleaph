@@ -6,13 +6,16 @@
 //! plan is made by all the same, such as that of a `LIMIT`, are noted, and
 //! the plan is for those values alone.
 
+pub(crate) mod handed;
+pub(super) mod plans;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use leaph_gql::Value;
 use leaph_gql::type_check::types::{Type, infer_literal};
 
-use crate::parsed::handed::Handed;
+use self::handed::Handed;
 use crate::plan::column::ResultColumn;
 use crate::plan::given::NOW;
 use crate::plan::lower::Lowered;

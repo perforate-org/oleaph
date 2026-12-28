@@ -19,7 +19,7 @@ use super::expr::{Expr, Fold};
 use super::{Along, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken};
 use crate::catalog::Catalog;
 use crate::catalog::index::End;
-use crate::catalog::table::told::Said;
+use crate::catalog::table::rows::told::Said;
 
 /// `steps`, with a [`Step::Alike`] before each that makes many rows of one
 /// where rows may be alike by then, if what looks at all of them in the end
@@ -501,9 +501,9 @@ mod tests {
 
     #[test]
     fn what_a_table_leads_to_is_counted_from_there() {
-        let person = "CREATE TABLE person (id INTEGER PRIMARY KEY)";
+        let people = "CREATE TABLE person (id INTEGER PRIMARY KEY)";
         let knows = "CREATE EDGE TABLE knows (FROM person TO person)";
-        let (catalog, _) = done(&Catalog::default(), person);
+        let (catalog, _) = done(&Catalog::default(), people);
         let (catalog, _) = done(&catalog, knows);
         let person = catalog.node_label(&Name::new("person").unwrap()).unwrap();
         let hop = |from, to, along| {
@@ -516,9 +516,9 @@ mod tests {
                 ..labeled()
             })
         };
-        let from = |at, hop| {
+        let from = |at, on| {
             let scan = Step::Scan(slot(at), Listed::With(person));
-            vec![scan, hop, project(&[1], Repeats::Kept)]
+            vec![scan, on, project(&[1], Repeats::Kept)]
         };
         let ahead = from(0, hop(0, 1, Along::Out));
         let back = from(1, hop(1, 0, Along::In));

@@ -7,15 +7,18 @@
 //! looked through before the table is settled.
 
 pub(crate) mod alteration;
+pub(crate) mod comment;
 pub(crate) mod condition;
+pub(crate) mod enumeration;
 pub(crate) mod key;
-pub(crate) mod naming;
+pub(crate) mod kind;
 pub(crate) mod preset;
 pub(crate) mod reference;
+pub(crate) mod rows;
 pub(crate) mod rules;
 pub(crate) mod sequence;
 pub(crate) mod source;
-pub(crate) mod told;
+pub(crate) mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,135 +31,21 @@ use oleaph_data::PropertyId;
 
 use self::alteration::Alteration;
 use self::condition::Condition;
+use self::enumeration::{Enumerated, Enumerations};
 use self::key::{Key, Rank};
+use self::kind::Kind;
 use self::preset::{Filling, Giving, Mint, Preset};
 use self::reference::Reference;
+pub use self::rows::Rows;
 use self::sequence::{Owner, Separate, Sequence, Sequences};
-use self::source::Source;
 use super::by::By;
 use super::fixed::Fixed;
-use super::index::{Carriers, End};
+use super::index::End;
 use super::layout::{Layout, Unlaid};
 use super::mark::Mark;
 use super::name::Name;
 use super::permit::visible::Visible;
 use super::permit::writable::Writable;
-
-/// What the rows of a table are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[expect(clippy::exhaustive_enums, reason = "a graph has nothing else")]
-pub enum Rows {
-    /// The vertices that carry a label.
-    Nodes(NodeLabel),
-    /// The edges that do.
-    Edges(EdgeLabel),
-}
-
-impl Rows {
-    /// What an index of them is of.
-    #[must_use]
-    pub const fn carriers(self) -> Carriers {
-        match self {
-            Self::Nodes(label) => Carriers::Nodes(label),
-            Self::Edges(label) => Carriers::Edges(label),
-        }
-    }
-
-    /// Those that `carriers` are, whichever end tells them.
-    #[must_use]
-    pub const fn under(carriers: Carriers) -> Self {
-        match carriers {
-            Carriers::Nodes(label) => Self::Nodes(label),
-            Carriers::Edges(label) | Carriers::EdgesAt(_, label) => Self::Edges(label),
-        }
-    }
-
-    /// Whether `carriers` are these, or they as an end tells them.
-    pub(super) fn are(self, carriers: Carriers) -> bool {
-        Self::under(carriers) == self
-    }
-
-    pub(super) const fn number(self) -> u16 {
-        match self {
-            Self::Nodes(label) => label.id(),
-            Self::Edges(label) => label.id(),
-        }
-    }
-
-    /// How many tags there are: this is that of nothing.
-    const TAGS: u8 = 2;
-
-    const fn tag(self) -> u8 {
-        match self {
-            Self::Nodes(_) => 0,
-            Self::Edges(_) => 1,
-        }
-    }
-
-    const fn of(tag: u8, number: u16) -> Option<Self> {
-        match tag {
-            0 => Some(Self::Nodes(NodeLabel::new(number))),
-            1 => Some(Self::Edges(EdgeLabel::new(number))),
-            _ => None,
-        }
-    }
-
-    /// Whether they are `visible`.
-    fn are_seen(self, visible: &Visible) -> bool {
-        match self {
-            Self::Nodes(label) => visible.has_nodes(label),
-            Self::Edges(label) => visible.has_edges(label),
-        }
-    }
-
-    /// Whether a permit to change them names them.
-    fn are_named(self, writable: &Writable) -> bool {
-        match self {
-            Self::Nodes(label) => writable.names_nodes(label),
-            Self::Edges(label) => writable.names_edges(label),
-        }
-    }
-
-    /// Whether some of them may be made with `property` or get another.
-    fn may_be_written(self, writable: &Writable, property: PropertyId) -> bool {
-        self.are_named(writable)
-            && match self {
-                Self::Nodes(label) => writable.may_write_nodes(label, property),
-                Self::Edges(label) => writable.may_write_edges(label, property),
-            }
-    }
-
-    /// Whether some of them may be made.
-    fn may_be_made(self, writable: &Writable) -> bool {
-        match self {
-            Self::Nodes(label) => writable.may_make_nodes(label),
-            Self::Edges(label) => writable.may_make_edges(label),
-        }
-    }
-
-    /// Whether what all of them have under each property of `by` is `visible`.
-    fn show(self, visible: &Visible, by: &By) -> bool {
-        by.properties()
-            .all(|property| self.are_shown(visible, property))
-    }
-
-    /// Whether what all of them that are seen have under `property` is
-    /// `visible`.
-    fn are_shown(self, visible: &Visible, property: PropertyId) -> bool {
-        match self {
-            Self::Nodes(label) => visible.nodes_show(label, property),
-            Self::Edges(label) => visible.edge_shows(label, property),
-        }
-    }
-
-    /// Whether what some of them have there may be.
-    fn may_be_shown(self, visible: &Visible, property: PropertyId) -> bool {
-        match self {
-            Self::Nodes(label) => visible.nodes_may_show(label, property),
-            Self::Edges(label) => visible.edge_shows(label, property),
-        }
-    }
-}
 
 /// Whether there has to be a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,7 +105,7 @@ enum Telling {
 pub struct Column {
     property: PropertyId,
     /// The type of the values, whatever they are written as.
-    kind: Source<ValueType>,
+    kind: Kind,
     need: Need,
     storage: Storage,
     /// What a row has that says nothing of it.
@@ -225,7 +114,7 @@ pub struct Column {
 
 impl Column {
     /// The column for `property`, optional and without more to it.
-    pub(crate) const fn new(property: PropertyId, kind: Source<ValueType>) -> Self {
+    pub(crate) const fn new(property: PropertyId, kind: Kind) -> Self {
         Self {
             property,
             kind,
@@ -247,8 +136,15 @@ impl Column {
     }
 
     /// It, whose values are of `kind`.
-    pub(crate) fn of_kind(self, kind: Source<ValueType>) -> Self {
+    pub(crate) fn of_kind(self, kind: Kind) -> Self {
         Self { kind, ..self }
+    }
+
+    /// It, where rows that have the first of `labels` are to have the second
+    /// instead, by the enumerated type that they are of.
+    pub(crate) fn reworded(self, labels: [String; 2]) -> Self {
+        let kind = self.kind.clone().reworded(labels);
+        self.of_kind(kind)
     }
 
     /// It, whose values are kept as `storage` says.
@@ -285,7 +181,14 @@ impl Column {
     /// The type of the values.
     #[must_use]
     pub fn kind(&self) -> &ValueType {
-        &self.kind
+        self.kind.says()
+    }
+
+    /// What the enumerated type is called that its values are of, if they are
+    /// labels or lists of labels.
+    #[must_use]
+    pub const fn enumerated(&self) -> Option<&Name> {
+        self.kind.enumerated()
     }
 
     /// Whether each row has a value.
@@ -419,10 +322,12 @@ impl Column {
         self.preset.iter().try_for_each(|preset| preset.encode(out))
     }
 
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Takes what [`Self::encode`] appended off the front of `reader`, where
+    /// `types` are the enumerated ones that there are.
+    fn decode(reader: &mut Reader<'_>, types: &Enumerations) -> Result<Self, DecodeError> {
         Ok(Self {
             property: PropertyId::new(reader.read()?),
-            kind: Source::decode(reader)?,
+            kind: Kind::decode(reader, types)?,
             need: choice(reader, [Need::Optional, Need::Required])?,
             storage: choice(reader, [Storage::Record, Storage::Inline])?,
             preset: if choice(reader, [false, true])? {
@@ -645,7 +550,8 @@ impl Table {
     }
 
     /// The column for `property`.
-    pub(crate) fn column(&self, property: PropertyId) -> Option<&Column> {
+    #[must_use]
+    pub fn column(&self, property: PropertyId) -> Option<&Column> {
         self.columns
             .iter()
             .find(|column| column.property == property)
@@ -768,7 +674,7 @@ impl Table {
         Ok(())
     }
 
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    fn decode(reader: &mut Reader<'_>, types: &Enumerations) -> Result<Self, DecodeError> {
         let stage = match reader.read::<u8>()? {
             0 => Stage::Declared,
             1 => Stage::Widened(PropertyId::new(reader.read()?)),
@@ -795,7 +701,7 @@ impl Table {
             Ok((NodeLabel::new(ends.0), NodeLabel::new(ends.1)))
         });
         let ends = ends.collect::<Result<_, DecodeError>>()?;
-        let columns = (0..reader.read::<u32>()?).map(|_| Column::decode(reader));
+        let columns = (0..reader.read::<u32>()?).map(|_| Column::decode(reader, types));
         Ok(Self {
             columns: columns.collect::<Result<_, _>>()?,
             keys,
@@ -873,6 +779,14 @@ impl Table {
         conditions.find(|condition| condition.name() == name)
     }
 
+    /// Whether it has a key, a reference or a condition called `name`.
+    pub(crate) fn keeps(&self, name: &Name) -> bool {
+        let mut references = self.references.iter();
+        self.key(name).is_some()
+            || self.condition(name).is_some()
+            || references.any(|reference| reference.name() == name)
+    }
+
     /// Whether it has a key of the columns `by`.
     fn is_told_by(&self, by: &By) -> bool {
         self.keys.iter().any(|key| key.by().has_all_of(by))
@@ -945,10 +859,47 @@ pub enum Undeclared {
     /// A column has the next number of the sequence as its default.
     #[error("the default of a column needs the sequence {0}")]
     Numbering(Name),
+    /// There is no index of that name.
+    #[error("there is no index called {0}")]
+    NoIndex(Name),
+    /// There is a view of that name.
+    #[error("there is a view called {0}")]
+    ViewExists(Name),
+    /// There is none.
+    #[error("there is no view called {0}")]
+    NoView(Name),
+    /// That view reads what is to go or to be of another type.
+    #[error("the view {0} needs that")]
+    Viewed(Name),
+    /// The view that is to take the place of one lacks some of its columns, or has
+    /// them in other places, by other names or of other types.
+    #[error("the view {0} is to keep the columns that it has, and may have more after them")]
+    Reshaped(Name),
+    /// The view is to read itself.
+    #[error("the view {0} would read itself")]
+    Endless(Name),
+    /// What a comment is to be on is gone.
+    #[error("what the comment is on is not there any more")]
+    Unsaid,
     /// The sequence that a column is to have numbers of is gone, or the column
     /// that is to own one.
     #[error("a sequence or the column that it goes with is not there any more")]
     Unnumbered,
+    /// There is an enumerated type of that name.
+    #[error("there is a type called {0}")]
+    TypeExists(Name),
+    /// There is none.
+    #[error("there is no type called {0}")]
+    NoType(Name),
+    /// Values of a column are of the enumerated type.
+    #[error("a column of the table {0} needs the type {2}")]
+    Typed(Name, Owner, Name),
+    /// The type has that label.
+    #[error("the type has the label \"{0}\"")]
+    LabelExists(Box<str>),
+    /// It has none like that.
+    #[error("the type has no label \"{0}\"")]
+    NoLabel(Box<str>),
     /// The program that numbers the label itself puts it on vertices and
     /// edges without a word to any table.
     #[error("the label {0} is one that a program numbered: no table can be made of it")]
@@ -1003,6 +954,7 @@ pub(super) enum Step<'a> {
 pub struct Tables {
     held: BTreeMap<Rows, Table>,
     sequences: Sequences,
+    types: Enumerations,
 }
 
 impl Tables {
@@ -1075,7 +1027,7 @@ impl Tables {
     pub(super) fn counting(&self, name: &Name, separate: &Separate, version: u64) -> Self {
         Self {
             sequences: self.sequences.with(name, separate, version),
-            held: self.held.clone(),
+            ..self.clone()
         }
     }
 
@@ -1091,7 +1043,7 @@ impl Tables {
         }
         Ok(Self {
             sequences: self.sequences.owned(name, owner)?,
-            held: self.held.clone(),
+            ..self.clone()
         })
     }
 
@@ -1109,7 +1061,7 @@ impl Tables {
         }
         Ok(Self {
             sequences: self.sequences.without(name),
-            held: self.held.clone(),
+            ..self.clone()
         })
     }
 
@@ -1265,7 +1217,9 @@ impl Tables {
         table: &Table,
         (name, since): (&Name, Mark),
     ) -> Result<Self, Undeclared> {
-        let columns = || table.columns.iter().cloned();
+        let columns = table.columns.iter().map(|column| self.typed(column));
+        let columns = columns.collect::<Result<Vec<_>, _>>()?;
+        let columns = || columns.iter().cloned();
         let begun = |by| Table {
             since: by,
             columns: columns().map(|column| column.begun(by)).collect(),
@@ -1295,6 +1249,7 @@ impl Tables {
         let held = held.ok_or_else(|| Undeclared::Missing(table.clone()))?;
         let property = column.property;
         let there = held.column(property);
+        let column = self.typed(column)?;
         let begun = |by| column.clone().begun(by);
         let More {
             keys,
@@ -1324,7 +1279,7 @@ impl Tables {
             return Err(Undeclared::KeyExists(taken.clone()));
         }
         let mut wider = held.clone();
-        self.has_sequences([column])?;
+        self.has_sequences([&column])?;
         wider.keys.extend_from_slice(keys);
         self.has_keys(rows, &wider, references)?;
         wider.references.extend_from_slice(references);
@@ -1393,7 +1348,8 @@ impl Tables {
     ) -> Result<Self, Undeclared> {
         let held = self.held.get(&rows);
         let held = held.ok_or_else(|| Undeclared::Missing(table.clone()))?;
-        let (before, after) = (alteration.before(), alteration.after());
+        let before = &self.typed(alteration.before())?;
+        let after = &self.typed(alteration.after())?;
         let property = after.property;
         let there = held.column(property);
         let there = there.ok_or_else(|| Undeclared::NoColumn(name.clone()))?;
@@ -1585,16 +1541,177 @@ impl Tables {
         Self {
             held,
             sequences: self.sequences.clone(),
+            types: self.types.clone(),
         }
     }
 
-    /// Those of `rows` alone, and no sequence that is there by itself.
+    /// The enumerated types, with their names.
+    pub(super) fn each_type(&self) -> impl Iterator<Item = (&Name, &Enumerated)> {
+        self.types.iter()
+    }
+
+    /// The enumerated type that is called `name`, whatever the case of its ASCII
+    /// letters.
+    pub(super) fn enumerated(&self, name: &Name) -> Option<(&Name, &Enumerated)> {
+        self.types.get(name)
+    }
+
+    /// These and an enumerated type of `labels`, called `name`, of the catalog of
+    /// `version`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::TypeExists`].
+    pub(super) fn enumerating(
+        &self,
+        name: &Name,
+        labels: &[String],
+        version: u64,
+    ) -> Result<Self, Undeclared> {
+        Ok(Self {
+            types: self.types.with(name, labels.to_vec(), version)?,
+            ..self.clone()
+        })
+    }
+
+    /// These, where the enumerated type called `name` has `labels`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::NoType`].
+    pub(super) fn labelled(&self, name: &Name, labels: Vec<String>) -> Result<Self, Undeclared> {
+        let types = self.types.labelled(name, labels)?;
+        self.of_types(types, Kind::settled)
+    }
+
+    /// These, where the enumerated type called `name` is called `now`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::NoType`] and [`Undeclared::TypeExists`], and
+    /// [`Undeclared::Referred`] when a condition names it.
+    pub(super) fn retitled(&self, name: &Name, now: &Name) -> Result<Self, Undeclared> {
+        self.is_untold(name)?;
+        let types = self.types.renamed(name, now)?;
+        self.of_types(types, |kind, types| kind.renamed((name, now), types))
+    }
+
+    /// These without the enumerated type called `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Referred`] when a condition names it, and
+    /// [`Undeclared::Typed`] when a column has values of it.
+    pub(super) fn unenumerating(
+        &self,
+        name: &Name,
+        called: impl Fn(Rows) -> Name,
+    ) -> Result<Self, Undeclared> {
+        self.is_untold(name)?;
+        let mut columns = self.iter().flat_map(|(rows, table)| {
+            let columns = table.columns.iter();
+            columns.map(move |column| (rows, column))
+        });
+        let user = columns.find(|(_, column)| column.enumerated() == Some(name));
+        if let Some((rows, column)) = user {
+            let owner = (rows, column.property);
+            return Err(Undeclared::Typed(called(rows), owner, name.clone()));
+        }
+        Ok(Self {
+            types: self.types.without(name),
+            ..self.clone()
+        })
+    }
+
+    /// These of `types`, where each column has what `kind` makes of its type.
+    fn of_types(
+        &self,
+        types: Enumerations,
+        kind: impl Fn(&Kind, &Enumerations) -> Result<Kind, Undeclared>,
+    ) -> Result<Self, Undeclared> {
+        let mut next = self.clone();
+        let mut columns = next.held.values_mut().flat_map(|table| &mut table.columns);
+        columns.try_for_each(|column| {
+            column.kind = kind(&column.kind, &types)?;
+            Ok::<_, Undeclared>(())
+        })?;
+        Ok(Self { types, ..next })
+    }
+
+    /// Nothing, unless a condition names the enumerated type called `name`.
+    fn is_untold(&self, name: &Name) -> Result<(), Undeclared> {
+        let mut conditions = self.each_condition();
+        let found = conditions.find(|(_, condition)| condition.says().is_typed_by(name));
+        found.map_or(Ok(()), |(rows, condition)| {
+            Err(Undeclared::Referred(rows, condition.name().clone()))
+        })
+    }
+
+    /// Each condition, with the rows that are to meet it.
+    fn each_condition(&self) -> impl Iterator<Item = (Rows, &Condition)> {
+        self.iter().flat_map(|(rows, table)| {
+            let conditions = table.conditions.iter();
+            conditions.map(move |condition| (rows, condition))
+        })
+    }
+
+    /// The conditions that say something by the enumerated type called `name`, or
+    /// of a column that has values of it, with the rows that are to meet each.
+    pub(super) fn told_by(&self, name: &Name) -> impl Iterator<Item = (Rows, &Condition)> {
+        self.each_condition().filter(move |(rows, condition)| {
+            let mut read = condition.says().properties();
+            let is_of = |property| {
+                let column = self.get(*rows).and_then(|table| table.column(property));
+                column.and_then(Column::enumerated) == Some(name)
+            };
+            condition.says().is_typed_by(name) || read.any(is_of)
+        })
+    }
+
+    /// These, where the condition of the rows beside each of `conditions` that has
+    /// its name is that.
+    pub(super) fn restated(&self, conditions: Vec<(Rows, Condition)>) -> Self {
+        let mut next = self.clone();
+        for (rows, condition) in conditions {
+            let table = next.held.get_mut(&rows).into_iter();
+            let mut there = table.flat_map(|table| &mut table.conditions);
+            if let Some(there) = there.find(|there| there.name() == condition.name()) {
+                *there = condition;
+            }
+        }
+        next
+    }
+
+    /// `column`, of the enumerated type that there is by the name of its own.
+    fn typed(&self, column: &Column) -> Result<Column, Undeclared> {
+        let kind = column.kind.by(&self.types)?;
+        Ok(column.clone().of_kind(kind))
+    }
+
+    /// The enumerated types that values of columns are of.
+    fn used(&self) -> BTreeSet<&Name> {
+        let columns = self.held.values().flat_map(|table| &table.columns);
+        columns.filter_map(Column::enumerated).collect()
+    }
+
+    /// These, with those of the enumerated types of `other` as well that are called
+    /// one of `names`.
+    pub(super) fn naming<'n>(self, names: impl Iterator<Item = &'n Name>, other: &Self) -> Self {
+        let mut used: BTreeSet<_> = names.collect();
+        used.extend(self.used());
+        let types = other.types.only(&used);
+        Self { types, ..self }
+    }
+
+    /// Those of `rows` alone, with the enumerated types that they have, and no
+    /// sequence that is there by itself.
     pub(crate) fn only(&self, rows: impl Fn(Rows) -> bool) -> Self {
         let held = self.iter().filter(|(of, _)| rows(*of));
         Self {
             held: held.map(|(of, table)| (of, table.clone())).collect(),
-            sequences: Sequences::default(),
+            ..Self::default()
         }
+        .naming(std::iter::empty(), self)
     }
 
     /// These, but for what no query that only reads goes by.
@@ -1604,8 +1721,9 @@ impl Tables {
             held: held
                 .map(|(rows, table)| (rows, table.for_reading()))
                 .collect(),
-            sequences: Sequences::default(),
+            ..Self::default()
         }
+        .naming(std::iter::empty(), self)
     }
 
     /// These, none of which a query may go by to look at less.
@@ -1619,7 +1737,7 @@ impl Tables {
         });
         Self {
             held: held.collect(),
-            sequences: self.sequences.clone(),
+            ..self.clone()
         }
     }
 
@@ -1636,12 +1754,17 @@ impl Tables {
         let held = self.iter().filter(|(rows, _)| {
             rows.are_seen(visible) || writable.is_some_and(|writable| rows.are_named(writable))
         });
-        Self {
+        let seen = Self {
             held: held
                 .map(|(rows, table)| (rows, table.seen(rows, visible, writable)))
                 .collect(),
             sequences: self.sequences.seen(visible),
-        }
+            types: Enumerations::default(),
+        };
+        // What only hidden columns have is hidden with them.
+        let used = self.used();
+        let free = self.types.iter().map(|(name, _)| name);
+        seen.naming(free.filter(|name| !used.contains(name)), self)
     }
 
     /// The numbers that they speak of: labels of vertices, and properties.
@@ -1660,12 +1783,13 @@ impl Tables {
         )
     }
 
-    /// Appends `count u32 | (rows u8 | label u16 | stage u8 (property u16)? |
+    /// Appends `types | count u32 | (rows u8 | label u16 | stage u8 (property u16)? |
     /// since u64 | sure u64 | openness u8 | orphan u8 | telling u8 | keys u32 (name | rank u8 | by)* |
     /// references u32 (reference)* | conditions u32 (condition)* |
     /// ends u32 (from u16 | to u16)* | columns u32 (property u16 | type | need u8 |
     /// storage u8 | has_preset u8 (preset)?)*)* | sequences`, the rows ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        self.types.encode(out)?;
         put_count(out, self.held.len())?;
         for (rows, table) in self.iter() {
             out.push(rows.tag());
@@ -1677,14 +1801,19 @@ impl Tables {
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut tables = Self::default();
+        let mut tables = Self {
+            types: Enumerations::decode(reader)?,
+            ..Self::default()
+        };
         for _ in 0..reader.read::<u32>()? {
             let rows = Rows::of(reader.read()?, reader.read()?).ok_or(DecodeError::Invalid)?;
             let last = tables.held.last_key_value();
             if last.is_some_and(|(last, _)| *last >= rows) {
                 return Err(DecodeError::Invalid);
             }
-            let _none = tables.held.insert(rows, Table::decode(reader)?);
+            let _none = tables
+                .held
+                .insert(rows, Table::decode(reader, &tables.types)?);
         }
         tables.sequences = Sequences::decode(reader)?;
         Ok(tables)

@@ -222,13 +222,14 @@ mod tests {
         let vertices = [vec![LABEL], Vec::new(), vec![LABEL]].map(|labels| {
             let vgp = Vgp::new(7);
             let added = apply(THEN, Command::Graph(Change::AddNode { vgp, labels }));
-            match added {
-                Applied::Data(Outcome::Graphed {
-                    answer: Answer::Applied(Changed::Added(vertex)),
-                    ..
-                }) => vertex,
-                added => panic!("a vertex is added: {added:?}"),
-            }
+            let Applied::Data(Outcome::Graphed {
+                answer: Answer::Applied(Changed::Added(vertex)),
+                ..
+            }) = added
+            else {
+                panic!("a vertex is added: {added:?}");
+            };
+            vertex
         });
         let [first, second, last] = vertices;
         for to in [second, last] {

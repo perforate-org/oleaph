@@ -432,7 +432,7 @@ impl Scalar {
             | ValueType::Uint128 { .. }
             | ValueType::Uint256 { .. }
             | ValueType::Decimal { .. } => Self::Numeric,
-            ValueType::String { .. } | ValueType::Null => Self::Text,
+            ValueType::String { .. } | ValueType::Null | ValueType::Enumerated(_) => Self::Text,
             ValueType::Char { .. } => Self::Char,
             ValueType::Varchar { .. } => Self::Varchar,
             ValueType::Uuid => Self::Uuid,

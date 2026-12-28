@@ -13,7 +13,7 @@ use oleaph_graph::{GlobalVertexId, Vgp};
 use crate::catalog::by::By;
 use crate::catalog::index::readable::Readable;
 use crate::catalog::table::Rows;
-use crate::catalog::table::naming::{Party, Same, Through};
+use crate::catalog::table::rows::naming::{Party, Same, Through};
 use crate::catalog::table::rules::{Breach, Why};
 use crate::row::element::Owner;
 use crate::run::eval::known::Known;
