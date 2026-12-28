@@ -89,6 +89,9 @@ A member that starts again first catches up with the others, which takes some se
 Until then it counts as one that failed: of four members, stop the next only once it caught up. Its
 `--metrics` page says `oleaph_committee_member_behind{shard="<id>"} 0` from then on.
 
+A member on a slower machine may fall behind under load as well. It then hands the writes it is given
+to the others, and the page says `1` until it caught up. If that lasts, move it to a faster machine.
+
 ## Change the committee
 
 1. A member runs `renew <shard>` in the console. Each member posts its next vote key, and the
