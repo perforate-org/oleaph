@@ -4,13 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http_body_util::{BodyExt as _, Full};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Body as _, Bytes};
 use hyper::client::conn::{http1, http2};
 use hyper::{Request, Response};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use oleaph_tls::Tls;
 use rcgen::{CertifiedKey, KeyPair, generate_simple_self_signed};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -18,7 +18,7 @@ use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{ClientConfig, ClientConnection, RootCertStore};
 
-use super::super::{Answered, Entrance, Moved};
+use super::super::{Answered, Arriving, Entrance, Moved, Unread};
 
 /// Longer than a request takes.
 const LONG: Duration = Duration::from_secs(10);
@@ -79,8 +79,16 @@ impl Edge {
     }
 }
 
-/// Answers with what the request `asked` says.
-async fn told(asked: Request<Incoming>) -> Answered {
+/// How much of a body [`told`] reads.
+const MOST: usize = 1 << 20;
+
+/// Answers with what the request `asked` says, unless that is too much.
+async fn told(asked: Request<Arriving>) -> Answered {
+    if asked.body().size_hint().lower() > u64::try_from(MOST).unwrap() {
+        let mut refused = Response::new(Full::default());
+        *refused.status_mut() = Unread::TooLong(MOST).status();
+        return Ok(refused);
+    }
     let mut told = format!("{} {}", asked.method(), asked.uri());
     for name in ["host", "x-forwarded-for", "x-forwarded-proto"] {
         let value = asked.headers().get(name).map(|value| value.to_str());
@@ -132,8 +140,42 @@ async fn a_request_is_told_alike_in_either_version_of_http() {
     assert!(long.to_bytes().ends_with(body.as_bytes()));
 }
 
+/// What a client on `stream` is told that hears it is refused only once it
+/// sent all it had to say.
+async fn refused(mut stream: impl AsyncRead + AsyncWrite + Unpin) -> String {
+    let length = 16 << 20;
+    let asked = format!("POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: {length}\r\n\r\n");
+    let mut heard = vec![0; 1];
+    let asking = async {
+        stream.write_all(asked.as_bytes()).await?;
+        let _first = stream.read_exact(&mut heard).await?;
+        stream.write_all(&vec![b'x'; length]).await?;
+        stream.read_to_end(&mut heard).await
+    };
+    let told = tokio::time::timeout(LONG, asking).await.unwrap();
+    let _length = told.unwrap();
+    String::from_utf8(heard).unwrap()
+}
+
+//= docs/protection.md#memory-for-requests
+//# **A client that is refused while it is still sending** may go on for up
+//# to 30 seconds, of which the node keeps nothing, so that it gets to read
+//# the answer.
+#[tokio::test]
+async fn a_client_still_sending_hears_that_it_is_refused() {
+    let edge = Edge::open().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _serving = tokio::spawn(Entrance::plain(listener).each(told));
+    let plain = refused(TcpStream::connect(addr).await.unwrap()).await;
+    let encrypted = refused(edge.met(b"http/1.1").await).await;
+    for heard in [plain, encrypted] {
+        assert!(heard.starts_with("HTTP/1.1 413 "), "{heard}");
+    }
+}
+
 /// Whether the server closes `stream` within `long`.
-async fn is_closed(stream: &mut (impl tokio::io::AsyncRead + Unpin), long: Duration) -> bool {
+async fn is_closed(stream: &mut (impl AsyncRead + Unpin), long: Duration) -> bool {
     let mut rest = Vec::new();
     let read = tokio::time::timeout(long, stream.read_to_end(&mut rest));
     read.await.is_ok()
