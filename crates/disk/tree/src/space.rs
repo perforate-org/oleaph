@@ -263,14 +263,12 @@ impl Space {
 
     /// Writes `bytes` to page `id`, and zeros after them.
     pub(crate) fn overwrite(&mut self, id: PageId, bytes: &[u8]) -> Result<(), TreeError> {
-        if bytes.len() > PAGE {
-            return Err(TreeError::Overfull(id));
-        }
         let page = self.pages.write(id)?;
-        page.fill(0);
-        for (to, from) in page.iter_mut().zip(bytes) {
-            *to = *from;
-        }
+        let (written, rest) = page
+            .split_at_mut_checked(bytes.len())
+            .ok_or(TreeError::Overfull(id))?;
+        written.copy_from_slice(bytes);
+        rest.fill(0);
         Ok(())
     }
 

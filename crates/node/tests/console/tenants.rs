@@ -7,8 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::archive::{rewind, shard_past, tells};
 use super::{
-    Console, SLOW_ROUNDS, alone, apart, awaited, client, key_of, once, principal_of, redis,
-    renewal, talk,
+    Console, alone, apart, awaited, client, key_of, once, principal_of, redis, renewal, talk,
 };
 
 /// The arguments `args` of a client with the keys in `who`, which is given
@@ -292,12 +291,15 @@ fn a_node_erases_a_space_that_nobody_pays_for_by_itself() {
     assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
     let lodge = |args: &[&str]| lodge(node.path(), &charters, args);
     assert!(lodge(&["open", "shop"]).0, "opened");
-    assert!(lodge(&["pay", "shop", "40000"]).0, "paid");
+    assert!(lodge(&["pay", "shop", "20000"]).0, "paid");
     let put = ask(node.path(), &charters, ("shop", &["put", "a", "apple"])).1;
     assert!(put.starts_with("committed at"), "{put}");
-    let left = awaited(&mut console, "errand", ("tenants 90", 1), |shown| {
-        shown == "no space"
-    });
+    let left = awaited(
+        &mut console,
+        "endorse follow errand",
+        ("tenants 90", 1),
+        |shown| shown == "no space",
+    );
     assert_eq!(left, "no space", "erased");
     assert!(console.quit().is_empty(), "nothing more");
 }
@@ -362,9 +364,12 @@ fn the_nodes_carry_what_opens_and_erases_a_space() {
         "being erased"
     );
     // The shard runs both errands, and the directory hears of it.
-    let left = awaited(&mut console, "errand", ("tenants 90", 1), |shown| {
-        shown == "no space"
-    });
+    let left = awaited(
+        &mut console,
+        "endorse follow errand",
+        ("tenants 90", 1),
+        |shown| shown == "no space",
+    );
     assert_eq!(left, "no space", "erased");
     assert_eq!(console.ask("tenant 90 open shop", 1), "ok", "opens");
     assert_eq!(
@@ -386,10 +391,15 @@ fn nodes_that_share_no_shard_carry_errands_between_theirs() {
     assert_eq!(directory.ask("tenant 90 share 91", 1), "ok", "shared");
     assert_eq!(directory.ask("tenant 90 open shop", 1), "ok", "opens");
     assert_eq!(directory.ask("tenant 90 erase 1", 1), "ok", "erases");
-    let left = awaited(&mut directory, "errand", ("tenants 90", 1), |shown| {
-        shown == "no space"
+    let mut left = String::new();
+    let is_erased = directory.rounds_until("follow errand", |directory| {
+        for chore in ["follow", "errand"] {
+            shard.after(chore);
+        }
+        left = directory.ask("tenants 90", 1);
+        left == "no space"
     });
-    assert_eq!(left, "no space", "erased");
+    assert!(is_erased, "{left}");
     for console in [directory, shard] {
         assert!(console.quit().is_empty(), "nothing more");
     }
@@ -520,7 +530,7 @@ fn a_node_founds_a_shard_for_a_space_and_brings_it_there() {
     let mut shown = String::new();
     // The key, the consent, the committee, the start and the move take a round
     // each at worst.
-    let is_there = console.rounds_within("errand", FOUNDS, |console| {
+    let is_there = console.rounds_until("endorse follow errand", |console| {
         shown = console.ask("tenants 90", 1);
         shown == there
     });
@@ -562,7 +572,7 @@ fn a_node_deletes_the_shard_it_founded_for_a_space_that_is_erased() {
     assert!(lodge(ann.path(), directory, &["open", "shop"]).0, "opened");
     let found = console.ask("tenant 90 reserve 1 93 like 91", 1);
     assert_eq!(found, "ok", "asked");
-    let is_there = console.rounds_within("errand", FOUNDS, |console| {
+    let is_there = console.rounds_until("endorse follow errand", |console| {
         console.ask("tenants 90", 1).contains("s93 open")
     });
     assert!(is_there, "{}", console.ask("tenant 90 shards", 2));
@@ -587,9 +597,9 @@ fn a_node_deletes_the_shard_it_founded_for_a_space_that_is_erased() {
     // Another waits until there is room for it, which its owner makes.
     assert_eq!(console.ask("tenant 90 share 94 like 91", 1), "ok", "asked");
     assert!(lodge(ann.path(), directory, &["erase", "shop"]).0, "erased");
-    let is_deleted = console.rounds_within("endorse", FOUNDS, |_| kept(93) == [false; 3]);
+    let is_deleted = console.rounds_until("endorse follow errand", |_| kept(93) == [false; 3]);
     assert!(is_deleted, "{:?}", kept(93));
-    let is_shared = console.rounds_within("errand", FOUNDS, |console| {
+    let is_shared = console.rounds_until("endorse follow errand", |console| {
         console.ask("tenant 90 shards", 2) == "s91 epoch 0 shared\ns94 epoch 0 shared"
     });
     assert!(is_shared, "{}", console.ask("tenant 90 shards", 2));
@@ -605,25 +615,21 @@ fn a_node_deletes_the_shard_it_founded_for_a_space_that_is_erased() {
     drop(again.ask("after follow", 1));
     assert_eq!(kept(93), [false; 3], "not again");
     assert_eq!(again.ask("tenant 90 remove 94", 1), "ok", "a steward's");
-    let is_gone = again.rounds_within("endorse", FOUNDS, |_| kept(94) == [false; 3]);
+    let is_gone = again.rounds_until("endorse follow errand", |_| kept(94) == [false; 3]);
     assert!(is_gone, "{:?}", kept(94));
     assert_eq!(again.ask("tenant 90 shards", 1), "s91 epoch 0 shared");
     assert!(again.quit().is_empty(), "nothing more");
 }
 
-/// How many of a node's shortest rounds, of a second, it may take to bring a
-/// space to where it goes: less than there is between two rounds of
-/// errands.
-const BRINGS: usize = 8;
+/// How many rounds of a chore, a tenth of a second apart, it may take a node
+/// to bring a space to where it goes: less than there is between two rounds of
+/// errands that nobody waits for.
+const BRINGS: usize = 60;
 
-/// How many rounds of errands, of ten seconds, a node may take to found a shard
-/// and bring a space there.
-const FOUNDS: usize = 12;
-
-/// How many rounds of errands, of ten seconds, a node may take to see that a
-/// shard is busy, which it counts a minute at a time: one that never does fails
-/// the test well before a mutation test's clock runs out.
-const SEES_BUSY: usize = 30;
+/// How many rounds of a chore, a tenth of a second apart, it may take a node to
+/// see that a shard is busy, which it counts a minute at a time: one that never
+/// does fails the test well before a mutation test's clock runs out.
+const SEES_BUSY: usize = 3000;
 
 #[test]
 fn a_node_moves_a_space_off_a_busy_shard_by_itself() {
@@ -696,7 +702,7 @@ fn a_node_opens_no_space_on_a_shard_that_is_nearly_full() {
     // One more a round: as many on each, until the first is known to be full.
     let mut shown = String::new();
     let mut count = 1;
-    let is_avoided = console.rounds_within("errand", SLOW_ROUNDS, |asked| {
+    let is_avoided = console.rounds_until("endorse follow errand", |asked| {
         assert!(open(), "opened");
         count += 1;
         shown = asked.ask("tenants 90", count);
@@ -728,7 +734,7 @@ fn a_node_moves_a_space_off_a_shard_that_is_about_to_be_full() {
     }
 
     let mut shown = String::new();
-    let is_moved = console.rounds_within("errand", 2 * SLOW_ROUNDS, |asked| {
+    let is_moved = console.rounds_until("endorse follow errand", |asked| {
         shown = asked.ask("tenants 90", names.len());
         shown.contains("shop s92 open")
     });
@@ -756,7 +762,7 @@ fn a_node_moves_the_spaces_off_a_shard_that_is_to_be_empty() {
     assert_eq!(console.ask("tenant 90 shards", 2), shards);
 
     let mut shown = String::new();
-    let have_left = console.rounds_within("errand", 2 * SLOW_ROUNDS, |asked| {
+    let have_left = console.rounds_until("endorse follow errand", |asked| {
         shown = asked.ask("tenants 90", names.len());
         shown.matches(" s92 open ").count() == names.len()
     });
@@ -826,7 +832,9 @@ fn the_directory_s_charter_leads_to_shards_whose_committees_changed() {
 /// Runs the node's errands until what it answers to `asked`, so many lines,
 /// ends with `last`.
 fn comes_to(console: &mut Console, asked: (&str, usize), last: &str) {
-    let shown = awaited(console, "errand", asked, |shown| shown.ends_with(last));
+    let shown = awaited(console, "endorse follow errand", asked, |shown| {
+        shown.ends_with(last)
+    });
     assert!(shown.ends_with(last), "{shown}");
 }
 
@@ -862,7 +870,7 @@ fn shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one() {
     let early = shard_past(&mut console, &[archive], ("s91", ""));
     let found = console.ask("tenant 90 reserve 2 93 like 91", 1);
     assert_eq!(found, "ok", "asked");
-    let is_there = console.rounds_within("errand", FOUNDS, |console| {
+    let is_there = console.rounds_until("endorse follow errand", |console| {
         console.ask("tenants 90", 2).contains("game s93 open")
     });
     assert!(is_there, "{}", console.ask("tenants 90", 2));

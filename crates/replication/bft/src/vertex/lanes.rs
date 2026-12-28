@@ -88,6 +88,26 @@ pub(crate) struct Lanes {
     fresh: Vec<Section>,
 }
 
+/// Sections sealed for blocks, each kind in order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Sealed {
+    laden: Vec<Section>,
+    next: Vec<Section>,
+}
+
+impl Sealed {
+    /// Those of a block that is laden: to send to the others before it.
+    pub(crate) fn laden(&self) -> &[Section] {
+        &self.laden
+    }
+
+    /// Those of the next block that carries commands: to send to the others
+    /// before that, but after the one laden.
+    pub(crate) fn next(&self) -> &[Section] {
+        &self.next
+    }
+}
+
 impl Lanes {
     /// Takes `laned`, which goes after all given before in its lane.
     pub(crate) fn give(&mut self, laned: Laned) {
@@ -134,10 +154,10 @@ impl Lanes {
     /// the next block that carries commands has room for them. None are
     /// sealed while a parcel is to go first.
     ///
-    /// Gives the sections sealed since the last such call, in order, those
-    /// of the block laden in between included: to send to the others before
-    /// the blocks that carry them.
-    pub(crate) fn seal(&mut self) -> Vec<Section> {
+    /// Gives the sections sealed since the last such call, those of the block
+    /// laden in between included.
+    pub(crate) fn seal(&mut self) -> Sealed {
+        let laden = std::mem::take(&mut self.fresh);
         for _ in 0..Batch::SECTIONS {
             let ready = self.loose >= Section::FULL
                 && self.sealed.room() >= Section::LIMIT
@@ -146,7 +166,8 @@ impl Lanes {
                 break;
             }
         }
-        std::mem::take(&mut self.fresh)
+        let next = std::mem::take(&mut self.fresh);
+        Sealed { laden, next }
     }
 
     /// What goes with a block with room for `room` bytes: a parcel, when it
@@ -605,7 +626,8 @@ mod tests {
             let commands = section.commands().iter();
             commands.map(|command| command.as_bytes()[0]).collect()
         };
-        sealed.iter().map(tags).collect()
+        let all = sealed.laden().iter().chain(sealed.next());
+        all.map(tags).collect()
     }
 
     #[test]
