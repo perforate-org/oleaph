@@ -153,14 +153,20 @@ fn seen(rollout: &Rollout) -> String {
         let shadowed = tally.in_shadow();
         return format!("people it would have failed so far: {shadowed}");
     }
+    let judged = judged(rollout.others(), share, new.saturating_add(old));
+    format!("people failed so far: {new} with it, {old} with the other{judged}")
+}
+
+/// What to make of `failed` people whom the versions failed while `share` of
+/// all got the new one, and the `others` fail as told.
+fn judged(others: Others, share: Share, failed: u32) -> &'static str {
     // Would it be stopped, had all of them got it?
-    let most = Evidence::NONE.and(share, (new.saturating_add(old), 0));
-    let judged = match rollout.others() {
+    let most = Evidence::NONE.and(share, (failed, 0));
+    match others {
         Others::Worse => "; the others fail more often than before it",
         Others::AsBefore if most.is_enough() => "",
         Others::AsBefore => "; too few to compare the two",
-    };
-    format!("people failed so far: {new} with it, {old} with the other{judged}")
+    }
 }
 
 #[cfg(test)]
@@ -195,6 +201,17 @@ mod tests {
             let said = rolled(of, rolling).unwrap_err().to_string();
             assert!(said.contains(why), "{said}");
         }
+    }
+
+    #[test]
+    fn whoever_steers_a_version_is_told_when_too_few_were_failed_to_judge() {
+        let few = "; too few to compare the two";
+        let some = "5%".parse().unwrap();
+        assert_eq!(judged(Others::AsBefore, some, 0), few);
+        assert_eq!(judged(Others::AsBefore, some, 1), few);
+        assert_eq!(judged(Others::AsBefore, some, 100), "");
+        let worse = "; the others fail more often than before it";
+        assert_eq!(judged(Others::Worse, some, 100), worse);
     }
 
     #[test]
