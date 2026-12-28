@@ -70,6 +70,19 @@ impl Compaction {
         Self::every(u64::MAX)
     }
 
+    /// Whether to put off the next image while a replica fetches the last,
+    /// which took `imaged` bytes: the next would take its place, and the
+    /// replica would have to begin again. It is put off until the commands
+    /// applied since, which took `logged` bytes, take as many, by when a
+    /// replica that is to catch up at all has fetched it, or come to the
+    /// limit.
+    pub(super) const fn put_off(self, (logged, imaged): (u64, u64)) -> bool {
+        match self.limit {
+            Some(limit) if logged >= limit => false,
+            Some(_) | None => logged < imaged,
+        }
+    }
+
     /// Whether `applied` is far enough past `base`, whose image took
     /// `imaged` bytes, where the commands applied since took `logged`.
     pub(super) const fn due(
