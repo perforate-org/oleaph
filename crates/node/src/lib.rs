@@ -26,7 +26,7 @@ use std::io;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
@@ -101,6 +101,9 @@ pub enum NodeError {
     /// A CI job did not put its version of an app in place.
     #[error(transparent)]
     Unsent(#[from] oleaph_publish::Unsent),
+    /// The project's settings do not say how to deploy an app.
+    #[error(transparent)]
+    Unsettled(#[from] args::installation::Unsettled),
     /// A CI job has nothing to show whose it is.
     #[error(
         "the job has no token: GitHub Actions needs `permissions: id-token: write`, and other \
@@ -413,9 +416,9 @@ impl oleaph_storage::Modules for FromMeta {
 /// Keeps each replica `store` holds as its space's records say: how
 /// it syncs and protects its log, and the apps its shard installs. What is
 /// left as it was is kept on the next round.
-async fn keep_spaces(store: &Store) {
+async fn keep_spaces(store: &Store, ask: &Quic) {
     drop(space::keep(store));
-    let _applied = install::install(&store.inbox()).await;
+    let _applied = install::install(&store.inbox(), ask).await;
 }
 
 /// What embeds passages and queries for search, and what routes
@@ -596,7 +599,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 }
                 _ = keeps.tick() => {
                     turns.begin(Chore::Keep);
-                    keep_spaces(&store).await;
+                    keep_spaces(&store, &quic).await;
                     placing.next(&store);
                     flushes.next(&store, &quic, &anchors).await;
                     turns.end(Chore::Keep);
@@ -651,7 +654,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     turns.end(Chore::Check);
                 }
                 Some(birth) = born.recv() => {
-                    tell(lineage.bear(&birth, &replicas)).await?;
+                    tell((UNSTARTED, lineage.bear(&birth, &replicas))).await?;
                 }
                 _ = follows.tick() => {
                     turns.begin(Chore::Follow);
@@ -660,10 +663,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     // The shards splits handed on first: a replica that made
                     // the split starts from what it handed on.
                     while let Ok(birth) = born.try_recv() {
-                        tell(lineage.bear(&birth, &replicas)).await?;
+                        tell((UNSTARTED, lineage.bear(&birth, &replicas))).await?;
                     }
                     for adoption in &missed {
-                        tell(lineage.adopt(adoption, &replicas)).await?;
+                        tell((UNSTARTED, lineage.adopt(adoption, &replicas))).await?;
                     }
                     turns.end(Chore::Follow);
                 }
@@ -672,8 +675,18 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     let kept = replicas.all();
                     let divided = divisible(kept.keys(), &shared);
                     committees::attend((&store, &quic, &anchors), &kept, &divided, &credentials).await;
-                    let room = settings.founding().saturating_sub(lineage.founded());
-                    committees::found::attend((&store, &quic, &anchors), &kept, &shared, room).await;
+                    let net = (&store, &quic, &anchors);
+                    let founded = lineage.founded();
+                    let room = settings.founding().saturating_sub(founded.len());
+                    let known = (&shared, |shard| lineage.is_gone(shard));
+                    committees::found::attend(net, &kept, known, room).await;
+                    let removed = committees::remove::removed(net, &kept, &shared, &founded).await;
+                    drop(kept);
+                    for shard in removed {
+                        let left = lineage.remove(shard, &replicas, SystemTime::now());
+                        tell(("a shard was not removed", left)).await?;
+                    }
+                    tell(("a shard's files stay", lineage.clear())).await?;
                     turns.end(Chore::Endorse);
                 }
                 _ = errands.tick(), if !shared.is_empty() => {
@@ -1207,11 +1220,15 @@ async fn carry_all(net: Net<'_>, replicas: &Replicas, shared: &BTreeMap<ShardId,
     }
 }
 
-/// Tells on stderr why a replica of a shard that came of another did not start,
-/// if it did not: it starts as the node starts again.
-async fn tell(started: Result<oleaph_net::Taken, NodeError>) -> io::Result<()> {
-    if let Err(error) = started {
-        let told = format!("oleaph: a new shard did not start: {error}\n");
+/// What a node left undone whose replica of a new shard did not start.
+const UNSTARTED: &str = "a new shard did not start";
+
+/// Tells on stderr why what the node was to do about a shard that came of
+/// another failed, if it did, after `what` it left undone: it does it as it
+/// starts again.
+async fn tell<T>((what, done): (&str, Result<T, NodeError>)) -> io::Result<()> {
+    if let Err(error) = done {
+        let told = format!("oleaph: {what}: {error}\n");
         tokio::io::stderr().write_all(told.as_bytes()).await?;
     }
     Ok(())
@@ -1320,8 +1337,9 @@ async fn open(
         said.extend(started.said);
     }
     let anchors = Anchors::read(settings.dir(), settings.trusted(), &kept)?;
+    let votes = credentials.votes().clone();
     let starts = Starts::new(&anchors, credentials);
-    let mut lineage = Lineage::new(settings.dir().join(REPLICAS), kin);
+    let mut lineage = Lineage::new(settings.dir().join(REPLICAS), votes, kin);
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);

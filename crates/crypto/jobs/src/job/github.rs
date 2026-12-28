@@ -21,12 +21,17 @@ struct Claims {
     actor_id: String,
 }
 
-/// The number of the pull request whose merge `reference` is.
-fn pull_request(reference: &str) -> Option<u64> {
-    reference
-        .strip_prefix("refs/pull/")?
-        .strip_suffix("/merge")
-        .and_then(number)
+/// The pull request that `reference` is of: its merge while it is open, or
+/// closed without one, and otherwise the branch it was merged into.
+fn pull_request(reference: &str) -> Option<Trigger> {
+    if let Some(pull) = reference.strip_prefix("refs/pull/") {
+        let number = pull.strip_suffix("/merge").and_then(number)?;
+        return Some(Trigger::PullRequest(Some(number)));
+    }
+    match pushed(reference)? {
+        Trigger::Branch(branch) => Some(Trigger::Merged(branch)),
+        Trigger::Tag(_) | Trigger::PullRequest(_) | Trigger::Merged(_) => None,
+    }
 }
 
 /// The job of a token with these claims.
@@ -38,9 +43,7 @@ pub(super) fn job(claims: &[u8]) -> Result<Job, Untold> {
     let claims: Claims = told(claims).ok_or(Untold::Unclear)?;
     let trigger = match claims.event_name.as_str() {
         "push" | "workflow_dispatch" | "release" => pushed(&claims.reference),
-        "pull_request" => {
-            pull_request(&claims.reference).map(|number| Trigger::PullRequest(Some(number)))
-        }
+        "pull_request" => pull_request(&claims.reference),
         _ => return Err(Untold::Event),
     };
     // `owner/name/.github/workflows/file.yml@refs/heads/main`.

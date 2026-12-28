@@ -7,8 +7,10 @@ use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::{Method, Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
 use oleaph_edge::Unread;
-use oleaph_query::{Broken, Unanswered};
-use oleaph_storage::{Abort, Barred, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE};
+use oleaph_query::{Broken, Fault, Unanswered};
+use oleaph_storage::{
+    Abort, Barred, Bodies, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE,
+};
 use oleaph_web::Unasked;
 
 use crate::Door;
@@ -461,9 +463,13 @@ const fn unqueried(unanswered: &Unanswered) -> StatusCode {
         Unanswered::Catalog(oleaph_query::Error::Client(error))
         | Unanswered::Ungranted(oleaph_query::Ungranted::Client(error))
         | Unanswered::Broken(Broken::Unread(error)) => status(error),
+        Unanswered::Broken(Broken::Fault(Fault::Forbidden(_) | Fault::Unwitting)) => {
+            StatusCode::FORBIDDEN
+        }
         Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) | Unanswered::Breach { .. } => {
             StatusCode::UNPROCESSABLE_ENTITY
         }
+        Unanswered::Denied(_) => StatusCode::FORBIDDEN,
         Unanswered::Unfit(_) => StatusCode::BAD_REQUEST,
         Unanswered::Catalog(_) | Unanswered::Broken(_) | _ => StatusCode::INTERNAL_SERVER_ERROR,
     }

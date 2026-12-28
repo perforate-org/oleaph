@@ -99,14 +99,26 @@ Uninstalling an app removes its publishers.
 Any node of the cluster that runs with `--http` then takes versions of the app from those jobs. The
 address has to be reachable from where the jobs run, over HTTPS, and the node has to reach the
 service to read its public keys. The job deploys the [folder](#deploy-a-site) that its build left,
-with the number that `publishers` told:
+with the number that `publishers` told. Where to is in `oleaph.toml`, at the top of the repository:
 
-```sh
-oleaph deploy shop --to https://db.example --publisher 8d5e…
+```toml
+[deploy.shop]
+to = "https://db.example"
+publisher = "8d5e…"
+pr-publisher = "41c0…"  # for pull requests, if they are shown
+space = "default"       # unless it is another
+from = "dist/oleaph"    # unless it is another
 ```
 
-`--space` and `--preview` work as they do with a key. In GitHub Actions the job needs the permission
-`id-token: write`, and nothing secret:
+```sh
+oleaph deploy shop
+```
+
+Nothing in the file is secret. `--to`, `--publisher`, `--space` and `--from` say the same on the
+command line, and `--preview` works as it does with a key.
+
+In GitHub Actions the job needs the permission `id-token: write`. Give it to a job of its own, which
+runs nothing from the repository or its packages, so that none of them can ask for a token:
 
 ```yaml
 on:
@@ -114,15 +126,30 @@ on:
     branches: [main]
 permissions:
   contents: read
-  id-token: write
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node
       - run: npm ci && npx astro build
-      - run: oleaph deploy shop --to https://db.example --publisher 8d5e…
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built
+          path: dist/oleaph
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: built
+          path: dist/oleaph
+      - run: cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node
+      - run: oleaph deploy shop
 ```
 
 GitLab signs the token before a job starts, so the job before it tells what the token is to be for:
@@ -131,7 +158,7 @@ GitLab signs the token before a job starts, so the job before it tells what the 
 build:
   script:
     - npm ci && npx astro build
-    - audience=$(oleaph deploy shop --to https://db.example --publisher 8d5e… --audience)
+    - audience=$(oleaph deploy shop --audience)
     - echo "OLEAPH_AUDIENCE=$audience" > audience.env
   artifacts:
     paths: [dist/oleaph]
@@ -145,11 +172,56 @@ deploy:
     OLEAPH_TOKEN:
       aud: $OLEAPH_AUDIENCE
   script:
-    - oleaph deploy shop --to https://db.example --publisher 8d5e…
+    - oleaph deploy shop
 ```
 
 A GitLab of your own works like gitlab.com. If its certificate is from an authority of your own too,
 start the nodes with `--http-publish-ca <pem>`, a file with that authority's certificate.
+
+### Show a pull request
+
+`oleaph deploy shop --pr 12` puts the build in place as an app of its own, `shop-pr-12`, with a URL
+and data of its own. `oleaph deploy shop --pr 12 --close` removes that app and what it kept. The
+publisher needs only the right `pr`, which changes nothing of the app itself:
+
+```text
+publishers default add shop github https://token.actions.githubusercontent.com 1296269 583231 .github/workflows/preview.yml pr
+```
+
+```yaml
+# .github/workflows/preview.yml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+permissions:
+  contents: read
+concurrency: preview-${{ github.event.number }}
+jobs:
+  build:
+    if: github.event.action != 'closed'
+    # as above
+  show:
+    needs: build
+    # as `deploy` above, but for its last step:
+      - run: oleaph deploy shop --pr ${{ github.event.number }}
+  close:
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node
+      - run: oleaph deploy shop --pr ${{ github.event.number }} --close
+```
+
+- GitHub gives no token to a pull request from a fork, so those are not shown.
+- The app is removed 14 days after its last version if no job closes it. GitLab runs no job when a
+  merge request is closed, so there it always goes that way.
+- An app has at most 10 of these at a time.
+- An app of your own gets such a name two days after the app for the pull request went, at the
+  earliest.
 
 A token is short-lived, and good for one version and its files. A job is refused when the live
 version changed after the job looked, so a slow job does not undo a newer one or a rollback.

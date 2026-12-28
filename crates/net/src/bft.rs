@@ -403,6 +403,18 @@ impl Replicas {
         Ok(Taken::New)
     }
 
+    /// Serves the replica of `shard` no more, if it served one: that is gone
+    /// once nothing else has to do with it. To be called within a Tokio
+    /// runtime.
+    #[must_use]
+    pub fn remove(&self, shard: ShardId) -> Option<Weak<BftReplica>> {
+        let served = self.replicas.write().remove(&shard)?;
+        let replica = Arc::downgrade(&served.replica);
+        // The inlet takes in what waits there first.
+        drop(tokio::task::spawn_blocking(move || drop(served)));
+        Some(replica)
+    }
+
     /// The replica of `shard`, if it serves one.
     #[must_use]
     pub fn get(&self, shard: ShardId) -> Option<Arc<BftReplica>> {

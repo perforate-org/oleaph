@@ -20,11 +20,14 @@ use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::numbers::Form;
 use crate::catalog::permit::condition::{Comparison, Heading, Leg, Proviso, Test, Trail};
+use crate::catalog::permit::writable::Act;
 use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 use crate::catalog::table::preset::Uuids;
-use crate::catalog::table::sequence::Sequence;
+use crate::catalog::table::sequence::{Resume, Sequence};
 use crate::catalog::table::tests::done;
 use crate::catalog::{Catalog, Named};
+use crate::run::Broken;
+use crate::run::fault::Fault;
 use crate::run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf};
 use crate::spread::apart::Apart;
 
@@ -364,15 +367,32 @@ fn what_nobody_else_has_is_of_the_graph() {
     let (catalog, rows) = done(&Catalog::default(), serial);
     let columns = catalog.table(rows).unwrap().columns();
     let sequence = columns[0].sequence(rows).unwrap();
-    let view = View::new(&Allowed::default(), &catalog);
     let ring = Ring {
         spy: NodeLabel::new(1),
         person: NodeLabel::new(1),
         knows: [Ends::new(one, EdgeLabel::new(1), one); 3],
     };
+    let made = Permit::new(Selected::AllNodes, Right::Create(Extent::All));
+    let made: Allowed = std::iter::once(made).collect();
+    let writable = catalog.writable(&made, &[]);
+    let forbidden = |viewed: &Viewed<'_, Ring>, act: Act| {
+        let why = viewed.sure().unwrap_err();
+        assert!(matches!(why, Broken::Fault(Fault::Forbidden(of)) if of == act));
+    };
+    let view = View::of(&made, &catalog, Some(&writable));
     let viewed = Viewed::new(&view, &ring);
     let numbers = viewed.numbers(sequence, 2).now_or_never().unwrap();
     assert_eq!(numbers, Ok(Counted::Done(vec![40, 41])));
+    assert!(viewed.sure().is_ok());
+    let set = viewed.resume(sequence, 7, Resume::After).now_or_never();
+    assert_eq!(set.unwrap(), Ok(Counted::Gone));
+    forbidden(&viewed, Act::Update);
+
+    let reader = View::new(&made, &catalog);
+    let read = Viewed::new(&reader, &ring);
+    let none = read.numbers(sequence, 2).now_or_never().unwrap();
+    assert_eq!(none, Ok(Counted::Gone));
+    forbidden(&read, Act::Create);
     let uuid = Uuid::from_bytes([7; 16]);
     assert_eq!(viewed.uuids(Uuids::Random, 1), Ok(vec![uuid]));
 }

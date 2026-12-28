@@ -12,7 +12,8 @@
 //! It tells whoever asks where each shard stands, which the successions of the
 //! shard's committees carry on. It has the committee of a shard found another
 //! ([`found`](super::found)), and tells of that on their consent, and places
-//! spaces there on a proof that it runs. Anyone may bring any of these: a
+//! spaces there on a proof that it runs. It removes one again that a single space
+//! had, once that is gone from there. Anyone may bring any of these: a
 //! client that opens a space does not wait for this. The members of each
 //! committee bring what no one did, from the other's proofs ([`carry`]).
 //!
@@ -34,7 +35,7 @@ use oleaph_charter::Keeps;
 use oleaph_client::Client;
 use oleaph_consensus::{NodeId, Replicated as _};
 use oleaph_meta::tenants::founding::{self, Stage, Wanted};
-use oleaph_meta::tenants::{Ask, Phase, Tenants, Unlistable, standings};
+use oleaph_meta::tenants::{Ask, Phase, Tenants, Unlistable, removing, standings};
 use oleaph_net::{BftReplica, Quic, Wall};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, End, Span, Window};
@@ -204,8 +205,9 @@ impl Bringing<'_> {
         let weighed = self.weighed(&seen).await?;
         let relieved = self.relief(&seen).await?;
         let unloaded = self.unloading(&seen, now).await?;
+        let removed = self.removed().await?;
         let brought = [
-            succeeded, founded, learnt, lapsed, weighed, relieved, unloaded,
+            succeeded, founded, learnt, lapsed, weighed, relieved, unloaded, removed,
         ];
         Ok(brought.into_iter().fold(0, usize::saturating_add))
     }
@@ -271,6 +273,21 @@ impl Bringing<'_> {
         };
         self.bring(ask.to_bytes()?, &grounds).await?;
         Ok(1)
+    }
+
+    /// Has the directory remove the shards it had founded for one space each
+    /// that is not there any more: how many.
+    async fn removed(&self) -> Result<usize, Unbrought> {
+        let read = self.replica.read(|state| removing::idle(state.kv()));
+        let mut brought: usize = 0;
+        for shard in read.await?? {
+            let ask = Ask::Remove(shard).to_bytes()?;
+            // Another may have asked it.
+            if self.bring(ask, &Grounds::default()).await.is_ok() {
+                brought = brought.saturating_add(1);
+            }
+        }
+        Ok(brought)
     }
 
     /// Brings the shard its next errands, as `directory` asks them, until

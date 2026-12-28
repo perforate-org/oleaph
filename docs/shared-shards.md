@@ -126,7 +126,19 @@ oleaph space --dir steward --charter directory reserve shop 93 like 91
   `--founding <n>`, and to at most `<n>` shards. When enough nodes agree, a quorum, the others hold
   the shard too: with fewer nodes it would survive fewer failures.
 - The new shard has no charter file. Its nodes remember it in their data directories. You cannot yet
-  take it back to an earlier time with `--restore … --at`, or remove it.
+  take it back to an earlier time with `--restore … --at`.
+
+A shard that was started with `like` can be removed again. Its nodes then delete its data and its
+keys:
+
+- **One that a single space had to itself** goes by itself within a minute or so after the space
+  moved away or was erased.
+- **One that spaces share** goes when a steward runs `tenant 90 remove 94` in the console. It has to
+  hold no space by then, and no shard that was started `like` it may be left.
+- **One that did not start yet**, because too few nodes agreed, is given up with the same command.
+
+The id of a removed shard cannot be used again. If the nodes keep an archive, what it recorded of the
+shard stays there until the days to keep are over.
 
 ## Charge for it
 
