@@ -677,6 +677,8 @@ async fn mend_all(world: &World) {
     }
 }
 
+//= docs/storage.md#where-chunks-are-stored-in-a-cft-space
+//# the replicas keep the chunk whole and the pieces are made later
 #[tokio::test]
 async fn chunks_kept_whole_turn_into_pieces_once_there_are_keepers() {
     let world = World::new();
@@ -715,6 +717,9 @@ async fn an_object_put_to_keepers_lies_in_pieces_at_once() {
     assert_eq!(world.mend(2).await.lacking(), 0);
 }
 
+//= docs/storage.md#where-chunks-are-stored-in-a-cft-space
+//# pieces move to their new places first, and the old ones are deleted once
+//# everyone holds theirs
 #[tokio::test]
 async fn a_piece_stays_until_every_other_is_where_it_is_to_be() {
     let world = World::new();
@@ -736,6 +741,11 @@ fn in_order(code: &str, ids: &[u64]) -> Vec<(String, u64)> {
     pieces.collect()
 }
 
+//= docs/storage.md#where-chunks-are-stored-in-a-bft-space
+//# Each member then cuts its own piece, and deletes the whole chunk once all
+//# members have theirs.
+//= docs/storage.md#where-chunks-are-stored-in-a-bft-space
+//# While a member is down, the whole chunks stay.
 #[tokio::test]
 async fn members_of_a_committee_cut_the_whole_into_a_piece_each() {
     let world = World::new();
@@ -794,6 +804,8 @@ fn failing(doubts: &Doubts, id: u64) -> u64 {
     failing.get(&NodeId::new(id)).copied().unwrap_or_default()
 }
 
+//= docs/storage.md#audits
+//# Nodes check that the others still have their pieces.
 #[tokio::test]
 async fn keepers_show_each_other_that_they_have_their_pieces() {
     let world = World::new();
@@ -807,6 +819,9 @@ async fn keepers_show_each_other_that_they_have_their_pieces() {
     assert_eq!(doubts.failing(), BTreeMap::new());
 }
 
+//= docs/storage.md#audits
+//# A piece that could not be shown twice, a day or more apart, counts as
+//# failing.
 #[tokio::test]
 async fn a_keeper_that_lost_a_piece_fails_unless_it_mends_it_within_a_day() {
     let world = World::new();
@@ -872,6 +887,8 @@ async fn a_node_does_not_fail_what_others_are_to_keep_now() {
     assert_eq!(doubts.failing(), BTreeMap::new());
 }
 
+//= docs/storage.md#audits
+//# Nodes check that the others still have their pieces.
 #[tokio::test]
 async fn members_of_a_committee_and_replicas_show_that_they_have_theirs() {
     let world = World::new();

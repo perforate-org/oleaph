@@ -196,6 +196,9 @@ mod tests {
         more.last().unwrap()
     }
 
+    //= docs/protection.md#memory-for-requests
+    //# **Who holds much leaves as much again.** Those from one address or
+    //# network hold at most half of what is left
     #[test]
     fn whoever_holds_much_leaves_as_much_again() {
         let store = Store::of(900);
@@ -220,6 +223,9 @@ mod tests {
         assert!(store.0.lock().taken.is_empty());
     }
 
+    //= docs/protection.md#writes-that-wait-for-a-committee
+    //# **Who holds much leaves as much again.** Those who write to one
+    //# space hold at most as much as they leave to others
     #[test]
     fn one_may_hold_as_much_as_it_leaves() {
         let store = Store::of(900);

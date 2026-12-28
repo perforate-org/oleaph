@@ -94,6 +94,7 @@ impl Knocks {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::net::SocketAddr;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -101,13 +102,20 @@ mod tests {
     use oleaph_doors::Network;
     use oleaph_raft::{Member, NodeId, Settings};
     use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-    use tokio::time::timeout;
+    use tokio::net::UdpSocket;
+    use tokio::time::{Instant, timeout};
 
     use super::{Knocks, UNSHOWN};
     use crate::roster::{Roster, Strangers};
     use crate::tls::Identity;
     use crate::{Endpoint, Store};
 
+    //= docs/protection.md#handshakes-between-nodes
+    //# **Who has many under way leaves twice as much to others**: those
+    //# from one address or network have a third of them at most.
+    //= docs/protection.md#handshakes-between-nodes
+    //# A node shakes hands with 1,024 of them at once, before it knows
+    //# whether it trusts their keys.
     #[test]
     fn those_of_one_place_leave_room_to_shake_hands_to_others() {
         let knocks = Knocks::default();
@@ -124,35 +132,71 @@ mod tests {
         assert_eq!(many(3).len(), 265, "given back");
     }
 
+    /// A node that takes connections, and what a client connects to it with.
+    struct Node {
+        node: quinn::Endpoint,
+        trusting: quinn::ClientConfig,
+        _bound: Endpoint,
+        _store: Store,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Node {
+        fn open() -> Self {
+            let member = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
+            let identity = Identity::new(member.secret()).unwrap();
+            let bound = Endpoint::bind(here(), member.secret(), BTreeMap::new()).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let located = member.at(bound.local_addr().unwrap());
+            let settings = Settings::default();
+            let store = Store::open(located, dir.path(), settings, bound.transport()).unwrap();
+            let memberships = store.inbox().memberships();
+            let known = (Vec::new(), Strangers::TurnedAway);
+            let roster = Roster::new(BTreeMap::new(), memberships, None, known);
+            let tls = QuicServerConfig::try_from(identity.server(Arc::new(roster)).unwrap());
+            let serves = quinn::ServerConfig::with_crypto(Arc::new(tls.unwrap()));
+            let trusting = identity.client(&identity.key().unwrap()).unwrap();
+            let trusting = QuicClientConfig::try_from(trusting).unwrap();
+            Self {
+                node: quinn::Endpoint::server(serves, here()).unwrap(),
+                trusting: quinn::ClientConfig::new(Arc::new(trusting)),
+                _bound: bound,
+                _store: store,
+                _dir: dir,
+            }
+        }
+
+        fn addr(&self) -> SocketAddr {
+            self.node.local_addr().unwrap()
+        }
+
+        /// The next who comes.
+        async fn incoming(&self) -> quinn::Incoming {
+            let incoming = timeout(Duration::from_secs(5), self.node.accept()).await;
+            incoming.expect("it comes").unwrap()
+        }
+    }
+
+    /// Any port of this machine.
+    fn here() -> SocketAddr {
+        ([127, 0, 0, 1], 0).into()
+    }
+
+    //= docs/protection.md#handshakes-between-nodes
+    //# **While 64 or more shake hands, each has to show first that it is at
+    //# the address it says**
     #[tokio::test]
     async fn one_shows_that_it_is_there_first_while_many_who_did_not_shake_hands() {
-        let here = "127.0.0.1:0".parse().unwrap();
-        let member = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
-        let identity = Identity::new(member.secret()).unwrap();
-        let bound = Endpoint::bind(here, member.secret(), BTreeMap::new()).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let located = member.at(bound.local_addr().unwrap());
-        let settings = Settings::default();
-        let store = Store::open(located, dir.path(), settings, bound.transport()).unwrap();
-        let memberships = store.inbox().memberships();
-        let known = (Vec::new(), Strangers::TurnedAway);
-        let roster = Roster::new(BTreeMap::new(), memberships, None, known);
-        let tls = QuicServerConfig::try_from(identity.server(Arc::new(roster)).unwrap());
-        let serves = quinn::ServerConfig::with_crypto(Arc::new(tls.unwrap()));
-        let node = quinn::Endpoint::server(serves, here).unwrap();
-        let client = quinn::Endpoint::client(here).unwrap();
-        let trusting = identity.client(&identity.key().unwrap()).unwrap();
-        let trusting = QuicClientConfig::try_from(trusting).unwrap();
-        let config = quinn::ClientConfig::new(Arc::new(trusting));
+        let node = Node::open();
+        let client = quinn::Endpoint::client(here()).unwrap();
         let comes = || {
-            let to = node.local_addr().unwrap();
-            client.connect_with(config.clone(), to, "oleaph").unwrap()
+            let trusting = node.trusting.clone();
+            client
+                .connect_with(trusting, node.addr(), "oleaph")
+                .unwrap()
         };
         let knocks = Knocks::default();
-        let next = async || {
-            let incoming = timeout(Duration::from_secs(5), node.accept()).await;
-            knocks.knock(incoming.expect("it comes").unwrap())
-        };
+        let next = async || knocks.knock(node.incoming().await);
 
         let _first = comes();
         let (_incoming, knock) = next().await.expect("few do");
@@ -170,5 +214,35 @@ mod tests {
             UNSHOWN,
             "not one of them"
         );
+    }
+    //= docs/protection.md#handshakes-between-nodes
+    //# **A handshake has 10 seconds.**
+    #[tokio::test]
+    async fn one_that_goes_on_with_nothing_is_not_waited_for() {
+        let node = Node::open();
+        // What a client says first comes from one who says no more.
+        let silent = UdpSocket::bind(here()).await.unwrap();
+        let client = quinn::Endpoint::client(here()).unwrap();
+        let to = silent.local_addr().unwrap();
+        let _asks = client
+            .connect_with(node.trusting.clone(), to, "oleaph")
+            .unwrap();
+        let knocks = Knocks::default();
+        let mut said = vec![0; 1 << 16];
+        let mut knocked = None;
+        while knocked.is_none() {
+            let (length, _client) = silent.recv_from(&mut said).await.unwrap();
+            let first = said.get(..length).unwrap();
+            let _sent = silent.send_to(first, node.addr()).await.unwrap();
+            let coming = timeout(Duration::from_millis(50), node.node.accept()).await;
+            knocked = coming.ok().map(|incoming| knocks.knock(incoming.unwrap()));
+        }
+        let (incoming, knock) = knocked.flatten().expect("few do");
+
+        tokio::time::pause();
+        let began = Instant::now();
+        assert!(knock.shake(incoming).await.is_none());
+        let waited = began.elapsed();
+        assert!((10..20).contains(&waited.as_secs()), "{waited:?}");
     }
 }
