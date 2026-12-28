@@ -355,7 +355,8 @@ fn an_engine_with_a_reranker_reads_what_it_finds() {
 /// Waits until all of the `count` documents of `goods` have the last `n`,
 /// which is `n`, as `server` takes its time.
 fn all_have(engine: &Engine, server: &Server, (n, count): (u32, u32)) {
-    let expected = format!(r#""facets":{{"n":{{"values":[{{"value":{n},"count":{count}}}]"#);
+    let expected =
+        format!(r#""facets":{{"n":{{"values":[{{"value":{n},"count":{count}}}],"distinct":1"#);
     let asked = r#"{"facets": ["n"], "limit": 1}"#;
     let mut told = String::new();
     for _ in 0..600 {
@@ -395,6 +396,13 @@ fn an_index_is_filled_from_a_table_and_follows_it() {
     server.tell("DELETE FROM goods WHERE id % 4 = 0;; UPDATE goods SET n = 1");
     engine = Engine::start(&data, &with);
     engine.says("goods: following");
+    all_have(&engine, &server, (1, 15000));
+    // What documents were called by one key says nothing by another.
+    server.tell("ALTER TABLE goods ALTER id TYPE text USING 'k' || id;; UPDATE goods SET n = 0");
+    all_have(&engine, &server, (0, 15000));
+    server.tell(
+        "ALTER TABLE goods ALTER id TYPE int USING substr(id, 2)::int;; UPDATE goods SET n = 1",
+    );
     all_have(&engine, &server, (1, 15000));
     server.crash();
     server.resume();
