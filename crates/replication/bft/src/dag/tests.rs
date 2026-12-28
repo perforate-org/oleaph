@@ -70,7 +70,7 @@ impl Member {
     fn new() -> Self {
         Self {
             dag: Dag::founded((1..=4).map(|member| (of(member, 0), NodeId::new(member)))),
-            rota: Rota::new((1..=4).map(NodeId::new), Rank::TOP),
+            rota: Rota::new((1..=4).map(NodeId::new), Rank::TOP).changing(),
             tolerance: Tolerance::of(4).unwrap(),
         }
     }

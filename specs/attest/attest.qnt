@@ -268,6 +268,12 @@ module attest {
   def vouched(h: int, root: int): Set[str] =
     pool.filter(a => a.height == h and a.root == root).map(a => a.signer)
 
+  //= docs/bft.md#read-and-write
+  //# hands it to `f + 1` members, so that no single one can change it or make
+  //# up the answer
+  //= docs/bft.md#the-registry
+  //# It checks each record it reads by one member's proof, or by `f + 1`
+  //# members that agree.
   /// Every certificate a client can check names the shard's state at its
   /// height, and one of its signers is correct: the time it says is no
   /// later than when a correct member's state was at that height.
