@@ -117,8 +117,8 @@ async fn whoever_signs_shows_what_it_reads() {
         assert!(read.proof().is_some(), "{face:?} {read:?}");
         assert_eq!(read.caller(), whose, "{face:?}");
         let asked = Request::get("/add?key=n").header("host", "shop");
-        let read = made(&app, asked.header("x-trace", "7")).await;
-        let (_, _, _, covered) = read.proof().unwrap().parts();
+        let traced = made(&app, asked.header("x-trace", "7")).await;
+        let (_, _, _, covered) = traced.proof().unwrap().parts();
         let trace = ("x-trace".into(), b"7".to_vec());
         assert_eq!(covered, [trace], "{face:?}: the host is apart");
         let write = made(&app, Request::post("/add?key=n")).await;
