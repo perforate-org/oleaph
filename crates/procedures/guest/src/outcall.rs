@@ -9,10 +9,12 @@ use crate::error::Failed;
 /// What a request asks the server to do.
 pub use outcalls::Method;
 
-/// An HTTP request a procedure asks for, of a server
-/// ([`Update::call_out`](crate::Update::call_out)) or a daemon
-/// ([`Update::call_daemon`](crate::Update::call_daemon)), and the procedure
-/// of its app that takes the answer.
+/// An HTTP request a procedure asks for, and the procedure of its app that
+/// takes the answer.
+///
+/// It goes to a server ([`Update::call_out`](crate::Update::call_out)) or to
+/// the program of a daemon
+/// ([`Update::call_daemon`](crate::Update::call_daemon)).
 #[derive(Debug, Clone)]
 pub struct Request(outcalls::Request);
 

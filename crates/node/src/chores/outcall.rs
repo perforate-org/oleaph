@@ -34,6 +34,7 @@ use oleaph_bft::{Due, Letter, Turn};
 use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_http::Sender;
+use oleaph_lenticel::Told;
 use oleaph_net::{Inbox, Near, Replica, Wall};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
@@ -56,6 +57,7 @@ pub struct Sending {
     late: shared::Late,
     client: Arc<Client<Near, Wall>>,
     flying: Flying,
+    couriers: mails::Couriers,
 }
 
 impl Sending {
@@ -68,22 +70,26 @@ impl Sending {
             late: shared::Late::default(),
             client: Arc::new(client),
             flying: Flying::default(),
+            couriers: mails::Couriers::default(),
         }
     }
 
     /// Starts sending each outcall the shards this node leads await and it is
-    /// not sending yet.
-    fn look(&self, inbox: &Inbox) {
+    /// not sending yet, and has couriers carry those to daemons.
+    fn look(&mut self, inbox: &Inbox) {
         let replicas = inbox.replicas().into_iter().filter(|replica| {
             let duty = replica.is_initialized().then(|| replica.duty());
             sends(replica.shard_id(), duty)
         });
+        let led: Vec<_> = replicas.collect();
+        self.couriers.look(&led, &self.client);
         let now = Deadline::of(SystemTime::now());
-        for replica in replicas {
+        for replica in led {
             let (space, destinations, outbox) = replica.read_local(|state| {
                 let kv = state.kv();
                 let outbox: Vec<(OutcallId, Sent, Recipient)> = kv
                     .outbox()
+                    .filter(|(_, sent)| sent.outcall().mail().is_none())
                     .filter_map(|(id, sent)| Some((id, sent.clone(), sent.outcall().sending(now)?)))
                     .collect();
                 (state.shard().space(), kv.destinations().clone(), outbox)
@@ -190,7 +196,7 @@ impl Sending {
                 // An answer that does not apply is sent again, or the
                 // message delivered again and answered alike, on a later
                 // look.
-                hand(&client, (&replica, space), (sent, outcalled), at).await;
+                let _told = hand(&client, (&replica, space), (sent, outcalled), at).await;
             }
         });
     }
@@ -263,9 +269,11 @@ fn begins(
 /// What came of handing an answer to its handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Handed {
-    /// The handler ran, or is to be handed the answer again if the outcall
-    /// is still awaited.
+    /// The handler ran, now or before: the outcall is awaited no more.
     Over,
+    /// The handler is to be handed the answer again, if the outcall is still
+    /// awaited.
+    Again,
     /// The handler lies on other shards than the one that awaits the answer.
     Across,
     /// It cannot run: the app is not installed, say, or may not touch those
@@ -278,6 +286,8 @@ impl Handed {
     const fn of(abort: &Abort) -> Self {
         if matches!(abort, Abort::Ungraphed) {
             Self::Across
+        } else if matches!(abort, Abort::Unawaited) {
+            Self::Over
         } else if matches!(
             abort,
             Abort::Held { .. }
@@ -285,36 +295,57 @@ impl Handed {
                 | Abort::Crowded
                 | Abort::Skewed(_)
                 | Abort::Early
-                | Abort::Unawaited
         ) {
-            Self::Over
+            Self::Again
         } else {
             Self::Refused
         }
     }
 
-    /// `outcalled`, if its handler never runs, so that the shard is to
-    /// await it no more.
-    fn dropped(self, outcalled: Outcalled) -> Option<Outcalled> {
-        (self == Self::Refused).then_some(outcalled)
+    /// What is so of the outcall, unless its handler never runs and the
+    /// shard is to await it no more.
+    const fn told(self) -> Option<Told> {
+        match self {
+            Self::Over => Some(Told::Settled),
+            Self::Again | Self::Across => Some(Told::Later),
+            Self::Refused => None,
+        }
     }
 }
 
 /// Hands `outcalled` to the handler `sent`, asked for by an app of
 /// `replica`'s shard of `space`, names, once `at` passed on the shard's
-/// clock; or drops it, when that cannot run.
+/// clock; or drops it, when that cannot run. It tells whether the shard
+/// awaits the outcall no more.
 async fn hand(
     client: &Client<Near, Wall>,
     of: (&Replica, SpaceId),
     (sent, outcalled): (Sent, Outcalled),
     at: Option<Deadline>,
-) {
+) -> Told {
     let handler = Call::answering(&outcalled, sent);
-    let handed = handle(client, of, &handler, at).await;
-    if let Some(dropped) = handed.dropped(outcalled) {
-        let (replica, _) = of;
-        let dropped = Command::Outcalled(dropped);
-        drop(replica.propose_after(dropped, at).await);
+    if let Some(told) = handle(client, of, &handler, at).await.told() {
+        return told;
+    }
+    let (replica, _) = of;
+    let dropped = replica.propose_after(Command::Outcalled(outcalled), at);
+    dropped
+        .await
+        .map_or(Told::Later, |outcome| dropping(&outcome))
+}
+
+/// What came of having a shard await an outcall no more.
+const fn dropping(outcome: &Outcome) -> Told {
+    match outcome {
+        Outcome::Aborted(Abort::Unawaited) => Told::Settled,
+        Outcome::Aborted(_) => Told::Later,
+        Outcome::Committed(_)
+        | Outcome::Prepared(_)
+        | Outcome::Decided(_)
+        | Outcome::Ran { .. }
+        | Outcome::Called { .. }
+        | Outcome::Graphed { .. }
+        | _ => Told::Settled,
     }
 }
 
@@ -335,7 +366,8 @@ async fn handle(
             .await
         {
             Ok(Outcome::Aborted(abort)) => Handed::of(&abort),
-            Ok(_) | Err(_) => Handed::Over,
+            Ok(_) => Handed::Over,
+            Err(_) => Handed::Again,
         }
     } else {
         Handed::Across
@@ -353,7 +385,8 @@ const fn ran_across(ran: &Result<Interpreted, Error>) -> Handed {
         // It reaches for more than an app may across them.
         Err(Error::Refused(Abort::Ungraphed) | Error::Failed(_)) => Handed::Refused,
         Err(Error::Refused(abort)) => Handed::of(abort),
-        Ok(_) | Err(_) => Handed::Over,
+        Ok(_) => Handed::Over,
+        Err(_) => Handed::Again,
     }
 }
 
@@ -394,6 +427,7 @@ fn sends(shard: ShardId, duty: Option<Duty>) -> bool {
     shard != ShardId::META && duty == Some(Duty::Mine)
 }
 
+mod mails;
 pub mod rounds;
 mod shared;
 mod wake;
@@ -409,7 +443,8 @@ mod tests {
     use oleaph_storage::{Abort, Interpreted, Unanswered};
 
     use super::{
-        Deadline, Due, Flying, Handed, Outcalled, Turn, begins, ran_across, replied, sends, shared,
+        Deadline, Due, Flying, Handed, Outcome, Told, Turn, begins, dropping, ran_across, replied,
+        sends, shared,
     };
 
     #[test]
@@ -431,14 +466,15 @@ mod tests {
     #[test]
     fn an_answer_is_dropped_only_when_its_handler_never_runs() {
         assert_eq!(Handed::of(&Abort::Ungraphed), Handed::Across);
-        for again in [Abort::Crowded, Abort::Early, Abort::Unawaited] {
-            assert_eq!(Handed::of(&again), Handed::Over, "{again:?}");
+        for again in [Abort::Crowded, Abort::Early] {
+            assert_eq!(Handed::of(&again), Handed::Again, "{again:?}");
         }
+        assert_eq!(Handed::of(&Abort::Unawaited), Handed::Over);
         assert_eq!(Handed::of(&Abort::Uninstalled), Handed::Refused);
         let reply = Interpreted::Replied(Vec::new());
         assert_eq!(ran_across(&Ok(reply)), Handed::Over);
         for (error, came) in [
-            (Error::Contended, Handed::Over),
+            (Error::Contended, Handed::Again),
             (Error::Refused(Abort::Unawaited), Handed::Over),
             (Error::Refused(Abort::Ungraphed), Handed::Refused),
             (Error::Refused(Abort::Ungranted), Handed::Refused),
@@ -446,9 +482,18 @@ mod tests {
         ] {
             assert_eq!(ran_across(&Err(error)), came);
         }
-        let fired = || Outcalled::fired(OutcallId::new(Version::new(2), 0));
-        assert_eq!(Handed::Refused.dropped(fired()), Some(fired()));
-        assert_eq!(Handed::Over.dropped(fired()), None);
+        assert_eq!(Handed::Refused.told(), None);
+        assert_eq!(Handed::Over.told(), Some(Told::Settled));
+        assert_eq!(Handed::Again.told(), Some(Told::Later));
+    }
+
+    #[test]
+    fn a_dropped_outcall_is_settled_once_its_shard_awaits_it_no_more() {
+        let done = Outcome::Committed(Version::new(2));
+        assert_eq!(dropping(&done), Told::Settled);
+        let before = Outcome::Aborted(Abort::Unawaited);
+        assert_eq!(dropping(&before), Told::Settled);
+        assert_eq!(dropping(&Outcome::Aborted(Abort::Early)), Told::Later);
     }
 
     #[test]

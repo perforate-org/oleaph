@@ -271,6 +271,29 @@ impl Cluster {
     }
 }
 
+#[test]
+fn the_first_runner_makes_the_secret_that_all_runners_have() {
+    let cluster = Cluster::new();
+    let of = |daemon: &str, drawn: u8| {
+        let plot = cluster.plot(daemon);
+        cluster.runtime.block_on(plot.secret([drawn; 32])).unwrap()
+    };
+    let secret = of("bot", 1);
+    assert_eq!(secret.as_str(), "01".repeat(32), "what was drawn");
+    assert_eq!(format!("{secret:?}"), "Secret(..)", "not for a log");
+    assert_eq!(of("bot", 2), secret, "on another machine");
+    assert_ne!(of("other", 3), secret, "another daemon");
+
+    // Both find none, and the shard says who came first.
+    let plots = [cluster.plot("new"), cluster.plot("new")];
+    let both = async {
+        let [one, two] = plots.each_ref();
+        futures_util::join!(one.secret([4; 32]), two.secret([5; 32]))
+    };
+    let (made, found) = cluster.runtime.block_on(both);
+    assert_eq!(made.unwrap(), found.unwrap(), "the same");
+}
+
 proptest! {
     #[test]
     fn answers_like_a_memory_plot(calls in prop::collection::vec(calls(), 1..60)) {

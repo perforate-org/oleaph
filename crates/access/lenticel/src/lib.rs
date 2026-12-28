@@ -57,6 +57,7 @@
 //! | `{w}:__lenticel:sess` | `s` | the session the events arrive in |
 //! | `{w}:__lenticel:lease` | `s` | the number of the runner that holds the lease, in decimal |
 //! | `{w}:__lenticel:birth` | `s` | when the first runner claimed the Plot |
+//! | `{w}:__lenticel:secret` | `s` | the secret of a daemon that signs in nowhere |
 //! | `{w}:__lenticel:inbox` | place, 8 bytes | an event that waits |
 //! | `{w}:__lenticel:known` | digest of its name | until when an event may come again |
 //! | `{w}:__lenticel:fx` | hash of the request | a request of the open turn |
@@ -92,6 +93,7 @@ mod owned;
 mod plot;
 mod reached;
 mod redis;
+mod secret;
 
 pub use app::OleaphApp;
 pub use board::OleaphBoard;
@@ -100,3 +102,4 @@ pub use lease::OleaphLease;
 pub use mailbox::{Letter, OleaphMailbox};
 pub use oleaph_storage::{BadDaemonName, DaemonName};
 pub use plot::OleaphPlot;
+pub use secret::Secret;
