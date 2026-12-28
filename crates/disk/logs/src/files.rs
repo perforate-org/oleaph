@@ -220,7 +220,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{Name, Shelves, files};
+    use super::{ErrorKind, Name, Shelves, files, gone};
     use crate::limits::tests::SMALL;
     use crate::{Moment, Owner};
 
@@ -246,6 +246,13 @@ mod tests {
         for other in ["12", "12-", "-3", "012-3", "12-+3", "a-b", "12-3.tmp"] {
             assert_eq!(Name::read(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn what_is_gone_needs_no_removal_and_what_stays_is_told() {
+        let of = |kind: ErrorKind| gone(Err(kind.into()));
+        assert!(of(ErrorKind::NotFound).is_ok());
+        assert!(of(ErrorKind::PermissionDenied).is_err());
     }
 
     #[test]
