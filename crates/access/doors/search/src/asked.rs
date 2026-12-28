@@ -38,6 +38,8 @@ pub(crate) enum Asked {
     Search(Search),
     /// Several searches.
     Searches(Vec<Search>),
+    /// The indexes whose documents come from elsewhere.
+    Sources,
     /// The keys there are.
     Keys,
     /// To make a key.
@@ -134,6 +136,7 @@ impl Asked {
                 let searches = searches.into_iter().map(Search::read);
                 Ok(Self::Searches(searches.collect::<Result<_, _>>()?))
             }),
+            ["sources"] => on(method, &Method::GET, || Ok(Self::Sources)),
             ["keys"] => match *method {
                 Method::GET => Ok(Self::Keys),
                 Method::POST => {
@@ -163,7 +166,9 @@ impl Asked {
                 let indexes = searches.iter().map(|search| &search.index);
                 (Some(Right::Search), indexes.collect())
             }
-            Self::Keys | Self::Make(_) | Self::Forget(_) => (Some(Right::Admin), Vec::new()),
+            Self::Sources | Self::Keys | Self::Make(_) | Self::Forget(_) => {
+                (Some(Right::Admin), Vec::new())
+            }
         }
     }
 }
