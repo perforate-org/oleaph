@@ -93,11 +93,12 @@ test("who made a change, and from which code, is told in words", () => {
   expect(codeOf(null)).toBe("Pull requests");
 });
 
-test("the apps are in the order of their names, with their newest changes", () => {
-  const last = change(2, "live", "bb");
-  const all = listed({ "shop-pr-10": app(), "shop-pr-9": app(), mailer: app({ history: [last, change(1, "live", "aa")] }) });
+test("apps are in the order of their names, each with what made its version live", () => {
+  const switched = change(3, "switched", "aa");
+  const history = [change(4, "tried", "aa"), switched, change(2, "live", "bb"), change(1, "live", "aa")];
+  const all = listed({ "shop-pr-10": app(), "shop-pr-9": app(), mailer: app({ live: "aa", history }) });
   expect(all.map(({ name }) => name)).toEqual(["mailer", "shop-pr-9", "shop-pr-10"]);
-  expect(all.map((one) => one.last)).toEqual([last, null, null]);
+  expect(all.map(({ since }) => since)).toEqual([switched, null, null]);
 });
 
 test("how long ago is told from a minute on", () => {

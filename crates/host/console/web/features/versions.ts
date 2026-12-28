@@ -127,16 +127,20 @@ export function dated(moment: number): string {
   return new Date(moment).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 }
 
-/** An app with its name, and the newest change of it, if any is known. */
+/** An app with its name, and the change that made its live version live, if that is known. */
 export interface Named {
   readonly name: string;
   readonly app: App;
-  readonly last: Change | null;
+  readonly since: Change | null;
 }
 
 /** The `apps` by their names. */
 export function listed(apps: Apps): readonly Named[] {
   return Object.entries(apps)
-    .map(([name, app]) => ({ name, app, last: app.history[0] ?? null }))
+    .map(([name, app]) => ({
+      name,
+      app,
+      since: app.history.find(({ version, change }) => version === app.live && change !== "tried") ?? null,
+    }))
     .sort((one, other) => one.name.localeCompare(other.name, "en", { numeric: true }));
 }
