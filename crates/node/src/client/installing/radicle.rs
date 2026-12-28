@@ -302,6 +302,8 @@ mod tests {
         assert_eq!(change("", &PUSH.replace(r#"["0a"]"#, "[]")), None);
     }
 
+    //= docs/apps.md#publish-from-radicle
+    //# with a number that the first 13 digits of its id make
     #[test]
     fn a_patch_has_a_number_of_its_own() {
         let patch = |id: &str| {
