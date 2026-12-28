@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::try_join;
+use futures_util::future::{OptionFuture, join, try_join};
 use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Basis, Shards, Snapshot, Unmade};
@@ -14,13 +14,13 @@ use oleaph_gql::{
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, group};
-use oleaph_system::Told;
+use oleaph_system::{Standing, Told};
 
 use super::TRIES;
 use super::sight::{Sight, When};
 use crate::asker::Asker;
 use crate::catalogs::{self, Catalogs};
-use crate::grants::Ungranted;
+use crate::grants::{Ungranted, standing};
 use crate::known::Known;
 use crate::numbers::Numbering;
 use crate::site::Live;
@@ -64,7 +64,7 @@ impl<'shards, S: Shards> Access<'shards, S> {
     }
 
     /// Who asks.
-    pub(super) const fn asker(&self) -> &Asker {
+    pub(crate) const fn asker(&self) -> &Asker {
         &self.asker
     }
 
@@ -179,9 +179,26 @@ impl<'shards, S: Shards> Access<'shards, S> {
         let Err(Unanswered::Unfit(Unfit::System(query))) = answered else {
             return answered;
         };
-        let catalog = self.catalog(space).await?;
+        let others = self.is_trusted().then(|| self.granted_now(space));
+        let others = OptionFuture::from(others);
+        let (catalog, others) = join(self.catalog(space), others).await;
+        let others = others.transpose()?;
+        let grants = others.as_deref().unwrap_or(grants);
+        self.told((grants, catalog?), &query, parameters).await
+    }
+
+    /// What the system answers to `query` with `parameters` of the tables in
+    /// `catalog`, as far as whoever asks sees them by `grants`, of which one
+    /// whom the space is open to is told.
+    pub(super) async fn told(
+        &self,
+        (grants, catalog): (&Grants, Arc<Catalog>),
+        query: &SystemQuery,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
         let seen = Sight::of(&self.asker, grants, catalog);
-        told(seen.names(), &query, parameters).await
+        let standing = standing(&self.asker, grants);
+        told((seen.names(), &standing), query, parameters).await
     }
 
     /// Who might do what in `space` when that was read last.
@@ -194,6 +211,11 @@ impl<'shards, S: Shards> Access<'shards, S> {
         if self.is_trusted() {
             return Ok(Arc::default());
         }
+        self.granted_now(space).await
+    }
+
+    /// Who may do what in `space` now.
+    pub(super) async fn granted_now(&self, space: SpaceId) -> Result<Arc<Grants>, Ungranted> {
         for _ in 0..TRIES {
             match self.granted(space, self.shards.now()).await {
                 Err(Ungranted::Client(Error::Unsettled(_))) => {}
@@ -265,13 +287,13 @@ impl<'shards, S: Shards> Access<'shards, S> {
 }
 
 /// What the system answers to `query` with `parameters` of the tables in
-/// `catalog`.
+/// `catalog`, to one of `standing`.
 pub(crate) async fn told(
-    catalog: &Catalog,
+    (catalog, standing): (&Catalog, &Standing),
     query: &SystemQuery,
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Answer, Unanswered> {
-    let told = Arc::new(Told::new(catalog, parameters));
+    let told = Arc::new(Told::new(catalog, parameters, standing));
     let answer = Box::pin(tell(query, told)).await;
     Ok(answer.map_err(oleaph_gql::Broken::anywhere)?)
 }

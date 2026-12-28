@@ -15,11 +15,8 @@ use super::relation::{Relation, Shape};
 use super::sequence::{Sequence, Tie};
 use crate::kind::Kind;
 use crate::object::{Oid, Sort};
-use crate::said::{self, literal, quoted};
+use crate::said::{self, ENDS, literal, quoted};
 use crate::scalar::Scalar;
-
-/// The columns of an edge that say its ends.
-const ENDS: [&str; 2] = ["src", "dst"];
 
 /// A table that is declared.
 #[derive(Debug, Clone, Copy)]
@@ -160,7 +157,7 @@ impl<'c> Source<'c> {
         kind: Kind,
     ) -> Option<Filling> {
         let says = match given {
-            Given::Written(expression) => said::default(expression, kind),
+            Given::Written(expression) => said::expression(expression, Some(kind)),
             Given::Number(giving) => {
                 let sequence = declared.sequence(self.rows)?;
                 let identity = match giving {
