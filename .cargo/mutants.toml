@@ -35,6 +35,11 @@ exclude_re = [
     # what a daemon is refused by there.
     "disk/wal/src/at/windows.rs",
     "node/src/client/daemon.rs",
+    # Built where there is no Linux alone: how much memory such a machine has.
+    "node/src/charter/memory/elsewhere.rs",
+    # Where a simulated member keeps its keys, by the number of its node, is
+    # nothing a run may tell: that none does is what the runs are for.
+    "checks/sim/src/committee.rs.*(replace % with . |delete match arm . )in start$",
     # A bucket's operations on objects are the host's imports as well.
     "procedures/guest/src/kept/objects.rs.*Bucket::",
     # So too for the search of a map: the web guest's `/find` runs it.

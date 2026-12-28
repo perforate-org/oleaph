@@ -37,7 +37,7 @@ pub enum Recall {
 /// What a replica must not forget across a crash, besides its log.
 ///
 /// That is its term, whom it voted for in it, how it keeps its log, whether it forgot,
-/// its incarnation, and where its log ended when it last dropped it.
+/// its incarnation, where its log ended when it last dropped it, and the change it did so for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Hard {
     term: Term,
@@ -46,6 +46,7 @@ pub struct Hard {
     recall: Recall,
     incarnation: Incarnation,
     ended: Position,
+    left: Index,
 }
 
 impl Hard {
@@ -59,6 +60,7 @@ impl Hard {
             recall: Recall::Whole,
             incarnation: Incarnation::new(0),
             ended: Position::ORIGIN,
+            left: Index::ZERO,
         }
     }
 
@@ -82,10 +84,15 @@ impl Hard {
         }
     }
 
-    /// As it is, but having dropped a log that ended at `ended`.
+    /// As it is, but having dropped a log that ended at `ended`, as the
+    /// change at `left`, or one before, left it out.
     #[must_use]
-    pub const fn dropped(self, ended: Position) -> Self {
-        Self { ended, ..self }
+    pub const fn dropped(self, ended: Position, left: Index) -> Self {
+        Self {
+            ended,
+            left,
+            ..self
+        }
     }
 
     /// As it is, but in `term` having voted for `vote`.
@@ -128,6 +135,13 @@ impl Hard {
     #[must_use]
     pub const fn ended(self) -> Position {
         self.ended
+    }
+
+    /// The last change it knows of that it dropped its log over: neither
+    /// that one nor any before makes it drop another.
+    #[must_use]
+    pub const fn left(self) -> Index {
+        self.left
     }
 }
 

@@ -8,7 +8,7 @@ import { test } from "node:test";
 
 import { Writer } from "../src/frame.ts";
 import type { KeyLayout, PartLayout } from "../src/key.ts";
-import { type Bounds, type DataType, DecodeError, defineMap, t, type TypedMap, wholeMap } from "../src/index.ts";
+import { type Bounds, type DataType, DecodeError, defineMap, mark, split, t, type TypedMap, wholeMap } from "../src/index.ts";
 
 type Kind = string | string[];
 type Said = string | boolean | Said[];
@@ -21,6 +21,8 @@ const layout = JSON.parse(
   values: Entry[];
   maps: { map: { named?: string; plot?: { kind: Kind; value: Said } }; key: { kind: Kind; value: Said }; hex: string }[];
   malformed: { kind: string; hex: string }[];
+  formats: { format: number; value: string; hex: string }[];
+  marks: string[];
 };
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
@@ -163,4 +165,21 @@ test("a prefix covers the keys that start with it", () => {
   const last = wholeMap(t.raw, bytes).span({ prefix: Uint8Array.of(1, 0xff) });
   assert.deepEqual(last?.end, Uint8Array.of(2));
   assert.throws(() => scores.key(["a"] as unknown as [string, number, boolean]), RangeError);
+});
+
+test("values say their formats as the layout says", () => {
+  for (const each of layout.formats) {
+    const value = unhex(each.value);
+    assert.equal(hex(mark(each.format, value)), each.hex);
+    assert.deepEqual(split(unhex(each.hex)), [each.format, value]);
+  }
+  for (const each of layout.marks) {
+    assert.throws(() => split(unhex(each)), DecodeError, each);
+  }
+});
+
+test("a map has one name in every plot", () => {
+  const carts = defineMap("carts", t.u32, t.text);
+  assert.deepEqual(carts.inPlot(t.u32, 7).name, carts.prefix);
+  assert.deepEqual(carts.name, carts.prefix);
 });
