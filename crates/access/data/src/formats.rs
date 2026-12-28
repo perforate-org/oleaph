@@ -139,6 +139,21 @@ impl Formats {
         Some(steps.at(writing))
     }
 
+    /// Whether the change `number` did something with each value of `map`.
+    #[must_use]
+    pub fn has<K: Key, V: Value>(&self, map: &Map<K, V>, number: u32) -> bool {
+        let format = Format::new(number);
+        let prefix = map.prefix();
+        let steps = self.maps.get(in_plot(prefix).unwrap_or(prefix));
+        steps.is_some_and(|steps| steps.at(format) == format)
+    }
+
+    /// Whether nothing ever changed.
+    #[must_use]
+    pub fn is_first(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// What is to run once, in order, between the format `ran` and `writing`.
     pub fn once_after(&self, ran: Format, writing: Format) -> impl Iterator<Item = Format> {
         let due = self.once.iter().copied();
@@ -148,9 +163,16 @@ impl Formats {
 
 /// What is left of `key` past the plot that it lies in, if it lies in one.
 fn in_plot(key: &[u8]) -> Option<&[u8]> {
+    in_a_plot(key).map(|(_, rest)| rest)
+}
+
+/// The plot that `key` of an app's area lies in, as a key encodes it, and what
+/// is left of `key` past it, if it lies in one.
+#[must_use]
+pub fn in_a_plot(key: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     let mut reader = KeyReader::new(key.strip_prefix(&[PLOT])?);
-    let _plot = Vec::<u8>::read(&mut reader).ok()?;
-    Some(reader.rest())
+    let plot = Vec::<u8>::read(&mut reader).ok()?;
+    Some((plot, reader.rest()))
 }
 
 impl fmt::Display for Formats {
