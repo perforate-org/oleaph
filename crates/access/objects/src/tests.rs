@@ -66,29 +66,6 @@ fn names(listed: &crate::Listed) -> Vec<&str> {
 }
 
 #[test]
-fn a_bucket_is_named_as_s3_names_one() {
-    for good in ["abc", "my-notes.2026", "a1b", &"a".repeat(63)] {
-        assert_eq!(
-            good.parse::<BucketName>().map(|name| name.to_string()),
-            Ok(good.to_owned())
-        );
-    }
-    for bad in [
-        "ab",
-        &"a".repeat(64),
-        "Notes",
-        "my_notes",
-        "-notes",
-        "notes.",
-        "my..notes",
-        "192.168.1.1",
-        "a/b",
-    ] {
-        assert!(bad.parse::<BucketName>().is_err(), "{bad}");
-    }
-}
-
-#[test]
 fn a_key_is_one_to_1024_bytes() {
     assert!("".parse::<ObjectKey>().is_err());
     assert!("a".repeat(1024).parse::<ObjectKey>().is_ok());

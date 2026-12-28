@@ -6,13 +6,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use oleaph_coding::{Form, Since};
+use oleaph_coding::{Form, Packed, Since};
 use oleaph_objects::{BucketName, Catalog, Listing, Memory, ObjectKey, Upload, When};
 use oleaph_storage::{AppName, Debut, Digest, Edition, Editions};
 use tempfile::TempDir;
 
 use crate::{
-    Bucket, Built, Contents, Deployed, Destination, Families, FileName, Unbuilt, Version, deploy,
+    Bucket, Built, Contents, Deployed, Destination, Families, FileName, Taken, Unbuilt, Version,
+    deploy,
 };
 
 /// A space that keeps the versions of one app, and its files in a bucket.
@@ -216,7 +217,7 @@ async fn files_go_first_and_then_the_app() {
     assert_eq!((done.len(), place("the record")), (5, 0));
     assert!(place(&long_name) < place(&packed));
     assert_eq!(place("the app"), 4);
-    let whole = oleaph_coding::Packed::again(space.read(&packed).await.into(), long.len());
+    let whole = Packed::again(space.read(&packed).await.into(), long.len());
     assert_eq!(whole.whole().unwrap(), long.as_bytes());
 
     // What is there is not sent again, and what went missing is.
@@ -327,6 +328,24 @@ async fn another_apps_files_are_its_own() {
         space.pass(Duration::from_secs(1 << 20));
     }
     assert_eq!(space.keys().await.len(), 3);
+}
+
+#[tokio::test]
+async fn an_app_installed_no_more_leaves_no_files_after_a_day() {
+    let space = Space::new().await;
+    let bucket = &space.bucket;
+    assert_eq!(bucket.apps().await.unwrap(), BTreeSet::new());
+    let build = Build::of("v1", &[("a", "1"), ("b", "2")]);
+    let _first = space.live(&build).await;
+    let shop: AppName = "shop".parse().unwrap();
+    assert_eq!(bucket.apps().await.unwrap(), BTreeSet::from([shop.clone()]));
+    let day = 24 * 60 * 60;
+    for (after, removed) in [(0, 0), (day - 1, 0), (day, 2)] {
+        let now = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(after));
+        let left = bucket.leave(&shop, now.unwrap()).await.unwrap();
+        assert_eq!(left, removed, "after {after} s");
+    }
+    assert_eq!(bucket.apps().await.unwrap(), BTreeSet::new());
 }
 
 #[tokio::test]
@@ -461,6 +480,96 @@ fn a_file_is_named_by_its_content_and_a_plain_extension() {
         String::new(),
     ] {
         assert!(name.parse::<FileName>().is_err(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_bucket_takes_what_its_key_says_and_nothing_else() {
+    let space = Space::new().await;
+    let (old, new) = ("let a = 1;\n".repeat(50), "let a = 2;\n".repeat(50));
+    let (older, newer) = (name(&old, ".js"), name(&new, ".js"));
+    let brotli = Packed::of(new.as_bytes()).unwrap().coded().to_vec();
+    let changed = Since::of(old.as_bytes(), new.as_bytes()).unwrap();
+    let changed = changed.into_coded();
+    let (br, dcz) = (
+        format!("{newer}.br"),
+        format!("{newer}.{}.dcz", older.trim_end_matches(".js")),
+    );
+    let take = async |key: &str, body: &[u8]| {
+        let key = key.parse().unwrap();
+        space.bucket.take(&key, body.to_vec()).await.unwrap()
+    };
+    // Whether a form is of a file, the file has to say.
+    assert_eq!(take(&br, &brotli).await, Taken::Early);
+    assert_eq!(take(&newer, old.as_bytes()).await, Taken::Other);
+    assert_eq!(take(&newer, new.as_bytes()).await, Taken::Kept);
+    assert_eq!(take(&dcz, &changed).await, Taken::Early);
+    assert_eq!(take(&older, old.as_bytes()).await, Taken::Kept);
+    for (key, body) in [
+        (&br, old.as_bytes()),
+        (&br, &changed),
+        (&br, &Packed::of(old.as_bytes()).unwrap().coded()),
+        (&dcz, &brotli),
+        (
+            &dcz,
+            &Since::of(new.as_bytes(), old.as_bytes())
+                .unwrap()
+                .into_coded(),
+        ),
+        (
+            &dcz,
+            &Since::of(old.as_bytes(), old.as_bytes())
+                .unwrap()
+                .into_coded(),
+        ),
+        (&"versions.json".to_owned(), b"[]"),
+        (&format!("{newer}.gz"), new.as_bytes()),
+        (&format!("{newer}.{newer}.dcz"), &changed),
+    ] {
+        assert_eq!(take(key, body).await, Taken::Other, "{key}");
+    }
+    assert_eq!(space.keys().await, [older, newer].into());
+    assert_eq!(take(&br, &brotli).await, Taken::Kept);
+    assert_eq!(take(&dcz, &changed).await, Taken::Kept);
+    assert_eq!(space.read(&br).await, brotli);
+    assert_eq!(space.read(&dcz).await, changed);
+}
+
+#[tokio::test]
+async fn a_bucket_tells_which_forms_of_some_files_it_has() {
+    let space = Space::new().await;
+    let (long, short) = (script("one"), "hi");
+    let build = Build::of("v1", &[("page.*.js", &long), ("tiny.*.js", short)]);
+    let _deployed = space.live(&build).await;
+    let long = name(&long, ".js");
+    let there = async |names: &[&str]| {
+        let names = names.iter().map(|name| name.parse().unwrap()).collect();
+        let keys = space.bucket.there(&names).await.unwrap();
+        keys.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(there(&[&long]).await, [long.clone(), format!("{long}.br")]);
+    assert!(there(&[&name("another", ".js")]).await.is_empty());
+}
+
+#[test]
+fn a_build_tells_what_it_is_and_whose_bucket_it_suits() {
+    let with = Build::of("v1", &[("page.*.js", "hi")]);
+    let with = Built::open(with.at()).unwrap();
+    assert_eq!(with.digest().unwrap(), Digest::component(b"v1"));
+    let listed: Contents = serde_json::from_slice(&with.list().unwrap()).unwrap();
+    assert_eq!(listed.names().len(), 1);
+    assert!(listed.names().contains(&name("hi", ".js").parse().unwrap()));
+    let (site, other) = ("site".parse().unwrap(), "other".parse().unwrap());
+    let without = Build::of("v1", &[]);
+    let without = Built::open(without.at()).unwrap();
+    for (built, given, suits) in [
+        (&with, Some(&site), true),
+        (&with, Some(&other), false),
+        (&with, None, false),
+        (&without, Some(&other), true),
+        (&without, None, true),
+    ] {
+        assert_eq!(built.suits(given).is_ok(), suits, "{given:?}");
     }
 }
 

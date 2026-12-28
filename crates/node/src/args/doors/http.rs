@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use oleaph_acme::Authority;
 use oleaph_crypto::ic::RootKey;
@@ -25,6 +25,8 @@ const APPS: &str = "--http-apps";
 const DOMAINS: &str = "--http-domains";
 /// The one that says how much it keeps of the pages its apps draw.
 const PAGES: &str = "--http-pages";
+/// The one that names who else vouches for CI services.
+const SERVICES: &str = "--http-publish-ca";
 /// Those that open a space.
 const QUERIES: &str = "--http-gql";
 const SEARCHES: &str = "--http-search";
@@ -107,6 +109,7 @@ pub struct Http {
     apps: Option<Hosting>,
     domains: Option<SocketAddr>,
     pages: Pages,
+    services: Option<PathBuf>,
     open: BTreeSet<(Door, SpaceName)>,
 }
 
@@ -142,6 +145,13 @@ impl Http {
         self.pages
     }
 
+    /// The file with the certificates, in PEM, of the authorities that vouch
+    /// for CI services beside those that Mozilla trusts, if there is one.
+    #[must_use]
+    pub fn services(&self) -> Option<&Path> {
+        self.services.as_deref()
+    }
+
     /// The spaces that anyone who reaches it may read, and how.
     #[must_use]
     pub const fn open(&self) -> &BTreeSet<(Door, SpaceName)> {
@@ -173,6 +183,7 @@ pub(in crate::args) struct Asked {
     apps: Option<Hosting>,
     domains: Option<SocketAddr>,
     pages: Option<Pages>,
+    services: Option<PathBuf>,
     open: BTreeSet<(Door, SpaceName)>,
 }
 
@@ -211,6 +222,7 @@ impl Asked {
             APPS => self.apps = Some(read(APPS, &value(APPS)?, |text| text.parse().ok())?),
             DOMAINS => self.domains = Some(read(DOMAINS, &value(DOMAINS)?, addr)?),
             PAGES => self.pages = Some(read(PAGES, &value(PAGES)?, Pages::read)?),
+            SERVICES => self.services = Some(value(SERVICES)?.into()),
             QUERIES => self.open(Door::Queries, &value(QUERIES)?)?,
             SEARCHES => self.open(Door::Searches, &value(SEARCHES)?)?,
             _ => return Err(UsageError::Option(option.to_owned())),
@@ -272,6 +284,7 @@ impl Asked {
                 (APPS, self.apps.is_some()),
                 (DOMAINS, self.domains.is_some()),
                 (PAGES, self.pages.is_some()),
+                (SERVICES, self.services.is_some()),
             ];
             let given = given.into_iter().filter(|(_, is_given)| *is_given);
             let opened = self.open.iter().map(|(door, _)| opening(*door));
@@ -300,6 +313,7 @@ impl Asked {
             apps: self.apps,
             domains: self.domains,
             pages: self.pages.unwrap_or_default(),
+            services: self.services,
             open: self.open,
         }))
     }
@@ -399,6 +413,17 @@ mod tests {
         );
         let unknown = http(&format!("{edge} --https-port 443"));
         assert_eq!(unknown, Err(UsageError::Option("--https-port".to_owned())));
+    }
+
+    #[test]
+    fn a_node_may_trust_whoever_else_vouches_for_ci_services() {
+        assert_eq!(answered("").services(), None);
+        let own = answered("--http-publish-ca own.pem");
+        assert_eq!(own.services(), Some("own.pem".as_ref()));
+        assert_eq!(
+            http("--http-publish-ca own.pem"),
+            Err(UsageError::Without("--http-publish-ca", "--http"))
+        );
     }
 
     #[test]

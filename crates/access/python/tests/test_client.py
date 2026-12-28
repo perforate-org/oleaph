@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -7,6 +8,7 @@ from oleaph import (
     Cluster,
     Map,
     Space,
+    client_key,
     connect,
     errors,
     t,
@@ -214,6 +216,27 @@ async def test_what_cannot_be_reached_says_why(node: Node) -> None:
             raise AssertionError
 
         await until(recorded)
+
+
+async def test_a_node_that_does_not_go_by_the_keys_given_says_so(
+    node: Node, tmp_path: Path
+) -> None:
+    turned = pytest.raises(
+        errors.UnauthenticatedError,
+        match=r"^node 1 at .* does not let this client's key in$",
+    )
+    with turned:
+        await connect(key_dir=tmp_path, peers=[node.peer])
+    # A client that starts from a charter hears of it once it reads.
+    chartered = connect(key_dir=tmp_path, peers=[node.peer], charters=[node.charter])
+    async with chartered as cluster:
+        space = await cluster.space("ledger")
+        with turned:
+            await space.get(notes, "one")
+    address = node.peer.split(",")[0]
+    other = f"{address},{client_key(node.client)}"
+    with pytest.raises(errors.UnauthenticatedError, match="another key"):
+        await connect(key_dir=node.client, peers=[other])
 
 
 async def test_a_cluster_left_ends_what_is_under_way_and_takes_no_more(

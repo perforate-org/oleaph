@@ -2,17 +2,20 @@
 //! console or a command line names it.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use oleaph_storage::{
-    AppName, Bodies, Debut, Destinations, Digest, Edition, Editions, Fuel, Grants, Heap, Install,
-    Limits, ReadFuel, Searchable, Sizes, Writers,
+    AppName, Bodies, Destinations, Digest, Edition, Editions, Fuel, Grants, Heap, Install, Limits,
+    ReadFuel, Searchable, Sizes, Writers,
 };
 
 use self::publishing::Publishing;
-use crate::args::{Joining, Joins, Taken, UsageError, read};
+pub use self::settings::Unsettled;
 
+pub mod deploying;
+pub mod job;
 pub mod publishing;
+mod settings;
 
 /// What to install could not be told from what an installation says.
 #[derive(Debug, thiserror::Error)]
@@ -182,73 +185,6 @@ impl Inquiry {
             ("publishers", words) => Publishing::parse(words).map(Self::Publishers),
             _ => Installation::parse(verb, words).map(Self::Change),
         }
-    }
-}
-
-/// Where a build leaves an app and its files, unless told.
-const BUILT: &str = "dist/oleaph";
-
-/// An app that is to be put in place with its files, from the folder that a
-/// build left, and how whoever does so joins the space's cluster.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Deploying {
-    joining: Joining,
-    app: AppName,
-    debut: Debut,
-    folder: PathBuf,
-}
-
-impl Deploying {
-    /// Reads the arguments after `deploy`.
-    pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, UsageError> {
-        let app = args.next().ok_or(UsageError::Missing("deploy <app>"))?;
-        let app = read("deploy", &app, |name| name.parse().ok())?;
-        let mut joins = Joins::default();
-        let (mut debut, mut folder) = (Debut::Live, PathBuf::from(BUILT));
-        while let Some(arg) = args.next() {
-            if joins.take(&arg, &mut args)? == Taken::Taken {
-                continue;
-            }
-            match arg.as_str() {
-                "--preview" => debut = Debut::Trial,
-                "--from" => {
-                    let from = args.next().ok_or(UsageError::Missing("--from"))?;
-                    folder = PathBuf::from(from);
-                }
-                _ => return Err(UsageError::Option(arg)),
-            }
-        }
-        Ok(Self {
-            joining: joins.joining()?,
-            app,
-            debut,
-            folder,
-        })
-    }
-
-    /// How it joins its cluster, and the space of the app.
-    #[must_use]
-    pub const fn joining(&self) -> &Joining {
-        &self.joining
-    }
-
-    /// The app.
-    #[must_use]
-    pub const fn app(&self) -> &AppName {
-        &self.app
-    }
-
-    /// Whether the version is to run, or to be tried beside the one that
-    /// does.
-    #[must_use]
-    pub const fn debut(&self) -> Debut {
-        self.debut
-    }
-
-    /// Where the build left it.
-    #[must_use]
-    pub fn folder(&self) -> &Path {
-        &self.folder
     }
 }
 

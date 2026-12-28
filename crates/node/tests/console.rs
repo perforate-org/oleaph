@@ -26,6 +26,8 @@ mod edge;
 mod engine;
 #[path = "console/gql.rs"]
 mod gql;
+#[path = "console/doors/jobs.rs"]
+mod jobs;
 #[path = "console/lasting.rs"]
 mod lasting;
 #[path = "console/ledger.rs"]
@@ -717,7 +719,8 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     let stranger = stranger_dir.path().to_str().unwrap();
     let (refused, said) = client(&["--dir", stranger, "--peer", &peer, "get", "a"]);
     assert!(!refused, "a stranger is not served");
-    assert_eq!(said, "oleaph: no node answered", "and is told so");
+    let told = format!("oleaph: node 1 at {addr} does not let this client's key in");
+    assert_eq!(said, told, "and is told so");
     redis_clients_read_and_write(dir, &peer);
     daemon::a_program_lives_as_long_as_its_runner(dir, &peer);
     search::clients_search_across_shards(&mut console, dir, &peer);
@@ -1114,7 +1117,11 @@ fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
     let args = ["--id", "1", "--listen", "127.0.0.1:0", "--bft", charter];
     assert!(Console::start(&args, dir.path()).quit().is_empty(), "runs");
     assert!(dir.path().join("bft/40").is_dir(), "its journal");
+    let args = [&args[..], &["--metrics", "127.0.0.1:0"]].concat();
     let mut again = Console::start(&args, dir.path());
+    let page = http_get(&metrics_at(&again), "/metrics");
+    let abreast = "oleaph_committee_member_behind{shard=\"40\"} 0\n";
+    assert!(page.contains(abreast), "of itself alone: {page}");
     let backup = other.path().join("backup");
     let told = again.ask(&format!("backup {}", backup.display()), 1);
     assert!(told.starts_with("ok: 0 shards in "), "{told}");

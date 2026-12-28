@@ -1,25 +1,33 @@
-//! Changing what a space installs, as one of its controllers.
+//! Changing what a space installs, as one of its controllers or as a CI job.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::time::SystemTime;
 
 use oleaph_client::{Client, Controller, Shards as _};
 use oleaph_deploy::{
     Bucket, Built, Contents, Deployed, Destination, Families, FileName, Files, Version,
 };
+use oleaph_jobs::Right;
 use oleaph_join::resolve;
-use oleaph_meta::{Assurance, Outside, SpaceName};
+use oleaph_meta::{Assurance, Outside, SpaceName, stand_in};
 use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
+use oleaph_publish::Pass;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, AppName, Debut, Digest, Edition, Editions, Install};
 
 use crate::NodeError;
+use crate::args::installation::deploying::{Deploying, Deployment, Way};
+use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::publishing::Publishing;
-use crate::args::installation::{Deploying, Inquiry, Untold, listed, naming};
+use crate::args::installation::{Inquiry, Untold, listed, naming};
 use crate::args::{Installing, Joining};
 use crate::chores::install::{enlisted, told};
 use crate::space::KEPT_EVERY;
+
+/// The settings of a project, in the folder that a command is run in.
+const SETTINGS: &str = "oleaph.toml";
 
 /// A space whose cluster a controller joined.
 #[derive(Debug)]
@@ -123,16 +131,23 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
 }
 
 /// Puts the app that `deploying` names in place with its files, as one of the
-/// space's controllers, and says what it did.
+/// space's controllers or as a CI job, and says what it did.
 ///
 /// # Errors
 ///
-/// Those of [`install`], and when the folder is not one that a build left, or
-/// its bucket does not take the files.
-pub async fn deploy(deploying: &Deploying) -> Result<String, NodeError> {
-    let built = Built::open(deploying.folder())?;
-    let joined = Joined::to(deploying.joining()).await?;
-    let (app, debut) = (deploying.app(), deploying.debut());
+/// Those of [`install`], when the project's settings cannot be told or do not
+/// name the app that the command says no place for, when the folder is not one that a build left or its
+/// bucket does not take the files, and when a job has no token or the node
+/// refuses it.
+pub async fn deploy(deploying: Deploying) -> Result<String, NodeError> {
+    let deployment = deploying.settle(Path::new(SETTINGS))?;
+    let (joining, debut) = match deployment.way() {
+        Way::Joining(joining, debut) => (joining, *debut),
+        Way::Job(job) => return ask(job, &deployment).await,
+    };
+    let built = Built::open(deployment.folder())?;
+    let app = deployment.app();
+    let joined = Joined::to(joining).await?;
     let before = joined.editions(app).await?;
     if before.is_none() && debut == Debut::Trial {
         return Err(Untold::Uninstalled(app.clone()).into());
@@ -145,6 +160,35 @@ pub async fn deploy(deploying: &Deploying) -> Result<String, NodeError> {
     };
     let deployed = oleaph_deploy::deploy(&built, &to, (app, debut)).await?;
     Ok(said(&deployed, (app, debut), joined.name))
+}
+
+/// Does what `job` asks a node for, or tells the audience of the token that it
+/// needs for that.
+async fn ask(job: &Job, deployment: &Deployment) -> Result<String, NodeError> {
+    let (courier, space) = job.courier()?;
+    let (app, right) = (deployment.app(), job.right());
+    let pass = || Pass::told(|name| std::env::var(name).ok()).ok_or(NodeError::Passless);
+    if let Right::Closing(number) = right {
+        if job.doing() == Doing::Telling {
+            return Ok(courier.ask_to_close(number).audience());
+        }
+        courier.close(number, pass()?).await?;
+        return Ok(format!(
+            "ok: {space} removes {app}'s app for pull request {number}"
+        ));
+    }
+    let built = Built::open(deployment.folder())?;
+    if job.doing() == Doing::Telling {
+        return Ok(courier.ask(&built, app, right).await?.audience());
+    }
+    let deployed = courier.put(&built, (app, right), pass()?).await?;
+    let (app, debut) = match right {
+        Right::PullRequest(number) => (stand_in(app, number), Debut::Live),
+        Right::Candidate => (None, Debut::Trial),
+        Right::Live | Right::Closing(_) | _ => (None, Debut::Live),
+    };
+    let app = app.as_ref().unwrap_or_else(|| deployment.app());
+    Ok(said(&deployed, (app, debut), space))
 }
 
 /// What `deployed` did, for whoever asked for it.

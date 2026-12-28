@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 
-use oleaph_cft::{Index, Members};
+use oleaph_cft::{Index, Left, Members};
 use oleaph_crypto::VerifyingKey;
 use oleaph_metrics::Exposition;
 use oleaph_shard::{Halves, Shard, ShardId, ShardState};
@@ -48,6 +48,10 @@ type Replicas<C> = Mutex<BTreeMap<ShardId, Arc<Replica<C>>>>;
 ///   snapshot. If the node then applies a split that sows that shard
 ///   after all, its seed replaces the empty replica, unless the replica
 ///   holds a state already.
+/// - **Shards it leaves.** Once a replica learned that the members left it
+///   out ([`Replica::inquire`]), the store closes it and removes its
+///   state, and keeps what it must not forget. A seed of the shard plants
+///   nothing from then on: only the leader can bring it back.
 #[derive(Debug)]
 pub struct Store<C: Config, T> {
     shared: Arc<Shared<C, T>>,
@@ -105,7 +109,10 @@ impl<C: Config, T: Transport> Store<C, T> {
         store.plant_sown();
         {
             let _opening = store.shared.opening.lock();
-            for shard in shards {
+            // One whose replica was left out holds nothing to serve: it
+            // opens once mail comes.
+            let left = |shard: &ShardId| store.shared.layout.home(*shard).is_cleared();
+            for shard in shards.into_iter().filter(|shard| !left(shard)) {
                 let _replica: Arc<Replica<C>> = store.shared.open(shard)?;
             }
         }
@@ -376,12 +383,15 @@ impl<C: Config, T: Transport> Shared<C, T> {
     fn plant_one(&self, shard: ShardId, seed: Seed) -> Result<()> {
         let open = self.replicas.lock().get(&shard).cloned();
         if let Some(replica) = open {
-            if replica.is_initialized() {
+            if replica.is_initialized() || replica.left() != Left::Never {
                 self.nursery.forget(shard);
                 return self.layout.discard(shard);
             }
             drop(self.replicas.lock().remove(&shard));
             replica.shutdown(Stop::Cleanly)?;
+        } else if self.layout.home(shard).is_cleared() {
+            self.nursery.forget(shard);
+            return self.layout.discard(shard);
         }
         match seed {
             Seed::Encoded => {
@@ -397,6 +407,24 @@ impl<C: Config, T: Transport> Shared<C, T> {
         self.layout.discard(shard)?;
         let _replica: Arc<Replica<C>> = self.open(shard)?;
         Ok(())
+    }
+
+    /// Closes `replica`, which dropped its log, and removes its state.
+    fn clear(&self, replica: &Arc<Replica<C>>) -> Result<()> {
+        let _opening = self.opening.lock();
+        let shard = replica.shard_id();
+        {
+            let mut replicas = self.replicas.lock();
+            if !replicas
+                .get(&shard)
+                .is_some_and(|held| Arc::ptr_eq(held, replica))
+            {
+                return Ok(());
+            }
+            drop(replicas.remove(&shard));
+        }
+        replica.shutdown(Stop::Cleanly)?;
+        self.layout.home(shard).clear()
     }
 
     /// The replica of `shard`, opened empty if the node does not hold it
@@ -454,6 +482,11 @@ impl<C: Config, T: Transport> Inbox<C, T> {
             return Response::Refused(Refusal::Stopped);
         };
         replica.deliver(from, &peer, mails);
+        if replica.dropped() {
+            // Should it fail, the replica clears its state as it next
+            // opens.
+            let _cleared = self.shared.clear(&replica);
+        }
         Response::Received
     }
 

@@ -870,9 +870,14 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         Call::Install(name, install) => crate::client::install(meta, name, install)
             .await
             .map(Answer::Installing),
-        Call::Deliver(name, sent) => deliver(meta, name, sent, Installer::Operator)
-            .await
-            .map(Answer::Installing),
+        Call::Deliver(name, sent) => deliver(
+            meta,
+            name,
+            sent,
+            (Installer::Operator, seconds(SystemTime::now())),
+        )
+        .await
+        .map(Answer::Installing),
         Call::Part(name, digest) => part(meta, name, *digest, Installer::Operator)
             .await
             .map(Answer::Parted),
@@ -914,7 +919,8 @@ pub async fn answer_client(
         return Some(settled(installed.map(Answer::Installing)));
     }
     if let Call::Deliver(name, sent) = call {
-        let installed = deliver(meta, name, sent, Installer::Client(key)).await;
+        let by = (Installer::Client(key), seconds(SystemTime::now()));
+        let installed = deliver(meta, name, sent, by).await;
         return Some(settled(installed.map(Answer::Installing)));
     }
     if let Call::Enrol(name, enrolling) = call {
@@ -1279,7 +1285,7 @@ where
             let asked = ask(Call::Part(name.clone(), digest));
             async move { asked.await.and_then(parted) }
         };
-        return Consignment::send(version, send, fetch).await;
+        return Consignment::deliver(version, send, fetch).await;
     }
     ask(Call::Install(name, install)).await.and_then(installing)
 }
@@ -1517,8 +1523,8 @@ mod tests {
         // No spaces, mixes, durabilities, signers, apps, guarded
         // spaces, fuels, fuels of reads, heaps, bodies, destinations, searchable
         // spaces, grants
-        // or spending.
-        out.extend_from_slice(&[0; 60]);
+        // spending, or stand-ins.
+        out.extend_from_slice(&[0; 64]);
         out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
         for gateway in by_node.values() {
             gateway.encode(&mut out);
@@ -1684,6 +1690,7 @@ mod tests {
             spaces().prop_map(|space| Answer::Installing(Installing::Uncontrolled(space))),
             spaces().prop_map(|space| Answer::Installing(Installing::Reserved(space))),
             spaces().prop_map(|space| Answer::Installing(Installing::Unkept(space))),
+            spaces().prop_map(|space| Answer::Installing(Installing::Lent(space))),
             crate::apps::bodies::tests::lacked()
                 .prop_map(|parts| Answer::Installing(Installing::Lacking(parts))),
             Just(Answer::Parted(None)),
@@ -1847,8 +1854,8 @@ mod tests {
         );
         assert_eq!(Answer::decode(&[21]), Err(DecodeError::Tag(21)), "answer");
         assert_eq!(
-            Answer::decode(&[15, 9]),
-            Err(DecodeError::Tag(9)),
+            Answer::decode(&[15, 10]),
+            Err(DecodeError::Tag(10)),
             "installing"
         );
         assert_eq!(

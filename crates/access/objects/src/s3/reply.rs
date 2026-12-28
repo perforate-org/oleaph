@@ -10,10 +10,11 @@ use hyper::header::{
     LAST_MODIFIED,
 };
 use hyper::{Response, StatusCode};
+use oleaph_storage::BucketName;
 
 use crate::catalog::Listed;
 use crate::entry::{Bucket, ETag, Entry};
-use crate::name::{BucketName, ObjectKey};
+use crate::name::ObjectKey;
 use crate::s3::fault::Fault;
 use crate::s3::request::Shown;
 use crate::s3::text::{base64_encode, http_date, iso8601, xml};

@@ -1,0 +1,168 @@
+//! An app that is to be put in place with its files, as a command line names
+//! it.
+
+use std::path::{Path, PathBuf};
+
+use oleaph_jobs::Right;
+use oleaph_storage::{AppName, Debut};
+
+use crate::args::installation::job::{Doing, Job};
+use crate::args::installation::settings::{Settings, Unsettled};
+use crate::args::{Joining, Joins, Taken, UsageError, read};
+
+/// Where a build leaves an app and its files, unless told.
+const BUILT: &str = "dist/oleaph";
+
+/// How an app gets to its space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Way {
+    /// Whoever puts it there joins the space's cluster, as one of its
+    /// controllers, and has it run or tried beside the one that does.
+    Joining(Joining, Debut),
+    /// A CI job asks a node, as a publisher of the app.
+    Job(Job),
+}
+
+/// How an app gets to its space, as far as a command line says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Told {
+    /// All of it.
+    Way(Way),
+    /// What a CI job does, and asks for. The project's settings say the rest.
+    Job(Doing, Right),
+}
+
+/// An app that is to be put in place with its files, as a command line says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deploying {
+    told: Told,
+    app: AppName,
+    folder: Option<PathBuf>,
+}
+
+/// An app that is to be put in place with its files, from the folder that a
+/// build left, and how.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deployment {
+    way: Way,
+    app: AppName,
+    folder: PathBuf,
+}
+
+impl Deploying {
+    /// Reads the arguments after `deploy`.
+    pub(in crate::args) fn parse(
+        mut args: impl Iterator<Item = String>,
+    ) -> Result<Self, UsageError> {
+        let app = args.next().ok_or(UsageError::Missing("deploy <app>"))?;
+        let app = read("deploy", &app, |name| name.parse().ok())?;
+        let mut joins = Joins::default();
+        let (mut node, mut publisher, mut doing) = (None, None, None);
+        let (mut debut, mut folder) = (None, None);
+        let (mut pull, mut close) = (None, None);
+        while let Some(arg) = args.next() {
+            if joins.take(&arg, &mut args)? == Taken::Taken {
+                continue;
+            }
+            match arg.as_str() {
+                "--preview" => debut = Some(Debut::Trial),
+                "--from" => {
+                    let from = args.next().ok_or(UsageError::Missing("--from"))?;
+                    folder = Some(PathBuf::from(from));
+                }
+                "--to" => {
+                    let to = args.next().ok_or(UsageError::Missing("--to"))?;
+                    node = Some(read("--to", &to, |to| to.parse().ok())?);
+                }
+                "--publisher" => {
+                    let id = args.next().ok_or(UsageError::Missing("--publisher"))?;
+                    publisher = Some(read("--publisher", &id, |id| id.parse().ok())?);
+                }
+                "--audience" => doing = Some(Doing::Telling),
+                "--pr" => {
+                    let number = args.next().ok_or(UsageError::Missing("--pr"))?;
+                    pull = Some(read("--pr", &number, |number| number.parse().ok())?);
+                }
+                "--close" => close = Some(Right::Closing),
+                _ => return Err(UsageError::Option(arg)),
+            }
+        }
+        let right = match (pull, close, debut) {
+            (Some(_), _, Some(_)) => return Err(UsageError::Both("--pr", "--preview")),
+            (Some(number), Some(closing), None) => closing(number),
+            (Some(number), None, None) => Right::PullRequest(number),
+            (None, Some(_), _) => return Err(UsageError::Without("--close", "--pr")),
+            (None, None, Some(Debut::Trial)) => Right::Candidate,
+            (None, None, Some(Debut::Live) | None) => Right::Live,
+        };
+        let told = match (node, publisher) {
+            (None, None) => match (joins.named(), doing, pull) {
+                (None, doing, _) => Told::Job(doing.unwrap_or(Doing::Putting), right),
+                (Some(_), None, None) => {
+                    let debut = debut.unwrap_or(Debut::Live);
+                    Told::Way(Way::Joining(joins.joining()?, debut))
+                }
+                (Some(_), Some(_), _) => {
+                    return Err(UsageError::Without("--audience", "--publisher"));
+                }
+                (Some(_), None, Some(_)) => {
+                    return Err(UsageError::Without("--pr", "--publisher"));
+                }
+            },
+            (Some(_), None) => return Err(UsageError::Without("--to", "--publisher")),
+            (None, Some(_)) => return Err(UsageError::Without("--publisher", "--to")),
+            (Some(node), Some(publisher)) => {
+                let space = joins.space_alone("--publisher")?;
+                let asked = (doing.unwrap_or(Doing::Putting), right);
+                Told::Way(Way::Job(Job::new(node, (space, publisher), asked)))
+            }
+        };
+        Ok(Self { told, app, folder })
+    }
+
+    /// With what the project's settings in `file` say of the app, where the
+    /// command line says nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the settings cannot be told, or neither says how it gets there.
+    pub fn settle(self, file: &Path) -> Result<Deployment, Unsettled> {
+        let mut settings = Settings::read(file)?;
+        let place = settings.take(&self.app);
+        let from = self.folder.or_else(|| place.as_ref()?.folder());
+        let way = match (self.told, place) {
+            (Told::Way(way), _) => way,
+            (Told::Job(doing, right), Some(place)) => match place.job((doing, right)) {
+                Some(job) => Way::Job(job),
+                None => return Err(Unsettled::Unshown(self.app)),
+            },
+            (Told::Job(..), None) => return Err(Unsettled::Nowhere(self.app)),
+        };
+        Ok(Deployment {
+            way,
+            app: self.app,
+            folder: from.unwrap_or_else(|| PathBuf::from(BUILT)),
+        })
+    }
+}
+
+impl Deployment {
+    /// How it gets there.
+    #[must_use]
+    pub const fn way(&self) -> &Way {
+        &self.way
+    }
+
+    /// The app.
+    #[must_use]
+    pub const fn app(&self) -> &AppName {
+        &self.app
+    }
+
+    /// Where the build left it.
+    #[must_use]
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+}

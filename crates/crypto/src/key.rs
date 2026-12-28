@@ -555,6 +555,14 @@ fn read_tagged(text: &str) -> Result<(Algorithm, Vec<u8>), Untagged> {
     Ok((algorithm, bytes))
 }
 
+/// `bytes` as lowercase hexadecimal digits, which [`from_hex`] reads.
+#[must_use]
+pub fn to_hex(bytes: &[u8]) -> String {
+    let digit = |nibble: u8| char::from_digit(nibble.into(), 16);
+    let digits = bytes.iter().flat_map(|byte| [byte >> 4, byte & 15]);
+    digits.filter_map(digit).collect()
+}
+
 /// The bytes `hex` spells, in lowercase or uppercase hex, two digits per
 /// byte, if it is hex.
 #[must_use]
@@ -825,6 +833,13 @@ mod tests {
             Err(InvalidSignature::Length(Algorithm::Ed25519)),
             "too long"
         );
+    }
+
+    #[test]
+    fn bytes_are_spelled_in_lowercase_hex() {
+        let bytes = [0x00, 0x1f, 0xa0, 0xff];
+        assert_eq!(super::to_hex(&bytes), "001fa0ff");
+        assert_eq!(super::from_hex("001fa0ff").as_deref(), Some(&bytes[..]));
     }
 
     /// Decodes hex in tests.

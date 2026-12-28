@@ -12,6 +12,7 @@
 //! once for the process among its [`modules`]. Both halves of a split
 //! keep every app.
 
+pub(crate) mod bucket;
 pub(crate) mod charge;
 pub(crate) mod leaving;
 pub(crate) mod modules;
@@ -363,6 +364,7 @@ impl Procedures {
             }
             Install::App { .. }
             | Install::Removal(_)
+            | Install::Erasure(_)
             | Install::Writers(_)
             | Install::Fuel(_)
             | Install::ReadFuel(_)
@@ -403,7 +405,7 @@ impl Procedures {
                 modules::expect([editions.live()]);
                 let _was = self.apps.insert(app, editions);
             }
-            Install::Removal(app) => {
+            Install::Removal(app) | Install::Erasure(app) => {
                 let _was = self.apps.remove(&app);
                 let _granted = self.grants.remove(&app);
                 let _stood = self.curbs.remove(&app);

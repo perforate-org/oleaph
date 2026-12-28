@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::ops::ControlFlow;
 
 use futures_util::future::try_join_all;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -26,7 +27,8 @@ use oleaph_storage::{
 };
 
 use super::Installing;
-use crate::{MetaError, Result};
+use super::stand_ins::{self, Tenure};
+use crate::{MetaError, Result, Space};
 
 /// What the key of the body of a version begins with.
 const MODULES: &[u8] = b"module/";
@@ -58,21 +60,23 @@ impl Consignment {
     }
 
     /// Sends `body`, as a version of `app` that `debut` says, through `send`:
-    /// first what it is made of, then the parts that are lacking, packed over
-    /// those that `fetch` finds recorded.
+    /// first what it is made of, then the parts that are lacking, which `send`
+    /// goes on with, packed over those that `fetch` finds recorded. What `send`
+    /// breaks with came of it: nothing when parts were lacking to the last.
     ///
     /// # Errors
     ///
-    /// Those of `send` and `fetch`, and [`MetaError::Contended`] when parts were lacking
-    /// to the last.
-    pub(crate) async fn send<F, G>(
+    /// Those of `send` and `fetch`.
+    pub async fn send<F, G, T, E>(
         (app, body, debut): (&AppName, &[u8], Debut),
         mut send: impl FnMut(Self) -> F + Send,
         fetch: impl Fn(Digest) -> G + Send + Sync,
-    ) -> Result<Installing>
+    ) -> std::result::Result<Option<T>, E>
     where
-        F: Future<Output = Result<Installing>> + Send,
-        G: Future<Output = Result<Option<Packed>>> + Send,
+        F: Future<Output = std::result::Result<ControlFlow<T, Vec<Lacked>>, E>> + Send,
+        G: Future<Output = std::result::Result<Option<Packed>, E>> + Send,
+        T: Send,
+        E: Send,
     {
         let (manifest, parts) = Manifest::of(body);
         let mut lacking = Vec::new();
@@ -83,7 +87,7 @@ impl Consignment {
             let fetch = &fetch;
             let fetched = unknown.map(|base| async move {
                 let part = fetch(base).await?;
-                Result::Ok(part.map(|part| (base, part)))
+                Ok::<_, E>(part.map(|part| (base, part)))
             });
             bases.extend(try_join_all(fetched).await?.into_iter().flatten());
             let answer = send(Self {
@@ -93,11 +97,40 @@ impl Consignment {
                 parts: Packed::each(&manifest.pick(&parts, &lacking, &bases)),
             });
             match answer.await? {
-                Installing::Lacking(unkept) => lacking = unkept,
-                ended @ (Installing::Installed(_) | _) => return Ok(ended),
+                ControlFlow::Continue(unkept) => lacking = unkept,
+                ControlFlow::Break(ended) => return Ok(Some(ended)),
             }
         }
-        Err(MetaError::Contended)
+        Ok(None)
+    }
+
+    /// Has the meta shard install `body`, sent as [`Consignment::send`] does
+    /// through `send`, which says what it answers, and `fetch`.
+    ///
+    /// # Errors
+    ///
+    /// Those of `send` and `fetch`, and [`MetaError::Contended`] when parts
+    /// were lacking to the last.
+    pub(crate) async fn deliver<F, G>(
+        version: (&AppName, &[u8], Debut),
+        mut send: impl FnMut(Self) -> F + Send,
+        fetch: impl Fn(Digest) -> G + Send + Sync,
+    ) -> Result<Installing>
+    where
+        F: Future<Output = Result<Installing>> + Send,
+        G: Future<Output = Result<Option<Packed>>> + Send,
+    {
+        let send = |sent| {
+            let answer = send(sent);
+            async move {
+                Ok(match answer.await? {
+                    Installing::Lacking(parts) => ControlFlow::Continue(parts),
+                    ended @ (Installing::Installed(_) | _) => ControlFlow::Break(ended),
+                })
+            }
+        };
+        let ended: Result<_> = Box::pin(Self::send(version, send, fetch)).await;
+        ended?.ok_or(MetaError::Contended)
     }
 
     /// Its bytes, as whoever sends it to a node writes them.
@@ -195,14 +228,29 @@ impl Consignment {
         })
     }
 
-    /// Records in `txn` that the app of `space` has this version, whose
-    /// parts [`keep_part`] kept: whether it does.
+    /// Records in `txn` that the app of `space` has this version, whose parts
+    /// [`keep_part`] kept, and is there for what `held` says of its tenure as of
+    /// then: whether it does.
     ///
     /// # Errors
     ///
     /// As [`record_version`](super::record_version).
-    pub(crate) fn record(&self, txn: &mut impl Transaction, space: SpaceId) -> Result<bool> {
-        super::record_version(txn, (space, &self.app), &self.manifest, self.debut)
+    pub(crate) fn record(
+        &self,
+        txn: &mut impl Transaction,
+        space: Space,
+        held: (Tenure, u64),
+    ) -> Result<Installing> {
+        let id = space.id();
+        if !stand_ins::hold(txn, id, &self.app, held)? {
+            return Ok(Installing::Lent(space));
+        }
+        let kept = super::record_version(txn, (id, &self.app), &self.manifest, self.debut)?;
+        Ok(if kept {
+            Installing::Installed(space)
+        } else {
+            Installing::Unkept(space)
+        })
     }
 
     /// Appends `bytes(app) | debut u8 | manifest | count u32 | bytes(part)*`.

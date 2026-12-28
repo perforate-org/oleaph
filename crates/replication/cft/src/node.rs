@@ -60,6 +60,7 @@ use crate::position::{Index, Position, Term};
 
 use self::answer::{Answer, Lookout};
 pub use self::answer::{Ticket, Waiting};
+pub use self::compaction::Compaction;
 use self::disk::{Disk, Restart, Told, Until};
 use self::imager::{Busy, Handed, Imager};
 use self::reads::Reads;
@@ -68,6 +69,7 @@ pub use self::status::Status;
 pub use self::trail::{Trail, Trailed};
 
 mod answer;
+mod compaction;
 mod disk;
 mod imager;
 mod reads;
@@ -219,92 +221,6 @@ pub trait Machine: Send + 'static {
     fn restore(&mut self, stage: Self::Stage, at: Index) -> io::Result<()>;
 }
 
-/// When a replica puts a snapshot in place of the entries it applied.
-///
-/// Taking an image costs about as much as the state is large, so a
-/// replica that takes one after a fixed number of entries spends more of
-/// its time on images the larger its state grows. One that waits until
-/// its commands since the last image take about as many bytes as that
-/// image ([`Compaction::with_state`]) spends a bounded share of its work
-/// on them, however large its state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Compaction {
-    /// The fewest entries applied past the last snapshot.
-    entries: u64,
-    growth: Growth,
-    /// The most bytes the commands applied past it take, however few they
-    /// are, if they are bounded.
-    limit: Option<u64>,
-}
-
-/// What else a [`Compaction`] waits for, past its entries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Growth {
-    /// Nothing.
-    Entries,
-    /// Commands since the last image that take as many bytes as it did,
-    /// or `most` bytes, whichever is fewer.
-    State { most: u64 },
-}
-
-impl Compaction {
-    /// Once `entries` are applied past the last snapshot.
-    #[must_use]
-    pub const fn every(entries: u64) -> Self {
-        Self {
-            entries,
-            growth: Growth::Entries,
-            limit: None,
-        }
-    }
-
-    /// Once at least `entries` are applied past the last snapshot, and
-    /// their commands take as many bytes as the last image, or `most`
-    /// bytes, whichever is fewer: a replica that keeps its log no longer
-    /// than `most` bytes past its state.
-    #[must_use]
-    pub const fn with_state(entries: u64, most: u64) -> Self {
-        Self {
-            entries,
-            growth: Growth::State { most },
-            limit: None,
-        }
-    }
-
-    /// The same, but also once the commands applied past the last snapshot
-    /// take `bytes`, however few they are. The log since that snapshot is
-    /// in memory and on the disk, so a count of entries alone bounds
-    /// neither where the commands are large.
-    #[must_use]
-    pub const fn within(mut self, bytes: u64) -> Self {
-        self.limit = Some(bytes);
-        self
-    }
-
-    /// Never on its own, only when a follower needs one.
-    #[must_use]
-    pub const fn never() -> Self {
-        Self::every(u64::MAX)
-    }
-
-    /// Whether `applied` is far enough past `base`, whose image took
-    /// `imaged` bytes, where the commands applied since took `logged`.
-    const fn due(self, base: Index, applied: Index, (logged, imaged): (u64, u64)) -> bool {
-        if let Some(limit) = self.limit
-            && logged >= limit
-        {
-            return true;
-        }
-        if applied.get().saturating_sub(base.get()) < self.entries {
-            return false;
-        }
-        match self.growth {
-            Growth::Entries => true,
-            Growth::State { most } => logged >= imaged || logged >= most,
-        }
-    }
-}
-
 /// What became of a proposed command or change of members, where a
 /// command's machine gives `O` for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -363,6 +279,12 @@ pub enum Stopped {
         /// Where the journal's snapshot ends.
         snapshot: Index,
     },
+    /// The members left it out, as their leader said, and it dropped its
+    /// log: its journal holds only what it must not forget. The driver of
+    /// its machine removes the machine's state, and opens the replica
+    /// again once mail comes for it.
+    #[error("the members left the replica out")]
+    Dropped,
 }
 
 /// How often a replica syncs its journal, and so what it counts as held.
@@ -594,6 +516,19 @@ impl<O> Handle<O> {
         self.0.members()
     }
 
+    /// Asks the shard's members, those its log names and `others`, whether
+    /// they still name it. If their leader says that they do not, it drops
+    /// its log and stops: see [`Handle::dropped`].
+    pub fn inquire(&self, others: BTreeSet<NodeId>) {
+        self.0.inquire(others);
+    }
+
+    /// Whether it stopped as it dropped its log ([`Stopped::Dropped`]).
+    #[must_use]
+    pub fn dropped(&self) -> bool {
+        self.0.dropped()
+    }
+
     /// Whether it still runs: unlike [`Handle::status`], this never waits
     /// for the core.
     #[must_use]
@@ -645,11 +580,13 @@ trait Inbox<O>: Send + Sync {
     fn keep(&self, syncs: Syncs);
     fn protect(&self, protection: Protection);
     fn deliver(&self, from: NodeId, mail: Mail);
+    fn inquire(&self, others: BTreeSet<NodeId>);
     fn status(&self) -> Option<Status>;
     fn members(&self) -> Option<Arc<Members>>;
     /// How tasks that await its answers wait.
     fn lookout(&self) -> &Lookout;
     fn runs(&self) -> bool;
+    fn dropped(&self) -> bool;
     /// Stops taking work and lets the disk's thread go.
     fn close(&self);
     /// The first failure that stopped it, if one did.
@@ -1245,6 +1182,15 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
         }
     }
 
+    fn inquire(&self, others: BTreeSet<NodeId>) {
+        self.work(|driver| {
+            let mut asked = driver.core.members().everyone();
+            asked.extend(others);
+            let step = driver.core.inquire(asked);
+            driver.carry(step)
+        });
+    }
+
     fn status(&self) -> Option<Status> {
         if self.stopped() {
             return None;
@@ -1255,6 +1201,10 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
 
     fn runs(&self) -> bool {
         !self.stopped()
+    }
+
+    fn dropped(&self) -> bool {
+        lock(&self.failure).is_some_and(|failure| matches!(*failure, Some(Stopped::Dropped)))
     }
 
     fn lookout(&self) -> &Lookout {
@@ -1609,14 +1559,15 @@ impl<L: Link, M: Machine> Driver<L, M> {
         }
         // The snapshot is everything the replica keeps from now on, with
         // its term and vote and the entries after it.
+        let dropped = matches!(snapshot, Some(Snapshot::Dropped));
         let restart = snapshot.map(|snapshot| {
             let until = match &snapshot {
                 Snapshot::Taken { .. } => Until::Queued,
-                Snapshot::Received(_) => Until::Durable,
+                Snapshot::Received(_) | Snapshot::Dropped => Until::Durable,
             };
             Restart::new(
                 self.core.hard(),
-                (snapshot.base().clone(), snapshot.tail().to_vec()),
+                snapshot.into_parts(),
                 self.core.testimony(),
                 until,
             )
@@ -1625,6 +1576,10 @@ impl<L: Link, M: Machine> Driver<L, M> {
             self.overwritten(write);
         }
         self.disk.write(hard, restart, (accepted, writes))?;
+        if dropped {
+            // Its machine still holds what the log no longer does.
+            return Err(Stopped::Dropped);
+        }
         for outgoing in sends {
             let (to, message) = outgoing.into_parts();
             match message {
@@ -1636,7 +1591,9 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 | Message::Append(_)
                 | Message::Ack { .. }
                 | Message::Unheard { .. }
-                | Message::Handover { .. }) => self.link.send(to, Mail::Core(message)),
+                | Message::Handover { .. }
+                | Message::Inquiry { .. }
+                | Message::Dismiss { .. }) => self.link.send(to, Mail::Core(message)),
             }
         }
         if let Some(commit) = commit {
