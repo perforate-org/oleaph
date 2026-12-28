@@ -7,8 +7,8 @@ use std::time::Duration;
 use oleaph_client::Error::Contended;
 use oleaph_client::{Basis, Shards, Tries};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Defining, Draft, IndexChange, Mark, Parsed, Refused, Sequence,
-    Shape, Text, Unfit, Unplaced, Value, Written,
+    Answer, Answered, Catalog, Defining, Draft, IndexChange, Mark, Parsed, Permission, Permitting,
+    Refused, Sequence, Shape, Text, Unfit, Unplaced, Value, Written,
 };
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
@@ -68,10 +68,11 @@ enum Names {
     Own(Own, Counts),
 }
 
-/// What changes tables and indexes.
+/// What changes tables and indexes, and who may do what.
 enum Change<'a> {
     Indexes(&'a [IndexChange]),
     Tables(&'a Defining),
+    Grants(&'a Permitting),
 }
 
 impl<'shards, S: Shards> Transaction<'shards, S> {
@@ -110,8 +111,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Unanswered`], with [`Unanswered::Alone`] when it says who sees what,
-    /// and with
+    /// [`Unanswered`], with
     /// [`Error::Contended`](oleaph_client::Error::Contended) when the
     /// transaction is to be begun anew.
     pub async fn ask(
@@ -132,8 +132,8 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             Err(Unfit::Defining(defining)) => {
                 return self.define(so_far, Change::Tables(&defining)).await;
             }
-            Err(Unfit::Granting(_)) => {
-                return Err(Unanswered::Alone);
+            Err(Unfit::Granting(permitting)) => {
+                return self.define(so_far, Change::Grants(&permitting)).await;
             }
             parsed => parsed?,
         };
@@ -212,8 +212,16 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
                 (written, own, Counts::default())
             }
         };
+        if let Change::Grants(permitting) = change {
+            let (written, mut own, counts) = held;
+            let permission = Permission::of(permitting, own.latest())?;
+            own.grants_mut().grant(&self.basis, &permission).await?;
+            self.so_far = Some(SoFar::of(written, Names::Own(own, counts)));
+            return Ok(Answer::default());
+        }
         let site = Within::new(graph, held);
         let site = match change {
+            Change::Grants(_) => site,
             Change::Indexes(changes) => {
                 let mut indexing = Indexing::new(site);
                 for one in changes {

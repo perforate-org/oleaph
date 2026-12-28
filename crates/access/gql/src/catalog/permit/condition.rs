@@ -39,6 +39,30 @@ impl Comparison {
         Self::AtLeast,
     ];
 
+    /// What is so where this is not, of what can be compared.
+    pub(crate) const fn opposite(self) -> Self {
+        match self {
+            Self::Equal => Self::Unequal,
+            Self::Unequal => Self::Equal,
+            Self::Less => Self::AtLeast,
+            Self::AtMost => Self::More,
+            Self::More => Self::AtMost,
+            Self::AtLeast => Self::Less,
+        }
+    }
+
+    /// The same of the two the other way round.
+    pub(crate) const fn turned(self) -> Self {
+        match self {
+            Self::Equal => Self::Equal,
+            Self::Unequal => Self::Unequal,
+            Self::Less => Self::More,
+            Self::AtMost => Self::AtLeast,
+            Self::More => Self::Less,
+            Self::AtLeast => Self::AtMost,
+        }
+    }
+
     /// The operator that says so.
     pub(crate) const fn op(self) -> CmpOp {
         match self {
@@ -164,11 +188,24 @@ impl Test {
         comparison: Comparison,
         value: &Value,
     ) -> Result<Self, Unconditional> {
-        let kept = Kept::of(value).ok_or(Unconditional::Unkept)?;
+        Self::any(property, comparison, std::slice::from_ref(value))
+    }
+
+    /// That what is under `property` compares so with one of `values`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unconditional::Unkept`].
+    pub(crate) fn any(
+        property: Name,
+        comparison: Comparison,
+        values: &[Value],
+    ) -> Result<Self, Unconditional> {
+        let kept = values.iter().map(Kept::of).collect::<Option<_>>();
         Ok(Self {
             property,
             comparison,
-            with: With::Any(vec![kept]),
+            with: With::Any(kept.ok_or(Unconditional::Unkept)?),
         })
     }
 
