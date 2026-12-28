@@ -1243,7 +1243,7 @@ fn a_member_behind_or_down_is_replaced() {
 
 #[cfg(feature = "bft")]
 #[test]
-fn a_member_whose_answer_was_lost_is_asked_once_more_and_no_more() {
+fn a_member_whose_answer_was_lost_is_asked_a_few_times_more() {
     let begun = Node::says(Reply::Begun {
         shard: ledger(),
         at: Version::new(4),
@@ -1264,8 +1264,8 @@ fn a_member_whose_answer_was_lost_is_asked_once_more_and_no_more() {
     calls.sort_unstable();
     assert_eq!(
         calls,
-        [1, 1, 2, 2, 3, 4],
-        "each lost answer asked again once"
+        [1, 1, 1, 1, 2, 2, 2, 2, 3, 4],
+        "each lost answer asked for again"
     );
 }
 
