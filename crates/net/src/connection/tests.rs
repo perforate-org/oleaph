@@ -43,7 +43,7 @@ fn alone() -> (Store, crate::Server, oleaph_raft::Peer, tempfile::TempDir) {
 async fn an_endpoint_tells_whether_its_socket_is_cramped() {
     let addr = LOOPBACK.parse().unwrap();
     let endpoint = Endpoint::bind(addr, &secret(1), BTreeMap::new()).unwrap();
-    let (_socket, cramped) = crate::socket::bound(addr).unwrap();
+    let (_socket, cramped) = crate::endpoint::socket::bound(addr).unwrap();
     assert_eq!(endpoint.cramped(), cramped);
 }
 

@@ -1,5 +1,8 @@
 //! The server side, and the endpoint both sides share.
 
+mod knocks;
+pub(crate) mod socket;
+
 use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
@@ -19,7 +22,7 @@ use tokio::task::JoinSet;
 
 use crate::Inbox;
 #[cfg(feature = "bft")]
-use crate::bft::guests::{self, Guests, Knock};
+use crate::bft::guests::{self, Guests};
 #[cfg(feature = "bft")]
 use crate::bft::{Replicas, Share};
 use crate::connection::{Channel, Quic};
@@ -29,9 +32,10 @@ use crate::given::{
 };
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster, Strangers};
-use crate::socket::{self, Cramped};
 use crate::steer::{Steer, Steered, leading};
 use crate::tls::{Identity, presented_key};
+use knocks::{Knock, Knocks};
+use socket::Cramped;
 
 /// Why an endpoint could not start.
 #[derive(Debug, thiserror::Error)]
@@ -401,28 +405,13 @@ struct Serving {
     guests: Option<Arc<Guests>>,
 }
 
-impl Serving {
-    /// Lets whoever sent `incoming` shake hands, unless as many strangers do
-    /// as a node that takes guests lets.
-    #[cfg(feature = "bft")]
-    fn knock(&self, incoming: quinn::Incoming) -> Option<(quinn::Incoming, Option<Knock>)> {
-        let Some(guests) = &self.guests else {
-            return Some((incoming, None));
-        };
-        let (incoming, knock) = guests.knock(incoming)?;
-        Some((incoming, Some(knock)))
-    }
-}
-
 /// Accepts connections until the endpoint closes.
 async fn accept(endpoint: quinn::Endpoint, roster: Arc<Roster>, serving: Serving) {
+    let knocks = Knocks::default();
     while let Some(incoming) = endpoint.accept().await {
-        #[cfg(feature = "bft")]
-        let Some(incoming) = serving.knock(incoming) else {
+        let Some(incoming) = knocks.knock(incoming) else {
             continue;
         };
-        #[cfg(not(feature = "bft"))]
-        let incoming = (incoming, ());
         drop(tokio::spawn(connection(
             incoming,
             Arc::clone(&roster),
@@ -434,14 +423,12 @@ async fn accept(endpoint: quinn::Endpoint, roster: Arc<Roster>, serving: Serving
 /// Serves one connection: one request per bidirectional stream, each in
 /// its own task, and the messages posted on each unidirectional stream,
 /// in order.
-async fn connection<Knock>(
+async fn connection(
     (incoming, knock): (quinn::Incoming, Knock),
     roster: Arc<Roster>,
     serving: Serving,
 ) {
-    let shaken = incoming.await;
-    drop(knock);
-    let Ok(connection) = shaken else {
+    let Some(connection) = knock.shake(incoming).await else {
         return;
     };
     let Some(key) = peer_key(&connection).map(Arc::new) else {
@@ -450,7 +437,12 @@ async fn connection<Knock>(
     };
     #[cfg(feature = "bft")]
     let guest = match (&serving.guests, roster.identify(&key)) {
-        (Some(guests), Some(Caller::Guest)) => guests.seat(&connection, Arc::clone(&key)),
+        (Some(guests), Some(Caller::Guest)) => {
+            let Some(guest) = guests.seat(&connection, Arc::clone(&key)) else {
+                return cut_off(&connection);
+            };
+            Some(guest)
+        }
         (Some(_), Some(Caller::Node(_) | Caller::Member(_) | Caller::Client)) => {
             connection.set_receive_window(quinn::VarInt::MAX);
             None
@@ -472,8 +464,7 @@ async fn connection<Knock>(
         };
         #[cfg(feature = "bft")]
         if caller == Caller::Guest {
-            // One without a seat came when there was none left, or was not a
-            // guest before.
+            // One without a seat was not a guest before.
             let Some(guest) = &guest else {
                 return cut_off(&connection);
             };

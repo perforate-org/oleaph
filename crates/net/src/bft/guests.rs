@@ -12,7 +12,7 @@
 //! ([`oleaph_client::admit_guest`]).
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Weak};
 use std::thread::available_parallelism;
@@ -21,6 +21,7 @@ use std::time::Duration;
 use oleaph_client::{Admitted, Introduction, Reply, Request};
 use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, VerifyingKey};
+use oleaph_doors::Network;
 use oleaph_storage::{Abort, Barred};
 use parking_lot::Mutex;
 use quinn::VarInt;
@@ -53,13 +54,6 @@ const ROOM_EACH: usize = 64 << 20;
 /// How many connections the guests from one place have.
 const SEATS_EACH: usize = 32;
 
-/// How many of one place shake hands at once, whoever they turn out to be.
-const KNOCKS_EACH: usize = 16;
-
-/// How many may shake hands before each has to show that it is where it says:
-/// that takes it a round trip more.
-const KNOCKS_UNSHOWN: usize = 64;
-
 /// How long a request may take, from its first byte to when its answer has
 /// arrived: an order may wait for its height for some of that.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -73,27 +67,8 @@ pub(crate) struct Guests {
     room: Arc<Semaphore>,
     /// How many requests may be worked on: each takes a core.
     turns: Arc<Semaphore>,
-    /// How many may shake hands unshown.
-    knocks: Arc<Semaphore>,
-    /// The places that someone is here from.
-    places: Mutex<BTreeMap<Place, Weak<Lot>>>,
-}
-
-/// Where a guest comes from: an address of the fourth version of the
-/// internet protocol, or the network of one of the sixth, all of whose
-/// addresses are usually one party's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Place(Ipv6Addr);
-
-impl Place {
-    fn of(address: IpAddr) -> Self {
-        /// The bits that name a network.
-        const NETWORK: u128 = u128::MAX << 64;
-        match address.to_canonical() {
-            IpAddr::V4(address) => Self(address.to_ipv6_mapped()),
-            IpAddr::V6(address) => Self((address.to_bits() & NETWORK).into()),
-        }
-    }
+    /// The places that someone is here from, this machine among them.
+    places: Mutex<BTreeMap<Option<Network>, Weak<Lot>>>,
 }
 
 /// What is left to those from one place.
@@ -101,7 +76,6 @@ impl Place {
 struct Lot {
     seats: Arc<Semaphore>,
     room: Arc<Semaphore>,
-    knocks: Arc<Semaphore>,
 }
 
 impl Default for Lot {
@@ -110,18 +84,8 @@ impl Default for Lot {
         Self {
             seats: left(SEATS_EACH),
             room: left(ROOM_EACH),
-            knocks: left(KNOCKS_EACH),
         }
     }
-}
-
-/// Permission to shake hands, given back when it is dropped.
-#[derive(Debug)]
-pub(crate) struct Knock {
-    /// None for one that showed where it is.
-    unshown: Option<OwnedSemaphorePermit>,
-    _each: OwnedSemaphorePermit,
-    _lot: Arc<Lot>,
 }
 
 impl Guests {
@@ -135,13 +99,12 @@ impl Guests {
             seats: left(most.min(Semaphore::MAX_PERMITS)),
             room: left(ROOM),
             turns: left(cores.div_ceil(2)),
-            knocks: left(KNOCKS_UNSHOWN),
             places: Mutex::default(),
         }
     }
 
     fn lot(&self, address: IpAddr) -> Arc<Lot> {
-        let place = Place::of(address);
+        let place = Network::of(address);
         let mut places = self.places.lock();
         if let Some(lot) = places.get(&place).and_then(Weak::upgrade) {
             return lot;
@@ -150,29 +113,6 @@ impl Guests {
         let lot = Arc::new(Lot::default());
         let _gone = places.insert(place, Arc::downgrade(&lot));
         lot
-    }
-
-    /// Lets whoever sent `incoming` shake hands, unless too many from its
-    /// place do, or it is yet to show that it is there.
-    pub(crate) fn knock(&self, incoming: quinn::Incoming) -> Option<(quinn::Incoming, Knock)> {
-        let lot = self.lot(incoming.remote_address().ip());
-        let Ok(each) = Arc::clone(&lot.knocks).try_acquire_owned() else {
-            incoming.refuse();
-            return None;
-        };
-        let mut knock = Knock {
-            unshown: None,
-            _each: each,
-            _lot: lot,
-        };
-        if !incoming.remote_address_validated() {
-            knock.unshown = Arc::clone(&self.knocks).try_acquire_owned().ok();
-            if knock.unshown.is_none() {
-                let _asked = incoming.retry();
-                return None;
-            }
-        }
-        Some((incoming, knock))
     }
 
     /// Takes who holds `key`, on `connection`, as a guest, if there is a seat
@@ -374,32 +314,16 @@ pub(crate) fn introduced(bytes: &[u8]) -> Option<(Introduction, &[u8])> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::num::NonZeroU32;
     use std::sync::Arc;
     use std::time::Duration;
 
-    use oleaph_crypto::NodeSecret;
-    use oleaph_raft::{Member, NodeId, Settings};
-    use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
     use tokio::time::timeout;
 
-    use super::{Guests, KNOCKS_UNSHOWN, LONGEST, Place, ROOM, ROOM_EACH, Room, SEATS_EACH};
-    use crate::roster::{Roster, Strangers};
-    use crate::tls::Identity;
-    use crate::{Endpoint, Store};
+    use super::{Guests, LONGEST, ROOM, ROOM_EACH, Room, SEATS_EACH};
 
     fn guests(most: u32) -> Arc<Guests> {
         Arc::new(Guests::new(NonZeroU32::new(most).unwrap()))
-    }
-
-    #[test]
-    fn those_of_one_network_are_from_one_place() {
-        let place = |address: &str| Place::of(address.parse().unwrap());
-        assert_eq!(place("192.0.2.1"), place("::ffff:192.0.2.1"), "mapped");
-        assert_ne!(place("192.0.2.1"), place("192.0.2.2"));
-        assert_eq!(place("2001:db8:0:1::1"), place("2001:db8:0:1:f::2"));
-        assert_ne!(place("2001:db8:0:1::1"), place("2001:db8:0:2::1"));
     }
 
     #[test]
@@ -477,49 +401,5 @@ mod tests {
         let left = [&guests.room, &visit.lot.room].map(|room| room.available_permits());
         drop(visit);
         assert_eq!(left, [ROOM, ROOM_EACH], "all given back");
-    }
-
-    #[tokio::test]
-    async fn one_shows_that_it_is_there_first_while_many_who_did_not_shake_hands() {
-        let here = "127.0.0.1:0".parse().unwrap();
-        let member = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
-        let identity = Identity::new(member.secret()).unwrap();
-        let bound = Endpoint::bind(here, member.secret(), BTreeMap::new()).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let located = member.at(bound.local_addr().unwrap());
-        let settings = Settings::default();
-        let store = Store::open(located, dir.path(), settings, bound.transport()).unwrap();
-        let memberships = store.inbox().memberships();
-        let known = (Vec::new(), Strangers::Guests);
-        let roster = Roster::new(BTreeMap::new(), memberships, None, known);
-        let tls = QuicServerConfig::try_from(identity.server(Arc::new(roster)).unwrap());
-        let serves = quinn::ServerConfig::with_crypto(Arc::new(tls.unwrap()));
-        let node = quinn::Endpoint::server(serves, here).unwrap();
-        let client = quinn::Endpoint::client(here).unwrap();
-        let trusting = identity.client(&identity.key().unwrap()).unwrap();
-        let trusting = QuicClientConfig::try_from(trusting).unwrap();
-        let config = quinn::ClientConfig::new(Arc::new(trusting));
-        let comes = || {
-            let to = node.local_addr().unwrap();
-            client.connect_with(config.clone(), to, "oleaph").unwrap()
-        };
-        let guests = guests(9);
-        let knocks = async || {
-            let incoming = timeout(Duration::from_secs(5), node.accept()).await;
-            guests.knock(incoming.expect("it comes").unwrap())
-        };
-
-        let _first = comes();
-        let (_incoming, knock) = knocks().await.expect("few do");
-        assert!(knock.unshown.is_some(), "it is counted");
-        assert_eq!(guests.knocks.available_permits(), KNOCKS_UNSHOWN - 1);
-        drop(knock);
-
-        let many = u32::try_from(KNOCKS_UNSHOWN).unwrap();
-        let _many = guests.knocks.try_acquire_many(many).unwrap();
-        let _second = comes();
-        assert!(knocks().await.is_none(), "it is asked to");
-        let (_shown, there) = knocks().await.expect("it did");
-        assert!(there.unshown.is_none(), "it is not one of them");
     }
 }

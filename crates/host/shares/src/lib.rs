@@ -1,7 +1,7 @@
 //! What Oleaph DB holds of those it serves, shared out among them.
 //!
-//! What a process holds of the requests of its clients, or a shard of the
-//! commands that wait for a block, has a bound, and whoever sends the most
+//! What a process holds of the requests of its clients, a member of the
+//! commands that wait for a block, or a node of handshakes, has a bound, and whoever sends the most
 //! must not take all there is within it. So how much one may hold depends on
 //! how much is left ([`Portion`]): whoever holds much leaves room to those who
 //! come next. As switches share their buffers among their ports, by "dynamic
@@ -75,7 +75,7 @@ impl Portion {
     }
 }
 
-/// Room for so many bytes, which those named by a `K` share.
+/// Room for so many, bytes or whatever else, which those named by a `K` share.
 #[derive(Debug)]
 pub struct Store<K>(Arc<Mutex<Stored<K>>>);
 
@@ -99,7 +99,7 @@ struct Stored<K> {
 pub struct Full;
 
 impl<K: Ord + Copy> Store<K> {
-    /// Room for `most` bytes.
+    /// Room for `most`.
     #[must_use]
     pub fn of(most: usize) -> Self {
         Self(Arc::new(Mutex::new(Stored {
@@ -109,12 +109,12 @@ impl<K: Ord + Copy> Store<K> {
         })))
     }
 
-    /// Makes it room for `most` bytes. What it holds beyond that it keeps.
+    /// Makes it room for `most`. What it holds beyond that it keeps.
     pub fn allow(&self, most: usize) {
         self.0.lock().most = most;
     }
 
-    /// How many bytes it holds.
+    /// How many it holds.
     #[must_use]
     pub fn held(&self) -> usize {
         self.0.lock().held
@@ -133,7 +133,7 @@ impl<K: Ord + Copy> Store<K> {
 }
 
 impl<K: Ord + Copy> Stored<K> {
-    /// Holds `more` bytes for `whom`, who may hold `portion`.
+    /// Holds `more` for `whom`, who may hold `portion`.
     fn take(&mut self, (whom, portion): (K, Portion), more: usize) -> Result<(), Full> {
         let held = self.held.saturating_add(more);
         let left = self.most.checked_sub(held).ok_or(Full)?;
@@ -162,20 +162,20 @@ pub struct Load<K: Ord + Copy> {
 }
 
 impl<K: Ord + Copy> Load<K> {
-    /// Holds `bytes` from now on, instead of what it held.
+    /// Holds `many` from now on, instead of what it held.
     ///
     /// # Errors
     ///
     /// When the store has no room for that: it holds what it held.
-    pub fn hold(&mut self, bytes: usize) -> Result<(), Full> {
-        if let Some(more) = bytes.checked_sub(self.held).filter(|more| *more > 0) {
+    pub fn hold(&mut self, many: usize) -> Result<(), Full> {
+        if let Some(more) = many.checked_sub(self.held).filter(|more| *more > 0) {
             let whom = (self.whom, self.portion);
             self.store.0.lock().take(whom, more)?;
         } else {
-            let less = self.held.saturating_sub(bytes);
+            let less = self.held.saturating_sub(many);
             self.store.0.lock().give_back(self.whom, less);
         }
-        self.held = bytes;
+        self.held = many;
         Ok(())
     }
 }

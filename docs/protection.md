@@ -46,6 +46,18 @@ those that wait, for all the shards it is a member of.
   committee, or tries again until its own deadline.
 - **A write that expired as it waited is dropped**, and takes no room in a block.
 
+## Handshakes between nodes
+
+Nodes, and clients that speak Oleaph's own protocol, connect over QUIC. A node shakes hands with
+1,024 of them at once, before it knows whether it trusts their keys.
+
+- **Who has many under way leaves twice as much to others**: those from one address or network have a
+  third of them at most. One more is not answered, and asks again by itself.
+- **While 64 or more shake hands, each has to show first that it is at the address it says**, so
+  made-up addresses take no room.
+- **A handshake has 10 seconds.** One whose key the node does not trust ends there, unless the node
+  takes [guests](shared-shards.md).
+
 ## Around the node
 
 - Do not open the Redis port to the internet: it has no passwords and no encryption. Clients that
