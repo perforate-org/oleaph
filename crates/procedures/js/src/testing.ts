@@ -25,6 +25,7 @@
  */
 
 import type * as clockHost from "oleaph:db/clock@0.1.0";
+import type * as formatsHost from "oleaph:db/formats@0.1.0";
 import type * as keysHost from "oleaph:db/keys@0.1.0";
 import { registerHooks } from "node:module";
 import { t } from "@oleaph/data";
@@ -166,7 +167,9 @@ class TestDb {
   /** @internal The functions of the host, by interface. */
   get host(): Record<string, object> {
     const clock: typeof clockHost = { now: () => this.#now };
-    return { keys: this.#own.host, shared: this.#shared.host, clock };
+    // No other version of the app runs, so it writes the newest format.
+    const formats: typeof formatsHost = { writing: () => undefined };
+    return { keys: this.#own.host, shared: this.#shared.host, clock, formats };
   }
 }
 

@@ -1,5 +1,7 @@
 //! What can go wrong between typed data and the bytes it is kept as.
 
+use crate::format::Format;
+
 /// Why bytes are not the key or value a map's types say they are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -33,6 +35,13 @@ pub enum Malformed {
     /// lie one after another to its end.
     #[error("not a record")]
     Record,
+    /// A value that says its format in a way that no one writes.
+    #[error("not the mark of a format")]
+    Mark,
+    /// A value of a format that its map does not know how to read, or to
+    /// write.
+    #[error("the map does not know format {0}")]
+    Format(Format),
 }
 
 /// A record of more properties, or of longer values, than one keeps.
