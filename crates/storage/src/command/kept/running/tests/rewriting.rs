@@ -551,3 +551,15 @@ fn a_version_with_no_way_back_writes_its_format_at_once() {
     let none = Outcome::Aborted(Abort::Outdated(format(2)));
     assert_eq!(install(&mut state, 10, with("echo")), none);
 }
+
+/// The interpreter keeps when a value goes away for these alone.
+#[test]
+fn a_rewriting_tells_which_values_it_was_given() {
+    let key = |name: &[u8]| [shop().area().as_slice(), name].concat();
+    let entry = |name: &[u8]| (name.to_vec(), b"old".to_vec());
+    let rewriting = Call::rewriting(shop(), vec![entry(b"a"), entry(b"b")]);
+    assert!(rewriting.is_to_rewrite(&key(b"a")) && rewriting.is_to_rewrite(&key(b"b")));
+    assert!(!rewriting.is_to_rewrite(&key(b"old")));
+    let change = Call::change(shop(), Format::FIRST);
+    assert!(!change.is_to_rewrite(&key(b"a")));
+}
