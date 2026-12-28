@@ -759,8 +759,8 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
     };
     let (author, id) = (lean.header().author(), lean.header().id());
     let made = cluster.replica(author.get());
-    assert!(made.inner.lock().member.knows(id), "its author's");
-    assert!(!made.inner.lock().member.knows(BlockId::new([7; 32])));
+    assert!(made.inner.lock().member.core.knows(id), "its author's");
+    assert!(!made.inner.lock().member.core.knows(BlockId::new([7; 32])));
     let whole = made.inner.lock().member.core.block(id).cloned().unwrap();
     let (lean, message) = (Message::Lean(lean), Message::Blocks(vec![whole]));
     let mut checked = BTreeSet::new();
@@ -783,15 +783,15 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
     );
     assert_eq!(fresh(&message, &mut checked), 0, "none again");
     assert_eq!(fresh(&Message::Awaits, &mut checked), 0);
-    assert_eq!(Foresight::named([&message]), checked, "the blocks it names");
+    assert_eq!(Foresight::whole([&message]), checked, "the blocks it names");
     assert_eq!(
-        Foresight::named([&lean]),
-        checked,
-        "and without its commands"
+        Foresight::whole([&lean]),
+        BTreeSet::new(),
+        "not one without its commands"
     );
-    assert!(Foresight::named([&ahead]).is_empty());
+    assert!(Foresight::whole([&ahead]).is_empty());
     assert!(!Foresight::signed(&Message::Awaits));
-    assert!(Foresight::named([&Message::Awaits]).is_empty());
+    assert!(Foresight::whole([&Message::Awaits]).is_empty());
 }
 
 #[test]
@@ -1566,13 +1566,46 @@ fn a_replica_takes_in_what_its_transport_gathered_as_it_does_each_alone() {
         for node in 1..=4 {
             let gathered = flights.iter().filter(|(_, to, _)| to.get() == node);
             let gathered = gathered.map(|(from, _, message)| (*from, message.clone()));
-            cluster.replica(node).receive_all(gathered);
+            cluster
+                .replica(node)
+                .receive_all([cluster.replica(node).foresee(gathered)]);
         }
     }
     assert!(applied(&mut waited));
     for node in 1..=4 {
         assert_eq!(cluster.read(node, "a").as_deref(), Some(b"1".as_slice()));
     }
+}
+
+#[test]
+fn a_replica_checks_ahead_while_its_state_is_held_and_no_block_twice() {
+    let cluster = Cluster::new();
+    let _given = cluster.put(1, put(1, "a", b"1"));
+    let replica = cluster.replica(2);
+    let before = replica.intake.foresight();
+    let block = loop {
+        let next = cluster.net.flights.lock().pop_front();
+        let (from, to, message) = next.expect("a block is made");
+        if let Message::Lean(lean) = &message {
+            let author = cluster.replica(from.get()).inner.lock();
+            break author.member.core.block(lean.header().id()).cloned();
+        }
+        cluster.replica(to.get()).receive(from, message);
+    };
+    let block = block.expect("its author has it");
+    let id = BTreeSet::from([block.header().id()]);
+    let author = block.header().author();
+    let held = replica.inner.lock();
+    let foreseen = replica.foresee([(author, Message::Blocks(vec![block]))]);
+    assert_eq!(replica.sighted.lock().among(&id), id, "not again");
+    drop(held);
+    replica.receive_all([foreseen]);
+    assert!(
+        id.iter()
+            .all(|id| replica.inner.lock().member.core.knows(*id))
+    );
+    let after = replica.intake.foresight();
+    assert!(!Arc::ptr_eq(&before, &after), "as the member does now");
 }
 
 /// A host with the clock every host has unless it brings its own.
