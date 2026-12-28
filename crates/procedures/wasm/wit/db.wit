@@ -23,8 +23,12 @@ interface keys {
 
   /// The value `key` holds, if it lives.
   get: func(key: list<u8>) -> result<option<list<u8>>, refusal>;
-  /// Sets `key` to `value`: the value it held before.
+  /// Sets `key` to `value`, which lasts: the value it held before.
   put: func(key: list<u8>, value: list<u8>) -> result<option<list<u8>>, refusal>;
+  /// Sets `key` to `value` until `expires-in` milliseconds after the moment
+  /// the call runs at, from when on it holds nothing: the value it held
+  /// before. A later `put` has it last; a later `add` leaves it its end.
+  put-expiring: func(key: list<u8>, value: list<u8>, expires-in: u64) -> result<option<list<u8>>, refusal>;
   /// Removes `key`: the value it held.
   take: func(key: list<u8>) -> result<option<list<u8>>, refusal>;
   /// Adds `by` to the integer `key` holds in decimal, none being zero,
@@ -55,8 +59,12 @@ interface shared {
 
   /// The value `key` holds, if it lives.
   get: func(key: list<u8>) -> result<option<list<u8>>, refusal>;
-  /// Sets `key` to `value`: the value it held before.
+  /// Sets `key` to `value`, which lasts: the value it held before.
   put: func(key: list<u8>, value: list<u8>) -> result<option<list<u8>>, refusal>;
+  /// Sets `key` to `value` until `expires-in` milliseconds after the moment
+  /// the call runs at, from when on it holds nothing: the value it held
+  /// before. A later `put` has it last; a later `add` leaves it its end.
+  put-expiring: func(key: list<u8>, value: list<u8>, expires-in: u64) -> result<option<list<u8>>, refusal>;
   /// Removes `key`: the value it held.
   take: func(key: list<u8>) -> result<option<list<u8>>, refusal>;
   /// Adds `by` to the integer `key` holds in decimal, none being zero,
