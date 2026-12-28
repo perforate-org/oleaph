@@ -226,6 +226,10 @@ enum Node {
     /// on, in order.
     #[cfg(feature = "bft")]
     Applies,
+    /// It cannot be reached until it was asked this often. Once it is handed
+    /// an ingress then, it passes that on, and all settle it at version 5.
+    #[cfg(feature = "bft")]
+    Boots(u32),
     /// It answers a batch with one status too few, and tells each
     /// ingress settled at version 20 when asked after.
     #[cfg(feature = "bft")]
@@ -240,6 +244,34 @@ enum Node {
 }
 
 impl Node {
+    /// What `node` of `nodes` answers, asked `request`, if it
+    /// [boots](Self::Boots): how its committee changed it tells at all
+    /// times.
+    #[cfg(feature = "bft")]
+    fn boots(
+        nodes: &mut BTreeMap<NodeId, Self>,
+        node: NodeId,
+        request: &Request,
+    ) -> Option<io::Result<Reply>> {
+        let Some(Self::Boots(left)) = nodes.get_mut(&node) else {
+            return None;
+        };
+        if matches!(request, Request::Shard(_, Call::Successions(_))) {
+            return None;
+        }
+        if let Some(less) = left.checked_sub(1) {
+            *left = less;
+            return Some(Err(io::ErrorKind::NotConnected.into()));
+        }
+        if matches!(request, Request::Shard(_, Call::Submit(_))) {
+            let settles = Self::Settles(Outcome::Committed(Version::new(5)));
+            for each in nodes.values_mut() {
+                *each = settles.clone();
+            }
+        }
+        Some(Ok(Reply::Status(crate::Status::Pending)))
+    }
+
     /// A node that answers every request with `reply`.
     fn says(reply: Reply) -> Self {
         Self::Says(Box::new(reply))
@@ -331,6 +363,12 @@ impl Nodes {
 impl Reach for Nodes {
     async fn reach(&self, node: NodeId, _peer: &Peer, request: &Request) -> io::Result<Reply> {
         self.asked.lock().push((node, request.clone()));
+        #[cfg(feature = "bft")]
+        let booting = Node::boots(&mut self.behaviour.lock(), node, request);
+        #[cfg(feature = "bft")]
+        if let Some(answer) = booting {
+            return answer;
+        }
         let behaviour = self.behaviour.lock().get(&node).cloned();
         match (behaviour.unwrap_or(Node::Down), request) {
             (Node::Down, _) => Err(io::ErrorKind::NotConnected.into()),
@@ -367,6 +405,8 @@ impl Reach for Nodes {
             }
             #[cfg(feature = "bft")]
             (Node::Applies, _) => Ok(Reply::Status(crate::Status::Pending)),
+            #[cfg(feature = "bft")]
+            (Node::Boots(_), _) => Err(io::ErrorKind::NotConnected.into()),
             #[cfg(feature = "bft")]
             (Node::Short, Request::Shard(_, Call::Submit(_))) => {
                 Ok(Reply::Statuses(vec![crate::Status::Applied(
