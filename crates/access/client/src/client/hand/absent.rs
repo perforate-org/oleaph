@@ -6,11 +6,14 @@
 //! whole lifetime, and with them the batches in flight, until none is
 //! left to fly. A member that answered nothing for [`GRACE`] counts as
 //! away: the client hands its writes and its questions to the others
-//! first, and asks it once every [`PROBE`] until it answers again, beside
+//! first. So does one that did not answer about a write that took long and
+//! settled without it ([`Usual`](super::Usual)). The client asks a member
+//! that is away once every [`PROBE`] until it answers again, beside
 //! the members a write needs, so that no write waits to learn whether it
 //! is back. A member that is only slow answers within the grace, and keeps
 //! its turn.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -23,6 +26,10 @@ const GRACE: Duration = Duration::from_secs(2);
 
 /// How often the client asks a member it counts away whether it is back.
 const PROBE: Duration = Duration::from_secs(1);
+
+/// How much later than enough others a member may answer about a write that
+/// took long: where the whole committee took long, all answer at about once.
+const AMONG: Duration = Duration::from_millis(20);
 
 /// The members that answered nothing since they last answered.
 #[derive(Debug, Default)]
@@ -52,18 +59,33 @@ impl Absent {
         });
     }
 
+    /// The member `id` was asked before `now`, and did not answer though
+    /// others did, long since: it counts as away unless it answers soon.
+    pub(crate) fn passed_by(&self, id: NodeId, now: Deadline) {
+        let since = now.ago(GRACE.saturating_sub(AMONG));
+        let _missed = self
+            .members
+            .lock()
+            .entry(id)
+            .and_modify(|unanswered| unanswered.since = unanswered.since.min(since))
+            .or_insert(Unanswered { since, asked: now });
+    }
+
     /// Whether the member `id` counts as away at `now`: it answered nothing
     /// for the grace.
     pub(crate) fn away(&self, id: NodeId, now: Deadline) -> bool {
-        self.members
-            .lock()
-            .get(&id)
-            .is_some_and(|unanswered| unanswered.away(now))
+        self.since(id, now).is_some()
+    }
+
+    /// Since when the member `id` answered nothing, if it counts as away.
+    fn since(&self, id: NodeId, now: Deadline) -> Option<Deadline> {
+        let unanswered = self.members.lock().get(&id).copied()?;
+        unanswered.away(now).then_some(unanswered.since)
     }
 
     /// The members of `committee` in the order to hand the `turn`-th write
     /// to them, or to ask after it, those that count as away at `now` after
-    /// all the others.
+    /// all the others, the one that has been for longest last.
     ///
     /// Each of the others is the first of as many turns, and each of the
     /// rest the second of as many of those: what one does not take is
@@ -74,13 +96,17 @@ impl Absent {
         turn: usize,
         now: Deadline,
     ) -> impl Iterator<Item = NodeId> + use<> {
-        let (away, here): (Vec<_>, Vec<_>) = committee
-            .iter()
-            .copied()
-            .partition(|id| self.away(*id, now));
-        shared_out(here, turn)
-            .into_iter()
-            .chain(shared_out(away, turn))
+        let mut here = Vec::new();
+        let mut away = BTreeMap::new();
+        for id in committee {
+            match self.since(*id, now) {
+                Some(since) => drop(away.insert(*id, since)),
+                None => here.push(*id),
+            }
+        }
+        let mut last = shared_out(away.keys().copied().collect(), turn);
+        last.sort_by_key(|id| away.get(id).copied().map(Reverse));
+        shared_out(here, turn).into_iter().chain(last)
     }
 
     /// The members of `committee` to ask for a proof at `now`: all but
@@ -152,7 +178,7 @@ fn passed(from: Deadline, length: Duration, now: Deadline) -> bool {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{Absent, GRACE, PROBE};
+    use super::{AMONG, Absent, GRACE, PROBE};
     use oleaph_consensus::NodeId;
     use oleaph_storage::Deadline;
 
@@ -181,6 +207,19 @@ mod tests {
         assert!(absent.away(one, at(grace + probe)), "until it answers");
         absent.answered(one);
         assert!(!absent.away(one, at(grace * 10)), "back");
+        absent.passed_by(one, at(grace * 11));
+        assert!(!absent.away(one, at(grace * 11)), "it may answer yet");
+        let passed = grace * 11 + AMONG.as_millis();
+        assert!(absent.away(one, at(passed)), "others did long since");
+        assert_eq!(probed(passed), [].into(), "asked just now");
+        // Of two that are away, the one that has been for longer comes last.
+        absent.passed_by(two, at(passed));
+        let order = |first| absent.by_turn(&[one, two].into(), first, at(passed * 2));
+        assert_eq!(order(0).collect::<Vec<_>>(), [two, one]);
+        assert_eq!(order(1).collect::<Vec<_>>(), [two, one]);
+        absent.answered(two);
+        assert_eq!(probed(grace * 11 + probe), [one].into(), "and later");
+        absent.answered(one);
         assert_eq!(probed(grace * 10), [].into());
     }
 
