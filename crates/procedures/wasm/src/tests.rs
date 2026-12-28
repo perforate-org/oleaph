@@ -5,6 +5,7 @@ mod graph;
 use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_storage::{
     Access, Allowance, Body, Call, Command, Deadline, Digest, Fuel, Heap, Install, Interpreted,
@@ -825,7 +826,9 @@ fn what_is_no_component_or_stalls_says_no_cards() {
 
 #[test]
 fn an_app_asks_a_daemon_of_its_space_and_takes_the_answer() {
-    use oleaph_storage::{AppName, Install, LARGEST_MAIL, Method, Outcalled, Response};
+    use oleaph_storage::{
+        AppName, Install, LARGEST_MAIL, MAIL_LIFE, Method, Outcalled, Response, Sent,
+    };
     let shop: AppName = "shop".parse().unwrap();
     let mut state = KvState::default();
     let command = |shard: &mut KvState, version: u64, command: Command| {
@@ -844,6 +847,13 @@ fn an_app_asks_a_daemon_of_its_space_and_takes_the_answer() {
         Call::app(shop.clone(), b"mail".to_vec(), vec![b"p".to_vec()], args)
     };
     let query = mail("bot", Vec::new()).with_access(Access::Read);
+    let args = ["other", "/", "", "1500"].map(|arg| arg.as_bytes().to_vec());
+    let brief = Call::app(
+        shop.clone(),
+        b"mail".to_vec(),
+        vec![b"p".to_vec()],
+        args.to_vec(),
+    );
     let taken = "/digest?day=1".len() + "x-by".len() + "app".len();
     let most = LARGEST_MAIL.saturating_sub(taken);
     for (version, call, said) in [
@@ -856,6 +866,7 @@ fn an_app_asks_a_daemon_of_its_space_and_takes_the_answer() {
         ),
         (5, mail("bot", vec![0; most]), b"asked"),
         (6, mail("bot", b"text".to_vec()), b"asked"),
+        (7, brief, b"asked"),
     ] {
         let outcome = command(&mut state, version, Command::Call(call));
         let Outcome::Called { reply, .. } = outcome else {
@@ -870,9 +881,16 @@ fn an_app_asks_a_daemon_of_its_space_and_takes_the_answer() {
         .outbox()
         .map(|(id, sent)| (id, sent.clone()))
         .collect();
-    let [_, (id, sent)] = sent.as_slice() else {
-        panic!("two mails: {sent:?}");
+    let [_, (id, sent), (_, sooner)] = sent.as_slice() else {
+        panic!("three mails: {sent:?}");
     };
+    let until = |kept: &Sent| kept.outcall().mail().unwrap().posted().unwrap().until();
+    let least = MAIL_LIFE.saturating_sub(Duration::from_millis(1_500));
+    assert_eq!(
+        until(sent),
+        until(sooner).after(least),
+        "one waits less long"
+    );
     let kept = sent.outcall().mail().expect("a mail");
     assert_eq!(kept.daemon().to_string(), "bot");
     assert_eq!(kept.posted().map(|posted| posted.id().number()), Some(2));
@@ -885,8 +903,8 @@ fn an_app_asks_a_daemon_of_its_space_and_takes_the_answer() {
     assert_eq!(request.body(), b"text");
     let answer = Outcalled::new(*id, Ok(Response::new(201, Vec::new(), b"done".to_vec())));
     assert_eq!(
-        command(&mut state, 7, Command::Outcalled(answer)),
-        called(7, b"ctx 201 done"),
+        command(&mut state, 8, Command::Outcalled(answer)),
+        called(8, b"ctx 201 done"),
         "the handler takes the answer"
     );
     assert_eq!(state.outbox().count(), 1, "the other waits on");

@@ -315,7 +315,7 @@ impl Handed {
 
 /// Hands `outcalled` to the handler `sent`, asked for by an app of
 /// `replica`'s shard of `space`, names, once `at` passed on the shard's
-/// clock; or drops it, when that cannot run. It tells whether the shard
+/// clock; or drops it, when that cannot run or it names none. It tells whether the shard
 /// awaits the outcall no more.
 async fn hand(
     client: &Client<Near, Wall>,
@@ -323,9 +323,11 @@ async fn hand(
     (sent, outcalled): (Sent, Outcalled),
     at: Option<Deadline>,
 ) -> Told {
-    let handler = Call::answering(&outcalled, sent);
-    if let Some(told) = handle(client, of, &handler, at).await.told() {
-        return told;
+    if sent.outcall().is_followed() {
+        let handler = Call::answering(&outcalled, sent);
+        if let Some(told) = handle(client, of, &handler, at).await.told() {
+            return told;
+        }
     }
     let (replica, _) = of;
     let dropped = replica.propose_after(Command::Outcalled(outcalled), at);

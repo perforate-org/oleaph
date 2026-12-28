@@ -116,7 +116,8 @@ impl Outbox {
             let id = (at, index);
             let sent = sent.stamped(&home, id, now);
             let new = || Line::from(&home, id, now);
-            let sent = sent.numbered(|mail| Posted::new(self.next(mail.daemon(), new), now));
+            let sent =
+                sent.numbered(|mail| Posted::new(self.next(mail.daemon(), new), mail.until(now)));
             self.load = self.load.with(Load::of(sent.outcall()));
             let _new = self.awaited.insert(&OutcallId::new(at, index), sent);
         }

@@ -26,9 +26,9 @@ export type Request = Handling & {
 
 /**
  * An HTTP request an update asks of the program of a daemon of the same space:
- * its answer goes to `handler`.
+ * its answer goes to `handler`, if there is one.
  */
-export type DaemonRequest = Handling & {
+export type DaemonRequest = Partial<Handling> & {
   /** Without it, `get`. */
   method?: Method;
   /** The path the program is asked at, with a query or not: `/digest?day=1`. */
@@ -37,6 +37,8 @@ export type DaemonRequest = Handling & {
   body?: Uint8Array;
   /** The most bytes of the response's body to take: without it, 1 MiB. */
   limit?: number;
+  /** How long it may wait for the program, in milliseconds: four days at most, and without it. */
+  within?: number;
 };
 
 /** A call of a procedure of another app: its reply goes to `handler`. */
@@ -52,9 +54,9 @@ export type Message = Handling & {
 export type Timer = Handling & { at: bigint };
 
 /** What every record leaves out, filled in. */
-export function handled(handling: Handling): Required<Handling> {
+export function handled(handling: Partial<Handling>): Required<Handling> {
   return {
-    handler: handling.handler,
+    handler: handling.handler ?? "",
     prefixes: handling.prefixes ?? [],
     context: handling.context ?? new Uint8Array(),
   };

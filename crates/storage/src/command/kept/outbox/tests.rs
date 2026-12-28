@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use oleaph_codec::{DecodeError, Reader};
 
 use super::{MOST, MOST_DAEMONS, Outbox};
@@ -69,6 +71,23 @@ fn a_shard_numbers_its_mails_to_each_daemon() {
     let sent = outbox.get(OutcallId::new(Version::new(3), 0)).unwrap();
     let posted = sent.outcall().mail().unwrap().posted().unwrap();
     assert_eq!(posted.until(), NOW.after(LIFE));
+}
+
+#[test]
+fn a_mail_waits_as_long_as_its_app_says_and_no_longer_than_any_may() {
+    let mut outbox = Outbox::default();
+    let brief = Duration::from_secs(5);
+    for (life, waits) in [(brief, brief), (LIFE.saturating_mul(2), LIFE)] {
+        let mail = Mail::new("brief".parse().unwrap(), Request::new(Method::Get, "", 1));
+        let asked = Outcall::to(Recipient::Daemon(mail.within(life)), b"");
+        assert!(!asked.is_followed(), "nobody takes the answer");
+        put(&mut outbox, 4, [asked]);
+        let sent = outbox.get(OutcallId::new(Version::new(4), 0)).unwrap();
+        let posted = sent.outcall().mail().unwrap().posted().unwrap();
+        assert_eq!(posted.until(), NOW.after(waits), "{life:?}");
+        assert!(!sent.outcall().is_followed());
+    }
+    assert!(mail("bot", "a", 1).is_followed(), "`heard` does");
 }
 
 #[test]
