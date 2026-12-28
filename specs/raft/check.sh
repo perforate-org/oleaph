@@ -85,7 +85,11 @@ if runs mutants; then
     "a waiting follower ignores the replica handed the lead|s/ or m\.handed,/,/"
     "a replica that dropped its log votes as if it never had one|s/    covers\(endTerm, endIndex, s\.ended\.term, s\.ended\.index\),\n//"
     "a replica that dropped its log stands on less|s/and \{\n    regained\(s\),/and {/"
-    "a replica drops its log and forgets where it ended|s/ended: if \(regained\(s\)\) last else s\.ended/ended: s.ended/"
+    "a replica drops its log and forgets where it ended|s/ended: if \(regained\(s\)\) \{ term: lastTerm\(s\.log\), index: s\.log\.length\(\) \} else s\.ended/ended: s.ended/"
+    "a replica that comes back goes on with its old log|s/if \(back > s\.left\)/if (false)/"
+    "a replica that comes back forgets what for|s/    left: left,/    left: s.left,/"
+    "a snapshot in place of the change that left it out|s/      absences\(r, s\.log\.slice\(0, n\), s\.base\)\.gone == 0,\n//"
+    "a dismissal that names no change|s/drops\(s, m\.incarnation, m\.left\)/drops(s, m.incarnation, s.left)/"
     "dismisses before the change commits|s/      settled\(s\),\n      m\.from != r,/      m.from != r,/"
     "dismisses a member|s/      not\(followed\(membersOf\(s\.log\)\)\.contains\(m\.from\)\),\n      replicas'/      replicas'/"
     "counts what a dismissed replica told before|s/\{ \.\.\.s, incarnations: s\.incarnations\.set\(m\.from, named\) \}/s/"
@@ -158,7 +162,8 @@ if runs simulate; then
     "witness changedVoters m4 0x1ea4b" \
     "witness ledByHandover m4 0x399c" \
     "witness tookBackAVoter m4 0x372eea" \
-    "witness droppedAndCameBack left 0xc946d912f4702"
+    "witness droppedAndCameBack left 0xc946d912f4702" \
+    "witness cameBackUntold left 0xbaff375e4f08d"
 fi
 
 if runs replay; then
@@ -173,8 +178,9 @@ if runs replay; then
   # lead to a voter, which the others elect, in m4-took-back.itf.json
   # (`tookBackAVoter`) a leader takes back a voter it left out, in
   # m4-dropped.itf.json (`droppedAndCameBack`) a replica left out drops
-  # its log and takes part again. A change to the model that they no longer
-  # follow needs new ones, made the same way: `quint run --mbt --out-itf`
+  # its log and takes part again, in m4-untold.itf.json (`cameBackUntold`)
+  # one does so that nobody told it was left out. A change to the model
+  # that they no longer follow needs new ones, made the same way: `quint run --mbt --out-itf`
   # with the witness as the invariant, and the options above.
   record_step=progress record_traces "$spec" n3
   record_step=progress record_init=ledInit record_traces "$spec" m4
