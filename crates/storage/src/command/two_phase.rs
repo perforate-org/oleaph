@@ -1662,7 +1662,7 @@ mod tests {
         let plain = part(1, "a");
         let by = part(1, "a").by(app.clone(), digest);
         let author = by.writer().unwrap();
-        assert_eq!((author.app(), author.digest()), (&app, digest));
+        assert_eq!((author.app(), author.release()), (&app, digest.into()));
         assert_eq!(plain.writer(), None);
         assert_ne!(
             by.digest().unwrap(),

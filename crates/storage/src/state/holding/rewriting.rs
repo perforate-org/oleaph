@@ -49,85 +49,116 @@ impl Look {
     }
 }
 
-impl<M: Medium> KvStateOn<M> {
-    /// Has `app` rewrite some of the values that may be in a format of before,
-    /// at `version`, if any are left and it did not stop at one.
-    pub(super) fn rewrite(
-        &mut self,
+/// The rewriting of the values of one app by one command.
+pub(super) struct Rewriter<'state, M> {
+    state: &'state mut KvStateOn<M>,
+    app: &'state AppName,
+    version: Version,
+}
+
+impl<'state, M: Medium> Rewriter<'state, M> {
+    /// That of `app` in `state`, at `version`.
+    pub(super) const fn new(
+        state: &'state mut KvStateOn<M>,
+        app: &'state AppName,
         version: Version,
-        app: &AppName,
+    ) -> Self {
+        Self {
+            state,
+            app,
+            version,
+        }
+    }
+
+    /// Has the app rewrite some of the values that may be in a format of
+    /// before, if any are left and it did not stop at one.
+    pub(super) fn step(
+        mut self,
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        let kept = self.procedures.rewriting(app);
+        let kept = self.state.procedures.rewriting(self.app);
         let goes_on = kept.is_some_and(|kept| kept.stopped().is_none());
-        let release = self.procedures.running(app).filter(|_| goes_on);
+        let release = self.state.procedures.running(self.app).filter(|_| goes_on);
         let Some(release) = release else {
-            return self.write(version, WriteBatch::new(), noted);
+            return self.state.write(self.version, WriteBatch::new(), noted);
         };
         let formats = match self.formats_of(release) {
             Ok(formats) => formats,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
-        if let Some(change) = self.change_due(app, (&formats, release.writing()), graph.keys())? {
-            let call = Call::change(app.clone(), change);
-            let (failed, _burned) = self.have(version, &call, graph, noted)?;
-            return self.went_on(version, failed, noted, |state, reason| {
-                let stopped = Stopped::new(Snag::Change(change), reason);
-                state.procedures.faltered(app, 1, stopped);
-            });
+        let data = (&formats, release.writing());
+        match self.change_due(data, graph.keys())? {
+            Some(change) => self.change(change, graph, noted),
+            None => self.values(data, graph, noted),
         }
-        let looked = match self.look(app, (&formats, release.writing()))? {
+    }
+
+    /// Has the app do what `change` does once.
+    fn change(
+        &mut self,
+        change: Format,
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error> {
+        let call = Call::change(self.app.clone(), change);
+        let (failed, _burned) = self.have(&call, graph, noted)?;
+        self.went_on(failed, (1, Snag::Change(change)), noted)
+    }
+
+    /// Has the app write some values again whose data is as `data` says: its
+    /// formats, and the one that it writes.
+    fn values(
+        &mut self,
+        data: (&Formats, Format),
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error> {
+        let looked = match self.look(data)? {
             Ok(looked) => looked,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let Some((first, _)) = looked.others.first().cloned() else {
-            self.procedures.looked(app, &looked.span, 0);
-            return self.write(version, WriteBatch::new(), noted);
+            self.state.procedures.looked(self.app, &looked.span, 0);
+            return self.state.write(self.version, WriteBatch::new(), noted);
         };
         let given = u32::try_from(looked.others.len()).unwrap_or(u32::MAX);
-        let area = app.area().len();
+        let area = self.app.area().len();
         let within = |key: Vec<u8>| key.get(area..).unwrap_or_default().to_vec();
         let entries = looked.others.into_iter();
         let entries = entries.map(|(key, value)| (within(key), value)).collect();
-        let call = Call::rewriting(app.clone(), entries);
-        let (failed, burned) = self.have(version, &call, graph, noted)?;
+        let call = Call::rewriting(self.app.clone(), entries);
+        let (failed, burned) = self.have(&call, graph, noted)?;
         if failed.is_none() {
-            let mut keys = call.rewrites();
-            let wrong = |key: &Vec<u8>| {
-                let value = self.latest().get(key)?;
-                Ok(value
-                    .is_some_and(|value| is_other(app, key, &value, (&formats, release.writing()))))
-            };
-            let missed = keys.find_map(|key| match wrong(&key) {
-                Ok(false) => None,
-                Ok(true) => Some(Ok(key)),
-                Err(error) => Some(Err(error)),
-            });
-            match missed.transpose()? {
-                Some(key) => {
-                    let says = format!(
-                        "the app left it in another format than {}",
-                        release.writing()
-                    );
-                    let stopped = Stopped::new(Snag::Value(key), says.into_bytes());
-                    self.procedures.faltered(app, 1, stopped);
-                }
-                None => self.procedures.looked(app, &looked.span, burned),
+            if let Some(key) = self.missed(&call, data)? {
+                let says = format!("the app left it in another format than {}", data.1);
+                let stopped = Stopped::new(Snag::Value(key), says.into_bytes());
+                self.state.procedures.faltered(self.app, 1, stopped);
+            } else {
+                let procedures = &mut self.state.procedures;
+                procedures.looked(self.app, &looked.span, burned);
             }
-            return Ok(Outcome::Committed(version));
         }
-        self.went_on(version, failed, noted, |state, reason| {
-            let stopped = Stopped::new(Snag::Value(first), reason);
-            state.procedures.faltered(app, given, stopped);
-        })
+        self.went_on(failed, (given, Snag::Value(first)), noted)
+    }
+
+    /// The first key that `call` was to rewrite whose value is still in another
+    /// format.
+    fn missed(&self, call: &Call, data: (&Formats, Format)) -> Result<Option<Vec<u8>>, M::Error> {
+        for key in call.rewrites() {
+            let value = self.state.latest().get(&key)?;
+            if value.is_some_and(|value| is_other(self.app, &key, &value, data)) {
+                return Ok(Some(key));
+            }
+        }
+        Ok(None)
     }
 
     /// The formats of the data of the app that `release` is.
     fn formats_of(&self, release: Release) -> Result<Formats, Abort> {
         let digest = release.digest();
         let bytes = modules::body(digest).ok_or(Abort::Unscripted)?;
-        let body = Body::new(digest, &bytes, self.procedures.allowance());
+        let body = Body::new(digest, &bytes, self.state.procedures.allowance());
         formats(Language::Wasm, body).map_err(|unread| match unread {
             Uncatalogued::Uninterpreted => Abort::Uninterpreted,
             Uncatalogued::Unread(says) => Abort::Unstarted(says.into_bytes()),
@@ -138,15 +169,14 @@ impl<M: Medium> KvStateOn<M> {
     /// of the keys `held`, is the one where it does.
     fn change_due(
         &self,
-        app: &AppName,
         (formats, writing): (&Formats, Format),
         held: Option<&Spans>,
     ) -> Result<Option<Format>, M::Error> {
-        let mark = group::setup_of(app.as_str());
+        let mark = group::setup_of(self.app.as_str());
         if held.is_some_and(|held| !held.contains(&mark)) {
             return Ok(None);
         }
-        let ran = self.latest().get(&mark)?;
+        let ran = self.state.latest().get(&mark)?;
         let ran = ran.as_deref().and_then(setup::ran).unwrap_or(Format::FIRST);
         Ok(formats.once_after(ran, writing).next())
     }
@@ -155,10 +185,9 @@ impl<M: Medium> KvStateOn<M> {
     /// key that a transaction holds, or says why there is none before that.
     fn look(
         &self,
-        app: &AppName,
         (formats, writing): (&Formats, Format),
     ) -> Result<Result<Look, Abort>, M::Error> {
-        let Some((span, pace)) = self.procedures.rewriting(app).and_then(|kept| {
+        let Some((span, pace)) = self.state.procedures.rewriting(self.app).and_then(|kept| {
             let pace = usize::try_from(kept.pace()).unwrap_or(usize::MAX);
             Some((kept.left().iter().next()?, pace))
         }) else {
@@ -166,11 +195,12 @@ impl<M: Medium> KvStateOn<M> {
         };
         let (mut others, mut bytes, mut last) = (Vec::new(), 0_usize, None);
         let entries = self
+            .state
             .latest()
             .range(Bound::Included(span.start()), span.end().bound());
         for (seen, entry) in (1..).zip(entries) {
             let (key, value) = entry?;
-            if is_other(app, &key, &value, (formats, writing)) {
+            if is_other(self.app, &key, &value, (formats, writing)) {
                 bytes = bytes.saturating_add(value.len());
                 others.push((key.to_vec(), value.into_owned()));
             }
@@ -186,10 +216,10 @@ impl<M: Medium> KvStateOn<M> {
         };
         loop {
             let mut reads = ReadSet::default();
-            let end = look.span.end().bound();
-            reads.add_range(KeyRange::new(Bound::Included(look.span.start()), end));
+            let past = look.span.end().bound();
+            reads.add_range(KeyRange::new(Bound::Included(look.span.start()), past));
             // What a transaction is about to write may be of before.
-            let Some(abort) = self.locks.conflict(&reads, &WriteBatch::new()) else {
+            let Some(abort) = self.state.locks.conflict(&reads, &WriteBatch::new()) else {
                 return Ok(Ok(look));
             };
             let Abort::Locked { key, .. } = &abort else {
@@ -206,39 +236,46 @@ impl<M: Medium> KvStateOn<M> {
     /// not, and the fuel that it burned.
     fn have(
         &mut self,
-        version: Version,
         call: &Call,
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<(Option<Abort>, u64), M::Error> {
-        let call = match graph.keys() {
-            Some(held) => self.opened(call, held).into_owned(),
-            None => call.clone(),
-        };
+        let call = graph.keys().map_or_else(
+            || call.clone(),
+            |held| self.state.opened(call, held).into_owned(),
+        );
         let mut burned = 0;
-        let ended = self.call(version, (&call, None), graph, &mut |note| {
-            if let Noted::Burned(fuel) = note {
-                burned = fuel;
-            }
-            noted(note);
-        })?;
-        Ok((setup::failed(ended), burned))
+        let ended = self
+            .state
+            .call(self.version, (&call, None), graph, &mut |note| {
+                if let Noted::Burned(fuel) = note {
+                    burned = fuel;
+                }
+                noted(note);
+            })?;
+        let failed = setup::failed(ended);
+        if failed.is_none() && self.state.version < self.version {
+            // It wrote nothing, and what the shard knows of it changes.
+            let _committed: Outcome = self.state.write(self.version, WriteBatch::new(), noted)?;
+        }
+        Ok((failed, burned))
     }
 
-    /// What a command came to whose app did what it was to do, or `failed`: for
-    /// a reason that `falters` notes, unless it may pass.
+    /// What the command came to: the app did what it was to do with the `given`
+    /// values, or `failed`, `at` one, for a reason that is noted unless it may
+    /// pass.
     fn went_on(
         &mut self,
-        version: Version,
         failed: Option<Abort>,
+        (given, at): (u32, Snag),
         noted: &mut impl FnMut(Noted<'_>),
-        falters: impl FnOnce(&mut Self, Vec<u8>),
     ) -> Result<Outcome, M::Error> {
         match failed {
-            None => Ok(Outcome::Committed(version)),
+            None => Ok(Outcome::Committed(self.version)),
             Some(Abort::Unstarted(reason)) => {
-                falters(self, reason);
-                self.write(version, WriteBatch::new(), noted)
+                let stopped = Stopped::new(at, reason);
+                self.state.procedures.faltered(self.app, given, stopped);
+                self.state.write(self.version, WriteBatch::new(), noted)
             }
             Some(abort) => Ok(Outcome::Aborted(abort)),
         }

@@ -2,7 +2,7 @@
 
 use oleaph_codec::Reader;
 
-use super::apps::{command, install, shop, version};
+use super::apps::{command, install, shop, stamped, version};
 use super::{apply, called, interpreting};
 use crate::Editions;
 use crate::across::Deadline;
@@ -22,13 +22,16 @@ use crate::version::Version;
 /// An app whose setup writes `n` and whose calls read it.
 const APP: &str = "setup set n first\nget n";
 
-/// The versions of an app that starts at `body`, by the install `number`.
+/// The versions of an app that starts at `body`, by the install `number`, which
+/// is its stamp too.
 fn starting(body: &str, number: u64) -> Install {
     let digest = Digest::component(body.as_bytes());
     modules::keep(digest, body.as_bytes().into());
     Install::Versions {
         app: shop(),
-        editions: Editions::new(digest).at(Start::Starting(number)),
+        editions: Editions::new(digest)
+            .at(Start::Starting(number))
+            .writes(stamped(number)),
     }
 }
 
@@ -165,7 +168,7 @@ fn an_app_that_starts_takes_calls_where_it_is_set_up() {
     // The meta shard hears of it, and tells the others.
     let running = Install::Versions {
         app: shop(),
-        editions: Editions::new(Digest::component(APP.as_bytes())),
+        editions: Editions::new(Digest::component(APP.as_bytes())).writes(stamped(8)),
     };
     assert_eq!(on(&mut waits, &other, 3, running), committed(3));
     assert_eq!(apply(&mut waits, 4, call()), called(3, ""));

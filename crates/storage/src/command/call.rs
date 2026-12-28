@@ -194,7 +194,7 @@ impl Call {
     /// [`Call::setup`] makes one.
     #[must_use]
     pub(crate) fn rewriting(app: AppName, entries: Vec<(Vec<u8>, Vec<u8>)>) -> Self {
-        let args = entries.into_iter().flat_map(|(key, value)| [key, value]);
+        let args = entries.into_iter().flat_map(<[Vec<u8>; 2]>::from);
         Self::own(app, Duty::Rewriting, args.collect())
     }
 
@@ -622,18 +622,17 @@ impl Call {
     /// theirs.
     #[must_use]
     pub fn home(&self) -> Vec<u8> {
-        if let Some(first) = self.rewrites().next() {
-            first
-        } else if let (true, Some(app)) = (self.is_web() || self.duty().is_some(), self.app_name())
-        {
-            app.area()
-        } else if self.is_beside() {
-            self.reach
-                .as_ref()
-                .map_or_else(Vec::new, |(first, _past)| first.clone())
-        } else {
-            self.body_key()
-        }
+        let by_shard = self.is_web() || self.duty().is_some();
+        let app = self.app_name().filter(|_| by_shard);
+        let its = app.map(|app| self.rewrites().next().unwrap_or_else(|| app.area()));
+        its.unwrap_or_else(|| {
+            if self.is_beside() {
+                let first = self.reach.as_ref().map(|(first, _past)| first.clone());
+                first.unwrap_or_default()
+            } else {
+                self.body_key()
+            }
+        })
     }
 
     /// The slot a script runs in: its first name's, or its digest's when
@@ -838,7 +837,7 @@ impl Call {
         let Some(language) = interpreter(self.callee.language()) else {
             return Ok(Err(Abort::Uninterpreted));
         };
-        let Some(digest) = self.digest().or(kept.digest()) else {
+        let Some(digest) = self.digest().or_else(|| kept.digest()) else {
             return Ok(Err(Abort::Uninstalled));
         };
         let beside = self.is_beside();

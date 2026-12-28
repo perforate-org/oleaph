@@ -2,18 +2,19 @@ use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use oleaph_codec::Reader;
+use oleaph_data::{Format, Formats, marked, unmarked};
 use oleaph_graph::{Change, Found, GraphRead, Vgp};
 use proptest::prelude::*;
 
 use super::{
-    Allowance, Body, Call, Callee, Calling, Declared, Digest, Incoming, Interpret, Interpreted,
-    Kept, Language, Ran, Readiness, Response, Unadmitted, admit, interpret_with,
+    Body, Call, Callee, Calling, Declared, Digest, Duty, Incoming, Interpret, Interpreted, Kept,
+    Language, Ran, Readiness, Response, Unadmitted, admit, interpret_with,
 };
 use crate::Access;
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::run_apart;
-use crate::command::install::{AppName, Sizes};
+use crate::command::install::{Allowance, AppName, Sizes};
 use crate::command::outcall::message::Message;
 use crate::command::outcall::{Outcall, Recipient};
 use crate::command::script::asked::{Asked, Published, Said};
@@ -49,7 +50,8 @@ fn prepared(digest: Digest) -> bool {
 /// publishes on `room`, `node` adds a vertex to the partition 1, and `beside
 /// KEY` reads a key beside the graph. A line `setup LINE` is one of the setup
 /// of a body, and of nothing else: `config NAME`
-/// writes what the setup is told.
+/// writes what the setup is told. So is `once N LINE` one of the change `N`,
+/// and `formats LINE` tells of the formats of the app's data.
 struct Lines;
 
 /// The values of every key of the area of the app `call` asks, one after
@@ -91,14 +93,61 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
     true
 }
 
+/// What `line` of a body has `call` do, if it is one of that call's: one of
+/// the setup, of a change or of any other call.
+fn due<'line>(line: &'line [u8], call: &Call) -> Option<&'line [u8]> {
+    let own = |of: &[u8]| line.strip_prefix(of);
+    match call.duty() {
+        Some(Duty::Setup) => own(b"setup "),
+        Some(Duty::Change) => own(&[b"once ", call.args().concat().as_slice(), b" "].concat()),
+        Some(Duty::Rewriting) => None,
+        None => {
+            let is_own = [b"setup ".as_slice(), b"once ", b"formats "];
+            (!is_own.iter().any(|of| line.starts_with(of))).then_some(line)
+        }
+    }
+}
+
+/// Has the values that `call` gives end in a `+` for each format that they are
+/// taken through, up to the one `writing`: `bad` cannot be, and `stuck` stays
+/// as it is.
+fn rewritten(call: &Call, writing: Format, session: &mut Calling<'_, '_>) -> Interpreted {
+    session.burn(
+        u64::try_from(call.args().len())
+            .unwrap()
+            .saturating_mul(1000),
+    );
+    let entries = call.rewrites().zip(call.args().iter().skip(1).step_by(2));
+    for (key, value) in entries {
+        let (format, value) = unmarked(value).unwrap();
+        if value == b"bad" {
+            return Interpreted::Failed(b"not to be read".to_vec());
+        }
+        if value == b"stuck" {
+            continue;
+        }
+        let steps = writing.get().saturating_sub(format.get());
+        let steps = usize::try_from(steps).unwrap();
+        let value = [value, b"+".repeat(steps).as_slice()].concat();
+        let put = Op::Put {
+            key,
+            value: marked(writing, value),
+            when: When::Always,
+            lives: Lives::AsBefore,
+        };
+        if !matches!(session.run(&put), Ok(Ok(_))) {
+            return Interpreted::Failed(b"refused".to_vec());
+        }
+    }
+    Interpreted::Replied(Vec::new())
+}
+
 impl Interpret for Lines {
     fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         let mut reply = Vec::new();
         for line in body.bytes().split(|&byte| byte == b'\n') {
-            let line = match (line.strip_prefix(b"setup "), call.is_setup()) {
-                (Some(line), true) => line,
-                (None, false) => line,
-                (Some(_), false) | (None, true) => continue,
+            let Some(line) = due(line, call) else {
+                continue;
             };
             if line == b"echo" {
                 call.keys()
@@ -179,16 +228,34 @@ impl Interpret for Lines {
         Interpreted::Replied(reply)
     }
 
-    fn set_up(
+    fn own(
         &self,
+        duty: Duty,
         body: Body<'_>,
         call: &Call,
         session: &mut Calling<'_, '_>,
     ) -> Option<Interpreted> {
+        if duty == Duty::Rewriting {
+            return Some(rewritten(call, body.writing(), session));
+        }
         let mut lines = body.bytes().split(|&byte| byte == b'\n');
         lines
-            .any(|line| line.starts_with(b"setup "))
+            .any(|line| due(line, call).is_some())
             .then(|| self.interpret(body, call, session))
+    }
+
+    /// The lines `formats LINE`, each as [`Formats`] has it.
+    fn formats(&self, body: Body<'_>) -> Result<Formats, String> {
+        let text = String::from_utf8_lossy(body.bytes());
+        let lines = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("formats "));
+        let lines: Vec<_> = lines.collect();
+        if lines.is_empty() {
+            return Ok(Formats::default());
+        }
+        let formats = lines.join("\n").parse();
+        formats.map_err(|bad: oleaph_data::BadFormats| bad.to_string())
     }
 
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
@@ -227,7 +294,7 @@ impl Interpret for Lines {
             b"lines" => {
                 // The path is the status to answer, if it is one.
                 let status = target.trim_start_matches('/').parse().unwrap_or(200);
-                let lines = Body::new(body.digest(), &sent, body.allowance);
+                let lines = Body::new(body.digest(), &sent, Allowance::DEFAULT);
                 return match self.interpret(lines, call, session) {
                     Interpreted::Replied(reply) => Ok(Response::new(status, Vec::new(), reply)),
                     Interpreted::Failed(failure) => Err(failure),
@@ -537,7 +604,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
             .unwrap(),
         [group::key(b"a", b"y")]
     );
-    let (ok, strayed) = keys.into_parts();
+    let (ok, strayed, _read) = keys.into_parts();
     assert!(ok.is_none() && strayed.is_none(), "nothing strayed");
 
     let (below, under) = (group::prefix(b"b"), group::end(b"b"));
@@ -825,6 +892,7 @@ fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
 
 mod ahead;
 mod apps;
+mod rewriting;
 mod setup;
 mod tried;
 mod web;
@@ -904,7 +972,7 @@ fn what_a_call_read_beside_the_graph_is_among_its_reads() {
         stopped: None,
         asked: Asked::default(),
         burned: 0,
-        beside: ReadSet::new([b"b".to_vec(), b"c".to_vec()].into(), vec![span.clone()]),
+        read: ReadSet::new([b"b".to_vec(), b"c".to_vec()].into(), vec![span.clone()]),
     };
     let declared = call(&["a"], None).reads();
     let mut reads = declared.clone();

@@ -463,10 +463,11 @@ pub fn whole(key: &[u8]) -> Option<&[u8]> {
     })
 }
 
-/// The key that says that the setup of `app` ran, and holds the number of the
-/// format that all changes up to it did there what they do once: right before the app's
-/// area, where no app's keys are, so that it goes to another shard with the
-/// first of them.
+/// The key that says that the setup of `app` ran.
+///
+/// It holds the number of the format up to which every change did what it does
+/// once. It lies right before the app's area, where no app's keys are, so that
+/// it goes to another shard with the first of them.
 #[must_use]
 pub fn setup_of(app: &str) -> Vec<u8> {
     [APPS, app.as_bytes(), &[SET_UP]].concat()

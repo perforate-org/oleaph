@@ -606,6 +606,7 @@ mod tests {
     use oleaph_graph::{EdgeIntent, Ends, Found, Neighbors};
 
     use super::*;
+    use crate::Digest;
     use crate::command::Command;
     use crate::command::outcall::message::{Delivery, MessageId};
     use crate::command::script::asked::Asked;
@@ -662,7 +663,7 @@ mod tests {
         let [held, beside] = [("", End::Before(b"m".to_vec())), ("m", End::Unbounded)]
             .map(|(start, end)| Spans::from(Span::new(start, end).unwrap()));
         let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
-        let ran = (Digest::component(b"asks"), Deadline::ZERO);
+        let ran = (Digest::component(b"asks").into(), Deadline::ZERO);
         let mut read = Scout::default();
         read.read(b"a".to_vec(), None);
         let shards = [held.clone(), beside].map(|keys| (keys, Version::new(1)));
@@ -740,7 +741,7 @@ mod tests {
             });
             let claim = Claim::new(
                 (SpaceId::DEFAULT, made.clone()),
-                (Digest::component(b"shop"), Deadline::ZERO),
+                (Digest::component(b"shop").into(), Deadline::ZERO),
                 scout,
                 vec![(Spans::from(held.clone()), Version::ZERO)],
             );

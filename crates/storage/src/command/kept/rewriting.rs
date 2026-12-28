@@ -140,7 +140,7 @@ impl Rewritings {
             stopped: None,
         };
         let kept = self.0.entry(app.clone()).or_insert_with(new);
-        came.iter().for_each(|span| kept.left.insert(&span));
+        came.iter().for_each(|part| kept.left.insert(&part));
     }
 
     /// Goes on with `app`, if it stopped, as another version runs.

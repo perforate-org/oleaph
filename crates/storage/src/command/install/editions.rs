@@ -457,7 +457,7 @@ mod tests {
     use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::{Debut, Edition, Editions, Shown, Start};
+    use super::{Debut, Edition, Editions, Shown, Start, Writing};
     use crate::command::body::Digest;
 
     fn digest(byte: u8) -> Digest {
@@ -470,7 +470,13 @@ mod tests {
             live: digest(live),
             before: before.iter().copied().map(digest).collect(),
             tried: tried.iter().copied().map(digest).collect(),
+            writing: Writing::FIRST,
         }
+    }
+
+    /// The same versions, whatever changed before they were so.
+    fn versions(editions: &Editions) -> Editions {
+        editions.clone().writes(Writing::FIRST)
     }
 
     fn installed(versions: &[u8]) -> Editions {
@@ -483,10 +489,17 @@ mod tests {
 
     #[test]
     fn those_it_ran_last_are_kept() {
-        assert_eq!(installed(&[1]), of(1, &[], &[]));
-        assert_eq!(installed(&[1, 2, 3, 4, 5]), of(5, &[4, 3, 2], &[]));
-        assert_eq!(installed(&[1, 1]), of(1, &[], &[]), "it ran already");
-        assert_eq!(installed(&[1, 2, 3, 1]), of(1, &[3, 2], &[]));
+        assert_eq!(versions(&installed(&[1])), of(1, &[], &[]));
+        assert_eq!(
+            versions(&installed(&[1, 2, 3, 4, 5])),
+            of(5, &[4, 3, 2], &[])
+        );
+        assert_eq!(
+            versions(&installed(&[1, 1])),
+            of(1, &[], &[]),
+            "it ran already"
+        );
+        assert_eq!(versions(&installed(&[1, 2, 3, 1])), of(1, &[3, 2], &[]));
     }
 
     #[test]
@@ -495,27 +508,27 @@ mod tests {
         for tried in [3, 4, 5, 6, 1, 2, 6] {
             editions.take(digest(tried), Debut::Trial);
         }
-        assert_eq!(editions, of(2, &[1], &[6, 5, 4]));
+        assert_eq!(versions(&editions), of(2, &[1], &[6, 5, 4]));
         assert!(editions.switch(digest(5)));
-        assert_eq!(editions, of(5, &[2, 1], &[6, 4]));
+        assert_eq!(versions(&editions), of(5, &[2, 1], &[6, 4]));
         assert!(!editions.switch(digest(3)), "it is kept no more");
         assert!(editions.switch(digest(5)), "it runs already");
-        assert_eq!(editions, of(5, &[2, 1], &[6, 4]));
+        assert_eq!(versions(&editions), of(5, &[2, 1], &[6, 4]));
         editions.take(digest(4), Debut::Live);
-        assert_eq!(editions, of(4, &[5, 2, 1], &[6]));
+        assert_eq!(versions(&editions), of(4, &[5, 2, 1], &[6]));
     }
 
     #[test]
     fn going_back_goes_on_to_older_ones() {
         let mut editions = installed(&[1, 2, 3, 4]);
         assert!(editions.switch(digest(3)));
-        assert_eq!(editions, of(3, &[2, 1], &[4]));
+        assert_eq!(versions(&editions), of(3, &[2, 1], &[4]));
         assert!(editions.switch(digest(1)), "past the one before");
-        assert_eq!(editions, of(1, &[], &[3, 2, 4]));
+        assert_eq!(versions(&editions), of(1, &[], &[3, 2, 4]));
         editions.take(digest(5), Debut::Live);
-        assert_eq!(editions, of(5, &[1], &[3, 2, 4]));
+        assert_eq!(versions(&editions), of(5, &[1], &[3, 2, 4]));
         assert!(editions.switch(digest(1)));
-        assert_eq!(editions, of(1, &[], &[5, 3, 2]));
+        assert_eq!(versions(&editions), of(1, &[], &[5, 3, 2]));
     }
 
     #[test]
