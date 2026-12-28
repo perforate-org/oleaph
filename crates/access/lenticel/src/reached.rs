@@ -6,7 +6,7 @@ use std::sync::mpsc::sync_channel;
 
 use oleaph_client::{Direct, Error, Page, Shards, Slice, Slicing};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Answer, Deadline, KeyValue, Script, Span};
+use oleaph_storage::{Answer, Deadline, KeyValue, Limit, Order, Script, Span, Window};
 use tokio::runtime::Handle;
 
 /// A space, reached through tasks of a runtime.
@@ -51,6 +51,16 @@ impl<S: Shards + Send + 'static> Reached<S> {
         self.wait(async move { Direct::new(&*shards).range(space, &span).await })
     }
 
+    /// The first entry of `span`, if it holds any.
+    pub(crate) fn first(&self, span: Span) -> Result<Option<KeyValue>, Error> {
+        let (shards, space) = (Arc::clone(&self.shards), self.space);
+        let window = Window::new(span, Order::Ascending, Limit::entries(1));
+        self.wait(async move {
+            let found = Direct::new(&*shards).window(space, &window).await;
+            found.map(|found| found.into_iter().next())
+        })
+    }
+
     pub(crate) fn slice(&self, span: Span, slicing: Slicing) -> Result<Slice, Error> {
         let (shards, space) = (Arc::clone(&self.shards), self.space);
         self.wait(async move { Direct::new(&*shards).slice(space, &span, &slicing).await })
@@ -75,7 +85,7 @@ impl<S: Shards + Send + 'static> Reached<S> {
 
     /// Runs `call` as a task and waits for it, on whatever thread this is:
     /// a runtime does not let its own threads wait for a future.
-    fn wait<T: Send + 'static>(
+    pub(crate) fn wait<T: Send + 'static>(
         &self,
         call: impl Future<Output = Result<T, Error>> + Send + 'static,
     ) -> Result<T, Error> {

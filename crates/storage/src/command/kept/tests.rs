@@ -216,11 +216,11 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         )
         .with_prefixes(vec![prefix.to_vec()])
     };
-    procedures.send(
+    procedures.outbox.put(
         (Version::new(3), Deadline::ZERO),
         sent_by("shop", vec![asked(b"a"), asked(b"m")]),
     );
-    procedures.send(
+    procedures.outbox.put(
         (Version::new(4), Deadline::ZERO),
         sent_by(
             "cart",
@@ -267,7 +267,7 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         "once"
     );
     let mut one = Procedures::default();
-    one.send(
+    one.outbox.put(
         (Version::new(1), Deadline::ZERO),
         sent_by("shop", vec![asked(b"a")]),
     );
@@ -346,7 +346,7 @@ fn grants_decode_once_each_in_order_and_never_empty() {
 #[test]
 fn a_timer_stays_in_the_outbox_until_it_is_due() {
     let mut procedures = Procedures::default();
-    procedures.send(
+    procedures.outbox.put(
         (Version::new(2), Deadline::ZERO),
         sent_by(
             "shop",

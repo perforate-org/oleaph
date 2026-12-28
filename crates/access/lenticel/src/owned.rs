@@ -3,13 +3,16 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use lenticel_core::{
-    Arrival, EffectRecord, EffectSlot, Generation, Identity, InputPos, KnownEvent, OpenTurn,
-    PlotError, PlotSnapshot, PlotState, ReceivedEvent, SessionBootstrap, UpstreamCursor,
+    Arrival, EffectRecord, EffectSlot, Generation, Identity, InputPos, JobId, KnownEvent, OpenTurn,
+    PlotError, PlotSnapshot, PlotState, ReceivedEvent, SessionBootstrap, TurnOrigin,
+    UpstreamCursor,
 };
 use oleaph_storage::{Deadline, Ends, KeyValue, Lives, Op, When};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::guard::Stand;
+use crate::mailbox::ended;
 use crate::names::{Names, Part, Single};
 
 /// What a turn that runs again must find as its first run did, though time
@@ -32,7 +35,7 @@ impl FirstRun {
 
 /// The state since the last claim, equal to what the shard holds, and the
 /// keys that hold it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Owned {
     state: PlotState,
     names: Names,
@@ -42,6 +45,9 @@ pub(crate) struct Owned {
     first: Option<FirstRun>,
     /// Places of the events that wait, oldest first.
     places: VecDeque<u64>,
+    /// Where the job of the next turn waits, and the key whose shard is told
+    /// of its end.
+    stand: Option<(Stand, Vec<u8>)>,
 }
 
 impl Owned {
@@ -79,6 +85,7 @@ impl Owned {
                 seen: found.seen,
             }),
             places,
+            stand: None,
         };
         Ok((owned, snapshot))
     }
@@ -108,6 +115,44 @@ impl Owned {
         ops.extend(keys.map(|key| Op::Take { key }));
         self.first = None;
         Ok(ops)
+    }
+
+    /// Notes the job that is handed out, if any, with the key whose shard is
+    /// told of its end.
+    pub(crate) fn offer(
+        &mut self,
+        generation: Generation,
+        job: Option<(Stand, Vec<u8>)>,
+    ) -> Result<Vec<Op>, PlotError> {
+        let id = job.as_ref().map(|(stand, _)| stand.id().clone());
+        let discarded = self.state.offer_job(generation, id.as_ref())?;
+        self.stand = job;
+        discarded.map_or_else(|| Ok(Vec::new()), |_turn| self.ended())
+    }
+
+    /// Where the job `id` waits, if that is known, or else as `find` says.
+    pub(crate) fn stand(
+        &mut self,
+        id: &JobId,
+        find: impl FnOnce() -> Result<Option<(Stand, Vec<u8>)>, PlotError>,
+    ) -> Result<Option<Stand>, PlotError> {
+        if self
+            .stand
+            .as_ref()
+            .is_none_or(|(stand, _)| stand.id() != id)
+        {
+            self.stand = find()?;
+        }
+        Ok(self.stand.as_ref().map(|(stand, _)| stand.clone()))
+    }
+
+    /// Replaces the job that a turn did, if it did one, by how it ended.
+    pub(crate) fn done(&self, origin: TurnOrigin<'_>) -> Result<Vec<Op>, PlotError> {
+        let (TurnOrigin::Job(id, end), Some((stand, home))) = (origin, &self.stand) else {
+            return Ok(Vec::new());
+        };
+        ended(&self.names, (id, stand.place()), end, home.clone())
+            .map_err(|error| PlotError::Backend(error.to_string()))
     }
 
     /// The first run of the open turn, which is the one that starts `now` if
@@ -265,7 +310,7 @@ fn encoded(value: &impl Serialize) -> Result<Vec<u8>, PlotError> {
     postcard::to_stdvec(value).map_err(|error| PlotError::Backend(error.to_string()))
 }
 
-fn decoded<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, PlotError> {
+pub(crate) fn decoded<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, PlotError> {
     postcard::from_bytes(bytes).map_err(|error| damaged(&error.to_string()))
 }
 

@@ -15,8 +15,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::command::call::Call;
 use crate::command::install::AppName;
-use crate::command::outcall::Sent;
 use crate::command::outcall::cause::{Cause, Once};
+use crate::command::outcall::{Outcall, Sent};
 use crate::command::script::asked::{Asked, Published};
 use crate::error::{Error, Result};
 use crate::outcome::Interpreted;
@@ -112,6 +112,11 @@ impl Leaving {
     /// What brought the call, if that it ran is left here.
     pub(crate) fn cause(&self) -> Option<Cause> {
         self.ran.as_ref().map(Once::cause)
+    }
+
+    /// The outcalls it leaves.
+    pub(super) fn outcalls(&self) -> impl Iterator<Item = &Outcall> {
+        self.sent.iter().map(Sent::outcall)
     }
 
     /// That the call ran, what it publishes, and its outcalls, each with its

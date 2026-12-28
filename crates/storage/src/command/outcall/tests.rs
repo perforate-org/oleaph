@@ -1,6 +1,7 @@
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
+use super::mail::{Line, Mail, MailId, Posted};
 use super::message::Message;
 use super::{
     Method, Outcall, OutcallId, Outcalled, Recipient, Request, Response, Sent, Unanswered,
@@ -25,7 +26,7 @@ fn headers() -> impl Strategy<Value = Vec<(Box<str>, Vec<u8>)>> {
     )
 }
 
-fn requests() -> impl Strategy<Value = Recipient> {
+fn requests() -> impl Strategy<Value = Request> {
     (
         methods(),
         "[a-z:/.]{0,16}",
@@ -34,11 +35,9 @@ fn requests() -> impl Strategy<Value = Recipient> {
         bytes(),
     )
         .prop_map(|(method, url, limit, headers, body)| {
-            Recipient::Web(
-                Request::new(method, &url, limit)
-                    .with_headers(headers)
-                    .with_body(body),
-            )
+            Request::new(method, &url, limit)
+                .with_headers(headers)
+                .with_body(body)
         })
 }
 
@@ -61,11 +60,26 @@ fn messages() -> impl Strategy<Value = Recipient> {
         })
 }
 
+fn mails() -> impl Strategy<Value = Recipient> {
+    let posted = (any::<[u8; 16]>(), any::<u64>(), any::<u64>());
+    ("[a-z]{1,8}", requests(), prop::option::of(posted)).prop_map(|(daemon, request, posted)| {
+        let mail = Mail::new(daemon.parse().unwrap(), request);
+        Recipient::Daemon(match posted {
+            None => mail,
+            Some((line, number, now)) => {
+                let id = MailId::new(Line::new(line), number);
+                mail.with(Posted::new(id, Deadline::from_millis(now)))
+            }
+        })
+    })
+}
+
 fn outcalls() -> impl Strategy<Value = Outcall> {
     (
         prop_oneof![
-            requests(),
+            requests().prop_map(Recipient::Web),
             messages(),
+            mails(),
             any::<u64>().prop_map(|due| Recipient::Later(Deadline::from_millis(due))),
         ],
         "[a-z]{1,8}",
@@ -136,13 +150,13 @@ fn methods_and_reasons_have_tags_of_their_own() {
     let tags: Vec<u8> = Unanswered::ALL.into_iter().map(Unanswered::tag).collect();
     assert_eq!(
         tags,
-        [1, 2, 3, 4, 5, 6, 10, 11],
+        [1, 2, 3, 4, 5, 6, 10, 11, 12],
         "0 is an answer, 7 to 9 what came back"
     );
     for unanswered in Unanswered::ALL {
         assert_eq!(Unanswered::of(unanswered.tag()), Ok(unanswered));
     }
-    for tag in [0, 7, 8, 9, 12] {
+    for tag in [0, 7, 8, 9, 13] {
         assert_eq!(Unanswered::of(tag), Err(DecodeError::Invalid));
     }
 }

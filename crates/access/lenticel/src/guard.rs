@@ -1,6 +1,6 @@
 //! Writes that apply only while their runner owns the Plot.
 
-use lenticel_core::{DraftArithError, Generation, PlotError};
+use lenticel_core::{DraftArithError, Generation, JobId, PlotError};
 use oleaph_client::{Error, Shards};
 use oleaph_storage::{Abort, Answer, Bounds, Failure, Op, Script};
 
@@ -15,6 +15,30 @@ pub(crate) fn only_if(key: Vec<u8>, number: u64) -> Option<Op> {
         by: 0,
         within: Bounds::new(number, number)?,
     })
+}
+
+/// That a job waits at a place of the mailbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stand {
+    id: JobId,
+    /// What holds the place while the job waits.
+    key: Vec<u8>,
+    place: u64,
+}
+
+impl Stand {
+    /// The job `id` waits at `place`, as `key` says.
+    pub(crate) const fn new(id: JobId, key: Vec<u8>, place: u64) -> Self {
+        Self { id, key, place }
+    }
+
+    pub(crate) const fn id(&self) -> &JobId {
+        &self.id
+    }
+
+    pub(crate) const fn place(&self) -> u64 {
+        self.place
+    }
 }
 
 /// The key that holds a Plot's generation, which every write checks.
@@ -46,18 +70,37 @@ impl<S: Shards + Send + 'static> Fence<S> {
         generation: Generation,
         ops: Vec<Op>,
     ) -> Result<Vec<Answer>, PlotError> {
+        self.run_for(generation, None, ops)
+    }
+
+    /// As [`Self::run`], and only while `stand`, if one is given, waits.
+    pub(crate) fn run_for(
+        &self,
+        generation: Generation,
+        stand: Option<&Stand>,
+        ops: Vec<Op>,
+    ) -> Result<Vec<Answer>, PlotError> {
         let fence =
             only_if(self.key.clone(), generation.get()).ok_or(PlotError::GenerationOverflow)?;
-        let script = ops
+        let held = stand.map(|stand| only_if(stand.key.clone(), stand.place));
+        let held = held.map(|held| held.ok_or(PlotError::GenerationOverflow));
+        let guards = [Some(fence), held.transpose()?];
+        let guarded = guards.iter().flatten().count();
+        let script = guards
             .into_iter()
-            .fold(Script::new().then(fence), Script::then);
+            .flatten()
+            .chain(ops)
+            .fold(Script::new(), Script::then);
         let failure = match self.reached.run(script) {
-            Ok(answers) => return Ok(answers.into_iter().skip(1).collect()),
+            Ok(answers) => return Ok(answers.into_iter().skip(guarded).collect()),
             Err(Error::Refused(Abort::Failed(failure))) => failure,
             Err(error) => return Err(failed(&error)),
         };
         Err(match failure {
-            // Only the fence has bounds.
+            Failure::OutOfBounds(key) if key != self.key => {
+                let id = stand.map(|stand| stand.id.clone());
+                id.map_or_else(|| unexpected(&key), |id| PlotError::JobGone { id })
+            }
             Failure::OutOfBounds(_) => PlotError::StaleGeneration {
                 attempted: generation,
                 current: self.current()?,
