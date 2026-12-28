@@ -89,10 +89,11 @@ A steward can move one at any time:
 oleaph space --dir steward --charter directory move shop 92
 ```
 
-Data, owner and usage stay the same, and clients find the new place without a change. During the
-move the space can be read but not written, for less than a second if it is small. If a move is
-cut short, run it again, or the other nodes finish it. In the console, `tenant 90 move 3 92` does
-the same for the space with number 3 in `tenants 90`.
+Data, owner and usage stay the same, and clients find the new place without a change. The owner can
+go on writing. Only while the last changes are brought, usually for less than a second, the
+space can be read but not written. If a move is cut short, run it again, or the other nodes
+finish it. In the console, `tenant 90 move 3 92` does the same for the space with number 3 in
+`tenants 90`.
 
 ### Give a space a shard of its own
 
@@ -109,6 +110,23 @@ oleaph space --dir steward --charter directory reserve shop 93
 - The `shared` line in the charter of shard 93 still sets how much can be written and stored.
 - In the console, `tenant 90 reserve 3 93` does the same.
 - To undo it, `move` the space to a shared shard, and then run `tenant 90 share 93`.
+
+You do not have to set up shard 93 yourself. With `like`, a new shard starts on the same nodes as a
+shared shard you already have, and the space moves there:
+
+```sh
+oleaph space --dir steward --charter directory reserve shop 93 like 91
+```
+
+- Choose an id that no shard has. It usually takes a minute or two. You can go on writing to the
+  space: it is read-only only for a moment at the end. `tenant 90 shards` shows how far it came.
+- The new shard has the limits and prices of shard 91.
+- To add a shared shard instead, run `tenant 90 share 93 like 91` in the console.
+- A new shard costs the operators of shard 91. So a node agrees only if it was started with
+  `--founding <n>`, and to at most `<n>` shards. When enough nodes agree, a quorum, the others hold
+  the shard too: with fewer nodes it would survive fewer failures.
+- The new shard has no charter file. Its nodes remember it in their data directories. You cannot yet
+  take it back to an earlier time with `--restore … --at`, or remove it.
 
 ## Charge for it
 

@@ -77,6 +77,7 @@ oleaph-gql = { path = "crates/access/gql" }
 oleaph-query = { path = "crates/access/query" }
 oleaph-system = { path = "crates/access/system" }
 oleaph-objects = { path = "crates/access/objects" }
+oleaph-publish = { path = "crates/host/publish" }
 oleaph-fetch = { path = "crates/host/fetch" }
 oleaph-filecoin = { path = "crates/disk/filecoin" }
 oleaph-lua = { path = "crates/procedures/lua" }
@@ -84,6 +85,7 @@ oleaph-wasm = { path = "crates/procedures/wasm" }
 oleaph-web = { path = "crates/procedures/web" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-pieces = { path = "crates/disk/pieces" }
+oleaph-acme = { path = "crates/host/acme" }
 oleaph-doors = { path = "crates/host/doors" }
 oleaph-edge = { path = "crates/host/edge" }
 oleaph-tls = { path = "crates/host/tls" }
@@ -185,7 +187,10 @@ hickory-resolver = { version = "0.26.4", default-features = false, features = ["
 # The HTTP server of `oleaph-http`, and its clients.
 hyper = { version = "1.8", default-features = false, features = ["client", "http1", "http2", "server"] }
 # Pooled connections to an S3 server elsewhere, over TLS.
-# Certificates for tests.
+# Certificates: asked of an authority by ACME (RFC 8555), read, and made, for
+# the proofs that an authority asks for and for tests.
+instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs", "time", "x509-parser"] }
+x509-parser = { version = "0.18.1", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 hyper-rustls = { version = "0.27.11", default-features = false, features = ["aws-lc-rs", "http1", "tls12"] }
 hyper-util = { version = "0.1.17", default-features = false, features = ["tokio"] }

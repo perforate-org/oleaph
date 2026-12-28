@@ -10,13 +10,13 @@ use hyper::{Request, Response};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use oleaph_tls::Tls;
 use rcgen::{CertifiedKey, KeyPair, generate_simple_self_signed};
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::pki_types::ServerName;
-use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+use tokio_rustls::rustls::{ClientConfig, ClientConnection, RootCertStore};
 
 use super::super::{Answered, Entrance, Moved};
 
@@ -54,8 +54,8 @@ impl Edge {
         }
     }
 
-    /// A connection of a client that speaks `spoken`.
-    async fn met(&self, spoken: &[u8]) -> TlsStream<TcpStream> {
+    /// How a client that speaks `spoken` encrypts, which trusts the server.
+    fn trusted_by(&self, spoken: &[u8]) -> Arc<ClientConfig> {
         let mut roots = RootCertStore::empty();
         roots.add(self.certificate.cert.der().clone()).unwrap();
         let provider = Arc::new(aws_lc_rs::default_provider());
@@ -65,9 +65,14 @@ impl Edge {
             .with_root_certificates(roots)
             .with_no_client_auth();
         config.alpn_protocols = vec![spoken.to_vec()];
+        Arc::new(config)
+    }
+
+    /// A connection of a client that speaks `spoken`.
+    async fn met(&self, spoken: &[u8]) -> TlsStream<TcpStream> {
         let stream = TcpStream::connect(self.addr).await.unwrap();
         let name = ServerName::try_from("localhost").unwrap();
-        let connector = TlsConnector::from(Arc::new(config));
+        let connector = TlsConnector::from(self.trusted_by(spoken));
         let stream = connector.connect(name, stream).await.unwrap();
         assert_eq!(stream.get_ref().1.alpn_protocol(), Some(spoken));
         stream
@@ -138,6 +143,21 @@ async fn a_client_that_says_nothing_is_let_go() {
     let mut silent = TcpStream::connect(edge.addr).await.unwrap();
     assert!(!is_closed(&mut silent, Duration::from_secs(9)).await);
     assert!(is_closed(&mut silent, Duration::from_secs(9)).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_begins_the_handshake_alone_is_let_go() {
+    let edge = Edge::open().await;
+    let mut begun = TcpStream::connect(edge.addr).await.unwrap();
+    let name = ServerName::try_from("localhost").unwrap();
+    let mut hello = Vec::new();
+    let mut client = ClientConnection::new(edge.trusted_by(b"h2"), name).unwrap();
+    let _sent = client.write_tls(&mut hello).unwrap();
+    begun.write_all(&hello).await.unwrap();
+    // The server answers, and waits for what never comes.
+    assert!(begun.read_u8().await.is_ok());
+    assert!(!is_closed(&mut begun, Duration::from_secs(9)).await);
+    assert!(is_closed(&mut begun, Duration::from_secs(9)).await);
 }
 
 #[tokio::test(start_paused = true)]

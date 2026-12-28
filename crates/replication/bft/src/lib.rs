@@ -48,15 +48,19 @@ mod wire;
 
 pub use checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone, StateRoot, Succession};
 pub use committee::{
-    Change, ChangeCertificate, Committee, Consented, Conveyance, Division, Domain, Endorsement,
-    InvalidDomain, NextKey, Reshaping, Signatures, Tenure, Unfit, Vouchers,
+    Change, ChangeCertificate, Committee, Domain, Endorsement, InvalidDomain, NextKey, Signatures,
+    Tenure, Unfit, Vouchers,
 };
 pub use dag::{Attesting, Onward, Presence};
-pub use order::{Docket, Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
+pub use order::{
+    Addressee, Consented, Conveyance, Division, Docket, Forgery, Founding, Ingress, IngressId,
+    LINGER, Nonce, Order, Reshaping, SignedBatch, SignedIngress,
+};
 pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
-    Account, Awaited, Burden, Credits, Deposit, Errand, Meter, Move, Overdue, Prices, Quota,
-    Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Usage, second_of,
+    Account, Awaited, Burden, Credits, Deposit, Errand, Leaving, Meter, Move, Overdue, Prices,
+    Quota, Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Usage,
+    second_of,
 };
 pub use replica::{
     Admit, Annals, Certified, Claim, DRIFT, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline,
@@ -85,7 +89,7 @@ mod fixture {
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Shard, ShardState};
 
-    use crate::order::{Ingress, Nonce, Order, SignedIngress};
+    use crate::order::{Addressee, Ingress, Nonce, Order, SignedIngress};
 
     use crate::checkpoint::{Milestone, Succession};
     use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
@@ -220,7 +224,7 @@ mod fixture {
     /// `ingress`, signed by the tests' client for [`shard`], as a block
     /// holds it.
     pub(crate) fn order(ingress: &Ingress) -> Vec<u8> {
-        Order::Command(SignedIngress::sign(&caller(), &shard(), ingress.clone())).encode()
+        Order::Command(SignedIngress::sign(&caller(), &whom(), ingress.clone())).encode()
     }
 
     /// `commands`, each signed by the tests' client under a nonce of its own
@@ -247,15 +251,32 @@ mod fixture {
     /// Nodes 1 to 4 as they decide a shard split from theirs, each under a
     /// key of its own there.
     pub(crate) fn heirs() -> Committee {
-        let members = (1..=4)
-            .map(|node| (NodeId::new(node), key_in(2, node).verifying_key()))
-            .collect();
-        Committee::new(members).unwrap()
+        keyed([2; 4])
+    }
+
+    /// Nodes 1 to 4, each under the key it has in the epoch at its place.
+    pub(crate) fn keyed(epochs: [u64; 4]) -> Committee {
+        let members = (1..).zip(epochs);
+        let keys = members.map(|(node, epoch)| {
+            let key = key_in(epoch, node).verifying_key();
+            (NodeId::new(node), key)
+        });
+        Committee::new(keys.collect()).unwrap()
     }
 
     /// [`committee`], signing in [`DOMAIN`].
     pub(crate) fn vouchers() -> Vouchers {
         Vouchers::new(Epoch::FIRST, committee(), DOMAIN)
+    }
+
+    /// Whom the tests' client signs for: [`shard`], kept by [`vouchers`].
+    pub(crate) fn whom() -> Addressee {
+        kept(&shard())
+    }
+
+    /// `shard`, kept by [`vouchers`].
+    pub(crate) fn kept(shard: &Shard) -> Addressee {
+        Addressee::new(shard, &vouchers())
     }
 
     /// Where each of `members` listens: on its own port of the loopback

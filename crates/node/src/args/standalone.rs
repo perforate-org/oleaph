@@ -87,6 +87,7 @@ pub(super) fn search(mut args: impl Iterator<Item = String>) -> Result<Settings,
         listen: SocketAddr::new(LISTEN.ip(), 0),
         peers: Vec::new(),
         callers: Callers::default(),
+        founding: 0,
         charters: Vec::new(),
         trusted: Vec::new(),
         // Shards score what they find each by its own statistics, and no

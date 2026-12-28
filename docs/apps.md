@@ -69,6 +69,49 @@ The folder is `dist/oleaph`, or the one that `--from` names. Another framework c
 it says which files take each other's place from one version to the next. Every file is checked
 against its name before anything is sent, and links are not followed.
 
+## Let a CI service publish an app
+
+In a `cft` space, the operator or a controller says which jobs of GitHub Actions or GitLab CI may put
+versions of an app. The jobs need no key: the service signs a token that says which job it is.
+
+```text
+publishers default                    # who may, a line each: the number, the app and the publisher
+publishers default add shop github https://token.actions.githubusercontent.com 1296269 583231 .github/workflows/deploy.yml live branch:main
+publishers default remove 8d5e…       # by the number
+```
+
+A publisher is the service, the URL that its tokens name, the numbers of the repository and of its
+owner, the workflow's file, and what its jobs may do:
+
+| Right | What its jobs may do |
+| --- | --- |
+| `pr` | show the version of a pull request, on data of its own |
+| `candidate <source>` | put a version next to the live one, for a controller to make live |
+| `live <source>` | make a version live |
+
+`<source>` is the code that counts: `branch:<name>`, `tags` or `environment:<name>`. The numbers do
+not change when a repository is renamed, and nobody gets them by taking a name that has become free:
+`gh api repos/<owner>/<repository> --jq '.id, .owner.id'` prints both.
+
+Uninstalling an app removes its publishers.
+
+Any node of the cluster that runs with `--http` then takes versions of the app from those jobs. It
+needs no key: GitHub or GitLab signs a short-lived token for each job, and the node checks it. The
+address the jobs use has to be reachable from where they run, and the node has to reach the service
+to read its public keys.
+
+| Request | What it does |
+| --- | --- |
+| `GET /_publish/<space>/<publisher>` | names the app, and how often its live version has changed |
+| `POST /_publish/<space>/<publisher>?right=…&turn=…&body=…&files=…` | puts a version, with the job's token |
+
+A token is good for one version. A job is refused when the live version changed after the job
+looked, so a slow job does not undo a newer one or a rollback. `crates/host/publish` describes the
+requests and the answers in full.
+
+This works for the apps of `cft` spaces. In a `bft` space the controllers sign each version
+themselves.
+
 ## Try a version, and go back
 
 Of each app a space keeps the version that runs, the last three that ran before it, and the

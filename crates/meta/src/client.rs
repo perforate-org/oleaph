@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 
 use oleaph_consensus::{NodeId, Replicated, Transaction};
+use oleaph_jobs::PublisherId;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{Digest, Install, Packed};
 use oleaph_wal::Protection;
@@ -11,6 +12,8 @@ use oleaph_wal::Protection;
 use crate::apps::Spending;
 use crate::apps::bodies::{self, Consignment, Weighed};
 use crate::apps::controllers::{self, Controllers, Installer, Leave};
+use crate::apps::publications::{self, Due, Publication, Published, Standing};
+use crate::apps::publishers::{self, Enrolled, Enrolling, Entry};
 use crate::apps::{self, Installing};
 use crate::nodes::announcement::Announcement;
 use crate::nodes::keepers::{LAYOUTS, Layouts};
@@ -380,6 +383,80 @@ async fn try_deliver(
     Ok(Installing::Installed(space))
 }
 
+/// Puts the version that `publication` brings in place in the space called
+/// `name`, at `now`, in seconds since 1970, through `meta`, the meta shard's
+/// leader. Doing it twice changes nothing.
+///
+/// # Errors
+///
+/// As [`create`].
+pub(crate) async fn publish(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    publication: &Publication,
+    now: u64,
+) -> Result<Published> {
+    retried(|| try_publish(meta, name, publication, now)).await
+}
+
+async fn try_publish(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    publication: &Publication,
+    now: u64,
+) -> Result<Published> {
+    let mut txn = meta.begin().await?;
+    let space = match installable(&mut txn, name)? {
+        Ok(space) => space,
+        Err(other) => return Ok(Published::Installing(other)),
+    };
+    let id = space.id();
+    if let Due::Settled(published) = publications::redeem(&mut txn, space, publication, now)? {
+        return Ok(published);
+    }
+    let sizes = apps::sizes(&mut txn, id)?;
+    let consignment = publications::version(publication);
+    let fresh = match consignment.weigh(&mut txn, id, &sizes)? {
+        Weighed::Fit(fresh) => fresh,
+        Weighed::Lacking(parts) => {
+            // Its pass is to last while they are sent.
+            let _version = txn.commit().await?;
+            return Ok(Published::Installing(Installing::Lacking(parts)));
+        }
+        Weighed::Unadmitted(unadmitted) => {
+            let refused = Installing::Unadmitted(space, unadmitted);
+            return Ok(Published::Installing(refused));
+        }
+    };
+    for (digest, part) in &fresh {
+        retried(|| keep_part(meta, *digest, part)).await?;
+    }
+    if !consignment.record(&mut txn, id)? {
+        return Ok(Published::Installing(Installing::Unkept(space)));
+    }
+    publications::spend(&mut txn, id, publication)?;
+    let _version = txn.commit().await?;
+    Ok(Published::Installing(Installing::Installed(space)))
+}
+
+/// The publisher `id` of the space called `name` as it stands, if it is one,
+/// read through `meta`, the meta shard's leader.
+///
+/// # Errors
+///
+/// As [`create`].
+pub(crate) async fn standing(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    id: PublisherId,
+) -> Result<Option<Standing>> {
+    let mut txn = meta.begin().await?;
+    let Ok(space) = installable(&mut txn, name)? else {
+        return Ok(None);
+    };
+    publications::standing(&mut txn, space.id(), id)
+}
+
 /// The part of an app's body of `digest`, as `meta`, the meta shard's leader,
 /// has it packed, for `installer` to pack another over: `None` when there is
 /// none, or `installer` has no apps installed in the space called `name`.
@@ -492,6 +569,55 @@ fn crash_tolerant(
         Some(space) if space.assurance() == Assurance::Cft => Ok(space),
         Some(space) => Err(Controlling::Chartered(space)),
     })
+}
+
+/// Does what `enrolling` says to the publishers of the space called `name`,
+/// through `meta`, the meta shard's leader. Doing it twice changes nothing.
+///
+/// # Errors
+///
+/// As [`create`].
+pub async fn enrol(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    enrolling: &Enrolling,
+) -> Result<Enrolled> {
+    enrol_as(meta, name, enrolling, Installer::Operator).await
+}
+
+/// As [`enrol`], for `installer`, which may be no controller of the space.
+pub(crate) async fn enrol_as(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    enrolling: &Enrolling,
+    installer: Installer<'_>,
+) -> Result<Enrolled> {
+    retried(|| try_enrol(meta, name, enrolling, installer)).await
+}
+
+async fn try_enrol(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    enrolling: &Enrolling,
+    installer: Installer<'_>,
+) -> Result<Enrolled> {
+    let mut txn = meta.begin().await?;
+    let space = match recorded(&mut txn, name)? {
+        None => return Ok(Enrolled::Unknown(name.clone())),
+        Some(space) if space.assurance() == Assurance::Cft => space,
+        Some(space) => return Ok(Enrolled::Unrecorded(space)),
+    };
+    if !installer.controls(&mut txn, space.id())? {
+        return Ok(Enrolled::Uncontrolled(space));
+    }
+    if publishers::record(&mut txn, space.id(), enrolling)? == Entry::Taken {
+        return Ok(Enrolled::Taken(space));
+    }
+    let publishers = publishers::read(&mut txn, space.id())?;
+    if *enrolling != Enrolling::List {
+        let _version = txn.commit().await?;
+    }
+    Ok(Enrolled::Enrolled(space, publishers))
 }
 
 /// What [`protect`] did.

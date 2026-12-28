@@ -42,6 +42,15 @@
 //!                          let the clients of these keys, and no others, install a cft space's apps from afar with
 //!                          `oleaph apps`, remove them, and say their grants and who writes the space; `none` for no one
 //!                          (the default). A bft space's are those its charter names. Without a key, who they are
+//! publishers <name>        who may put versions of a cft space's apps from a CI service, without a key: a line each,
+//!                          the number, the app and the publisher
+//! publishers <name> add <app> github|gitlab <issuer> <repository> <owner> <workflow> <right>
+//!                          let the jobs of this workflow put versions of the app: <issuer> is the service's URL, as its
+//!                          tokens name it, <repository> and <owner> are numbers, and <right> is `pr` for stand-ins of
+//!                          pull requests, `candidate <source>` or `live <source>`; <source> is `branch:<name>`, `tags`
+//!                          or `environment:<name>`. A space in a name is written `%20`
+//! publishers <name> remove <number>
+//!                          let one put them no more; one also goes when its app is uninstalled
 //! writers <name> apps|anyone
 //!                          have only the space's apps write its keys, or anyone (the default)
 //! fuel <name> <n>          let each call of a script or an app in the space that may write run at most <n> instructions
@@ -131,20 +140,9 @@
 //! carry <name> <id>        carry the handover the registry holds open for BFT shard <id> of a space, as this
 //!                          node's caller
 //! registry <id>            every shard the registry that shard <id> keeps records, with its epoch, domain and members, each with where it listens
-//! tenants <id>             the spaces that share shards, as the directory shard <id> keeps lists them, each with its
-//!                          number, name, shard, stage and owner
-//! tenant <id> share <id>   have that directory place spaces on the second shard from now on; a steward's to ask
-//!                          it tells clients where that stands, as the charter this node was given of it says
-//! tenant <id> stand <id>   have it tell only that, of a shard that holds no space yet or that it told nothing of
-//! tenant <id> shards       the shards that directory tells of, each with the epoch it stands in, and whose it is alone
-//! tenant <id> open <name> [<principal>]
-//!                          open a space there, which is then this node's caller's, or that principal's
-//! tenant <id> move <n> <id>
-//!                          move the space of that number to the second shard, where it is written to again once all
-//!                          of it came; a steward's to ask
-//! tenant <id> reserve <n> <id>
-//!                          the same, to a shard that holds no other, and from then on holds that one alone
-//! tenant <id> erase <n>    erase the space of that number for good; its owner's to ask
+//! tenants <id>, tenant <id> …
+//!                          the spaces that share shards, as the directory shard <id> keeps lists them, and what
+//!                          to ask of that: see [`Asking`]
 //! collect                  forget the decisions on transactions across shards long past their deadline
 //! reap                     remove the expired values among the first keys of each shard this node leads
 //! backup <dir>             write every CFT shard this node holds, and its large objects, to <dir>, which must not
@@ -188,6 +186,7 @@ use oleaph_storage::{AppName, FieldedState, Outcome, WriteBatch};
 
 use crate::Net;
 use crate::args::installation::Installation;
+use crate::args::installation::publishing::Publishing;
 use crate::args::{addr, key};
 use crate::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
@@ -282,6 +281,9 @@ pub enum Command {
     Control(SpaceName, Controllers),
     /// Shows who controls a space.
     Controllers(SpaceName),
+    /// Asks or changes who may put versions of a space's apps from a CI
+    /// service.
+    Publishers(SpaceName, Publishing),
     /// Lists the apps of each space, and who may write it.
     Apps,
     /// Shows how an app answered requests on this node.
@@ -391,7 +393,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | space <name> cft | spaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | controllers <name> [<key>…|none] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
@@ -401,7 +403,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> | tenants <id> \
-                    | tenant <id> shards|share <id>|stand <id>|open <name>|move <n> <id>|reserve <n> <id>|erase <n> \
+                    | tenant <id> shards|share <id> [like <id>]|stand <id>|open <name>|move <n> <id>|reserve <n> <id> [like <id>]|erase <n> \
                     | collect | reap | backup <dir> \
                     | after beat|keep|reap|sweep|check|follow|endorse|errand|index|record|send|archive | quit";
 
@@ -486,6 +488,9 @@ impl Command {
             ["controllers", name, keys @ ..] => {
                 Self::Control(name.parse().ok()?, keys.join(" ").parse().ok()?)
             }
+            ["publishers", name, words @ ..] => {
+                Self::Publishers(name.parse().ok()?, Publishing::parse(words)?)
+            }
             [verb, name, words @ ..] => {
                 Self::Install(name.parse().ok()?, Installation::parse(verb, words)?)
             }
@@ -546,10 +551,8 @@ pub async fn execute(
         },
         Command::Control(name, controllers) => control(store, ask, name, controllers).await,
         Command::Controllers(name) => controllers(store, ask, name).await,
-        Command::Apps => match meta(store).await {
-            Some(meta) => asked::apps(&Meta::new(&meta, ask)).await,
-            None => no_meta(),
-        },
+        Command::Publishers(name, publishing) => publishers(store, ask, name, publishing).await,
+        Command::Apps => apps(store, ask).await,
         Command::Watch(watch, name, app) => {
             Box::pin(watch.show((net, committees), views, (&name, &app))).await
         }
@@ -602,6 +605,22 @@ pub async fn execute(
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
+}
+
+/// Does what `publishing` says of who publishes the apps of `space`.
+async fn publishers(store: &Store, ask: &Quic, space: SpaceName, publishing: Publishing) -> String {
+    match meta(store).await {
+        Some(meta) => asked::publishers(&Meta::new(&meta, ask), space, publishing).await,
+        None => no_meta(),
+    }
+}
+
+/// Lists the installed apps.
+async fn apps(store: &Store, ask: &Quic) -> String {
+    match meta(store).await {
+        Some(meta) => asked::apps(&Meta::new(&meta, ask)).await,
+        None => no_meta(),
+    }
 }
 
 /// Makes `id` a voter of every shard this node holds.
@@ -1122,9 +1141,18 @@ async fn holder(store: &Store, ask: &Quic, key: &Key) -> Result<Arc<Replica>, St
     let space = Box::pin(space::resolve(store, ask, &key.space))
         .await
         .map_err(|error| format!("error: {error}"))?;
-    let replica = held_in(store, space, key.key.as_bytes()).ok_or_else(unheld)?;
-    elected(&replica).await;
-    Ok(replica)
+    let key = key.key.as_bytes();
+    loop {
+        let replica = held_in(store, space, key).ok_or_else(unheld)?;
+        elected(&replica).await;
+        // A replica that just started may not have applied yet that its
+        // shard split, and still claim the keys of the other half: a read
+        // waits until it has. A shard only ever gives keys away, so this ends.
+        let current = replica.read(|_state| ()).await;
+        if current.is_err() || replica.shard().keys().contains(key) {
+            return Ok(replica);
+        }
+    }
 }
 
 /// How long the console waits for a shard to elect a leader it knows

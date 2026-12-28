@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
+#[cfg(feature = "bft")]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -35,7 +37,7 @@ use self::batch::{Batching, Joined, Taken, Turn, yielded};
 use self::carry::Lands as _;
 use self::fast::Fasts;
 #[cfg(feature = "bft")]
-use self::hand::{Absent, Budget, Hearing, Write, settle};
+use self::hand::{Absent, Budget, Hearing, Keepers, Write, hand_on, settle};
 #[cfg(feature = "bft")]
 use self::tenant::{Home, Homes, Lodging};
 use crate::across::Mixed;
@@ -53,8 +55,8 @@ use crate::signed::{STATUS_PAUSE, Signer, moment};
 use crate::terms::claim;
 #[cfg(feature = "bft")]
 use oleaph_bft::{
-    Certified, Credits, Grounds, Listed, Onward, Succession, Tenancy, Tenant, Vouched, Vouchers,
-    dag::Weight,
+    Addressee, Certified, Credits, Grounds, Listed, Onward, Succession, Tenancy, Tenant, Vouched,
+    Vouchers, dag::Weight,
 };
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
@@ -129,7 +131,7 @@ pub struct Client<R, T> {
     /// each goes to the members from the next one on, so that every
     /// member carries writes in its blocks, not the first ones alone.
     #[cfg(feature = "bft")]
-    turns: AtomicU64,
+    turns: AtomicUsize,
     /// How often it may still hand a write that did not settle to one
     /// more member.
     #[cfg(feature = "bft")]
@@ -385,7 +387,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             #[cfg(feature = "bft")]
             signer: None,
             #[cfg(feature = "bft")]
-            turns: AtomicU64::new(0),
+            turns: AtomicUsize::new(0),
             #[cfg(feature = "bft")]
             hands: Budget::default(),
             #[cfg(feature = "bft")]
@@ -669,6 +671,24 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     pub async fn reserve(&self, name: &SpaceName, to: ShardId) -> Result<(), Unopened> {
         Lodging::new(self).reserve(name, to).await
+    }
+
+    /// Has the directory ask the committee of the shard `beside` to found the
+    /// shard `new` on its nodes, for the space named `name` alone, as this
+    /// client's signer, a steward of the directory. The space moves there
+    /// once the nodes, whose operators have to let them, founded it, which this
+    /// does not wait for.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`].
+    #[cfg(feature = "bft")]
+    pub async fn found_for(
+        &self,
+        name: &SpaceName,
+        (new, beside): (ShardId, ShardId),
+    ) -> Result<(), Unopened> {
+        Lodging::new(self).found_for(name, (new, beside)).await
     }
 
     /// Brings `tenant`, which `directory` is moving, to where it goes, with
@@ -1044,22 +1064,19 @@ impl<R: Reach, T: Time> Client<R, T> {
         None
     }
 
-    /// Has `registry`, which `members` keep, apply `command`, the bytes of
+    /// Has `registry`, whose state `vouchers` vouch for, apply `command`, the bytes of
     /// a change of what it records, signed as [`Client::signing`] says:
     /// whether enough of them say it did.
     #[cfg(feature = "bft")]
-    pub async fn enter(
-        &self,
-        registry: ShardId,
-        members: &BTreeSet<NodeId>,
-        command: Vec<u8>,
-    ) -> bool {
+    pub async fn enter(&self, registry: ShardId, vouchers: &Vouchers, command: Vec<u8>) -> bool {
         let Some(signer) = self.signer.as_ref() else {
             return false;
         };
         // A registry never splits, and is no space's.
         let target = Shard::whole(SpaceId::DEFAULT, registry);
-        let told = self.batched(members, &target, signer, command).await;
+        let whom = Addressee::new(&target, vouchers);
+        let members = vouchers.committee().members().collect();
+        let told = self.batched(&members, whom, signer, command).await;
         matches!(
             told,
             Some(Reply::Applied(oleaph_storage::Outcome::Committed(_)))
@@ -1431,21 +1448,21 @@ impl<R: Reach, T: Time> Client<R, T> {
             return self.settle(committee, shard, calls).await;
         }
         let bytes = command.encode().ok()?.payload().to_vec();
-        self.batched(committee, &target, signer, bytes).await
+        self.batched(committee, target, signer, bytes).await
     }
 
-    /// Writes `command`, the bytes of a command, to the shard `target`
-    /// that `committee` keeps, signed by `signer` with the writes to it
+    /// Writes `command`, the bytes of a command, to the shard of `whom`,
+    /// which `committee` keeps, signed by `signer` with the writes to it
     /// that wait meanwhile, as the docs of [`batch`] tell.
     #[cfg(feature = "bft")]
     async fn batched(
         &self,
         committee: &BTreeSet<NodeId>,
-        target: &Shard,
+        whom: Addressee,
         signer: &Signer,
         command: Vec<u8>,
     ) -> Option<Reply> {
-        let shard = target.id();
+        let shard = whom.shard();
         // From here on the signing, once this write's, goes on to the next
         // write however this one ends: `lead` gives it back when dropped.
         let (mine, lead) = match self.batching.join(shard, command, self.time.now()) {
@@ -1469,7 +1486,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         let commands = std::iter::once(mine)
             .chain(others.iter().map(|other| other.command().to_vec()))
             .collect();
-        let calls = signer.sign_batch(target, commands, self.time.now());
+        let calls = signer.sign_batch(&whom, commands, self.time.now());
         // Signed: the writes that came meanwhile sign theirs.
         drop(lead);
         let Some((submit, asks)) = calls else {
@@ -1507,17 +1524,13 @@ impl<R: Reach, T: Time> Client<R, T> {
         // must agree with it watch for what became of it meanwhile. Each
         // write is handed to the next member in turn.
         let turn = self.turns.fetch_add(1, Ordering::Relaxed);
-        let first = usize::try_from(turn)
-            .unwrap_or_default()
-            .checked_rem(committee.len())
-            .unwrap_or_default();
         let (Some(hearing), Some(tally)) = (
             Hearing::new(committee.len(), asks.len()),
             Tally::new(committee.len()),
         ) else {
             return vec![None; asks.len()];
         };
-        let write = Write::new(shard, &submit, &asks, first, tally.wanted(&submit));
+        let write = Write::new(shard, &submit, &asks, turn, tally.wanted(&submit));
         settle((self, &self.time), committee, write, hearing).await
     }
 
@@ -1567,7 +1580,11 @@ impl<R: Reach, T: Time> Client<R, T> {
             let reply = if self.signer.is_some() {
                 self.write(&committee, shard, call).await
             } else {
-                self.call_nodes(shard, call).await
+                let turn = self.turns.fetch_add(1, Ordering::Relaxed);
+                let keepers = Keepers::new(shard, &committee, self.beside, turn);
+                let limit = whole(&call);
+                let handed = hand_on((self, &self.time), keepers, call);
+                self.time.within(limit, handed).await.flatten()
             };
             if reply.is_none() {
                 let _next = self.succeeded(shard, &committee).await;
@@ -1638,19 +1655,23 @@ impl<R: Reach, T: Time> Client<R, T> {
             .flatten()
     }
 
-    /// The Byzantine fault tolerant shard `shard`, as the client knows it.
-    /// One of no space's own, as a directory's, is founded as one of the
-    /// default space.
+    /// The Byzantine fault tolerant shard `shard`, as the client knows it, by
+    /// the committee it believes there. One of no space's own, as a
+    /// directory's, is founded as one of the default space.
     #[cfg(feature = "bft")]
-    fn target(&self, shard: ShardId) -> Option<Shard> {
+    fn target(&self, shard: ShardId) -> Option<Addressee> {
+        let anchor = self.anchor(shard)?;
+        let whole = || Shard::whole(SpaceId::DEFAULT, shard);
+        let kept = self.mapped(shard).unwrap_or_else(whole);
+        Some(Addressee::new(&kept, anchor.vouchers()))
+    }
+
+    /// The shard `shard`, as a map of a space the client knows tells it.
+    #[cfg(feature = "bft")]
+    fn mapped(&self, shard: ShardId) -> Option<Shard> {
         let known = self.known.lock();
-        let mapped = known
-            .maps
-            .values()
-            .find_map(|map| map.iter().find(|held| held.id() == shard).cloned());
-        let anchored = known.anchors.contains_key(&shard);
-        drop(known);
-        mapped.or_else(|| anchored.then(|| Shard::whole(SpaceId::DEFAULT, shard)))
+        let held = |map: &ShardMap| map.iter().find(|held| held.id() == shard).cloned();
+        known.maps.values().find_map(held)
     }
 
     /// Makes `request` on the member `id`, reached at `peer`: its reply,
@@ -1815,7 +1836,7 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         if let Some(home) = home {
             // Its state would weigh on every call, of any shard.
             let ask = |asked| self.call_held(home.shard(), asked);
-            let own = self.target(shard)?;
+            let own = self.mapped(shard)?;
             return Box::pin(Lodging::new(self).call((own, home), call, ask)).await;
         }
         self.call_held(shard, call).await

@@ -57,6 +57,8 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`import`](import/README.md) | Does an import into a `bft` shard land whole or not at all? |
 | [`registry`](registry/README.md) | Can the record of who runs each shard be changed only by those allowed to? |
 | [`tenants`](tenants/README.md) | Can many spaces share a shard without affecting each other? |
+| [`founding`](founding/README.md) | Can a `bft` shard have another started on its nodes, with a committee that is its own? |
+| [`leaving`](leaving/README.md) | Can a space be written to while it moves, without losing a write? |
 
 ### Apps
 
@@ -67,6 +69,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`letters`](letters/README.md) | Is that still true between `bft` shards, when whoever carries the message lies? |
 | [`publish`](publish/README.md) | Can a CI job put a new version of an app without keeping a key? |
 | [`pages`](pages/README.md) | Is a cached page ever older than what the visitor should see? |
+| [`disuse`](disuse/README.md) | When can the body of an old version of an app be deleted? |
 
 ### Files
 

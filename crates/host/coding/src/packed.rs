@@ -48,9 +48,8 @@ impl Packed {
     fn with(body: &[u8], parameters: &BrotliEncoderParams) -> Option<Self> {
         let mut coded = Vec::new();
         let _length = brotli::BrotliCompress(&mut &*body, &mut coded, parameters).ok()?;
-        let most = body.len().saturating_sub(body.len().div_ceil(8));
         coded.shrink_to_fit();
-        (coded.len() < most).then(|| Self {
+        crate::is_worth(&coded, body).then(|| Self {
             coded: coded.into(),
             whole: body.len(),
         })

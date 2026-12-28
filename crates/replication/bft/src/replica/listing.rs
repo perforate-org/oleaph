@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{FieldedShard, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{Fielded, KvStateOn, Span, Window};
+use oleaph_storage::{Fielded, KvState, KvStateOn, Span, Window};
 
 use super::certified::{Certified, Keys, Unproved};
 use super::pieces::Piece;
@@ -67,15 +67,38 @@ pub struct Listing {
     version: u64,
     peers: Peers,
     granted: Granted,
-    splits: Vec<Parting>,
+    births: Vec<Birth>,
 }
 
-/// A split a listing records, and what the registry grants the new shard
-/// it hands on, at the listing's version.
+/// A shard that a listing records to have come of the one it is for, and
+/// what the registry grants it at the listing's version.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Parting {
-    split: Split,
+struct Birth {
+    issue: Issue,
+    /// The version from which the registry records it, if that is what
+    /// tells a shard that followed since that it did its part; a split
+    /// tells by the epoch of the span.
+    since: Option<u64>,
     granted: Granted,
+}
+
+/// How a shard comes of another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Issue {
+    /// By this split of its span.
+    Split(Split),
+    /// Founded beside it, by its committee, with no key of its.
+    Founded(ShardId),
+}
+
+impl Issue {
+    /// The new shard.
+    const fn shard(&self) -> ShardId {
+        match self {
+            Self::Split(split) => split.right(),
+            Self::Founded(shard) => *shard,
+        }
+    }
 }
 
 impl Listing {
@@ -89,7 +112,7 @@ impl Listing {
             version,
             peers,
             granted,
-            splits: Vec::new(),
+            births: Vec::new(),
         }
     }
 
@@ -101,7 +124,24 @@ impl Listing {
     /// leaves and feeds may change before this shard follows the split.
     #[must_use]
     pub fn splitting(mut self, split: Split, granted: Granted) -> Self {
-        self.splits.push(Parting { split, granted });
+        self.births.push(Birth {
+            issue: Issue::Split(split),
+            since: None,
+            granted,
+        });
+        self
+    }
+
+    /// The same listing, which also records that the shard's committee
+    /// founded `shard` beside it, as it does from the registry's version
+    /// `since` on: one that followed only an earlier version founds it now.
+    #[must_use]
+    pub fn founding(mut self, shard: ShardId, since: u64) -> Self {
+        self.births.push(Birth {
+            issue: Issue::Founded(shard),
+            since: Some(since),
+            granted: Granted::default(),
+        });
         self
     }
 
@@ -111,40 +151,41 @@ impl Listing {
         self.version
     }
 
-    /// The splits of the shard's span it records, earliest first.
-    fn into_splits(self) -> Vec<Split> {
-        self.splits
-            .into_iter()
-            .map(|parting| parting.split)
+    /// The shards it records to have come of the one it is for.
+    fn issue(&self) -> Vec<ShardId> {
+        self.births
+            .iter()
+            .map(|birth| birth.issue.shard())
             .collect()
     }
 
-    /// Has `terms` follow it, once `split` made each split of the shard's
-    /// span it records, earliest first, and returns the registry's
-    /// version; the terms stay as they were if a split cannot be made.
+    /// Has `terms` follow it, once `bear` made each shard it records that
+    /// came of this one since the version they follow, in the order it
+    /// records them, and returns the registry's version; the terms stay as
+    /// they were if one cannot be made.
     ///
-    /// `split` gets the terms the new shard starts on: `terms` following
+    /// `bear` gets the terms the new shard starts on: `terms` following
     /// the same version, with the peers it lists and the spaces it
     /// lists for the new shard.
     pub(crate) fn follow(
         self,
         terms: &mut Terms,
-        mut split: impl FnMut(&Split, Terms) -> Result<(), Undone<Unlisted>>,
+        mut bear: impl FnMut(&Issue, Terms) -> Result<(), Undone<Unlisted>>,
     ) -> Result<u64, Undone<Unlisted>> {
         let Self {
             version,
             peers,
             granted,
-            splits,
+            births,
         } = self;
-        for Parting {
-            split: made,
-            granted: theirs,
-        } in splits
-        {
+        let held = terms.following().map(|(_, held)| held);
+        for birth in births {
+            if birth.since.is_some_and(|since| held >= Some(since)) {
+                continue;
+            }
             let mut born = terms.clone();
-            born.follow(version, peers.clone(), theirs);
-            split(&made, born)?;
+            born.follow(version, peers.clone(), birth.granted);
+            bear(&birth.issue, born)?;
         }
         terms.follow(version, peers, granted);
         Ok(version)
@@ -167,16 +208,15 @@ pub(crate) fn check(
     }
 }
 
-/// The splits of `here`'s span that `listed` proves the registry `terms`
-/// follow records, as `directory` reads it, at whatever version, earliest
-/// first.
-pub(crate) fn splits(
+/// The shards that `listed` proves the registry `terms` follow records to
+/// have come of `here`, as `directory` reads it, at whatever version.
+pub(crate) fn issue_of(
     terms: &Terms,
     here: ShardId,
     listed: &Listed,
     directory: &dyn Directory,
-) -> Result<Vec<Split>, Unlisted> {
-    recorded(terms, here, listed, directory).map(Listing::into_splits)
+) -> Result<Vec<ShardId>, Unlisted> {
+    recorded(terms, here, listed, directory).map(|listing| listing.issue())
 }
 
 /// What `listed` proves the registry `terms` follow lists for `here`, as
@@ -405,13 +445,13 @@ impl PartialEq for Directing {
 
 impl Eq for Directing {}
 
-/// The start of a shard a split made.
+/// The start of a shard a split made, or one founded beside another.
 ///
-/// The ledger of the shard it split from hands it on: the keys from the
-/// split on, the bodies of its apps, and the terms the shard it split
-/// from held once it followed the listing that recorded the split.
+/// The ledger of the shard it came of hands it on: the keys from the
+/// split on and the bodies of its apps, or nothing of a founded one, and the
+/// terms that the other held once it followed the listing that recorded it.
 ///
-/// Every member of the committee makes the same split at the same block,
+/// Every member of the committee makes the same shard at the same block,
 /// so every member hands on the same: the new shard's replicas start
 /// alike, and their first state needs no certificate of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -431,6 +471,12 @@ impl Parted {
             apps: Apps::new(),
             terms,
         }
+    }
+
+    /// `shard`, founded beside another, on `terms`: it holds nothing.
+    pub(super) fn founded(shard: Shard, terms: Terms) -> Self {
+        let state = ShardState::new(shard, KvState::default());
+        Self::new(state.into_medium(), terms)
     }
 
     /// The same, with `apps` what it keeps for its apps.
@@ -538,7 +584,8 @@ mod tests {
     use crate::view::{Epoch as Term, Time};
 
     /// A registry whose keys under `dir/` list, at a version as many as
-    /// they are, the spaces `dir/mix/<n>` name, with `dir/peer`,
+    /// they are, the shards `dir/found/<n>` name, each founded since
+    /// version `n`, the spaces `dir/mix/<n>` name, with `dir/peer`,
     /// shard 2 as a peer, and the splits `dir/split/<e>/<at>` name: of
     /// the span in epoch `e`, at `at`, to shard `8 + e`, which takes the
     /// word of the spaces `dir/born/<n>` name.
@@ -562,6 +609,7 @@ mod tests {
                 b"dir/split/",
                 b"dir/mix/",
                 b"dir/born/",
+                b"dir/found/",
             ];
             if entries
                 .iter()
@@ -588,10 +636,15 @@ mod tests {
                 )
             });
             let version = u64::try_from(entries.len()).map_err(Disallowed::new)?;
-            Ok(splits.fold(
+            let listing = splits.fold(
                 Listing::new(version, peers, Granted::new(mixed, Feeds::none())),
                 |listing, made| listing.splitting(made, Granted::new(born.clone(), Feeds::none())),
-            ))
+            );
+            let founded = spaces(entries, b"dir/found/")?.into_iter();
+            let founded = founded.map(|space| u64::from(space.get()));
+            Ok(founded.fold(listing, |listing, since| {
+                listing.founding(ShardId::new(since.saturating_add(20)), since)
+            }))
         }
     }
 
@@ -741,6 +794,42 @@ mod tests {
     }
 
     #[test]
+    fn a_shard_founds_each_the_directory_tells_of_since_it_followed_last() {
+        let mut ledger = holding(&["a", "m"], 0);
+        let taken = |follower: &mut Ledger, keys: &[&str]| {
+            let proofs = listed(&registry(keys), [1, 2, 3], DOMAIN);
+            let settled = take(follower, &proofs);
+            assert!(matches!(settled, Settled::Listed(..)), "{settled:?}");
+            let Settled::Listed(_, parted) = settled else {
+                return Vec::new();
+            };
+            let mut found = Vec::new();
+            for each in parted {
+                let born = Ledger::born(each).unwrap();
+                assert_eq!(told(&born).0, Vec::<Vec<u8>>::new(), "it holds none");
+                found.push((born.shard().to_string(), born.terms().to_string()));
+            }
+            found
+        };
+        let first = taken(&mut ledger, &["dir/found/1", "dir/peer"]);
+        let terms = "0: on word, peer s1 of sp0, peer s2, follow s1 at 2";
+        assert_eq!(
+            first,
+            [("s21 [, ..) at e0 in sp0".to_owned(), terms.to_owned())]
+        );
+        assert_eq!(told(&ledger).0, [b"a".to_vec(), b"m".to_vec()], "all stay");
+        // The one of the version it follows is founded, the next is not.
+        let all = ["dir/found/1", "dir/found/2", "dir/found/3", "dir/peer"];
+        let later: Vec<_> = taken(&mut ledger, &all)
+            .into_iter()
+            .map(|new| new.0)
+            .collect();
+        assert_eq!(later, ["s23 [, ..) at e0 in sp0"]);
+        let every = ledger.issue_of(&listed(&registry(&all), [1, 2, 3], DOMAIN));
+        assert_eq!(every, Ok([21, 22, 23].map(ShardId::new).to_vec()));
+    }
+
+    #[test]
     fn a_split_takes_the_leaves_of_the_partitions_it_hands_on() {
         let shard = Shard::new(
             SpaceId::DEFAULT,
@@ -827,11 +916,7 @@ mod tests {
         );
         assert_eq!(ledger.shard().epoch(), Epoch::new(3));
         // Every split the registry records, at a version past or not.
-        let rights = |listed: &Listed| {
-            ledger
-                .splits(listed)
-                .map(|splits| splits.iter().map(Split::right).collect::<Vec<_>>())
-        };
+        let rights = |listed: &Listed| ledger.issue_of(listed);
         let (eight, nine) = (ShardId::new(8), ShardId::new(9));
         assert_eq!(
             rights(&listed(&twice, [1, 2, 3], DOMAIN)),
@@ -843,7 +928,7 @@ mod tests {
         );
         let unfollowing = follower(believing());
         assert_eq!(
-            unfollowing.splits(&listed(&later, [1, 2, 3], DOMAIN)),
+            unfollowing.issue_of(&listed(&later, [1, 2, 3], DOMAIN)),
             Err(Unlisted::Unfollowed),
             "a shard that follows no registry"
         );

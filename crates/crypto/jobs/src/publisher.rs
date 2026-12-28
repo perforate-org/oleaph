@@ -2,15 +2,21 @@
 //!
 //! `specs/publish/publish.qnt` is of what is done with the answer.
 
-use crate::{Issuer, Job, Protection, Trigger};
+use std::future::Future;
+
+use crate::{Issuer, Job, Protection, ServiceKey, Token, Trigger, Untrusted, Vouched};
+
+mod text;
+
+pub use self::text::BadPublisher;
 
 /// What a job asks to do with a version of an app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Right {
-    /// Put it in the app's stand-in for a pull request, which has data of its
-    /// own.
-    PullRequest,
+    /// Put it in the app's stand-in for the pull request with this number,
+    /// which has data of its own.
+    PullRequest(u64),
     /// Put it next to the live one, for a controller to make live.
     Candidate,
     /// Make it live.
@@ -79,6 +85,9 @@ pub enum Refused {
     /// change, so it makes nothing live.
     #[error("a job of a branch or tag that is not protected")]
     Unprotected,
+    /// It is of another pull request than it asks for.
+    #[error("a job of another pull request")]
+    PullRequest,
     /// The publisher may not do that.
     #[error("the publisher has no right to that")]
     Right,
@@ -119,11 +128,49 @@ impl Grant {
     /// Whether this holds `right`.
     const fn holds(&self, right: Right) -> bool {
         match self {
-            Self::PullRequests => matches!(right, Right::PullRequest),
+            Self::PullRequests => matches!(right, Right::PullRequest(_)),
             Self::Candidates(_) => matches!(right, Right::Candidate),
             Self::Live(_) => matches!(right, Right::Candidate | Right::Live),
         }
     }
+}
+
+/// Whether `job` is known to be of another pull request than `right` names.
+/// Where its service does not say which it is of, the job's word is taken: it
+/// could as well be one of a pull request that its author opened besides.
+const fn of_another(job: &Job, right: Right) -> bool {
+    match (job.trigger(), right) {
+        (Trigger::PullRequest(Some(of)), Right::PullRequest(named)) => *of != named,
+        _ => false,
+    }
+}
+
+/// Where the keys of services are found.
+pub trait Keyring: Sync {
+    /// Why a service's keys are not to be had.
+    type Error: Send;
+
+    /// The key that `issuer` calls `id`, if it has one.
+    fn key(
+        &self,
+        issuer: &Issuer,
+        id: &str,
+    ) -> impl Future<Output = Result<Option<ServiceKey>, Self::Error>> + Send;
+}
+
+/// Why no service vouches for a job by its token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unvouched<E> {
+    /// The keys of the service are not to be had.
+    #[error("{0}")]
+    Unlisted(E),
+    /// The service has no such key.
+    #[error("its CI service has no key of that name")]
+    Unnamed,
+    /// The token is not believed.
+    #[error(transparent)]
+    Untrusted(#[from] Untrusted),
 }
 
 impl Publisher {
@@ -157,28 +204,40 @@ impl Publisher {
         })
     }
 
-    /// The service that vouches for its jobs.
-    #[must_use]
-    pub const fn issuer(&self) -> &Issuer {
-        &self.issuer
-    }
-
     /// What its jobs may do.
     #[must_use]
     pub const fn grant(&self) -> &Grant {
         &self.grant
     }
 
-    /// Whether `job`, which `issuer` vouches for, may do what `right` says.
+    /// What the service that vouches for its jobs says by `token`, if it signed
+    /// that with one of `keys`.
+    ///
+    /// # Errors
+    ///
+    /// When the keys are not to be had, or the token is not believed.
+    pub async fn vouched<K: Keyring>(
+        &self,
+        token: &Token,
+        keys: &K,
+    ) -> Result<Vouched, Unvouched<K::Error>> {
+        let key = keys.key(&self.issuer, token.key_id()).await;
+        let key = key.map_err(Unvouched::Unlisted)?;
+        let key = key.ok_or(Unvouched::Unnamed)?;
+        Ok(token.check(&self.issuer, &key)?)
+    }
+
+    /// Whether the job that `vouched` tells of may do what `right` says.
     ///
     /// # Errors
     ///
     /// When it may not, with the first reason why.
-    pub fn admits(&self, issuer: &Issuer, job: &Job, right: Right) -> Result<(), Refused> {
+    pub fn admits(&self, vouched: &Vouched, right: Right) -> Result<(), Refused> {
+        let job = vouched.job();
         let repository = job.repository();
         let open = job.protection() == Protection::Open;
         let checks = [
-            (*issuer == self.issuer, Refused::Issuer),
+            (*vouched.issuer() == self.issuer, Refused::Issuer),
             (
                 (repository.id(), repository.owner()) == (self.repository, self.owner),
                 Refused::Repository,
@@ -186,6 +245,7 @@ impl Publisher {
             (job.workflow() == self.workflow, Refused::Workflow),
             (self.grant.is_for(job), Refused::Source),
             (self.grant.holds(right), Refused::Right),
+            (!of_another(job, right), Refused::PullRequest),
             (!(right == Right::Live && open), Refused::Unprotected),
         ];
         checks

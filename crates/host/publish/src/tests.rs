@@ -1,0 +1,456 @@
+use std::fmt::Write as _;
+use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::net::TcpListener;
+use std::sync::{Arc, LazyLock};
+use std::thread;
+
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::{KeyPair, KeySize};
+use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hyper::header::CONTENT_TYPE;
+use oleaph_codec::put_bytes;
+use oleaph_jobs::{Grant, Issuer, Publisher, Source};
+use oleaph_meta::{Enrolment, Installing, Space};
+use oleaph_storage::{Digest, Lacked, Manifest, Unadmitted};
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::keys::{AGAIN, FRESH};
+
+const ISSUER: &str = "https://token.actions.githubusercontent.com";
+const FILES: [u8; 32] = [0xab; 32];
+
+/// The pages of GitHub's, or none while it is out of reach, and how often its
+/// keys were asked for.
+#[derive(Debug, Default)]
+struct Site {
+    /// The names it lists its key by.
+    keys: Mutex<Vec<&'static str>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Pages for Arc<Site> {
+    async fn page(&self, url: String) -> io::Result<Vec<u8>> {
+        self.asked.lock().push(url.clone());
+        let named = self.keys.lock().clone();
+        if named.is_empty() {
+            return Err(io::Error::other("out of reach"));
+        }
+        let list = format!("{ISSUER}/keys");
+        if url == list {
+            let keys: Vec<_> = named
+                .iter()
+                .map(|name| {
+                    let n = URL_SAFE_NO_PAD.encode(modulus());
+                    json!({"kty": "RSA", "alg": "RS256", "kid": name, "e": "AQAB", "n": n})
+                })
+                .collect();
+            return Ok(json!({"keys": keys}).to_string().into_bytes());
+        }
+        assert_eq!(url, format!("{ISSUER}/.well-known/openid-configuration"));
+        Ok(json!({"issuer": ISSUER, "jwks_uri": list})
+            .to_string()
+            .into_bytes())
+    }
+}
+
+/// The publisher [`ID`] of the space `games`, what publishing is to come to,
+/// and what was published.
+#[derive(Debug)]
+struct Book {
+    comes: Mutex<Result<Published, MetaError>>,
+    published: Mutex<Vec<Publication>>,
+}
+
+const ID: PublisherId = PublisherId::new([7; 16]);
+
+fn enrolment(grant: Grant) -> Enrolment {
+    let workflow = ".github/workflows/deploy.yml".to_owned();
+    let publisher = Publisher::new(Issuer::github(), 74, 65, workflow, grant).unwrap();
+    Enrolment::new("shop".parse().unwrap(), publisher)
+}
+
+fn main() -> Source {
+    Source::Branch("main".to_owned())
+}
+
+impl Ledger for Arc<Book> {
+    async fn standing(
+        &self,
+        space: SpaceName,
+        id: PublisherId,
+    ) -> Result<Option<Standing>, MetaError> {
+        let grant = match space.as_str() {
+            "games" => Grant::Live(main()),
+            "waits" => Grant::Candidates(main()),
+            "broken" => return Err(MetaError::NoLeader),
+            _ => return Ok(None),
+        };
+        Ok((id == ID).then(|| Standing::new(enrolment(grant), 3)))
+    }
+
+    async fn publish(
+        &self,
+        _: SpaceName,
+        publication: Publication,
+    ) -> Result<Published, MetaError> {
+        self.published.lock().push(publication);
+        std::mem::replace(&mut *self.comes.lock(), Err(MetaError::Contended))
+    }
+}
+
+static PAIR: LazyLock<KeyPair> = LazyLock::new(|| KeyPair::generate(KeySize::Rsa2048).unwrap());
+
+fn modulus() -> Vec<u8> {
+    let der = PAIR.public_key().as_ref();
+    let rest = der.strip_suffix(&[2, 3, 1, 0, 1]).unwrap();
+    rest.last_chunk::<256>().unwrap().to_vec()
+}
+
+/// The token of a job for a push to `branch`, signed with the key called
+/// `key`, whose audience is that of `ask`.
+fn token(key: &str, branch: &str, ask: &Ask) -> String {
+    let claims = json!({
+        "jti": "a", "aud": ask.audience(), "iss": ISSUER,
+        "ref": format!("refs/heads/{branch}"), "ref_type": "branch", "event_name": "push",
+        "sha": "a", "run_id": "9", "actor_id": "1",
+        "repository": "octo/shop", "repository_id": "74", "repository_owner_id": "65",
+        "workflow_ref": format!("octo/shop/.github/workflows/deploy.yml@refs/heads/{branch}"),
+        "nbf": 0, "iat": 0, "exp": 1,
+    });
+    let header = json!({"alg": "RS256", "kid": key});
+    let [header, claims] = [header, claims].map(|part| URL_SAFE_NO_PAD.encode(part.to_string()));
+    let message = format!("{header}.{claims}");
+    let mut signature = vec![0; PAIR.public_modulus_len()];
+    let random = SystemRandom::new();
+    PAIR.sign(
+        &RSA_PKCS1_SHA256,
+        &random,
+        message.as_bytes(),
+        &mut signature,
+    )
+    .unwrap();
+    format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature))
+}
+
+/// The shop's `body` on its way, none of it sent yet.
+fn version(body: &[u8], debut: u8) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    put_bytes(&mut bytes, b"shop").unwrap();
+    bytes.push(debut);
+    Manifest::of(body).0.encode(&mut bytes).unwrap();
+    bytes.extend_from_slice(&0_u32.to_le_bytes());
+    bytes
+}
+
+fn ask(right: Right) -> Ask {
+    let body = Digest::component(b"one").bytes().try_into().unwrap();
+    Ask::new(ID, right, Contents::new(body, FILES), 3)
+}
+
+struct Entrance {
+    intake: Intake<Arc<Book>, Arc<Site>>,
+    book: Arc<Book>,
+    site: Arc<Site>,
+}
+
+fn entrance() -> Entrance {
+    let site = Arc::new(Site::default());
+    site.keys.lock().push("one");
+    let book = Arc::new(Book {
+        comes: Mutex::new(Ok(placed())),
+        published: Mutex::default(),
+    });
+    Entrance {
+        intake: Intake::new(Arc::clone(&book), Arc::clone(&site)),
+        book,
+        site,
+    }
+}
+
+const fn placed() -> Published {
+    Published::Installing(Installing::Installed(Space::founding()))
+}
+
+impl Entrance {
+    async fn answers<B>(&self, request: Request<B>) -> (u16, String)
+    where
+        B: Body<Data = Bytes, Error: Into<Box<dyn std::error::Error + Send + Sync>>> + Send + Unpin,
+    {
+        let response = self.intake.answer(request).await;
+        let status = response.status().as_u16();
+        let of_json = response.headers()[CONTENT_TYPE] == "application/json";
+        assert_eq!(of_json, status < 300);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    /// The answer to a job that sends `body` to `path` with `token`.
+    async fn sent(&self, path: &str, token: &str, body: Vec<u8>) -> (u16, String) {
+        let request = Request::post(path).header(AUTHORIZATION, format!("Bearer {token}"));
+        self.answers(request.body(Full::new(Bytes::from(body))).unwrap())
+            .await
+    }
+
+    /// The answer to a job whose version goes live.
+    async fn put(&self, key: &str) -> (u16, String) {
+        let token = token(key, "main", &ask(Right::Live));
+        self.sent(&path("games", "live"), &token, version(b"one", 0))
+            .await
+    }
+}
+
+fn path(space: &str, right: &str) -> String {
+    let files = "ab".repeat(32);
+    let body = hex(Digest::component(b"one"));
+    format!("/_publish/{space}/{ID}?right={right}&turn=3&body={body}&files={files}")
+}
+
+fn get(path: &str) -> Request<Full<Bytes>> {
+    Request::get(path).body(Full::default()).unwrap()
+}
+
+#[tokio::test]
+async fn a_publisher_is_told_what_it_is_for() {
+    let entrance = entrance();
+    let (status, told) = entrance
+        .answers(get(&format!("/_publish/games/{ID}")))
+        .await;
+    let told: Value = serde_json::from_str(&told).unwrap();
+    assert_eq!((status, told), (200, json!({"app": "shop", "turn": 3})));
+    let other = PublisherId::new([8; 16]);
+    for (path, answer) in [
+        (format!("/_publish/games/{other}"), 404),
+        (format!("/_publish/nowhere/{ID}"), 404),
+        (format!("/_publish/games/{ID}/more"), 404),
+        ("/_publish/games".to_owned(), 404),
+        (format!("/_publish/broken/{ID}"), 503),
+    ] {
+        assert_eq!(entrance.answers(get(&path)).await.0, answer, "{path}");
+    }
+    let put = Request::put(format!("/_publish/games/{ID}"));
+    let put = put.body(Full::<Bytes>::default()).unwrap();
+    assert_eq!(entrance.answers(put).await.0, 405);
+}
+
+#[tokio::test]
+async fn a_job_puts_a_version_by_its_token() {
+    for (space, right, asks, debut, says) in [
+        ("games", "live", Right::Live, 0, "live"),
+        ("games", "candidate", Right::Candidate, 1, "candidate"),
+        ("waits", "candidate", Right::Candidate, 1, "candidate"),
+    ] {
+        let entrance = entrance();
+        let token = token("one", "main", &ask(asks));
+        let body = version(b"one", debut);
+        let (status, told) = entrance.sent(&path(space, right), &token, body).await;
+        assert_eq!(status, 200, "{told}");
+        assert_eq!(told, json!({"placed": says}).to_string());
+        assert_eq!(entrance.book.published.lock().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_token_is_good_for_what_it_was_asked_for() {
+    let entrance = entrance();
+    let live = token("one", "main", &ask(Right::Live));
+    let (one, two) = (version(b"one", 0), version(b"two", 0));
+    let games = path("games", "live");
+    let mut forged = live.clone();
+    let end = if forged.pop() == Some('A') { 'Q' } else { 'A' };
+    forged.push(end);
+    let pushed = token("one", "other", &ask(Right::Live));
+    for (path, token, body, answer) in [
+        (games.as_str(), "", &one, 401),
+        (&games, "a.b.c", &one, 401),
+        (&games, &forged, &one, 401),
+        // Another branch than the publisher's.
+        (&games, &pushed, &one, 403),
+        // Something else than what the token was asked for.
+        (&games, &live, &two, 403),
+        (&games.replace("turn=3", "turn=4"), &live, &one, 403),
+        (&games.replace("files=ab", "files=cd"), &live, &one, 403),
+        (&path("games", "candidate"), &live, &one, 403),
+        (&path("waits", "live"), &live, &one, 403),
+        (&games, &live, &b"no version".to_vec(), 400),
+        (&games.replace("live", "all"), &live, &one, 400),
+        (&games.replace("&turn=3", ""), &live, &one, 400),
+        (&games.replace("turn=3", "turn=three"), &live, &one, 400),
+        (&games.replace("files=ab", "files="), &live, &one, 400),
+        (&games.replace("body=", "body=g"), &live, &one, 400),
+        (&games.replace("body=", "files="), &live, &one, 400),
+        (&format!("{games}&turn=3"), &live, &one, 400),
+        (&format!("{games}&more=1"), &live, &one, 400),
+    ] {
+        let (status, why) = entrance.sent(path, token, body.clone()).await;
+        assert_eq!(status, answer, "{path}: {why}");
+    }
+    let none = Request::post(&games)
+        .body(Full::<Bytes>::default())
+        .unwrap();
+    assert_eq!(entrance.answers(none).await.0, 401);
+    assert_eq!(entrance.book.published.lock().len(), 0);
+}
+
+#[tokio::test]
+async fn a_job_learns_what_came_of_its_version() {
+    let founding = Space::founding();
+    let part = Digest::component(b"one");
+    let unfit = Unadmitted::Unfit("no app".to_owned());
+    for (came, status, says) in [
+        (
+            Ok(Installing::Lacking(vec![Lacked::new(part, None)])),
+            202,
+            r#"{"lacking":[""#,
+        ),
+        (Ok(Installing::Unadmitted(founding, unfit)), 422, "no app"),
+        (Ok(Installing::Unkept(founding)), 409, "no such app"),
+        (Ok(Installing::Uninstalled(founding)), 404, "publisher"),
+        (Err(Published::Struck), 403, "removed"),
+        (Err(Published::Expired), 401, "no more"),
+        (Err(Published::Overtaken(5)), 409, "turn 5"),
+    ] {
+        let entrance = entrance();
+        let came = came.map_or_else(|other| other, Published::Installing);
+        *entrance.book.comes.lock() = Ok(came);
+        let (answered, told) = entrance.put("one").await;
+        assert_eq!(answered, status, "{told}");
+        assert!(told.contains(says), "{told}");
+        if status == 202 {
+            assert_eq!(told, format!(r#"{{"lacking":["{}"]}}"#, hex(part)));
+        }
+    }
+    let entrance = entrance();
+    *entrance.book.comes.lock() = Err(MetaError::NoLeader);
+    assert_eq!(entrance.put("one").await.0, 503);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_is_asked_for_its_keys_now_and_then() {
+    let entrance = entrance();
+    // Each time, for its configuration and then for its keys.
+    let asked = || entrance.site.asked.lock().len();
+    let put = async |key| {
+        *entrance.book.comes.lock() = Ok(placed());
+        entrance.put(key).await.0
+    };
+    assert_eq!((put("one").await, asked()), (200, 2));
+    assert_eq!((put("one").await, asked()), (200, 2), "it is kept");
+    assert_eq!(
+        (put("two").await, asked()),
+        (401, 2),
+        "it was asked just now"
+    );
+    tokio::time::advance(AGAIN).await;
+    assert_eq!((put("two").await, asked()), (401, 4));
+    entrance.site.keys.lock().push("two");
+    tokio::time::advance(AGAIN).await;
+    assert_eq!((put("two").await, asked()), (200, 6), "a key it has since");
+
+    // A key it no longer lists is forgotten.
+    entrance.site.keys.lock().retain(|key| *key != "one");
+    tokio::time::advance(FRESH.saturating_sub(Duration::from_millis(1))).await;
+    assert_eq!((put("one").await, asked()), (200, 6));
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert_eq!((put("one").await, asked()), (401, 8));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_out_of_reach_vouches_for_none() {
+    let entrance = entrance();
+    entrance.site.keys.lock().clear();
+    assert_eq!(entrance.put("one").await.0, 502);
+    entrance.site.keys.lock().push("one");
+    assert_eq!(entrance.put("one").await.0, 502, "it is let be a while");
+    tokio::time::advance(AGAIN).await;
+    assert_eq!(entrance.put("one").await.0, 200);
+    // It is out of reach again: what it listed lately still goes.
+    entrance.site.keys.lock().clear();
+    tokio::time::advance(AGAIN).await;
+    assert_eq!(entrance.put("two").await.0, 502);
+    *entrance.book.comes.lock() = Ok(placed());
+    assert_eq!(entrance.put("one").await.0, 200);
+}
+
+fn hex(digest: Digest) -> String {
+    digest.bytes().iter().fold(String::new(), |mut hex, byte| {
+        write!(hex, "{byte:02x}").unwrap();
+        hex
+    })
+}
+
+/// A body of `left` pieces of a mebibyte, after which it stalls if `stalls`.
+struct Pieces(usize, End);
+
+enum End {
+    Whole,
+    Stalls,
+    Breaks,
+}
+
+impl Body for Pieces {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<io::Result<hyper::body::Frame<Bytes>>>> {
+        use std::task::Poll;
+        if let Some(left) = self.0.checked_sub(1) {
+            self.0 = left;
+            let piece = Bytes::from(vec![0; 1 << 20]);
+            return Poll::Ready(Some(Ok(hyper::body::Frame::data(piece))));
+        }
+        match self.1 {
+            End::Whole => Poll::Ready(None),
+            End::Stalls => Poll::Pending,
+            End::Breaks => Poll::Ready(Some(Err(io::Error::other("gone")))),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_body_ends_in_time_and_is_no_longer_than_an_app() {
+    let entrance = entrance();
+    let token = token("one", "main", &ask(Right::Live));
+    let most = LONGEST >> 20;
+    for (body, answer) in [
+        (Pieces(most, End::Whole), 400),
+        (Pieces(most + 1, End::Whole), 413),
+        (Pieces(1, End::Stalls), 408),
+        (Pieces(1, End::Breaks), 400),
+    ] {
+        let request = Request::post(path("games", "live"));
+        let request = request.header(AUTHORIZATION, format!("bearer {token}"));
+        let (status, why) = entrance.answers(request.body(body).unwrap()).await;
+        assert_eq!(status, answer, "{why}");
+    }
+}
+
+/// Where a server answers one request with `answer`.
+fn serves(answer: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/keys", listener.local_addr().unwrap());
+    let _serving = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+        let head = lines.map_while(|line| line.ok().filter(|line| !line.is_empty()));
+        head.for_each(drop);
+        stream.write_all(answer.as_bytes()).unwrap();
+    });
+    url
+}
+
+#[tokio::test]
+async fn a_page_is_what_its_server_gives_for_it() {
+    let web = Web::new().unwrap();
+    let gives = serves("HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nhello");
+    assert_eq!(web.page(gives).await.unwrap(), b"hello");
+    let lacks = serves("HTTP/1.1 404 No\r\ncontent-length: 5\r\nconnection: close\r\n\r\nhello");
+    let refused = web.page(lacks).await.unwrap_err().to_string();
+    assert_eq!(refused, "it answered 404 Not Found");
+}

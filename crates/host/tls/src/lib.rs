@@ -1,26 +1,36 @@
 //! What encrypts the connections of clients, and shows them that a node is
 //! who they mean.
 //!
-//! A [`Tls`] shows the certificate it was given last, so that one that was
-//! renewed needs no restart, and the sessions of clients that come back go
-//! on without another handshake in full. What they resume by is with the
-//! client, sealed by keys that change every few hours ([`Ticketer`]): the
-//! node keeps nothing of a client that left.
+//! A [`Tls`] shows what its [`Certificates`] hold as a client comes, so that
+//! one that was renewed needs no restart, and the sessions of clients that
+//! come back go on without another handshake in full. What they resume by is
+//! with the client, sealed by keys that change every few hours
+//! ([`Ticketer`]): the node keeps nothing of a client that left.
+//!
+//! One that has somebody who [`Certifies`] lets them have a certificate made
+//! for the name a client asks for, while the client waits.
+//!
+//! Nothing here gives a client up that takes too long: whoever serves it does,
+//! by its own clock.
 
 use std::fmt;
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
 
-use parking_lot::RwLock;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::crypto::aws_lc_rs::{self, Ticketer};
-use tokio_rustls::rustls::pki_types::pem::{self, PemObject as _};
-use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use tokio_rustls::rustls::server::{ClientHello, ResolvesServerCert};
-use tokio_rustls::rustls::sign::CertifiedKey;
+use tokio_rustls::rustls::pki_types::pem;
+use tokio_rustls::rustls::server::Acceptor;
 use tokio_rustls::rustls::{self, ServerConfig};
 pub use tokio_rustls::server::TlsStream;
+use tokio_rustls::{LazyConfigAcceptor, StartHandshake};
+
+pub use crate::certificates::Certificates;
+pub use crate::proof::Proof;
+
+mod certificates;
+mod proof;
 
 /// What is spoken over a connection once it is encrypted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,13 +55,6 @@ impl Spoken {
     }
 }
 
-/// How a server encrypts, and what proves that it is who it says.
-#[derive(Debug, Clone)]
-pub struct Tls {
-    config: Arc<ServerConfig>,
-    shown: Arc<Shown>,
-}
-
 /// Why a server cannot encrypt with a certificate.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -64,18 +67,36 @@ pub enum Unusable {
     Tls(#[from] rustls::Error),
 }
 
-/// The certificate that is shown to whoever connects now.
-struct Shown(RwLock<Arc<CertifiedKey>>);
+/// Whoever has certificates made.
+pub trait Certifies: Send + Sync {
+    /// Has one made for `name`, in lowercase, and shown, if the server is to
+    /// have one: ends once it is, or will not be for now.
+    fn certify<'asked>(
+        &'asked self,
+        name: &'asked str,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'asked>>;
 
-impl fmt::Debug for Shown {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Shown").finish_non_exhaustive()
-    }
+    /// What to show an authority that checks who runs `name`, if one was
+    /// asked to.
+    fn proof<'asked>(
+        &'asked self,
+        name: &'asked str,
+    ) -> Pin<Box<dyn Future<Output = Option<Proof>> + Send + 'asked>>;
 }
 
-impl ResolvesServerCert for Shown {
-    fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        Some(Arc::clone(&self.0.read()))
+/// How a server encrypts, and what proves that it is who it says.
+#[derive(Clone)]
+pub struct Tls {
+    config: Arc<ServerConfig>,
+    certificates: Certificates,
+    certifies: Option<Arc<dyn Certifies>>,
+}
+
+impl fmt::Debug for Tls {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Tls")
+            .field("certificates", &self.certificates)
+            .finish_non_exhaustive()
     }
 }
 
@@ -84,25 +105,52 @@ impl Tls {
     /// it, and its `key`, all in PEM. What is `spoken` over it, the server
     /// likes best first.
     ///
+    /// # Errors
+    ///
+    /// [`Unusable`].
+    pub fn new((chain, key): (&[u8], &[u8]), spoken: &[Spoken]) -> Result<Self, Unusable> {
+        let certificates = Certificates::default();
+        certificates.show(chain, key)?;
+        Self::showing(certificates, spoken)
+    }
+
+    /// By `certificates`, whichever they are by then, for what is `spoken`,
+    /// as [`Tls::new`] has it.
+    ///
     /// Keys are exchanged in a way that stands against a quantum computer
     /// where the client offers one first: the client's order is what counts.
     ///
     /// # Errors
     ///
-    /// [`Unusable`].
-    pub fn new((chain, key): (&[u8], &[u8]), spoken: &[Spoken]) -> Result<Self, Unusable> {
-        let shown = Arc::new(Shown(RwLock::new(certified(chain, key)?)));
+    /// When the machine has no randomness to seal tickets with.
+    pub fn showing(certificates: Certificates, spoken: &[Spoken]) -> Result<Self, Unusable> {
         let provider = Arc::new(aws_lc_rs::default_provider());
         let mut config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
             .with_no_client_auth()
-            .with_cert_resolver(Arc::<Shown>::clone(&shown));
+            .with_cert_resolver(certificates.resolver());
         config.alpn_protocols = spoken.iter().map(|one| one.name().to_vec()).collect();
         config.ticketer = Ticketer::new()?;
         Ok(Self {
             config: Arc::new(config),
-            shown,
+            certificates,
+            certifies: None,
         })
+    }
+
+    /// The same, where `certifies` has certificates made for the names that
+    /// clients ask for and there is none of. It proves who runs a name to an
+    /// authority by [`Certifies::proof`].
+    #[must_use]
+    pub fn certified_by(mut self, certifies: Arc<dyn Certifies>) -> Self {
+        self.certifies = Some(certifies);
+        self
+    }
+
+    /// Those it shows.
+    #[must_use]
+    pub const fn certificates(&self) -> &Certificates {
+        &self.certificates
     }
 
     /// Goes by another certificate from the next connection on, given as in
@@ -112,23 +160,110 @@ impl Tls {
     ///
     /// [`Unusable`]. The one before stays then.
     pub fn renew(&self, chain: &[u8], key: &[u8]) -> Result<(), Unusable> {
-        let certified = certified(chain, key)?;
-        *self.shown.0.write() = certified;
-        Ok(())
+        self.certificates.show(chain, key)
     }
 
     /// Encrypts `stream`, whose client is about to begin that.
     ///
     /// # Errors
     ///
-    /// When the client leaves, or they do not come to terms.
+    /// As [`Tls::greeted`] and [`Greeted::agreed`].
     pub async fn over<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         stream: S,
     ) -> io::Result<TlsStream<S>> {
-        TlsAcceptor::from(Arc::clone(&self.config))
-            .accept(stream)
-            .await
+        let greeted = self.greeted(stream).await?;
+        greeted.certified().await.agreed().await
+    }
+
+    /// Hears out how the client of `stream` begins, which says whom it means.
+    ///
+    /// # Errors
+    ///
+    /// When the client leaves, or that is not how TLS begins.
+    pub async fn greeted<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        stream: S,
+    ) -> io::Result<Greeted<'_, S>> {
+        let begun = LazyConfigAcceptor::new(Acceptor::default(), stream).await?;
+        let (name, wants) = {
+            let hello = begun.client_hello();
+            let name = hello.server_name().map(str::to_ascii_lowercase);
+            let wants = if proof::is_asked(&hello) {
+                Wants::Proof
+            } else {
+                Wants::Session
+            };
+            (name, wants)
+        };
+        Ok(Greeted {
+            tls: self,
+            begun,
+            name,
+            wants,
+        })
+    }
+}
+
+/// What a client came for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wants {
+    /// It is an authority, which checks who runs a name.
+    Proof,
+    /// To speak over what is encrypted.
+    Session,
+}
+
+/// A client that said whom it means, and waits for an answer.
+pub struct Greeted<'tls, S> {
+    tls: &'tls Tls,
+    begun: StartHandshake<S>,
+    /// The name it asks for, in lowercase.
+    name: Option<String>,
+    wants: Wants,
+}
+
+impl<S> fmt::Debug for Greeted<'_, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Greeted")
+            .field("name", &self.name)
+            .field("wants", &self.wants)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Greeted<'_, S> {
+    /// Has a certificate made for the name the client asks for, if there is
+    /// none and somebody [`Certifies`]: ends once it is, or will not be for
+    /// now.
+    #[must_use]
+    pub async fn certified(self) -> Self {
+        if let (Some(certifies), Some(name), Wants::Session) =
+            (&self.tls.certifies, &self.name, self.wants)
+            && !self.tls.certificates.covers(name)
+        {
+            certifies.certify(name).await;
+        }
+        self
+    }
+
+    /// Comes to terms with the client.
+    ///
+    /// # Errors
+    ///
+    /// When the client leaves, they do not come to terms, or it is an
+    /// authority, which came for the handshake alone.
+    pub async fn agreed(self) -> io::Result<TlsStream<S>> {
+        match (&self.tls.certifies, &self.name, self.wants) {
+            (Some(certifies), Some(name), Wants::Proof) => {
+                if let Some(proof) = certifies.proof(name).await {
+                    let config = Arc::clone(proof.config());
+                    let _shown = self.begun.into_stream(config).await?;
+                }
+                Err(io::ErrorKind::ConnectionAborted.into())
+            }
+            _ => self.begun.into_stream(Arc::clone(&self.tls.config)).await,
+        }
     }
 }
 
@@ -137,14 +272,6 @@ impl Tls {
 #[must_use]
 pub fn is_agreed<S>(stream: &TlsStream<S>, spoken: Spoken) -> bool {
     stream.get_ref().1.alpn_protocol() == Some(spoken.name())
-}
-
-/// The certificate of `chain` and its `key`, once they go together.
-fn certified(chain: &[u8], key: &[u8]) -> Result<Arc<CertifiedKey>, Unusable> {
-    let chain: Vec<_> = CertificateDer::pem_slice_iter(chain).collect::<Result<_, _>>()?;
-    let key = PrivateKeyDer::from_pem_slice(key)?;
-    let certified = CertifiedKey::from_der(chain, key, &aws_lc_rs::default_provider())?;
-    Ok(Arc::new(certified))
 }
 
 #[cfg(test)]

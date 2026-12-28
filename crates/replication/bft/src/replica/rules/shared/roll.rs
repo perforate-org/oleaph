@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use oleaph_storage::{FieldedState, WriteBatch};
 
 use super::Disallowed;
-use super::tenant::{AWAITED_HERE, ENDED_HERE, Tenant};
+use super::tenant::{AWAITED_HERE, ENDED_HERE, LEAVING_HERE, Tenant};
 use crate::rejection::{Faulty as _, Undone};
 
 /// A list a shard keeps of some of its spaces, under a key of its own:
@@ -20,6 +20,10 @@ impl Roll {
 
     /// Those there that [ended](super::Standing::Ended), and are to be erased.
     pub const ENDED: Self = Self(ENDED_HERE);
+
+    /// Those that leave the shard, or left it, until it erased what it keeps
+    /// of them.
+    pub const LEAVING: Self = Self(LEAVING_HERE);
 
     /// The key the shard holds it under.
     #[must_use]

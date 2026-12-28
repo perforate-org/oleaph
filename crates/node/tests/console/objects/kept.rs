@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use super::objects::{KEY, SECRET, answering, keeping, making, s3, sealing};
-use super::{Console, http_get, key_of, metrics_at, once};
+use super::{KEY, SECRET, answering, keeping, making, s3, sealing};
+use crate::{Console, http_get, key_of, metrics_at, once};
 
 /// Two places outside any cluster: a directory, `nas`, and a bucket of another
 /// provider, `far`.

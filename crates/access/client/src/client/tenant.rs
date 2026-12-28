@@ -33,11 +33,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
-use oleaph_bft::{Credits, Deposit, Errand, Grounds, Residence, Tenancy, Tenant};
+use oleaph_bft::{Awaited, Credits, Deposit, Errand, Grounds, Residence, Tenancy, Tenant};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Principal;
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
+use oleaph_meta::tenants::founding::Purpose;
 use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants, standings};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Span, Version, Window};
@@ -76,7 +77,7 @@ impl Told {
     /// space in the same state.
     fn on(record: Option<&[u8]>, reply: Reply) -> Self {
         match record.map(Residence::from_bytes) {
-            Some(Ok(Residence::Here { .. })) => Self::Sure(reply),
+            Some(Ok(residence)) if residence.there().is_some() => Self::Sure(reply),
             Some(Ok(Residence::Given(..))) => Self::Given(reply),
             Some(Ok(_) | Err(_)) | None => Self::Astray(reply),
         }
@@ -729,6 +730,21 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         self.convey(directory, tenant, Some(at)).await
     }
 
+    /// Has a shard founded for the space named `name`, as the client's own
+    /// `found_for` tells.
+    pub(super) async fn found_for(
+        &self,
+        name: &SpaceName,
+        (new, beside): (ShardId, ShardId),
+    ) -> Result<(), Unopened> {
+        let (directory, _) = self.owned()?;
+        let listed = self.looked_up(name, None).await?;
+        let (tenant, _) = listed.ok_or(Unopened::Unnamed)?;
+        let asked = Ask::Found(beside, new, Purpose::Only(tenant));
+        let at = self.ask_directory(directory, &asked).await?;
+        at.map(drop).ok_or(Unopened::Refused)
+    }
+
     /// Brings `tenant` to where `directory` moves it, at version `at` or now,
     /// as the client's own `convey` tells.
     pub(super) async fn convey(
@@ -744,8 +760,6 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let Phase::Moving(moving) = now.phase() else {
             return Ok(());
         };
-        // Nobody writes to it once it is given: the last thing before it is
-        // brought.
         let (giver, to) = (now.shard(), moving.to());
         self.errands(directory, (to, moving.expected())).await?;
         self.errands(directory, (giver, moving.given())).await?;
@@ -781,14 +795,13 @@ impl<'client, C: Lodges> Lodging<'client, C> {
                 return Ok(());
             }
             // Told before, or the space is on its way to another shard.
-            match self.resides(shard, tenant, None).await {
-                Ok(Some(Residence::Here { tenancy, .. })) if tenancy.account().paid() >= paid => {
-                    return Ok(());
-                }
-                Ok(Some(Residence::Here { .. })) | Err(Unopened::Taken) if reply.is_some() => {
-                    return Err(Unopened::Unentrusted);
-                }
-                Err(why) => return Err(why),
+            let residence = match self.resides(shard, tenant, None).await {
+                Err(Unopened::Taken) => return Err(Unopened::Unentrusted),
+                residence => residence?,
+            };
+            match residence.as_ref().and_then(Residence::there) {
+                Some(tenancy) if tenancy.account().paid() >= paid => return Ok(()),
+                Some(_) if reply.is_some() => return Err(Unopened::Unentrusted),
                 _ => self.client.pause(pause).await,
             }
         }
@@ -802,7 +815,11 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             let (tenant, listed) = self.placed(name).await?;
             let shard = listed.shard();
             match self.resides(shard, tenant, None).await {
-                Ok(Some(Residence::Here { tenancy, .. } | Residence::Given(_, tenancy))) => {
+                Ok(Some(
+                    Residence::Here { tenancy, .. }
+                    | Residence::Leaving(_, tenancy)
+                    | Residence::Given(_, tenancy),
+                )) => {
                     return Ok((shard, tenancy));
                 }
                 // Its own may be on its way there still.
@@ -869,18 +886,21 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         Err(Unopened::Pending)
     }
 
-    /// Brings `taker` what `giver` gave it of `tenant`, a chunk at a time,
-    /// until it holds the space.
+    /// Brings `taker` what `giver` holds of `tenant`, a chunk at a time, until
+    /// it holds the space. Once it has nearly all, it has `giver` let the
+    /// space go: nobody writes to it from then until the last chunk came.
     async fn landed(&self, tenant: Tenant, [giver, taker]: [ShardId; 2]) -> Result<(), Unopened> {
         let mut pauses = pauses();
         let mut at = None;
+        let mut gave = false;
         for _ in 0..MOST_STEPS {
             at = match self.resides(taker, tenant, at).await {
                 Ok(Some(Residence::Here { .. })) => return Ok(()),
                 Ok(Some(Residence::Awaited(awaited))) => {
+                    gave = gave || self.let_go(tenant, [giver, taker], &awaited).await?;
                     let chunk = awaited.chunk(tenant).ok_or(Unopened::Refused)?;
-                    let gave = self.client.proof(giver, chunk).await;
-                    self.show(taker, tenant.landing(), gave).await
+                    let held = self.client.proof(giver, chunk).await;
+                    self.show(taker, tenant.landing(), held).await
                 }
                 // Kept from its owner too, a guest, until some of it came.
                 Err(why) if why != Unopened::Taken => return Err(why),
@@ -891,6 +911,29 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             }
         }
         Err(Unopened::Pending)
+    }
+
+    /// Has `giver` let `tenant` go, if `taker` has nearly all of it, as
+    /// `awaited` says: whether it did.
+    async fn let_go(
+        &self,
+        tenant: Tenant,
+        [giver, taker]: [ShardId; 2],
+        awaited: &Awaited,
+    ) -> Result<bool, Unopened> {
+        if !awaited.is_copied(tenant) {
+            return Ok(false);
+        }
+        let Some(Residence::Leaving(leaving, _)) = self.resides(giver, tenant, None).await? else {
+            return Ok(false);
+        };
+        if !awaited.is_near(tenant, &leaving) {
+            return Ok(false);
+        }
+        let record = Window::from(Span::only(&tenant.record()));
+        let came = self.client.proof(taker, record).await;
+        let went = self.show(giver, tenant.landing(), came).await;
+        Ok(went.is_some())
     }
 
     /// Where `tenant` is, as `shard` says at version `at` or now; `None` when

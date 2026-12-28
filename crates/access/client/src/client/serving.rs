@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use oleaph_bft::{Grounds, Listed};
+use oleaph_bft::{Grounds, Listed, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_meta::SpaceName;
@@ -44,8 +44,8 @@ impl<R: Reach, T: Time> Carries for Client<R, T> {
         self.known.lock().maps.get(&space).cloned()
     }
 
-    fn committee_of(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
-        self.committee(shard)
+    fn vouchers_of(&self, shard: ShardId) -> Option<Vouchers> {
+        Some(self.anchor(shard)?.vouchers().clone())
     }
 }
 
@@ -114,7 +114,7 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
         let target = self.target(shard)?;
         let signer = self.signer.as_ref()?;
         let reply = match grounds {
-            None => self.batched(&committee, &target, signer, command).await,
+            None => self.batched(&committee, target, signer, command).await,
             Some(grounds) => {
                 let calls = signer.sign_grounded(&target, command, self.time.now(), grounds)?;
                 self.settle(&committee, shard, calls).await
@@ -175,10 +175,10 @@ impl<R: Reach, T: Time> Hands for Client<R, T> {
         &self,
         shard: ShardId,
         committee: &BTreeSet<NodeId>,
-        first: usize,
+        turn: usize,
     ) -> Vec<(NodeId, Peer)> {
         self.absent
-            .by_turn(committee, first, self.time.now())
+            .by_turn(committee, turn, self.time.now())
             .filter_map(|id| self.keeper(shard, id))
             .collect()
     }
@@ -190,6 +190,20 @@ impl<R: Reach, T: Time> Hands for Client<R, T> {
         };
         self.note(id, &answer);
         answer
+    }
+
+    async fn takes(
+        &self,
+        shard: ShardId,
+        (id, peer): (NodeId, Peer),
+        request: &Request,
+    ) -> Option<Reply> {
+        self.absent.missed(id, self.time.now());
+        let reply = self.ask(shard, id, &peer, request).await.ok()?;
+        if !matches!(reply, Reply::Discarded(_)) {
+            self.absent.answered(id);
+        }
+        Some(reply)
     }
 
     fn budget(&self) -> &Budget {

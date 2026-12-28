@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    Awaited, Burden, Certified, Credits, Deposit, Epoch, Errand, Grounds, Ingress, Ledger, Nonce,
-    Order, Overdue, Prices, Quota, Residence, Roll, Rules, Setting, Settled, Shared, SignedIngress,
-    Tenant, Terms, Till, Time, Vouchers,
+    Addressee, Awaited, Burden, Certified, Credits, Deposit, Epoch, Errand, Grounds, Ingress,
+    Ledger, Nonce, Order, Overdue, Prices, Quota, Residence, Roll, Rules, Setting, Settled, Shared,
+    SignedIngress, Tenant, Terms, Till, Time, Vouchers,
 };
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_meta::global::{Listings, Standing};
@@ -21,6 +21,9 @@ use oleaph_storage::{
 
 use super::fixture::{attested_at, change, committee, key, listing, voting};
 use super::{closed, domain_of};
+
+mod founding;
+mod leaving;
 
 const DIRECTORY: ShardId = ShardId::new(2);
 const EAST: ShardId = ShardId::new(3);
@@ -99,7 +102,9 @@ impl Side {
             sender,
             command,
         );
-        let signed = SignedIngress::sign(client, self.ledger.shard(), ingress);
+        let here = self.ledger.shard();
+        let whom = Addressee::new(here, &vouchers(here.id()));
+        let signed = SignedIngress::sign(client, &whom, ingress);
         let grounds = proofs.into_iter().map(|proof| Grounds::new(vec![proof]));
         let grounds = grounds.reduce(|all, more| all?.and(more?)).flatten();
         let order = match grounds {
@@ -389,6 +394,21 @@ fn land(giver: &Side, taker: &mut Side) -> Settled {
     taker.settle(&owner(), SHOP.landing(), Some(giver.proof_of(&chunk)))
 }
 
+/// Has `giver` let `SHOP` go, as `taker` proves how much of it it has.
+fn let_go(giver: &mut Side, taker: &Side) -> Settled {
+    giver.settle(&owner(), SHOP.landing(), Some(taker.proof(&SHOP.record())))
+}
+
+/// Brings `taker` all of `SHOP`, which `giver` lets go once it nearly did.
+fn bring(giver: &mut Side, taker: &mut Side) {
+    while !awaited(taker).unwrap().is_copied(SHOP) {
+        done(&land(giver, taker));
+    }
+    done(&let_go(giver, taker));
+    done(&land(giver, taker));
+    assert_eq!(awaited(taker), None, "it is there");
+}
+
 /// Has the directory learn what it waits for of `SHOP`, as `side` proves it.
 fn learn(directory: &mut Side, side: &Side) -> Settled {
     let (shard, key) = listed(directory).awaits(SHOP).unwrap();
@@ -402,12 +422,13 @@ fn listed(directory: &Side) -> Listed {
     Tenants::listed(kv, SHOP).unwrap().unwrap()
 }
 
-/// All `side` holds of `SHOP` but its record: its keys and their values.
+/// All `side` holds of `SHOP` but its record and its trail: its keys and
+/// their values.
 fn held(side: &Side) -> Vec<(Vec<u8>, Vec<u8>)> {
     let kv = side.ledger.kv();
     let all = kv.iter().map(Result::unwrap);
     let own = all.filter(|(key, _)| key.starts_with(&SHOP.get().to_be_bytes()));
-    own.filter(|(key, _)| **key != SHOP.record())
+    own.filter(|(key, _)| **key != SHOP.record() && **key <= *SHOP.fence())
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect()
 }
@@ -441,10 +462,6 @@ fn a_space_moves_with_all_it_holds_and_back() {
     );
 
     run(&directory, &mut east, 1);
-    for side in [&mut east, &mut west] {
-        let one = WriteBatch::new().put(SHOP.key(b"a"), "1");
-        assert!(refusal(&write(side, one)).contains("is not on the shard"));
-    }
     let once = Side {
         ledger: east.ledger.clone(),
         nonce: 0,
@@ -455,6 +472,14 @@ fn a_space_moves_with_all_it_holds_and_back() {
     assert!((1..bytes).contains(&came), "{came} of {bytes}");
     let unproved = refusal(&learn(&mut directory, &west));
     assert!(unproved.contains("no proof shows t1 moved"), "{unproved}");
+    done(&land(&east, &mut west));
+    assert!(awaited(&west).unwrap().is_copied(SHOP));
+    let more = || WriteBatch::new().put(SHOP.key(b"a"), "1");
+    assert!(refusal(&write(&mut west, more())).contains("is not on the shard"));
+    done(&let_go(&mut east, &west));
+    for side in [&mut east, &mut west] {
+        assert!(refusal(&write(side, more())).contains("is not on the shard"));
+    }
     done(&land(&east, &mut west));
     assert_eq!(awaited(&west), None);
     assert_eq!(Awaited::all(west.ledger.kv()).unwrap(), [].into());
@@ -475,6 +500,12 @@ fn a_space_moves_with_all_it_holds_and_back() {
     run(&directory, &mut east, 2);
     run(&directory, &mut east, 2);
     assert_eq!((held(&east), burden(&east).held()), (vec![], 0));
+    let shop = SHOP.get().to_be_bytes();
+    let is_left = {
+        let mut left = east.ledger.kv().iter().map(|entry| entry.unwrap().0);
+        left.any(|key| key.starts_with(&shop))
+    };
+    assert!(!is_left, "nor its trail");
     done(&learn(&mut directory, &east));
     assert_eq!(listed(&directory).awaits(SHOP), None);
     assert!(
@@ -488,8 +519,7 @@ fn a_space_moves_with_all_it_holds_and_back() {
     done(&shift(&mut directory, EAST));
     run(&directory, &mut west, 1);
     run(&directory, &mut east, 3);
-    done(&land(&west, &mut east));
-    done(&land(&west, &mut east));
+    bring(&mut west, &mut east);
     assert_eq!(held(&east), holding);
     done(&learn(&mut directory, &east));
     assert_eq!(listed(&directory).opened(), 3, "where it was expected");
@@ -516,7 +546,7 @@ fn a_space_moves_with_all_it_holds_and_back() {
 }
 
 #[test]
-fn a_chunk_from_before_the_space_was_given_brings_nothing() {
+fn a_chunk_from_before_the_space_left_brings_nothing() {
     let (mut directory, mut east, mut west) = three();
     let many = (0..1500_u16).fold(WriteBatch::new(), |batch, number| {
         batch.put(SHOP.key(&number.to_be_bytes()), "v")
@@ -536,7 +566,7 @@ fn a_chunk_from_before_the_space_was_given_brings_nothing() {
         clock: Time::ZERO,
     };
     assert!(refusal(&land(&early, &mut west)).contains("no proof shows what"));
-    done(&land(&east, &mut west));
+    bring(&mut east, &mut west);
     assert_eq!(held(&west), held(&east));
 }
 
@@ -562,7 +592,7 @@ fn only_a_steward_moves_a_space_and_only_to_a_shared_shard() {
     }
     run(&directory, &mut east, 1);
     run(&directory, &mut west, 0);
-    done(&land(&east, &mut west));
+    bring(&mut east, &mut west);
     done(&learn(&mut directory, &west));
 
     // Erased while its copy is left: gone once both are.
@@ -651,7 +681,7 @@ fn the_busiest_space_of_a_busy_shard_moves_to_an_idle_one() {
     unrelieved(&relieve(&mut directory, &east, &west));
     run(&directory, &mut west, 0);
     run(&directory, &mut east, 3);
-    done(&land(&east, &mut west));
+    bring(&mut east, &mut west);
     done(&learn(&mut directory, &west));
     strain(&mut east, 4, [(GAME, 30), (BLOG, 18)]);
     for minute in [5, 6] {
@@ -770,7 +800,7 @@ fn a_space_that_nobody_pays_for_is_erased_where_it_is() {
     assert_eq!(moving, "t1 is still moving");
     run(&directory, &mut west, 0);
     run(&directory, &mut east, 1);
-    done(&land(&east, &mut west));
+    bring(&mut east, &mut west);
     assert_eq!(ended(&west), [SHOP].into());
     done(&learn(&mut directory, &west));
     assert_eq!(refusal(&lapse(&mut directory, &east)), unshown, "it left");
@@ -997,7 +1027,7 @@ fn a_space_moves_off_a_shard_that_is_about_to_be_full() {
     run(&directory, &mut east, 3);
     let awaited = awaited(&west).unwrap();
     assert_eq!(awaited.by().other(), EAST);
-    done(&land(&east, &mut west));
+    bring(&mut east, &mut west);
     done(&learn(&mut directory, &west));
     assert_eq!(burden(&west).held(), 200);
     run(&directory, &mut east, 4);
@@ -1101,7 +1131,7 @@ fn a_space_has_the_shard_reserved_for_it_to_itself() {
     assert!(refusal(&again).contains("t1 is still moving"), "{again:?}");
     run(&directory, &mut east, 1);
     run(&directory, &mut west, 0);
-    done(&land(&east, &mut west));
+    bring(&mut east, &mut west);
     done(&learn(&mut directory, &west));
     assert_eq!(listed(&directory).shard(), WEST);
     assert_eq!(held(&west), held(&east), "all it held");
@@ -1133,7 +1163,7 @@ fn a_space_has_the_shard_reserved_for_it_to_itself() {
         run(&directory, &mut east, place);
     }
     run(&directory, &mut west, 1);
-    done(&land(&west, &mut east));
+    bring(&mut west, &mut east);
     done(&learn(&mut directory, &east));
     run(&directory, &mut west, 2);
     done(&learn(&mut directory, &west));

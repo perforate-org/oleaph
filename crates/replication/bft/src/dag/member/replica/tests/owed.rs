@@ -21,7 +21,11 @@ fn a_replica_knows_the_handlers_it_is_to_run_across_shards_and_vouches_for_no_un
     let later = Call::app(shop(), b"later".to_vec(), prefixes, later);
     for (nonce, command) in [(1, install()), (2, Write::Call(later.clone()))] {
         let bytes = command.encode().unwrap().payload().to_vec();
-        let signed = SignedIngress::sign(&caller(), &side(HALF, 1), ingress(EXPIRY, nonce, bytes));
+        let signed = SignedIngress::sign(
+            &caller(),
+            &kept(&side(HALF, 1)),
+            ingress(EXPIRY, nonce, bytes),
+        );
         let ran = cluster.finish(cluster.replica(1).offer(signed)).unwrap();
         assert!(matches!(ran, Settled::Applied(_)), "{ran:?}");
         cluster.carry();

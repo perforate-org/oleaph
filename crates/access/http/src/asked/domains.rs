@@ -263,7 +263,7 @@ impl Domains {
 /// The domain the host `named`, in lowercase, names, if it may be one of an
 /// app's own: a name of two labels or more that is no address, nor at or
 /// below the origins of `hosting`.
-fn domain<'named>(named: &'named str, hosting: &Hosting) -> Option<&'named str> {
+pub(crate) fn domain<'named>(named: &'named str, hosting: &Hosting) -> Option<&'named str> {
     let name = named.split(':').next()?;
     let mut labels = name.rsplit('.');
     let top = labels.next()?;

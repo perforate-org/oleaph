@@ -18,7 +18,7 @@ use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
-use oleaph_shard::{Applied, Ceiling, Reading, Shard, SpaceId, Split};
+use oleaph_shard::{Applied, Ceiling, Reading, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     AppName, Call, Command, Deadline, Destinations, Digest, Draft, Fielded, Finished, KeyValue,
     Lacked, MessageId, OutcallId, Outcalled, Outcome, Packed, PagedError, Request, Span, Version,
@@ -34,15 +34,14 @@ pub use self::listeners::Parting;
 use self::usher::Usher;
 use super::{Applying, Course, Done, Holding, Member, Told, Track};
 use crate::checkpoint::{Height, Succession};
-use crate::committee::{
-    Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Tenure,
-    Vouchers,
-};
+use crate::committee::{Change, ChangeCertificate, Domain, Endorsement, Tenure, Vouchers};
 use crate::dag::{
     Certificate, Given, Lane, Laned, Message, Picture, Presence, Round, Standing, Supply, Trailed,
     Wait, Weight, Words,
 };
-use crate::order::{Docket, Gist, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
+use crate::order::{Addressee, Docket, Gist, Ingress, IngressId, Nonce, Order};
+use crate::order::{Consented, Division, Founding, Reshaping};
+use crate::order::{SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
@@ -81,7 +80,7 @@ pub trait Host: Send + Sync {
     /// in its committee. Every member learns of the same at the same
     /// height, and again of those the heights hold that it applies
     /// anew when it starts again; of one a state it took is past, the
-    /// node learns by [`Replica::splits`].
+    /// node learns by [`Replica::issue_of`].
     ///
     /// It learns of the shard before anyone sees by the replica that the
     /// height ran. Whatever applies the height calls it, so it must not
@@ -276,7 +275,7 @@ impl<H: Host> Replica<H> {
         let audience = Arc::<Listeners>::clone(&listeners);
         let member = member.applying(host.applying(), audience);
         let holding = member.holding().clone();
-        let intake = Intake::of(&member);
+        let intake = Intake::of(&member, host.now());
         let usher = Usher::of(&holding);
         let inner = Inner {
             member,
@@ -332,12 +331,12 @@ impl<H: Host> Replica<H> {
             // checked again: a member that catches up is sent the same
             // blocks by each of the others.
             let mut checked = Foresight::named(messages.iter().map(|(_, message)| message));
+            let now = self.host.now();
             let foresight = {
                 let inner = self.inner.lock();
                 checked.retain(|id| inner.member.knows(*id));
-                Foresight::of(&inner.member)
+                Foresight::of(&inner.member, now)
             };
-            let now = self.host.now();
             let mut due = Vec::new();
             for (_, message) in &messages {
                 foresight.gather(message, now, &mut checked, &mut due);
@@ -573,14 +572,15 @@ impl<H: Host> Replica<H> {
 
     /// Whether the heights this replica applied in its epoch hold its
     /// own endorsement of `reshaping`, through [`Replica::reshape`], as
-    /// its latest of a split, or of a handover, whichever it is.
+    /// its latest of a split, of a handover, or of a founding, whichever
+    /// it is.
     #[must_use]
     pub fn reshapes(&self, reshaping: &Reshaping) -> bool {
         self.holding.consent(|consent| consent.reshapes(reshaping))
     }
 
-    /// The split and the handover a quorum of the committee endorsed
-    /// through [`Replica::reshape`], if any, in the heights this replica
+    /// The split, the handover and the founding a quorum of the committee
+    /// endorsed through [`Replica::reshape`], if any, in the heights this replica
     /// applied in its epoch, each with their signatures: what the registry
     /// takes to record it.
     #[must_use]
@@ -608,6 +608,17 @@ impl<H: Host> Replica<H> {
     pub fn division(&self, ceiling: Ceiling) -> Option<Division> {
         let (at, shard) = self.holding.split_point(ceiling).ok()??;
         self.holding.consent(|consent| consent.division(&shard, at))
+    }
+
+    /// The shard to found beside this one, `shard`, that this replica is to
+    /// endorse, as the directory asked it in `round`: the one the most members
+    /// endorse already, if any does, or else one with the keys they posted for
+    /// it. `None` until enough members posted those ([`Replica::renew`]).
+    #[must_use]
+    pub fn founding(&self, shard: ShardId, round: u64) -> Option<Founding> {
+        let beside = self.shard().id();
+        self.holding
+            .consent(|consent| consent.founding((shard, beside), round))
     }
 
     /// The members that seem to have stopped, whose turns come last.
@@ -1012,15 +1023,16 @@ impl<H: Host> Replica<H> {
         self.holding.listing(listed)
     }
 
-    /// The splits of the shard's span that `listed` proves its registry
-    /// records, earliest first: its node replicates the shards they
-    /// made, though it took the state past a split rather than make it.
+    /// The shards that `listed` proves its registry records splits of this
+    /// one to have made, or founded beside it, earliest first of each: its
+    /// node replicates them, though it took the state past the height that
+    /// made one rather than make it.
     ///
     /// # Errors
     ///
     /// Why the proofs prove nothing of the registry.
-    pub fn splits(&self, listed: &Listed) -> std::result::Result<Vec<Split>, Unlisted> {
-        self.holding.splits(listed)
+    pub fn issue_of(&self, listed: &Listed) -> std::result::Result<Vec<ShardId>, Unlisted> {
+        self.holding.issue_of(listed)
     }
 
     /// Submits `listed`, proofs of what the registry the shard's terms
@@ -1113,8 +1125,8 @@ impl<H: Host> Replica<H> {
             return;
         }
         // The first that comes to the desk from here on draws again.
-        let (shard, foresight) = (inner.member.shard(), Foresight::of(&inner.member));
-        let signed = self.desk.sign(self.host.caller(), &shard, &foresight);
+        let foresight = Foresight::of(&inner.member, self.host.now());
+        let signed = self.desk.sign(self.host.caller(), &foresight);
         if good && !signed.is_empty() {
             self.give(inner, signed);
         }
@@ -1132,11 +1144,17 @@ impl<H: Host> Replica<H> {
             .await
     }
 
+    /// Whom a client that believes what this member does signs an ingress for.
+    #[must_use]
+    pub fn addressee(&self) -> Addressee {
+        self.inner.lock().member.addressee()
+    }
+
     /// `command` as an ingress of this node's caller.
     fn sign(&self, command: Vec<u8>) -> SignedIngress {
         let ingress = self.draft(command);
-        let shard = self.inner.lock().member.shard();
-        SignedIngress::sign(self.host.caller(), &shard, ingress)
+        let whom = self.addressee();
+        SignedIngress::sign(self.host.caller(), &whom, ingress)
     }
 
     /// `command` as an ingress of this node's caller, yet to be signed.
@@ -1298,7 +1316,7 @@ impl<H: Host> Replica<H> {
     /// Gives the member every command handed in by now. Whoever waits for
     /// one hears no more if it takes none.
     fn take_in(&self, inner: &mut Inner) {
-        let handed = self.intake.take(&inner.member);
+        let handed = self.intake.take(&inner.member, self.host.now());
         if inner.check().is_err() {
             return;
         }

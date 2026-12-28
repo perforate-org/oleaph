@@ -41,6 +41,11 @@ ael.Component("tls") {
     statement = "Encrypts the connections of clients, by certificates that change while a node runs; nothing of a client that left is kept."
 }
 
+ael.Component("acme") {
+    title = "Certificates by ACME"
+    statement = "Has the certificates of the names a node serves made and renewed by an authority. One is made for a name that is served alone, as its first client asks for it, and proved in the handshake itself, so that nothing but port 443 has to lead to the node."
+}
+
 ael.Component("edge") {
     title = "Entrance for HTTP"
     statement = "Takes the clients that speak HTTP, as they are behind a proxy or over TLS as the edge itself. At the edge a request says whom it comes from as the server saw, never as the client claims, and has the same shape in HTTP/2 as in HTTP/1.1."
@@ -313,6 +318,11 @@ ael.Component("objects") {
     statement = "Buckets of objects whose catalog lies under a space's objects/ prefix, as fault tolerant as the space; a short body lies in its entry, a longer one apart in chunks named by their hash."
 }
 
+ael.Component("publish") {
+    title = "Publishing from CI"
+    statement = "Takes versions of apps from CI jobs over HTTPS: a node checks the token of a job, by the keys that its service lists, before it reads what the job sends, and the meta shard's leader puts the version in place."
+}
+
 ael.Component("fetch") {
     title = "Requests to servers elsewhere"
     statement = "Asks servers elsewhere over HTTP(S) from threads that may block, again when what failed may pass."
@@ -418,6 +428,7 @@ impl.Bind(ref.component("crypto")) {
 }
 impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/metrics/**")] }
 impl.Bind(ref.component("doors")) { owns = [impl.glob("crates/host/doors/**")] }
+impl.Bind(ref.component("acme")) { owns = [impl.glob("crates/host/acme/**")] }
 impl.Bind(ref.component("tls")) { owns = [impl.glob("crates/host/tls/**")] }
 impl.Bind(ref.component("edge")) { owns = [impl.glob("crates/host/edge/**")] }
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
@@ -465,6 +476,7 @@ impl.Bind(ref.component("napi")) { owns = [impl.glob("crates/access/napi/**")] }
 impl.Bind(ref.component("lenticel")) { owns = [impl.glob("crates/access/lenticel/**")] }
 impl.Bind(ref.component("keeper")) { owns = [impl.glob("crates/replication/keeper/**")] }
 impl.Bind(ref.component("objects")) { owns = [impl.glob("crates/access/objects/**")] }
+impl.Bind(ref.component("publish")) { owns = [impl.glob("crates/host/publish/**")] }
 impl.Bind(ref.component("fetch")) { owns = [impl.glob("crates/host/fetch/**")] }
 impl.Bind(ref.component("filecoin")) { owns = [impl.glob("crates/disk/filecoin/**")] }
 impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }
