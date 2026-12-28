@@ -45,7 +45,8 @@ use crate::across::Mixed;
 use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request, Takes};
+use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request};
+use crate::shards::limits::{CALL_TIMEOUT, once, whole};
 use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::time::Time;
 use crate::shards::untold::Untold;
@@ -86,22 +87,11 @@ mod tenant;
 #[cfg(feature = "bft")]
 pub use self::tenant::{Unopened, Unresolved};
 
-/// How long a client waits for a call on a shard, retries included.
-const CALL_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// The same, for a call that takes long: twice what the most fuel a space
-/// lets a read burn takes on a machine that runs it four at a time.
-const RUN_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// How many nodes a client tries before it gives up on a call.
 const ROUTE_TRIES: usize = 30;
 
 /// How long a client waits before it tries a node no one named.
 const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
-
-/// How long a client waits for one member of a committee before it asks
-/// another in its place.
-const ASK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How many times a client asks a committee whether it sits still before
 /// it gives up on a call, [`STATUS_PAUSE`] apart.
@@ -1752,28 +1742,6 @@ impl<R: Reach, T: Time> Client<R, T> {
 enum Chance {
     First,
     Last,
-}
-
-/// How long a client waits for `call`, retries included.
-fn whole(call: &Call) -> Duration {
-    waited(call, CALL_TIMEOUT)
-}
-
-/// How long a client waits for one member's reply to `request`.
-fn once(request: &Request) -> Duration {
-    match request {
-        Request::Shard(_, call) => waited(call, ASK_TIMEOUT),
-        Request::Map | Request::Judge(_) | Request::Share(..) => ASK_TIMEOUT,
-    }
-}
-
-/// How long to wait for `call`, where one that takes moments is waited for
-/// `moments`.
-fn waited(call: &Call, moments: Duration) -> Duration {
-    match call.takes() {
-        Takes::Moments => moments,
-        Takes::Long => RUN_TIMEOUT,
-    }
 }
 
 /// The replicas of each shard of the spaces in `registry` that
