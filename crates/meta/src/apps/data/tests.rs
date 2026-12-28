@@ -15,6 +15,8 @@ use crate::apps::history::{Act, Author, Change};
 use crate::apps::starting::{Came, Started, settle};
 use crate::apps::tests::{Applying, recording, shop};
 use crate::apps::{Apps, Turned, history, record_version, switch_version};
+use crate::registry::{Registry, space_key};
+use crate::space::{Assurance, Space, SpaceName};
 
 const GAMES: SpaceId = SpaceId::new(2);
 
@@ -272,6 +274,38 @@ fn going_back_is_given_up_for_the_version_that_runs() {
     assert_eq!(region.writing().format(), format(1));
     assert_eq!(region.switches(TWO), Turned::Made);
     assert_eq!(region.told().data.goal(), Some(format(2)));
+}
+
+/// The registry with the records of `region`, whose space is named `games`.
+fn registered(region: &mut Region) -> Registry {
+    let name: SpaceName = "games".parse().unwrap();
+    let mut space = Vec::new();
+    Space::new(GAMES, Assurance::Cft)
+        .encode(&mut space)
+        .unwrap();
+    Applying::new(&mut region.kv).put(space_key(&name), space);
+    Registry::read(&region.kv).unwrap()
+}
+
+#[test]
+fn a_registry_tells_which_apps_change_the_format_of_their_data() {
+    let mut region = Region::changed();
+    let changing = registered(&mut region);
+    assert!(changing.changing(GAMES).eq([&shop()]));
+    assert_eq!(changing.changing(SpaceId::DEFAULT).next(), None);
+
+    let mut settled = Region::with(ONE);
+    assert_eq!(registered(&mut settled).changing(GAMES).next(), None);
+}
+
+#[test]
+fn only_a_version_that_is_put_or_on_its_way_back_changes_the_records() {
+    let space = Space::new(GAMES, Assurance::Cft);
+    let recorded = |turned: Turned| turned.of(space).is_recorded();
+    assert!(recorded(Turned::Made));
+    assert!(recorded(Turned::Returning(format(1))));
+    assert!(!recorded(Turned::Unkept));
+    assert!(!recorded(Turned::Unreadable(Unreadable::new(format(1)))));
 }
 
 #[test]
