@@ -133,6 +133,8 @@ fn parts_that_make_another_body_than_said_are_not_put_together() {
     refused(&mut bodies, assembly, "another body");
 }
 
+//= docs/apps.md#install-an-app
+//# Every member of the committee compiles the new version ahead of time
 #[test]
 fn a_body_is_made_ready_before_it_is_put_together() {
     interpreting();

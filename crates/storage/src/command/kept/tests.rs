@@ -305,11 +305,12 @@ fn grants_decode_once_each_in_order_and_never_empty() {
         entry
     };
     let granted = entry(granting("read:users/"));
-    // The grants, then no messages taken, nothing spent and none curbed.
-    let head = out.len() - 4 - granted.len() - 12;
+    // The grants, then no messages taken, no daemon heard of, nothing spent
+    // and none curbed.
+    let head = out.len() - 4 - granted.len() - 16;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        [&out[..head], &count, &entries.concat(), &[0; 12]].concat()
+        [&out[..head], &count, &entries.concat(), &[0; 16]].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
     let cart = entry(Install::Grants {

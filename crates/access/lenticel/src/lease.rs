@@ -8,11 +8,11 @@ use std::time::Duration;
 use lenticel_core::{Held, Holder, Lease, LeaseError};
 use oleaph_client::{Error, Shards};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Abort, Answer, Ends, Failure, Lives, Op, Renew, Script, When};
+use oleaph_storage::{Abort, Answer, DaemonName, Ends, Failure, Lives, Op, Renew, Script, When};
 use tokio::runtime::Handle;
 
 use crate::guard::only_if;
-use crate::names::{DaemonName, Names, Single};
+use crate::names::{Names, Single};
 use crate::reached::Reached;
 
 /// Which runner runs a daemon for now, among all that reach the cluster.

@@ -875,6 +875,8 @@ mod tests {
         assert_eq!(broken, Some(lasting(Some(10), 12, Joined::Broken)));
     }
 
+    //= docs/backup.md#backup-and-restore
+    //# It goes back seven days, or as many as `--archive-days <n>` says.
     #[test]
     fn a_trim_leaves_what_the_moments_kept_need() {
         let root = tempfile::tempdir().unwrap();

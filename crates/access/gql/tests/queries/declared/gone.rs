@@ -36,6 +36,9 @@ fn having() -> Asked {
     asked
 }
 
+//= docs/tables.md#what-a-table-checks
+//# `DROP TABLE team, person` drops all of them or none, whatever they need of
+//# each other.
 #[test]
 fn all_of_it_goes_whatever_it_needs_of_each_other() {
     let mut asked = having();
@@ -48,6 +51,9 @@ fn all_of_it_goes_whatever_it_needs_of_each_other() {
     assert_eq!(listed(&asked.sql("SELECT who FROM note")), ["7"]);
 }
 
+//= docs/tables.md#what-a-table-checks
+//# `DROP TABLE team, person` drops all of them or none, whatever they need of
+//# each other.
 #[test]
 fn none_of_it_goes_where_one_of_it_is_needed_or_is_not_there() {
     let mut asked = having();

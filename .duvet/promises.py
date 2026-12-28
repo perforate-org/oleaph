@@ -85,7 +85,8 @@ def backing(path: str, source: str, line: int) -> Backing:
     rest = "\n".join(source.splitlines()[line - 1 :])
     where = f"{path}:{line}"
     # The quotes, comments and attributes between it and the item.
-    lead = r"(?P<lead>(?:[ \t]*(?://|--|#\[)[^\n]*\n|/--.*?-/\n)*)"
+    several = r"[ \t]*#\[\w+\(\n.*?^[ \t]*\)\]\n"
+    lead = rf"(?P<lead>(?:{several}|[ \t]*(?://|--|#\[)[^\n]*\n|/--.*?-/\n)*)"
 
     def item(pattern: str, kind: str) -> re.Match[str]:
         found = re.match(lead + pattern, rest, re.DOTALL | re.MULTILINE)
@@ -101,8 +102,8 @@ def backing(path: str, source: str, line: int) -> Backing:
         # Up to a line that is indented as little: the next definition, or
         # the comment above it. Closing brackets belong to it still.
         found = item(
-            r"(?P<text>(?P<indent>[ \t]*)val (?P<name>\w+)\b.*?)(?=^(?P=indent)[^\s)}\]]|^\}|\Z)",
-            "a `val`",
+            r"(?P<text>(?P<indent>[ \t]*)(?:val|def) (?P<name>\w+)\b.*?)(?=^(?P=indent)[^\s)}\]]|^\}|\Z)",
+            "a `val` or `def`",
         )
         name = found["name"]
         safety = re.search(

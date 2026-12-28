@@ -222,6 +222,8 @@ mod tests {
         take(kv, (rules(), "cat", second), &deposit)
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# that many days after the balance reached zero, the nodes delete it
     #[test]
     fn one_that_nobody_pays_for_owes_and_ends_when_it_did_for_long_enough() {
         let mut kv = shard([(SHOP, holding(5))]);
@@ -245,6 +247,8 @@ mod tests {
         assert_eq!(due(&mut kv, 15), (true, Standing::Owing(15)));
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# Paying for what is stored stops the deletion, until it has begun.
     #[test]
     fn what_is_paid_in_time_is_a_new_start() {
         let mut kv = shard([(SHOP, holding(5))]);
@@ -258,6 +262,8 @@ mod tests {
         assert_eq!(due(&mut kv, later), (true, Standing::Owing(later)), "anew");
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# Paying for what is stored stops the deletion, until it has begun.
     #[test]
     fn one_that_ended_takes_neither_pay_nor_writes() {
         let ended = holding(5).standing_as(Standing::Ended);
@@ -273,6 +279,8 @@ mod tests {
         assert!(kv.get(&SHOP.key(b"a")).unwrap().is_none());
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# Each space counts as 2 KiB even when empty.
     #[test]
     fn one_that_holds_nothing_owes_for_itself() {
         let opened = Tenancy::default().opened(10);
@@ -288,6 +296,9 @@ mod tests {
         assert_eq!(due(&mut paid, 11), (true, Standing::Owing(11)), "none left");
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# A space that stopped paying stays, unless the line ends with one more
+    //# number
     #[test]
     fn one_that_pays_nothing_for_what_it_holds_owes_nothing() {
         let free = Till::new(principal("cat"), Prices::new(1, 0, 1)).erasing_after(0);

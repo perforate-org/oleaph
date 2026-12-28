@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use crate::args::Joining;
 use crate::args::archival::{Archival, Place};
-use crate::args::installation::deploying::{Deploying, Way};
-use crate::args::installation::job::{Doing, Job};
-use crate::args::installation::linking::Linking;
 use crate::args::installation::{Inquiry, Installation};
 use crate::args::platform::Platform;
+use crate::args::project::deploying::{Deploying, Way};
+use crate::args::project::job::{Doing, Job};
+use crate::args::project::keyed::Keyed;
+use crate::args::project::linking::Linking;
 use crate::args::seating::Seating;
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
@@ -38,6 +39,8 @@ fn args(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_owned).collect()
 }
 
+//= docs/cluster.md#the-console
+//# or too busy (`--split-busier`)
 #[test]
 fn a_shard_is_busy_enough_to_split_by_writes_or_by_reads() {
     let heat = Heat::new(NonZeroU64::new(32).unwrap(), NonZeroU64::new(1000).unwrap());
@@ -172,6 +175,8 @@ fn a_node_reranks_with_the_model_its_digest_names() {
     assert_eq!(without.reranker(), None, "none unless asked");
 }
 
+//= docs/search-engine.md#keys
+//# Without keys, the server answers only programs on its own machine.
 #[test]
 fn a_search_engine_runs_alone_on_this_machine() {
     let Ok(Invocation::Run(settings)) = parse(args("search --dir d")) else {
@@ -449,6 +454,18 @@ fn a_run_line_parses() {
     assert_eq!(waiting.metrics(), None, "no metrics");
     assert_eq!(waiting.console(), None, "no console");
     assert_eq!(waiting.redis(), None, "no Redis clients");
+}
+
+//= docs/cluster.md#where-replicas-are
+//# Once it has not answered for 30 minutes, the other nodes copy its shards
+//# from the replicas that are left.
+#[test]
+fn a_node_waits_half_an_hour_for_another_unless_told() {
+    let Ok(Invocation::Run(settings)) = parse(args("run --id 4 --dir d --listen [::1]:1")) else {
+        panic!("parses");
+    };
+    assert_eq!(settings.upkeep().lost_after(), Duration::from_mins(30));
+    assert_eq!(settings.upkeep().reserve().of(100), 20, "a fifth is free");
 }
 
 #[test]
@@ -768,6 +785,11 @@ fn a_ci_job_deploys_without_a_key() {
         Way::Job(Job::new(node.parse().unwrap(), whose, (doing, Right::Live)))
     };
     let common = format!("deploy site --publisher {id} --to");
+    for (key, dir) in [("", None), (" --key ci", Some(Path::new("ci")))] {
+        let line = format!("{common} https://db.example{key}");
+        let deployment = deploying(&line).settle(Path::new("none.toml")).unwrap();
+        assert_eq!(deployment.machine().map(Keyed::dir), dir, "{line}");
+    }
     assert_eq!(
         job(&format!("{common} https://db.example/")),
         asks("https://db.example", "default", Doing::Putting)
@@ -820,6 +842,15 @@ fn a_ci_job_deploys_without_a_key() {
             "--pr 1 --preview".to_owned(),
             UsageError::Both("--pr", "--preview"),
         ),
+        (
+            "--key ci --audience".to_owned(),
+            UsageError::Both("--key", "--audience"),
+        ),
+        (
+            "--key ci --dir c --charter r".to_owned(),
+            UsageError::Both("--key", "--dir"),
+        ),
+        ("--key".to_owned(), UsageError::Missing("--key")),
         ("--to".to_owned(), UsageError::Missing("--to")),
         ("--publisher".to_owned(), UsageError::Missing("--publisher")),
     ] {
@@ -877,7 +908,9 @@ fn what_a_line_says_not_the_settings_do() {
 #[test]
 fn a_daemon_line_parses() {
     let line = "daemon bot --dir c --charter r --space bots --discord-token t";
-    let run = format!("{line} --discord ws://g,http://a --redis 127.0.0.1:0 -- node --dir bot.js");
+    let run = format!(
+        "{line} --discord ws://g,http://a --redis 127.0.0.1:0 --app shop --app cart --app shop -- node --dir bot.js"
+    );
     let Ok(Invocation::Daemon(resident)) = parse(args(&run)) else {
         panic!("parses");
     };
@@ -885,6 +918,8 @@ fn a_daemon_line_parses() {
     assert_eq!(resident.joining().space().as_str(), "bots", "space");
     let redis = Some("127.0.0.1:0".parse().unwrap());
     assert_eq!(resident.redis(), redis, "redis");
+    let apps: Vec<_> = resident.apps().map(ToString::to_string).collect();
+    assert_eq!(apps, ["cart", "shop"], "each once");
     let Platform::Discord(discord) = resident.platform() else {
         panic!("a Discord bot");
     };
@@ -900,6 +935,7 @@ fn a_daemon_line_parses() {
         "the real Discord"
     );
     assert_eq!(plain.redis(), None, "none");
+    assert_eq!(plain.apps().count(), 0, "none");
     for (bad, error) in [
         ("daemon".to_owned(), UsageError::Missing("daemon")),
         (
@@ -919,6 +955,13 @@ fn a_daemon_line_parses() {
             UsageError::Missing(
                 "--discord-token, --slack-tokens, --telegram-token or --twitch-credentials",
             ),
+        ),
+        (
+            format!("{line} --app Shop! -- node"),
+            UsageError::Value {
+                option: "--app",
+                value: "Shop!".to_owned(),
+            },
         ),
         (
             format!("{line} --discord ws://g -- node"),
@@ -1200,6 +1243,8 @@ fn a_recovery_key_is_made_and_used() {
     }
 }
 
+//= docs/backup.md#backup-and-restore
+//# It goes back seven days, or as many as `--archive-days <n>` says.
 #[test]
 fn an_archive_is_looked_at_alone() {
     assert_eq!(
@@ -1374,13 +1419,18 @@ fn a_line_names_the_key_to_show() {
     );
     assert_eq!(
         parse(args("key n1 --caller")),
-        Ok(Invocation::Caller("n1".into())),
+        Ok(Invocation::Principal("n1".into(), KeyPurpose::Caller)),
         "caller"
     );
     assert_eq!(
         parse(args("key n1 --caller-key")),
         Ok(Invocation::Key("n1".into(), KeyPurpose::Caller)),
         "the caller's key, an operator's"
+    );
+    assert_eq!(
+        parse(args("key n1 --publisher")),
+        Ok(Invocation::Principal("n1".into(), KeyPurpose::Publishing)),
+        "whoever puts apps"
     );
     assert_eq!(
         parse(args("key n1 --wal")),

@@ -188,6 +188,20 @@ mod tests {
     use super::{Spent, Usage};
 
     #[test]
+    fn an_area_that_holds_nothing_is_not_counted() {
+        let areas = [("cart", 0), ("shop", 11)];
+        let usage: Usage = areas
+            .into_iter()
+            .map(|(app, stored)| (app.parse().unwrap(), stored))
+            .collect();
+        let spent: Vec<(&str, Spent)> = usage
+            .iter()
+            .map(|(app, spent)| (app.as_str(), spent))
+            .collect();
+        assert_eq!(spent, [("shop", Spent::new(0, 11))]);
+    }
+
+    #[test]
     fn usage_decodes_once_each_in_order_and_never_empty() {
         let mut usage = Usage::default();
         usage.burned(&"cart".parse().unwrap(), 7);
