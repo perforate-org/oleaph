@@ -21,10 +21,12 @@ use oleaph_data::PropertyId;
 use oleaph_graph::GlobalVertexId;
 
 use super::by_label::{ByLabel, Making, Share, Shown};
+use super::criterion::Criterion;
 use super::rule::{Rule, RuleId, Rules};
 use super::{Allowed, Right};
+use crate::catalog::by::By;
 use crate::catalog::layout::Layouts;
-use crate::catalog::numbers::{Numbers, as_named};
+use crate::catalog::numbers::{Numbers, as_named, is_given};
 
 /// A vertex as someone sees it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -166,6 +168,23 @@ impl Visible {
     /// Whether some of them may.
     pub(crate) fn nodes_may_show(&self, label: NodeLabel, property: PropertyId) -> bool {
         self.nodes.may_read(label, property)
+    }
+
+    /// What tells the vertices that are seen for `label` and show the text that
+    /// they have under `text` from the others in an index of these texts that goes
+    /// by `by`; `None` where that takes a look at the graph.
+    pub(crate) fn texts(
+        &self,
+        (label, text): (NodeLabel, PropertyId),
+        by: &By,
+    ) -> Option<Criterion> {
+        let rule = |id| Criterion::of(self.rule(id)?, by);
+        // A program that numbers a label tells no index what carries it.
+        let carries = |own: NodeLabel| {
+            let is_told = is_given(own.id());
+            is_told.then_some(Criterion::Label(own))
+        };
+        self.nodes.reads_when((label, text), rule, carries)
     }
 
     /// Whether some of the edges that the graph keeps by `label` may be seen

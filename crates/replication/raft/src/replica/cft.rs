@@ -32,7 +32,7 @@ use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{
     Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
 };
-use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Spans, WriteBatch};
+use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Span, Spans, WriteBatch};
 use oleaph_wal::{Integrity, Keyring, Protection};
 
 use super::load::{Busy, Load};
@@ -48,7 +48,7 @@ use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
-use self::machine::{Followed, Ground, Picture, ShardMachine};
+use self::machine::{Followed, Following, Ground, Looked, Picture, ShardMachine};
 use self::order::Order;
 use self::pledge::Answered;
 use self::post::{Directory, Post, Sender};
@@ -717,7 +717,8 @@ impl<C: Config> Replica<C> {
     }
 
     /// Runs `follow` against the state as this replica applied it, with
-    /// the keys it changed since `follow` last ran: [`Followed::Everything`]
+    /// the keys of `following` it changed since who follows those last ran it:
+    /// [`Followed::Everything`]
     /// the first time, and whenever the state was replaced by an image or
     /// split since, so that the follower starts over from the state it
     /// gets. Keys are kept from the first call until
@@ -727,14 +728,27 @@ impl<C: Config> Replica<C> {
     /// The search index of a replica follows its changes this way.
     pub fn follow_changes<R>(
         &self,
+        following: Following,
         follow: impl FnOnce(&ShardStateOn<AnyMedium>, Followed) -> R,
     ) -> R {
-        self.machine.follow(follow)
+        self.machine.follow(following, follow)
     }
 
-    /// Stops keeping the keys this replica changes for a follower.
-    pub fn unfollow_changes(&self) {
-        self.machine.unfollow();
+    /// Some of the keys of [`Following::Words`] in `span` that have a value in
+    /// the state as this replica applied it, whether or not its shard holds
+    /// them. A command may apply between two looks.
+    ///
+    /// # Errors
+    ///
+    /// When the state cannot be read.
+    pub fn words_in(&self, span: &Span) -> Result<Looked> {
+        self.machine.words_in(span)
+    }
+
+    /// Stops keeping the keys of `following` this replica changes for a
+    /// follower.
+    pub fn unfollow_changes(&self, following: Following) {
+        self.machine.unfollow(following);
     }
 
     /// Adds `id`, reached as `peer`, as a learner: once every replica can

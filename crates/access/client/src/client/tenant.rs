@@ -313,6 +313,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Successions(_)
         | Call::Reshaped
         | Call::Search(_)
+        | Call::Words(_)
         | Call::Route(_)
         | Call::Procedures
         | Call::Query(_)
@@ -367,6 +368,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Misrouted(_)
         | Reply::Statuses(_)
         | Reply::Found(..)
+        | Reply::Worded(_)
         | Reply::Judged(_)
         | Reply::Parted(_)
         | Reply::Routed(_)
