@@ -43,6 +43,13 @@
 //! Build it for `wasm32-unknown-unknown` as a `cdylib`, and make the
 //! module a component with `wasm-tools component new`.
 //!
+//! # Sets, cells and types of an app's own
+//!
+//! A [`Set`] is whether something is there, and a [`Cell`] is one value.
+//! `of` gives one of each for every key: `likes.of(&post)`. An app makes
+//! types of its own of these with [`Structure`]. The feature `testing` has a
+//! database in memory for its tests.
+//!
 //! # The graph
 //!
 //! A procedure reads and changes the space's graph through
@@ -160,20 +167,20 @@
 //! - What it calls out, sends or sets a timer for answers to a procedure
 //!   of the app ([`Procedures`]), which is also where an [`Every`] job runs.
 
+mod area;
 mod call;
 mod caller;
 mod card;
 mod error;
-mod every;
 #[cfg(feature = "gql")]
 pub mod gql;
 mod graph;
-mod objects;
+mod kept;
 mod outcall;
-mod place;
 mod said;
-mod search;
 mod setup;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 #[doc(hidden)]
 #[expect(
@@ -194,25 +201,29 @@ pub mod __bindings {
     });
 }
 
+pub use area::place::{Placed, Shared};
+pub use area::search::Hit;
 #[cfg(feature = "gql")]
 pub use call::ForCaller;
 pub use call::{Call, Query, Update, handling};
 pub use caller::{Caller, Principal};
 pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};
-pub use every::{Due, Every};
 pub use graph::{Graph, GraphMut};
+pub use kept::cell::Cell;
+pub use kept::every::{Due, Every};
+pub use kept::objects::{Bucket, Fault, Object, Upload, Voucher, When};
+pub use kept::path::{ScopeKey, ScopePart};
+pub use kept::scope::{Scope, Structure};
+pub use kept::set::Set;
 pub use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value as GraphValue, ValueKind};
-pub use objects::{Bucket, Fault, Object, Upload, Voucher, When};
 pub use oleaph_data::{
     Counter, Key, KeyPart, KeyReader, Malformed, Map, NodeId, Range, Raw, Value,
 };
 pub use outcall::{
     Answer, Fired, Message, Method, Reply, Request, Response, Returned, Timer, Unanswered,
 };
-pub use place::{Placed, Shared};
 pub use said::Said;
-pub use search::Hit;
 pub use setup::Setup;
 
 /// A component's procedures: each call runs [`Procedures::call`] in a new

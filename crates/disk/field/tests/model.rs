@@ -2,12 +2,13 @@
 //! holds them all.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::ops::Bound;
 use std::path::Path;
 
 use oleaph_codec as _;
-use oleaph_crypto::merkle::{Digest, Leaves, Plot, Tree};
-use oleaph_field::{Bounds, Field, FieldError, FieldId, Fields, Naming};
+use oleaph_crypto::merkle::{Digest, Plot, Tree};
+use oleaph_field::{Bounds, Field, FieldError, FieldId, Fields, Naming, Written, plant, tend};
 use proptest::prelude::*;
 use {crc32c as _, thiserror as _};
 
@@ -79,52 +80,51 @@ proptest! {
         let everything = (Bound::Unbounded, Bound::Unbounded);
         let sealed = tree.seal();
         let witness = tree.witness_open(&sealed, everything, |plot| {
-            Some(field.read(plot.place()).ok()?.digests(&[]))
+            Some(field.read(plot.place()).ok()?.digests())
         });
         prop_assert_eq!(witness, Some(whole(&model).witness(everything)));
     }
 
-    /// A page says what its plot becomes with some of its keys written and
-    /// some taken out.
+    /// A tree over a field follows a few writes to its keys and beside them,
+    /// again and again.
     #[test]
     fn a_plot_becomes_what_its_leaves_do(
         model in leaves(200),
-        changes in proptest::collection::vec((any::<prop::sample::Index>(), 0u8..4, any::<bool>()), 0..12),
+        steps in proptest::collection::vec(
+            proptest::collection::vec((any::<prop::sample::Index>(), 0u8..4, any::<bool>()), 0..6),
+            1..4,
+        ),
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let (field, plots) =
-            Field::write(&dir.path().join("f"), FieldId::new(0), &Bounds::ALL, &listed(&model), Naming::WHOLE).unwrap();
+        let path = dir.path().join("00000000.field");
+        let _written = Field::write(&path, FieldId::new(0), &Bounds::ALL, &listed(&model), Naming::WHOLE).unwrap();
+        let fields = Fields::open(dir.path(), Bounds::ALL, &[FieldId::new(0)], Naming::WHOLE).unwrap();
         let keys: Vec<&Vec<u8>> = model.keys().collect();
-        for plot in plots {
-            let page = field.read(plot.place()).unwrap();
-            let mut now: BTreeMap<Vec<u8>, Digest> = page.digests(&[]).into_iter().collect();
+        let (mut tree, mut now) = (Tree::new(), whole(&model));
+        plant(&mut tree, (&fields, &[]), NonZeroUsize::MIN).unwrap();
+        for step in &steps {
             let mut changed = BTreeMap::new();
-            for (at, byte, longer) in &changes {
+            for (at, byte, longer) in step {
                 // A key held, or one just beside it.
                 let mut key = (*at.get(&keys)).clone();
                 if *longer {
                     key.push(*byte);
                 }
-                if !plot.stand().takes(&key) {
-                    continue;
-                }
                 let digest = (*byte > 0).then(|| Digest::of(&[*byte]));
                 let _old = match digest {
-                    Some(digest) => now.insert(key.clone(), digest),
+                    Some(digest) => now.insert(&key, digest),
                     None => now.remove(&key),
                 };
                 let _same = changed.insert(key, digest);
             }
-            let changed: Vec<(&[u8], Option<Digest>)> =
-                changed.iter().map(|(key, digest)| (key.as_slice(), *digest)).collect();
-            let mut tree = Tree::new();
-            for (key, digest) in &now {
-                let _new = tree.insert(key, *digest);
-            }
-            let becomes = page.becomes(&changed);
-            prop_assert_eq!(becomes.map(|stand| stand.hash()), (!now.is_empty()).then(|| tree.root()));
-            prop_assert_eq!(becomes.map_or(0, |stand| stand.leaves()), now.len());
-            prop_assert_eq!(page.digests(&changed), now.into_iter().collect::<Leaves>());
+            let changed: Vec<Written> = changed.into_iter().collect();
+            tend(&mut tree, &changed, &fields, NonZeroUsize::MIN).unwrap();
+            prop_assert_eq!(tree.root(), now.root());
+            prop_assert_eq!(tree.len(), now.len());
+            let everything = (Bound::Unbounded, Bound::Unbounded);
+            let sealed = tree.seal();
+            let witness = tree.witness_open(&sealed, everything, |plot| oleaph_field::leaves(plot, &fields).ok());
+            prop_assert_eq!(witness, Some(now.witness(everything)));
         }
     }
 }
@@ -273,7 +273,7 @@ fn the_tree_names_contents_as_the_field_does() {
     for (key, content) in &model {
         assert_eq!(field.get(key).unwrap().as_ref(), Some(content));
     }
-    let digests = field.read(plots[0].place()).unwrap().digests(&[]);
+    let digests = field.read(plots[0].place()).unwrap().digests();
     let named = rest.iter();
     let named: Vec<_> = named
         .map(|(key, content)| (key.clone(), Digest::of(content)))

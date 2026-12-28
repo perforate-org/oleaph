@@ -95,6 +95,16 @@ fn told(meta: &Alone, app: &str, installer: Installer<'_>) -> Option<Vec<String>
     let Some(Ok(told)) = read else {
         panic!("not read");
     };
+    if let Some(told) = &told {
+        let id = Space::founding().id();
+        let local = meta.read(|state| History::read(state.kv(), id, &app));
+        let local = local.now_or_never()?.ok()?.ok();
+        assert_eq!(
+            local.as_ref(),
+            Some(told),
+            "a replica reads as the leader does"
+        );
+    }
     told.map(|told| told.iter().map(Entry::to_string).collect())
 }
 

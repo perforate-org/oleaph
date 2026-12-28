@@ -44,30 +44,37 @@ export type Changes<Before, After> = {
   from?: ValueType<Before>;
 };
 
+/** What keeps values that may change: a map, or a cell. */
+export type Changing<K, V> = TypedMap<K, V> | { readonly held: TypedMap<true, V> };
+
 /** One of an app's migrations: a change of the values of a map. */
 export class Change {
   readonly name: string;
   readonly map: TypedMap<never, unknown>;
   readonly how: Changes<unknown, unknown> | undefined;
 
-  constructor(map: TypedMap<never, unknown>, how: Changes<unknown, unknown> | undefined) {
+  constructor(changing: Changing<never, unknown>, how: Changes<unknown, unknown> | undefined) {
+    const map = "held" in changing ? changing.held : changing;
     this.name = nameOf(map);
-    this.map = map;
+    this.map = map as TypedMap<never, unknown>;
     this.how = how;
   }
 }
 
-/** Gives the values of `map` another format. */
-export function change<K, V, Before, After = V>(map: TypedMap<K, V>, how: Changes<Before, After>): Change {
-  return new Change(map as TypedMap<never, unknown>, how as Changes<unknown, unknown>);
+/**
+ * Gives the values of `map` another format, or that of a cell. In every plot,
+ * and for every key that it is split by with `of`, it is the same.
+ */
+export function change<K, V, Before, After = V>(map: Changing<K, V>, how: Changes<Before, After>): Change {
+  return new Change(map as Changing<never, unknown>, how as Changes<unknown, unknown>);
 }
 
 /**
  * What is left of a {@link change} of `map` once no value from before it is:
  * how to read those can go, and the number stays.
  */
-export function settled<K, V>(map: TypedMap<K, V>): Change {
-  return new Change(map as TypedMap<never, unknown>, undefined);
+export function settled<K, V>(map: Changing<K, V>): Change {
+  return new Change(map as Changing<never, unknown>, undefined);
 }
 
 /** What an app says of its data. */
