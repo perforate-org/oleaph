@@ -251,6 +251,66 @@ fn a_job_of_a_publisher_asks_the_node_over_http() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// A checkout in `dir` of the branch `main` of a repository, and its commit.
+fn checkout(dir: &Path) -> String {
+    let git = |line: &str| {
+        let mut git = Command::new("git");
+        let ran = git.current_dir(dir).args(line.split(' ')).output().unwrap();
+        assert!(ran.status.success(), "{line}: {ran:?}");
+        String::from_utf8(ran.stdout).unwrap().trim().to_owned()
+    };
+    let _made = git("init --initial-branch=main");
+    let _named = git("remote add origin https://me:hush@git.example/shop");
+    let _committed = git(
+        "-c user.name=me -c user.email=me@git.example -c commit.gpgsign=false \
+         commit --allow-empty --message=one",
+    );
+    git("rev-parse HEAD")
+}
+
+#[test]
+fn a_machine_puts_an_app_with_a_key_of_its_own() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, web, _) = controlled_from(dir.path(), afar.path());
+    let folder = tempfile::tempdir().unwrap();
+    let _script = built(folder.path(), GUEST, "// one");
+    let commit = checkout(folder.path());
+    let key = |whose: &str| {
+        let at = folder.path().join(whose);
+        let (told, principal) = once("key", &[at.to_str().unwrap(), "--publisher"]);
+        assert!(told, "{principal}");
+        principal
+    };
+    let (mine, _other) = (key("mine"), key("other"));
+    let enrolled = format!("publishers default add site bucket:pages key {mine} live");
+    let listed = console.ask(&enrolled, 1);
+    let number = listed.trim().split(' ').next().unwrap();
+    let node = format!("http://{web}");
+    let deploy = |rest: &[&str]| {
+        let to = ["site", "--to", &node, "--publisher", number, "--from", "."];
+        let mut deploy = Command::new(OLEAPH);
+        let deploy = deploy.current_dir(folder.path()).arg("deploy");
+        let ran = deploy.args(to).args(rest).output().unwrap();
+        let said = [ran.stdout, ran.stderr].concat();
+        (ran.status.success(), String::from_utf8(said).unwrap())
+    };
+    for (rest, why) in [
+        (["--key", "none"].as_slice(), "No such file"),
+        (&["--key", "other"], "answered 40"),
+        (&["--key", "mine", "--branch", ""], "each with a name"),
+    ] {
+        let (done, said) = deploy(rest);
+        assert!(!done && said.contains(why), "{said}");
+    }
+    let (done, said) = deploy(&["--key", "mine"]);
+    assert!(done, "{said}");
+    let told = console.ask("history default site", 1);
+    let by =
+        format!(" publisher {number} key {mine} https://git.example/shop branch:main {commit}");
+    assert!(told.trim().ends_with(&by), "{told}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn a_deploy_removes_the_files_of_a_version_long_gone() {
     let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

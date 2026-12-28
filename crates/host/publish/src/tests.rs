@@ -1,4 +1,5 @@
 mod files;
+mod machine;
 
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
@@ -94,6 +95,11 @@ impl Ledger for Arc<Book> {
             "games" => Grant::Live(main()),
             "waits" => Grant::Candidates(main()),
             "pulls" => Grant::PullRequests,
+            "mine" => {
+                let app = "shop".parse().unwrap();
+                let enrolment = Enrolment::new(app, machine::publisher());
+                return Ok((id == ID).then(|| Standing::new(enrolment, 3)));
+            }
             "broken" => return Err(MetaError::NoLeader),
             _ => return Ok(None),
         };
