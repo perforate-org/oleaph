@@ -1,0 +1,97 @@
+name: quint specs
+
+# The checks of each spec (specs/README.md) but the model checking, which
+# quint-verify.yml does. ci.yml runs them on every pull request and push to
+# main. They have a file of their own so that a pull request that changes how
+# they run has them all run, and one that changes the rest of ci.yml does not:
+# that took three hours of runners each time.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  RUSTFLAGS: -D warnings
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  parts:
+    name: list the checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      parts: ${{ steps.list.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # A pull request checks the specs it changes, and replays against the
+      # code the specs whose crates it changes (specs/parts.sh); a change
+      # to this workflow checks them all, as does a push to main.
+      - id: list
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            parts="$(specs/parts.sh "origin/${{ github.base_ref }}" .github/workflows/quint-specs.yml)"
+          else
+            parts="$(specs/parts.sh)"
+          fi
+          echo "parts=$parts" >> "$GITHUB_OUTPUT"
+
+  # The parts of each spec's checks: the scenarios and their mutants, the
+  # simulations, and trace validation. The long ones run in jobs of their
+  # own, side by side, and the short ones several to a job (specs/parts.sh).
+  # Within one, check.sh runs the mutants and the simulations side by side
+  # too.
+  check:
+    name: ${{ matrix.name }}
+    needs: parts
+    if: needs.parts.outputs.parts != '[]'
+    runs-on: ubuntu-latest
+    # dag.qnt's simulations, the longest part, took 35 to over 45 minutes
+    # in one job; they run as four (specs/dag/check.sh).
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # On main they are some thirty jobs that nothing waits for: at once,
+      # they took every runner from the pull requests.
+      max-parallel: ${{ github.event_name == 'push' && 10 || 256 }}
+      matrix:
+        include: ${{ fromJSON(needs.parts.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Trace validation replays the models' runs against the crates their
+      # check.sh names.
+      - if: matrix.replay
+        name: Install the pinned toolchain
+        run: rustup toolchain install
+      - if: matrix.replay
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: quint
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install quint
+        run: npm install --global @informalsystems/quint@0.35.0
+      - name: Check them
+        env:
+          CHECKS: ${{ toJSON(matrix.checks) }}
+          QUINT_SAMPLES: 3000
+        run: |
+          failed=()
+          while read -r spec part shard; do
+            echo "::group::$spec, $part $shard"
+            QUINT_SHARD="$shard" "specs/$spec/check.sh" "$part" < /dev/null || failed+=("$spec, $part $shard")
+            echo "::endgroup::"
+          done < <(jq -r '.[] | "\(.spec) \(.part) \(.shard)"' <<< "$CHECKS")
+          if [ "${#failed[@]}" -gt 0 ]; then
+            printf 'failed: %s\n' "${failed[@]}"
+            exit 1
+          fi

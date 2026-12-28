@@ -4,7 +4,7 @@ name: quint model checking
 # long at depth 3, so it runs when the specs change, once a night, and on
 # demand. The rest
 # of the Quint checks, trace validation against the code among them, run
-# in ci.yml, on a pull request those its change concerns; each night,
+# in quint-specs.yml, on a pull request those its change concerns; each night,
 # trace validation runs again here with many more and longer runs.
 on:
   # Pull requests run this from ci.yml, when their change concerns it, so
@@ -86,14 +86,14 @@ jobs:
       # the nightly run explore every run of 3, so a violation that needs 3
       # turns up within the hour after the merge.
       # Random simulations of 40
-      # steps run on every pull request that changes the spec, in ci.yml.
+      # steps run on every pull request that changes the spec, in quint-specs.yml.
       - run: specs/${{ matrix.spec }}/check.sh verify
         env:
           QUINT_DEPTH: ${{ github.event_name == 'pull_request' && 2 || 3 }}
           # Apalache's default of 4 GiB runs out on the larger specs; the runner has 16.
           JVM_ARGS: -Xmx12g
 
-  # Trace validation runs in ci.yml, with 100 runs of 40
+  # Trace validation runs in quint-specs.yml, with 100 runs of 40
   # steps of each instance. Each night, and on demand, it replays ten times
   # as many runs, twice as long, against the code, for each spec that has
   # traces to replay (a `traces` directory).
