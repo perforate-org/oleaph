@@ -202,6 +202,13 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
         for table in [
             "CREATE TABLE person (name TEXT, ill TEXT)",
             "CREATE TABLE doctor (name TEXT)",
+            "COMMENT ON TABLE person IS 'of anyone'",
+            "COMMENT ON COLUMN person.ill IS 'of illness'",
+            "COMMENT ON TABLE doctor IS 'of doctors'",
+            "CREATE VIEW names AS SELECT name FROM person",
+            "CREATE VIEW illnesses AS SELECT name, ill FROM person",
+            "CREATE VIEW both_of AS SELECT names.name FROM names, illnesses",
+            "CREATE VIEW doctors AS SELECT name FROM doctor",
         ] {
             let _made = queries.sql(HERE, table, &[]).await.unwrap();
         }
@@ -227,6 +234,34 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
         for (name, there) in [("person", "is"), ("ill", "is not"), ("doctor", "is not")] {
             assert!(all.contains(name), "{all}");
             assert_eq!(seen.contains(name), there == "is", "{seen}");
+        }
+        // Whoever may change what they never read knows its names alone.
+        let written = [
+            "GRANT UPDATE ON GRAPH CURRENT_GRAPH NODES person { ill } TO PUBLIC",
+            "GRANT UPDATE ON GRAPH CURRENT_GRAPH NODES doctor { name } TO PUBLIC",
+        ];
+        for grants in [&[][..], &written] {
+            for grant in grants {
+                say(&cluster, grant).await.unwrap();
+            }
+            let said = "SELECT description FROM pg_description";
+            let comments = public.ask(HERE, Text::sql(said), &none).await;
+            assert_eq!(comments.unwrap().rows(), [[Value::from("of anyone")]]);
+            let views = "SELECT viewname FROM pg_views WHERE schemaname = 'public'";
+            let views = public.ask(HERE, Text::sql(views), &none).await;
+            assert_eq!(views.unwrap().rows(), [[Value::from("names")]]);
+        }
+        for (view, there) in [
+            ("names", "is"),
+            ("illnesses", "is not"),
+            ("both_of", "is not"),
+            ("doctors", "is not"),
+        ] {
+            let read = format!("SELECT * FROM {view}");
+            let own = queries.read(HERE, Text::sql(&read), &none).await;
+            assert!(own.is_ok(), "{view}: {own:?}");
+            let theirs = public.ask(HERE, Text::sql(&read), &none).await;
+            assert_eq!(theirs.is_ok(), there == "is", "{view}: {theirs:?}");
         }
     });
 }
