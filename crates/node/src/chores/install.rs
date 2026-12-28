@@ -21,17 +21,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_meta::{Day, Enrolled, Installing, Leaving, Meta, Registry, SpaceName, module};
+use oleaph_meta::{
+    Day, Enrolled, Entry, History, Installing, Leaving, Meta, Publishers, Registry, SpaceName,
+    module,
+};
 use oleaph_net::{Inbox, Quic, Replica};
+use oleaph_raft::Deadline;
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Allowance, AppName, Command, Curb, Destinations, Digest, Editions, Grants, Install, Outcome,
-    Readiness, Searchable, Unadmitted, Writers,
+    Allowance, AppName, Command, Curb, Destinations, Digest, Edition, Editions, Grants, Install,
+    Outcome, Readiness, Searchable, Unadmitted, Writers,
 };
 
+use crate::args::archival::moment::Moment;
 use crate::space::KEPT_EVERY;
 
 /// The meta shard recorded nothing to install in a space.
@@ -67,6 +72,9 @@ pub enum Unrecorded {
     /// controllers alone.
     #[error("{0} is kept by a committee, and has no publishers")]
     Unpublished(SpaceName),
+    /// The meta shard keeps no history of the space's apps.
+    #[error("no history is kept of {0}'s apps: a committee keeps it, or there is no such space")]
+    Untold(SpaceName),
     /// The number drawn for a publisher is another's.
     #[error("the number drawn is another publisher's: try again")]
     Taken,
@@ -99,27 +107,68 @@ pub fn told(name: &SpaceName, installing: Installing) -> Result<String, Unrecord
     }
 }
 
-/// The publishers of the space `name` as whoever asked is told, a line each:
-/// the number, the app and the publisher.
+/// The publishers that the space `name` has, by what the meta shard did with
+/// them.
 ///
 /// # Errors
 ///
 /// When the meta shard changed and told nothing, as [`Unrecorded`] says.
-pub fn enlisted(name: &SpaceName, enrolled: Enrolled) -> Result<String, Unrecorded> {
+pub fn enlisted(name: &SpaceName, enrolled: Enrolled) -> Result<Publishers, Unrecorded> {
     let name = name.clone();
     match enrolled {
-        Enrolled::Enrolled(_, publishers) => {
-            let lines = publishers.to_string();
-            Ok(match lines.trim_end() {
-                "" => format!("ok: {name} has no publishers"),
-                lines => lines.to_owned(),
-            })
-        }
+        Enrolled::Enrolled(_, publishers) => Ok(publishers),
         Enrolled::Taken(_) => Err(Unrecorded::Taken),
         Enrolled::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
         Enrolled::Unrecorded(_) => Err(Unrecorded::Unpublished(name)),
         Enrolled::Unknown(unknown) => Err(Unrecorded::Unknown(unknown)),
         other => Err(Unrecorded::Unexpected(format!("{other:?}"))),
+    }
+}
+
+/// `publishers` of the space `name` as whoever asked is told, a line each: the
+/// number, the app and the publisher.
+fn publishers_told(name: &SpaceName, publishers: &Publishers) -> String {
+    match publishers.to_string().trim_end() {
+        "" => format!("ok: {name} has no publishers"),
+        lines => lines.to_owned(),
+    }
+}
+
+/// `done`, which says that `install` was, with the version of the app it
+/// brings or switches to, for whoever asked for it to know.
+#[must_use]
+pub fn naming(install: &Install, done: &str) -> String {
+    let (app, digest) = if let Install::App { app, body } | Install::Trial { app, body } = install {
+        (app, Digest::component(body))
+    } else if let Install::Switch { app, digest } = install {
+        (app, *digest)
+    } else {
+        return done.to_owned();
+    };
+    format!("{done}: version {} of {app}", Edition::of(digest))
+}
+
+/// The changes of the versions of `app` as whoever asked is told.
+///
+/// There is a line for each, the newest first: when, `live`, `tried` or
+/// `switched`, the version, who did it, and for a job where the version came
+/// from.
+#[must_use]
+pub fn recounted(app: &AppName, history: &History) -> String {
+    let line = |entry: &Entry| {
+        let at = Duration::from_secs(entry.at());
+        let at = u64::try_from(at.as_nanos()).unwrap_or(u64::MAX);
+        let at = Moment::at(Deadline::from_nanos(at)).to_string();
+        // They are counted in whole seconds.
+        let at = at.split_once('.').map_or(&*at, |(whole, _none)| whole);
+        let (change, version, by) = (entry.change(), entry.version(), entry.by());
+        format!("{at}Z {change} {version} {by}")
+    };
+    let lines: Vec<String> = history.iter().map(line).collect();
+    if lines.is_empty() {
+        format!("ok: {app} has no history")
+    } else {
+        lines.join("\n")
     }
 }
 

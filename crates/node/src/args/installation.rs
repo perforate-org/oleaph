@@ -15,7 +15,7 @@ pub use self::settings::Unsettled;
 pub mod deploying;
 pub mod job;
 pub mod publishing;
-mod settings;
+pub(crate) mod settings;
 
 /// What to install could not be told from what an installation says.
 #[derive(Debug, thiserror::Error)]
@@ -170,18 +170,21 @@ pub enum Inquiry {
     Change(Installation),
     /// Which versions of an app it keeps.
     Versions(AppName),
+    /// Which versions an app was given, when, and by whom.
+    History(AppName),
     /// Who may put versions of its apps from a CI service, or a change to
     /// that.
     Publishers(Publishing),
 }
 
 impl Inquiry {
-    /// The inquiry `verb` makes of `words`: `versions`, `publishers`, or a
-    /// change that [`Installation::parse`] names.
+    /// The inquiry `verb` makes of `words`: `versions`, `history`,
+    /// `publishers`, or a change that [`Installation::parse`] names.
     #[must_use]
     pub fn parse(verb: &str, words: &[&str]) -> Option<Self> {
         match (verb, words) {
             ("versions", [app]) => app.parse().ok().map(Self::Versions),
+            ("history", [app]) => app.parse().ok().map(Self::History),
             ("publishers", words) => Publishing::parse(words).map(Self::Publishers),
             _ => Installation::parse(verb, words).map(Self::Change),
         }
@@ -191,20 +194,6 @@ impl Inquiry {
 /// The body of an app that `file` holds.
 fn body_in(file: PathBuf) -> Result<Vec<u8>, Untold> {
     std::fs::read(&file).map_err(|error| Untold::Unread { file, error })
-}
-
-/// `done`, which says that `install` was, with the version of the app it
-/// brings or switches to, for whoever asked for it to know.
-#[must_use]
-pub fn naming(install: &Install, done: &str) -> String {
-    let (app, digest) = if let Install::App { app, body } | Install::Trial { app, body } = install {
-        (app, Digest::component(body))
-    } else if let Install::Switch { app, digest } = install {
-        (app, *digest)
-    } else {
-        return done.to_owned();
-    };
-    format!("{done}: version {} of {app}", Edition::of(digest))
 }
 
 /// The versions of an app that `kept` says are, a line each, the one it runs
@@ -247,7 +236,7 @@ fn granted(words: &[&str]) -> Option<Grants> {
 mod tests {
     use oleaph_storage::{Debut, Digest, Edition, Editions, Install};
 
-    use super::{Inquiry, Installation, Publishing, listed, naming};
+    use super::{Inquiry, Installation, Publishing, listed};
 
     /// What `line` asks for.
     fn asked(line: &str) -> Option<Inquiry> {
@@ -288,6 +277,8 @@ mod tests {
     fn a_line_tries_switches_and_goes_back() {
         let shop = || "shop".parse().unwrap();
         assert_eq!(asked("versions shop"), Some(Inquiry::Versions(shop())));
+        assert_eq!(asked("history shop"), Some(Inquiry::History(shop())));
+        assert_eq!(asked("history"), None, "of no app");
         assert_eq!(
             asked("publishers"),
             Some(Inquiry::Publishers(Publishing::List))
@@ -326,14 +317,8 @@ mod tests {
     }
 
     #[test]
-    fn the_versions_kept_are_listed_and_the_one_installed_is_named() {
+    fn the_versions_kept_are_listed() {
         let [a, b, c] = [b"a", b"b", b"c"].map(|body| edition(body));
         assert_eq!(listed(&kept()), format!("live {b}\nbefore {a}\ntried {c}"));
-        assert_eq!(
-            naming(&switch(b"a"), "ok"),
-            format!("ok: version {a} of shop")
-        );
-        let removal = Install::Removal("shop".parse().unwrap());
-        assert_eq!(naming(&removal, "ok"), "ok");
     }
 }

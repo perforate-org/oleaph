@@ -8,14 +8,17 @@
 //!
 //! 1. `scalar`, `kind`, `object`: the types and the numbers that
 //!    `PostgreSQL` has for what a catalog has;
-//! 2. `schema`: what it would keep of the declared tables, each with the rows
+//! 2. `roles`: who asks, whom all belongs to, and who else was granted
+//!    something;
+//! 3. `schema`: what it would keep of the declared tables, each with the rows
 //!    that tell of it;
-//! 3. `rows`: which of them each table of the system has;
-//! 4. `tell`: the functions that look things up there.
+//! 4. `rows`: which of them each table of the system has;
+//! 5. `tell`: the functions that look things up there.
 
 mod cell;
 mod kind;
 mod object;
+mod roles;
 mod rows;
 mod said;
 mod scalar;
@@ -24,6 +27,7 @@ mod session;
 mod tell;
 
 pub use kind::modifier;
+pub use roles::Standing;
 pub use scalar::Scalar;
 pub use session::SETTINGS;
 pub use tell::Told;

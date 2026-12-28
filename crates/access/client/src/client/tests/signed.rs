@@ -6,7 +6,6 @@ use oleaph_storage::{Command, Outcome, Version, WriteBatch};
 
 use super::{Client, Node, Nodes, Stopped, Time as _, agreed, committee, ledger, ready, write};
 use crate::client::carry::Carries;
-use crate::client::hand::handed_on;
 use crate::client::tenant::Lodges;
 use crate::remote::{Call, Reply, Request};
 use crate::shards::Shards as _;
@@ -207,7 +206,7 @@ fn a_write_handed_to_a_member_that_is_away_goes_to_one_more_for_nothing() {
         client.reach.asked.lock().clear();
         assert!(agreed(&client, write()).is_some(), "applied");
         assert_eq!(handed(&client), [2, 4], "to another beside it");
-        std::iter::from_fn(|| client.hands.spend().then_some(())).count()
+        std::iter::from_fn(|| client.hands.spend(client.time.now()).then_some(())).count()
     };
     let present = left(&[]);
     // Where all are away, one of them is handed it all the same.
@@ -233,6 +232,8 @@ fn members_that_differ_on_a_write_leave_it_to_the_next() {
     assert_eq!(client.reach.calls(), [3, 4], "nor another");
 }
 
+//= docs/bft.md#read-and-write
+//# When a member stops, the writes it held go to another
 #[test]
 fn a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then() {
     let committed = Outcome::Committed(Version::new(5));
@@ -344,6 +345,9 @@ fn statuses_that_do_not_match_the_batch_are_asked_after() {
     );
 }
 
+//= docs/bft.md#read-and-write
+//# hands it to `f + 1` members, so that no single one can change it or make up
+//# the answer
 #[test]
 fn a_member_cannot_lie_about_a_write() {
     let committed = Outcome::Committed(Version::new(5));
@@ -461,10 +465,6 @@ fn a_write_that_does_not_settle_goes_to_one_more_member_after_ever_longer() {
         4,
         "a pause each round until the second member more"
     );
-    let rounds: Vec<_> = (0..20)
-        .filter_map(|round| Some((round, handed_on(round)?)))
-        .collect();
-    assert_eq!(rounds, [(2, 1), (4, 2), (8, 3), (16, 4)]);
 }
 
 #[test]
@@ -526,7 +526,7 @@ fn a_client_whose_writes_do_not_settle_hands_them_on_only_as_its_budget_lets_it(
         (4, Node::Applies),
     ]);
     // A client whose writes have long not settled spent its budget.
-    while client.hands.spend() {}
+    while client.hands.spend(client.time.now()) {}
     let unsettled = agreed(&client, write());
     assert_eq!(unsettled, None, "no member more takes it: {unsettled:?}");
     let handed = client
@@ -543,4 +543,19 @@ fn a_client_whose_writes_do_not_settle_hands_them_on_only_as_its_budget_lets_it(
     }
     let applied = agreed(&client, write());
     assert!(matches!(applied, Some(Reply::Applied(_))), "{applied:?}");
+}
+
+#[test]
+fn a_write_handed_in_while_the_whole_committee_is_down_settles_once_it_is_back() {
+    let client = signing(&[1, 2, 3, 4].map(|id| (id, Node::Boots(20))));
+    // The writes before it spent the budget while the members were down.
+    while client.hands.spend(client.time.now()) {}
+    let applied = agreed(&client, write());
+    let committed = Outcome::Committed(Version::new(5));
+    assert_eq!(applied, Some(Reply::Applied(committed)), "not given up");
+    assert!(
+        *client.time.pauses.lock() < 50,
+        "soon after they are back, long before it expires: {} rounds",
+        *client.time.pauses.lock()
+    );
 }
