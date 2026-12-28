@@ -4125,6 +4125,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-cow",
  "oleaph-crypto",
+ "oleaph-data",
  "oleaph-field",
  "oleaph-graph",
  "oleaph-hands",

@@ -2,6 +2,7 @@
 //! scripts apply: those of operations, and those of another language, on
 //! one shard or across several.
 
+mod rewriting;
 mod setup;
 mod trial;
 
@@ -9,6 +10,7 @@ use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::Arc;
 
+use oleaph_data::Format;
 use oleaph_graph::Touched;
 
 pub use self::trial::{Trials, Tried};
@@ -19,11 +21,12 @@ use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::Ahead;
 use crate::command::body::Digest;
-use crate::command::call::{Call, Kept, Ran};
-use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
+use crate::command::call::{Call, Duty, Kept, Ran};
+use crate::command::install::{Allowance, AppName, Config, Grants, Release, Writers};
 use crate::command::install::{Curb, Destinations, Editions, Install, Searchable};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
+use crate::command::kept::rewriting::Rewriting;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
@@ -286,6 +289,12 @@ impl<M> KvStateOn<M> {
         self.procedures.configs()
     }
 
+    /// The apps whose values here may be in a format of before, each with how
+    /// far the shard is with them.
+    pub fn rewritings(&self) -> impl Iterator<Item = (&AppName, &Rewriting)> {
+        self.procedures.rewritings()
+    }
+
     /// The apps installed here that spent more than their space lets
     /// them, each with what curbs it.
     pub fn curbs(&self) -> impl Iterator<Item = (&AppName, Curb)> {
@@ -428,6 +437,9 @@ impl<M: Medium> KvStateOn<M> {
         if !self.procedures.meets(&install) {
             return Ok(Outcome::Aborted(Abort::Uninstalled));
         }
+        if let Install::Rewriting(app) = &install {
+            return self.rewrite(version, app, graph, noted);
+        }
         let Some(app) = setup::begun_by(&install, graph.keys()).cloned() else {
             self.procedures.install(install);
             return self.write(version, WriteBatch::new(), noted);
@@ -464,7 +476,7 @@ impl<M: Medium> KvStateOn<M> {
             return Ok(failed);
         }
         // A process that runs no apps' components runs no setup either.
-        let batch = WriteBatch::new().put(mark, group::RAN);
+        let batch = WriteBatch::new().put(mark, setup::mark(Format::FIRST));
         let _committed: Outcome = self.write(version, batch, noted)?;
         Ok(None)
     }
@@ -537,7 +549,12 @@ impl<M: Medium> KvStateOn<M> {
             Interpreted::Failed(_) => &Touched::NONE,
         };
         let asks = !asked.is_empty();
-        let sets_up = call.is_setup() && matches!(reply, Interpreted::Replied(_));
+        // Up to which format an app did now what each change does once.
+        let done = match (call.duty(), &reply) {
+            (Some(Duty::Setup), Interpreted::Replied(_)) => kept.release().map(Release::writing),
+            (Some(Duty::Change), Interpreted::Replied(_)) => call.changes_to(),
+            _ => None,
+        };
         let published = match self.procedures.ran(
             (version, self.clock.now()),
             call,
@@ -550,8 +567,8 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(app) = by_app {
             self.procedures.burned(app, burned);
         }
-        let writes = match by_app.filter(|_| sets_up) {
-            Some(app) => writes.put(group::setup_of(app.as_str()), group::RAN),
+        let writes = match by_app.zip(done) {
+            Some((app, format)) => writes.put(group::setup_of(app.as_str()), setup::mark(format)),
             None => writes,
         };
         // What it asked for is named by its version, which no later call's

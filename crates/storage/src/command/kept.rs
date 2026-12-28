@@ -17,30 +17,33 @@ pub(crate) mod charge;
 pub(crate) mod leaving;
 pub(crate) mod modules;
 mod received;
+pub(crate) mod rewriting;
 pub(crate) mod setups;
 pub(crate) mod usage;
 
 use std::borrow::Cow;
-use std::collections::btree_map::{BTreeMap, Entry};
+use std::collections::btree_map::BTreeMap;
 use std::io::{self, Write};
 use std::ops::Bound;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cow::Sharing;
+use oleaph_data::Format;
 use oleaph_graph::{EdgeIntents, Touched};
 
 use self::charge::Charge;
 use self::leaving::Leaving;
 use self::received::Received;
+use self::rewriting::{Rewriting, Rewritings, Stopped};
 use self::setups::{Begun, Setups};
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
 use crate::command::body::{Access, Digest};
-use crate::command::call::{Call, Kept};
+use crate::command::call::{Body, Call, Duty, Kept, Language, formats};
 use crate::command::install::{
-    Allowance, AppName, Config, Curb, Debut, Destinations, Editions, Grants, Install, Searchable,
-    Settings, Start, Writers,
+    Allowance, AppName, Config, Curb, Debut, Destinations, Editions, Grants, Install, Release,
+    Searchable, Settings, Start, Writers, Writing,
 };
 use crate::command::outcall::cause::Once;
 use crate::command::outcall::journal::{Journal, Told};
@@ -81,6 +84,8 @@ pub(crate) struct Procedures {
     /// How the apps that do not keep within what their space lets
     /// them spend stand.
     curbs: BTreeMap<AppName, Curb>,
+    /// The values of the apps that may be in a format of before.
+    rewritings: Rewritings,
     /// What the apps answered HTTP requests in this process.
     journal: Journal,
 }
@@ -99,15 +104,16 @@ impl Procedures {
     /// app's area that the app is not granted, and [`Abort::Exhausted`]
     /// when the app burned the fuel its space gives it for the period.
     pub(crate) fn resolve(&self, call: &Call) -> Result<Kept, Abort> {
-        let digest = call.installed(|app| self.apps.get(app))?;
+        let release = call.installed(|app| self.apps.get(app))?;
+        let digest = release.digest();
         let Some(app) = call.app_name() else {
             let carried = self.bodies.get(&digest).cloned();
-            let kept = Kept::installed(carried, self.allowance(), digest);
+            let kept = Kept::installed(carried, self.allowance(), release);
             // It is granted nothing, and names keys as they are: so the
             // graph.
             return Ok(kept.reaching(Some(Access::Write)));
         };
-        if self.awaits_setup(app) && !call.is_setup() {
+        if self.awaits_setup(app) && call.duty() != Some(Duty::Setup) {
             return Err(Abort::Starting);
         }
         if self.curb(app) == Curb::Exhausted {
@@ -121,7 +127,7 @@ impl Procedures {
         {
             return Err(Abort::Ungranted);
         }
-        let kept = Kept::installed(modules::body(digest), self.allowance(), digest);
+        let kept = Kept::installed(modules::body(digest), self.allowance(), release);
         Ok(kept.reaching(grants.graph()).noted(self.journal.of(app)))
     }
 
@@ -136,13 +142,16 @@ impl Procedures {
         self.journal.told(app)
     }
 
-    /// `call` as it runs on a shard of `held`: the call of an HTTP
-    /// handler or a setup also reaches the keys its app's grants open that lie in
+    /// `call` as it runs on a shard of `held`: the call of an HTTP handler, or
+    /// one that the shard has an app make, also reaches the keys its app's grants open that lie in
     /// `held`, see [`Call::opened`]. A grant's keys that lie partly on
     /// another shard stay out of reach, as the shared keys of any call
     /// that does not fit one shard do.
     pub(crate) fn opening<'call>(&self, call: &'call Call, held: &Spans) -> Cow<'call, Call> {
-        let Some(app) = call.app_name().filter(|_| call.is_web() || call.is_setup()) else {
+        let Some(app) = call
+            .app_name()
+            .filter(|_| call.is_web() || call.duty().is_some())
+        else {
             return Cow::Borrowed(call);
         };
         let prefixes: Vec<Vec<u8>> = self
@@ -183,7 +192,9 @@ impl Procedures {
             return Err(Abort::Ungranted);
         }
         let by_app = call.app_name();
-        if let Some(app) = by_app {
+        // What is rewritten was kept already: an app that is full may do it.
+        let adds = call.duty() != Some(Duty::Rewriting);
+        if let Some(app) = by_app.filter(|_| adds) {
             self.admits(app, writes)?;
             if !touched.is_read_only() && self.curb(app) == Curb::Full {
                 return Err(Abort::Full);
@@ -250,14 +261,15 @@ impl Procedures {
     }
 
     /// Whether a part of a transaction across shards that a call of `app`
-    /// at the version of `digest` wrote may write `writes` and do `drawn` in
+    /// as the version `release` wrote may write `writes` and do `drawn` in
     /// the graph here.
     ///
     /// # Errors
     ///
     /// [`Abort::Uninstalled`] when the app is not installed here,
     /// [`Abort::Starting`] when it is not set up yet,
-    /// [`Abort::Reinstalled`] when it is at another version,
+    /// [`Abort::Reinstalled`] when it is at another version, or writes another
+    /// format,
     /// [`Abort::Ungranted`] when `writes` holds a key outside its area
     /// that its grants do not open, or they do not let it do `drawn` in the
     /// graph, and [`Abort::Full`] or
@@ -265,13 +277,13 @@ impl Procedures {
     pub(crate) fn written_by(
         &self,
         app: &AppName,
-        digest: Digest,
+        release: Release,
         (writes, drawn): (&WriteBatch, &EdgeIntents),
     ) -> Result<(), Abort> {
         match self.apps.get(app) {
             None => Err(Abort::Uninstalled),
             Some(_) if self.awaits_setup(app) => Err(Abort::Starting),
-            Some(installed) if installed.live() != digest => Err(Abort::Reinstalled),
+            Some(installed) if installed.release(None) != Some(release) => Err(Abort::Reinstalled),
             Some(_) if self.steps_out(app, writes) || self.draws_past(app, drawn) => {
                 Err(Abort::Ungranted)
             }
@@ -366,15 +378,19 @@ impl Procedures {
     /// [settled](Self::settle) next.
     pub(crate) fn begin(&mut self, app: AppName, install: Install) -> (Begun, Call) {
         let before = self.apps.get(&app).cloned();
+        let rewriting = self.rewritings.of(&app).cloned();
         self.install(install);
         let setup = self.setups.call(&app);
-        (Begun::new(app, before), setup)
+        (Begun::new(app, before, rewriting), setup)
     }
 
     /// The app that `begun` installed takes calls from now on, or it is as it
     /// was before where its setup came to `failed`.
     pub(crate) fn settle(&mut self, begun: Begun, failed: Option<&Abort>) {
-        let (app, before) = begun.into_parts();
+        let (app, before, rewriting) = begun.into_parts();
+        if failed.is_some() {
+            self.rewritings.restore(&app, rewriting);
+        }
         let now = match failed {
             None => self.apps.remove(&app).map(|kept| kept.at(Start::Running)),
             Some(_) => before,
@@ -385,15 +401,82 @@ impl Procedures {
         };
     }
 
-    /// The app has the version of `digest`, as `debut` says: one that is not
+    /// The app has the version of `body`, as `debut` says: one that is not
     /// installed is not tried.
-    fn takes(&mut self, app: AppName, digest: Digest, debut: Debut) {
-        match (self.apps.entry(app), debut) {
-            (Entry::Occupied(mut kept), _) => kept.get_mut().take(digest, debut),
-            (Entry::Vacant(new), Debut::Live) => {
-                let _new = new.insert(Editions::new(digest));
+    fn takes(&mut self, app: AppName, body: Vec<u8>, debut: Debut) {
+        let body: Arc<[u8]> = Arc::from(body);
+        let digest = Digest::component(&body);
+        modules::keep(digest, Arc::clone(&body));
+        let editions = match (self.apps.get(&app), debut) {
+            (Some(kept), _) => {
+                let mut kept = kept.clone();
+                kept.take(digest, debut);
+                kept
             }
-            (Entry::Vacant(_), Debut::Trial) => {}
+            (None, Debut::Live) => {
+                let body = Body::new(digest, &body, self.allowance());
+                Editions::new(digest).writes(begun(body))
+            }
+            (None, Debut::Trial) => return,
+        };
+        self.put(app, editions);
+    }
+
+    /// The app has `editions` from now on. Where they write another format
+    /// than those of before, none of its values was looked at; and another
+    /// version may do what the last could not.
+    fn put(&mut self, app: AppName, editions: Editions) {
+        let before = self.apps.get(&app);
+        let changed = before.map_or(0, |kept| kept.writing().changed());
+        if editions.writing().changed() > changed {
+            self.rewritings.begin(&app);
+        } else if before.is_none_or(|kept| kept.live() != editions.live()) {
+            self.rewritings.resume(&app);
+        }
+        let _was = self.apps.insert(app, editions);
+    }
+
+    /// The version that `app` runs, if it is installed.
+    pub(crate) fn running(&self, app: &AppName) -> Option<Release> {
+        self.apps.get(app)?.release(None)
+    }
+
+    /// The values that `app` has here in a format of before, as far as is
+    /// known.
+    pub(crate) fn rewriting(&self, app: &AppName) -> Option<&Rewriting> {
+        self.rewritings.of(app)
+    }
+
+    /// The same of every app that has some, in name order.
+    pub(crate) fn rewritings(&self) -> impl Iterator<Item = (&AppName, &Rewriting)> {
+        self.rewritings.iter()
+    }
+
+    /// The values of `app` in `span` are in the format it writes, after calls
+    /// that burned `burned` fuel.
+    pub(crate) fn looked(&mut self, app: &AppName, span: &Span, burned: u64) {
+        self.rewritings.looked(app, span, burned);
+    }
+
+    /// The app could not rewrite the `given` values that it was given at once,
+    /// or do what a change does once: it stops as `stopped` says unless it can
+    /// be given fewer.
+    pub(crate) fn faltered(&mut self, app: &AppName, given: u32, stopped: Stopped) {
+        self.rewritings.faltered(app, given, stopped);
+    }
+
+    /// The keys of `span` went to another shard.
+    pub(crate) fn gave(&mut self, span: &Span) {
+        self.rewritings.give(span);
+    }
+
+    /// The keys of `span` came from another shard: they may hold values in a
+    /// format of before.
+    pub(crate) fn took(&mut self, span: &Span) {
+        let came = Spans::from(span);
+        let changed = |kept: &Editions| kept.writing().changed() > 0;
+        for (app, _) in self.apps.iter().filter(|(_, kept)| changed(kept)) {
+            self.rewritings.add(app, &came);
         }
     }
 
@@ -401,7 +484,7 @@ impl Procedures {
     /// of, or the version it switches to.
     pub(crate) fn meets(&self, install: &Install) -> bool {
         match install {
-            Install::Trial { app, .. } => self.apps.contains_key(app),
+            Install::Trial { app, .. } | Install::Rewriting(app) => self.apps.contains_key(app),
             Install::Switch { app, digest } => {
                 let kept = self.apps.get(app);
                 kept.is_some_and(|editions| editions.all().any(|held| held == *digest))
@@ -432,28 +515,30 @@ impl Procedures {
     /// here.
     pub(crate) fn install(&mut self, install: Install) {
         match install {
-            Install::App { app, body } => {
-                let digest = Digest::component(&body);
-                modules::keep(digest, Arc::from(body));
-                self.takes(app, digest, Debut::Live);
-            }
-            Install::Trial { app, body } => {
-                let digest = Digest::component(&body);
-                modules::keep(digest, Arc::from(body));
-                self.takes(app, digest, Debut::Trial);
-            }
+            Install::App { app, body } => self.takes(app, body, Debut::Live),
+            Install::Trial { app, body } => self.takes(app, body, Debut::Trial),
             Install::Switch { app, digest } => {
-                let kept = self.apps.get_mut(&app);
-                let _kept = kept.is_some_and(|editions| editions.switch(digest));
+                let kept = self.apps.get(&app).cloned();
+                if let Some(mut editions) = kept
+                    && editions.switch(digest)
+                {
+                    self.put(app, editions);
+                }
             }
             Install::Versions { app, editions } => {
                 modules::expect([editions.live()]);
-                let _was = self.apps.insert(app, editions);
+                let stamp = |of: &Editions| of.writing().stamp();
+                let kept = self.apps.get(&app);
+                // What a leader of before read of the records may come late.
+                if kept.is_none_or(|kept| stamp(kept) <= stamp(&editions)) {
+                    self.put(app, editions);
+                }
             }
             Install::Removal(app) | Install::Erasure(app) => {
                 let _was = self.apps.remove(&app);
                 let _granted = self.grants.remove(&app);
                 self.setups.forget(&app);
+                self.rewritings.restore(&app, None);
                 let _stood = self.curbs.remove(&app);
                 self.journal.forget(&app);
             }
@@ -473,7 +558,8 @@ impl Procedures {
             Install::Grants { app, grants } => {
                 let _was = self.grants.insert(app, grants);
             }
-            // The meta shard judges by an app's limits, and admits its
+            // The shard's state does it, with the app's calls. And the meta
+            // shard judges by an app's limits, and admits its
             // versions by the space's sizes; the ledger of a Byzantine
             // fault tolerant shard puts a body together: a shard takes no
             // notice.
@@ -481,7 +567,8 @@ impl Procedures {
             | Install::Sizes(_)
             | Install::Part(_)
             | Install::Assembly { .. }
-            | Install::Preparation(_) => {}
+            | Install::Preparation(_)
+            | Install::Rewriting(_) => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
             | Install::ReadFuel(_)
@@ -557,6 +644,7 @@ impl Procedures {
             outbox: moved.into_iter().collect(),
             received: self.received.split_off(at),
             usage: self.usage.split_off(held),
+            rewritings: self.rewritings.split_off(at),
             journal: Journal::default(),
             ..self.clone()
         }
@@ -680,7 +768,8 @@ impl Procedures {
     /// messages taken and what each app spent, as [`Received`] and
     /// [`Usage`] encode them, and `count u32 | curb*` in app name
     /// order, each as the [`Install::Curb`] that made it, and what the
-    /// setups are told, as [`Setups`] encodes it.
+    /// setups are told and which values are to be rewritten, as [`Setups`] and
+    /// [`Rewritings`] encode them.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.bodies.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
@@ -728,6 +817,7 @@ impl Procedures {
             install.encode(&mut buffer).map_err(io::Error::other)?;
         }
         self.setups.encode(&mut buffer)?;
+        self.rewritings.encode(&mut buffer)?;
         out.write_all(&buffer)
     }
 
@@ -807,6 +897,7 @@ impl Procedures {
             let _new = curbs.insert(app, curb);
         }
         let setups = Setups::decode(reader)?;
+        let rewritings = Rewritings::decode(reader)?;
         Ok(Self {
             bodies,
             apps,
@@ -817,8 +908,21 @@ impl Procedures {
             received,
             usage,
             curbs,
+            rewritings,
             journal: Journal::default(),
         })
+    }
+}
+
+/// What an app that the shard does not have yet writes first, as `body` says:
+/// the newest format that it knows. What the app kept before it was removed,
+/// if it was, may be in another.
+fn begun(body: Body<'_>) -> Writing {
+    let newest = formats(Language::Wasm, body).map(|formats| formats.newest());
+    match newest {
+        Ok(newest) if newest > Format::FIRST => Writing::FIRST.switched(newest),
+        // Why it could not say, its calls say too.
+        Ok(_) | Err(_) => Writing::FIRST,
     }
 }
 
