@@ -36,6 +36,8 @@ A write to one shard is one command in its log. Commands that read before they w
 - `GET` of a hash answers nil. `SET NX` over a hash answers `WRONGTYPE`.
 - `BYLEX` is missing. Scores come as strings in RESP3 too. One `ZRANGE` answers at most 65,536
   entries.
+- A request holds at most 64 MiB in all, the most that a shard's log takes in one command. Redis
+  allows 512 MiB in each argument.
 - `SCAN` and `KEYS` show only keys that were written through Redis.
 
 ### Counters with bounds

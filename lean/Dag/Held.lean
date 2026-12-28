@@ -33,6 +33,11 @@ theorem subdagsOf_append (L M : List (Decision B)) : ∀ done,
     intro done
     cases d <;> simp [subdagsOf, ih, taken, Bool.or_assoc]
 
+/-- The round of the last leader block that `L` commits, after one of round
+`r`. -/
+def lastOf (C : Content K B) (r : Nat) (L : List (Decision B)) : Nat :=
+  L.foldl (fun r d => match d with | .commit b => C.round b | _ => r) r
+
 /-- What holds of a member, of the blocks `made`. -/
 structure Held (C : Content K B) (made : B → Prop) (m : Member B) : Prop where
   known : ∀ b ∈ m.dag, made b
@@ -46,6 +51,7 @@ structure Held (C : Content K B) (made : B → Prop) (m : Member B) : Prop where
   backed : ∀ (i : Nat) (d : Decision B), m.decided[i]? = some d → d ≠ Decision.undecided ∧
     ∃ D k, View C made (slotAt K i).round D ∧ decided C D i k = d
   subdags : m.subdags = subdagsOf C (fun _ => false) m.decided
+  latest : m.last = lastOf C 0 m.decided
 
 omit [DecidableEq B] in
 theorem Shown.mono [DecidableEq B] {made made' : B → Prop} (h : ∀ b, made b → made' b) {s : Slot}
@@ -69,6 +75,7 @@ theorem Held.mono {made made' : B → Prop} (h : ∀ b, made b → made' b) {m :
     let ⟨hu, D, k, V, e⟩ := H.backed i d hd
     ⟨hu, D, k, V.mono h, e⟩
   subdags := H.subdags
+  latest := H.latest
 
 /-- A member's DAG is complete from its next slot on. -/
 theorem Held.view {made : B → Prop} {m : Member B} (H : Held C made m) :
@@ -114,6 +121,18 @@ theorem Held.sweep {made : B → Prop} {m : Member B} (H : Held C made m) {b : B
       simp only [needs, keeps, above, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq]
       exact ⟨by omega, .inl (by omega)⟩
 
+/-- A member that holds blocks of round 0 alone. -/
+theorem Held.newborn {made : B → Prop} {D : List B}
+    (h : ∀ b ∈ D, made b ∧ C.round b = 0 ∧ C.refs b = []) : Held C made { dag := D } where
+  known b hb := (h b hb).1
+  sound b hb := .inr (h b hb).2
+  closed b hb q hq := by simp [(h b hb).2.2] at hq
+  claims b hb s c _ _ hc := by simp [Dag.claims, (h b hb).2.1] at hc
+  ahead := Nat.zero_le _
+  backed := by simp
+  subdags := rfl
+  latest := rfl
+
 /-- What holds of a state. -/
 structure Good (C : Content K B) (faulty : Fin K.n → Bool) (S : State K B) : Prop where
   world : World C faulty S.made
@@ -133,22 +152,10 @@ theorem Start.good {first : Fin K.n → B} {S : State K B} (h : Start C first S)
         rw [h.round] at hr
         omega }
   held v := by
-    have mem : ∀ b, b ∈ (S.members v).dag → ∃ w, b = first w := by
-      intro b hb
-      rw [h.members] at hb
-      simp only [List.mem_map] at hb
-      obtain ⟨w, _, rfl⟩ := hb
-      exact ⟨w, rfl⟩
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · intro b hb; exact (h.made b).mpr (mem b hb)
-    · intro b hb; obtain ⟨w, rfl⟩ := mem b hb; exact .inr ⟨h.round w, h.refs w⟩
-    · intro b hb q hq; obtain ⟨w, rfl⟩ := mem b hb; simp [h.refs] at hq
-    · intro b hb s c _ _ hc
-      obtain ⟨w, rfl⟩ := mem b hb
-      simp [Dag.claims, h.round] at hc
-    · simp [h.members]
-    · simp [h.members]
-    · simp [h.members, subdagsOf]
+    rw [h.members]
+    refine Held.newborn fun b hb => ?_
+    obtain ⟨w, _, rfl⟩ := List.mem_map.mp hb
+    exact ⟨(h.made _).mpr ⟨w, rfl⟩, h.round w, h.refs w⟩
 
 theorem Good.set {S : State K B} (G : Good C faulty S) (v : Fin K.n) {m : Member B}
     (H : Held C S.made m) : Good C faulty (S.set v m) where
@@ -163,7 +170,7 @@ theorem Held.take {made : B → Prop} {m : Member B} (H : Held C made m) {b : B}
     (ok : acceptable C m.dag m.last b = true) : Held C made { m with dag := b :: m.dag } := by
   simp only [acceptable, Bool.and_eq_true] at ok
   obtain ⟨⟨⟨⟨wf, _⟩, refs⟩, _⟩, cl⟩ := ok
-  refine ⟨?_, ?_, ?_, ?_, H.ahead, H.backed, H.subdags⟩
+  refine ⟨?_, ?_, ?_, ?_, H.ahead, H.backed, H.subdags, H.latest⟩
   · intro x hx
     rcases List.mem_cons.mp hx with rfl | hx
     · exact hb
@@ -199,7 +206,7 @@ theorem Held.take {made : B → Prop} {m : Member B} (H : Held C made m) {b : B}
 theorem Held.drop {made : B → Prop} {m : Member B} (H : Held C made m) {kept : B → Bool}
     (old : ∀ b, b ∈ m.dag → keeps K m.last (C.round b) = true → kept b = true) :
     Held C made { m with dag := m.dag.filter kept } := by
-  refine ⟨?_, ?_, ?_, ?_, H.ahead, H.backed, H.subdags⟩
+  refine ⟨?_, ?_, ?_, ?_, H.ahead, H.backed, H.subdags, H.latest⟩
   · intro b hb; exact H.known b (List.mem_filter.mp hb).1
   · intro b hb; exact H.sound b (List.mem_filter.mp hb).1
   · intro b hb q hq hn
@@ -239,6 +246,7 @@ theorem Held.skip {made : B → Prop} {m : Member B} (H : Held C made m) {k : Na
     exact Nat.le_trans H.ahead (slotAt_mono K (by omega))
   backed := H.next (by simp) next
   subdags := by simp [subdagsOf_append, subdagsOf, H.subdags]
+  latest := by simp [lastOf, H.latest]
 
 theorem Held.commit {made : B → Prop} {m : Member B} (H : Held C made m) {k : Nat} {b : B}
     (next : decided C m.dag m.decided.length k = .commit b) :
@@ -250,7 +258,7 @@ theorem Held.commit {made : B → Prop} {m : Member B} (H : Held C made m) {k : 
   obtain ⟨hb, hs⟩ := decided_placed H.view (Nat.le_refl _) next
   have hr := (inSlot_iff.mp hs).1
   have later : m.last ≤ C.round b := by rw [hr]; exact H.ahead
-  refine ⟨H.known, H.sound, ?_, ?_, ?_, H.next (by simp) next, ?_⟩
+  refine ⟨H.known, H.sound, ?_, ?_, ?_, H.next (by simp) next, ?_, by simp [lastOf]⟩
   · intro x hx q hq hn
     refine H.closed x hx q hq ?_
     simp only [needs, keeps, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hn ⊢
@@ -268,28 +276,38 @@ theorem Held.commit {made : B → Prop} {m : Member B} (H : Held C made m) {k : 
     simp only [sweeps, Bool.and_eq_true, List.contains_iff_mem, decide_eq_true_eq,
       H.sweep hb later x]
 
+theorem Does.held {made : B → Prop} {m m' : Member B} (h : Does C made m m')
+    (H : Held C made m) : Held C made m' := by
+  cases h with
+  | take b had ok => exact H.take had ok
+  | drop kept old => exact H.drop old
+  | skip k next => exact H.skip next
+  | commit k b next => exact H.commit next
+
+/-- A block of an honest author that follows its others, or of a liar. -/
+theorem World.make {made : B → Prop} (W : World C faulty made) {b : B}
+    (honest : faulty (C.author b) = false → Follows C made b) :
+    World C faulty fun c => c = b ∨ made c := by
+  refine ⟨W.few, ?_, ?_⟩
+  · intro x y hx hy hf ha hr
+    rcases hx with rfl | hx <;> rcases hy with rfl | hy
+    · rfl
+    · have := (honest hf).1 y hy ha.symm; omega
+    · have := (honest (ha ▸ hf)).1 x hx ha; omega
+    · exact W.single x y hx hy hf ha hr
+  · intro x y hx hy hf ha hr
+    rcases hx with rfl | hx <;> rcases hy with rfl | hy
+    · omega
+    · obtain ⟨_, q, hq, qa, last⟩ := honest hf
+      exact ⟨q, hq, qa, last y hy ha.symm⟩
+    · have := (honest (ha ▸ hf)).1 x hx ha; omega
+    · exact W.chain x y hx hy hf ha hr
+
 theorem Step.good {S T : State K B} (h : Step C faulty S T) (G : Good C faulty S) :
     Good C faulty T := by
   cases h with
-  | make b honest =>
-    refine ⟨⟨G.world.few, ?_, ?_⟩, fun v => (G.held v).mono fun _ h => .inr h⟩
-    · intro x y hx hy hf ha hr
-      rcases hx with rfl | hx <;> rcases hy with rfl | hy
-      · rfl
-      · have := (honest hf).1 y hy ha.symm; omega
-      · have := (honest (ha ▸ hf)).1 x hx ha; omega
-      · exact G.world.single x y hx hy hf ha hr
-    · intro x y hx hy hf ha hr
-      rcases hx with rfl | hx <;> rcases hy with rfl | hy
-      · omega
-      · obtain ⟨_, q, hq, qa, last⟩ := honest hf
-        exact ⟨q, hq, qa, last y hy ha.symm⟩
-      · have := (honest (ha ▸ hf)).1 x hx ha; omega
-      · exact G.world.chain x y hx hy hf ha hr
-  | take v b made ok => exact G.set v ((G.held v).take made ok)
-  | drop v kept old => exact G.set v ((G.held v).drop old)
-  | skip v k next => exact G.set v ((G.held v).skip next)
-  | commit v k b next => exact G.set v ((G.held v).commit next)
+  | make b honest => exact ⟨G.world.make honest, fun v => (G.held v).mono fun _ h => .inr h⟩
+  | act v m does => exact G.set v (does.held (G.held v))
 
 theorem Steps.good {S T : State K B} (h : Steps C faulty S T) (G : Good C faulty S) :
     Good C faulty T := by
@@ -301,6 +319,10 @@ theorem Run.good {S : State K B} (R : Run C faulty S) : Good C faulty S := by
   obtain ⟨first, S₀, start, steps⟩ := R.steps
   exact steps.good (start.good R.few)
 
+theorem Does.grows {there : B → Prop} {m m' : Member B} (h : Does C there m m') :
+    m.decided <+: m'.decided ∧ m.subdags <+: m'.subdags := by
+  cases h <;> simp
+
 theorem Steps.grows {S T : State K B} (h : Steps C faulty S T) (v : Fin K.n) :
     (S.members v).decided <+: (T.members v).decided ∧
       (S.members v).subdags <+: (T.members v).subdags := by
@@ -308,20 +330,12 @@ theorem Steps.grows {S T : State K B} (h : Steps C faulty S T) (v : Fin K.n) :
   | refl => exact ⟨List.prefix_refl _, List.prefix_refl _⟩
   | step _ h ih =>
     refine ⟨ih.1.trans ?_, ih.2.trans ?_⟩ <;>
-    · cases h <;> first
-        | exact List.prefix_refl _
-        | (simp only [State.set]; split
-           · next e => subst e; first | exact List.prefix_append _ _ | exact List.prefix_refl _
-           · exact List.prefix_refl _)
-
-/-- Two members of one state decide each slot alike. -/
-theorem Good.alike {S : State K B} (G : Good C faulty S) (v w : Fin K.n) (i : Nat)
-    {d d' : Decision B} (h : (S.members v).decided[i]? = some d)
-    (h' : (S.members w).decided[i]? = some d') : d = d' := by
-  obtain ⟨hd, D, k, V, rfl⟩ := (G.held v).backed i d h
-  obtain ⟨hd', D', k', V', rfl⟩ := (G.held w).backed i d' h'
-  exact decisions_alike G.world V V' (k + 1) (k' + 1) i (Nat.le_refl _) 0 _ _
-    (by simp [decisions, decided]) (by simp [decisions, decided]) hd hd'
+    · cases h with
+      | make => exact List.prefix_refl _
+      | act w m does =>
+        simp only [State.set]; split
+        · next e => subst e; first | exact does.grows.1 | exact does.grows.2
+        · exact List.prefix_refl _
 
 theorem prefix_of_alike {α : Type} (L : List α) : ∀ L' : List α,
     (∀ (i : Nat) (d d' : α), L[i]? = some d → L'[i]? = some d' → d = d') →
@@ -339,6 +353,17 @@ theorem prefix_of_alike {α : Type} (L : List α) : ∀ L' : List α,
         with h | h
       · exact .inl (List.prefix_cons_inj x |>.mpr h)
       · exact .inr (List.prefix_cons_inj x |>.mpr h)
+
+/-- Of what two members decide of one world, one list begins with the
+other. -/
+theorem Held.alike {made : B → Prop} (W : World C faulty made) {m m' : Member B}
+    (H : Held C made m) (H' : Held C made m') :
+    m.decided <+: m'.decided ∨ m'.decided <+: m.decided := by
+  refine prefix_of_alike _ _ fun i d d' h h' => ?_
+  obtain ⟨hd, D, k, V, rfl⟩ := H.backed i d h
+  obtain ⟨hd', D', k', V', rfl⟩ := H'.backed i d' h'
+  exact decisions_alike W V V' (k + 1) (k' + 1) i (Nat.le_refl _) 0 _ _
+    (by simp [decisions, decided]) (by simp [decisions, decided]) hd hd'
 
 omit [DecidableEq B] in
 theorem subdagsOf_prefix {L L' : List (Decision B)} (h : L <+: L') :
