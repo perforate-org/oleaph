@@ -362,6 +362,8 @@ mod tests {
         config
     }
 
+    //= docs/architecture.md#consensus
+    //# exchange keys with X25519MLKEM768 only
     #[test]
     fn replicas_agree_on_the_post_quantum_key_exchange() {
         let secret = NodeSecret::from_seed([5; 32]);
@@ -397,6 +399,8 @@ mod tests {
         );
     }
 
+    //= docs/architecture.md#consensus
+    //# exchange keys with X25519MLKEM768 only
     #[test]
     fn a_classical_key_exchange_is_refused() {
         let secret = NodeSecret::from_seed([5; 32]);

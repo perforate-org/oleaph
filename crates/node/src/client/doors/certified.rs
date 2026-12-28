@@ -81,6 +81,8 @@ mod tests {
 
     use super::{Certificate, Certified};
 
+    //= docs/https.md#https
+    //# so replacing them needs no restart
     #[test]
     fn a_certificate_of_no_use_is_told_once() {
         let dir = tempfile::tempdir().unwrap();

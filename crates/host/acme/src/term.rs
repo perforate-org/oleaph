@@ -113,6 +113,9 @@ mod tests {
         SystemTime::UNIX_EPOCH.checked_add(since).unwrap()
     }
 
+    //= docs/https.md#certificates-from-an-authority
+    //# A certificate is renewed when the authority says, or once a third of
+    //# its time is left.
     #[test]
     fn a_certificate_is_renewed_once_a_third_of_its_time_is_left() {
         let term = Term::lasting(at(10), at(40), None).unwrap();
@@ -121,6 +124,9 @@ mod tests {
         assert_eq!(Term::lasting(at(2), at(1), None), None);
     }
 
+    //= docs/https.md#certificates-from-an-authority
+    //# A certificate is renewed when the authority says, or once a third of
+    //# its time is left.
     #[test]
     fn a_certificate_is_renewed_in_the_window_its_authority_says() {
         let window = (at(20), at(24));

@@ -143,6 +143,9 @@ pub(super) fn beside(body: &[u8]) -> Shown {
     Shown::beside(site(), Edition::of(Digest::component(body)))
 }
 
+//= docs/apps.md#try-a-version-and-go-back
+//# `GET`, `HEAD`, `OPTIONS` and `QUERY` are answered, any other method gets a
+//# `403`, and no WebSocket opens.
 #[tokio::test]
 async fn a_version_tried_answers_at_an_origin_of_its_own_and_only_reads() {
     let apps = hosted();
@@ -205,6 +208,9 @@ async fn a_version_tried_with_no_handler_is_not_found() {
     assert!(apps.calls.lock().unwrap().is_empty(), "no call");
 }
 
+//= docs/apps.md#try-a-version-and-go-back
+//# `GET`, `HEAD`, `OPTIONS` and `QUERY` are answered, any other method gets a
+//# `403`, and no WebSocket opens.
 #[tokio::test]
 async fn a_version_tried_opens_no_websocket() {
     let apps = hosted();
