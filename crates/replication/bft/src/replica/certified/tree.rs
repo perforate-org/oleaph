@@ -6,12 +6,12 @@ use std::mem;
 use std::ops::Bound;
 
 use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness, write};
-use oleaph_field::{FieldError, Fields, plant, replant, tend};
+use oleaph_field::{FieldError, Fields, cut as cut_tree, plant, replant, tend};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
-    Earlier, FieldedState, Forgotten, Gathered, History, KvStateOn, Medium, MessageId, Noted,
-    Notes, OutcallId, PagedError, Past, TxnId, Version, Versions, Window,
+    Earlier, Fielded, FieldedState, Forgotten, Gathered, History, KvStateOn, Medium, MessageId,
+    Noted, Notes, OutcallId, PagedError, Past, TxnId, Version, Versions, Window,
 };
 
 use super::olders::{Lost, Olders};
@@ -74,17 +74,8 @@ pub(crate) struct Touched {
     partitions: BTreeSet<Vgp>,
     /// What messages from other shards came to, or that it is forgotten.
     taken: BTreeMap<MessageId, Option<Vec<u8>>>,
-    files: Files,
-}
-
-/// Whether the files of the keys are those the tree names.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Files {
-    /// They are.
-    #[default]
-    Same,
-    /// Some were written anew, or left, as the shard split.
-    Others,
+    /// The first key of those that went, all together, as the shard split.
+    parted: Option<Vec<u8>>,
 }
 
 impl Touched {
@@ -97,9 +88,11 @@ impl Touched {
         }
     }
 
-    /// Every leaf of the keys, whose files are others now.
-    pub(crate) const fn refiled(&mut self) {
-        self.files = Files::Others;
+    /// The leaves of every key from `at` on, which went as the shard split.
+    pub(crate) fn parted(&mut self, at: &[u8]) {
+        if self.parted.as_deref().is_none_or(|first| at < first) {
+            self.parted = Some(at.to_vec());
+        }
     }
 
     /// The leaf of `page` of receipts.
@@ -184,8 +177,8 @@ impl Notes for Touched {
         self.imports.append(&mut later.imports);
         self.partitions.append(&mut later.partitions);
         self.taken.append(&mut later.taken);
-        if later.files == Files::Others {
-            self.files = Files::Others;
+        if let Some(at) = later.parted {
+            self.parted(&at);
         }
     }
 }
@@ -745,21 +738,21 @@ impl StateTree {
             imports: opened,
             partitions,
             taken,
-            files,
+            parted,
         } = touched;
         let kv = state.kv();
         self.graph.update(state.graph(), partitions);
         if let Some(last) = self.recent.back_mut() {
             last.lost.extend(forgot);
         }
-        if let Some(fields) = kv.fields().filter(|_| files == Files::Others) {
-            let since = kv.ungathered(None);
-            plant(&mut self.tree, (fields, &since), oleaph_hands::most())?;
-            self.olders.clear();
+        if let Some(at) = &parted {
+            self.part(at, kv)?;
         }
+        // What went as the shard split is no longer there to change.
+        let stays = |key: &[u8]| parted.as_deref().is_none_or(|at| key < at);
         let mut written = Vec::new();
-        if kv.fields().is_none() || files == Files::Same {
-            for (key, known) in latest(before, keys) {
+        for (key, known) in latest(before, keys) {
+            if stays(&key) {
                 let digest = self.digest(kv, &key, known)?;
                 written.push((key_label(&key), digest));
             }
@@ -800,6 +793,22 @@ impl StateTree {
         match kv.fields() {
             Some(fields) => tend(&mut self.tree, &written, fields, oleaph_hands::most())?,
             None => write(&mut self.tree, &written, oleaph_hands::most()),
+        }
+        Ok(())
+    }
+
+    /// Takes the leaves of the keys from `at` on out, which went as the shard
+    /// split: `kv` is what is left. It reads a page at most.
+    ///
+    /// # Errors
+    ///
+    /// When that cannot be read.
+    fn part(&mut self, at: &[u8], kv: &FieldedState) -> Result<(), PagedError> {
+        self.olders.part(at);
+        let (first, all) = (key_label(at), Fielded::labels());
+        match kv.fields() {
+            Some(fields) => cut_tree(&mut self.tree, &first, fields)?,
+            None => self.tree.batch().clear(&first, all.end()),
         }
         Ok(())
     }
@@ -1131,7 +1140,7 @@ mod tests {
 
     use oleaph_storage::{Noted, Notes as _, Version};
 
-    use super::{Files, Known, Touched, latest};
+    use super::{Known, Touched, latest};
 
     #[test]
     fn what_a_thread_was_told_later_counts() {
@@ -1149,7 +1158,6 @@ mod tests {
         second.join(told(&[("c", Known::Unread)], 3));
         all.join(second);
         assert_eq!(all.moments, BTreeSet::from([1, 2, 3].map(Version::new)));
-        assert_eq!(all.files, Files::Same);
         let expected = [
             ("a", Known::Gone),
             ("b", Known::Unread),
@@ -1159,11 +1167,12 @@ mod tests {
             latest(all.before.clone(), all.keys.clone()),
             expected.map(|(key, known)| (key.as_bytes().to_vec(), known))
         );
-        let mut later = Touched::default();
-        later.refiled();
-        all.join(later);
-        assert_eq!(all.files, Files::Others);
-        all.join(Touched::default());
-        assert_eq!(all.files, Files::Others, "for good");
+        for (at, first) in [("m", "m"), ("p", "m"), ("g", "g")] {
+            let mut later = Touched::default();
+            later.parted(at.as_bytes());
+            all.join(later);
+            all.join(Touched::default());
+            assert_eq!(all.parted.as_deref(), Some(first.as_bytes()), "{at}");
+        }
     }
 }

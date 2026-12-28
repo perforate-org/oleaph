@@ -17,13 +17,7 @@ pub(super) fn part(
 ) -> Result<Option<FieldedShard>, Undone<Unlisted>> {
     match state.split(split, Fielded::default()).faulty()? {
         Ok((_halves, right)) => {
-            if state.kv().fields().is_some() {
-                touched.refiled();
-            }
-            for record in right.kv().all_versions() {
-                let (key, _) = record.faulty()?;
-                touched.key(&key, None);
-            }
+            touched.parted(split.at());
             // The partitions the right half took are gone from this one.
             for vgp in right.graph().held() {
                 touched.partition(vgp);

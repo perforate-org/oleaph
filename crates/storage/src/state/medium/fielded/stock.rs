@@ -39,7 +39,7 @@ impl Stock {
         let fields = Fields::open(dir, labels(), shelf.fields(), NAMING)?;
         let layers = shelf
             .made_of()
-            .map(|ids| Ok(fields.beside(ids, Naming::WHOLE)?));
+            .map(|ids| Ok(fields.beside(&ids, Naming::WHOLE)?));
         let layers = layers.collect::<Result<_, PagedError>>()?;
         Ok(Self { fields, layers })
     }

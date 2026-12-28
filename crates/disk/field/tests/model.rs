@@ -61,7 +61,7 @@ proptest! {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("f");
         let (_, written) = Field::write(&path, FieldId::new(7), &Bounds::ALL, &listed(&model), Naming::WHOLE).unwrap();
-        let (field, plots) = Field::open(&path, FieldId::new(7), Naming::WHOLE).unwrap();
+        let (field, _, plots) = Field::open(&path, FieldId::new(7), Naming::WHOLE).unwrap();
         prop_assert_eq!(&plots, &written);
         let mut tree = over(&plots);
         prop_assert_eq!(tree.root(), whole(&model).root());
@@ -98,7 +98,7 @@ proptest! {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("00000000.field");
         let _written = Field::write(&path, FieldId::new(0), &Bounds::ALL, &listed(&model), Naming::WHOLE).unwrap();
-        let fields = Fields::open(dir.path(), Bounds::ALL, &[FieldId::new(0)], Naming::WHOLE).unwrap();
+        let fields = Fields::open(dir.path(), Bounds::ALL, &[FieldId::new(0).into()], Naming::WHOLE).unwrap();
         let keys: Vec<&Vec<u8>> = model.keys().collect();
         let (mut tree, mut now) = (Tree::new(), whole(&model));
         plant(&mut tree, (&fields, &[]), NonZeroUsize::MIN).unwrap();
@@ -203,7 +203,7 @@ fn a_field_without_leaves_has_no_plot() {
 
 /// Reads everything of the field at `path`.
 fn read_all(path: &Path) -> Result<(), FieldError> {
-    let (field, plots) = Field::open(path, FieldId::new(0), Naming::WHOLE)?;
+    let (field, _, plots) = Field::open(path, FieldId::new(0), Naming::WHOLE)?;
     for plot in plots {
         let page = field.read(plot.place())?;
         page.leaves()
@@ -236,7 +236,7 @@ fn damage_is_noticed() {
         assert!(read_all(&path).is_err(), "byte {at}");
     }
     std::fs::write(&path, &bytes).unwrap();
-    let (field, _) = Field::open(&path, FieldId::new(0), Naming::WHOLE).unwrap();
+    let (field, _, _) = Field::open(&path, FieldId::new(0), Naming::WHOLE).unwrap();
     let after = plots.last().unwrap().place() + 1;
     assert!(
         matches!(field.read(after), Err(FieldError::Missing { .. })),
@@ -280,10 +280,10 @@ fn the_tree_names_contents_as_the_field_does() {
         .collect();
     assert_eq!(digests, named);
     // Named another way, what lies apart is not what its page says.
-    let (other, _) = Field::open(&dir.path().join("f"), FieldId::new(1), Naming::WHOLE).unwrap();
+    let (other, _, _) = Field::open(&dir.path().join("f"), FieldId::new(1), Naming::WHOLE).unwrap();
     assert!(other.get(b"b").is_err());
     let _numbered = write("00000001.field", &model).unwrap();
-    let one = [FieldId::new(1)];
+    let one = [FieldId::new(1).into()];
     let fields = Fields::open(dir.path(), Bounds::ALL, &one, naming).unwrap();
     assert_eq!(fields.get(b"b").unwrap().as_ref(), model.get(&b"b"[..]));
     let beside = fields.beside(&one, Naming::WHOLE).unwrap();

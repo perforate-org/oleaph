@@ -15,9 +15,11 @@ pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
 pub(crate) use self::ledger::Course;
-pub use self::ledger::{Allowance, KeysIn, Ledger, Settled, Share, Slack, Unwhole, reunite};
+pub use self::ledger::{
+    Allowance, KeysIn, Ledger, Parted, Settled, Share, Slack, Unwhole, reunite,
+};
 pub(crate) use self::ledger::{Rehearsed, Rehearsing};
-pub use self::listing::{Directory, Entries, Listed, Listing, Parted, Unlisted};
+pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub(crate) use self::pieces::{FAN, Helping, Larder};
 pub(crate) use self::rules::apps::{Carried, Unbrought};
 pub use self::rules::apps::{Due, Handler, Letter, Posted, Turn};

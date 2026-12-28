@@ -59,10 +59,16 @@ impl Spent {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Usage(BTreeMap<AppName, Spent>);
 
-impl Usage {
-    /// Nothing spent.
-    pub(crate) const EMPTY: Self = Self(BTreeMap::new());
+/// The bytes each app's area holds, and no fuel.
+impl FromIterator<(AppName, u64)> for Usage {
+    fn from_iter<I: IntoIterator<Item = (AppName, u64)>>(iter: I) -> Self {
+        let areas = iter.into_iter().filter(|(_, stored)| *stored > 0);
+        let spent = areas.map(|(app, stored)| (app, Spent::new(0, stored)));
+        Self(spent.collect())
+    }
+}
 
+impl Usage {
     /// Counts `fuel` burned by a call of `app`.
     pub(crate) fn burned(&mut self, app: &AppName, fuel: u64) {
         if fuel == 0 {
@@ -183,7 +189,7 @@ mod tests {
 
     #[test]
     fn usage_decodes_once_each_in_order_and_never_empty() {
-        let mut usage = Usage::EMPTY;
+        let mut usage = Usage::default();
         usage.burned(&"cart".parse().unwrap(), 7);
         usage.wrote(b"app/shop/k", None, Some(b"v"));
         usage.burned(&"idle".parse().unwrap(), 0);

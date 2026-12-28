@@ -3,13 +3,14 @@
 
 use std::ops::Bound;
 
-use oleaph_cow::{CowMap, Keep};
-use oleaph_field::{Fields, Merged, Merging};
+use oleaph_cow::{CowMap, Keep, Weigh as _};
+use oleaph_crypto::merkle::between;
+use oleaph_field::{FieldError, Fields, Leaf, Merged, Merging};
 
-use super::label::{keys, label};
-use crate::state::medium::paged::encode;
-use crate::state::medium::{History, PagedError};
-use crate::state::{Footprint, Versions};
+use super::label::{key_of, keys, label};
+use crate::state::medium::PagedError;
+use crate::state::medium::paged::{decode, encode};
+use crate::state::{Footprint, Version, Versions};
 
 /// What takes the keys that changed into [`Fields`], some at a time. None of
 /// this changes what it holds.
@@ -24,8 +25,8 @@ pub trait Gathers {
     fn waiting(&self) -> usize;
 
     /// The keys of the field most of whose bytes changed, to take into new
-    /// ones in its place: `None` when no key changed, or all are to stay in
-    /// memory. The first takes all there are.
+    /// ones in its place, or the first of them if they are many: `None` when
+    /// no key changed, or all are to stay in memory.
     ///
     /// It copies those that changed. They go on changing meanwhile: only
     /// what is still as it was then leaves memory in the end.
@@ -42,6 +43,27 @@ pub trait Gathers {
     fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError>;
 }
 
+/// Keys in no field any more, with what they hold.
+pub(super) type Freed = Vec<(Vec<u8>, Versions)>;
+
+/// What `leaves` of fields hold of keys.
+///
+/// # Errors
+///
+/// When one does not decode.
+pub(super) fn freed(leaves: &[Leaf]) -> Result<Freed, PagedError> {
+    let newest = Version::new(u64::MAX);
+    let each = leaves.iter().map(|(label, content)| {
+        let key = key_of(label).ok_or(FieldError::Order)?;
+        Ok((key.to_vec(), decode(content, newest)?))
+    });
+    each.collect()
+}
+
+/// About how many bytes of changes are taken into fields at once: putting
+/// those in place takes a busy thread longer the more there are.
+pub(super) const MOST: u64 = 2 << 20;
+
 /// Keys side by side that changed, with what they hold now.
 type Taken = Vec<(Vec<u8>, Versions)>;
 
@@ -55,21 +77,32 @@ pub struct Gathering {
 
 impl Gathering {
     /// The keys of the field of `fields` most of whose bytes `changed`, or
-    /// all there are if there is none yet: `None` when no key changed.
-    pub(super) fn most(fields: &Fields, changed: &CowMap<Versions>) -> Option<Self> {
+    /// all there are if there is none yet, and the first of those if they
+    /// are of more than `most` bytes: `None` when no key changed.
+    pub(super) fn most(fields: &Fields, changed: &CowMap<Versions>, most: u64) -> Option<Self> {
         let bounds: Vec<_> = fields.bounds().collect();
         let spans = bounds.iter().map(keys).enumerate();
-        let most = spans.max_by_key(|(_, (start, end))| changed.weigh(*start, *end).bytes());
-        let (which, (start, end)) = most.map_or_else(
+        let fullest = spans.max_by_key(|(_, (start, end))| changed.weigh(*start, *end).bytes());
+        let (which, (start, end)) = fullest.map_or_else(
             || (0..0, (Bound::Unbounded, Bound::Unbounded)),
             |(at, span)| (at..at.saturating_add(1), span),
         );
-        let taken: Taken = changed
-            .range(start, end)
-            .map(|(key, versions)| (key.to_vec(), History::from(versions).into_owned()))
-            .collect();
+        let mut room = most;
+        let mut within = changed.range(start, end).peekable();
+        let mut taken = Taken::new();
+        while let Some((key, versions)) = within.next_if(|_| room > 0) {
+            let versions = versions.whole().into_owned();
+            room = room.saturating_sub(versions.weight(key).bytes());
+            taken.push((key.to_vec(), versions));
+        }
+        let (last, _) = taken.last()?;
         let merging = fields.merging(which);
-        (!taken.is_empty()).then_some(Self { merging, taken })
+        // The rest are for another time.
+        let merging = match within.next() {
+            Some((next, _)) => merging.until(between(&label(last), &label(next))),
+            None => merging,
+        };
+        Some(Self { merging, taken })
     }
 
     /// Writes the fields that take them, and has them on the disk. It takes
@@ -106,6 +139,15 @@ impl Gathered {
     #[must_use]
     pub const fn merged(&self) -> &Merged {
         &self.merged
+    }
+
+    /// The keys after those it took that are in no field any more.
+    ///
+    /// # Errors
+    ///
+    /// When what one holds does not decode.
+    pub(super) fn freed(&self) -> Result<Freed, PagedError> {
+        freed(self.merged.freed())
     }
 
     /// Notes in `changed`, which held every key as the first fields were

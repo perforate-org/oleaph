@@ -7,10 +7,10 @@ use std::ops::Bound;
 use std::path::Path;
 
 use oleaph_codec::Order;
-use oleaph_cow::{Weigh as _, Weight};
 use oleaph_crypto::merkle::Digest;
 use oleaph_field::{Bounds, FieldError, FieldId, Fields, Written};
 
+use self::gathering::{Freed, freed};
 pub use self::gathering::{Gathered, Gathering, Gathers};
 pub use self::housing::Housing;
 use self::label::{NAMING, key_of, keys, label, labels};
@@ -19,11 +19,12 @@ pub use self::layers::{Shelf, Shelved, Shelving};
 pub use self::mending::Mend;
 pub use self::range::FieldedRange;
 pub use self::stock::{StateLeaves, Stock};
+use self::tallies::{Crowded, Cutting, Tallies, Tally};
 use super::paged::decode;
 use super::sweeping::sweep_in_batches;
 use super::{
-    History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept, holding_of_all,
-    is_ordered, nth_holding_of_all, reaching_of_all,
+    Areas, History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept,
+    areas_of_all, holding_of_all, is_ordered, nth_holding_of_all, reaching_from,
 };
 use crate::state::medium::leaf::named;
 use crate::state::{Footprint, Version, Versions};
@@ -35,6 +36,7 @@ mod layers;
 mod mending;
 mod range;
 mod stock;
+mod tallies;
 
 /// Keys kept in [`Fields`], a tree over the state among them: each key's
 /// [`Versions`] as [`Versions::encode`] writes them, under its
@@ -69,44 +71,64 @@ pub struct Fielded {
 struct Kept {
     /// None before the first keys are gathered.
     fields: Fields,
-    /// What all the keys weigh together, those changed since as they are:
-    /// nothing before the first are gathered.
-    weight: Weight,
+    /// What all the keys weigh, those changed since as they are.
+    tallies: Tallies,
     layers: Layers,
+    dir: Dir,
+    /// About how many bytes of changes it takes into fields at once.
+    taking: u64,
+}
+
+/// Whose directory the fields are in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dir {
+    /// That of these keys alone.
+    Own,
+    /// That of the keys these were split off, until they are
+    /// [housed](Housing::house): nothing is written there for these.
+    Others,
 }
 
 impl Kept {
+    /// In `fields`, a directory of its own, where no layer is yet.
+    fn new(fields: Fields, tallies: Tallies) -> Self {
+        Self {
+            fields,
+            tallies,
+            layers: Layers::default(),
+            dir: Dir::Own,
+            taking: gathering::MOST,
+        }
+    }
+
     /// The versions of `key` in the fields, if they hold it.
     fn versions(&self, key: &[u8], newest: Version) -> Result<Option<Versions>, PagedError> {
         let content = self.fields.get(&label(key))?;
         content.map(|bytes| decode(&bytes, newest)).transpose()
     }
 
-    /// What each lane goes by of it, parted before each of `cuts`: the same
-    /// fields, and all that the keys weigh, so that what those of the lane
-    /// weigh less since shows.
+    /// What each lane goes by of it, parted before each of `cuts`.
     fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
-        let lane = |layers| Self {
-            fields: self.fields.clone(),
-            weight: self.weight,
-            layers,
-        };
-        self.layers.part(cuts).into_iter().map(lane).collect()
+        let lanes = self.layers.part(cuts);
+        let each = self.tallies.part(lanes.len());
+        lanes
+            .into_iter()
+            .zip(each)
+            .map(|(layers, tallies)| Self {
+                fields: self.fields.clone(),
+                tallies,
+                layers,
+                dir: self.dir,
+                taking: self.taking,
+            })
+            .collect()
     }
 
-    /// Takes in what changed in `lane`, since the keys weighed `before`.
-    fn join(&mut self, before: Weight, lane: Self) {
-        self.weight = self.weight.plus(lane.weight).minus(before);
+    /// Takes in what changed in `lane`: the stretches that are to become
+    /// two.
+    fn join(&mut self, lane: Self) -> Vec<Crowded> {
         self.layers.join(lane.layers);
-    }
-}
-
-/// What `versions`, those of `key`, weigh: nothing if there are none.
-fn weight(key: &[u8], versions: &Versions) -> Weight {
-    if versions.count() == 0 {
-        Weight::ZERO
-    } else {
-        versions.weight(key)
+        self.tallies.join(lane.tallies)
     }
 }
 
@@ -115,6 +137,12 @@ impl Fielded {
     #[must_use]
     pub fn label(key: &[u8]) -> Vec<u8> {
         label(key)
+    }
+
+    /// The labels of all keys there may be.
+    #[must_use]
+    pub fn labels() -> Bounds {
+        labels()
     }
 
     /// The digest that tree has for the leaf of a key whose versions
@@ -134,12 +162,20 @@ impl Fielded {
         let fields = Fields::open(dir, labels(), &[], NAMING)?;
         Ok(Self {
             changed: Memory::default(),
-            kept: Some(Kept {
-                fields,
-                weight: Weight::ZERO,
-                layers: Layers::default(),
-            }),
+            kept: Some(Kept::new(fields, Tallies::default())),
         })
+    }
+
+    /// The same, which takes `bytes` of changes into fields at once, and
+    /// tallies as many together: what tests see it do with few keys.
+    #[cfg(test)]
+    pub(in crate::state) fn taking(mut self, bytes: u64) -> Self {
+        self.kept = self.kept.map(|kept| Kept {
+            tallies: kept.tallies.of_at_most(bytes),
+            taking: bytes,
+            ..kept
+        });
+        self
     }
 
     /// Makes its keys what `parts` say, no version newer than `newest`, and
@@ -213,9 +249,8 @@ impl Fielded {
         Ok(Self {
             changed: Memory(changed),
             kept: Some(Kept {
-                fields,
-                weight: shelf.weight(),
                 layers,
+                ..Kept::new(fields, shelf.tallies().clone())
             }),
         })
     }
@@ -225,6 +260,60 @@ impl Fielded {
     fn held(&self) -> impl Iterator<Item = Option<(Cow<'_, [u8]>, History<'_>)>> {
         self.range(Bound::Unbounded, Bound::Unbounded, Version::new(u64::MAX))
             .map(Result::ok)
+    }
+
+    /// The tallies of its keys, all in memory.
+    fn tallied(&self) -> Tallies {
+        let held = self.changed.0.range(Bound::Unbounded, Bound::Unbounded);
+        Tallies::of(held.map(|(key, versions)| (key, versions.whole())))
+    }
+
+    /// Makes two of a stretch of its keys that weighs too much, unless it is of
+    /// one key.
+    fn halve(&mut self, crowded: &Crowded) -> Result<(), PagedError> {
+        let start = crowded.start();
+        let kept = self.kept.as_ref();
+        let after = kept.and_then(|kept| kept.tallies.after(start));
+        let end = after.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+        self.cut(&Cutting::Middle(crowded), (Bound::Included(start), end))
+    }
+
+    /// Has a stretch start at `at`, unless that is before or after all its
+    /// keys.
+    fn part_at(&mut self, at: &[u8]) -> Result<(), PagedError> {
+        let kept = self.kept.as_ref();
+        let Some(start) = kept.and_then(|kept| kept.tallies.within(at)) else {
+            return Ok(());
+        };
+        let within = (Bound::Included(start.as_slice()), Bound::Excluded(at));
+        self.cut(&Cutting::Key(at), within)
+    }
+
+    /// Cuts the stretch of the keys from `start` to `end` where `cutting` says.
+    fn cut(
+        &mut self,
+        cutting: &Cutting<'_>,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+    ) -> Result<(), PagedError> {
+        let cut = cutting.of(self.range(start, end, Version::new(u64::MAX)))?;
+        if let Some((kept, cut)) = self.kept.as_mut().zip(cut) {
+            kept.tallies.cut(cut);
+        }
+        Ok(())
+    }
+
+    /// Keeps in memory the keys `freed`, which are in no field any more, but
+    /// for those that changed since.
+    fn free(&mut self, freed: Freed) {
+        for (key, versions) in freed {
+            if self.changed.0.get(&key).is_some() {
+                continue;
+            }
+            self.changed.keep(&key, versions);
+            if let Some(kept) = &mut self.kept {
+                kept.layers.write(&key);
+            }
+        }
     }
 
     /// Keeps `versions` as those of `key`, or none.
@@ -242,21 +331,16 @@ impl Fielded {
 /// be read.
 impl Housing for Fielded {
     fn house(&mut self, dir: &Path) -> Result<(), PagedError> {
-        if self.kept.is_some() {
-            let mut all = Memory::default();
-            let newest = Version::new(u64::MAX);
-            for record in self.range(Bound::Unbounded, Bound::Unbounded, newest) {
-                let (key, versions) = record?;
-                let versions = versions.into_versions().into_owned();
-                all.write(&key, newest, |kept| *kept = versions).sure();
+        self.kept = Some(if let Some(kept) = &self.kept {
+            Kept {
+                taking: kept.taking,
+                ..Kept::new(kept.fields.moved(dir)?, kept.tallies.clone())
             }
-            self.changed = all;
-        }
-        let new = Self::new(dir)?;
-        if let Some(kept) = &new.kept {
-            kept.fields.sweep(&[])?;
-        }
-        self.kept = new.kept;
+        } else {
+            let fields = Fields::open(dir, labels(), &[], NAMING)?;
+            fields.sweep(&[])?;
+            Kept::new(fields, self.tallied())
+        });
         Ok(())
     }
 
@@ -270,8 +354,8 @@ impl Housing for Fielded {
     }
 
     fn shelving(&mut self) -> Option<Shelving> {
-        let kept = self.kept.as_mut()?;
-        let gathered = (&kept.fields, kept.weight);
+        let kept = self.kept.as_mut().filter(|kept| kept.dir == Dir::Own)?;
+        let gathered = (&kept.fields, &kept.tallies);
         Some(kept.layers.next(gathered, &self.changed.0))
     }
 
@@ -282,7 +366,7 @@ impl Housing for Fielded {
     }
 
     fn tidy(&mut self, kept: &[&Shelf]) -> Result<(), PagedError> {
-        let Some(own) = &mut self.kept else {
+        let Some(own) = self.kept.as_mut().filter(|own| own.dir == Dir::Own) else {
             return Ok(());
         };
         Ok(own.layers.clear(&own.fields, kept)?)
@@ -317,20 +401,22 @@ impl Gathers for Fielded {
     }
 
     fn gathering(&self) -> Option<Gathering> {
-        Gathering::most(&self.kept.as_ref()?.fields, &self.changed.0)
+        let kept = self.kept.as_ref().filter(|kept| kept.dir == Dir::Own)?;
+        Gathering::most(&kept.fields, &self.changed.0, kept.taking)
     }
 
     fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError> {
         let kept = self.kept.as_mut().ok_or(FieldError::Stale)?;
         let first = kept.fields.is_empty();
+        let freed = gathered.freed()?;
         let before: Vec<_> = kept.fields.ids().collect();
         kept.fields.install(gathered.merged())?;
+        kept.layers.left(before, &kept.fields);
         if first {
-            kept.weight = self.changed.0.weigh(Bound::Unbounded, Bound::Unbounded);
             gathered.bury(&mut self.changed.0);
         }
-        kept.layers.left(before, &kept.fields);
         gathered.settle(&mut self.changed.0);
+        self.free(freed);
         Ok(())
     }
 }
@@ -350,36 +436,54 @@ impl Lanes for Fielded {
             .collect()
     }
 
-    fn unite(&mut self, lanes: Vec<Self>) {
+    fn unite(&mut self, lanes: Vec<Self>) -> Result<(), PagedError> {
         let (changed, others): (_, Vec<_>) = lanes
             .into_iter()
             .map(|lane| (lane.changed, lane.kept))
             .unzip();
-        self.changed.unite(changed);
-        if let Some(kept) = &mut self.kept {
-            let before = kept.weight;
-            for lane in others.into_iter().flatten() {
-                kept.join(before, lane);
-            }
-        }
+        self.changed.unite(changed).sure();
+        let Some(kept) = &mut self.kept else {
+            return Ok(());
+        };
+        let others = others.into_iter().flatten();
+        let crowded: Vec<_> = others.flat_map(|lane| kept.join(lane)).collect();
+        crowded
+            .into_iter()
+            .try_for_each(|crowded| self.halve(&crowded))
     }
 }
 
-/// Sweeps `keys`, all in memory, and has `layers` note those that change.
+/// Sweeps `keys`, all in memory, and has `kept` note those that change.
 fn sweep_noting(
     keys: &mut Memory,
-    mut layers: Option<&mut Layers>,
+    mut kept: Option<&mut Kept>,
     newest: Version,
     mut sweep: impl FnMut(&[u8], &mut Versions) -> Swept,
 ) {
     let noting = |key: &[u8], versions: &mut Versions| {
+        let Some(kept) = kept.as_mut() else {
+            return sweep(key, versions);
+        };
+        let was = Tally::of(key, versions);
         let swept = sweep(key, versions);
-        if let Some(layers) = layers.as_mut().filter(|_| swept != Swept::Same) {
-            layers.write(key);
+        if swept != Swept::Same {
+            kept.layers.write(key);
+            // It weighs less than it did.
+            let _same = kept.tallies.shift(key, was, left(key, versions, swept));
         }
         swept
     };
     keys.sweep(newest, noting).sure();
+}
+
+/// What `key` weighs with what a sweep that did `swept` left of its
+/// `versions`.
+fn left(key: &[u8], versions: &Versions, swept: Swept) -> Tally {
+    if swept == Swept::Gone {
+        Tally::default()
+    } else {
+        Tally::of(key, versions)
+    }
 }
 
 /// The digest of the leaf of a key that holds `versions`, if it holds any.
@@ -422,7 +526,7 @@ impl Keys for Fielded {
 
     fn count(&self) -> u64 {
         self.gathered()
-            .map_or_else(|| self.changed.count(), |kept| kept.weight.keys())
+            .map_or_else(|| self.changed.count(), |kept| kept.tallies.weight().keys())
     }
 
     fn holding(
@@ -434,7 +538,7 @@ impl Keys for Fielded {
         match self.gathered() {
             None => Ok(self.changed.holding(start, end, newest).sure()),
             Some(kept) if (start, end) == (Bound::Unbounded, Bound::Unbounded) => {
-                Ok(kept.weight.counted())
+                Ok(kept.tallies.weight().counted())
             }
             Some(_) => holding_of_all(self, (start, end), newest),
         }
@@ -461,14 +565,26 @@ impl Keys for Fielded {
         let Some(kept) = self.gathered() else {
             return Ok(self.changed.footprint(newest).sure());
         };
-        Ok(Footprint::new(kept.weight.bytes()))
+        Ok(Footprint::new(kept.tallies.weight().bytes()))
     }
 
+    /// Found among the keys of one stretch.
     fn reaching(&self, bytes: u64, newest: Version) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
-        match self.gathered() {
-            None => Ok(self.changed.reaching(bytes, newest).sure()),
-            Some(_) => reaching_of_all(self, bytes, newest),
-        }
+        let Some(kept) = self.gathered() else {
+            return Ok(self.changed.reaching(bytes, newest).sure());
+        };
+        let Some((start, before)) = kept.tallies.reaching(bytes) else {
+            return Ok(None);
+        };
+        let from = Bound::Included(start.as_slice());
+        reaching_from(self, (from, before), bytes, newest)
+    }
+
+    fn areas(&self, newest: Version) -> Result<Areas, PagedError> {
+        let Some(kept) = &self.kept else {
+            return areas_of_all(self, newest);
+        };
+        Ok(kept.tallies.areas())
     }
 }
 
@@ -479,28 +595,26 @@ impl Medium for Fielded {
         newest: Version,
         change: impl FnOnce(&mut Versions),
     ) -> Result<(), PagedError> {
-        if let Some(kept) = &mut self.kept {
-            kept.layers.write(key);
-        }
-        let Some(kept) = self.kept.as_mut().filter(|kept| !kept.fields.is_empty()) else {
+        let Some(kept) = &mut self.kept else {
             self.changed.write(key, newest, change).sure();
             return Ok(());
         };
+        kept.layers.write(key);
         let held = match self.changed.0.get(key) {
-            Some(_) => None,
-            None => kept.versions(key, newest)?,
+            None if !kept.fields.is_empty() => kept.versions(key, newest)?,
+            Some(_) | None => None,
         };
-        let mut all = kept.weight;
+        let (mut was, mut now) = (Tally::default(), Tally::default());
         self.changed.0.update(key, |versions| {
             if let Some(held) = held {
                 *versions = held;
             }
-            all = all.minus(weight(key, versions));
+            was = Tally::of(key, versions);
             change(versions);
-            all = all.plus(weight(key, versions));
+            now = Tally::of(key, versions);
         });
-        kept.weight = all;
-        Ok(())
+        let crowded = kept.tallies.shift(key, was, now);
+        crowded.map_or(Ok(()), |crowded| self.halve(&crowded))
     }
 
     fn sweep(
@@ -509,8 +623,7 @@ impl Medium for Fielded {
         mut sweep: impl FnMut(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), PagedError> {
         if self.gathered().is_none() {
-            let layers = self.kept.as_mut().map(|kept| &mut kept.layers);
-            sweep_noting(&mut self.changed, layers, newest, sweep);
+            sweep_noting(&mut self.changed, self.kept.as_mut(), newest, sweep);
             return Ok(());
         }
         sweep_in_batches(self, newest, &mut sweep, |fielded, key, versions| {
@@ -526,9 +639,17 @@ impl Medium for Fielded {
         sweep: impl FnOnce(&[u8], &mut Versions) -> (Swept, R),
     ) -> Result<Option<R>, PagedError> {
         if self.gathered().is_none() {
-            let swept = self.changed.sweep_key(key, newest, due, sweep).sure();
+            let (mut was, mut now) = (Tally::default(), Tally::default());
+            let weighing = |swept_key: &[u8], versions: &mut Versions| {
+                was = Tally::of(swept_key, versions);
+                let (swept, tells) = sweep(swept_key, versions);
+                now = left(swept_key, versions, swept);
+                (swept, tells)
+            };
+            let swept = self.changed.sweep_key(key, newest, due, weighing).sure();
             if let Some(kept) = self.kept.as_mut().filter(|_| swept.is_some()) {
                 kept.layers.write(key);
+                let _same = kept.tallies.shift(key, was, now);
             }
             return Ok(swept);
         }
@@ -549,52 +670,56 @@ impl Medium for Fielded {
         Ok(Some(tells))
     }
 
-    /// Writes the keys at or after `at` that are in fields into fields of
-    /// `into`, and those left of the field `at` is in anew: a key changed
-    /// since stays so. They go into memory if `into` has no directory.
-    fn split_off(
-        &mut self,
-        at: &[u8],
-        mut into: Self,
-        newest: Version,
-    ) -> Result<Self, PagedError> {
-        let mut read = Memory::default();
-        if self.gathered().is_some() {
-            for record in self.range(Bound::Included(at), Bound::Unbounded, newest) {
-                let (key, versions) = record?;
-                let versions = versions.into_versions().into_owned();
-                read.write(&key, newest, |kept| *kept = versions).sure();
-            }
-        }
+    /// Neither reads nor writes more than what it takes to part the stretch
+    /// and the plot that `at` is within. The keys it hands on are in the
+    /// files they were in: those are linked in the directory of `into`, if
+    /// it has one, or else once they are [housed](Housing::house).
+    fn split_off(&mut self, at: &[u8], into: Self, newest: Version) -> Result<Self, PagedError> {
+        self.part_at(at)?;
         let changed = self.changed.split_off(at, Memory::default(), newest).sure();
-        into.changed = changed;
-        let Some(kept) = &mut self.kept else {
-            return Ok(into);
+        let mut right = Self {
+            changed,
+            kept: None,
         };
-        let moved = read.0.weigh(Bound::Unbounded, Bound::Unbounded);
-        let before: Vec<_> = kept.fields.ids().collect();
-        if let Some(right) = &mut into.kept {
-            kept.fields.split_off(&label(at), &mut right.fields)?;
-            right.weight = moved;
-        } else if !kept.fields.is_empty() {
-            kept.fields.truncate(&label(at))?;
-            into.changed = read;
+        if let Some(kept) = &mut self.kept {
+            let before: Vec<_> = kept.fields.ids().collect();
+            let tallies = kept.tallies.split_off(at);
+            let (fields, across) = kept.fields.split_off(&label(at))?;
+            kept.layers.left(before, &kept.fields);
+            kept.layers.end();
+            right.kept = Some(Kept {
+                dir: Dir::Others,
+                taking: kept.taking,
+                ..Kept::new(fields, tallies)
+            });
+            let mut across = freed(&across)?;
+            let after = across.split_off(across.partition_point(|(key, _)| key.as_slice() < at));
+            self.free(across);
+            right.free(after);
         }
-        kept.weight = kept.weight.minus(moved);
-        kept.layers.left(before, &kept.fields);
-        kept.layers.end();
-        Ok(into)
+        if let Some(home) = into.kept {
+            let (fields, tallies) = match right.kept.take() {
+                Some(kept) => (kept.fields.joining(&home.fields)?, kept.tallies),
+                None => (home.fields, right.tallied()),
+            };
+            right.kept = Some(Kept {
+                taking: home.taking,
+                ..Kept::new(fields, tallies)
+            });
+        }
+        Ok(right)
     }
 
     fn refill(&mut self, keys: Memory, _: Version) -> Result<(), PagedError> {
+        self.changed = keys;
+        let tallies = self.tallied();
         if let Some(kept) = &mut self.kept {
             let before: Vec<_> = kept.fields.ids().collect();
             kept.fields.clear();
-            kept.weight = Weight::ZERO;
+            kept.tallies = tallies;
             kept.layers.left(before, &kept.fields);
             kept.layers.end();
         }
-        self.changed = keys;
         Ok(())
     }
 }

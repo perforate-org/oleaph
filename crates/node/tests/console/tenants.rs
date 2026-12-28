@@ -572,11 +572,12 @@ fn a_node_deletes_the_shard_it_founded_for_a_space_that_is_erased() {
         let places = [
             bft.join(id.to_string()),
             bft.join(format!("{id}.birth")),
+            bft.join(format!("{id}.keys")),
             node.path().join("votes").join(id.to_string()),
         ];
         places.map(|place| place.exists())
     };
-    assert_eq!(kept(93), [true; 3]);
+    assert_eq!(kept(93), [true; 4]);
     let early = console.ask("tenant 90 remove 93", 1);
     let holds = "error: s93 holds spaces, or is yet to erase some";
     assert_eq!(early, holds);
@@ -586,13 +587,13 @@ fn a_node_deletes_the_shard_it_founded_for_a_space_that_is_erased() {
     // Another waits until there is room for it, which its owner makes.
     assert_eq!(console.ask("tenant 90 share 94 like 91", 1), "ok", "asked");
     assert!(lodge(ann.path(), directory, &["erase", "shop"]).0, "erased");
-    let is_deleted = console.rounds_within("endorse", FOUNDS, |_| kept(93) == [false; 3]);
+    let is_deleted = console.rounds_within("endorse", FOUNDS, |_| kept(93) == [false; 4]);
     assert!(is_deleted, "{:?}", kept(93));
     let is_shared = console.rounds_within("errand", FOUNDS, |console| {
         console.ask("tenant 90 shards", 2) == "s91 epoch 0 shared\ns94 epoch 0 shared"
     });
     assert!(is_shared, "{}", console.ask("tenant 90 shards", 2));
-    assert_eq!(kept(94), [true; 3]);
+    assert_eq!(kept(94), [true; 4]);
     let used = console.ask("tenant 90 share 93 like 91", 1);
     assert_eq!(used, "error: s93 was removed, and its id is not used again");
     assert!(console.quit().is_empty(), "nothing more");
@@ -602,9 +603,9 @@ fn a_node_deletes_the_shard_it_founded_for_a_space_that_is_erased() {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let mut again = Console::start(&args, node.path());
     drop(again.ask("after follow", 1));
-    assert_eq!(kept(93), [false; 3], "not again");
+    assert_eq!(kept(93), [false; 4], "not again");
     assert_eq!(again.ask("tenant 90 remove 94", 1), "ok", "a steward's");
-    let is_gone = again.rounds_within("endorse", FOUNDS, |_| kept(94) == [false; 3]);
+    let is_gone = again.rounds_within("endorse", FOUNDS, |_| kept(94) == [false; 4]);
     assert!(is_gone, "{:?}", kept(94));
     assert_eq!(again.ask("tenant 90 shards", 1), "s91 epoch 0 shared");
     assert!(again.quit().is_empty(), "nothing more");

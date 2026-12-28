@@ -10,8 +10,9 @@ use crate::state::medium::PagedError;
 /// changes what it holds.
 pub trait Housing {
     /// Keeps its keys through a restart from now on, in the directory
-    /// `dir`, wherever it kept them before: they are in memory until some
-    /// are gathered. It takes every other file out of the directory.
+    /// `dir`, wherever it kept them before: those in files are linked there,
+    /// and the others are in memory until some are gathered. It takes every
+    /// other file out of the directory.
     ///
     /// # Errors
     ///

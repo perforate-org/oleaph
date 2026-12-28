@@ -6,6 +6,7 @@ use std::ops::Bound::{Excluded, Included, Unbounded};
 
 use proptest::prelude::*;
 
+use super::fielded::parting::assert_tallied;
 use super::retention;
 use crate::across::{Deadline, Primary, TxnId};
 use crate::command::Command;
@@ -401,13 +402,14 @@ proptest! {
             1..6,
         ),
         hands in 1..6_usize,
+        taking in 1..4_000_u64,
     ) {
         let hands = NonZeroUsize::new(hands).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let mut serial = KvState::new(retention(kept));
         let mut other = serial.clone();
         let mut laned = KvStateOn::<Memory>::new(retention(kept));
-        let mut fielded = KvStateOn::on(Fielded::new(dir.path()).unwrap(), retention(kept));
+        let mut fielded = KvStateOn::on(Fielded::new(dir.path()).unwrap().taking(taking), retention(kept));
         let (mut version, mut now) = (0, 0_u64);
         for (later, draws, gathers) in heights {
             now = now.checked_add(later).unwrap();
@@ -418,7 +420,7 @@ proptest! {
             prop_assert_eq!(&laned, &serial);
             prop_assert_eq!(encoded(&laned), encoded(&serial));
             prop_assert_eq!(encoded(&fielded), encoded(&serial));
-            prop_assert_eq!(fielded.footprint().unwrap(), serial.footprint().unwrap());
+            assert_tallied(&fielded, &serial);
             if gathers && let Some(gathering) = fielded.gathering() {
                 fielded.install(&gathering.write().unwrap()).unwrap();
             }

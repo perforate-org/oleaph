@@ -10,9 +10,9 @@ use oleaph_storage::{
 
 use super::{Bodies, LOOSE_FOR};
 use crate::fixture::{caller, tick, vouchers};
+use crate::replica::Parted;
 use crate::replica::annals::Annals;
 use crate::replica::ledger::{Ledger, Settled};
-use crate::replica::listing::Parted;
 use crate::replica::pieces::Piece;
 use crate::replica::rules::fixture::{interpreting, prepared};
 use crate::replica::terms::{Setting, Terms};

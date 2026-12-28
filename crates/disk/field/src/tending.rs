@@ -6,6 +6,7 @@ use std::num::NonZeroUsize;
 use oleaph_crypto::merkle::{Leaves, Plot, Tree, Written, tend as tend_tree};
 
 use crate::since::Since;
+use crate::strip::is_across;
 use crate::{Bounds, FieldError, Fields, Merged};
 
 /// The leaves of `plot`, of a tree kept up to date by [`tend`] with
@@ -47,6 +48,38 @@ pub fn tend(
         let page = fields.page(plot.place())?;
         since.redrawn(plot, &page, written)
     })
+}
+
+/// Has no plot of `tree` lie across `at`: the leaves of one that does are
+/// leaves of the tree itself from then on.
+fn open(tree: &mut Tree, at: &[u8], fields: &Fields) -> Result<(), FieldError> {
+    let around = tree.plot(at).filter(|plot| {
+        let stand = plot.stand();
+        is_across(stand.first(), stand.last(), at)
+    });
+    let Some(plot) = around else {
+        return Ok(());
+    };
+    let leaves = leaves(plot, fields)?;
+    let mut batch = tree.batch();
+    let _plot = batch.uproot(at);
+    for (key, digest) in leaves {
+        let _new = batch.insert(&key, digest);
+    }
+    Ok(())
+}
+
+/// Takes out of `tree` all it held within the bounds of `fields` from `at`
+/// on, once they were [split](Fields::split_off) there.
+///
+/// # Errors
+///
+/// When a page cannot be read: the tree is then of no use.
+pub fn cut(tree: &mut Tree, at: &[u8], fields: &Fields) -> Result<(), FieldError> {
+    open(tree, at, fields)?;
+    let rest = fields.rest(at);
+    tree.batch().clear(rest.start(), rest.end());
+    Ok(())
 }
 
 /// Has `tree` name `plots`, all those of the keys within `bounds`, in place
@@ -99,6 +132,9 @@ pub fn replant(
     hands: NonZeroUsize,
 ) -> Result<(), FieldError> {
     let root = tree.root();
+    if let Some(end) = merged.bounds().end() {
+        open(tree, end, fields)?;
+    }
     put(tree, merged.bounds(), merged.plots().to_vec())?;
     tend(tree, since, fields, hands)?;
     if tree.root() == root {

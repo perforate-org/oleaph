@@ -4,7 +4,8 @@
 //! A replica hands each one on as the decided block that split it
 //! applies, and each one founded as the block does that follows the
 //! directory which tells of it. The node keeps it, as `<shard>.birth` beside
-//! the replicas' journals, before it starts a replica of the new shard there,
+//! the replicas' journals, with its keys in the directory `<shard>.keys`,
+//! before it starts a replica of the new shard there,
 //! so that it starts the replica again when it starts again: the shard it
 //! split from holds none of its keys any more. A birth the node kept already
 //! changes nothing, since every replay of the block hands it on again.
@@ -24,7 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Weak;
 use std::time::SystemTime;
@@ -36,6 +37,7 @@ use oleaph_consensus::Replicated as _;
 use oleaph_net::{BftReplica, Birth, Replicas, Taken};
 use oleaph_raft::{NodeId, Peer};
 use oleaph_shard::ShardId;
+use oleaph_wal::disk;
 
 use crate::charter::votes::Votes;
 use crate::charter::{Committees, Kin};
@@ -167,7 +169,7 @@ impl Lineage {
         for extension in [BORN, ADOPTED] {
             there(fs::remove_file(path(&self.dir, shard, extension)))?;
         }
-        Ok(())
+        there(fs::remove_dir_all(path(&self.dir, shard, KEYS)))
     }
 
     /// Starts a replica of the shard `birth` names among `replicas`,
@@ -184,9 +186,9 @@ impl Lineage {
         }
         let from = birth.from();
         let (kin, peers) = self.kin(shard, from, replicas)?;
-        keep(&self.dir, birth)?;
+        let birth = keep(&self.dir, birth)?;
         let journal = self.dir.join(shard.get().to_string());
-        let replica = kin.start(birth, &journal, peers)?;
+        let replica = kin.start(&birth, &journal, peers)?;
         drop((self.kin.insert(shard, kin), self.came.insert(shard, from)));
         Ok(replicas.insert(shard, replica)?)
     }
@@ -205,7 +207,7 @@ impl Lineage {
         }
         let from = adoption.from;
         let (kin, peers) = self.kin(shard, from, replicas)?;
-        Kept::Adopted(adoption.clone()).keep(&self.dir)?;
+        adoption.keep(&self.dir)?;
         let journal = self.dir.join(shard.get().to_string());
         let replica = kin.adopt(shard, &adoption.vouchers, &journal, peers)?;
         drop((self.kin.insert(shard, kin), self.came.insert(shard, from)));
@@ -343,10 +345,18 @@ impl Adoption {
         self.shard
     }
 
-    /// Has a node that keeps its replicas in `dir` keep it.
-    #[cfg(test)]
-    pub(crate) fn keep(self, dir: &Path) -> io::Result<()> {
-        Kept::Adopted(self).keep(dir)
+    /// Has a node that keeps its replicas in `dir` keep it, unless it does
+    /// already.
+    pub(crate) fn keep(&self, dir: &Path) -> io::Result<()> {
+        let kept = path(dir, self.shard, ADOPTED);
+        if kept.exists() {
+            return Ok(());
+        }
+        let mut bytes = Vec::new();
+        bytes.extend(self.from.get().to_le_bytes());
+        bytes.extend(self.shard.get().to_le_bytes());
+        self.vouchers.encode(&mut bytes)?;
+        place(dir, &kept, &bytes)
     }
 }
 
@@ -354,7 +364,7 @@ impl Adoption {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kept {
     /// Handed on by the node's replica of the other: `<shard>.birth`,
-    /// as `from u64 | parted`.
+    /// as `from u64 | parted`, with its keys in `<shard>.keys`.
     Born(Box<Birth>),
     /// Learned of from the registry: `<shard>.adopted`, as
     /// `from u64 | shard u64 | vouchers`.
@@ -362,14 +372,6 @@ enum Kept {
 }
 
 impl Kept {
-    /// The file name's extension.
-    const fn extension(&self) -> &'static str {
-        match self {
-            Self::Born(_) => BORN,
-            Self::Adopted(_) => ADOPTED,
-        }
-    }
-
     /// The shard it came of.
     const fn from(&self) -> ShardId {
         match self {
@@ -385,31 +387,12 @@ impl Kept {
             Self::Adopted(adoption) => adoption.shard,
         }
     }
+}
 
-    /// Keeps it in `dir`, unless it is kept already; it is written whole
-    /// or not at all.
-    fn keep(&self, dir: &Path) -> io::Result<()> {
-        let kept = path(dir, self.shard(), self.extension());
-        if kept.exists() {
-            return Ok(());
-        }
-        let mut bytes = Vec::new();
-        match self {
-            Self::Born(birth) => {
-                bytes.extend(birth.from().get().to_le_bytes());
-                birth.parted().encode(&mut bytes)?;
-            }
-            Self::Adopted(adoption) => {
-                bytes.extend(adoption.from.get().to_le_bytes());
-                bytes.extend(adoption.shard.get().to_le_bytes());
-                adoption.vouchers.encode(&mut bytes)?;
-            }
-        }
-        fs::create_dir_all(dir)?;
-        let partial = kept.with_extension(format!("{}.partial", self.extension()));
-        fs::write(&partial, bytes)?;
-        fs::rename(partial, kept)
-    }
+/// Writes `bytes` as the file `kept` in `dir`, whole or not at all.
+fn place(dir: &Path, kept: &Path, bytes: &[u8]) -> io::Result<()> {
+    disk::create_dir_all(dir)?;
+    disk::replace(dir, kept, TEMP_PREFIX, |file| file.write_all(bytes))
 }
 
 /// What the shard `shard` started from, as a node that keeps its replicas in
@@ -428,7 +411,7 @@ pub fn origin(dir: &Path, shard: ShardId) -> io::Result<Option<(Vouchers, Option
         Err(error) => Err(error),
     };
     if let Some(bytes) = read(BORN)? {
-        let parted = born(&bytes)?.parted().clone();
+        let parted = born(&path(dir, shard, KEYS), &bytes)?.parted().clone();
         let vouchers = parted.vouchers().cloned();
         return Ok(vouchers.map(|vouchers| (vouchers, Some(parted))));
     }
@@ -441,17 +424,32 @@ pub fn origin(dir: &Path, shard: ShardId) -> io::Result<Option<(Vouchers, Option
 /// The extension of a kept birth.
 const BORN: &str = "birth";
 
+/// What the name of a file starts with that is being written.
+const TEMP_PREFIX: &str = ".kept-";
+
+/// The extension of the directory of the keys of a kept birth.
+const KEYS: &str = "keys";
+
 /// The extension of a kept adoption.
 const ADOPTED: &str = "adopted";
 
-/// Where the shard `shard` is kept in `dir`, as a file of `extension`.
+/// Where the shard `shard` is kept in `dir`, under `extension`.
 fn path(dir: &Path, shard: ShardId, extension: &str) -> PathBuf {
     dir.join(format!("{}.{extension}", shard.get()))
 }
 
-/// Keeps `birth` in `dir`, as [`Kept::Born`].
-fn keep(dir: &Path, birth: &Birth) -> io::Result<()> {
-    Kept::Born(Box::new(birth.clone())).keep(dir)
+/// Keeps `birth` in `dir`, as [`Kept::Born`], unless it is kept already, and
+/// gives it as it is there.
+fn keep(dir: &Path, birth: &Birth) -> io::Result<Birth> {
+    let shard = birth.parted().shard();
+    let (kept, keys) = (path(dir, shard, BORN), path(dir, shard, KEYS));
+    if kept.exists() {
+        return born(&keys, &fs::read(&kept)?);
+    }
+    let mut bytes = birth.from().get().to_le_bytes().to_vec();
+    let parted = birth.parted().keep(&keys, &mut bytes)?;
+    place(dir, &kept, &bytes)?;
+    Ok(Birth::new(birth.from(), parted))
 }
 
 /// The births and adoptions kept in `dir`, by the shard each names.
@@ -466,7 +464,10 @@ fn kept(dir: &Path) -> io::Result<BTreeMap<ShardId, Kept>> {
         let file = entry?.path();
         let extension = file.extension().and_then(|extension| extension.to_str());
         let kept = match extension {
-            Some(BORN) => Kept::Born(Box::new(born(&fs::read(&file)?)?)),
+            Some(BORN) => Kept::Born(Box::new(born(
+                &file.with_extension(KEYS),
+                &fs::read(&file)?,
+            )?)),
             Some(ADOPTED) => Kept::Adopted(adopted(&fs::read(&file)?)?),
             Some(_) | None => continue,
         };
@@ -483,11 +484,10 @@ fn shard(bytes: &[u8]) -> io::Result<(ShardId, &[u8])> {
     Ok((ShardId::new(u64::from_le_bytes(*id)), rest))
 }
 
-/// Reads what [`Kept::Born`] keeps.
-fn born(bytes: &[u8]) -> io::Result<Birth> {
+/// Reads what [`Kept::Born`] keeps as `bytes`, and in the directory `keys`.
+fn born(keys: &Path, bytes: &[u8]) -> io::Result<Birth> {
     let (from, parted) = shard(bytes)?;
-    let parted = Parted::decode(parted).map_err(invalid)?;
-    Ok(Birth::new(from, parted))
+    Ok(Birth::new(from, Parted::open(keys, parted)?))
 }
 
 /// Reads what [`Kept::Adopted`] keeps.
@@ -553,9 +553,10 @@ mod tests {
         let bft = dir.path().join("bft");
         assert!(kept(&bft).unwrap().is_empty(), "no place yet");
         let first = birth(8, "1");
-        keep(&bft, &first).unwrap();
-        keep(&bft, &birth(8, "2")).unwrap();
-        keep(&bft, &birth(9, "3")).unwrap();
+        assert_eq!(keep(&bft, &first).unwrap(), first);
+        let again = keep(&bft, &birth(8, "2")).unwrap();
+        assert_eq!(again, first, "as it is there");
+        assert_eq!(keep(&bft, &birth(9, "3")).unwrap(), birth(9, "3"));
         fs::write(bft.join("8.journal"), b"not a birth").unwrap();
         let read = kept(&bft).unwrap();
         assert_eq!(
@@ -593,8 +594,8 @@ mod tests {
         let bft = dir.path().join("bft");
         let adoption = Adoption::new(ShardId::new(7), ShardId::new(9), vouchers(1));
         assert_eq!(adoption.shard(), ShardId::new(9), "its shard");
-        Kept::Adopted(adoption.clone()).keep(&bft).unwrap();
-        keep(&bft, &birth(8, "1")).unwrap();
+        adoption.keep(&bft).unwrap();
+        let _kept = keep(&bft, &birth(8, "1")).unwrap();
         let read = kept(&bft).unwrap();
         assert_eq!(
             read.get(&ShardId::new(9)),
@@ -635,8 +636,8 @@ mod tests {
         let (born, adopted) = (ShardId::new(8), ShardId::new(9));
         let adoption = Adoption::new(ShardId::new(7), adopted, vouchers(1));
         // One that stopped after it noted that they are gone.
-        keep(&bft, &birth(8, "1")).unwrap();
-        Kept::Adopted(adoption.clone()).keep(&bft).unwrap();
+        let _kept = keep(&bft, &birth(8, "1")).unwrap();
+        adoption.keep(&bft).unwrap();
         for shard in [born, adopted] {
             fs::create_dir_all(bft.join(shard.get().to_string()).join("deeper")).unwrap();
             drop(votes.of(shard).unwrap());

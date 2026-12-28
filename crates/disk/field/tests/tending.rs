@@ -10,10 +10,11 @@ use std::num::NonZeroUsize;
 use std::ops::Bound;
 use std::path::Path;
 
-use oleaph_codec::Order;
+use oleaph_codec::{Order, Reader};
 use oleaph_crypto::merkle::{Digest, Sealed, Tree};
 use oleaph_field::{
-    Bounds, FieldError, FieldId, Fields, Merged, Naming, Written, leaves, plant, replant, tend,
+    Bounds, FieldError, FieldId, Fields, Leaf, Merged, Merging, Naming, StripName, Written, cut,
+    leaves, plant, replant, tend,
 };
 use proptest::prelude::*;
 use {crc32c as _, thiserror as _};
@@ -111,8 +112,16 @@ impl State {
         which: std::ops::Range<usize>,
         writes: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     ) -> Merged {
-        let merging = self.fields.merging(which);
-        let bounds = merging.bounds().clone();
+        self.merge_all(self.fields.merging(which), writes)
+    }
+
+    /// Merges what `merging` is of, while `writes` are made.
+    fn merge_all(
+        &mut self,
+        merging: Merging,
+        writes: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    ) -> Merged {
+        let bounds = merging.bounds();
         let taken: BTreeMap<_, _> = self
             .delta
             .0
@@ -130,6 +139,7 @@ impl State {
         self.delta
             .0
             .retain(|key, held| taken.get(key) != Some(held));
+        self.take(merged.freed().to_vec());
         let since = self.delta.within(&bounds);
         replant(&mut self.tree, &merged, (&self.fields, &since), HANDS).unwrap();
         for plot in merged.plots().iter().filter(|_| still) {
@@ -137,6 +147,64 @@ impl State {
             assert_eq!(named, Some(plot), "its leaves left the tree");
         }
         merged
+    }
+
+    /// Keeps `freed`, leaves in no field any more, unless they changed since.
+    fn take(&mut self, freed: Vec<Leaf>) {
+        for (key, held) in freed {
+            let _kept = self.delta.0.entry(key).or_insert(Some(held));
+        }
+    }
+
+    /// Hands on what it holds from `at` on, a key it is of, to a state whose
+    /// files are in `dir`, and none of the keys that are in no field.
+    fn split(&mut self, at: &[u8], dir: &Path) -> Self {
+        let (fields, freed) = self.fields.split_off(at).unwrap();
+        self.take(freed);
+        cut(&mut self.tree, at, &self.fields).unwrap();
+        self.before = None;
+        let mut model = self.model.split_off(at);
+        let end = self.bounds.end();
+        self.model
+            .extend(end.map_or_else(Model::new, |end| model.split_off(end)));
+        let fields = fields.moved(dir).unwrap();
+        let delta = Delta(self.delta.0.split_off(at));
+        let mut tree = Tree::new();
+        plant(&mut tree, (&fields, &delta.within(&Bounds::ALL)), HANDS).unwrap();
+        Self {
+            bounds: self.bounds.clone(),
+            fields,
+            delta,
+            tree,
+            model,
+            before: None,
+        }
+    }
+
+    /// Whether its files, opened again by their names in `dir`, make the same
+    /// tree.
+    fn check_opened(&self, dir: &Path) {
+        self.fields.sweep(&[]).unwrap();
+        let mut written = Vec::new();
+        for name in self.fields.names() {
+            name.encode(&mut written).unwrap();
+        }
+        let mut reader = Reader::new(&written);
+        let names: Vec<_> = self
+            .fields
+            .ids()
+            .map(|_| StripName::decode(&mut reader).unwrap())
+            .collect();
+        reader.finish().unwrap();
+        let fields = Fields::open(dir, self.bounds.clone(), &names, Naming::WHOLE).unwrap();
+        assert_eq!(held(&fields), held(&self.fields), "opened again");
+        let mut tree = Tree::new();
+        for (key, held) in self.model.iter().filter(|(key, _)| !self.holds(key)) {
+            let _new = tree.insert(key, Digest::of(held));
+        }
+        let since = self.delta.within(&Bounds::ALL);
+        plant(&mut tree, (&fields, &since), HANDS).unwrap();
+        assert_eq!(tree.root(), self.tree.root(), "the tree over them");
     }
 
     /// Whether it reads as all that was written, and its tree is the tree
@@ -187,22 +255,43 @@ fn tree_over(model: &Model) -> Tree {
     whole
 }
 
-/// Writes to keys often close to one another.
+/// Keys often close to one another.
+fn key() -> impl Strategy<Value = Vec<u8>> {
+    proptest::collection::vec(0u8..4, 0..6)
+}
+
+/// Writes to such keys.
 fn writes() -> impl Strategy<Value = BTreeMap<Vec<u8>, Option<Vec<u8>>>> {
-    let key = proptest::collection::vec(0u8..4, 0..6);
     let held = prop_oneof![
         2 => Just(None),
         5 => proptest::collection::vec(any::<u8>(), 0..200).prop_map(Some),
         1 => (0usize..5_000, any::<u8>()).prop_map(|(len, byte)| Some(vec![byte; len])),
     ];
-    proptest::collection::btree_map(key, held, 0..60)
+    proptest::collection::btree_map(key(), held, 0..60)
+}
+
+/// The writes made during a merge, which field it is of, and up to which key
+/// if not all of it.
+type Merge = (
+    BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    prop::sample::Index,
+    Option<Vec<u8>>,
+);
+
+fn merge() -> impl Strategy<Value = Merge> {
+    (
+        writes(),
+        any::<prop::sample::Index>(),
+        proptest::option::of(key()),
+    )
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig::with_cases(96))]
 
     /// Whatever is written and merged, the state reads as what was written
-    /// and its tree is the tree over that; so it does opened again.
+    /// and its tree is the tree over that; so it does opened again, and so do
+    /// both sides once it split.
     #[test]
     fn a_state_in_fields_is_the_state(
         bounds in prop_oneof![
@@ -210,29 +299,44 @@ proptest! {
             Just(Bounds::new(vec![1], Some(vec![2]))),
             Just(Bounds::new(vec![2], None)),
         ],
-        steps in proptest::collection::vec((writes(), proptest::option::of(writes())), 1..8),
+        steps in proptest::collection::vec((writes(), proptest::option::of(merge())), 1..8),
+        at in key(),
+        after in (writes(), merge()),
     ) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = State::new(dir.path(), bounds.clone());
-        for (writes, merged) in steps {
-            state.write(writes);
-            state.check();
-            if let Some(meanwhile) = merged {
-                let _merged = state.merge(0..1, meanwhile);
-                state.check();
+        let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut state = State::new(dir.path(), bounds);
+        let step = |side: &mut State, (written, merged): (_, Option<Merge>)| {
+            side.write(written);
+            side.check();
+            if let Some((meanwhile, which, until)) = merged {
+                let which = which.index(side.fields.ids().count().max(1));
+                let merging = side.fields.merging(which..which.saturating_add(1));
+                let merging = match until {
+                    Some(until) => merging.until(until),
+                    None => merging,
+                };
+                let _merged = side.merge_all(merging, meanwhile);
+                side.check();
+            }
+        };
+        for of in steps {
+            step(&mut state, of);
+        }
+        state.check_opened(dir.path());
+        if state.holds(&at) && !state.fields.is_empty() {
+            let mut right = state.split(&at, other.path());
+            state.check_opened(dir.path());
+            right.check_opened(other.path());
+            let (writes, merged) = after;
+            for (its, is_left) in [(&mut state, true), (&mut right, false)] {
+                its.check();
+                let mut writes = writes.clone();
+                writes.retain(|key, _| its.holds(key) && (*key < at) == is_left);
+                let (mut meanwhile, which, until) = merged.clone();
+                meanwhile.retain(|key, _| its.holds(key) && (*key < at) == is_left);
+                step(its, (writes, Some((meanwhile, which, until))));
             }
         }
-        let ids: Vec<FieldId> = state.fields.ids().collect();
-        state.fields.sweep(&[]).unwrap();
-        prop_assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), ids.len());
-        let fields = Fields::open(dir.path(), bounds, &ids, Naming::WHOLE).unwrap();
-        let mut tree = Tree::new();
-        for (key, held) in state.model.iter().filter(|(key, _)| !state.holds(key)) {
-            let _new = tree.insert(key, Digest::of(held));
-        }
-        let since = state.delta.within(&Bounds::ALL);
-        plant(&mut tree, (&fields, &since), HANDS).unwrap();
-        prop_assert_eq!(tree.root(), state.tree.root());
     }
 }
 
@@ -259,6 +363,7 @@ fn fields_are_merged_one_at_a_time() {
     state.write(some(0..25_000, 1));
     let first = state.merge(0..0, some(25_000..25_100, 2));
     let ids: Vec<FieldId> = state.fields.ids().collect();
+    let names = |of: &[FieldId]| -> Vec<StripName> { of.iter().map(|id| (*id).into()).collect() };
     assert_eq!(ids.len(), 4, "about 10 MB");
     assert_eq!(state.delta.0.len(), 100, "those written meanwhile");
     state.write(some(0..300, 3));
@@ -283,7 +388,7 @@ fn fields_are_merged_one_at_a_time() {
     // The one before the merge stays while asked to, and reads as it was.
     state.fields.sweep(&ids).unwrap();
     assert_eq!(
-        Fields::open(dir.path(), Bounds::ALL, &ids, Naming::WHOLE)
+        Fields::open(dir.path(), Bounds::ALL, &names(&ids), Naming::WHOLE)
             .unwrap()
             .ids()
             .count(),
@@ -291,17 +396,17 @@ fn fields_are_merged_one_at_a_time() {
     );
     state.fields.sweep(&[]).unwrap();
     assert!(
-        Fields::open(dir.path(), Bounds::ALL, &ids, Naming::WHOLE).is_err(),
+        Fields::open(dir.path(), Bounds::ALL, &names(&ids), Naming::WHOLE).is_err(),
         "taken out"
     );
     let key = spread(7);
     assert_eq!(before.get(&key).unwrap(), Some(vec![1; 400]), "still open");
-    let partial = Fields::open(dir.path(), Bounds::ALL, &now[..2], Naming::WHOLE);
+    let partial = Fields::open(dir.path(), Bounds::ALL, &names(&now[..2]), Naming::WHOLE);
     assert!(matches!(partial, Err(FieldError::Order)), "not all");
     let wider = Fields::open(
         dir.path(),
         Bounds::new(vec![], Some(vec![9])),
-        &now,
+        &names(&now),
         Naming::WHOLE,
     );
     assert!(matches!(wider, Err(FieldError::Order)), "of others too");
@@ -329,8 +434,6 @@ fn a_tree_does_not_name_plots_of_something_else() {
     assert!(matches!(replanted, Err(FieldError::Stale)));
 }
 
-/// Splitting fields cuts the one the key is in, and links those after it:
-/// both sides hold all they are of, and both are of every key.
 #[test]
 fn fields_have_an_extent_and_go_when_removed() {
     let dir = tempfile::tempdir().unwrap();
@@ -360,6 +463,8 @@ fn fields_have_an_extent_and_go_when_removed() {
     assert_eq!(files().abs_diff(before), 2, "the two");
 }
 
+/// Splitting fields writes nothing: both sides hold all they are of, but for
+/// a plot across the key, and both are of every key.
 #[test]
 fn split_fields_hold_what_each_side_does() {
     let (dir, right_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -377,16 +482,14 @@ fn split_fields_hold_what_each_side_does() {
     let at = at.clone();
     // A file no field is of, left there by another.
     std::fs::write(right_dir.path().join("00000002.field"), "stray").unwrap();
-    let none = |bounds| Fields::open(right_dir.path(), bounds, &[], Naming::WHOLE).unwrap();
-    let mut narrower = none(Bounds::new(vec![1], None));
-    let refused = state.fields.split_off(&at, &mut narrower);
-    assert!(matches!(refused, Err(FieldError::Order)), "of other keys");
-
-    let mut right = none(Bounds::ALL);
-    state.fields.split_off(&at, &mut right).unwrap();
-    let again = state.fields.split_off(&at, &mut right);
-    assert!(matches!(again, Err(FieldError::Order)), "it has fields now");
+    let (right, freed) = state.fields.split_off(&at).unwrap();
+    let mut right = right.moved(right_dir.path()).unwrap();
+    assert!(freed.len() < 100, "the leaves of a page at most");
     let right_model = state.model.split_off(&at);
+    let mut right_model = right_model;
+    for (key, _) in &freed {
+        let _held = state.model.remove(key).or_else(|| right_model.remove(key));
+    }
     assert_eq!(held(&state.fields), state.model, "the keys before");
     assert_eq!(held(&right), right_model, "the keys from there on");
     let all: Option<Vec<_>> = right
@@ -418,12 +521,13 @@ fn split_fields_hold_what_each_side_does() {
             assert!(back.eq(before), "from there back");
         }
     }
-    assert_eq!(state.fields.ids().next(), Some(ids[0]), "left as it was");
-    let linked: Vec<FieldId> = right.ids().skip(1).collect();
-    assert_eq!(linked, ids[2..], "linked as they were");
+    let left: Vec<FieldId> = state.fields.ids().collect();
+    assert_eq!(left, ids[..2], "nothing is written");
+    let linked: Vec<FieldId> = right.ids().collect();
+    assert_eq!(linked, ids[1..], "linked as they were");
     for (its, fields) in [(&dir, &state.fields), (&right_dir, &right)] {
-        let numbers: Vec<FieldId> = fields.ids().collect();
-        let opened = Fields::open(its.path(), Bounds::ALL, &numbers, Naming::WHOLE).unwrap();
+        let names: Vec<StripName> = fields.names().collect();
+        let opened = Fields::open(its.path(), Bounds::ALL, &names, Naming::WHOLE).unwrap();
         assert_eq!(held(&opened), held(fields), "opened again");
     }
     // What it writes next is numbered apart from those linked.
@@ -433,9 +537,9 @@ fn split_fields_hold_what_each_side_does() {
 
     right.clear();
     assert_eq!(held(&right), Model::new(), "cleared");
-    let mut empty = none(Bounds::ALL);
-    right.split_off(&at, &mut empty).unwrap();
+    let (empty, none) = right.split_off(&at).unwrap();
     assert_eq!(empty.ids().count(), 0, "there was nothing to split");
+    assert_eq!(none, [], "nor to free");
 }
 
 /// A tree sealed before writes to its plots still shows what they held.
