@@ -236,3 +236,20 @@ fn nobody_does_in_a_part_what_they_may_not() {
         assert!(defined.is_err(), "{defined:?}");
     });
 }
+
+/// A node goes by the names that it knows of, and hears of newer ones first
+/// where a part is of those.
+#[test]
+fn a_part_of_what_came_since_is_changed() {
+    SimRuntime::with_seed(95).block_on(async {
+        let cluster = cluster(95).await;
+        let [ann, ..] = people(&cluster).await;
+        let queries = Queries::new(&cluster);
+        let _known = asked(&queries, Statement::nodes(&[ann])).await.unwrap();
+        let fan = ask(&cluster, "INSERT (f:Fan) RETURN ELEMENT_ID(f)").await;
+        let fans = SubGraph::default().of_nodes([(name("Fan"), Vec::new())]);
+        let gone = Statement::remove_node(node(&fan[0][0])).within(fans);
+        let gone = queries.answer(HERE, &gone).await.unwrap();
+        assert_eq!(gone.rows(), [[Value::Int64(1)]]);
+    });
+}
