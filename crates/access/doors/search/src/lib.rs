@@ -135,9 +135,8 @@ use hyper::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
     ACCESS_CONTROL_MAX_AGE, HeaderValue,
 };
-use hyper::service::service_fn;
 use hyper::{Method, Request, Response};
-use hyper_util::rt::TokioIo;
+use oleaph_edge::Entrance;
 use tokio::net::TcpListener;
 use tokio::task::spawn_blocking;
 
@@ -203,17 +202,8 @@ impl<S: Shelf> Server<S> {
     /// until the task that runs it is dropped.
     pub async fn serve(self, listener: TcpListener) -> Infallible {
         let server = Arc::new(self);
-        loop {
-            let stream = oleaph_doors::next(&listener).await;
-            let answering = Arc::clone(&server);
-            let service = service_fn(move |request| Arc::clone(&answering).respond(request));
-            drop(tokio::spawn(async move {
-                // A connection that breaks ends; the others go on.
-                let _ended = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(TokioIo::new(stream), service)
-                    .await;
-            }));
-        }
+        let each = move |request| Arc::clone(&server).respond(request);
+        Entrance::plain(listener).each(each).await
     }
 
     /// The response to `request`.
