@@ -11,6 +11,7 @@ use hyper::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use oleaph_shard::SpaceId;
+use oleaph_support_pages::{Page, Works};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -458,7 +459,7 @@ fn a_request_is_read_as_the_operation_it_asks() {
     );
     assert!(matches!(
         asked(&Method::GET, "/notes/a%20b.txt", &[("range", "bytes=-3")]),
-        Ok(Asked::GetObject((_, key), Read::Get, Some(Range::Last(3)))) if key.as_str() == "a b.txt"
+        Ok(Asked::GetObject((_, key), Read::Get, Some(Range::Last(3)), _)) if key.as_str() == "a b.txt"
     ));
     assert!(matches!(
         asked(&Method::PUT, "/notes/b", &[("x-amz-copy-source", "/other/a%2Fb")]),
@@ -482,12 +483,119 @@ fn a_request_is_read_as_the_operation_it_asks() {
     );
     assert!(matches!(
         asked(&Method::GET, "/notes/a", &[("range", "bytes=5-5")]),
-        Ok(Asked::GetObject(_, Read::Get, Some(Range::Within(5, 5))))
+        Ok(Asked::GetObject(_, Read::Get, Some(Range::Within(5, 5)), _))
     ));
     assert_eq!(
         asked(&Method::GET, "/notes/a", &[("range", "bytes=5-2")]),
         Err(Fault::InvalidRange)
     );
+}
+
+#[tokio::test]
+async fn a_part_of_an_object_or_of_a_bucket_is_not_taken_for_it() {
+    let catalog = noted().await;
+    for (method, target) in [
+        (Method::DELETE, "/notes/a/b.txt?tagging"),
+        (Method::PUT, "/notes/a/b.txt?tagging"),
+        (Method::PUT, "/notes/a/b.txt?acl="),
+        (Method::GET, "/notes/a/b.txt?versionId=1"),
+        (Method::PUT, "/other?versioning"),
+        (Method::DELETE, "/notes?policy"),
+        (Method::HEAD, "/notes?uploads"),
+    ] {
+        let refused = ran(&catalog, (method.clone(), target), &[], b"<Tagging/>").await;
+        assert_eq!(
+            refused.status,
+            StatusCode::NOT_IMPLEMENTED,
+            "{method} {target}"
+        );
+    }
+    let kept = ran(&catalog, (Method::GET, "/notes/a/b.txt"), &[], b"").await;
+    assert_eq!(kept.status, StatusCode::OK);
+    assert_ne!(kept.text, "<Tagging/>");
+    let other = ran(&catalog, (Method::HEAD, "/other"), &[], b"").await;
+    assert_eq!(other.status, StatusCode::NOT_FOUND);
+    // The AWS SDKs name the operation too.
+    let named = ran(
+        &catalog,
+        (Method::DELETE, "/notes/a/b.txt?x-id=DeleteObject"),
+        &[],
+        b"",
+    )
+    .await;
+    assert_eq!(named.status, StatusCode::NO_CONTENT);
+}
+
+#[test]
+fn the_page_of_s3_tells_what_works() {
+    let page = Page::read(include_str!("../../../../../docs/support/s3.md"));
+    assert!(page.rows().len() > 20, "{}", page.rows().len());
+    for works in [Works::Yes, Works::No] {
+        for example in page.examples(works) {
+            let (method, rest) = example.split_once(' ').unwrap_or_default();
+            let (target, header) = rest.split_once(' ').unwrap_or((rest, ""));
+            let header: Vec<_> = header.split_once(": ").into_iter().collect();
+            let method = method.parse().unwrap_or_default();
+            let read = asked(&method, target, &header);
+            let right = match works {
+                Works::Yes => read.is_ok(),
+                Works::No => read == Err(Fault::NotImplemented),
+            };
+            assert!(right, "{works:?}: {example}: {read:?}");
+        }
+    }
+}
+
+#[test]
+fn a_condition_that_is_not_kept_is_refused() {
+    let source = ("x-amz-copy-source", "/notes/a");
+    let delete = [("if-match", "*")];
+    for (method, pairs) in [
+        (Method::PUT, &[("if-match", "\"5eb6\"")][..]),
+        (Method::DELETE, &delete[..]),
+        (Method::DELETE, &[("if-none-match", "*")][..]),
+        (Method::PUT, &[source, ("if-none-match", "*")][..]),
+        (Method::PUT, &[source, ("if-match", "*")][..]),
+        (
+            Method::PUT,
+            &[source, ("x-amz-copy-source-if-match", "*")][..],
+        ),
+        (
+            Method::PUT,
+            &[source, ("x-amz-metadata-directive", "REPLACE")][..],
+        ),
+    ] {
+        assert_eq!(
+            asked(&method, "/notes/b", pairs),
+            Err(Fault::NotImplemented),
+            "{method} {pairs:?}"
+        );
+    }
+    let kept = [source, ("x-amz-metadata-directive", "COPY")];
+    assert!(matches!(
+        asked(&Method::PUT, "/notes/b", &kept),
+        Ok(Asked::CopyObject(..))
+    ));
+}
+
+#[tokio::test]
+async fn an_object_is_read_only_while_it_has_the_tag_it_should() {
+    let catalog = noted().await;
+    let at = (Method::GET, "/notes/a/b.txt");
+    let whole = ran(&catalog, at.clone(), &[], b"").await;
+    let tag = whole.header("etag").unwrap_or_default().to_owned();
+    let either = format!("\"nothing\", {tag}");
+    for taken in [tag.as_str(), either.as_str(), "*"] {
+        let read = ran(&catalog, at.clone(), &[("if-match", taken)], b"").await;
+        assert_eq!((read.status, &read.text), (StatusCode::OK, &whole.text));
+    }
+    for other in ["\"00112233445566778899aabbccddeeff\"", "\"nothing\""] {
+        let read = ran(&catalog, at.clone(), &[("if-match", other)], b"").await;
+        assert_eq!(read.status, StatusCode::PRECONDITION_FAILED, "{other}");
+        let head = (Method::HEAD, at.1);
+        let looked = ran(&catalog, head, &[("if-match", other)], b"").await;
+        assert_eq!(looked.status, StatusCode::PRECONDITION_FAILED, "{other}");
+    }
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@
  * sorts as its parts do, one after another.
  */
 
-import { type Shape, sorted, unsorted, whole } from "./integer.ts";
+import { Shape, whole } from "./integer.ts";
 import { DecodeError } from "./decode-error.ts";
 import { Writer } from "./frame.ts";
 import { NodeId } from "./node.ts";
@@ -32,6 +32,16 @@ export class Reader {
     const taken = this.#bytes.subarray(this.#at, this.#at + count);
     this.#at += count;
     return taken;
+  }
+
+  /** The next byte. */
+  byte(): number {
+    const byte = this.#bytes[this.#at];
+    if (byte === undefined) {
+      throw new DecodeError("the key is cut short");
+    }
+    this.#at += 1;
+    return byte;
   }
 
   /** The bytes up to the next `byte`, which is read past. */
@@ -78,20 +88,19 @@ function part<T>(
   put: (value: T, out: Writer) => void,
   read: (reader: Reader) => T,
   putStart: (start: KeyStart<T>, out: Writer) => void = (start, out) => put(start as T, out),
+  decode: (bytes: Uint8Array) => T = (bytes) => only(bytes, read),
 ): PartLayout<T> {
-  return {
-    encode: put,
-    encodeStart: putStart,
-    read,
-    decode(bytes) {
-      const reader = new Reader(bytes);
-      const value = read(reader);
-      if (!reader.done) {
-        throw new DecodeError("more follows the key");
-      }
-      return value;
-    },
-  };
+  return { encode: put, encodeStart: putStart, read, decode };
+}
+
+/** What `read` reads of `bytes`, which hold nothing more. */
+function only<T>(bytes: Uint8Array, read: (reader: Reader) => T): T {
+  const reader = new Reader(bytes);
+  const value = read(reader);
+  if (!reader.done) {
+    throw new DecodeError("more follows the key");
+  }
+  return value;
 }
 
 /** Appends `bytes`, escaping each zero and ending them. */
@@ -116,7 +125,7 @@ function readEscaped(reader: Reader): Uint8Array {
   let read: Writer | undefined;
   for (;;) {
     const run = reader.until(ZERO);
-    const [next] = reader.take(1);
+    const next = reader.byte();
     if (next === END) {
       return read === undefined ? run : read.raw(run).frame;
     }
@@ -130,18 +139,34 @@ function readEscaped(reader: Reader): Uint8Array {
 const utf8 = new TextEncoder();
 const fromUtf8 = new TextDecoder("utf-8", { fatal: true });
 
+/** Nothing, as no bytes: the key of a map that holds one value. */
+export const empty: PartLayout<true> = part(
+  () => undefined,
+  () => true,
+);
+
 /** Text, as UTF-8. */
 export const text: PartLayout<string> = part(
   (value, out) => putEscaped(utf8.encode(value), out),
-  (reader) => {
-    try {
-      return fromUtf8.decode(readEscaped(reader));
-    } catch {
-      throw new DecodeError("not UTF-8");
-    }
-  },
+  (reader) => decoded(readEscaped(reader)),
   (start, out) => putUnended(utf8.encode(start), out),
+  (bytes) => {
+    // Without a reader where no zero is escaped, as each key of a range is.
+    const end = bytes.length - 2;
+    return bytes.indexOf(ZERO) === end && bytes[end + 1] === END
+      ? decoded(bytes.subarray(0, end))
+      : only(bytes, (reader) => decoded(readEscaped(reader)));
+  },
 );
+
+/** The text that `bytes` spell. */
+function decoded(bytes: Uint8Array): string {
+  try {
+    return fromUtf8.decode(bytes);
+  } catch {
+    throw new DecodeError("not UTF-8");
+  }
+}
 
 /** Bytes. */
 export const bytes: PartLayout<Uint8Array> = part(
@@ -156,21 +181,29 @@ export const bool: PartLayout<boolean> = part(
     out.byte(value ? 1 : 0);
   },
   (reader) => {
-    const [byte] = reader.take(1);
+    const byte = reader.byte();
     if (byte === 0) return false;
     if (byte === 1) return true;
     throw new DecodeError("neither true nor false");
   },
 );
 
-/** An integer of `width` bytes, as {@link sorted} lays it out. */
+/** An integer of `width` bytes, as {@link Shape.sorted} lays it out. */
 function integer(width: number, signed: boolean): PartLayout<bigint> {
-  const shape: Shape = { width, signed };
+  const shape = new Shape(width, signed);
   return part(
     (value, out) => {
-      out.raw(sorted(value, shape));
+      out.raw(shape.sorted(value));
     },
-    (reader) => unsorted(reader.take(width), shape),
+    (reader) => shape.unsorted(reader.take(width)),
+    undefined,
+    // Without a reader, as each key of a range is decoded.
+    (bytes) => {
+      if (bytes.length !== width) {
+        throw new DecodeError(`the key is ${bytes.length} bytes long, not ${width}`);
+      }
+      return shape.unsorted(bytes);
+    },
   );
 }
 
@@ -179,6 +212,8 @@ function small(wide: PartLayout<bigint>): PartLayout<number> {
   return part(
     (value, out) => wide.encode(whole(value), out),
     (reader) => Number(wide.read(reader)),
+    undefined,
+    (bytes) => Number(wide.decode(bytes)),
   );
 }
 

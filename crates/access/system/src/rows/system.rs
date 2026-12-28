@@ -2,10 +2,10 @@
 
 use oleaph_gql::{Sheet, Value};
 
-use super::OWNER;
 use crate::cell::Cell as _;
 use crate::kind::Kind;
 use crate::object::Oid;
+use crate::roles::{OWNER, Roles};
 use crate::schema::constraint::Constraint;
 use crate::schema::relation::{Company, Relation, Shape};
 use crate::schema::{Home, Schema};
@@ -20,13 +20,22 @@ pub(super) const ROW_INPUT: (&str, Oid) = ("record_in", Oid::new(2290));
 const CLASSES: Oid = Oid::new(1259);
 
 /// The rows of `table`, if it is of what is declared.
-pub(super) fn rows(table: &str, schema: &Schema) -> Option<Sheet> {
+pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet> {
     let relations = schema.relations();
+    let privileges = schema.privileges();
     Some(match table {
         "pg_class" => relations
             .map(|relation| {
                 let (indexes, among) = company(relation, schema);
-                relation.row(OWNER, indexes, among)
+                let listed = privileges.listed(relation.id(), roles.owner());
+                let row = relation.row(OWNER, indexes, among).into_iter();
+                row.chain([
+                    (
+                        "relrowsecurity",
+                        privileges.is_secured(relation.id()).cell(),
+                    ),
+                    ("relacl", listed.cell()),
+                ])
             })
             .collect(),
         "pg_attribute" => relations
@@ -34,7 +43,8 @@ pub(super) fn rows(table: &str, schema: &Schema) -> Option<Sheet> {
                 let columns = relation.columns().iter();
                 columns.map(|column| {
                     let row = column.attribute(relation.id()).into_iter();
-                    row.chain([column.collation()])
+                    let listed = privileges.listed_for(relation.id(), column, roles.owner());
+                    row.chain([column.collation(), ("attacl", listed.cell())])
                 })
             })
             .collect(),
@@ -54,6 +64,11 @@ pub(super) fn rows(table: &str, schema: &Schema) -> Option<Sheet> {
         "pg_depend" => sequences(schema, |id, sequence| sequence.dependency(id, CLASSES)),
         "pg_constraint" => schema.constraints().iter().map(Constraint::row).collect(),
         "pg_type" => types(schema),
+        "pg_policy" => {
+            let policies = privileges.policies().enumerate();
+            let rows = policies.map(|(nth, (of, policy))| policy.row((nth, of), roles));
+            rows.collect()
+        }
         _ => return None,
     })
 }

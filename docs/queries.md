@@ -1,7 +1,8 @@
 # GQL and SQL
 
-A space holds one graph of nodes and edges, with labels and properties. GQL and SQL ask the
-same graph: what one writes, the other reads. In SQL each label is a table.
+A space holds one graph of nodes and edges, with labels and properties. GQL and SQL ask the same
+graph: what one writes, the other reads. In SQL each label is a table. What of each language works
+is listed for [GQL](support/gql.md) and for [SQL](support/sql.md).
 
 ## Where to ask from
 
@@ -38,8 +39,6 @@ constraint, answers `422`.
 A [signed](apps.md) request may also [change what its signer was granted](#changing-the-graph), in
 a `cft` space. Such a request takes effect once, however often it arrives. What nobody granted
 answers `403`.
-
-GQL does not find shortest paths yet.
 
 ## Tables and labels
 
@@ -179,4 +178,28 @@ REVOKE SELECT ON post FROM PUBLIC;
   nothing.
 - It leaves what GQL granted on all labels (`NODES *`). `ON ALL TABLES` takes that back as well.
 - `ON ALL TABLES` grants on the tables there are now, not on later ones.
+- There is no `ON SEQUENCE`: whoever may insert into a table, or update the column that a sequence
+  numbers, may take its numbers with `nextval`. `setval` is for owners.
 - `GRANT` and `REVOKE`, in either language, can be part of a transaction.
+
+### Seeing what is granted
+
+PostgreSQL's catalog tells who was granted what on each table, so `\dp` in `psql` and the tools
+that read it work:
+
+```sql
+SELECT grantee, table_name, privilege_type FROM information_schema.table_privileges;
+SELECT grantee, table_name, column_name, privilege_type FROM information_schema.column_privileges;
+SELECT tablename, policyname, roles, cmd, qual, with_check FROM pg_policies;
+SELECT has_table_privilege('<principal>', 'post', 'UPDATE');
+```
+
+- A sequence is listed only to those who see the column that it belongs to, and
+  `has_sequence_privilege(…, 'USAGE')` says whether they may take its numbers.
+- A permission with a condition is a row of `pg_policies`, one for each alternative. Once a table
+  has one, the permissions on it without a condition are listed there too, with the condition `true`.
+  `EXISTS` and the ends of an edge are written as in GQL.
+- An owner sees the permissions of everyone. Others see their own and those of `PUBLIC`, and are not
+  told that there is a condition, since that would tell them that something is hidden.
+- Three things do not show there: labels without a table, `MATCH` without any `READ` (unless it has
+  a condition), and the condition of a `READ`, which is listed as if it had none.
