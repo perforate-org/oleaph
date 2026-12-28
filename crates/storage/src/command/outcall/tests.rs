@@ -1,4 +1,5 @@
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_cohort::Person;
 use proptest::prelude::*;
 
 use super::message::Message;
@@ -7,7 +8,7 @@ use super::{
 };
 use crate::across::Deadline;
 use crate::command::call::{Call, Target};
-use crate::command::install::{AppName, Person};
+use crate::command::install::AppName;
 use crate::outcome::Interpreted;
 use crate::version::Version;
 

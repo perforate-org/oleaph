@@ -26,6 +26,7 @@
 //!        | 23 standing bytes(name) publisher [u8; 16]
 //!        | 24 history bytes(name) bytes(app)
 //!        | 25 steer bytes(name) bytes(app) bytes(steering)
+//!        | 26 sight sighting
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
 //!        | 6 created created | 7 mixing mixing | 8 keeping keeping
@@ -37,11 +38,6 @@
 //!        | 20 standing (0 none | 1 some standing)
 //!        | 21 history (0 none | 1 some bytes(history)) | 22 rolling rolling
 //! nodes    = count u32 u64*, strictly ascending
-//! reported = 1 recorded | 2 stale
-//! created  = 1 founded shard | 2 taken bytes(space) | 3 spent
-//! mixing   = 1 allowed low u32 high u32 | 2 alike | 3 unknown bytes(name)
-//! keeping  = 1 kept bytes(space) durability | 2 unkept bytes(space)
-//!          | 3 unknown bytes(name)
 //! durability = 0 sync | 1 interval millis u64
 //! protecting = 1 protected bytes(space) protection
 //!            | 2 unprotected bytes(space) | 3 unknown bytes(name)
@@ -63,13 +59,14 @@
 //! `moves`, `flushed` and `announcement` are as [`Placement::encode`],
 //! [`Registry::encode`], [`Shard::encode`], [`Space::encode`],
 //! [`Handover::encode`], [`Order::encode`], [`Moves::encode`],
-//! [`Flushed::encode`] and [`Announcement::encode`]
-//! write them, `install` as [`Install::encode`] does and `spending` as
-//! [`Spending::encode`] does; `controllers` are the text of
-//! [`Controllers`], `enrolling` that of [`Enrolling`], `steering` that of [`Steering`] and `publishers` that
-//! of [`Publishers`](crate::Publishers). `publication`, `published`, `standing`, `rolling` and
-//! `installing` are as their own `encode` write them. An announce and a spend are answered as a
-//! report is.
+//! [`Flushed::encode`] and [`Announcement::encode`] write them, and `install`,
+//! `spending` and `sighting` as [`Install::encode`], [`Spending::encode`] and
+//! [`Sighting::encode`] do. `controllers` are the text of [`Controllers`],
+//! `enrolling` that of [`Enrolling`], `steering` that of [`Steering`] and
+//! `publishers` that of [`Publishers`](crate::Publishers). `publication`,
+//! `published`, `standing`, `rolling`, `reported`, `created`, `mixing`,
+//! `keeping` and `installing` are as their own `encode` write them. An
+//! announce, a spend and a sighting are answered as a report is.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -81,7 +78,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_crypto::VerifyingKey;
 use oleaph_jobs::PublisherId;
-use oleaph_shard::{Shard, ShardId, SpaceId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{AppName, Digest, Install, Packed};
 use oleaph_wal::Protection;
 
@@ -92,11 +89,12 @@ use crate::apps::controllers::{Controllers, Controlling, Installer};
 use crate::apps::history::History;
 use crate::apps::publications::{Publication, Published, Standing, seconds};
 use crate::apps::publishers::{Enrolled, Enrolling};
+use crate::apps::rollouts::seen::Sighting;
 use crate::apps::rollouts::{Rolling, Steering};
 use crate::client::{
     Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, deliver,
     enrol, enrol_as, history, install_as, keep, mix, part, protect, publish, registry, report,
-    spend, standing, steer,
+    sight, spend, standing, steer,
 };
 #[cfg(doc)]
 use crate::moving::Flushed;
@@ -107,10 +105,9 @@ use crate::moving::{
 use crate::nodes::announcement::Announcement;
 use crate::nodes::placement::{Placement, Reported};
 use crate::registry::Registry;
+use crate::space::SpaceName;
 use crate::space::durability::Durability;
-use crate::space::mix::Mix;
 use crate::space::signing::{self, Protecting};
-use crate::space::{Space, SpaceName};
 use crate::{MetaError, Result};
 
 const ALLOCATE: u8 = 1;
@@ -138,6 +135,7 @@ const PUBLISH: u8 = 22;
 const STANDING: u8 = 23;
 const HISTORY: u8 = 24;
 const STEER: u8 = 25;
+const SIGHT: u8 = 26;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -161,20 +159,6 @@ const PUBLISHED: u8 = 19;
 const STANDS: u8 = 20;
 const RECOUNTED: u8 = 21;
 const ROLLING: u8 = 22;
-
-const RECORDED: u8 = 1;
-const STALE: u8 = 2;
-
-const FOUNDED: u8 = 1;
-const TAKEN: u8 = 2;
-const SPENT: u8 = 3;
-
-const ALLOWED: u8 = 1;
-const ALIKE: u8 = 2;
-const UNKNOWN: u8 = 3;
-
-const KEPT: u8 = 1;
-const UNKEPT: u8 = 2;
 
 const NONE: u8 = 0;
 const SOME: u8 = 1;
@@ -238,8 +222,11 @@ pub enum Call {
     Standing(SpaceName, PublisherId),
     /// Read the changes of the versions of an app in the space so called.
     History(SpaceName, AppName),
-    /// [`steer`] a version of an app in the space so called as this says.
+    /// Steer a version of an app in the space so called as this says.
     Steer(SpaceName, AppName, Steering),
+    /// Record what a replica saw of a version of an app on its way: see
+    /// [`Sighting`].
+    Sight(Sighting),
 }
 
 /// What [`create`] is asked to make: a crash fault tolerant space's
@@ -273,7 +260,7 @@ impl Creation {
 
     /// Reads what [`Creation::encode`] wrote off the front of `reader`.
     fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
-        let name = SpaceName::from_bytes(reader.bytes()?)?;
+        let name = read_name(reader)?;
         let membership = reader.read()?;
         Ok(Self::new(name, read_nodes(reader)?, membership))
     }
@@ -324,28 +311,10 @@ impl Chartered {
 
     /// Reads what [`Chartered::encode`] wrote off the front of `reader`.
     fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
-        let name = SpaceName::from_bytes(reader.bytes()?)?;
+        let name = read_name(reader)?;
         let space = SpaceId::new(reader.read()?);
         let shard = ShardId::new(reader.read()?);
         Ok(Self::new(name, space, shard, read_nodes(reader)?))
-    }
-}
-
-/// Appends an [`Answer::Created`].
-fn put_created(out: &mut Vec<u8>, created: &Created) -> io::Result<()> {
-    match created {
-        Created::Founded(shard) => {
-            out.extend_from_slice(&[CREATED, FOUNDED]);
-            shard.encode(out)
-        }
-        Created::Taken(space) => {
-            out.extend_from_slice(&[CREATED, TAKEN]);
-            space.put(out)
-        }
-        Created::Spent => {
-            out.extend_from_slice(&[CREATED, SPENT]);
-            Ok(())
-        }
     }
 }
 
@@ -355,24 +324,11 @@ fn put_named(out: &mut Vec<u8>, tag: u8, name: &SpaceName) -> io::Result<()> {
     put_bytes(out, name.as_str().as_bytes())
 }
 
-/// Writes what [`Call::Keep`] did, tagged.
-fn put_keeping(out: &mut Vec<u8>, keeping: &Keeping) -> io::Result<()> {
-    match keeping {
-        Keeping::Kept(space, durability) => {
-            out.extend_from_slice(&[KEEPING, KEPT]);
-            space.put(out)?;
-            durability.encode(out);
-        }
-        Keeping::Unkept(space) => {
-            out.extend_from_slice(&[KEEPING, UNKEPT]);
-            space.put(out)?;
-        }
-        Keeping::Unknown(name) => {
-            out.extend_from_slice(&[KEEPING, UNKNOWN]);
-            put_bytes(out, name.as_str().as_bytes())?;
-        }
-    }
-    Ok(())
+/// Writes `tag`, `bytes(name)` and `bytes(app)`, which the calls about one app
+/// of a space begin with.
+fn put_app(out: &mut Vec<u8>, tag: u8, (name, app): (&SpaceName, &AppName)) -> io::Result<()> {
+    put_named(out, tag, name)?;
+    put_bytes(out, app.as_str().as_bytes())
 }
 
 /// Writes what [`Call::History`] found, tagged.
@@ -385,12 +341,29 @@ fn put_history(out: &mut Vec<u8>, history: Option<&History>) -> io::Result<()> {
     put_bytes(out, history.to_string().as_bytes())
 }
 
+/// Reads `bytes(name)` off the front of `reader`.
+fn read_name(reader: &mut Reader<'_>) -> std::result::Result<SpaceName, DecodeError> {
+    SpaceName::from_bytes(reader.bytes()?)
+}
+
 /// Reads `bytes(…)` of what has a text form.
 fn read_text<T: FromStr>(reader: &mut Reader<'_>) -> std::result::Result<T, DecodeError> {
     std::str::from_utf8(reader.bytes()?)
         .ok()
         .and_then(|text| text.parse().ok())
         .ok_or(DecodeError::Invalid)
+}
+
+/// Reads `0 none | 1 some`, and by `some` what comes after the latter.
+fn read_optional<'read, T>(
+    reader: &mut Reader<'read>,
+    some: impl FnOnce(&mut Reader<'read>) -> std::result::Result<T, DecodeError>,
+) -> std::result::Result<Option<T>, DecodeError> {
+    match reader.read::<u8>()? {
+        NONE => Ok(None),
+        SOME => some(reader).map(Some),
+        other => Err(DecodeError::Tag(other)),
+    }
 }
 
 /// Writes `nodes` as the module documentation lays `nodes` out.
@@ -463,7 +436,7 @@ pub enum Answer {
     /// What [`Call::History`] read, if there is such a space and whoever asked
     /// may install apps there.
     History(Option<History>),
-    /// What [`steer`] did.
+    /// What [`Call::Steer`] did.
     Rolling(Rolling),
     /// The publisher [`Call::Standing`] read, if it is one.
     Standing(Option<Standing>),
@@ -561,16 +534,18 @@ impl Call {
                 out.extend_from_slice(id.as_bytes());
             }
             Self::History(name, app) => {
-                put_named(&mut out, HISTORY, name)?;
-                put_bytes(&mut out, app.as_str().as_bytes())?;
+                put_app(&mut out, HISTORY, (name, app))?;
             }
             Self::Steer(name, app, steering) => {
-                put_named(&mut out, STEER, name)?;
-                put_bytes(&mut out, app.as_str().as_bytes())?;
+                put_app(&mut out, STEER, (name, app))?;
                 put_bytes(&mut out, steering.to_string().as_bytes())?;
             }
             Self::Controllers(name) => {
                 put_named(&mut out, CONTROLLERS, name)?;
+            }
+            Self::Sight(sighting) => {
+                out.push(SIGHT);
+                sighting.encode(&mut out)?;
             }
         }
         Ok(out)
@@ -589,30 +564,12 @@ impl Call {
             REGISTRY => Self::Registry,
             CREATE => Self::Create(Creation::decode(&mut reader)?),
             CHARTER => Self::Charter(Chartered::decode(&mut reader)?),
-            MIX => Self::Mix(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                SpaceName::from_bytes(reader.bytes()?)?,
-            ),
-            KEEP => Self::Keep(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                Durability::decode(&mut reader)?,
-            ),
-            PROTECT => Self::Protect(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                signing::decode(&mut reader)?,
-            ),
-            INSTALL => Self::Install(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                Install::decode(&mut reader)?,
-            ),
-            DELIVER => Self::Deliver(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                Consignment::decode(&mut reader)?,
-            ),
-            PART => Self::Part(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                Digest::decode(&mut reader)?,
-            ),
+            MIX => Self::Mix(read_name(&mut reader)?, read_name(&mut reader)?),
+            KEEP => Self::Keep(read_name(&mut reader)?, Durability::decode(&mut reader)?),
+            PROTECT => Self::Protect(read_name(&mut reader)?, signing::decode(&mut reader)?),
+            INSTALL => Self::Install(read_name(&mut reader)?, Install::decode(&mut reader)?),
+            DELIVER => Self::Deliver(read_name(&mut reader)?, Consignment::decode(&mut reader)?),
+            PART => Self::Part(read_name(&mut reader)?, Digest::decode(&mut reader)?),
             OPERATE => Self::Operate(Handover::decode(&mut reader)?),
             ORDER => Self::Order(Order::decode(&mut reader)?),
             MOVES => Self::Moves,
@@ -620,32 +577,18 @@ impl Call {
             NOTE => Self::Note(Note::decode(&mut reader)?),
             ANNOUNCE => Self::Announce(Announcement::decode(&mut reader)?),
             SPEND => Self::Spend(Spending::decode(&mut reader)?),
-            CONTROL => Self::Control(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                read_text(&mut reader)?,
-            ),
-            ENROL => Self::Enrol(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                read_text(&mut reader)?,
-            ),
-            PUBLISH => Self::Publish(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                Publication::decode(&mut reader)?,
-            ),
-            STANDING => Self::Standing(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                PublisherId::new(reader.read()?),
-            ),
-            HISTORY => Self::History(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                read_text(&mut reader)?,
-            ),
+            CONTROL => Self::Control(read_name(&mut reader)?, read_text(&mut reader)?),
+            ENROL => Self::Enrol(read_name(&mut reader)?, read_text(&mut reader)?),
+            PUBLISH => Self::Publish(read_name(&mut reader)?, Publication::decode(&mut reader)?),
+            STANDING => Self::Standing(read_name(&mut reader)?, PublisherId::new(reader.read()?)),
+            HISTORY => Self::History(read_name(&mut reader)?, read_text(&mut reader)?),
             STEER => Self::Steer(
-                SpaceName::from_bytes(reader.bytes()?)?,
+                read_name(&mut reader)?,
                 read_text(&mut reader)?,
                 read_text(&mut reader)?,
             ),
-            CONTROLLERS => Self::Controllers(SpaceName::from_bytes(reader.bytes()?)?),
+            SIGHT => Self::Sight(Sighting::decode(&mut reader)?),
+            CONTROLLERS => Self::Controllers(read_name(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -668,10 +611,7 @@ impl Answer {
             }
             Self::Reported(reported) => {
                 out.push(REPORTED);
-                out.push(match reported {
-                    Reported::Recorded => RECORDED,
-                    Reported::Stale => STALE,
-                });
+                reported.encode(&mut out);
             }
             Self::Registry(registry) => {
                 out.push(REGISTERED);
@@ -691,17 +631,18 @@ impl Answer {
                 out.push(FAILED);
                 put_bytes(&mut out, reason.as_bytes())?;
             }
-            Self::Created(created) => put_created(&mut out, created)?,
-            Self::Mixing(Mixing::Allowed(mix)) => {
-                out.extend_from_slice(&[MIXING, ALLOWED]);
-                mix.encode(&mut out);
+            Self::Created(created) => {
+                out.push(CREATED);
+                created.encode(&mut out)?;
             }
-            Self::Mixing(Mixing::Alike) => out.extend_from_slice(&[MIXING, ALIKE]),
-            Self::Mixing(Mixing::Unknown(name)) => {
-                out.extend_from_slice(&[MIXING, UNKNOWN]);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
+            Self::Mixing(mixing) => {
+                out.push(MIXING);
+                mixing.encode(&mut out)?;
             }
-            Self::Keeping(keeping) => put_keeping(&mut out, keeping)?,
+            Self::Keeping(keeping) => {
+                out.push(KEEPING);
+                keeping.encode(&mut out)?;
+            }
             Self::Protecting(protecting) => {
                 out.push(PROTECTING);
                 protecting.encode(&mut out)?;
@@ -770,61 +711,27 @@ impl Answer {
         let mut reader = Reader::new(bytes);
         let answer = match reader.read::<u8>()? {
             ALLOCATED => Self::Allocated(ShardId::new(reader.read()?)),
-            REPORTED => Self::Reported(match reader.read::<u8>()? {
-                RECORDED => Reported::Recorded,
-                STALE => Reported::Stale,
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            REPORTED => Self::Reported(Reported::decode(&mut reader)?),
             REGISTERED => Self::Registry(Registry::decode(&mut reader)?),
-            NOT_LEADER => Self::NotLeader(match reader.read::<u8>()? {
-                NONE => None,
-                SOME => Some(NodeId::new(reader.read()?)),
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            NOT_LEADER => Self::NotLeader(read_optional(&mut reader, |from| {
+                from.read().map(NodeId::new)
+            })?),
             FAILED => Self::Failed(
                 String::from_utf8(reader.bytes()?.to_vec()).map_err(|_| DecodeError::Invalid)?,
             ),
-            CREATED => Self::Created(match reader.read::<u8>()? {
-                FOUNDED => Created::Founded(Shard::decode(&mut reader)?),
-                TAKEN => Created::Taken(Space::decode(reader.bytes()?)?),
-                SPENT => Created::Spent,
-                other => return Err(DecodeError::Tag(other)),
-            }),
-            MIXING => Self::Mixing(match reader.read::<u8>()? {
-                ALLOWED => Mixing::Allowed(Mix::decode(&mut reader)?),
-                ALIKE => Mixing::Alike,
-                UNKNOWN => Mixing::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
-                other => return Err(DecodeError::Tag(other)),
-            }),
-            KEEPING => Self::Keeping(match reader.read::<u8>()? {
-                KEPT => Keeping::Kept(
-                    Space::decode(reader.bytes()?)?,
-                    Durability::decode(&mut reader)?,
-                ),
-                UNKEPT => Keeping::Unkept(Space::decode(reader.bytes()?)?),
-                UNKNOWN => Keeping::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            CREATED => Self::Created(Created::decode(&mut reader)?),
+            MIXING => Self::Mixing(Mixing::decode(&mut reader)?),
+            KEEPING => Self::Keeping(Keeping::decode(&mut reader)?),
             PROTECTING => Self::Protecting(Protecting::decode(&mut reader)?),
             INSTALLING => Self::Installing(Installing::decode(&mut reader)?),
             CONTROLLING => Self::Controlling(Controlling::decode(&mut reader)?),
-            PARTED => Self::Parted(match reader.read::<u8>()? {
-                NONE => None,
-                SOME => Some(Packed::kept(reader.bytes()?)),
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            PARTED => Self::Parted(read_optional(&mut reader, |from| {
+                from.bytes().map(Packed::kept)
+            })?),
             ENROLLED => Self::Enrolled(Enrolled::decode(&mut reader)?),
             PUBLISHED => Self::Published(Published::decode(&mut reader)?),
-            STANDS => Self::Standing(match reader.read::<u8>()? {
-                NONE => None,
-                SOME => Some(Standing::decode(&mut reader)?),
-                other => return Err(DecodeError::Tag(other)),
-            }),
-            RECOUNTED => Self::History(match reader.read::<u8>()? {
-                NONE => None,
-                SOME => Some(read_text(&mut reader)?),
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            STANDS => Self::Standing(read_optional(&mut reader, Standing::decode)?),
+            RECOUNTED => Self::History(read_optional(&mut reader, read_text)?),
             ROLLING => Self::Rolling(Rolling::decode(&mut reader)?),
             OPERATING => Self::Operating(Operating::decode(&mut reader)?),
             ORDERED => Self::Ordered(Ordered::decode(&mut reader)?),
@@ -905,6 +812,10 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
             let steered = steer(meta, (name, app), steering, by).await;
             steered.map(Answer::Rolling)
         }
+        Call::Sight(sighting) => {
+            let seen = sight(meta, sighting, seconds(SystemTime::now())).await;
+            seen.map(Answer::Reported)
+        }
     };
     settled(answered)
 }
@@ -975,6 +886,17 @@ pub trait Ask: Sync {
     ) -> impl Future<Output = io::Result<Answer>> + Send;
 }
 
+/// What an answer brings if it is of the kind that the call expects, and
+/// otherwise why there is none.
+macro_rules! expected {
+    ($answer:expr, $kind:ident) => {
+        match $answer {
+            Answer::$kind(brought) => Ok(brought),
+            other => Err(unanswered(other)),
+        }
+    };
+}
+
 /// The meta shard as a node sees it: its own replica of the meta shard,
 /// and an [`Ask`] to reach the others.
 #[derive(Debug)]
@@ -997,11 +919,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`allocate`], and as [`Meta::call`].
     pub async fn allocate(&self) -> Result<ShardId> {
-        let answer = self.call(Call::Allocate).await?;
-        let Answer::Allocated(id) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(id)
+        expected!(self.call(Call::Allocate).await?, Allocated)
     }
 
     /// [`report`] on the meta shard's leader.
@@ -1010,11 +928,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`report`], and as [`Meta::call`].
     pub async fn report(&self, placement: &Placement) -> Result<Reported> {
-        let answer = self.call(Call::Report(placement.clone())).await?;
-        let Answer::Reported(reported) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(reported)
+        expected!(self.call(Call::Report(placement.clone())).await?, Reported)
     }
 
     /// [`spend`] on the meta shard's leader.
@@ -1023,11 +937,17 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`spend`], and as [`Meta::call`].
     pub async fn spend(&self, spending: Spending) -> Result<Reported> {
-        let answer = self.call(Call::Spend(spending)).await?;
-        let Answer::Reported(reported) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(reported)
+        expected!(self.call(Call::Spend(spending)).await?, Reported)
+    }
+
+    /// Records what a replica saw of a version of an app on its way, and stops
+    /// or holds that version if it is to be.
+    ///
+    /// # Errors
+    ///
+    /// As [`Meta::report`].
+    pub async fn sight(&self, sighting: Sighting) -> Result<Reported> {
+        expected!(self.call(Call::Sight(sighting)).await?, Reported)
     }
 
     /// [`announce`] on the meta shard's leader.
@@ -1036,11 +956,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`announce`], and as [`Meta::call`].
     pub async fn announce(&self, announcement: Announcement) -> Result<Reported> {
-        let answer = self.call(Call::Announce(announcement)).await?;
-        let Answer::Reported(reported) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(reported)
+        expected!(self.call(Call::Announce(announcement)).await?, Reported)
     }
 
     /// [`registry`] on the meta shard's leader.
@@ -1049,11 +965,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`registry`], and as [`Meta::call`].
     pub async fn registry(&self) -> Result<Registry> {
-        let answer = self.call(Call::Registry).await?;
-        let Answer::Registry(registry) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(registry)
+        expected!(self.call(Call::Registry).await?, Registry)
     }
 
     /// [`create`] on the meta shard's leader.
@@ -1080,11 +992,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`mix`], and as [`Meta::call`].
     pub async fn mix(&self, one: SpaceName, other: SpaceName) -> Result<Mixing> {
-        let answer = self.call(Call::Mix(one, other)).await?;
-        let Answer::Mixing(mixing) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(mixing)
+        expected!(self.call(Call::Mix(one, other)).await?, Mixing)
     }
 
     /// [`keep`] on the meta shard's leader.
@@ -1093,11 +1001,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`keep`], and as [`Meta::call`].
     pub async fn keep(&self, name: SpaceName, durability: Durability) -> Result<Keeping> {
-        let answer = self.call(Call::Keep(name, durability)).await?;
-        let Answer::Keeping(keeping) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(keeping)
+        expected!(self.call(Call::Keep(name, durability)).await?, Keeping)
     }
 
     /// [`install`](crate::install) on the meta shard's leader.
@@ -1133,11 +1037,10 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`protect`], and as [`Meta::call`].
     pub async fn protect(&self, name: SpaceName, protection: Protection) -> Result<Protecting> {
-        let answer = self.call(Call::Protect(name, protection)).await?;
-        let Answer::Protecting(protecting) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(protecting)
+        expected!(
+            self.call(Call::Protect(name, protection)).await?,
+            Protecting
+        )
     }
 
     /// [`operate`] on the meta shard's leader.
@@ -1146,11 +1049,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`operate`], and as [`Meta::call`].
     pub async fn operate(&self, handover: Handover) -> Result<Operating> {
-        let answer = self.call(Call::Operate(handover)).await?;
-        let Answer::Operating(operating) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(operating)
+        expected!(self.call(Call::Operate(handover)).await?, Operating)
     }
 
     /// [`order`] on the meta shard's leader.
@@ -1159,11 +1058,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`order`], and as [`Meta::call`].
     pub async fn order(&self, given: Order) -> Result<Ordered> {
-        let answer = self.call(Call::Order(given)).await?;
-        let Answer::Ordered(ordered) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(ordered)
+        expected!(self.call(Call::Order(given)).await?, Ordered)
     }
 
     /// [`advance`] on the meta shard's leader.
@@ -1172,11 +1067,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`advance`], and as [`Meta::call`].
     pub async fn advance(&self, given: Advance) -> Result<Advanced> {
-        let answer = self.call(Call::Advance(given)).await?;
-        let Answer::Advanced(advanced) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(advanced)
+        expected!(self.call(Call::Advance(given)).await?, Advanced)
     }
 
     /// [`note`] on the meta shard's leader.
@@ -1185,11 +1076,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`note`], and as [`Meta::call`].
     pub async fn note(&self, given: Note) -> Result<Noted> {
-        let answer = self.call(Call::Note(given)).await?;
-        let Answer::Noted(noted) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(noted)
+        expected!(self.call(Call::Note(given)).await?, Noted)
     }
 
     /// [`moves`] on the meta shard's leader.
@@ -1198,11 +1085,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`moves`], and as [`Meta::call`].
     pub async fn moves(&self) -> Result<Moves> {
-        let answer = self.call(Call::Moves).await?;
-        let Answer::Moves(moves) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(moves)
+        expected!(self.call(Call::Moves).await?, Moves)
     }
 
     /// Runs `call`, which makes a space, and returns what it made.
@@ -1223,11 +1106,10 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`install`](crate::install), and as [`Meta::call`].
     pub async fn publish(&self, name: SpaceName, publication: Publication) -> Result<Published> {
-        let answer = self.call(Call::Publish(name, publication)).await?;
-        let Answer::Published(published) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(published)
+        expected!(
+            self.call(Call::Publish(name, publication)).await?,
+            Published
+        )
     }
 
     /// The publisher with the number `id` of the space called `name` as it
@@ -1237,11 +1119,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`controllers`], and as [`Meta::call`].
     pub async fn standing(&self, name: SpaceName, id: PublisherId) -> Result<Option<Standing>> {
-        let answer = self.call(Call::Standing(name, id)).await?;
-        let Answer::Standing(standing) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(standing)
+        expected!(self.call(Call::Standing(name, id)).await?, Standing)
     }
 
     /// The changes of the versions of `app` in the space called `name`, the
@@ -1271,11 +1149,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     }
 
     async fn created(&self, call: Call) -> Result<Created> {
-        let answer = self.call(call).await?;
-        let Answer::Created(created) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(created)
+        expected!(self.call(call).await?, Created)
     }
 
     /// Runs `call` where this node's replica routes writes, following the
@@ -1333,50 +1207,32 @@ where
 
 /// The part of an app's body that `answer` brings, if there is one.
 fn parted(answer: Answer) -> Result<Option<Packed>> {
-    let Answer::Parted(part) = answer else {
-        return Err(unanswered(answer));
-    };
-    Ok(part)
+    expected!(answer, Parted)
 }
 
 /// What installing something came to, as `answer` says.
 fn installing(answer: Answer) -> Result<Installing> {
-    let Answer::Installing(installing) = answer else {
-        return Err(unanswered(answer));
-    };
-    Ok(installing)
+    expected!(answer, Installing)
 }
 
 /// Who controls a space, as `answer` says.
 fn controlling(answer: Answer) -> Result<Controlling> {
-    let Answer::Controlling(controlling) = answer else {
-        return Err(unanswered(answer));
-    };
-    Ok(controlling)
+    expected!(answer, Controlling)
 }
 
 /// What became of a space's publishers, as `answer` says.
 fn enrolled(answer: Answer) -> Result<Enrolled> {
-    let Answer::Enrolled(enrolled) = answer else {
-        return Err(unanswered(answer));
-    };
-    Ok(enrolled)
+    expected!(answer, Enrolled)
 }
 
 /// The history of an app, as `answer` says.
 fn told(answer: Answer) -> Result<Option<History>> {
-    let Answer::History(history) = answer else {
-        return Err(unanswered(answer));
-    };
-    Ok(history)
+    expected!(answer, History)
 }
 
 /// What became of a version on its way, as `answer` says.
 fn rolling(answer: Answer) -> Result<Rolling> {
-    let Answer::Rolling(rolling) = answer else {
-        return Err(unanswered(answer));
-    };
-    Ok(rolling)
+    expected!(answer, Rolling)
 }
 
 /// The meta shard as a controller sees it, which joined the cluster as a
@@ -1734,6 +1590,7 @@ mod tests {
             Just(Call::Moves),
             announcements().prop_map(Call::Announce),
             spendings().prop_map(Call::Spend),
+            crate::apps::rollouts::tests::sightings().prop_map(Call::Sight),
             (any::<u64>(), stages())
                 .prop_map(|(serial, stage)| Call::Advance(Advance::new(serial, stage))),
             (
@@ -1952,7 +1809,7 @@ mod tests {
 
     #[test]
     fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-        assert_eq!(Call::decode(&[26]), Err(DecodeError::Tag(26)), "call");
+        assert_eq!(Call::decode(&[27]), Err(DecodeError::Tag(27)), "call");
         assert_eq!(
             Call::decode(&[7, 1, 0, 0, 0, b'a', 4]),
             Err(DecodeError::Tag(4)),

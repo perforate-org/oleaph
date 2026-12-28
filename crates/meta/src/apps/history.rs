@@ -17,6 +17,7 @@ use oleaph_codec::DecodeError;
 use oleaph_consensus::Transaction;
 use oleaph_crypto::{Principal, VerifyingKey};
 use oleaph_jobs::{Origin, PublisherId};
+use oleaph_rollout::Tally;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Edition, Share};
 
@@ -44,6 +45,10 @@ pub enum Change {
     Shared(Share),
     /// Some people got it, and nobody does from then on.
     Stopped,
+    /// As many people get it as before, and no more do by themselves.
+    Held,
+    /// It goes on to more people, after it was held.
+    Resumed,
 }
 
 /// Who changed the versions of an app.
@@ -56,6 +61,9 @@ pub enum Author {
     Controller(Principal),
     /// A job of the publisher with this number, which may be one no more.
     Publisher(PublisherId, Origin),
+    /// Nobody: a version on its way took its next step, was held or was
+    /// stopped by itself, when it and the one before had failed so many.
+    Rollout(Tally),
 }
 
 impl Author {
@@ -93,8 +101,9 @@ impl Act {
 /// One change of an app's versions.
 ///
 /// Its text form is a line: when, in seconds since 1970, `live`, `tried`,
-/// `switched`, `stopped` or a share such as `5%`, the version, and `operator`, `controller <principal>` or
-/// `publisher <number>` and where the version [came from](Origin).
+/// `switched`, `stopped`, `held`, `resumed` or a share such as `5%`, the version,
+/// and `operator`, `controller <principal>`, `publisher <number>` and where
+/// the version [came from](Origin), or `rollout` and a [`Tally`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Entry {
     at: u64,
@@ -140,9 +149,12 @@ const LIVE: &str = "live";
 const TRIED: &str = "tried";
 const SWITCHED: &str = "switched";
 const STOPPED: &str = "stopped";
+const HELD: &str = "held";
+const RESUMED: &str = "resumed";
 const OPERATOR: &str = "operator";
 const CONTROLLER: &str = "controller";
 const PUBLISHER: &str = "publisher";
+const ROLLOUT: &str = "rollout";
 
 impl fmt::Display for Change {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -152,6 +164,8 @@ impl fmt::Display for Change {
             Self::Switched => SWITCHED,
             Self::Shared(share) => return share.fmt(f),
             Self::Stopped => STOPPED,
+            Self::Held => HELD,
+            Self::Resumed => RESUMED,
         })
     }
 }
@@ -165,6 +179,8 @@ impl FromStr for Change {
             TRIED => Ok(Self::Tried),
             SWITCHED => Ok(Self::Switched),
             STOPPED => Ok(Self::Stopped),
+            HELD => Ok(Self::Held),
+            RESUMED => Ok(Self::Resumed),
             share => share.parse().map(Self::Shared).map_err(|_| BadEntry),
         }
     }
@@ -176,6 +192,7 @@ impl fmt::Display for Author {
             Self::Operator => f.write_str(OPERATOR),
             Self::Controller(principal) => write!(f, "{CONTROLLER} {principal}"),
             Self::Publisher(id, origin) => write!(f, "{PUBLISHER} {id} {origin}"),
+            Self::Rollout(tally) => write!(f, "{ROLLOUT} {tally}"),
         }
     }
 }
@@ -187,6 +204,7 @@ impl FromStr for Author {
         let author = || match text.split_once(' ') {
             None => (text == OPERATOR).then_some(Self::Operator),
             Some((CONTROLLER, principal)) => principal.parse().ok().map(Self::Controller),
+            Some((ROLLOUT, tally)) => tally.parse().ok().map(Self::Rollout),
             Some((PUBLISHER, rest)) => {
                 let (id, origin) = rest.split_once(' ')?;
                 Some(Self::Publisher(id.parse().ok()?, origin.parse().ok()?))

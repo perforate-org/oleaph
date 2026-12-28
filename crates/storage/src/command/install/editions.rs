@@ -11,9 +11,9 @@ use std::fmt;
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_cohort::{Cohort, Person, Share};
 
 use super::AppName;
-use super::rollout::{Candidate, Person, Share};
 use crate::command::body::Digest;
 
 /// The bytes of a version's digest that name it.
@@ -234,6 +234,33 @@ impl fmt::Display for Role {
     }
 }
 
+/// A version of an app on its way to everybody.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Candidate {
+    digest: Digest,
+    cohort: Cohort,
+}
+
+impl Candidate {
+    /// The version of `digest`, which `cohort` gets.
+    #[must_use]
+    pub const fn new(digest: Digest, cohort: Cohort) -> Self {
+        Self { digest, cohort }
+    }
+
+    /// The version.
+    #[must_use]
+    pub const fn digest(&self) -> Digest {
+        self.digest
+    }
+
+    /// Who gets it.
+    #[must_use]
+    pub const fn cohort(&self) -> Cohort {
+        self.cohort
+    }
+}
+
 /// The versions of an app that is installed, by the digests of their
 /// bodies.
 ///
@@ -294,12 +321,18 @@ impl Editions {
         std::iter::once(self.live).chain(candidate)
     }
 
-    /// The one that whoever `person` tells gets.
-    pub fn given(&self, person: impl FnOnce() -> Person) -> Digest {
-        match self.candidate {
-            Some(candidate) if candidate.is_for(person()) => candidate.digest(),
-            Some(_) | None => self.live,
+    /// The one that a call runs which names `edition`, if it is kept. One
+    /// that names none runs what whoever `person` tells gets.
+    pub fn called(
+        &self,
+        edition: Option<Edition>,
+        person: impl FnOnce() -> Person,
+    ) -> Option<Digest> {
+        if edition.is_some() {
+            return self.shown(edition);
         }
+        let candidate = self.candidate.filter(|had| had.cohort.holds(person()));
+        Some(candidate.map_or(self.live, |had| had.digest))
     }
 
     /// Those it ran before, the last first.
@@ -331,13 +364,12 @@ impl Editions {
     }
 
     /// Every one, the one it runs first.
-    pub fn all(&self) -> impl Iterator<Item = Digest> + '_ {
+    fn all(&self) -> impl Iterator<Item = Digest> + '_ {
         self.roles().map(|(_, digest)| digest)
     }
 
     /// The one `edition` names, if it is kept.
-    #[must_use]
-    pub fn named(&self, edition: Edition) -> Option<Digest> {
+    fn named(&self, edition: Edition) -> Option<Digest> {
         self.all().find(|digest| Edition::of(*digest) == edition)
     }
 
@@ -382,13 +414,16 @@ impl Editions {
     /// everybody when that is what it is: whether there is one, and fewer got
     /// it.
     pub fn widen(&mut self, share: Share) -> bool {
-        let Some(candidate) = self.candidate.filter(|had| had.share() < share) else {
+        let Some(candidate) = self.candidate.filter(|had| had.cohort.share() < share) else {
             return false;
         };
         if share == Share::EVERYBODY {
             self.run(candidate.digest());
         } else {
-            self.candidate = Some(candidate.widened(share));
+            self.candidate = Some(Candidate::new(
+                candidate.digest,
+                candidate.cohort.widened(share),
+            ));
         }
         true
     }
@@ -447,7 +482,7 @@ impl Editions {
 
     /// Appends `digest | count u8 | digest* | count u8 | digest*`: the one
     /// it runs, those before and those tried, then `0`, or `1` and the
-    /// candidate as [`Candidate::encode`] puts it.
+    /// candidate's digest and [`Cohort`].
     pub fn encode(&self, out: &mut Vec<u8>) {
         self.live.encode(out);
         for kept in [&self.before, &self.tried] {
@@ -461,7 +496,8 @@ impl Editions {
             None => out.push(ALONE),
             Some(candidate) => {
                 out.push(WIDENING);
-                candidate.encode(out);
+                candidate.digest.encode(out);
+                candidate.cohort.encode(out);
             }
         }
     }
@@ -484,9 +520,8 @@ impl Editions {
         match reader.read::<u8>()? {
             ALONE => {}
             WIDENING => {
-                let candidate = Candidate::decode(reader)?;
-                editions.is_new(candidate.digest())?;
-                editions.candidate = Some(candidate);
+                let digest = editions.another(reader)?;
+                editions.candidate = Some(Candidate::new(digest, Cohort::decode(reader)?));
             }
             other => return Err(DecodeError::Tag(other)),
         }
@@ -530,7 +565,7 @@ mod tests {
     use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::{Candidate, Debut, Edition, Editions, Person, Share, Shown};
+    use super::{Candidate, Cohort, Debut, Edition, Editions, Person, Share, Shown};
     use crate::command::body::Digest;
 
     fn digest(byte: u8) -> Digest {
@@ -566,7 +601,7 @@ mod tests {
     fn each_is_told_with_what_it_is_kept_for() {
         let mut editions = installed(&[1, 2, 3]);
         editions.take(digest(4), Debut::Trial);
-        assert!(editions.begin(Candidate::new(digest(5), 1, Share::NOBODY)));
+        assert!(editions.begin(Candidate::new(digest(5), Cohort::new(1, Share::NOBODY))));
         let told: Vec<_> = editions
             .roles()
             .map(|(role, digest)| (role.to_string(), digest))
@@ -675,7 +710,7 @@ mod tests {
     }
 
     fn candidate(version: u8, turn: u64, share: &str) -> Candidate {
-        Candidate::new(digest(version), turn, share.parse().unwrap())
+        Candidate::new(digest(version), Cohort::new(turn, share.parse().unwrap()))
     }
 
     fn widening(editions: Editions, candidate: Candidate) -> Editions {
@@ -756,11 +791,16 @@ mod tests {
             asked.set(asked.get() + 1);
             person
         };
-        assert_eq!(alone.given(telling), digest(1));
+        assert_eq!(alone.called(None, telling), Some(digest(1)));
         assert_eq!(asked.get(), 0, "there is nothing to choose");
         let of_all = |share| widening(of(1, &[], &[]), candidate(2, 1, share));
-        assert_eq!(of_all("100%").given(|| person), digest(2));
-        assert_eq!(of_all("0%").given(|| person), digest(1));
+        assert_eq!(of_all("100%").called(None, || person), Some(digest(2)));
+        assert_eq!(of_all("0%").called(None, || person), Some(digest(1)));
+        assert_eq!(
+            of_all("100%").called(Some(Edition::of(digest(1))), || person),
+            Some(digest(1)),
+            "it names one"
+        );
     }
 
     #[test]
@@ -799,7 +839,7 @@ mod tests {
                     1 => editions.take(version, Debut::Trial),
                     2 => {
                         let live = editions.live();
-                        let begun = editions.begin(Candidate::new(version, 1, Share::NOBODY));
+                        let begun = editions.begin(Candidate::new(version, Cohort::new(1, Share::NOBODY)));
                         prop_assert_eq!(begun, version != live);
                         prop_assert_eq!(editions.live(), live);
                     }

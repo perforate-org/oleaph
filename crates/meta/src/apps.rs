@@ -824,7 +824,7 @@ fn is_news(before: Option<&Editions>, after: &Editions) -> bool {
         (None, None) => before.live() != after.live(),
         (None, Some(_)) => true,
         (Some(had), None) => had.digest() != after.live(),
-        (Some(had), Some(has)) => had.turn() != has.turn(),
+        (Some(had), Some(has)) => had.cohort().turn() != has.cohort().turn(),
     }
 }
 

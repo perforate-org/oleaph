@@ -2,9 +2,11 @@
 
 use std::io::{Read as _, Write as _};
 
+use oleaph_storage::Edition;
+
 use super::apps::{GUEST, WEB_GUEST, controlled_from, edition_of};
-use super::deploying::built;
-use super::{ANSWER_TIMEOUT, Console, ask_for, key_of, once};
+use super::deploying::{built, patched};
+use super::{ANSWER_TIMEOUT, Console, ROUNDS, ask_for, key_of, once};
 
 /// Those who use the app.
 const PEOPLE: usize = 24;
@@ -25,90 +27,183 @@ fn is_greeted(addr: &str, named: usize) -> bool {
     response.starts_with("HTTP/1.1 200 ") && response.ends_with("\r\n\r\nhello")
 }
 
-/// Waits, through rounds of the node's `keep`, until as many people as `right`
-/// takes get the new version at `addr`: which.
-fn greeted(console: &mut Console, addr: &str, right: impl Fn(usize) -> bool) -> Vec<usize> {
-    let mut them = Vec::new();
-    let came = console.rounds_until("keep", |_| {
-        them = (0..PEOPLE).filter(|one| is_greeted(addr, *one)).collect();
-        right(them.len())
-    });
-    assert!(came, "{them:?}");
-    them
+/// A node with the app `site`, which one who controls its space from afar
+/// deploys.
+struct Site {
+    console: Console,
+    web: String,
+    peer: String,
+    dir: tempfile::TempDir,
+    afar: tempfile::TempDir,
+    folder: tempfile::TempDir,
+}
+
+impl Site {
+    fn new() -> Self {
+        let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (mut console, web, peer) = controlled_from(dir.path(), afar.path());
+        let named = format!("controllers default {}", key_of(afar.path()));
+        drop(ask_for(&mut console, &named, 1, "ok: "));
+        Self {
+            console,
+            web,
+            peer,
+            dir,
+            afar,
+            folder: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    /// What has a command join the cluster as who controls the space.
+    fn joins(&self) -> [&str; 4] {
+        let dir = self.afar.path().to_str().unwrap();
+        ["--dir", dir, "--peer", &self.peer]
+    }
+
+    /// Deploys the component `app` by steps: what was said.
+    fn deploys(&self, app: &str) -> String {
+        let _script = built(self.folder.path(), app, "// a script");
+        let from = self.folder.path().to_str().unwrap();
+        let line = ["site", "--gradual", "--from", from];
+        let (done, said) = once("deploy", &[line, self.joins()].concat());
+        assert!(done, "{said}");
+        said
+    }
+
+    /// Steers what is on its way from afar, by `words`: whether it did what
+    /// it was to, and what was said.
+    fn steers(&self, words: &[&str]) -> (bool, String) {
+        once(
+            "apps",
+            &[&self.joins(), ["rollout", "site"].as_slice(), words].concat(),
+        )
+    }
+
+    /// Goes to the steps of 25% and 50%.
+    fn goes_on(&mut self) {
+        for share in ["25%", "50%"] {
+            let said = format!("ok: {share} of the people get version ");
+            let _next = ask_for(&mut self.console, "rollout default site next", 3, &said);
+        }
+    }
+
+    /// Waits, through rounds of the node's `keep`, until as many people as
+    /// `right` takes get a version that greets them: which.
+    fn greeted(&mut self, right: impl Fn(usize) -> bool) -> Vec<usize> {
+        let mut them = Vec::new();
+        let came = self.console.rounds_until("keep", |_| {
+            let greets = |one: &usize| is_greeted(&self.web, *one);
+            them = (0..PEOPLE).filter(greets).collect();
+            right(them.len())
+        });
+        assert!(came, "{them:?}");
+        them
+    }
+
+    /// The last `count` changes of the app, the newest first: a line each.
+    fn history(&mut self, count: usize) -> Vec<String> {
+        let told = ask_for(&mut self.console, "history default site", count, "20");
+        told.lines().map(str::to_owned).collect()
+    }
+
+    fn quits(self) {
+        assert!(self.console.quit().is_empty(), "nothing more");
+        drop(self.dir);
+    }
+}
+
+/// What is said once everybody gets `version`.
+fn everybody(version: Edition) -> String {
+    format!("ok: everybody gets version {version} of site")
 }
 
 #[test]
 fn some_people_get_a_version_before_everybody_does() {
-    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (mut console, web, peer) = controlled_from(dir.path(), afar.path());
-    let named = format!("controllers default {}", key_of(afar.path()));
-    drop(ask_for(&mut console, &named, 1, "ok: "));
-    let joins = ["--dir", afar.path().to_str().unwrap(), "--peer", &peer];
-    let folder = tempfile::tempdir().unwrap();
-    let from = ["site", "--gradual", "--from", folder.path().to_str().unwrap()];
-    let deploys = |app: &str| {
-        let _script = built(folder.path(), app, "// a script");
-        let (done, said) = once("deploy", &[from.as_slice(), &joins].concat());
-        assert!(done, "{said}");
-        said
-    };
+    let mut site = Site::new();
     let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
-    let first = deploys(GUEST);
+    let first = site.deploys(GUEST);
     assert!(
         first.contains(&format!("run version {old} of site ")),
         "there is none before it: {first}"
     );
-    let begun = deploys(WEB_GUEST);
+    let begun = site.deploys(WEB_GUEST);
     let few = format!("5% of the people get version {new} of site, the others {old}\n");
     assert!(begun.contains(&few), "{begun}");
     assert!(
-        begun.trim_end().ends_with("by 5% 10m, 25% 10m, 50% 10m"),
+        begun.contains("s, by 5% 10m, 25% 10m, 50% 10m\npeople failed so far: 0 "),
         "{begun}"
     );
-    let shown = console.ask("apps", 1);
+    let shown = site.console.ask("apps", 1);
     assert!(shown.contains(&format!(" candidate {new}")), "{shown}");
 
-    for share in ["25%", "50%"] {
-        let said = format!("ok: {share} of the people get version {new}");
-        let _next = ask_for(&mut console, "rollout default site next", 2, &said);
-    }
-    let some = greeted(&mut console, &web, |count| (4..=20).contains(&count));
+    site.goes_on();
+    let some = site.greeted(|count| (4..=20).contains(&count));
     for person in &some {
-        assert!(is_greeted(&web, *person), "whoever got it keeps it");
+        assert!(is_greeted(&site.web, *person), "whoever got it keeps it");
     }
-    let steers = |words: &[&str]| {
-        let line = [["rollout", "site"].as_slice(), words, &joins].concat();
-        once("apps", &line)
-    };
-    let (held, said) = steers(&["hold"]);
-    assert!(held && said.contains("\nheld, by "), "{said}");
-    let (_, said) = steers(&[]);
-    assert!(said.contains("\nheld, by "), "{said}");
-    let (stopped, said) = steers(&["abort"]);
-    let everybody = |version| format!("ok: everybody gets version {version} of site");
-    assert!(stopped && said.trim() == everybody(old), "{said}");
-    let (done, said) = steers(&["abort"]);
-    assert!(!done && said.contains("no version of site is on"), "{said}");
-    let _nobody = greeted(&mut console, &web, |count| count == 0);
+    for words in [["hold"].as_slice(), &[]] {
+        let (is_held, held) = site.steers(words);
+        assert!(is_held && held.contains("\nheld, by "), "{held}");
+    }
+    let (is_over, stopped) = site.steers(&["abort"]);
+    assert!(is_over && stopped.trim() == everybody(old), "{stopped}");
+    let (is_done, none) = site.steers(&["abort"]);
+    assert!(
+        !is_done && none.contains("no version of site is on"),
+        "{none}"
+    );
+    let _nobody = site.greeted(|count| count == 0);
 
-    let begins = format!("rollout default site begin {new} 50% 1h");
-    let _again = ask_for(&mut console, &begins, 2, "ok: 50% of the people");
-    let last = console.ask("rollout default site next", 1);
-    assert_eq!(last.trim(), everybody(new));
-    let _all = greeted(&mut console, &web, |count| count == PEOPLE);
-    let lost = console.ask("rollout default site hold", 1);
-    assert!(lost.starts_with("error: no version of site is"), "{lost}");
-    let told = ask_for(&mut console, "history default site", 8, "20");
+    // By itself, as soon as its time is over and the shard has the step.
+    let begins = format!("rollout default site begin {new} 50% 1s");
+    let _again = ask_for(&mut site.console, &begins, 3, "ok: 50% of the people");
+    let _all = site.greeted(|count| count == PEOPLE);
+    let settled = site.console.ask("rollout default site", 1);
+    assert_eq!(settled.trim(), everybody(new));
+    let late = site.console.ask("rollout default site hold", 1);
+    assert!(late.starts_with("error: no version of site is"), "{late}");
+    let told = site.history(9);
     let changes: Vec<_> = told
-        .lines()
+        .iter()
         .filter_map(|line| line.split(' ').nth(1))
         .collect();
     assert_eq!(
         changes,
         [
-            "100%", "50%", "stopped", "50%", "25%", "5%", "tried", "live"
+            "100%", "50%", "stopped", "held", "50%", "25%", "5%", "tried", "live"
         ],
-        "{told}"
+        "{told:?}"
     );
-    assert!(console.quit().is_empty(), "nothing more");
+    assert!(told[0].contains(" rollout "), "nobody did that: {told:?}");
+    site.quits();
+}
+
+#[test]
+fn a_version_that_fails_people_is_stopped_by_itself() {
+    let mut site = Site::new();
+    let _first = site.deploys(WEB_GUEST);
+    let _all = site.greeted(|count| count == PEOPLE);
+    // Two of its pages have one name, on which it gives up whatever it is
+    // asked.
+    let broken = site.afar.path().join("broken");
+    patched(b"/add", b"/big", &broken);
+    let _begun = site.deploys(broken.to_str().unwrap());
+    site.goes_on();
+    let mut asked = 0..;
+    let settled = everybody(edition_of(WEB_GUEST));
+    let is_stopped = (0..ROUNDS).any(|_| {
+        for person in asked.by_ref().take(PEOPLE) {
+            let _answered = is_greeted(&site.web, person);
+        }
+        site.console.after("beat");
+        site.steers(&[]).1.trim() == settled
+    });
+    assert!(is_stopped);
+    let _again = site.greeted(|count| count == PEOPLE);
+    let told = site.history(6);
+    assert!(
+        told[0].contains(" stopped ") && told[0].contains(" rollout "),
+        "{told:?}"
+    );
+    site.quits();
 }

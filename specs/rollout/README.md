@@ -10,9 +10,9 @@ The meta shard records the version an app runs and at most one candidate beside 
 takes these records at its own pace. So for a while one shard may still run a candidate that another
 has given up.
 
-This is a design. In the code, every new version goes to everybody at once
-([`editions.rs`](../../crates/storage/src/command/install/editions.rs)). The model is
-[`rollout.qnt`](rollout.qnt).
+In the code, the records are [`rollouts.rs`](../../crates/meta/src/apps/rollouts.rs), and a shard
+picks the version with [`cohort.rs`](../../crates/procedures/cohort/src/cohort.rs). The model
+is [`rollout.qnt`](rollout.qnt).
 
 ## What it checks
 
@@ -37,8 +37,9 @@ This is a design. In the code, every new version goes to everybody at once
 - **An order to move on names the stage.** Two people who ask for the next stage at once move it by
   one, not by two.
 - **A shard skips records older than what it has.** A leader may log late what it read before.
-- **Every node has to report** before a candidate moves on by itself, and only after every shard has
-  the stage. A new leader of the meta shard asks them all again.
+- **Every shard has to report** that it has the stage before a candidate moves on by itself. The meta
+  shard records the reports, so its next leader knows them too. One that comes late, about an earlier
+  stage, changes nothing.
 
 ## What it leaves out
 
@@ -51,5 +52,5 @@ This is a design. In the code, every new version goes to everybody at once
 - When the body of a version may be deleted: [`disuse`](../disuse/README.md). Who may start a
   candidate: [`publish`](../publish/README.md).
 
-Instance `two` has two shards, two nodes and four people. One of them gets the candidate at the first
+Instance `two` has two shards and four people. One of them gets the candidate at the first
 stage, and two at the second.

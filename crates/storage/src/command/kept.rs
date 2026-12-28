@@ -116,10 +116,13 @@ impl Procedures {
         let kept = Kept::installed(modules::body(digest), self.allowance(), digest);
         let noting = self.journal.of(app);
         // One that names its version is of nobody who gets either.
-        let editions = self.apps.get(app).filter(|_| call.edition().is_none());
-        let noting = match editions.and_then(Editions::candidate) {
-            Some(candidate) => noting.comparing(candidate, call.person()),
-            None => noting,
+        let noting = if call.edition().is_some() {
+            noting.trying()
+        } else {
+            match self.apps.get(app).and_then(Editions::candidate) {
+                Some(candidate) => noting.comparing(candidate, call.person()),
+                None => noting,
+            }
         };
         Ok(kept.reaching(grants.graph()).noted(noting))
     }
@@ -372,7 +375,7 @@ impl Procedures {
             Install::Trial { app, .. } => self.apps.contains_key(app),
             Install::Switch { app, digest } => {
                 let kept = self.apps.get(app);
-                kept.is_some_and(|editions| editions.all().any(|held| held == *digest))
+                kept.is_some_and(|editions| editions.roles().any(|(_, held)| held == *digest))
             }
             Install::App { .. }
             | Install::Removal(_)

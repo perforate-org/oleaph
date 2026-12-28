@@ -25,6 +25,17 @@ pub(super) fn answers(console: &mut Console, chore: &str, site: (&str, &str), as
     assert!(answered, "{target}: {shown}");
 }
 
+/// Writes [`WEB_GUEST`] to `to` with `new` over the first `old` in it, which
+/// is as long: another version of it.
+pub(super) fn patched(old: &[u8], new: &[u8], to: &Path) {
+    assert_eq!(old.len(), new.len(), "in its place");
+    let mut app = std::fs::read(WEB_GUEST).unwrap();
+    let at = app.windows(old.len()).position(|part| part == old).unwrap();
+    let named = app.iter_mut().skip(at).zip(new);
+    named.for_each(|(byte, other)| *byte = *other);
+    std::fs::write(to, app).unwrap();
+}
+
 /// Leaves in `folder` what a build would: the app in the file `app`, and a
 /// script of 4,000 lines which starts with `first`, for the bucket `pages`:
 /// the script's name.
@@ -114,12 +125,7 @@ fn deploys(
 
     // The next one has another file, and pages still ask for that of this one.
     let next = folder.path().join("next");
-    let (one, two) = (b"the-file-of-one", b"the-file-of-two");
-    let mut app = std::fs::read(WEB_GUEST).unwrap();
-    let at = app.windows(one.len()).position(|part| part == one).unwrap();
-    let named = app.iter_mut().skip(at).zip(two);
-    named.for_each(|(byte, other)| *byte = *other);
-    std::fs::write(&next, app).unwrap();
+    patched(b"the-file-of-one", b"the-file-of-two", &next);
     let third = built(folder.path(), next.to_str().unwrap(), "// three");
     std::fs::remove_file(next).unwrap();
     drop(shown(deploy(&from)));

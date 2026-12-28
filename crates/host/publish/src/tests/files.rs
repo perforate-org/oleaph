@@ -169,9 +169,11 @@ async fn a_job_puts_a_version_with_its_files() {
     *entrance.book.comes.lock() = Ok(placed());
     let plan: Plan = "5% 1h, 50% 1h".parse().unwrap();
     let _slow = put(&next, Wanted::by(plan.clone())).await;
-    let published = entrance.book.published.lock();
-    let plans: Vec<_> = published.iter().map(Publication::plan).collect();
-    assert_eq!(plans.last(), Some(&Some(&plan)));
+    let plans: Vec<_> = {
+        let published = entrance.book.published.lock();
+        published.iter().map(|one| one.plan().cloned()).collect()
+    };
+    assert_eq!(plans.last(), Some(&Some(plan)));
     assert!(plans.iter().rev().skip(1).all(Option::is_none), "{plans:?}");
 }
 

@@ -116,14 +116,14 @@ impl Deploying {
                 _ => return Err(UsageError::Option(arg)),
             }
         }
-        let hasty = match haste {
+        let said = match haste {
             Haste::Unsaid => None,
             Haste::Gradual => Some("--gradual"),
             Haste::Now => Some("--now"),
         };
-        let other = pull.map(|_| "--pr").or(debut.map(|_| "--preview"));
-        if let (Some(hasty), Some(other)) = (hasty, other) {
-            return Err(UsageError::Both(hasty, other));
+        let other = pull.map(|_| "--pr").or_else(|| debut.map(|_| "--preview"));
+        if let (Some(said), Some(other)) = (said, other) {
+            return Err(UsageError::Both(said, other));
         }
         let right = match (pull, close, debut) {
             (Some(_), _, Some(_)) => return Err(UsageError::Both("--pr", "--preview")),

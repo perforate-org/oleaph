@@ -3,8 +3,9 @@
 /// Giving a new version of an app to some people first, to more of them stage
 /// by stage, and to nobody any more if it fails.
 ///
-/// This is a design: the code has only versions that everybody gets at once
-/// (`crates/storage/src/command/install/editions.rs`).
+/// The records are `crates/meta/src/apps/rollouts.rs`. A shard takes them in
+/// `crates/node/src/chores/install.rs`, and picks a person's version in
+/// `crates/procedures/cohort/src/cohort.rs`.
 ///
 /// The rules:
 ///
@@ -22,8 +23,9 @@
 ///   records it has then.
 /// - Whoever moves a candidate on names its turn and its stage, and whoever
 ///   stops it names its turn. The meta shard refuses what is not so any more.
-/// - A candidate moves on by itself only once each node said, after all
-///   shards had this stage, what it saw; and not while a person holds it.
+/// - A candidate moves on by itself only once the leader of each shard told the
+///   meta shard, which records it, that the shard has this stage; and not while
+///   a person holds it.
 ///
 /// The model is of one app and of `cft` spaces. That the replicas of a shard
 /// agree on its log is `specs/raft`, so a shard here is its state. Whatever is
@@ -31,7 +33,6 @@
 /// replaced, or a node that was cut off, still sends what it decided before.
 module rollout {
   const Shards: Set[str]
-  const Nodes: Set[str]
   const Bodies: Set[str]
   /// The people, `0..PEOPLE - 1`, which are also the numbers they can have.
   const PEOPLE: int
@@ -67,8 +68,13 @@ module rollout {
     | Next({ turn: int, stage: int })
     // A person wants it to stay at the stage it has.
     | Hold(int)
+    // A person wants it to go on by itself again.
+    | Resume(int)
     // A person or the counts of failures want it gone.
     | Abort(int)
+
+  /// The stage that a shard has, as its leader tells it.
+  type Say = { shard: str, turn: int, stage: int }
 
   /// A call of a person, with what the node that sends it knew then.
   type Call = { shard: str, person: int, saw: Record }
@@ -94,8 +100,10 @@ module rollout {
   var reads: Set[Record]
   /// Orders on their way, for ever.
   var orders: Set[Order]
-  /// The last stage that each node said it saw everywhere, as the leader of
-  /// the meta shard knows it.
+  /// What leaders of shards tell of the stage that theirs has, on its way.
+  var says: Set[Say]
+  /// The last stage that each shard is known to have, as the meta shard
+  /// records it.
   var told: str -> { turn: int, stage: int }
   /// Calls on their way.
   var calls: Set[Call]
@@ -136,7 +144,7 @@ module rollout {
   // ------------------------------------------------------------------
 
   action othersSame: bool = all {
-    shards' = shards, reads' = reads, orders' = orders, told' = told, calls' = calls, ran' = ran,
+    shards' = shards, reads' = reads, orders' = orders, told' = told, says' = says, calls' = calls, ran' = ran,
   }
 
   /// The records are `next` from now on.
@@ -172,7 +180,7 @@ module rollout {
   /// The candidate `c` goes to its next stage, or to everybody.
   action moved(c: Candidate, named: int, alone: bool): bool = all {
     if (c.stage + 1 < SHARES.length())
-      recorded(record.live, Widening({ ...c, stage: c.stage + 1, held: false }))
+      recorded(record.live, Widening({ ...c, stage: c.stage + 1 }))
     else recorded({ turn: c.turn, body: c.body }, Still),
     moves' = moves.append({
       turn: c.turn, stage: c.stage, named: named, alone: alone, held: c.held,
@@ -200,6 +208,11 @@ module rollout {
               recorded(record.live, Widening({ ...c, held: true })),
               turns' = turns, stopped' = stopped, moves' = moves,
             }
+          | Resume(turn) => all {
+              turn == c.turn, c.held,
+              recorded(record.live, Widening({ ...c, held: false })),
+              turns' = turns, stopped' = stopped, moves' = moves,
+            }
           | Abort(turn) => all {
               turn == c.turn,
               recorded(record.live, Still),
@@ -221,28 +234,41 @@ module rollout {
   action ordered(order: Order): bool = all {
     not(orders.contains(order)),
     orders' = orders.union(Set(order)),
-    recordsSame, shards' = shards, reads' = reads, told' = told, calls' = calls, ran' = ran,
+    recordsSame, shards' = shards, reads' = reads, told' = told, says' = says, calls' = calls, ran' = ran,
   }
 
-  /// `n` looked at every shard, found the same stage, and says what failed.
-  action tell(n: str): bool = all {
-    record.rollout != Still,
-    Shards.forall(s => shards.get(s).rollout == record.rollout),
-    told' = told.set(n, { turn: turnOf(record.rollout), stage: stageOf(record.rollout) }),
-    recordsSame, shards' = shards, reads' = reads, orders' = orders, calls' = calls, ran' = ran,
+  /// The leader of `s` tells which stage the shard has.
+  action tell(s: str): bool = {
+    val here = shards.get(s).rollout
+    val say = { shard: s, turn: turnOf(here), stage: stageOf(here) }
+    all {
+      here != Still,
+      not(says.contains(say)),
+      says' = says.union(Set(say)),
+      told' = told, recordsSame,
+      shards' = shards, reads' = reads, orders' = orders, calls' = calls, ran' = ran,
+    }
   }
 
-  /// Another leader of the meta shard knows of nothing yet.
-  action replaced: bool = all {
-    told' = Nodes.mapBy(_ => { turn: 0, stage: 0 }),
-    recordsSame, shards' = shards, reads' = reads, orders' = orders, calls' = calls, ran' = ran,
+  /// The meta shard hears it, maybe late and more than once: what it is told
+  /// of an earlier stage, or of another turn than it records, changes nothing.
+  action hear(say: Say): bool = {
+    val had = told.get(say.shard)
+    all {
+      says.contains(say),
+      say.turn == turnOf(record.rollout),
+      had.turn != say.turn or had.stage < say.stage,
+      told' = told.set(say.shard, { turn: say.turn, stage: say.stage }),
+      says' = says, recordsSame,
+      shards' = shards, reads' = reads, orders' = orders, calls' = calls, ran' = ran,
+    }
   }
 
   /// The leader finds that the candidate may go on.
   action judge: bool = match record.rollout {
     | Still => all { false, recordsSame, othersSame }
     | Widening(c) => all {
-        Nodes.forall(n => told.get(n) == { turn: c.turn, stage: c.stage }),
+        Shards.forall(s => told.get(s) == { turn: c.turn, stage: c.stage }),
         ordered(Onward({ turn: c.turn, stage: c.stage })),
       }
   }
@@ -254,6 +280,7 @@ module rollout {
     | Widening(c) =>
         if (what == "next") ordered(Next({ turn: c.turn, stage: c.stage }))
         else if (what == "hold") ordered(Hold(c.turn))
+        else if (what == "resume") ordered(Resume(c.turn))
         else ordered(Abort(c.turn))
   }
 
@@ -265,21 +292,21 @@ module rollout {
   action read: bool = all {
     not(reads.contains(record)),
     reads' = reads.union(Set(record)),
-    recordsSame, shards' = shards, orders' = orders, told' = told, calls' = calls, ran' = ran,
+    recordsSame, shards' = shards, orders' = orders, told' = told, says' = says, calls' = calls, ran' = ran,
   }
 
   /// The shard `s` logs what one of its leaders read.
   action take(s: str, found: Record): bool = all {
     reads.contains(found),
     shards' = shards.setBy(s, had => if (found.stamp > had.stamp) found else had),
-    recordsSame, reads' = reads, orders' = orders, told' = told, calls' = calls, ran' = ran,
+    recordsSame, reads' = reads, orders' = orders, told' = told, says' = says, calls' = calls, ran' = ran,
   }
 
   /// `person` calls the app through a node that last looked at the records
   /// when they were `saw`.
   action call(s: str, person: int, saw: Record): bool = all {
     calls' = calls.union(Set({ shard: s, person: person, saw: saw })),
-    recordsSame, shards' = shards, reads' = reads, orders' = orders, told' = told, ran' = ran,
+    recordsSame, shards' = shards, reads' = reads, orders' = orders, told' = told, says' = says, ran' = ran,
   }
 
   /// The shard applies the call `c`.
@@ -292,7 +319,7 @@ module rollout {
         shard: c.shard, person: c.person, stamp: here.stamp,
         version: picks(here, c.person),
       }),
-      recordsSame, shards' = shards, reads' = reads, orders' = orders, told' = told,
+      recordsSame, shards' = shards, reads' = reads, orders' = orders, told' = told, says' = says,
     }
   }
 
@@ -309,7 +336,8 @@ module rollout {
       shards' = Shards.mapBy(_ => first),
       reads' = Set(first),
       orders' = Set(),
-      told' = Nodes.mapBy(_ => { turn: 0, stage: 0 }),
+      says' = Set(),
+      told' = Shards.mapBy(_ => { turn: 0, stage: 0 }),
       calls' = Set(),
       stopped' = Map(),
       ran' = List(),
@@ -324,17 +352,16 @@ module rollout {
 
   action step: bool = {
     nondet s = Shards.oneOf()
-    nondet n = Nodes.oneOf()
     nondet body = Bodies.oneOf()
     nondet person = 0.to(PEOPLE - 1).oneOf()
     nondet found = reads.oneOf()
-    nondet what = Set("next", "hold", "abort").oneOf()
+    nondet what = Set("next", "hold", "resume", "abort").oneOf()
     any {
       start(body),
       now(body),
       { nondet order = orders.oneOf() obey(order) },
-      tell(n),
-      replaced,
+      tell(s),
+      { nondet say = says.oneOf() hear(say) },
       judge,
       want(what),
       read,
@@ -348,14 +375,14 @@ module rollout {
   /// candidate go all the way.
   action hurry: bool = {
     nondet s = Shards.oneOf()
-    nondet n = Nodes.oneOf()
     nondet body = Bodies.oneOf()
     nondet person = 0.to(PEOPLE - 1).oneOf()
     nondet found = reads.oneOf()
     any {
       all { record.rollout == Still, start(body) },
       { nondet order = orders.oneOf() obey(order) },
-      all { told.get(n) != { turn: turnOf(record.rollout), stage: stageOf(record.rollout) }, tell(n) },
+      tell(s),
+      { nondet say = says.oneOf() hear(say) },
       judge,
       read,
       all { shards.get(s) != record, take(s, record) },
@@ -419,18 +446,25 @@ module rollout {
     stopped.keys().contains(turnOf(shards.get(s).rollout))))
 }
 
-/// Two shards and two nodes, and four people of whom one, then two, get the
+/// Two shards, and four people of whom one, then two, get the
 /// candidate first.
 module two {
-  import rollout(Shards = Set("s", "t"), Nodes = Set("A", "B"), Bodies = Set("x", "y", "z"),
+  import rollout(Shards = Set("s", "t"), Bodies = Set("x", "y", "z"),
     PEOPLE = 4, SHARES = List(1, 2), CHANGES = 6).*
 
   /// Every shard takes the records as they are.
   run spread: bool =
     read.then(take("s", record)).then(take("t", record))
 
-  /// Both nodes say what they saw, and the leader lets it go on.
-  run judged: bool = tell("A").then(tell("B")).then(judge)
+  /// The leaders of both shards tell the stage that theirs has, and the leader
+  /// of the meta shard lets it go on.
+  run judged: bool = heard("s").then(heard("t")).then(judge)
+
+  /// The leader of `s` tells the stage that it has, and is heard.
+  run heard(s: str): bool = {
+    val say = { shard: s, turn: turnOf(record.rollout), stage: stageOf(record.rollout) }
+    tell(s).then(hear(say))
+  }
 
   /// `person` calls through a node that knows the records as they are, and
   /// is served by `s`.
@@ -525,23 +559,29 @@ module two {
     begin("x").then(start("y")).then(obeyed(Hold(1)))
       .then(obeyed(Next({ turn: 1, stage: 0 })))
       .expect(safety and turnOf(record.rollout) == 1 and stageOf(record.rollout) == 1)
+  run aResumedOneGoesOnTest =
+    begin("x").then(start("y")).then(obeyed(Hold(1))).then(obeyed(Resume(1)))
+      .then(spread).then(judged)
+      .then(obey(Onward({ turn: 1, stage: 0 })))
+      .expect(safety and stageOf(record.rollout) == 1)
 
   /// Nobody speaks of a stage that some shard does not have.
   run aShardThatLagsHoldsItTest =
-    begin("x").then(start("y")).then(read).then(take("s", record)).then(tell("A")).fail()
+    begin("x").then(start("y")).then(read).then(take("s", record)).then(tell("t")).fail()
 
-  /// A node that says nothing holds it, and so does what was said of the
-  /// stage before, or to another leader.
-  run aSilentNodeHoldsItTest =
-    begin("x").then(start("y")).then(spread).then(tell("A")).then(judge).fail()
+  /// A shard that says nothing holds it, and so does what was said of the
+  /// stage before, also when it is heard late.
+  run aSilentShardHoldsItTest =
+    begin("x").then(start("y")).then(spread).then(heard("s")).then(judge).fail()
   run whatWasSaidOfTheStageBeforeTest =
     begin("x").then(start("y")).then(spread).then(judged)
       .then(obey(Onward({ turn: 1, stage: 0 }))).then(spread)
       .then(judge)
       .fail()
-  run aNewLeaderAsksAgainTest =
-    begin("x").then(start("y")).then(spread).then(tell("A")).then(tell("B"))
-      .then(replaced).then(judge)
+  run whatIsHeardLateTest =
+    begin("x").then(start("y")).then(spread).then(judged)
+      .then(obey(Onward({ turn: 1, stage: 0 }))).then(spread).then(judged)
+      .then(hear({ shard: "s", turn: 1, stage: 0 }))
       .fail()
 
   /// A version for everybody at once ends the candidate, and so does another

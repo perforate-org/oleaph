@@ -3154,6 +3154,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-cohort"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "oleaph-codec",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-consensus"
 version = "0.0.1"
 dependencies = [
@@ -3978,6 +3988,7 @@ name = "oleaph-rollout"
 version = "0.0.1"
 dependencies = [
  "oleaph-codec",
+ "oleaph-cohort",
  "oleaph-storage",
  "proptest",
  "thiserror",
@@ -4103,6 +4114,7 @@ dependencies = [
  "lara-graph",
  "mimalloc",
  "oleaph-codec",
+ "oleaph-cohort",
  "oleaph-cow",
  "oleaph-crypto",
  "oleaph-field",

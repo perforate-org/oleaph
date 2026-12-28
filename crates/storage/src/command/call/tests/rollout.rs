@@ -1,5 +1,6 @@
 //! Calls of an app that some people get another version of.
 
+use oleaph_cohort::{Cohort, Person};
 use oleaph_crypto::Principal;
 
 use super::apps::{in_shop, install, of_shop, prepare, shop, version};
@@ -8,7 +9,7 @@ use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::body::Digest;
 use crate::command::call::Call;
-use crate::command::install::{Caller, Candidate, Install, Person};
+use crate::command::install::{Caller, Candidate, Install};
 use crate::command::outcall::message::Message;
 use crate::command::outcall::{Outcall, OutcallId, Outcalled, Recipient, Sent};
 use crate::command::txn::WriteBatch;
@@ -16,7 +17,7 @@ use crate::group;
 use crate::outcome::Outcome;
 use crate::state::KvState;
 use crate::version::Version;
-use crate::{Edition, Editions, Incoming, Method, Shown};
+use crate::{Edition, Editions, Incoming, Method, Others, Shown};
 
 /// Has `share` of the people get the version of `body` of `shop`, which runs
 /// that of `live`, once the shard has both.
@@ -24,7 +25,10 @@ fn widen(state: &mut KvState, version: u64, bodies: (&str, &str), share: &str) {
     let (live, body) = bodies;
     let mut editions = Editions::new(Digest::component(live.as_bytes()));
     let digest = Digest::component(body.as_bytes());
-    assert!(editions.begin(Candidate::new(digest, 1, share.parse().unwrap())));
+    assert!(editions.begin(Candidate::new(
+        digest,
+        Cohort::new(1, share.parse().unwrap())
+    )));
     let versions = Install::Versions {
         app: shop(),
         editions,
@@ -151,4 +155,36 @@ fn whom_either_version_fails_is_told_once() {
         panic!("only the old one fails: {counts:?}");
     };
     assert!((4..16).contains(old), "about half of 20: {old}");
+    assert_eq!(told.others(), Others::AsBefore, "who knows");
+}
+
+#[test]
+fn a_version_that_fails_only_since_another_set_out_is_told() {
+    interpreting();
+    let incoming = Incoming::new(Method::Get, "/", Vec::new(), Vec::new());
+    for (before, tried, others) in [
+        ("echo", "fail", Others::Worse),
+        ("fail", "echo", Others::AsBefore),
+    ] {
+        let mut state = KvState::default();
+        let _tried = install(&mut state, 1, version(tried));
+        let _live = install(&mut state, 2, version(before));
+        let mut at = 2;
+        let mut answers = |shard: &mut KvState, call: Call| {
+            at += 1;
+            let _answered = apply(shard, at, call);
+        };
+        let beside = Shown::beside(shop(), Edition::of(Digest::component(tried.as_bytes())));
+        for _ in 0..100 {
+            answers(&mut state, Call::web(shop(), &incoming).unwrap());
+            answers(&mut state, Call::web(beside.clone(), &incoming).unwrap());
+        }
+        widen(&mut state, 500, ("fail", "echo"), "50%");
+        for name in 0_u8..40 {
+            let call = Call::web(shop(), &incoming).unwrap();
+            let call = call.of_person(Some(Person::named(&[name])));
+            let _answered = apply(&mut state, 501 + u64::from(name), call);
+        }
+        assert_eq!(state.told(&shop()).others(), others, "{before} before");
+    }
 }

@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use futures_util::FutureExt as _;
 use oleaph_meta::Leaving;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Candidate, Debut, Destinations, Digest, Editions, Fuel, Heap,
-    Install, Outcome, ReadFuel, Searchable, Version, Writers,
+    Allowance, AppName, Bodies, Candidate, Cohort, Debut, Destinations, Digest, Editions, Fuel,
+    Heap, Install, Outcome, ReadFuel, Searchable, Version, Writers,
 };
 
 use super::{ERASING, Shape, Step, Steps, asserted, changes, recounted};
@@ -265,7 +265,7 @@ fn a_version_for_some_people_goes_once_it_is_ready_too() {
     let installed = recorded.clone();
     let shop = recorded.apps.get_mut(&app("shop")).unwrap();
     let lost = Digest::component(b"lost");
-    assert!(shop.begin(Candidate::new(lost, 1, "5%".parse().unwrap())));
+    assert!(shop.begin(Candidate::new(lost, Cohort::new(1, "5%".parse().unwrap()))));
     let asked = std::cell::RefCell::new(Vec::new());
     let made = changes(recorded.clone(), &installed, |digest| {
         asked.borrow_mut().push(digest);
