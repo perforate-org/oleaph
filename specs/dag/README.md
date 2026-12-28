@@ -141,7 +141,7 @@ that rule, a slot whose leader made two blocks could wait for its vote for ever.
 
 Each paper proves its own protocol, and none proves these together. [`lean`](../../lean/README.md)
 does: `agreement`, `ordered` and `votesBind` hold for committees of every size and runs of every
-length. A change to the rules here changes them there too.
+length, and across changes of the committee. A change to the rules here changes them there too.
 
 ## In the code only
 

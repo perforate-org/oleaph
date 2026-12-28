@@ -2,14 +2,14 @@
 //! (`*2\r\n$3\r\nGET\r\n$1\r\nk\r\n`), or a line of words, as typed into
 //! a terminal (`GET k\r\n`).
 //!
-//! [`parse`] reads one request from the start of what arrived so far: the
-//! request and the bytes it took, or that more must arrive first. It
-//! never reads past what it was given, so a request cut anywhere is
-//! [`Parsed::Partial`] until the rest arrives.
+//! A [`Reader`] takes the bytes as they arrive, cut anywhere, and gives
+//! each request once it is whole. It goes on from where it was, and never
+//! reads again what it read, so a request costs what its bytes do however
+//! many pieces it comes in.
 
-/// The longest bulk string a request may hold, as Redis's
-/// `proto-max-bulk-len` sets by default: 512 MiB.
-pub const MAX_BULK: usize = 512 << 20;
+/// The most that one request may hold: what a shard's log takes in one
+/// command. A longer one could only be refused once it had all arrived.
+pub const MAX_REQUEST: usize = 64 << 20;
 
 /// The most arguments one request may hold, as Redis allows.
 pub const MAX_ARGS: usize = 1 << 20;
@@ -17,6 +17,12 @@ pub const MAX_ARGS: usize = 1 << 20;
 /// The longest line: a request typed as words, or the header of an
 /// array or a bulk string. Redis allows 64 KiB.
 pub const MAX_LINE: usize = 64 << 10;
+
+/// What an argument takes beside its bytes, about.
+const ARG: usize = size_of::<Vec<u8>>();
+
+/// How many bytes a reader keeps room for between requests, at most.
+const KEPT: usize = 64 << 10;
 
 /// One request: the command's name and its arguments, each as bytes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -56,17 +62,6 @@ impl Request {
     }
 }
 
-/// What the start of the bytes that arrived holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Parsed {
-    /// A whole request, which took this many bytes. An empty request,
-    /// an empty array or a blank line, is to be skipped.
-    Request(Request, usize),
-    /// Not a whole request yet: more must arrive.
-    Partial,
-}
-
 /// Why the bytes are not a request. The connection cannot go on: where
 /// the next request starts is not known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -78,9 +73,12 @@ pub enum Malformed {
     /// An array's length is not a number, or past [`MAX_ARGS`].
     #[error("invalid multibulk length")]
     ArrayLength,
-    /// A bulk string's length is not a number, or past [`MAX_BULK`].
+    /// A bulk string's length is not a number.
     #[error("invalid bulk length")]
     BulkLength,
+    /// A request would hold more than [`MAX_REQUEST`].
+    #[error("too big request")]
+    LongRequest,
     /// An array holds something other than bulk strings.
     #[error("expected '$', got something else")]
     NotBulk,
@@ -92,101 +90,152 @@ pub enum Malformed {
     Unbalanced,
 }
 
-/// Reads one request from the start of `bytes`.
-///
-/// # Errors
-///
-/// When the bytes are not a request: see [`Malformed`].
-pub fn parse(bytes: &[u8]) -> Result<Parsed, Malformed> {
-    match bytes.split_first() {
-        None => Ok(Parsed::Partial),
-        Some((b'*', rest)) => array(bytes, rest),
-        Some(_) => inline(bytes),
-    }
+/// Reads requests from bytes that arrive in pieces.
+#[derive(Debug, Default)]
+pub struct Reader {
+    /// What arrived, from the last piece that was not all read.
+    arrived: Vec<u8>,
+    /// How many of those are read.
+    taken: usize,
+    /// How many after them are known to hold no end of a line.
+    searched: usize,
+    /// The array whose arguments are arriving, if one is.
+    array: Option<Array>,
 }
 
-/// An array of bulk strings, whose header follows the `*` at the start
-/// of `all`.
-fn array(all: &[u8], header: &[u8]) -> Result<Parsed, Malformed> {
-    let Some((count, mut rest)) = line(header)? else {
-        return Ok(Parsed::Partial);
-    };
-    // Redis takes a length of zero or less as an empty request.
-    let count = number(count).ok_or(Malformed::ArrayLength)?;
-    let count = usize::try_from(count).unwrap_or(0);
-    if count > MAX_ARGS {
-        return Err(Malformed::ArrayLength);
+/// An array of bulk strings that did not all arrive yet.
+#[derive(Debug)]
+struct Array {
+    /// How many arguments are to come.
+    left: usize,
+    args: Vec<Vec<u8>>,
+    /// What it may still hold.
+    room: usize,
+    /// The length of the bulk string whose header came last, if the string
+    /// did not.
+    bulk: Option<usize>,
+}
+
+impl Reader {
+    /// Takes `bytes`, which follow those it has.
+    pub fn push(&mut self, bytes: &[u8]) {
+        drop(self.arrived.drain(..std::mem::take(&mut self.taken)));
+        if self.arrived.is_empty() {
+            self.arrived.shrink_to(KEPT);
+        }
+        self.arrived.extend_from_slice(bytes);
     }
-    // At least four bytes an argument, so a count past what arrived
-    // reserves no more than arrived.
-    let mut args = Vec::with_capacity(count.min(rest.len().checked_div(4).unwrap_or(0)));
-    for _ in 0..count {
-        let Some((arg, after)) = bulk(rest)? else {
-            return Ok(Parsed::Partial);
+
+    /// How many of the bytes it has are not read.
+    #[must_use]
+    pub const fn unread(&self) -> usize {
+        self.arrived.len().saturating_sub(self.taken)
+    }
+
+    /// The next request, unless more must arrive before it is whole. One of
+    /// nothing, an empty array or a blank line, is to be skipped.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes are not a request: see [`Malformed`]. Nothing can be
+    /// read after that.
+    pub fn read(&mut self) -> Result<Option<Request>, Malformed> {
+        let mut array = match self.array.take() {
+            Some(array) => array,
+            None => match self.line()? {
+                None => return Ok(None),
+                Some([b'*', count @ ..]) => Array::of(count)?,
+                Some(text) => {
+                    let args = words(text).ok_or(Malformed::Unbalanced)?;
+                    return Ok(Some(Request::new(args)));
+                }
+            },
         };
-        args.push(arg.to_vec());
-        rest = after;
+        while let Some(left) = array.left.checked_sub(1) {
+            let Some(arg) = self.bulk(&mut array)? else {
+                self.array = Some(array);
+                return Ok(None);
+            };
+            array.args.push(arg);
+            array.left = left;
+        }
+        Ok(Some(Request::new(array.args)))
     }
-    Ok(Parsed::Request(Request::new(args), taken(all, rest)))
-}
 
-/// Something read from the start of some bytes, and what follows it.
-type Split<'bytes> = (&'bytes [u8], &'bytes [u8]);
-
-/// One bulk string at the start of `bytes`, and what follows it.
-fn bulk(bytes: &[u8]) -> Result<Option<Split<'_>>, Malformed> {
-    let Some((tag, header)) = bytes.split_first() else {
-        return Ok(None);
-    };
-    if *tag != b'$' {
-        return Err(Malformed::NotBulk);
-    }
-    let Some((length, rest)) = line(header)? else {
-        return Ok(None);
-    };
-    let length = number(length)
-        .and_then(|length| usize::try_from(length).ok())
-        .filter(|length| *length <= MAX_BULK)
-        .ok_or(Malformed::BulkLength)?;
-    let Some((body, after)) = rest.split_at_checked(length) else {
-        return Ok(None);
-    };
-    match after.split_at_checked(2) {
-        None => Ok(None),
-        Some((b"\r\n", after)) => Ok(Some((body, after))),
-        Some(_) => Err(Malformed::Unterminated),
-    }
-}
-
-/// A request typed as one line of words.
-fn inline(all: &[u8]) -> Result<Parsed, Malformed> {
-    let Some((text, rest)) = line(all)? else {
-        return Ok(Parsed::Partial);
-    };
-    let args = words(text).ok_or(Malformed::Unbalanced)?;
-    Ok(Parsed::Request(Request::new(args), taken(all, rest)))
-}
-
-/// The line at the start of `bytes`, without its end, and what follows
-/// it; `None` when it has not ended yet. A line ends with `\n`, after
-/// an optional `\r`.
-fn line(bytes: &[u8]) -> Result<Option<Split<'_>>, Malformed> {
-    let Some(end) = bytes.iter().take(MAX_LINE).position(|byte| *byte == b'\n') else {
-        return if bytes.len() >= MAX_LINE {
-            Err(Malformed::LongLine)
+    /// The next argument of `array`, unless more must arrive first.
+    fn bulk(&mut self, array: &mut Array) -> Result<Option<Vec<u8>>, Malformed> {
+        let length = if let Some(length) = array.bulk {
+            length
         } else {
-            Ok(None)
+            let Some(header) = self.line()? else {
+                return Ok(None);
+            };
+            let length = array.length(header)?;
+            *array.bulk.insert(length)
         };
-    };
-    let (text, rest) = bytes.split_at_checked(end).ok_or(Malformed::LongLine)?;
-    let rest = rest.get(1..).unwrap_or_default();
-    let text = text.strip_suffix(b"\r").unwrap_or(text);
-    Ok(Some((text, rest)))
+        let rest = self.arrived.get(self.taken..).unwrap_or_default();
+        let Some((body, [first, second, ..])) = rest.split_at_checked(length) else {
+            return Ok(None);
+        };
+        if [*first, *second] != *b"\r\n" {
+            return Err(Malformed::Unterminated);
+        }
+        let body = body.to_vec();
+        self.taken = self.taken.saturating_add(length).saturating_add(2);
+        array.bulk = None;
+        Ok(Some(body))
+    }
+
+    /// The next line, without its end, unless that is yet to arrive. A line
+    /// ends with `\n`, after an optional `\r`.
+    fn line(&mut self) -> Result<Option<&[u8]>, Malformed> {
+        let rest = self.arrived.get(self.taken..).unwrap_or_default();
+        let within = rest.get(..MAX_LINE).unwrap_or(rest);
+        let unseen = within.get(self.searched..).unwrap_or_default();
+        let Some(end) = unseen.iter().position(|byte| *byte == b'\n') else {
+            if within.len() == MAX_LINE {
+                return Err(Malformed::LongLine);
+            }
+            self.searched = within.len();
+            return Ok(None);
+        };
+        let start = self.taken;
+        let end = start.saturating_add(self.searched).saturating_add(end);
+        self.taken = end.saturating_add(1);
+        self.searched = 0;
+        let text = self.arrived.get(start..end).unwrap_or_default();
+        Ok(Some(text.strip_suffix(b"\r").unwrap_or(text)))
+    }
 }
 
-/// How many bytes of `all` come before `rest`, a tail of it.
-const fn taken(all: &[u8], rest: &[u8]) -> usize {
-    all.len().saturating_sub(rest.len())
+impl Array {
+    /// An array of as many arguments as `count` spells.
+    fn of(count: &[u8]) -> Result<Self, Malformed> {
+        let count = number(count).ok_or(Malformed::ArrayLength)?;
+        // Redis takes a length of zero or less as an empty request.
+        let left = usize::try_from(count).unwrap_or(0);
+        if left > MAX_ARGS {
+            return Err(Malformed::ArrayLength);
+        }
+        Ok(Self {
+            left,
+            args: Vec::new(),
+            room: MAX_REQUEST,
+            bulk: None,
+        })
+    }
+
+    /// The length of the bulk string that `header` starts, for which it has
+    /// room.
+    fn length(&mut self, header: &[u8]) -> Result<usize, Malformed> {
+        let length = header.strip_prefix(b"$").ok_or(Malformed::NotBulk)?;
+        let length = number(length).and_then(|length| usize::try_from(length).ok());
+        let length = length.ok_or(Malformed::BulkLength)?;
+        let room = self.room.checked_sub(ARG);
+        let room = room.and_then(|room| room.checked_sub(length));
+        self.room = room.ok_or(Malformed::LongRequest)?;
+        Ok(length)
+    }
 }
 
 /// The decimal integer `text` spells: an optional `-`, then digits.
@@ -322,54 +371,53 @@ fn closed(word: Vec<u8>, rest: &[u8]) -> Option<(Vec<u8>, &[u8])> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{MAX_ARGS, MAX_LINE, Malformed, Parsed, Request, number, parse, words};
+    use super::{
+        ARG, KEPT, MAX_ARGS, MAX_LINE, MAX_REQUEST, Malformed, Reader, Request, number, words,
+    };
 
     fn args(words: &[&str]) -> Vec<Vec<u8>> {
         words.iter().map(|word| word.as_bytes().to_vec()).collect()
     }
 
+    /// What a reader makes of `bytes`: the first request, and how many bytes
+    /// it left.
+    fn read(bytes: &[u8]) -> Result<Option<(Request, usize)>, Malformed> {
+        let mut reader = Reader::default();
+        reader.push(bytes);
+        let request = reader.read()?;
+        Ok(request.map(|request| (request, reader.unread())))
+    }
+
     #[test]
     fn an_array_of_bulk_strings_is_a_request() {
         let bytes = b"*2\r\n$3\r\nGET\r\n$1\r\nk\r\n*1";
-        let parsed = parse(bytes).unwrap();
-        assert_eq!(
-            parsed,
-            Parsed::Request(Request::new(args(&["GET", "k"])), 20),
-            "the first request"
-        );
+        let get = Request::new(args(&["GET", "k"]));
+        assert_eq!(read(bytes), Ok(Some((get, 2))), "the first request");
     }
 
     #[test]
     fn a_line_of_words_is_a_request() {
-        let parsed = parse(b"SET k \"a b\\x41\\n\" 'it\\'s'\r\nPING").unwrap();
         let expected = vec![
             b"SET".to_vec(),
             b"k".to_vec(),
             b"a bA\n".to_vec(),
             b"it's".to_vec(),
         ];
-        assert_eq!(parsed, Parsed::Request(Request::new(expected), 27), "words");
+        let words = read(b"SET k \"a b\\x41\\n\" 'it\\'s'\r\nPING");
+        assert_eq!(words, Ok(Some((Request::new(expected), 4))), "words");
     }
 
     #[test]
     fn a_line_may_end_without_a_carriage_return() {
-        let parsed = parse(b"PING\n").unwrap();
-        assert_eq!(parsed, Parsed::Request(Request::new(args(&["PING"])), 5));
+        let ping = Request::new(args(&["PING"]));
+        assert_eq!(read(b"PING\n"), Ok(Some((ping, 0))));
     }
 
     #[test]
     fn empty_requests_are_requests_of_nothing() {
-        for (bytes, taken) in [
-            (&b"*0\r\n"[..], 4),
-            (b"*-1\r\n", 5),
-            (b"\r\n", 2),
-            (b"  \n", 3),
-        ] {
-            assert_eq!(
-                parse(bytes).unwrap(),
-                Parsed::Request(Request::default(), taken),
-                "{bytes:?}"
-            );
+        for bytes in [&b"*0\r\n"[..], b"*-1\r\n", b"\r\n", b"  \n"] {
+            let nothing = Ok(Some((Request::default(), 0)));
+            assert_eq!(read(bytes), nothing, "{bytes:?}");
         }
     }
 
@@ -380,31 +428,65 @@ mod tests {
             (b"*1048577\r\n", Malformed::ArrayLength),
             (b"*1\r\n:1\r\n", Malformed::NotBulk),
             (b"*1\r\n$-1\r\n", Malformed::BulkLength),
-            (b"*1\r\n$536870913\r\n", Malformed::BulkLength),
+            (b"*1\r\n$x\r\n", Malformed::BulkLength),
             (b"*1\r\n$1\r\nab\r\n", Malformed::Unterminated),
             (b"GET \"k\r\n", Malformed::Unbalanced),
         ];
         for (bytes, malformed) in cases {
-            assert_eq!(parse(bytes), Err(malformed), "{bytes:?}");
+            assert_eq!(read(bytes), Err(malformed), "{bytes:?}");
         }
     }
 
     #[test]
     fn the_most_arguments_are_taken() {
         let most = format!("*{MAX_ARGS}\r\n");
-        assert_eq!(
-            parse(most.as_bytes()),
-            Ok(Parsed::Partial),
-            "waits for them"
-        );
+        assert_eq!(read(most.as_bytes()), Ok(None), "waits for them");
+    }
+
+    #[test]
+    fn a_request_past_the_limit_is_refused_before_it_arrives() {
+        let most = MAX_REQUEST - ARG;
+        let one = |length: usize| read(format!("*1\r\n${length}\r\n").as_bytes());
+        assert_eq!(one(most), Ok(None), "waits for it");
+        assert_eq!(one(most + 1), Err(Malformed::LongRequest), "alone");
+        let two = |length: usize| read(format!("*2\r\n$1\r\na\r\n${length}\r\n").as_bytes());
+        assert_eq!(two(most - ARG - 1), Ok(None), "waits for the second");
+        assert_eq!(two(most - ARG), Err(Malformed::LongRequest), "together");
     }
 
     #[test]
     fn a_line_past_the_limit_is_refused() {
-        let long = vec![b'a'; MAX_LINE];
-        assert_eq!(parse(&long), Err(Malformed::LongLine), "no end in sight");
-        let shorter = vec![b'a'; MAX_LINE - 1];
-        assert_eq!(parse(&shorter), Ok(Parsed::Partial), "may still end");
+        let mut reader = Reader::default();
+        reader.push(&vec![b'a'; MAX_LINE - 1]);
+        assert_eq!(reader.read(), Ok(None), "may still end");
+        reader.push(b"a\n");
+        assert_eq!(reader.read(), Err(Malformed::LongLine), "too late");
+        let mut line = vec![b'a'; MAX_LINE - 1];
+        line.push(b'\n');
+        let words = Request::new(vec![vec![b'a'; MAX_LINE - 1]]);
+        assert_eq!(read(&line), Ok(Some((words, 0))), "the longest");
+    }
+
+    #[test]
+    fn what_was_read_is_not_read_again() {
+        let mut reader = Reader::default();
+        reader.push(b"*2\r\n$3\r\nGET\r\n$4\r\nke");
+        assert_eq!(reader.read(), Ok(None), "not whole");
+        assert_eq!(reader.unread(), 2, "but the end of it is read");
+        reader.push(b"ys\r\nPI");
+        let get = Request::new(args(&["GET", "keys"]));
+        assert_eq!(reader.read(), Ok(Some(get)), "whole");
+        assert_eq!(reader.read(), Ok(None), "the next is not");
+        assert_eq!(reader.searched, 2, "nor searched twice");
+    }
+
+    #[test]
+    fn the_room_of_a_long_request_is_given_back() {
+        let mut reader = Reader::default();
+        reader.push(&Request::new(vec![vec![0; 4 * KEPT]]).encode());
+        assert!(reader.read().unwrap().is_some(), "whole");
+        reader.push(b"P");
+        assert!(reader.arrived.capacity() <= 2 * KEPT, "given back");
     }
 
     #[test]
@@ -431,21 +513,30 @@ mod tests {
 
     proptest! {
         #[test]
-        fn requests_round_trip_and_each_prefix_is_partial(request in request(), tail in proptest::collection::vec(any::<u8>(), 0..4)) {
-            let encoded = request.encode();
-            let mut bytes = encoded.clone();
-            bytes.extend_from_slice(&tail);
-            prop_assert_eq!(parse(&bytes), Ok(Parsed::Request(request, encoded.len())));
-            for cut in 0..encoded.len() {
-                prop_assert_eq!(parse(&encoded[..cut]), Ok(Parsed::Partial), "cut at {}", cut);
+        fn requests_are_the_same_however_they_are_cut(
+            requests in proptest::collection::vec(request(), 0..4),
+            long in 1_usize..40,
+        ) {
+            let bytes: Vec<u8> = requests.iter().flat_map(Request::encode).collect();
+            let mut reader = Reader::default();
+            let mut whole = Vec::new();
+            for piece in bytes.chunks(long) {
+                reader.push(piece);
+                for _ in 0..=requests.len() {
+                    whole.extend(reader.read().unwrap());
+                }
             }
+            prop_assert_eq!(whole, requests);
+            prop_assert_eq!(reader.unread(), 0);
         }
 
         #[test]
-        fn parsing_never_takes_more_than_it_was_given(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
-            if let Ok(Parsed::Request(_, taken)) = parse(&bytes) {
-                prop_assert!(taken > 0 && taken <= bytes.len(), "took {}", taken);
+        fn a_request_is_not_whole_before_its_end(request in request()) {
+            let encoded = request.encode();
+            for cut in 0..encoded.len() {
+                prop_assert_eq!(read(&encoded[..cut]), Ok(None), "cut at {}", cut);
             }
+            prop_assert_eq!(read(&encoded), Ok(Some((request, 0))));
         }
     }
 }

@@ -5,6 +5,7 @@
 //! That is kept where the graph is read ([`Viewed`]), under every query and
 //! whatever its plan, so no step has to know of it.
 
+mod glimpse;
 mod rules;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +20,7 @@ use oleaph_graph::{
     GlobalVertexId, GraphRead, Neighbors, NodeLabels, Refusal, Vgp, is_named,
 };
 
-use self::rules::{Held, Judge};
+pub(crate) use self::rules::{Held, Judge};
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::index::{Index, Indexes};
@@ -29,11 +30,14 @@ use crate::catalog::numbers::Form;
 use crate::catalog::permit::Allowed;
 use crate::catalog::permit::rule::RuleId;
 use crate::catalog::permit::visible::{Node, Visible};
+use crate::catalog::permit::writable::{Act, Writable};
 use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
 use crate::row::element::{Edge, Owner};
 use crate::run::Broken;
-use crate::run::facts::number;
+use crate::run::facts::changed::is_new;
+use crate::run::facts::{Facts, number};
+use crate::run::fault::Fault;
 use crate::run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf};
 use crate::spread::apart::Apart;
 
@@ -48,6 +52,8 @@ pub struct View {
     /// All that the graph has, to look by them for what is seen; `None` where
     /// labels alone say what that is.
     indexes: Option<Indexes>,
+    /// The sequences whose numbers are for whoever sees it to give.
+    sequences: BTreeSet<Sequence>,
 }
 
 impl View {
@@ -55,11 +61,18 @@ impl View {
     /// A name that it lacks is of nothing yet.
     #[must_use]
     pub fn new(allowed: &Allowed, catalog: &Catalog) -> Self {
+        Self::of(allowed, catalog, None)
+    }
+
+    /// As [`Self::new`], for someone who may change what is `writable` and
+    /// knows the names of that as well.
+    pub(crate) fn of(allowed: &Allowed, catalog: &Catalog, writable: Option<&Writable>) -> Self {
         let visible = catalog.visible(allowed);
         let has_rules = visible.each_rule().next().is_some();
         Self {
-            catalog: catalog.seen(&visible),
+            catalog: catalog.seen(&visible, writable),
             indexes: has_rules.then(|| catalog.indexes().clone()),
+            sequences: writable.map_or_else(BTreeSet::new, |by| catalog.countable(by)),
             visible,
         }
     }
@@ -68,6 +81,11 @@ impl View {
     #[must_use]
     pub const fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// What that is.
+    pub(crate) const fn visible(&self) -> &Visible {
+        &self.visible
     }
 }
 
@@ -185,6 +203,14 @@ impl<'v> Names<'v> {
         indexes.collect()
     }
 
+    /// Whether the numbers of `sequence` are to be given.
+    fn count(self, sequence: Sequence) -> bool {
+        match self {
+            Self::Seen(view) => view.sequences.contains(&sequence),
+            Self::Part(_) => false,
+        }
+    }
+
     /// All the indexes of the graph, where they are to find what is seen by.
     const fn whole(self) -> Option<&'v Indexes> {
         match self {
@@ -226,6 +252,10 @@ pub struct Viewed<'v, G: Graph> {
     visible: &'v Visible,
     names: Names<'v>,
     graph: &'v G,
+    /// What was changed of the graph since, all of it, where that is told. Whoever
+    /// reads what is seen here is to know what they see of that
+    /// ([`Self::glimpse`]).
+    since: Option<&'v Facts>,
     lacking: Lacking<G::Error>,
     /// What is visible, where it is known to which vertices the first edges of
     /// the rules may lead.
@@ -456,6 +486,14 @@ impl<'v, G: Graph> Viewed<'v, G> {
         Self::judging((&view.visible, Names::Seen(view)), graph, lacking)
     }
 
+    /// As [`Self::new`], where `since` was changed of the graph.
+    pub(crate) fn changed(view: &'v View, graph: &'v G, since: &'v Facts) -> Self {
+        Self {
+            since: Some(since),
+            ..Self::new(view, graph)
+        }
+    }
+
     const fn judging(
         (visible, names): (&'v Visible, Names<'v>),
         graph: &'v G,
@@ -471,6 +509,7 @@ impl<'v, G: Graph> Viewed<'v, G> {
             visible,
             names,
             graph,
+            since: None,
             lacking,
             approached: OnceLock::new(),
             met,
@@ -529,7 +568,7 @@ impl<'v, G: Graph> Viewed<'v, G> {
     }
 
     fn judge_by_rules(&self) -> Judge<'_, G> {
-        Judge::new(self.graph, self.visible())
+        Judge::new((self.graph, self.since), self.visible())
     }
 
     /// Of which of those that each rule is `asked` of it holds.
@@ -618,10 +657,9 @@ impl<'v, G: Graph> Viewed<'v, G> {
         vertices: &[GlobalVertexId],
         likely: &BTreeSet<RuleId>,
     ) -> Result<(), G::Error> {
-        let asks: Vec<_> = vertices.iter().copied().map(NodeLabels::new).collect();
         let owners: BTreeSet<_> = vertices.iter().copied().map(Owner::Node).collect();
         let early = likely.iter().map(|rule| (*rule, owners.clone())).collect();
-        let (found, early) = join(self.graph.read(&asks), self.held(early)).await;
+        let (found, early) = join(self.labels(vertices), self.held(early)).await;
         // Some may not be there, or not here: then it is asked of the others.
         let mut held = early.unwrap_or_default();
         let found = found?;
@@ -647,6 +685,36 @@ impl<'v, G: Graph> Viewed<'v, G> {
         });
         self.met(|met| met.nodes.extend(nodes));
         Ok(())
+    }
+
+    /// The labels of each of `vertices`, all at once.
+    async fn labels(
+        &self,
+        vertices: &[GlobalVertexId],
+    ) -> Result<Vec<Result<Vec<NodeLabel>, Refusal>>, G::Error> {
+        let told = |vertex: &GlobalVertexId| {
+            let since = self.since?;
+            let is_there = since.has(*vertex)?;
+            let labels = since.labels(*vertex).filter(|_| is_there);
+            Some(labels.map(<[_]>::to_vec).ok_or_else(|| Refusal::Failed {
+                vgp: vertex.vgp(),
+                failure: Failure::Missing,
+            }))
+        };
+        let told: Vec<_> = vertices.iter().map(told).collect();
+        let others = vertices.iter().zip(&told);
+        let others = others.filter(|(_, known)| known.is_none());
+        let asks: Vec<_> = others.map(|(vertex, _)| NodeLabels::new(*vertex)).collect();
+        let mut read = if asks.is_empty() {
+            Vec::new()
+        } else {
+            self.graph.read(&asks).await?
+        }
+        .into_iter();
+        let labels = told.into_iter();
+        Ok(labels
+            .filter_map(|known| known.or_else(|| read.next()))
+            .collect())
     }
 
     /// Adds to `asked` that each rule of `label` is asked of `edges`, all of
@@ -721,7 +789,8 @@ impl<'v, G: Graph> Viewed<'v, G> {
             return Ok(Vec::new());
         }
         let listed = match self.candidates(label, &rules).await {
-            Ok(Some(listed)) => listed.into_iter().collect(),
+            // Those that are new are for whoever knows of them to add.
+            Ok(Some(listed)) => listed.into_iter().filter(|one| !is_new(*one)).collect(),
             Ok(None) => self.graph.vertices(Some(label)).await?,
             Err(broken) => return self.unsure(broken).map(|()| Vec::new()),
         };
@@ -980,16 +1049,17 @@ impl<G: Graph> Graph for Viewed<'_, G> {
         sequence: Sequence,
         count: usize,
     ) -> Result<Counted<Vec<i64>>, G::Error> {
-        self.graph.numbers(sequence, count).await
+        if self.names.count(sequence) {
+            return self.graph.numbers(sequence, count).await;
+        }
+        self.unsure(Broken::Fault(Fault::Forbidden(Act::Create)))?;
+        Ok(Counted::Gone)
     }
 
-    async fn resume(
-        &self,
-        sequence: Sequence,
-        number: i64,
-        resume: Resume,
-    ) -> Result<Counted<()>, G::Error> {
-        self.graph.resume(sequence, number, resume).await
+    async fn resume(&self, _: Sequence, _: i64, _: Resume) -> Result<Counted<()>, G::Error> {
+        // It would change what numbers others get, so no permit is enough.
+        self.unsure(Broken::Fault(Fault::Forbidden(Act::Update)))?;
+        Ok(Counted::Gone)
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, G::Error> {

@@ -607,7 +607,7 @@ fn a_sequence_is_seen_with_the_column_that_it_belongs_to() {
     let read = Permit::new(person(), Right::Read(age));
     let seen = |permits: &[&Permit]| {
         let allowed = permits.iter().copied().cloned().collect();
-        let seen = catalog.seen(&catalog.visible(&allowed));
+        let seen = catalog.seen(&catalog.visible(&allowed), None);
         let all = seen.separate().map(|(name, _)| name.to_string());
         all.collect::<Vec<_>>()
     };
@@ -709,4 +709,41 @@ fn a_view_keeps_the_version_that_its_name_came_with() {
     let again = shown(&views, "A", 9);
     let since = |all: &Virtuals| -> Vec<_> { all.iter().map(|(_, v)| v.since()).collect() };
     assert_eq!([since(&views), since(&again)], [[7, 8], [7, 8]]);
+}
+
+#[test]
+fn numbers_are_for_whoever_may_make_or_write_what_has_them() {
+    let catalog = Catalog::default();
+    let (catalog, nodes) = done(&catalog, "CREATE TABLE person (id SERIAL, age INT)");
+    let edge = "CREATE EDGE TABLE knows (FROM person TO person, no SERIAL, since DATE)";
+    let (catalog, edges) = done(&catalog, edge);
+    let catalog = counting(&catalog, "CREATE SEQUENCE own OWNED BY person.age");
+    let catalog = counting(&catalog, "CREATE SEQUENCE alone");
+    let own = catalog.sequence("own").unwrap();
+    let id = first(&catalog, nodes).sequence(nodes).unwrap();
+    let no = first(&catalog, edges).sequence(edges).unwrap();
+    let some = |text: &str| Extent::Property(name(text));
+    let person = || Selected::Nodes(name("person"));
+    let knows = || Selected::Edges(name("knows"));
+    for (of, right, wanted) in [
+        (person(), Right::See, vec![]),
+        (person(), Right::Read(Extent::All), vec![]),
+        (person(), Right::Delete, vec![]),
+        (person(), Right::Create(some("other")), vec![id, own]),
+        (person(), Right::Update(some("id")), vec![id]),
+        (person(), Right::Update(some("age")), vec![own]),
+        (knows(), Right::Create(some("since")), vec![no]),
+        (knows(), Right::Update(some("no")), vec![no]),
+        (knows(), Right::Update(some("since")), vec![]),
+        (
+            Selected::AllNodes,
+            Right::Create(Extent::All),
+            vec![id, own],
+        ),
+    ] {
+        let said = format!("{of:?} {right:?}");
+        let allowed = std::iter::once(Permit::new(of, right)).collect();
+        let counted = catalog.countable(&catalog.writable(&allowed, &[]));
+        assert_eq!(counted, wanted.into_iter().collect(), "{said}");
+    }
 }
