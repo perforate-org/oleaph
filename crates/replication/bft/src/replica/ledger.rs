@@ -8,6 +8,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
+use oleaph_changes::Author;
 use oleaph_crypto::{Chain, Principal, Trust};
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
@@ -41,7 +42,7 @@ use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    Approved, Apps, Brought, Handler, Incoming, Letter, Posted, Rollouts, Shown, Sitting, Turn,
+    Apps, Brought, Handler, Incoming, Letter, Posted, Putting, Rollouts, Shown, Sitting, Turn,
     Unbrought,
 };
 use super::rules::calls::may;
@@ -577,7 +578,7 @@ impl Ledger {
         for install in installs {
             let _applied: Option<Applied> = self.write(Command::Install(install))?;
         }
-        self.apps.installed(self.state.kv(), &Approved::default());
+        self.apps.installed(self.state.kv(), None);
         Ok(())
     }
 
@@ -1514,8 +1515,12 @@ impl Ledger {
             Ok(command) => command,
             Err(ungrounded) => return Ok(Settled::Ungrounded(ungrounded)),
         };
-        let approved = match &command {
-            Command::Install(install) => Some(Approved::of(install)),
+        let putting = match &command {
+            Command::Install(install) => {
+                let by = Author::Controller(sender);
+                let putting = Putting::of(install, by, self.receipts.now());
+                Some(putting.map(|putting| putting.over(self.state.kv())))
+            }
             Command::Tick | _ => None,
         };
         let area = command.place().cloned();
@@ -1564,8 +1569,8 @@ impl Ledger {
         if let Some(tenant) = tenant {
             self.count_burned(tenant)?;
         }
-        if let Some(approved) = approved {
-            self.go_by_apps(tenant, &approved)?;
+        if let Some(putting) = putting {
+            self.go_by_apps(tenant, putting.as_ref())?;
         }
         self.keep(id, expiry, &Receipt::of(&applied));
         Ok(Settled::Applied(applied))
@@ -1578,9 +1583,13 @@ impl Ledger {
     }
 
     /// Goes by what the apps of `tenant` are, or the shard's own.
-    fn go_by_apps(&mut self, tenant: Option<Tenant>, approved: &Approved) -> Result<(), Fault> {
+    fn go_by_apps(
+        &mut self,
+        tenant: Option<Tenant>,
+        putting: Option<&Putting>,
+    ) -> Result<(), Fault> {
         let Some(tenant) = tenant else {
-            self.apps.installed(self.state.kv(), approved);
+            self.apps.installed(self.state.kv(), putting);
             return Ok(());
         };
         let made = self.apps.installed_in(self.state.kv(), tenant);

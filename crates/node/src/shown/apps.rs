@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use oleaph_changes::{Author, Entry, History};
 use oleaph_jobs::{Origin, Publisher};
-use oleaph_meta::{Author, Enrolment, Entry, History, Publishers, Registry, Rollout};
+use oleaph_meta::{Enrolment, Publishers, Registry, Rollout};
 use oleaph_net::Replica;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Digest, Edition};
@@ -45,7 +46,7 @@ struct Jobs {
 struct Changed {
     /// When, in milliseconds since the Unix epoch.
     at: u64,
-    /// What was done with the version, as [`Change`](oleaph_meta::Change) is
+    /// What was done with the version, as [`Change`](oleaph_changes::Change) is
     /// spelled.
     change: String,
     version: String,
@@ -124,7 +125,7 @@ pub(super) fn seen(meta: &Replica, space: u64) -> Option<Apps> {
             app.tried = named(editions.tried());
             let rollout = Rollout::read(state.kv(), (space, name), editions).ok()?;
             app.rollout = rollout.as_ref().map(Way::from);
-            app.history = told(&History::read(state.kv(), space, name).ok()?);
+            app.history = told(&oleaph_meta::history(state.kv(), space, name).ok()?);
         }
         for (id, enrolment) in Publishers::read(state.kv(), space).ok()?.iter() {
             let app = apps.entry(enrolment.app().to_string()).or_default();

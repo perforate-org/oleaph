@@ -22,6 +22,7 @@ use std::io;
 use std::ops::Bound;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use oleaph_changes::Author;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_jobs::{Ask, Origin, PublisherId, Refused, Right, Vouched};
@@ -31,7 +32,7 @@ use oleaph_storage::{AppName, Debut};
 
 use super::bodies::Consignment;
 use super::data::stand_ins::{self, Room, Tenure};
-use super::history::{Act, Author};
+use super::history::Act;
 use super::publishers::{self, Enrolment};
 use super::{Installing, named_key};
 use crate::{Result, Space};

@@ -4,13 +4,15 @@
 //!
 //! ```text
 //! asked = 1 0  |  1 1 publisher [u8; 16]  |  2 app  |  3 pass [u8; 32]
-//!       | 4 bytes(delivery)
+//!       | 4 bytes(delivery)  |  6 app
 //! told  = 1 count u32 | (publisher [u8; 16] standing)*  |  2 turn u64
 //!       | 3 0  |  3 1 count u32 | lacked*  |  4  |  5 bytes(why)
+//!       | 6 bytes(history)
 //! ```
 
 use std::io;
 
+use oleaph_changes::History;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_jobs::PublisherId;
 use oleaph_meta::Standing;
@@ -26,6 +28,7 @@ const LACKING: u8 = 3;
 const DELIVERY: u8 = 4;
 const TAKEN: u8 = 4;
 const REFUSED: u8 = 5;
+const HISTORY: u8 = 6;
 
 const NONE: u8 = 0;
 const SOME: u8 = 1;
@@ -40,6 +43,8 @@ pub enum Publishing {
     /// How often the live version of this app has changed: a
     /// [`Noted::Turn`].
     Turn(AppName),
+    /// The newest changes of the versions of this app: a [`Noted::History`].
+    History(AppName),
     /// Which parts of its version the bringer of a token is to send, by the
     /// hash that the token goes by: a [`Noted::Lacking`].
     Lacking([u8; 32]),
@@ -63,6 +68,10 @@ impl Publishing {
                 out.push(TURN);
                 put_bytes(out, app.as_str().as_bytes())?;
             }
+            Self::History(app) => {
+                out.push(HISTORY);
+                put_bytes(out, app.as_str().as_bytes())?;
+            }
             Self::Lacking(pass) => {
                 out.push(LACKING);
                 out.extend_from_slice(pass);
@@ -82,6 +91,7 @@ impl Publishing {
                 Ok(PublisherId::new(reader.read()?))
             })?),
             TURN => Self::Turn(utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)?),
+            HISTORY => Self::History(utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)?),
             LACKING => Self::Lacking(reader.read()?),
             DELIVERY => Self::Delivery(reader.bytes()?.to_vec()),
             other => return Err(DecodeError::Tag(other)),
@@ -97,6 +107,8 @@ pub enum Noted {
     Publishers(Vec<(PublisherId, Standing)>),
     /// How often the live version changed.
     Turn(u64),
+    /// The changes that are told.
+    History(History),
     /// The parts to send, and what to pack each over: `None` when no token
     /// of that hash is one that versions come by now.
     Lacking(Option<Vec<Lacked>>),
@@ -123,6 +135,10 @@ impl Noted {
                 out.push(TURN);
                 out.extend_from_slice(&turn.to_le_bytes());
             }
+            Self::History(history) => {
+                out.push(HISTORY);
+                put_bytes(out, history.to_string().as_bytes())?;
+            }
             Self::Lacking(None) => out.extend_from_slice(&[LACKING, NONE]),
             Self::Lacking(Some(lacked)) => {
                 out.extend_from_slice(&[LACKING, SOME]);
@@ -148,6 +164,7 @@ impl Noted {
                 Ok((id, Standing::decode(reader)?))
             })?),
             TURN => Self::Turn(reader.read()?),
+            HISTORY => Self::History(utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)?),
             LACKING => Self::Lacking(maybe(reader, |reader| read_all(reader, Lacked::decode))?),
             TAKEN => Self::Taken,
             REFUSED => Self::Refused(utf8(reader)?),
@@ -158,7 +175,7 @@ impl Noted {
     /// Whether every member that is up to date says the same.
     #[cfg(feature = "bft")]
     pub(crate) const fn is_of_all(&self) -> bool {
-        matches!(self, Self::Publishers(_) | Self::Turn(_))
+        matches!(self, Self::Publishers(_) | Self::Turn(_) | Self::History(_))
     }
 }
 

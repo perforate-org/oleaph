@@ -81,6 +81,7 @@ below are covered so far.
 | with a number that the first 13 digits of its id make | Test: [`a_patch_has_a_number_of_its_own`](../crates/node/src/client/installing/radicle.rs) |
 | it is its principal in place of the service, and what it says of the repository, the branch and the commit | Test: [`a_machine_puts_an_app_with_a_key_of_its_own`](../crates/node/tests/console/apps/deploying.rs) |
 | The last 100 are kept, until the app is uninstalled. | Test: [`the_newest_changes_of_an_app_stay`](../crates/meta/src/apps/history/tests.rs) |
+| The shards of a `bft` space keep the last 32 themselves. | Test: [`the_newest_changes_are_told_until_the_app_goes`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests/chronicle.rs) |
 | No file is written over, and a publisher that is there already is not added again. | Test: [`what_a_project_has_is_not_written_over`](../crates/node/src/client/installing/linking.rs); Test: [`a_linked_repository_deploys_with_no_more_said`](../crates/node/tests/console/doors/jobs.rs) |
 | The app is removed 14 days after its last version if no job closes it. | Test: [`an_app_has_so_many_stand_ins_at_once_and_each_for_so_long`](../crates/meta/src/apps/publications/tests.rs) |
 | An app has at most 10 of these at a time. | Test: [`an_app_has_so_many_stand_ins_at_once_and_each_for_so_long`](../crates/meta/src/apps/publications/tests.rs) |

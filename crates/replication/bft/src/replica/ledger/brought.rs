@@ -13,7 +13,7 @@ use crate::committee::{Endorsement, Vouchers};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::imports::moment;
 use crate::replica::listing;
-use crate::replica::rules::apps::{self, Approved, Apps, Delivery, Report, Sighting};
+use crate::replica::rules::apps::{self, Apps, Delivery, Putting, Report, Sighting};
 use crate::replica::terms::{AmendmentCertificate, Terms};
 use crate::view::Time;
 
@@ -106,19 +106,20 @@ pub(super) fn place(
     delivery: &[u8],
     on: (&Vouchers, Time),
 ) -> Result<Settled, Fault> {
-    let (apps, _) = desk.parts();
+    let (apps, now) = desk.parts();
     let before = apps.arrivals();
-    let version = match version(apps, delivery, on) {
+    let (version, putting) = match version(apps, delivery, on) {
         Ok(version) => version,
         Err(settled) => return Ok(settled),
     };
+    let putting = putting.map(|putting| putting.over(now));
     let applied = match apps.holds_back(&version) {
         Some(abort) => Some(Applied::Data(Outcome::Aborted(abort))),
         None => put(desk, version)?,
     };
     let (kept, kv) = desk.parts();
     if is_made(applied.as_ref()) {
-        kept.installed(kv, &Approved::default());
+        kept.installed(kv, putting.as_ref());
     } else {
         kept.go_back(before);
     }
@@ -126,7 +127,7 @@ pub(super) fn place(
 }
 
 /// The version that `delivery`, a [`Delivery`] as it encodes, has the shard
-/// put in place in a block of the committee of `vouchers`.
+/// put in place in a block of the committee of `vouchers`, and what that does.
 ///
 /// # Errors
 ///
@@ -135,7 +136,7 @@ fn version(
     apps: &mut Apps,
     delivery: &[u8],
     (vouchers, now): (&Vouchers, Time),
-) -> Result<Command, Settled> {
+) -> Result<(Command, Option<Putting>), Settled> {
     let delivery = Delivery::decode(delivery).map_err(|_| Settled::Garbled)?;
     let version = apps.deliver(delivery, (vouchers.committee(), now));
     version

@@ -66,6 +66,11 @@ ael.Component("cow") {
     statement = "Maps in memory whose clones share what they hold: of a state's keys, and of what it remembers for a while."
 }
 
+ael.Component("changes") {
+    title = "What became of an app's versions"
+    statement = "One line for each time that a version of an app went live, was put to try or was switched to: when, which, by whom, and for a job from which commit. Both kinds of space keep them, and each writes only what it checked itself."
+}
+
 ael.Component("aside") {
     title = "Threads for long reads"
     statement = "Does work that takes long, such as running an app's call that only reads, off the threads a node answers on."
@@ -499,6 +504,7 @@ impl.Bind(ref.component("bft")) { owns = [impl.glob("crates/replication/bft/**")
 impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
 impl.Bind(ref.component("client")) { owns = [impl.glob("crates/access/client/**")] }
 impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/access/doors/resp/**")] }
+impl.Bind(ref.component("changes")) { owns = [impl.glob("crates/procedures/changes/**")] }
 impl.Bind(ref.component("deploy")) { owns = [impl.glob("crates/procedures/deploy/**")] }
 impl.Bind(ref.component("link")) { owns = [impl.glob("crates/procedures/link/**")] }
 impl.Bind(ref.component("search")) { owns = [impl.glob("crates/access/doors/search/**")] }

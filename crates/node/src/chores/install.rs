@@ -37,10 +37,11 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use oleaph_changes::{Entry, History};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{
-    Came, Day, Enrolled, Entry, History, Installing, Leaving, Meta, Misfit, Publishers, Registry,
-    SpaceName, Started, module,
+    Came, Day, Enrolled, Installing, Leaving, Meta, Misfit, Publishers, Registry, SpaceName,
+    Started, module,
 };
 use oleaph_net::{Inbox, Quic, Replica};
 use oleaph_raft::Deadline;
@@ -99,7 +100,9 @@ pub enum Unrecorded {
     #[error("{0} is kept by a committee, and has no publishers")]
     Unpublished(SpaceName),
     /// The meta shard keeps no history of the space's apps.
-    #[error("no history is kept of {0}'s apps: a committee keeps it, or there is no such space")]
+    #[error(
+        "no history is kept here of {0}'s apps: a committee keeps it, which `oleaph apps` asks, or there is no such space"
+    )]
     Untold(SpaceName),
     /// The app runs one version for everybody.
     #[error("no version of {1} is on its way in {0}")]

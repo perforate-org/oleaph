@@ -15,6 +15,7 @@ pub(super) async fn answer<H: Host>(replica: &Replica<H>, asked: Publishing) -> 
     Reply::Noted(match asked {
         Publishing::Publishers(which) => Noted::Publishers(publishers(replica, which)),
         Publishing::Turn(app) => Noted::Turn(replica.turn(&app)),
+        Publishing::History(app) => Noted::History(replica.history(&app)),
         Publishing::Lacking(pass) => Noted::Lacking(replica.lacked_for(Pass::new(pass))),
         Publishing::Delivery(delivery) => return deliver(replica, &delivery).await,
     })
