@@ -11,11 +11,13 @@ import { Small } from "@/components/console/parts";
 import { Shell } from "@/components/console/shell";
 import { Toaster } from "@/components/ui/toast";
 import type { Overview } from "@/features/api";
+import { AppPage, AppsPage } from "@/features/apps";
 import { NodesPage, ShardsPage } from "@/features/cluster";
 import { CommitteePage } from "@/features/committee";
 import { Away, Opening, SignIn } from "@/features/entry";
+import { LinkPage } from "@/features/linking";
 import { OverviewPage } from "@/features/overview";
-import { look, overview, page, session, space } from "@/features/state";
+import { app, look, overview, page, session, space } from "@/features/state";
 
 function why(): string {
   const now = session();
@@ -51,12 +53,25 @@ function Shown(props: { seen: Overview }) {
       <If when={page() === "shards"}>
         <ShardsPage seen={props.seen} />
       </If>
-      <If when={page() === "overview" || page() === "committee"}>
+      <If when={page() !== "nodes" && page() !== "shards"}>
         <If when={space()} else={<Small>No spaces</Small>}>
           {(shown) => (
-            <If when={page() === "committee"} else={<OverviewPage space={shown()} />}>
-              <CommitteePage seen={props.seen} space={shown()} />
-            </If>
+            <>
+              <If when={page() === "overview"}>
+                <OverviewPage space={shown()} />
+              </If>
+              <If when={page() === "committee"}>
+                <CommitteePage seen={props.seen} space={shown()} />
+              </If>
+              <If when={page() === "apps"}>
+                <If when={app()} else={<AppsPage seen={props.seen} />}>
+                  {(name) => <AppPage seen={props.seen} name={name()} />}
+                </If>
+              </If>
+              <If when={page() === "link"}>
+                <LinkPage space={shown()} app={app()} />
+              </If>
+            </>
           )}
         </If>
       </If>

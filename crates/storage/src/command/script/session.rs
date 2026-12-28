@@ -411,6 +411,16 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.asked.publish(published);
     }
 
+    /// What the session moved so far, as the instructions that would take
+    /// about as long: a byte of a value it read or wrote counts as one, and a
+    /// key it came to in a range as a hundred. An interpreter that meters what
+    /// it runs counts this in, as its own instructions do not show it. It is
+    /// the same wherever the session runs on the same keys.
+    #[must_use]
+    pub const fn toll(&self) -> u64 {
+        self.keys.toll()
+    }
+
     /// Counts a run of the program that the interpreter runs on the session,
     /// whatever it came to: the `fuel` it burned, and the lines it `printed`
     /// for whoever looks after it, which are no part of what the session
@@ -420,10 +430,11 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.printed = printed;
     }
 
-    /// The fuel the interpreter that runs the session burned so far.
+    /// The fuel the session burned so far: what the interpreter that runs it
+    /// did, and its [`toll`](Session::toll).
     #[must_use]
     pub const fn burned(&self) -> u64 {
-        self.burned
+        self.burned.saturating_add(self.toll())
     }
 
     /// What the operations run so far leave: the call cannot go on if it
