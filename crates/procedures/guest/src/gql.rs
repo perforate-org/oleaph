@@ -14,8 +14,8 @@ use lara_graph::NodeLabel;
 use oleaph_codec::{Order, Reader};
 use oleaph_gql::{
     Allowed, Answered, Broken, Catalog, Changes, Counted, Distance, Draft, Edit, Graph, Listing,
-    Mark, Named, Outline, Page, Paged, Parsed, RecordOf, Resume, Sequence, Stretch, Unnamed, Uuid,
-    Uuids, View, Viewed,
+    Mark, Named, Outline, Page, Paged, Parsed, RecordOf, Resume, Sequence, Stretch, Unnamed,
+    Unplaced, Uuid, Uuids, View, Viewed, Writer,
 };
 use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
@@ -130,17 +130,86 @@ pub fn write(statement: &Statement) -> Result<Answer, Error> {
 /// As [`ForCaller::ask`](crate::ForCaller::ask).
 pub fn read_for_caller(statement: &Statement) -> Result<Answer, Error> {
     ask(statement, |text, parameters| {
-        let Some(held) = host::allowed().map_err(Refusal::from)? else {
-            return find_out(text, parameters);
-        };
-        let mut reader = Reader::new(&held);
-        let allowed = Allowed::decode(&mut reader).map_err(|_malformed| Refusal::Declined)?;
-        let view = View::new(&allowed, &*names()?);
-        let beside = Viewed::new(&view, &Beside);
-        let answer = found(&Parsed::of(text)?, parameters, view.catalog(), &beside);
-        beside.sure()?;
-        answer
+        find_out_for(allowed()?.as_ref(), &Parsed::of(text)?, parameters)
     })
+}
+
+/// As [`write()`], of what whoever made the call may see and change: what
+/// [`ForCaller::ask`](crate::ForCaller::ask) asks in an update.
+///
+/// # Errors
+///
+/// As [`ForCaller::ask`](crate::ForCaller::ask).
+pub fn write_for_caller(statement: &Statement) -> Result<Answer, Error> {
+    ask(statement, |text, parameters| {
+        let (allowed, parsed) = (allowed()?, Parsed::of(text)?);
+        if parsed.is_edit() {
+            // Where nobody ever granted anything, they see all of it.
+            let allowed = allowed.unwrap_or_else(Allowed::to_read);
+            carry_out_for(&allowed, &parsed, parameters)
+        } else {
+            find_out_for(allowed.as_ref(), &parsed, parameters)
+        }
+    })
+}
+
+/// What whoever made the call was granted: `None` where nobody ever granted
+/// anything.
+fn allowed() -> Result<Option<Allowed>, Refusal> {
+    let Some(held) = host::allowed()? else {
+        return Ok(None);
+    };
+    let allowed = Allowed::decode(&mut Reader::new(&held));
+    allowed.map(Some).map_err(|_malformed| Refusal::Declined)
+}
+
+/// The answer to the query `parsed`, which only reads, for `parameters`, to one
+/// who sees what is `allowed`.
+fn find_out_for(
+    allowed: Option<&Allowed>,
+    parsed: &Parsed,
+    parameters: &Parameters,
+) -> Result<Answer, Error> {
+    let names = names()?;
+    let Some(allowed) = allowed else {
+        return found(parsed, parameters, &names, &Beside);
+    };
+    let view = View::new(allowed, &names);
+    let beside = Viewed::new(&view, &Beside);
+    let answer = found(parsed, parameters, view.catalog(), &beside);
+    beside.sure()?;
+    answer
+}
+
+/// The answer to the query `parsed`, which may change the graph, for
+/// `parameters`, to one who sees and changes what is `allowed`.
+fn carry_out_for(
+    allowed: &Allowed,
+    parsed: &Parsed,
+    parameters: &Parameters,
+) -> Result<Answer, Error> {
+    let mut catalog = names()?;
+    let mut writer = Writer::new(allowed, &catalog, &[]);
+    let parameters = &*parsed.timed(parameters, now);
+    let edit = match Edit::new(parsed, writer.catalog(), parameters) {
+        // They are told the same of a name that is hidden from them as of one
+        // that nothing goes by.
+        Err(Unfit::Refused(Refused::Unlearned(unlearned)))
+            if unlearned.iter().all(|named| allowed.names(named)) =>
+        {
+            catalog = learn(&catalog, &unlearned)?;
+            writer = Writer::new(allowed, &catalog, &unlearned);
+            Edit::new(parsed, writer.catalog(), parameters)
+        }
+        edit => edit,
+    }?;
+    let edited = async {
+        let ran = writer.run((&edit, parameters), Draft::of(&Beside, &catalog));
+        let (answered, draft) = ran.await?.into_parts();
+        let changes = draft.conclude().await;
+        Ok((answered, changes.map_err(|broken| writer.heard(broken))?))
+    };
+    settle(edited, &catalog)
 }
 
 /// The values of a query's parameters, by their names.
@@ -209,11 +278,19 @@ fn carry_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
     let edited = async {
         let mut edited = edit.run(Draft::of(&Beside, &catalog)).await?;
         let answered = edited.answer(&catalog).await?;
-        let changes = edited.into_draft().conclude().await?;
-        Ok::<_, Broken<Refusal>>((answered, changes))
+        Ok((answered, edited.into_draft().conclude().await?))
     };
+    settle(edited, &catalog)
+}
+
+/// Makes the changes that an edit has `edited` the graph by, whose names are
+/// those in `catalog`: its answer.
+fn settle(
+    edited: impl Future<Output = Result<(Answered<Unplaced>, Changes), Broken<Refusal>>>,
+    catalog: &Catalog,
+) -> Result<Answer, Error> {
     let edited = edited.now_or_never().ok_or(Refusal::Declined)?;
-    let (answered, changes) = edited.map_err(|broken| told(broken, &catalog))?;
+    let (answered, changes) = edited.map_err(|broken| told(broken, catalog))?;
     let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
     Ok(answer.placed(&change(&changes)?))
 }

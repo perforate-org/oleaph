@@ -2,7 +2,9 @@
 //! them.
 //!
 //! ```text
-//! sent   = errand count u32 (text count u32 (bytes(name) bytes(value))*)*
+//! sent   = errand asker count u32 (text count u32 (bytes(name) bytes(value))*)*
+//! asker  = 0 trusted | 1 nobody who signed | 2 bytes(principal)
+//!        | 3 bytes(principal) delivery [28]
 //! report = 1 count u32 answer* | 2 outrun | 3 declined | 4 unknown
 //!        | 5 alike
 //! ```
@@ -12,7 +14,11 @@ use std::io;
 
 use oleaph_client::Errand;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_crypto::Principal;
 use oleaph_gql::{Answer, Parsed, Text, Value};
+use oleaph_storage::Delivery;
+
+use crate::asker::Asker;
 
 /// A query and its parameters.
 pub(crate) type Asked<'a> = (Parsed, &'a BTreeMap<String, Value>);
@@ -20,16 +26,35 @@ pub(crate) type Asked<'a> = (Parsed, &'a BTreeMap<String, Value>);
 /// A query as it is written and its parameters.
 type Written = (Text, BTreeMap<String, Value>);
 
+const TRUSTED: u8 = 0;
+const NOBODY: u8 = 1;
+const SOMEBODY: u8 = 2;
+const SIGNED: u8 = 3;
+
 const DONE: u8 = 1;
 const OUTRUN: u8 = 2;
 const DECLINED: u8 = 3;
 const UNKNOWN: u8 = 4;
 const ALIKE: u8 = 5;
 
-/// `errand` and the queries `asked` that it runs, one after another.
-pub(crate) fn encode(errand: &Errand, asked: &[Asked<'_>]) -> io::Result<Vec<u8>> {
+/// `errand` and the queries `asked` by `asker` that it runs, one after
+/// another.
+pub(crate) fn encode(errand: &Errand, who: &Asker, asked: &[Asked<'_>]) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     errand.encode(&mut out);
+    match who {
+        Asker::Trusted => out.push(TRUSTED),
+        Asker::Caller(None) => out.push(NOBODY),
+        Asker::Caller(Some(principal)) => {
+            out.push(SOMEBODY);
+            put_bytes(&mut out, principal.as_bytes())?;
+        }
+        Asker::Signed(principal, delivery) => {
+            out.push(SIGNED);
+            put_bytes(&mut out, principal.as_bytes())?;
+            out.extend_from_slice(&<[u8; Delivery::LEN]>::from(*delivery));
+        }
+    }
     put_count(&mut out, asked.len())?;
     for (parsed, parameters) in asked {
         parsed.text().encode(&mut out)?;
@@ -44,9 +69,19 @@ pub(crate) fn encode(errand: &Errand, asked: &[Asked<'_>]) -> io::Result<Vec<u8>
 }
 
 /// Reads what [`encode`] wrote, all of `bytes`.
-pub(crate) fn decode(bytes: &[u8]) -> Result<(Errand, Vec<Written>), DecodeError> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<(Errand, Asker, Vec<Written>), DecodeError> {
     let mut reader = Reader::new(bytes);
     let errand = Errand::decode(&mut reader)?;
+    let who = match reader.read::<u8>()? {
+        TRUSTED => Asker::Trusted,
+        NOBODY => Asker::Caller(None),
+        SOMEBODY => Asker::Caller(Some(read_principal(&mut reader)?)),
+        SIGNED => {
+            let principal = read_principal(&mut reader)?;
+            Asker::Signed(principal, reader.read::<[u8; Delivery::LEN]>()?.into())
+        }
+        tag => return Err(DecodeError::Tag(tag)),
+    };
     let texts = (0..reader.read::<u32>()?).map(|_| {
         let text = Text::decode(&mut reader)?;
         let parameters = (0..reader.read::<u32>()?).map(|_| {
@@ -58,7 +93,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(Errand, Vec<Written>), DecodeError
     });
     let texts = texts.collect::<Result<_, _>>()?;
     reader.finish()?;
-    Ok((errand, texts))
+    Ok((errand, who, texts))
 }
 
 /// What a node says of the queries it was sent.
@@ -119,6 +154,10 @@ fn put_count(out: &mut Vec<u8>, count: usize) -> io::Result<()> {
     let count = u32::try_from(count).map_err(io::Error::other)?;
     out.extend_from_slice(&count.to_le_bytes());
     Ok(())
+}
+
+fn read_principal(reader: &mut Reader<'_>) -> Result<Principal, DecodeError> {
+    Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)
 }
 
 fn read_text(reader: &mut Reader<'_>) -> Result<String, DecodeError> {

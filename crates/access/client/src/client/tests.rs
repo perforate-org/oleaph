@@ -151,8 +151,8 @@ fn laid_with(
     out.extend_from_slice(&0_u32.to_le_bytes());
     // No space but the default has apps or lets a call use other than
     // the default, and none lets only apps write, lets an app call out, is indexed for
-    // search, grants an app keys outside its area, or records what an
-    // app spent.
+    // search, grants an app keys outside its area, records what an app spent,
+    // or shows a pull request.
     if let Some((app, digest, allowance)) = installed {
         let default = SpaceId::DEFAULT.get().to_le_bytes();
         out.extend_from_slice(&1_u32.to_le_bytes());
@@ -173,9 +173,9 @@ fn laid_with(
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         put_bytes(&mut out, allowance.bodies().to_string().as_bytes()).unwrap();
-        out.extend_from_slice(&[0; 20]);
+        out.extend_from_slice(&[0; 24]);
     } else {
-        out.extend_from_slice(&[0; 44]);
+        out.extend_from_slice(&[0; 48]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());
