@@ -100,6 +100,16 @@ pub(super) fn say(
         .put(key(shard), standing.to_bytes()))
 }
 
+/// `batch`, after which the directory in `kv` says no longer where `shard` stands.
+pub(super) fn forget(
+    kv: &FieldedState,
+    batch: WriteBatch,
+    shard: ShardId,
+) -> Result<WriteBatch, Unlistable> {
+    let said = next(said(kv)?)?;
+    Ok(batch.put(SAID, said.to_le_bytes()).delete(key(shard)))
+}
+
 /// What the directory in `kv` says once `shard` went on by `succession`.
 pub(super) fn succeed(
     kv: &FieldedState,
