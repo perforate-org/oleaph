@@ -50,6 +50,7 @@ impl Settings {
             Install::Searchable(searchable) => self.searchable = searchable,
             Install::App { .. }
             | Install::Removal(_)
+            | Install::Erasure(_)
             | Install::Grants { .. }
             | Install::Curb { .. }
             | Install::Limits { .. }

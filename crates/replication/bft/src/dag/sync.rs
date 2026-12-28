@@ -60,7 +60,7 @@ use oleaph_storage::StateLeaves;
 
 use super::core::{Core, Step};
 use super::{Block, Carried, Lean, Parcel, Section, Vertex};
-use super::{BlockId, Cited, Round};
+use super::{BlockId, Cited, Nonce, Round, Stay};
 use crate::Time;
 use crate::checkpoint::{Height, Manifest, Part, Succession};
 use crate::replica::FAN;
@@ -90,6 +90,8 @@ const LEAVES_TAG: u8 = 15;
 const MORE_TAG: u8 = 16;
 const SECTION_TAG: u8 = 17;
 const LEAN_TAG: u8 = 18;
+const ASKS_TAG: u8 = 19;
+const STAYS_TAG: u8 = 20;
 
 /// What follows the height in a [`Message::Part`] that asks for the
 /// manifest, for a chunk, and for some of the keys.
@@ -148,6 +150,11 @@ pub enum Message {
     /// The epoch the sender sits in. A receiver in a later one shows it
     /// how its epoch ended ([`Message::Succeeded`]).
     Sits(Epoch),
+    /// Asks whether the receiver has not gone on from this epoch: it
+    /// answers once it sits there ([`Message::Stays`]).
+    Asks(Epoch, Nonce),
+    /// The sender has not gone on from the epoch it was asked of last.
+    Stays(Box<Stay>),
     /// How an epoch ended, on the word of the members of its committee
     /// that the sender knows closed it. Those that closed it bring each
     /// other's together with it; with a quorum's it shows a member that
@@ -193,6 +200,8 @@ impl Message {
             | Self::Twigs(..)
             | Self::Leaves(..)
             | Self::Sits(_)
+            | Self::Asks(..)
+            | Self::Stays(_)
             | Self::Succeeded(_)
             | Self::Awaits) => Err(other),
         }
@@ -302,6 +311,11 @@ impl Message {
                 })
             }
             Self::Sits(epoch) => out.write_all(&epoch.get().to_le_bytes()),
+            Self::Asks(epoch, nonce) => {
+                out.write_all(&epoch.get().to_le_bytes())?;
+                out.write_all(nonce.as_bytes())
+            }
+            Self::Stays(stay) => stay.encode(out),
             Self::Succeeded(succession) => succession.encode(out),
             Self::Awaits => Ok(()),
         }
@@ -322,6 +336,8 @@ impl Message {
             Self::Manifest(..) => MANIFEST_TAG,
             Self::Chunk(..) => CHUNK_TAG,
             Self::Sits(_) => SITS_TAG,
+            Self::Asks(..) => ASKS_TAG,
+            Self::Stays(_) => STAYS_TAG,
             Self::Succeeded(_) => SUCCEEDED_TAG,
             Self::Awaits => AWAITS_TAG,
             Self::Twigs(..) => TWIGS_TAG,
@@ -407,6 +423,8 @@ impl Message {
                 Self::Leaves(height, way, leaves.collect::<Result<_, DecodeError>>()?)
             }
             SITS_TAG => Self::Sits(Epoch::new(reader.read()?)),
+            ASKS_TAG => Self::Asks(Epoch::new(reader.read()?), Nonce::new(reader.read()?)),
+            STAYS_TAG => Self::Stays(Box::new(Stay::decode(&mut reader)?)),
             SUCCEEDED_TAG => Self::Succeeded(Box::new(Succession::decode(&mut reader)?)),
             AWAITS_TAG => Self::Awaits,
             _ => return Err(DecodeError::Invalid),
@@ -575,6 +593,8 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
         | Message::Twigs(..)
         | Message::Leaves(..)
         | Message::Sits(_)
+        | Message::Asks(..)
+        | Message::Stays(_)
         | Message::Succeeded(_)
         | Message::Awaits => None,
         Message::Want(names) => {

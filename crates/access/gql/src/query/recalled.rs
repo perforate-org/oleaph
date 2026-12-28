@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
+use crate::catalog::Catalog;
 use crate::catalog::table::sequence::Sequence;
 
 /// Of a number that a sequence gave.
@@ -41,6 +42,12 @@ impl Recalled {
     #[must_use]
     pub fn set(sequence: &Sequence, number: i64) -> Self {
         Self::of(sequence, number, By::Setting)
+    }
+
+    /// Whether the sequence that it is of is in `catalog`.
+    #[must_use]
+    pub fn is_known(&self, catalog: &Catalog) -> bool {
+        catalog.sequence_told(&self.of).is_some()
     }
 
     /// `number` of `sequence`, which came to it `by` that.

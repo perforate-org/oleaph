@@ -14,10 +14,10 @@ use oleaph_deploy::{
     Built, Deployed, Destination, Families, FileName, Misplaced, Unbuilt, Version, deploy,
 };
 use oleaph_fetch::Fetcher;
-use oleaph_jobs::{Ask, Contents, Errand, PublisherId};
-use oleaph_meta::{Consignment, SpaceName};
+use oleaph_jobs::{Ask, Contents, Errand, PublisherId, Right};
+use oleaph_meta::{Consignment, SpaceName, stand_in};
 use oleaph_objects::ObjectKey;
-use oleaph_storage::{AppName, Debut, Digest, Edition, Editions, Lacked};
+use oleaph_storage::{AppName, Digest, Edition, Editions, Lacked};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex;
@@ -115,6 +115,9 @@ pub enum Unsent {
     /// The publisher is of another app.
     #[error("the publisher is of the app {0}")]
     Other(AppName),
+    /// It is too long for its name and a pull request's number to be one.
+    #[error("{0} is too long a name for a pull request's app to begin with")]
+    Long(AppName),
     /// The files are for a bucket that the publisher was not given.
     #[error("{0}, which the publisher was not given")]
     Bucket(#[from] Misplaced),
@@ -176,18 +179,37 @@ impl<W: Line> Courier<W> {
         }
     }
 
-    /// All that the job asks for to put `built` as `app`, live or to be tried
-    /// as `debut` says: a token's audience is of this.
+    /// All that the job asks for to put `built` as `right` says, where the
+    /// publisher is of `app`: a token's audience is of this.
     ///
     /// # Errors
     ///
     /// When the node has no such publisher, or it is not for that, or `built`
     /// changed.
-    pub async fn ask(&self, built: &Built, app: &AppName, debut: Debut) -> Result<Ask, Unsent> {
-        Ok(self.parcel(built, app, debut).await?.0.ask(self.id))
+    pub async fn ask(&self, built: &Built, app: &AppName, right: Right) -> Result<Ask, Unsent> {
+        Ok(self.parcel(built, app, right).await?.0.ask(self.id))
     }
 
-    /// Puts `built` as `app`, live or to be tried as `debut` says, with the
+    /// All that the job asks for to remove what stands in for the publisher's
+    /// app for the pull request `number`.
+    #[must_use]
+    pub const fn ask_to_close(&self, number: u64) -> Ask {
+        closing(number).ask(self.id)
+    }
+
+    /// Removes what stands in for the publisher's app for the pull request
+    /// `number`, with its data, by the token that `pass` gives.
+    ///
+    /// # Errors
+    ///
+    /// When the node does not do it.
+    pub async fn close(&self, number: u64, pass: Pass) -> Result<(), Unsent> {
+        let delivery = self.delivery(closing(number), Vec::new(), pass);
+        let _closed = delivery.asked(Method::POST, "", Bytes::new()).await?;
+        Ok(())
+    }
+
+    /// Puts `built` as `right` says, where the publisher is of `app`, with the
     /// tokens that `pass` gives.
     ///
     /// # Errors
@@ -196,19 +218,30 @@ impl<W: Line> Courier<W> {
     pub async fn put(
         &self,
         built: &Built,
-        (app, debut): (&AppName, Debut),
+        (app, right): (&AppName, Right),
         pass: Pass,
     ) -> Result<Deployed, Unsent> {
-        let (wish, list) = self.parcel(built, app, debut).await?;
-        let delivery = Delivery {
+        let (wish, list) = self.parcel(built, app, right).await?;
+        let debut = wish.debut().ok_or(Unsent::Unread(NODE))?;
+        let delivery = self.delivery(wish, list, pass);
+        let to = match right {
+            Right::PullRequest(number) => {
+                stand_in(app, number).ok_or_else(|| Unsent::Long(app.clone()))?
+            }
+            Right::Live | Right::Candidate | Right::Closing(_) | _ => app.clone(),
+        };
+        deploy(built, &delivery, (&to, debut)).await
+    }
+
+    fn delivery(&self, wish: Wish, list: Vec<u8>, pass: Pass) -> Delivery<'_, W> {
+        Delivery {
             courier: self,
             wish,
             list,
             token: Mutex::new(None),
             pass,
             there: Mutex::default(),
-        };
-        deploy(built, &delivery, (app, debut)).await
+        }
     }
 
     /// What the job wishes for, and the list of its files as it is sent.
@@ -216,7 +249,7 @@ impl<W: Line> Courier<W> {
         &self,
         built: &Built,
         app: &AppName,
-        debut: Debut,
+        right: Right,
     ) -> Result<(Wish, Vec<u8>), Unsent> {
         let request = request(Method::GET, &self.at, None, Bytes::new())?;
         let stands: Standing = told(NODE, self.line.send(request).await)?;
@@ -230,11 +263,20 @@ impl<W: Line> Courier<W> {
         let body = built.digest()?;
         let body = body.bytes().try_into().map_err(|_| Unsent::Unread(NODE))?;
         let wish = Wish {
-            debut,
+            right,
             turn: stands.turn,
             contents: Contents::new(body, Sha256::digest(&list).into()),
         };
         Ok((wish, list))
+    }
+}
+
+/// What a job wishes for that removes a stand-in.
+const fn closing(number: u64) -> Wish {
+    Wish {
+        right: Right::Closing(number),
+        turn: 0,
+        contents: Contents::NONE,
     }
 }
 

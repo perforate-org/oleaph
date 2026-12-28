@@ -24,6 +24,7 @@ if runs mutants; then
     "a member goes on before a quorum closed the epoch|s/      closed\(member.epoch\),\n//"
     "a member shows how its own epoch began alone|s/      led\(own.epoch, held.epoch\),/      held.epoch <= own.epoch + 1 and led(own.epoch, held.epoch),/"
     "a member the next committee leaves out hands over nothing|s/      own.applied < held.settled,\n/      own.applied < held.settled,\n      Committees[held.epoch].contains(giver),\n/"
+    "a member that closed the epoch does not say that it stayed|s/and members.get\(m\).epoch == epoch\)/and members.get(m).epoch == epoch and not(closings.contains((epoch, m))))/"
   )
   check_mutants "$spec" n4c1 n4c0
 fi
