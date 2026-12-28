@@ -10,6 +10,11 @@ use super::{
     split_ledger,
 };
 
+#[path = "apps/deploying.rs"]
+pub(super) mod deploying;
+#[path = "apps/rollout.rs"]
+mod rollout;
+
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
 /// `set-get` sets the key its prefix names and reads it back.
 pub(super) const GUEST: &str = concat!(

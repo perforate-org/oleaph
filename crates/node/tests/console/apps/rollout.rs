@@ -4,9 +4,9 @@ use std::io::{Read as _, Write as _};
 
 use oleaph_storage::Edition;
 
-use super::apps::{GUEST, WEB_GUEST, controlled_from, edition_of};
 use super::deploying::{built, patched};
-use super::{ANSWER_TIMEOUT, Console, ask_for, key_of, once};
+use super::{GUEST, WEB_GUEST, controlled_from, edition_of};
+use crate::{ANSWER_TIMEOUT, Console, ask_for, key_of, once};
 
 /// Those who use the app.
 const PEOPLE: usize = 24;
