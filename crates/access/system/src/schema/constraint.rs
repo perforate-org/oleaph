@@ -5,7 +5,7 @@ use oleaph_gql::{Action, Actions, Checked, Value};
 use super::column::Column;
 use crate::cell::{Cell as _, NO, YES};
 use crate::object::Oid;
-use crate::said::quoted;
+use crate::said::{Naming, quoted};
 
 /// A constraint.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +106,12 @@ impl Constraint {
         self.id
     }
 
+    /// What it is known by, if the table that is `of` has it and calls it
+    /// `name`.
+    pub(crate) fn found(&self, of: Oid, name: &str) -> Option<Oid> {
+        (self.of.0 == of && self.name == name).then_some(self.id)
+    }
+
     /// Whether it has rows of `table` be referred to, or refer to others.
     pub(crate) fn ties(&self, table: Oid) -> bool {
         match &self.rule {
@@ -119,13 +125,17 @@ impl Constraint {
         self.of.0 == table && matches!(self.rule, Rule::Checks(_))
     }
 
-    /// What a statement says that declares it.
-    pub(crate) fn definition(&self) -> String {
+    /// What a statement says that declares it, with no more brackets than it
+    /// needs where `naming` is short.
+    pub(crate) fn definition(&self, naming: Naming) -> String {
         let columns = listed(&self.columns);
         match &self.rule {
             Rule::Primary => format!("PRIMARY KEY ({columns})"),
             Rule::Unique => format!("UNIQUE ({columns})"),
-            Rule::Checks(condition) => format!("CHECK {}", within(condition)),
+            Rule::Checks(condition) => match naming {
+                Naming::Whole => format!("CHECK ({})", within(condition)),
+                Naming::Short => format!("CHECK {}", within(condition)),
+            },
             Rule::Refers {
                 to,
                 key,
@@ -243,7 +253,7 @@ impl Constraint {
         let Rule::Checks(condition) = &self.rule else {
             return None;
         };
-        let clause = [("check_clause", within(condition).cell())];
+        let clause = [("check_clause", format!("({})", within(condition)).cell())];
         Some(self.called(database).into_iter().chain(clause))
     }
 
@@ -339,7 +349,7 @@ impl Constraint {
 fn within(condition: &str) -> String {
     let condition = condition.trim();
     let end = if condition.contains("--") { "\n" } else { "" };
-    format!("(({condition}{end}))")
+    format!("({condition}{end})")
 }
 
 /// The names of `columns`, as a statement lists them.

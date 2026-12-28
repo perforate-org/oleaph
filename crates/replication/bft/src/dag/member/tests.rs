@@ -35,6 +35,7 @@ use crate::view::{Epoch, Time};
 use oleaph_codec::Reader;
 use oleaph_crypto::merkle::Digest;
 
+mod change;
 mod presence;
 mod record;
 mod settle;
