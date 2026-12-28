@@ -173,22 +173,35 @@ proptest! {
 }
 
 /// A side of a split takes as much into fields at once as the medium it was
-/// given does.
+/// given does, or as the whole did if that has no fields.
 #[test]
 fn a_side_takes_its_keys_into_fields_as_its_home_does() {
-    let mut whole = Pair::new(None, 1);
-    let writes: Vec<_> = (0..8).map(|at| (at, Some(50))).collect();
-    whole.apply(1, Command::Kv(written(&writes)));
-    let dir = tempfile::tempdir().unwrap();
-    let home = Fielded::new(dir.path()).unwrap().taking(1);
-    let mut side = whole.fielded.split_off(&key(3), home).unwrap();
-    assert_eq!(side.waiting(), 5, "none is in fields yet");
-    for left in (0..5).rev() {
-        let gathered = side.gathering().unwrap().write().unwrap();
-        side.install(&gathered).unwrap();
-        assert_eq!(side.waiting(), left, "one key at a time");
+    let (own, others) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = |dir| {
+        let mut whole = Pair::new(dir, 1);
+        let writes: Vec<_> = (0..8).map(|at| (at, Some(50))).collect();
+        whole.apply(1, Command::Kv(written(&writes)));
+        whole.fielded
+    };
+    let one = |fielded: Fielded| fielded.taking(1);
+    let home = one(Fielded::new(own.path()).unwrap());
+    let housed = keys(None).split_off(&key(3), home).unwrap();
+
+    let whole = tempfile::tempdir().unwrap();
+    let mut fielded = keys(Some(whole.path()));
+    fielded.keys = one(fielded.keys);
+    let mut later = fielded.split_off(&key(3), Fielded::default()).unwrap();
+    later.house(others.path()).unwrap();
+
+    for mut side in [housed, later] {
+        assert_eq!(side.waiting(), 5, "none is in fields yet");
+        for left in (0..5).rev() {
+            let gathered = side.gathering().unwrap().write().unwrap();
+            side.install(&gathered).unwrap();
+            assert_eq!(side.waiting(), left, "one key at a time");
+        }
+        assert!(side.gathering().is_none());
     }
-    assert!(side.gathering().is_none());
 }
 
 /// Plants the tree of `pair` anew, over the keys that are left of a split,
