@@ -18,13 +18,13 @@ oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "macros", "time"] }
 
 [dev-dependencies]
 oleaph-meta.workspace = true
 oleaph-support-pages.workspace = true
 proptest.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "test-util", "time"] }
 
 [lints]
 workspace = true

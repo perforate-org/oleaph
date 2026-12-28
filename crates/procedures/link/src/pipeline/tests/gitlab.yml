@@ -1,0 +1,41 @@
+# Deploys shop, and shows its merge requests. `oleaph link` wrote it for you to change.
+.oleaph-shop:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      variables:
+        OLEAPH_OPTIONS: --pr $CI_MERGE_REQUEST_IID
+    - if: $CI_COMMIT_BRANCH == "main"
+      variables:
+        OLEAPH_OPTIONS: ""
+oleaph-shop-build:
+  extends: .oleaph-shop
+  stage: build
+  image: node:24
+  script:
+    - "npm ci && npm run \"build\""
+  artifacts:
+    paths: [dist/oleaph]
+# GitLab signs the token of `deploy` before that starts: this tells what for.
+oleaph-shop-audience:
+  extends: .oleaph-shop
+  stage: build
+  image: rust:1
+  needs: [oleaph-shop-build]
+  script:
+    - (cd / && cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node)
+    - audience=$(oleaph deploy shop $OLEAPH_OPTIONS --audience)
+    - echo "OLEAPH_AUDIENCE=$audience" > audience.env
+  artifacts:
+    reports:
+      dotenv: audience.env
+oleaph-shop-deploy:
+  extends: .oleaph-shop
+  stage: deploy
+  image: rust:1
+  needs: [oleaph-shop-build, oleaph-shop-audience]
+  id_tokens:
+    OLEAPH_TOKEN:
+      aud: $OLEAPH_AUDIENCE
+  script:
+    - (cd / && cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node)
+    - oleaph deploy shop $OLEAPH_OPTIONS

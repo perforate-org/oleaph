@@ -35,16 +35,14 @@ mod sigv4;
 mod text;
 mod uploading;
 
-use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use http_body_util::BodyExt as _;
 use hyper::body::{Body, Bytes, Incoming};
-use hyper::service::service_fn;
 use hyper::{Request, StatusCode};
-use hyper_util::rt::TokioIo;
+use oleaph_edge::Entrance;
 use oleaph_shard::SpaceId;
 use tokio::net::TcpListener;
 
@@ -103,20 +101,11 @@ pub trait Gate: Send + Sync + 'static {
 /// Answers the S3 requests of every connection to `listener` through
 /// `gate`, until the task that runs it is dropped.
 pub async fn serve<G: Gate>(listener: TcpListener, gate: Arc<G>) {
-    loop {
-        let stream = oleaph_doors::next(&listener).await;
+    let each = move |request| {
         let gate = Arc::clone(&gate);
-        let service = service_fn(move |request| {
-            let gate = Arc::clone(&gate);
-            async move { Ok::<_, Infallible>(answer(gate.as_ref(), request).await) }
-        });
-        drop(tokio::spawn(async move {
-            // A connection that breaks ends; the others go on.
-            let _ended = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
-        }));
-    }
+        async move { Ok(answer(gate.as_ref(), request).await) }
+    };
+    match Entrance::plain(listener).each(each).await {}
 }
 
 /// The response to `request`.

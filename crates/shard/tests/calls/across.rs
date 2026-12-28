@@ -166,8 +166,16 @@ impl Two {
             for page in pages.flatten() {
                 // Before the last, for that moment is not over yet.
                 let now = Deadline::from_millis(side.clock.checked_sub(1).unwrap());
-                let listed = Reading::from(&side.state).vertices_as_of(now, &page);
-                read.listed(page, listed.unwrap());
+                let reading = Reading::from(&side.state);
+                let listed = reading.vertices_as_of(now, &page).unwrap();
+                let whole = page.rest(&listed).is_none();
+                let count = reading.count_as_of(now, &page).unwrap();
+                let listing = u64::try_from(listed.len()).unwrap();
+                assert!(
+                    count == listing || !whole && count > listing,
+                    "{count} counted and {listing} listed"
+                );
+                read.listed(page, listed);
             }
         }
     }
