@@ -178,7 +178,6 @@ mod graph;
 mod kept;
 mod outcall;
 mod said;
-mod setup;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
@@ -216,6 +215,7 @@ pub use kept::objects::{Bucket, Fault, Object, Upload, Voucher, When};
 pub use kept::path::{ScopeKey, ScopePart};
 pub use kept::scope::{Scope, Structure};
 pub use kept::set::Set;
+pub use kept::setup::Setup;
 pub use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value as GraphValue, ValueKind};
 pub use oleaph_data::{
     Counter, Key, KeyPart, KeyReader, Malformed, Map, NodeId, Range, Raw, Value,
@@ -224,7 +224,6 @@ pub use outcall::{
     Answer, Fired, Message, Method, Reply, Request, Response, Returned, Timer, Unanswered,
 };
 pub use said::Said;
-pub use setup::Setup;
 
 /// A component's procedures: each call runs [`Procedures::call`] in a new
 /// instance, so it keeps nothing between calls but what it writes.
