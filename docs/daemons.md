@@ -138,6 +138,21 @@ not repeated, and the app gets one answer.
   that the daemon gave up. Any response of the program, also a `500`, is an answer.
 - Only the runner should connect to this port: whatever reaches it counts as part of the open request.
 
+### Requests from a `bft` space
+
+The apps of a [`bft`](bft.md) space can ask the program too. Name the space with
+`--serve-space <space>`, give its charter, and have the space
+[let the daemon in](#apps-of-a-bft-space) by its principal:
+
+```sh
+$K daemon mailer --dir client --peer $P1 --charter market.charter --serve-space market \
+  -- node mailer.js
+```
+
+The program sees no difference, and the same promises hold. The option may be given for several
+spaces, and the program then also gets the requests of its own space. No single node of the `bft`
+space is believed: a request counts only with its committee's proof.
+
 `SIGTERM` or Ctrl-C records the answers that are being sent and hands over to the next machine at
 once. How it works, and its limits, are described in
 [Lenticel](https://github.com/wiyota/lenticel).

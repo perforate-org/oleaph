@@ -12,7 +12,9 @@ time.
 
 A Byzantine fault tolerant shard has no leader that others believe. There the daemon's runner comes
 for the mails. A member shows it the front of the shard's outbox with a proof, and the runner brings
-all of that to the mailbox in one write. It then sends back what came of each mail.
+all of that to the mailbox in one write. It then sends back what came of each mail. In the code a
+runner asks only for the mails behind the last one it brought. The proof covers the whole range from
+there, so a member cannot leave one out.
 
 The model is [`mailbox.qnt`](mailbox.qnt). In the code, `Outbox` of
 [`oleaph-storage`](../../crates/storage/src/command/kept/outbox.rs) numbers and keeps the mails, and

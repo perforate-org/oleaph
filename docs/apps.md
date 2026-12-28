@@ -440,4 +440,7 @@ program gets it as an HTTP request, and its response is handed to the procedure 
 - A request may take 128 KiB with its headers, and a response 1 MiB.
 - A shard keeps 10,000 unanswered requests, or 64 MiB of them. A call that would add more fails with
   `429` and writes nothing.
-- Only in `cft` spaces so far. In a `bft` space the handler gets `refused`.
+- In a `bft` space, a controller names the
+  [daemons that take its apps' requests](daemons.md#requests-from-a-bft-space). For any other the
+  handler gets `refused`. It gets `unknown` when no machine that runs the daemon reported back,
+  up to an hour after the time was over: the program may have handled the request.

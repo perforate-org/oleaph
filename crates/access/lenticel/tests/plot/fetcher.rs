@@ -1,9 +1,10 @@
 //! Apps of another space that ask something of a daemon, and what carries
 //! that.
 
+use std::future::pending;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use lenticel_core::PlotStore as _;
 use oleaph_client::{Error, Shards as _};
@@ -11,12 +12,15 @@ use oleaph_codec::Reader;
 use oleaph_lenticel::{Fetcher, Round, Running, Senders};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Abort, Command, Deadline, Dispatch, MAIL_LIFE, Mailed, OutcallId, Outcome};
-use tokio::task::JoinHandle;
-use tokio::time::sleep;
+use tokio::runtime::{Builder, Runtime};
+use tokio::time::{advance, timeout};
 
 use super::courier::{Office, asked};
 use super::mailbox::{Mailboxes as _, Runner};
 use super::{Cluster, OneShard};
+
+/// How long a shard waits for a mail to tell of.
+const AWHILE: Duration = Duration::from_millis(600);
 
 /// The space of the apps, as a runner of the daemon reaches it.
 #[derive(Debug, Clone)]
@@ -58,15 +62,15 @@ impl Senders for Space {
     }
 
     async fn mails(&self, _: ShardId, after: Option<OutcallId>) -> Vec<(OutcallId, Dispatch)> {
-        for _ in 0..60 {
-            let mails = self.after(after);
-            if !mails.is_empty() {
-                let _before = self.shown.fetch_add(mails.len(), Ordering::Relaxed);
-                return mails;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-        Vec::new()
+        let shown = self.after(after);
+        let mails = if shown.is_empty() {
+            let _late = timeout(AWHILE, pending::<()>()).await;
+            self.after(after)
+        } else {
+            shown
+        };
+        let _before = self.shown.fetch_add(mails.len(), Ordering::Relaxed);
+        mails
     }
 
     async fn tell(&self, mailed: Mailed) -> Result<(), Error> {
@@ -95,39 +99,41 @@ impl Senders for Space {
     }
 }
 
-/// A fetcher at work, which stops when this is dropped.
-struct Fetching(JoinHandle<()>);
-
-impl Drop for Fetching {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
+/// A fetcher at work, on a clock of its own that the test moves, until this is
+/// dropped.
+struct Fetching(Runtime);
 
 impl Fetching {
     /// Fetches what `space` asks of the daemon `bot` of `home`, while it is
     /// `running`.
     fn start(home: &Cluster, space: Space, running: Running) -> Self {
+        let mut clock = Builder::new_current_thread();
+        let runtime = clock.enable_time().start_paused(true).build().unwrap();
         let fetcher = Fetcher::new(home.mailbox("bot"), "ledger", space);
-        Self(home.runtime.spawn(fetcher.run(running)))
+        let _task = runtime.spawn(fetcher.run(running));
+        Self(runtime)
     }
-}
 
-/// Waits until `held`.
-fn until(held: impl Fn() -> bool) {
-    let began = Instant::now();
-    while !held() {
-        assert!(began.elapsed() < Duration::from_secs(20), "it never came");
-        std::thread::sleep(Duration::from_millis(5));
+    /// Lets it go on for a tenth of a second.
+    fn goes_on(&self) {
+        self.0.block_on(advance(Duration::from_millis(100)));
     }
-}
 
-/// Waits until the runner has a job.
-fn waits(runner: &mut Runner) {
-    let began = Instant::now();
-    while runner.next().is_none() {
-        assert!(began.elapsed() < Duration::from_secs(20), "no job came");
-        std::thread::sleep(Duration::from_millis(5));
+    /// Lets it go on until `held`, which takes some seconds at most.
+    fn until(&self, mut held: impl FnMut() -> bool) {
+        let came = (0..100).any(|_| {
+            let holds = held();
+            if !holds {
+                self.goes_on();
+            }
+            holds
+        });
+        assert!(came, "it never came");
+    }
+
+    /// Lets it go on until `runner` has a job.
+    fn brings(&self, runner: &mut Runner) {
+        self.until(|| runner.next().is_some());
     }
 }
 
@@ -135,18 +141,18 @@ fn waits(runner: &mut Runner) {
 fn an_app_of_another_space_gets_the_answer_of_a_daemon() {
     let (office, home) = (Office::new(), Cluster::new());
     let mut runner = Runner::new(&home);
-    let _fetching = Fetching::start(&home, Space::of(&office), runner.running());
+    let fetching = Fetching::start(&home, Space::of(&office), runner.running());
     let paths = ["/1", "/2", "/3", "/4", "/5"];
     for path in paths {
         office.asks("a", path);
     }
     for path in paths {
-        waits(&mut runner);
+        fetching.brings(&mut runner);
         assert_eq!(Office::does(&mut runner, path.as_bytes()), asked(path));
         let told = format!("ctx 201 {path}");
-        until(|| office.kept("a").as_deref() == Some(&told));
+        fetching.until(|| office.kept("a").as_deref() == Some(&told));
     }
-    until(|| home.is_empty());
+    fetching.until(|| home.is_empty());
     assert!(office.awaited().is_empty());
     assert_eq!(runner.next(), None, "each came once");
 }
@@ -159,7 +165,7 @@ fn a_runner_goes_on_wherever_one_stopped() {
     let space = Space::of(&office);
     let mut first = Runner::new(&home);
     let fetching = Fetching::start(&home, space.clone(), first.running());
-    waits(&mut first);
+    fetching.brings(&mut first);
     drop(fetching);
     // It did one and died, before the app was told.
     assert_eq!(Office::does(&mut first, b"1"), asked("/one"));
@@ -167,12 +173,12 @@ fn a_runner_goes_on_wherever_one_stopped() {
 
     space.unheard.store(2, Ordering::Relaxed);
     let mut second = Runner::new(&home);
-    let _fetching = Fetching::start(&home, space, second.running());
-    until(|| office.kept("a").as_deref() == Some("ctx 201 1"));
-    waits(&mut second);
+    let again = Fetching::start(&home, space, second.running());
+    again.until(|| office.kept("a").as_deref() == Some("ctx 201 1"));
+    again.brings(&mut second);
     assert_eq!(Office::does(&mut second, b"2"), asked("/two"));
-    until(|| office.kept("b").as_deref() == Some("ctx 201 2"));
-    until(|| home.is_empty());
+    again.until(|| office.kept("b").as_deref() == Some("ctx 201 2"));
+    again.until(|| home.is_empty());
     assert_eq!(second.next(), None, "each came once");
 }
 
@@ -183,34 +189,31 @@ fn only_a_runner_that_runs_the_daemon_fetches() {
     let space = Space::of(&office);
     let shown = Arc::clone(&space.shown);
     let mut plot = home.plot("bot");
-    let _fetching = Fetching::start(&home, space, plot.running());
-    std::thread::sleep(Duration::from_millis(100));
+    let fetching = Fetching::start(&home, space, plot.running());
+    (0..20).for_each(|_| fetching.goes_on());
     assert_eq!(shown.load(Ordering::Relaxed), 0, "another may run it");
     let first = plot.claim().unwrap().generation();
-    until(|| shown.load(Ordering::Relaxed) == 1);
+    fetching.until(|| shown.load(Ordering::Relaxed) == 1);
 
     // Another runner takes over, and this one learns so.
     let _heir = Runner::new(&home);
     assert!(plot.verify_generation(first).is_err());
     assert!(plot.next_job(first).is_err());
-    // What it had asked for may still come.
-    std::thread::sleep(Duration::from_millis(100));
-    let before = shown.load(Ordering::Relaxed);
     office.asks("b", "/two");
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(shown.load(Ordering::Relaxed), before, "it asks no more");
+    (0..20).for_each(|_| fetching.goes_on());
+    assert_eq!(shown.load(Ordering::Relaxed), 1, "it asks no more");
 }
 
 #[test]
 fn a_mail_of_another_space_that_waits_too_long_is_given_up() {
     let (office, home) = (Office::new(), Cluster::new());
     let mut runner = Runner::new(&home);
-    let _fetching = Fetching::start(&home, Space::of(&office), runner.running());
+    let fetching = Fetching::start(&home, Space::of(&office), runner.running());
     office.asks("a", "/one");
-    waits(&mut runner);
+    fetching.brings(&mut runner);
     office.cluster().pass(MAIL_LIFE + Duration::from_secs(1));
-    until(|| office.kept("a").as_deref() == Some("ctx Expired"));
-    until(|| home.is_empty());
+    fetching.until(|| office.kept("a").as_deref() == Some("ctx Expired"));
+    fetching.until(|| home.is_empty());
     assert_eq!(runner.next(), None);
 }
 
@@ -222,12 +225,12 @@ fn an_answer_longer_than_its_space_takes_is_not_handed_back() {
         most: 200,
         ..Space::of(&office)
     };
-    let _fetching = Fetching::start(&home, space, runner.running());
+    let fetching = Fetching::start(&home, space, runner.running());
     office.asks("a", "/one");
-    waits(&mut runner);
+    fetching.brings(&mut runner);
     let _asked = Office::does(&mut runner, &[b'x'; 200]);
-    until(|| office.kept("a").as_deref() == Some("ctx TooLarge"));
-    until(|| home.is_empty());
+    fetching.until(|| office.kept("a").as_deref() == Some("ctx TooLarge"));
+    fetching.until(|| home.is_empty());
 }
 
 #[test]
@@ -238,7 +241,7 @@ fn a_courier_leaves_the_mails_of_other_spaces_alone() {
     let mut courier = own.courier();
     let fetching = Fetching::start(own.cluster(), Space::of(&office), runner.running());
     office.asks("a", "/there");
-    waits(&mut runner);
+    fetching.brings(&mut runner);
     drop(fetching);
     own.asks("a", "/here");
     assert_eq!(own.round(&mut courier), Round::Moved);
@@ -252,7 +255,7 @@ fn a_courier_leaves_the_mails_of_other_spaces_alone() {
         "the other space was not told yet"
     );
 
-    let _fetching = Fetching::start(own.cluster(), Space::of(&office), runner.running());
-    until(|| office.kept("a").as_deref() == Some("ctx 201 there"));
-    until(|| own.cluster().is_empty());
+    let again = Fetching::start(own.cluster(), Space::of(&office), runner.running());
+    again.until(|| office.kept("a").as_deref() == Some("ctx 201 there"));
+    again.until(|| own.cluster().is_empty());
 }

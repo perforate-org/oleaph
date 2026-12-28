@@ -35,7 +35,7 @@ oleaph-lua.workspace = true
 oleaph-meta.workspace = true
 oleaph-wasm.workspace = true
 proptest.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true

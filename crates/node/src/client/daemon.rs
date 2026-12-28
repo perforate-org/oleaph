@@ -1,6 +1,8 @@
 //! Runs a resident program, where the system can end it with all it started.
 
 #[cfg(unix)]
+mod elsewhere;
+#[cfg(unix)]
 mod resident;
 
 #[cfg(unix)]

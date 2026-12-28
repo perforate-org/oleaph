@@ -7,7 +7,7 @@ use crate::args::installation::deploying::{Deploying, Way};
 use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::{Inquiry, Installation};
 use crate::args::linking::Linking;
-use crate::args::platform::{Platform, Work};
+use crate::args::platform::{Askers, Platform, Work};
 use crate::args::seating::Seating;
 use crate::args::{Callee, Joining};
 use oleaph_bft::Credits;
@@ -903,6 +903,13 @@ fn a_daemon_line_parses() {
             ),
         ),
         (
+            format!("{line} --serve-space no.space -- node"),
+            UsageError::Value {
+                option: "--serve-space",
+                value: "no.space".to_owned(),
+            },
+        ),
+        (
             format!("{line} --app Shop! -- node"),
             UsageError::Value {
                 option: "--app",
@@ -931,11 +938,28 @@ fn a_daemon_serves_the_apps_of_its_space_beside_a_chat_or_alone() {
         };
         resident.work().clone()
     };
-    assert_eq!(work("--serve"), Work::Requests, "alone");
+    let others = |all: &Work| -> Option<Vec<String>> {
+        let others = all.askers()?.others();
+        Some(others.map(ToString::to_string).collect())
+    };
+    let alone = work("--serve");
+    assert!(matches!(alone, Work::Requests(_)), "alone");
+    assert_eq!(others(&alone), Some(Vec::new()), "its own space's only");
+    for more in [
+        "--serve-space ledger --serve-space bank",
+        "--serve-space bank --serve --serve-space ledger",
+    ] {
+        let named = work(more);
+        assert!(matches!(named, Work::Requests(_)), "{more}");
+        let spaces = vec!["bank".to_owned(), "ledger".to_owned()];
+        assert_eq!(others(&named), Some(spaces), "{more}");
+    }
     let Work::Events(chat) = work("--slack-tokens t") else {
         panic!("only a chat");
     };
-    assert_eq!(work("--slack-tokens t --serve"), Work::Both(chat), "both");
+    assert_eq!(others(&work("--slack-tokens t")), None);
+    let both = Work::Both(chat, Askers::default());
+    assert_eq!(work("--slack-tokens t --serve"), both, "both");
 }
 
 #[test]

@@ -28,7 +28,7 @@
 //! oleaph carry <places> from <place> to <place>
 //! oleaph check <places> [at <place>]... [--mend]
 //! oleaph prune <places> --seal <file> [at <place>]... [--days <n>]
-//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>] | --serve) [--serve] [--redis <addr>] [--app <app>[.<space>]]... -- <program> [<argument>]...
+//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>] | --serve | --serve-space <space>) [--serve] [--serve-space <space>]... [--redis <addr>] [--app <app>[.<space>]]... -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -149,6 +149,8 @@
 //! `--serve` hands the program what the apps of its space ask of it, one
 //! request after the other. It takes them with an HTTP server of its own at
 //! the port in `PORT`. A program that only does this needs no chat service.
+//! `--serve-space` does so for the apps of a BFT space too. That space has to
+//! let the daemon in with `daemons`, as for `--app` below.
 //! `--app` lets the program call an app of the same space, by requests to
 //! `http://<app>.oleaph.internal/`. What it changes there as it handles an
 //! event is changed once, however often it starts over. `--app <app>.<space>`

@@ -1,6 +1,5 @@
 //! A resident program as a group of processes, which Unix ends whole.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,24 +10,21 @@ use lenticel_runner::{
     Discord, Hooks, Platform, Program, Quiet, Slack, Stopped, Telegram, Twitch, TwitchCredentials,
     Worker, keep,
 };
-use oleaph_client::{Client, Shards as _, Signer};
+use oleaph_client::Shards as _;
 use oleaph_join::resolve;
-use oleaph_lenticel::{Abroad, OleaphBoard, OleaphLease, OleaphPlot, Secret};
-use oleaph_meta::{Assurance, SpaceName};
-use oleaph_net::{Endpoint, Quic, Wall};
-use tokio::io::AsyncWriteExt as _;
+use oleaph_lenticel::{Fetcher, OleaphBoard, OleaphLease, OleaphMailbox, OleaphPlot, Secret};
+use oleaph_meta::Assurance;
 use tokio::runtime::Handle;
 use tokio::signal::ctrl_c;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::task::JoinSet;
 use tracing_subscriber::filter::LevelFilter;
 
 use crate::NodeError;
-use crate::args::platform::{self, Platform as Named, Work};
-use crate::args::{Callee, Resident};
+use crate::args::Resident;
+use crate::args::platform::{self, Askers, Platform as Named, Work};
+use crate::client::daemon::elsewhere::{Elsewhere, Joined};
 use crate::client::look;
-
-/// How a runner reaches the cluster.
-type Joined = Client<Quic, Wall>;
 
 /// How long after a daemon's last sign of life another may take its place.
 const LEASE: Duration = Duration::from_secs(6);
@@ -72,12 +68,18 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     if let Some(listener) = redis {
         plot = plot.with_redis(listener);
     }
-    let abroad = abroad(resident, &endpoint, &plot).await?;
+    let others = Elsewhere::of(resident);
+    let elsewhere = if others.is_empty() {
+        None
+    } else {
+        let key = secret(&plot).await?.key();
+        Some(Elsewhere::reach(resident, others, (&endpoint, key)).await?)
+    };
     let program = program.hooked(&hooks)?;
     let worker = match resident.work() {
         Work::Events(platform) => Worker::new(program, connected(platform, board)?),
-        Work::Both(platform) => Worker::new(program, connected(platform, board)?).with_jobs(),
-        Work::Requests => Worker::new(program, Quiet::new(secret(&plot).await?.as_str())),
+        Work::Both(platform, _) => Worker::new(program, connected(platform, board)?).with_jobs(),
+        Work::Requests(_) => Worker::new(program, Quiet::new(secret(&plot).await?.as_str())),
     }
     // Discord knows a second message by its nonce, and its other
     // requests change nothing the second time. Slack and Telegram
@@ -86,12 +88,33 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     .on_ambiguity(AmbiguousPolicy::RetrySend);
     let worker = resident.apps().fold(worker, |worker, callee| {
         let app = callee.app().clone();
-        let called = match callee.space().and_then(|other| abroad.get(other)) {
-            Some(other) => plot.app_abroad(other, app),
+        let called = match callee
+            .space()
+            .and_then(|other| elsewhere.as_ref()?.called(other))
+        {
+            Some(other) => plot.app_abroad(&other, app),
             None => plot.app(app),
         };
         worker.with_service(&callee.host(), Destination::here(Arc::new(called)))
     });
+    // They end with this.
+    let mut fetching = JoinSet::new();
+    for other in resident
+        .work()
+        .askers()
+        .into_iter()
+        .flat_map(Askers::others)
+    {
+        let Some(asking) = elsewhere.as_ref().and_then(|all| all.asking(other, name)) else {
+            continue;
+        };
+        let mailbox = OleaphMailbox::new(Arc::clone(&shards), space, name);
+        let fetcher = Fetcher::new(mailbox, other.as_str(), asking);
+        let _task = fetching.spawn(fetcher.run(plot.running()));
+    }
+    if let Some(elsewhere) = elsewhere {
+        let _task = fetching.spawn(async move { elsewhere.follow().await });
+    }
     let mut ended = signal(SignalKind::terminate())?;
     let asked = async {
         tokio::select! {
@@ -114,42 +137,6 @@ async fn secret(plot: &OleaphPlot<Joined>) -> Result<Secret, NodeError> {
     let mut drawn = [0; 32];
     getrandom::fill(&mut drawn).map_err(std::io::Error::other)?;
     Ok(plot.secret(drawn).await?)
-}
-
-/// The other spaces whose apps the program of `resident` calls, as a client
-/// at `endpoint` reaches them which signs as the daemon of `plot`.
-///
-/// # Errors
-///
-/// When there is no such space, or it is no BFT one, whose members check who
-/// signed a call.
-async fn abroad(
-    resident: &Resident,
-    endpoint: &Endpoint,
-    plot: &OleaphPlot<Joined>,
-) -> Result<BTreeMap<SpaceName, Abroad<Joined>>, NodeError> {
-    let names: BTreeSet<&SpaceName> = resident.apps().filter_map(Callee::space).collect();
-    let mut spaces = BTreeMap::new();
-    if names.is_empty() {
-        return Ok(spaces);
-    }
-    let key = secret(plot).await?.key();
-    let signer = Signer::key(key.clone());
-    let entry = resident.joining().entry();
-    // Whoever controls those spaces lets it in by that.
-    let said = format!("{} signs as {}\n", resident.daemon(), signer.sender());
-    tokio::io::stderr().write_all(said.as_bytes()).await?;
-    let client = Arc::new(entry.speaking_as(endpoint, signer).await?);
-    for name in names {
-        let space = resolve(&client, name).await?;
-        if client.assurance(space) != Some(Assurance::Bft) {
-            return Err(NodeError::Unguarded(name.clone()));
-        }
-        let (shards, runtime) = (Arc::clone(&client), Handle::current());
-        let known = Abroad::new(shards, (space, name.as_str()), key.clone(), runtime);
-        let _new = spaces.insert(name.clone(), known);
-    }
-    Ok(spaces)
 }
 
 /// `named` with the tokens in its file. Runners tell each other over `board`

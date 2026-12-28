@@ -1,9 +1,12 @@
 //! The service whose events a daemon's program handles, as the command line
 //! says it.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::args::{Taken, UsageError, read};
+use oleaph_meta::SpaceName;
+
+use crate::args::{Taken, UsageError, read, space};
 
 /// What the program of a daemon handles.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,10 +14,35 @@ use crate::args::{Taken, UsageError, read};
 pub enum Work {
     /// The events of a service.
     Events(Platform),
-    /// The requests of the apps of its space.
-    Requests,
+    /// The requests of apps.
+    Requests(Askers),
     /// Both, one after the other.
-    Both(Platform),
+    Both(Platform, Askers),
+}
+
+impl Work {
+    /// Whose requests it handles, if any app's.
+    #[must_use]
+    pub const fn askers(&self) -> Option<&Askers> {
+        match self {
+            Self::Events(_) => None,
+            Self::Requests(askers) | Self::Both(_, askers) => Some(askers),
+        }
+    }
+}
+
+/// The apps that may ask something of the program: those of its own space,
+/// and those of the others that the command line names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Askers {
+    others: BTreeSet<SpaceName>,
+}
+
+impl Askers {
+    /// The spaces besides the daemon's own.
+    pub fn others(&self) -> impl Iterator<Item = &SpaceName> {
+        self.others.iter()
+    }
 }
 
 /// Who the program talks to, and as whom.
@@ -127,18 +155,10 @@ impl Twitch {
     }
 }
 
-/// Whether the apps of its space may ask something of the program.
-#[derive(Debug, Default)]
-enum Serving {
-    #[default]
-    Nobody,
-    Apps,
-}
-
 /// The options that say what the program handles, as far as they were read.
 #[derive(Debug, Default)]
 pub(super) struct Given {
-    serving: Serving,
+    askers: Option<Askers>,
     discord_token: Option<PathBuf>,
     discord: Option<(String, String)>,
     slack_tokens: Option<PathBuf>,
@@ -150,6 +170,7 @@ pub(super) struct Given {
 }
 
 const SERVE: &str = "--serve";
+const SERVE_SPACE: &str = "--serve-space";
 const DISCORD_TOKEN: &str = "--discord-token";
 const DISCORD: &str = "--discord";
 const SLACK_TOKENS: &str = "--slack-tokens";
@@ -168,7 +189,14 @@ impl Given {
     ) -> Result<Taken, UsageError> {
         let mut value = |option| args.next().ok_or(UsageError::Missing(option));
         match arg {
-            SERVE => self.serving = Serving::Apps,
+            SERVE => {
+                let _askers = self.askers.get_or_insert_default();
+            }
+            SERVE_SPACE => {
+                let other = space(SERVE_SPACE, &value(SERVE_SPACE)?)?;
+                let askers = self.askers.get_or_insert_default();
+                let _new = askers.others.insert(other);
+            }
             DISCORD_TOKEN => self.discord_token = Some(value(DISCORD_TOKEN)?.into()),
             DISCORD => {
                 let urls = |text: &str| {
@@ -192,12 +220,12 @@ impl Given {
 
     /// What the options say that the program handles.
     pub(super) fn work(mut self) -> Result<Work, UsageError> {
-        let serving = std::mem::take(&mut self.serving);
-        match (self.platform()?, serving) {
-            (Some(platform), Serving::Nobody) => Ok(Work::Events(platform)),
-            (Some(platform), Serving::Apps) => Ok(Work::Both(platform)),
-            (None, Serving::Apps) => Ok(Work::Requests),
-            (None, Serving::Nobody) => Err(UsageError::Missing(
+        let askers = self.askers.take();
+        match (self.platform()?, askers) {
+            (Some(platform), None) => Ok(Work::Events(platform)),
+            (Some(platform), Some(askers)) => Ok(Work::Both(platform, askers)),
+            (None, Some(askers)) => Ok(Work::Requests(askers)),
+            (None, None) => Err(UsageError::Missing(
                 "--discord-token, --slack-tokens, --telegram-token, --twitch-credentials or --serve",
             )),
         }
