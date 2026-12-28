@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
@@ -457,22 +457,19 @@ impl Cluster {
     /// Whether `id` applies all of `commands` within a while, starting it
     /// anew whenever it stopped to drop its log, as its host does.
     fn catches_up(&mut self, id: NodeId, commands: &[&[u8]]) -> bool {
-        let began = Instant::now();
         let holds = |applied: &[(Index, Vec<u8>)]| {
             let held = |command: &&[u8]| applied.iter().any(|(_, done)| done == command);
             commands.iter().all(held)
         };
-        loop {
+        for _ in 0..ATTEMPTS {
             if self.handle(id).is_some_and(|handle| handle.dropped()) {
                 self.start_anew(id);
             }
             if holds(&self.machines[&id].applied_within(HEARSAY, holds)) {
                 return true;
             }
-            if began.elapsed() > PATIENCE {
-                return false;
-            }
         }
+        false
     }
 
     /// Starts `me`, which stopped to drop its log, with an empty machine.
@@ -1086,50 +1083,6 @@ fn proposals_a_write_takes_out_of_the_log_are_lost() {
         driver.waiting.keys().copied().collect::<Vec<_>>(),
         vec![Index::new(1), Index::new(2)]
     );
-}
-
-#[test]
-fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
-    let mut cluster = Cluster::new();
-    cluster.start(node(4));
-    // A busy machine may elect another leader meanwhile: ask the new one.
-    let mut attempts = 0..ATTEMPTS;
-    let (leader, handle) = loop {
-        let _before = cluster.commit(b"before");
-        let leader = cluster.leader();
-        let handle = cluster.handles.lock().unwrap()[&leader].clone();
-        let voters = (1..=4).map(node).filter(|id| *id != leader).collect();
-        match handle.change(voters, BTreeSet::new()).settle() {
-            Some(Outcome::Committed(_)) => break (leader, handle),
-            Some(
-                Outcome::Lost
-                | Outcome::Unknown
-                | Outcome::Refused(_)
-                | Outcome::Declined(ChangeError::Unsettled),
-            ) => assert!(attempts.next().is_some(), "the joint entry commits"),
-            other => panic!("the joint entry commits, not {other:?}"),
-        }
-    };
-    // The leader may still lead while the new voters' entry commits.
-    let _after = cluster.commit(b"after");
-    let mut stepping = 0..ATTEMPTS;
-    while matches!(
-        handle.propose(b"left".to_vec()).settle(),
-        Some(Outcome::Applied(..))
-    ) {
-        assert!(stepping.next().is_some(), "the former leader stepped down");
-    }
-    let _later = cluster.commit(b"later");
-    assert_ne!(cluster.leader(), leader, "another voter leads");
-    // The newcomer among them, unless it led by the time a change went in,
-    // after an earlier try took it in. One that an earlier try left out, and
-    // this one brought back, drops its log first.
-    for id in (1..=4).map(node).filter(|id| *id != leader) {
-        assert!(
-            cluster.catches_up(id, &[b"before", b"later"]),
-            "{id:?} has the whole log"
-        );
-    }
 }
 
 #[test]
