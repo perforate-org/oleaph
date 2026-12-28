@@ -21,7 +21,7 @@
 /// might.
 ///
 /// A query may also be of a moment that is past, that of others in the same
-/// transaction (`Reads::read_at`). Then the grants are read as of that moment
+/// transaction (`Queries::read_at`). Then the grants are read as of that moment
 /// and as they are, and where the two differ nothing is told. So whoever is
 /// told what was so then could see it then, and still may.
 module grants {
