@@ -287,7 +287,7 @@ fn edges_are_what_a_program_makes_of_them() {
     });
 }
 
-/// A `Hub` with an edge more to another node than go at once with it.
+/// A `Hub` with an edge more to another node than go in two turns.
 pub(crate) async fn crowd(cluster: &Cluster) -> [GlobalVertexId; 2] {
     let [hub, other] = ["Hub", "Other"].map(name);
     let hub = add(cluster, &[hub], &record([]), &[]).await;
@@ -300,7 +300,7 @@ pub(crate) async fn crowd(cluster: &Cluster) -> [GlobalVertexId; 2] {
         NodeId::new(partition, u32::from_be_bytes([a, b, c, d]))
     });
     let met = EdgeLabel::new(1);
-    let more = std::iter::repeat_n((from, to, met), 1 << 14);
+    let more = std::iter::repeat_n((from, to, met), 1 << 15);
     let graph = Db::new(cluster).graph(HERE);
     graph.extend_with_edges(more).await.unwrap();
     [hub, other]
@@ -321,7 +321,7 @@ fn a_node_with_too_many_edges_goes_too() {
         let refused = queries.gql(HERE, query, &BTreeMap::new()).await;
         assert!(refused.is_err(), "{refused:?}");
         let linked = "MATCH (:Hub)-[e]->() RETURN COUNT(*) AS count";
-        let edges = i64::from((1 << 14) + 1);
+        let edges = i64::from((1 << 15) + 1);
         assert_eq!(ask(&cluster, linked).await, [[Value::Int64(edges)]]);
 
         let remove = Statement::remove_node(hub);
@@ -466,7 +466,7 @@ fn a_node_with_too_many_edges_becomes_another_too() {
         }
         let left = "MATCH (a)-[e]->(b) RETURN ELEMENT_ID(a) AS a, ELEMENT_ID(b) AS b, a.age AS age, \
                     a IS LABELED Hub AS is, COUNT(*) AS count";
-        let edges = Value::Int64((1 << 14) + 1);
+        let edges = Value::Int64((1 << 15) + 1);
         let row = vec![id(keep), id(other), Value::Int64(7), Value::Bool(true), edges];
         assert_eq!(ask(&cluster, left).await, [row]);
     });
