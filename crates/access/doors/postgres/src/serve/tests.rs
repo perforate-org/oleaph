@@ -2,6 +2,7 @@
 
 mod client;
 mod copying;
+mod documented;
 mod guarded;
 mod locks;
 mod numbers;

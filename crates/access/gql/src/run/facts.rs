@@ -791,19 +791,21 @@ impl Facts {
         Ok(told_apart(&bare(graph, sides.collect()).await?))
     }
 
-    /// How many edges `hop` takes from each of `vertices`, by their label and
-    /// one way, of a graph that nothing changes.
+    /// How many edges a hop `along` takes, of those `taken`, if that is by
+    /// their label, from each of `vertices`, of a graph that nothing changes.
+    /// One that goes both ways has a loop twice.
     pub(super) async fn degrees<G: Graph>(
         graph: &G,
         vertices: &BTreeSet<GlobalVertexId>,
-        hop: &Hop,
+        along: Along,
+        taken: &Taken,
     ) -> Result<BTreeMap<GlobalVertexId, u64>, Broken<G::Error>> {
-        let Taken::Of(label) = hop.taken else {
+        let Taken::Of(label) = *taken else {
             return Ok(BTreeMap::new());
         };
         let vertices: Vec<_> = vertices.iter().copied().collect();
         let numbers = std::iter::once(label).chain(carrying(label));
-        let sides = numbers.flat_map(|number| sides(&vertices, ways(hop.along), number));
+        let sides = numbers.flat_map(|number| sides(&vertices, ways(along), number));
         let sides: Vec<_> = sides.collect();
         let asks: Vec<_> = sides
             .iter()

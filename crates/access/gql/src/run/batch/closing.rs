@@ -1,0 +1,98 @@
+//! Which of the vertices that a hop leads to have the edges that hops after it
+//! want of them, for all rows of a batch.
+//!
+//! As for the rows one by one, the neighbors of the other ends of those edges
+//! are read, where these are few for the places that the rows are led to.
+
+use lara_graph::EdgeLabel;
+use oleaph_graph::GlobalVertexId;
+
+use super::column::Batch;
+use super::nodes::Nodes;
+use super::sides::{Sides, degrees};
+use crate::plan::{Along, Hop};
+use crate::run::graph::{Distance, Graph};
+use crate::run::lookup::MOST_FOR_EACH;
+
+/// Where the rows of a batch may be led to, as far as it is known.
+pub(super) struct Closed<'r>(Vec<Neighbors<'r>>);
+
+/// What rows are led to only as a neighbor of the vertex that they have.
+struct Neighbors<'r> {
+    nodes: &'r Nodes,
+    /// Those of each of the distinct ones, ascending, where they were read.
+    each: Vec<Option<Vec<GlobalVertexId>>>,
+}
+
+impl<'r> Closed<'r> {
+    /// Where `hop` may lead `rows`, each of which it leads to as many places as
+    /// `places` says. What is not worth its reading is not known.
+    pub(super) async fn of<G: Graph>(
+        graph: &G,
+        hop: &Hop,
+        (rows, places): (&'r Batch, impl Fn(usize) -> usize + Send + Sync),
+    ) -> Result<Self, G::Error> {
+        let mut closed = Vec::new();
+        // From afar, a look at how many edges there are costs a trip.
+        if matches!(G::DISTANCE, Distance::Far) {
+            return Ok(Self(closed));
+        }
+        for closing in &hop.closing {
+            let Some(nodes) = rows.nodes(closing.with) else {
+                continue;
+            };
+            let taken = (closing.label, closing.along);
+            let each = neighbors(graph, (nodes, &places), taken).await?;
+            closed.extend(each.map(|each| Neighbors { nodes, each }));
+        }
+        Ok(Self(closed))
+    }
+
+    /// Whether the row at `row` may be led to `end`.
+    pub(super) fn has(&self, row: usize, end: GlobalVertexId) -> bool {
+        self.0.iter().all(|neighbors| {
+            let each = neighbors.each.get(neighbors.nodes.distinct().place(row));
+            let ends = each.and_then(Option::as_ref);
+            ends.is_none_or(|ends| ends.binary_search(&end).is_ok())
+        })
+    }
+}
+
+/// The neighbors of those of `nodes` that have few edges, of those `taken`, for
+/// the places that their rows are led to.
+async fn neighbors<G: Graph>(
+    graph: &G,
+    (nodes, places): (&Nodes, &(impl Fn(usize) -> usize + Send + Sync)),
+    taken: (EdgeLabel, Along),
+) -> Result<Option<Vec<Option<Vec<GlobalVertexId>>>>, G::Error> {
+    let distinct = nodes.distinct();
+    let mut most = vec![0_usize; distinct.vertices.len()];
+    for row in 0..nodes.each().len() {
+        if let Some(most) = most.get_mut(distinct.place(row)) {
+            *most = most.saturating_add(places(row).saturating_mul(MOST_FOR_EACH));
+        }
+    }
+    let Some(degrees) = degrees(graph, &distinct.vertices, taken).await? else {
+        return Ok(None);
+    };
+    let is_few =
+        |(degree, most): (u64, usize)| usize::try_from(degree).is_ok_and(|all| all <= most);
+    let are_few: Vec<_> = degrees.into_iter().zip(most).map(is_few).collect();
+    let few = distinct.vertices.iter().zip(&are_few);
+    let few: Vec<_> = few
+        .filter_map(|(vertex, is_few)| is_few.then_some(*vertex))
+        .collect();
+    let Some(sides) = Sides::of(graph, &few, taken).await? else {
+        return Ok(None);
+    };
+    let mut read = few.into_iter().enumerate().map(|at| {
+        let mut ends: Vec<_> = sides.from(at).collect();
+        ends.sort_unstable();
+        ends
+    });
+    let each = are_few.into_iter();
+    Ok(Some(
+        each.map(|is_few| if is_few { read.next() } else { None })
+            .collect(),
+    ))
+}
