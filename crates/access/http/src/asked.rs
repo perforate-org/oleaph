@@ -6,11 +6,13 @@ mod domains;
 pub(crate) mod earlier;
 mod hosted;
 mod names;
+mod visitor;
 
 use std::hash::{Hash as _, Hasher};
 
 use hyper::{HeaderMap, Method, Uri};
 use oleaph_client::{Error, Faced, Quality, Search};
+use oleaph_crypto::Principal;
 use oleaph_edge::target_of;
 use oleaph_query::json::Request;
 use oleaph_shard::SpaceId;
@@ -22,6 +24,9 @@ pub use self::domains::LISTED;
 pub(crate) use self::domains::{Domain, Domains, FORWARDED};
 pub use self::hosted::{Hosting, NotHosting};
 pub use self::names::Names;
+pub use self::visitor::PERSON;
+use self::visitor::Visitor;
+pub(crate) use self::visitor::{Greeting, person};
 use crate::answer::Answer;
 use crate::fetched::sent;
 use crate::signed::{Signing, Witness};
@@ -132,12 +137,13 @@ impl Asked {
 
 /// A request under an app's path, `/<space>/<app>/<rest>`, which the
 /// app's HTTP handler answers if it has one.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Visit {
     space: String,
     shown: Shown,
     /// What it asks for of the app, where it is mounted.
     mounted: Mounted,
+    visitor: Visitor,
 }
 
 /// What visits of one app have in common that it likely answers alike: how
@@ -212,6 +218,7 @@ impl Visit {
             space,
             shown: app.into(),
             mounted,
+            visitor: Visitor::default(),
         })
     }
 
@@ -223,7 +230,34 @@ impl Visit {
             space,
             shown,
             mounted: Mounted::hosted(target_of(uri)),
+            visitor: Visitor::default(),
         }
+    }
+
+    /// The same visit, of whoever sent `headers`, signed by `signer` if
+    /// anyone, to `space`, where its app is `faced`; how the version they get
+    /// meets the web; and the name they are given if they had none.
+    pub(crate) async fn come(
+        self,
+        apps: &impl Apps,
+        (space, faced): (SpaceId, Faced),
+        (headers, signer): (&HeaderMap, Option<&Principal>),
+    ) -> (Self, Faced, Option<Greeting>) {
+        if self.tries() {
+            return (self, faced, None);
+        }
+        let (visitor, greeting) = Visitor::of(apps, (space, self.app()), headers, signer);
+        let faced = match visitor.given() {
+            Some(edition) => apps.face(space, &self.beside(edition).shown).await,
+            None => faced,
+        };
+        (Self { visitor, ..self }, faced, greeting)
+    }
+
+    /// The version that whoever it is of gets while others get another, as far
+    /// as the server knows.
+    pub(crate) const fn given(&self) -> Option<Edition> {
+        self.visitor.given()
     }
 
     /// The app it is to.
@@ -237,8 +271,8 @@ impl Visit {
         self.shown.edition().is_some()
     }
 
-    /// What stands of the app it visits on `space`: the version
-    /// installed, and what `keys` of the app's area hold, as `apps` tells
+    /// What stands of the app it visits on `space`: the version whoever it
+    /// is of gets, and what `keys` of the app's area hold, as `apps` tells
     /// now.
     ///
     /// # Errors
@@ -252,7 +286,8 @@ impl Visit {
     ) -> Result<Standing, Error> {
         let area = self.shown.app().area();
         let keys = keys.map(|key| [area.as_slice(), key].concat()).collect();
-        apps.standing(space, &self.shown, keys).await
+        apps.standing((space, self.visitor.person()), &self.shown, keys)
+            .await
     }
 
     /// What `answer`, of the app's handler on `space` to a request of
@@ -281,6 +316,15 @@ impl Visit {
     /// What it asks the app's handler for: a path and a query.
     pub(crate) fn target(&self) -> &str {
         self.mounted.target()
+    }
+
+    /// Tells `hasher` which page of its space it visits, of which version of
+    /// its app, and not of whom it is.
+    pub(crate) fn hash_page(&self, hasher: &mut impl Hasher) {
+        self.space.hash(hasher);
+        self.shown.hash(hasher);
+        self.mounted.hash(hasher);
+        self.given().hash(hasher);
     }
 
     /// Tells `hasher` which app of its space it visits.
@@ -339,8 +383,11 @@ impl Visit {
         let headers = headers
             .iter()
             .map(|(name, value)| (name.as_str().into(), value.as_bytes().to_vec()));
-        self.mounted
-            .visit(self.shown, method.as_str(), headers, body)
+        let person = self.visitor.person();
+        let call = self
+            .mounted
+            .visit(self.shown, method.as_str(), headers, body)?;
+        Ok(call.of_person(person))
     }
 
     /// As [`Visit::call`], by whoever `signing` says signed the request, if

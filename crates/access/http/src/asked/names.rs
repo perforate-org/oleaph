@@ -49,7 +49,7 @@ impl<A: Apps> Names<A> {
         let Some(space) = self.apps.space(&space).await else {
             return false;
         };
-        let standing = self.apps.standing(space, &shown, Vec::new()).await;
+        let standing = self.apps.standing((space, None), &shown, Vec::new()).await;
         standing.is_ok()
     }
 }

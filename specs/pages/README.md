@@ -17,7 +17,7 @@ The code is `pages/slot.rs` in `crates/access/http`. The model is [`pages.qnt`](
 | Invariant | Meaning |
 | --- | --- |
 | `current` | all that a page shows was true when the visitor came, or became true later |
-| `ofVersion` | a page was drawn by a version of the app installed when the visitor came, or later |
+| `ofVersion` | a page was drawn by a version of the app that calls ran when the visitor came, or later |
 | `own` | a page that is not for everybody is shown only to the visitor it was drawn for |
 | `keptForAll` | only pages for everybody are kept |
 | `noneLeft` | nobody waits for a drawing that is not running |
@@ -28,6 +28,9 @@ The code is `pages/slot.rs` in `crates/access/http`. The model is [`pages.qnt`](
   be too old.
 - The page to keep is drawn from a request that contains only the address. So nothing of one visitor
   can appear in it, whatever the app reads.
+- While only some people get a new version of the app, the pages of each version are kept apart. A
+  node may learn late who gets which. A visitor may then see a page of the other version, but never
+  one of a version that nobody gets any more.
 - A tag's new number is one it never had. The data of an app may go back to an earlier state, for
   example after a crash of all its members. If changes only added one, a page on the disk that shows
   a lost change could match the number again after another change.
@@ -38,4 +41,4 @@ If drawing fails, the node serves the page it has, though it may be old. `safety
 out.
 
 Instance `two` has one address, two visitors, two tags, three changes and two new versions of
-the app.
+the app, each of which some people may get first.

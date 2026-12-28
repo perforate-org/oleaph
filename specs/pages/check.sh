@@ -26,7 +26,7 @@ if runs mutants; then
     "a check joined after it began|s/moved\(c.group,/moved(c.group.union(come),/"
     "a drawing joined after it began|s/if \(d.present.contains\(v\)\) Answered/if (true) Answered/"
     "a first drawing without who asked for it|s/drawing' = Set\({ present: present, drawn: Set\(\) }\),\n    dataSame,\n  }\n\n  \/\/\/ A page held/drawing' = Set({ present: present.exclude(Set(v)), drawn: Set() }),\n    dataSame,\n  }\n\n  \/\/\/ A page held/"
-    "one visitor's page kept|s/    kept' = kept,\n    disk' = disk,\n    drawing' = if \(may and/    kept' = if (may) Holds(draws(tags, Only(v))) else kept,\n    disk' = disk,\n    drawing' = if (may and/"
+    "one visitor's page kept|s/    kept' = kept,\n    disk' = disk,\n    drawing' = if \(may and/    kept' = if (may) Holds(draws(version, tags, Only(v))) else kept,\n    disk' = disk,\n    drawing' = if (may and/"
     "those who waited in vain given nothing|s/if \(stage.get\(v\) == Waits\) Come else/if (false) Come else/"
   )
   check_mutants "$spec" two
@@ -36,7 +36,7 @@ if runs simulate; then
   simulate "$spec" two
 
   # Witnesses: each state worth checking is reached at random.
-  for witness in neverServedAgain neverShared neverRestored neverBehind; do
+  for witness in neverServedAgain neverShared neverRestored neverForSome neverBehind; do
     step "simulation reaches: not $witness"
     if quint run "${backend[@]}" --main two --invariant "$witness" \
       --max-samples 20000 --max-steps "$steps" "$spec" > /dev/null 2>&1; then
