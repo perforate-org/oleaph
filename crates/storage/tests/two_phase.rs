@@ -440,6 +440,8 @@ fn a_fence_waits_for_the_transactions_prepared_before_it() {
     assert_eq!(state.version(), Version::new(1), "nothing written");
 }
 
+//= docs/architecture.md#transactions
+//# A `Prepare` that arrives late is refused, so it cannot bring a lock back.
 #[test]
 fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten() {
     let mut state = state();

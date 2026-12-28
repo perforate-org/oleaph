@@ -133,6 +133,9 @@ mod tests {
         queue
     }
 
+    //= docs/bft.md#read-and-write
+    //# It then hands the writes it is given to the others, and the page says
+    //# `1` until it caught up.
     #[test]
     fn a_replica_is_behind_once_all_it_takes_in_waited_long_for_a_while() {
         let mut queue = queue(5);
