@@ -40,6 +40,7 @@ oleaph-net.workspace = true
 oleaph-raft.workspace = true
 oleaph-sdk.workspace = true
 oleaph-sim.workspace = true
+oleaph-support-pages.workspace = true
 oleaph-wasm.workspace = true
 openraft-rt-sim.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
