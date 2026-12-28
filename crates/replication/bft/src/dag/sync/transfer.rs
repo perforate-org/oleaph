@@ -275,17 +275,23 @@ impl Transfer {
     /// Starts taking the state `stated` says the shard kept last, if
     /// it is the word of the committee of `vouchers`, the state is
     /// after the height the member applied, `own`, and after the one it
-    /// takes already. Says whether it did.
+    /// takes already, which it goes on with as long as that comes. Says
+    /// whether it did.
     fn shown(&mut self, namers: &[Namer], stated: &Stated, own: Height) -> bool {
-        let taken = self.reaches(own);
+        let passed = self.taking.as_ref().map_or(own, Catchup::passes);
+        let after = own.max(passed);
         let words = namers.iter().map(|namer| (namer, &namer.vouchers));
         let mut kept =
-            words.filter_map(|(namer, vouchers)| Some((namer, stated.kept(vouchers, taken)?)));
+            words.filter_map(|(namer, vouchers)| Some((namer, stated.kept(vouchers, after)?)));
         let Some((by, state)) = kept.next() else {
             return false;
         };
         let shown = Message::State(Box::new(stated.clone()));
         let by = by.clone();
+        let taking = self.taking.as_mut();
+        if taking.is_some_and(|taking| taking.outlasts(state.height())) {
+            return false;
+        }
         self.begin(Named { by, shown }, state);
         true
     }

@@ -35,6 +35,9 @@ const WINDOW: usize = 8;
 /// that it need not ask for much that it has when a state changed a little.
 const RUN: usize = 16;
 
+/// How many newer states it lets pass at most while it takes one.
+const TERM: u32 = 64;
+
 /// Small subtrees that it took, by their first keys, and where more are to
 /// wait.
 #[derive(Debug, Default)]
@@ -216,6 +219,15 @@ fn pieces(portions: Vec<Portion>) -> Option<Vec<(Twig, Option<StateLeaves>)>> {
     Some(pieces)
 }
 
+/// How the parts of a state come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    /// So many since it last looked whether some were lost.
+    Coming(usize),
+    /// None did between its last looks, nor since.
+    Stalled,
+}
+
 /// The state at a certified checkpoint, as far as the replica took it
 /// in, with the committee's word for it, `C`.
 #[derive(Debug)]
@@ -228,8 +240,10 @@ pub(crate) struct Catchup<C> {
     keys: Keys,
     /// The parts asked for and not yet taken in.
     asked: BTreeSet<Part>,
-    /// How many came since it last looked whether some were lost.
-    came: usize,
+    pace: Pace,
+    /// The heights of the newer states it was shown and passed over for this
+    /// one: the last, and how many.
+    passed: (Height, u32),
     /// How many asks it sent, to ask each member in turn.
     turn: usize,
 }
@@ -248,7 +262,8 @@ impl<C> Catchup<C> {
                 ..Keys::default()
             },
             asked: BTreeSet::new(),
-            came: 0,
+            pace: Pace::Coming(0),
+            passed: (state.height(), 0),
             turn: 0,
         }
     }
@@ -278,14 +293,43 @@ impl<C> Catchup<C> {
     /// the others are on their way, and one that has much to send would only
     /// have more to do if it were asked twice.
     pub(crate) fn again(&mut self) {
-        if std::mem::take(&mut self.came) == 0 {
-            self.asked.clear();
+        self.pace = match self.pace {
+            Pace::Coming(1..) => Pace::Coming(0),
+            Pace::Coming(0) | Pace::Stalled => {
+                self.asked.clear();
+                Pace::Stalled
+            }
+        };
+    }
+
+    /// The height a state must be after to be worth taking in place of this
+    /// one.
+    pub(crate) const fn passes(&self) -> Height {
+        self.passed.0
+    }
+
+    /// Whether to go on with this state though the shard kept a newer one,
+    /// at `newer`. The others hold this one as long as someone takes it, and
+    /// of the next it takes only what changed: were it to go over to each new
+    /// one, it would be looking through what it has over and over, and never
+    /// be done with a large one. It gives this one up once no part comes, or
+    /// after [`TERM`] newer ones.
+    pub(crate) fn outlasts(&mut self, newer: Height) -> bool {
+        let (_, count) = self.passed;
+        let outlasts = self.pace != Pace::Stalled && count < TERM;
+        if outlasts {
+            self.passed = (newer, count.saturating_add(1));
         }
+        outlasts
     }
 
     /// Notes that the part `is_it` tells came.
     fn came(&mut self, is_it: impl Fn(&Part) -> bool) {
-        self.came = self.came.saturating_add(1);
+        let before = match self.pace {
+            Pace::Coming(before) => before,
+            Pace::Stalled => 0,
+        };
+        self.pace = Pace::Coming(before.saturating_add(1));
         self.asked.retain(|part| !is_it(part));
     }
 
@@ -407,7 +451,7 @@ mod tests {
         WriteBatch,
     };
 
-    use super::{Catchup, RUN, Spare, WINDOW};
+    use super::{Catchup, RUN, Spare, TERM, WINDOW};
     use crate::checkpoint::{Framed, Height, Manifest, Milestone, Part};
     use crate::replica::{Haul, Larder, Owns, Portion};
 
@@ -510,6 +554,28 @@ mod tests {
         let lost = wanted(&catchup.asks(&[NodeId::new(1)]));
         assert_eq!(lost.len(), WINDOW, "none came");
         assert_eq!(lost[..2], [Part::Chunk(0), Part::Chunk(2)]);
+    }
+
+    #[test]
+    fn it_goes_on_with_a_state_while_that_comes() {
+        let (chunks, (certificate, named)) = state();
+        let members = [NodeId::new(1)];
+        let mut catchup = Catchup::new(certificate, named, Spare::default());
+        assert_eq!(catchup.passes(), named.height());
+        let newer = |more: u64| Height::new(named.height().get() + more);
+        assert!(catchup.outlasts(newer(1)), "it only began");
+        assert_eq!(catchup.passes(), newer(1), "that one it knows");
+        catchup.again();
+        assert!(!catchup.outlasts(newer(2)), "nothing came");
+        assert_eq!(catchup.passes(), newer(1));
+        assert_eq!(wanted(&catchup.asks(&members)), vec![Part::Manifest]);
+        assert!(catchup.manifest(named.height(), manifest(&chunks)));
+        catchup.again();
+        for more in 2..=u64::from(TERM) {
+            assert!(catchup.outlasts(newer(more)), "some came");
+        }
+        let last = newer(u64::from(TERM) + 1);
+        assert!(!catchup.outlasts(last), "it takes that for too long");
     }
 
     #[test]

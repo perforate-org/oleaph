@@ -51,7 +51,7 @@ use super::{
     Laned, Lean, Message, Presence, Reach, Reply, Round, Standing, Stay, Step, Subdag, Wait, Waits,
     Weight, Words, asks,
 };
-use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
+use crate::checkpoint::{ChunkHash, Height, Milestone, Succession};
 use crate::committee::{Change, Domain, Tenure, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Addressee, Order};
@@ -62,7 +62,7 @@ use crate::view::{Epoch, Time};
 
 pub use self::apart::Applying;
 use self::apart::{Applier, Audience, Nobody, Until};
-use self::archive::{Archive, Offered, Word};
+use self::archive::{Archive, Lending, Offered, Word};
 pub use self::attesting::Attesting;
 pub use self::consents::Consent;
 use self::consents::Consents;
@@ -313,8 +313,8 @@ pub struct Member {
     /// The last height it handed over whose state is kept, until it handed
     /// over what shows that to others.
     unshown: Option<Height>,
-    /// The state of the ledger it settled on.
-    offered: Option<Offered>,
+    /// The states of the ledger it hands over: the one it settled on first.
+    lending: Lending,
     /// What it checks its callers' chains of delegations with.
     trust: Trust,
     vouchers: Vouchers,
@@ -445,7 +445,7 @@ impl Member {
         let (course, reached) = (ledger.course(), Reached::by(&ledger));
         let (trust, keeping) = (ledger.trusted().clone(), ledger.keeping());
         let archive = Archive::new(depot, shown);
-        let offered = archive.offered().cloned();
+        let lending = Lending::new(archive.offered().cloned());
         let runner = Runner::new(ledger, archive, consents, config.clone());
         let holding = Holding::new(runner);
         let at_once = (Applying::AtOnce, config.node());
@@ -459,7 +459,7 @@ impl Member {
             handed: (reached.applied().height(), reached.time()),
             reached,
             unshown: None,
-            offered,
+            lending,
             trust,
             applier,
             holding,
@@ -531,7 +531,7 @@ impl Member {
     /// The state the member settled on last: when the shard kept it, and what
     /// it is made of, if it holds a trail that goes on from there.
     pub(super) fn picture(&self) -> Option<Picture> {
-        let whole = self.offered.as_ref()?.whole();
+        let whole = self.lending.offered()?.whole();
         let time = self.trail.as_ref()?.kept(whole.height())?;
         Some(Picture::new((whole.height(), time), whole.clone().parts()?))
     }
@@ -846,7 +846,7 @@ impl Member {
                 done.sends.extend(answer.map(|answer| (from, answer)));
             }
             Told::Heard(from, Message::Part(height, part)) => {
-                let answer = self.part(height, part);
+                let answer = self.lending.part(height, part, now);
                 done.sends.extend(answer.map(|answer| (from, answer)));
             }
             Told::Heard(
@@ -918,13 +918,14 @@ impl Member {
 
     /// What a retired member does about `told`: it shows who decides now, and
     /// hands over the state it left them with, for none of them may have it.
-    fn outlives(&self, told: Told, done: &mut Done) -> io::Result<()> {
+    fn outlives(&mut self, told: Told, done: &mut Done) -> io::Result<()> {
         let shown = match told {
             Told::Heard(from, Message::Sits(epoch)) => (from, self.ended(epoch)?),
             Told::Heard(from, Message::Succeeded(told)) => (from, self.whole(&told)?),
             Told::Heard(from, Message::Awaits) => (from, self.shown().into_iter().collect()),
             Told::Heard(from, Message::Part(height, part)) => {
-                (from, self.part(height, part).into_iter().collect())
+                let part = self.lending.part(height, part, self.now);
+                (from, part.into_iter().collect())
             }
             Told::Start
             | Told::Applied
@@ -939,28 +940,11 @@ impl Member {
         Ok(())
     }
 
-    /// `part` of the state kept at `height`, if it settled on that.
-    fn part(&self, height: Height, part: Part) -> Option<Message> {
-        let whole = self.offered.as_ref()?.whole();
-        match part {
-            Part::Chunk(index) => {
-                let chunk = whole.chunk(height, index);
-                chunk.map(|bytes| Message::Chunk(height, index, bytes))
-            }
-            Part::Manifest => {
-                let manifest = whole.manifest(height);
-                manifest.map(|manifest| Message::Manifest(height, manifest))
-            }
-            Part::Keys(way, tips) => {
-                let portions = whole.help(height, &way, &tips);
-                portions.map(|portions| Message::Portions(height, way, portions))
-            }
-        }
-    }
-
     /// What shows the state the member settled on, if it did.
     fn shown(&self) -> Option<Message> {
-        self.offered.as_ref().map(|offered| offered.shown().clone())
+        self.lending
+            .offered()
+            .map(|offered| offered.shown().clone())
     }
 
     /// Asks the others of its committee whether they went on, and answers
@@ -1195,7 +1179,7 @@ impl Member {
         let later = |offered: &&Offered| {
             began.is_some_and(|began| began.height() < offered.whole().height())
         };
-        let state = self.offered.iter().filter(later);
+        let state = self.lending.offered().into_iter().filter(later);
         let state = state.map(|offered| offered.shown().clone());
         let eras = since.into_iter();
         let eras = eras.map(|era| Message::Succeeded(Box::new(era)));
@@ -1274,7 +1258,7 @@ impl Member {
     /// settles on the state once it wrote down that it starts again there.
     fn leap(&mut self, taken: &Taken) -> io::Result<bool> {
         let (leap, reached) = self.holding.leap(taken)?;
-        self.offered = self.holding.offered();
+        self.lending.settle(self.holding.offered(), self.now);
         if let Leap::Stayed(saved) = leap {
             self.due.extend(saved.map(Event::Saved));
             return Ok(false);
@@ -1291,7 +1275,7 @@ impl Member {
     /// nothing it handed over is yet to be applied.
     fn settle(&mut self, shown: Message) -> io::Result<()> {
         self.holding.settle(shown)?;
-        self.offered = self.holding.offered();
+        self.lending.settle(self.holding.offered(), self.now);
         Ok(())
     }
 
@@ -1350,6 +1334,7 @@ impl Member {
             return Ok(done);
         }
         self.tick(now);
+        self.lending.look(now);
         let stood = self.beaten.replace(now);
         if stood.is_some_and(|last| last.after(self.beat.saturating_mul(STILL)).lt(&now)) {
             // The next beat asks, however late it is.
@@ -1608,7 +1593,9 @@ impl Member {
             }
             done.settled.push(settling);
             self.reached = reached;
-            self.offered = offered.or_else(|| self.offered.take());
+            if offered.is_some() {
+                self.lending.settle(offered, self.now);
+            }
             let (named, saved, urges, renews) = match went {
                 Went::On {
                     named,

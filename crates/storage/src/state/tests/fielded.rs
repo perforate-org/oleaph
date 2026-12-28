@@ -16,8 +16,8 @@ use crate::command::Command;
 use crate::command::txn::{ReadSet, WriteBatch};
 use crate::span::{End, Limit, Span, Window};
 use crate::state::medium::{
-    Altered, Fielded, Gathered, Gathering, Gathers as _, Housing as _, Mend, Mending, Shelf,
-    Shelving, StateLeaves, Stock,
+    Fielded, Gathered, Gathering, Gathers as _, Housing as _, Mend, Mending, Shelf, Shelving,
+    StateLeaves, Stock,
 };
 use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
 use crate::version::Version;
@@ -702,26 +702,31 @@ proptest! {
         }
         let newest = pair.memory.version();
         let mut mending = Mending::new(old.keys, newest).of_at_most(bulk);
+        let mut told = Vec::new();
         for part in parts {
             mending.take(part).unwrap();
-            mending.relieve().unwrap();
+            told.extend(mending.written());
+            while let Some(gathering) = mending.gathering() {
+                mending.install(&gathering.write().unwrap()).unwrap();
+            }
             let left = mending.changed().bytes();
             prop_assert!(home == Home::Memory || left <= bulk, "{} bytes left", left);
         }
-        let (keys, altered) = mending.finish().unwrap();
+        mending.end().unwrap();
+        told.extend(mending.written());
+        let keys = mending.finish();
         let mut head = Vec::new();
         pair.memory.encode_head(&mut head).unwrap();
         let mended = KvStateOn::reopen(&mut Reader::new(&head), keys).unwrap();
         assert_same(&mended, &pair.memory);
         for key in (0..=u8::MAX).map(|byte| vec![byte]) {
-            let same = old_memory.versions(&key).sure() == pair.memory.versions(&key).sure();
-            let is_told = match &altered {
-                Altered::Keys(keys) => keys.contains(&key),
-                Altered::Many => home == Home::Fields && bulk < u64::MAX,
-            };
-            prop_assert!(same || is_told, "{:?} changed", key);
-            let is_same_told = same && altered != Altered::Many && is_told;
-            prop_assert!(!is_same_told, "{:?} did not", key);
+            let now = pair.memory.versions(&key).sure();
+            let changed = old_memory.versions(&key).sure() != now;
+            let label = Fielded::label(&key);
+            let mut of_key = told.iter().filter(|(told, _)| *told == label);
+            let digest = now.map(|now| now.digest());
+            prop_assert_eq!(of_key.next().map(|(_, told)| *told), changed.then_some(digest));
+            prop_assert_eq!(of_key.next(), None, "told once");
         }
     }
 }

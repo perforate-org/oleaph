@@ -21,8 +21,8 @@ use oleaph_storage::{
 use oleaph_crypto::merkle::Digest;
 use oleaph_field::FieldError;
 use oleaph_storage::{
-    Altered, End, Gathered, Gathering, Gathers as _, Housing as _, Mending, PagedError, Shelf,
-    Shelved, Window,
+    End, Gathered, Gathering, Gathers as _, Housing as _, Mending, PagedError, Shelf, Shelved,
+    Window,
 };
 
 pub use self::allowance::{Allowance, Share};
@@ -831,7 +831,7 @@ impl Ledger {
             Err(PagedError::Fields(FieldError::Stale)) => Ok(()),
             installed => {
                 installed?;
-                Ok(self.tree.replant(gathered, self.state.kv())?)
+                Ok(self.tree.replant(gathered, self.state.kv().medium())?)
             }
         }
     }
@@ -873,32 +873,25 @@ impl Ledger {
         }
         let keys = self.state.kv().medium().clone();
         let is_due = |mending: &Mending| {
-            let bytes = in_memory(mending.changed(), mending.waiting());
+            let bytes = in_memory(mending.keys().changed(), mending.keys().waiting());
             self.keeping_in != KeysIn::Memory || self.share.owes(bytes)
         };
-        let (keys, altered) = haul.given(keys, &self.tree, is_due)?;
+        let (keys, mut tree) = haul.given(keys, &self.tree, is_due)?;
         let ((shard, receipts, imports, apps, terms, _annals, callers), kept) =
             decode(haul.framed(), keys).map_err(undecodable)?;
         let held = (&receipts, &imports);
-        if let Altered::Keys(changed) = altered {
-            let mut touched = Touched::default();
-            for key in changed {
-                let versions = shard.kv().versions(&key).map_err(Fault::from)?;
-                touched.whole(key, versions.as_ref());
-            }
-            touched.all_but_keys(self.state.kv(), (&self.receipts, &self.imports));
-            touched.all_but_keys(shard.kv(), held);
-            for (id, _) in self.apps.all_came_to() {
-                touched.taken(id, None);
-            }
-            for (id, content) in apps.all_came_to() {
-                touched.taken(id, Some(content));
-            }
-            self.tree.leap(touched, &shard, held).map_err(Fault::from)?;
-        } else {
-            let planted = StateTree::planted(&shard, held, apps.all_came_to());
-            self.tree = planted.map_err(Fault::from)?;
+        // The tree has the keys by now.
+        let mut touched = Touched::default();
+        touched.all_but_keys(self.state.kv(), (&self.receipts, &self.imports));
+        touched.all_but_keys(shard.kv(), held);
+        for (id, _) in self.apps.all_came_to() {
+            touched.taken(id, None);
         }
+        for (id, content) in apps.all_came_to() {
+            touched.taken(id, Some(content));
+        }
+        tree.leap(touched, &shard, held).map_err(Fault::from)?;
+        self.tree = tree;
         self.kept = kept;
         self.keeping = Some(state);
         self.state = shard;

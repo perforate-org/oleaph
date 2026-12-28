@@ -11,6 +11,10 @@ use crate::checkpoint::{ChunkHash, Height};
 use crate::dag::Message;
 use crate::replica::{Depot, Ledger, Snapshot, Whole};
 
+mod lending;
+
+pub(super) use self::lending::Lending;
+
 /// What shows others the state kept at a height.
 pub(super) type Word = (Height, Message);
 
