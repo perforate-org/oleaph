@@ -73,6 +73,9 @@ await graph.shortest_path(alice, bob, "FOLLOWS")
 # One person signed up twice: Alice gets the edges of the other node, which goes.
 await graph.merge_nodes(alice, alice_again)
 
+# It fails if Bob, or someone whom Bob mentors, mentors Alice already.
+await graph.add_edge(alice, bob, "MENTORS", acyclic=True)
+
 # Reads that agree with each other.
 now = graph.snapshot()
 await now.get_node(alice), await now.degree(alice)

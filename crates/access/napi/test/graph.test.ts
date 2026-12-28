@@ -124,6 +124,18 @@ for (const kind of ["plain", "ledger"] as const) {
     assert.equal(await graph.hasEdge(alice, bob, "KNOWS"), false);
     assert.equal(await graph.removeEdges(alice, bob, "FOLLOWS"), 2);
     assert.equal(await graph.removeEdges(alice, bob, "FOLLOWS"), 0);
+    const acyclic = { acyclic: true };
+    await graph.addEdge(alice, bob, "LEADS", { since: 1 }, acyclic);
+    await graph.addEdge(bob, carol, "LEADS", {}, acyclic);
+    const cyclic = failing("constraint-violation");
+    await assert.rejects(graph.addEdge(carol, alice, "LEADS", {}, acyclic), cyclic);
+    await assert.rejects(graph.addEdge(bob, bob, "LEADS", {}, acyclic), cyclic);
+    assert.deepEqual(await graph.neighbors(carol, { label: "LEADS" }), []);
+    await graph.addEdge(carol, bob, "LEADS");
+    const [led] = await graph.edges(alice, { label: "LEADS" });
+    assert.deepEqual(led?.properties, { since: 1n });
+    assert.equal(await graph.removeEdges(alice, bob, "LEADS"), 1);
+
     const again = await graph.addNode({ labels: ["Twin"], properties: { nick: "Al", nth: 9 } });
     await graph.addEdge(carol, again, "KNOWS", { since: 3 });
     assert.equal(await graph.mergeNodes(alice, again), true);

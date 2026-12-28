@@ -83,6 +83,36 @@ CALL merge_nodes(a, b)
 - Someone with [permissions](#permissions) moves what they can see. As with `DETACH DELETE`, the
   edges and properties hidden from them are deleted with the other node.
 
+## Edges that close no cycle
+
+A folder lies in no folder of its own, and no task waits for itself. `addEdge` of the clients and
+apps can see to that: it fails, and adds nothing, when the edge would close a cycle of edges of its
+label.
+
+```js
+await graph.addEdge(folder, inner, "CONTAINS", {}, { acyclic: true });
+```
+
+- In Python it is `add_edge(folder, inner, "CONTAINS", acyclic=True)`, and in an app in Rust
+  `add_edge_acyclic`.
+- It holds when two people add edges at once: if both together would close a cycle, one of them
+  fails.
+- It says something of the edge that you add. Cycles that were there stay, and an edge that you add
+  without `acyclic` may close one.
+- It searches for a way back, from both ends. A new node has no edges yet, so to add an edge to
+  one costs next to nothing.
+
+In GQL you look for the way back yourself, before the change. This adds nothing where there is one:
+
+```text
+MATCH (f:Folder {name: 'Photos'}), (g:Folder {name: 'Trips'})
+OPTIONAL MATCH back = ANY SHORTEST (g)-[:CONTAINS]->*(f)
+FILTER back IS NULL
+INSERT (f)-[:CONTAINS]->(g)
+```
+
+With `CALL refuse_cycle(back)` in the place of `FILTER`, the query fails instead.
+
 ## Tables and labels
 
 In SQL the columns of a node label are its properties. An edge label also has `id`, `src` and

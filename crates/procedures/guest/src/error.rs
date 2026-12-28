@@ -99,6 +99,9 @@ pub enum Error {
     /// does not have.
     #[error("out of the bounds of the volume")]
     OutOfBounds,
+    /// An edge that is to close no cycle would close one.
+    #[error("the edge would close a cycle")]
+    Cycle,
 }
 
 /// Why a procedure failed: the caller gets its bytes, and none of the

@@ -66,6 +66,7 @@ const FOLLOW: u8 = 13;
 const SQL: u8 = 14;
 const SHORTEST: u8 = 15;
 const MERGE_NODES: u8 = 16;
+const ADD_EDGE_ACYCLIC: u8 = 17;
 
 /// The statement that `frame` asks for.
 pub(super) fn decode(frame: &[u8]) -> Result<Statement, Misread> {
@@ -83,6 +84,11 @@ pub(super) fn decode(frame: &[u8]) -> Result<Statement, Misread> {
             let ends = pair(&mut reader)?;
             let label = name(&mut reader)?;
             Statement::add_edge(ends, &label, &properties(&mut reader)?)
+        }
+        ADD_EDGE_ACYCLIC => {
+            let ends = pair(&mut reader)?;
+            let label = name(&mut reader)?;
+            Statement::add_edge_acyclic(ends, &label, &properties(&mut reader)?)
         }
         REMOVE_EDGES => Statement::remove_edges(pair(&mut reader)?, &name(&mut reader)?),
         SET => Statement::set(id(&mut reader)?, &properties(&mut reader)?),
@@ -186,25 +192,42 @@ mod tests {
         1_u32.to_le_bytes().to_vec()
     }
 
+    fn id(bits: u64) -> Vec<u8> {
+        bits.to_le_bytes().to_vec()
+    }
+
+    fn ids(bits: u64) -> Vec<u8> {
+        [one(), id(bits)].concat()
+    }
+
+    fn names(name: &str) -> Vec<u8> {
+        [one(), text(name)].concat()
+    }
+
+    fn name(name: &str) -> Name {
+        Name::new(name).unwrap()
+    }
+
+    /// The frame of `tag` and `rest` asks for `statement`, and with more of
+    /// it for none.
+    fn asks_for((tag, rest, statement): (u8, Vec<Vec<u8>>, Statement)) {
+        let mut frame = vec![tag];
+        frame.extend(rest.concat());
+        assert_eq!(Statement::decode(&frame), Ok(statement), "{tag}");
+        frame.push(0);
+        assert!(Statement::decode(&frame).is_err(), "{tag} and more");
+    }
+
     #[test]
-    fn a_frame_asks_for_the_statement_of_its_tag() {
-        let id = |bits: u64| bits.to_le_bytes().to_vec();
-        let ids = |bits: u64| [one(), id(bits)].concat();
-        let names = |name: &str| [one(), text(name)].concat();
-        let hop = |way: u8, name: &str| [vec![way], names(name)].concat();
+    fn a_frame_asks_for_the_change_of_its_tag() {
         let ages = Value::Record(vec![("age".to_owned(), Value::Int64(1))]);
         let ages = || ages.to_binary_bytes().unwrap();
-        let name = |name| Name::new(name).unwrap();
-        let along = |way, label| Hop {
-            labels: vec![name(label)],
-            way,
-        };
         let age = BTreeMap::from([(name("age"), Value::Int64(1))]);
         let given = BTreeMap::from([("age".to_owned(), Value::Int64(1))]);
         let [knows, likes] = ["KNOWS", "LIKES"].map(name);
         let one_seven = Value::List(vec![Value::Int64(7)]);
         let one_seven = one_seven.to_binary_bytes().unwrap();
-        for (tag, rest, statement) in [
+        let all = [
             (
                 0,
                 vec![text("RETURN $age"), ages()],
@@ -237,6 +260,37 @@ mod tests {
                 vec![id(7), names("LIKES")],
                 Statement::remove_labels(node(7), &[likes]),
             ),
+            (
+                14,
+                vec![text("SELECT $1"), one_seven],
+                Statement::new(
+                    Text::sql("SELECT $1"),
+                    BTreeMap::from([("1".to_owned(), Value::Int64(7))]),
+                ),
+            ),
+            (
+                16,
+                vec![id(7), id(8)],
+                Statement::merge_nodes([node(7), node(8)]),
+            ),
+            (
+                17,
+                vec![id(7), id(8), text("KNOWS"), ages()],
+                Statement::add_edge_acyclic([node(7), node(8)], &knows, &age),
+            ),
+        ];
+        all.into_iter().for_each(asks_for);
+    }
+
+    #[test]
+    fn a_frame_asks_for_what_its_tag_reads() {
+        let hop = |way: u8, name: &str| [vec![way], names(name)].concat();
+        let along = |way, label| Hop {
+            labels: vec![name(label)],
+            way,
+        };
+        let knows = name("KNOWS");
+        let all = [
             (8, vec![ids(7)], Statement::nodes(&[node(7)])),
             (
                 9,
@@ -264,30 +318,12 @@ mod tests {
                 Statement::follow(&[node(7)], &[along(Way::Out, "KNOWS")]),
             ),
             (
-                14,
-                vec![text("SELECT $1"), one_seven],
-                Statement::new(
-                    Text::sql("SELECT $1"),
-                    BTreeMap::from([("1".to_owned(), Value::Int64(7))]),
-                ),
-            ),
-            (
                 15,
                 vec![id(7), id(8), hop(2, "KNOWS")],
                 Statement::shortest([node(7), node(8)], &along(Way::Either, "KNOWS")),
             ),
-            (
-                16,
-                vec![id(7), id(8)],
-                Statement::merge_nodes([node(7), node(8)]),
-            ),
-        ] {
-            let mut frame = vec![tag];
-            frame.extend(rest.concat());
-            assert_eq!(Statement::decode(&frame), Ok(statement), "{tag}");
-            frame.push(0);
-            assert!(Statement::decode(&frame).is_err(), "{tag} and more");
-        }
+        ];
+        all.into_iter().for_each(asks_for);
     }
 
     #[test]
@@ -295,7 +331,7 @@ mod tests {
         let null = Value::Null.to_binary_bytes().unwrap();
         for (frame, why) in [
             (vec![], DecodeError::Truncated.into()),
-            (vec![17], DecodeError::Tag(17).into()),
+            (vec![18], DecodeError::Tag(18).into()),
             (vec![2, 0], DecodeError::Truncated.into()),
             (
                 [vec![0], text("RETURN 1"), null.clone()].concat(),

@@ -35,6 +35,15 @@ export type Direction = "out" | "in" | "both";
 /** Which edges of a node: those of any label unless one is given, and `"out"`. */
 export type EdgeOptions = { readonly label?: string; readonly direction?: Direction };
 
+/** What is asked of a new edge beside what it is. */
+export type NewEdgeOptions = {
+  /**
+   * Whether the edge must close no cycle of edges of its label: it fails
+   * then as `"constraint-violation"`. A folder is in no folder of its own.
+   */
+  readonly acyclic?: boolean;
+};
+
 const WAYS = { out: 0, in: 1, both: 2 } as const satisfies Record<Direction, number>;
 
 const Tag = {
@@ -55,6 +64,7 @@ const Tag = {
   sql: 14,
   shortest: 15,
   mergeNodes: 16,
+  addEdgeAcyclic: 17,
 } as const;
 
 const asking = (what: keyof typeof Tag): Writer => new Writer().byte(Tag[what]);
@@ -116,8 +126,15 @@ export function mergeNodes(keep: NodeId, other: NodeId): Ask<boolean> {
   return ask(asking("mergeNodes").node(keep).node(other), (result) => count(result, "merged") > 0);
 }
 
-export function addEdge(from: NodeId, to: NodeId, label: string, properties: Properties): Ask<void> {
-  return change(putRecord(asking("addEdge").node(from).node(to).text(label), properties));
+export function addEdge(
+  from: NodeId,
+  to: NodeId,
+  label: string,
+  properties: Properties,
+  { acyclic = false }: NewEdgeOptions,
+): Ask<void> {
+  const asked = asking(acyclic ? "addEdgeAcyclic" : "addEdge");
+  return change(putRecord(asked.node(from).node(to).text(label), properties));
 }
 
 /** How many edges there were. */

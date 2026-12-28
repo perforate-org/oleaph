@@ -194,6 +194,20 @@ fn a_procedure_makes_one_node_of_two() {
     assert_eq!(merge(3), "refused: missing", "it is gone");
 }
 
+#[test]
+fn a_procedure_closes_no_cycle() {
+    let mut state = ShardState::default();
+    let (a, b, _) = befriend(&mut state, 1);
+    let (c, ..) = befriend(&mut state, 6);
+    let mut lead = |version, [from, to]: [&str; 2]| {
+        text(&apply(&mut state, version, call("lead", &[], &[from, to])))
+    };
+    assert_eq!(lead(7, [&b, &c]), "led");
+    assert_eq!(lead(8, [&c, &a]), "refused: a cycle", "a, b, c and a");
+    assert_eq!(lead(9, [&c, &c]), "refused: a cycle", "by itself");
+    assert_eq!(lead(10, [&a, &c]), "led", "two ways there are no cycle");
+}
+
 /// The shortest path is found along the edges only.
 #[test]
 fn a_procedure_finds_how_far_nodes_are_apart() {

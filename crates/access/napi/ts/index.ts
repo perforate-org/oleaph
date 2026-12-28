@@ -35,6 +35,7 @@ export type {
   JsonValue,
   KeyPartType,
   KeyType,
+  NewEdgeOptions,
   NewNode,
   Node,
   Path,

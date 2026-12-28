@@ -915,7 +915,7 @@ fn a_js_app_changes_the_graph_by_its_names_without_a_query() {
     assert_eq!(tell(3, Access::Write, "graph"), told(seen));
     assert_eq!(
         tell(4, Access::Write, "failing"),
-        told(r#"["node-not-found","invalid-argument"]"#)
+        told(r#"["node-not-found","invalid-argument","constraint-violation"]"#)
     );
     let Interpreted::Failed(why) = tell(5, Access::Read, "graph") else {
         panic!("a query changes nothing")

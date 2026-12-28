@@ -87,6 +87,9 @@ pub enum Fault {
     /// Several vertices to be made one, none of which is to be kept.
     #[error("merge_nodes keeps no node of a group that become one")]
     NoneKept,
+    /// An edge that is to close no cycle, and would.
+    #[error("the edge would close a cycle")]
+    Cycle,
     /// A property that is a part of the graph, or too large.
     #[error("a property cannot keep this value")]
     NotKept,

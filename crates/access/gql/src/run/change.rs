@@ -106,6 +106,15 @@ pub(super) async fn change<G: Graph>(
             doomed.delete(known).await?;
             Ok(rows)
         }
+        Change::Close(path) => {
+            let is_closed = rows
+                .iter()
+                .any(|row| *row.held(*path).value() != Value::Null);
+            if is_closed {
+                return Err(Fault::Cycle.into());
+            }
+            Ok(rows)
+        }
         Change::Join(places, None) => {
             let pairs = join::pairs(known.facts(), *places, &rows)?;
             join::join(known, pairs.into_iter()).await?;

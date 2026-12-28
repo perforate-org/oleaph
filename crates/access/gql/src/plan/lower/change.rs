@@ -94,7 +94,9 @@ fn mint(mints: Mints, steps: &mut Vec<Step>) {
             Change::Mint(all) => return all.extend(mints),
             // It neither adds rows nor takes any away.
             Change::Node { .. } | Change::Edge { .. } => {}
-            Change::Rewrite(_) | Change::Delete(_) | Change::Join(..) => break,
+            Change::Rewrite(_) | Change::Delete(_) | Change::Join(..) | Change::Close(_) => {
+                break;
+            }
         }
     }
     steps.push(Step::Change(Change::Mint(mints)));
@@ -474,9 +476,25 @@ fn assigned(
 /// The procedure that makes one vertex of two.
 const JOIN: &str = "merge_nodes";
 
+/// The procedure that refuses to go on where it is given something. What adds
+/// an edge gives it the path that would become a cycle.
+const CLOSE: &str = "refuse_cycle";
+
+/// The name of the procedure that `op` calls, if that is one that changes the
+/// graph.
+fn called(op: &PlanOp) -> Option<&str> {
+    let PlanOp::CallProcedure { name, .. } = op else {
+        return None;
+    };
+    match &**name {
+        [name] if [JOIN, CLOSE].contains(&&**name) => Some(&**name),
+        _ => None,
+    }
+}
+
 /// Whether `op` is a call of a procedure that changes the graph.
 pub(super) fn is_call(op: &PlanOp) -> bool {
-    matches!(op, PlanOp::CallProcedure { name, .. } if matches!(&**name, [name] if &**name == JOIN))
+    called(op).is_some()
 }
 
 /// Adds the steps of `op`, a call that changes the graph, to `steps`.
@@ -494,11 +512,6 @@ pub(super) fn call(
     else {
         return Err(super::refused(op));
     };
-    let (keep, other, edge) = match &**args {
-        [keep, other] => (keep, other, None),
-        [keep, other, edge] => (keep, other, Some(edge)),
-        _ => return Err(Refused::unsupported("a call with these arguments")),
-    };
     let mut place = |of| -> Result<Slot, Refused> {
         let of = terms.expr(of, scope)?;
         if let Expr::Bound(slot) = of {
@@ -508,9 +521,15 @@ pub(super) fn call(
         steps.push(Step::Let(slot, of));
         Ok(slot)
     };
-    let places = [place(keep)?, place(other)?];
-    let edge = edge.map(place).transpose()?;
-    steps.push(Step::Change(Change::Join(places, edge)));
+    let change = match (called(op), &**args) {
+        (Some(JOIN), [keep, other]) => Change::Join([place(keep)?, place(other)?], None),
+        (Some(JOIN), [keep, other, edge]) => {
+            Change::Join([place(keep)?, place(other)?], Some(place(edge)?))
+        }
+        (Some(CLOSE), [path]) => Change::Close(place(path)?),
+        _ => return Err(Refused::unsupported("a call with these arguments")),
+    };
+    steps.push(Step::Change(change));
     Ok(())
 }
 

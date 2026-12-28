@@ -334,6 +334,26 @@ impl Statement {
         ))
     }
 
+    /// Adds an edge as [`Self::add_edge`] does, unless that closes a cycle of
+    /// edges of `label`: then it fails, as [`Cause::Undeclared`].
+    ///
+    /// [`Cause::Undeclared`]: crate::Cause::Undeclared
+    #[must_use]
+    pub fn add_edge_acyclic(
+        [from, to]: [GlobalVertexId; 2],
+        label: &Name,
+        properties: &BTreeMap<Name, Value>,
+    ) -> Self {
+        let mut parameters = Parameters::default().with("a", from).with("b", to);
+        let properties = parameters.pattern(properties);
+        let label = Quoted(label);
+        parameters.needing_nodes(format!(
+            "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b) WHERE ELEMENT_ID(b) = $b \
+             OPTIONAL MATCH p = ANY SHORTEST (b)-[:{label}]->*(a) CALL refuse_cycle(p) \
+             INSERT (a)-[:{label}{properties}]->(b) RETURN COUNT(*) AS added"
+        ))
+    }
+
     /// Removes every edge of `label` from one node to the other: `removed`,
     /// how many that was.
     #[must_use]
@@ -488,6 +508,10 @@ mod tests {
             (Statement::add_labels(vertex, from_ref(&person)), true),
             (Statement::remove_labels(vertex, from_ref(&person)), true),
             (Statement::add_edge([vertex, vertex], &person, &none), true),
+            (
+                Statement::add_edge_acyclic([vertex, vertex], &person, &none),
+                true,
+            ),
             (Statement::remove_edges([vertex, vertex], &person), false),
             (Statement::remove_node(vertex), false),
             (Statement::remove_node(vertex).thinning().unwrap(), false),
