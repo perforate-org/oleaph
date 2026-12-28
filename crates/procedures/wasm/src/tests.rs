@@ -1,5 +1,6 @@
 mod edits;
 mod engine;
+mod fuel;
 mod graph;
 mod packed;
 

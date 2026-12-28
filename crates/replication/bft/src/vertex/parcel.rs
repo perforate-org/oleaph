@@ -47,6 +47,14 @@ impl Given {
         Self::of(Docket::new(bytes))
     }
 
+    /// Its bytes: those of a parcel unpacked anew.
+    pub(crate) fn bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Short(command) => command.as_bytes().to_vec(),
+            Self::Long(parcel) => parcel.bytes(),
+        }
+    }
+
     /// The command of `docket`, as [`Given::new`] of its bytes.
     pub(crate) fn of(docket: Docket) -> Result<Self, NoParcel> {
         let len = docket.as_bytes().len();
