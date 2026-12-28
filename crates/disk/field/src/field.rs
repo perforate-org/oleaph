@@ -23,7 +23,7 @@ use oleaph_wal::{At as _, disk};
 use crate::FieldError;
 use crate::bounds::Bounds;
 use crate::naming::Naming;
-use crate::page::{Held, Page, encode, find, long, plots};
+use crate::page::{Held, Long, Page, encode, find, long, plots};
 
 const FIELD: Format = Format::new(*b"OLFD", 1);
 
@@ -337,9 +337,35 @@ impl Field {
     pub(crate) fn leaves(&self, plot: usize) -> Result<Vec<Leaf>, FieldError> {
         let plot = u32::try_from(plot).map_err(io::Error::other)?;
         let page = self.read(self.id.place(plot))?;
+        // The long contents of a page lie after it, one after another: they
+        // are read at once.
+        let aside = || page.leaves().filter_map(|(_, held)| held.long());
+        let from = aside().map(|long| long.at()).min().unwrap_or_default();
+        let mut contents = vec![0; aside().map(|long| long.size()).sum()];
+        self.file.read_exact_at(&mut contents, from)?;
+        let content = |held: Held<'_>| {
+            let long = match held {
+                Held::Short(content) => return Ok(content.to_vec()),
+                Held::Long(long) => long,
+            };
+            let start = long.at().checked_sub(from);
+            let start = start.and_then(|start| usize::try_from(start).ok());
+            let rest = start.and_then(|start| contents.get(start..));
+            let content = rest.and_then(|rest| rest.get(..long.size()));
+            let content = content.filter(|content| self.is_named(&long, content));
+            content.map_or_else(
+                || Err(self.damaged(DecodeError::Checksum)),
+                |it| Ok(it.to_vec()),
+            )
+        };
         page.leaves()
-            .map(|(key, held)| Ok((key.to_vec(), self.content(held)?.into_owned())))
+            .map(|(key, held)| Ok((key.to_vec(), content(held)?)))
             .collect()
+    }
+
+    /// Whether `content` is the one that `long` names.
+    fn is_named(&self, long: &Long, content: &[u8]) -> bool {
+        self.naming.digest(content) == Some(long.digest())
     }
 
     /// About how many bytes its plots `plots` take in the file, what long
@@ -440,7 +466,7 @@ impl Field {
         };
         let mut content = vec![0; long.size()];
         self.file.read_exact_at(&mut content, long.at())?;
-        if self.naming.digest(&content) != Some(held.digest(self.naming)) {
+        if !self.is_named(&long, &content) {
             return Err(self.damaged(DecodeError::Checksum));
         }
         Ok(Cow::Owned(content))
