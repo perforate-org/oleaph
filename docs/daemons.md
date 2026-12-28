@@ -76,6 +76,36 @@ program gets the first reply. The app needs no idempotency key for this.
   HTTP.
 - WebSockets, apps of other spaces, and apps in a `bft` space cannot be called this way yet.
 
+## Taking requests from apps
+
+An app can ask something of a program too, for example to send a mail or to draw a picture that takes
+too long for a call. Start the daemon with `--serve`, and let the program listen for HTTP on the port
+in the environment variable `PORT`. A program that only does this needs no chat service:
+
+```sh
+$K daemon mailer --dir client --peer $P1 --serve -- node mailer.js
+```
+
+```js
+http.createServer(async (request, response) => {
+  // Do what the app asked, then answer.
+  response.end("sent");
+}).listen(process.env.PORT);
+```
+
+The app asks with [`db.callDaemon`](apps.md#ask-a-daemon). With a token option beside `--serve`, the
+program handles chat messages and requests one after the other.
+
+**Each request is handled to the end, once.** If the machine dies half way, another one hands the same
+request to the program again. What the program stored with `--redis` and the calls it made to apps are
+not repeated, and the app gets one answer.
+
+- A request may still repeat what the program does elsewhere, such as posting to another web service.
+- Requests come one at a time, those of one shard in the order the app sent them.
+- A program that ends or fails on the same request several times loses it, and the app is told
+  that the daemon gave up. Any response of the program, also a `500`, is an answer.
+- Only the runner should connect to this port: whatever reaches it counts as part of the open request.
+
 `SIGTERM` or Ctrl-C records the answers that are being sent and hands over to the next machine at
 once. How it works, and its limits, are described in
 [Lenticel](https://github.com/wiyota/lenticel).

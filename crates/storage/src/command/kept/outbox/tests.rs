@@ -9,10 +9,10 @@ use crate::version::Version;
 
 const NOW: Deadline = Deadline::from_millis(1_000);
 
-/// A mail to `daemon` of `bytes`, whose answer a handler takes that declares
+/// A mail to `daemon` that takes `bytes`, whose answer a handler takes that declares
 /// `key` of its app.
 fn mail(daemon: &str, key: &str, bytes: usize) -> Outcall {
-    let request = Request::new(Method::Post, "/ask", 100).with_body(vec![b'x'; bytes]);
+    let request = Request::new(Method::Post, "", 100).with_body(vec![b'x'; bytes]);
     let mail = Mail::new(daemon.parse().unwrap(), request);
     Outcall::to(Recipient::Daemon(mail), b"heard").with_prefixes(vec![key.as_bytes().to_vec()])
 }
