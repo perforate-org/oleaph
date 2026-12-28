@@ -9,8 +9,10 @@ pub(crate) mod printed;
 mod reach;
 mod serve;
 
+use std::time::Duration;
+
 use oleaph_data::Format;
-use oleaph_storage::{Body, Caller, Deadline, Order};
+use oleaph_storage::{Body, Caller, Deadline, Ends, Order};
 use wasmtime::ResourceLimiter;
 use wasmtime::component::Instance;
 
@@ -125,10 +127,10 @@ impl Host {
         &self,
         naming: Naming,
         key: Vec<u8>,
-        value: Vec<u8>,
+        lived: (Vec<u8>, Ends),
     ) -> Result<Option<Vec<u8>>, Refusal> {
         self.mailbox
-            .ask(move |session, call| serve::put(session, call, naming, &key, value))
+            .ask(move |session, call| serve::put(session, call, naming, &key, lived))
             .await
     }
 
@@ -165,7 +167,17 @@ impl oleaph::db::keys::Host for Host {
     }
 
     async fn put(&mut self, key: Vec<u8>, value: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
-        self.put_as(Naming::Own, key, value).await
+        self.put_as(Naming::Own, key, (value, Ends::Never)).await
+    }
+
+    async fn put_expiring(
+        &mut self,
+        key: Vec<u8>,
+        value: Vec<u8>,
+        expires_in: u64,
+    ) -> Result<Option<Vec<u8>>, Refusal> {
+        let ends = Ends::After(Duration::from_millis(expires_in));
+        self.put_as(Naming::Own, key, (value, ends)).await
     }
 
     async fn take(&mut self, key: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
@@ -204,7 +216,17 @@ impl oleaph::db::shared::Host for Host {
     }
 
     async fn put(&mut self, key: Vec<u8>, value: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
-        self.put_as(Naming::Shared, key, value).await
+        self.put_as(Naming::Shared, key, (value, Ends::Never)).await
+    }
+
+    async fn put_expiring(
+        &mut self,
+        key: Vec<u8>,
+        value: Vec<u8>,
+        expires_in: u64,
+    ) -> Result<Option<Vec<u8>>, Refusal> {
+        let ends = Ends::After(Duration::from_millis(expires_in));
+        self.put_as(Naming::Shared, key, (value, ends)).await
     }
 
     async fn take(&mut self, key: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
