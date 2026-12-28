@@ -169,6 +169,9 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
+    //= docs/queries.md#shortest-paths
+    //# `ANY SHORTEST` finds one shortest path between two nodes, and `ALL
+    //# SHORTEST` every path of that length.
     #[test]
     fn made_up_shortest_paths_are_the_shortest_there_are(
         drawing in drawings(),
