@@ -15,6 +15,14 @@ export const people: IconNode = [
   ["circle", { cx: "9", cy: "7", r: "4" }]
 ];
 
+export const boxes: IconNode = [
+  ["rect", { x: "3", y: "3", width: "7", height: "7", rx: "1" }],
+  ["rect", { x: "3", y: "14", width: "7", height: "7", rx: "1" }],
+  ["rect", { x: "14", y: "14", width: "7", height: "7", rx: "1" }],
+  ["path", { d: "M17.5 3v7" }],
+  ["path", { d: "M14 6.5h7" }]
+];
+
 export const upDown: IconNode = [
   ["path", { d: "m7 15 5 5 5-5" }],
   ["path", { d: "m7 9 5-5 5 5" }]
