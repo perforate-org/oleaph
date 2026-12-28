@@ -8,9 +8,9 @@
 
 use std::collections::BTreeSet;
 
-use super::access::{Clues, extent, labeled};
-use super::early::mentions;
-use super::{Along, Hop, Landing, Listed, Lookup, Reach, Slot, Step, Taken};
+use crate::plan::access::{Clues, extent, labeled};
+use crate::plan::early::mentions;
+use crate::plan::{Along, Hop, Landing, Listed, Lookup, Reach, Slot, Step, Taken};
 
 /// What a pattern begins with.
 #[derive(Debug)]
