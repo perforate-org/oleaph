@@ -121,7 +121,7 @@ fn meta() -> Alone {
 /// What the operator is told who does what `text` says to the shop, `after`
 /// so many seconds.
 fn does(meta: &Alone, text: &str, after: u64) -> Rolling {
-    let by = (Installer::Operator, NOW + after);
+    let by = (Installer::Operator, NOW.checked_add(after).unwrap());
     let steering = text.parse().unwrap();
     let done = steered(meta, (&space(), &shop()), &steering, by).now_or_never();
     done.unwrap().unwrap()
@@ -156,7 +156,8 @@ fn kept(meta: &Alone) -> Editions {
 fn turns(meta: &Alone) -> u64 {
     let of = (Space::founding().id(), &shop());
     let mut txn = meta.begin().now_or_never().unwrap().unwrap();
-    publications::next(&mut txn, of).unwrap() - 1
+    let next = publications::next(&mut txn, of).unwrap();
+    next.checked_sub(1).unwrap()
 }
 
 /// Whether the records say how far a version of the shop is.
@@ -194,8 +195,8 @@ fn a_version_goes_to_more_and_more_and_then_to_everybody() {
         .underway()
         .left(moment(&Act::new(crate::Author::Operator, NOW + 20)));
     assert_eq!(left, Some(std::time::Duration::from_secs(40)));
-    let two = Digest::component(b"two");
-    let candidate = Candidate::new(two, 2, "5%".parse().unwrap());
+    let second = Digest::component(b"two");
+    let candidate = Candidate::new(second, 2, "5%".parse().unwrap());
     assert_eq!(kept(&meta).candidate(), Some(candidate));
     assert_eq!(turns(&meta), 2, "that is news to a job that knew the first");
     assert_eq!(does(&meta, "tell", 9), begun);
@@ -209,7 +210,7 @@ fn a_version_goes_to_more_and_more_and_then_to_everybody() {
     assert_eq!(does(&meta, "next 2 0", 9), OVERTOOK, "told twice");
     assert_eq!(kept(&meta).candidate().unwrap().share().to_string(), "50%");
     assert_eq!(does(&meta, "next 2 1", 10), settled(b"two"));
-    assert_eq!(kept(&meta).live(), two);
+    assert_eq!(kept(&meta).live(), second);
     assert_eq!(kept(&meta).previous(), Some(Digest::component(b"one")));
     assert_eq!(turns(&meta), 2, "a job was told of it");
     assert!(!is_recorded(&meta));
@@ -232,9 +233,11 @@ fn one_that_is_held_waits_for_a_word() {
     let meta = meta();
     assert_eq!(does(&meta, "hold 1", 0), OVERTOOK, "none is on its way");
     let begun = does(&meta, &begins(b"two"), 0);
-    let paces = |told: &Rolling| match told {
-        Rolling::Underway(_, rollout) => rollout.underway().pace(),
-        other => panic!("{other:?}"),
+    let paces = |told: &Rolling| {
+        let Rolling::Underway(_, rollout) = told else {
+            panic!("{told:?}");
+        };
+        rollout.underway().pace()
     };
     assert_eq!(does(&meta, "hold 1", 5), OVERTOOK);
     assert_eq!(paces(&does(&meta, "hold 2", 5)), Pace::Held);

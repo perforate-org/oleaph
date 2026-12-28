@@ -98,12 +98,13 @@ impl Contents {
 
 /// All that a job asks for. Its token's audience is the hash of this, so
 /// whoever takes the token can ask for the very same and no more.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Ask {
     publisher: PublisherId,
     right: Right,
     contents: Contents,
     turn: u64,
+    plan: String,
 }
 
 impl Ask {
@@ -116,7 +117,15 @@ impl Ask {
             right,
             contents,
             turn,
+            plan: String::new(),
         }
+    }
+
+    /// The same, by steps that `plan` tells: some people get the version before
+    /// everybody does.
+    #[must_use]
+    pub fn by(self, plan: String) -> Self {
+        Self { plan, ..self }
     }
 
     /// The publisher it asks as.
@@ -143,6 +152,13 @@ impl Ask {
         self.turn
     }
 
+    /// By which steps: none, as text, for a version that everybody gets at
+    /// once.
+    #[must_use]
+    pub fn plan(&self) -> &str {
+        &self.plan
+    }
+
     /// The audience that a job has its service put in the token for this.
     #[must_use]
     pub fn audience(&self) -> String {
@@ -152,7 +168,8 @@ impl Ask {
             Right::Live => (2, 0),
             Right::Closing(number) => (3, number),
         };
-        // Each part has a length of its own, so no two asks read alike.
+        // Each part but the last has a length of its own, so no two asks read
+        // alike.
         let hash = Derived::from_context(CONTEXT).hash([
             &self.publisher.0,
             &[tag],
@@ -160,6 +177,7 @@ impl Ask {
             &self.contents.body,
             &self.contents.files,
             &self.turn.to_le_bytes(),
+            self.plan.as_bytes(),
         ]);
         format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(hash))
     }
@@ -176,11 +194,15 @@ mod tests {
         let ask = Ask::new(here, Right::Live, contents, 7);
         assert_eq!((ask.publisher(), ask.right()), (here, Right::Live));
         assert_eq!((ask.contents(), ask.turn()), (&contents, 7));
+        let slowly = |plan: &str| ask.clone().by(plan.to_owned());
+        assert_eq!((ask.plan(), slowly("5% 1h").plan()), ("", "5% 1h"));
         assert_eq!((contents.body(), contents.files()), (&[3; 32], &[4; 32]));
         assert_eq!(here.as_bytes(), &[1; 16]);
 
         let asks = [
-            ask,
+            slowly("5% 1h"),
+            slowly("5% 2h"),
+            ask.clone(),
             Ask::new(there, Right::Live, contents, 7),
             Ask::new(here, Right::Candidate, contents, 7),
             Ask::new(here, Right::PullRequest(0), contents, 7),

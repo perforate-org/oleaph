@@ -337,6 +337,7 @@ async fn a_token_is_good_for_what_it_was_asked_for() {
     let live = token("one", "main", &ask(Right::Live));
     let (one, two) = (version(b"one", 0), version(b"two", 0));
     let games = path("games", "live");
+    let plan = to_hex(b"5% 1h");
     let mut forged = live.clone();
     let end = if forged.pop() == Some('A') { 'Q' } else { 'A' };
     forged.push(end);
@@ -366,6 +367,21 @@ async fn a_token_is_good_for_what_it_was_asked_for() {
         (&games.replace("body=", "files="), &live, &one, 400),
         (&format!("{games}&turn=3"), &live, &one, 400),
         (&format!("{games}&more=1"), &live, &one, 400),
+        // A plan is part of what a token is asked for, and of a live version's.
+        (&format!("{games}&plan={plan}"), &live, &one, 403),
+        (&format!("{games}&plan=5%25"), &live, &one, 400),
+        (
+            &format!("{games}&plan={plan}&plan={plan}"),
+            &live,
+            &one,
+            400,
+        ),
+        (
+            &format!("{}&plan={plan}", path("games", "candidate")),
+            &live,
+            &one,
+            400,
+        ),
     ] {
         let (status, why) = entrance.sent(path, token, body.clone()).await;
         assert_eq!(status, answer, "{path}: {why}");

@@ -38,8 +38,13 @@
 //! rollback <name> <app>    have the app run the version it ran before; again, the one before that, of the last three.
 //!                          The version goes back, and what the app wrote stays as it is
 //! uninstall <name> <app>   remove the app from the space, and every version kept of it
+//! rollout <name> <app> [begin <version> [<plan>]|next|hold|resume|abort]
+//!                          how the version of a cft space's app goes on that some people get first: `begin` has a
+//!                          version that is kept set out by the plan, such as `5% 10m, 25% 10m, 50% 10m`, which is the
+//!                          default, `next` takes the next step now, `hold` waits where it is until `resume`, and with
+//!                          `abort` nobody gets it any more. Without any of them it is only told
 //! history <name> <app>     which versions a cft space's app was given, the newest first: a line each, when, `live`,
-//!                          `tried` or `switched`, the version, and who did it: `operator`, `controller` and its
+//!                          `tried`, `switched`, `stopped` or a share such as `5%`, the version, and who did it: `operator`, `controller` and its
 //!                          principal, or `publisher`, its number and where the version came from: the service, its
 //!                          URL, the repository's number and name, the branch, tag or pull request, the commit, and
 //!                          the numbers of the run and of the account that started it. The newest 100 are kept, until
@@ -195,6 +200,7 @@ use tokio::time::{Sleep, sleep};
 use crate::Net;
 use crate::args::installation::Installation;
 use crate::args::installation::publishing::Publishing;
+use crate::args::installation::steering::Steer;
 use crate::args::{addr, key};
 use crate::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
@@ -291,6 +297,9 @@ pub enum Command {
     Controllers(SpaceName),
     /// Shows which versions an app of a space was given, when, and by whom.
     History(SpaceName, AppName),
+    /// Asks how the version of a space's app goes on that some people get
+    /// first.
+    Rollout(SpaceName, AppName, Steer),
     /// Asks or changes who may put versions of a space's apps from a CI
     /// service.
     Publishers(SpaceName, Publishing),
@@ -403,7 +412,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | space <name> cft | spaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | history <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | rollout <name> <app> [begin <version> [<plan>]|next|hold|resume|abort] | history <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
@@ -499,6 +508,10 @@ impl Command {
                 Self::Control(name.parse().ok()?, keys.join(" ").parse().ok()?)
             }
             ["history", name, app] => Self::History(name.parse().ok()?, app.parse().ok()?),
+            ["rollout", name, app, words @ ..] => {
+                let (name, app) = (name.parse().ok()?, app.parse().ok()?);
+                Self::Rollout(name, app, Steer::parse(words)?)
+            }
             ["publishers", name, words @ ..] => {
                 Self::Publishers(name.parse().ok()?, Publishing::parse(words)?)
             }
@@ -563,6 +576,7 @@ pub async fn execute(
         Command::Control(name, controllers) => control(store, ask, name, controllers).await,
         Command::Controllers(name) => controllers(store, ask, name).await,
         Command::History(name, app) => history(store, ask, name, app).await,
+        Command::Rollout(name, app, steer) => rollout(store, ask, (name, app), steer).await,
         Command::Publishers(name, publishing) => publishers(store, ask, name, publishing).await,
         Command::Apps => apps(store, ask).await,
         Command::Watch(watch, name, app) => {
@@ -631,6 +645,14 @@ async fn publishers(store: &Store, ask: &Quic, space: SpaceName, publishing: Pub
 async fn history(store: &Store, ask: &Quic, space: SpaceName, app: AppName) -> String {
     match meta(store).await {
         Some(meta) => asked::history(&Meta::new(&meta, ask), space, app).await,
+        None => no_meta(),
+    }
+}
+
+/// Asks what `steer` says of the version of an app that is on its way.
+async fn rollout(store: &Store, ask: &Quic, of: (SpaceName, AppName), steer: Steer) -> String {
+    match meta(store).await {
+        Some(meta) => asked::rollout(&Meta::new(&meta, ask), of, steer).await,
         None => no_meta(),
     }
 }

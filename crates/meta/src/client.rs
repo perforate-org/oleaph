@@ -449,8 +449,13 @@ async fn try_publish(
     for (digest, part) in &fresh {
         retried(|| keep_part(meta, *digest, part)).await?;
     }
-    let came = consignment.record(&mut txn, space, tenure, &publication.act(now))?;
+    let act = publication.act(now);
+    let came = consignment.record(&mut txn, space, tenure, &act)?;
     if matches!(came, Installing::Installed(_)) {
+        if let Some(plan) = publication.plan() {
+            let (app, digest) = consignment.names();
+            rollouts::begin(&mut txn, (id, app), (digest, plan), &act)?;
+        }
         publications::spend(&mut txn, id, publication)?;
         let _version = txn.commit().await?;
     }

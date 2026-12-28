@@ -7,7 +7,8 @@ use std::str::FromStr;
 use hyper::Uri;
 use oleaph_jobs::{PublisherId, Right};
 use oleaph_meta::SpaceName;
-use oleaph_publish::{Courier, Line};
+use oleaph_publish::{Courier, Line, Wanted};
+use oleaph_rollout::Plan;
 
 /// Where a node answers that a token may be sent to: a server on the same
 /// machine alone may do without TLS.
@@ -45,6 +46,7 @@ pub struct Job {
     publisher: PublisherId,
     doing: Doing,
     right: Right,
+    plan: Option<Plan>,
 }
 
 /// What a job does.
@@ -73,7 +75,16 @@ impl Job {
             publisher,
             doing,
             right,
+            plan: None,
         }
+    }
+
+    /// The same, that has a version which goes live do so by `plan`, if there
+    /// is one.
+    #[must_use]
+    pub fn by(self, plan: Option<Plan>) -> Self {
+        let plan = plan.filter(|_| self.right == Right::Live);
+        Self { plan, ..self }
     }
 
     /// What carries the version to the node that it asks, and the space that
@@ -97,5 +108,19 @@ impl Job {
     #[must_use]
     pub const fn right(&self) -> Right {
         self.right
+    }
+
+    /// How it wants its version put.
+    #[must_use]
+    pub fn wanted(&self) -> Wanted {
+        self.plan
+            .clone()
+            .map_or_else(|| self.right.into(), Wanted::by)
+    }
+
+    /// By which steps the version goes live, if some people get it first.
+    #[must_use]
+    pub const fn plan(&self) -> Option<&Plan> {
+        self.plan.as_ref()
     }
 }

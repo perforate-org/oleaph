@@ -9,7 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::FutureExt as _;
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_jobs::{Contents, Grant, Issuer, Publisher, ServiceKey, Source, Token};
-use oleaph_storage::{Digest, Install, Lacked};
+use oleaph_storage::{Digest, Edition, Install, Lacked};
 use proptest::prelude::*;
 
 use super::*;
@@ -17,8 +17,9 @@ use crate::alone::Alone;
 use crate::apps::bodies::tests::{consignments, of_app, of_shop as consignment};
 use crate::apps::controllers::Installer;
 use crate::apps::history::Change;
+use crate::apps::rollouts::{Rolling, Steering};
 use crate::apps::stand_ins::{Leaving, stands_for};
-use crate::client::{deliver, history, publish, standing as stands};
+use crate::client::{deliver, history, publish, standing as stands, steer};
 use crate::{Answer, Call, Enrolling, SpaceName, answer_client, control, enrol, install};
 
 /// When the tests begin, in seconds since 1970.
@@ -32,7 +33,7 @@ prop_compose! {
         id in any::<[u8; 32]>(),
         (from, until, number) in any::<(u64, u64, u64)>(),
         consignment in consignments(),
-        of in 0..3_u8,
+        of in 0..4_u8,
     ) -> Publication {
         Publication {
             publisher: PublisherId::new(publisher),
@@ -41,6 +42,7 @@ prop_compose! {
             deed: match of {
                 0 => Deed::Version { turn: number, consignment },
                 1 => Deed::StandIn { number, consignment },
+                2 => Deed::Rollout { turn: number, plan: Plan::default(), consignment },
                 _ => Deed::Closing { number },
             },
         }
@@ -193,6 +195,49 @@ fn a_job_that_knew_of_fewer_changes_changes_nothing() {
     let (live, beside) = versions(&meta).remove(0);
     assert_eq!(live, Digest::component(b"one"));
     assert!(beside.contains(&Digest::component(b"three")), "{beside:?}");
+}
+
+#[test]
+fn a_job_has_its_version_go_to_some_people_first() {
+    let meta = meta();
+    assert_eq!(
+        published(&meta, &asked(1, 0, b"one", Debut::Live), NOW),
+        PLACED
+    );
+    let slowly = |token, turn, body: &[u8]| Publication {
+        deed: Deed::Rollout {
+            turn,
+            plan: "5% 1h".parse().unwrap(),
+            consignment: consignment(body, Debut::Trial, &[body]),
+        },
+        ..asked(token, turn, body, Debut::Trial)
+    };
+    let late = published(&meta, &slowly(2, 0, b"two"), NOW);
+    assert_eq!(late, Published::Overtaken(1), "it looked before the first");
+    let second = slowly(3, 1, b"two");
+    for _twice in 0..2 {
+        assert_eq!(published(&meta, &second, NOW), PLACED);
+        assert_eq!(turns(&meta), 2);
+    }
+    let live = versions(&meta)[0].0;
+    assert_eq!(live, Digest::component(b"one"), "for all but some");
+    let of = (&space(), &"shop".parse().unwrap());
+    let by = (Installer::Operator, NOW);
+    let told = steer(&meta, of, &Steering::Tell, by).now_or_never();
+    let Some(Ok(Rolling::Underway(_, rollout))) = told else {
+        panic!("{told:?}");
+    };
+    assert_eq!(rollout.version(), Edition::of(Digest::component(b"two")));
+    assert_eq!(rollout.underway().plan().to_string(), "5% 1h");
+    let read = history(&meta, of, Installer::Operator).now_or_never();
+    let read = read.unwrap().unwrap().unwrap();
+    let entries: Vec<_> = read.iter().map(|told| (told.change(), told.by())).collect();
+    let by = Author::Publisher(PUBLISHER, origin());
+    let shared = Change::Shared("5%".parse().unwrap());
+    assert_eq!(
+        entries,
+        [(shared, &by), (Change::Tried, &by), (Change::Live, &by)]
+    );
 }
 
 #[test]
@@ -431,6 +476,31 @@ fn a_node_admits_what_the_token_was_asked_for() {
             consignment: consignment(b"one", debut, &[]),
         };
         assert_eq!(publication.deed, brought);
+    }
+
+    let plan: Plan = "5% 1h".parse().unwrap();
+    let slowly = ask(Right::Live, b"one").by(plan.to_string());
+    let token = vouched("a", &slowly.audience());
+    let publication = admits(&live, &slowly, &token, Debut::Trial).unwrap();
+    assert_eq!(publication.plan(), Some(&plan));
+    let brought = Deed::Rollout {
+        turn: 7,
+        plan,
+        consignment: consignment(b"one", Debut::Trial, &[]),
+    };
+    assert_eq!(publication.deed, brought);
+    for (asks, debut) in [
+        (slowly.clone(), Debut::Live),
+        (ask(Right::Live, b"one"), Debut::Trial),
+        (ask(Right::Live, b"one").by("5%".to_owned()), Debut::Trial),
+        (
+            ask(Right::Candidate, b"one").by("5% 1h".to_owned()),
+            Debut::Trial,
+        ),
+    ] {
+        let token = vouched("a", &asks.audience());
+        let refused = admits(&live, &asks, &token, debut);
+        assert_eq!(refused, Err(Inadmissible::Otherwise), "{asks:?}");
     }
 
     let asks = ask(Right::Live, b"one");

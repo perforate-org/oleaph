@@ -4,10 +4,11 @@
 use std::path::{Path, PathBuf};
 
 use oleaph_jobs::Right;
+use oleaph_rollout::Plan;
 use oleaph_storage::{AppName, Debut};
 
 use crate::args::installation::job::{Doing, Job};
-use crate::args::installation::settings::{Settings, Unsettled};
+use crate::args::installation::settings::{Place, Settings, Unsettled};
 use crate::args::{Joining, Joins, Taken, UsageError, read};
 
 /// Where a build leaves an app and its files, unless told.
@@ -19,9 +20,32 @@ const BUILT: &str = "dist/oleaph";
 pub enum Way {
     /// Whoever puts it there joins the space's cluster, as one of its
     /// controllers, and has it run or tried beside the one that does.
-    Joining(Joining, Debut),
+    Joining(Joining, Going),
     /// A CI job asks a node, as a publisher of the app.
     Job(Job),
+}
+
+/// To whom a version goes that a controller puts there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Going {
+    /// To everybody.
+    AtOnce,
+    /// To some people first, by these steps.
+    Gradually(Plan),
+    /// To nobody: it is to be tried.
+    Tried,
+}
+
+/// Whether some people get a version first, as far as a command line says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Haste {
+    /// If the project's settings say so.
+    Unsaid,
+    /// Yes.
+    Gradual,
+    /// No.
+    Now,
 }
 
 /// How an app gets to its space, as far as a command line says.
@@ -37,6 +61,7 @@ enum Told {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deploying {
     told: Told,
+    haste: Haste,
     app: AppName,
     folder: Option<PathBuf>,
 }
@@ -61,12 +86,15 @@ impl Deploying {
         let (mut node, mut publisher, mut doing) = (None, None, None);
         let (mut debut, mut folder) = (None, None);
         let (mut pull, mut close) = (None, None);
+        let mut haste = Haste::Unsaid;
         while let Some(arg) = args.next() {
             if joins.take(&arg, &mut args)? == Taken::Taken {
                 continue;
             }
             match arg.as_str() {
                 "--preview" => debut = Some(Debut::Trial),
+                "--gradual" => haste = Haste::Gradual,
+                "--now" => haste = Haste::Now,
                 "--from" => {
                     let from = args.next().ok_or(UsageError::Missing("--from"))?;
                     folder = Some(PathBuf::from(from));
@@ -88,6 +116,15 @@ impl Deploying {
                 _ => return Err(UsageError::Option(arg)),
             }
         }
+        let hasty = match haste {
+            Haste::Unsaid => None,
+            Haste::Gradual => Some("--gradual"),
+            Haste::Now => Some("--now"),
+        };
+        let other = pull.map(|_| "--pr").or(debut.map(|_| "--preview"));
+        if let (Some(hasty), Some(other)) = (hasty, other) {
+            return Err(UsageError::Both(hasty, other));
+        }
         let right = match (pull, close, debut) {
             (Some(_), _, Some(_)) => return Err(UsageError::Both("--pr", "--preview")),
             (Some(number), Some(closing), None) => closing(number),
@@ -100,8 +137,11 @@ impl Deploying {
             (None, None) => match (joins.named(), doing, pull) {
                 (None, doing, _) => Told::Job(doing.unwrap_or(Doing::Putting), right),
                 (Some(_), None, None) => {
-                    let debut = debut.unwrap_or(Debut::Live);
-                    Told::Way(Way::Joining(joins.joining()?, debut))
+                    let going = match debut {
+                        Some(Debut::Trial) => Going::Tried,
+                        Some(Debut::Live) | None => Going::AtOnce,
+                    };
+                    Told::Way(Way::Joining(joins.joining()?, going))
                 }
                 (Some(_), Some(_), _) => {
                     return Err(UsageError::Without("--audience", "--publisher"));
@@ -118,7 +158,12 @@ impl Deploying {
                 Told::Way(Way::Job(Job::new(node, (space, publisher), asked)))
             }
         };
-        Ok(Self { told, app, folder })
+        Ok(Self {
+            told,
+            haste,
+            app,
+            folder,
+        })
     }
 
     /// With what the project's settings in `file` say of the app, where the
@@ -131,13 +176,25 @@ impl Deploying {
         let mut settings = Settings::read(file)?;
         let place = settings.take(&self.app);
         let from = self.folder.or_else(|| place.as_ref()?.folder());
+        let plan = place.as_ref().and_then(Place::plan).cloned();
+        let plan = match self.haste {
+            Haste::Unsaid => plan,
+            Haste::Gradual => Some(plan.unwrap_or_default()),
+            Haste::Now => None,
+        };
         let way = match (self.told, place) {
             (Told::Way(way), _) => way,
-            (Told::Job(doing, right), Some(place)) => match place.job((doing, right)) {
-                Some(job) => Way::Job(job),
-                None => return Err(Unsettled::Unshown(self.app)),
-            },
+            (Told::Job(doing, right), Some(place)) => {
+                Way::Job(place.job(self.app.clone(), (doing, right))?)
+            }
             (Told::Job(..), None) => return Err(Unsettled::Nowhere(self.app)),
+        };
+        let way = match (way, plan) {
+            (Way::Joining(joining, Going::AtOnce), Some(plan)) => {
+                Way::Joining(joining, Going::Gradually(plan))
+            }
+            (Way::Job(job), plan) => Way::Job(job.by(plan)),
+            (way @ Way::Joining(..), _) => way,
         };
         Ok(Deployment {
             way,

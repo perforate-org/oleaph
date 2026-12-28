@@ -48,7 +48,9 @@
 //! `uninstall <app>` or `writers apps`; `versions <app>` changes nothing, and
 //! tells which versions of an app the space keeps, a line each: `live`,
 //! `before` or `tried`, and the 12 digits that `switch` takes, and `history <app>`
-//! which versions a CFT space's app was given, when, and by whom. `publishers`
+//! which versions a CFT space's app was given, when, and by whom. `rollout <app>`
+//! tells how the version goes on that some people get first, and changes that
+//! with `begin`, `next`, `hold`, `resume` or `abort`. `publishers`
 //! tells which jobs of CI services may put versions of a CFT space's apps,
 //! `publishers add` and `publishers remove` change that. A BFT
 //! space's controllers are those its [charter](oleaph_charter) names:
@@ -63,7 +65,10 @@
 //! [`Built`](oleaph_deploy::Built) tells. The files go to a bucket of Oleaph
 //! Storage first, those alone that are not there yet, compressed too. With
 //! `--preview` the version that runs stays, and the new one is kept beside it
-//! to be tried, as `try` does. A CI job puts it there as one of the app's
+//! to be tried, as `try` does. With `--gradual` some people get it first, by the
+//! steps that `rollout` in `oleaph.toml` says or else the default ones, as
+//! `rollout begin` does, and without it too where the file says steps, unless
+//! `--now` is there. A CI job puts it there as one of the app's
 //! publishers: it asks the node at `--to`, or the one that `oleaph.toml` in
 //! the folder it runs in says, and `--audience`
 //! prints what its token is to be for.

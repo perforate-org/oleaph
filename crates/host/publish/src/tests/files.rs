@@ -140,7 +140,7 @@ async fn a_job_puts_a_version_with_its_files() {
         Lacked::new(part, None),
     ])));
     *entrance.book.then.lock() = Some(placed());
-    let (edition, files) = put(&build("one", &old, "site"), Right::Live).await;
+    let (edition, files) = put(&build("one", &old, "site"), Right::Live.into()).await;
     assert_eq!((files.sent, files.there), (1, 0));
     assert_eq!(edition, Edition::of(part).to_string());
     assert_eq!(entrance.book.published.lock().len(), 2);
@@ -153,7 +153,7 @@ async fn a_job_puts_a_version_with_its_files() {
     *entrance.book.kept.lock() = Some(Editions::new(part));
     *entrance.book.comes.lock() = Ok(placed());
     let next = build("two", &new, "site");
-    let (_, next_files) = put(&next, Right::Candidate).await;
+    let (_, next_files) = put(&next, Right::Candidate.into()).await;
     assert_eq!((next_files.sent, next_files.since), (1, 1));
     let changed = format!("{}.{}.dcz", name(&new), first.trim_end_matches(".js"));
     assert!(keys(&entrance).await.contains(&changed));
@@ -161,9 +161,18 @@ async fn a_job_puts_a_version_with_its_files() {
     // What is there is not sent again.
     let sent = wire.count("PUT ");
     *entrance.book.comes.lock() = Ok(placed());
-    let (_, same_files) = put(&next, Right::Live).await;
+    let (_, same_files) = put(&next, Right::Live.into()).await;
     assert_eq!(same_files.there, 1);
     assert_eq!(wire.count("PUT "), sent);
+
+    // One that some people get first comes as one to be tried.
+    *entrance.book.comes.lock() = Ok(placed());
+    let plan: Plan = "5% 1h, 50% 1h".parse().unwrap();
+    let _slow = put(&next, Wanted::by(plan.clone())).await;
+    let published = entrance.book.published.lock();
+    let plans: Vec<_> = published.iter().map(Publication::plan).collect();
+    assert_eq!(plans.last(), Some(&Some(&plan)));
+    assert!(plans.iter().rev().skip(1).all(Option::is_none), "{plans:?}");
 }
 
 /// The bucket that the versions have their files in.
@@ -197,7 +206,7 @@ async fn a_job_keeps_the_files_of_the_apps_that_it_knows_nothing_of() {
     bucket.keep(&its, b"other".to_vec()).await.unwrap();
     let (_own_folder, built) = build("one", "own", "site");
     let own = job(&wire, "games")
-        .put(&built, (&shop(), Right::Live), errand())
+        .put(&built, (&shop(), Right::Live.into()), errand())
         .await;
     assert!(own.is_ok(), "{own:?}");
     wire.of = PULL;
@@ -205,7 +214,7 @@ async fn a_job_keeps_the_files_of_the_apps_that_it_knows_nothing_of() {
     *entrance.book.comes.lock() = Ok(placed());
     let right = Right::PullRequest(12);
     let pull = job(&wire, "pulls")
-        .put(&tried, (&shop(), right), errand())
+        .put(&tried, (&shop(), right.into()), errand())
         .await;
     assert!(pull.is_ok(), "{pull:?}");
     for app in ["blog", "shop-pr-12"] {
@@ -220,7 +229,7 @@ async fn a_pull_request_s_app_has_files_until_it_closes() {
     let (_own_folder, built) = build("one", "own", "site");
     *entrance.book.kept.lock() = Some(Editions::new(Digest::component(b"one")));
     let own = job(&wire, "games")
-        .put(&built, (&shop(), Right::Live), errand())
+        .put(&built, (&shop(), Right::Live.into()), errand())
         .await;
     assert!(own.is_ok(), "{own:?}");
     wire.of = PULL;
@@ -228,7 +237,10 @@ async fn a_pull_request_s_app_has_files_until_it_closes() {
     let (_pull_folder, tried) = build("two", "tried", "site");
     let right = Right::PullRequest(12);
     *entrance.book.comes.lock() = Ok(placed());
-    let done = pull.put(&tried, (&shop(), right), errand()).await.unwrap();
+    let done = pull
+        .put(&tried, (&shop(), right.into()), errand())
+        .await
+        .unwrap();
     assert_eq!(done.files.sent, 1);
     let recorded = |keys: Vec<String>, app| {
         let under = format!("versions/{app}/");
@@ -252,7 +264,7 @@ async fn a_pull_request_s_app_has_files_until_it_closes() {
     wire.of = "main";
     *entrance.book.comes.lock() = Ok(placed());
     let again = job(&wire, "games")
-        .put(&built, (&shop(), Right::Live), errand())
+        .put(&built, (&shop(), Right::Live.into()), errand())
         .await;
     assert!(again.is_ok(), "{again:?}");
     let gone = removed(&entrance, "shop-pr-12").await;
@@ -267,7 +279,7 @@ async fn a_job_gets_another_token_when_one_ran_out() {
     let wire = Wire::of(&entrance);
     let (app, courier) = (shop(), job(&wire, "games"));
     let (_folder, built) = build("one", &script("a"), "site");
-    let put = async |pass| match courier.put(&built, (&app, Right::Live), pass).await {
+    let put = async |pass| match courier.put(&built, (&app, Right::Live.into()), pass).await {
         Ok(_) => (200, String::new()),
         Err(Unsent::Refused("the node", status, why)) => (status.as_u16(), why),
         Err(other) => panic!("{other}"),
@@ -279,7 +291,7 @@ async fn a_job_gets_another_token_when_one_ran_out() {
     // It does not ask for ever, and one made before cannot be made again.
     wire.signed.lock().extend([0, 0]);
     assert_eq!((put(errand()).await, asked()), (no_more.clone(), 4));
-    let ask = courier.ask(&built, &app, Right::Live).await.unwrap();
+    let ask = courier.ask(&built, &app, Right::Live.into()).await.unwrap();
     let made = |at| Pass::Token(signed("one", "main", (&ask.audience(), at)));
     assert_eq!(put(made(0)).await, no_more);
     *entrance.book.comes.lock() = Ok(placed());
@@ -300,7 +312,7 @@ async fn a_job_learns_early_that_it_is_not_for_that() {
         ("nowhere", &site, &shop, "the node answered 404"),
     ] {
         let courier = job(&wire, space);
-        let put = courier.put(built, (app, Right::Live), errand());
+        let put = courier.put(built, (app, Right::Live.into()), errand());
         let why = put.await.unwrap_err().to_string();
         assert!(why.contains(says), "{why}");
     }
@@ -313,7 +325,7 @@ async fn a_job_reads_what_the_node_at_its_address_answers() {
     let (_folder, built) = build("one", "a", "site");
     let none = "HTTP/1.1 404 No\r\ncontent-length: 5\r\nconnection: close\r\n\r\nhello";
     let courier = Courier::new(&serves(none), &"games".parse().unwrap(), ID).unwrap();
-    let ask = courier.ask(&built, &shop(), Right::Live).await;
+    let ask = courier.ask(&built, &shop(), Right::Live.into()).await;
     let why = ask.unwrap_err().to_string();
     assert_eq!(why, "the node answered 404 Not Found: hello");
 }
@@ -328,6 +340,7 @@ fn listing(names: &[&str]) -> (Wish, Vec<u8>) {
         right: Right::Candidate,
         turn: 3,
         contents,
+        plan: None,
     };
     (wish, list)
 }
