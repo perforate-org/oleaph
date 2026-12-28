@@ -83,31 +83,37 @@ fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
     let dirs: Vec<PathBuf> = std::iter::once(first_dir)
         .chain((2..=6).map(node))
         .collect();
-    let mut kept = None;
-    let is_spread = first.rounds_until("follow", |_| {
-        kept = spread(&dirs);
-        kept.is_some()
-    });
+    let is_spread = first.rounds_until("follow", |_| spread(&dirs).is_some());
     assert!(is_spread, "a piece each");
-    // A put that takes long hands the replicas the whole too, and those that
-    // mended before it look again in an hour, or as they start.
-    for (id, count) in (1..).zip(kept.into_iter().flatten()) {
-        match id {
-            _ if count == 1 => {}
-            1 => {
-                assert!(first.quit().is_empty(), "nothing more");
-                (first, addr) = answering(&node(1), &[&offer[..], &archived].concat());
-            }
-            _ => {
-                assert!(others.remove(id - 2).quit().is_empty(), "nothing more");
-                others.insert(id - 2, other(id));
+    // The replicas have the whole too when the put did not know the keepers
+    // yet, or took long. Those that found nothing to do before look again in
+    // an hour, or as they start.
+    let mut is_alone = false;
+    for _ in 0..5 {
+        for (id, count) in (1..).zip(spread(&dirs).into_iter().flatten()) {
+            match id {
+                _ if count == 1 => {}
+                1 => {
+                    assert!(first.quit().is_empty(), "nothing more");
+                    (first, addr) = answering(&node(1), &[&offer[..], &archived].concat());
+                }
+                _ => {
+                    assert!(others.remove(id - 2).quit().is_empty(), "nothing more");
+                    others.insert(id - 2, other(id));
+                }
             }
         }
+        // One that could not reach all the others, as they start too, looks
+        // again in 10 seconds. It has 15.
+        is_alone = first.rounds_within("follow", 150, |_| {
+            spread(&dirs).is_some_and(|counts| counts.iter().all(|count| *count == 1))
+        });
+        if is_alone {
+            break;
+        }
     }
-    let is_alone = first.rounds_until("follow", |_| {
-        spread(&dirs).is_some_and(|counts| counts.iter().all(|count| *count == 1))
-    });
-    assert!(is_alone, "and no more: {:?}", spread(&dirs));
+    let kept: Vec<Vec<PathBuf>> = dirs.iter().map(|dir| files(&dir.join("chunks"))).collect();
+    assert!(is_alone, "and no more: {kept:?}");
 
     // Whichever of them the archive has it from makes it whole.
     let is_archived = first.rounds_until("archive", |_| {
@@ -126,7 +132,7 @@ fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
     let got = s3(&addr, ("GET", "/notes/long.typ"), SECRET, "");
     assert!(
         got.starts_with("HTTP/1.1 200 ") && got.ends_with(&long),
-        "{got:.200}"
+        "{got:.600}"
     );
     for console in others.into_iter().chain([first]) {
         assert!(console.quit().is_empty(), "nothing more");
