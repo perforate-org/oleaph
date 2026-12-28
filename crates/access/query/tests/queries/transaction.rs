@@ -143,9 +143,8 @@ fn a_transaction_goes_back_after_a_query_that_failed() {
         let insert = "INSERT (:Person)";
         let _none = rows(&mut transaction, insert, &[]).await.unwrap();
         let saved = transaction.save();
-        let alone = "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Person TO PUBLIC";
-        let told = rows(&mut transaction, alone, &[]).await;
-        assert!(matches!(told, Err(Unanswered::Alone)), "{told:?}");
+        let told = rows(&mut transaction, "RETURN 1 / 0 AS n", &[]).await;
+        assert!(matches!(told, Err(Unanswered::Broken(_))), "{told:?}");
         transaction.back(saved);
         drop(rows(&mut transaction, insert, &[]).await.unwrap());
         let _unknown = rows(&mut transaction, "DROP INDEX i", &[])
