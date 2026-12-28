@@ -524,10 +524,9 @@ fn a_name_that_shows_plots_a_field_lacks_opens_nothing() {
     name.encode(&mut whole).unwrap();
     let plots = whole.split_off(whole.len().checked_sub(8).unwrap());
     let showing = |start: u32, end: u32| {
-        let plots = [start.to_le_bytes(), end.to_le_bytes()].concat();
-        let bytes = [whole.as_slice(), &plots].concat();
-        let name = StripName::decode(&mut Reader::new(&bytes)).unwrap();
-        let names = [name];
+        let shown = [start.to_le_bytes(), end.to_le_bytes()].concat();
+        let bytes = [whole.as_slice(), &shown].concat();
+        let names = [StripName::decode(&mut Reader::new(&bytes)).unwrap()];
         Fields::open(dir.path(), Bounds::ALL, &names, Naming::WHOLE)
     };
     let [start, end] = [plots.get(..4), plots.get(4..)]

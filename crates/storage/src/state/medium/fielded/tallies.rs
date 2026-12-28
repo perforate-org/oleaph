@@ -431,14 +431,17 @@ mod tests {
 
     #[test]
     fn keys_go_into_stretches_of_half_of_what_one_may_weigh() {
-        const LEN: usize = 400 << 10;
+        let least = tally(0, 0).weight.bytes();
+        let quarter = MOST.div_euclid(4);
+        let len = usize::try_from(quarter.saturating_sub(least)).unwrap();
+        assert_eq!(tally(0, len).weight.bytes(), quarter, "two are just half");
         let keys: Vec<[u8; 1]> = (0..5).map(|key| [key]).collect();
         let all = keys
             .iter()
-            .map(|key| (key.as_slice(), Cow::Owned(held(LEN))));
+            .map(|key| (key.as_slice(), Cow::Owned(held(len))));
         let tallies = Tallies::of(all);
         assert_eq!(starts(&tallies), [[0], [2], [4]], "two of them in each");
-        let whole: u64 = (0..5).map(|key| tally(key, LEN).weight.bytes()).sum();
+        let whole: u64 = (0..5).map(|key| tally(key, len).weight.bytes()).sum();
         assert_eq!(tallies.weight().bytes(), whole);
         assert_eq!(tallies.after(&[0]), Some(vec![2]));
         assert_eq!(tallies.after(&[2]), Some(vec![4]));
@@ -455,6 +458,10 @@ mod tests {
         assert_eq!(come(1, 100), None, "as much as it may");
         let crowded = come(2, 100).unwrap();
         assert_eq!(crowded.bytes, one.saturating_mul(3));
+        let first = std::iter::once(([3].as_slice(), Cow::Owned(held(100))));
+        let mut next = Tallies::of(first).of_at_most(one);
+        let two = next.shift(&[4], Tally::default(), tally(4, 100)).unwrap();
+        assert_eq!(two.start(), [3]);
         let mut lone = Tallies::default().of_at_most(one);
         assert_eq!(lone.shift(&[0], Tally::default(), tally(0, 900)), None);
     }
