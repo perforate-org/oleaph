@@ -87,10 +87,12 @@ export function sql(query: string, parameters: readonly QueryParameter[] = []): 
  * const { rows } = db.forCaller.gql("MATCH (p:Post) RETURN p.title AS title");
  * ```
  *
- * They only read, and are answered as if there were nothing else: what is
- * hidden is in no count and on no path, and its names are as names that nobody
- * wrote. One who proved nothing sees what is granted to `PUBLIC`. All of the
- * graph is seen where the space never granted anything.
+ * They are answered as if there were nothing else: what is hidden is in no
+ * count and on no path, and its names are as names that nobody wrote. One who
+ * proved nothing sees what is granted to `PUBLIC`. In an update they change what
+ * the caller was granted to, and throw a `GraphError` of the code `rejected`
+ * where they may not. Where the space never granted anything, all of the
+ * graph is seen, and none of it changed.
  */
 export const forCaller = {
   gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): QueryResult {
