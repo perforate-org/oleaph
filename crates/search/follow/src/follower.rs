@@ -24,7 +24,7 @@ use crate::seen::snapshot::Snapshot;
 use crate::seen::touched::Touched;
 use crate::sink::Sink;
 use crate::source::Source;
-use crate::status::{State, Status};
+use crate::status::{State, Status, tell};
 use crate::table::{Found, Table};
 use crate::trouble::Trouble;
 use crate::wire::log::Lsn;
@@ -165,11 +165,7 @@ impl<'a, S: Sink> Follower<'a, S> {
 
     /// Has the status change as `change` does, if that is a change.
     fn tell(&self, change: impl FnOnce(&mut Status)) {
-        let _changed = self.status.send_if_modified(|status| {
-            let before = status.clone();
-            change(status);
-            *status != before
-        });
+        tell(self.status, change);
     }
 
     /// Takes what comes in the log, and copies a part of the table each time

@@ -500,7 +500,11 @@ async fn who_enters_proves_it_over_tls() {
         follower.fill(&shelf, || rows(&server, NAMED)).await;
     }
     for (password, rest, why) in [
-        (":wrong", trusted.as_str(), "password authentication failed"),
+        (
+            ":wrong",
+            trusted.as_str(),
+            "failed for user \"scram\" (28P01)",
+        ),
         ("", &trusted, "a password"),
         (":p%40ss", "sslmode=require", "certificate"),
     ] {

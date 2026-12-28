@@ -169,24 +169,35 @@ impl Connection {
         self.stream.flush().await
     }
 
-    /// Reads on, at least a byte. A call dropped before it answers loses
-    /// nothing.
-    async fn fill(&mut self) -> io::Result<()> {
-        if self.stream.read_buf(&mut self.inbound).await? == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
+    /// Reads on until `take` finds what it looks for in what came. A call
+    /// dropped before it answers loses nothing.
+    async fn read<T>(
+        &mut self,
+        mut take: impl FnMut(&mut BytesMut) -> io::Result<Option<T>> + Send,
+    ) -> io::Result<T> {
+        loop {
+            if let Some(taken) = take(&mut self.inbound)? {
+                return Ok(taken);
+            }
+            if self.stream.read_buf(&mut self.inbound).await? == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
         }
-        Ok(())
     }
 
     /// The next message that says anything. After a refusal, the connection
     /// is good for nothing. A call dropped before it answers loses nothing.
     async fn receive(&mut self) -> Result<Message, Trouble> {
         loop {
-            match Message::parse(&mut self.inbound)? {
-                None => self.fill().await?,
-                Some(Message::NoticeResponse(_) | Message::ParameterStatus(_)) => {}
-                Some(Message::ErrorResponse(body)) => return Err(refused(body.fields())),
-                Some(message) => return Ok(message),
+            let message = self.read(Message::parse).await?;
+            if let Message::ErrorResponse(body) = &message {
+                return Err(refused(body.fields()));
+            }
+            if !matches!(
+                message,
+                Message::NoticeResponse(_) | Message::ParameterStatus(_)
+            ) {
+                return Ok(message);
             }
         }
     }
@@ -204,20 +215,12 @@ impl Connection {
 
     /// Waits until both sides may send.
     async fn both(&mut self) -> Result<(), Trouble> {
-        loop {
-            // The parser does not know this message.
-            let header = Header::parse(&self.inbound)?;
-            if header.is_some_and(|header| header.tag() != BOTH) {
+        match self.read(begins).await? {
+            Begins::Both => Ok(()),
+            Begins::Other => {
                 let _other = self.receive().await?;
-                return Err(Trouble::Unexpected("no log"));
+                Err(Trouble::Unexpected("no log"))
             }
-            // Its length does not count its tag.
-            let len = header.and_then(|header| usize::try_from(header.len()).ok()?.checked_add(1));
-            if let Some(len) = len.filter(|&len| self.inbound.len() >= len) {
-                let _message = self.inbound.split_to(len);
-                return Ok(());
-            }
-            self.fill().await?;
         }
     }
 
@@ -336,6 +339,33 @@ async fn reach(address: &Address) -> Result<Box<dyn Stream>, Trouble> {
     Ok(Box::new(stream))
 }
 
+/// What follows when the log is asked for.
+enum Begins {
+    /// The message by which both sides begin to send.
+    Both,
+    /// Another one.
+    Other,
+}
+
+/// Takes the message by which both sides begin to send, which the parser does
+/// not know, out of `inbound` once it is all there. It leaves another.
+fn begins(inbound: &mut BytesMut) -> io::Result<Option<Begins>> {
+    let Some(header) = Header::parse(inbound)? else {
+        return Ok(None);
+    };
+    if header.tag() != BOTH {
+        return Ok(Some(Begins::Other));
+    }
+    // Its length does not count its tag.
+    let whole = usize::try_from(header.len()).ok();
+    let whole = whole.and_then(|counted| counted.checked_add(1));
+    let Some(whole) = whole.filter(|&whole| inbound.len() >= whole) else {
+        return Ok(None);
+    };
+    let _message = inbound.split_to(whole);
+    Ok(Some(Begins::Both))
+}
+
 /// The certificates in the file `path`.
 fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, Trouble> {
     let unread = |error| Trouble::Unfit(format!("{}: {error}", path.display()));
@@ -370,4 +400,21 @@ fn refused(mut fields: ErrorFields<'_>) -> Trouble {
         }
     }
     Trouble::Refused { code, message }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Begins, BytesMut, begins};
+
+    #[test]
+    fn the_log_begins_once_the_message_is_all_there() {
+        let mut inbound = BytesMut::from(&b"W\0\0\0\x07\0\0"[..]);
+        assert!(begins(&mut inbound).unwrap().is_none());
+        inbound.extend_from_slice(b"\0");
+        assert!(matches!(begins(&mut inbound), Ok(Some(Begins::Both))));
+        assert!(begins(&mut inbound).unwrap().is_none(), "it is taken");
+        inbound.extend_from_slice(b"E\0\0\0\x04");
+        assert!(matches!(begins(&mut inbound), Ok(Some(Begins::Other))));
+        assert_eq!(inbound.len(), 5, "it is left");
+    }
 }
