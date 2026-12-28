@@ -1,8 +1,9 @@
-//! Lengths as they are written: one byte for a short one.
+//! Lengths as what lies on disk of a tree has them, its pages and the notes
+//! of its plots: one byte for a short one.
 
 use std::io::{self, Write};
 
-use crate::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader};
 
 /// The byte that says that the length follows, `u32`.
 const WIDE: u8 = u8::MAX;
@@ -44,7 +45,7 @@ pub const fn width(len: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use crate::Reader;
+    use oleaph_codec::Reader;
 
     use super::{put_len, read_len, width};
 

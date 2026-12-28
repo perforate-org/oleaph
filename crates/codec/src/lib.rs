@@ -20,7 +20,6 @@
 //! ```
 
 mod format;
-pub mod len;
 pub mod order;
 mod reader;
 mod walk;

@@ -14,18 +14,14 @@
 
 use std::ops::Range;
 
-use oleaph_codec::len::{put_len, read_len};
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_crypto::merkle::len::{put_len, read_len};
 use oleaph_crypto::merkle::{Digest, Leaves, Plot, Reach, Sketch, Stand, Written};
 
 use crate::FieldError;
-use crate::drawing::{Drawing, Kept};
+use crate::drawing::{Change, Drawing, Kept};
 use crate::over::over;
 use crate::page::Page;
-
-/// A key, with the digest of what it holds, or none for one that holds
-/// nothing.
-pub(crate) type Change<'k> = (&'k [u8], Option<Digest>);
 
 /// Where the digest of a leaf's content is.
 #[derive(Debug, Clone, Copy)]
@@ -100,36 +96,13 @@ impl<'n> Since<'n> {
         page: &Page,
         written: &[Written],
     ) -> Result<Option<Plot>, FieldError> {
-        let own = own(page, &plot.stand().reach());
         let written = written
             .iter()
             .map(|(key, digest)| (key.as_slice(), *digest));
-        let Some(redrawn) = self.redraw(page, own, written)? else {
-            return Ok(None);
-        };
-        let noted = noted(
-            &redrawn.stand,
-            plot.place(),
-            (&redrawn.gone, &redrawn.sketch),
-        );
-        noted.map(Some)
-    }
-
-    /// Draws anew the plot whose leaves are those of `page` at `own` and
-    /// what changed since, with `written` over them: none when no leaf is
-    /// left.
-    pub(crate) fn redraw(
-        &self,
-        page: &'n Page,
-        own: Range<usize>,
-        written: impl Iterator<Item = Change<'n>> + Clone,
-    ) -> Result<Option<Redrawn<'n>>, FieldError> {
-        let gone = self.gone.iter().map(|key| (*key, None));
-        let gone = over(gone, written.clone()).filter(|(_, held)| held.is_none());
         let absent = self.gone.iter().filter_map(|key| page.place(key));
         let absent: Vec<usize> = absent.collect();
-        let mut kept = Kept::new(page, own, &absent);
-        let mut drawing = Drawing::new(written);
+        let mut kept = Kept::new(page, own(page, &plot.stand().reach()), &absent);
+        let mut drawing = Drawing::new(written.clone());
         let known = if let Some(sketch) = &self.sketch {
             drawing.sketch(sketch, &mut kept)?
         } else {
@@ -141,30 +114,13 @@ impl<'n> Since<'n> {
             return Ok(None);
         }
         let (sketch, stand) = Sketch::draw(&parts, known).ok_or(FieldError::Order)?;
+        let gone = self.gone.iter().map(|key| (*key, None));
+        let gone = over(gone, written).filter(|(_, held)| held.is_none());
         // Those that no longer belong in the plot are not its to note.
         let reach = stand.reach();
         let is_its = |key: &&[u8]| reach.takes(key) && page.place(key).is_some();
-        Ok(Some(Redrawn {
-            gone: gone.map(|(key, _)| key).filter(is_its).collect(),
-            stand,
-            sketch,
-        }))
-    }
-}
-
-/// A plot drawn anew.
-#[derive(Debug)]
-pub(crate) struct Redrawn<'a> {
-    stand: Stand<'a>,
-    sketch: Sketch<'a>,
-    /// The keys of its page that are gone, in order.
-    gone: Vec<&'a [u8]>,
-}
-
-impl<'a> Redrawn<'a> {
-    /// The subtree.
-    pub(crate) const fn stand(&self) -> Stand<'a> {
-        self.stand
+        let gone: Vec<&[u8]> = gone.map(|(key, _)| key).filter(is_its).collect();
+        noted(&stand, plot.place(), (&gone, &sketch)).map(Some)
     }
 }
 
@@ -203,7 +159,7 @@ fn named<'a>(
 
 /// The leaves of `page` at `own` with `changes`, each with the digest of
 /// its content.
-pub(crate) fn leaves<'a>(
+fn leaves<'a>(
     page: &'a Page,
     own: Range<usize>,
     changes: impl Iterator<Item = Change<'a>>,

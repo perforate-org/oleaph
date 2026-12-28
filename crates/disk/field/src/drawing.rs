@@ -12,7 +12,10 @@ use oleaph_crypto::merkle::{Digest, Drawn, Known, Part, Sketch, Stand};
 
 use crate::FieldError;
 use crate::page::Page;
-use crate::since::Change;
+
+/// A key, with the digest of what it holds, or none for one that holds
+/// nothing.
+pub(crate) type Change<'k> = (&'k [u8], Option<Digest>);
 
 /// Leaves of a page side by side, less some that are gone.
 #[derive(Debug, Clone)]
@@ -270,11 +273,10 @@ impl Moved {
 mod tests {
     use oleaph_crypto::merkle::{Digest, Drawn, Sketch};
 
-    use super::{Drawing, Kept, Moved};
+    use super::{Change, Drawing, Kept, Moved};
     use crate::FieldError;
     use crate::naming::Naming;
     use crate::page::{Leaf, Page, encode};
-    use crate::since::Change;
 
     const NAMING: Naming = Naming::WHOLE;
 

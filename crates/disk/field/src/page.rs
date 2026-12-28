@@ -17,14 +17,13 @@ use std::cmp::Ordering;
 use std::io;
 use std::ops::Range;
 
-use oleaph_codec::len::{put_len, read_len, width};
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_crypto::merkle::len::{put_len, read_len, width};
 use oleaph_crypto::merkle::{Digest, Known, Leaves, Stand, parting};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
 use crate::naming::Naming;
-use crate::since::{self, Since};
 
 /// About how many bytes a page takes at most, unless it is of one leaf.
 const PAGE: usize = 4096;
@@ -456,22 +455,12 @@ impl Page {
         groups.take_while(move |(run, _)| run.start < places.end)
     }
 
-    /// Its leaves with `changes`: some keys, in order, each with the digest
-    /// of what it holds instead, or none for one that holds nothing.
+    /// Its leaves, each with the digest of its content.
     #[must_use]
-    pub fn digests(&self, changes: &[(&[u8], Option<Digest>)]) -> Leaves {
-        since::leaves(self, self.places(), changes.iter().copied())
-    }
-
-    /// The subtree of its leaves with `changes`, as [`Page::digests`] takes
-    /// them: `None` when no leaf is left. It makes the hashes of the leaves
-    /// close to a change alone.
-    #[must_use]
-    pub fn becomes<'p>(&'p self, changes: &[(&'p [u8], Option<Digest>)]) -> Option<Stand<'p>> {
-        let changes = changes.iter().copied();
-        let redrawn = Since::default().redraw(self, self.places(), changes);
-        let redrawn = redrawn.ok()??;
-        Some(redrawn.stand())
+    pub fn digests(&self) -> Leaves {
+        let leaves = self.leaves();
+        let named = leaves.map(|(key, held)| (key.to_vec(), held.digest(self.naming)));
+        named.collect()
     }
 }
 

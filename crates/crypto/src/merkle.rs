@@ -37,6 +37,7 @@ mod bits;
 mod bunch;
 mod dense;
 mod hash;
+pub mod len;
 #[cfg(verus_keep_ghost)]
 mod model;
 mod plot;
