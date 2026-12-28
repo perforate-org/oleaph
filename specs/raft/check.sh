@@ -114,12 +114,9 @@ if runs simulate; then
   # twice the steps.
   n3long=(--main n3 --max-steps "$((steps * 2))")
   # One simulation, "safety INSTANCE" for `safety` in a share of the
-  # runs, or "witness NAME INSTANCE SEED" for a witness, which a
-  # simulation that never breaks it never reached the states it names.
-  # A witness first runs from SEED, a run known to reach its states, so
-  # that it takes seconds: at random, one took longer than CI waits. Only
-  # if that run no longer reaches them, after a change to the model, does
-  # it look at random; the seed it prints then is the one to put here.
+  # runs, or "witness NAME INSTANCE SEED" for a witness (see `reaches`),
+  # which a simulation that never breaks it never reached the states it
+  # names.
   # (Plain arrays and `case`: macOS's bash 3.2 has no name references.)
   simulation() {
     local kind name instance seed
@@ -137,21 +134,9 @@ if runs simulate; then
         --max-samples "$share" "$spec"
     else
       step "simulation reaches the states $name rules out"
-      if ! quint run "${backend[@]}" "${options[@]}" --step progress --invariant "$name" \
-        --seed "$seed" --max-samples 1 "$spec" > /dev/null 2>&1; then
-        echo "the run from seed $seed reaches them"
-        return 0
-      fi
-      echo "the run from seed $seed no longer reaches them: looking at random"
       # A witness stops at the first run that reaches them, so three times
       # the runs cost nothing when it is reached early.
-      local found
-      if found="$(quint run "${backend[@]}" "${options[@]}" --step progress \
-        --invariant "$name" --max-samples "$((samples * 3))" "$spec" 2>&1)"; then
-        echo "no run broke $name"
-        return 1
-      fi
-      grep -- --seed <<< "$found"
+      reaches "$name" "$seed" "$((samples * 3))" "${options[@]}" --step progress "$spec"
     fi
   }
   # Each instance's runs for `safety` in a share per core, side by side

@@ -28,7 +28,7 @@ if runs mutants; then
     "a node that comes back with its old log|s/those => those.intersect\(after\)/those => after.filter(m => replicas.keys().contains((s, m)))/"
     "a node that goes on with its old log|s/    started.get\(s\).contains\(n\) or end < lastSeats\(shards.get\(s\)\),\n//"
     "an image from a member that does not know the new one|s/    replicas.get\(\(s, from\)\).end >= lastSeats\(shards.get\(s\)\),\n//"
-    "members that change before the last one started|s/      now == started.get\(s\),\n//"
+    "nobody that started stays|s/      started.get\(s\).intersect\(after\) != Set\(\),\n//"
   )
   check_mutants "$spec" two
 fi
@@ -40,14 +40,17 @@ if runs simulate; then
   quint run "${backend[@]}" --main two --step hurry --invariant safety \
     --max-samples "$samples" --max-steps "$steps" "$spec"
 
-  # Witnesses: each state worth checking is reached at random.
-  for witness in neverDeleted neverDeletedApart neverBack neverStranded; do
+  # Witnesses: each state worth checking is reached.
+  witnesses=(
+    "neverDeleted 0x3183dc0cfe242"
+    "neverDeletedApart 0x60f25dbaa80f8"
+    "neverBack 0x1ae51b50e6ea09"
+    "neverStranded 0x16853de82ca3dd"
+  )
+  for witnessed in "${witnesses[@]}"; do
+    read -r witness seed <<< "$witnessed"
     step "simulation reaches: not $witness"
-    if quint run "${backend[@]}" --main two --step hurry --invariant "$witness" \
-      --max-samples 50000 --max-steps 50 "$spec" > /dev/null 2>&1; then
-      echo "no run reached it"
-      exit 1
-    fi
+    reaches "$witness" "$seed" 50000 --main two --step hurry --max-steps 50 "$spec"
   done
 fi
 

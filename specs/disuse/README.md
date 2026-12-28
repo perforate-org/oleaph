@@ -35,7 +35,8 @@ This is a design. The code does not delete bodies yet: it keeps every one, in
   overlooked.
 - A node taken into a shard always starts from the image of a member. A node that was left out and
   comes back may still have its old log, and the bodies for that may be gone.
-- Members change one at a time: the next change waits until the last new member has started.
+- A change of members leaves one that has started, for new members to start from. In the code, the
+  voters that commit the change hold the log up to it.
 - A body stays while another kept body is packed over it.
 
 ## What it leaves out
