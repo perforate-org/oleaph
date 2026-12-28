@@ -13,6 +13,7 @@ use leaph_sql::schema::{
 
 use super::{Unmade, name, refused};
 use crate::catalog::Catalog;
+use crate::catalog::table::kind::{self, Kind};
 use crate::catalog::table::preset::{Filling, Giving, Preset, Uuids};
 use crate::catalog::table::source::Source;
 use crate::catalog::table::{Column, Need, Rows, Storage, Undeclared};
@@ -190,9 +191,9 @@ fn cast(value: &Expr, kind: &ValueType) -> Expr {
 }
 
 /// `kind` as the type of a column.
-pub(super) fn stored(kind: &ValueType) -> Result<Source<ValueType>, Refused> {
-    let source = is_storable(kind).then(|| Source::new(kind)).flatten();
-    source.ok_or_else(|| refused("a column of this type"))
+pub(super) fn stored(kind: &ValueType) -> Result<Kind, Refused> {
+    let kept = is_storable(kind).then(|| Kind::new(kind)).flatten();
+    kept.ok_or_else(|| refused("a column of this type"))
 }
 
 /// Whether values of `kind` are JSON documents or lists of them, which no index
@@ -221,13 +222,49 @@ fn uuids(uuids: Uuids, kind: &ValueType) -> Result<Preset, Refused> {
 /// The default `value` of a column that keeps values of `kind`.
 fn preset(value: &Expr, kind: &ValueType, catalog: &Catalog) -> Result<Preset, Refused> {
     let refuse = |why: &dyn std::fmt::Display| refused(&format!("a default that is {why}"));
-    let preset = Source::new(value).ok_or_else(|| refused("a default of this form"))?;
     let some_time = BTreeMap::from([(NOW.to_owned(), Value::ZonedDateTime(0, 0, 0))]);
     let made = constant(&lower::preset(value, catalog, &some_time)?);
     let made = made.map_err(|fault| refuse(&fault))?;
-    let kept = store(made, kind);
-    kept.map(|_| Preset::Source(preset))
-        .map_err(|error| refuse(&error))
+    let kept = store(made, kind).map_err(|error| refuse(&error))?;
+    let is_labels = Kind::new(kind).is_some_and(|kind| kind.enumerated().is_some());
+    let preset = if is_labels {
+        // Those of its type may be others some day.
+        Source::new(&literal(kept))
+    } else {
+        Source::new(value)
+    };
+    let preset = preset.ok_or_else(|| refused("a default of this form"))?;
+    Ok(Preset::Source(preset))
+}
+
+/// What says `value`, a label or a list of such.
+fn literal(value: Value) -> Expr {
+    Expr::new(if let Value::List(each) = value {
+        ExprKind::ListLiteral(each.into_iter().map(literal).collect())
+    } else {
+        ExprKind::Literal(value)
+    })
+}
+
+/// `column`, whose values are labels, where the second of `labels` is in place of
+/// the first.
+pub(super) fn reworded(column: &Column, labels: &[String; 2]) -> Column {
+    let preset = column.preset();
+    let preset = preset.and_then(|preset| Source::new(&other(preset, labels)));
+    let after = column.clone().reworded(labels.clone());
+    after.preset_to(preset.map(Preset::Source))
+}
+
+/// `expr`, a [literal], with the second of `labels` for the first.
+#[expect(clippy::wildcard_enum_match_arm, reason = "no literal is another")]
+fn other(expr: &Expr, labels: &[String; 2]) -> Expr {
+    Expr::new(match &expr.kind {
+        ExprKind::Literal(value) => ExprKind::Literal(kind::reworded(value.clone(), labels)),
+        ExprKind::ListLiteral(each) => {
+            ExprKind::ListLiteral(each.iter().map(|one| other(one, labels)).collect())
+        }
+        same => same.clone(),
+    })
 }
 
 #[cfg(test)]
