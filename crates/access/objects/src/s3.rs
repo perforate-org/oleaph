@@ -37,9 +37,9 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use http_body_util::BodyExt as _;
-use hyper::body::{Body, Bytes, Incoming};
+use hyper::body::{Body, Bytes};
 use hyper::{Request, StatusCode};
-use oleaph_edge::Entrance;
+use oleaph_edge::{Arriving, Entrance};
 use oleaph_shard::SpaceId;
 use tokio::net::TcpListener;
 
@@ -106,7 +106,7 @@ pub async fn serve<G: Gate>(listener: TcpListener, gate: Arc<G>) {
 }
 
 /// The response to `request`.
-async fn answer<G: Gate>(gate: &G, request: Request<Incoming>) -> Reply {
+async fn answer<G: Gate>(gate: &G, request: Request<Arriving>) -> Reply {
     let (parts, body) = request.into_parts();
     match respond(gate, &parts, body).await {
         Ok(reply) => reply,
@@ -119,7 +119,7 @@ async fn answer<G: Gate>(gate: &G, request: Request<Incoming>) -> Reply {
 async fn respond<G: Gate>(
     gate: &G,
     parts: &hyper::http::request::Parts,
-    body: Incoming,
+    body: Arriving,
 ) -> Result<Reply, Fault> {
     let signed = Signed::of(&parts.headers)?;
     let access = gate

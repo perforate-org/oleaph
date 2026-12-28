@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
+use oleaph_doors::{Door, Load, Patience, Store};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{PATIENCE, run, serve};
+use super::{answer, run, serve};
 use crate::connection::Databases;
 use crate::connection::{After, Connection, Server};
 use crate::frame::Reader;
@@ -202,12 +203,41 @@ async fn a_client_that_sends_half_a_request_is_let_go_and_a_quiet_one_is_not() {
     half.write_all(b"PING\r\n*2\r\n").await.expect("write");
     let began = tokio::time::Instant::now();
     let mut heard = Vec::new();
-    let ended = tokio::time::timeout(3 * PATIENCE, half.read_to_end(&mut heard));
+    let ended = tokio::time::timeout(3 * Patience::MOST, half.read_to_end(&mut heard));
     let _length = ended.await.expect("in time").expect("read");
     assert_eq!(heard, b"+PONG\r\n", "what was whole is answered");
-    assert!(began.elapsed() >= PATIENCE, "it had that long");
+    assert!(began.elapsed() >= Patience::MOST, "it had that long");
 
     quiet.write_all(b"PING\r\n").await.expect("write");
-    let answered = tokio::time::timeout(PATIENCE, read_to(&mut quiet, "+PONG\r\n"));
+    let answered = tokio::time::timeout(Patience::MOST, read_to(&mut quiet, "+PONG\r\n"));
     assert_eq!(answered.await.expect("in time"), "+PONG\r\n");
+}
+
+#[tokio::test]
+async fn a_client_that_sends_too_much_unanswered_is_refused() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let mut client = TcpStream::connect(listener.local_addr().expect("addr"))
+        .await
+        .expect("connect");
+    let guest = Door::new(listener).next().await;
+    let (databases, server) = (Databases::new(Memory::default()), Server::default());
+    let store = Store::of(2000);
+    let answering = answer((guest, Load::within(&store, None)), &databases, &server, 1);
+    let sent = async {
+        let mut heard = String::new();
+        client
+            .write_all(b"SET k v\r\n*2\r\n$3\r\nGET\r\n$1500\r\n")
+            .await?;
+        assert_eq!(read_to(&mut client, "+OK\r\n").await, "+OK\r\n");
+        // Those that did not come do not count, those that did do.
+        client.write_all(&[b'k'; 900]).await?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        client.write_all(&[b'k'; 200]).await?;
+        let _length = client.read_to_string(&mut heard).await?;
+        Ok::<_, std::io::Error>(heard)
+    };
+    let (answered, heard) = tokio::join!(answering, sent);
+    answered.expect("answered");
+    let heard = heard.expect("told");
+    assert!(heard.starts_with("-OOM "), "{heard}");
 }

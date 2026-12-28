@@ -12,6 +12,8 @@
 //! handshake, and one that asks for nothing for a minute or two is let go:
 //! its place is another's.
 
+mod arriving;
+
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
@@ -29,10 +31,12 @@ use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode, Uri};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use oleaph_doors::{Door, Guest};
+use oleaph_doors::{Door, Guest, Load};
 use oleaph_tls::{Spoken, Tls, TlsStream};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
+
+pub use arriving::{Arriving, Unread};
 
 /// How long a client has to begin the handshake, and to end it. What it waits
 /// for a certificate in between is not its fault.
@@ -125,7 +129,7 @@ impl Entrance {
     /// Has `answer` answer each request of whoever comes in, for good.
     pub async fn each<F, B>(
         self,
-        answer: impl Fn(Request<Incoming>) -> F + Clone + Send + Sync + 'static,
+        answer: impl Fn(Request<Arriving>) -> F + Clone + Send + Sync + 'static,
     ) -> Infallible
     where
         F: Future<Output = Answered<B>> + Send + 'static,
@@ -133,7 +137,10 @@ impl Entrance {
     {
         loop {
             let guest = self.door.next().await;
-            let answer = answer.clone();
+            let (answer, network) = (answer.clone(), guest.network());
+            let answer = move |request: Request<Incoming>| {
+                answer(request.map(|body| Arriving::new(body, Load::from(network))))
+            };
             match &self.line {
                 Line::Plain => drop(tokio::spawn(async move {
                     // A connection that breaks ends; the others go on.
@@ -336,7 +343,7 @@ impl Moved {
 
     /// Does so for everyone who comes by `listener`, for good.
     pub async fn serve(self, listener: TcpListener) -> Infallible {
-        let moved = move |request: Request<Incoming>| {
+        let moved = move |request: Request<Arriving>| {
             std::future::ready(Ok(self.answer(request.uri(), request.headers())))
         };
         Entrance::plain(listener).each(moved).await

@@ -19,6 +19,21 @@ many of them at once as three quarters of the files it may have open (`ulimit -n
   HTTPS and 180 over plain HTTP, 60 seconds for each next piece of a request over Redis, and as long
   to take some of what it is sent. One that is gone without a word is noticed in some three minutes.
 
+## Memory for requests
+
+What clients send is in memory until it is answered. HTTP, HTTPS, search, console and Redis clients
+share 512 MiB for that; change it with `--unanswered <MiB>`.
+
+- **Who holds much leaves as much again.** Those from one address or network hold at most half of
+  what is left: one alone gets a third of it all, and the next a third of the rest. Those from the
+  same machine as the node, as behind a proxy, together hold at most half of it all.
+- **A request that finds no room is refused**, with `503` over HTTP and `OOM` over Redis, and the
+  client may try again.
+- **A request has to keep coming.** It may stop for 60 seconds, and what comes buys time at the pace
+  of 4 KiB a second. One that comes more slowly than that is given up, with `408` over HTTP.
+- **What the head of an HTTP request shows to be in vain is refused without its body**: one that says
+  it is too long, one to a space that is not there, and one whose signature expired.
+
 ## Around the node
 
 - Do not open the Redis port to the internet: it has no passwords and no encryption. Clients that

@@ -163,9 +163,13 @@ pub enum Forged {
     Request(#[from] oleaph_storage::Forged),
 }
 
-impl Signing {
-    /// Who made the request of `method` to `uri` with `headers` and
-    /// `body` at `now`, as `trust` checks: `None` when it names no one.
+/// What a request says of its caller, which its body has yet to prove.
+#[derive(Debug)]
+pub(crate) struct Claim(SignedRequest);
+
+impl Claim {
+    /// Whose the request of `method` to `uri` with `headers` says it is, if
+    /// that can be `now`, as `trust` checks: `None` when it names no one.
     ///
     /// # Errors
     ///
@@ -173,8 +177,7 @@ impl Signing {
     pub(crate) fn of(
         (method, uri): (&hyper::Method, &Uri),
         headers: &HeaderMap,
-        body: &[u8],
-        checking: (Deadline, &Trust),
+        (now, trust): (Deadline, &Trust),
     ) -> Result<Option<Self>, Forged> {
         let given = [CHAIN, SIGNATURE, EXPIRY].map(|name| headers.get(name));
         let [chain, signature, expiry] = match given {
@@ -199,9 +202,25 @@ impl Signing {
             expiry,
         );
         let request = SignedRequest::new(head, chain, signature);
-        Self::checked(request, body, checking).map(Some)
+        request.stands(Clock::Node(now), trust)?;
+        Ok(Some(Self(request)))
     }
 
+    /// Who made the request, with `body`, as `trust` checks at `now`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Forged`] says.
+    pub(crate) fn proven(
+        self,
+        body: &[u8],
+        checking: (Deadline, &Trust),
+    ) -> Result<Signing, Forged> {
+        Signing::checked(self.0, body, checking)
+    }
+}
+
+impl Signing {
     /// `request` with `body`, if it speaks for its caller now, as `trust`
     /// checks.
     pub(crate) fn checked(
@@ -261,8 +280,12 @@ pub fn caller(
     checking: (Deadline, &Trust),
 ) -> Result<Option<Principal>, Forged> {
     let asked = (&parts.method, &parts.uri);
-    let signing = Signing::of(asked, &parts.headers, body, checking)?;
-    Ok(signing.map(|signing| signing.sender))
+    let Some(claim) = Claim::of(asked, &parts.headers, checking)? else {
+        return Ok(None);
+    };
+    claim
+        .proven(body, checking)
+        .map(|signing| Some(signing.sender))
 }
 
 /// The headers the signature of a request with `headers` covers, as

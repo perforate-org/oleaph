@@ -5,12 +5,12 @@ use std::net::IpAddr;
 use hyper::header::{HOST, ORIGIN};
 use hyper::http::uri::Authority;
 use hyper::{HeaderMap, Method};
+use oleaph_edge::Unread;
 use oleaph_index::{Filter, Query};
 use oleaph_web::unescaped_text;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::MOST_BODY;
 use crate::access::Barred;
 use crate::document::{BadId, Document, Id, Undocumented};
 use crate::grant::{Right, Terms, Unmeant};
@@ -69,8 +69,8 @@ struct Several {
 pub(crate) enum Unasked {
     #[error(transparent)]
     Barred(#[from] Barred),
-    #[error("the body is longer than {MOST_BODY} bytes")]
-    TooLong,
+    #[error(transparent)]
+    Unread(#[from] Unread),
     #[error("there is nothing at this path")]
     Path,
     #[error("this path does not take this method")]

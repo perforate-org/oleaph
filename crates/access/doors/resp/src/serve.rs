@@ -6,12 +6,11 @@
 
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
 
-use oleaph_doors::{Door, Guest};
+use oleaph_doors::{Door, Guest, Load, Patience};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep_until};
 
 use crate::connection::{After, Connection, Databases, Server};
 use crate::frame::{Malformed, Reader, Request};
@@ -21,10 +20,6 @@ use crate::reply::Reply;
 
 /// How much a connection reads at once, at most.
 const READ_SIZE: usize = 16 << 10;
-
-/// How long nothing may come of a request that began to arrive. Between
-/// requests a client may say nothing for as long as it likes.
-const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Answers each client that connects to `listener` with the keys of
 /// `databases`, as a connection of `server`, until the task that runs it
@@ -44,14 +39,16 @@ pub async fn serve<K: Keyspace + Send + 'static>(
         let server = Arc::clone(&server);
         drop(tokio::spawn(async move {
             // A client that goes away is no fault of the server's.
-            let _gone: io::Result<()> = answer(stream, &databases, &server, id).await;
+            let load = Load::from(stream.network());
+            let _gone: io::Result<()> = answer((stream, load), &databases, &server, id).await;
         }));
     }
 }
 
-/// Answers the client on `stream`, connection `id`, until it closes.
+/// Answers the client on `stream`, connection `id`, until it closes, while
+/// `load` counts what it sent that is not answered.
 async fn answer<K: Keyspace>(
-    mut stream: Guest,
+    (mut stream, mut load): (Guest, Load),
     databases: &Databases<K>,
     server: &Server,
     id: u64,
@@ -60,17 +57,29 @@ async fn answer<K: Keyspace>(
     let mut arrived = Reader::default();
     let mut read = [0_u8; READ_SIZE];
     let mut replies = Vec::new();
+    let mut patience = Patience::default();
     loop {
-        let after = run(&mut connection, &mut arrived, &mut replies).await;
+        let mut after = run(&mut connection, &mut arrived, &mut replies).await;
+        // Whole requests count until they are answered. Between requests a
+        // client may say nothing for as long as it likes.
+        if !arrived.is_amid() {
+            patience = Patience::default();
+        }
+        if load.hold(arrived.held()).is_err() {
+            Reply::from(Refusal::Crowded).encode(connection.protocol(), &mut replies);
+            after = After::Close;
+        }
         stream.write_all(&replies).await?;
         replies.clear();
         if after == After::Close {
             return Ok(());
         }
+        let since = Instant::now();
+        let over = since.checked_add(patience.left()).unwrap_or(since);
         let length = loop {
             tokio::select! {
                 length = stream.read(&mut read) => break length?,
-                () = sleep(PATIENCE), if arrived.is_amid() => return Ok(()),
+                () = sleep_until(over), if arrived.is_amid() => return Ok(()),
                 heard = connection.heard(&mut replies) => {
                     stream.write_all(&replies).await?;
                     replies.clear();
@@ -83,6 +92,7 @@ async fn answer<K: Keyspace>(
         let Some(bytes) = read.get(..length).filter(|bytes| !bytes.is_empty()) else {
             return Ok(());
         };
+        patience = patience.after(since.elapsed(), length);
         arrived.push(bytes);
     }
 }

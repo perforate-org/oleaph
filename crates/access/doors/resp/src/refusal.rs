@@ -110,6 +110,10 @@ pub enum Refusal {
     /// The bytes are not a request.
     #[error("ERR Protocol error: {0}")]
     Malformed(#[from] Malformed),
+    /// The server holds too much of requests that are not whole, or too much
+    /// from where this comes from.
+    #[error("OOM too much is being sent to the server: try again soon")]
+    Crowded,
     /// `MULTI` inside `MULTI`.
     #[error("ERR MULTI calls can not be nested")]
     Nested,
