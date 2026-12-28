@@ -57,7 +57,7 @@ impl Given {
         Ok(Self::Short(short))
     }
 
-    /// Its bytes.
+    /// Its bytes: those of a parcel unpacked anew.
     #[must_use]
     pub fn bytes(&self) -> Vec<u8> {
         match self {

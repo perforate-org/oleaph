@@ -104,7 +104,8 @@ fn what_is_of_no_space_waits_apart() {
         of(Order::Change(change_to(1, &[1, 2, 3, 4]))),
         Lane::Committee
     );
-    // On a shard nobody shares, all wait together.
+    // On a shard nobody shares, all but what the committee says of itself
+    // wait together.
     let alone = Cluster::new();
     let write = Order::Command(put(1, "a", b"1"));
     assert_eq!(lane(alone.replica(1), &write, 1), Lane::Node);
@@ -112,6 +113,8 @@ fn what_is_of_no_space_waits_apart() {
         lane(alone.replica(1), &Order::Carry(vec![1]), 1),
         Lane::Node
     );
+    let change = Order::Change(change_to(1, &[1, 2, 3, 4]));
+    assert_eq!(lane(alone.replica(1), &change, 1), Lane::Committee);
 }
 
 #[test]
