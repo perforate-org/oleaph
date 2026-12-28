@@ -405,6 +405,35 @@ impl Changed {
         edge
     }
 
+    /// It, where only what `is_seen` is there, and what was in a record is what
+    /// `shown` says. What is added next has the same number as here.
+    pub(super) fn only(
+        &self,
+        is_seen: impl Fn(&Owner) -> bool,
+        shown: impl Fn(Owner, &Record) -> Record,
+    ) -> Self {
+        let hidden = |vertex: &GlobalVertexId| !is_seen(&Owner::Node(*vertex));
+        let records = self.records.iter().filter(|(owner, _)| is_seen(owner));
+        let linked = self.linked.iter().map(|(vertex, edges)| {
+            let edges = edges.iter().copied();
+            let seen = edges.filter(|edge| is_seen(&Owner::Edge(*edge)));
+            (*vertex, seen.collect())
+        });
+        Self {
+            added: self.added,
+            near: BTreeMap::new(),
+            labels: self.labels.clone(),
+            records: records
+                .map(|(owner, record)| (*owner, shown(*owner, record)))
+                .collect(),
+            gone: self.met().into_iter().filter(hidden).collect(),
+            linked: linked.collect(),
+            unlinked: self.unlinked.clone(),
+            next: self.next.clone(),
+            filled: BTreeSet::new(),
+        }
+    }
+
     /// `vertex` is gone.
     pub(super) fn remove_vertex(&mut self, vertex: GlobalVertexId) {
         let _new = self.gone.insert(vertex);

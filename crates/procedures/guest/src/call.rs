@@ -268,7 +268,10 @@ impl Query<'_> {
     #[cfg(feature = "gql")]
     #[must_use]
     pub const fn for_caller(&self) -> ForCaller<'_> {
-        ForCaller { _call: PhantomData }
+        ForCaller {
+            _call: PhantomData,
+            ask: gql::read_for_caller,
+        }
     }
 
     /// The moment the call runs at, in milliseconds since the Unix epoch:
@@ -292,16 +295,20 @@ impl Query<'_> {
 /// count and on no path, and its names are as names that nobody wrote. One who
 /// proved nothing sees what is granted to `PUBLIC`. All of the graph is seen
 /// where the space never granted anything.
+///
+/// In an update they [change](Update::for_caller) what the caller was granted
+/// to, and nothing where the space never granted anything.
 #[cfg(feature = "gql")]
 #[derive(Debug, Clone, Copy)]
 pub struct ForCaller<'call> {
     _call: PhantomData<&'call Call>,
+    ask: fn(&gql::Statement) -> Result<gql::Answer, gql::Error>,
 }
 
 #[cfg(feature = "gql")]
 impl ForCaller<'_> {
-    /// The answer to the GQL query `text`, which only reads, as
-    /// [`Query::gql`] gives it.
+    /// The answer to the GQL query `text`, as [`Query::gql`] or
+    /// [`Update::gql`] gives it.
     ///
     /// # Errors
     ///
@@ -339,7 +346,7 @@ impl ForCaller<'_> {
     ///
     /// As [`Query::gql`].
     pub fn ask(&self, statement: &gql::Statement) -> Result<gql::Answer, gql::Error> {
-        gql::read_for_caller(statement)
+        (self.ask)(statement)
     }
 }
 
@@ -359,6 +366,18 @@ impl<'call> Deref for Update<'call> {
 }
 
 impl Update<'_> {
+    /// The graph as whoever made the call may see and change it, by what
+    /// `GRANT` gave them: the app itself sees and changes all that the
+    /// space grants it.
+    #[cfg(feature = "gql")]
+    #[must_use]
+    pub const fn for_caller(&mut self) -> ForCaller<'_> {
+        ForCaller {
+            _call: PhantomData,
+            ask: gql::write_for_caller,
+        }
+    }
+
     /// Sets `key` of `map` to `value`: the value it held.
     ///
     /// # Errors

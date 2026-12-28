@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oleaph_client::{Call, Error, Reply, Shards, Snapshot};
 use oleaph_meta::Assurance;
-use oleaph_query::{Named, Queries, Reads, Text, Unanswered, Unfit, Ungranted, Value};
+use oleaph_query::{Named, Queries, Text, Unanswered, Unfit, Ungranted, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::Cluster;
@@ -126,7 +126,7 @@ fn a_query_of_now_is_asked_again_once_its_moment_is_forgotten() {
         let told = Queries::new(&slow).read(HERE, count.clone(), &none).await;
         assert_eq!(told.unwrap().rows(), [[Value::Int64(1)]]);
         assert_eq!(slow.moments.swap(0, Ordering::Relaxed), 2, "asked again");
-        let public = Reads::new(Queries::new(&slow), None);
+        let public = Queries::new(&slow).by(None);
         let shown = public.read(HERE, count, &none).await;
         assert_eq!(shown.unwrap().rows(), [[Value::Int64(1)]]);
         assert_eq!(slow.moments.swap(0, Ordering::Relaxed), 2, "asked again");

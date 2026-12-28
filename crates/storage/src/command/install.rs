@@ -379,6 +379,10 @@ pub enum Install {
     /// The app is no more: calls of it are refused from now on, and it is
     /// granted nothing.
     Removal(AppName),
+    /// What the app keeps its own goes, a batch of keys for each command that
+    /// says so, and with the last batch the app, as [`Install::Removal`] says:
+    /// for as long as it is installed, some may be left.
+    Erasure(AppName),
     /// Who may write the shard's keys from now on.
     Writers(Writers),
     /// How many instructions each call that may write may run from now on.
@@ -517,6 +521,8 @@ const READ_FUEL: u8 = 16;
 const TRIAL: u8 = 17;
 /// The tag of [`Install::Switch`].
 const SWITCH: u8 = 18;
+/// The tag of [`Install::Erasure`].
+const ERASURE: u8 = 19;
 
 impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
@@ -548,6 +554,10 @@ impl Install {
             }
             Self::Removal(app) => {
                 out.push(REMOVAL);
+                app.encode(out)?;
+            }
+            Self::Erasure(app) => {
+                out.push(ERASURE);
                 app.encode(out)?;
             }
             Self::Writers(writers) => {
@@ -646,6 +656,7 @@ impl Install {
                 body: reader.bytes()?.to_vec(),
             }),
             REMOVAL => Ok(Self::Removal(AppName::decode(reader)?)),
+            ERASURE => Ok(Self::Erasure(AppName::decode(reader)?)),
             WRITERS => Ok(Self::Writers(Writers::decode(reader)?)),
             FUEL => Ok(Self::Fuel(Fuel::decode(reader)?)),
             READ_FUEL => Ok(Self::ReadFuel(ReadFuel::decode(reader)?)),

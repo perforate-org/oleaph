@@ -12,410 +12,19 @@
 //! `(b)<-[r]-(a)` say the same, and which end a query begins at is for its
 //! plan to choose.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io;
 
 use lara_graph::{EdgeLabel, NodeLabel};
-use oleaph_codec::{DecodeError, Reader, put_count};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 use oleaph_graph::GlobalVertexId;
 
-use super::rule::{Names, Rule, RuleId, Rules};
-use super::{Allowed, Extent, Permit, Right, Selected};
+use super::by_label::{ByLabel, Making, Share, Shown};
+use super::rule::{Rule, RuleId, Rules};
+use super::{Allowed, Right};
 use crate::catalog::layout::Layouts;
 use crate::catalog::numbers::{Numbers, as_named};
-
-const NONE: u8 = 0;
-const ALL: u8 = 1;
-const THESE: u8 = 2;
-
-/// The properties that may be read of something.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Readable {
-    /// All of them.
-    All,
-    /// These.
-    These(BTreeSet<PropertyId>),
-}
-
-impl Default for Readable {
-    fn default() -> Self {
-        Self::These(BTreeSet::new())
-    }
-}
-
-impl Readable {
-    fn has(&self, property: PropertyId) -> bool {
-        match self {
-            Self::All => true,
-            Self::These(these) => these.contains(&property),
-        }
-    }
-
-    /// What `self` or `other` has.
-    fn or(self, other: &Self) -> Self {
-        match (self, other) {
-            (Self::These(these), Self::These(others)) => Self::These(&these | others),
-            (Self::All, _) | (_, Self::All) => Self::All,
-        }
-    }
-
-    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        match self {
-            Self::All => out.push(ALL),
-            Self::These(these) => {
-                out.push(THESE);
-                put_count(out, these.len())?;
-                let numbers = these.iter().map(|property| property.get());
-                out.extend(numbers.flat_map(u16::to_le_bytes));
-            }
-        }
-        Ok(())
-    }
-
-    /// What `tag` and what is ahead in `reader` say.
-    fn decode(tag: u8, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        match tag {
-            ALL => Ok(Self::All),
-            THESE => {
-                let these = (0..reader.read::<u32>()?).map(|_| reader.read());
-                let these = these.map(|number| number.map(PropertyId::new));
-                these.collect::<Result<_, _>>().map(Self::These)
-            }
-            other => Err(DecodeError::Tag(other)),
-        }
-    }
-}
-
-/// Of which of those that carry a label something is so.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum When {
-    /// Of all.
-    Always,
-    /// Of those for which one of these rules holds.
-    If(BTreeSet<RuleId>),
-}
-
-impl When {
-    fn holds(&self, held: &BTreeSet<RuleId>) -> bool {
-        match self {
-            Self::Always => true,
-            Self::If(rules) => !rules.is_disjoint(held),
-        }
-    }
-
-    /// The rules it goes by.
-    fn rules(&self) -> impl Iterator<Item = RuleId> {
-        let rules = match self {
-            Self::Always => None,
-            Self::If(rules) => Some(rules),
-        };
-        rules.into_iter().flatten().copied()
-    }
-
-    /// Appends `0 | 1 count u32 u32(rule)*`.
-    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        match self {
-            Self::Always => out.push(0),
-            Self::If(rules) => {
-                out.push(1);
-                put_count(out, rules.len())?;
-                for rule in rules {
-                    rule.encode(out);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        match reader.read::<u8>()? {
-            0 => Ok(Self::Always),
-            1 => {
-                let rules = (0..reader.read::<u32>()?).map(|_| RuleId::decode(reader));
-                rules.collect::<Result<_, _>>().map(Self::If)
-            }
-            other => Err(DecodeError::Tag(other)),
-        }
-    }
-}
-
-/// What is seen of those that carry a label.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Shown {
-    /// Which of them are.
-    see: When,
-    /// What may be read of these.
-    read: Readable,
-    /// And what besides, of those for which a rule holds.
-    more: BTreeMap<RuleId, Readable>,
-}
-
-impl Shown {
-    /// What `see` is of, with nothing to read.
-    const fn new(see: When) -> Self {
-        Self {
-            see,
-            read: Readable::These(BTreeSet::new()),
-            more: BTreeMap::new(),
-        }
-    }
-
-    /// Whether one of them of which the rules `held` hold is seen.
-    fn is_seen(&self, held: &BTreeSet<RuleId>) -> bool {
-        self.see.holds(held)
-    }
-
-    /// The rules of which one has to hold for that; `None` when all are seen.
-    const fn seen_by(&self) -> Option<&BTreeSet<RuleId>> {
-        match &self.see {
-            When::Always => None,
-            When::If(rules) => Some(rules),
-        }
-    }
-
-    /// Adds that `read` may be read of those of which `when` says so.
-    fn add(&mut self, read: &Readable, when: When) {
-        let more = |held: &mut Readable| *held = std::mem::take(held).or(read);
-        match when {
-            When::Always => more(&mut self.read),
-            When::If(rules) => {
-                for rule in rules {
-                    more(self.more.entry(rule).or_default());
-                }
-            }
-        }
-    }
-
-    /// Whether one of them that is seen shows what is under `property`, where
-    /// the rules `held` hold.
-    fn reads(&self, held: &BTreeSet<RuleId>, property: PropertyId) -> bool {
-        let mut more = self.more.iter();
-        self.read.has(property)
-            || more.any(|(rule, read)| held.contains(rule) && read.has(property))
-    }
-
-    /// Whether all of them that are seen do.
-    fn always_reads(&self, property: PropertyId) -> bool {
-        let by = |rule: &RuleId| {
-            let more = self.more.get(rule);
-            more.is_some_and(|read| read.has(property))
-        };
-        self.read.has(property)
-            || match &self.see {
-                When::Always => false,
-                When::If(rules) => rules.iter().all(by),
-            }
-    }
-
-    /// Whether some of them may.
-    fn may_read(&self, property: PropertyId) -> bool {
-        let mut all = std::iter::once(&self.read).chain(self.more.values());
-        all.any(|read| read.has(property))
-    }
-
-    /// The rules it goes by.
-    fn rules(&self) -> impl Iterator<Item = RuleId> {
-        self.see.rules().chain(self.more.keys().copied())
-    }
-
-    /// Appends `when | readable | count u32 (u32(rule) readable)*`.
-    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        self.see.encode(out)?;
-        self.read.encode(out)?;
-        put_count(out, self.more.len())?;
-        for (rule, read) in &self.more {
-            rule.encode(out);
-            read.encode(out)?;
-        }
-        Ok(())
-    }
-
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let see = When::decode(reader)?;
-        let read = Readable::decode(reader.read()?, reader)?;
-        let more = (0..reader.read::<u32>()?).map(|_| {
-            let rule = RuleId::decode(reader)?;
-            Ok((rule, Readable::decode(reader.read()?, reader)?))
-        });
-        Ok(Self {
-            see,
-            read,
-            more: more.collect::<Result<_, DecodeError>>()?,
-        })
-    }
-}
-
-/// What is seen of the vertices, or of the edges, by their labels.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ByLabel<L> {
-    /// What may be read of each, whatever its labels, if all are seen.
-    all: Option<Readable>,
-    /// What is seen for each label for which something is.
-    labels: BTreeMap<L, Shown>,
-}
-
-/// What permits are being made of: the names that they go by, and the rules so
-/// far.
-struct Making<'n> {
-    names: Names<'n>,
-    rules: Rules,
-}
-
-impl Making<'_> {
-    /// What `permit` is of, by the rule of its condition: `None` when it is of
-    /// nothing.
-    fn when(&mut self, permit: &Permit) -> Option<When> {
-        let Some(condition) = permit.condition() else {
-            return Some(When::Always);
-        };
-        let rule = self.rules.place(Rule::of(condition, self.names)?)?;
-        Some(When::If(BTreeSet::from([rule])))
-    }
-
-    fn read(&self, extent: &Extent) -> Readable {
-        let [_, _, properties] = self.names;
-        match extent {
-            Extent::All => Readable::All,
-            Extent::Property(name) => {
-                let property = properties.number(name).map(PropertyId::new);
-                Readable::These(property.into_iter().collect())
-            }
-        }
-    }
-}
-
-impl<L: Ord + Copy> ByLabel<L> {
-    /// What `allowed` lets see of what `all` selects, and of what `one`
-    /// selects by a label.
-    fn new(
-        allowed: &Allowed,
-        making: &mut Making<'_>,
-        all: &Selected,
-        one: impl Fn(&Selected) -> Option<L>,
-    ) -> Self {
-        let of_all = |permit: &&Permit| permit.of() == all;
-        let is_all = allowed
-            .iter()
-            .filter(of_all)
-            .any(|permit| *permit.right() == Right::See);
-        let whole = allowed.iter().filter(of_all);
-        let whole = whole.fold(Readable::default(), |whole, permit| match permit.right() {
-            Right::Read(extent) => whole.or(&making.read(extent)),
-            Right::See => whole,
-        });
-        let of_one = || {
-            let permits = allowed.iter();
-            permits.filter_map(|permit| Some((one(permit.of())?, permit)))
-        };
-
-        let mut labels = BTreeMap::<L, Shown>::new();
-        for (label, permit) in of_one() {
-            let when = match permit.right() {
-                Right::Read(_) if is_all => When::Always,
-                Right::See if is_all => continue,
-                Right::See => match making.when(permit) {
-                    Some(when) => when,
-                    None => continue,
-                },
-                Right::Read(_) => continue,
-            };
-            let shown = labels.entry(label);
-            let shown = shown.or_insert_with(|| Shown::new(When::If(BTreeSet::new())));
-            match (&mut shown.see, when) {
-                (When::If(rules), When::If(others)) => rules.extend(others),
-                (see, When::Always) => *see = When::Always,
-                (When::Always, When::If(_)) => {}
-            }
-        }
-        // What may be read of something is of no use to whoever may not see
-        // that it is there.
-        for (label, permit) in of_one() {
-            if let Right::Read(extent) = permit.right()
-                && let Some(shown) = labels.get_mut(&label)
-                && let Some(when) = making.when(permit)
-            {
-                shown.add(&making.read(extent), when);
-            }
-        }
-        for shown in labels.values_mut() {
-            shown.read = std::mem::take(&mut shown.read).or(&whole);
-        }
-        Self {
-            all: is_all.then_some(whole),
-            labels,
-        }
-    }
-
-    /// Whether something that carries `label` may be seen for that.
-    fn may_see(&self, label: L) -> bool {
-        self.all.is_some() || self.labels.contains_key(&label)
-    }
-
-    /// Whether what carries `label` is seen for that where the rules `held`
-    /// hold.
-    fn sees(&self, label: L, held: &BTreeSet<RuleId>) -> bool {
-        let shown = self.labels.get(&label);
-        self.all.is_some() || shown.is_some_and(|shown| shown.is_seen(held))
-    }
-
-    /// Whether `property` may be read of what is seen for `labels`, where the
-    /// rules `held` hold.
-    fn reads(&self, labels: &[L], held: &BTreeSet<RuleId>, property: PropertyId) -> bool {
-        let mut by_label = labels.iter().filter_map(|label| self.labels.get(label));
-        self.all_read(property) || by_label.any(|shown| shown.reads(held, property))
-    }
-
-    fn all_read(&self, property: PropertyId) -> bool {
-        self.all.iter().any(|all| all.has(property))
-    }
-
-    /// Whether `property` may be read of all that is seen for `label`.
-    fn always_reads(&self, label: L, property: PropertyId) -> bool {
-        let shown = self.labels.get(&label);
-        self.all_read(property) || shown.is_some_and(|shown| shown.always_reads(property))
-    }
-
-    /// Whether it may be of some of it.
-    fn may_read(&self, label: L, property: PropertyId) -> bool {
-        let shown = self.labels.get(&label);
-        self.all_read(property) || shown.is_some_and(|shown| shown.may_read(property))
-    }
-
-    fn reads_somewhere(&self, property: PropertyId) -> bool {
-        let mut labels = self.labels.values();
-        self.all_read(property) || labels.any(|shown| shown.may_read(property))
-    }
-
-    /// Appends it, each label by its `number`.
-    fn encode(&self, out: &mut Vec<u8>, number: impl Fn(L) -> u16) -> io::Result<()> {
-        match &self.all {
-            None => out.push(NONE),
-            Some(all) => all.encode(out)?,
-        }
-        put_count(out, self.labels.len())?;
-        for (label, shown) in &self.labels {
-            out.extend_from_slice(&number(*label).to_le_bytes());
-            shown.encode(out)?;
-        }
-        Ok(())
-    }
-
-    /// Reads what [`Self::encode`] wrote, where a number is that of the label
-    /// that `label` says.
-    fn decode(reader: &mut Reader<'_>, label: impl Fn(u16) -> L) -> Result<Self, DecodeError> {
-        let all = match reader.read()? {
-            NONE => None,
-            tag => Some(Readable::decode(tag, reader)?),
-        };
-        let labels =
-            (0..reader.read::<u32>()?).map(|_| Ok((label(reader.read()?), Shown::decode(reader)?)));
-        Ok(Self {
-            all,
-            labels: labels.collect::<Result<_, DecodeError>>()?,
-        })
-    }
-}
 
 /// A vertex as someone sees it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -441,6 +50,12 @@ pub(crate) struct Visible {
     rules: Rules,
 }
 
+impl AsRef<Rules> for Visible {
+    fn as_ref(&self) -> &Rules {
+        &self.rules
+    }
+}
+
 impl Visible {
     /// What `allowed` lets see of a graph whose vertex labels, edge labels and
     /// properties are called by `names`, and which keeps these as `layouts`
@@ -450,23 +65,16 @@ impl Visible {
         names: [&Numbers; 3],
         layouts: impl FnOnce() -> Layouts,
     ) -> Self {
-        let [of_nodes, of_edges, _] = names;
-        let node = |of: &Selected| match of {
-            Selected::Nodes(name) => of_nodes.number(name).map(NodeLabel::new),
-            Selected::AllNodes | Selected::AllEdges | Selected::Edges(_) => None,
-        };
-        let edge = |of: &Selected| match of {
-            Selected::Edges(name) => of_edges.number(name).map(EdgeLabel::new),
-            Selected::AllNodes | Selected::AllEdges | Selected::Nodes(_) => None,
-        };
-        let rules = Rules::default();
-        let mut making = Making { names, rules };
-        let nodes = ByLabel::new(allowed, &mut making, &Selected::AllNodes, node);
-        let edges = ByLabel::new(allowed, &mut making, &Selected::AllEdges, edge);
+        let mut making = Making::by(names);
+        let (nodes, edges) = making.both(allowed, |right| match right {
+            Right::See => Share::There,
+            Right::Read(extent) => Share::Has(extent),
+            Right::Create(_) | Right::Update(_) | Right::Delete => Share::Nothing,
+        });
         Self {
             nodes,
             edges,
-            rules: making.rules.with(layouts),
+            rules: making.into_rules(layouts),
         }
     }
 
@@ -478,12 +86,6 @@ impl Visible {
     /// Each of these.
     pub(crate) fn each_rule(&self) -> impl Iterator<Item = (RuleId, &Rule)> {
         self.rules.iter()
-    }
-
-    /// Where the graph has the properties that the rules read, by the catalog
-    /// that they are of.
-    pub(crate) fn laid(&self) -> Layouts {
-        self.rules.laid()
     }
 
     /// The same, where all the vertices to which the first edge of a rule may
@@ -501,12 +103,12 @@ impl Visible {
     /// Whether all vertices are seen, so that none has to be looked at to
     /// know that it is.
     pub(crate) const fn has_all_nodes(&self) -> bool {
-        self.nodes.all.is_some()
+        self.nodes.has_all()
     }
 
     /// The labels for which a vertex may be seen, where not all are.
     pub(crate) fn node_labels(&self) -> impl Iterator<Item = NodeLabel> {
-        self.nodes.labels.keys().copied()
+        self.nodes.labels()
     }
 
     /// Whether something that carries `label` may be seen for that.
@@ -522,16 +124,14 @@ impl Visible {
     /// The rules by which something that carries `label` is seen, where not all
     /// is.
     pub(crate) fn node_rules(&self, label: NodeLabel) -> impl Iterator<Item = RuleId> {
-        let shown = self.nodes.labels.get(&label);
+        let shown = self.nodes.get(label);
         let rules = shown.and_then(Shown::seen_by);
         rules.into_iter().flatten().copied()
     }
 
     /// The rules that say what is seen of a vertex that carries `labels`.
     pub(crate) fn rules_of(&self, labels: &[NodeLabel]) -> BTreeSet<RuleId> {
-        let shown = labels
-            .iter()
-            .filter_map(|label| self.nodes.labels.get(label));
+        let shown = labels.iter().filter_map(|label| self.nodes.get(*label));
         shown.flat_map(Shown::rules).collect()
     }
 
@@ -576,8 +176,14 @@ impl Visible {
     /// The rules of which one has to hold of an edge that the graph keeps by
     /// `label` for it to be seen; `None` where all of them are, or none.
     pub(crate) fn edge_rules(&self, label: EdgeLabel) -> Option<&BTreeSet<RuleId>> {
-        let shown = self.edges.labels.get(&as_named(label))?;
-        shown.seen_by().filter(|_| self.edges.all.is_none())
+        let shown = self.edges.get(as_named(label))?;
+        shown.seen_by().filter(|_| !self.edges.has_all())
+    }
+
+    /// Whether all edges that the graph keeps by `label` are seen where their
+    /// ends are.
+    pub(crate) fn always_has_edges(&self, label: EdgeLabel) -> bool {
+        self.edges.sees(as_named(label), &BTreeSet::new())
     }
 
     /// Whether an edge that is seen and that the graph keeps by `label` shows
@@ -620,12 +226,13 @@ impl Visible {
 mod tests {
     use lara_graph::{EdgeLabel, NodeLabel};
     use oleaph_codec::{DecodeError, Reader};
-    use oleaph_data::PropertyId;
-    use proptest::collection::{btree_map, btree_set, vec};
+    use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::{ByLabel, Readable, RuleId, Rules, Shown, Visible, When};
+    use super::{Rules, Visible};
+    use crate::Need;
     use crate::catalog::name::Name;
+    use crate::catalog::permit::by_label::tests::by_label;
     use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
     use crate::catalog::table::tests::{KNOWS, PERSON, done};
     use crate::catalog::table::{Column, Rows};
@@ -633,32 +240,6 @@ mod tests {
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()
-    }
-
-    fn readables() -> impl Strategy<Value = Readable> {
-        let these = btree_set(any::<u16>().prop_map(PropertyId::new), 0..4);
-        prop_oneof![Just(Readable::All), these.prop_map(Readable::These)]
-    }
-
-    fn rules() -> impl Strategy<Value = RuleId> {
-        (0_u32..4).prop_map(RuleId::new)
-    }
-
-    fn shown() -> impl Strategy<Value = Shown> {
-        let see = prop_oneof![
-            Just(When::Always),
-            btree_set(rules(), 0..3).prop_map(When::If),
-        ];
-        let more = btree_map(rules(), readables(), 0..3);
-        (see, readables(), more).prop_map(|(see, read, more)| Shown { see, read, more })
-    }
-
-    fn by_label<L: Ord + std::fmt::Debug>(
-        label: impl Fn(u16) -> L + 'static,
-    ) -> impl Strategy<Value = ByLabel<L>> {
-        let labels = btree_map(any::<u16>().prop_map(label), shown(), 0..4);
-        let all = prop::option::of(readables());
-        (all, labels).prop_map(|(all, labels)| ByLabel { all, labels })
     }
 
     proptest! {
@@ -750,7 +331,7 @@ mod tests {
         let knows = Selected::Edges(name("knows"));
         let columns = |permits: &[Permit]| {
             let allowed: Allowed = permits.iter().cloned().collect();
-            let seen = both.seen(&both.visible(&allowed));
+            let seen = both.seen(&both.visible(&allowed), None);
             [nodes, edges].map(|rows| {
                 let columns = seen.table(rows)?.columns().iter();
                 let properties = columns.map(Column::property);
@@ -767,6 +348,47 @@ mod tests {
         let of_edges = [see(&knows), read(&knows, "since")];
         assert_eq!(columns(&of_edges), [None, numbers(&["since"])]);
         assert_eq!(columns(&[see(&knows)]), [None, numbers(&[])]);
+    }
+
+    #[test]
+    fn a_table_names_the_columns_that_one_may_write() {
+        let (first, nodes) = done(&Catalog::default(), PERSON);
+        let (both, edges) = done(&first, KNOWS);
+        let to = |of, right| [Permit::new(of, Right::See), right];
+        let one = |property| Extent::Property(name(property));
+        let columns = |permits: &[Permit]| {
+            let allowed: Allowed = permits.iter().cloned().collect();
+            let (visible, writable) = (both.visible(&allowed), both.writable(&allowed, &[]));
+            let seen = both.seen(&visible, Some(&writable));
+            [nodes, edges].map(|rows| {
+                let columns = seen.table(rows)?.columns().iter();
+                let told = |column: &Column| (column.property(), column.need());
+                Some(columns.map(told).collect::<Vec<_>>())
+            })
+        };
+        let told = |property| {
+            // Nothing says that a row is to have one.
+            Some(vec![(
+                both.property(&name(property)).unwrap(),
+                Need::Optional,
+            )])
+        };
+        let person = || Selected::Nodes(name("person"));
+        let name_of = Permit::new(person(), Right::Create(one("name")));
+        assert_eq!(columns(&to(person(), name_of)), [told("name"), None]);
+        let knows = || Selected::Edges(name("knows"));
+        let since = Permit::new(knows(), Right::Update(one("since")));
+        assert_eq!(columns(&to(knows(), since)), [None, told("since")]);
+        // What is of all nodes names none of them.
+        let any = Permit::new(Selected::AllNodes, Right::Create(one("name")));
+        let any = to(person(), any);
+        assert_eq!(columns(&any), [Some(vec![]), None]);
+        // It is a name that they know all the same.
+        let allowed: Allowed = any.into_iter().collect();
+        let writable = both.writable(&allowed, &[]);
+        let seen = both.seen(&both.visible(&allowed), Some(&writable));
+        let is_known = ["name", "age"].map(|text| seen.property(&name(text)).is_some());
+        assert_eq!(is_known, [true, false]);
     }
 
     #[test]
@@ -793,7 +415,7 @@ mod tests {
             let read = read.iter().enumerate();
             let read = read.filter(|(at, _)| Some(*at) != but).map(|(_, one)| one);
             let allowed: Allowed = whole.iter().chain(read).cloned().collect();
-            let seen = all.seen(&all.visible(&allowed));
+            let seen = all.seen(&all.visible(&allowed), None);
             let references = seen.table(sales).unwrap().references().len();
             (seen.table(shops).unwrap().keys().len(), references)
         };
@@ -817,7 +439,7 @@ mod tests {
             let of = seen.iter().map(|label| nodes(label));
             let of = of.chain([Selected::Edges(name("owns"))]);
             let allowed: Allowed = of.map(|of| Permit::new(of, Right::See)).collect();
-            let shown = all.seen(&all.visible(&allowed));
+            let shown = all.seen(&all.visible(&allowed), None);
             assert_eq!(shown.table(owns).unwrap().ends().len(), count, "{seen:?}");
         }
     }
@@ -835,7 +457,7 @@ mod tests {
             });
             let whole = std::iter::once(Permit::new(of(), Right::See));
             let allowed: Allowed = whole.chain(read).collect();
-            let seen = all.seen(&all.visible(&allowed));
+            let seen = all.seen(&all.visible(&allowed), None);
             let conditions = seen.table(sales).unwrap().conditions().iter();
             let written = conditions.map(|condition| condition.says().written().to_owned());
             written.collect::<Vec<_>>()

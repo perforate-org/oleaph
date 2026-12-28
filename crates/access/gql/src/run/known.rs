@@ -40,7 +40,7 @@ impl<'run, G: Graph> Known<'run, G> {
     }
 
     /// What is known.
-    pub(super) const fn facts(&self) -> &Facts {
+    pub(crate) const fn facts(&self) -> &Facts {
         &self.facts
     }
 

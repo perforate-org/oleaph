@@ -27,7 +27,8 @@ use oleaph_storage::{
 };
 
 use super::Installing;
-use crate::{MetaError, Result};
+use super::stand_ins::{self, Tenure};
+use crate::{MetaError, Result, Space};
 
 /// What the key of the body of a version begins with.
 const MODULES: &[u8] = b"module/";
@@ -227,14 +228,29 @@ impl Consignment {
         })
     }
 
-    /// Records in `txn` that the app of `space` has this version, whose
-    /// parts [`keep_part`] kept: whether it does.
+    /// Records in `txn` that the app of `space` has this version, whose parts
+    /// [`keep_part`] kept, and is there for what `held` says of its tenure as of
+    /// then: whether it does.
     ///
     /// # Errors
     ///
     /// As [`record_version`](super::record_version).
-    pub(crate) fn record(&self, txn: &mut impl Transaction, space: SpaceId) -> Result<bool> {
-        super::record_version(txn, (space, &self.app), &self.manifest, self.debut)
+    pub(crate) fn record(
+        &self,
+        txn: &mut impl Transaction,
+        space: Space,
+        held: (Tenure, u64),
+    ) -> Result<Installing> {
+        let id = space.id();
+        if !stand_ins::hold(txn, id, &self.app, held)? {
+            return Ok(Installing::Lent(space));
+        }
+        let kept = super::record_version(txn, (id, &self.app), &self.manifest, self.debut)?;
+        Ok(if kept {
+            Installing::Installed(space)
+        } else {
+            Installing::Unkept(space)
+        })
     }
 
     /// Appends `bytes(app) | debut u8 | manifest | count u32 | bytes(part)*`.

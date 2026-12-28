@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::ops::Bound;
+use std::time::SystemTime;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
@@ -15,7 +16,8 @@ use oleaph_storage::{
 use oleaph_wal::{Protection, Signer};
 
 use crate::Unread;
-use crate::apps::{Apps, Day};
+use crate::apps::stand_ins::Leaving;
+use crate::apps::{Apps, Day, publications};
 
 use crate::nodes::announcement::{GATEWAYS, GATEWAYS_END, Gateway};
 use crate::nodes::announcement::{JUDGES, JUDGES_END, JudgeNode};
@@ -384,6 +386,16 @@ impl Registry {
     /// kept, in order of their names.
     pub fn apps(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Editions)> {
         self.apps.of(space)
+    }
+
+    /// The apps of `space` that stood in for another one for a pull request and
+    /// are to leave its shards at `now`, in order of their names.
+    pub fn leaving(
+        &self,
+        space: SpaceId,
+        now: SystemTime,
+    ) -> impl Iterator<Item = (&AppName, Leaving)> {
+        self.apps.leaving(space, publications::seconds(now))
     }
 
     /// Who may write `space`'s keys.
@@ -902,13 +914,13 @@ mod tests {
         );
         let mixed_wire = |pairs: &[Mix]| {
             let mut listed = wire(&[("ledger", 3), ("payments", 4)]);
-            let at = listed.len().saturating_sub(78);
+            let at = listed.len().saturating_sub(82);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(pairs.len()).unwrap().to_le_bytes());
             for pair in pairs {
                 pair.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 74]);
+            listed.extend_from_slice(&[0; 78]);
             let mut rest = Reader::new(&listed);
             let decoded = Registry::decode(&mut rest)?;
             rest.finish().map(|()| decoded)
@@ -981,14 +993,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(74);
+            let at = listed.len().saturating_sub(78);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 70]);
+            listed.extend_from_slice(&[0; 74]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -1065,14 +1077,14 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(70);
+            let at = listed.len().saturating_sub(74);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 listed.push(1);
             }
-            listed.extend_from_slice(&[0; 66]);
+            listed.extend_from_slice(&[0; 70]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -1201,9 +1213,10 @@ mod tests {
         // No pairs mix, every space syncs, none signs, none has apps,
         // anyone writes each, every call may use the default allowance, no
         // app calls out, none is searchable, no app is granted keys outside its
-        // area or spent anything, no node serves Redis clients, none runs
-        // a judge, and none keeps pieces, nor ever did.
-        out.extend_from_slice(&[0; 78]);
+        // area or spent anything or stands in for another, no node serves
+        // Redis clients, none runs a judge, and none keeps pieces, nor ever
+        // did.
+        out.extend_from_slice(&[0; 82]);
         out
     }
 

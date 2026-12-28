@@ -26,8 +26,8 @@ fn linked(update: &mut Update<'_>, asked: &[u8]) -> Result<Vec<u8>, String> {
     frame::answer(&answer).map_err(|error| error.to_string())
 }
 
-/// The same of what whoever made the call may see.
-fn linked_for_caller(update: &Update<'_>, asked: &[u8]) -> Result<Vec<u8>, String> {
+/// The same of what whoever made the call may see and change.
+fn linked_for_caller(update: &mut Update<'_>, asked: &[u8]) -> Result<Vec<u8>, String> {
     let statement = Statement::decode(asked).map_err(|error| error.to_string())?;
     let answer = update.for_caller().ask(&statement);
     let answer = answer.map_err(|error| error.to_string())?;
@@ -72,7 +72,7 @@ impl Procedures for Guest {
         for asked in &args {
             answer = match name.as_str() {
                 "linked" => linked(&mut update, asked),
-                "linked for the caller" => linked_for_caller(&update, asked),
+                "linked for the caller" => linked_for_caller(&mut update, asked),
                 "carried for the caller" => carried(asked, Eyes::Caller),
                 _ => carried(asked, Eyes::App),
             };

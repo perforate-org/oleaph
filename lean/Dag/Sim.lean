@@ -83,7 +83,7 @@ theorem Sim.act_step {S T : Sim K B} {a : Act K B} (h : S.act C faulty a = some 
           { S.state with made := fun c => c = b ∨ S.state.made c } := by
         simp [Sim.state]
       rw [e]
-      refine .make _ b fun honest => ?_
+      refine .make b fun honest => ?_
       simp only [honest, Bool.false_or, follows, Bool.and_eq_true, List.all_eq_true,
         List.any_eq_true, List.mem_filter, beq_iff_eq, decide_eq_true_eq, and_imp] at ok
       exact ⟨ok.1, ok.2⟩
@@ -94,18 +94,18 @@ theorem Sim.act_step {S T : Sim K B} {a : Act K B} (h : S.act C faulty a = some 
     · next ok =>
       cases h
       simp only [Bool.and_eq_true, List.contains_iff_mem] at ok
-      exact .take S.state v b ok.1 ok.2
+      exact .act v _ (.take b ok.1 ok.2)
     · simp at h
   | drop v =>
     simp only [Sim.act] at h
     cases h
-    exact .drop S.state v _ fun _ _ h => h
+    exact .act v _ (.drop _ fun _ _ h => h)
   | decide v k =>
     simp only [Sim.act] at h
     split at h
     · simp at h
-    · next hd => cases h; exact .skip S.state v k hd
-    · next b hd => cases h; exact .commit S.state v k b hd
+    · next hd => cases h; exact .act v _ (.skip k hd)
+    · next b hd => cases h; exact .act v _ (.commit k b hd)
 
 theorem Steps.trans {S T U : State K B} (h : Steps C faulty S T) (h' : Steps C faulty T U) :
     Steps C faulty S U := by
@@ -123,10 +123,10 @@ theorem Sim.acts_steps (as : List (Act K B)) : ∀ {S T : Sim K B},
     obtain ⟨U, h1, h2⟩ := h
     exact Steps.trans (.step (.refl _) (Sim.act_step h1)) (ih h2)
 
-/-- The state a shard whose first blocks are `first` starts in. -/
+/-- The state a committee whose first blocks are `first` starts in. -/
 def Sim.start (first : Fin K.n → B) : Sim K B :=
   let made := (List.finRange K.n).map first
-  ⟨made, fun _ => ⟨made, [], [], 0⟩⟩
+  ⟨made, fun _ => { dag := made }⟩
 
 theorem Sim.run {first : Fin K.n → B} {as : List (Act K B)} {S : Sim K B}
     (few : count faulty ≤ K.f)

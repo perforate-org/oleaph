@@ -10,7 +10,7 @@ use super::{AUTHORS, BURST, Held, Message, Reach, Reply, Waits, asks};
 use crate::checkpoint::{Height, Manifest, Part};
 use crate::dag::{
     Applied, Batch, Block, BlockId, Carried, Certificate, Command, Config, Core, Event, Lean,
-    Parcel, Payload, Round, Stated,
+    Nonce, Parcel, Payload, Round, Stated,
 };
 use crate::fixture::{closed_to, key, vouchers};
 use crate::replica::Ledger;
@@ -159,6 +159,8 @@ impl Table {
             | Message::Twigs(..)
             | Message::Leaves(..)
             | Message::Sits(_)
+            | Message::Asks(..)
+            | Message::Stays(_)
             | Message::Succeeded(_)
             | Message::Awaits => {}
         }
@@ -540,6 +542,8 @@ fn a_message_reads_as_it_was_written() {
     let laden = block_of(&table.cores[0], 0, Round::new(1)).cloned();
     let laden = laden.unwrap().carrying(batch.clone());
     let section = batch.sections()[0].clone();
+    let member = Config::new(node(0), key(1), vouchers());
+    let stay = member.stays(Nonce::new([7; Nonce::LEN])).unwrap();
     for message in [
         Message::State(Box::new(Stated::new(certificate, outline))),
         Message::Part(height, Part::Manifest),
@@ -552,6 +556,8 @@ fn a_message_reads_as_it_was_written() {
         Message::Chunk(height, 7, vec![3; 1000]),
         Message::Chunk(Height::ZERO, 0, Vec::new()),
         Message::Sits(Epoch::new(u64::MAX)),
+        Message::Asks(Epoch::new(u64::MAX), Nonce::new([7; Nonce::LEN])),
+        Message::Stays(Box::new(stay)),
         Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3]))),
         Message::Awaits,
         Message::Blocks(blocks),

@@ -39,6 +39,9 @@ ones before them.
 epoch of each shard and deletes the last one, so that whoever breaks into it later cannot sign a
 false history in the name of an earlier committee.
 
+A member that was away takes part again once a quorum of its committee has confirmed that it still
+decides. If the committee changed meanwhile, the member follows it to the new one first.
+
 ### Other lines
 
 | Line | Meaning |
@@ -75,6 +78,16 @@ A node that serves clients itself (`--redis`, `--http`, `--s3`) knows the charte
 with `--bft`. Give it those of other `bft` spaces with `--charter <file>`. If the space
 will split, also give the charter of the [registry](#the-registry), whose committee proves where
 the parts went.
+
+A node that is no member signs what its clients write with its own key, and hands it to `f + 1`
+members, so that no single one can change it or make up the answer. If the charter has `writer`
+lines, list there what `oleaph key <dir> --caller` prints for that node. When a member stops, the
+writes it held go to another once they take much longer than usual, some 0.1 to 0.4 seconds, and
+do not fail.
+
+A member that starts again first catches up with the others, which takes some seconds under load.
+Until then it counts as one that failed: of four members, stop the next only once it caught up. Its
+`--metrics` page says `oleaph_committee_member_behind{shard="<id>"} 0` from then on.
 
 ## Change the committee
 
