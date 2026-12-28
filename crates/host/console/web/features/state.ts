@@ -1,7 +1,7 @@
 // What the console knows and shows. One place, so that every view reads the same.
 import { computed, host, signal, UrlScheme } from "nsh";
 
-import type { Answer, Overview, Track } from "./api";
+import type { Answer, Apps, Linking, Overview, Track, Wish } from "./api";
 import { type Space, spacesOf } from "./spaces";
 
 /** How long the console waits before it asks the node again. */
@@ -47,31 +47,56 @@ export const space = computed<Space | null>(() => {
 });
 
 /** What the console may show. */
-export const PAGES = ["overview", "committee", "nodes", "shards"] as const;
+export const PAGES = ["overview", "committee", "apps", "link", "nodes", "shards"] as const;
 export type Page = (typeof PAGES)[number];
 
-/** The page that the browser's address names. */
-function addressed(): Page {
-  const name = UrlScheme.url()?.split("#", 2)[1];
-  return PAGES.find((page) => page === name) ?? "overview";
+/** The pages that only a space of one kind has. */
+const OF: { readonly [page in Page]?: Space["assurance"] } = { committee: "bft", apps: "cft", link: "cft" };
+
+/** A page, and the app that it is about, if it is about one. */
+interface Place {
+  readonly page: Page;
+  readonly app: string | null;
 }
 
-const opened = signal<Page>(addressed());
+/** The address of `place`, after its `#`. An app's name has no character that it escapes. */
+const addressOf = ({ page, app }: Place) => (app === null ? page : `${page}/${app}`);
 
-/** The page that the console shows. Only a BFT space has a committee. */
-export const page = computed<Page>(() =>
-  opened() === "committee" && space()?.assurance !== "bft" ? "overview" : opened(),
-);
+/** The place that the browser's address names. */
+function addressed(): Place {
+  const [name, app] = (UrlScheme.url()?.split("#", 2)[1] ?? "").split("/", 2);
+  const page = PAGES.find((one) => one === name) ?? "overview";
+  return { page, app: (page === "apps" || page === "link") && app ? app : null };
+}
 
-export function turnTo(to: Page) {
-  if (to !== opened()) {
+const opened = signal<Place>(addressed());
+
+/** Whether `of` has the page `page`. */
+export function has(of: Space | null, page: Page): boolean {
+  const kind = OF[page];
+  return kind === undefined || kind === of?.assurance;
+}
+
+/** The page that the console shows. */
+export const page = computed<Page>(() => (has(space(), opened().page) ? opened().page : "overview"));
+
+/** The name of the app that the page is about, if it is about one. */
+export const app = computed<string | null>(() => opened().app);
+
+export function turnTo(page: Page, app: string | null = null) {
+  const to = { page, app };
+  if (addressOf(to) !== addressOf(opened())) {
     opened.set(to);
-    UrlScheme.setUrl(`#${to}`, { history: "push" });
+    UrlScheme.setUrl(`#${addressOf(to)}`, { history: "push" });
+    void ask();
   }
   sidebarOpen.set(false);
 }
 
-const follow = () => opened.set(addressed());
+const follow = () => {
+  opened.set(addressed());
+  void ask();
+};
 UrlScheme.on("change", follow);
 // So comes a step back to before the page was reloaded.
 UrlScheme.on("open", follow);
@@ -79,29 +104,54 @@ UrlScheme.on("open", follow);
 export function choose(id: string) {
   chosen.set(id);
   sidebarOpen.set(false);
-  void trace();
+  if (app() === null) {
+    void ask();
+  } else {
+    // Another space has other apps.
+    turnTo("apps");
+  }
 }
 
-/** What the node served of a space over the last day, and when it said so. */
-const traced = signal<{ readonly of: string; readonly at: number; readonly track: Track } | null>(null);
+/** What the node tells of a space when it is asked for `name`, which stays fresh for `fresh`. */
+function telling<T>(name: string, fresh: number) {
+  const told = signal<{ readonly of: string; readonly at: number; readonly value: T } | null>(null);
+  return {
+    /** That of the space the console shows: nothing until the node said. */
+    value: computed<T | null>(() => {
+      const last = told();
+      return last !== null && last.of === space()?.id ? last.value : null;
+    }),
+    /** Asks the node for it, unless it is known and still fresh. */
+    async ask() {
+      const of = space()?.id;
+      const last = told();
+      if (of === undefined || (last?.of === of && Date.now() - last.at < fresh)) {
+        return;
+      }
+      const value = (await host.call(name, of)) as T | null;
+      if (value !== null) {
+        told.set({ of, at: Date.now(), value });
+      }
+    },
+  };
+}
 
-/** That of the space the console shows: nothing until the node said. */
-export const track = computed<Track | null>(() => {
-  const seen = traced();
-  return seen !== null && seen.of === space()?.id ? seen.track : null;
-});
+const history = telling<Track>("history", FRESH);
+const installed = telling<Apps>("apps", 0);
 
-/** Asks the node for it, unless it is known and still fresh. */
-async function trace() {
-  const of = space()?.id;
-  const seen = traced();
-  if (of === undefined || (seen?.of === of && Date.now() - seen.at < FRESH)) {
-    return;
-  }
-  const told = (await host.call("history", of)) as Track | null;
-  if (told !== null) {
-    traced.set({ of, at: Date.now(), track: told });
-  }
+/** What the node served of the space over the last day. */
+export const track = history.value;
+/** The apps of the space. */
+export const apps = installed.value;
+
+/** Asks the node for what the page shows besides the overview. */
+async function ask() {
+  await (page() === "apps" || page() === "link" ? installed.ask() : history.ask());
+}
+
+/** Has the jobs of a repository put versions of an app, as `wish` says. */
+export async function link(wish: Wish): Promise<Linking> {
+  return (await host.call("link", wish)) as Linking;
 }
 
 /** What follows from `answer`, for who saw `before`. */
@@ -120,7 +170,7 @@ export async function look() {
   clearTimeout(next);
   const answer = (await host.call("overview")) as Answer;
   session.set(after(session(), answer));
-  await trace();
+  await ask();
   next = setTimeout(look, EVERY);
 }
 
