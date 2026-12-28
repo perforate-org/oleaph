@@ -19,7 +19,7 @@ use super::courier::{Office, asked};
 use super::mailbox::{Mailboxes as _, Runner};
 use super::{Cluster, OneShard};
 
-/// How long a shard waits for a mail to tell of.
+/// How long a shard waits for a mail to tell of, most of the time.
 const AWHILE: Duration = Duration::from_millis(600);
 
 /// The space of the apps, as a runner of the daemon reaches it.
@@ -30,6 +30,10 @@ struct Space {
     unheard: Arc<AtomicU64>,
     /// The most bytes an answer may take.
     most: usize,
+    /// How long it waits for a mail to tell of.
+    waits: Duration,
+    /// How often it was asked for mails.
+    asked: Arc<AtomicUsize>,
     /// How many mails it told of.
     shown: Arc<AtomicUsize>,
 }
@@ -40,6 +44,8 @@ impl Space {
             shard: Arc::clone(&office.cluster().shard),
             unheard: Arc::default(),
             most: usize::MAX,
+            waits: AWHILE,
+            asked: Arc::default(),
             shown: Arc::default(),
         }
     }
@@ -62,9 +68,10 @@ impl Senders for Space {
     }
 
     async fn mails(&self, _: ShardId, after: Option<OutcallId>) -> Vec<(OutcallId, Dispatch)> {
+        let _times = self.asked.fetch_add(1, Ordering::Relaxed);
         let shown = self.after(after);
         let mails = if shown.is_empty() {
-            let _late = timeout(AWHILE, pending::<()>()).await;
+            let _late = timeout(self.waits, pending::<()>()).await;
             self.after(after)
         } else {
             shown
@@ -254,4 +261,67 @@ fn a_courier_leaves_the_mails_of_other_spaces_alone() {
     let again = Fetching::start(own.cluster(), Space::of(&office), runner.running());
     again.until(|| office.kept("a").as_deref() == Some("ctx 201 there"));
     again.until(|| own.cluster().is_empty());
+}
+
+#[test]
+fn an_answer_is_handed_back_as_soon_as_the_daemon_gave_it() {
+    let (office, home) = (Office::new(), Cluster::new());
+    let mut runner = Runner::new(&home);
+    let fetching = Fetching::start(&home, Space::of(&office), runner.running());
+    for path in ["/1", "/2", "/3"] {
+        office.asks("a", path);
+        fetching.brings(&mut runner);
+        assert_eq!(Office::does(&mut runner, path.as_bytes()), asked(path));
+        fetching.goes_on();
+        let told = format!("ctx 201 {path}");
+        assert_eq!(office.kept("a"), Some(told), "at once");
+    }
+}
+
+#[test]
+fn a_shard_is_asked_again_at_once_unless_it_answers_nothing_too_soon() {
+    let (office, home) = (Office::new(), Cluster::new());
+    for path in ["/1", "/2", "/3", "/4", "/5"] {
+        office.asks("a", path);
+    }
+    let runner = Runner::new(&home);
+    // As one that cannot be reached does.
+    let space = Space {
+        waits: Duration::from_millis(1),
+        ..Space::of(&office)
+    };
+    let (times, shown) = (Arc::clone(&space.asked), Arc::clone(&space.shown));
+    let fetching = Fetching::start(&home, space, runner.running());
+    fetching.goes_on();
+    assert_eq!(shown.load(Ordering::Relaxed), 5, "it showed two at a time");
+    (0..20).for_each(|_| fetching.goes_on());
+    let often = times.load(Ordering::Relaxed);
+    assert!((4..=7).contains(&often), "once a second, not {often} times");
+}
+
+#[test]
+fn an_answer_that_a_space_has_is_forgotten_though_nobody_heard_so() {
+    let (office, home) = (Office::new(), Cluster::new());
+    let mut runner = Runner::new(&home);
+    let space = Space::of(&office);
+    let unheard = Arc::clone(&space.unheard);
+    let first = Fetching::start(&home, space.clone(), runner.running());
+    office.asks("a", "/one");
+    first.brings(&mut runner);
+    assert_eq!(Office::does(&mut runner, b"1"), asked("/one"));
+    unheard.store(1, Ordering::Relaxed);
+    first.until(|| office.kept("a").as_deref() == Some("ctx 201 1"));
+    drop(first);
+    assert!(!home.is_empty(), "nobody heard that the app has it");
+    assert!(office.awaited().is_empty(), "nothing is to be fetched");
+
+    unheard.store(1, Ordering::Relaxed);
+    let second = Fetching::start(&home, space, runner.running());
+    second.until(|| home.is_empty());
+    assert_eq!(unheard.load(Ordering::Relaxed), 0, "it told again");
+    second.goes_on();
+    let calls = || home.shard.asked.load(Ordering::Relaxed);
+    let before = calls();
+    (0..20).for_each(|_| second.goes_on());
+    assert_eq!(calls(), before, "there is nothing left to look for");
 }

@@ -57,15 +57,6 @@ impl Address {
     }
 }
 
-impl Home {
-    /// How many bytes it takes.
-    pub(crate) const fn size(&self) -> usize {
-        match self {
-            Self::Here(key) | Self::Abroad(Address { key, .. }) => key.len(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use oleaph_storage::{MailId, Mailed, Unanswered};

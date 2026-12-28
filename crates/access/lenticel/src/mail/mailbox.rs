@@ -73,10 +73,10 @@ impl Letter {
         self.id
     }
 
-    /// How many bytes it takes.
+    /// How many bytes its request takes.
     #[must_use]
     pub const fn size(&self) -> usize {
-        self.home.size().saturating_add(self.payload.len())
+        self.payload.len()
     }
 }
 
