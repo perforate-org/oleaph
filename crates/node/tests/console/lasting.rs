@@ -75,6 +75,9 @@ fn has(console: &mut Console, addr: &str, long: &str) {
     assert!(got.ends_with(long), "{got:.200}");
 }
 
+//= docs/copies.md#copy-the-whole-database
+//# The keeper can copy the archive too: all keys, graphs and buckets of the
+//# cluster
 #[test]
 fn a_cluster_comes_back_from_copies_of_its_archive() {
     let (lasting, old, new) = (
@@ -147,6 +150,8 @@ fn a_cluster_comes_back_from_copies_of_its_archive() {
     assert!(!whole_again && why.contains("not all came back"), "{why}");
 }
 
+//= docs/copies.md#copy-the-whole-database
+//# Members of a `bft` committee each copy their own archive
 #[test]
 fn a_bft_space_comes_back_from_copies_of_its_archive() {
     let (lasting, old, new) = (

@@ -165,20 +165,22 @@ fn an_app_s_history_tells_each_change_and_who_made_it() {
     );
 }
 
+//= docs/apps.md#see-who-published-what
+//# The last 100 are kept, until the app is uninstalled.
 #[test]
 fn the_newest_changes_of_an_app_stay() {
     let meta = Alone::empty();
     let app: AppName = "shop".parse().unwrap();
     let of = (Space::founding().id(), &app);
     let counted = || told(&meta, "shop", Installer::Operator).unwrap();
-    let many = u64::try_from(KEPT).unwrap() + 2;
+    let many = 102;
     for at in 0..many {
         let mut txn = meta.begin().now_or_never().unwrap().unwrap();
         let act = Act::new(Author::Operator, at);
         note(&mut txn, of, (Change::Live, version(b"one")), &act).unwrap();
         let _version = txn.commit().now_or_never().unwrap().unwrap();
         let there = usize::try_from(at).unwrap() + 1;
-        assert_eq!(counted().len(), there.min(KEPT));
+        assert_eq!(counted().len(), there.min(100));
     }
     let told = counted();
     let at = |entry: &String| entry.split_once(' ').unwrap().0.parse::<u64>().unwrap();

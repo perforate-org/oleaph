@@ -88,6 +88,8 @@ fn over<F: Future<Output = ()>>(seed: u64, test: impl FnOnce(&'static Cluster) -
 const PERSON: &str = "CREATE TABLE person (no INTEGER PRIMARY KEY, name TEXT NOT NULL, \
                       age SMALLINT DEFAULT 18)";
 
+//= docs/tables.md#tables
+//# The declaration then holds for writes in GQL as well as in SQL.
 #[test]
 fn whoever_writes_keeps_to_a_table_in_either_language() {
     over(301, async |cluster| {
@@ -424,6 +426,8 @@ async fn busy(cluster: &Cluster, who: i64) -> usize {
     refused
 }
 
+//= docs/tables.md#tables
+//# Others go on reading and writing meanwhile.
 #[test]
 fn a_table_is_declared_while_others_write() {
     for seed in 310..313 {
@@ -516,6 +520,8 @@ fn numbers(rows: &[Vec<Value>]) -> Vec<i64> {
     numbers.collect()
 }
 
+//= docs/tables.md#numbers-and-uuids
+//# No number repeats
 #[test]
 fn a_column_numbers_the_rows_that_say_nothing_of_it() {
     over(121, async |cluster| {

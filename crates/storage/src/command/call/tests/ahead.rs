@@ -209,6 +209,9 @@ fn a_shard_counts_the_fuel_the_call_burned_on_it() {
     assert_eq!(spent, [7]);
 }
 
+//= docs/apps.md#byzantine-fault-tolerant-spaces
+//# Each committee checks the values that are its own and runs the call again,
+//# so no node in between is trusted.
 /// A lie about a shard's own keys: it refuses it.
 #[test]
 fn a_shard_refuses_a_claim_its_keys_do_not_bear_out() {

@@ -226,6 +226,8 @@ module references {
     }
   }
 
+  //= docs/tables.md#keys-and-references
+  //# allow only values that the other table has
   /// Each row names what is there, or nothing, once the reference is settled.
   val eachIsThere = phase == Settled implies
     Children.forall(v => names.get(v) == Nothing or there.contains(names.get(v)))

@@ -228,6 +228,8 @@ fn nodes_of_a_value_are_found_in_its_index() {
     }
 }
 
+//= docs/queries.md#indexes
+//# An index on edges finds the edges and both of their ends
 #[test]
 fn edges_of_a_value_are_found_in_their_index_with_both_ends() {
     for ask in ASKS {

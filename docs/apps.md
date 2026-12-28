@@ -278,7 +278,7 @@ changes, keep it one that the version before can read.
 
 Reads that span shards, and reads of a `cft` shard that keeps its keys in pages, have the fuel of
 writes. A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for
-the next height.
+the next height. There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB.
 
 ## Call an app over HTTP
 

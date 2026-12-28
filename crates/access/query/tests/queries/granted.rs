@@ -49,6 +49,8 @@ async fn counted(queries: &Queries<'_, Cluster>, reader: Option<u8>, text: Text)
     answer.rows()[0].clone()
 }
 
+//= docs/queries.md#permissions
+//# What someone may not see is answered as if it did not exist
 #[test]
 fn one_is_answered_as_if_there_were_what_they_may_see() {
     SimRuntime::with_seed(61).block_on(async {
@@ -192,6 +194,8 @@ fn each_is_told_of_what_is_their_own() {
     });
 }
 
+//= docs/postgresql.md#say-who-may-connect
+//# Hidden tables and columns are missing from `pg_catalog` too.
 #[test]
 fn the_system_tells_of_the_tables_that_one_may_see() {
     SimRuntime::with_seed(68).block_on(async {
@@ -423,6 +427,9 @@ async fn listen(queries: &Queries<'_, Cluster>, told: &mut BTreeMap<String, u32>
     }
 }
 
+//= docs/queries.md#permissions
+//# A query that starts after a `REVOKE` returned answers under the new
+//# permissions
 #[test]
 fn nobody_reads_a_secret_that_was_written_once_they_may_not() {
     for seed in 63..67 {

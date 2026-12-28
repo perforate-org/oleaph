@@ -38,6 +38,8 @@ fn indexes(asked: &Asked) -> Vec<(String, Purpose)> {
     indexes.collect()
 }
 
+//= docs/tables.md#keys-and-references
+//# allow only values that the other table has
 #[test]
 fn a_row_names_only_what_is_there() {
     let mut asked = people("REFERENCES team");
@@ -55,6 +57,9 @@ fn a_row_names_only_what_is_there() {
     assert_eq!(teams(&asked), [(10, Some(1)), (11, Some(1)), (13, None)]);
 }
 
+//= docs/tables.md#keys-and-references
+//# The check comes at the end of the statement, or of the transaction with
+//# `DEFERRABLE INITIALLY DEFERRED`.
 #[test]
 fn a_statement_is_looked_at_as_a_whole() {
     let mut asked = people("REFERENCES team");
@@ -129,6 +134,9 @@ fn some_are_not_let_go_even_when_all_would_be_well() {
     asked.changes("DELETE FROM team");
 }
 
+//= docs/tables.md#keys-and-references
+//# The check comes at the end of the statement, or of the transaction with
+//# `DEFERRABLE INITIALLY DEFERRED`.
 #[test]
 fn some_wait_until_all_is_over() {
     for (said, waits) in [

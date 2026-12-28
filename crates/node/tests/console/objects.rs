@@ -240,6 +240,8 @@ fn a_node_tells_of_the_chunks_no_node_has() {
     assert!(again.quit().is_empty(), "nothing more");
 }
 
+//= docs/storage.md#where-chunks-are-stored-in-a-cft-space
+//# `dismiss <id>` gives up a node that is gone for good
 #[test]
 fn a_node_that_offers_room_is_a_keeper_until_it_is_dismissed() {
     let dir = tempfile::tempdir().unwrap();

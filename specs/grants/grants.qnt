@@ -185,16 +185,21 @@ module grants {
   // Properties
   // ------------------------------------------------------------------
 
+  //= docs/queries.md#permissions
+  //# A query that starts after a `REVOKE` returned answers under the new
+  //# permissions
   /// Whoever was told something could see it, at a moment when it was so and
   /// that is not before they asked, unless they asked of a moment before: then
   /// it is that one, and they could still see at one since they asked.
-  val safety: bool = told.forall(t =>
+  val asTheyMaySee: bool = told.forall(t =>
     if (t.at < t.since) and {
       written.get(t.at) == t.what,
       allowed.get(t.at).contains(t.who),
       t.since.to(now).exists(at => allowed.get(at).contains(t.who)),
     } else
       t.since.to(now).exists(at => written.get(at) == t.what and allowed.get(at).contains(t.who)))
+
+  val safety: bool = asTheyMaySee
 
   // Witnesses: a simulation finds a state where each is false.
 

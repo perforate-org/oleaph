@@ -478,6 +478,9 @@ fn varied(len: usize) -> Vec<u8> {
         .collect()
 }
 
+//= docs/storage.md#oleaph-storage
+//# The bodies of larger ones are cut into chunks of 1 MiB, which are stored
+//# separately
 #[tokio::test]
 async fn a_body_past_the_entry_lies_in_chunks_of_a_mebibyte() {
     let catalog = catalog_with(&["notes", "other"]).await;

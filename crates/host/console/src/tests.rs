@@ -127,6 +127,8 @@ async fn answer(
 
 const NOW: Deadline = Deadline::from_millis(1_798_000_000_000);
 
+//= docs/browser.md#open-it
+//# A link works once, within ten minutes.
 #[tokio::test]
 async fn a_browser_signs_in_with_a_link_and_then_with_its_key() {
     let dir = tempfile::tempdir().unwrap();
@@ -308,6 +310,8 @@ async fn a_directory_that_fails_is_told_of() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{why}");
 }
 
+//= docs/browser.md#open-it
+//# A link works once, within ten minutes.
 #[test]
 fn an_invitation_lasts_ten_minutes() {
     let dir = tempfile::tempdir().unwrap();
@@ -315,7 +319,7 @@ fn an_invitation_lasts_ten_minutes() {
     let [one, other] = [1, 2].map(|seed| Browser::new(seed).principal());
     let first = folder.invite(NOW).unwrap();
     let second = folder.invite(NOW).unwrap();
-    let last = NOW.after(LASTS);
+    let last = NOW.after(Duration::from_secs(10 * 60));
     folder.enrol(&one, &first, last).unwrap();
     assert!(folder.includes(&one).unwrap(), "good to the last moment");
     let late = last.after(Duration::from_millis(1));
@@ -340,6 +344,8 @@ fn a_new_invitation_has_those_that_expired_forgotten() {
     assert_eq!(kept().count(), 2, "the first is gone");
 }
 
+//= docs/browser.md#who-can-sign-in
+//# Remove the file to shut the browser out at once.
 #[test]
 fn an_operator_whose_file_is_removed_is_none() {
     let dir = tempfile::tempdir().unwrap();

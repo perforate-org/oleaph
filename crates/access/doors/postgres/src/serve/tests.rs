@@ -411,6 +411,9 @@ fn a_transaction_is_done_as_one_or_not_at_all() {
     });
 }
 
+//= docs/postgresql.md#transactions
+//# `CREATE TABLE`, `CREATE INDEX` and other declarations can be part of a
+//# transaction, and roll back with it.
 #[test]
 fn tables_are_declared_in_a_transaction_with_their_rows() {
     over(14, async |server| {
@@ -454,6 +457,9 @@ fn tables_are_declared_in_a_transaction_with_their_rows() {
     });
 }
 
+//= docs/postgresql.md#transactions
+//# A `READ ONLY` transaction reads one moment, and does not fail because of
+//# other writes.
 #[test]
 fn a_transaction_that_only_reads_sees_one_moment() {
     over(4, async |server| {
@@ -543,6 +549,8 @@ fn a_table_is_changed_as_a_statement_says_or_told_why_not() {
     });
 }
 
+//= docs/postgresql.md#transactions
+//# One that lost to another fails with `40001`
 #[test]
 fn of_two_transactions_that_meet_one_is_refused() {
     over(5, async |server| {
@@ -905,6 +913,9 @@ async fn of_new_york(client: &mut Client) {
     }
 }
 
+//= docs/postgresql.md#time
+//# `SET TimeZone = 'Asia/Tokyo'` changes how a connection shows and reads
+//# `timestamptz`.
 #[test]
 fn moments_are_told_by_the_clocks_of_the_zone_that_is_set() {
     over(19, async |server| {
@@ -959,6 +970,9 @@ fn moments_are_told_by_the_clocks_of_the_zone_that_is_set() {
     });
 }
 
+//= docs/postgresql.md#time
+//# `SET TimeZone = 'Asia/Tokyo'` changes how a connection shows and reads
+//# `timestamptz`.
 #[test]
 fn moments_are_found_by_the_clocks_of_the_zone_that_is_set() {
     over(20, async |server| {

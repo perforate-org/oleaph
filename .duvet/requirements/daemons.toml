@@ -1,0 +1,14 @@
+# What docs/daemons.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/daemons.md#oleaph-daemons"
+quote = "one of them runs the program and the others wait"
+
+[[spec]]
+target = "docs/daemons.md#oleaph-daemons"
+quote = "another continues from the same point"
+
+[[spec]]
+target = "docs/daemons.md#the-program-s-own-data"
+quote = "What it writes while it handles one message is stored once, when it is done, so a counter does not count twice after a crash."

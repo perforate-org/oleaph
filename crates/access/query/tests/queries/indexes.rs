@@ -360,6 +360,8 @@ fn made_while_busy(seed: u64) {
     });
 }
 
+//= docs/queries.md#indexes
+//# Others read and write the graph meanwhile.
 #[test]
 fn an_index_is_made_and_dropped_while_others_write() {
     (72..74).for_each(made_while_busy);
@@ -425,6 +427,9 @@ fn whoever_meets_a_newer_index_goes_by_it_from_then_on() {
     });
 }
 
+//= docs/queries.md#indexes
+//# With a uniqueness constraint, a statement that makes a second node with the
+//# same value fails.
 #[test]
 fn a_value_that_only_one_may_have_is_given_once() {
     SimRuntime::with_seed(75).block_on(async {

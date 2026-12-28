@@ -165,6 +165,9 @@ fn what_an_edge_carries_changes() {
     );
 }
 
+//= docs/tables.md#columns-inside-the-edge
+//# Values outside are kept apart, as are those of a second edge that has the
+//# same ends and the same value.
 #[test]
 fn what_does_not_fit_is_kept_apart() {
     let mut asked = two();

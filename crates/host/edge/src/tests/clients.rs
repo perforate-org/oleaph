@@ -99,6 +99,8 @@ fn asking(origin: &str) -> Request<Full<Bytes>> {
         .unwrap()
 }
 
+//= docs/https.md#https
+//# It speaks HTTP/2 and HTTP/1.1.
 #[tokio::test]
 async fn a_request_is_told_alike_in_either_version_of_http() {
     let edge = Edge::open().await;
@@ -185,6 +187,8 @@ async fn a_client_that_asks_for_nothing_more_is_let_go() {
     assert!(late.is_ok(), "though its machine still answers");
 }
 
+//= docs/https.md#https
+//# it sends everyone to the HTTPS origin (308)
 #[tokio::test]
 async fn whoever_comes_without_tls_is_sent_to_the_edge() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

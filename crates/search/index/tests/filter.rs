@@ -58,6 +58,8 @@ fn six() -> Tried<Index> {
     Ok(index)
 }
 
+//= docs/search-engine.md#what-a-search-can-ask
+//# A condition as after `WHERE` in SQL
 #[test]
 fn a_filter_is_true_false_or_unknown_as_in_sql() {
     let index = six().unwrap();
@@ -275,6 +277,8 @@ fn stated() -> impl Strategy<Value = Stated> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
+    //= docs/search-engine.md#what-a-search-can-ask
+    //# A condition as after `WHERE` in SQL
     /// However the documents were written over, merged and saved, a filter
     /// finds those that a look at each finds.
     #[test]

@@ -301,6 +301,8 @@ async fn a_job_puts_a_version_by_its_token() {
     }
 }
 
+//= docs/apps.md#let-a-ci-service-publish-an-app
+//# show the version of a pull request, on data of its own
 #[tokio::test]
 async fn a_pull_request_s_job_puts_an_app_of_its_own_and_removes_it() {
     let entrance = entrance();

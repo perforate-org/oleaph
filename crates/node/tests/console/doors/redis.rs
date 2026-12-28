@@ -74,6 +74,8 @@ fn a_node_serves_redis_clients_itself() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/redis.md#redis-clients
+//# `--redis-db <n>=<name>` adds other spaces, for `SELECT <n>`
 #[test]
 fn a_redis_client_selects_a_space_by_its_number() {
     let dir = tempfile::tempdir().unwrap();

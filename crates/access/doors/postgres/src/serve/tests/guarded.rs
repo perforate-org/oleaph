@@ -77,6 +77,8 @@ async fn anyone(server: &'static Server) -> Client {
     client
 }
 
+//= docs/postgresql.md#say-who-may-connect
+//# Passes are taken over TLS or from the same machine only.
 #[test]
 fn who_shows_nobody_is_told_nothing() {
     over(31, async |server| {
@@ -103,6 +105,8 @@ fn who_shows_nobody_is_told_nothing() {
     });
 }
 
+//= docs/postgresql.md#say-who-may-connect
+//# Passes are taken over TLS or from the same machine only.
 #[test]
 fn a_pass_is_asked_for_only_where_nobody_else_reads_it() {
     over(32, async |server| {
@@ -192,6 +196,8 @@ fn a_reader_sees_what_they_were_granted() {
     });
 }
 
+//= docs/postgresql.md#say-who-may-connect
+//# What was not granted fails with `42501`.
 #[test]
 fn a_reader_changes_nothing() {
     over(35, async |server| {
@@ -375,6 +381,9 @@ fn a_writer_says_who_may_do_what() {
     });
 }
 
+//= docs/postgresql.md#transactions
+//# If permissions change while someone other than a writer has one open, it
+//# fails with `40001`.
 #[test]
 fn a_transaction_tells_of_no_time_when_one_saw_something_else() {
     over(36, async |server| {
@@ -439,6 +448,8 @@ fn trusting(certificate: &CertifiedKey<rcgen::KeyPair>, protocols: &[&[u8]]) -> 
     config
 }
 
+//= docs/postgresql.md#say-who-may-connect
+//# Passes are taken over TLS or from the same machine only.
 #[test]
 fn a_pass_is_taken_over_what_is_encrypted() {
     over(37, async |server| {
@@ -492,6 +503,10 @@ fn what_is_said_before_it_is_encrypted_is_not_taken_for_encrypted() {
     });
 }
 
+//= docs/postgresql.md#say-who-may-connect
+//# so a renewed one needs no restart
+//= docs/https.md#https
+//# so replacing them needs no restart
 #[test]
 fn a_certificate_is_renewed_as_it_runs() {
     over(39, async |server| {

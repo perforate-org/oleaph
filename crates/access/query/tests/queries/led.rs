@@ -231,6 +231,8 @@ fn what_is_signed_is_done_once_and_told_whatever_becomes_of_the_answer() {
     });
 }
 
+//= docs/queries.md#changing-the-graph
+//# In a `bft` space callers change the graph through an app only
 #[test]
 fn only_an_app_changes_what_a_committee_keeps_for_someone() {
     SimRuntime::with_seed(89).block_on(async {

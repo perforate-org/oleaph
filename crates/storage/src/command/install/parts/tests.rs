@@ -53,6 +53,9 @@ fn app(engine: &[u8], image: &[u8], within: Option<()>) -> Vec<u8> {
     }
 }
 
+//= docs/apps.md#install-an-app
+//# Apps built on the same engine, as all JavaScript apps are, share the parts
+//# that hold it: they are kept once
 #[test]
 fn apps_of_one_engine_share_its_parts_wherever_it_lies() {
     let engine = noise(1, Packed::PART + SECTION);
@@ -236,6 +239,9 @@ fn what_unpacks_to_no_part_is_told() {
     assert!(Packed::new(&long[1..]).unpack().is_ok(), "packed too");
 }
 
+//= docs/apps.md#install-an-app
+//# Where the version before has another part in the same place, the new one is
+//# packed over it
 #[test]
 fn a_part_packs_over_the_one_it_replaces() {
     let before = noise(1, Packed::PART);

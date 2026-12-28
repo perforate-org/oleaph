@@ -143,6 +143,9 @@ fn teas(count: usize) -> String {
     teas.join("\n")
 }
 
+//= docs/search-engine.md#oleaph-search-on-its-own
+//# After `200`, searches find the documents already. After `202` they are
+//# stored, and found a little later.
 #[test]
 fn what_is_put_is_found_at_once_and_after_the_engine_starts_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -372,6 +375,9 @@ fn all_have(engine: &Engine, server: &Server, (n, count): (u32, u32)) {
     );
 }
 
+//= docs/search-engine.md#from-postgresql
+//# Nobody else can change the documents of such an index: the request is
+//# refused with `409`.
 #[test]
 fn an_index_is_filled_from_a_table_and_follows_it() {
     let Some(server) = Server::start("") else {

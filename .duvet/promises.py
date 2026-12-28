@@ -102,8 +102,8 @@ def backing(path: str, source: str, line: int) -> Backing:
         # Up to a line that is indented as little: the next definition, or
         # the comment above it. Closing brackets belong to it still.
         found = item(
-            r"(?P<text>(?P<indent>[ \t]*)val (?P<name>\w+)\b.*?)(?=^(?P=indent)[^\s)}\]]|^\}|\Z)",
-            "a `val`",
+            r"(?P<text>(?P<indent>[ \t]*)(?:val|def) (?P<name>\w+)\b.*?)(?=^(?P=indent)[^\s)}\]]|^\}|\Z)",
+            "a `val` or `def`",
         )
         name = found["name"]
         safety = re.search(

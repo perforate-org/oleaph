@@ -47,6 +47,8 @@ async fn agree(cluster: &Cluster, queries: &Queries<'_, Cluster>, caller: Caller
     }
 }
 
+//= docs/queries.md#permissions
+//# An app chooses whose permissions a query has.
 #[test]
 fn an_app_tells_its_caller_what_they_may_see() {
     SimRuntime::with_seed(84).block_on(async {

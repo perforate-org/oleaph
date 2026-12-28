@@ -404,6 +404,9 @@ mod tests {
         editions
     }
 
+    //= docs/apps.md#try-a-version-and-go-back
+    //# Of each app a space keeps the version that runs, the last three that
+    //# ran before it, and the last three that were tried.
     #[test]
     fn those_it_ran_last_are_kept() {
         assert_eq!(installed(&[1]), of(1, &[], &[]));
@@ -504,6 +507,9 @@ mod tests {
     }
 
     proptest! {
+        //= docs/apps.md#try-a-version-and-go-back
+        //# Of each app a space keeps the version that runs, the last three
+        //# that ran before it, and the last three that were tried.
         #[test]
         fn whatever_is_asked_keeps_few_and_none_twice(
             asked in prop::collection::vec((0_u8..9, 0_u8..3), 0..24),

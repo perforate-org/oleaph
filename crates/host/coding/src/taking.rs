@@ -190,6 +190,9 @@ mod tests {
         response
     }
 
+    //= docs/https.md#compression
+    //# An answer goes uncompressed to a request with a cookie or an
+    //# `authorization` header that another site has the browser make.
     #[test]
     fn what_another_site_may_have_a_user_ask_goes_as_it_is() {
         const SITE: &str = "sec-fetch-site";
@@ -268,6 +271,8 @@ mod tests {
         }
     }
 
+    //= docs/https.md#compression
+    //# goes as the app made it
     #[tokio::test]
     async fn what_is_to_go_as_it_is_does() {
         let text = ("content-type", "text/plain");

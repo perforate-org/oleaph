@@ -120,6 +120,8 @@ async fn opened(of: &[&str], years: Years, dir: &Path) -> (Server, Fake, Names) 
     (server, authority, names)
 }
 
+//= docs/https.md#certificates-from-an-authority
+//# Each name gets a certificate of its own, when its first client comes
 #[tokio::test]
 async fn a_name_gets_a_certificate_as_the_first_client_asks_for_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -238,6 +240,8 @@ impl Records for Shared {
     }
 }
 
+//= docs/https.md#nodes-that-share-certificates
+//# One node has a certificate made, and all of them show it.
 #[tokio::test]
 async fn servers_that_share_the_records_have_one_certificate_made() {
     let dir = tempfile::tempdir().unwrap();

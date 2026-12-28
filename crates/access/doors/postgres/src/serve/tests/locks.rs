@@ -15,6 +15,8 @@ const WITHIN: &str = "gives [l:25], (), SELECT 1, within";
 const YES: &str = "gives [l:16], (t), SELECT 1, idle";
 const NO: &str = "gives [l:16], (f), SELECT 1, idle";
 
+//= docs/postgresql.md#locks
+//# hold across all nodes
 #[test]
 fn a_lock_keeps_others_out_until_it_is_given_back() {
     over(30, async |server| {
@@ -166,6 +168,8 @@ fn a_connection_that_leaves_has_no_locks() {
     });
 }
 
+//= docs/postgresql.md#locks
+//# `lock_timeout` bounds the wait.
 #[test]
 fn who_waits_too_long_is_told_so() {
     over(34, async |server| {
@@ -202,6 +206,8 @@ fn who_waits_too_long_is_told_so() {
     });
 }
 
+//= docs/postgresql.md#locks
+//# one of them is told `40P01`
 #[test]
 fn of_those_who_wait_for_each_other_one_gives_up() {
     over(35, async |server| {
@@ -290,6 +296,8 @@ fn who_waits_for_less_than_a_second_is_in_no_circle() {
     });
 }
 
+//= docs/postgresql.md#locks
+//# a transaction that it began while it held a lock is not committed
 #[test]
 fn what_began_with_a_lock_that_is_gone_is_not_done() {
     over(37, async |server| {

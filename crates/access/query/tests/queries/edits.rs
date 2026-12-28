@@ -246,6 +246,8 @@ fn upsert_at_once(seed: u64) {
     });
 }
 
+//= docs/tables.md#insert-or-update
+//# Rows written at the same time neither repeat nor fail.
 #[test]
 fn what_queries_at_once_insert_conflicts_with_what_the_others_did() {
     (51..54).for_each(upsert_at_once);

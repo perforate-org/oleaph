@@ -130,6 +130,8 @@ module numbers {
   val onlyCommitted = nodes.keys().forall(n =>
     Calls.forall(t => nodes.get(n) == Vertex(t) implies fate.get(t) == "committed"))
 
+  //= docs/tables.md#numbers-and-uuids
+  //# No number repeats
   /// A number given up is never given again: each below the next was given.
   val inTurn = nodes.keys() == 0.to(Latest - 1).filter(n => n < upcoming)
 

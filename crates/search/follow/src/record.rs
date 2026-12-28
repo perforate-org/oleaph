@@ -118,6 +118,9 @@ pub fn removal(record: &str) -> Option<String> {
 mod tests {
     use super::{Place, Record, Source, Then, removal};
 
+    //= docs/search-engine.md#from-postgresql
+    //# `GET /sources` then shows the SQL that removes what was made in the
+    //# database.
     #[test]
     fn a_record_says_how_to_remove_what_was_made() {
         let source = |rest: &str| {

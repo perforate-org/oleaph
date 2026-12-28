@@ -233,6 +233,9 @@ fn a_console_tells_how_the_other_nodes_fare() {
     drop(first.quit());
 }
 
+//= docs/browser.md#who-can-sign-in
+//# The page therefore opens on any node that runs, even when the others are
+//# gone.
 #[test]
 fn a_console_opens_while_no_shard_has_a_leader() {
     let dir = tempfile::tempdir().unwrap();

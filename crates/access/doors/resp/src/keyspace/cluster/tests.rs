@@ -35,6 +35,8 @@ fn three() -> Cluster {
         .led(slots(10923, None), 3)
 }
 
+//= docs/redis.md#redis-cluster
+//# For a key that another node leads it answers `MOVED <slot> <addr>`
 #[test]
 fn a_gateway_sends_a_client_to_the_slot_s_leader() {
     let cluster = three();
@@ -64,6 +66,9 @@ fn a_gateway_sends_a_client_to_the_slot_s_leader() {
     );
 }
 
+//= docs/redis.md#redis-cluster
+//# If the leader serves no Redis, the node that was asked passes the command
+//# on.
 #[test]
 fn slots_without_a_leader_with_a_gateway_are_the_gateway_s_own() {
     // Node 4 serves no Redis clients, and nothing names slots 100 on.

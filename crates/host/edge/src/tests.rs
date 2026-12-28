@@ -31,6 +31,9 @@ fn a_request_in_http_2_has_the_shape_of_one_in_http_1() {
     assert_eq!(header(&without, COOKIE.as_str()), [""; 0]);
 }
 
+//= docs/https.md#https
+//# An app sees who asks in `x-forwarded-for` and `x-forwarded-proto`, as the
+//# node saw them. What a client writes there itself is dropped.
 #[test]
 fn a_request_says_whom_it_comes_from_as_the_server_saw_and_not_as_it_claims() {
     let claiming = || {

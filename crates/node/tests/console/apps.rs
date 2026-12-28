@@ -390,6 +390,9 @@ pub(super) fn controlled_with(
     (console, web.to_owned(), peer)
 }
 
+//= docs/apps.md#install-an-app
+//# Clients whose keys the console's `controllers <name> <key>…` lists can do
+//# the same from elsewhere, with `oleaph apps`.
 #[test]
 fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
     let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -783,6 +786,8 @@ fn an_app_with_a_handler_answers_every_request_under_its_path() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/apps.md#watch-an-app
+//# Whoever visits sees a `500`; the reason is the operator's alone.
 #[test]
 fn an_operator_reads_why_an_app_failed_and_how_long_its_pages_took() {
     let dir = tempfile::tempdir().unwrap();
@@ -1125,6 +1130,8 @@ fn an_app_answers_at_a_domain_that_names_it_and_it_names() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/queries.md#over-http
+//# so a node answers `403` for the other spaces
 #[test]
 fn a_node_answers_the_queries_of_a_space_it_is_told_to() {
     let asked = |flags: &[&str], (path, query): (&str, &str), wanted: &str| {

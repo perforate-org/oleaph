@@ -293,6 +293,8 @@ module indexes {
     marks.get(p) <= known.get(c),
   }
 
+  //= docs/queries.md#indexes
+  //# Others read and write the graph meanwhile.
   /// What a query finds in an index it trusts is what a look at every
   /// vertex finds.
   val asIfEveryVertexWereRead =
@@ -304,6 +306,9 @@ module indexes {
   val noneIsLeftBehind = phase <= Leaving implies
     entries.forall(((x, v)) => has.get(v) == x)
 
+  //= docs/queries.md#indexes
+  //# With a uniqueness constraint, a statement that makes a second node with
+  //# the same value fails.
   /// No two vertices have one value once the index says so.
   val oneEach = (Unique and phase == Ready) implies
     Vertices.forall(v => Vertices.forall(w =>

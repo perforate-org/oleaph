@@ -549,6 +549,8 @@ module keeping {
   // What holds
   // ------------------------------------------------------------------
 
+  //= docs/copies.md#remove-old-copies
+  //# Remove what no moment of the last 90 days needs.
   /// Every page at a place can be restored from what is there, but for what
   /// the place lost.
   def whole: bool =
@@ -568,6 +570,9 @@ module keeping {
         }
     })
 
+  //= docs/copies.md#copy-buckets
+  //# If an object changes while the copy is made, the copy has either the old
+  //# or the new version of it.
   /// A page misses nothing written before its moment.
   def current: bool =
     files.keys().forall(file => match files.get(file) {
@@ -576,6 +581,8 @@ module keeping {
           log.indices().exists(i => i >= page.seen and log[i].get(key) == page.held.get(key)))
     })
 
+  //= docs/copies.md#copy-buckets
+  //# Old copies stay
   /// Every moment to go back to is shown by the page that showed it first.
   def lasting: bool =
     Places.forall(place => once.get(place).forall(page =>

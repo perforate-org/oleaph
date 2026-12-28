@@ -96,6 +96,8 @@ fn a_privilege_is_a_right() {
     }
 }
 
+//= docs/queries.md#granting-in-sql
+//# `ON ALL TABLES` grants on the tables there are now, not on later ones.
 #[test]
 fn all_tables_are_those_that_there_are() {
     let on = |right: &Right| [post(), likes()].map(|of| Permit::new(of, right.clone()));

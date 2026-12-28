@@ -1,0 +1,54 @@
+# What docs/redis.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/redis.md#redis-clients"
+quote = "`--redis-db <n>=<name>` adds other spaces, for `SELECT <n>`"
+
+[[spec]]
+target = "docs/redis.md#commands"
+quote = "no other write comes between"
+
+[[spec]]
+target = "docs/redis.md#what-differs-from-redis"
+quote = "An `MSET` over several shards commits all of its keys or none."
+
+[[spec]]
+target = "docs/redis.md#what-differs-from-redis"
+quote = "A `DEL` over several shards removes each key on its own."
+
+[[spec]]
+target = "docs/redis.md#what-differs-from-redis"
+quote = "`EXEC` and `WATCH` answer `CROSSSLOT` when their keys are on several shards."
+
+[[spec]]
+target = "docs/redis.md#what-differs-from-redis"
+quote = "`EXEC` fails and writes nothing"
+
+[[spec]]
+target = "docs/redis.md#what-differs-from-redis"
+quote = "`GET` of a hash answers nil. `SET NX` over a hash answers `WRONGTYPE`."
+
+[[spec]]
+target = "docs/redis.md#what-differs-from-redis"
+quote = "A request holds at most 64 MiB in all"
+
+[[spec]]
+target = "docs/redis.md#what-differs-from-redis"
+quote = "`SCAN` and `KEYS` show only keys that were written through Redis."
+
+[[spec]]
+target = "docs/redis.md#counters-with-bounds"
+quote = "If the sum would leave the bounds, nothing is written and the answer is nil."
+
+[[spec]]
+target = "docs/redis.md#counters-with-bounds"
+quote = "Inside `MULTI`, a sum out of bounds fails the whole `EXEC`."
+
+[[spec]]
+target = "docs/redis.md#redis-cluster"
+quote = "For a key that another node leads it answers `MOVED <slot> <addr>`"
+
+[[spec]]
+target = "docs/redis.md#redis-cluster"
+quote = "If the leader serves no Redis, the node that was asked passes the command on."

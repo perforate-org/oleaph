@@ -655,6 +655,9 @@ fn an_edit_keeps_the_entries_of_the_nodes_it_changes() {
     }
 }
 
+//= docs/queries.md#indexes
+//# A value without an order, such as NaN, cannot be written to an indexed
+//# property.
 #[test]
 fn a_value_that_has_no_place_in_an_index_is_not_kept() {
     let endless = Value::Float64(f64::INFINITY);
