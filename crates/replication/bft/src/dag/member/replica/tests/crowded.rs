@@ -19,6 +19,13 @@ fn crowd(cluster: &Cluster) -> (Vec<Waited<'_>>, Error) {
     panic!("it takes any number in");
 }
 
+//= docs/protection.md#writes-that-wait-for-a-committee
+//# **A write that finds no room is refused at once.**
+//= docs/protection.md#writes-that-wait-for-a-committee
+//# What the committee decides about itself has a part of its own.
+//= docs/protection.md#writes-that-wait-for-a-committee
+//# **Who holds much leaves as much again.** Those who write to one space
+//# hold at most as much as they leave to others
 #[test]
 fn a_replica_takes_no_more_in_than_it_has_room_for() {
     let cluster = Cluster::new();
@@ -43,6 +50,9 @@ fn a_replica_takes_no_more_in_than_it_has_room_for() {
     cluster.run(1, put(18, "c", &vec![1; LONG]));
 }
 
+//= docs/protection.md#writes-that-wait-for-a-committee
+//# **A write that expired as it waited is dropped**, and takes no room in a
+//# block.
 #[test]
 fn a_command_that_expired_as_it_waited_goes_with_no_block() {
     let cluster = Cluster::new();

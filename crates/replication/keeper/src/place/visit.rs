@@ -199,6 +199,8 @@ mod tests {
         assert!(matches!(late, Err(Trouble::Slow)), "{late:?}");
     }
 
+    //= docs/copies.md#remove-old-copies
+    //# it first waits four hours for copies in progress to end
     #[tokio::test(start_paused = true)]
     async fn files_are_removed_only_while_a_mark_keeps_others_off() {
         let dir = tempfile::tempdir().unwrap();
@@ -208,10 +210,12 @@ mod tests {
         let mark = Mark::put(&files, folder).unwrap();
         let refused = Visit::begin(&files, folder.to_owned());
         assert!(matches!(refused, Err(Trouble::Marked)), "{refused:?}");
+        let four_hours = Duration::from_secs(4 * 60 * 60);
         let mut waited = Duration::ZERO;
         for (until, may) in [
             (FRESH, false),
-            (SETTLED, true),
+            (four_hours.saturating_sub(Duration::from_nanos(1)), false),
+            (four_hours, true),
             (SETTLED.saturating_mul(4), true),
             (STOPPED, false),
         ] {

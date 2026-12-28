@@ -57,6 +57,9 @@ fn agreed(cluster: &Cluster, acked: &BTreeSet<Vec<u8>>) -> Holdings {
     first
 }
 
+//= docs/architecture.md#splitting
+//# every replica cuts the state at the same key, and the right half becomes a
+//# new shard with the same members
 #[test]
 fn both_halves_keep_their_keys_and_take_writes() {
     SimRuntime::with_seed(11).block_on(async {
@@ -109,6 +112,9 @@ fn both_halves_keep_their_keys_and_take_writes() {
     });
 }
 
+//= docs/architecture.md#splitting
+//# A node that missed the split opens an empty replica when it hears from the
+//# new shard, and gets its state from the leader.
 #[test]
 fn a_node_that_missed_the_split_comes_to_hold_both_halves() {
     SimRuntime::with_seed(12).block_on(async {

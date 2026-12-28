@@ -136,6 +136,8 @@ fn a_shard_founded_for_all_is_shared_once_it_runs() {
     );
 }
 
+//= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+//# Choose an id that no shard has.
 #[test]
 fn only_a_steward_asks_for_a_shard_beside_one_it_placed_and_under_a_free_id() {
     let (mut directory, _) = sides();
@@ -318,6 +320,9 @@ fn moved() -> [Side; 3] {
     [directory, east, north]
 }
 
+//= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+//# goes by itself within a minute or so after the space moved away or was
+//# erased
 #[test]
 fn whoever_asks_has_the_shard_of_a_space_that_was_erased_removed() {
     let [mut directory, _, mut north] = moved();
@@ -368,6 +373,8 @@ fn a_shard_that_a_space_left_is_removed_once_it_erased_what_it_kept() {
     assert!(is_removed(&directory, NORTH), "gone");
 }
 
+//= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+//# It has to hold no space by then
 #[test]
 fn a_steward_alone_removes_a_shard_that_all_share() {
     let (mut directory, _) = sides();
@@ -384,6 +391,8 @@ fn a_steward_alone_removes_a_shard_that_all_share() {
     assert_eq!(refusal(&removes(&mut directory, EAST)), why);
 }
 
+//= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+//# is given up with the same command
 #[test]
 fn a_shard_that_never_ran_is_waited_for_no_longer_once_it_is_removed() {
     let (mut directory, _) = sides();
@@ -399,6 +408,8 @@ fn a_shard_that_never_ran_is_waited_for_no_longer_once_it_is_removed() {
     assert_eq!(refusal(&late), "nothing is awaited beside s3");
 }
 
+//= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+//# is given up with the same command
 #[test]
 fn a_shard_that_is_only_asked_for_is_asked_for_no_longer() {
     let (mut directory, _) = sides();
@@ -415,6 +426,8 @@ fn a_shard_that_is_only_asked_for_is_asked_for_no_longer() {
     let _heirs = born(&mut directory, &founded(NORTH, 2));
 }
 
+//= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+//# No shard that was started `like` it may be left.
 #[test]
 fn a_shard_goes_after_those_that_were_founded_beside_it() {
     let (mut directory, _) = sides();
