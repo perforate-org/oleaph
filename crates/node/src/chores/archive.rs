@@ -166,6 +166,11 @@ impl Archiving {
         self.tally.page()
     }
 
+    /// The next look begins a round, unless one is going on.
+    pub const fn hurry(&mut self) {
+        self.pace.since = None;
+    }
+
     /// Whether no round is to begin while the archive may lack `unsent`
     /// bytes: one is going on, or none is due.
     fn is_busy(&self, unsent: u64) -> bool {
@@ -572,6 +577,8 @@ mod tests {
         assert!(archiving.is_busy(0), "the next is not due yet");
         archiving.round = None;
         assert!(archiving.is_busy(0), "nor with none before it");
+        archiving.hurry();
+        assert!(!archiving.is_busy(0), "unless somebody waits for it");
     }
 
     #[test]

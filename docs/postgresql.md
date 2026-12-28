@@ -2,7 +2,7 @@
 
 With `--postgres <addr>` a node answers `psql` and PostgreSQL drivers in SQL. The name of the
 database is the name of the space, `default` unless given. [Tables](tables.md) describes the
-declarations.
+declarations, and [What works in SQL](support/sql.md) lists the statements, functions and types.
 
 ## Try it alone
 
@@ -56,8 +56,8 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 - `CREATE TABLE`, `CREATE INDEX` and other declarations can be part of a transaction, and roll back
   with it. On a table with about 60,000 rows or more, send them alone.
 - `ALTER TABLE` takes several changes separated by commas, all or none. `ALTER COLUMN` changes a
-  type, `NOT NULL` or `DEFAULT`; there is no `USING` yet. Changing a type, or several things in one
-  statement, does not work from about 60,000 rows on.
+  type, `NOT NULL` or `DEFAULT`; `USING` takes a plain cast, such as `age::text`. Changing a type,
+  or several things in one statement, does not work from about 60,000 rows on.
 
 ## Types and functions
 
@@ -114,5 +114,6 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 
 ## Not supported yet
 
-`LISTEN` and `DECLARE CURSOR`. (`UNLISTEN` and `CLOSE ALL`, which connection pools send, are
+`LISTEN`, `DECLARE CURSOR`, views, triggers and functions of your own, among others that [What works
+in SQL](support/sql.md) lists. (`UNLISTEN` and `CLOSE ALL`, which connection pools send, are
 accepted and do nothing.)
