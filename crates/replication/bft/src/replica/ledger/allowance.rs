@@ -31,6 +31,12 @@ impl Allowance {
         }
     }
 
+    /// How many bytes it is of: [`u64::MAX`] without a limit.
+    #[must_use]
+    pub const fn limit(&self) -> u64 {
+        self.limit
+    }
+
     /// A share of it, for one ledger, which holds nothing yet.
     #[must_use]
     pub fn share(&self) -> Share {
@@ -115,6 +121,7 @@ mod tests {
     #[test]
     fn the_ledger_that_holds_the_most_lets_some_go() {
         let allowance = Allowance::new(100);
+        assert_eq!(allowance.limit(), 100);
         let [one, other] = [allowance.share(), allowance.share()];
         assert!(!one.owes(60));
         assert!(!other.owes(40), "all that they may");

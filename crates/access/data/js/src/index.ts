@@ -8,10 +8,11 @@
 export * as t from "./query/column.ts";
 export type { DataType, KeyPartType, KeyType, ValueType } from "./type.ts";
 export { defineMap, TypedMap, readLimit, wholeMap, type Bounds, type RangeOptions, type Span } from "./map.ts";
+export { mark, split } from "./format.ts";
 export { DecodeError } from "./decode-error.ts";
 export { whole } from "./integer.ts";
 export { NodeId } from "./node.ts";
-export { IntegerLayout } from "./value.ts";
+export { IntegerLayout, type ValueLayout } from "./value.ts";
 export { Decimal } from "./query/decimal.ts";
 export { Float } from "./query/float.ts";
 export { Json, type JsonValue } from "./query/json.ts";

@@ -7,6 +7,10 @@ pub(crate) fn usable() -> Option<u64> {
     system::usable()
 }
 
+#[cfg(not(target_os = "linux"))]
+#[path = "memory/elsewhere.rs"]
+mod system;
+
 /// On Linux, `/proc` tells the machine's memory, and the control groups that
 /// the node is in, as a container or a service is, may each have a limit.
 #[cfg(target_os = "linux")]
@@ -88,19 +92,5 @@ mod system {
             assert_eq!(limit(first, mount), Some(4000), "of either version");
             assert_eq!(limit("2:pids:/d\n", mount), None, "of something else");
         }
-    }
-}
-
-/// Elsewhere, what the machine has.
-#[cfg(not(target_os = "linux"))]
-mod system {
-    use std::num::NonZeroU64;
-
-    use sysinfo::{MemoryRefreshKind, RefreshKind, System};
-
-    pub(super) fn usable() -> Option<u64> {
-        let memory = MemoryRefreshKind::nothing().with_ram();
-        let system = System::new_with_specifics(RefreshKind::nothing().with_memory(memory));
-        NonZeroU64::new(system.total_memory()).map(NonZeroU64::get)
     }
 }
