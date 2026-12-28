@@ -16,6 +16,13 @@
 //! holds every author's blocks, and is sent what it has lacked since it
 //! last said so ([`Message::Holds`], [`Reach::told`]).
 //!
+//! One that stood still for a while finds all that the others sent
+//! meanwhile at once, one author's before another's: the blocks lack each
+//! other, and are on their way. Asked for, each would come many times over,
+//! and take longer to take in than it was still. So while it catches up and
+//! an author's blocks come, it asks for none of theirs that are yet to come
+//! ([`Waits::to_ask`]).
+//!
 //! A member far behind lacks more than a message carries, and the others
 //! make more meanwhile. Once it took in a whole burst of one's blocks it
 //! asks that one for the next at once ([`Message::More`],
@@ -53,10 +60,11 @@ use oleaph_storage::StateLeaves;
 
 use super::core::{Core, Step};
 use super::{Block, Carried, Lean, Parcel, Section, Vertex};
-use super::{BlockId, Round};
+use super::{BlockId, Cited, Round};
 use crate::Time;
 use crate::checkpoint::{Height, Manifest, Part, Succession};
 use crate::replica::FAN;
+use crate::vertex::BlockHeader;
 use crate::view::Epoch;
 use crate::wire::{put_count, put_node, read_count, read_node};
 
@@ -455,7 +463,8 @@ fn held(reader: &mut Reader<'_>) -> Result<(Round, Held), DecodeError> {
 /// What a step leaves a member to ask the others for, each with the
 /// member to ask if it is one.
 ///
-/// The blocks it lacks it asks any member for, by name. Of a member
+/// The blocks it lacks, `wanted` of them ([`Step::wanted`]), it asks any
+/// member for, by name. Of a member
 /// whose block claims what it cannot check, it asks the blocks of the
 /// round that would show it, all that member holds: nothing names them.
 /// The parcel a block names and did not come with it asks of the
@@ -464,10 +473,13 @@ fn held(reader: &mut Reader<'_>) -> Result<(Round, Held), DecodeError> {
 /// A step says so each time, answered or not: the member asks again no
 /// sooner than an answer could have come.
 #[must_use]
-pub fn asks(step: &Step) -> Vec<(Option<NodeId>, Message)> {
+pub fn asks(
+    step: &Step,
+    wanted: impl IntoIterator<Item = BlockId>,
+) -> Vec<(Option<NodeId>, Message)> {
     let rounds = step.unshown().iter();
     let parcels = step.lacking().iter();
-    Message::wants(step.wanted().iter().copied())
+    Message::wants(wanted)
         .into_iter()
         .map(|want| (None, want))
         .chain(rounds.map(|(claimer, round)| (Some(*claimer), Message::All(*round))))
@@ -652,8 +664,11 @@ const AGAIN: u8 = 3;
 /// blocks of: it asks their authors for those, rather than wait for
 /// what was lost.
 ///
-/// The one that waits tells a lost block from a late one, by its own
-/// clock: the others of a round come about when the first does.
+/// The one that waits tells a lost block from a late one. By its own
+/// clock, the others of a round come about when the first does. But one
+/// that stood still for a while finds all that came meanwhile at once, and
+/// takes longer to take it in than any wait: an author's blocks come in
+/// their order, so while they still come, one that did not is on its way.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Waits {
     /// When it asks for the blocks of each round, and how many times
@@ -661,15 +676,30 @@ pub struct Waits {
     due: BTreeMap<Round, (Time, u8)>,
     /// The last round it was sent a block of.
     last: Option<Round>,
-    /// How far it held each author's blocks when it last asked.
-    held: Held,
+    /// The last round of each author that the author sent its block of.
+    came: Held,
+    /// The same, at the last beat.
+    before: Held,
+    /// The members whose own blocks came between the last two beats.
+    flows: BTreeSet<NodeId>,
+    /// How many beats on end it caught up while such blocks came.
+    beats: u8,
 }
 
+/// How many beats on end a member that catches up lets others send what is
+/// on its way before it asks for that all the same: a faulty one may let its
+/// blocks come ever later, and hold up what refers to them.
+const PATIENCE: u8 = 10;
+
 impl Waits {
-    /// Notes that a block of `round` came: if it is the first of a round
-    /// after all those that came, the member asks at `due` for the
+    /// Notes that `from` sent the block of `header`: if it is the first of a
+    /// round after all those that came, the member asks at `due` for the
     /// blocks of the round it then lacks.
-    pub fn heard(&mut self, round: Round, due: Time) {
+    pub fn heard(&mut self, from: NodeId, header: &BlockHeader, due: Time) {
+        let round = header.round();
+        if header.author() == from {
+            raise(&mut self.came, from, round);
+        }
         if self.last.is_none_or(|last| last.lt(&round)) {
             self.last = Some(round);
             let _none = self.due.insert(round, (due, AGAIN));
@@ -677,9 +707,9 @@ impl Waits {
     }
 
     /// What `core`'s member asks at `now`: of each round due, the
-    /// blocks of the members it holds none of, from each of them: but
-    /// not of one whose blocks came since it last asked. They come in
-    /// their order, and that of the round is on its way.
+    /// blocks of the members it was sent none of, from each of them. But
+    /// not of one that sent some since it last asked, all of them of
+    /// earlier rounds: that of the round is on its way.
     ///
     /// While it lacks some and has made no block of a later round, it
     /// asks again at `next`, a few times: after that what tells the
@@ -688,8 +718,7 @@ impl Waits {
     pub fn late(&mut self, core: &Core, now: Time, next: Time) -> Vec<(NodeId, Message)> {
         let mut asks = Vec::new();
         let mut again = Vec::new();
-        let held = core.holds();
-        let before = std::mem::replace(&mut self.held, held.clone());
+        self.beat(core);
         while let Some(first) = self.due.first_entry() {
             if now.lt(&first.get().0) {
                 break;
@@ -699,7 +728,7 @@ impl Waits {
             asks.extend(
                 absent
                     .iter()
-                    .filter(|author| !advanced(&before, &held, **author))
+                    .filter(|author| !self.nears(**author, round))
                     .map(|author| (*author, Message::Round(*author, round))),
             );
             if let Some(less) = left.checked_sub(1)
@@ -711,6 +740,48 @@ impl Waits {
         }
         self.due.extend(again);
         asks
+    }
+
+    /// Notes whose blocks came since the last beat, and whether `core`'s
+    /// member still catches up on them.
+    fn beat(&mut self, core: &Core) {
+        let before = std::mem::replace(&mut self.before, self.came.clone());
+        let flows = |(author, round): &(&NodeId, &Round)| {
+            before.get(author).is_none_or(|then| then.lt(round))
+        };
+        self.flows = self
+            .came
+            .iter()
+            .filter(flows)
+            .map(|(author, _)| *author)
+            .collect();
+        self.beats = if core.catches_up() && !self.flows.is_empty() {
+            self.beats.saturating_add(1)
+        } else {
+            0
+        };
+    }
+
+    /// Whether the block `author` made in `round` is on its way: those it
+    /// sends come, and are yet to come to that round.
+    fn nears(&self, author: NodeId, round: Round) -> bool {
+        self.flows.contains(&author) && self.came.get(&author).is_some_and(|last| last.lt(&round))
+    }
+
+    /// Whether `core`'s member takes in what came all at once and still
+    /// comes, as after it stood still: it asks for nothing then that is on
+    /// its way.
+    pub(super) fn takes_in(&self, core: &Core) -> bool {
+        core.catches_up() && !self.flows.is_empty() && self.beats.lt(&PATIENCE)
+    }
+
+    /// Those of the blocks `wanted` that `core`'s member is to ask for.
+    pub(super) fn to_ask(&self, core: &Core, wanted: &BTreeSet<Cited>) -> BTreeSet<BlockId> {
+        let takes_in = self.takes_in(core);
+        let asked = wanted
+            .iter()
+            .filter(|to| !(takes_in && self.nears(to.author(), to.round())));
+        asked.map(|to| to.id()).collect()
     }
 }
 
@@ -1032,16 +1103,6 @@ fn charge(core: &Core, peer: NodeId) -> BTreeSet<NodeId> {
     let own = core.node();
     let stopped = silent.iter().filter(|author| next(author) == Some(&own));
     stopped.copied().chain([own]).collect()
-}
-
-/// Whether `author`'s blocks came to be held further from `before` to
-/// `now`: its blocks come one after another, so those after are on their
-/// way, and none before them was lost.
-fn advanced(before: &Held, now: &Held, author: NodeId) -> bool {
-    before
-        .get(&author)
-        .zip(now.get(&author))
-        .is_some_and(|(before, now)| before.lt(now))
 }
 
 /// Notes in `held` that `author`'s blocks are held up to `round`, if

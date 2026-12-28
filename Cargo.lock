@@ -3145,8 +3145,11 @@ version = "0.0.1"
 dependencies = [
  "brotli",
  "bytes",
+ "http-body-util",
+ "hyper",
  "proptest",
  "sha2 0.11.2",
+ "tokio",
  "zstd",
 ]
 
@@ -3610,6 +3613,8 @@ dependencies = [
 name = "oleaph-meta"
 version = "0.0.1"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "blake3",
  "futures-util",
  "oleaph-bft",
@@ -3719,6 +3724,7 @@ dependencies = [
  "oleaph-net",
  "oleaph-objects",
  "oleaph-postgres",
+ "oleaph-publish",
  "oleaph-query",
  "oleaph-raft",
  "oleaph-resp",
@@ -3846,6 +3852,26 @@ dependencies = [
  "oleaph-graph",
  "thiserror",
  "wit-bindgen 0.64.1",
+]
+
+[[package]]
+name = "oleaph-publish"
+version = "0.0.1"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "http-body-util",
+ "hyper",
+ "oleaph-codec",
+ "oleaph-crypto",
+ "oleaph-fetch",
+ "oleaph-jobs",
+ "oleaph-meta",
+ "oleaph-storage",
+ "parking_lot",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

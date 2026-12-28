@@ -73,6 +73,18 @@ Then start every node with these options beside the others:
 - The space has to be crash fault tolerant (`cft`), of nodes that one operator runs. Operators who
   do not trust each other each have certificates of their own.
 
+## Compression
+
+A node sends text, JSON, scripts and the like of 1 KiB or more compressed, in Zstandard or Brotli,
+to clients that take that. It does so with `--http` as well.
+
+- An answer with `cache-control: no-transform`, or with a `content-encoding` of its own, goes as the
+  app made it.
+- An answer goes uncompressed to a request with a cookie or an `authorization` header that another
+  site has the browser make. Otherwise that site could learn secrets in the answer from its length
+  (the BREACH attack). Requests that the page's own origin makes, and pages that the user opens
+  themselves, are compressed.
+
 ## Behind a proxy
 
 With Caddy, Cloudflare or another proxy in front, use `--http` alone, and have the proxy speak HTTPS.

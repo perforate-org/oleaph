@@ -140,20 +140,9 @@
 //! carry <name> <id>        carry the handover the registry holds open for BFT shard <id> of a space, as this
 //!                          node's caller
 //! registry <id>            every shard the registry that shard <id> keeps records, with its epoch, domain and members, each with where it listens
-//! tenants <id>             the spaces that share shards, as the directory shard <id> keeps lists them, each with its
-//!                          number, name, shard, stage and owner
-//! tenant <id> share <id>   have that directory place spaces on the second shard from now on; a steward's to ask
-//!                          it tells clients where that stands, as the charter this node was given of it says
-//! tenant <id> stand <id>   have it tell only that, of a shard that holds no space yet or that it told nothing of
-//! tenant <id> shards       the shards that directory tells of, each with the epoch it stands in, and whose it is alone
-//! tenant <id> open <name> [<principal>]
-//!                          open a space there, which is then this node's caller's, or that principal's
-//! tenant <id> move <n> <id>
-//!                          move the space of that number to the second shard, where it is written to again once all
-//!                          of it came; a steward's to ask
-//! tenant <id> reserve <n> <id>
-//!                          the same, to a shard that holds no other, and from then on holds that one alone
-//! tenant <id> erase <n>    erase the space of that number for good; its owner's to ask
+//! tenants <id>, tenant <id> …
+//!                          the spaces that share shards, as the directory shard <id> keeps lists them, and what
+//!                          to ask of that: see [`Asking`]
 //! collect                  forget the decisions on transactions across shards long past their deadline
 //! reap                     remove the expired values among the first keys of each shard this node leads
 //! backup <dir>             write every CFT shard this node holds, and its large objects, to <dir>, which must not
@@ -414,7 +403,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> | tenants <id> \
-                    | tenant <id> shards|share <id>|stand <id>|open <name>|move <n> <id>|reserve <n> <id>|erase <n> \
+                    | tenant <id> shards|share <id> [like <id>]|stand <id>|open <name>|move <n> <id>|reserve <n> <id> [like <id>]|erase <n> \
                     | collect | reap | backup <dir> \
                     | after beat|keep|reap|sweep|check|follow|endorse|errand|index|record|send|archive | quit";
 
@@ -1152,9 +1141,18 @@ async fn holder(store: &Store, ask: &Quic, key: &Key) -> Result<Arc<Replica>, St
     let space = Box::pin(space::resolve(store, ask, &key.space))
         .await
         .map_err(|error| format!("error: {error}"))?;
-    let replica = held_in(store, space, key.key.as_bytes()).ok_or_else(unheld)?;
-    elected(&replica).await;
-    Ok(replica)
+    let key = key.key.as_bytes();
+    loop {
+        let replica = held_in(store, space, key).ok_or_else(unheld)?;
+        elected(&replica).await;
+        // A replica that just started may not have applied yet that its
+        // shard split, and still claim the keys of the other half: a read
+        // waits until it has. A shard only ever gives keys away, so this ends.
+        let current = replica.read(|_state| ()).await;
+        if current.is_err() || replica.shard().keys().contains(key) {
+            return Ok(replica);
+        }
+    }
 }
 
 /// How long the console waits for a shard to elect a leader it knows

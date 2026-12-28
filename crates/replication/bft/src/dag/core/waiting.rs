@@ -54,6 +54,14 @@ impl Waiting {
             .filter(move |author| named.insert(*author))
     }
 
+    /// The members that made blocks that wait of `round`.
+    pub(super) fn authors_of(&self, round: Round) -> BTreeSet<NodeId> {
+        let last = (round, BlockId::new([u8::MAX; 32]));
+        let made = self.by_round.range((round, BlockId::new([0; 32]))..=last);
+        made.filter_map(|(_, id)| self.by_id.get(id).map(|(_, header)| header.author()))
+            .collect()
+    }
+
     /// Those that wait.
     pub(super) fn blocks(&self) -> impl Iterator<Item = &Block> {
         self.by_id.values().map(|(block, _)| block)
