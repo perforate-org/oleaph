@@ -689,6 +689,9 @@ mod tests {
         client.call(GLOBAL, call).now_or_never()?
     }
 
+    //= docs/bft.md#read-and-write
+    //# It starts from the first committee in the charter, and follows the
+    //# changes that each committee signed over to the next.
     #[test]
     fn a_client_given_a_charter_follows_the_committee_on_when_it_no_longer_answers() {
         let first = charter().vouchers().domain();

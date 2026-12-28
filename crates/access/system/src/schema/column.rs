@@ -9,7 +9,7 @@ use super::enumerated::Labels;
 use crate::cell::{Cell as _, NO, YES};
 use crate::kind::Kind;
 use crate::object::Oid;
-use crate::said::{default, labelled};
+use crate::said::{self, labelled};
 use crate::scalar::Scalar;
 
 /// A column.
@@ -114,7 +114,7 @@ impl Column {
     /// there is no saying it.
     pub(crate) fn said(&self, expression: &Expr) -> Option<String> {
         self.labels().map_or_else(
-            || Some(default(expression, self.kind)),
+            || Some(said::expression(expression, Some(self.kind))),
             |labels| labelled(expression, labels.spoken()),
         )
     }

@@ -22,6 +22,8 @@ fn keeping(members: &[u64]) -> Course {
     Course::new(Epoch::FIRST, tracks.collect())
 }
 
+//= docs/bft.md#replacing-members-automatically
+//# the members renew their keys when the key period ends
 #[test]
 fn the_same_committee_goes_on_under_other_keys_once_its_term_is_over() {
     let mut meta = Meta::new();
@@ -62,6 +64,9 @@ fn the_same_committee_goes_on_under_other_keys_once_its_term_is_over() {
     assert_eq!(due(&meta, Duration::from_secs(59)), None, "within it");
 }
 
+//= docs/bft.md#replacing-members-automatically
+//# A member that lost its vote key gets its seat back through the key it posted
+//# to the registry.
 #[test]
 fn a_member_that_lost_its_key_goes_on_under_the_one_it_pledged() {
     let mut meta = Meta::new();
@@ -94,6 +99,9 @@ fn a_member_that_lost_its_key_goes_on_under_the_one_it_pledged() {
     assert_eq!(Registry::pledged(meta.ledger.kv(), twelve), Ok(None));
 }
 
+//= docs/bft.md#requirements
+//# A committee that does not meet it is not recorded, except when the same
+//# members only change their keys.
 #[test]
 fn a_committee_keeps_its_seats_when_the_registry_requires_more_of_others() {
     let mut meta = Meta::new();

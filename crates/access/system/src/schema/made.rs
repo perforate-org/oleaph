@@ -18,11 +18,8 @@ use super::relation::{Relation, Shape};
 use super::sequence::{Sequence, Tie};
 use crate::kind::Kind;
 use crate::object::{Oid, Sort};
-use crate::said::{literal, quoted};
+use crate::said::{ENDS, literal, quoted};
 use crate::scalar::Scalar;
-
-/// The columns of an edge that say its ends.
-const ENDS: [&str; 2] = ["src", "dst"];
 
 /// A table that is declared.
 #[derive(Debug, Clone, Copy)]

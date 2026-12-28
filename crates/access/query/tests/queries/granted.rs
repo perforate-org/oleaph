@@ -266,6 +266,106 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
 }
 
 #[test]
+fn the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers() {
+    SimRuntime::with_seed(71).block_on(async {
+        let cluster = cluster(71).await;
+        let trusted = Queries::new(&cluster);
+        for text in [
+            "CREATE TABLE seen (id SERIAL, much INT)",
+            "CREATE TABLE unseen (id SERIAL)",
+            "CREATE SEQUENCE hidden OWNED BY seen.much",
+            "CREATE SEQUENCE alone",
+            "GRANT SELECT (id) ON seen TO PUBLIC",
+        ] {
+            drop(trusted.sql(HERE, text, &[]).await.unwrap());
+        }
+        for (from, name) in [
+            ("information_schema.sequences", "sequence_name"),
+            ("pg_sequences", "sequencename"),
+            ("pg_class WHERE relkind = 'S'", "relname"),
+            ("pg_sequence", "seqrelid::regclass::text"),
+        ] {
+            let text = format!("SELECT {name} AS name FROM {from} ORDER BY 1");
+            let ask = async |queries: &Queries<'_, Cluster>| {
+                let answer = queries.sql(HERE, &text, &[]).await.unwrap();
+                let names = answer.rows().iter().map(|row| told(&row[0]));
+                names.collect::<Vec<_>>()
+            };
+            let all = ["alone", "hidden", "seen_id_seq", "unseen_id_seq"];
+            assert_eq!(ask(&trusted).await, all, "{text}");
+            assert_eq!(ask(&trusted.by(None)).await, ["seen_id_seq"], "{text}");
+        }
+    });
+}
+
+#[test]
+fn the_system_tells_who_was_granted_what() {
+    const WHO: &str = "SELECT grantee, privilege_type FROM information_schema.table_privileges \
+                       WHERE table_name = 'note' ORDER BY 1, 2";
+    SimRuntime::with_seed(69).block_on(async {
+        let cluster = cluster(69).await;
+        let trusted = Queries::new(&cluster);
+        let none = BTreeMap::new();
+        let text = |cells: &[Value]| {
+            let cells = cells.iter().map(told);
+            cells.collect::<Vec<_>>().join(" ")
+        };
+        let told = |answer: Result<oleaph_query::Answer, Unanswered>| {
+            let answer = answer.unwrap_or_else(|error| panic!("{error}"));
+            answer
+                .rows()
+                .iter()
+                .map(|row| text(row))
+                .collect::<Vec<_>>()
+        };
+        let own = ["DELETE", "INSERT", "SELECT", "UPDATE"].map(|word| format!("oleaph {word}"));
+        let _made = trusted
+            .sql(HERE, "CREATE TABLE note (owner TEXT)", &[])
+            .await
+            .unwrap();
+        let public = trusted.by(None);
+        let mine = trusted.by(Some(someone(1)));
+        let ask = async |queries: &Queries<'_, Cluster>| {
+            told(queries.ask(HERE, Text::sql(WHO), &none).await)
+        };
+        // Where nobody granted anything, whoever is let in reads all.
+        assert_eq!(ask(&public).await, ["PUBLIC SELECT"]);
+        assert_eq!(ask(&trusted).await, own);
+
+        let me = someone(1).to_string();
+        let grant = format!("GRANT UPDATE ON note WHERE owner = current_user TO \"{me}\"");
+        let mut within = Transaction::new(&trusted, HERE);
+        let _granted = within.ask(Text::sql(grant), &none).await.unwrap();
+        let theirs = format!("{me} UPDATE");
+        let mut all = own.to_vec();
+        all.push(theirs.clone());
+        all.sort();
+        let known = told(within.ask(Text::sql(WHO), &none).await);
+        assert_eq!(known, all, "it goes by what it did");
+        assert_eq!(ask(&trusted).await, own, "nobody else does");
+        within.commit().await.unwrap();
+        assert_eq!(ask(&trusted).await, all);
+        let mut later = Transaction::new(&trusted, HERE);
+        assert_eq!(told(later.ask(Text::sql(WHO), &none).await), all);
+
+        assert!(ask(&public).await.is_empty());
+        let policies = "SELECT cmd, qual FROM pg_policies";
+        let policies = async |queries: &Queries<'_, Cluster>| {
+            told(queries.ask(HERE, Text::sql(policies), &none).await)
+        };
+        assert_eq!(policies(&trusted).await, ["UPDATE (owner = CURRENT_USER)"]);
+        // They see no such table yet, and never why.
+        assert!(ask(&mine).await.is_empty());
+        let seen = "GRANT SELECT ON note TO PUBLIC";
+        drop(trusted.sql(HERE, seen, &[]).await.unwrap());
+        let shown = ["PUBLIC SELECT".to_owned(), theirs];
+        assert_eq!(ask(&mine).await, shown);
+        assert_eq!(ask(&public).await, shown[..1]);
+        assert!(policies(&mine).await.is_empty());
+    });
+}
+
+#[test]
 fn who_sees_what_is_for_one_who_may_write_to_say() {
     SimRuntime::with_seed(62).block_on(async {
         let cluster = cluster(62).await;
@@ -475,5 +575,14 @@ fn nobody_reads_a_secret_that_was_written_once_they_may_not() {
             let _done = select(pin!(keep_secrets(&cluster)), pin!(ask)).await;
             assert_eq!(told.len(), 2, "{seed}: hello, and nothing: {told:?}");
         });
+    }
+}
+
+/// What a cell reads as.
+fn told(cell: &Value) -> String {
+    if let Value::Text(text) = cell {
+        text.clone()
+    } else {
+        cell.to_string()
     }
 }

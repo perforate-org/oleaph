@@ -33,7 +33,7 @@ ael.Component("metrics") {
 
 ael.Component("doors") {
     title = "Doors for clients"
-    statement = "Takes the clients that connect over TCP, and no more at once than leave the process the files it needs open for itself."
+    statement = "Takes the clients that connect over TCP, and no more at once than leave the process the files it needs open for itself. Those from one network never take all of that room, and each door keeps some of it for those who come by it."
 }
 
 ael.Component("tls") {
@@ -181,6 +181,11 @@ ael.Component("resp") {
 ael.Component("deploy") {
     title = "Deploying an app"
     statement = "Puts what a build left, an app and its files, where it is to run: first a record of which files the version has, so that no other deploy removes them, then those the bucket lacks, each with the smaller forms that pay, and then the version, so that no page names a file that is not there."
+}
+
+ael.Component("link") {
+    title = "Linking a repository"
+    statement = "Has the CI jobs of a repository at GitHub or a GitLab deploy an app: asks the service for the numbers it is known by, has its jobs added to the publishers of a space, and says which files the repository is to have. No job that may ask for a token runs what is in the repository."
 }
 
 ael.Component("http") {
@@ -384,6 +389,12 @@ ael.Component("outside") {
     statement = "Go program that runs a few real nodes, crash or Byzantine fault tolerant, breaks them, has one lie, and has judges by other authors check what clients saw against the README. It knows no crate."
 }
 
+ael.Component("promises") {
+    parent = ref.component("checks")
+    title = "What the docs promise"
+    statement = "Holds each promise listed from `docs/` against the proof, model or test that quotes it, with Duvet: fails when either says something else than when they were last read side by side, and lists for readers what every promise rests on. It judges no promise itself."
+}
+
 # AEL resolves imports inside one crate only: an import of another workspace
 # crate counts as external. To state a boundary between crates, the crate is
 # named again as an external package.
@@ -420,6 +431,7 @@ impl.Bind(ref.component("disk")) { owns = [impl.glob("crates/disk/**")] }
 impl.Bind(ref.component("replication")) { owns = [impl.glob("crates/replication/**")] }
 impl.Bind(ref.component("checks")) { owns = [impl.glob("crates/checks/**")] }
 impl.Bind(ref.component("outside")) { owns = [impl.glob("outside/**")] }
+impl.Bind(ref.component("promises")) { owns = [impl.glob(".duvet/**")] }
 impl.Bind(ref.component("codec")) { owns = [impl.glob("crates/codec/**")] }
 impl.Bind(ref.component("jobs")) { owns = [impl.glob("crates/crypto/jobs/**")] }
 impl.Bind(ref.component("crypto")) {
@@ -456,6 +468,7 @@ impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
 impl.Bind(ref.component("client")) { owns = [impl.glob("crates/access/client/**")] }
 impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/access/doors/resp/**")] }
 impl.Bind(ref.component("deploy")) { owns = [impl.glob("crates/procedures/deploy/**")] }
+impl.Bind(ref.component("link")) { owns = [impl.glob("crates/procedures/link/**")] }
 impl.Bind(ref.component("search")) { owns = [impl.glob("crates/access/doors/search/**")] }
 impl.Bind(ref.component("http")) { owns = [impl.glob("crates/access/http/**")] }
 impl.Bind(ref.component("mcp")) { owns = [impl.glob("crates/access/mcp/**")] }

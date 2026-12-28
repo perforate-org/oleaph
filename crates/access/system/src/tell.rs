@@ -1,5 +1,6 @@
 //! The functions that look something up in what there is.
 
+mod may;
 mod named;
 
 use std::collections::BTreeMap;
@@ -9,10 +10,12 @@ use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_sql::catalog::SystemTable;
 use oleaph_gql::{Catalog, Lore, Missed, Sheet, Untold, Value};
 
+use self::may::may;
 use self::named::{Asked, typed};
 use crate::cell::Cell as _;
 use crate::object::Oid;
-use crate::rows::{self, OWNER, UTF8};
+use crate::roles::{Roles, Standing};
+use crate::rows::{self, UTF8};
 use crate::said::{Naming, quoted};
 use crate::schema::relation::{Relation, Shape};
 use crate::schema::sequence::Sequence;
@@ -23,6 +26,7 @@ use crate::session::Session;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Told {
     schema: Schema,
+    roles: Roles,
     session: Session,
 }
 
@@ -84,24 +88,26 @@ fn size(bytes: i64) -> String {
 }
 
 impl Told {
-    /// What `catalog` has to tell, to one of whom `parameters` tell: whoever
-    /// is [`USER`](oleaph_gql::USER), what `leaph_sql::Setting` names, and
+    /// What `catalog` has to tell, to one of `standing` of whom `parameters`
+    /// tell: whoever is [`USER`](oleaph_gql::USER), what `leaph_sql::Setting` names, and
     /// [`SETTINGS`](crate::SETTINGS).
     #[must_use]
-    pub fn new(catalog: &Catalog, parameters: &BTreeMap<String, Value>) -> Self {
+    pub fn new(
+        catalog: &Catalog,
+        parameters: &BTreeMap<String, Value>,
+        standing: &Standing,
+    ) -> Self {
+        let roles = Roles::of(standing, parameters);
         Self {
-            schema: Schema::of(catalog),
+            schema: Schema::of(catalog, standing, &roles),
+            roles,
             session: Session::of(parameters),
         }
     }
 
     /// What is asked for that `value` names; `None` when there is none.
     fn find(&self, asked: Asked, value: &Value) -> Result<Option<Oid>, Untold> {
-        if let Value::Text(text) = value {
-            Ok(asked.named(text, &self.schema, self.session.database()))
-        } else {
-            object(value).map(Some)
-        }
+        asked.find(value, &self.schema, self.session.database())
     }
 
     /// The same, where there has to be one.
@@ -235,14 +241,17 @@ impl Told {
     /// What `function` says of anything else.
     fn other(&self, function: CatalogFunction, arguments: &[Value]) -> Result<Value, Untold> {
         match (function, arguments) {
-            (CatalogFunction::RoleName, [id]) => Ok(if object(id)? == OWNER {
-                self.session.user().cell()
-            } else {
-                format!("unknown (OID={})", object(id)?.get()).cell()
-            }),
+            (CatalogFunction::RoleName, [id]) => {
+                let id = object(id)?;
+                let name = self.roles.known(id);
+                let unknown = || format!("unknown (OID={})", id.get());
+                Ok(name.map_or_else(unknown, str::to_owned).cell())
+            }
             (CatalogFunction::IsVisible, [id]) => Ok(self.is_visible(object(id)?).cell()),
-            // All that there is belongs to whoever asks.
-            (CatalogFunction::HasPrivilege, _) => Ok(true.cell()),
+            (CatalogFunction::HasPrivilege, _) => {
+                let place = (&self.schema, self.session.database());
+                Ok(may(&self.roles, place, arguments)?.cell())
+            }
             (CatalogFunction::EncodingName, [encoding]) => {
                 let is_utf8 = integer(encoding)? == i64::from(UTF8);
                 Ok(if is_utf8 { "UTF8" } else { "" }.cell())
@@ -280,7 +289,7 @@ fn naming(pretty: &[Value]) -> Naming {
 
 impl Lore for Told {
     fn rows(&self, table: &SystemTable) -> Sheet {
-        rows::rows(table, &self.schema, &self.session)
+        rows::rows(table, &self.schema, (&self.roles, &self.session))
     }
 
     fn tell(&self, function: CatalogFunction, arguments: &[Value]) -> Result<Value, Untold> {
