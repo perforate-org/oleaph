@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use crate::args::Joining;
 use crate::args::archival::{Archival, Place};
-use crate::args::installation::deploying::{Deploying, Way};
-use crate::args::installation::job::{Doing, Job};
-use crate::args::installation::linking::Linking;
 use crate::args::installation::{Inquiry, Installation};
 use crate::args::platform::{Platform, Work};
+use crate::args::project::deploying::{Deploying, Way};
+use crate::args::project::job::{Doing, Job};
+use crate::args::project::keyed::Keyed;
+use crate::args::project::linking::Linking;
 use crate::args::seating::Seating;
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
@@ -751,6 +752,11 @@ fn a_ci_job_deploys_without_a_key() {
         Way::Job(Job::new(node.parse().unwrap(), whose, (doing, Right::Live)))
     };
     let common = format!("deploy site --publisher {id} --to");
+    for (key, dir) in [("", None), (" --key ci", Some(Path::new("ci")))] {
+        let line = format!("{common} https://db.example{key}");
+        let deployment = deploying(&line).settle(Path::new("none.toml")).unwrap();
+        assert_eq!(deployment.machine().map(Keyed::dir), dir, "{line}");
+    }
     assert_eq!(
         job(&format!("{common} https://db.example/")),
         asks("https://db.example", "default", Doing::Putting)
@@ -803,6 +809,15 @@ fn a_ci_job_deploys_without_a_key() {
             "--pr 1 --preview".to_owned(),
             UsageError::Both("--pr", "--preview"),
         ),
+        (
+            "--key ci --audience".to_owned(),
+            UsageError::Both("--key", "--audience"),
+        ),
+        (
+            "--key ci --dir c --charter r".to_owned(),
+            UsageError::Both("--key", "--dir"),
+        ),
+        ("--key".to_owned(), UsageError::Missing("--key")),
         ("--to".to_owned(), UsageError::Missing("--to")),
         ("--publisher".to_owned(), UsageError::Missing("--publisher")),
     ] {
@@ -1386,13 +1401,18 @@ fn a_line_names_the_key_to_show() {
     );
     assert_eq!(
         parse(args("key n1 --caller")),
-        Ok(Invocation::Caller("n1".into())),
+        Ok(Invocation::Principal("n1".into(), KeyPurpose::Caller)),
         "caller"
     );
     assert_eq!(
         parse(args("key n1 --caller-key")),
         Ok(Invocation::Key("n1".into(), KeyPurpose::Caller)),
         "the caller's key, an operator's"
+    );
+    assert_eq!(
+        parse(args("key n1 --publisher")),
+        Ok(Invocation::Principal("n1".into(), KeyPurpose::Publishing)),
+        "whoever puts apps"
     );
     assert_eq!(
         parse(args("key n1 --wal")),

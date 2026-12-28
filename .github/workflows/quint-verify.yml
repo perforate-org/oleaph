@@ -28,6 +28,8 @@ concurrency:
 
 permissions:
   contents: read
+  # To find the last run on main that passed.
+  actions: read
 
 jobs:
   quint-specs:
@@ -41,22 +43,35 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # A pull request checks the specs it changes; a change to what they
-      # share, or to this workflow, checks them all. With 2 steps, most take
-      # half a minute, less than setting up a runner and far less than waiting
-      # for one: they run eight to a job, but for those whose check.sh names
-      # `verify` in `own_jobs="PART..."`. With 3 steps, each has a job.
+      # The specs that changed, or all if what they share or this workflow
+      # did: since the base of a pull request, and on main since the last run
+      # there that passed, so that a push whose run was cancelled, or failed, is
+      # checked with the next. With no such run, and each night, all of them.
+      #
+      # Most take half a minute, with 3 steps as with 2: less than setting up a
+      # runner and far less than waiting for one. They run eight to a job, but
+      # for those whose check.sh names `verify` in `own_jobs="PART..."`.
       - id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          if [ "${{ github.event_name }}" = pull_request ]; then
-            specs="$(specs/list.sh "origin/${{ github.base_ref }}" .github/workflows/quint-verify.yml)"
-            batch=8
-          else
-            specs="$(specs/list.sh)"
-            batch=1
-          fi
+          case "$EVENT" in
+            pull_request) base="origin/$BASE_REF" ;;
+            push)
+              base="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/quint-verify.yml/runs?branch=main&status=success&per_page=1" \
+                --jq '.workflow_runs[0].head_sha // empty' || true)"
+              if [ -n "$base" ] && ! git merge-base --is-ancestor "$base" HEAD; then
+                base=
+              fi
+              ;;
+            *) base= ;;
+          esac
+          echo "since: ${base:-the beginning}"
+          specs="$(specs/list.sh ${base:+"$base" .github/workflows/quint-verify.yml})"
           own="$({ grep -lE '^own_jobs=".*\bverify\b' specs/*/check.sh || true; } | cut -d/ -f2 | jq -R . | jq -sc .)"
-          jobs="$(jq -c --argjson own "$own" --argjson batch "$batch" '
+          jobs="$(jq -c --argjson own "$own" --argjson batch 8 '
             (. - $own) as $rest
             | [(. - $rest)[] | [.]] + [range(0; $rest | length; $batch) as $i | $rest[$i:$i + $batch]]
             | map({name: (if length == 1 then .[0] else "\(.[0]) to \(.[-1])" end), specs: join(" ")})
