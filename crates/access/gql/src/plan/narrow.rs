@@ -19,7 +19,7 @@ use super::expr::{Expr, Fold};
 use super::{Along, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken};
 use crate::catalog::Catalog;
 use crate::catalog::index::End;
-use crate::catalog::table::rows::told::Said;
+use crate::catalog::table::told::Said;
 
 /// `steps`, with a [`Step::Alike`] before each that makes many rows of one
 /// where rows may be alike by then, if what looks at all of them in the end

@@ -1,8 +1,5 @@
 //! What a table is of, which its indexes are of as well.
 
-pub(crate) mod naming;
-pub(crate) mod told;
-
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_data::PropertyId;
 

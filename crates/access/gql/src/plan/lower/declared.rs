@@ -13,7 +13,7 @@ use leaph_gql::ast::AggregateFunc;
 
 use crate::catalog::Catalog;
 use crate::catalog::index::End;
-use crate::catalog::table::rows::told::{Said, Told};
+use crate::catalog::table::told::{Said, Told};
 use crate::plan::expr::{Expr, Fold, Labels};
 use crate::plan::{Along, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken};
 
@@ -141,8 +141,8 @@ mod tests {
     use crate::catalog::index::{End, Phase, Sharing};
     use crate::catalog::name::Name;
     use crate::catalog::table::Rows;
-    use crate::catalog::table::rows::told::Told;
     use crate::catalog::table::tests::done;
+    use crate::catalog::table::told::Told;
     use crate::parsed::Parsed;
     use crate::plan::expr::{Expr, Labels};
     use crate::plan::lower::Purpose;

@@ -11,10 +11,10 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::ValueType;
 use oleaph_data::PropertyId;
 
-use super::Rows;
 use crate::catalog::Catalog;
 use crate::catalog::index::{Carriers, End, Index, Phase, Sharing};
 use crate::catalog::mark::Mark;
+use crate::catalog::table::Rows;
 use crate::catalog::table::{Table, Telling};
 
 /// What a plan goes by that the tables of a [`Catalog`] say.

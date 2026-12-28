@@ -6,6 +6,7 @@ pub(crate) mod changed;
 pub(crate) mod deeds;
 pub(crate) mod glimpse;
 pub(crate) mod held;
+pub(super) mod naming;
 pub(super) mod together;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,12 +42,12 @@ use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
 use crate::catalog::system::{Lore, Untold, names};
 use crate::catalog::table::reference::Reference;
-use crate::catalog::table::rows::naming::{Owed, Party, Same, Through};
 use crate::catalog::table::rules::{self, Breach, Doubt};
 use crate::catalog::table::{Orphan, Rows, Table, Tables};
 use crate::plan::given::Given;
 use crate::plan::{Along, Hop, Taken};
 use crate::row::element::{Edge, Owner};
+use crate::run::facts::naming::{Owed, Party, Same, Through};
 
 /// What is known of the graph: of the vertices what was read or written, and
 /// how the rest differs from what a read finds.
