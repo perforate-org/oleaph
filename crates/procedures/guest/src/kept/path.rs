@@ -105,9 +105,14 @@ impl Path {
 
     /// The keys of the structure `standard` that lies here.
     pub(crate) fn holding<K: Key, V: Value>(&self, standard: Standard) -> Map<K, V> {
+        Map::under(self.under(standard))
+    }
+
+    /// What the keys of the structure `standard` that lies here begin with.
+    pub(crate) fn under(&self, standard: Standard) -> Vec<u8> {
         let mut prefix = self.bytes.clone();
         prefix.push(standard.tag());
-        Map::under(prefix)
+        prefix
     }
 
     /// The path a step further.

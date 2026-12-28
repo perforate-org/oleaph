@@ -244,6 +244,52 @@
    "hex": "ff00ff00ff00ff01000102"
   }
  ],
+ "formats": [
+  {
+   "format": 1,
+   "value": "616e6e",
+   "hex": "616e6e"
+  },
+  {
+   "format": 1,
+   "value": "",
+   "hex": ""
+  },
+  {
+   "format": 1,
+   "value": "c102",
+   "hex": "c101c102"
+  },
+  {
+   "format": 2,
+   "value": "616e6e",
+   "hex": "c102616e6e"
+  },
+  {
+   "format": 127,
+   "value": "",
+   "hex": "c17f"
+  },
+  {
+   "format": 128,
+   "value": "00",
+   "hex": "c1800100"
+  },
+  {
+   "format": 4294967295,
+   "value": "31",
+   "hex": "c1ffffffff0f31"
+  }
+ ],
+ "marks": [
+  "c1",
+  "c100",
+  "c180",
+  "c18200",
+  "c1ffffffff1f",
+  "c1808080808001",
+  "c1ffffffffff01"
+ ],
  "malformed": [
   {
    "kind": "text",

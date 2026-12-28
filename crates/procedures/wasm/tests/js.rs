@@ -60,14 +60,25 @@ fn installed() -> KvState {
 
 /// A shard that installed `body` as `js`.
 fn installed_as(body: Vec<u8>) -> KvState {
-    interpreting();
     let mut state = KvState::default();
-    let install = Install::App { app: js(), body };
-    let outcome = state
-        .apply(Version::new(1), Command::Install(install))
-        .unwrap_or_else(|never| match never {});
-    assert_eq!(outcome, Outcome::Committed(Version::new(1)));
+    install(&mut state, 1, body);
     state
+}
+
+/// Installs `body` as `js` at `version`.
+fn install(state: &mut KvState, version: u64, body: Vec<u8>) {
+    interpreting();
+    let install = Install::App { app: js(), body };
+    applied(state, version, Command::Install(install));
+}
+
+/// Applies `command` at `version`, and has it commit.
+fn applied(state: &mut KvState, version: u64, command: Command) {
+    let version = Version::new(version);
+    let outcome = state
+        .apply(version, command)
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(outcome, Outcome::Committed(version));
 }
 
 fn called(state: &mut KvState, (version, moment): (u64, u64), call: Call) -> Interpreted {
@@ -126,6 +137,25 @@ fn field<'a>(fields: &'a [Header], name: &str) -> Option<&'a str> {
 
 fn get(state: &mut KvState, version: u64, target: &str) -> (u16, String) {
     visit(state, (version, 1_000), (Method::Get, target, ""))
+}
+
+#[test]
+fn an_app_reads_the_format_from_before_and_writes_its_newest() {
+    let mut state = KvState::default();
+    let waits = oleaph_data::Map::<String, u64>::named("waits");
+    let key = [js().area(), waits.key(&"ann".to_owned())].concat();
+    // Only the app writes its area once it is installed.
+    let before = WriteBatch::new().put(key.clone(), b"3".to_vec());
+    applied(&mut state, 1, Command::Kv(before));
+    install(&mut state, 2, js_guest());
+    for (version, said) in [(3, "3000 6000"), (4, "6000 12000")] {
+        let told = visit(&mut state, (version, 1_000), (Method::Post, "/waits", ""));
+        assert_eq!(told, (200, said.to_owned()));
+    }
+    let told = visit(&mut state, (5, 1_000), (Method::Post, "/waits/more", ""));
+    assert_eq!(told, (409, "Refused: refused: not-an-integer".to_owned()));
+    let held = state.get(&key).unwrap_or_else(|never| match never {});
+    assert_eq!(held.as_deref(), Some(b"\xC1\x0212000".as_slice()));
 }
 
 #[test]

@@ -35,6 +35,9 @@ const utf8 = new TextEncoder();
 /** A map of nothing that lies under `prefix`, to lay out keys with. */
 const under = (prefix: Uint8Array) => new TypedMap(prefix, t.bytes.key, t.empty.value);
 
+/** `path`, a step further: to `name`, which `step` says what it is. */
+const further = (path: Uint8Array, step: number, name: Uint8Array) => under(Uint8Array.of(...path, step)).key(name);
+
 /** The step that `key` names. */
 function named(key: ScopeKey): [number, Uint8Array] {
   if (typeof key === "string") {
@@ -55,14 +58,18 @@ function named(key: ScopeKey): [number, Uint8Array] {
  */
 export class Scope implements Of<Scope> {
   readonly #path: Uint8Array;
+  /** The names on its path alone: the same for every key and in every plot. */
+  readonly #name: Uint8Array;
 
-  private constructor(path: Uint8Array) {
+  private constructor(path: Uint8Array, name: Uint8Array) {
     this.#path = path;
+    this.#name = name;
   }
 
   /** The scope `name`. */
   static named(name: string): Scope {
-    return new Scope(Uint8Array.of(SCOPE)).scope(name);
+    const start = Uint8Array.of(SCOPE);
+    return new Scope(start, start).scope(name);
   }
 
   /** The bytes that every key of it begins with. */
@@ -71,11 +78,12 @@ export class Scope implements Of<Scope> {
   }
 
   of(...key: [ScopeKey, ...ScopeKey[]]): Scope {
-    return key.reduce<Scope>((scope, part) => scope.#step(...named(part)), this);
+    const path = key.reduce<Uint8Array>((path, part) => further(path, ...named(part)), this.#path);
+    return new Scope(path, this.#name);
   }
 
   inPlot<P>(type: KeyType<P>, plot: P): Scope {
-    return new Scope(under(this.#path).inPlot(type, plot).prefix);
+    return new Scope(under(this.#path).inPlot(type, plot).prefix, this.#name);
   }
 
   /** The scope `name` within this one: for a structure that is a part of another. */
@@ -104,7 +112,8 @@ export class Scope implements Of<Scope> {
     key: KeyType<K>,
     value: ValueType<V>,
   ): TypedMap<K, V> {
-    return new TypedMap(Uint8Array.of(...this.#path, standard), key.key, value.value);
+    const [path, name] = [this.#path, this.#name].map((bytes) => Uint8Array.of(...bytes, standard));
+    return new TypedMap(path as Uint8Array, key.key, value.value, name);
   }
 
   /** @internal The scope of a structure of the kind `kind` over this one. */
@@ -113,6 +122,6 @@ export class Scope implements Of<Scope> {
   }
 
   #step(step: number, name: Uint8Array): Scope {
-    return new Scope(under(Uint8Array.of(...this.#path, step)).key(name));
+    return new Scope(further(this.#path, step, name), further(this.#name, step, name));
   }
 }

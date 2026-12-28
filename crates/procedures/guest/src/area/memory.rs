@@ -1,5 +1,5 @@
 //! The database in memory that takes the host's place in tests: what the
-//! interfaces `keys`, `shared` and `clock` answer.
+//! interfaces `keys`, `shared`, `formats` and `clock` answer.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -261,5 +261,13 @@ pub(crate) mod clock {
 
     pub(crate) fn now() -> u64 {
         OPEN.with_borrow(|open| open.as_ref().map_or(0, |held| held.now))
+    }
+}
+
+/// The formats of the app's data: no other version of it runs, so it writes
+/// the newest.
+pub(crate) mod formats {
+    pub(crate) const fn writing() -> Option<u32> {
+        None
     }
 }

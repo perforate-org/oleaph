@@ -83,12 +83,14 @@ function past(start: Uint8Array): Uint8Array | undefined {
  */
 export class TypedMap<K, V> {
   readonly #prefix: Uint8Array;
+  readonly #name: Uint8Array;
   readonly #key: KeyLayout<K>;
   /** How its values lie as bytes. */
   readonly value: ValueLayout<V>;
 
-  constructor(prefix: Uint8Array, key: KeyLayout<K>, value: ValueLayout<V>) {
+  constructor(prefix: Uint8Array, key: KeyLayout<K>, value: ValueLayout<V>, name = prefix) {
     this.#prefix = prefix;
+    this.#name = name;
     this.#key = key;
     this.value = value;
   }
@@ -99,12 +101,20 @@ export class TypedMap<K, V> {
     type.key.encode(plot, key);
     const prefix = new Writer().byte(PLOT);
     putEscaped(key.frame, prefix);
-    return new TypedMap(prefix.raw(this.#prefix).frame.slice(), this.#key, this.value);
+    return new TypedMap(prefix.raw(this.#prefix).frame.slice(), this.#key, this.value, this.#name);
   }
 
   /** The prefix of its keys. */
   get prefix(): Uint8Array {
     return this.#prefix.slice();
+  }
+
+  /**
+   * What tells the map from others: the prefix of its keys outside of every plot,
+   * and the same for each key that a scope is split by.
+   */
+  get name(): Uint8Array {
+    return this.#name.slice();
   }
 
   /** The bytes of `key` in this map. */
@@ -123,12 +133,12 @@ export class TypedMap<K, V> {
   }
 
   /**
-   * @internal Appends `key` and `value` to `out`, as a host packs entries: each
-   * after its length.
+   * @internal Appends `key` and the bytes `value` to `out`, as a host packs
+   * entries: each after its length.
    */
-  putEntry(key: K, value: V, out: Writer): void {
+  putEntry(key: K, value: Uint8Array, out: Writer): void {
     this.putKey(key, out);
-    out.bytes(this.value.toBytes(value));
+    out.bytes(value);
   }
 
   /** @internal Appends the bytes of `key` in this map to `out`, after their length. */
@@ -139,13 +149,16 @@ export class TypedMap<K, V> {
     });
   }
 
-  /** @internal The entries that a host packed, which lists those of a {@link span} of this map. */
-  readEntries(packed: Uint8Array): Array<[K, V]> {
+  /**
+   * @internal The entries that a host packed, which lists those of a {@link span}
+   * of this map, whose values lie there as `value` says.
+   */
+  readEntries(packed: Uint8Array, value: ValueLayout<V>): Array<[K, V]> {
     const [reader, start] = [new Reader(packed), this.#prefix.length];
     const entries: Array<[K, V]> = [];
     while (reader.more) {
       const key = this.#key.decode(reader.bytes().subarray(start));
-      entries.push([key, this.value.fromBytes(reader.bytes())]);
+      entries.push([key, value.fromBytes(reader.bytes())]);
     }
     return entries;
   }
