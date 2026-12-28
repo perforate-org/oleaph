@@ -94,6 +94,16 @@ struct Brought {
     home: Vec<u8>,
 }
 
+impl Brought {
+    /// What `sent` is in the mailbox, if it is a mail that was posted.
+    fn of(sent: &Sent) -> Option<Self> {
+        Some(Self {
+            posted: sent.outcall().mail()?.posted()?,
+            home: Call::awaited_at(sent),
+        })
+    }
+}
+
 impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
     /// Carries what `outbox` holds to `mailbox`.
     #[must_use]
@@ -143,7 +153,8 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
         if !untold.is_empty() {
             self.told.extend(self.outbox.settled(&untold).await?);
         }
-        let mails: Vec<_> = awaited.iter().filter_map(|id| self.mail(*id)).collect();
+        let brought = |id: &OutcallId| Some((*id, Brought::of(&self.outbox.awaited(*id)?)?));
+        let mails: Vec<_> = awaited.iter().filter_map(brought).collect();
         if mails.is_empty() {
             return Ok(());
         }
@@ -155,14 +166,6 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
             .filter(|(_, mail)| !missing.contains(&mail.posted.id()));
         self.brought.extend(here);
         Ok(())
-    }
-
-    /// The mail `id`, if the shard awaits an answer to it.
-    fn mail(&self, id: OutcallId) -> Option<(OutcallId, Brought)> {
-        let sent = self.outbox.awaited(id)?;
-        let posted = sent.outcall().mail()?.posted()?;
-        let home = Call::awaited_at(&sent);
-        Some((id, Brought { posted, home }))
     }
 
     /// Drops the mails that are not `awaited` any more, though this courier
@@ -198,24 +201,22 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
 
     /// The mails from the front of `left` that one write brings.
     fn batch(&self, left: &mut BTreeSet<OutcallId>) -> (Vec<(OutcallId, Brought)>, Vec<Letter>) {
-        let mut bytes = 0_usize;
+        let mut room = MOST_BYTES;
         let (mut mails, mut letters) = (Vec::new(), Vec::new());
-        while bytes < MOST_BYTES && letters.len() < MOST_LETTERS {
+        while room != 0 && letters.len() != MOST_LETTERS {
             let Some(id) = left.pop_first() else {
                 break;
             };
             let Some(sent) = self.outbox.awaited(id) else {
                 continue;
             };
-            let Some((posted, mail)) = sent.outcall().mail().and_then(|m| Some((m.posted()?, m)))
-            else {
+            let Some((mail, brought)) = sent.outcall().mail().zip(Brought::of(&sent)) else {
                 continue;
             };
-            let home = Call::awaited_at(&sent);
-            let letter = Letter::new(posted.id(), home.clone(), mail.request());
-            bytes = bytes.saturating_add(letter.size());
+            let letter = Letter::new(brought.posted.id(), brought.home.clone(), mail.request());
+            room = room.saturating_sub(letter.size());
             letters.push(letter);
-            mails.push((id, Brought { posted, home }));
+            mails.push((id, brought));
         }
         (mails, letters)
     }

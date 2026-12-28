@@ -1,5 +1,6 @@
 mod edits;
 mod engine;
+mod fuel;
 mod graph;
 mod packed;
 
@@ -608,6 +609,46 @@ fn a_shard_runs_a_component_it_kept_without_its_body() {
         called(0, b"b")
     );
     assert_eq!(apply(&mut state, 3, bare()), called(0, b"a"), "kept");
+}
+
+#[test]
+fn an_app_reads_the_format_from_before_and_writes_its_newest() {
+    let kept = oleaph_data::Map::<String, u64>::named("waits");
+    let waits = kept.clone().settled(2);
+    let mut state = KvState::default();
+    let before = oleaph_storage::WriteBatch::new().put(kept.key(&"ann".to_owned()), b"3".to_vec());
+    let written = state
+        .apply(Version::new(1), Command::Kv(before))
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(written, Outcome::Committed(Version::new(1)));
+    let call = |name: &str| {
+        Call::procedure(
+            Digest::component(GUEST),
+            name.as_bytes().to_vec(),
+            vec![waits.prefix().to_vec()],
+            vec![b"ann".to_vec()],
+        )
+        .with_body(GUEST.to_vec())
+    };
+    assert_eq!(
+        apply(&mut state, 2, call("wait-twice")),
+        called(2, b"3000 6000"),
+        "seconds, read as milliseconds"
+    );
+    assert_eq!(
+        apply(&mut state, 3, call("wait-twice")),
+        called(3, b"6000 12000")
+    );
+    assert_eq!(
+        apply(&mut state, 4, call("wait-more")),
+        called(3, b"refused: not an integer"),
+        "as of the last write"
+    );
+    let held = state
+        .get(&waits.key(&"ann".to_owned()))
+        .unwrap_or_else(|never| match never {})
+        .map(Cow::into_owned);
+    assert_eq!(held.as_deref(), Some(b"\xC1\x0212000".as_slice()));
 }
 
 #[test]

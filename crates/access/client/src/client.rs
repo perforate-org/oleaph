@@ -48,7 +48,7 @@ use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request};
-use crate::shards::reach::{Reach, Unheard, mapped};
+use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::time::Time;
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
@@ -88,7 +88,8 @@ mod tenant;
 #[cfg(feature = "bft")]
 pub use self::tenant::{Unopened, Unresolved};
 
-/// How long a client waits for a call on a shard, retries included.
+/// How long a client waits for a call on a shard that takes moments, retries
+/// included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How many nodes a client tries before it gives up on a call.
@@ -98,7 +99,7 @@ const ROUTE_TRIES: usize = 30;
 const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
 
 /// How long a client waits for one member of a committee before it asks
-/// another in its place.
+/// another in its place, for a call that takes moments.
 const ASK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How many times a client asks a committee whether it sits still before
@@ -580,6 +581,20 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// client, of the first such; otherwise [`Unheard::Silent`].
     pub async fn try_learn(&self) -> Result<(), Unheard> {
         self.learn_from(self.peers()).await
+    }
+
+    /// As [`Client::try_learn`], asking the nodes again for some seconds
+    /// while none answers, as those of a cluster that just started do not at
+    /// once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::try_learn`].
+    pub async fn learn_patiently(&self) -> Result<(), Unheard> {
+        let reached = (&self.reach, &self.time);
+        let (registry, all) = mapped_patiently(reached, self.peers(), CALL_TIMEOUT).await?;
+        self.adopt(registry, all);
+        Ok(())
     }
 
     /// Asks one of `peers` after another where the shards are and which
@@ -1174,9 +1189,10 @@ impl<R: Reach, T: Time> Client<R, T> {
         .unwrap_or_default()
     }
 
-    /// The split of `shard`, which `standing` says where it stands, and
-    /// the handover of its keys that a quorum of its committee there
-    /// endorsed, each with their signatures, as one of its members tells:
+    /// The splits of `shard`, which `standing` says where it stands, the
+    /// handovers of its keys and the shards to found beside it that quorums
+    /// of its committee there endorsed, each with their signatures, as one
+    /// of its members tells:
     /// it asks one member after another until one tells any whose
     /// signatures check, and returns none when none does.
     #[cfg(feature = "bft")]
@@ -1244,8 +1260,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             .filter_map(|(_, space)| registry.map(space.id()))
             .flat_map(|map| map.iter().map(Shard::id).collect::<Vec<_>>())
             .collect();
-        known.placed = replicas(&registry, |space| space.assurance() == Assurance::Cft);
-        known.fast = replicas(&registry, |space| {
+        known.placed = registry.replicas(|space| space.assurance() == Assurance::Cft);
+        known.fast = registry.replicas(|space| {
             space.assurance() == Assurance::Cft
                 && registry.durability(space.id()) == Durability::Fast
         });
@@ -1576,7 +1592,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         call: Call,
     ) -> Option<Reply> {
         if matches!(call, Call::Propose(_) | Call::Grounded(..)) {
-            let limit = whole(&call);
+            let limit = call.takes().waited(CALL_TIMEOUT);
             let reply = if let Some(signer) = self.signs.all() {
                 // It waits as long as its ingress may still apply.
                 self.write((signer, &committee), shard, call).await
@@ -1600,7 +1616,11 @@ impl<R: Reach, T: Time> Client<R, T> {
         let mut chance = Chance::First;
         loop {
             let read = self.read(&members, call.clone(), shard);
-            let reply = self.time.within(whole(&call), read).await.flatten();
+            let reply = self
+                .time
+                .within(call.takes().waited(CALL_TIMEOUT), read)
+                .await
+                .flatten();
             if reply.is_some() || chance == Chance::Last {
                 return reply;
             }
@@ -1652,7 +1672,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Makes `call` on the leader of `shard`, or on whichever node answers
     /// for it.
     async fn call_nodes(&self, shard: ShardId, call: Call) -> Option<Reply> {
-        let limit = whole(&call);
+        let limit = call.takes().waited(CALL_TIMEOUT);
         let request = Request::Shard(shard, call);
         self.time
             .within(limit, self.route(shard, &request))
@@ -1716,7 +1736,10 @@ impl<R: Reach, T: Time> Client<R, T> {
     async fn ask_once(&self, id: NodeId, peer: Peer, request: &Request) -> Result<Reply, Missed> {
         match self
             .time
-            .within(once(request), self.reach.reach(id, &peer, request))
+            .within(
+                request.waited(ASK_TIMEOUT),
+                self.reach.reach(id, &peer, request),
+            )
             .await
         {
             Some(Ok(reply)) => Ok(reply),
@@ -1765,34 +1788,6 @@ impl<R: Reach, T: Time> Client<R, T> {
 enum Chance {
     First,
     Last,
-}
-
-/// How long a client waits for `call`, retries included.
-fn whole(call: &Call) -> Duration {
-    call.takes().waited(CALL_TIMEOUT)
-}
-
-/// How long a client waits for one member's reply to `request`.
-fn once(request: &Request) -> Duration {
-    match request {
-        Request::Shard(_, call) => call.takes().waited(ASK_TIMEOUT),
-        Request::Map | Request::Judge(_) | Request::Share(..) => ASK_TIMEOUT,
-    }
-}
-
-/// The replicas of each shard of the spaces in `registry` that
-/// `chosen` picks.
-fn replicas(
-    registry: &Registry,
-    chosen: impl Fn(&Space) -> bool,
-) -> BTreeMap<ShardId, BTreeSet<NodeId>> {
-    registry
-        .spaces()
-        .filter(|(_, space)| chosen(space))
-        .filter_map(|(_, space)| registry.map(space.id()))
-        .flat_map(|map| map.iter().map(Shard::id).collect::<Vec<_>>())
-        .filter_map(|shard| Some((shard, registry.placement(shard)?.replicas().clone())))
-        .collect()
 }
 
 impl<R: Reach, T: Time> Shards for Client<R, T> {

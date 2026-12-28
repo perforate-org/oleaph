@@ -11,6 +11,8 @@ use oleaph_raft::{NodeId, Waiting};
 use oleaph_search::{Access, IndexName, Key};
 use oleaph_shard::Ceiling;
 
+use super::upkeep::Upkeep;
+
 use super::archival::key::create;
 use super::{Callers, Ceilings, Heat, Settings, Shown, Start, UsageError, addr, model, read};
 
@@ -115,6 +117,7 @@ pub(super) fn search(mut args: impl Iterator<Item = String>) -> Result<Settings,
         founding: 0,
         charters: Vec::new(),
         trusted: Vec::new(),
+        upkeep: Upkeep::DEFAULT,
         // Shards score what they find each by its own statistics, and no
         // other node would lead one, so an index stays on one.
         ceilings: Ceilings::new(Ceiling::PAGED, Ceiling::PAGED).heated(Heat::NEVER),

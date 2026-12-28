@@ -12,7 +12,8 @@ step() { printf '\n### %s\n' "$*"; }
 
 theorems=(Dag.agreement Dag.ordered Dag.votes_bind Dag.stands Dag.Examples.commits
   Dag.Shard.one_ledger Dag.Shard.ledger_stands Dag.Shard.one_end Dag.Examples.goes_on
-  Dag.commits_never_end Dag.every_slot_is_decided Dag.turns_are_honest Dag.Alone.lively)
+  Dag.commits_never_end Dag.every_slot_is_decided Dag.turns_are_honest Dag.Alone.lively
+  Dag.Shard.changes_complete Dag.Shard.changes_never_end Dag.Alone.goes Dag.Alone.attends)
 
 step "the proofs"
 lake build --wfail Dag replay
@@ -73,6 +74,20 @@ variants=(
   "Live|honest members lead two rounds on end|s{i < 3 → faulty}{i < 2 → faulty}"
   "Live|a member is the first leader for two rounds on end|s{\(r - 1\) / 3}{(r - 1) / 2}"
   "Live|more votes to spare than FinWhale allows|s{≤ K\.n \+ 1}{≤ K.n + 2}"
+  "Consent|a member keeps to itself what comes of nothing|s{∀ w, faulty w = false →\n      has}{∀ w, w = v →\n      has}"
+  "Consent|an offer sinks under the floor before the next|s{ ∧ C\.round b \+ 1 < C\.round x \+ K\.depth}{}"
+  "Consent|an offer sinks just before the next leader|s{ ∧ C\.round b \+ 1 < C\.round x \+ K\.depth}{ ∧ C.round b < C.round x + K.depth}"
+  "Consent|a member offers nothing in a block after its last|s{\(∃ q ∈ C\.refs b, C\.author q = v ∧ C\.round q \+ 1 = C\.round b\)}{False}"
+  "Consent|endorses only once the keys of all are there|s{enough : K\.quorum ≤ count fun w}{enough : K.n ≤ count fun w}"
+  "Consent|offers the change only once all endorsed it|s{enough : K\.quorum ≤ count Q}{enough : K.n ≤ count Q}"
+  "Consent|a member may post one key after another|s{named L v = some k → named L. v = some k}{named L v = some k → (named L' v).isSome = true}"
+  "Consent|a change that commits need not end the epoch|s{ended \(L \+\+ \[sub\]\) = true}{ended (L ++ [sub]) = true ∨ True}"
+  "Consent|a leader block reaches no further than what it refers to|s{deep : 1 < K\.depth}{deep : 0 < K.depth}"
+  "Consent|a member for which the epoch ended helps nobody|s{∀ i b w, faulty w = false → b}{∀ i b w, faulty w = false → ¬ N.Over ((S i).members w).subdags → b}"
+  "Onward|a node with two seats in a committee|s{H\.seat e v = H\.seat e w → v = w}{H.seat e v = H.seat e w → v = w ∨ True}"
+  "Onward|a member does not say how the epoch ended|s{∃ j, \(R j\)\.said e [^\n]*}{True}"
+  "Onward|some do not learn that all said so|s{\(R i\)\.said e \(H\.seat e v\) l\) → ∀ n, up n → ∃ j, Past R e j n}{(R i).said e (H.seat e v) l) → ∃ n, up n ∧ ∃ j, Past R e j n}"
+  "Onward|one that goes on leaves the others behind|s{Past R e i \(H\.seat e v\) → ∀ n, up n → ∃ j, Past R e j n}{Past R e i (H.seat e v) → True}"
 )
 
 scratch="$(mktemp -d)"
@@ -94,9 +109,9 @@ try() {
     echo "variant changes nothing: $what"
     return 1
   fi
-  # Every file with rules is read, but not the proofs that one of them needs.
+  # Every file with rules is read, but not the proofs that some of them need.
   local reads=Dag.Epochs
-  [ "$file" != Live ] || reads=Dag.Live
+  case "$file" in Live | Consent | Onward) reads=Dag.Onward ;; esac
   if ! lake build "$reads" > log 2>&1; then
     cat log
     echo "variant does not read: $what"

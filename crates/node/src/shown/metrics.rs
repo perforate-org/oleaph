@@ -25,6 +25,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::charter::Committees;
 use crate::chores::archive::Archiving;
+use crate::chores::balance::homes::Round;
 use crate::client::chunks::Chunks;
 use crate::client::keeping::copies;
 use crate::client::watch;
@@ -97,22 +98,26 @@ pub struct Beside<'node> {
     archiving: Option<&'node Archiving>,
     committees: &'node Committees,
     views: &'node Views,
+    homes: &'node Round,
 }
 
 impl<'node> Beside<'node> {
     /// The large objects in `chunks`, and the archives of `archiving`, if the
     /// node makes any; and how the apps of its replicas, `committees` among
-    /// them, answered, and it with their pages, as `views` counts.
+    /// them, answered, and it with their pages, as `views` counts; and what
+    /// the last round of placing replicas, `homes`, found.
     #[must_use]
     pub const fn new(
         (chunks, archiving): (&'node Chunks, Option<&'node Archiving>),
         (committees, views): (&'node Committees, &'node Views),
+        homes: &'node Round,
     ) -> Self {
         Self {
             chunks,
             archiving,
             committees,
             views,
+            homes,
         }
     }
 }
@@ -147,6 +152,7 @@ async fn respond(store: &Store, beside: Beside<'_>, mut stream: TcpStream) -> io
                 beside.chunks.metrics(),
                 copies::metrics(store),
                 archived.unwrap_or_default(),
+                beside.homes.metrics(),
                 watch::metrics((store, beside.committees), beside.views).await,
             ]
             .concat(),

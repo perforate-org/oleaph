@@ -34,8 +34,9 @@ impl Arrived {
             }
             false
         });
-        let place = self.0.partition_point(|run| run.0 < first);
-        self.0.insert(place, (first, last));
+        self.0.push((first, last));
+        // All but the last are in order.
+        self.0.sort_unstable();
         true
     }
 }

@@ -709,6 +709,15 @@ pub enum Reply {
 }
 
 impl Request {
+    /// How long to wait for the reply, where one that takes moments is waited
+    /// for `moments`.
+    pub(crate) fn waited(&self, moments: Duration) -> Duration {
+        match self {
+            Self::Shard(_, call) => call.takes().waited(moments),
+            Self::Map | Self::Judge(_) | Self::Share(..) => moments,
+        }
+    }
+
     /// Encodes the request.
     ///
     /// # Errors

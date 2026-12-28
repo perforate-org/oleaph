@@ -146,11 +146,6 @@ impl Owned {
         Ok(self.stand.as_ref().map(|(stand, _)| stand.clone()))
     }
 
-    /// The job of the open turn, if a job started it.
-    pub(crate) fn unfinished_job(&self) -> Option<&JobId> {
-        self.state.unfinished_job()
-    }
-
     /// Replaces the job that a turn did, if it did one, by how it ended.
     pub(crate) fn done(&self, origin: TurnOrigin<'_>) -> Result<Vec<Op>, PlotError> {
         let (TurnOrigin::Job(id, end), Some((stand, home))) = (origin, &self.stand) else {

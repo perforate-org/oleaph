@@ -740,14 +740,21 @@ impl<C: Config> Replica<C> {
     /// Adds `id`, reached as `peer`, as a learner: once every replica can
     /// reach it, the leader starts sending it the log, or its snapshot. It
     /// does not vote. Returns once the change committed;
-    /// [`Replica::progress`] then tells when it caught up.
+    /// [`Replica::progress`] then tells when it caught up. One that is a
+    /// learner already stays one, reached as `peer` from now on: whoever
+    /// did not hear that it was added, or added it to only some shards,
+    /// asks again.
     ///
     /// # Errors
     ///
     /// [`Error::NotLeader`] when this replica does not lead, and
     /// [`Error::Raft`] while another change is under way.
     pub async fn add_learner(&self, id: NodeId, peer: Peer) -> Result<u64> {
-        let _met = self.order(&Order::Meet(id, peer), Effect::Writes).await?;
+        let (met, _) = self.order(&Order::Meet(id, peer), Effect::Writes).await?;
+        let settled = self.settled_members();
+        if settled.is_some_and(|all| all.peer(id).is_some() && !all.votes(id)) {
+            return Ok(met.get());
+        }
         self.edit(Edit::Learn(id)).await
     }
 

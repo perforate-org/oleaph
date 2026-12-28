@@ -20,7 +20,7 @@ use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
 use super::Unresolved;
-use super::{ASK_TIMEOUT, CALL_TIMEOUT, Client, ROUTE_TRIES, Time, once, whole};
+use super::{ASK_TIMEOUT, CALL_TIMEOUT, Client, ROUTE_TRIES, Time};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
 use crate::remote::{Call, Query, RUN_TIMEOUT, Reply, Request};
@@ -181,9 +181,9 @@ fn laid_with(
     out.extend_from_slice(&1_u32.to_le_bytes());
     out.extend_from_slice(&1_u64.to_le_bytes());
     put_addr(&mut out, REDIS.into());
-    // No node runs a judge, none keeps pieces of chunks, and there was
-    // never a layout of any.
-    out.extend_from_slice(&[0; 18]);
+    // No node runs a judge, none keeps pieces of chunks, there was
+    // never a layout of any, and no node is away.
+    out.extend_from_slice(&[0; 22]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 
@@ -262,6 +262,9 @@ impl Node {
         if let Some(less) = left.checked_sub(1) {
             *left = less;
             return Some(Err(io::ErrorKind::NotConnected.into()));
+        }
+        if matches!(request, Request::Map) {
+            return None;
         }
         if matches!(request, Request::Shard(_, Call::Submit(_))) {
             let settles = Self::Settles(Outcome::Committed(Version::new(5)));
@@ -713,6 +716,22 @@ fn a_client_tells_why_no_node_answered() {
     assert_eq!(learned(&turned, &[1, 2, 3]), Err(mismatched), "the first");
     let another = [(1, Node::Turns(Mismatch::Release)), (2, Node::Leads)];
     assert_eq!(learned(&another, &[1, 2]), Ok(()), "another answers");
+}
+
+#[test]
+fn a_client_that_enters_asks_again_while_no_node_answers() {
+    let entered = |node: Node| {
+        let client = client(Nodes::new(&[(1, node)], registry(&halves())), &[1]);
+        let told = client.learn_patiently().now_or_never().unwrap();
+        (told, client.reach.asked.lock().len())
+    };
+    assert_eq!(entered(Node::Leads), (Ok(()), 1), "at once");
+    assert_eq!(entered(Node::Down), (Err(Unheard::Silent), 21), "a while");
+    let (told, asked) = entered(Node::Turns(Mismatch::Release));
+    assert!(matches!(told, Err(Unheard::Mismatched { .. })), "{told:?}");
+    assert_eq!(asked, 1, "it never will");
+    #[cfg(feature = "bft")]
+    assert_eq!(entered(Node::Boots(3)), (Ok(()), 4), "once it is up");
 }
 
 #[test]
@@ -1698,14 +1717,14 @@ fn transaction_ids_carry_the_origin() {
 fn judging(registry: &Registry, judges: &[u8]) -> Registry {
     let mut out = Vec::new();
     registry.encode(&mut out).unwrap();
-    let at = out.len().saturating_sub(18);
+    let at = out.len().saturating_sub(22);
     out.truncate(at);
     out.extend_from_slice(&u32::try_from(judges.len()).unwrap().to_le_bytes());
     for judge in judges {
         out.extend_from_slice(&u64::from(*judge).to_le_bytes());
         out.extend_from_slice(&[*judge; 32]);
     }
-    out.extend_from_slice(&[0; 14]);
+    out.extend_from_slice(&[0; 18]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 
@@ -1833,8 +1852,11 @@ fn a_client_runs_apart_what_its_runtime_does() {
 fn a_call_that_only_reads_is_waited_for_until_it_may_have_burned_its_fuel() {
     let call = |access| crate::fixture::call("get", &["a"]).with_access(access);
     let limits = |asked: Call| {
-        let whole = whole(&asked);
-        (whole, once(&Request::Shard(ShardId::FIRST, asked)))
+        let whole = asked.takes().waited(CALL_TIMEOUT);
+        (
+            whole,
+            Request::Shard(ShardId::FIRST, asked).waited(ASK_TIMEOUT),
+        )
     };
     let through = |access| limits(Call::Propose(Command::Call(call(access))));
     let query = Query::new(Version::ZERO, Deadline::ZERO, call(Access::Read)).unwrap();
@@ -1845,7 +1867,7 @@ fn a_call_that_only_reads_is_waited_for_until_it_may_have_burned_its_fuel() {
     assert_eq!(through(Access::Read), (RUN_TIMEOUT, RUN_TIMEOUT));
     assert_eq!(through(Access::Write), (CALL_TIMEOUT, ASK_TIMEOUT));
     assert_eq!(limits(Call::Begin), (CALL_TIMEOUT, ASK_TIMEOUT));
-    assert_eq!(once(&Request::Map), ASK_TIMEOUT);
+    assert_eq!(Request::Map.waited(ASK_TIMEOUT), ASK_TIMEOUT);
 }
 
 /// A transaction of many writes takes seconds to apply, wherever it commits.
@@ -1865,8 +1887,11 @@ fn a_transaction_of_many_writes_is_waited_for_longer_than_a_small_one() {
         let alone = alone.unwrap().unwrap();
         [Command::Prepare(prepare), Command::Whole(alone)].map(|command| {
             let asked = Call::Propose(command);
-            let whole = whole(&asked);
-            (whole, once(&Request::Shard(ShardId::FIRST, asked)))
+            let whole = asked.takes().waited(CALL_TIMEOUT);
+            (
+                whole,
+                Request::Shard(ShardId::FIRST, asked).waited(ASK_TIMEOUT),
+            )
         })
     };
     let (moments, long) = ((CALL_TIMEOUT, ASK_TIMEOUT), (RUN_TIMEOUT, RUN_TIMEOUT));
