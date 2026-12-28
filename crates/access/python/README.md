@@ -124,6 +124,11 @@ older = await db.sql("SELECT name FROM person WHERE age > $1", 30)
 - `key_dir` keeps the client's secret key, made when there is none.
   `oleaph.client_key(key_dir)` is the public key a node lets it in by
   (`oleaph run --client <key>`).
+  A node that was not given it turns the client away, which raises an
+  `errors.UnauthenticatedError`.
+- A client talks to nodes of the same release: the first two numbers of the
+  version are the same, and so is all of a trial version such as
+  `0.1.0-alpha.1`. Others raise an `errors.IncompatibleReleaseError`.
 - `charters` names the charter files of Byzantine fault tolerant spaces.
 - A call that fails raises an `OleaphError`, of the class in `oleaph.errors`
   that says what kind of failure it was: `except
