@@ -166,12 +166,12 @@ impl Halves {
         }
     }
 
-    fn query(&self, text: &str) -> Query {
+    pub(super) fn query(&self, text: &str) -> Query {
         Query::new(&Parsed::gql(text).unwrap(), &self.catalog, &BTreeMap::new()).unwrap()
     }
 
     /// The one value that `text` comes to.
-    fn value(&self, text: &str) -> Value {
+    pub(super) fn value(&self, text: &str) -> Value {
         let query = self.query(text);
         let graph = Moment::now(self, SpaceId::DEFAULT);
         let answered = async { query.spread(&graph).await?.answer(&self.catalog).await };
@@ -199,7 +199,7 @@ impl Shards for Halves {
     }
 
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
-        if matches!(&call, Call::AsOf(asked) if matches!(asked.looks(), [Look::Rows(_) | Look::Walk(_) | Look::Common(_)]))
+        if matches!(&call, Call::AsOf(asked) if matches!(asked.looks(), [Look::Rows(_) | Look::Walk(_) | Look::Common(_) | Look::Query(_)]))
         {
             self.trips.lock().push(shard);
         }

@@ -6,6 +6,7 @@ pub(crate) mod changed;
 pub(crate) mod deeds;
 pub(crate) mod glimpse;
 pub(crate) mod held;
+mod together;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
@@ -891,7 +892,7 @@ impl Facts {
 
 /// One way to take an edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Way {
+pub(super) enum Way {
     Out,
     In,
     /// In, but for a loop: it is taken the other way already.
@@ -900,7 +901,7 @@ enum Way {
 
 impl Way {
     /// It, as the graph says it.
-    const fn direction(self) -> Direction {
+    pub(super) const fn direction(self) -> Direction {
         match self {
             Self::Out => Direction::Outgoing,
             Self::In | Self::Back => Direction::Incoming,
@@ -927,7 +928,7 @@ impl Way {
 }
 
 /// The ways that a hop `along` takes edges.
-const fn ways(along: Along) -> &'static [Way] {
+pub(super) const fn ways(along: Along) -> &'static [Way] {
     match along {
         Along::Out => &[Way::Out],
         Along::In => &[Way::In],
@@ -971,7 +972,7 @@ fn sides(vertices: &[GlobalVertexId], ways: &[Way], number: EdgeLabel) -> Vec<Si
 }
 
 /// The numbers of the edges of `label` that carry something.
-fn carrying(label: EdgeLabel) -> impl Iterator<Item = EdgeLabel> {
+pub(super) fn carrying(label: EdgeLabel) -> impl Iterator<Item = EdgeLabel> {
     let forms = [Form::Numbered, Form::Packed].into_iter();
     forms.filter_map(move |form| form.label(label))
 }

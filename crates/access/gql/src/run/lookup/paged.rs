@@ -20,9 +20,9 @@ use crate::plan::expr::{Expr, Order};
 use crate::plan::{Hop, Lookup, Paging, Slot};
 use crate::row::Row;
 use crate::row::element::Edge;
+use crate::run::eval::known::Known;
 use crate::run::facts::Facts;
 use crate::run::graph::Graph;
-use crate::run::known::Known;
 use crate::run::lookup::walk::{self, by_edge};
 use crate::run::{Broken, within_bounds};
 

@@ -8,8 +8,8 @@ use crate::catalog::table::sequence::{Resume, Sequence};
 use crate::plan::change::Drawing;
 use crate::plan::expr::Expr;
 use crate::row::Row;
+use crate::run::eval::known::Known;
 use crate::run::graph::{Counted, Graph};
-use crate::run::known::Known;
 use crate::run::{Broken, Fault};
 
 /// One value of `drawing` for each of `rows`.

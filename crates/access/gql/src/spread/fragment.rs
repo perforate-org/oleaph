@@ -47,7 +47,7 @@ use crate::row::Row;
 use crate::run::facts::changed::is_new;
 use crate::run::graph::{Graph, Page};
 use crate::run::group::Alike;
-use crate::run::wanted::Wanted;
+use crate::run::group::wanted::Wanted;
 use crate::run::{Broken, Run, is_within_bounds};
 use crate::spread::apart::Apart;
 use crate::spread::asked::Asked;
@@ -176,6 +176,7 @@ fn standing<E>(broken: Broken<Apart<E>>) -> Result<Standing, E> {
         | Broken::Unnumbered
         | Broken::TooMany
         | Broken::Lost
+        | Broken::TooMuch
         | Broken::Certain => Ok(Standing::Whole),
     }
 }
@@ -667,6 +668,21 @@ impl Mark {
     }
 }
 
+/// Appends what is `seen` of a graph, if not all of it.
+pub(super) fn encode_seen(seen: Option<&Visible>, out: &mut Vec<u8>) -> io::Result<()> {
+    out.push(u8::from(seen.is_some()));
+    seen.map_or(Ok(()), |seen| seen.encode(out))
+}
+
+/// Reads what [`encode_seen`] wrote.
+pub(super) fn decode_seen(reader: &mut Reader<'_>) -> Result<Option<Visible>, DecodeError> {
+    match reader.read::<u8>()? {
+        0 => Ok(None),
+        1 => Ok(Some(Visible::decode(reader)?)),
+        other => Err(DecodeError::Tag(other)),
+    }
+}
+
 /// Part of a query: some of the rows on their way through a list of its
 /// steps, the steps before each, and the partition that each wants next.
 #[derive(Debug, Clone, PartialEq)]
@@ -747,10 +763,7 @@ impl Fragment {
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         self.asked.encode(&mut out)?;
-        out.push(u8::from(self.seen.is_some()));
-        self.seen
-            .iter()
-            .try_for_each(|seen| seen.encode(&mut out))?;
+        encode_seen(self.seen.as_ref(), &mut out)?;
         self.list.encode(&mut out)?;
         put_count(&mut out, self.rows.len())?;
         for (vgp, placed) in &self.rows {
@@ -768,11 +781,7 @@ impl Fragment {
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let asked = Asked::decode(&mut reader)?;
-        let seen = match reader.read::<u8>()? {
-            0 => None,
-            1 => Some(Visible::decode(&mut reader)?),
-            other => return Err(DecodeError::Tag(other)),
-        };
+        let seen = decode_seen(&mut reader)?;
         let list = Place::decode(&mut reader)?;
         let rows = (0..reader.read::<u32>()?)
             .map(|_| Ok((Vgp::new(reader.read()?), Placed::decode(&mut reader)?)))
@@ -949,6 +958,37 @@ pub struct Carried {
 }
 
 impl Carried {
+    /// The last rows of a query, of a graph that has `indexes`, with
+    /// `details` of what they show.
+    pub(super) fn done(rows: Vec<Row>, indexes: mark::Mark, details: Details) -> Self {
+        let rows = rows
+            .into_iter()
+            .map(|row| (Standing::Done, Placed::new(0, row)));
+        Self {
+            indexes: Some(indexes),
+            rows: rows.collect(),
+            details,
+        }
+    }
+
+    /// That whoever asked a whole query of a part of the graph is to see to
+    /// it: the part is not to do so much.
+    #[must_use]
+    pub fn declined() -> Self {
+        Self {
+            rows: vec![(Standing::Whole, Placed::new(0, Row::default()))],
+            ..Self::default()
+        }
+    }
+
+    /// The last rows of a query, if they are.
+    pub(super) fn into_done(self) -> Option<Vec<Row>> {
+        let rows = self.rows.into_iter();
+        let done =
+            rows.map(|(standing, placed)| (standing == Standing::Done).then_some(placed.row));
+        done.collect()
+    }
+
     /// How far its rows are; `None` once one waits for something else than
     /// a part of the graph to take it on.
     pub(crate) fn mark(&self) -> Option<Mark> {

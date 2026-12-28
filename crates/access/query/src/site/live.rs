@@ -11,8 +11,8 @@ use futures_util::future::try_join_all;
 use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
 use oleaph_codec::Order;
 use oleaph_gql::{
-    Carriers, Catalog, Changes, Fault, Graph as _, IndexId, Numbered, Page, Paged, Part, Phase,
-    Rows, Sequence, Stretch, Unindexed, adapt, ends_from, fill, fill_edges, numbered_edges,
+    Carriers, Catalog, Changes, Fault, Graph as _, IndexId, Mark, Numbered, Page, Paged, Part,
+    Phase, Rows, Sequence, Stretch, Unindexed, adapt, ends_from, fill, fill_edges, numbered_edges,
 };
 use oleaph_graph::{Ends, GlobalVertexId, Roster, Vgp};
 use oleaph_shard::SpaceId;
@@ -86,6 +86,10 @@ impl<S: Shards> Site for Live<'_, S> {
 
     async fn mark(&mut self, catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
         self.mark_all(catalog).await
+    }
+
+    async fn tell(&mut self, catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
+        self.carry_out(&[Work::Mark(&[Mark::READ])], catalog).await
     }
 
     async fn is_occupied(&mut self, rows: Rows) -> Result<bool, Unanswered> {

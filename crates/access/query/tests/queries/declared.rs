@@ -3,6 +3,7 @@
 
 mod altered;
 mod conditions;
+mod earlier;
 mod inline;
 mod keys;
 mod references;

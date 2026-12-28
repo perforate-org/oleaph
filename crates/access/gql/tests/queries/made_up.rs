@@ -8,7 +8,7 @@ mod viewed;
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Answer, Carried, Fragment, Named, Sharing, Value};
+use oleaph_gql::{Answer, Carried, Fragment, Named, Question, Sharing, Value};
 use proptest::collection::{btree_set, vec};
 use proptest::option;
 use proptest::prelude::*;
@@ -84,6 +84,7 @@ fn wants() -> impl Strategy<Value = Wanted> {
         2 => Just(Wanted::Grouped),
         2 => Just(Wanted::Counted),
         1 => Just(Wanted::CountedBy),
+        1 => Just(Wanted::Reached),
     ]
 }
 
@@ -173,6 +174,40 @@ pub(crate) fn held_as(drawing: &Drawing, ids: impl IntoIterator<Item = i64>) -> 
     Held::new(&names, &nodes, &links)
 }
 
+/// What tables say of the graph of [`tidy`].
+const TABLES: [&str; 4] = [
+    "CREATE TABLE \"A\" (id BIGINT PRIMARY KEY, x BIGINT)",
+    "CREATE TABLE \"B\" (id BIGINT PRIMARY KEY, x BIGINT)",
+    "CREATE EDGE TABLE \"R\" (FROM \"A\" TO \"A\")",
+    "CREATE EDGE TABLE \"S\" (FROM \"A\" TO \"B\")",
+];
+
+/// `drawing`, each end of its lines with the label that [`TABLES`] ask for.
+fn tidy(mut drawing: Drawing) -> Drawing {
+    for (from, label, to) in &drawing.lines {
+        let ends = [(from, "A"), (to, if *label == "R" { "A" } else { "B" })];
+        for (end, label) in ends {
+            let _is_new = drawing.spots[*end].labels.insert(label);
+        }
+    }
+    drawing
+}
+
+/// Asks `all` of the graph that `drawing` shows, whose tables say what lies
+/// where.
+fn check_declared(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
+    let mut held = held(drawing);
+    for table in TABLES {
+        held.define(table).unwrap();
+    }
+    for asked in all {
+        if asked.most_matches(drawing) <= MOST_MATCHES {
+            answers(&held, drawing, asked)?;
+        }
+    }
+    Ok(())
+}
+
 /// Asks `all` of `drawing`, one after another.
 fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
     let plain = held(drawing);
@@ -183,19 +218,33 @@ fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
     let both = |asked| [(&plain, asked), (&indexed, asked)];
     let few = |asked: &&Asked| asked.most_matches(drawing) <= MOST_MATCHES;
     for (held, asked) in all.iter().filter(few).flat_map(both) {
-        let text = asked.to_string();
-        let answer = held.gql(&text, &BTreeMap::new());
-        let answer = answer.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
-        let rows = table(asked, &answer);
-        let mut wanted = asked.answer(drawing);
-        if !asked.is_ordered() {
-            wanted.sort();
-        }
-        prop_assert_eq!(&rows, &wanted, "{}", &text);
-        let spread = held.spread(&text, &BTreeMap::new());
-        let spread = spread.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
-        prop_assert_eq!(table(asked, &spread), wanted, "{} on two shards", text);
+        answers(held, drawing, asked)?;
     }
+    Ok(())
+}
+
+/// Asks `asked` of `held`, which `drawing` shows, on one shard and more.
+fn answers(held: &Held, drawing: &Drawing, asked: &Asked) -> Result<(), TestCaseError> {
+    let text = asked.to_string();
+    let answer = held.gql(&text, &BTreeMap::new());
+    let answer = answer.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
+    let rows = table(asked, &answer);
+    let mut wanted = asked.answer(drawing);
+    if !asked.is_ordered() {
+        wanted.sort();
+    }
+    prop_assert_eq!(&rows, &wanted, "{}", &text);
+    let spread = held.spread(&text, &BTreeMap::new());
+    let spread = spread.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
+    prop_assert_eq!(
+        table(asked, &spread),
+        wanted.clone(),
+        "{} on two shards",
+        &text
+    );
+    let gathered = held.gathered(&text, &BTreeMap::new());
+    let gathered = gathered.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
+    prop_assert_eq!(table(asked, &gathered), wanted, "{} on one shard", text);
     Ok(())
 }
 
@@ -216,8 +265,17 @@ proptest! {
     }
 
     #[test]
+    fn made_up_queries_of_tables_are_answered_as_the_model_answers_them(
+        drawing in drawings().prop_map(tidy),
+        asked in vec(queries(), 24),
+    ) {
+        check_declared(&drawing, &asked)?;
+    }
+
+    #[test]
     fn any_bytes_are_a_fragment_or_none(bytes in vec(any::<u8>(), 0..64)) {
         let _fragment = Fragment::decode(&bytes);
         let _carried = Carried::decode(&bytes);
+        let _question = Question::decode(&bytes);
     }
 }

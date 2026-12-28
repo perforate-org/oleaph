@@ -12,10 +12,10 @@ use crate::plan::expr::{Expr, Fold};
 use crate::plan::window::Window;
 use crate::row::Row;
 use crate::run::eval::Sight;
+use crate::run::eval::function;
+use crate::run::eval::known::Known;
 use crate::run::fault::Fault;
-use crate::run::function;
 use crate::run::graph::Graph;
-use crate::run::known::Known;
 use crate::run::{Broken, MOST_ROWS};
 
 /// Rows as they are seen.

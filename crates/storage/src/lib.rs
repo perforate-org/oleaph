@@ -112,6 +112,7 @@ pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, U
 pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
 pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
+pub use oleaph_cow::Packed as KeyRow;
 pub use span::{End, Limit, Reach, SpaceId, Span, Spans, Window};
 pub use state::{
     AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Earlier, Entry,

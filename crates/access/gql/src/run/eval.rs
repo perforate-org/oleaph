@@ -1,5 +1,8 @@
 //! What an expression is for a row, by what is known of the graph.
 
+pub(crate) mod function;
+pub(crate) mod known;
+
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -15,7 +18,6 @@ use oleaph_graph::GlobalVertexId;
 use super::facts::Facts;
 use super::facts::held::Want;
 use super::fault::Fault;
-use super::function;
 use crate::plan::Slot;
 use crate::plan::expr::{Expr, Function, Labels, Property};
 use crate::row::element::{Edge, Element, Owner};

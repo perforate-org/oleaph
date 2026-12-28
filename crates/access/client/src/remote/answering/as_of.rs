@@ -1,6 +1,7 @@
 //! How a replica answers what is read as of a moment.
 
 mod part;
+mod query;
 mod rows;
 mod sweep;
 mod walk;
@@ -8,15 +9,16 @@ mod walk;
 use std::error::Error;
 use std::mem::take;
 use std::slice;
-use std::task::Poll;
+use std::sync::Arc;
 
 use oleaph_consensus::Replicated;
-use oleaph_gql::Stage;
+use oleaph_gql::{Posed, Stage};
 use oleaph_graph::Found;
 use oleaph_shard::Reading;
 use oleaph_storage::{Deadline, Keys, Unsettled};
 
 use self::part::{Part, Unread};
+use self::query::Begun;
 use self::rows::Rows;
 use self::walk::Walking;
 use crate::remote::{AsOf, Look, Reply, Sight, failed};
@@ -49,6 +51,7 @@ impl<E: Error> From<Unread<E>> for Blind<E> {
             Unread::Unsettled(unsettled) => Self::Unsettled(unsettled),
             Unread::Unlike => Self::Unfit(unread.to_string()),
             Unread::Medium(error) => Self::Medium(error),
+            Unread::TooMuch => Self::Unfit(unread.to_string()),
         }
     }
 }
@@ -78,6 +81,16 @@ impl Way<'_> {
     }
 }
 
+/// How far the looks of one call came.
+enum Seen {
+    /// To the end: this is all that is seen.
+    All(Vec<Sight>),
+    /// Others may need a turn before the rest.
+    Some,
+    /// To a query that takes longer than the others are to wait for.
+    Long(Arc<Posed>),
+}
+
 /// What the looks of one call find in a shard, some at a time.
 #[derive(Debug)]
 struct Sights<'a> {
@@ -96,12 +109,11 @@ impl<'a> Sights<'a> {
         }
     }
 
-    /// Looks on in `part`: all that is seen, once others need have no turn
-    /// before the rest is.
-    fn go<M: Keys>(&mut self, part: &Part<'_, M>) -> Result<Poll<Vec<Sight>>, Blind<M::Error>> {
+    /// Looks on in `part`.
+    fn go<M: Keys>(&mut self, part: &Part<'_, M>) -> Result<Seen, Blind<M::Error>> {
         loop {
             match self.way.as_mut().map(|way| way.go(part)).transpose()? {
-                Some(Stage::Paused) => return Ok(Poll::Pending),
+                Some(Stage::Paused) => return Ok(Seen::Some),
                 Some(Stage::Over) | None => {}
             }
             if let Some(way) = self.way.take() {
@@ -113,8 +125,12 @@ impl<'a> Sights<'a> {
                     self.way = Some(Way::Rows(Box::new(Rows::begin(part, fragment)?)));
                 }
                 Some(Look::Walk(walk)) => self.way = Some(Way::Walk(Walking::begin(part, walk)?)),
+                Some(Look::Query(question)) => match query::begin(part, question)? {
+                    Begun::Answered(sight) => self.seen.push(sight),
+                    Begun::Long(posed) => return Ok(Seen::Long(posed)),
+                },
                 Some(look) => self.seen.push(see(look, part)?),
-                None => return Ok(Poll::Ready(take(&mut self.seen))),
+                None => return Ok(Seen::All(take(&mut self.seen))),
             }
         }
     }
@@ -175,7 +191,8 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
         | Look::Value(_)
         | Look::Rows(_)
         | Look::Start(_)
-        | Look::Walk(_) => Err(Blind::Elsewhere),
+        | Look::Walk(_)
+        | Look::Query(_) => Err(Blind::Elsewhere),
     }
 }
 
@@ -200,30 +217,58 @@ pub(super) async fn lead(replica: &impl Replicated, asked: &AsOf) -> Reply {
 /// What it finds is of one moment, however often others have a turn in
 /// between.
 async fn answer<R: Replicated>(replica: &R, asked: &AsOf, pledged: Deadline) -> Reply {
+    let moment = asked.moment();
     let mut sights = Sights::new(asked.looks());
     loop {
-        let turn = replica.read(|state| turn(state.pledged(pledged), asked.moment(), &mut sights));
-        match turn.await {
-            Ok(Ok(Poll::Pending)) => {}
-            Ok(Ok(Poll::Ready(reply))) => return reply,
-            Ok(Err(error)) => return failed(oleaph_consensus::Error::Failed(Box::new(error))),
-            Err(error) => return failed(error),
+        let turn = replica.read(|state| {
+            let state = state.pledged(pledged);
+            told(state, moment, sights.go(&Part::new(state, moment)))
+        });
+        let posed = match turn.await.map_err(failed).and_then(settled) {
+            Ok(Seen::Some) => continue,
+            Ok(Seen::All(sights)) => return Reply::AsOf(sights),
+            Ok(Seen::Long(posed)) => posed,
+            Err(reply) => return reply,
+        };
+        let turn = replica.read_apart(move |state| {
+            let state = state.pledged(pledged);
+            told(
+                state,
+                moment,
+                query::long(&Part::new(state, moment), &posed),
+            )
+        });
+        match turn.await.map_err(failed).and_then(settled) {
+            Ok(sight) => sights.seen.push(sight),
+            Err(reply) => return reply,
         }
     }
 }
 
-/// Has `sights` look on in `state` as of `moment`: the reply, once there is
-/// one. The error is the medium's.
-fn turn<M: Keys>(
+/// What was seen in a turn, or the reply when there is nothing to see; the
+/// outer error is the medium's.
+type Turn<T, E> = Result<Result<T, Reply>, E>;
+
+/// As [`Turn`] says, with a reply for the medium's error too.
+fn settled<T, E: Error + Send + Sync + 'static>(turn: Turn<T, E>) -> Result<T, Reply> {
+    turn.unwrap_or_else(|error| {
+        let error = oleaph_consensus::Error::Failed(Box::new(error));
+        Err(failed(error))
+    })
+}
+
+/// What was `seen` in `state` as of `moment`, or the reply that says why
+/// nothing was.
+fn told<M: Keys, T>(
     state: Reading<'_, M>,
     moment: Deadline,
-    sights: &mut Sights<'_>,
-) -> Result<Poll<Reply>, M::Error> {
-    let blind = match sights.go(&Part::new(state, moment)) {
-        Ok(seen) => return Ok(seen.map(Reply::AsOf)),
+    seen: Result<T, Blind<M::Error>>,
+) -> Turn<T, M::Error> {
+    let blind = match seen {
+        Ok(seen) => return Ok(Ok(seen)),
         Err(blind) => blind,
     };
-    Ok(Poll::Ready(match blind {
+    Ok(Err(match blind {
         Blind::Elsewhere => Reply::Misrouted(state.shard().clone()),
         Blind::Unsettled(Unsettled::Open { closed }) => state
             .kv()

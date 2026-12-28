@@ -1178,8 +1178,27 @@ impl Catalog {
         }
     }
 
+    /// As [`Self::only_tables`], but for what no query that only reads goes by.
+    pub(crate) fn only_read(&self, names: &BTreeSet<Name>) -> Self {
+        let only = self.only_tables(names);
+        Self {
+            tables: Arc::new(only.tables.for_reading()),
+            ..only
+        }
+    }
+
+    /// It, for queries of a graph from before its tables held: none goes by them
+    /// to look at less.
+    #[must_use]
+    pub fn unheeded(&self) -> Self {
+        Self {
+            tables: Arc::new(self.tables.unheeded()),
+            ..self.clone()
+        }
+    }
+
     /// What it says of `names`, but for tables, and nothing of the others.
-    pub(crate) fn only(&self, names: &BTreeSet<Name>) -> Self {
+    fn only(&self, names: &BTreeSet<Name>) -> Self {
         Self {
             version: self.version,
             node_labels: Arc::new(self.node_labels.only(names)),
@@ -1199,7 +1218,7 @@ impl Catalog {
     /// When it has more names than a length can say, or is what someone sees
     /// of another: that is not all there is to keep.
     pub fn encode(&self) -> std::io::Result<Vec<u8>> {
-        if self.layouts.hide() || self.indexes.hide() {
+        if self.layouts.hide() || self.indexes.hide() || self.tables.hide() {
             return Err(std::io::Error::other("something in it is hidden"));
         }
         self.encode_seen()

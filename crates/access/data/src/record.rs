@@ -88,14 +88,17 @@ impl Width {
 /// assert_eq!(record.to_bytes(), *b"\x02\0\x01\0\x02\0\x03\0\x08\0AkiKyoto");
 /// # Ok::<(), oleaph_data::TooLarge>(())
 /// ```
+///
+/// It may lie in bytes that are lent ([`Self::read`]), as where one value of a
+/// record that is kept is wanted.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Record {
-    bytes: Vec<u8>,
+pub struct Record<B = Vec<u8>> {
+    bytes: B,
     count: u16,
     width: Width,
 }
 
-impl fmt::Debug for Record {
+impl<B: AsRef<[u8]>> fmt::Debug for Record<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_map().entries(self.iter()).finish()
     }
@@ -133,31 +136,6 @@ impl Record {
             .unwrap_or_else(|TooLarge| self.clone())
     }
 
-    /// What it has under `property`.
-    #[must_use]
-    pub fn get(&self, property: PropertyId) -> Option<&[u8]> {
-        let (ids, _) = self.ids().as_chunks::<2>();
-        let place = ids
-            .binary_search_by_key(&property.0, |id| u16::from_le_bytes(*id))
-            .ok()?;
-        self.value(place)
-    }
-
-    /// Its properties, ascending, and what it has under each.
-    pub fn iter(&self) -> impl Iterator<Item = (PropertyId, &[u8])> {
-        let (ids, _) = self.ids().as_chunks::<2>();
-        ids.iter().enumerate().filter_map(|(place, id)| {
-            let id = PropertyId(u16::from_le_bytes(*id));
-            Some((id, self.value(place)?))
-        })
-    }
-
-    /// Whether it has no property.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.count == 0
-    }
-
     /// The record of `values`, whose properties ascend.
     fn sorted<'v>(values: impl Iterator<Item = (PropertyId, &'v [u8])>) -> Result<Self, TooLarge> {
         let mut ids = Vec::new();
@@ -192,12 +170,67 @@ impl Record {
             width,
         })
     }
+}
+
+impl<B: AsRef<[u8]>> Record<B> {
+    /// The record that `bytes` are.
+    ///
+    /// # Errors
+    ///
+    /// [`Malformed`] when they are none.
+    pub fn read(bytes: B) -> Result<Self, Malformed> {
+        let head = bytes
+            .as_ref()
+            .first_chunk::<2>()
+            .ok_or(Malformed::Truncated)?;
+        let head = u16::from_le_bytes(*head);
+        let record = Self {
+            count: head & !WIDE,
+            width: if head & WIDE == 0 {
+                Width::Narrow
+            } else {
+                Width::Wide
+            },
+            bytes,
+        };
+        if record.holds() {
+            Ok(record)
+        } else {
+            Err(Malformed::Record)
+        }
+    }
+
+    /// What it has under `property`.
+    #[must_use]
+    pub fn get(&self, property: PropertyId) -> Option<&[u8]> {
+        let (ids, _) = self.ids().as_chunks::<2>();
+        let place = ids
+            .binary_search_by_key(&property.0, |id| u16::from_le_bytes(*id))
+            .ok()?;
+        self.value(place)
+    }
+
+    /// Its properties, ascending, and what it has under each.
+    pub fn iter(&self) -> impl Iterator<Item = (PropertyId, &[u8])> {
+        let (ids, _) = self.ids().as_chunks::<2>();
+        ids.iter().enumerate().filter_map(|(place, id)| {
+            let id = PropertyId(u16::from_le_bytes(*id));
+            Some((id, self.value(place)?))
+        })
+    }
+
+    /// Whether it has no property.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
 
     /// What follows the count: the properties, the ends and the values.
     fn parts(&self) -> Option<(&[u8], &[u8], &[u8])> {
         let count = usize::from(self.count);
         let (ids, rest) = self
             .bytes
+            .as_ref()
             .get(2..)?
             .split_at_checked(count.checked_mul(2)?)?;
         let (ends, values) = rest.split_at_checked(count.checked_mul(self.width.bytes())?)?;
@@ -270,22 +303,7 @@ impl Value for Record {
     }
 
     fn from_bytes(bytes: Vec<u8>) -> Result<Self, Malformed> {
-        let head = bytes.first_chunk::<2>().ok_or(Malformed::Truncated)?;
-        let head = u16::from_le_bytes(*head);
-        let record = Self {
-            count: head & !WIDE,
-            width: if head & WIDE == 0 {
-                Width::Narrow
-            } else {
-                Width::Wide
-            },
-            bytes,
-        };
-        if record.holds() {
-            Ok(record)
-        } else {
-            Err(Malformed::Record)
-        }
+        Self::read(bytes)
     }
 }
 
@@ -328,6 +346,9 @@ mod tests {
             prop_assert_eq!(all(&record), model.clone());
             prop_assert_eq!(record.is_empty(), model.is_empty());
             prop_assert_eq!(Record::from_bytes(record.to_bytes()), Ok(record.clone()));
+            let bytes = record.to_bytes();
+            let lent = Record::read(bytes.as_slice()).unwrap();
+            prop_assert!(lent.iter().eq(record.iter()));
             // One it has, if it has one, else likely none.
             let id = model.keys().nth(usize::from(id)).copied().unwrap_or_else(|| PropertyId::new(id));
             prop_assert_eq!(record.get(id), model.get(&id).map(Vec::as_slice));

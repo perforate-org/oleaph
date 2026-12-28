@@ -24,13 +24,22 @@ pub(crate) enum Held {
 }
 
 impl Held {
-    const NOTHING: Self = Self::Value(Value::Null);
+    /// What a place holds where nothing is yet.
+    pub(crate) const NOTHING: Self = Self::Value(Value::Null);
 
     /// The value it is.
     pub(crate) fn value(&self) -> Cow<'_, Value> {
         match self {
             Self::Element(element) => Cow::Owned(element.clone().into_value()),
             Self::Value(value) => Cow::Borrowed(value),
+        }
+    }
+
+    /// The value it is, for good.
+    pub(crate) fn into_value(self) -> Value {
+        match self {
+            Self::Element(element) => element.into_value(),
+            Self::Value(value) => value,
         }
     }
 
@@ -96,6 +105,16 @@ impl Row {
         let places = successors(Some(Slot::FIRST), |place| Some(place.next()));
         let held = places.zip(&self.0);
         held.filter(|(_, held)| **held != Held::NOTHING)
+    }
+
+    /// How many places it has, those at its end among them that hold nothing.
+    pub(crate) const fn width(&self) -> usize {
+        self.0.len()
+    }
+
+    /// What each of its places holds, in order.
+    pub(crate) fn into_held(self) -> impl Iterator<Item = Held> {
+        self.0.into_iter()
     }
 
     /// Puts `value` in `slot`.

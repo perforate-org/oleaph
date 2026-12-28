@@ -860,7 +860,10 @@ fn what_takes_too_long_is_stopped_by_another_connection() {
     over(11, async |server| {
         let mut client = Client::of(server).await;
         fill(&mut client).await;
-        client.send(Asks::default().query("SELECT k FROM t")).await;
+        // Many reads, one after another, so that it still runs when it is
+        // stopped.
+        let long = vec!["SELECT k FROM t"; 32].join(" UNION ALL ");
+        client.send(Asks::default().query(&long)).await;
         let mut other = Client::dialed(server);
         other.cancel(client.key()).await;
         assert_eq!(client.until(b'Z').await, "error 57014, idle");

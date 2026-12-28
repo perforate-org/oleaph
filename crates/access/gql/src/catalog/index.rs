@@ -265,7 +265,7 @@ impl Index {
     }
 
     /// The mark of the catalog in which it came that far.
-    pub(super) const fn since(&self) -> Mark {
+    pub(crate) const fn since(&self) -> Mark {
         self.since
     }
 

@@ -11,8 +11,8 @@ fn length(len: usize) -> u32 {
 /// Byte strings in a row, kept back to back in one buffer with where each
 /// ends: a copy costs two allocations however many it holds, and a scan
 /// through them reads memory in order.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(super) struct Packed {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Packed {
     bytes: Vec<u8>,
     /// Where each ends in `bytes`, in order. The commands that bring them
     /// are far shorter than `u32::MAX` bytes, and a node holds a few.
@@ -21,7 +21,8 @@ pub(super) struct Packed {
 
 impl Packed {
     /// None.
-    pub(super) const fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             bytes: Vec::new(),
             ends: Vec::new(),
@@ -29,8 +30,15 @@ impl Packed {
     }
 
     /// How many it holds.
-    pub(super) const fn len(&self) -> usize {
+    #[must_use]
+    pub const fn len(&self) -> usize {
         self.ends.len()
+    }
+
+    /// Whether it holds none.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.ends.is_empty()
     }
 
     /// Where the one at `at` ends in the buffer, if it holds one there.
@@ -46,7 +54,8 @@ impl Packed {
     }
 
     /// The one at `at`, if it holds one there.
-    pub(super) fn get(&self, at: usize) -> Option<&[u8]> {
+    #[must_use]
+    pub fn get(&self, at: usize) -> Option<&[u8]> {
         self.bytes.get(self.start(at)..self.end(at)?)
     }
 
@@ -86,7 +95,8 @@ impl Packed {
     }
 
     /// Them all, in order: each starts where the one before it ended.
-    pub(super) fn iter(&self) -> impl Iterator<Item = &[u8]> + Clone {
+    #[must_use]
+    pub fn iter(&self) -> impl Iterator<Item = &[u8]> + Clone {
         self.ends.iter().scan(0, |start, end| {
             let end = usize::try_from(*end).ok()?;
             let item = self.bytes.get(*start..end)?;
@@ -112,7 +122,7 @@ impl Packed {
     }
 
     /// Puts `item` last.
-    pub(super) fn push(&mut self, item: &[u8]) {
+    pub fn push(&mut self, item: &[u8]) {
         self.reserve(item.len());
         self.bytes.extend_from_slice(item);
         self.ends.push(length(self.bytes.len()));

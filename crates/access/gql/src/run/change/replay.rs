@@ -19,10 +19,10 @@ use crate::plan::lower::Filler;
 use crate::row::element::Owner;
 use crate::run::Broken;
 use crate::run::eval::constant;
+use crate::run::eval::known::Known;
 use crate::run::facts::deeds::{Asked, Deed};
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::known::Known;
 
 /// The defaults of columns that whoever did it all did not see.
 pub(crate) type Unseen = BTreeMap<Rows, Vec<(PropertyId, Filler)>>;

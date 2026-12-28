@@ -73,8 +73,23 @@ impl Query {
         self.lowered.holds_by(newer)
     }
 
-    /// What it finds in `graph`, each of whose parts takes the rows as far
-    /// as it can.
+    /// Whether it leaves out to look at what the tables of its catalog say
+    /// already.
+    #[must_use]
+    pub fn heeds(&self) -> bool {
+        !self.lowered.told.is_empty()
+    }
+
+    /// Whether a graph that had `mark` for whoever queries it is as the tables
+    /// say that this [heeds](Self::heeds). If not, it is of a moment before
+    /// they held, and by [`Catalog::unheeded`] the query finds what is there.
+    #[must_use]
+    pub fn is_sure(&self, mark: Option<Mark>) -> bool {
+        !self.heeds() || mark >= Some(self.lowered.sure)
+    }
+
+    /// What it finds in `graph`: a part that is the whole graph answers it,
+    /// or else each takes the rows as far as it can.
     ///
     /// # Errors
     ///
@@ -85,14 +100,15 @@ impl Query {
     ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
         let plan = &self.lowered.plan;
         let mut run = Run::new(graph, self.lowered.layouts.clone());
-        let rows = Spread::new(graph, &self.asked)
-            .steps(
-                &mut run,
-                Place::default(),
-                &plan.steps,
-                vec![Row::default()],
-            )
-            .await?;
+        let spread = Spread::new(graph, &self.asked);
+        let rows = match spread.found(&mut run).await? {
+            Some(rows) => rows,
+            None => {
+                let began = vec![Row::default()];
+                let steps = spread.steps(&mut run, Place::default(), &plan.steps, began);
+                steps.await?
+            }
+        };
         Ok(Found {
             run,
             columns: &self.columns,

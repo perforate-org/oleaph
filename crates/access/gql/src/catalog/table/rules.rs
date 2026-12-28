@@ -448,7 +448,7 @@ mod tests {
     fn settled() -> [Tables; 2] {
         let since = (&Name::numbered(0), Mark::default());
         let rows = Rows::Nodes(PERSON);
-        let settled = tables().settled(rows, since).unwrap();
+        let settled = tables().settled(rows, since.1, since).unwrap();
         let leaving = settled.leaving(rows, since).unwrap();
         [settled, leaving]
     }

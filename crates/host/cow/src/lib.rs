@@ -17,11 +17,12 @@ use oleaph_codec::{Cursor, Order};
 
 pub use self::lasting::{Lasting, Lasts};
 pub use self::mark::Mark;
-use self::packed::Packed;
+pub use self::packed::Packed;
 pub use self::sharing::{Id, Sharing};
 use self::values::Values;
 pub use self::values::{HEAD, Lent, Pack, Parts};
 
+mod each;
 mod lasting;
 mod mark;
 mod packed;

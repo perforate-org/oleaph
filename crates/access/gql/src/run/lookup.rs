@@ -13,10 +13,10 @@ use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
 use self::walk::by_edge;
+use super::eval::function;
+use super::eval::known::Known;
 use super::facts::Facts;
-use super::function;
 use super::graph::Graph;
-use super::known::Known;
 use super::{Broken, within_bounds};
 use crate::catalog::index::entry::{Shelf, Sought, Stretch};
 use crate::plan::{Hop, Lookup, Slot, Taken};

@@ -5,8 +5,8 @@ use oleaph_graph::GlobalVertexId;
 
 use crate::plan::Step;
 use crate::row::Row;
-use crate::run::function;
-use crate::run::known::told;
+use crate::run::eval::function;
+use crate::run::eval::known::told;
 
 /// The first vertex that `steps` find by its id, as far as their first row
 /// says it without the graph.

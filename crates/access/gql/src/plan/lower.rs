@@ -4,6 +4,7 @@
 //! never skipped: a query is answered as it is written or not at all.
 
 mod change;
+mod declared;
 mod drawing;
 mod expr;
 mod names;
@@ -26,14 +27,17 @@ use leaph_gql_planner::plan::{
     ProjectColumn, VarLenSpec, WcojEdge,
 };
 
+use self::declared::{Declared, declared};
 use self::drawing::Draws;
 use self::expr::Terms;
 pub(crate) use self::expr::{Filler, clause, preset, unseen_presets};
 use self::names::Scope;
 use crate::catalog::layout::Layouts;
+use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::sequence::Unsequenced;
+use crate::catalog::table::told::Told;
 use crate::catalog::{Catalog, Named};
 use crate::plan::beside::beside;
 use crate::plan::early::early;
@@ -90,6 +94,10 @@ pub(crate) struct Lowered {
     pub edges: Vec<(EdgeLabel, Name)>,
     /// The sequences that it counts by.
     pub sequences: BTreeSet<Sequence>,
+    /// What it goes by that the tables say.
+    pub told: BTreeSet<Told>,
+    /// The mark from which on a graph is as the tables say there.
+    pub sure: Mark,
     /// The names of it that the catalog has a number for.
     pub known: BTreeSet<Name>,
     /// Names the catalog has no number for. Nothing goes by them, unless
@@ -99,11 +107,12 @@ pub(crate) struct Lowered {
 
 impl Lowered {
     /// Whether the edges that it says go by the same numbers in `newer`,
-    /// and it has the sequences that this counts by.
+    /// it has the sequences that this counts by, and its tables say what this
+    /// goes by.
     pub(crate) fn holds_by(&self, newer: &Catalog) -> bool {
         let is_there =
             |sequence: &Sequence| newer.sequence_told(&sequence.name()) == Some(*sequence);
-        if !self.sequences.iter().all(is_there) {
+        if !self.sequences.iter().all(is_there) || Told::all_since(&self.told, newer).is_none() {
             return false;
         }
         let mut edges = self.edges.iter();
@@ -160,16 +169,27 @@ pub(crate) fn lower(
     };
     let sequences = std::mem::take(&mut lower.sequences);
     let (known, unknown) = lower.terms.into_names();
+    let Declared { steps, told } = match purpose {
+        Purpose::Read => {
+            let slots: Vec<_> = columns.iter().map(|(_, slot)| *slot).collect();
+            let Declared { steps, told } = declared(steps, catalog);
+            Declared {
+                steps: ranked(
+                    narrow(early(counting_rows(steps), &slots), catalog),
+                    catalog,
+                ),
+                told,
+            }
+        }
+        // They would keep for later what a change makes untrue.
+        Purpose::Change(_) => Declared {
+            steps,
+            told: BTreeSet::new(),
+        },
+    };
     Ok(Lowered {
         plan: Plan {
-            steps: match purpose {
-                Purpose::Read => {
-                    let slots: Vec<_> = columns.iter().map(|(_, slot)| *slot).collect();
-                    ranked(narrow(early(counting_rows(steps), &slots)), catalog)
-                }
-                // They would keep for later what a change makes untrue.
-                Purpose::Change(_) => steps,
-            },
+            steps,
             columns,
             ending: match purpose {
                 Purpose::Read => Ending::Result,
@@ -178,6 +198,8 @@ pub(crate) fn lower(
         },
         layouts: catalog.layouts(),
         sequences,
+        sure: Told::all_since(&told, catalog).unwrap_or_default(),
+        told,
         edges: known
             .iter()
             .filter_map(|name| Some((catalog.edge_label(name)?, name.clone())))
