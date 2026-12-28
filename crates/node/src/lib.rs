@@ -1183,7 +1183,7 @@ async fn desk(
     settings: &Settings,
     (me, serving): (&Peer, &Serving),
     (store, committees, quic): (&Store, &Replicas, &Quic),
-) -> io::Result<Option<Desk>> {
+) -> Result<Option<Desk>, NodeError> {
     let witness = Witness::new(
         (settings.id(), settings.dir(), settings.upkeep().reserve()),
         store.inbox(),
@@ -1195,13 +1195,15 @@ async fn desk(
     let Some(addr) = settings.console() else {
         return Ok(None);
     };
+    let vouching = settings.http().and_then(|http| http.services());
     let listener = TcpListener::bind(addr).await?;
     let view = View::new(
         (settings.id(), me),
         serving.doors(),
         (witness, quic.clone()),
+        client::installing::linking::authorities(vouching)?,
     );
-    Desk::start(listener, settings.dir(), view).map(Some)
+    Ok(Some(Desk::start(listener, settings.dir(), view)?))
 }
 
 /// Has each shard follow its registry, and finds the shards node `me`

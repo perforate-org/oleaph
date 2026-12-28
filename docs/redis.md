@@ -17,17 +17,9 @@ redis-cli get apple
 
 ## Commands
 
-| Kind | Commands |
-| --- | --- |
-| Strings | `GET` `SET` `SETNX` `SETEX` `PSETEX` `GETSET` `GETDEL` `GETEX` `MGET` `MSET` `INCR` `INCRBY` `DECR` `DECRBY` `APPEND` `STRLEN` |
-| Keys | `DEL` `UNLINK` `EXISTS` `TYPE` `SCAN` `KEYS` `EXPIRE` `PEXPIRE` `EXPIREAT` `PEXPIREAT` `TTL` `PTTL` `EXPIRETIME` `PEXPIRETIME` `PERSIST` |
-| Hashes | `HSET` `HMSET` `HSETNX` `HGET` `HMGET` `HEXISTS` `HSTRLEN` `HLEN` `HDEL` `HINCRBY` `HGETALL` `HKEYS` `HVALS` |
-| Lists | `LPUSH` `RPUSH` `LPUSHX` `RPUSHX` `LPOP` `RPOP` `LLEN` `LINDEX` `LRANGE` `LSET` `LINSERT` `LREM` `LTRIM` `LPOS` `LMOVE` `RPOPLPUSH` `BLPOP` `BRPOP` `BLMOVE` `BRPOPLPUSH` |
-| Sets | `SADD` `SREM` `SISMEMBER` `SMISMEMBER` `SCARD` `SMEMBERS` `SSCAN` `SINTER` `SUNION` `SDIFF` `SINTERCARD` `SINTERSTORE` `SUNIONSTORE` `SDIFFSTORE` `SPOP` `SRANDMEMBER` `SMOVE` |
-| Sorted sets | `ZADD` `ZINCRBY` `ZREM` `ZSCORE` `ZMSCORE` `ZCARD` `ZCOUNT` `ZRANK` `ZREVRANK` `ZRANGE` `ZREVRANGE` `ZRANGEBYSCORE` `ZREVRANGEBYSCORE` |
-| Transactions and scripts | `MULTI` `EXEC` `DISCARD` `WATCH` `UNWATCH` `EVAL` `EVAL_RO` `EVALSHA` `EVALSHA_RO` `SCRIPT` `FCALL` `FCALL_RO` `FUNCTION` |
-| Channels | `SUBSCRIBE` `PSUBSCRIBE` `UNSUBSCRIBE` `PUNSUBSCRIBE` `PUBLISH` `PUBSUB` |
-| Connections | `PING` `ECHO` `HELLO` `AUTH` `SELECT` `CLIENT` `COMMAND` `CONFIG` `INFO` `TIME` `CLUSTER` `QUIT` `RESET` |
+Strings, hashes, lists, sets and sorted sets work, and so do expiry, transactions, Lua scripts,
+functions and channels. Streams, bitmaps, HyperLogLog and geography are missing.
+[Which Redis commands work](support/redis.md) lists every command.
 
 A write to one shard is one command in its log. Commands that read before they write, such as
 `INCR`, do both where the shard applies them, so no other write comes between.

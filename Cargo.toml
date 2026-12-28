@@ -57,6 +57,7 @@ oleaph-data = { path = "crates/access/data" }
 oleaph-procedure = { path = "crates/procedures/guest" }
 oleaph-raft = { path = "crates/replication/raft" }
 oleaph-meta = { path = "crates/meta" }
+oleaph-support-pages = { path = "crates/checks/support-pages" }
 oleaph-history = { path = "crates/checks/history" }
 oleaph-itf = { path = "specs/itf" }
 oleaph-sim = { path = "crates/checks/sim" }
