@@ -2,8 +2,11 @@
 
 mod github;
 mod gitlab;
+mod work;
 
 use crate::{Issuer, Service};
+
+pub use work::{Unnamed, Work};
 
 /// A repository, as its service knows it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

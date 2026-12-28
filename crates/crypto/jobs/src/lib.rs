@@ -19,6 +19,10 @@
 //! - Of the events that start jobs only those are known here that say whose
 //!   code runs: [`Trigger`] lists them.
 //!
+//! A [`Machine`] with a key of its own, of a kind that no quantum computer is
+//! known to break, signs such tokens itself. What one says of the code it
+//! built is its own word.
+//!
 //! ```no_run
 //! use oleaph_jobs::{Issuer, Service, ServiceKey, Token};
 //!
@@ -44,14 +48,13 @@ mod shape;
 mod token;
 mod word;
 
-pub use ask::{Ask, BadPublisherId, Contents, PublisherId};
+pub use ask::{Ask, BadPublisherId, BadRight, Contents, PublisherId, Right};
 pub use errand::Errand;
 pub use issuer::{InvalidConfiguration, InvalidIssuer, Issuer, Service};
-pub use job::{Job, Protection, Repository, Trigger, Untold};
+pub use job::{Job, Protection, Repository, Trigger, Unnamed, Untold, Work};
 pub use key::{InvalidKeys, ServiceKey};
 pub use origin::{BadOrigin, Origin};
 pub use publisher::{
-    BadPublisher, BadRight, Grant, Incomplete, Keyring, Publisher, Refused, Right, Source,
-    Unvouched,
+    BadPublisher, Grant, Incomplete, Keyring, Machine, Publisher, Reach, Refused, Source, Unvouched,
 };
 pub use token::{Malformed, Token, Untrusted, Vouched};

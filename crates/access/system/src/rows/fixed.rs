@@ -3,7 +3,7 @@
 use oleaph_gql::{Sheet, Value};
 
 use super::DATABASE;
-use super::system::{ARRAY_INPUT, ROW_INPUT};
+use super::system::{ARRAY_INPUT, LABEL_INPUT, ROW_INPUT};
 use crate::cell::Cell as _;
 use crate::object::Oid;
 use crate::roles::{OWNER, Roles};
@@ -23,7 +23,7 @@ const COMPARED: &str = "C.UTF-8";
 /// The functions that a table names, by what they are known by.
 pub(crate) fn functions() -> impl Iterator<Item = (&'static str, Oid)> {
     let own = Scalar::all().map(Scalar::input);
-    own.chain([ARRAY_INPUT, ROW_INPUT])
+    own.chain([ARRAY_INPUT, LABEL_INPUT, ROW_INPUT])
 }
 
 /// The rows of `table`, if there are always the same.
