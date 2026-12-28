@@ -39,6 +39,9 @@ ones before them.
 epoch of each shard and deletes the last one, so that whoever breaks into it later cannot sign a
 false history in the name of an earlier committee.
 
+A member that was away takes part again once a quorum of its committee has confirmed that it still
+decides. If the committee changed meanwhile, the member follows it to the new one first.
+
 ### Other lines
 
 | Line | Meaning |
