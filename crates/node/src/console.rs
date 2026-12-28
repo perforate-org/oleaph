@@ -578,9 +578,7 @@ pub async fn execute(
         Command::Install(name, installation) => install(store, ask, name, installation).await,
         Command::Control(name, controllers) => control(store, ask, name, controllers).await,
         Command::Controllers(name) => controllers(store, ask, name).await,
-        Command::Migrations(name, app) => {
-            operate(store, ask, name, async |apps| apps.migrations(app).await).await
-        }
+        Command::Migrations(name, app) => migrations(store, ask, name, app).await,
         Command::History(name, app) => history(store, ask, name, app).await,
         Command::Publishers(name, publishing) => publishers(store, ask, name, publishing).await,
         Command::Apps => apps(store, ask).await,
@@ -674,6 +672,11 @@ async fn publishers(store: &Store, ask: &Quic, space: SpaceName, publishing: Pub
         apps.publishers(publishing).await
     })
     .await
+}
+
+/// Shows how far the data of `app` of `space` was rewritten.
+async fn migrations(store: &Store, ask: &Quic, space: SpaceName, app: AppName) -> String {
+    operate(store, ask, space, async |apps| apps.migrations(app).await).await
 }
 
 /// Shows which versions `app` of `space` was given, when, and by whom.
