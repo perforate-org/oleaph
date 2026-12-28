@@ -64,6 +64,8 @@ fn along(labels: &[&str], way: Way) -> Hop {
     Hop { labels, way }
 }
 
+//= docs/queries.md#part-of-a-graph
+//# Counts, paths and queries see nothing else.
 #[test]
 fn the_rest_of_a_graph_is_not_there() {
     SimRuntime::with_seed(91).block_on(async {
@@ -103,6 +105,8 @@ fn the_rest_of_a_graph_is_not_there() {
     });
 }
 
+//= docs/queries.md#part-of-a-graph
+//# A change fails if it would leave what it writes outside of the part
 #[test]
 fn only_what_is_in_a_part_is_changed() {
     SimRuntime::with_seed(92).block_on(async {
@@ -177,6 +181,8 @@ fn only_what_is_in_a_part_is_changed() {
     });
 }
 
+//= docs/queries.md#part-of-a-graph
+//# `subGraph` of a part gives what both of them choose.
 #[test]
 fn a_part_of_a_part_is_in_both() {
     SimRuntime::with_seed(93).block_on(async {
@@ -207,6 +213,8 @@ fn a_part_of_a_part_is_in_both() {
     });
 }
 
+//= docs/queries.md#part-of-a-graph
+//# Someone with permissions finds in a part only what they may see.
 #[test]
 fn nobody_does_in_a_part_what_they_may_not() {
     SimRuntime::with_seed(94).block_on(async {

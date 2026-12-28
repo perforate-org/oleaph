@@ -97,6 +97,7 @@ d7d8a3e9b11ad12f crates/access/gql/tests/queries/declared/views.rs what_a_view_r
 92b47f9c188ee91a crates/access/gql/tests/queries/edits.rs a_value_that_has_no_place_in_an_index_is_not_kept
 84ef14e546a57226 crates/access/gql/tests/queries/lookups.rs edges_of_a_value_are_found_in_their_index_with_both_ends
 3c079b4e94ee0389 crates/access/gql/tests/queries/lookups/beside.rs a_few_edges_of_a_node_are_read_and_no_others
+6c5d4f90d6ee00d7 crates/access/gql/tests/queries/made_up/shortest.rs made_up_shortest_paths_are_the_shortest_there_are
 67d7fa523cc5c5e9 crates/access/gql/tests/queries/made_up/viewed.rs a_vertex_shows_only_the_labels_that_are_seen
 a072bc3e637a0f46 crates/access/gql/tests/queries/made_up/viewed.rs an_edge_is_seen_with_both_of_its_ends
 ee66eee149af40dc crates/access/gql/tests/queries/made_up/viewed.rs what_is_hidden_is_as_if_it_were_gone
@@ -146,6 +147,10 @@ e220fef355d2a80a crates/access/query/tests/queries/edits.rs what_queries_at_once
 48e1b18cc25a6793 crates/access/query/tests/queries/granted.rs one_is_answered_as_if_there_were_what_they_may_see
 8e58a295cf70e1f8 crates/access/query/tests/queries/granted.rs the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers
 1eb12e73d02a8d32 crates/access/query/tests/queries/granted.rs the_system_tells_of_the_tables_that_one_may_see
+77db665b7dd5d4d9 crates/access/query/tests/queries/granted/sub_graph.rs a_part_of_a_part_is_in_both
+8238997e0bbed52d crates/access/query/tests/queries/granted/sub_graph.rs nobody_does_in_a_part_what_they_may_not
+4dc74d3acb83d593 crates/access/query/tests/queries/granted/sub_graph.rs only_what_is_in_a_part_is_changed
+c09d4f33e8a5b060 crates/access/query/tests/queries/granted/sub_graph.rs the_rest_of_a_graph_is_not_there
 eeac0941b85beba7 crates/access/query/tests/queries/granted/tabled.rs a_transaction_grants_with_all_else_that_it_does
 8712029fd44d3225 crates/access/query/tests/queries/granted/tabled.rs what_is_revoked_is_all_that_it_covers
 8ba59b3d26f8eeb4 crates/access/query/tests/queries/granted/written.rs what_is_signed_is_done_once
@@ -153,6 +158,9 @@ eeac0941b85beba7 crates/access/query/tests/queries/granted/tabled.rs a_transacti
 6a0ffbed0061b343 crates/access/query/tests/queries/indexes.rs a_value_that_only_one_may_have_is_given_once
 b32ad454fb19c6c6 crates/access/query/tests/queries/indexes.rs an_index_is_made_and_dropped_while_others_write
 4be49fdca3f8af57 crates/access/query/tests/queries/moved.rs an_answer_is_of_one_moment_while_partitions_move
+9331ffa0f1199d7e crates/access/query/tests/queries/statements.rs a_node_with_too_many_edges_becomes_another_too
+d6d3be26faae526c crates/access/query/tests/queries/statements.rs a_query_adds_no_edge_where_there_is_a_way_back
+3b83c2c6831c9b9f crates/access/query/tests/queries/statements.rs edges_that_are_to_close_no_cycle_close_none
 742b6757687fe3d7 crates/access/query/tests/queries/tables.rs a_table_keeps_its_name_whatever_the_case_it_is_written_in
 d83460dc4029b606 crates/access/query/tests/queries/tables.rs the_same_graph_is_asked_in_both_languages
 2dc077a96dbae80c crates/access/system/tests/clients/granted.rs another_is_told_what_is_theirs_and_not_that_something_is_hidden

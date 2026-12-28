@@ -337,6 +337,9 @@ fn a_node_with_too_many_edges_goes_too() {
 }
 
 /// Of edges that close a cycle together, one is refused, whoever adds them.
+//= docs/queries.md#edges-that-close-no-cycle
+//# It holds when two people add edges at once: if both together would close a
+//# cycle, one of them fails.
 #[test]
 fn edges_that_are_to_close_no_cycle_close_none() {
     SimRuntime::with_seed(89).block_on(async {
@@ -368,6 +371,42 @@ fn edges_that_are_to_close_no_cycle_close_none() {
         assert_eq!(count(&cluster, &gone).await, 1);
         let missing = added(3, 0).await.unwrap_err();
         assert!(matches!(missing, Unanswered::Missing(_)), "{missing}");
+    });
+}
+
+/// The way back is looked for in a query, before the edge is added.
+//= docs/queries.md#edges-that-close-no-cycle
+//# ```text
+//# MATCH (f:Folder {name: 'Photos'}), (g:Folder {name: 'Trips'})
+//# OPTIONAL MATCH back = ANY SHORTEST (g)-[:CONTAINS]->*(f)
+//# FILTER back IS NULL
+//# INSERT (f)-[:CONTAINS]->(g)
+//# ```
+#[test]
+fn a_query_adds_no_edge_where_there_is_a_way_back() {
+    SimRuntime::with_seed(97).block_on(async {
+        let cluster = cluster(97).await;
+        let made = "INSERT (:Folder {name: 'Photos'}), (:Folder {name: 'Trips'})";
+        let _made = ask(&cluster, made).await;
+        let into = |outer: &str, inner: &str, then: &str| {
+            format!(
+                "MATCH (f:Folder {{name: '{outer}'}}), (g:Folder {{name: '{inner}'}}) \
+                 OPTIONAL MATCH back = ANY SHORTEST (g)-[:CONTAINS]->*(f) \
+                 {then} INSERT (f)-[:CONTAINS]->(g)"
+            )
+        };
+        let edges = "MATCH ()-[:CONTAINS]->() RETURN COUNT(*) AS count";
+        for (outer, inner, held) in [("Photos", "Trips", 1), ("Trips", "Photos", 1)] {
+            let _added = ask(&cluster, &into(outer, inner, "FILTER back IS NULL")).await;
+            assert_eq!(ask(&cluster, edges).await, [[Value::Int64(held)]]);
+        }
+        let refusing = into("Trips", "Photos", "CALL refuse_cycle(back)");
+        let queries = Queries::new(&cluster);
+        let refused = queries.gql(HERE, &refusing, &BTreeMap::new()).await;
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "the edge would close a cycle"
+        );
     });
 }
 
@@ -443,6 +482,8 @@ fn a_node_becomes_another_with_what_only_a_program_knows_of() {
 
 /// A node with more edges than are moved at once becomes one with another all
 /// the same when a program says so, and none of its edges is lost.
+//= docs/queries.md#making-two-nodes-one
+//# moves those of a larger node too, some at a time
 #[test]
 fn a_node_with_too_many_edges_becomes_another_too() {
     SimRuntime::with_seed(87).block_on(async {
