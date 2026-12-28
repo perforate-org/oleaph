@@ -1,8 +1,10 @@
 //! How who sees what of a space's graph changes.
 
-use oleaph_client::{Direct, Next, Shards};
+use std::borrow::Cow;
+
+use oleaph_client::{Basis, Direct, Next, Shards};
 use oleaph_codec::DecodeError;
-use oleaph_gql::Granting;
+use oleaph_gql::{Changes, Permission};
 use oleaph_grants::{Grants, Mistaken};
 use oleaph_shard::SpaceId;
 use oleaph_storage::group;
@@ -25,8 +27,52 @@ pub enum Ungranted {
     Mistaken(#[from] Mistaken),
 }
 
-/// Does as `granting` says in `space` on `shards`: two round trips, and
-/// again when another change came between.
+/// Who may do what of a space once a transaction comes to pass, if that is
+/// another than now.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Regranted(Option<Grants>);
+
+impl Regranted {
+    /// Does as `permission` says as well, in the transaction over `basis`.
+    pub(crate) async fn grant<S: Shards>(
+        &mut self,
+        basis: &Basis<'_, S>,
+        permission: &Permission,
+    ) -> Result<(), Ungranted> {
+        let held = if let Some(grants) = &self.0 {
+            Cow::Borrowed(grants)
+        } else {
+            let held = basis.value(&group::grants()).await;
+            Cow::Owned(Grants::decode(held?.as_deref())?)
+        };
+        self.0 = Some(after(&held, permission)?);
+        Ok(())
+    }
+
+    /// Has `changes`, those of the transaction over `basis`, say so, and be
+    /// made only if nobody else said so meanwhile.
+    pub(crate) fn beside<S: Shards>(
+        &self,
+        basis: &Basis<'_, S>,
+        changes: &mut Changes,
+    ) -> Result<(), Ungranted> {
+        if let Some(grants) = &self.0 {
+            basis.rely(&group::grants())?;
+            let bytes = grants.encode()?;
+            changes.beside.push((group::grants(), bytes));
+        }
+        Ok(())
+    }
+}
+
+/// `grants` once all that `permission` says is done.
+fn after(grants: &Grants, permission: &Permission) -> Result<Grants, Mistaken> {
+    let mut each = permission.iter();
+    each.try_fold(grants.clone(), |held, granting| held.after(granting))
+}
+
+/// Does all that `permission` says, or nothing, in `space` on `shards`: two
+/// round trips, and again when another change came between.
 ///
 /// # Errors
 ///
@@ -34,11 +80,11 @@ pub enum Ungranted {
 pub(crate) async fn grant<S: Shards>(
     shards: &S,
     space: SpaceId,
-    granting: &Granting,
+    permission: &Permission,
 ) -> Result<(), Ungranted> {
     let next = |held: Option<&[u8]>| {
         let grants = Grants::decode(held)?;
-        let after = grants.after(granting)?;
+        let after = after(&grants, permission)?;
         Ok(if after == grants {
             Next::Keep
         } else {

@@ -8,9 +8,13 @@
 //! default among them, checksums each entry. Each node keeps the replicas
 //! it holds as their space's record says.
 
-use oleaph_codec::{DecodeError, Reader};
+use std::io;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::SpaceId;
 use oleaph_wal::{Protection, Signer};
+
+use super::{Space, SpaceName};
 
 /// The prefix of every signing space's key.
 pub(crate) const SIGNED: &[u8] = b"signed/";
@@ -68,6 +72,68 @@ pub(crate) fn decode_signer(reader: &mut Reader<'_>) -> Result<Signer, DecodeErr
     match decode(reader)? {
         Protection::Signature(signer) => Ok(signer),
         Protection::Checksum | _ => Err(DecodeError::Tag(CHECKSUM)),
+    }
+}
+
+/// What [`protect`](crate::protect) did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Protecting {
+    /// The space's replicas protect their logs so from now on, as
+    /// each node learns of it.
+    Protected(Space, Protection),
+    /// A Byzantine fault tolerant space's members always sign what
+    /// they vote for. Nothing changed.
+    Unprotected(Space),
+    /// There is no space of this name. Nothing changed.
+    Unknown(SpaceName),
+}
+
+const PROTECTED: u8 = 1;
+const UNPROTECTED: u8 = 2;
+const UNKNOWN: u8 = 3;
+
+impl Protecting {
+    /// Appends
+    ///
+    /// ```text
+    /// 1 protected bytes(space) protection | 2 unprotected bytes(space)
+    /// 3 unknown bytes(name)
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When it is too long for its length to be written.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Protected(space, protection) => {
+                out.push(PROTECTED);
+                space.put(out)?;
+                encode(*protection, out);
+                Ok(())
+            }
+            Self::Unprotected(space) => {
+                out.push(UNPROTECTED);
+                space.put(out)
+            }
+            Self::Unknown(name) => {
+                out.push(UNKNOWN);
+                put_bytes(out, name.as_str().as_bytes())
+            }
+        }
+    }
+
+    /// Reads what [`Protecting::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match reader.read::<u8>()? {
+            PROTECTED => {
+                let space = Space::decode(reader.bytes()?)?;
+                Self::Protected(space, decode(reader)?)
+            }
+            UNPROTECTED => Self::Unprotected(Space::decode(reader.bytes()?)?),
+            UNKNOWN => Self::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
+            other => return Err(DecodeError::Tag(other)),
+        })
     }
 }
 
