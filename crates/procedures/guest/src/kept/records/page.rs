@@ -20,7 +20,7 @@ use crate::area::pages::Pages;
 const HEAD: usize = 30;
 
 /// The most bytes of a body.
-const ROOM: usize = Pages::SIZE.saturating_sub(HEAD);
+pub(super) const ROOM: usize = Pages::SIZE.saturating_sub(HEAD);
 
 /// A page of records.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,12 +193,11 @@ impl Page {
         Some(self.fill(bytes))
     }
 
-    /// Has the page, which is new, begin with `rest` of a record: what is left
-    /// for the pages after.
-    pub(super) fn run_on<'bytes>(&mut self, rest: &'bytes [u8]) -> &'bytes [u8] {
-        let left = self.fill(rest);
+    /// Has the page, which is new, begin with `part` of a record, [`ROOM`] bytes
+    /// of it at most.
+    pub(super) fn run_on(&mut self, part: &[u8]) {
+        self.body.extend_from_slice(part);
         self.begins = self.body.len();
-        left
     }
 
     /// The record at `place`, as far as it lies in the page, and the place
@@ -266,12 +265,16 @@ pub(super) fn taken<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
 
 /// Appends `value`, seven bits to a byte, the lowest first, each byte but the
 /// last with its top bit set.
-fn put_varint(mut value: u64, out: &mut Vec<u8>) {
-    while value > 0x7F {
-        out.push(value.to_le_bytes()[0] | 0x80);
-        value >>= 7_u32;
+fn put_varint(value: u64, out: &mut Vec<u8>) {
+    for shift in (0..u64::BITS).step_by(7) {
+        let left = value >> shift;
+        let [low, ..] = left.to_le_bytes();
+        if left < 0x80 {
+            out.push(low);
+            return;
+        }
+        out.push(low | 0x80);
     }
-    out.push(value.to_le_bytes()[0]);
 }
 
 /// The integer that `bytes` begin with, which is taken off them.
