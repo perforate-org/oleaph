@@ -221,6 +221,7 @@ unknown one is refused with `0A000`.
 | Row security | no | `ALTER TABLE person ENABLE ROW LEVEL SECURITY` |
 | `GRANT` and `REVOKE` | yes | `GRANT SELECT ON person TO PUBLIC` `GRANT INSERT, UPDATE (age), DELETE ON person TO PUBLIC` `REVOKE SELECT ON person FROM PUBLIC` |
 | `GRANT … WHERE`, [for some of the rows](../queries.md#granting-in-sql) | yes | `GRANT SELECT ON person WHERE name = current_user TO PUBLIC` |
+| Who was granted what, in the catalog | yes | `SELECT grantee, table_name, privilege_type FROM information_schema.table_privileges` `SELECT policyname, roles, cmd, qual FROM pg_policies` `SELECT has_table_privilege('public', 'person', 'SELECT')` |
 | `CREATE ROLE` | no | `CREATE ROLE me` |
 
 ## Types

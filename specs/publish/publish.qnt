@@ -13,7 +13,9 @@
 ///   has data of its own;
 /// - `candidate`: to put a version next to the live one, for a controller to
 ///   make live;
-/// - `live`: to make a version live, or a candidate.
+/// - `live`: to make a version live, or a candidate, or to give one to some
+///   people first (the right it asks for is `first`), whom it becomes live for
+///   stage by stage (`specs/rollout`).
 ///
 /// A job says what it asks for in full, and has the audience be the hash of
 /// that: the space and app (`at`), the right, the hash of the version's
@@ -36,6 +38,9 @@
 ///
 /// A change of the live version by hand, a candidate's or back to a version
 /// that was live before, is one a controller signed, for one `turn` as well.
+/// So is a version that some people get first. That it begins counts as a
+/// change, and so does that it is stopped, by hand or by what failed. That
+/// everybody has it does not: a push that began meanwhile knew of it.
 ///
 /// The model is at the level of whole commands of one shard, which applies
 /// them in one order. What it takes as given:
@@ -112,8 +117,9 @@ module publishing {
   /// A token the ledger took, for the publisher `of`.
   type Pass = { id: int, of: int, ask: Ask, until: int }
 
-  /// `by`'s signature that `body` be live after so many changes.
-  type Signature = { by: str, body: int, turn: int, until: int }
+  /// `by`'s signature that `body` be live, or given to some people first,
+  /// after so many changes.
+  type Signature = { by: str, right: str, body: int, turn: int, until: int }
 
   /// Ghost: a change of the live version: which it was, by whom, the turn it
   /// was meant for, and whether the publisher was one still.
@@ -146,7 +152,8 @@ module publishing {
   var passes: Set[Pass]
   /// The live version, after how many changes it became so, and the ones
   /// that were live before.
-  var live: { body: int, turn: int, past: Set[int] }
+  /// `some` holds the one that some people get first, if there is one.
+  var live: { body: int, turn: int, past: Set[int], some: Set[int] }
   /// The candidates, the oldest first.
   var candidates: List[int]
 
@@ -168,7 +175,7 @@ module publishing {
 
   /// What a publisher with `right` may ask for.
   pure def covers(right: str): Set[str] =
-    if (right == "live") Set("live", "candidate") else Set(right)
+    if (right == "live") Set("live", "first", "candidate") else Set(right)
 
   /// Whether the token is one of the publisher's: by the repository's
   /// number, not its name.
@@ -180,8 +187,17 @@ module publishing {
   /// The change to `body` made by `by`, meant for `meant`.
   action becomes(body: int, by: str, meant: int, stood: bool): bool = all {
     live' = {
-      body: body, turn: live.turn + 1, past: live.past.union(Set(live.body)),
+      body: body, turn: live.turn + 1, past: live.past.union(Set(live.body)), some: Set(),
     },
+    changes' = changes.append({
+      turn: live.turn, meant: meant, body: body, by: by, stood: stood,
+    }),
+  }
+
+  /// Some people get `body` first: one that some got before it is stopped.
+  action begins(body: int, by: str, meant: int, stood: bool): bool = all {
+    body != live.body,
+    live' = { ...live, turn: live.turn + 1, some: Set(body) },
     changes' = changes.append({
       turn: live.turn, meant: meant, body: body, by: by, stood: stood,
     }),
@@ -266,13 +282,14 @@ module publishing {
 
   /// Someone signs that `body` be live next: a controller only one that they
   /// were shown, as a candidate or a version of before.
-  action signs(by: str, body: int): bool = all {
+  action signs(by: str, body: int): bool = signsFor(by, "live", body)
+  action signsFor(by: str, right: str, body: int): bool = all {
     by == "controller" implies or {
       candidates.select(c => c == body).length() > 0,
       live.past.contains(body),
     },
     signatures' = signatures.union(Set({
-      by: by, body: body, turn: live.turn, until: now + Life,
+      by: by, right: right, body: body, turn: live.turn, until: now + Life,
     })),
     now' = now, service' = service, named' = named, seen' = seen, tokens' = tokens, still,
   }
@@ -339,6 +356,11 @@ module publishing {
       live.turn < MostTurns,
       becomes(p.ask.body, "publisher", p.ask.turn, publishers.keys().contains(p.of)),
       candidates' = candidates,
+    } else if (p.ask.right == "first") all {
+      p.ask.turn == live.turn,
+      live.turn < MostTurns,
+      begins(p.ask.body, "publisher", p.ask.turn, publishers.keys().contains(p.of)),
+      candidates' = candidates,
     } else if (p.ask.right == "candidate") all {
       live' = live, changes' = changes,
       candidates' =
@@ -357,10 +379,34 @@ module publishing {
     s.turn == live.turn,
     live.turn < MostTurns,
     candidates.select(c => c == s.body).length() > 0 or live.past.contains(s.body),
-    becomes(s.body, s.by, s.turn, true),
+    if (s.right == "first") begins(s.body, s.by, s.turn, true)
+    else becomes(s.body, s.by, s.turn, true),
     candidates' = candidates.select(c => c != s.body),
     passes' = passes, placed' = placed,
     publishers' = publishers, enrolled' = enrolled, used' = used, seen' = seen, apart,
+  }
+
+  action onlyLive: bool = all {
+    candidates' = candidates, changes' = changes, passes' = passes, placed' = placed,
+    publishers' = publishers, enrolled' = enrolled, used' = used, seen' = seen, apart,
+  }
+
+  /// The version that some people got first is everybody's.
+  action through: bool = all {
+    live.some != Set(),
+    live' = {
+      body: live.some.fold(live.body, (_, body) => body), turn: live.turn,
+      past: live.past.union(Set(live.body)), some: Set(),
+    },
+    onlyLive,
+  }
+
+  /// It is stopped: too much failed, or a controller says so.
+  action stop: bool = all {
+    live.some != Set(),
+    live.turn < MostTurns,
+    live' = { ...live, turn: live.turn + 1, some: Set() },
+    onlyLive,
   }
 
   // ------------------------------------------------------------------
@@ -385,7 +431,7 @@ module publishing {
     enrolled' = 2,
     used' = Set(),
     passes' = Set(),
-    live' = { body: 1, turn: 0, past: Set() },
+    live' = { body: 1, turn: 0, past: Set(), some: Set() },
     candidates' = List(),
     changes' = List(),
     placed' = List(),
@@ -395,7 +441,7 @@ module publishing {
     nondet key = oneOf(1.to(MaxKey))
     nondet n = oneOf(Members)
     nondet body = oneOf(Built.union(Set(Bad)))
-    nondet right = oneOf(Set("pr", "candidate", "live"))
+    nondet right = oneOf(Set("pr", "candidate", "first", "live"))
     nondet at = oneOf(Places)
     nondet meant = oneOf(0.to(MostTurns))
     val ask = { at: at, right: right, body: body, turn: meant }
@@ -411,7 +457,10 @@ module publishing {
       job(key, repo, event, ask),
       forge(key, ask),
       nondet by = oneOf(Set("controller", "anyone"))
-      signs(by, body),
+      nondet how = oneOf(Set("live", "first"))
+      signsFor(by, how, body),
+      through,
+      stop,
       all {
         enrolled < 4,
         nondet p = oneOf(Set(Pushes, Pulls))
@@ -447,6 +496,7 @@ module publishing {
   /// data.
   val clean: bool = and {
     live.body != Bad,
+    not(live.some.contains(Bad)),
     candidates.select(c => c == Bad).length() == 0,
   }
 
@@ -486,6 +536,8 @@ module publishing {
   // Reached by some runs, or the above says little.
   /// A push made a version live.
   val nonePushed: bool = changes.select(c => c.by == "publisher").length() == 0
+  /// Some people got one first.
+  val noneFirst: bool = live.some == Set()
   /// A controller did.
   val noneApproved: bool = changes.select(c => c.by == "controller").length() == 0
   /// Someone signed with a key that was the service's.
@@ -542,7 +594,7 @@ module n4live {
 
   run pushTest =
     init.then(pushed(goes(2, 0))).then(bring(1, 1)).then(finish(1))
-      .expect(safety and live == { body: 2, turn: 1, past: Set(1) })
+      .expect(safety and live == { body: 2, turn: 1, past: Set(1), some: Set() })
 
   /// Whoever takes the token can ask for nothing else with it.
   run stolenTest =
@@ -588,8 +640,43 @@ module n4live {
     init.then(pushed(goes(2, 0))).then(pushed(goes(3, 0)))
       .then(bring(1, 1)).then(bring(2, 1)).then(finish(1))
       .then(signs("controller", 1)).then(agree("controller", 1))
-      .expect(safety and live == { body: 1, turn: 2, past: Set(1, 2) })
+      .expect(safety and live == { body: 1, turn: 2, past: Set(1, 2), some: Set() })
       .then(finish(2).fail())
+
+  /// Some people get a version first, and then everybody.
+  pure def begun(body: int, turn: int): Ask =
+    { at: Here, right: "first", body: body, turn: turn }
+  run firstTest =
+    init.then(pushed(begun(2, 0))).then(bring(1, 1)).then(finish(1))
+      .expect(safety and live == { body: 1, turn: 1, past: Set(), some: Set(2) })
+      .then(through)
+      .expect(safety and live == { body: 2, turn: 1, past: Set(1), some: Set() })
+
+  /// A push from before that began does not stop it unseen.
+  run overFirstTest =
+    init.then(pushed(goes(3, 0))).then(pushed(begun(2, 0)))
+      .then(bring(1, 1)).then(bring(2, 1)).then(finish(2)).then(finish(1).fail())
+
+  /// It was stopped: a push from before that, even of the same version, does
+  /// not bring it back.
+  run stoppedTest =
+    init.then(pushed(begun(2, 0))).then(bring(1, 1)).then(finish(1))
+      .then(pushed(begun(2, 1))).then(bring(2, 1)).then(stop)
+      .expect(safety and live == { body: 1, turn: 2, past: Set(), some: Set() })
+      .then(finish(2).fail())
+
+  /// A push made while some had the version before it goes on once everybody
+  /// has that.
+  run nextTest =
+    init.then(pushed(begun(2, 0))).then(bring(1, 1)).then(finish(1))
+      .then(pushed(begun(3, 1))).then(bring(2, 1)).then(through).then(finish(2))
+      .expect(safety and live == { body: 2, turn: 2, past: Set(1), some: Set(3) })
+
+  /// A version for everybody at once ends it.
+  run atOnceTest =
+    init.then(pushed(begun(2, 0))).then(bring(1, 1)).then(finish(1))
+      .then(pushed(goes(3, 1))).then(bring(2, 1)).then(finish(2))
+      .expect(safety and live == { body: 3, turn: 2, past: Set(1), some: Set() })
 
   /// The same of what a controller signed.
   run staleTest =
@@ -711,6 +798,13 @@ module n4candidate {
 
   run notLiveTest =
     init.then(job(1, Ours, "push", asks("live", 2))).then(bring(1, 1).fail())
+
+  /// So it is with one for some people first.
+  run firstNeedsAControllerTest =
+    offered.then(job(1, Ours, "push", asks("first", 2))).then(bring(2, 1).fail())
+  run controllerFirstTest =
+    offered.then(signsFor("controller", "first", 2)).then(agree("controller", 2))
+      .expect(safety and live.body == 1 and live.some == Set(2) and candidates == List())
 
   run anyoneTest =
     offered.then(signs("anyone", 2)).then(agree("anyone", 2).fail())

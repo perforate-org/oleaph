@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::Shards;
+use oleaph_doors::Door;
 use oleaph_query::Known;
 use oleaph_shard::SpaceId;
 use tokio::net::TcpListener;
@@ -48,8 +49,9 @@ pub trait Databases: Send + Sync + 'static {
 pub async fn serve<D: Databases>(listener: TcpListener, databases: Arc<D>, guard: Guard) {
     let running = Arc::default();
     let guard = Arc::new(guard);
+    let door = Door::new(listener);
     loop {
-        let stream = oleaph_doors::next(&listener).await;
+        let stream = door.next().await;
         let databases = Arc::clone(&databases);
         let running = Arc::clone(&running);
         let guard = Arc::clone(&guard);
