@@ -13,6 +13,7 @@ use std::sync::Arc;
 use oleaph_data::Format;
 use oleaph_graph::Touched;
 
+use self::rewriting::Rewriter;
 pub use self::trial::{Trials, Tried};
 use super::medium::is_ordered;
 use super::standing::{Fate, Lock, Sought};
@@ -438,7 +439,7 @@ impl<M: Medium> KvStateOn<M> {
             return Ok(Outcome::Aborted(Abort::Uninstalled));
         }
         if let Install::Rewriting(app) = &install {
-            return self.rewrite(version, app, graph, noted);
+            return Rewriter::new(self, app, version).step(graph, noted);
         }
         let Some(app) = setup::begun_by(&install, graph.keys()).cloned() else {
             self.procedures.install(install);

@@ -9,7 +9,7 @@ use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::body::Digest;
 use crate::command::call::{Call, Target};
-use crate::command::install::{AppName, Caller, Install, Writers};
+use crate::command::install::{AppName, Caller, Install, Writers, Writing};
 use crate::command::outcall::message::{Delivery, Message, MessageId};
 use crate::command::outcall::{Outcall, Recipient, Sent};
 use crate::command::script::{Lives, Op, Script, When};
@@ -49,6 +49,11 @@ pub(super) fn version(body: &str) -> Install {
         app: shop(),
         body: body.as_bytes().to_vec(),
     }
+}
+
+/// How an app writes the first format by the record of the stamp `stamp`.
+pub(super) fn stamped(stamp: u64) -> Writing {
+    (0..stamp).fold(Writing::FIRST, |writing, _| writing.stamped())
 }
 
 pub(super) fn command(state: &mut KvState, version: u64, command: Command) -> Outcome {
