@@ -159,6 +159,9 @@ fn kept(asked: &Asked) -> BTreeSet<String> {
     rows.collect()
 }
 
+//= docs/tables.md#insert-or-update
+//# Each reads the data as it was before the whole statement, and learns of the
+//# others' changes only from the rows they return.
 #[test]
 fn changes_beside_a_statement_do_what_postgresql_has_them_do() {
     for (text, returned, changed) in ANSWERS {

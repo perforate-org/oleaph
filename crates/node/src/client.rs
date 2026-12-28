@@ -30,7 +30,6 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
 use hyper::Request;
-use hyper::body::Incoming;
 use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
@@ -114,42 +113,42 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
 pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
     let joining = lodger.joining();
     let (_endpoint, client) = joining.entry().join().await?;
-    let name = joining.space();
+    let (lodging, name) = (client.lodging(), joining.space());
     match lodger.lodges() {
         Lodges::Open => {
-            let _id: SpaceId = client.open(name).await?;
+            let _id: SpaceId = lodging.open(name).await?;
             Ok(format!("ok: {name} is open"))
         }
         Lodges::OpenFor(owner) => {
-            client.open_for(name, owner).await?;
+            lodging.open_for(name, owner).await?;
             Ok(format!("ok: {name} is open for {owner}"))
         }
         Lodges::Move(to) => {
-            client.rehouse(name, to).await?;
+            lodging.rehouse(name, to).await?;
             Ok(format!("ok: {name} is on {to}"))
         }
         Lodges::Reserve(to) => {
-            client.reserve(name, to).await?;
+            lodging.reserve(name, to).await?;
             Ok(format!("ok: {name} has {to} to itself"))
         }
         Lodges::Found(new, beside) => {
-            client.found_for(name, (new, beside)).await?;
+            lodging.found_for(name, (new, beside)).await?;
             Ok(format!(
                 "ok: {name} moves to {new} once the committee of {beside} founded it"
             ))
         }
         Lodges::Pay(paid) => {
-            client.pay(name, paid).await?;
+            lodging.pay(name, paid).await?;
             Ok(format!("ok: {paid} credits were paid for {name} in all"))
         }
         Lodges::Balance => {
-            let (shard, tenancy) = client.tenancy(name).await?;
+            let (shard, tenancy) = lodging.tenancy(name).await?;
             let till = till(joining.entry().charters(), shard)?;
             let second = second_of(Deadline::of(SystemTime::now()));
             Ok(balance(till, &tenancy, second))
         }
         Lodges::Erase => {
-            client.erase(name).await?;
+            lodging.erase(name).await?;
             Ok(format!("ok: {name} is erased"))
         }
     }
@@ -744,7 +743,7 @@ impl oleaph_http::Apps for Apps {
             .await
     }
 
-    async fn publish(&self, request: Request<Incoming>) -> Handed {
+    async fn publish(&self, request: Request<oleaph_edge::Arriving>) -> Handed {
         if !request.uri().path().starts_with(oleaph_publish::PATH) {
             return Handed::Continue(request);
         }
@@ -1290,6 +1289,8 @@ mod tests {
         }
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# `balance` shows how long is left.
     #[test]
     fn a_balance_says_when_what_nobody_pays_for_is_erased() {
         let cashier = oleaph_crypto::Principal::from_bytes(b"cat").unwrap();

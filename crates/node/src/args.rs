@@ -5,7 +5,7 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
@@ -17,6 +17,7 @@
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
 //! oleaph deploy <app> [--preview] [--from <folder>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph deploy <app> [--preview | --pr <number> [--close]] [--from <folder>] [--audience | --key <dir> [--repository <name>] [--branch <name>]] [--to <https url> --publisher <number> [--space <name>]]
+//! oleaph radicle <app> --key <dir> --settings <file> [--branch <name>] [--preview] [--storage <dir>] -- <adapter>...
 //! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
@@ -197,6 +198,8 @@
 //! once from one address, or from one network of the internet protocol's
 //! sixth version: more than what it takes by itself ([`oleaph_doors`]) where
 //! many clients share one, as behind a proxy on another machine.
+//! `--unanswered` is how much memory it uses for what clients sent over TCP
+//! and it has not answered: 512 MiB unless said otherwise.
 //!
 //! `--founding` lets the node found so many shards beside those it keeps, that
 //! many spaces share, as their directories ask it to: without it, none.
@@ -410,6 +413,7 @@ use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::platform::Platform;
 use crate::args::project::deploying::Deploying;
 use crate::args::project::linking::Linking;
+use crate::args::project::radicle::Radicle;
 use crate::args::seating::Seating;
 use crate::args::tending::{Carrying, Checking, Pruning};
 use crate::args::upkeep::Upkeep;
@@ -483,6 +487,9 @@ pub enum Invocation {
     /// Put an app and its files in place, as one of the controllers of its
     /// space or as a CI job.
     Deploy(Deploying),
+    /// Put an app in place each time a Radicle node's CI broker tells of new
+    /// code: this is run by the broker.
+    Radicle(Radicle),
     /// Have the CI jobs of a repository deploy an app.
     Link(Box<(Joining, Linking)>),
     /// Open or erase a space that shares its shard with others.
@@ -910,11 +917,14 @@ struct Callers {
     /// How many connections over TCP it takes of those from one network, if
     /// not as many as by itself.
     each: Option<NonZeroUsize>,
+    /// How many MiB of what they sent it holds until it answers, if not as
+    /// many as by itself.
+    unanswered: Option<NonZeroUsize>,
 }
 
 impl Callers {
-    /// Notes the `value` of `option`, `--client`, `--guests` or
-    /// `--connections-each`.
+    /// Notes the `value` of `option`, `--client`, `--guests`,
+    /// `--connections-each` or `--unanswered`.
     fn note(
         &mut self,
         option: &str,
@@ -933,6 +943,12 @@ impl Callers {
                 let most = value("--connections-each")?;
                 let most = read("--connections-each", &most, |text| text.parse().ok())?;
                 self.each = Some(most);
+            }
+            "--unanswered" => {
+                let most = read("--unanswered", &value("--unanswered")?, |text| {
+                    text.parse().ok()
+                })?;
+                self.unanswered = Some(most);
             }
             other => return Err(UsageError::Option(other.to_owned())),
         }
@@ -1076,6 +1092,14 @@ impl Settings {
     #[must_use]
     pub const fn connections_each(&self) -> Option<NonZeroUsize> {
         self.callers.each
+    }
+
+    /// How many bytes of what clients sent over TCP the node holds until it
+    /// answers, unless as many as by itself.
+    #[must_use]
+    pub fn unanswered(&self) -> Option<NonZeroUsize> {
+        let mib = NonZeroUsize::MIN.saturating_add((1 << 20) - 1);
+        self.callers.unanswered.map(|most| most.saturating_mul(mib))
     }
 
     /// How many shards it founds beside those it keeps, as the directories of
@@ -1298,6 +1322,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
         Some("deploy") => Deploying::parse(args).map(Invocation::Deploy),
+        Some("radicle") => Radicle::parse(args).map(Invocation::Radicle),
         Some("link") => Linking::parse(args).map(|asked| Invocation::Link(Box::new(asked))),
         Some("space") => lodger(args).map(Invocation::Space),
         Some("redis") => redis(args).map(Invocation::Redis),
@@ -1347,7 +1372,9 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--dir" => dir = Some(PathBuf::from(value("--dir")?)),
             "--listen" => listen = Some(read("--listen", &value("--listen")?, addr)?),
             "--peer" => peers.push(read("--peer", &value("--peer")?, peer)?),
-            "--client" | "--guests" | "--connections-each" => callers.note(&arg, value)?,
+            "--client" | "--guests" | "--connections-each" | "--unanswered" => {
+                callers.note(&arg, value)?;
+            }
             "--founding" => founding = read("--founding", &value("--founding")?, count)?,
             "--bft" => charters.push(PathBuf::from(value("--bft")?)),
             "--charter" => trusted.push(PathBuf::from(value("--charter")?)),

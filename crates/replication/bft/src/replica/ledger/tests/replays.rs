@@ -57,6 +57,8 @@ fn applied(ledger: &mut Ledger, orders: &[Vec<u8>], vouchers: &Vouchers, now: Ti
     settled.iter().map(committed).sum()
 }
 
+//= docs/architecture.md#consensus
+//# a write signed for one cluster applies in no other
 #[test]
 fn what_is_signed_for_one_cluster_applies_in_no_other() {
     let given = orders(&vouchers(), START);
