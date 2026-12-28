@@ -74,8 +74,8 @@ pub(crate) struct Held {
 const UNFOUNDED: u8 = 0;
 const FOUNDED: u8 = 1;
 
-/// How many keys and slots one look for [`Following::Words`] goes through:
-/// no command applies meanwhile.
+/// How many slots, and how many keys, one look for [`Following::Words`] goes
+/// through: no command applies meanwhile.
 const AT_ONCE: usize = 1024;
 
 impl Held {
@@ -435,25 +435,29 @@ fn keys_in(
 }
 
 /// The keys of [`Following::Words`] in `span` with a value in `state`, as far
-/// as it gets with a look at `most` slots and keys, or a few more.
+/// as it gets with a look at `most` slots and as many keys.
 fn words_in(state: &ShardStateOn<AnyMedium>, span: &Span, most: usize) -> Result<Looked> {
+    let toward = |key: &[u8]| group::toward_words(key).filter(|from| span.end().is_after(from));
     let mut keys = Vec::new();
-    let mut looked = 0_usize;
-    let mut next = group::toward_words(span.start());
-    while let Some(from) = next.take_if(|from| looked < most && span.end().is_after(from)) {
+    let mut next = toward(span.start());
+    for _ in 0..most {
+        let Some(from) = next.take() else { break };
         let range = state.kv().range(Bound::Included(&from), span.end().bound());
         for entry in range {
             let key = entry.map_err(Error::Medium)?.0.into_owned();
-            if looked >= most || !group::tells_words(&key) {
-                looked = looked.saturating_add(1);
-                next = group::toward_words(&key);
+            if keys.len() >= most {
+                return Ok(Looked {
+                    keys,
+                    next: toward(&key),
+                });
+            }
+            if !group::tells_words(&key) {
+                next = toward(&key);
                 break;
             }
-            looked = looked.saturating_add(1);
             keys.push(key);
         }
     }
-    let next = next.filter(|from| span.end().is_after(from));
     Ok(Looked { keys, next })
 }
 
