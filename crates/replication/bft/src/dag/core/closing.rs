@@ -163,6 +163,90 @@ impl Presence {
     }
 }
 
+/// What a signature that a member has not gone on from an epoch is over,
+/// after the domain.
+const STAYS: &[u8] = b"oleaph-bft stays";
+
+/// What a member that asks others whether they went on names its question by:
+/// nobody could foretell it, so whoever signs it does so after it was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Nonce([u8; Self::LEN]);
+
+impl Nonce {
+    /// How many bytes it has.
+    pub const LEN: usize = 16;
+
+    /// The one of `bytes`, which come from a cryptographically secure
+    /// source.
+    #[must_use]
+    pub const fn new(bytes: [u8; Self::LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Its bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; Self::LEN] {
+        &self.0
+    }
+}
+
+/// A member's word to another that it has not gone on from an epoch.
+///
+/// It holds its key of that still. It may have closed the epoch, which
+/// [`Presence`] denies: a client asks who decides, and a member whether
+/// more than `f` of the committee's keys may be in other hands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stay(Signature);
+
+impl Stay {
+    /// The word of the holder of `key`, asked with `nonce`, that it has
+    /// not gone on from the epoch of `domain`.
+    #[must_use]
+    pub fn sign(key: &SigningKey, domain: Domain, nonce: Nonce) -> Self {
+        Self(key.sign(&staying(domain, nonce)))
+    }
+
+    /// Checks that `member`, one of the committee of `vouchers`, said it of
+    /// that committee's epoch when asked with `nonce`.
+    ///
+    /// # Errors
+    ///
+    /// When `member` is not of the committee, or did not sign it.
+    pub fn verify(
+        &self,
+        member: NodeId,
+        nonce: Nonce,
+        vouchers: &Vouchers,
+    ) -> Result<(), Rejection> {
+        let said = staying(vouchers.domain(), nonce);
+        vouchers.committee().check(member, &said, &self.0)
+    }
+
+    /// Writes the signature.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_signature(out, &self.0)
+    }
+
+    /// Reads what [`Stay::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, or the signature does not parse.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        read_signature(reader).map(Self)
+    }
+}
+
+/// What a member signs to say that it has not gone on from the epoch of
+/// `domain`, asked with `nonce`.
+fn staying(domain: Domain, nonce: Nonce) -> Vec<u8> {
+    [domain.as_bytes().as_slice(), STAYS, nonce.as_bytes()].concat()
+}
+
 /// What a member answers a client that asks what came after an epoch.
 ///
 /// It is how each epoch after that one succeeded the one before, as far as

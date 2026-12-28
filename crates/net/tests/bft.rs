@@ -174,7 +174,11 @@ fn started(
     let state = ShardState::new(Shard::whole(SpaceId::DEFAULT, SHARD), KvState::default());
     let mut next = 0;
     let mut keyring = Keyring::open(&home.join("votes"), move |bytes| {
-        *bytes = drawn(id, next);
+        let drawn = drawn(id, next);
+        bytes
+            .iter_mut()
+            .zip(drawn)
+            .for_each(|(byte, drawn)| *byte = drawn);
         next = next.wrapping_add(1);
         Ok(())
     })
