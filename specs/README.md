@@ -60,6 +60,12 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`founding`](founding/README.md) | Can a `bft` shard have another started on its nodes, with a committee that is its own? |
 | [`leaving`](leaving/README.md) | Can a space be written to while it moves, without losing a write? |
 
+### Disks
+
+| Specification | Question |
+| --- | --- |
+| [`stores`](stores/README.md) | Do a replica's keys, graph and volumes come back as of the same moment after a power loss? |
+
 ### Apps
 
 | Specification | Question |

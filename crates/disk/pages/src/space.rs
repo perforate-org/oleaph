@@ -525,7 +525,9 @@ impl Pages {
                 (self.base.clone(), overlays, None)
             }
         };
-        self.list(base.as_ref(), &overlays, &self.checkpoint, None)?;
+        // A checkpoint staged since the merge began keeps the one before it.
+        let prior = self.prior.as_deref();
+        self.list(base.as_ref(), &overlays, &self.checkpoint, prior)?;
         self.base = base;
         self.overlays = overlays;
         let old = replaced

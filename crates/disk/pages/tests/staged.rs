@@ -81,3 +81,29 @@ fn a_space_opens_only_at_its_checkpoints() {
         Err(PagesError::Unmatched { held: 2, wanted: 0 })
     ));
 }
+
+#[test]
+fn a_merge_that_began_before_leaves_what_a_staged_checkpoint_keeps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    let checkpoint = |space: &mut Pages, at: u8| {
+        space.write(PageId::new(1)).unwrap()[0] = at;
+        space.freeze(vec![at]).unwrap().write().unwrap()
+    };
+    let mut at = 0;
+    let merging = loop {
+        at += 1;
+        let written = checkpoint(&mut pages, at);
+        pages.install(written).unwrap();
+        if let Some(merging) = pages.merging() {
+            break merging;
+        }
+    };
+    let next = checkpoint(&mut pages, at + 1);
+    pages.stage(next).unwrap();
+    // The other space never came to name the next.
+    pages.install_merge(merging.write().unwrap()).unwrap();
+    drop(pages);
+    let opened = Pages::open_at(dir.path(), at.into()).unwrap();
+    assert_eq!(opened.read(PageId::new(1)).unwrap()[0], at);
+}
