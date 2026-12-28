@@ -431,6 +431,9 @@ fn a_daemon_reads_by_the_requests_it_signs() {
     assert!(!vouched(&installed().named("games"), &read), "not let in");
     let other = requested(5, "GET", 1).by(Caller::Daemon("other".parse().unwrap()));
     assert!(!vouched(&letting_in(5), &other), "by another name");
+    // Whoever hands its request over, and signs as someone else.
+    let handed = settled(&mut letting_in(5), 2, vec![ahead(read)]).remove(0);
+    assert!(!matches!(handed, Settled::Disallowed(_)), "{handed:?}");
 }
 
 #[test]
