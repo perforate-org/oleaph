@@ -412,6 +412,7 @@ mod tests {
     use std::ops::Bound;
 
     use super::{Crowded, Cutting, MOST, Tallies, Tally};
+    use crate::state::medium::Fielded;
     use crate::state::{History, Version, Versions};
 
     /// What a key of one byte weighs that holds `len` bytes.
@@ -486,6 +487,21 @@ mod tests {
         assert_eq!(two.start(), [3]);
         let mut lone = Tallies::default().of_at_most(one);
         assert_eq!(lone.shift(&[0], Tally::default(), tally(0, 900)), None);
+    }
+
+    #[test]
+    fn the_stretches_of_a_state_that_grows_stay_small() {
+        let most = tally(0, 100).weight.bytes().saturating_mul(2);
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = Fielded::new(dir.path()).unwrap().taking(most);
+        for key in 0..8 {
+            let versions = Some(held(100));
+            state.set(&[key], Version::new(1), versions).unwrap();
+        }
+        let tallies = &state.kept.as_ref().unwrap().tallies;
+        let mut each = tallies.each.range(Bound::Unbounded, Bound::Unbounded);
+        assert!(each.all(|(_, tally)| tally.whole().weight.bytes() <= most));
+        assert_eq!(tallies.weight().keys(), 8);
     }
 
     #[test]
