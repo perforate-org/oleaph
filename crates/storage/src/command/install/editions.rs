@@ -348,12 +348,6 @@ impl Editions {
         &self.tried
     }
 
-    /// The one it ran before the one it runs, to go back to.
-    #[must_use]
-    pub fn previous(&self) -> Option<Digest> {
-        self.before.first().copied()
-    }
-
     /// Every one with what it is kept for, the one it runs first.
     pub fn roles(&self) -> impl Iterator<Item = (Role, Digest)> + '_ {
         let candidate = self.candidate.as_ref().map(Candidate::digest);
@@ -614,8 +608,6 @@ mod tests {
             ("tried", 4),
         ];
         assert_eq!(told, roles.map(|(role, of)| (role.to_owned(), digest(of))));
-        assert_eq!(editions.previous(), Some(digest(2)));
-        assert_eq!(installed(&[1]).previous(), None);
     }
 
     #[test]
@@ -658,7 +650,6 @@ mod tests {
         }
         assert_eq!(editions.named(Edition::of(digest(4))), None);
         assert_eq!(editions.shown(None), Some(digest(1)));
-        assert_eq!(editions.before(), [digest(2)]);
         assert_eq!(editions.tried(), [digest(3)]);
     }
 

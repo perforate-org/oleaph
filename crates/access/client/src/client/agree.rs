@@ -16,7 +16,7 @@
 //! says nothing, and a transaction begins at the floor at the earliest,
 //! which is decided, as the client saw it.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 
 use futures_util::StreamExt as _;
@@ -216,9 +216,9 @@ pub(super) struct Canvass {
     tally: Tally,
     /// Those asked that did not answer yet.
     waiting: BTreeSet<NodeId>,
-    /// A member whose answer was lost is asked once more, after the rest:
-    /// with as many members up as must agree, one lost message would leave
-    /// them short.
+    /// A member whose answer was lost, or did not come in time, is asked
+    /// again, after the rest: with as many members up as must agree, one lost
+    /// message, or one that stood still a while, would leave them short.
     lost: Lost,
     /// Those that were behind, the first to say so first.
     behind: VecDeque<(NodeId, Peer)>,
@@ -254,7 +254,7 @@ impl Canvass {
         through.missed(&self.waiting);
     }
 
-    /// A member whose answer was lost, to ask once more.
+    /// A member that gave no answer, to ask again.
     pub(super) fn again(&mut self) -> Option<(NodeId, Peer)> {
         self.lost.again()
     }
@@ -290,11 +290,10 @@ impl Canvass {
                 }
                 self.tally.add(reply)
             }
-            Err(Missed::Unanswered) => {
+            Err(Missed::Unanswered | Missed::Late) => {
                 self.lost.lose(id, peer);
                 None
             }
-            Err(Missed::Late) => None,
         }
     }
 
@@ -413,20 +412,27 @@ pub(super) async fn agree(
     None
 }
 
-/// The members whose answers to a call were lost: each is asked again
-/// once, after the rest.
+/// How often a member that gave no answer is asked again. One that stood still
+/// may be back within the time that the whole call has, which holds three waits
+/// for an answer; and it forgot the connection by then, which the next request
+/// on that finds.
+const REPEATS: u8 = 3;
+
+/// The members that gave no answer to a call: each is asked again, after the
+/// rest.
 #[derive(Debug, Default)]
 struct Lost {
     /// Those to ask again, the last lost first.
     lost: Vec<(NodeId, Peer)>,
-    /// Those asked again already.
-    again: BTreeSet<NodeId>,
+    /// How often each was asked again already.
+    again: BTreeMap<NodeId, u8>,
 }
 
 impl Lost {
-    /// Notes that the answer of `id`, reached at `peer`, was lost.
+    /// Notes that `id`, reached at `peer`, gave no answer.
     fn lose(&mut self, id: NodeId, peer: Peer) {
-        if !self.again.contains(&id) {
+        let asked = self.again.get(&id).copied().unwrap_or(0);
+        if asked < REPEATS {
             self.lost.push((id, peer));
         }
     }
@@ -434,7 +440,8 @@ impl Lost {
     /// The member to ask again, if any is left.
     fn again(&mut self) -> Option<(NodeId, Peer)> {
         let (id, peer) = self.lost.pop()?;
-        let _first = self.again.insert(id);
+        let asked = self.again.entry(id).or_default();
+        *asked = asked.saturating_add(1);
         Some((id, peer))
     }
 }
@@ -453,7 +460,8 @@ mod tests {
 
     use super::super::tests::{Stopped, node, peer};
     use super::{
-        Asks, BTreeSet, CATCHES_UP, Canvass, LULLS, Missed, NodeId, Peer, Request, Tally, agree,
+        Asks, BTreeSet, CATCHES_UP, Canvass, LULLS, Missed, NodeId, Peer, REPEATS, Request, Tally,
+        agree,
     };
     use crate::remote::{Call, Query, Reply};
 
@@ -562,8 +570,8 @@ mod tests {
         );
     }
 
-    /// Members of which the first is down, and the second behind until it was
-    /// asked so many times.
+    /// Members of which the first is down, which it takes [`REPEATS`] more asks to
+    /// give up on, and the second behind until it was asked so many times.
     #[derive(Debug)]
     struct Behind {
         until: usize,
@@ -626,16 +634,18 @@ mod tests {
         let told = begun(&Shard::first(), 5);
         assert_eq!(
             Behind::begins(3, told.clone()),
-            (Some(told.clone()), vec![1, 2, 3, 4, 2, 2], 2),
+            (Some(told.clone()), vec![1, 2, 3, 4, 1, 1, 1, 2, 2], 2),
             "with another down it takes this one"
         );
         let tries = usize::from(CATCHES_UP);
         let (agreed, asked, pauses) = Behind::begins(tries + 2, told);
-        assert_eq!((agreed, asked.len()), (None, 4 + tries), "not for good");
+        let repeats = usize::from(REPEATS);
+        let asks = 4 + repeats + tries;
+        assert_eq!((agreed, asked.len()), (None, asks), "not for good");
         assert_eq!(pauses, u32::from(CATCHES_UP));
         assert_eq!(
             Behind::begins(2, Reply::NoReplica),
-            (None, vec![1, 2, 3, 4], 0),
+            (None, vec![1, 2, 3, 4, 1, 1, 1], 0),
             "where none keeps the shard there is nothing to wait for"
         );
     }
@@ -775,5 +785,18 @@ mod tests {
         assert_eq!(canvass.waiting, [one, two].into());
         assert_eq!(canvass.hear((one, peer(1), Err(Missed::Late))), None);
         assert_eq!(canvass.waiting, [two].into());
+    }
+
+    #[test]
+    fn a_member_that_gave_no_answer_is_asked_again() {
+        let mut canvass = Canvass::new(1, Version::ZERO).unwrap();
+        let (one, at) = (node(1), peer(1));
+        for missed in [Missed::Late, Missed::Late, Missed::Unanswered] {
+            assert_eq!(canvass.hear((one, at.clone(), Err(missed))), None);
+            assert_eq!(canvass.again(), Some((one, at.clone())), "{missed:?}");
+            assert_eq!(canvass.again(), None, "once for each");
+        }
+        assert_eq!(canvass.hear((one, at, Err(Missed::Late))), None);
+        assert_eq!(canvass.again(), None, "not for good");
     }
 }

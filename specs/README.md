@@ -44,7 +44,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`indexes`](indexes/README.md) | Does an index give the same answer as reading every vertex? |
 | [`tables`](tables/README.md) | Does every row follow its table's declaration while nodes hold old catalogs? |
 | [`references`](references/README.md) | Does a foreign key always name a row that exists? |
-| [`grants`](grants/README.md) | Is anyone shown data they were not allowed to see? |
+| [`grants`](grants/README.md) | Does anyone see or change data they were not allowed to? |
 | [`locks`](locks/README.md) | Do connections to different nodes ever hold the same `pg_advisory_lock` at once? |
 
 ### Moving data and spaces

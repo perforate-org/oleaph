@@ -15,8 +15,8 @@ use oleaph_query::{
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Access, AppName, Bodies, Call, Candidate, Edition, Face, Incoming, Interpreted, Method, Person,
-    Response, Shown,
+    Access, AppName, Bodies, Call, Candidate, Delivery, Edition, Face, Incoming, Interpreted,
+    Method, Person, Response, Shown,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -297,9 +297,10 @@ impl Apps for Echo {
     async fn query(
         &self,
         _space: SpaceId,
-        caller: Option<&Principal>,
+        signed: Option<(Principal, Delivery)>,
         query: Query,
     ) -> Result<Answer, Unanswered> {
+        let caller = signed.map(|(caller, _)| caller);
         match query.text().as_str() {
             "down" => Err(Broken::Unread(Error::Unanswered).into()),
             "lost" => Err(oleaph_query::Error::Client(Error::Unanswered).into()),

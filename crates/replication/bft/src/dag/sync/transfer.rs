@@ -373,6 +373,8 @@ impl Transfer {
             | Message::Need(_)
             | Message::Part(..)
             | Message::Sits(_)
+            | Message::Asks(..)
+            | Message::Stays(_)
             | Message::Succeeded(_)
             | Message::Awaits => {}
         }

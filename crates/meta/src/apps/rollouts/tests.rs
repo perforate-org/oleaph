@@ -224,7 +224,7 @@ fn a_version_goes_to_more_and_more_and_then_to_everybody() {
     );
     assert_eq!(does(&meta, "next 2 1", 10), settled(b"two"));
     assert_eq!(kept(&meta).live(), second);
-    assert_eq!(kept(&meta).previous(), Some(Digest::component(b"one")));
+    assert_eq!(kept(&meta).before(), [Digest::component(b"one")]);
     assert_eq!(turns(&meta), 2, "a job was told of it");
     assert!(!is_recorded(&meta));
     let (one, two) = (version(b"one"), version(b"two"));

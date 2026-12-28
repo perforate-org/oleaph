@@ -1165,7 +1165,8 @@ fn a_node_answers_the_queries_of_a_space_it_is_told_to() {
     );
     let _closed = asked(&[], (gql, query), "HTTP/1.1 403 ");
     let change = r#"{"query": "INSERT (:Person)"}"#;
-    let _refused = asked(&open, (gql, change), "HTTP/1.1 400 ");
+    let denied = asked(&open, (gql, change), "HTTP/1.1 403 ");
+    assert!(denied.contains("permission denied"), "{denied}");
 }
 
 /// Opens a `WebSocket` to `target` at `addr`: the connection, once the

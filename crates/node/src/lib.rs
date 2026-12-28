@@ -26,7 +26,7 @@ use std::io;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
@@ -38,7 +38,7 @@ use oleaph_net::{
 };
 
 use crate::client::Publishing;
-use crate::client::standalone::{Engine, Indexed};
+use crate::client::{Engine, Indexed};
 use oleaph_objects::Depot;
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
@@ -496,7 +496,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut out = tokio::io::stdout();
     let scrapes = shown::metrics::Endpoint::bind(settings.metrics()).await?;
     let engine = match settings.searches() {
-        Some(engine) => Some((TcpListener::bind(engine.listen()).await?, engine.access()?)),
+        Some(engine) => {
+            let listener = TcpListener::bind(engine.listen()).await?;
+            Some((listener, (engine.access()?, engine.sources()?)))
+        }
         None => None,
     };
     let mut commands = match engine {
@@ -558,7 +561,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     let mut tidying = index::Tidying::new(indexes.clone());
     let engine = engine
-        .map(|(listener, access)| {
+        .map(|(listener, serving)| {
             let client = within(&settings, me.clone(), (&store, &server), starts)?;
             let shelf = Indexed::new(
                 client,
@@ -566,7 +569,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 credentials.caller().clone(),
                 indexes.clone(),
             );
-            Ok::<_, NodeError>(Engine::start(listener, shelf, access)?)
+            Ok::<_, NodeError>(Engine::start(listener, shelf, serving)?)
         })
         .transpose()?;
     let turns = Turns::default();
@@ -649,7 +652,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     turns.end(Chore::Check);
                 }
                 Some(birth) = born.recv() => {
-                    tell(lineage.bear(&birth, &replicas)).await?;
+                    tell((UNSTARTED, lineage.bear(&birth, &replicas))).await?;
                 }
                 _ = follows.tick() => {
                     turns.begin(Chore::Follow);
@@ -658,10 +661,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     // The shards splits handed on first: a replica that made
                     // the split starts from what it handed on.
                     while let Ok(birth) = born.try_recv() {
-                        tell(lineage.bear(&birth, &replicas)).await?;
+                        tell((UNSTARTED, lineage.bear(&birth, &replicas))).await?;
                     }
                     for adoption in &missed {
-                        tell(lineage.adopt(adoption, &replicas)).await?;
+                        tell((UNSTARTED, lineage.adopt(adoption, &replicas))).await?;
                     }
                     turns.end(Chore::Follow);
                 }
@@ -670,8 +673,18 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     let kept = replicas.all();
                     let divided = divisible(kept.keys(), &shared);
                     committees::attend((&store, &quic, &anchors), &kept, &divided, &credentials).await;
-                    let room = settings.founding().saturating_sub(lineage.founded());
-                    committees::found::attend((&store, &quic, &anchors), &kept, &shared, room).await;
+                    let net = (&store, &quic, &anchors);
+                    let founded = lineage.founded();
+                    let room = settings.founding().saturating_sub(founded.len());
+                    let known = (&shared, |shard| lineage.is_gone(shard));
+                    committees::found::attend(net, &kept, known, room).await;
+                    let removed = committees::remove::removed(net, &kept, &shared, &founded).await;
+                    drop(kept);
+                    for shard in removed {
+                        let left = lineage.remove(shard, &replicas, SystemTime::now());
+                        tell(("a shard was not removed", left)).await?;
+                    }
+                    tell(("a shard's files stay", lineage.clear())).await?;
                     turns.end(Chore::Endorse);
                 }
                 _ = errands.tick(), if !shared.is_empty() => {
@@ -1205,11 +1218,15 @@ async fn carry_all(net: Net<'_>, replicas: &Replicas, shared: &BTreeMap<ShardId,
     }
 }
 
-/// Tells on stderr why a replica of a shard that came of another did not start,
-/// if it did not: it starts as the node starts again.
-async fn tell(started: Result<oleaph_net::Taken, NodeError>) -> io::Result<()> {
-    if let Err(error) = started {
-        let told = format!("oleaph: a new shard did not start: {error}\n");
+/// What a node left undone whose replica of a new shard did not start.
+const UNSTARTED: &str = "a new shard did not start";
+
+/// Tells on stderr why what the node was to do about a shard that came of
+/// another failed, if it did, after `what` it left undone: it does it as it
+/// starts again.
+async fn tell<T>((what, done): (&str, Result<T, NodeError>)) -> io::Result<()> {
+    if let Err(error) = done {
+        let told = format!("oleaph: {what}: {error}\n");
         tokio::io::stderr().write_all(told.as_bytes()).await?;
     }
     Ok(())
@@ -1318,8 +1335,9 @@ async fn open(
         said.extend(started.said);
     }
     let anchors = Anchors::read(settings.dir(), settings.trusted(), &kept)?;
+    let votes = credentials.votes().clone();
     let starts = Starts::new(&anchors, credentials);
-    let mut lineage = Lineage::new(settings.dir().join(REPLICAS), kin);
+    let mut lineage = Lineage::new(settings.dir().join(REPLICAS), votes, kin);
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);

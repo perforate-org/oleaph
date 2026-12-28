@@ -143,9 +143,8 @@ fn a_transaction_goes_back_after_a_query_that_failed() {
         let insert = "INSERT (:Person)";
         let _none = rows(&mut transaction, insert, &[]).await.unwrap();
         let saved = transaction.save();
-        let alone = "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Person TO PUBLIC";
-        let told = rows(&mut transaction, alone, &[]).await;
-        assert!(matches!(told, Err(Unanswered::Alone)), "{told:?}");
+        let told = rows(&mut transaction, "RETURN 1 / 0 AS n", &[]).await;
+        assert!(matches!(told, Err(Unanswered::Broken(_))), "{told:?}");
         transaction.back(saved);
         drop(rows(&mut transaction, insert, &[]).await.unwrap());
         let _unknown = rows(&mut transaction, "DROP INDEX i", &[])
@@ -197,6 +196,25 @@ fn a_transaction_does_not_go_on_by_newer_tables_than_it_began_by() {
         let _made = queries.ask(HERE, table, &BTreeMap::new()).await.unwrap();
         let late = rows(&mut transaction, adds, &[]).await;
         assert!(late.is_err(), "it went on");
+    });
+}
+
+#[test]
+fn a_transaction_that_learned_a_name_declares_nothing() {
+    SimRuntime::with_seed(69).block_on(async {
+        let cluster = cluster(69).await;
+        change(&cluster, "INSERT (:Person {age: 1})").await;
+        let queries = Queries::new(&cluster);
+        let table = "CREATE TABLE other (age INTEGER)";
+        for (adds, may_go_on) in [("INSERT (:Person)", true), ("INSERT (:City)", false)] {
+            let mut transaction = Transaction::new(&queries, HERE);
+            // It is of the moment when it first reads something.
+            let there = rows(&mut transaction, COUNT, &[]).await.unwrap();
+            assert_eq!(there, number(1));
+            let _none = rows(&mut transaction, adds, &[]).await.unwrap();
+            let declared = transaction.ask(Text::sql(table), &BTreeMap::new()).await;
+            assert_eq!(declared.is_ok(), may_go_on, "{adds}: {declared:?}");
+        }
     });
 }
 

@@ -226,10 +226,14 @@
 //! {"query": "SELECT name FROM person WHERE age > $1", "parameters": [30]}
 //! ```
 //!
-//! A query only reads. It can read all of the graph, so the server answers
-//! those of a space only if it is told to ([`Apps::is_open`]), and
-//! `403` otherwise; `400` says that a query is not valid or not supported,
-//! `422` that it failed over the values it found.
+//! Where nobody ever granted anything, whoever asks reads all of the graph and
+//! changes none of it, so the server answers queries to a space only if it
+//! is told to ([`Apps::is_open`]), and `403` otherwise. From the first `GRANT`
+//! on, whoever signed the request (the headers below) sees and changes what
+//! they were granted to, and whoever did not what everybody was. `403` says
+//! that they may not do what they ask, `400` that a query is not valid or not
+//! supported, `422` that it failed over the values it found. As an update to
+//! an app, what a signed request changes it changes once.
 //!
 //! A request under a space's `_objects` fetches an object of one of
 //! its buckets (Oleaph Storage) by a voucher the bucket's app issued
@@ -350,7 +354,8 @@ use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
 pub use oleaph_storage::MOST_AHEAD;
 use oleaph_storage::{
-    AppName, Bodies, Call, Candidate, Deadline, Digest, Edition, Face, Interpreted, Person, Shown,
+    AppName, Bodies, Call, Candidate, Deadline, Delivery, Digest, Edition, Face, Interpreted,
+    Person, Shown,
 };
 pub use oleaph_web::MOUNTED;
 
@@ -563,19 +568,20 @@ pub trait Apps: Send + Sync + 'static {
         std::future::ready(ControlFlow::Continue(request))
     }
 
-    /// Whether anyone who reaches the server may read `space` as
-    /// `door` lets them, which changes none of it. By queries they see what
-    /// they were granted of its graph, or all of it where nobody ever granted
-    /// anything; a search can show them all of it.
+    /// Whether anyone who reaches the server is let at `space` by `door`.
+    /// By queries they see and do what they were granted of its graph, or see all
+    /// of it where nobody ever granted anything; a search can show them all of
+    /// it.
     fn is_open(&self, space: SpaceId, door: Door) -> bool;
 
-    /// The answer of `space` to `query`, which is refused if it would
-    /// change the graph, for `caller`, who signed it, or `None` when nobody
-    /// did: what they may not see is not there.
+    /// The answer of `space` to `query` by whoever `signed` it, or `None`
+    /// when nobody did: what they may not see is not there, and it changes the
+    /// graph only as they were granted to, and once, however often what was
+    /// signed comes.
     fn query(
         &self,
         space: SpaceId,
-        caller: Option<&Principal>,
+        signed: Option<(Principal, Delivery)>,
         query: Query,
     ) -> impl Future<Output = Result<oleaph_query::Answer, Unanswered>> + Send;
 }
@@ -839,8 +845,10 @@ async fn called(
         },
         Asked::Query { space, request } => match apps.space(&space).await {
             Some(id) if apps.is_open(id, Door::Queries) => {
-                let caller = signing.as_ref().map(Signing::sender);
-                Answer::queried(apps.query(id, caller, request).await)
+                match signing.map(|signing| signing.identity()).transpose() {
+                    Ok(signed) => Answer::queried(apps.query(id, signed, request).await),
+                    Err(unasked) => Answer::unasked(unasked),
+                }
             }
             Some(_) => Answer::closed(&space, Door::Queries),
             None => Answer::unnamed(&space),
