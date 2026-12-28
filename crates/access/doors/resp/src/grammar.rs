@@ -691,9 +691,11 @@ fn scan(mut words: Words) -> Result<Command, Refusal> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::time::Duration;
 
     use oleaph_storage::Deadline;
+    use oleaph_support_pages::{Page, Row, Works};
 
     use crate::command::{
         Answer, Bounds, Catalog, Command, Control, Ends, Lives, Renew, Told, When,
@@ -713,6 +715,36 @@ mod tests {
 
     fn bytes(text: &str) -> Vec<u8> {
         text.as_bytes().to_vec()
+    }
+
+    #[test]
+    fn the_page_of_redis_tells_what_works() {
+        let page = Page::read(include_str!("../../../../../docs/support/redis.md"));
+        let commands = |works| {
+            let rows = page.rows().iter();
+            let rows = rows.filter(move |row| row.section() == "Commands" && row.works() == works);
+            let names = rows.flat_map(Row::examples);
+            names
+                .map(|name| name.to_lowercase())
+                .collect::<BTreeSet<_>>()
+        };
+        let read_here = super::COMMANDS.iter().map(|(name, _)| (*name).to_owned());
+        assert_eq!(commands(Works::Yes), read_here.collect(), "each of them");
+        for name in commands(Works::No) {
+            let refused = matches!(read(&name), Err(Refusal::Unknown { .. }));
+            assert!(refused, "{name}");
+        }
+        let options = page.rows().iter().filter(|row| row.section() == "Options");
+        for row in options {
+            for example in row.examples() {
+                let read = read(example);
+                assert_eq!(
+                    read.is_ok(),
+                    row.works() == Works::Yes,
+                    "{example}: {read:?}"
+                );
+            }
+        }
     }
 
     #[test]

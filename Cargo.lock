@@ -3835,6 +3835,7 @@ dependencies = [
  "oleaph-shard",
  "oleaph-sim",
  "oleaph-storage",
+ "oleaph-support-pages",
  "openraft-rt-sim",
  "proptest",
  "sha2 0.11.2",
@@ -3888,6 +3889,7 @@ dependencies = [
  "oleaph-shard",
  "oleaph-sim",
  "oleaph-storage",
+ "oleaph-support-pages",
  "oleaph-system",
  "oleaph-tls",
  "openraft-rt-sim",
@@ -3970,6 +3972,7 @@ dependencies = [
  "oleaph-shard",
  "oleaph-sim",
  "oleaph-storage",
+ "oleaph-support-pages",
  "oleaph-system",
  "oleaph-wasm",
  "openraft-rt-sim",
@@ -4015,6 +4018,7 @@ dependencies = [
  "oleaph-meta",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-support-pages",
  "parking_lot",
  "proptest",
  "thiserror",
@@ -4159,6 +4163,10 @@ dependencies = [
  "verus_builtin_macros",
  "vstd",
 ]
+
+[[package]]
+name = "oleaph-support-pages"
+version = "0.0.1"
 
 [[package]]
 name = "oleaph-system"

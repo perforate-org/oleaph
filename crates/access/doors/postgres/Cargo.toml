@@ -36,6 +36,7 @@ futures-util.workspace = true
 oleaph-data.workspace = true
 oleaph-raft.workspace = true
 oleaph-sim.workspace = true
+oleaph-support-pages.workspace = true
 openraft-rt-sim.workspace = true
 proptest.workspace = true
 rcgen.workspace = true

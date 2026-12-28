@@ -3,6 +3,7 @@
 mod client;
 mod comments;
 mod copying;
+mod documented;
 mod enums;
 mod guarded;
 mod locks;
