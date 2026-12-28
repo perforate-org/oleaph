@@ -83,7 +83,12 @@ impl Office {
     /// Has the app ask for `path`, for its handler to keep the answer under
     /// `key`.
     fn asks(&self, key: &str, path: &str) {
-        let args = [b"bot".to_vec(), path.into(), b"text".to_vec()];
+        self.asks_with(key, path, b"text");
+    }
+
+    /// The same, with `body`.
+    fn asks_with(&self, key: &str, path: &str, body: &[u8]) {
+        let args = [b"bot".to_vec(), path.into(), body.to_vec()];
         let call = Call::app(
             "shop".parse().unwrap(),
             b"mail".to_vec(),
@@ -280,4 +285,20 @@ fn many_mails_come_in_order_and_while_answers_are_lost() {
     assert_eq!(runner.next(), None, "each came once");
     while office.round(&mut courier) != Round::Done {}
     assert!(office.is_empty() && office.awaited().is_empty());
+}
+
+#[test]
+fn a_courier_brings_no_more_at_once_than_a_write_takes() {
+    let writes = |body: &[u8]| {
+        let office = Office::new();
+        for number in 0..12 {
+            office.asks_with("a", &format!("/{number}"), body);
+        }
+        let version = || office.cluster.shard.state.lock().0.version().get();
+        let before = version();
+        assert_eq!(office.round(&mut office.courier()), Round::Moved);
+        version().abs_diff(before)
+    };
+    let (small, large) = (writes(b"text"), writes(&vec![b'x'; 120 << 10]));
+    assert!(small < large, "{small} and {large}");
 }
