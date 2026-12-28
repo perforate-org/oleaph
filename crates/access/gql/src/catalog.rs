@@ -35,6 +35,7 @@ use self::name::Name;
 use self::numbers::{Form, Kind, Numbers, as_named, is_given};
 use self::permit::Allowed;
 use self::permit::visible::Visible;
+use self::permit::writable::{Heard, Writable};
 use self::table::alteration::Alteration;
 use self::table::condition::Condition;
 use self::table::key::Key;
@@ -375,6 +376,11 @@ impl Catalog {
     /// What is declared of the graph.
     pub(crate) fn tables(&self) -> &Tables {
         &self.tables
+    }
+
+    /// All the tables, those on their way in or out too.
+    pub(crate) fn each_table(&self) -> impl Iterator<Item = (Rows, &Table)> {
+        self.tables.iter()
     }
 
     /// The tables that there are, but for those on their way in or out.
@@ -879,6 +885,15 @@ impl Catalog {
         })
     }
 
+    /// The same as [`Self::unique`], as any index sees to it, whole or not: those
+    /// by which something of `rows` may be refused.
+    pub(crate) fn unique_by_any(&self, rows: Rows) -> impl Iterator<Item = &By> {
+        self.indexes.iter().filter_map(move |(_, index)| {
+            let is_one = index.sharing() == Sharing::One && rows.are(index.carriers());
+            is_one.then(|| index.by())
+        })
+    }
+
     /// The indexes on their way out of `carriers` that were made for references.
     #[must_use]
     pub fn spared(&self, carriers: Carriers) -> Vec<IndexId> {
@@ -1076,16 +1091,51 @@ impl Catalog {
         Visible::new(allowed, names, || self.layouts())
     }
 
+    /// What `allowed` lets change of a graph whose names are these, by whoever
+    /// wrote by those of `heard`.
+    pub(crate) fn writable(&self, allowed: &Allowed, heard: &[Named]) -> Writable {
+        let names = [&self.node_labels, &self.edge_labels, &self.properties];
+        let mut told = Heard::default();
+        for named in heard.iter().filter(|named| allowed.names(named)) {
+            match named {
+                Named::NodeLabel(name) => told.nodes.extend(self.node_label(name)),
+                Named::EdgeLabel(name) => {
+                    told.edges.extend(self.edge_label(name));
+                }
+                Named::Property(name) => told.properties.extend(self.property(name)),
+            }
+        }
+        Writable::new((allowed, told), names.map(AsRef::as_ref), || self.layouts())
+    }
+
+    /// The sequences that number columns for whoever may change what is
+    /// `writable`: by making a row that has one, or writing it.
+    pub(crate) fn countable(&self, writable: &Writable) -> BTreeSet<Sequence> {
+        self.tables.countable(writable)
+    }
+
     /// What it says of what is `visible`: nothing tells the names of the rest
-    /// from those that nobody ever wrote.
-    pub(crate) fn seen(&self, visible: &Visible) -> Self {
-        let nodes = self.node_labels();
-        let nodes = nodes.filter(|(label, _)| visible.has_nodes(*label));
-        let edges = self.edge_labels();
-        let edges = edges.filter(|(label, _)| visible.has_edges(*label));
-        let properties = self.properties.iter();
-        let properties =
-            properties.filter(|(number, _)| visible.shows_somewhere(PropertyId::new(*number)));
+    /// from those that nobody ever wrote. Whoever may change what is `writable`
+    /// knows the names of that too, though not what goes by them.
+    pub(crate) fn seen(&self, visible: &Visible, writable: Option<&Writable>) -> Self {
+        let tables = self.tables.seen(visible, writable);
+        let mut told = writable.map(Writable::named).unwrap_or_default();
+        if writable.is_some() {
+            let columns = tables.iter().flat_map(|(_, table)| table.columns());
+            told.extend(columns.map(Column::property));
+        }
+        let nodes = self.node_labels().filter(|(label, _)| {
+            let names = |by: &Writable| by.names_nodes(*label);
+            visible.has_nodes(*label) || writable.is_some_and(names)
+        });
+        let edges = self.edge_labels().filter(|(label, _)| {
+            let names = |by: &Writable| by.names_edges(*label);
+            visible.has_edges(*label) || writable.is_some_and(names)
+        });
+        let properties = self.properties.iter().filter(|(number, _)| {
+            let property = PropertyId::new(*number);
+            visible.shows_somewhere(property) || told.contains(&property)
+        });
         let names = |(_, name): (_, &Name)| name.clone();
         Self {
             version: self.version,
@@ -1103,7 +1153,7 @@ impl Catalog {
                 |label| visible.has_edges(label),
                 |label, property| visible.edge_shows(label, property),
             )),
-            tables: Arc::new(self.tables.seen(visible)),
+            tables: Arc::new(tables),
         }
     }
 
@@ -1399,7 +1449,7 @@ mod tests {
         let read = nodes(Right::Read(Extent::All));
         for (permits, is_there) in [(vec![see.clone(), read], true), (vec![see], false)] {
             let allowed: Allowed = permits.into_iter().collect();
-            let seen = catalog.seen(&catalog.visible(&allowed));
+            let seen = catalog.seen(&catalog.visible(&allowed), None);
             assert_eq!(
                 seen.indexes().of(&stretch).is_some(),
                 is_there,

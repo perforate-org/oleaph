@@ -8,12 +8,13 @@ use oleaph_consensus::NodeId;
 
 use super::super::STATES;
 use super::{
-    BLOCKS, Message, Table, Told, change, change_in, crossed, goes_on, keeping, open, plain, put,
-    read, shedding, unwritten,
+    BLOCKS, Message, Table, Told, change, change_in, checks, crossed, goes_on, keeping, open,
+    plain, put, read, shedding, shown, unwritten,
 };
 use crate::checkpoint::Height;
+use crate::dag::CHECKED_FOR;
 use crate::order::Order;
-use crate::view::Epoch;
+use crate::view::{Epoch, Time};
 
 /// The files of the directory `from`, and those under it, as they are, in
 /// `to`, which held others.
@@ -123,6 +124,110 @@ fn a_member_that_stopped_before_it_noted_the_state_it_took_starts_again_there() 
         assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
         assert_eq!(read(&table, seat, "x"), Some(b"1".to_vec()), "seat {seat}");
     }
+}
+
+/// The blocks of the first epoch of `table` that were sent to the fourth
+/// member and lost.
+fn missed(table: &Table) -> Vec<(NodeId, Message)> {
+    let lost = table.lost.iter().filter(|(_, to, _)| to.get() == 4);
+    let lost = lost.map(|(from, _, message)| (*from, message.clone()));
+    lost.filter(|sent| shown(sent).is_some()).collect()
+}
+
+#[test]
+fn a_member_that_lags_takes_no_block_once_its_committee_went_on() {
+    let mut table = Table::new();
+    table.cut = vec![4];
+    let start = table.members[3].core.round();
+    table.submit(0, put(1, "a", b"1"));
+    table.carry();
+    let blocks = missed(&table);
+    onward(&mut table, 1, &[1, 2, 3, 4]);
+    // It was cut off for long: whoever has the keys that the others left
+    // behind by now signs blocks as these are.
+    let late = Time::new(table.clock).after(CHECKED_FOR);
+    let late = late.after(CHECKED_FOR);
+    let beat = table.members[3].beat(late).unwrap();
+    for (from, block) in &blocks {
+        let told = Told::Heard(*from, block.clone());
+        let done = table.members[3].handle(late, told).unwrap();
+        assert!(done.sends().is_empty(), "nor does it ask for more");
+    }
+    let core = &table.members[3].core;
+    let mut signed = blocks.iter().filter_map(shown);
+    assert!(signed.all(|block| core.vertex(block.header().id()).is_none()));
+    // It asks the others, and none of them says that it stayed.
+    let asks = beat.sends().iter();
+    let asks: Vec<_> = asks
+        .filter(|(_, message)| matches!(message, Message::Asks(..)))
+        .cloned()
+        .collect();
+    assert_eq!(asks.len(), 3);
+    for (to, ask) in asks {
+        let seat = usize::try_from(to.get()).unwrap() - 1;
+        let told = Told::Heard(NodeId::new(4), ask);
+        let done = table.members[seat].handle(late, told).unwrap();
+        assert!(!done.sends().iter().any(|(_, message)| checks(message)));
+    }
+    assert_eq!(table.members[3].core.round(), start);
+    // How the epoch ended it learns all the same.
+    table.clock = late.get();
+    table.cut.clear();
+    for _ in 0..6 {
+        table.say();
+    }
+    assert_eq!(table.members[3].epoch(), Epoch::new(1));
+    assert_eq!(table.ledger(3), table.ledger(0));
+}
+
+#[test]
+fn a_member_takes_the_blocks_it_was_sent_once_its_committee_says_it_stayed() {
+    let mut table = Table::new();
+    table.cut = vec![4];
+    table.submit(0, put(1, "a", b"1"));
+    table.carry();
+    let blocks = missed(&table);
+    table.members[3].staying.enter();
+    let round = table.members[3].core.round();
+    for (from, block) in blocks {
+        table.tell(3, Told::Heard(from, block));
+    }
+    assert_eq!(table.members[3].core.round(), round, "it holds them back");
+    table.cut.clear();
+    table.check();
+    assert!(table.members[3].core.round() > round);
+}
+
+#[test]
+fn a_member_says_what_it_holds_once_when_a_quorum_says_it_stayed() {
+    let mut table = Table::new();
+    for member in &mut table.members {
+        member.staying.beat();
+    }
+    table.members[3].staying.enter();
+    let now = table.now();
+    let beat = table.members[3].beat(now).unwrap();
+    let held = |sent: &[(NodeId, Message)]| {
+        let holds = |(_, message): &&(NodeId, Message)| matches!(message, Message::Holds(..));
+        sent.iter().filter(holds).count()
+    };
+    assert_eq!(held(beat.sends()), 0, "it takes no block yet");
+    let asks = beat.sends().iter();
+    let asks: Vec<_> = asks.filter(|(_, message)| checks(message)).collect();
+    let mut said = Vec::new();
+    for (to, ask) in asks {
+        let seat = usize::try_from(to.get()).unwrap() - 1;
+        let told = Told::Heard(NodeId::new(4), ask.clone());
+        let answer = table.members[seat].handle(now, told).unwrap();
+        let own = |(whom, _): &&(NodeId, Message)| whom.get() == 4;
+        for (_, stay) in answer.sends().iter().filter(own) {
+            let stays = Told::Heard(*to, stay.clone());
+            let done = table.members[3].handle(now, stays).unwrap();
+            said.push((held(done.sends()), done.sends().is_empty()));
+        }
+    }
+    // One other is no quorum, and with a third it knew already.
+    assert_eq!(said, [(0, true), (3, false), (0, true)]);
 }
 
 /// Has the first three members of `table` run a command each before and

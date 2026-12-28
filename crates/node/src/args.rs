@@ -15,6 +15,7 @@
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
 //! oleaph deploy <app> [--preview] [--from <folder>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
+//! oleaph deploy <app> [--preview | --pr <number> [--close]] [--from <folder>] [--audience] [--to <https url> --publisher <number> [--space <name>]]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
 //! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
@@ -61,7 +62,10 @@
 //! [`Built`](oleaph_deploy::Built) tells. The files go to a bucket of Oleaph
 //! Storage first, those alone that are not there yet, compressed too. With
 //! `--preview` the version that runs stays, and the new one is kept beside it
-//! to be tried, as `try` does.
+//! to be tried, as `try` does. A CI job puts it there as one of the app's
+//! publishers: it asks the node at `--to`, or the one that `oleaph.toml` in
+//! the folder it runs in says, and `--audience`
+//! prints what its token is to be for.
 //!
 //! `oleaph space` opens a space that shares its shard with others,
 //! or erases one with all it holds, as whoever owns it: it signs with its
