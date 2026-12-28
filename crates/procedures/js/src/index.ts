@@ -43,6 +43,7 @@ export { Card, type Kind, type Parameter } from "./cards.ts";
 export { fired, answer, reply, type Answer, type Fired, type Reply, type Unanswered } from "./replies.ts";
 export type { Message, Method, Request, Timer } from "./outcalls.ts";
 export { procedures, type Procedure } from "./procedures.ts";
+export { change, defineData, settled, type Change, type Changes, type Data } from "./formats.ts";
 export { every, Every, type Due, type Job } from "./every.ts";
 export { sockets, type Handlers, type Said, type Socket } from "./socket.ts";
 export * as db from "./db.ts";
