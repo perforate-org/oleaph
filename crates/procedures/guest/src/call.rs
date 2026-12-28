@@ -2,6 +2,7 @@
 
 use std::marker::PhantomData;
 use std::ops::{Deref, RangeBounds};
+use std::time::Duration;
 
 use oleaph_data::{Counter, Key, Map, Value};
 
@@ -378,7 +379,7 @@ impl Update<'_> {
         }
     }
 
-    /// Sets `key` of `map` to `value`: the value it held.
+    /// Sets `key` of `map` to `value`, which lasts: the value it held.
     ///
     /// # Errors
     ///
@@ -392,6 +393,29 @@ impl Update<'_> {
         let held = map
             .__place()
             .put(&map.__map().key(key), &map.__write(value)?)
+            .map_err(Refusal::from)?;
+        Ok(held.map(|kept| map.__read(&kept)).transpose()?)
+    }
+
+    /// Sets `key` of `map` to `value` for as long as `expires_in`, from the
+    /// moment the call runs at ([`Query::now`]) on: the value it held. Then
+    /// `key` holds nothing, and the database frees what it took: no app has
+    /// to remove it. A later [`Update::put`] has it last, and an
+    /// [`Update::add`] leaves it its end.
+    ///
+    /// # Errors
+    ///
+    /// When the database refuses it, or the value it held is not a `V`.
+    pub fn put_expiring<M: Placed>(
+        &mut self,
+        map: &M,
+        key: &M::Key,
+        value: &M::Value,
+        expires_in: Duration,
+    ) -> Result<Option<M::Value>, Error> {
+        let held = map
+            .__place()
+            .put_expiring(&map.__map().key(key), &map.__write(value)?, expires_in)
             .map_err(Refusal::from)?;
         Ok(held.map(|kept| map.__read(&kept)).transpose()?)
     }

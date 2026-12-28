@@ -389,6 +389,13 @@ impl Call {
         })
     }
 
+    /// Whether the value of `key` is among those that it is given to write in
+    /// another format.
+    #[must_use]
+    pub fn is_to_rewrite(&self, key: &[u8]) -> bool {
+        self.rewrites().any(|given| given == key)
+    }
+
     /// The request it hands an app's HTTP handler, if it calls one.
     #[must_use]
     pub fn incoming(&self) -> Option<Incoming> {
