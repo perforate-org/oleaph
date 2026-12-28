@@ -1,10 +1,16 @@
 // Checks the picture against what was promised. A stroke that was confirmed
-// must stay in the picture until the cell is painted anew, and each node is to
+// must stay in the picture, as its painter's, until the cell is painted anew, and each node is to
 // tell of it in the color it was asked for.
 
 import type { Stroke } from "./crowd.ts";
 import { Picture } from "./picture.ts";
 import { CELLS } from "./scenes.ts";
+
+/** What a stroke was asked for as: its color, and the principal of who signed it. */
+export interface Asked {
+  color: number;
+  painter: string;
+}
 
 /** What the room shows of it. */
 export interface Findings {
@@ -22,9 +28,9 @@ export interface Findings {
 export class Audit {
   readonly #app: string;
   #palette: readonly string[] = [];
-  /** The last stroke that was promised of each cell: how manyth it is, and its color. */
+  /** The last stroke that was promised of each cell: how manyth it is, and what was asked. */
   readonly #counts = new Uint32Array(CELLS);
-  readonly #colors = new Int8Array(CELLS).fill(-1);
+  readonly #promised = new Array<Asked | undefined>(CELLS);
   /** The colors asked for in the strokes a node may still tell of. */
   readonly #asked = new Map<string, { color: number; at: number }>();
   /** What nodes told of strokes whose confirmation did not come yet. */
@@ -40,14 +46,15 @@ export class Audit {
     this.#app = app;
   }
 
-  confirmed({ cell, count }: Stroke, color: number, took: number): void {
+  confirmed({ cell, count }: Stroke, asked: Asked, took: number): void {
     this.#confirmed += 1;
     this.#longest = Math.max(this.#longest, took);
     this.#recent.push({ at: performance.now(), took });
     if (count > (this.#counts[cell] ?? 0)) {
       this.#counts[cell] = count;
-      this.#colors[cell] = color;
+      this.#promised[cell] = asked;
     }
+    const { color } = asked;
     const stroke = `${cell} ${count}`;
     this.#asked.set(stroke, { color, at: performance.now() });
     for (const { node, color: told } of this.#early.get(stroke) ?? []) this.#judge(node, told, color);
@@ -77,12 +84,14 @@ export class Audit {
   /** Reads the whole picture, and looks for each stroke that was promised. */
   async check(): Promise<void> {
     // Those promised before it is read are in it.
-    const [counts, colors] = [this.#counts.slice(), this.#colors.slice()];
+    const [counts, promised] = [this.#counts.slice(), this.#promised.slice()];
     const picture = await Picture.read(this.#app);
     this.#palette = picture.palette;
     for (const [cell, count] of counts.entries()) {
       const held = picture.cell(cell);
-      const kept = held.count > count || (held.count === count && (count === 0 || held.color === colors[cell]));
+      const asked = promised[cell];
+      const same = held.color === asked?.color && held.painter === asked.painter;
+      const kept = held.count > count || (held.count === count && (count === 0 || same));
       if (!kept) this.#lost.add(`${cell} ${count}`);
     }
     this.#forget();

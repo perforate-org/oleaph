@@ -14,8 +14,9 @@ use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
-    Answer, Answered, Catalog, Defining, Fault, Found, Graph, IndexChange, Pace, Parsed, Query,
-    Sequence, Shape, Statement, Text, Unfit, Value, Viewed, numbered,
+    Answer, Answered, Catalog, Defining, Fault, Found, Graph, IndexChange, Pace, Parsed,
+    Permission, Permitting, Query, Sequence, Shape, Statement, Text, Unfit, Value, Viewed,
+    numbered,
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, Delivery};
@@ -204,8 +205,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 let _newer = newer?;
                 return Ok(Answer::default());
             }
-            Err(Unfit::Granting(granting)) => {
-                Box::pin(grants::grant(self.access.shards(), space, &granting)).await?;
+            Err(Unfit::Granting(permitting)) => {
+                Box::pin(self.grant(space, &permitting)).await?;
                 return Ok(Answer::default());
             }
             parsed => parsed?,
@@ -218,6 +219,13 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         } else {
             Box::pin(self.look(space, (&parsed, parameters), When::Now)).await
         }
+    }
+
+    /// Does as `permitting` says in `space`.
+    async fn grant(&self, space: SpaceId, permitting: &Permitting) -> Result<(), Unanswered> {
+        let catalog = self.access.catalog(space).await?;
+        let permission = Permission::of(permitting, &catalog)?;
+        Ok(grants::grant(self.access.shards(), space, &permission).await?)
     }
 
     /// The answers of `space` to several queries, each a text and its
