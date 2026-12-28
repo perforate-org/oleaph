@@ -161,6 +161,8 @@ impl Shards for OneShard {
         reason = "the store makes no other call"
     )]
     async fn call(&self, _shard: ShardId, call: Call) -> Option<Reply> {
+        // Those who ask at the same time take turns.
+        tokio::task::yield_now().await;
         let now = self.now();
         let _before = self.asked.fetch_add(1, Ordering::Relaxed);
         match call {

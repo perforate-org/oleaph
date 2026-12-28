@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use lenticel_conformance::{JobCall, does_jobs_like_memory, job_calls};
 use lenticel_core::{
@@ -228,6 +229,20 @@ fn an_unfinished_job_comes_first_after_a_crash() {
     assert_eq!(next.begin(), first);
     next.end(&first, &reply(b"done")).unwrap();
     assert_eq!(path(&next.begin()), asks(2));
+}
+
+#[test]
+fn a_job_that_was_handed_out_is_not_looked_up_again() {
+    let cluster = Cluster::new();
+    cluster.bring(&[mail(1, 1)]);
+    let mut runner = Runner::new(&cluster);
+    let asked = || cluster.shard.asked.load(Ordering::Relaxed);
+    let before = asked();
+    let _found = runner.next();
+    let to_find = asked().saturating_sub(before);
+    let _begun = runner.begin();
+    let to_begin = asked().saturating_sub(before.saturating_add(to_find.saturating_mul(2)));
+    assert_eq!(to_begin, 1, "the write alone");
 }
 
 #[test]
