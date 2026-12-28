@@ -334,7 +334,7 @@ impl<'a> PagedRange<'a> {
         entries: impl FnOnce() -> oleaph_tree::Range<'a>,
     ) -> Self {
         Self {
-            entries: crate::state::is_ordered(start, end).then(entries),
+            entries: crate::command::txn::is_ordered(start, end).then(entries),
             newest,
         }
     }

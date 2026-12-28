@@ -19,6 +19,8 @@
 //! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
+//! oleaph mcp --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
+//! oleaph operator (key <file> | sign <file> <statement>)
 //! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --archive <archive> --as <name> [--archive-keys <file>] [--archive-seal <file>]
@@ -327,7 +329,8 @@
 //! no other and founds what it needs in `<dir>`, and that puts, removes and
 //! finds documents over HTTP at `--listen`, `127.0.0.1:7700` unless given
 //! ([`oleaph_search`]). It asks nobody who they are, so it takes an address of
-//! the machine's own only. `--embedder` and `--reranker` are as above, and a
+//! the machine's own only, unless `--admin-key` names the file of the key that
+//! may do everything: then everyone shows one. `--embedder` and `--reranker` are as above, and a
 //! reranker reads the best of what every search finds. It has no console, and
 //! runs until it is told to end.
 //!
