@@ -228,11 +228,7 @@ impl<L: Site> Tabling<L> {
         change: impl Fn(&Catalog) -> Result<Catalog, Undeclared> + Send + Sync + 'a,
     ) -> BoxFuture<'a, Result<(), Unanswered>> {
         Box::pin(async move {
-            let before = self.read().await?;
             let latest = self.with(change).await?;
-            if latest.mark() == before.mark() {
-                return Ok(());
-            }
             self.site().mark(&latest).await
         })
     }
