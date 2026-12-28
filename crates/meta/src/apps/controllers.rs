@@ -136,6 +136,7 @@ impl Installer<'_> {
                 | Install::Switch { .. }
                 | Install::Removal(_)
                 | Install::Grants { .. }
+                | Install::Config { .. }
                 | Install::Writers(_)
         );
         Ok(if controls {

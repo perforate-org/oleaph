@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
-use oleaph_meta::Leaving;
+use oleaph_meta::{Came, Leaving, Started};
+use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Debut, Destinations, Digest, Editions, Fuel, Heap, Install,
-    Outcome, ReadFuel, Searchable, Version, Writers,
+    Abort, Allowance, AppName, Bodies, Config, Debut, Destinations, Digest, Editions, Fuel, Heap,
+    Install, Outcome, ReadFuel, Searchable, Start, Version, Writers,
 };
 
-use super::{ERASING, Shape, Step, Steps, asserted, changes};
+use super::{ERASING, Mark, Shape, Step, Steps, asserted, changes, failure};
 
 fn app(name: &str) -> AppName {
     name.parse().unwrap()
@@ -257,4 +258,109 @@ fn a_version_tried_goes_with_the_one_that_runs_and_holds_it_up_for_nothing() {
         asked.borrow().contains(&Digest::component(b"lost")),
         "though it begins to be made ready"
     );
+}
+
+/// `apps`, each of which the install `number` has start.
+fn starting(apps: &[(&str, &[u8])], number: u64) -> Shape {
+    let mut shape = with(apps);
+    for editions in shape.apps.values_mut() {
+        *editions = editions.clone().at(Start::Starting(number));
+    }
+    shape
+}
+
+#[test]
+fn a_setup_runs_with_its_config_and_grants() {
+    let config = Config::new(*b"{}").unwrap();
+    let grants: oleaph_storage::Grants = "read:users/".parse().unwrap();
+    let shop = [("shop", b"shop 1".as_slice())];
+    let recorded = Shape {
+        configs: BTreeMap::from([(app("shop"), config.clone())]),
+        grants: BTreeMap::from([(app("shop"), grants.clone())]),
+        ..starting(&shop, 1)
+    };
+    let versions = Install::Versions {
+        app: app("shop"),
+        editions: recorded.apps[&app("shop")].clone(),
+    };
+    assert_eq!(
+        changes(recorded, &with(&[]), ready),
+        [
+            Install::Config {
+                app: app("shop"),
+                config,
+            },
+            Install::Grants {
+                app: app("shop"),
+                grants,
+            },
+            versions,
+        ]
+    );
+}
+
+#[test]
+fn an_app_starts_once_on_the_shard_of_its_first_key() {
+    let shop = [("shop", b"shop 1".as_slice())];
+    let recorded = starting(&shop, 1);
+    let start = [Install::Versions {
+        app: app("shop"),
+        editions: recorded.apps[&app("shop")].clone(),
+    }];
+    let marked = |installed: Shape, mark| Shape {
+        marks: BTreeMap::from([(app("shop"), mark)]),
+        ..installed
+    };
+    let made = |installed: &Shape| changes(recorded.clone(), installed, ready);
+
+    assert_eq!(made(&marked(with(&[]), Mark::Unset)), start, "to set up");
+    let up = marked(with(&shop), Mark::Set);
+    assert_eq!(made(&up), [], "until the meta shard heard");
+    assert!(up.runs(&app("shop"), &recorded.apps[&app("shop")]));
+    // Whichever shard set up the app, one that has the mark from it runs it
+    // at once.
+    assert_eq!(made(&marked(recorded.clone(), Mark::Set)), start);
+    assert_eq!(made(&marked(with(&shop), Mark::Unset)), start);
+}
+
+#[test]
+fn an_app_waits_on_the_other_shards_until_it_is_set_up() {
+    let shop = [("shop", b"shop 1".as_slice())];
+    let recorded = starting(&shop, 1);
+    let start = |shape: &Shape| {
+        [Install::Versions {
+            app: app("shop"),
+            editions: shape.apps[&app("shop")].clone(),
+        }]
+    };
+    let made = |says: &Shape, installed| changes(says.clone(), installed, ready);
+    let without = with(&[]);
+    assert_eq!(made(&recorded, &without), start(&recorded));
+    assert_eq!(made(&recorded, &recorded), []);
+    assert!(!recorded.runs(&app("shop"), &recorded.apps[&app("shop")]));
+    let up = with(&shop);
+    assert_eq!(made(&up, &recorded), start(&up), "it takes calls now");
+}
+
+#[test]
+fn only_a_setup_that_failed_is_told_as_one() {
+    let space = SpaceId::new(7);
+    let failed = Outcome::Aborted(Abort::Unstarted(b"no currency".to_vec()));
+    let start = |start| Install::Versions {
+        app: app("shop"),
+        editions: Editions::new(Digest::component(b"shop 1")).at(start),
+    };
+    assert_eq!(
+        failure(space, &start(Start::Starting(3)), &failed),
+        Some(Started::new(
+            (space, app("shop")),
+            3,
+            Came::Failed("no currency".to_owned())
+        ))
+    );
+    assert_eq!(failure(space, &start(Start::Running), &failed), None);
+    let held = Outcome::Aborted(Abort::Crowded);
+    assert_eq!(failure(space, &start(Start::Starting(3)), &held), None);
+    let removal = Install::Removal(app("shop"));
+    assert_eq!(failure(space, &removal, &failed), None);
 }

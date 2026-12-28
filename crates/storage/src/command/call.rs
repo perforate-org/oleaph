@@ -24,8 +24,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::body::{Access, Card, Digest};
 use super::install::{
-    Allowance, AppName, Bodies, Caller, Edition, Editions, Exceeds, Fuel, Heap, Measure, Shown,
-    Sizes,
+    Allowance, AppName, Bodies, Caller, Config, Edition, Editions, Exceeds, Fuel, Heap, Measure,
+    Shown, Sizes,
 };
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
@@ -174,6 +174,20 @@ impl Call {
         call
     }
 
+    /// The call of the setup of the app `app`, which touches every key of the
+    /// app's area, is told `config` and is made by the shard that installs the
+    /// app: no other makes one, and none decodes.
+    #[must_use]
+    pub(crate) fn setup(app: AppName, config: &Config) -> Self {
+        let args = vec![config.bytes().to_vec()];
+        let mut call = Self {
+            callee: Callee::Setup,
+            ..Self::of(Target::App(app), Vec::new(), args)
+        };
+        call.reach = call.reached();
+        call.by(Caller::Shard)
+    }
+
     /// The digest of what the call runs where `installed` tells the
     /// versions of each app installed: a call of an app runs the version
     /// installed, or the one it names of those kept beside that, and carries
@@ -317,6 +331,12 @@ impl Call {
         self.beyond
             .as_ref()
             .and_then(|beyond| beyond.proof.as_deref())
+    }
+
+    /// Whether it sets up the app it calls.
+    #[must_use]
+    pub const fn is_setup(&self) -> bool {
+        matches!(self.callee, Callee::Setup)
     }
 
     /// The request it hands an app's HTTP handler, if it calls one.
@@ -511,7 +531,7 @@ impl Call {
     pub fn function_name(&self) -> Option<&[u8]> {
         match &self.callee {
             Callee::Function(name) => Some(name),
-            Callee::Script | Callee::Wasm(_) | Callee::Web => None,
+            Callee::Script | Callee::Wasm(_) | Callee::Web | Callee::Setup => None,
         }
     }
 
@@ -520,7 +540,7 @@ impl Call {
     pub fn procedure_name(&self) -> Option<&[u8]> {
         match &self.callee {
             Callee::Wasm(name) => Some(name),
-            Callee::Script | Callee::Function(_) | Callee::Web => None,
+            Callee::Script | Callee::Function(_) | Callee::Web | Callee::Setup => None,
         }
     }
 
@@ -541,16 +561,16 @@ impl Call {
     /// Whether its body lies beside the shard's keys rather than among
     /// them: a Wasm component's does.
     pub(crate) const fn is_beside(&self) -> bool {
-        matches!(self.callee, Callee::Wasm(_) | Callee::Web)
+        matches!(self.callee, Callee::Wasm(_) | Callee::Web | Callee::Setup)
     }
 
     /// A key of the shard that runs it: its body's, or for a Wasm
     /// procedure, the first it may touch, or the first of all when it may
-    /// touch none. For an app's HTTP handler it is the first of the app's
-    /// area, whatever keys outside it each shard opens to it.
+    /// touch none. For an app's HTTP handler and its setup it is the first of
+    /// the app's area, whatever keys outside it each shard opens to them.
     #[must_use]
     pub fn home(&self) -> Vec<u8> {
-        if let (true, Some(app)) = (self.is_web(), self.app_name()) {
+        if let (true, Some(app)) = (self.is_web() || self.is_setup(), self.app_name()) {
             app.area()
         } else if self.is_beside() {
             self.reach
@@ -781,7 +801,8 @@ impl Call {
                 None => return Ok(Err(Abort::Unscripted)),
             },
         };
-        let mut declared = Declared::new(self, holding);
+        let here = self.is_setup().then(|| graph.keys().cloned()).flatten();
+        let mut declared = Declared::new(self, here.clone(), holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session = kept.open(Session::new(now, keys), graph, self.access);
         let running = Body::new(digest, &script, kept.allowance()).awaited_so(kept.awaited);
@@ -794,6 +815,11 @@ impl Call {
                 let interpreted = language.interpret(running, self, &mut session);
                 (interpreted, Effect::Applied)
             }
+            Callee::Setup => {
+                let done = language.set_up(running, self, &mut session);
+                let none = || Interpreted::Replied(Vec::new());
+                (done.unwrap_or_else(none), Effect::Applied)
+            }
         };
         let burned = session.burned();
         let (batch, mut asked, mut by_graph, stopped) = session.into_parts();
@@ -801,12 +827,18 @@ impl Call {
         if let Some(error) = failed {
             return Err(error);
         }
-        let undeclared = batch
-            .ops()
-            .iter()
-            .map(KvOp::key)
-            .find(|key| !self.declares(key))
+        let mut written = batch.ops().iter().map(KvOp::key);
+        let undeclared = written
+            .find(|key| !is_here(here.as_ref(), key) || !self.declares(key))
             .map(<[u8]>::to_vec);
+        // One it does declare is on another shard.
+        let astray = |key: Vec<u8>| {
+            if self.declares(&key) {
+                Abort::Ungraphed
+            } else {
+                Abort::Undeclared(key)
+            }
+        };
         let mut writes = match (&interpreted, effect) {
             (Interpreted::Replied(_), Effect::Applied) => by_graph.written_with(batch),
             (Interpreted::Failed(_), _) | (_, Effect::Dropped) => {
@@ -824,7 +856,7 @@ impl Call {
             reply: interpreted,
             writes,
             keeps,
-            stopped: strayed.or(undeclared).map(Abort::Undeclared).or(stopped),
+            stopped: strayed.or(undeclared).map(astray).or(stopped),
             asked,
             burned,
             beside: by_graph.into_read(),
@@ -909,6 +941,7 @@ impl Call {
                 put_bytes(out, name).map_err(Error::too_large)?;
             }
             Callee::Web => out.push(WEB),
+            Callee::Setup => out.push(SETUP),
         }
         out.push(match self.access {
             Access::Write => WRITE,
@@ -974,6 +1007,7 @@ impl Call {
             Callee::Wasm(_) => true,
             Callee::Web => by_app,
             Callee::Script | Callee::Function(_) => !by_app,
+            Callee::Setup => false,
         };
         let is_beside = beyond
             .as_ref()
@@ -1059,6 +1093,8 @@ const SCRIPT: u8 = 0;
 const FUNCTION: u8 = 1;
 const WASM: u8 = 2;
 const WEB: u8 = 3;
+/// The tag of a call that sets an app up, which a shard makes and none reads.
+const SETUP: u8 = 4;
 const WRITE: u8 = 0;
 const READ: u8 = 1;
 
@@ -1078,6 +1114,9 @@ pub enum Callee {
     /// request ([`Incoming`]), and it replies with the response
     /// ([`Response`](super::outcall::Response)).
     Web,
+    /// The setup of the body, an app's Wasm component, if it has one: the
+    /// call's one argument is what the setup is told ([`Config`]).
+    Setup,
 }
 
 impl Callee {
@@ -1086,7 +1125,7 @@ impl Callee {
     pub const fn language(&self) -> Language {
         match self {
             Self::Script | Self::Function(_) => Language::Lua,
-            Self::Wasm(_) | Self::Web => Language::Wasm,
+            Self::Wasm(_) | Self::Web | Self::Setup => Language::Wasm,
         }
     }
 }
@@ -1223,6 +1262,18 @@ pub trait Interpret: Send + Sync {
         _session: &mut Calling<'_, '_>,
     ) -> Result<Response, Vec<u8>> {
         Err(b"ERR the language has no HTTP handlers".to_vec())
+    }
+
+    /// Runs the setup of `body`, which `call` tells of its space, on
+    /// `session`, as [`Interpret::interpret`] runs a procedure: `None` when it
+    /// has none, as for every body of a language with no apps.
+    fn set_up(
+        &self,
+        _body: Body<'_>,
+        _call: &Call,
+        _session: &mut Calling<'_, '_>,
+    ) -> Option<Interpreted> {
+        None
     }
 
     /// Whether the modules `body` holds are within `sizes`, and it is of
@@ -1522,6 +1573,9 @@ fn interpreter(language: Language) -> Option<&'static dyn Interpret> {
 /// it keeps.
 struct Declared<'call, 'held, H: Holding> {
     call: &'call Call,
+    /// The keys that are here, for a call that may declare others: a setup,
+    /// which runs though its app's area goes on to another shard.
+    here: Option<Spans>,
     holding: &'held mut H,
     failed: Option<H::Error>,
     /// The first key it read that it does not declare, or where the
@@ -1530,9 +1584,10 @@ struct Declared<'call, 'held, H: Holding> {
 }
 
 impl<'call, 'held, H: Holding> Declared<'call, 'held, H> {
-    const fn new(call: &'call Call, holding: &'held mut H) -> Self {
+    const fn new(call: &'call Call, here: Option<Spans>, holding: &'held mut H) -> Self {
         Self {
             call,
+            here,
             holding,
             failed: None,
             strayed: None,
@@ -1543,6 +1598,12 @@ impl<'call, 'held, H: Holding> Declared<'call, 'held, H> {
     /// read strayed to, if one did.
     fn into_parts(self) -> (Option<H::Error>, Option<Vec<u8>>) {
         (self.failed, self.strayed)
+    }
+
+    /// Whether the call may touch the keys from `start` to `end`.
+    fn may_between(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
+        let are_here = self.here.as_ref().is_none_or(|here| here.holds(start, end));
+        are_here && self.call.declares_between(start, end)
     }
 
     fn stray<T>(&mut self, key: Bound<&[u8]>) -> Result<T, Unread> {
@@ -1566,7 +1627,7 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
     type Error = Unread;
 
     fn held(&mut self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, Unread> {
-        if !self.call.declares(key) {
+        if !is_here(self.here.as_ref(), key) || !self.call.declares(key) {
             return self.stray(Bound::Included(key));
         }
         let read = self.holding.held(key);
@@ -1590,7 +1651,7 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> Result<Vec<Vec<u8>>, Unread> {
-        if !self.call.declares_between(start, end) {
+        if !self.may_between(start, end) {
             return self.stray(start);
         }
         let read = self.holding.keys_between(start, end);
@@ -1603,7 +1664,7 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
         end: Bound<&[u8]>,
         index: u64,
     ) -> Result<Option<Vec<u8>>, Unread> {
-        if !self.call.declares_between(start, end) {
+        if !self.may_between(start, end) {
             return self.stray(start);
         }
         let read = self.holding.nth_between(start, end, index);
@@ -1611,7 +1672,7 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
     }
 
     fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, Unread> {
-        if !self.call.declares_between(start, end) {
+        if !self.may_between(start, end) {
             return self.stray(start);
         }
         let read = self.holding.count_between(start, end);
@@ -1625,13 +1686,18 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
         skip: u64,
         take: u64,
     ) -> Result<Vec<Vec<u8>>, Unread> {
-        if !self.call.declares_between(start, end) {
+        if !self.may_between(start, end) {
             return self.stray(start);
         }
         let read = self.holding.some_between(start, end, skip, take);
         self.kept(read)
     }
 }
+/// Whether `key` is among the keys that are `here`, if only some are.
+fn is_here(here: Option<&Spans>, key: &[u8]) -> bool {
+    here.is_none_or(|here| here.contains(key))
+}
+
 /// What a shard keeps that a call runs with: the body of the version
 /// it runs, if the shard has it, and what it may use.
 #[derive(Debug, Clone, PartialEq, Eq)]

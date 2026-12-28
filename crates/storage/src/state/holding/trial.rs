@@ -19,7 +19,6 @@ use std::sync::{PoisonError, RwLock};
 use lara_graph::NodeLabel;
 use oleaph_graph::{Answer, Change, Finding, GlobalVertexId, GraphRead, Place, Touched};
 
-use super::{Keys, KvStateOn};
 use crate::across::Deadline;
 use crate::command::call::{Call, Kept, Ran};
 use crate::command::script::graphing::{Graphing, Graphless};
@@ -27,6 +26,7 @@ use crate::command::script::{Held, Holding};
 use crate::command::txn::KvOp;
 use crate::outcome::Abort;
 use crate::span::Spans;
+use crate::state::{Keys, KvStateOn};
 
 /// A call that ran before its turn, with all that went into what it came to.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -11,6 +11,7 @@ In a `cft` space the operator installs apps from the console:
 
 ```text
 install default shop shop.wasm    # install, or replace with another version
+config default shop shop.json     # what its setup is told, before the first `install`
 try default shop new.wasm         # keep another version beside the one that runs
 switch default shop 1a2b3c4d5e6f  # run a version that is kept, by the 12 digits `try` and `apps` show
 rollback default shop             # run the version before
@@ -34,6 +35,46 @@ Apps built on the same engine, as all JavaScript apps are, share the parts that 
 kept once, and only the parts that the space does not have yet are sent, packed with Brotli.
 Where the version before has another part in the same place, the new one is packed over it, so that
 a version that changes little is little to send and to keep.
+
+### Set an app up once
+
+An app may have a setup, which writes the data that it starts with. It runs when a space installs
+the app for the first time, before the first call. For an app in JavaScript:
+
+```ts
+import { db, defineData, defineMap, t } from "@oleaph/app";
+
+const settings = defineMap("settings", t.text, t.text);
+
+defineData<{ currency: string }>({
+  setup(config) {
+    db.put(settings, "currency", config.currency);
+  },
+});
+```
+
+In Rust it is [`Procedures::setup`](../crates/procedures/guest/src/setup.rs).
+
+What differs from one space to another goes in a config, as JSON of up to 64 KiB. Say it before the
+app is installed: with `config default shop shop.json` on the console, with
+`oleaph apps … config shop shop.json`, or in the `oleaph.toml` of the project, which `oleaph deploy`
+reads:
+
+```toml
+[deploy.shop.setup]
+currency = "JPY"
+```
+
+- The setup runs once. A new version does not run it again, nor does the same app when it is
+  uninstalled and installed again, as its data stays.
+- When it fails, the app is not installed, and nothing that it wrote is kept. `oleaph deploy` and
+  `oleaph apps` say why, and so does `apps` on the console. Change the app or the config, and install
+  it again.
+- It has the fuel and the memory of one call. It writes the app's own data, and the graph if the app
+  is granted that.
+- The config is no place for a secret: whoever may read the space's records can read it.
+- A CI job sends no config. Say it once on the console or with `oleaph apps`. The app for a
+  [pull request](#show-a-pull-request) is set up with the config of the app itself.
 
 ## Deploy a site
 

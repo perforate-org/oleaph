@@ -24,7 +24,9 @@
  * the change that made it: see `oleaph-data`'s `Format`.
  */
 
-import { DecodeError, mark, split, type TypedMap, type ValueLayout, type ValueType } from "@oleaph/data";
+import { DecodeError, type JsonValue, mark, split, type TypedMap, type ValueLayout, type ValueType } from "@oleaph/data";
+
+import { type Setup, setUpBy } from "./setup.ts";
 
 /** The format from before every change. */
 const FIRST = 1;
@@ -69,7 +71,12 @@ export function settled<K, V>(map: TypedMap<K, V>): Change {
 }
 
 /** What an app says of its data. */
-export type Data = {
+export type Data<Config = JsonValue | undefined> = {
+  /**
+   * Runs once, as the app is installed in a space for the first time and
+   * before it takes a call: writes the values that it starts with, say.
+   */
+  setup?: Setup<Config>;
   /** The changes of its format, numbered from 2 on without a gap. */
   migrations?: Readonly<Record<number, Change>>;
 };
@@ -80,6 +87,9 @@ type Numbered = { format: number; layout: ValueLayout<unknown>; how: Changes<unk
 /** The changes of each map that has any, by its name, the first one first. */
 const changed = new Map<string, Changed<unknown>>();
 
+/** Whether the app said what its data is. */
+let defined = false;
+
 function nameOf<K, V>(map: TypedMap<K, V>): string {
   return String.fromCharCode(...map.name);
 }
@@ -88,8 +98,8 @@ function nameOf<K, V>(map: TypedMap<K, V>): string {
  * Says what the app's data is. Do so once, while the app loads, where every
  * call finds it.
  */
-export function defineData({ migrations = {} }: Data): void {
-  if (changed.size > 0) {
+export function defineData<Config = JsonValue | undefined>({ setup, migrations = {} }: Data<Config>): void {
+  if (defined) {
     throw new Error("defineData: the app's data is defined already");
   }
   const each = Object.entries(migrations).map(([number, change]) => [Number(number), change] as const);
@@ -108,6 +118,10 @@ export function defineData({ migrations = {} }: Data): void {
   for (const [name, steps] of byMap) {
     changed.set(name, new Changed(steps));
   }
+  if (setup !== undefined) {
+    setUpBy(setup);
+  }
+  defined = true;
 }
 
 /** The values of a map that changed. */

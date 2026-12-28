@@ -8,7 +8,7 @@ use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::body::Digest;
 use crate::command::install::{
-    Allowance, AppName, Bodies, Curb, Editions, Fuel, Heap, Install, ReadFuel, Searchable,
+    Allowance, AppName, Bodies, Config, Curb, Editions, Fuel, Heap, Install, ReadFuel, Searchable,
 };
 use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
@@ -305,11 +305,12 @@ fn grants_decode_once_each_in_order_and_never_empty() {
         entry
     };
     let granted = entry(granting("read:users/"));
-    // The grants, then no messages taken, nothing spent and none curbed.
-    let head = out.len() - 4 - granted.len() - 12;
+    // The grants, then no messages taken, nothing spent, none curbed and none
+    // configured.
+    let head = out.len() - 4 - granted.len() - 16;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        [&out[..head], &count, &entries.concat(), &[0; 12]].concat()
+        [&out[..head], &count, &entries.concat(), &[0; 16]].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
     let cart = entry(Install::Grants {
@@ -398,10 +399,11 @@ fn curbs_decode_once_each_in_order_and_never_free() {
         entry
     };
     let full = entry(curbing("shop", Curb::Full));
-    let head = out.len() - 4 - full.len();
+    // The curbs, then no app configured.
+    let head = out.len() - 4 - full.len() - 4;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        [&out[..head], &count, &entries.concat()].concat()
+        [&out[..head], &count, &entries.concat(), &[0; 4]].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
     let cart = entry(curbing("cart", Curb::Exhausted));
@@ -520,5 +522,44 @@ fn a_bucket_is_named_as_s3_names_one() {
         "a/b",
     ] {
         assert!(bad.parse::<BucketName>().is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn configs_decode_once_each_in_order_and_never_empty() {
+    let telling = |app: &str, config: &[u8]| Install::Config {
+        app: app.parse().unwrap(),
+        config: Config::new(config).unwrap(),
+    };
+    let mut procedures = Procedures::default();
+    procedures.install(telling("shop", b"{}"));
+    let mut out = Vec::new();
+    procedures.encode(&mut out).unwrap();
+    assert_eq!(
+        Procedures::decode(&mut Reader::new(&out)),
+        Ok(procedures.clone())
+    );
+    let entry = |install: Install| {
+        let mut entry = Vec::new();
+        install.encode(&mut entry).unwrap();
+        entry
+    };
+    let shop = entry(telling("shop", b"{}"));
+    let head = out.len() - 4 - shop.len();
+    let read = |entries: &[&[u8]]| {
+        let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
+        let bytes = [&out[..head], &count, &entries.concat()].concat();
+        Procedures::decode(&mut Reader::new(&bytes))
+    };
+    let cart = entry(telling("cart", b"1"));
+    let empty = entry(telling("cart", b""));
+    assert!(read(&[&cart, &shop]).is_ok(), "in order");
+    for (entries, what) in [
+        ([&shop, &cart], "out of order"),
+        ([&shop, &shop], "twice"),
+        ([&empty, &shop], "says nothing"),
+    ] {
+        let entries = entries.map(Vec::as_slice);
+        assert_eq!(read(&entries), Err(DecodeError::Invalid), "{what}");
     }
 }

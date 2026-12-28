@@ -3,16 +3,13 @@
 use std::convert::Infallible;
 use std::ops::Bound;
 
-use lara_graph::NodeLabel;
 use oleaph_codec::Order;
-use oleaph_graph::{
-    Answer as GraphAnswer, Change, Finding, GlobalVertexId, GraphRead, Place, Refusal, Touched,
-};
+use oleaph_graph::Refusal;
 
 use super::{Living, living, put};
 use crate::across::Deadline;
 use crate::command::body::Access;
-use crate::command::script::graphing::{Graphing, Graphless};
+use crate::command::script::graphing::Bare;
 use crate::command::script::holding::{Held, Holding, Unread};
 use crate::command::script::seek::Searched;
 use crate::command::script::{Bounds, Lives, Op, Session, When};
@@ -176,42 +173,12 @@ fn a_forgotten_session_sees_the_keys_as_it_began() {
     assert_eq!(ops, [put("n", "2")], "only what ran after is written");
 }
 
-/// The graph of a shard that holds the keys in it, and no vertex.
-struct Bare(Spans);
-
-impl Graphing for Bare {
-    fn read(&mut self, read: &GraphRead) -> Result<Finding, Abort> {
-        Graphless.read(read)
-    }
-
-    fn list(&mut self, _label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort> {
-        Ok(Some(Vec::new()))
-    }
-
-    fn make(&mut self, change: Change) -> Result<GraphAnswer, Abort> {
-        Graphless.make(change)
-    }
-
-    fn place(&mut self, near: &[GlobalVertexId]) -> Result<Place, Abort> {
-        Graphless.place(near)
-    }
-
-    fn touched(&self) -> &Touched {
-        static NOTHING: Touched = Touched::NONE;
-        &NOTHING
-    }
-
-    fn keys(&self) -> Option<&Spans> {
-        Some(&self.0)
-    }
-}
-
 /// What a session that may do `access` to the graph of a shard that holds the
 /// keys before `m` leaves, when it writes `keys` beside that.
 fn left_beside(access: Option<Access>, keys: &[&str]) -> (Result<(), Unread>, Option<Abort>) {
     let (mut held, mut graph) = (
         living(),
-        Bare(Span::new("", End::Before(b"m".to_vec())).unwrap().into()),
+        Bare::new(Span::new("", End::Before(b"m".to_vec())).unwrap().into()),
     );
     let session = Session::new(Deadline::from_millis(0), &mut held);
     let mut session = session.beside(&mut graph, access, &Searched::NONE);
@@ -240,7 +207,7 @@ fn keys_beside_the_graph_are_written_by_whom_may_write_it() {
 
 #[test]
 fn a_session_that_is_stopped_goes_on_with_nothing_of_the_graph() {
-    let (mut held, mut graph) = (living(), Bare(Spans::default()));
+    let (mut held, mut graph) = (living(), Bare::new(Spans::default()));
     let mut session = Session::new(Deadline::from_millis(0), &mut held);
     let refused = || Abort::Graph(Refusal::Absent);
     assert_eq!(session.stop(refused()), Unread::Ungraphed, "without one");
@@ -278,7 +245,7 @@ impl Holding for Fallible {
 fn keys_beside_the_graph_are_read_as_the_session_left_them() {
     let lasting = |key: &str| (key.into(), (key.into(), Lifetime::Lasting));
     let mut held = Fallible(["a", "b"].map(lasting).into());
-    let mut graph = Bare(Span::new("", End::Before(b"m".to_vec())).unwrap().into());
+    let mut graph = Bare::new(Span::new("", End::Before(b"m".to_vec())).unwrap().into());
     let session = Session::new(Deadline::from_millis(0), &mut held);
     let mut session = session.beside(&mut graph, Some(Access::Write), &Searched::NONE);
     let keys = ["b", "c", "a"].map(|key| key.as_bytes().to_vec());
@@ -303,7 +270,7 @@ fn windows_beside_the_graph_are_read_as_the_session_left_them() {
     let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
     let lasting = |key: &str| (key.into(), (key.into(), Lifetime::Lasting));
     let mut held = Fallible(["a", "b", "c", "d"].map(lasting).into());
-    let mut graph = Bare(Span::new("", End::Before(b"m".to_vec())).unwrap().into());
+    let mut graph = Bare::new(Span::new("", End::Before(b"m".to_vec())).unwrap().into());
     let session = Session::new(Deadline::from_millis(0), &mut held);
     let mut session = session.beside(&mut graph, Some(Access::Write), &Searched::NONE);
     let entry = |key: &str| (key.as_bytes().to_vec(), key.as_bytes().to_vec());

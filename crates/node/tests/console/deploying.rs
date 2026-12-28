@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
+use std::process::Command;
 
 use sha2::{Digest as _, Sha256};
 
@@ -11,7 +12,7 @@ use super::apps::{
     GUEST, WEB_GUEST, committee_of_one, controlled_from, edition_of, http, on_ledger, peer_of,
 };
 use super::objects::{SECRET, keeping, s3};
-use super::{Console, ask_for, key_of, once};
+use super::{Console, OLEAPH, ask_for, key_of, once};
 
 /// Waits, through rounds of the node's `chore`, until the app under the path
 /// `site.1` at `site.0` answers the path `asked.0` with `asked.1`.
@@ -290,5 +291,74 @@ fn a_deploy_removes_the_files_of_a_version_long_gone() {
         listed.contains(&name) && !listed.contains(&file) && !listed.contains("0123456789ab"),
         "{listed}"
     );
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// Runs `oleaph` with `args` in `folder`: whether it did it, and what it said.
+fn run_in(folder: &Path, args: &[&str]) -> (bool, String) {
+    let mut oleaph = Command::new(OLEAPH);
+    let output = oleaph.current_dir(folder).args(args).output().unwrap();
+    let said = [output.stdout, output.stderr].concat();
+    (output.status.success(), String::from_utf8(said).unwrap())
+}
+
+/// Has a space whose controller gives `oleaph` the options `joins` set the app
+/// `site` up: it fails, and then writes what `oleaph.toml` says, once.
+fn sets_up(joins: &[&str]) {
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path();
+    let _script = built(&project.join("dist/oleaph"), GUEST, "// one");
+    let does = |words: &[&str]| {
+        let (done, said) = run_in(project, words);
+        assert!(done, "{said}");
+        said
+    };
+    let fails = |words: &[&str], why: &str| {
+        let (done, said) = run_in(project, words);
+        assert!(!done && said.contains(why), "{said}");
+    };
+    std::fs::write(project.join("bad"), "none").unwrap();
+    let apps = [["apps"].as_slice(), joins].concat();
+    let deploy = [["deploy", "site"].as_slice(), joins].concat();
+    let _told = does(&[apps.as_slice(), &["config", "site", "bad"]].concat());
+    fails(&deploy, "no such config");
+    let versions = [apps.as_slice(), &["versions", "site"]].concat();
+    fails(&versions, "site is not installed");
+
+    let settings = |currency: &str| {
+        let text = format!("[deploy.site.setup]\ncurrency = '{currency}'\n");
+        std::fs::write(project.join("oleaph.toml"), text).unwrap();
+    };
+    let get = [["client"].as_slice(), joins, &["get", "app/site/config"]].concat();
+    // The second one runs no setup.
+    for currency in ["JPY", "USD"] {
+        settings(currency);
+        let _deployed = does(&deploy);
+        let kept = does(&get);
+        assert!(kept.contains(r#"{"currency":"JPY"}"#), "{kept}");
+    }
+}
+
+#[test]
+fn a_deploy_tells_a_setup_what_the_settings_say() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, _web, peer) = controlled_from(dir.path(), afar.path());
+    let controls = format!("controllers default {}", key_of(afar.path()));
+    drop(ask_for(&mut console, &controls, 1, "ok: "));
+    let afar = afar.path().to_str().unwrap();
+    sets_up(&["--dir", afar, "--peer", &peer]);
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_deploy_on_a_bft_space_tells_a_setup_what_the_settings_say() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let stranger = tempfile::tempdir().unwrap();
+    let keys = (afar.path(), stranger.path());
+    let (mut console, _addr, charter) = committee_of_one(dir.path(), keys);
+    drop(ask_for(&mut console, "put a plain", 1, "ok at"));
+    console.after("record");
+    let afar = afar.path().to_str().unwrap();
+    sets_up(&["--dir", afar, "--charter", &charter, "--space", "ledger"]);
     assert!(console.quit().is_empty(), "nothing more");
 }

@@ -26,6 +26,7 @@ mod heap;
 mod host;
 mod limits;
 mod mailbox;
+mod own;
 mod slots;
 mod web;
 
@@ -280,6 +281,7 @@ fn drive<T: Send + 'static>(
 impl Interpret for Wasm {
     fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         let ran = match call.procedure_name().map(std::str::from_utf8) {
+            Some(Ok(name)) if own::is_own(name) => Ran::Refused(Refused::Own),
             Some(Ok(name)) => self.run(body, name, call, session),
             Some(Err(_)) => Ran::Refused(Refused::Unnamed),
             None => Ran::Refused(Refused::NotAProcedure),
@@ -292,8 +294,27 @@ impl Interpret for Wasm {
     }
 
     fn catalog(&self, body: Body<'_>) -> Result<Vec<Card>, String> {
-        self.cards(body)
-            .map_err(|refused| refused.says().to_owned())
+        let mut cards = self
+            .cards(body)
+            .map_err(|refused| refused.says().to_owned())?;
+        // No question is answered by those, which no one may call.
+        cards.retain(|card| !own::is_own(card.name()));
+        Ok(cards)
+    }
+
+    fn set_up(
+        &self,
+        body: Body<'_>,
+        call: &Call,
+        session: &mut Calling<'_, '_>,
+    ) -> Option<Interpreted> {
+        let cards = match self.cards(body) {
+            Ok(cards) => cards,
+            // Whether it has a setup is not known, so it is not left out.
+            Err(refused) => return Some(Ran::Refused(refused).into()),
+        };
+        let has = cards.iter().any(|card| card.name() == own::SETUP);
+        has.then(|| self.run(body, own::SETUP, call, session).into())
     }
 
     fn visit(
@@ -352,6 +373,8 @@ enum Refused {
     NotAProcedure,
     /// The procedure's name is not UTF-8.
     Unnamed,
+    /// The procedure is one that only the database calls.
+    Own,
     /// The body is not a component of the `oleaph:db` world.
     NotAComponent,
     /// The store took no fuel.
@@ -385,6 +408,7 @@ impl Refused {
         match self {
             Self::NotAProcedure => "ERR the call names no procedure",
             Self::Unnamed => "ERR the procedure's name is not UTF-8",
+            Self::Own => "ERR only the database calls the procedures of oleaph:",
             Self::NotAComponent => "ERR the body is not a component of oleaph:db procedures",
             Self::Unmetered => "ERR the call could not be given its fuel",
             Self::Stalled => "ERR the procedure waited on nothing",

@@ -7,6 +7,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use blake3 as _;
@@ -53,6 +54,18 @@ impl Interpret for Doing {
         let name = call.procedure_name().unwrap();
         let does = Arc::clone(DOES.lock().unwrap().get(name).unwrap());
         does(session).unwrap_or_else(|unread| Interpreted::Failed(unread.to_string().into()))
+    }
+
+    /// The body of an app names what its setup does.
+    fn set_up(
+        &self,
+        body: Body<'_>,
+        _call: &Call,
+        session: &mut Calling<'_, '_>,
+    ) -> Option<Interpreted> {
+        let does = Arc::clone(DOES.lock().unwrap().get(body.bytes())?);
+        let done = does(session);
+        Some(done.unwrap_or_else(|unread| Interpreted::Failed(unread.to_string().into())))
     }
 
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
@@ -637,4 +650,75 @@ fn a_look_sees_the_graph_as_of_its_version() {
         .look(Version::new(3))
         .read(&leaving(a));
     assert_eq!(away, Err(Abort::Ungraphed), "given away");
+}
+
+/// The app whose setup does `does`, as `app` to install.
+fn set_up_by(
+    app: &AppName,
+    does: impl Fn(&mut Calling<'_, '_>) -> Result<Interpreted, Unread> + Send + Sync + 'static,
+) -> Command {
+    Command::Install(Install::App {
+        app: app.clone(),
+        body: procedure(does),
+    })
+}
+
+/// Has `side` grant `app` that it may write the graph.
+fn granting(side: &mut Side, app: &AppName) {
+    let grants = Install::Grants {
+        app: app.clone(),
+        grants: "write-graph".parse().unwrap(),
+    };
+    let granted = side.apply(Command::Install(grants));
+    assert!(matches!(granted, Outcome::Committed(_)), "{granted:?}");
+}
+
+#[test]
+fn a_setup_changes_the_graph_only_when_it_ends() {
+    let app: AppName = "shop".parse().unwrap();
+    let mut side = Side::new();
+    let (a, b) = (side.vertex(1), side.vertex(1));
+    granting(&mut side, &app);
+    let links = move |session: &mut Calling<'_, '_>| {
+        session.change_graph(Change::AddEdge(Ends::new(a, FOLLOWS, b)))
+    };
+    let failed = side.apply(set_up_by(&app, move |session| {
+        let _linked = links(session)?;
+        Ok(Interpreted::Failed(b"no".to_vec()))
+    }));
+    assert_eq!(failed, Outcome::Aborted(Abort::Unstarted(b"no".to_vec())));
+    assert_eq!(side.followed(a), Ok(found(Vec::new())));
+    let set_up = side.apply(set_up_by(&app, move |session| {
+        let _linked = links(session)?;
+        Ok(done())
+    }));
+    assert!(matches!(set_up, Outcome::Committed(_)), "{set_up:?}");
+    assert_eq!(side.followed(a), Ok(found(vec![b])));
+}
+
+#[test]
+fn only_the_shard_of_an_apps_first_key_sets_it_up() {
+    let app: AppName = "shop".parse().unwrap();
+    let ran = Arc::new(AtomicU32::new(0));
+    let counts = Arc::clone(&ran);
+    let install = set_up_by(&app, move |_session| {
+        let _before = counts.fetch_add(1, Ordering::Relaxed);
+        Ok(done())
+    });
+    let mut left = Side::new();
+    let whole = Shard::whole(SPACE, ShardId::new(1));
+    let split = Split::new(b"b".to_vec(), ShardId::new(2), whole.epoch());
+    let halves = whole.split(&split).unwrap();
+    let mut right = Side::new();
+    left.state = ShardState::new(halves.left().clone(), KvState::default());
+    right.state = ShardState::new(halves.right().clone(), KvState::default());
+    let _right = right.apply(install.clone());
+    assert_eq!(
+        ran.load(Ordering::Relaxed),
+        0,
+        "it holds none of the app's keys"
+    );
+    let _left = left.apply(install.clone());
+    let _again = left.apply(install);
+    assert_eq!(ran.load(Ordering::Relaxed), 1);
 }

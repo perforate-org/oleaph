@@ -491,6 +491,7 @@ const fn refused(abort: &Abort) -> StatusCode {
         Abort::Exhausted | Abort::Crowded | Abort::Barred(Barred::Spent) => {
             StatusCode::TOO_MANY_REQUESTS
         }
+        Abort::Starting => StatusCode::SERVICE_UNAVAILABLE,
         Abort::Expired => StatusCode::UNAUTHORIZED,
         Abort::Conflict { .. } | Abort::Locked { .. } | Abort::Held { .. } | Abort::Reinstalled => {
             StatusCode::CONFLICT
@@ -568,6 +569,10 @@ mod tests {
             (
                 Error::Refused(Abort::Undeclared(b"k".to_vec())),
                 StatusCode::BAD_REQUEST,
+            ),
+            (
+                Error::Refused(Abort::Starting),
+                StatusCode::SERVICE_UNAVAILABLE,
             ),
             (Error::Refused(Abort::Guarded), StatusCode::FORBIDDEN),
             (Error::Refused(Abort::Ungranted), StatusCode::FORBIDDEN),

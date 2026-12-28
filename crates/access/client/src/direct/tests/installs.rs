@@ -84,6 +84,53 @@ fn a_body_goes_to_every_shard_in_parts() {
 }
 
 #[test]
+fn an_app_goes_first_to_the_shard_that_sets_it_up() {
+    let install = Install::App {
+        app: "shop".parse().unwrap(),
+        body: b"body".to_vec(),
+    };
+    let on = |second: &'static [u8], replies: Vec<Reply>, change: &Install| {
+        let shards = Scripted {
+            second: Some(second),
+            ..committees(&[&[1, 2], &[1, 2], &[1, 2]], replies)
+        };
+        let (ended, told) = installing(&shards, change);
+        let mut on: Vec<_> = told.into_iter().map(|(shard, _)| shard.get()).collect();
+        on.dedup();
+        (ended, on)
+    };
+    let told = vec![applied(); 6];
+    assert_eq!(on(b"app/", told.clone(), &install), (Ok(()), vec![2, 1]));
+    assert_eq!(on(b"b", told.clone(), &install), (Ok(()), vec![1, 2]));
+    let trial = Install::Trial {
+        app: "shop".parse().unwrap(),
+        body: b"body".to_vec(),
+    };
+    let tried = on(b"app/", told, &trial);
+    assert_eq!(tried, (Ok(()), vec![1, 2]), "no setup");
+
+    let failed = Abort::Unstarted(b"no currency".to_vec());
+    let aborted = Reply::Applied(Outcome::Aborted(failed.clone()));
+    let replies = vec![applied(), applied(), aborted, applied()];
+    let refused = on(b"app/", replies, &install);
+    assert_eq!(refused, (Err(Error::Refused(failed)), vec![2]), "no other");
+}
+
+#[test]
+fn a_setup_that_a_full_height_holds_back_is_asked_for_again() {
+    let install = Install::App {
+        app: "shop".parse().unwrap(),
+        body: b"body".to_vec(),
+    };
+    let crowded = Reply::Applied(Outcome::Aborted(Abort::Crowded));
+    let mut replies = vec![applied(); 6];
+    replies[2] = crowded;
+    let (ended, told) = installing(&committees(&[&[1], &[1]], replies), &install);
+    assert_eq!(ended, Ok(()));
+    assert_eq!(told.len(), 6, "its parts too");
+}
+
+#[test]
 fn an_install_whose_end_is_not_told_starts_over() {
     let install = Install::App {
         app: "shop".parse().unwrap(),

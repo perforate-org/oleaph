@@ -173,6 +173,7 @@ mod outcall;
 mod place;
 mod said;
 mod search;
+mod setup;
 
 #[doc(hidden)]
 #[expect(
@@ -212,6 +213,7 @@ pub use outcall::{
 pub use place::{Placed, Shared};
 pub use said::Said;
 pub use search::Hit;
+pub use setup::Setup;
 
 /// A component's procedures: each call runs [`Procedures::call`] in a new
 /// instance, so it keeps nothing between calls but what it writes.
@@ -223,6 +225,12 @@ pub trait Procedures {
     ///
     /// Whatever it fails with, which the caller gets as the call's error.
     fn call(call: Call) -> Result<Vec<u8>, Failed>;
+
+    /// What the app does once, before its first call: nothing unless it says.
+    #[must_use]
+    fn setup() -> Option<Setup> {
+        None
+    }
 
     /// The cards of the procedures a question may be answered by: none
     /// unless it names some.
@@ -246,15 +254,22 @@ macro_rules! procedures {
                 prefixes: ::std::vec::Vec<::std::vec::Vec<u8>>,
                 args: ::std::vec::Vec<::std::vec::Vec<u8>>,
             ) -> ::std::result::Result<::std::vec::Vec<u8>, ::std::vec::Vec<u8>> {
-                <$procedures as $crate::Procedures>::call($crate::Call::__new(name, prefixes, args))
-                    .map_err($crate::Failed::into_bytes)
+                $crate::Setup::__call(
+                    <$procedures as $crate::Procedures>::setup(),
+                    $crate::Call::__new(name, prefixes, args),
+                    <$procedures as $crate::Procedures>::call,
+                )
+                .map_err($crate::Failed::into_bytes)
             }
 
             fn catalog() -> ::std::vec::Vec<$crate::__bindings::oleaph::db::cards::Card> {
-                <$procedures as $crate::Procedures>::catalog()
-                    .into_iter()
-                    .map($crate::Card::__into_inner)
-                    .collect()
+                $crate::Setup::__cards(
+                    <$procedures as $crate::Procedures>::setup(),
+                    <$procedures as $crate::Procedures>::catalog(),
+                )
+                .into_iter()
+                .map($crate::Card::__into_inner)
+                .collect()
             }
         }
 

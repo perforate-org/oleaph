@@ -9,8 +9,8 @@ use super::flow::{self, Flushed, Note, Noted};
 use super::{
     Advance, Advanced, Destination, Moves, Moving, NEXT_MOVE, Order, Ordered, Stage, next_move,
 };
-use crate::client::{recorded, retried};
 use crate::moving::operator::{Handover, OPERATOR, Operating};
+use crate::registry::{recorded, retried};
 use crate::{MetaError, Result};
 
 /// Records `handover` through `meta`, the meta shard's leader.

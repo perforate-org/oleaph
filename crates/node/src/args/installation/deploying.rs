@@ -4,10 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use oleaph_jobs::Right;
-use oleaph_storage::{AppName, Debut};
+use oleaph_storage::{AppName, Config, Debut};
 
 use crate::args::installation::job::{Doing, Job};
-use crate::args::installation::settings::{Settings, Unsettled};
+use crate::args::installation::settings::{Place, Settings, Unsettled};
 use crate::args::{Joining, Joins, Taken, UsageError, read};
 
 /// Where a build leaves an app and its files, unless told.
@@ -48,6 +48,7 @@ pub struct Deployment {
     way: Way,
     app: AppName,
     folder: PathBuf,
+    setup: Config,
 }
 
 impl Deploying {
@@ -131,18 +132,19 @@ impl Deploying {
         let mut settings = Settings::read(file)?;
         let place = settings.take(&self.app);
         let from = self.folder.or_else(|| place.as_ref()?.folder());
+        let setup = place.as_ref().map(Place::setup).unwrap_or_default();
         let way = match (self.told, place) {
             (Told::Way(way), _) => way,
-            (Told::Job(doing, right), Some(place)) => match place.job((doing, right)) {
-                Some(job) => Way::Job(job),
-                None => return Err(Unsettled::Unshown(self.app)),
-            },
+            (Told::Job(doing, right), Some(place)) => {
+                Way::Job(place.job(&self.app, (doing, right))?)
+            }
             (Told::Job(..), None) => return Err(Unsettled::Nowhere(self.app)),
         };
         Ok(Deployment {
             way,
             app: self.app,
             folder: from.unwrap_or_else(|| PathBuf::from(BUILT)),
+            setup,
         })
     }
 }
@@ -158,6 +160,12 @@ impl Deployment {
     #[must_use]
     pub const fn app(&self) -> &AppName {
         &self.app
+    }
+
+    /// What its setup is told, if it is not installed yet.
+    #[must_use]
+    pub const fn setup(&self) -> &Config {
+        &self.setup
     }
 
     /// Where the build left it.

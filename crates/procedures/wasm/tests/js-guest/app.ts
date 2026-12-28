@@ -12,7 +12,13 @@ const counts = defineMap("counts", t.text, t.i64);
 
 /** How long each waits, once in seconds and now in milliseconds. */
 const waits = defineMap("waits", t.text, t.u64);
-defineData({
+defineData<{ count: number } | undefined>({
+  /** The count begins at the one of the config. */
+  setup(config) {
+    if (config === undefined) return;
+    db.put(counts, "count", BigInt(config.count));
+    if (config.count < 0) throw new Failed("a count is not negative");
+  },
   migrations: { 2: change(waits, { up: (seconds: bigint) => seconds * 1000n, down: (ms) => ms / 1000n }) },
 });
 

@@ -256,6 +256,13 @@ fn a_reply_burns_of_its_height_by_the_whole_kibibyte() {
         burned.holds_back(&Command::Call(burning(0))),
         "ten MiB fill it"
     );
+    let app = Command::Install(Install::App {
+        app: shop(),
+        body: Vec::new(),
+    });
+    assert!(burned.holds_back(&app), "a setup is a call");
+    let removal = Command::Install(Install::Removal(shop()));
+    assert!(!burned.holds_back(&removal));
 }
 
 /// The call that the client of `seed` signed a request of `method` for, to

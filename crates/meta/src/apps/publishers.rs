@@ -294,7 +294,7 @@ fn publisher_key(space: SpaceId, id: PublisherId) -> Vec<u8> {
     [space_key(space).as_slice(), id.as_bytes()].concat()
 }
 
-/// What [`enrol`](crate::client::enrol) did.
+/// What [`enrol`](crate::remote::client::enrol) did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Enrolled {
