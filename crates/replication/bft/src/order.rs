@@ -1181,8 +1181,8 @@ mod orders {
             );
         }
         assert_eq!(
-            Order::decode(&[16, 1]),
-            Err(DecodeError::Tag(16)),
+            Order::decode(&[17, 1]),
+            Err(DecodeError::Tag(17)),
             "unknown"
         );
         assert_eq!(
