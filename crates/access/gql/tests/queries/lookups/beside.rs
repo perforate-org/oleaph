@@ -198,6 +198,8 @@ const ANSWERS: &[(&str, &[i64], [usize; 2])] = &[
     ),
 ];
 
+//= docs/queries.md#indexes
+//# reads only as many edges as the answer needs
 #[test]
 fn a_few_edges_of_a_node_are_read_and_no_others() {
     let held = star(40);

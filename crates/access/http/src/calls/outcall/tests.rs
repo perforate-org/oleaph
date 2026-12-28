@@ -43,6 +43,8 @@ fn sender() -> Sender {
     Sender::new(Duration::from_millis(500)).unwrap()
 }
 
+//= docs/apps.md#call-out-over-http
+//# Each request carries an `Idempotency-Key`.
 #[tokio::test]
 async fn an_outcall_brings_back_the_answer_and_names_itself() {
     let (addr, serving) = server(Some("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")).await;
@@ -80,6 +82,9 @@ async fn a_server_that_does_not_answer_times_out() {
     assert_eq!(fetched, Err(Unanswered::TimedOut));
 }
 
+//= docs/apps.md#call-out-over-http
+//# A name that resolves to a private address is refused; to call one, list the
+//# address itself.
 #[tokio::test]
 async fn only_places_named_are_called_and_a_name_may_not_lead_inside() {
     let (addr, _serving) = server(Some("HTTP/1.1 204 No Content\r\n\r\n")).await;

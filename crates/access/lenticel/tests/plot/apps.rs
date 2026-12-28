@@ -167,6 +167,8 @@ fn ok(body: &str) -> (u16, String) {
     (200, body.to_owned())
 }
 
+//= docs/daemons.md#calling-an-app
+//# The app does not run it a second time: the program gets the first reply.
 #[test]
 fn a_call_whose_reply_the_runner_took_with_it_runs_once() {
     let cluster = cluster();
@@ -226,6 +228,8 @@ fn a_daemon_made_again_is_another_one() {
     });
 }
 
+//= docs/daemons.md#calling-an-app
+//# The app sees which daemon called
 #[test]
 fn a_request_reaches_an_app_as_over_http() {
     let cluster = cluster();

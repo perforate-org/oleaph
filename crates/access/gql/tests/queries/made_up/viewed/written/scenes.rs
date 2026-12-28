@@ -77,6 +77,8 @@ fn all(held: &Held, text: &str) -> Vec<i64> {
 
 const SUMS: &str = "MATCH (o:Order) RETURN o.sum";
 
+//= docs/queries.md#changing-the-graph
+//# nobody can give their post away or take one from someone else
 #[test]
 fn everyone_writes_what_is_their_own() {
     let held = shop();
@@ -91,6 +93,8 @@ fn everyone_writes_what_is_their_own() {
     assert_eq!(all(&made, "MATCH (o:Order) RETURN o.no"), [1, 2, 3, 4, 5]);
 }
 
+//= docs/queries.md#changing-the-graph
+//# nobody can give their post away or take one from someone else
 #[test]
 fn nobody_makes_something_that_is_not_their_own() {
     let held = shop();
@@ -151,6 +155,8 @@ fn a_property_is_written_where_it_is_permitted() {
     forbids(&held, &sees_no, whole, Act::Update);
 }
 
+//= docs/queries.md#changing-the-graph
+//# Deleting a node deletes its edges, hidden ones included
 #[test]
 fn hidden_edges_go_with_their_vertex() {
     let held = shop();
@@ -212,6 +218,9 @@ fn an_edge_is_made_where_its_ends_are_so() {
     let _done = after(&held, &bob, &set("bob", 3));
 }
 
+//= docs/queries.md#changing-the-graph
+//# Giving a label to a node that exists takes `CREATE` on that label without a
+//# condition.
 #[test]
 fn a_label_is_given_by_one_who_may_make_anything_with_it() {
     let held = shop();
@@ -346,6 +355,8 @@ fn told(held: &Held, permits: &[Permit], text: &str) -> String {
     }
 }
 
+//= docs/queries.md#changing-the-graph
+//# the error would tell which values exist
 #[test]
 fn nobody_is_told_by_an_error_of_what_they_do_not_see() {
     let asked = sales();
