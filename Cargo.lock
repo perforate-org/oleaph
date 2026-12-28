@@ -3971,6 +3971,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-rollout"
+version = "0.0.1"
+dependencies = [
+ "oleaph-codec",
+ "oleaph-storage",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-route"
 version = "0.0.1"
 dependencies = [

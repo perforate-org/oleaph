@@ -121,6 +121,26 @@ impl Share {
         }
         Some(Self(hundredths))
     }
+
+    /// How many hundredths of a percent it is.
+    #[must_use]
+    pub const fn hundredths(self) -> u16 {
+        self.0
+    }
+
+    /// Appends its hundredths of a percent.
+    pub fn encode(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0.to_le_bytes());
+    }
+
+    /// Reads what [`Share::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When it does not decode, or is more than everybody.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::new(reader.read()?).ok_or(DecodeError::Invalid)
+    }
 }
 
 impl fmt::Display for Share {
@@ -211,7 +231,7 @@ impl Candidate {
     pub(super) fn encode(&self, out: &mut Vec<u8>) {
         self.digest.encode(out);
         out.extend_from_slice(&self.turn.to_le_bytes());
-        out.extend_from_slice(&self.share.0.to_le_bytes());
+        self.share.encode(out);
     }
 
     /// Reads what [`Candidate::encode`] wrote off the front of `reader`.
@@ -221,8 +241,7 @@ impl Candidate {
     /// When it does not decode, or is for more than everybody.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let (digest, turn) = (Digest::decode(reader)?, reader.read()?);
-        let share = Share::new(reader.read()?).ok_or(DecodeError::Invalid)?;
-        Ok(Self::new(digest, turn, share))
+        Ok(Self::new(digest, turn, Share::decode(reader)?))
     }
 }
 
