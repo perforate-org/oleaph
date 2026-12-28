@@ -54,6 +54,10 @@ target = "docs/bft.md#read-and-write"
 quote = "When a member stops, the writes it held go to another"
 
 [[spec]]
+target = "docs/bft.md#read-and-write"
+quote = "It then hands the writes it is given to the others, and the page says `1` until it caught up."
+
+[[spec]]
 target = "docs/bft.md#change-the-committee"
 quote = "No more members than the faults it survives may keep their old vote key."
 

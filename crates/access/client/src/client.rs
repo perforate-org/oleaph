@@ -15,8 +15,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
-#[cfg(feature = "bft")]
-use oleaph_crypto::Principal;
 use oleaph_graph::Vgp;
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Durability, Gateway, JudgeNode, Mix, Registry, Space, SpaceName};
@@ -39,7 +37,7 @@ use self::hand::{Absent, Budget, Hearing, Keepers, Usual, Write, hand_on, settle
 #[cfg(feature = "bft")]
 use self::signs::{Signs, proposed};
 #[cfg(feature = "bft")]
-use self::tenant::{Home, Homes, Lodging};
+use self::tenant::{Home, Homes};
 use crate::across::Mixed;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
@@ -57,8 +55,7 @@ use crate::signed::{STATUS_PAUSE, Signer, moment};
 use crate::terms::claim;
 #[cfg(feature = "bft")]
 use oleaph_bft::{
-    Addressee, Certified, Credits, Listed, Onward, Succession, Tenancy, Tenant, Vouched, Vouchers,
-    dag::Weight,
+    Addressee, Certified, Listed, Onward, Succession, Vouched, Vouchers, dag::Weight,
 };
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
@@ -85,7 +82,7 @@ mod signs;
 #[cfg(feature = "bft")]
 mod tenant;
 #[cfg(feature = "bft")]
-pub use self::tenant::{Unopened, Unresolved};
+pub use self::tenant::{Lodging, Unopened, Unresolved};
 
 /// How long a client waits for a call on a shard, retries included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -637,122 +634,12 @@ impl<R: Reach, T: Time> Client<R, T> {
         self
     }
 
-    /// Opens a space named `name` that shares a shard with others, as
-    /// this client's signer's, and has its shard hold it: its id here, which
-    /// may be read and written at once. One this signer opened before under
-    /// the name is told as if it were new.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`]; after [`Unopened::Pending`] or [`Unopened::Unanswered`]
-    /// it may be open still, and asking again tells.
+    /// What finds, opens, moves and erases the spaces that share shards, in the
+    /// directory this client was given.
     #[cfg(feature = "bft")]
-    pub async fn open(&self, name: &SpaceName) -> Result<SpaceId, Unopened> {
-        Lodging::new(self).open(name).await
-    }
-
-    /// Opens a space named `name` that shares a shard with others for
-    /// `owner`, whose it then is, and has its shard hold it. One that `owner`
-    /// has under the name is told as if it were new.
-    ///
-    /// # Errors
-    ///
-    /// As [`open`](Client::open).
-    #[cfg(feature = "bft")]
-    pub async fn open_for(&self, name: &SpaceName, owner: Principal) -> Result<(), Unopened> {
-        Lodging::new(self).open_for(name, owner).await
-    }
-
-    /// Erases the space named `name`, which this client's signer opened,
-    /// and all it holds, for good. Its shard does so a little later, and the
-    /// name is free again after.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`].
-    #[cfg(feature = "bft")]
-    pub async fn erase(&self, name: &SpaceName) -> Result<(), Unopened> {
-        Lodging::new(self).erase(name).await
-    }
-
-    /// Moves the space named `name` to the shard `to`, which others
-    /// share, as this client's signer, a steward of the directory. It holds
-    /// the space there once this returns.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`]; asked again, it goes on where it stopped.
-    #[cfg(feature = "bft")]
-    pub async fn rehouse(&self, name: &SpaceName, to: ShardId) -> Result<(), Unopened> {
-        Lodging::new(self).rehouse(name, to).await
-    }
-
-    /// Has the shard `to` hold the space named `name` alone from now on,
-    /// as this client's signer, a steward of the directory: a shard that
-    /// holds no other. It holds the space, with all it held elsewhere,
-    /// once this returns.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`]; asked again, it goes on where it stopped.
-    #[cfg(feature = "bft")]
-    pub async fn reserve(&self, name: &SpaceName, to: ShardId) -> Result<(), Unopened> {
-        Lodging::new(self).reserve(name, to).await
-    }
-
-    /// Has the directory ask the committee of the shard `beside` to found the
-    /// shard `new` on its nodes, for the space named `name` alone, as this
-    /// client's signer, a steward of the directory. The space moves there
-    /// once the nodes, whose operators have to let them, founded it, which this
-    /// does not wait for.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`].
-    #[cfg(feature = "bft")]
-    pub async fn found_for(
-        &self,
-        name: &SpaceName,
-        (new, beside): (ShardId, ShardId),
-    ) -> Result<(), Unopened> {
-        Lodging::new(self).found_for(name, (new, beside)).await
-    }
-
-    /// Brings `tenant`, which `directory` is moving, to where it goes, with
-    /// all it holds, whoever asked for the move. The shard there holds it once
-    /// this returns; one that moves nowhere stays.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`]; asked again, it goes on where it stopped.
-    #[cfg(feature = "bft")]
-    pub async fn convey(&self, directory: ShardId, tenant: Tenant) -> Result<(), Unopened> {
-        let lodging = Lodging::new(self);
-        lodging.convey(directory, tenant, None).await
-    }
-
-    /// Tells the shard of the space named `name`, whose spaces pay
-    /// this client's signer, that `paid` was paid for it in all since it was
-    /// opened. Telling it the same again changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`]; asked again, it goes on where it stopped.
-    #[cfg(feature = "bft")]
-    pub async fn pay(&self, name: &SpaceName, paid: Credits) -> Result<(), Unopened> {
-        Lodging::new(self).pay(name, paid).await
-    }
-
-    /// What the shard of the space named `name`, which others share,
-    /// keeps of it: what it used, what it holds and what was paid for it. And
-    /// which shard that is.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`].
-    #[cfg(feature = "bft")]
-    pub async fn tenancy(&self, name: &SpaceName) -> Result<(ShardId, Tenancy), Unopened> {
-        Lodging::new(self).tenancy(name).await
+    #[must_use]
+    pub const fn lodging(&self) -> Lodging<'_, Self> {
+        Lodging::new(self)
     }
 
     /// The client, routing the Byzantine fault tolerant space
@@ -877,7 +764,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 return self.take_up(name, found).await;
             }
         }
-        Lodging::new(self).lodged(name).await.ok()?
+        self.lodging().lodged(name).await.ok()?
     }
 
     /// The space named `name`, by what this client believes most: the
@@ -907,7 +794,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 return taken.ok_or(Unresolved::Unnamed);
             }
         }
-        if let Some(id) = Lodging::new(self).lodged(name).await? {
+        if let Some(id) = self.lodging().lodged(name).await? {
             return Ok(id);
         }
         if known.is_none() {
@@ -1838,7 +1725,7 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             // Its state would weigh on every call, of any shard.
             let ask = |asked| self.call_held(home.shard(), asked);
             let own = self.mapped(shard)?;
-            return Box::pin(Lodging::new(self).call((own, home), call, ask)).await;
+            return Box::pin(self.lodging().call((own, home), call, ask)).await;
         }
         self.call_held(shard, call).await
     }

@@ -198,6 +198,9 @@ fn script(change: &str) -> String {
     (0..500).map(line).collect::<String>() + change
 }
 
+//= docs/apps.md#deploy-a-site
+//# only then does the app change. Files that are there already are not sent
+//# again.
 #[tokio::test]
 async fn files_go_first_and_then_the_app() {
     let space = Space::new().await;
@@ -231,6 +234,9 @@ async fn files_go_first_and_then_the_app() {
     assert!(space.keys().await.contains(&packed));
 }
 
+//= docs/apps.md#deploy-a-site
+//# next to a script or a style that replaces one of the last four versions,
+//# what changed since that one
 #[tokio::test]
 async fn the_next_version_is_told_by_what_changed() {
     let space = Space::new().await;
@@ -276,6 +282,9 @@ async fn what_changed_is_told_of_the_file_alone_that_a_name_says() {
     assert_eq!(space.live(&next).await.files.since, 1);
 }
 
+//= docs/apps.md#deploy-a-site
+//# The files of a version stay while the space keeps it, and for a day more.
+//# Then the next deploy removes them.
 #[tokio::test]
 async fn the_files_of_a_version_stay_while_it_is_kept_and_a_day_more() {
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -395,6 +404,9 @@ async fn an_app_without_files_needs_no_bucket() {
     assert_eq!(space.live(&build).await.files.there, 0);
 }
 
+//= docs/apps.md#deploy-a-site
+//# Every file is checked against its name before anything is sent, and links
+//# are not followed.
 #[test]
 fn a_folder_that_no_build_left_is_refused() {
     let left = || Build::of("v1", &[("a", "1")]);
@@ -434,6 +446,9 @@ fn a_folder_that_no_build_left_is_refused() {
     assert!(bare.refused().contains("not a directory"));
 }
 
+//= docs/apps.md#deploy-a-site
+//# Every file is checked against its name before anything is sent, and links
+//# are not followed.
 #[cfg(unix)]
 #[test]
 fn no_link_is_followed() {
@@ -573,6 +588,8 @@ fn a_build_tells_what_it_is_and_whose_bucket_it_suits() {
     }
 }
 
+//= docs/apps.md#deploy-a-site
+//# Several deploys may go to one bucket at once.
 #[tokio::test]
 async fn deploys_at_once_leave_each_other_their_files() {
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);

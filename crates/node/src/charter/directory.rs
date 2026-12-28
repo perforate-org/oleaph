@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use oleaph_bft::{Settled, Tenant};
 use oleaph_consensus::Replicated as _;
 use oleaph_meta::tenants::founding::{self, Purpose};
-use oleaph_meta::tenants::{Ask, Listed, Phase, Taking, Tenants, Unlistable, standings};
+use oleaph_meta::tenants::{Ask, Listed, Taking, Tenants, Unlistable, standings};
 use oleaph_shard::{Applied, ShardId};
 use oleaph_storage::Outcome;
 
@@ -267,13 +267,8 @@ async fn shards(committees: &Committees, directory: ShardId) -> Result<String, U
 
 /// The line of one space.
 fn line((tenant, listed): &(Tenant, Listed)) -> String {
-    let stage = match listed.phase() {
-        Phase::Erasing(_) => "erasing",
-        Phase::Moving(to) => &format!("moving to {}", to.to()),
-        Phase::Open | _ => "open",
-    };
     let (name, shard, owner) = (listed.name(), listed.shard(), listed.owner());
-    format!("{tenant} {name} {shard} {stage} {owner}")
+    format!("{tenant} {name} {shard} {} {owner}", listed.phase())
 }
 
 #[cfg(test)]

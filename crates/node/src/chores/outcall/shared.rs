@@ -282,6 +282,8 @@ mod tests {
         assert_eq!(pause(&Err(refused)), RARELY);
     }
 
+    //= docs/apps.md#call-out-over-http
+    //# Only the status, the body and `content-type` are compared
     #[test]
     fn a_plain_response_keeps_the_kind_of_its_body_and_no_other_header() {
         let header = |name: &str| (name.into(), b"v".to_vec());

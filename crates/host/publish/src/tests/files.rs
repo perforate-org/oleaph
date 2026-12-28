@@ -15,7 +15,7 @@ const NODE: &str = "https://db.example";
 const SERVICE: &str = "https://run.example/token";
 
 /// The way from a job to the node and to GitHub.
-struct Wire<'a> {
+pub(super) struct Wire<'a> {
     entrance: &'a Entrance,
     /// What the job is of.
     of: &'static str,
@@ -27,7 +27,7 @@ struct Wire<'a> {
 }
 
 impl<'a> Wire<'a> {
-    fn of(entrance: &'a Entrance) -> Self {
+    pub(super) fn of(entrance: &'a Entrance) -> Self {
         Self {
             entrance,
             of: "main",
@@ -68,7 +68,7 @@ impl Line for &Wire<'_> {
 }
 
 /// Now, in seconds since 1970.
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     since.unwrap().as_secs()
 }
@@ -78,7 +78,7 @@ fn name(body: &str) -> String {
 }
 
 /// What a build left: the app `app`, and its one file, `script`, for `bucket`.
-fn build(app: &str, script: &str, bucket: &str) -> (TempDir, Built) {
+pub(super) fn build(app: &str, script: &str, bucket: &str) -> (TempDir, Built) {
     let folder = TempDir::new().unwrap();
     let put = |at: &Path, body: &str| std::fs::write(folder.path().join(at), body).unwrap();
     std::fs::create_dir_all(folder.path().join("files")).unwrap();
@@ -102,12 +102,12 @@ fn errand() -> Pass {
     Pass::Errand(errand.unwrap())
 }
 
-fn shop() -> AppName {
+pub(super) fn shop() -> AppName {
     "shop".parse().unwrap()
 }
 
 /// The job of [`ID`] in `space`, over `wire`.
-fn job<'a>(wire: &'a Wire<'a>, space: &str) -> Courier<&'a Wire<'a>> {
+pub(super) fn job<'a>(wire: &'a Wire<'a>, space: &str) -> Courier<&'a Wire<'a>> {
     Courier::over(wire, &format!("{NODE}/"), &space.parse().unwrap(), ID)
 }
 
@@ -332,6 +332,8 @@ fn listing(names: &[&str]) -> (Wish, Vec<u8>) {
     (wish, list)
 }
 
+//= docs/apps.md#show-a-pull-request
+//# The node keeps a file only if it is what its name says
 #[tokio::test]
 async fn the_entrance_takes_no_file_that_is_not_what_it_says() {
     let entrance = entrance();

@@ -70,6 +70,8 @@ mod tests {
     use super::{BadOrigin, Origin};
     use crate::Invitation;
 
+    //= docs/browser.md#from-another-machine
+    //# Browsers sign only on `localhost` or over HTTPS.
     #[test]
     fn a_console_is_opened_where_a_browser_signs() {
         for (text, origin) in [

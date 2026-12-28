@@ -114,6 +114,6 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 
 ## Not supported yet
 
-`LISTEN`, `DECLARE CURSOR`, views, triggers and functions of your own, among others that [What works
-in SQL](support/sql.md) lists. (`UNLISTEN` and `CLOSE ALL`, which connection pools send, are
+`LISTEN`, `DECLARE CURSOR`, triggers and functions of your own, among others that [What works in
+SQL](support/sql.md) lists. (`UNLISTEN` and `CLOSE ALL`, which connection pools send, are
 accepted and do nothing.)

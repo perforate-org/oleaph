@@ -3,7 +3,9 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 use sha2::{Digest as _, Sha256};
 
@@ -11,7 +13,7 @@ use super::apps::{
     GUEST, WEB_GUEST, committee_of_one, controlled_from, edition_of, http, on_ledger, peer_of,
 };
 use super::objects::{SECRET, keeping, s3};
-use super::{Console, ask_for, key_of, once};
+use super::{Console, OLEAPH, ask_for, key_of, once};
 
 /// Waits, through rounds of the node's `chore`, until the app under the path
 /// `site.1` at `site.0` answers the path `asked.0` with `asked.1`.
@@ -244,6 +246,180 @@ fn a_job_of_a_publisher_asks_the_node_over_http() {
         let (done, said) = deploy(whose, rest);
         assert!(!done && said.contains(why), "{said}");
     }
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// A checkout in `dir` of the branch `main` of a repository, and its commit.
+fn checkout(dir: &Path) -> String {
+    let git = |line: &str| {
+        let mut git = Command::new("git");
+        let ran = git.current_dir(dir).args(line.split(' ')).output().unwrap();
+        assert!(ran.status.success(), "{line}: {ran:?}");
+        String::from_utf8(ran.stdout).unwrap().trim().to_owned()
+    };
+    let _made = git("init --initial-branch=main");
+    let _named = git("remote add origin https://me:hush@git.example/shop");
+    let _committed = git(
+        "-c user.name=me -c user.email=me@git.example -c commit.gpgsign=false \
+         commit --allow-empty --message=one",
+    );
+    git("rev-parse HEAD")
+}
+
+//= docs/apps.md#see-who-published-what
+//# it is its principal in place of the service, and what it says of the
+//# repository, the branch and the commit
+#[test]
+fn a_machine_puts_an_app_with_a_key_of_its_own() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, web, _) = controlled_from(dir.path(), afar.path());
+    let folder = tempfile::tempdir().unwrap();
+    let _script = built(folder.path(), GUEST, "// one");
+    let commit = checkout(folder.path());
+    let key = |whose: &str| {
+        let at = folder.path().join(whose);
+        let (told, principal) = once("key", &[at.to_str().unwrap(), "--publisher"]);
+        assert!(told, "{principal}");
+        principal
+    };
+    let (mine, _other) = (key("mine"), key("other"));
+    let enrolled = format!("publishers default add site bucket:pages key {mine} live");
+    let listed = console.ask(&enrolled, 1);
+    let number = listed.trim().split(' ').next().unwrap();
+    let node = format!("http://{web}");
+    let deploy = |rest: &[&str]| {
+        let to = ["site", "--to", &node, "--publisher", number, "--from", "."];
+        let mut deploy = Command::new(OLEAPH);
+        let deploy = deploy.current_dir(folder.path()).arg("deploy");
+        let ran = deploy.args(to).args(rest).output().unwrap();
+        let said = [ran.stdout, ran.stderr].concat();
+        (ran.status.success(), String::from_utf8(said).unwrap())
+    };
+    for (rest, why) in [
+        (["--key", "none"].as_slice(), "No such file"),
+        (&["--key", "other"], "answered 40"),
+        (&["--key", "mine", "--branch", ""], "each with a name"),
+    ] {
+        let (done, said) = deploy(rest);
+        assert!(!done && said.contains(why), "{said}");
+    }
+    let (done, said) = deploy(&["--key", "mine"]);
+    assert!(done, "{said}");
+    let told = console.ask("history default site", 1);
+    let by =
+        format!(" publisher {number} key {mine} https://git.example/shop branch:main {commit}");
+    assert!(told.trim().ends_with(&by), "{told}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// What a Radicle node's CI broker reads and logs of `oleaph radicle site` in
+/// `dir`, which has another adapter do the build, for telling it `told` of the
+/// repository `rad:z1`: whether all went well comes first. Each of `env` is
+/// set for it to `.`.
+fn broker(dir: &Path, adapter: &str, told: &str, env: &[&str]) -> (bool, String, String) {
+    let mut radicle = Command::new(OLEAPH);
+    let radicle = radicle.current_dir(dir).args(["radicle", "site"]);
+    let options = ["--key", "mine", "--settings", "to.toml", "--storage", "rad"];
+    let radicle = radicle.args(options).args(["--", "sh", "-c", adapter]);
+    let radicle = radicle.envs(env.iter().map(|name| (name, ".")));
+    let radicle = radicle.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut radicle = radicle.stderr(Stdio::piped()).spawn().unwrap();
+    let line = format!(
+        r#"{{"request":"trigger","version":1,"repository":{{"id":"rad:z1","name":"site","description":"","private":false,"default_branch":"main","delegates":[]}},{told}}}"#
+    );
+    let mut input = radicle.stdin.take().unwrap();
+    writeln!(input, "{line}").unwrap();
+    drop(input);
+    let ran = radicle.wait_with_output().unwrap();
+    let [read, logged] = [ran.stdout, ran.stderr].map(|said| String::from_utf8(said).unwrap());
+    (ran.status.success(), read, logged)
+}
+
+#[test]
+fn what_a_radicle_node_tells_of_is_built_and_put_in_place() {
+    const BEGUN: &str = r#"{"response":"triggered","run_id":{"id":"one"}}"#;
+    const GOOD: &str = r#"{"response":"finished","result":"success"}"#;
+    const BAD: &str = r#"{"response":"finished","result":"failure"}"#;
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, web, _) = controlled_from(dir.path(), afar.path());
+    let folder = tempfile::tempdir().unwrap();
+    let at = folder.path();
+    let _script = built(at, GUEST, "// one");
+    let commit = checkout(at);
+    let bare = ["clone", "--quiet", "--bare", ".", "rad/z1"];
+    let cloned = Command::new("git").current_dir(at).args(bare).status();
+    assert!(cloned.unwrap().success(), "the node's own copy");
+    let (made, key) = once("key", &[at.join("mine").to_str().unwrap(), "--publisher"]);
+    assert!(made, "{key}");
+    let mut enrol = |right: &str, lines| {
+        let adds = format!("publishers default add site bucket:pages key {key} {right}");
+        let listed = console.ask(&adds, lines);
+        let mut all = listed.lines().filter(|line| line.ends_with(right));
+        all.next().unwrap().split(' ').next().unwrap().to_owned()
+    };
+    let (live, pulls) = (enrol("live", 1), enrol("pr", 2));
+    let settings = |merged: &str| {
+        let text = format!(
+            "[deploy.site]\nto = \"http://{web}\"\npublisher = \"{merged}\"\n\
+             pr-publisher = \"{pulls}\"\nfrom = \".\"\n"
+        );
+        std::fs::write(at.join("to.toml"), text).unwrap();
+    };
+    settings(&live);
+    let says = |last: &str| format!("read told; echo '{BEGUN}'; echo '{last}'");
+    let push = |tip: &str| {
+        format!(
+            r#""event_type":"push","before":"{tip}","after":"{tip}","branch":"main","commits":["{tip}"]"#
+        )
+    };
+
+    // A build that failed is told as it is.
+    let failed = broker(at, &says(BAD), &push(&commit), &[]);
+    assert_eq!(failed, (true, format!("{BEGUN}\n{BAD}\n"), String::new()));
+    // Anybody may push a branch of that name, which the node does not take for
+    // the repository's.
+    let good = format!("{BEGUN}\n{GOOD}\n");
+    let logs = |told: &str, env: &[&str]| {
+        let (went, heard, log) = broker(at, &says(GOOD), told, env);
+        assert!(went && heard == good, "{heard}{log}");
+        log
+    };
+    let astray = logs(&push(&"0a".repeat(20)), &[]);
+    assert!(astray.starts_with("not deployed: "), "{astray}");
+    // Nor is what is built from a folder at any commit.
+    let local = logs(&push(&commit), &["RADICLE_CI_ADAPTER_SOURCE_DIR"]);
+    assert_eq!(local, "", "built alone");
+    // No word on how it went is no good one.
+    for silent in [
+        "read told",
+        "read told; echo hello",
+        "exit 1",
+        &format!("{}; exit 1", says(GOOD)),
+    ] {
+        let (ended, heard, why) = broker(at, silent, &push(&commit), &[]);
+        assert!(!ended && !heard.contains(GOOD), "{silent}: {heard}{why}");
+    }
+    let none = "ok: site has no history";
+    assert_eq!(console.ask("history default site", 1).trim(), none);
+
+    let placed = logs(&push(&commit), &[]);
+    assert!(placed.contains("\nok: "), "{placed}");
+    let told = console.ask("history default site", 1);
+    let by = format!(" publisher {live} key {key} rad:z1 branch:main {commit}");
+    assert!(told.trim().ends_with(&by), "{told}");
+
+    let patch = format!(
+        r#""event_type":"patch","action":"Created","patch":{{"id":"{}","after":"{commit}","commits":["{commit}"]}}"#,
+        "0000000000007".to_owned() + &"b".repeat(27)
+    );
+    let shown = logs(&patch, &[]);
+    assert!(shown.contains(" of site-pr-7 "), "{shown}");
+
+    // What could not be put in place is a failure to the broker too.
+    settings(&"0".repeat(32));
+    let (done, read, logged) = broker(at, &says(GOOD), &push(&commit), &[]);
+    assert!(!done && read == format!("{BEGUN}\n{BAD}\n"), "{read}");
+    assert!(logged.contains("answered 404"), "{logged}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

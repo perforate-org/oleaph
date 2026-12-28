@@ -42,6 +42,8 @@ fn free() -> String {
     socket.local_addr().unwrap().to_string()
 }
 
+//= docs/storage.md#where-chunks-are-stored-in-a-cft-space
+//# The leader picks a code by the number of such nodes
 #[test]
 fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
     let root = tempfile::tempdir().unwrap();
@@ -142,6 +144,9 @@ fn parts(dir: &Path) -> Vec<String> {
     names.map(|name| part(name.to_str().unwrap())).collect()
 }
 
+//= docs/storage.md#where-chunks-are-stored-in-a-bft-space
+//# Each member then cuts its own piece, and deletes the whole chunk once all
+//# members have theirs.
 #[test]
 fn the_members_of_a_committee_keep_a_piece_each_of_a_large_object() {
     let root = tempfile::tempdir().unwrap();

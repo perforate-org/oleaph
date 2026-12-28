@@ -1,4 +1,5 @@
 mod files;
+mod machine;
 
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
@@ -93,6 +94,11 @@ impl Ledger for Arc<Book> {
             "games" => Grant::Live(main()),
             "waits" => Grant::Candidates(main()),
             "pulls" => Grant::PullRequests,
+            "mine" => {
+                let app = "shop".parse().unwrap();
+                let enrolment = Enrolment::new(app, machine::publisher());
+                return Ok((id == ID).then(|| Standing::new(enrolment, 3)));
+            }
             "broken" => return Err(MetaError::NoLeader),
             _ => return Ok(None),
         };
@@ -301,6 +307,8 @@ async fn a_job_puts_a_version_by_its_token() {
     }
 }
 
+//= docs/apps.md#let-a-ci-service-publish-an-app
+//# show the version of a pull request, on data of its own
 #[tokio::test]
 async fn a_pull_request_s_job_puts_an_app_of_its_own_and_removes_it() {
     let entrance = entrance();
