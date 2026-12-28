@@ -144,7 +144,12 @@ fn mismatch(error: &quinn::ConnectionError) -> Option<Mismatch> {
         quinn::ConnectionError::TransportError(error) => {
             ended(error.code, AlertDescription::AccessDenied).then_some(Mismatch::Impostor)
         }
-        _ => None,
+        quinn::ConnectionError::VersionMismatch
+        | quinn::ConnectionError::ApplicationClosed(_)
+        | quinn::ConnectionError::Reset
+        | quinn::ConnectionError::TimedOut
+        | quinn::ConnectionError::LocallyClosed
+        | quinn::ConnectionError::CidsExhausted => None,
     }
 }
 
@@ -184,10 +189,10 @@ fn unread(error: quinn::ReadToEndError) -> io::Error {
 /// so.
 fn unsent(error: io::Error) -> io::Error {
     let kind = io::ErrorKind::NotConnected;
-    match Mismatch::of(&error) {
-        Some(mismatch) => io::Error::new(kind, mismatch),
-        None => io::Error::new(kind, error),
-    }
+    Mismatch::of(&error).map_or_else(
+        || io::Error::new(kind, error),
+        |mismatch| io::Error::new(kind, mismatch),
+    )
 }
 
 /// Opens [`QuicLink`]s from one endpoint.

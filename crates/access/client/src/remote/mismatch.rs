@@ -50,3 +50,10 @@ pub enum Unheard {
         why: Mismatch,
     },
 }
+
+impl Unheard {
+    /// What asking `node`, reached as `peer`, tells by failing with `error`.
+    pub(crate) fn telling(node: NodeId, peer: Peer, error: &io::Error) -> Self {
+        Mismatch::of(error).map_or(Self::Silent, |why| Self::Mismatched { node, peer, why })
+    }
+}

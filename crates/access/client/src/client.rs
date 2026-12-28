@@ -45,9 +45,7 @@ use crate::across::Mixed;
 use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{
-    Call, JUDGE_PATIENCE, Judging, Mismatch, Placed, Reach, Reply, Request, Takes, Unheard,
-};
+use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request, Takes, Unheard};
 use crate::shards::time::Time;
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
@@ -584,13 +582,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                     return Ok(());
                 }
                 Some(Err(error)) if unheard == Unheard::Silent => {
-                    if let Some(why) = Mismatch::of(&error) {
-                        unheard = Unheard::Mismatched {
-                            node: id,
-                            peer,
-                            why,
-                        };
-                    }
+                    unheard = Unheard::telling(id, peer, &error);
                 }
                 Some(Ok(_) | Err(_)) | None => {}
             }
