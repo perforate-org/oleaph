@@ -209,15 +209,8 @@ impl Prepared {
         told: &[u32],
     ) -> Result<Self, Refusal> {
         let parsed = match Parsed::of(text.clone()) {
-            Err(Unfit::Defining(defining)) => {
-                return Ok(Self::bare(Statement::Data(Data {
-                    verb: defining.verb(),
-                    text,
-                    sets: Vec::new(),
-                    locks: Vec::new(),
-                    recalls: Vec::new(),
-                })));
-            }
+            Err(Unfit::Defining(defining)) => return Ok(Self::silent(defining.verb(), text)),
+            Err(Unfit::Granting(permitting)) => return Ok(Self::silent(permitting.verb(), text)),
             parsed => parsed?,
         };
         let shape = tables.shape(&parsed).await?;
@@ -260,6 +253,17 @@ impl Prepared {
             parameters: parameters.collect(),
             columns: columns.collect(),
         })
+    }
+
+    /// `text`, which does `verb` and takes and gives nothing.
+    const fn silent(verb: Verb, text: Text) -> Self {
+        Self::bare(Statement::Data(Data {
+            verb,
+            text,
+            sets: Vec::new(),
+            locks: Vec::new(),
+            recalls: Vec::new(),
+        }))
     }
 
     /// `statement`, which takes and gives nothing.

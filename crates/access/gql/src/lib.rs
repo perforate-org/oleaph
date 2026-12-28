@@ -63,6 +63,7 @@ pub use leaph_sql::{Shape, Verb};
 pub use parsed::defining::{Defining, Definition, Pace, Piece, TableChange};
 pub use parsed::granting::{Granting, Whom};
 pub use parsed::indexing::{Dependents, IndexChange, Labeled, Otherwise, Wanted};
+pub use parsed::permitting::{Permission, Permitting};
 pub use parsed::text::{Text, numbered};
 pub use parsed::{Parsed, Unfit};
 pub use plan::SystemQuery;

@@ -27,6 +27,8 @@ impl From<&Unanswered> for State {
             Unanswered::Broken(Broken::Fault(why)) => Self::from(why),
             Unanswered::Broken(Broken::TooMany) => Self::TooLarge,
             Unanswered::Denied(_) => Self::Forbidden,
+            // Whoever it names is nobody, or was not given that.
+            Unanswered::Ungranted(Ungranted::Mistaken(_)) => Self::NoSetting,
             Unanswered::Breach { why, .. } => Self::from(*why),
             Unanswered::Undone => Self::Failed,
             Unanswered::Unheard => Self::Unknown,
