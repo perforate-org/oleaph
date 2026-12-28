@@ -325,6 +325,9 @@ const RENEWED: &str = "oleaph; fwd=stale; stored";
 const FIRST: &str = "oleaph; fwd=uri-miss; stored";
 const OWN: &str = "oleaph; fwd=uri-miss";
 
+//= docs/apps.md#kept-pages
+//# Before every answer the node checks that the data and the app are still the
+//# same, so a change shows on the next view.
 #[tokio::test(start_paused = true)]
 async fn a_page_kept_is_served_until_what_it_shows_changes() {
     let (pages, shop) = kept().await;
@@ -834,6 +837,8 @@ const DONE: Duration = Duration::from_millis(1);
 
 const ROOMY: usize = 1 << 20;
 
+//= docs/apps.md#kept-pages
+//# in memory and in files that outlast a restart
 #[tokio::test(start_paused = true)]
 async fn a_page_on_disk_outlasts_the_server() {
     let (dir, shop) = (TempDir::new().unwrap(), Shop::new());

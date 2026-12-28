@@ -315,11 +315,15 @@ module locks {
   // Properties
   // ------------------------------------------------------------------
 
+  //= docs/postgresql.md#locks
+  //# hold across all nodes
   /// No two believe that they have what they cannot both have.
   val oneAtATime = tuples(Connections, Connections).forall(((one, other)) =>
     one != other and believes(one) and believes(other) implies
       not(excludes(me(one), me(other))))
 
+  //= docs/postgresql.md#locks
+  //# a transaction that it began while it held a lock is not committed
   /// No transaction that began with the lock went past somebody who had it.
   val nonePast = past == Set()
 

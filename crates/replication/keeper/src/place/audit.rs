@@ -144,7 +144,7 @@ mod tests {
     use oleaph_objects::Moment;
     use proptest::prelude::*;
 
-    use super::{Drawn, MOST, PERIOD, draw};
+    use super::{Drawn, PERIOD, draw};
     use crate::name::{FileName, PageName, Sheet};
 
     /// A moment of 2027, `millis` after its start.
@@ -153,6 +153,8 @@ mod tests {
     }
 
     proptest! {
+        //= docs/copies.md#copy-buckets
+        //# It reads a copy of up to 480 MiB in full every 30 days.
         #[test]
         fn a_period_reads_something_of_each_stretch(
             all in 1_u64..5000,
@@ -165,7 +167,7 @@ mod tests {
                 .flat_map(|pair| Drawn::between(at(pair[0]), at(pair[1])).stretches(all))
                 .collect();
             due.sort_unstable_by_key(|stretch| stretch.start);
-            prop_assert_eq!(due.len(), usize::try_from(all.min(MOST)).unwrap());
+            prop_assert_eq!(due.len(), usize::try_from(all.min(480)).unwrap());
             let mut end = 0;
             for stretch in due {
                 prop_assert_eq!(stretch.start, end);
@@ -184,6 +186,8 @@ mod tests {
         assert_eq!(Drawn::between(at(0), at(PERIOD)).stretches(0).count(), 0);
     }
 
+    //= docs/copies.md#copy-buckets
+    //# It reads a copy of up to 480 MiB in full every 30 days.
     #[test]
     fn frames_are_drawn_from_all_files() {
         let long = Sheet::Bundle(FileName::of([1; 16], &vec![0; 3 << 20]));
