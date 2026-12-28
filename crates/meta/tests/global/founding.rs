@@ -105,7 +105,7 @@ fn a_space_moves_to_a_shard_founded_for_it_once_that_runs() {
     done(&start(&mut directory, &north, &heirs));
     assert_eq!(wanted(&directory), None);
     let sharers = Tenants::sharers(directory.ledger.kv()).unwrap();
-    assert_eq!(sharers, [(EAST, None), (NORTH, Some(SHOP))]);
+    assert_eq!(sharers, [(EAST, Taking::Any), (NORTH, Taking::Only(SHOP))]);
     let awaits = listed(&directory).awaits(SHOP).unwrap();
     assert_eq!(awaits.0, NORTH, "on its way there");
     let once = start(&mut directory, &north, &heirs);
@@ -118,7 +118,7 @@ fn a_shard_founded_for_all_is_shared_once_it_runs() {
     done(&found(&mut directory, (EAST, NORTH), Purpose::Shared));
     let heirs = born(&mut directory, &founded(NORTH, 1));
     let sharers = |side: &Side| Tenants::sharers(side.ledger.kv()).unwrap();
-    assert_eq!(sharers(&directory), [(EAST, None)]);
+    assert_eq!(sharers(&directory), [(EAST, Taking::Any)]);
     let unproved = ask(&mut directory, &Ask::Start(EAST), None);
     assert_eq!(refusal(&unproved), "no proof shows that s5 runs");
     // Another shard's proof shows nothing of it.
@@ -126,7 +126,10 @@ fn a_shard_founded_for_all_is_shared_once_it_runs() {
     let other = ask(&mut directory, &Ask::Start(EAST), Some(east));
     assert_eq!(refusal(&other), "no proof shows that s5 runs");
     done(&start(&mut directory, &sharing(NORTH, EAST), &heirs));
-    assert_eq!(sharers(&directory), [(EAST, None), (NORTH, None)]);
+    assert_eq!(
+        sharers(&directory),
+        [(EAST, Taking::Any), (NORTH, Taking::Any)]
+    );
 }
 
 #[test]
@@ -202,9 +205,12 @@ fn a_steward_shares_a_shard_founded_for_a_space_that_is_gone() {
     done(&start(&mut directory, &sharing(NORTH, EAST), &heirs));
     assert_eq!(wanted(&directory), None);
     let sharers = |side: &Side| Tenants::sharers(side.ledger.kv()).unwrap();
-    assert_eq!(sharers(&directory), [(EAST, None)]);
+    assert_eq!(sharers(&directory), [(EAST, Taking::Any)]);
     done(&share(&mut directory, NORTH));
-    assert_eq!(sharers(&directory), [(EAST, None), (NORTH, None)]);
+    assert_eq!(
+        sharers(&directory),
+        [(EAST, Taking::Any), (NORTH, Taking::Any)]
+    );
 }
 
 #[test]
@@ -216,7 +222,7 @@ fn a_shard_that_a_steward_shared_before_it_was_shown_to_run_stays_shared() {
     done(&share(&mut directory, NORTH));
     done(&start(&mut directory, &sharing(NORTH, EAST), &heirs));
     let sharers = Tenants::sharers(directory.ledger.kv()).unwrap();
-    assert_eq!(sharers, [(EAST, None), (NORTH, None)]);
+    assert_eq!(sharers, [(EAST, Taking::Any), (NORTH, Taking::Any)]);
     assert_eq!(wanted(&directory), None);
     assert_eq!(listed(&directory).shard(), EAST);
 }

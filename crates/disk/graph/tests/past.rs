@@ -136,12 +136,22 @@ impl Shard {
         let mut listed = Vec::new();
         let mut rest = Some(Roster::new(label, all, 2));
         while let Some(roster) = rest {
-            let page = self.past.list(&self.graph, &roster, |made| made <= version);
+            let seen = (version, |made| made <= version);
+            let page = self.past.list(&self.graph, &roster, seen);
             assert!(page.len() <= 2, "no more than asked for");
             rest = roster.rest(&page);
             listed.extend(page);
         }
         listed
+    }
+
+    /// How many vertices carry `label` as of `version`.
+    fn counted_at(&self, version: u64, label: Option<NodeLabel>) -> usize {
+        // However few it wants of a page.
+        let roster = Roster::new(label, Vgp::new(0)..=Vgp::new(3), 1);
+        let seen = (version, |made| made <= version);
+        let count = self.past.count(&self.graph, &roster, seen);
+        usize::try_from(count).unwrap()
     }
 
     /// The edges of `vertex` as they are now, told from its neighbors.
@@ -190,6 +200,31 @@ fn a_change_seen_after_one_not_seen_is_read_alone() {
     assert_eq!(read(&|made| made != 4), Ok(vec![c]), "the later one");
     assert_eq!(read(&|made| made != 5), Ok(vec![b]), "the earlier one");
     assert_eq!(read(&|made| made < 4), Ok(vec![]), "neither");
+}
+
+#[test]
+fn a_vertex_is_listed_and_counted_by_the_changes_seen_alone() {
+    let mut shard = Shard::new();
+    let [a, b] = [1, 2].map(|vgp| shard.vertex(vgp));
+    let label = NodeLabel::new(0);
+    for vertex in [a, b] {
+        let _labeled = shard.apply(&Change::AddNodeLabel { vertex, label });
+    }
+    let _taken = shard.apply(&Change::RemoveNodeLabel { vertex: a, label });
+    let roster = Roster::new(Some(label), Vgp::new(0)..=Vgp::new(3), 9);
+    let found = |until, sees: &dyn Fn(u64) -> bool| {
+        let listed = shard.past.list(&shard.graph, &roster, (until, sees));
+        let count = shard.past.count(&shard.graph, &roster, (until, sees));
+        assert_eq!(u64::try_from(listed.len()), Ok(count));
+        listed
+    };
+    assert_eq!(found(5, &|_| true), [b], "now");
+    assert_eq!(found(4, &|made| made <= 4), [a, b], "before the last");
+    assert_eq!(found(3, &|made| made <= 3), [a]);
+    assert_eq!(found(2, &|made| made <= 2), []);
+    // One that was late, of those that came after what is not seen.
+    assert_eq!(found(3, &|made| made != 4), []);
+    assert_eq!(found(2, &|made| made <= 2 || made == 4), [b]);
 }
 
 #[test]
@@ -469,6 +504,9 @@ proptest! {
                 let label = label.map(NodeLabel::new);
                 let mut listed = shard.listed_at(version, label);
                 listed.extend(right.listed_at(version, label));
+                let counted = [&shard, &right].map(|half| half.counted_at(version, label));
+                let counted: usize = counted.into_iter().sum();
+                prop_assert_eq!(counted, listed.len(), "{:?} at {}", label, version);
                 prop_assert_eq!(listed, there(label), "{:?} at {}", label, version);
             }
             // By label and direction, as one hop reads them, and then by
