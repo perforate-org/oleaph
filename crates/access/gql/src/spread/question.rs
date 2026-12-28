@@ -127,7 +127,7 @@ impl Posed {
     pub fn new(question: Question) -> Result<Self, Unfit> {
         let Question { asked, seen } = question;
         let prepared = asked.prepared()?;
-        let known = || Known::new(asked.mark(), prepared.lowered().layouts.clone());
+        let known = || Known::new(asked.mark(), prepared.lowered.layouts.clone());
         let seen = seen.map(|visible| (visible, known()));
         Ok(Self {
             prepared,
@@ -184,7 +184,7 @@ impl Posed {
         E: Error + Send,
         G: Graph<Error = Apart<E>>,
     {
-        let Lowered { plan, layouts, .. } = self.prepared.lowered();
+        let Lowered { plan, layouts, .. } = &self.prepared.lowered;
         let mut run = Run::new(graph, layouts.clone()).given(self.given.clone());
         let began = vec![Row::default()];
         let rows = batched(&mut run, &plan.steps, began, &effort).await?;

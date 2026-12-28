@@ -175,8 +175,7 @@ pub(crate) fn lower(
         Purpose::Read | Purpose::Change(Ending::Result) => scope.visible(),
     };
     let sequences = std::mem::take(&mut lower.sequences);
-    let settled = lower.terms.settled();
-    let (known, unknown) = lower.terms.into_names();
+    let (known, unknown, settled) = lower.terms.into_parts();
     let Declared { steps, told } = match purpose {
         Purpose::Read => {
             let slots: Vec<_> = columns.iter().map(|(_, slot)| *slot).collect();

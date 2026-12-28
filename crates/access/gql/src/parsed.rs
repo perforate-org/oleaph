@@ -2,7 +2,9 @@
 
 pub(crate) mod defining;
 pub(crate) mod granting;
+pub(crate) mod handed;
 pub(crate) mod indexing;
+mod kept;
 pub(crate) mod permitting;
 mod plans;
 pub(crate) mod prepared;
@@ -26,7 +28,9 @@ use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
 use leaph_sql::{Effect, Lock, Recall, Set, Shape, Source, SqlError, Verb};
 
 use self::defining::Defining;
+use self::handed::Handed;
 use self::indexing::IndexChange;
+use self::kept::Kept;
 use self::permitting::Permitting;
 use self::plans::Plans;
 use self::prepared::Prepared;
@@ -34,8 +38,6 @@ use self::returned::Scales;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
 use crate::catalog::system::names;
-use crate::kept::Kept;
-use crate::kept::handed::Handed;
 use crate::plan::SystemQuery;
 use crate::plan::column::ResultColumn;
 use crate::plan::given::{Given, NOW};

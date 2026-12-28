@@ -6,7 +6,7 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
 use crate::catalog::mark::Mark;
-use crate::kept::handed::Handed;
+use crate::parsed::handed::Handed;
 use crate::parsed::prepared::Prepared;
 use crate::parsed::text::Text;
 use crate::parsed::{Parsed, Unfit};
@@ -32,7 +32,7 @@ impl Asked {
 
     /// The mark of the indexes that its plan may go by.
     pub(crate) fn mark(&self) -> Mark {
-        self.names.catalog().mark()
+        self.names.catalog.mark()
     }
 
     /// The values of its parameters.
@@ -42,7 +42,7 @@ impl Asked {
 
     /// Its plan.
     pub(crate) fn prepared(&self) -> Result<Arc<Prepared>, Unfit> {
-        Parsed::of(&self.text)?.prepared(self.names.catalog(), self.given.all())
+        Parsed::of(&self.text)?.prepared(&self.names.catalog, self.given.all())
     }
 
     /// Appends it: `text | count u32 (name value)* | names`.

@@ -702,7 +702,7 @@ impl Going {
             rows,
         } = fragment;
         let (prepared, given, seen) = Posed::new(question)?.into_parts();
-        let Lowered { plan, layouts, .. } = prepared.lowered();
+        let Lowered { plan, layouts, .. } = &prepared.lowered;
         let (mut plan, layouts) = (plan.clone(), layouts.clone());
         let columns = plan.columns.iter().map(|(_, slot)| *slot).collect();
         let returned = list.returned(&mut plan.steps, columns);
