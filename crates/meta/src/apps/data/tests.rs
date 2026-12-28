@@ -9,7 +9,7 @@ use oleaph_storage::{
 };
 use proptest::prelude::*;
 
-use super::looked::{Far, Left, Look, Looked};
+use super::looked::{Far, Left, Look, Looked, all, keep};
 use super::{Data, Goal, Migration, Unreadable, hear, know, migration};
 use crate::apps::history::{Act, Author, Change};
 use crate::apps::starting::{Came, Started, settle};
@@ -296,6 +296,47 @@ fn a_registry_tells_which_apps_change_the_format_of_their_data() {
 
     let mut settled = Region::with(ONE);
     assert_eq!(registered(&mut settled).changing(GAMES).next(), None);
+}
+
+#[test]
+fn what_is_said_of_an_app_is_not_said_of_that_of_another_space() {
+    let mut kv = KvState::default();
+    let mut txn = Applying::new(&mut kv);
+    let elsewhere = SpaceId::new(3);
+    let look = Look::new(Writing::FIRST, keys("all"), Left::Some);
+    let looked = Looked::new((GAMES, shop()), ShardId::new(5), look.clone());
+    assert!(keep(&mut txn, &looked).unwrap());
+    assert_eq!(all(&mut txn, (elsewhere, &shop())).unwrap(), []);
+    let said = [(ShardId::new(5), look)];
+    assert_eq!(all(&mut txn, (GAMES, &shop())).unwrap(), said);
+}
+
+#[test]
+fn whoever_asks_is_told_how_far_each_shard_is() {
+    let mut region = Region::changed();
+    assert!(region.says("first", region.writing(), Left::Some));
+    assert_eq!(
+        region.told().to_string(),
+        "writes 2\nholds 1 2\ns5 rewrites"
+    );
+
+    let stopped = Left::Stopped("at `k`: no such field".into());
+    assert_eq!(stopped.to_string(), "stopped at `k`: no such field");
+
+    let mut waiting = Region::with(ONE);
+    assert_eq!(waiting.deploys(TWO), Turned::Made);
+    assert_eq!(
+        waiting.told().to_string(),
+        "writes 1\nholds 1\nnext 2, once every shard runs this version"
+    );
+}
+
+#[test]
+fn a_format_that_is_not_read_is_named_to_whoever_asked() {
+    let unread = Unreadable::new(format(7));
+    let mut out = Vec::new();
+    unread.encode(&mut out);
+    assert_eq!(Unreadable::decode(&mut Reader::new(&out)), Ok(unread));
 }
 
 #[test]

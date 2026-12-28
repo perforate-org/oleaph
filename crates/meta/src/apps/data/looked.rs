@@ -8,7 +8,7 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_shard::{ShardId, SpaceId};
-use oleaph_storage::{AppName, KvStateOn, Medium, Snag, Spans, Writing};
+use oleaph_storage::{AppName, KvStateOn, Medium, Spans, Writing};
 
 use crate::Result;
 use crate::apps::{beginning, named_key, spelled};
@@ -45,11 +45,7 @@ impl Left {
         };
         rewriting.stopped().map_or(Self::Some, |stopped| {
             let reason = String::from_utf8_lossy(stopped.reason());
-            Self::Stopped(beginning(match stopped.at() {
-                Snag::Value(key) => format!("at the value of `{}`: {reason}", key.escape_ascii()),
-                Snag::Change(format) => format!("at the change to format {format}: {reason}"),
-                _ => reason.into_owned(),
-            }))
+            Self::Stopped(beginning(format!("{}: {reason}", stopped.at())))
         })
     }
 

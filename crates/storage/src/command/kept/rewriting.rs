@@ -8,6 +8,7 @@
 //! looked at. `specs/shapes` checks that no value of before is left then.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -42,6 +43,16 @@ pub enum Snag {
     Value(Vec<u8>),
     /// What the change to this format does once.
     Change(Format),
+}
+
+/// Where that was, as in ``at the value of `orders/7` ``.
+impl fmt::Display for Snag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Value(key) => write!(f, "at the value of `{}`", key.escape_ascii()),
+            Self::Change(format) => write!(f, "at the change to format {format}"),
+        }
+    }
 }
 
 /// Why the rewriting of an app's values stopped: it goes on once another
