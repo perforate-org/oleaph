@@ -54,19 +54,25 @@ pub struct Seat {
 impl Seat {
     /// Seats the node of `credentials` at the shard of `charter`: in the
     /// first committee if the charter names it, or else as one a later
-    /// committee holds, or will.
+    /// committee holds, or will. Its replica, and those of the shards its
+    /// splits make, keep of their keys in memory what `allowance` allows them
+    /// together, with all others it is given to.
     ///
     /// # Errors
     ///
     /// When the charter names the node under another transport key.
-    pub fn new(charter: Charter, credentials: Credentials) -> Result<Self, CharterError> {
+    pub fn new(
+        charter: Charter,
+        credentials: Credentials,
+        allowance: Allowance,
+    ) -> Result<Self, CharterError> {
         charter.check_transport(credentials.node(), credentials.transport())?;
         Ok(Self {
             charter,
             credentials,
             founding: None,
             trail: None,
-            allowance: Allowance::default(),
+            allowance,
         })
     }
 
@@ -86,14 +92,6 @@ impl Seat {
             trail: bytes,
             ..self
         }
-    }
-
-    /// The same, whose replica, and those of the shards its splits make,
-    /// keep of their keys in memory what `allowance` allows them together,
-    /// with all others it is given to.
-    #[must_use]
-    pub fn within(self, allowance: Allowance) -> Self {
-        Self { allowance, ..self }
     }
 
     /// Starts the node's replica of the shard, with its journal in `dir`,
@@ -314,5 +312,20 @@ fn trailing(member: Member, trail: Option<NonZeroU64>) -> Member {
     match trail {
         Some(bytes) => member.trailing(bytes.get()),
         None => member,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU64;
+
+    use super::{allowance, memory};
+
+    #[test]
+    fn keys_take_what_they_are_told_or_half_of_what_there_is() {
+        let told = NonZeroU64::new(3 << 20);
+        assert_eq!(allowance(told).limit(), 3 << 20);
+        let half = memory::usable().unwrap().div_euclid(2);
+        assert_eq!(allowance(None).limit(), half);
     }
 }

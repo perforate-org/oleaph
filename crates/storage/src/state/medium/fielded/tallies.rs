@@ -446,7 +446,29 @@ mod tests {
         assert_eq!(tallies.after(&[0]), Some(vec![2]));
         assert_eq!(tallies.after(&[2]), Some(vec![4]));
         assert_eq!(tallies.after(&[4]), None);
-        assert!(whole > MOST.div_euclid(2), "more than one holds");
+        let two = quarter.saturating_mul(2);
+        assert_eq!(tallies.reaching(two), Some((vec![0], 0)));
+        let more = two.saturating_add(1);
+        assert_eq!(tallies.reaching(more), Some((vec![2], two)));
+        assert_eq!(tallies.reaching(whole.saturating_add(1)), None);
+    }
+
+    #[test]
+    fn tallies_are_the_same_only_stretch_by_stretch() {
+        let of = |keys: &[u8]| {
+            let mut tallies = Tallies::default();
+            for key in keys {
+                let _crowded = tallies.shift(&[*key], Tally::default(), tally(*key, 9));
+            }
+            tallies
+        };
+        let two = of(&[1, 2]);
+        assert_eq!(two, of(&[2, 1]));
+        assert_ne!(two, of(&[1]), "another key");
+        let mut parted = two.clone();
+        parted.cut((vec![2], tally(1, 9)));
+        assert_ne!(two, parted, "the same keys in two");
+        assert_eq!(parted.weight(), two.weight());
     }
 
     #[test]
