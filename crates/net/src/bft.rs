@@ -13,7 +13,7 @@
 //! wire hands it on to the node as a [`Birth`], to start a replica of.
 //!
 //! The server hands what a committee's member sends to the shard's
-//! replica's [`Inlet`], a thread of its own: taking a message in writes
+//! replica's [`Inlet`], threads of its own: taking a message in writes
 //! the replica's journal. A timer that expires runs on a blocking thread,
 //! and so does the replica's beat: a task has it ask again, now and then,
 //! for what did not come, for as long as it lives.
