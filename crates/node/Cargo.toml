@@ -81,6 +81,9 @@ lenticel-core.workspace = true
 lenticel-runner.workspace = true
 rustix = { version = "1.1", features = ["fs"] }
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+
 [features]
 default = ["lua", "wasm"]
 # Lua scripts (`EVAL`, `EVALSHA`): every node of a cluster must run them

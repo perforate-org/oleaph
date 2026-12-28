@@ -454,7 +454,7 @@ impl Runner {
         if names || ended.is_some() {
             self.ledger.name()?;
         }
-        self.archive.gather(&mut self.ledger)?;
+        self.gather()?;
         if self.ledger.falls() || ended.is_some() {
             saved = self.keep(due.base.as_ref(), ended.as_ref())?.or(saved);
         }
@@ -546,6 +546,15 @@ impl Runner {
         // disk before that.
         self.archive.take(snapshot, None, &mut self.ledger)?;
         Ok(before)
+    }
+
+    /// Writes keys of the ledger into files, as [`Archive::gather`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Archive::gather`].
+    pub(super) fn gather(&mut self) -> io::Result<()> {
+        self.archive.gather(&mut self.ledger)
     }
 
     /// Settles on the newest state it has, which `shown` shows to others.

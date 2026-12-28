@@ -19,6 +19,10 @@ pub trait Gathers {
     #[must_use]
     fn changed(&self) -> Footprint;
 
+    /// How many keys those are.
+    #[must_use]
+    fn waiting(&self) -> usize;
+
     /// The keys of the field most of whose bytes changed, to take into new
     /// ones in its place: `None` when no key changed, or all are to stay in
     /// memory. The first takes all there are.

@@ -340,6 +340,23 @@ fn a_node_serves_spaces_as_numbered_databases() {
 }
 
 #[test]
+fn a_run_says_how_much_memory_bft_shards_may_take() {
+    let run = |more: &str| {
+        let line = format!("run --id 4 --dir d --listen [::1]:1 {more}");
+        let Invocation::Run(settings) = parse(args(&line))? else {
+            panic!("a run");
+        };
+        Ok(settings.bft_memory().map(NonZeroU64::get))
+    };
+    assert_eq!(run("--bft-memory 300").unwrap(), Some(300 * 1024 * 1024));
+    assert_eq!(run("").unwrap(), None, "the node's to say");
+    for none in ["--bft-memory 0", "--bft-memory 1e3", "--bft-memory"] {
+        let refused: Result<_, UsageError> = run(none);
+        assert!(refused.is_err(), "{none}");
+    }
+}
+
+#[test]
 fn a_run_line_parses() {
     let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
     let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);

@@ -38,6 +38,14 @@ target = "docs/bft.md#other-lines"
 quote = "Once there is such a line, only the principals these lines name may write."
 
 [[spec]]
+target = "docs/bft.md#memory"
+quote = "Past the limit, the shard that takes the most writes keys into files under `<dir>`"
+
+[[spec]]
+target = "docs/bft.md#memory"
+quote = "where a node keeps its keys changes no hash and no proof."
+
+[[spec]]
 target = "docs/bft.md#read-and-write"
 quote = "It starts from the first committee in the charter, and follows the changes that each committee signed over to the next."
 

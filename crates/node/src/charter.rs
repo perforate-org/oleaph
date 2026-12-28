@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_bft::dag::{Cadence, Config, Member, Voter};
-use oleaph_bft::{Epoch, KeysIn, Ledger, Pace, Parted, Vouchers, Writers};
+use oleaph_bft::{Allowance, Epoch, KeysIn, Ledger, Pace, Parted, Vouchers, Writers};
 use oleaph_charter::{Charter, CharterError, Keeps, Problem};
 use oleaph_crypto::{Signature, Trust};
 use oleaph_meta::SpaceName;
@@ -30,6 +30,7 @@ pub mod chronicle;
 pub mod directory;
 pub mod founding;
 pub mod lineage;
+mod memory;
 pub mod proposal;
 pub mod registration;
 pub(crate) mod registries;
@@ -47,6 +48,7 @@ pub struct Seat {
     credentials: Credentials,
     founding: Option<Parted>,
     trail: Option<NonZeroU64>,
+    allowance: Allowance,
 }
 
 impl Seat {
@@ -64,6 +66,7 @@ impl Seat {
             credentials,
             founding: None,
             trail: None,
+            allowance: Allowance::default(),
         })
     }
 
@@ -83,6 +86,14 @@ impl Seat {
             trail: bytes,
             ..self
         }
+    }
+
+    /// The same, whose replica, and those of the shards its splits make,
+    /// keep of their keys in memory what `allowance` allows them together,
+    /// with all others it is given to.
+    #[must_use]
+    pub fn within(self, allowance: Allowance) -> Self {
+        Self { allowance, ..self }
     }
 
     /// Starts the node's replica of the shard, with its journal in `dir`,
@@ -125,11 +136,14 @@ impl Seat {
             pace,
             keys_in,
             trail: self.trail,
+            allowance: self.allowance,
         };
         let config = Config::follower(node, founding::vouchers(&charter))
             .led_by_all()
             .paced(Cadence::default());
-        let ledger = founding::ledger(&charter, self.founding)?.keeping_in(keys_in);
+        let ledger = founding::ledger(&charter, self.founding)?
+            .keeping_in(keys_in)
+            .within(kin.allowance.share());
         let member = trailing(
             open_member(dir, Voter::new(config, keyring), ledger, pace)?,
             self.trail,
@@ -137,6 +151,15 @@ impl Seat {
         let wiring = Wiring::new(quic, shard, kin.credentials.caller().clone(), tidings)?;
         Ok((wiring.start(member, peers, pace), kin))
     }
+}
+
+/// The memory that the keys of a node's shards may take together: `told`
+/// bytes, or else half of what the node may use, for all else it does takes
+/// some too.
+#[must_use]
+pub fn allowance(told: Option<NonZeroU64>) -> Allowance {
+    let limit = told.or_else(|| NonZeroU64::new(memory::usable()?.div_euclid(2)));
+    limit.map_or_else(Allowance::default, |limit| Allowance::new(limit.get()))
 }
 
 /// Takes the endorsement of node `id`, whose signature `signature` spells,
@@ -183,6 +206,7 @@ pub struct Kin {
     pace: Pace,
     keys_in: KeysIn,
     trail: Option<NonZeroU64>,
+    allowance: Allowance,
 }
 
 impl Kin {
@@ -256,7 +280,8 @@ impl Kin {
         let ledger = ledger
             .writers(self.writers.clone())
             .trust(self.trust.clone())
-            .keeping_in(self.keys_in);
+            .keeping_in(self.keys_in)
+            .within(self.allowance.share());
         let ledger = founding::following(ledger, &self.keeps);
         let ledger = founding::named(ledger, self.name.as_ref());
         let member = open_member(dir, Voter::new(config, keyring), ledger, self.pace)?;

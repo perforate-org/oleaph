@@ -312,6 +312,10 @@ impl Gathers for Fielded {
         Footprint::new(self.changed.0.bytes())
     }
 
+    fn waiting(&self) -> usize {
+        self.changed.0.len()
+    }
+
     fn gathering(&self) -> Option<Gathering> {
         Gathering::most(&self.kept.as_ref()?.fields, &self.changed.0)
     }

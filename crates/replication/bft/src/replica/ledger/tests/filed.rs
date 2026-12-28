@@ -122,6 +122,8 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(12))]
 
+    //= docs/bft.md#memory
+    //# where a node keeps its keys changes no hash and no proof.
     #[test]
     fn no_one_can_tell_where_a_ledger_keeps_its_keys(steps in steps()) {
         let dir = tempfile::tempdir().unwrap();

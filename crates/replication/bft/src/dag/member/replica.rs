@@ -396,13 +396,20 @@ impl<H: Host> Replica<H> {
 
     /// Asks again for what did not come, and tells the others what the
     /// member holds, for them to send what it missed.
+    ///
+    /// A shard that rests may be the one to let keys go from its node's
+    /// memory ([`Ledger::within`](crate::Ledger::within)), and applies no height that would.
     pub fn beat(&self) {
-        let inner = &mut self.inner.lock();
+        let mut inner = self.inner.lock();
         if inner.health != Health::Running {
             return;
         }
         let done = inner.member.beat(self.host.now());
-        let _acted = self.act(inner, done);
+        let _acted = self.act(&mut inner, done);
+        drop(inner);
+        if let Err(error) = self.holding.gather() {
+            self.halt(&mut self.inner.lock(), &error.into());
+        }
     }
 
     /// Whether the replica keeps up with the rounds the others make

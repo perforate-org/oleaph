@@ -12,7 +12,9 @@ use oleaph_search::{Access, IndexName, Key};
 use oleaph_shard::Ceiling;
 
 use super::archival::key::create;
-use super::{Callers, Ceilings, Heat, Settings, Shown, Start, UsageError, addr, model, read};
+use super::{
+    Callers, Ceilings, Heat, Seated, Settings, Shown, Start, UsageError, addr, model, read,
+};
 
 /// Where it answers unless told.
 const LISTEN: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 7700);
@@ -113,7 +115,7 @@ pub(super) fn search(mut args: impl Iterator<Item = String>) -> Result<Settings,
         peers: Vec::new(),
         callers: Callers::default(),
         founding: 0,
-        charters: Vec::new(),
+        seated: Seated::default(),
         trusted: Vec::new(),
         // Shards score what they find each by its own statistics, and no
         // other node would lead one, so an index stays on one.
