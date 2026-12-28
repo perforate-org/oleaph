@@ -53,7 +53,7 @@ defineData<{ currency: string }>({
 });
 ```
 
-In Rust it is [`Procedures::setup`](../crates/procedures/guest/src/setup.rs).
+In Rust it is [`Procedures::setup`](../crates/procedures/guest/src/kept/setup.rs).
 
 What differs from one space to another goes in a config, as JSON of up to 64 KiB. Say it before the
 app is installed: with `config default shop shop.json` on the console, with
