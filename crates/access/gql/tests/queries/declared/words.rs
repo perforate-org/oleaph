@@ -84,6 +84,15 @@ fn a_query_says_how_well_texts_go_with_some_words() {
             "f | 2 ; t | 2",
         ),
         (
+            "MATCH (n:note) WHERE text_score(n.says, 'a') > 0 RETURN count(*)",
+            "2",
+        ),
+        (
+            "MATCH (n:note)-[:answers]->(to) WHERE text_score(n.says, 'c') > 0 \
+             RETURN count(to)",
+            "1",
+        ),
+        (
             "MATCH (n:note) RETURN max(text_score(n.says, 'a')), sum(text_score(n.says, 'b'))",
             "2 | 2",
         ),
