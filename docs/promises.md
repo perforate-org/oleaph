@@ -123,7 +123,7 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | With `3f + 1` members, the data stays correct | Proof: [`agreement`](../lean/Dag/Theorems.lean); Proof: [`one_ledger`](../lean/Dag/Theorems.lean) |
-| available even if up to `f` of them stop, lie or sign two different things | **Nothing yet.** Whether a shard always goes on deciding while a member lies is being studied. |
+| available even if up to `f` of them stop, lie or sign two different things | Proof: [`commits_never_end`](../lean/Dag/Theorems.lean); Proof: [`every_slot_is_decided`](../lean/Dag/Theorems.lean) |
 | The last word of a `member` line is the operator, who can have only one seat. | Model: [`chained`](../specs/registry/registry.qnt); Test: [`a_committee_seats_recorded_nodes_of_operators_apart`](../crates/meta/tests/global.rs) |
 | The ids of the shard and of the space must be new to the meta shard | Test: [`a_chartered_space_takes_only_ids_never_handed_out`](../crates/checks/sim/tests/sim/layout/spaces.rs) |
 | A node makes a new vote key for each epoch of each shard and deletes the last one, so that whoever breaks into it later cannot sign a false history in the name of an earlier committee. | Model: [`lasting`](../specs/tenure/tenure.qnt); Model: [`oneLine`](../specs/tenure/tenure.qnt); Test: [`a_key_is_gone_once_its_epoch_is`](../crates/replication/bft/src/dag/member/keyring.rs) |

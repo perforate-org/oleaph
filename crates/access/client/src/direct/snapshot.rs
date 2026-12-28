@@ -70,6 +70,14 @@ fn page(sight: Sight) -> Result<Vec<GlobalVertexId>, Error> {
     Ok(page)
 }
 
+/// How many vertices a look at how many there are found.
+fn counted(sight: &Sight) -> Result<u64, Error> {
+    let Sight::Count(count) = sight else {
+        return Err(unfit());
+    };
+    Ok(*count)
+}
+
 /// Where the rows of a query that a look sent came to.
 fn rows(sight: &Sight) -> Result<Carried, Error> {
     let Sight::Rows(rows) = sight else {
@@ -349,6 +357,29 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         Ok(listed)
     }
 
+    /// How many vertices [`Snapshot::vertices`] lists. It asks every shard at
+    /// once, each of which knows how many it has.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub async fn count(&self, label: Option<NodeLabel>) -> Result<u64, Error> {
+        let mut count = 0_u64;
+        let mut unread = vec![Self::roster(label)];
+        let mut pauses = pauses();
+        while !unread.is_empty() {
+            let round = self.round(self.rosters(&unread, Look::Count)?).await?;
+            for (_, sight) in round.found {
+                count = count.saturating_add(counted(&sight)?);
+            }
+            unread = round.unread;
+            if let Some(error) = round.waits {
+                self.pause(&mut pauses, error).await?;
+            }
+        }
+        Ok(count)
+    }
+
     /// The vertices [`Snapshot::vertices`] lists, by what each shard was
     /// asked for.
     pub(super) async fn pages(&self, label: Option<NodeLabel>) -> Result<Vec<Listed>, Error> {
@@ -381,7 +412,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         let mut unread = rosters.to_vec();
         let mut pauses = pauses();
         while !unread.is_empty() {
-            let round = self.round(self.rosters(&unread)?).await?;
+            let round = self.round(self.rosters(&unread, Look::Vertices)?).await?;
             for (roster, sight) in round.found {
                 let page = page(sight)?;
                 rest.extend(roster.rest(&page));
@@ -541,8 +572,12 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     }
 
     /// `rosters`, each cut to the partitions that one shard holds: a call
-    /// for each.
-    fn rosters(&self, rosters: &[Roster]) -> Result<Vec<(ShardId, Part<Roster>)>, Error> {
+    /// for each, which looks as `look` says.
+    fn rosters(
+        &self,
+        rosters: &[Roster],
+        look: fn(Roster) -> Look,
+    ) -> Result<Vec<(ShardId, Part<Roster>)>, Error> {
         let runs = self.direct.shards.partitions(self.space);
         if runs.is_empty() {
             return Err(Error::Unmapped(self.space));
@@ -551,7 +586,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             let roster = *roster;
             runs.iter().filter_map(move |(run, shard)| {
                 let cut = roster.within(run)?;
-                Some((*shard, vec![(cut, Look::Vertices(cut))]))
+                Some((*shard, vec![(cut, look(cut))]))
             })
         };
         Ok(rosters.iter().flat_map(cut).collect())
@@ -579,7 +614,9 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     fn holder(&self, look: &Look) -> Result<ShardId, Error> {
         match look {
             Look::Vertex(read) => self.partition(read.vgp()),
-            Look::Vertices(roster) => self.partition(*roster.partitions().start()),
+            Look::Vertices(roster) | Look::Count(roster) => {
+                self.partition(*roster.partitions().start())
+            }
             Look::Value(key) | Look::Start(key) => self.direct.locate(self.space, key),
             Look::Sweep(window) => self.direct.locate(self.space, window.span().start()),
             Look::Rows(_) | Look::Walk(_) | Look::Common(_) => Err(unfit()),

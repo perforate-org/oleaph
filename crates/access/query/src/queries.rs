@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::{OptionFuture, join3};
+use futures_util::future::{OptionFuture, join4};
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
@@ -433,12 +433,20 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             let is_caller = !self.access.is_trusted();
             let granted = is_caller.then(|| self.access.granted_when(space, (when, moment)));
             let newer = is_behind.then(|| self.access.catalog(space));
-            let (answer, granted, newer) = join3(
+            // Whoever sees all may do so whatever is granted to others, and is
+            // told of that by the system alone.
+            let is_told = !is_caller && matches!(query, Err(Unfit::System(_)));
+            let others = is_told.then(|| self.access.granted_now(space));
+            let (answer, granted, newer, others) = join4(
                 OptionFuture::from(answer),
                 OptionFuture::from(granted),
                 OptionFuture::from(newer),
+                OptionFuture::from(others),
             )
             .await;
+            if let Some(others) = others.transpose()? {
+                grants = others;
+            }
             let mut is_outdated = false;
             if let Some(newer) = newer.transpose()? {
                 is_newest = true;
@@ -461,10 +469,12 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             if is_outdated {
                 continue;
             }
+            if let Err(Unfit::System(query)) = &query {
+                let told = self.access.told((&grants, catalog), query, parameters);
+                return told.await;
+            }
             let Some(answer) = answer else {
-                let seen = Sight::of(self.access.asker(), &grants, catalog);
                 return match query {
-                    Err(Unfit::System(query)) => told(seen.names(), &query, parameters).await,
                     Err(unfit) => Err(unfit.into()),
                     Ok(_) => break,
                 };

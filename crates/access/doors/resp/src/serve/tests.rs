@@ -9,7 +9,7 @@ use futures_util::FutureExt as _;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{run, serve};
+use super::{PATIENCE, run, serve};
 use crate::connection::Databases;
 use crate::connection::{After, Connection, Server};
 use crate::frame::Reader;
@@ -187,4 +187,27 @@ fn listeners_hear_what_is_published_as_it_is() {
         .await
     });
     assert!(served.is_ok(), "heard in time");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_sends_half_a_request_is_let_go_and_a_quiet_one_is_not() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let databases = Arc::new(Databases::new(Memory::default()));
+    let _server = tokio::spawn(serve(listener, databases, Arc::default()));
+    let [mut half, mut quiet] = [
+        TcpStream::connect(addr).await.expect("connect"),
+        TcpStream::connect(addr).await.expect("connect"),
+    ];
+    half.write_all(b"PING\r\n*2\r\n").await.expect("write");
+    let began = tokio::time::Instant::now();
+    let mut heard = Vec::new();
+    let ended = tokio::time::timeout(3 * PATIENCE, half.read_to_end(&mut heard));
+    let _length = ended.await.expect("in time").expect("read");
+    assert_eq!(heard, b"+PONG\r\n", "what was whole is answered");
+    assert!(began.elapsed() >= PATIENCE, "it had that long");
+
+    quiet.write_all(b"PING\r\n").await.expect("write");
+    let answered = tokio::time::timeout(PATIENCE, read_to(&mut quiet, "+PONG\r\n"));
+    assert_eq!(answered.await.expect("in time"), "+PONG\r\n");
 }

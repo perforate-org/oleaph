@@ -75,6 +75,8 @@ that asks of the network, the timers and the honest members, `Lively` in
 
 variable {R : Nat → State K B} {clock : Nat → Nat} {time : Bounds}
 
+--= docs/bft.md#byzantine-fault-tolerant-spaces
+--# available even if up to `f` of them stop, lie or sign two different things
 /-- The committee never comes to a halt: each honest member commits a leader
 block of a later round than any that one may name. -/
 theorem commits_never_end (lively : Lively C faulty R clock time) (r : Nat) {v : Fin K.n}
@@ -87,6 +89,8 @@ theorem commits_never_end (lively : Lively C faulty R clock time) (r : Nat) {v :
   · rw [← H.latest] at hb
     exact ⟨i, b, by omega, List.mem_of_getElem? h⟩
 
+--= docs/bft.md#byzantine-fault-tolerant-spaces
+--# available even if up to `f` of them stop, lie or sign two different things
 /-- Every slot is decided in the end: from some moment on, each honest member
 has decided it, all alike and for good. -/
 theorem every_slot_is_decided (lively : Lively C faulty R clock time) (s : Nat) :

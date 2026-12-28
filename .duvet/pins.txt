@@ -381,6 +381,8 @@ b7da9e5683cfb29a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_k
 ef5b14dca84dc07a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_key_it_read_changed
 aedf2690b4a2234b crates/storage/tests/two_phase.rs behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten
 7ce6fdf484f50f60 lean/Dag/Theorems.lean agreement
+b05423c92caa2365 lean/Dag/Theorems.lean commits_never_end
+9018f80dea832ee4 lean/Dag/Theorems.lean every_slot_is_decided
 9c44afc56a66c2b2 lean/Dag/Theorems.lean one_ledger
 0ccba003a12eb930 specs/ahead/ahead.qnt atomic
 d940ce094ed9c3c4 specs/ahead/ahead.qnt genuine

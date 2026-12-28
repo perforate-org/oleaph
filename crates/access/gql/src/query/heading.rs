@@ -46,8 +46,10 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
                 None
             }
             Step::Scan(..)
+            | Step::Census(..)
             | Step::Lookup(..)
             | Step::Hop(_)
+            | Step::Tally(..)
             | Step::Along(..)
             | Step::Near(..)
             | Step::Page(..)
