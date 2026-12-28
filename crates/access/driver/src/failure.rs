@@ -351,6 +351,7 @@ mod tests {
             (Broken::Fault(Fault::Taken).into(), Code::AlreadyExists),
             (Broken::TooMany.into(), Code::QueryFailed),
             (breach(Why::Null(property)), Code::ConstraintViolation),
+            (breach(Why::Unlabelled(property)), Code::TypeMismatch),
             (breach(Why::Undeclared(property)), Code::ConstraintViolation),
             (breach(Why::Fixed(property)), Code::ConstraintViolation),
             (breach(Why::Ends), Code::ConstraintViolation),

@@ -193,12 +193,12 @@ pub(crate) struct Shelf(
 impl Shelf {
     /// All of index `id`.
     pub(super) fn whole(id: IndexId) -> Self {
-        Self([&INDEXED[..], &id.0.to_be_bytes()].concat())
+        Self([&INDEXED[..], &id.get().to_be_bytes()].concat())
     }
 
     /// What index `id` has of the edges of `vertex`.
     pub(super) fn at(id: IndexId, vertex: GlobalVertexId) -> Self {
-        Self(edge_index_prefix(node_of(vertex), id.0))
+        Self(edge_index_prefix(node_of(vertex), id.get()))
     }
 
     /// The key of `value`.
@@ -501,7 +501,7 @@ pub(super) fn stretches(id: IndexId, layout: Layout) -> Vec<(Vgp, Stretch)> {
         }
         Layout::At(_) => (0..Vgp::COUNT)
             .filter_map(|partition| {
-                let begun = edge_index_partition(partition, id.0);
+                let begun = edge_index_partition(partition, id.get());
                 Some((Vgp::new(partition), beginning(&begun)?))
             })
             .collect(),
@@ -726,7 +726,7 @@ mod tests {
     fn rows_with_a_null_in_a_key_are_as_many_as_there_are() {
         let two = Value::Int64(2).to_binary_bytes().unwrap();
         let of = |kept: [Option<&[u8]>; 2]| {
-            let place = Place::of(IndexId(0), Layout::Whole(Sharing::One), &kept);
+            let place = Place::of(IndexId::new(0), Layout::Whole(Sharing::One), &kept);
             place.unwrap().map(|place| place.sharing())
         };
         assert_eq!(of([Some(&two), Some(&two)]), Some(Sharing::One));
