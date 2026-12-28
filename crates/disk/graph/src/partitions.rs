@@ -897,6 +897,20 @@ impl<M: Memory> Partitions<M> {
         listed
     }
 
+    /// How many vertices `roster` asks for, however many it wants at most, in
+    /// all of its partitions.
+    pub(crate) fn count(&self, roster: &Roster) -> u64 {
+        let held = self.held.range(roster.partitions());
+        let counts = held.map(|(_, partition)| reads::count_in(&partition.graph, roster.label()));
+        counts.fold(0, u64::saturating_add)
+    }
+
+    /// Whether `vertex` is there and carries `label`, if one is asked for.
+    pub(crate) fn carries(&self, vertex: GlobalVertexId, label: Option<NodeLabel>) -> bool {
+        self.node_labels(vertex)
+            .is_ok_and(|labels| label.is_none_or(|label| labels.contains(&label)))
+    }
+
     /// The ghost of the vertex `read` names in another partition than the one
     /// it reads.
     pub(crate) fn ghost(&self, read: &GraphRead) -> Ghost {
