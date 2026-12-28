@@ -183,7 +183,7 @@ fn standing<E>(broken: Broken<Apart<E>>) -> Result<Standing, E> {
 /// The partition that `row` is read in first when it takes `step`, where that
 /// is told without a look at the graph.
 fn sets_out(step: &Step, row: &Row) -> Option<Vgp> {
-    if let Step::Hop(hop) = step {
+    if let Step::Hop(hop) | Step::Tally(hop, _) = step {
         let vertex = row.held(hop.from).vertex();
         // Nothing is read of one that is not there yet.
         vertex
@@ -222,7 +222,7 @@ impl Owing {
         }
         // The edges of a vertex elsewhere are not here, so of all vertices
         // on a walk only the last may be there.
-        let Step::Hop(hop) = step else {
+        let (Step::Hop(hop) | Step::Tally(hop, _)) = step else {
             return Self::Unsaid;
         };
         match hop.to {
