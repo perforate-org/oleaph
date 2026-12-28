@@ -3178,7 +3178,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "oleaph-crypto",
- "oleaph-doors",
+ "oleaph-edge",
  "oleaph-http",
  "oleaph-storage",
  "oleaph-wal",
@@ -3260,7 +3260,9 @@ dependencies = [
 name = "oleaph-doors"
 version = "0.0.1"
 dependencies = [
+ "parking_lot",
  "rustix",
+ "socket2",
  "tokio",
 ]
 
@@ -3775,7 +3777,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
- "oleaph-doors",
+ "oleaph-edge",
  "oleaph-fetch",
  "oleaph-meta",
  "oleaph-raft",
@@ -4028,7 +4030,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "oleaph-doors",
+ "oleaph-edge",
  "oleaph-index",
  "oleaph-storage",
  "oleaph-web",
