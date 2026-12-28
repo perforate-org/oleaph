@@ -339,6 +339,13 @@ impl Outcall {
         }
     }
 
+    /// Whether a procedure is to be told what came of it: none is when the
+    /// handler has no name.
+    #[must_use]
+    pub const fn is_followed(&self) -> bool {
+        !self.handler.is_empty()
+    }
+
     /// The call of its handler, of `app`, given what `args` makes of its
     /// context.
     fn handed(self, app: AppName, args: impl FnOnce(&[u8]) -> Vec<Vec<u8>>) -> Handing {

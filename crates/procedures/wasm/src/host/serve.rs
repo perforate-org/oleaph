@@ -10,6 +10,7 @@
 //! given, and takes it off each key it hands back.
 
 use std::ops::Bound;
+use std::time::Duration;
 
 use oleaph_storage::{
     Access, Answer, AppName, Bounds, Call, Calling, Deadline, End, Ends, Failure, LARGEST_MAIL,
@@ -214,12 +215,13 @@ pub(crate) fn send(
 
 /// Asks for `request` of the program of `daemon` once the call's writes
 /// apply, unless the call may not write, no daemon may have that name, or
-/// the request is too large.
+/// the request is too large. It waits for `within` milliseconds, if that
+/// says how many.
 pub(crate) fn ask(
     session: &mut Calling<'_, '_>,
     call: &Call,
-    daemon: &str,
-    request: Request,
+    (daemon, request): (&str, Request),
+    within: Option<u64>,
 ) -> Result<(), Unasked> {
     if call.access() == Access::Read {
         return Err(Unasked::ReadOnly);
@@ -230,6 +232,10 @@ pub(crate) fn ask(
     if mail.size() > LARGEST_MAIL {
         return Err(Unasked::TooLarge);
     }
+    let mail = match within {
+        Some(millis) => mail.within(Duration::from_millis(millis)),
+        None => mail,
+    };
     session.call_out(handling.of(Recipient::Daemon(mail)));
     Ok(())
 }

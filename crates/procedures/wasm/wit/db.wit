@@ -655,9 +655,12 @@ interface outcalls {
   /// place of a status, `6` when nobody answered in those days, `5` when the
   /// space has no mailboxes, or `12` when the program failed at each try.
   ///
+  /// A request whose `handler` is empty is one that nobody takes the answer
+  /// to. With `within`, in milliseconds, it waits no longer than that.
+  ///
   /// The call fails as it applies, and writes nothing, when 10,000 requests
   /// or 64 MiB of them wait where it runs.
-  call-daemon: func(daemon: string, request: request) -> result<_, unasked>;
+  call-daemon: func(daemon: string, request: request, within: option<u64>) -> result<_, unasked>;
 
   /// A call of a procedure of the same app once the shard's clock reaches
   /// a moment.

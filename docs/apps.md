@@ -432,7 +432,9 @@ program gets it as an HTTP request, and its response is handed to the procedure 
 `Update::call_daemon`.
 
 - The program handles each request once, and the handler runs once, whatever machine dies meanwhile.
-- The daemon need not run yet. A request waits for four days, and then the handler gets `expired`.
+- Leave `handler` out when the app does not need the response.
+- The daemon need not run yet. A request waits for four days, or as many milliseconds as `within`
+  says, and then the handler gets `expired`.
 - A request may take 128 KiB with its headers, and a response 1 MiB.
 - A shard keeps 10,000 unanswered requests, or 64 MiB of them. A call that would add more fails with
   `429` and writes nothing.

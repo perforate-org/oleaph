@@ -190,21 +190,21 @@ const LARGEST_ANSWER = 1 << 20;
  * ```
  *
  * The program gets it as an HTTP request, also when it runs only later, up to
- * four days, and its response goes to the handler (see `answer`). What it
+ * four days, and its response goes to the handler (see `answer`), if there is one. What it
  * stores in the space as it handles the request, it stores once, however often
  * it starts over.
  */
 export function callDaemon(daemon: string, request: DaemonRequest): void {
-  asking(() =>
-    outcalls.callDaemon(daemon, {
-      ...handled(request),
-      method: request.method ?? "get",
-      url: request.path,
-      headers: request.headers ?? [],
-      body: request.body ?? new Uint8Array(),
-      limit: request.limit ?? LARGEST_ANSWER,
-    }),
-  );
+  const asked = {
+    ...handled(request),
+    method: request.method ?? "get",
+    url: request.path,
+    headers: request.headers ?? [],
+    body: request.body ?? new Uint8Array(),
+    limit: request.limit ?? LARGEST_ANSWER,
+  };
+  const within = request.within === undefined ? undefined : BigInt(Math.ceil(request.within));
+  asking(() => outcalls.callDaemon(daemon, asked, within));
 }
 
 /** Sends `message` once the call applies: its reply goes to its handler. */

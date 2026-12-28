@@ -22,7 +22,7 @@ use crate::across::Deadline;
 use crate::error::Result;
 use crate::version::Version;
 
-/// How long a mail may wait for the daemon's program.
+/// How long a mail may wait for the daemon's program, at most.
 pub const LIFE: Duration = Duration::from_secs(4 * 24 * 60 * 60);
 
 /// How many bytes a mail's request may hold.
@@ -121,9 +121,8 @@ pub struct Posted {
 }
 
 impl Posted {
-    /// The mail `id`, sent `now`.
-    pub(crate) fn new(id: MailId, now: Deadline) -> Self {
-        let until = now.after(LIFE);
+    /// The mail `id`, which waits `until` then.
+    pub(crate) const fn new(id: MailId, until: Deadline) -> Self {
         Self { id, until }
     }
 
@@ -145,7 +144,16 @@ impl Posted {
 pub struct Mail {
     daemon: DaemonName,
     request: Request,
-    posted: Option<Posted>,
+    stage: Stage,
+}
+
+/// How far a mail is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// No shard keeps it yet. Once one does, it waits this long.
+    Written(Duration),
+    /// A shard keeps it.
+    Posted(Posted),
 }
 
 impl Mail {
@@ -155,7 +163,17 @@ impl Mail {
         Self {
             daemon,
             request,
-            posted: None,
+            stage: Stage::Written(LIFE),
+        }
+    }
+
+    /// It waiting no longer than `life` for the daemon's program: [`LIFE`]
+    /// at most.
+    #[must_use]
+    pub fn within(self, life: Duration) -> Self {
+        Self {
+            stage: Stage::Written(life.min(LIFE)),
+            ..self
         }
     }
 
@@ -184,25 +202,40 @@ impl Mail {
     /// How its shard keeps it, if one does.
     #[must_use]
     pub const fn posted(&self) -> Option<Posted> {
-        self.posted
+        match self.stage {
+            Stage::Written(_) => None,
+            Stage::Posted(posted) => Some(posted),
+        }
+    }
+
+    /// Until when it waits if a shard takes it in `now`.
+    pub(crate) fn until(&self, now: Deadline) -> Deadline {
+        match self.stage {
+            Stage::Written(life) => now.after(life),
+            Stage::Posted(posted) => posted.until,
+        }
     }
 
     /// It kept as `posted` says.
     pub(crate) fn with(self, posted: Posted) -> Self {
         Self {
-            posted: Some(posted),
+            stage: Stage::Posted(posted),
             ..self
         }
     }
 
-    /// Appends `daemon | request`, then `0`, or `1 | line [16] | number u64
-    /// | until u64` once a shard keeps it.
+    /// Appends `daemon | request`, then `0 | life u64`, in nanoseconds, or
+    /// `1 | line [16] | number u64 | until u64` once a shard keeps it.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.daemon.encode(out)?;
         self.request.encode(out)?;
-        match self.posted {
-            None => out.push(UNPOSTED),
-            Some(posted) => {
+        match self.stage {
+            Stage::Written(life) => {
+                out.push(WRITTEN);
+                let nanos = u64::try_from(life.as_nanos()).unwrap_or(u64::MAX);
+                out.extend_from_slice(&nanos.to_le_bytes());
+            }
+            Stage::Posted(posted) => {
                 out.push(POSTED);
                 posted.id.encode(out);
                 posted.until.encode(out);
@@ -214,15 +247,14 @@ impl Mail {
     /// Reads what [`Mail::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mail = Self::new(DaemonName::decode(reader)?, Request::decode(reader)?);
-        let posted = match reader.read::<u8>()? {
-            UNPOSTED => None,
-            POSTED => Some(Posted {
-                id: MailId::decode(reader)?,
-                until: Deadline::decode(reader)?,
-            }),
-            other => return Err(DecodeError::Tag(other)),
-        };
-        Ok(Self { posted, ..mail })
+        match reader.read::<u8>()? {
+            WRITTEN => Ok(mail.within(Duration::from_nanos(reader.read()?))),
+            POSTED => {
+                let id = MailId::decode(reader)?;
+                Ok(mail.with(Posted::new(id, Deadline::decode(reader)?)))
+            }
+            other => Err(DecodeError::Tag(other)),
+        }
     }
 }
 
@@ -230,6 +262,6 @@ impl Mail {
 const LINE: &str = "oleaph 2026-12 mails to a daemon";
 
 /// The tag of a mail no shard keeps yet.
-const UNPOSTED: u8 = 0;
+const WRITTEN: u8 = 0;
 /// The tag of one that a shard keeps.
 const POSTED: u8 = 1;

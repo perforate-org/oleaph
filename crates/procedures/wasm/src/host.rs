@@ -335,9 +335,14 @@ impl oleaph::db::outcalls::Host for Host {
             .await
     }
 
-    async fn call_daemon(&mut self, daemon: String, request: Request) -> Result<(), Unasked> {
+    async fn call_daemon(
+        &mut self,
+        daemon: String,
+        request: Request,
+        within: Option<u64>,
+    ) -> Result<(), Unasked> {
         self.mailbox
-            .ask(move |session, call| Ok(serve::ask(session, call, &daemon, request)))
+            .ask(move |session, call| Ok(serve::ask(session, call, (&daemon, request), within)))
             .await
     }
 
