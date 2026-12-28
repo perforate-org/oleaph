@@ -235,6 +235,9 @@ fn a_console_tells_how_the_other_nodes_fare() {
     drop(first.quit());
 }
 
+//= docs/browser.md#who-can-sign-in
+//# The page therefore opens on any node that runs, even when the others are
+//# gone.
 #[test]
 fn a_console_opens_while_no_shard_has_a_leader() {
     let dir = tempfile::tempdir().unwrap();
@@ -287,6 +290,13 @@ fn commit(project: &std::path::Path, files: &Value) {
     }
 }
 
+//= docs/browser.md#what-it-shows
+//# Each has the version that is live, those kept to try or to go back to, its
+//# [publishers](apps.md#let-a-ci-service-publish-an-app), and its history
+//= docs/browser.md#link-a-repository
+//# The page then shows the files to add to the repository.
+//= docs/browser.md#link-a-repository
+//# A private repository needs an access token that may read it.
 #[test]
 fn an_operator_links_a_repository_and_sees_what_it_deploys() {
     let (dir, its) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

@@ -360,10 +360,15 @@ module tables {
     }
   }
 
+  //= docs/tables.md#what-a-table-checks
+  //# A value that does not fit, a missing value in a `NOT NULL` column, or an
+  //# edge between the wrong tables fails the statement, and nothing changes.
   /// Each row of a settled table keeps to it.
   val eachKeepsToIt = Set(Settled, Leaving).contains(phase) implies
     Vertices.forall(v => Set(Other, Kept).contains(is.get(v)))
 
+  //= docs/tables.md#what-a-table-checks
+  //# `DROP TABLE` needs an empty table.
   /// A table that is about to go has no rows.
   val noneIsLeft = Clients.forall(c =>
     (phase == Leaving and isAt(c) and tasks.get(c).seen == Partitions) implies

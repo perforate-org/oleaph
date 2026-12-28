@@ -279,6 +279,9 @@ fn checkout(dir: &Path) -> String {
     git("rev-parse HEAD")
 }
 
+//= docs/apps.md#see-who-published-what
+//# it is its principal in place of the service, and what it says of the
+//# repository, the branch and the commit
 #[test]
 fn a_machine_puts_an_app_with_a_key_of_its_own() {
     let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

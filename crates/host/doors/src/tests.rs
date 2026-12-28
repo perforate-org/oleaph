@@ -103,6 +103,8 @@ async fn a_guest_is_local_that_comes_from_this_machine() {
     assert!(!guest.is_local());
 }
 
+//= docs/protection.md#connections
+//# **Clients that stand still are let go.**
 #[tokio::test(start_paused = true)]
 async fn a_guest_that_takes_nothing_of_what_it_is_sent_is_given_up() {
     let door = door(&Room::of(9)).await;

@@ -154,6 +154,8 @@ mod tests {
 
     const AT: Deadline = Deadline::from_millis(1_798_000_000_000);
 
+    //= docs/browser.md#what-it-shows
+    //# is shown as "No response", with what it said last and when
     #[test]
     fn what_a_node_said_last_is_kept_once_it_is_silent() {
         let told = |heard: &Heard| {
