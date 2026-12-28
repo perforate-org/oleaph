@@ -5,12 +5,24 @@
 
 import { DecodeError } from "./decode-error.ts";
 import { Writer } from "./frame.ts";
-import { type KeyLayout, type KeyStart, putEscaped } from "./key.ts";
+import { type KeyLayout, type KeyStart, putEscaped, Reader, readEscaped } from "./key.ts";
 import type { KeyType, ValueType } from "./type.ts";
 import type { ValueLayout } from "./value.ts";
 
 /** The byte that starts a plot: see `oleaph-data`'s `Map::in_plot`. */
 const PLOT = 0xff;
+
+/**
+ * The plot that `key` of an app's area lies in, as a key of the plot's type
+ * lies, or `undefined` for none, and what is left of `key` past it.
+ */
+export function splitPlot(key: Uint8Array): [plot: Uint8Array | undefined, rest: Uint8Array] {
+  if (key[0] !== PLOT) {
+    return [undefined, key];
+  }
+  const reader = new Reader(key.subarray(1));
+  return [readEscaped(reader), reader.rest()];
+}
 
 /** The last byte there is: no bytes that start with it come after others. */
 const LAST = 0xff;

@@ -1422,11 +1422,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         };
         let kept = || {
             let installed = self.shards.installed(space, app);
-            let (digest, allowance) = installed
-                .and_then(|(kept, allowance)| Some((kept.shown(call.edition())?, allowance)))
+            let (release, allowance) = installed
+                .and_then(|(kept, allowance)| Some((kept.release(call.edition())?, allowance)))
                 .ok_or(Error::Refused(Abort::Uninstalled))?;
-            let body = oleaph_storage::module(digest);
-            Ok(oleaph_storage::Kept::installed(body, allowance, digest))
+            let body = oleaph_storage::module(release.digest());
+            Ok(oleaph_storage::Kept::installed(body, allowance, release))
         };
         let mut settling = Settling::default();
         let mut pauses = pauses();

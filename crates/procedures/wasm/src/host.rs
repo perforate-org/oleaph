@@ -9,7 +9,8 @@ pub(crate) mod printed;
 mod reach;
 mod serve;
 
-use oleaph_storage::{Caller, Deadline, Heap, Order};
+use oleaph_data::Format;
+use oleaph_storage::{Body, Caller, Deadline, Order};
 use wasmtime::ResourceLimiter;
 use wasmtime::component::Instance;
 
@@ -39,6 +40,8 @@ pub(crate) struct Host {
     now: Deadline,
     caller: Caller,
     held: Held,
+    /// The format that the call's app writes its data in.
+    writing: Format,
     /// The engine the call's app carries, once the call asked it.
     engine: Option<Instance>,
     /// How often an engine had something drawn.
@@ -59,13 +62,19 @@ impl Hosting for Host {
 
 impl Host {
     /// A call's store data: its mailbox, the moment it runs at and who
-    /// made it, and how much memory it may hold.
-    pub(crate) fn new(mailbox: Mailbox, (now, caller): (Deadline, Caller), heap: Heap) -> Self {
+    /// made it, and the body that it runs, which says how much memory it may
+    /// hold.
+    pub(crate) fn new(
+        mailbox: Mailbox,
+        (now, caller): (Deadline, Caller),
+        body: &Body<'_>,
+    ) -> Self {
         Self {
             mailbox,
             now,
             caller,
-            held: Held::within(heap),
+            held: Held::within(body.heap()),
+            writing: body.writing(),
             engine: None,
             draws: 0,
         }
@@ -336,8 +345,7 @@ impl oleaph::db::clock::Host for Host {
 
 impl oleaph::db::formats::Host for Host {
     async fn writing(&mut self) -> Option<u32> {
-        // The records of an app keep no format yet: each writes its newest.
-        None
+        Some(self.writing.get())
     }
 }
 
