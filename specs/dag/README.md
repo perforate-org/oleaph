@@ -45,6 +45,14 @@ in a block that an honest member holds is true, even if a liar wrote it.
 `drains` is the one statement here about progress: the members cannot get stuck before their work is
 certified.
 
+That every slot is decided in the end is checked apart, in [`pace.qnt`](pace.qnt). No protocol can
+promise it while the network may hold blocks back for ever, so `pace.qnt` lets the members do as they
+like for some rounds, and then has blocks arrive in time. Liars may still do anything. From then on:
+
+| Invariant | Meaning |
+| --- | --- |
+| `soon` | the honest members have decided every slot but those of the last `3f + 5` rounds |
+
 ## Instances
 
 | Instance | What it is for |
@@ -57,6 +65,7 @@ certified.
 | `n4f1d` | members that stop when there is nothing to do |
 | `n4f1w` | at most two blocks with commands may wait for each author |
 | `n4f0g`, `n4f1g`, `n4f0p` | members that drop old blocks, or start again after a pause |
+| `four`, `three`, `seven` in `pace.qnt` | four members who all lead in turn, four of whom three lead every round, and seven of whom two lie |
 | `n4f2`, `n4f1p2` | too many liars, or too few votes on the fast path: here agreement breaks, as it must |
 
 Four members run for up to eight rounds, and more members for three or four. Apalache checks `n4f1`
@@ -77,6 +86,22 @@ scenarios `anEquivocatingLeadersSlotWaitsForTheVotesTest` and
 
 In the same way, two votes for a block and two against it, one of them from a liar that voted both
 ways, are not enough to skip the slot (`anEquivocatingVotersSkipEliminatesNothingTest`).
+
+### Who leads, and when to wait
+
+Two kinds of runs left slots undecided for ever, though every block arrived. Neither made members
+disagree, but nothing more would have been committed.
+
+- **The same three leaders again and again.** An undecided slot waits for a leader block three rounds
+  later. When the number of leaders divided by three, that leader block was always by the same few
+  members, and one liar among them could split the votes every time
+  (`aLeaderWhoseVotesSplitHoldsUpNothingTest`). So a member is now the first leader for three rounds
+  on end. Three such rounds of an honest member settle every slot before them.
+- **A slow honest member.** A liar that makes two blocks each time it leads leaves its slots open
+  until the votes of all honest members are counted. If the others always go on without the slowest
+  of them, its vote always comes too late (`aLeaderThatEquivocatesHoldsUpNothingTest`). So a member
+  that has committed no leader block for 16 rounds waits its whole timer in each round, unless a
+  quorum already went on (`Core::in_step`). In normal use nothing waits longer than before.
 
 ### When members stop
 
@@ -125,8 +150,8 @@ that rule, a slot whose leader made two blocks could wait for its vote for ever.
 
 ## What it leaves out
 
-- **Time.** Timeouts help the shard make progress, and safety does not depend on them. That a slot
-  is decided in the end is not checked.
+- **Time.** Safety does not depend on it. `pace.qnt` has rounds in place of timers: that a timer
+  long enough makes such rounds is proved in Lean.
 - **What commands do.** A block either carries commands or not.
 - **Changes of the committee.** The model runs one epoch. [`tenure`](../tenure/README.md) covers how
   one committee follows another.
@@ -141,7 +166,8 @@ that rule, a slot whose leader made two blocks could wait for its vote for ever.
 
 Each paper proves its own protocol, and none proves these together. [`lean`](../../lean/README.md)
 does: `agreement`, `ordered` and `votesBind` hold for committees of every size and runs of every
-length, and across changes of the committee. A change to the rules here changes them there too.
+length, and across changes of the committee. It also proves that every slot is decided in the end,
+and says what that takes for granted. A change to the rules here changes them there too.
 
 ## In the code only
 
@@ -152,7 +178,7 @@ failures.
   epoch at its height. Commands committed after it do not run, and their clients send them again.
 - **The first height of an epoch** is made even if there are no commands. Until it exists, nobody
   can show the state the last epoch ended with, so new members could not start.
-- **Who leads.** The leaders are fixed within an epoch. The next epoch takes the `n - f` members
+- **Who may lead.** The leaders are fixed within an epoch. The next epoch takes the `n - f` members
   that voted best in this one, counted from what was committed, so that every member finds the same
   (`Rota::of_the_best`).
 - **A member that is far behind** checks how each epoch it missed ended, then takes the newest state

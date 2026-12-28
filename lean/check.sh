@@ -11,7 +11,8 @@ cd "$(dirname "$0")"
 step() { printf '\n### %s\n' "$*"; }
 
 theorems=(Dag.agreement Dag.ordered Dag.votes_bind Dag.stands Dag.Examples.commits
-  Dag.Shard.one_ledger Dag.Shard.ledger_stands Dag.Shard.one_end Dag.Examples.goes_on)
+  Dag.Shard.one_ledger Dag.Shard.ledger_stands Dag.Shard.one_end Dag.Examples.goes_on
+  Dag.commits_never_end Dag.every_slot_is_decided Dag.turns_are_honest Dag.Alone.lively)
 
 step "the proofs"
 lake build --wfail Dag replay
@@ -59,13 +60,29 @@ variants=(
   "Epochs|a thief has the keys once f members went on|s{f < count Q}{f ≤ count Q}"
   "Epochs|a thief has the keys before the checks lapsed|s{→ ¬ \(S\.nodes n\)\.checked}{→ True}"
   "Epochs|a committee hands over to one with more loose seats than it tolerates|s{\(committee \(e \+\+ \[L\]\)\)\.f}{(committee (e ++ [L])).f + 1}"
+  "Live|the timer does not outlast two deliveries|s{2 \* delivery \+ work < wait}{delivery + work < wait}"
+  "Live|the network need not deliver what an honest member holds|s{ ∨\n      ∃ w, faulty w = false ∧ b ∈ \(\(S i\)\.members w\)\.dag}{}"
+  "Live|a member comes to a halt once it holds a quorum's blocks|s{ ∧ r < C\.round b\n}{\n}"
+  "Live|a member need not decide what its blocks decide|s{\(\(S i\)\.members v\)\.decided\.length < (\(\(S j\)\.members v\)\.decided\.length)}{0 ≤ \$1}"
+  "Live|a stuck member does not wait|s{      Quorate C \(\(S j\)\.members v\)\.dag \(r \+ 1\) ∨\n}{      True ∨\n}"
+  "Live|a stuck member does not catch up with a quorum|s{ ∧ r ≤ C\.round b}{}"
+  "Live|an honest member does not vote for each leader|s{∃ t' ∈ C\.refs b, .*}{True}"
+  "Live|an honest leader does not sweep up all it holds|s{∃ q' ∈ C\.refs b, .*}{True}"
+  "Live|an honest member keeps a commit it sees to itself|s{C\.claim b s\.rank = some \(\.commit t\)}{True}"
+  "Live|takes over what a liar says was decided|s{\(honest : faulty w = false\)}{(honest : True)}"
+  "Live|honest members lead two rounds on end|s{i < 3 → faulty}{i < 2 → faulty}"
+  "Live|a member is the first leader for two rounds on end|s{\(r - 1\) / 3}{(r - 1) / 2}"
+  "Live|more votes to spare than FinWhale allows|s{≤ K\.n \+ 1}{≤ K.n + 2}"
 )
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 
 try() {
-  local file what change dir="$scratch/$1"
+  local file what change
+  dir="$scratch/$1"
+  # A copy of the build is large, and there are many variants.
+  trap 'rm -rf "$dir"' EXIT
   IFS='|' read -r file what change <<< "${variants[$1]//||/@@}"
   change="${change//@@/||}"
   mkdir "$dir"
@@ -77,7 +94,10 @@ try() {
     echo "variant changes nothing: $what"
     return 1
   fi
-  if ! lake build Dag.Epochs > log 2>&1; then
+  # Every file with rules is read, but not the proofs that one of them needs.
+  local reads=Dag.Epochs
+  [ "$file" != Live ] || reads=Dag.Live
+  if ! lake build "$reads" > log 2>&1; then
     cat log
     echo "variant does not read: $what"
     return 1

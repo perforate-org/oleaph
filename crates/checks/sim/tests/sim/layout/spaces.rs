@@ -72,6 +72,8 @@ fn a_space_holds_its_own_keys_on_every_voter() {
     });
 }
 
+//= docs/bft.md#start-a-committee
+//# The ids of the shard and of the space must be new to the meta shard
 #[test]
 fn a_chartered_space_takes_only_ids_never_handed_out() {
     SimRuntime::with_seed(32).block_on(async {

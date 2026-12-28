@@ -48,9 +48,9 @@ use super::past::{Passed, Trailed};
 use super::picture::Picture;
 use super::sync::{Asked, Holders, Namer, Stash, Supply, Taken, Transfer};
 use super::{
-    Applied, Attested, Base, Block, BlockId, Closing, Config, Core, Event, Given, Handover,
-    Journal, Lane, Laned, Lean, Message, Presence, Reach, Reply, Round, Standing, Stay, Step,
-    Subdag, Wait, Waits, Weight, Words, asks,
+    Applied, Attested, Base, Block, Closing, Config, Core, Event, Given, Handover, Journal, Lane,
+    Laned, Lean, Message, Presence, Reach, Reply, Round, Standing, Stay, Step, Subdag, Wait, Waits,
+    Weight, Words, asks,
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{Change, Domain, Tenure, Vouchers};
@@ -73,7 +73,7 @@ pub use self::eras::{Course, OWN_TURNS, Track};
 use self::eras::{Eras, Tracks};
 pub use self::holding::Holding;
 pub use self::keyring::{Keyring, Voter};
-pub use self::replica::{Host, Parting, Replica, Txn};
+pub use self::replica::{Foreseen, Host, Parting, Replica, Txn};
 use self::runner::{Due, Leap, Load, Naming, Reached, Runner, Went};
 pub use self::staying::CHECKED_FOR;
 use self::staying::Staying;
@@ -581,12 +581,6 @@ impl Member {
     /// The members that seem to have stopped ([`Core::silent`]).
     pub(super) fn silent(&self) -> BTreeSet<NodeId> {
         self.core.silent()
-    }
-
-    /// Whether it checked the block `id` already ([`Core::knows`]).
-    #[must_use]
-    pub fn knows(&self, id: BlockId) -> bool {
-        self.core.knows(id)
     }
 
     /// Who decides its epoch: the committee, in the epoch's domain.
