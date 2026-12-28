@@ -6,6 +6,7 @@ use std::future::Future;
 use std::io;
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use hyper::body::Bytes;
 use hyper::header::AUTHORIZATION;
@@ -14,7 +15,7 @@ use oleaph_deploy::{
     Built, Deployed, Destination, Families, FileName, Misplaced, Unbuilt, Version, deploy,
 };
 use oleaph_fetch::Fetcher;
-use oleaph_jobs::{Ask, Contents, Errand, PublisherId, Right};
+use oleaph_jobs::{Ask, Contents, Errand, Machine, PublisherId, Right};
 use oleaph_meta::{Consignment, SpaceName, stand_in};
 use oleaph_objects::ObjectKey;
 use oleaph_storage::{AppName, Digest, Edition, Editions, Lacked};
@@ -22,7 +23,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex;
 
-use crate::{PATH, Wish};
+use crate::{KEY, PATH, Wish};
 
 /// The most bytes of a node's answer: a file, or which files there are.
 const MOST: usize = 256 << 20;
@@ -60,6 +61,8 @@ pub enum Pass {
     /// Its service made one before it started, as GitLab does, for the
     /// audience that [`Courier::ask`] told of.
     Token(String),
+    /// It signs each itself, with a key of its own.
+    Machine(Box<Machine>),
 }
 
 /// Where a job finds the token that its service made before it started.
@@ -92,6 +95,10 @@ impl fmt::Debug for Pass {
         match self {
             Self::Errand(errand) => f.debug_tuple("Errand").field(errand).finish(),
             Self::Token(_) => f.debug_tuple("Token").finish_non_exhaustive(),
+            Self::Machine(machine) => f
+                .debug_tuple("Machine")
+                .field(&machine.principal())
+                .finish(),
         }
     }
 }
@@ -106,6 +113,9 @@ pub enum Unsent {
     /// A server could not be reached.
     #[error("{0} could not be asked: {1}")]
     Unreached(&'static str, #[source] io::Error),
+    /// The machine has no random bytes to tell its tokens apart by.
+    #[error("no token can be signed: {0}")]
+    Unsigned(#[source] io::Error),
     /// The node, or the service that was asked for a token, refused.
     #[error("{0} answered {1}: {2}")]
     Refused(&'static str, StatusCode, String),
@@ -319,6 +329,11 @@ fn told<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&body).map_err(|_| Unsent::Unread(who))
 }
 
+/// How many seconds after 1970 began `at` is.
+fn seconds(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
 /// A version on its way to a node.
 struct Delivery<'a, W> {
     courier: &'a Courier<W>,
@@ -335,15 +350,33 @@ struct Delivery<'a, W> {
 impl<W: Line> Delivery<'_, W> {
     /// A token, the last one if the node still took it.
     async fn token(&self) -> Result<String, Unsent> {
-        let errand = match &self.pass {
-            Pass::Token(token) => return Ok(token.clone()),
-            Pass::Errand(errand) => errand,
-        };
         let mut token = self.token.lock().await;
         if let Some(token) = &*token {
             return Ok(token.clone());
         }
-        let url = errand.url(&self.wish.ask(self.courier.id));
+        let new = match &self.pass {
+            Pass::Token(made) => made.clone(),
+            Pass::Errand(errand) => self.fetched(errand).await?,
+            Pass::Machine(machine) => {
+                let mut id = [0; 16];
+                let drawn = getrandom::fill(&mut id);
+                drawn.map_err(|error| Unsent::Unsigned(io::Error::other(error)))?;
+                machine.token(&self.ask(), id, seconds(SystemTime::now()))
+            }
+        };
+        *token = Some(new.clone());
+        drop(token);
+        Ok(new)
+    }
+
+    /// All that the job asks for.
+    const fn ask(&self) -> Ask {
+        self.wish.ask(self.courier.id)
+    }
+
+    /// The token that GitHub gives for `errand`.
+    async fn fetched(&self, errand: &Errand) -> Result<String, Unsent> {
+        let url = errand.url(&self.ask());
         let asked = request(
             Method::GET,
             &url,
@@ -351,10 +384,7 @@ impl<W: Line> Delivery<'_, W> {
             Bytes::new(),
         )?;
         let (_, answer) = good(SERVICE, self.courier.line.send(asked).await)?;
-        let new = Errand::token(&answer).ok_or(Unsent::Unread(SERVICE))?;
-        *token = Some(new.clone());
-        drop(token);
-        Ok(new)
+        Errand::token(&answer).ok_or(Unsent::Unread(SERVICE))
     }
 
     /// Takes `old` for a token that holds no more: whether there may be
@@ -365,7 +395,7 @@ impl<W: Line> Delivery<'_, W> {
             *token = None;
         }
         drop(token);
-        matches!(self.pass, Pass::Errand(_))
+        matches!(self.pass, Pass::Errand(_) | Pass::Machine(_))
     }
 
     /// What the node answers `method` at `path` below the publisher's, with
@@ -399,7 +429,12 @@ impl<W: Line> Delivery<'_, W> {
         body: Bytes,
     ) -> Result<(StatusCode, Vec<u8>), Unsent> {
         let bearer = format!("Bearer {token}");
-        let request = request(method.clone(), url, Some(&bearer), body)?;
+        let mut request = request(method.clone(), url, Some(&bearer), body)?;
+        if let Pass::Machine(machine) = &self.pass {
+            let key = machine.key().parse();
+            let key = key.map_err(|error| Unsent::Unsigned(io::Error::other(error)))?;
+            let _before = request.headers_mut().insert(KEY, key);
+        }
         good(NODE, self.courier.line.send(request).await)
     }
 }
