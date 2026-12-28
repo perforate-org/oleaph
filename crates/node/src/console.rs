@@ -166,12 +166,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use oleaph_bft::dag::Track;
 use oleaph_bft::{Committee, Settled, Tenure};
 use oleaph_client::Collected;
-use oleaph_consensus::{Duty, Members, NodeId, Peer, Replicated as _};
+use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
 use oleaph_http::Views;
 use oleaph_meta::global::{Found, Refusal, Registry};
@@ -208,6 +207,7 @@ use crate::chores::report;
 use crate::client::gql;
 use crate::client::watch::Watch;
 use crate::space::{self, Region};
+use holding::{Holder, held, meta};
 use oleaph_charter::Charter;
 use oleaph_join::Anchors;
 
@@ -215,6 +215,7 @@ pub use crate::charter::Committees;
 
 mod elsewhere;
 mod gather;
+mod holding;
 mod nodes;
 
 /// A key the console names: the key, and the space it is a key of.
@@ -538,7 +539,7 @@ pub async fn execute(
             let batch = WriteBatch::new().delete(key.key.clone());
             write(net, &key, batch).await
         }
-        Command::Get(key) => match holder(store, ask, &key).await {
+        Command::Get(key) => match holder(store, ask, &key.space, key.key.as_bytes()).await {
             Ok(Holder::Here(replica)) => get(&replica, &key.key).await,
             Ok(Holder::Elsewhere(space)) => elsewhere::get(net, space, &key.key).await,
             Err(error) => error,
@@ -1100,14 +1101,6 @@ async fn list(net: Net<'_>, committees: &Committees, shard: ShardId) -> String {
     }
 }
 
-/// The replicas of `store` that hold a state, by shard.
-fn held(store: &Store) -> impl Iterator<Item = Arc<Replica>> {
-    store
-        .replicas()
-        .into_iter()
-        .filter(|replica| replica.is_initialized())
-}
-
 /// Has this node's replica of `asked`, which leads it, hand its lead to
 /// `to`.
 async fn lead(store: &Store, asked: ShardId, to: NodeId) -> String {
@@ -1121,47 +1114,24 @@ async fn lead(store: &Store, asked: ShardId, to: NodeId) -> String {
     }
 }
 
-/// Who answers for the shard that holds a key.
-enum Holder {
-    /// This replica, which leads it.
-    Here(Arc<Replica>),
-    /// Another node, for a shard of this space.
-    Elsewhere(SpaceId),
-}
-
-/// Who answers for the shard that holds `key`, as this node knows, or what
+/// Who answers for the shard of `space` that holds `key`, as this node knows, or what
 /// to show instead. The meta shard holds none of the cluster's keys.
-async fn holder(store: &Store, ask: &Quic, key: &Key) -> Result<Holder, String> {
-    meta_elected(store).await;
+async fn holder(
+    store: &Store,
+    ask: &Quic,
+    space: &SpaceName,
+    key: &[u8],
+) -> Result<Holder, String> {
+    let mut patience = holding::patience();
+    drop(holding::meta_within(store, &mut patience).await);
     // Boxed: the meta shard's calls nest deeper than the console's
     // future can lay out.
-    let space = Box::pin(space::resolve(store, ask, &key.space))
+    let space = Box::pin(space::resolve(store, ask, space))
         .await
         .map_err(|error| format!("error: {error}"))?;
-    answers(store, space, key.key.as_bytes())
+    holding::answers(store, space, key, &mut patience)
         .await
         .ok_or_else(no_shard)
-}
-
-/// Who answers for the shard of `space` that holds `key`, as this node
-/// knows. A node of no cluster knows of nobody.
-async fn answers(store: &Store, space: SpaceId, key: &[u8]) -> Option<Holder> {
-    let _member = held(store).next()?;
-    while let Some(replica) = held_in(store, space, key) {
-        elected(&replica).await;
-        // One that follows would refuse.
-        if replica.duty() != Duty::Mine {
-            break;
-        }
-        // A replica that just started may not have applied yet that its
-        // shard split, and still claim the keys of the other half: a read
-        // waits until it has. A shard only ever gives keys away, so this ends.
-        let current = replica.read(|_state| ()).await;
-        if current.is_err() || replica.shard().keys().contains(key) {
-            return Some(Holder::Here(replica));
-        }
-    }
-    Some(Holder::Elsewhere(space))
 }
 
 /// What a node of no cluster says of a key.
@@ -1172,37 +1142,17 @@ fn no_shard() -> String {
 /// Writes `batch`, of `key` alone, to the shard that holds it.
 async fn write(net: Net<'_>, key: &Key, batch: WriteBatch) -> String {
     let (store, ask, _) = net;
-    match holder(store, ask, key).await {
+    match holder(store, ask, &key.space, key.key.as_bytes()).await {
         Ok(Holder::Here(replica)) => logged(replica.write(batch).await),
         Ok(Holder::Elsewhere(space)) => elsewhere::write(net, space, batch).await,
         Err(error) => error,
     }
 }
 
-/// How long the console waits for a shard to elect a leader it knows
-/// of no leader yet.
-const ELECTION: Duration = Duration::from_secs(20);
-
-/// Waits until `replica` knows its shard's leader, for a while: a command
-/// right after a shard starts or splits waits out its election rather
-/// than failing.
-async fn elected(replica: &Replica) {
-    drop(tokio::time::timeout(ELECTION, replica.led()).await);
-}
-
 /// Waits until this node's replica of the meta shard, if it holds one,
-/// knows its leader, as [`elected`] does.
+/// knows its leader, as [`holding::elected`] does.
 async fn meta_elected(store: &Store) {
     drop(meta(store).await);
-}
-
-/// The replica of the shard of `space` that holds `key`, if this node
-/// holds one.
-fn held_in(store: &Store, space: SpaceId, key: &[u8]) -> Option<Arc<Replica>> {
-    held(store).find(|replica| {
-        let shard = replica.shard();
-        replica.shard_id() != ShardId::META && shard.space() == space && shard.keys().contains(key)
-    })
 }
 
 /// What `show` makes of each BFT shard this node holds, one a line.
@@ -1215,14 +1165,6 @@ fn each_committee(
         .map(|(shard, replica)| show(*shard, replica))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// This node's replica of the meta shard, once it knows its leader as
-/// [`elected`] waits for.
-async fn meta(store: &Store) -> Option<Arc<Replica>> {
-    let meta = store.inbox().replica(ShardId::META)?;
-    elected(&meta).await;
-    Some(meta)
 }
 
 fn no_meta() -> String {
@@ -1257,7 +1199,7 @@ async fn get(replica: &Replica, key: &str) -> String {
 
 /// Splits the shard that holds `at` there; see [`crate::chores::split::split`].
 async fn split(store: &Store, ask: &Quic, at: &Key) -> String {
-    match holder(store, ask, at).await {
+    match holder(store, ask, &at.space, at.key.as_bytes()).await {
         Ok(holder) => split_at(store, ask, holder, at.key.as_bytes()).await,
         Err(error) => error,
     }
@@ -1284,16 +1226,10 @@ async fn split_at(store: &Store, ask: &Quic, holder: Holder, at: &[u8]) -> Strin
 
 /// Splits the default space's shard where `slot` begins.
 async fn split_slot(store: &Store, ask: &Quic, slot: Slot) -> String {
-    let name = SpaceName::default_name();
-    meta_elected(store).await;
-    let space = match Box::pin(space::resolve(store, ask, &name)).await {
-        Ok(space) => space,
-        Err(error) => return format!("error: {error}"),
-    };
     let at = slot.start();
-    match answers(store, space, &at).await {
-        Some(holder) => split_at(store, ask, holder, &at).await,
-        None => no_shard(),
+    match holder(store, ask, &SpaceName::default_name(), &at).await {
+        Ok(holder) => split_at(store, ask, holder, &at).await,
+        Err(error) => error,
     }
 }
 
