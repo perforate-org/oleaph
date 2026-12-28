@@ -12,10 +12,10 @@
 
 use std::ops::Range;
 
-use oleaph_codec::len::{put_len, read_len};
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::merkle::bits::Position;
+use crate::merkle::len::{put_len, read_len};
 use crate::merkle::stand::{Growing, Stand, seam};
 use crate::merkle::tree::Written;
 use crate::merkle::{Digest, fork, leaf};
