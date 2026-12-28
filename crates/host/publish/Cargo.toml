@@ -20,6 +20,7 @@ oleaph-fetch.workspace = true
 oleaph-jobs.workspace = true
 oleaph-meta.workspace = true
 oleaph-objects.workspace = true
+oleaph-rollout.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
 serde = { workspace = true, features = ["derive"] }

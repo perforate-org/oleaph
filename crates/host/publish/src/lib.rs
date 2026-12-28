@@ -21,12 +21,15 @@
 //! <token>`:
 //!
 //! ```text
-//! right=<live|candidate|pr-<number>|close-<number>>&turn=<turn>&body=<hash>&files=<hash>
+//! right=<live|candidate|pr-<number>|close-<number>>&turn=<turn>&body=<hash>&files=<hash>[&plan=<plan>]
 //! ```
 //!
 //! That is whether the version goes live or waits to be tried, the turn it
 //! follows, the hash of the app, and that of the list of its files, 64
-//! hexadecimal digits each. With `pr-12` the version goes to the app that
+//! hexadecimal digits each. With a plan, which `live` alone may have, some people
+//! get the version before everybody does, by the steps that it says
+//! ([`oleaph_rollout::Plan`]): its text in hexadecimal digits, for its commas
+//! and spaces. The version then comes as one to be tried. With `pr-12` the version goes to the app that
 //! stands in for the publisher's for the pull request 12, `shop-pr-12`
 //! ([`oleaph_meta::stand_in`]), which has data of its own, and for which `turn`
 //! says nothing. `close-12` removes that app with its data: the hashes are
@@ -91,10 +94,11 @@ use oleaph_crypto::{from_hex, to_hex};
 use oleaph_jobs::{Ask, Contents, PublisherId, Right, Token, Unvouched};
 use oleaph_meta::{Admission, Consignment, MetaError, Publication, Published, SpaceName, Standing};
 use oleaph_objects::{Catalog, Store};
+use oleaph_rollout::Plan;
 use oleaph_storage::{AppName, Debut, Editions};
 
 use crate::answer::Answer;
-pub use crate::courier::{Courier, Line, Pass, Unsent};
+pub use crate::courier::{Courier, Line, Pass, Unsent, Wanted};
 use crate::files::Files;
 use crate::keys::Keys;
 pub use crate::keys::{Pages, Web};
@@ -180,7 +184,7 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
         let wish = Wish::of(parts.uri.query().unwrap_or_default());
         let wish = wish.ok_or_else(|| {
             let form = "ask with ?right=<live|candidate|pr-<number>|close-<number>>&turn=<turn>\
-                        &body=<hash>&files=<hash>";
+                        &body=<hash>&files=<hash>, and &plan=<plan> for a live one";
             Answer::why(StatusCode::BAD_REQUEST, form)
         })?;
         // Before what may be a hundred megabytes are read for nothing.
@@ -280,19 +284,21 @@ fn bearer(parts: &Parts) -> Option<&str> {
 }
 
 /// What the query of a request says of what a job asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Wish {
     right: Right,
     turn: u64,
     /// What the version is made of.
     contents: Contents,
+    /// The steps by which it goes live, if some people are to get it first.
+    plan: Option<Plan>,
 }
 
 impl Wish {
     /// That of `query`, which names each part once.
     fn of(query: &str) -> Option<Self> {
         let (mut right, mut turn) = (None, None);
-        let (mut body, mut files) = (None, None);
+        let (mut body, mut files, mut plan) = (None, None, None);
         let hash = |said| <[u8; 32]>::try_from(from_hex(said)?).ok();
         for field in query.split('&') {
             let twice = match field.split_once('=')? {
@@ -300,22 +306,29 @@ impl Wish {
                 ("turn", said) => turn.replace(said.parse().ok()?).is_some(),
                 ("body", said) => body.replace(hash(said)?).is_some(),
                 ("files", said) => files.replace(hash(said)?).is_some(),
+                ("plan", said) => plan.replace(planned(said)?).is_some(),
                 _ => return None,
             };
             if twice {
                 return None;
             }
         }
+        let right = right?;
+        if plan.is_some() && right != Right::Live {
+            return None;
+        }
         Some(Self {
-            right: right?,
+            right,
             turn: turn?,
             contents: Contents::new(body?, files?),
+            plan,
         })
     }
 
     /// How the version is to come, if it is one that is asked for.
-    const fn debut(self) -> Option<Debut> {
+    const fn debut(&self) -> Option<Debut> {
         match self.right {
+            Right::Live if self.plan.is_some() => Some(Debut::Trial),
             Right::Live | Right::PullRequest(_) => Some(Debut::Live),
             Right::Candidate => Some(Debut::Trial),
             Right::Closing(_) | _ => None,
@@ -323,16 +336,28 @@ impl Wish {
     }
 
     /// As the query of a request says it.
-    fn query(self) -> String {
+    fn query(&self) -> String {
         let [body, files] = [self.contents.body(), self.contents.files()].map(|hash| to_hex(hash));
         let (right, turn) = (self.right, self.turn);
-        format!("right={right}&turn={turn}&body={body}&files={files}")
+        let plan = self.plan.as_ref().map(|plan| {
+            let plan = to_hex(plan.to_string().as_bytes());
+            format!("&plan={plan}")
+        });
+        let plan = plan.unwrap_or_default();
+        format!("right={right}&turn={turn}&body={body}&files={files}{plan}")
     }
 
     /// All that the publisher `id` asks for by this.
-    const fn ask(self, id: PublisherId) -> Ask {
-        Ask::new(id, self.right, self.contents, self.turn)
+    fn ask(&self, id: PublisherId) -> Ask {
+        let plan = self.plan.as_ref().map(Plan::to_string);
+        let ask = Ask::new(id, self.right, self.contents, self.turn);
+        ask.by(plan.unwrap_or_default())
     }
+}
+
+/// The plan whose text `said` has in hexadecimal digits.
+fn planned(said: &str) -> Option<Plan> {
+    String::from_utf8(from_hex(said)?).ok()?.parse().ok()
 }
 
 /// The bytes of `body`, or the answer to one that is too long or stops

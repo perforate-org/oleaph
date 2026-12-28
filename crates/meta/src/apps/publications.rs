@@ -13,9 +13,10 @@
 //! does the rest. It takes a token once, while it holds, and gives it a pass
 //! that lasts [`LIFE`], for the version to arrive in. Then it puts the version
 //! in place, if the publisher is one still, and, for one to go live, if the
-//! live version has changed as often as the job knew of. A version for a pull
-//! request goes to the app's [stand-in](super::stand_ins) instead, if there is
-//! room for one.
+//! live version has changed as often as the job knew of. One may go to some
+//! people first, by a [plan](super::rollouts). A version for a pull request
+//! goes to the app's [stand-in](super::stand_ins) instead, if there is room for
+//! one.
 
 use std::io;
 use std::ops::Bound;
@@ -24,6 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_jobs::{Ask, Origin, PublisherId, Refused, Right, Vouched};
+use oleaph_rollout::Plan;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Debut};
 
@@ -57,6 +59,13 @@ enum Deed {
     /// It puts a version of the publisher's app, after this many changes of
     /// the live one.
     Version { turn: u64, consignment: Consignment },
+    /// It puts one to be tried, after as many, and has it set out by the plan
+    /// at once.
+    Rollout {
+        turn: u64,
+        plan: Plan,
+        consignment: Consignment,
+    },
     /// It puts a version of the app's stand-in for a pull request.
     StandIn {
         number: u64,
@@ -69,13 +78,14 @@ enum Deed {
 const VERSION: u8 = 1;
 const STAND_IN: u8 = 2;
 const CLOSING: u8 = 3;
+const ROLLOUT: u8 = 4;
 
 impl Deed {
     /// Which app this is done to, for a publisher of `app`: none if its name
     /// is too long.
     fn done_to(&self, app: &AppName) -> Option<AppName> {
         match self {
-            Self::Version { .. } => Some(app.clone()),
+            Self::Version { .. } | Self::Rollout { .. } => Some(app.clone()),
             Self::StandIn { number, .. } | Self::Closing { number } => stand_in(app, *number),
         }
     }
@@ -83,23 +93,28 @@ impl Deed {
     /// The version it brings, if it brings any.
     const fn consignment(&self) -> Option<&Consignment> {
         match self {
-            Self::Version { consignment, .. } | Self::StandIn { consignment, .. } => {
-                Some(consignment)
-            }
+            Self::Version { consignment, .. }
+            | Self::Rollout { consignment, .. }
+            | Self::StandIn { consignment, .. } => Some(consignment),
             Self::Closing { .. } => None,
         }
     }
 
     /// Appends `1 version turn u64 consignment | 2 stand-in number u64
-    /// consignment | 3 closing number u64`.
+    /// consignment | 3 closing number u64 | 4 rollout turn u64 plan
+    /// consignment`.
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         let (tag, number) = match self {
             Self::Version { turn, .. } => (VERSION, turn),
             Self::StandIn { number, .. } => (STAND_IN, number),
             Self::Closing { number } => (CLOSING, number),
+            Self::Rollout { turn, .. } => (ROLLOUT, turn),
         };
         out.push(tag);
         out.extend_from_slice(&number.to_le_bytes());
+        if let Self::Rollout { plan, .. } = self {
+            plan.encode(out);
+        }
         self.consignment()
             .map_or(Ok(()), |consignment| consignment.encode(out))
     }
@@ -117,6 +132,11 @@ impl Deed {
                 consignment: Consignment::decode(reader)?,
             },
             CLOSING => Self::Closing { number },
+            ROLLOUT => Self::Rollout {
+                turn: number,
+                plan: Plan::decode(reader)?,
+                consignment: Consignment::decode(reader)?,
+            },
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -166,12 +186,18 @@ pub struct Admission {
 }
 
 /// What a job may do, whose version is still to come.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Asked {
     /// Put the version of this body, after `turn` changes.
     Version {
         turn: u64,
         debut: Debut,
+        body: [u8; 32],
+    },
+    /// Have it set out by the plan, after `turn` changes.
+    Rollout {
+        turn: u64,
+        plan: Plan,
         body: [u8; 32],
     },
     /// Put it in the stand-in for a pull request.
@@ -198,6 +224,11 @@ impl Admission {
         }
         let (turn, body) = (ask.turn(), *ask.contents().body());
         let asked = match ask.right() {
+            Right::Live if !ask.plan().is_empty() => {
+                let plan = ask.plan().parse().map_err(|_| Inadmissible::Otherwise)?;
+                Asked::Rollout { turn, plan, body }
+            }
+            _ if !ask.plan().is_empty() => return Err(Inadmissible::Otherwise),
             Right::Live => {
                 let debut = Debut::Live;
                 Asked::Version { turn, debut, body }
@@ -245,11 +276,19 @@ impl Admission {
             Asked::Version { turn, debut, body } if is_it(debut, &body) => {
                 Deed::Version { turn, consignment }
             }
+            Asked::Rollout { turn, plan, body } if is_it(Debut::Trial, &body) => Deed::Rollout {
+                turn,
+                plan,
+                consignment,
+            },
             Asked::StandIn { number, body } if is_it(Debut::Live, &body) => Deed::StandIn {
                 number,
                 consignment,
             },
-            Asked::Version { .. } | Asked::StandIn { .. } | Asked::Closing { .. } => {
+            Asked::Version { .. }
+            | Asked::Rollout { .. }
+            | Asked::StandIn { .. }
+            | Asked::Closing { .. } => {
                 return Err(Inadmissible::Otherwise);
             }
         };
@@ -283,6 +322,16 @@ impl Publication {
     /// That its job does it at `now`.
     pub(crate) fn act(&self, now: u64) -> Act {
         Act::new(Author::Publisher(self.publisher, self.origin.clone()), now)
+    }
+
+    /// The steps that the version is to set out by, once it is in place, if it
+    /// is to go to some people first.
+    #[must_use]
+    pub const fn plan(&self) -> Option<&Plan> {
+        match &self.deed {
+            Deed::Rollout { plan, .. } => Some(plan),
+            Deed::Version { .. } | Deed::StandIn { .. } | Deed::Closing { .. } => None,
+        }
     }
 
     /// Appends the publisher's number, the token's hash, from when until when
@@ -511,7 +560,12 @@ pub(crate) fn redeem<'a>(
         {
             Ok(Due::Settled(Published::Overtaken(standing.turn)))
         }
-        Deed::Version { consignment, .. } => Ok(Due::Placing(consignment, Tenure::Own)),
+        Deed::Rollout { turn, .. } if standing.turn != *turn => {
+            Ok(Due::Settled(Published::Overtaken(standing.turn)))
+        }
+        Deed::Version { consignment, .. } | Deed::Rollout { consignment, .. } => {
+            Ok(Due::Placing(consignment, Tenure::Own))
+        }
         Deed::Closing { .. } => Ok(Due::Closing(to)),
         Deed::StandIn { consignment, .. } => {
             stand_ins::sweep(txn, id, now)?;

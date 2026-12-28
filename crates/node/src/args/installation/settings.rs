@@ -8,6 +8,7 @@ use std::str::FromStr;
 
 use oleaph_jobs::{PublisherId, Right};
 use oleaph_meta::SpaceName;
+use oleaph_rollout::Plan;
 use oleaph_storage::AppName;
 use serde::{Deserialize, Deserializer, de};
 
@@ -38,7 +39,7 @@ pub enum Unsettled {
     /// Neither the command nor the file says where the app goes.
     #[error(
         "where does {0} go? Give --dir with --peer or --charter, or --to with --publisher, or \
-         write [deploy.{0}] in oleaph.toml"
+         write to and publisher in [deploy.{0}] in oleaph.toml"
     )]
     Nowhere(AppName),
     /// The file does not say who puts the app's versions for pull requests.
@@ -63,16 +64,19 @@ pub(super) struct Settings {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(super) struct Place {
-    #[serde(deserialize_with = "spelled")]
-    to: Origin,
-    #[serde(deserialize_with = "spelled")]
-    publisher: PublisherId,
+    #[serde(default, deserialize_with = "spelled_if_any")]
+    to: Option<Origin>,
+    #[serde(default, deserialize_with = "spelled_if_any")]
+    publisher: Option<PublisherId>,
     /// The one that shows its pull requests, which has no right to more.
     #[serde(default, deserialize_with = "spelled_if_any")]
     pr_publisher: Option<PublisherId>,
     #[serde(default = "SpaceName::default_name", deserialize_with = "spelled")]
     space: SpaceName,
     from: Option<PathBuf>,
+    /// By which steps a version goes to everybody, if not at once.
+    #[serde(default, deserialize_with = "spelled_if_any")]
+    rollout: Option<Plan>,
 }
 
 /// What a string spells.
@@ -127,14 +131,27 @@ impl Place {
         self.from.clone()
     }
 
-    /// The job that asks there for what `asked` says, if a publisher is said
-    /// that may.
-    pub(super) fn job(self, asked: (Doing, Right)) -> Option<Job> {
-        let publisher = match asked.1 {
-            Right::PullRequest(_) | Right::Closing(_) => self.pr_publisher?,
-            Right::Live | Right::Candidate | _ => self.publisher,
+    /// By which steps a version goes to everybody, if not at once.
+    pub(super) const fn plan(&self) -> Option<&Plan> {
+        self.rollout.as_ref()
+    }
+
+    /// The job that asks there for what `asked` says to `app`.
+    ///
+    /// # Errors
+    ///
+    /// When it does not say where, or no publisher that may.
+    pub(super) fn job(self, app: AppName, asked: (Doing, Right)) -> Result<Job, Unsettled> {
+        let (Some(to), Some(publisher)) = (self.to, self.publisher) else {
+            return Err(Unsettled::Nowhere(app));
         };
-        Some(Job::new(self.to, (self.space, publisher), asked))
+        let publisher = match asked.1 {
+            Right::PullRequest(_) | Right::Closing(_) => {
+                self.pr_publisher.ok_or(Unsettled::Unshown(app))?
+            }
+            Right::Live | Right::Candidate | _ => publisher,
+        };
+        Ok(Job::new(to, (self.space, publisher), asked))
     }
 }
 
@@ -143,6 +160,7 @@ mod tests {
     use std::path::Path;
 
     use oleaph_jobs::Right;
+    use oleaph_storage::AppName;
 
     use super::{Settings, Unsettled};
     use crate::args::installation::job::{Doing, Job};
@@ -150,6 +168,10 @@ mod tests {
     const ID: &str = "0123456789abcdef0123456789abcdef";
 
     const PULLS: &str = "fedcba9876543210fedcba9876543210";
+
+    fn app(name: &str) -> AppName {
+        name.parse().unwrap()
+    }
 
     /// Why a file with `text` in it is refused.
     fn refused(text: &str) -> String {
@@ -165,15 +187,16 @@ mod tests {
         let file = folder.path().join("oleaph.toml");
         let text = format!(
             "[deploy.shop]\nto = 'https://db.example/'\npublisher = '{ID}'\nspace = 'games'\n\
-             from = 'out'\npr-publisher = '{PULLS}'\n[deploy.site]\nto = 'http://localhost:1'\npublisher = '{ID}'\n"
+             from = 'out'\npr-publisher = '{PULLS}'\n[deploy.site]\nto = 'http://localhost:1'\npublisher = '{ID}'\n\
+             [deploy.slow]\nrollout = '5% 1h, 50% 1h'\n"
         );
         std::fs::write(&file, text).unwrap();
         let mut settings = Settings::read(&file).unwrap();
-        let shop = settings.take(&"shop".parse().unwrap()).unwrap();
+        let shop = settings.take(&app("shop")).unwrap();
         assert_eq!(shop.folder().as_deref(), Some(Path::new("out")), "folder");
         let job = |node: &str, (space, id): (&str, &str), asked| {
             let whose = (space.parse().unwrap(), id.parse().unwrap());
-            Some(Job::new(node.parse().unwrap(), whose, asked))
+            Job::new(node.parse().unwrap(), whose, asked)
         };
         for (right, id) in [
             (Right::Live, ID),
@@ -183,16 +206,24 @@ mod tests {
         ] {
             let asked = (Doing::Telling, right);
             let told = job("https://db.example", ("games", id), asked);
-            assert_eq!(shop.clone().job(asked), told, "{right}: all of it");
+            let read = shop.clone().job(app("shop"), asked).unwrap();
+            assert_eq!(read, told, "{right}: all of it");
         }
-        let site = settings.take(&"site".parse().unwrap()).unwrap();
+        let site = settings.take(&app("site")).unwrap();
         assert_eq!(site.folder(), None, "a build's own");
         let pull = (Doing::Putting, Right::PullRequest(12));
-        assert_eq!(site.clone().job(pull), None, "no one shows those");
+        let unshown = site.clone().job(app("site"), pull).unwrap_err();
+        assert!(matches!(unshown, Unsettled::Unshown(_)), "{unshown}");
         let live = (Doing::Putting, Right::Live);
         let plain = job("http://localhost:1", ("default", ID), live);
-        assert_eq!(site.job(live), plain, "unless it says");
-        let other = settings.take(&"other".parse().unwrap());
+        let read = site.clone().job(app("site"), live).unwrap();
+        assert_eq!(read, plain, "unless it says");
+        assert_eq!(site.plan(), None, "to everybody at once");
+        let slow = settings.take(&app("slow")).unwrap();
+        assert_eq!(slow.plan().unwrap().to_string(), "5% 1h, 50% 1h");
+        let nowhere = slow.job(app("slow"), live).unwrap_err();
+        assert!(matches!(nowhere, Unsettled::Nowhere(_)), "{nowhere}");
+        let other = settings.take(&app("other"));
         assert_eq!(other, None, "an app it says nothing of");
     }
 
@@ -207,7 +238,10 @@ mod tests {
         for (text, tells) in [
             ("[deploy", "line 1"),
             ("[deployed.shop]", "unknown field `deployed`"),
-            (&format!("[deploy.shop]\n{to}"), "missing field `publisher`"),
+            (
+                &format!("[deploy.shop]\n{to}\nrollout = '5%'"),
+                "not a step",
+            ),
             (
                 &format!("[deploy.shop]\n{to}\npublisher = '{ID}'\ntoken = 'a'"),
                 "unknown field `token`",

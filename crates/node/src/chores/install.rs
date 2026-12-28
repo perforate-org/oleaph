@@ -74,6 +74,15 @@ pub enum Unrecorded {
     /// The meta shard keeps no history of the space's apps.
     #[error("no history is kept of {0}'s apps: a committee keeps it, or there is no such space")]
     Untold(SpaceName),
+    /// The app runs one version for everybody.
+    #[error("no version of {1} is on its way in {0}")]
+    Still(SpaceName, AppName),
+    /// Another came first, or the version that was on its way is there.
+    #[error("{0} has moved on meanwhile: ask again")]
+    Moved(AppName),
+    /// A committee keeps the space, whose versions go to everybody.
+    #[error("{0} is kept by a committee, and everybody gets a version of its apps at once")]
+    Hurried(SpaceName),
     /// The number drawn for a publisher is another's.
     #[error("the number drawn is another publisher's: try again")]
     Taken,
@@ -461,5 +470,6 @@ fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -
 }
 
 pub(crate) mod asked;
+pub(crate) mod rolling;
 #[cfg(test)]
 mod tests;

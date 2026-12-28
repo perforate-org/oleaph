@@ -18,11 +18,13 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, AppName, Debut, Digest, Edition, Editions, Install};
 
 use crate::NodeError;
-use crate::args::installation::deploying::{Deploying, Deployment, Way};
+use crate::args::installation::deploying::{Deploying, Deployment, Going, Way};
 use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::publishing::Publishing;
+use crate::args::installation::steering::Steer;
 use crate::args::installation::{Inquiry, Untold, listed, naming};
 use crate::args::{Installing, Joining};
+use crate::chores::install::rolling::rolled;
 use crate::chores::install::{Unrecorded, enlisted, recounted, told};
 use crate::space::KEPT_EVERY;
 
@@ -95,6 +97,25 @@ impl<'a> Joined<'a> {
         Ok(recounted(&app, &history))
     }
 
+    /// Asks what `steer` says of the version of `app` that is on its way.
+    async fn steer(&self, app: &AppName, steer: Steer) -> Result<String, NodeError> {
+        self.is_gradual()?;
+        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+        let meta = Outside::new(&nodes, &ask);
+        let send = async |steering| meta.steer(self.name.clone(), app.clone(), steering).await;
+        let rolling = Box::pin(steer.ask(send)).await?;
+        Ok(rolled((self.name, app), rolling)?)
+    }
+
+    /// That some people can get a version of its apps before everybody does.
+    fn is_gradual(&self) -> Result<(), Unrecorded> {
+        if self.client.assurance(self.id) == Some(Assurance::Cft) {
+            Ok(())
+        } else {
+            Err(Unrecorded::Hurried(self.name.clone()))
+        }
+    }
+
     /// Its buckets, which whoever joined writes as any key.
     const fn catalog(&self) -> Catalog<Keys<'_, Client<Quic, Wall>>> {
         // What a bucket lacks is sent: it has to tell of all it has now.
@@ -135,6 +156,7 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
             return Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?));
         }
         Inquiry::History(app) => return joined.history(app).await,
+        Inquiry::Rollout(app, steer) => return joined.steer(&app, steer).await,
         Inquiry::Publishers(publishing) => return joined.enrol(publishing).await,
     };
     let kept = match installation.turns() {
@@ -155,17 +177,27 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
 /// refuses it.
 pub async fn deploy(deploying: Deploying) -> Result<String, NodeError> {
     let deployment = deploying.settle(Path::new(SETTINGS))?;
-    let (joining, debut) = match deployment.way() {
-        Way::Joining(joining, debut) => (joining, *debut),
+    let (joining, going) = match deployment.way() {
+        Way::Joining(joining, going) => (joining, going),
         Way::Job(job) => return ask(job, &deployment).await,
     };
     let built = Built::open(deployment.folder())?;
     let app = deployment.app();
     let joined = Joined::to(joining).await?;
     let before = joined.editions(app).await?;
-    if before.is_none() && debut == Debut::Trial {
-        return Err(Untold::Uninstalled(app.clone()).into());
-    }
+    let (debut, plan) = match going {
+        Going::Tried if before.is_none() => {
+            return Err(Untold::Uninstalled(app.clone()).into());
+        }
+        Going::Tried => (Debut::Trial, None),
+        Going::Gradually(plan) => {
+            joined.is_gradual()?;
+            // The first version has none before it that the others could get.
+            let plan = before.is_some().then_some(plan);
+            (plan.map_or(Debut::Live, |_| Debut::Trial), plan)
+        }
+        Going::AtOnce => (Debut::Live, None),
+    };
     let bucket = built.bucket(joined.catalog()).await?;
     let to = Here {
         joined: &joined,
@@ -173,7 +205,12 @@ pub async fn deploy(deploying: Deploying) -> Result<String, NodeError> {
         bucket,
     };
     let deployed = oleaph_deploy::deploy(&built, &to, (app, debut)).await?;
-    Ok(said(&deployed, (app, debut), joined.name))
+    let Some(plan) = plan else {
+        return Ok(said(&deployed, &came(&deployed, (app, debut), joined.name)));
+    };
+    let begun = Steer::Begin(deployed.edition, plan.clone());
+    let begun = joined.steer(app, begun).await?;
+    Ok(said(&deployed, &begun))
 }
 
 /// Does what `job` asks a node for, or tells the audience of the token that it
@@ -193,20 +230,26 @@ async fn ask(job: &Job, deployment: &Deployment) -> Result<String, NodeError> {
     }
     let built = Built::open(deployment.folder())?;
     if job.doing() == Doing::Telling {
-        return Ok(courier.ask(&built, app, right).await?.audience());
+        return Ok(courier.ask(&built, app, job.wanted()).await?.audience());
     }
-    let deployed = courier.put(&built, (app, right), pass()?).await?;
+    let deployed = courier.put(&built, (app, job.wanted()), pass()?).await?;
+    if let Some(plan) = job.plan() {
+        let edition = deployed.edition;
+        let begun = format!("ok: {space}'s shards run version {edition} of {app} by {plan}");
+        return Ok(said(&deployed, &begun));
+    }
     let (app, debut) = match right {
         Right::PullRequest(number) => (stand_in(app, number), Debut::Live),
         Right::Candidate => (None, Debut::Trial),
         Right::Live | Right::Closing(_) | _ => (None, Debut::Live),
     };
     let app = app.as_ref().unwrap_or_else(|| deployment.app());
-    Ok(said(&deployed, (app, debut), space))
+    Ok(said(&deployed, &came(&deployed, (app, debut), space)))
 }
 
-/// What `deployed` did, for whoever asked for it.
-fn said(deployed: &Deployed, (app, debut): (&AppName, Debut), name: &SpaceName) -> String {
+/// What `deployed` did, for whoever asked for it, the last of which is what
+/// `came` of the app.
+fn said(deployed: &Deployed, came: &str) -> String {
     let Files {
         sent, there, since, ..
     } = deployed.files;
@@ -222,8 +265,15 @@ fn said(deployed: &Deployed, (app, debut): (&AppName, Debut), name: &SpaceName) 
             lines.push(format!("{what}: {count}"));
         }
     }
+    lines.push(came.to_owned());
+    lines.join("\n")
+}
+
+/// What came of `app` in the space `name`, which `deployed` put there as
+/// `debut` says.
+fn came(deployed: &Deployed, (app, debut): (&AppName, Debut), name: &SpaceName) -> String {
     let edition = deployed.edition;
-    lines.push(match debut {
+    match debut {
         Debut::Live => {
             let within = KEPT_EVERY.as_secs();
             format!("ok: {name}'s shards run version {edition} of {app} within {within}s")
@@ -232,8 +282,7 @@ fn said(deployed: &Deployed, (app, debut): (&AppName, Debut), name: &SpaceName) 
             "ok: {name} keeps version {edition} of {app} to try, at 0{edition}-{app}.{name} of \
              the nodes' --http-apps"
         ),
-    });
-    lines.join("\n")
+    }
 }
 
 /// A space as where an app and its files go: whoever joined its cluster

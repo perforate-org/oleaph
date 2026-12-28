@@ -11,11 +11,13 @@ use oleaph_storage::{
 
 use self::publishing::Publishing;
 pub use self::settings::Unsettled;
+use self::steering::Steer;
 
 pub mod deploying;
 pub mod job;
 pub mod publishing;
 mod settings;
+pub mod steering;
 
 /// What to install could not be told from what an installation says.
 #[derive(Debug, thiserror::Error)]
@@ -172,19 +174,24 @@ pub enum Inquiry {
     Versions(AppName),
     /// Which versions an app was given, when, and by whom.
     History(AppName),
+    /// How the version of an app that some people get first goes on.
+    Rollout(AppName, Steer),
     /// Who may put versions of its apps from a CI service, or a change to
     /// that.
     Publishers(Publishing),
 }
 
 impl Inquiry {
-    /// The inquiry `verb` makes of `words`: `versions`, `history`,
+    /// The inquiry `verb` makes of `words`: `versions`, `history`, `rollout`,
     /// `publishers`, or a change that [`Installation::parse`] names.
     #[must_use]
     pub fn parse(verb: &str, words: &[&str]) -> Option<Self> {
         match (verb, words) {
             ("versions", [app]) => app.parse().ok().map(Self::Versions),
             ("history", [app]) => app.parse().ok().map(Self::History),
+            ("rollout", [app, words @ ..]) => {
+                Some(Self::Rollout(app.parse().ok()?, Steer::parse(words)?))
+            }
             ("publishers", words) => Publishing::parse(words).map(Self::Publishers),
             _ => Installation::parse(verb, words).map(Self::Change),
         }
@@ -248,7 +255,9 @@ fn granted(words: &[&str]) -> Option<Grants> {
 mod tests {
     use oleaph_storage::{Debut, Digest, Edition, Editions, Install};
 
-    use super::{Inquiry, Installation, Publishing, listed, naming};
+    use oleaph_rollout::{Pace, Plan};
+
+    use super::{Inquiry, Installation, Publishing, Steer, listed, naming};
 
     /// What `line` asks for.
     fn asked(line: &str) -> Option<Inquiry> {
@@ -291,6 +300,33 @@ mod tests {
         assert_eq!(asked("versions shop"), Some(Inquiry::Versions(shop())));
         assert_eq!(asked("history shop"), Some(Inquiry::History(shop())));
         assert_eq!(asked("history"), None, "of no app");
+        let (version, plan) = (edition(b"c"), "5% 1h, 50% 1h".parse().unwrap());
+        for (words, steer) in [
+            ("", Steer::Tell),
+            (" next", Steer::Next),
+            (" hold", Steer::Pace(Pace::Held)),
+            (" resume", Steer::Pace(Pace::Going)),
+            (" abort", Steer::Abort),
+            (
+                &format!(" begin {version}"),
+                Steer::Begin(version, Plan::default()),
+            ),
+            (
+                &format!(" begin {version} 5% 1h, 50% 1h"),
+                Steer::Begin(version, plan),
+            ),
+        ] {
+            let line = format!("rollout shop{words}");
+            assert_eq!(asked(&line), Some(Inquiry::Rollout(shop(), steer)));
+        }
+        for bad in [
+            "rollout",
+            "rollout shop on",
+            "rollout shop begin 1",
+            "rollout shop next 1",
+        ] {
+            assert_eq!(asked(bad), None, "{bad}");
+        }
         assert_eq!(
             asked("publishers"),
             Some(Inquiry::Publishers(Publishing::List))

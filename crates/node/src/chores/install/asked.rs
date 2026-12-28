@@ -7,8 +7,10 @@ use oleaph_meta::{Day, Meta, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
 use oleaph_storage::{AppName, Curb, Edition, Editions, Grants, Limits, Role, Spent};
 
+use super::rolling::rolled;
 use super::{Unrecorded, enlisted, recounted, told};
 use crate::args::installation::publishing::Publishing;
+use crate::args::installation::steering::Steer;
 use crate::args::installation::{Installation, naming};
 
 /// Has the shards of the space `name` install `installation`.
@@ -65,6 +67,21 @@ pub(crate) async fn history(
     match meta.history(name.clone(), app.clone()).await {
         Ok(Some(history)) => recounted(&app, &history),
         Ok(None) => format!("error: {}", Unrecorded::Untold(name)),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Asks what `steer` says of the version of `app` in the space `name` that is on
+/// its way to everybody.
+pub(crate) async fn rollout(
+    meta: &Meta<'_, Replica, Quic>,
+    (name, app): (SpaceName, AppName),
+    steer: Steer,
+) -> String {
+    let send = async |steering| meta.steer(name.clone(), app.clone(), steering).await;
+    match Box::pin(steer.ask(send)).await {
+        Ok(rolling) => rolled((&name, &app), rolling)
+            .unwrap_or_else(|unrecorded| format!("error: {unrecorded}")),
         Err(error) => format!("error: {error}"),
     }
 }

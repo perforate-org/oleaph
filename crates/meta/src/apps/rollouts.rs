@@ -230,7 +230,11 @@ impl Rolling {
         match self {
             Self::Underway(_, rollout) => rollout.encode(out),
             Self::Settled(_, version) => put_bytes(out, version.to_string().as_bytes()),
-            _ => Ok(()),
+            Self::Overtaken(_)
+            | Self::Unkept(_)
+            | Self::Uncontrolled(_)
+            | Self::Unrecorded(_)
+            | Self::Unknown(_) => Ok(()),
         }
     }
 
@@ -319,7 +323,7 @@ fn told(txn: &mut impl Transaction, space: Space, app: &AppName) -> Result<Rolli
 /// # Errors
 ///
 /// As [`steer`].
-pub(super) fn begin(
+pub(crate) fn begin(
     txn: &mut impl Transaction,
     of: (SpaceId, &AppName),
     (digest, plan): (Digest, &Plan),

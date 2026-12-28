@@ -40,6 +40,8 @@ mod postgres;
 mod quorum;
 #[path = "console/doors/redis.rs"]
 mod redis;
+#[path = "console/rollout.rs"]
+mod rollout;
 #[path = "console/search.rs"]
 mod search;
 #[path = "console/tenants.rs"]

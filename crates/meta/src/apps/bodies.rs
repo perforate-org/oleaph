@@ -168,6 +168,11 @@ impl Consignment {
         self.debut
     }
 
+    /// The app, and the digest of the version's body.
+    pub(crate) const fn names(&self) -> (&AppName, Digest) {
+        (&self.app, self.manifest.body())
+    }
+
     /// Whether it is a version of `app`.
     pub(crate) fn is_of(&self, app: &AppName) -> bool {
         self.app == *app
