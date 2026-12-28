@@ -1,34 +1,14 @@
-//! Who reads, and what of the graph they see.
+//! What of the graph someone sees.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use oleaph_client::Shards;
-use oleaph_crypto::Principal;
 use oleaph_gql::{Allowed, Catalog, View};
 use oleaph_grants::Grants;
 use oleaph_storage::Deadline;
 
-/// Who reads.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Reader<'r> {
-    /// One whom the space is open to: all of it.
-    Trusted,
-    /// One who sees what they were granted: who they are, if they signed.
-    Caller(Option<&'r Principal>),
-}
-
-impl Reader<'_> {
-    /// What they see of a graph by `grants`, and by what names, those in
-    /// `catalog`.
-    pub(super) fn sight(self, grants: &Grants, catalog: Arc<Catalog>) -> Sight<'_> {
-        let allowed = match self {
-            Self::Trusted => None,
-            Self::Caller(caller) => grants.of(caller),
-        };
-        Sight::new(allowed, catalog)
-    }
-}
+use crate::asker::Asker;
 
 /// As of when they read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +39,16 @@ pub(super) enum Sight<'g> {
 }
 
 impl<'g> Sight<'g> {
+    /// What `asker` sees by `grants`, and by what names, those in `catalog`.
+    pub(super) fn of(asker: &Asker, grants: &'g Grants, catalog: Arc<Catalog>) -> Self {
+        let allowed = match asker {
+            Asker::Trusted => None,
+            Asker::Caller(caller) => grants.of(caller.as_ref()),
+            Asker::Signed(caller, _) => grants.of(Some(caller)),
+        };
+        Self::new(allowed, catalog)
+    }
+
     fn new(allowed: Option<Cow<'g, Allowed>>, catalog: Arc<Catalog>) -> Self {
         match allowed {
             None => Self::Whole(catalog),

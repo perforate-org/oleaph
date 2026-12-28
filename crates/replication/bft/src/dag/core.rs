@@ -62,7 +62,7 @@ mod spread;
 mod waiting;
 mod witnesses;
 
-pub use self::closing::{Closing, Onward, Presence};
+pub use self::closing::{Closing, Nonce, Onward, Presence, Stay};
 pub use self::handover::Handover;
 pub use self::journal::{Journal, Kept};
 pub use self::propose::Proposer;
@@ -264,6 +264,14 @@ impl Config {
     pub fn present(&self, now: Time) -> Option<Presence> {
         let key = self.key.as_ref()?;
         Some(Presence::sign(key, self.vouchers.domain(), now))
+    }
+
+    /// The member's word, to one that asked with `nonce`, that it has not
+    /// gone on from its epoch, if it votes in it.
+    #[must_use]
+    pub fn stays(&self, nonce: Nonce) -> Option<Stay> {
+        let key = self.key.as_ref()?;
+        Some(Stay::sign(key, self.vouchers.domain(), nonce))
     }
 
     /// The key it votes with, if it is the one the committee knows it by.
@@ -1078,17 +1086,14 @@ impl Core {
     /// The blocks `author` made in `round` that this member took in:
     /// more than one if the author made two of a round.
     pub fn made(&self, author: NodeId, round: Round) -> impl Iterator<Item = (BlockId, &Vertex)> {
-        self.blocks.iter().filter(move |(_, block)| {
-            block.header().author().eq(&author) && block.header().round().eq(&round)
-        })
+        self.of(round)
+            .filter(move |(_, block)| block.header().author().eq(&author))
     }
 
     /// The blocks of `round` that this member took in, whoever made
     /// them.
     pub fn of(&self, round: Round) -> impl Iterator<Item = (BlockId, &Vertex)> {
-        self.blocks
-            .iter()
-            .filter(move |(_, block)| block.header().round().eq(&round))
+        self.blocks.of(round)
     }
 
     /// The other members it was sent no block of in `round`.

@@ -6,7 +6,7 @@ The members of a `bft` shard change over time. A client that comes back after a 
 committee of the past. If somebody has since collected that committee's old keys, they could sign a
 false history and lead the client to a committee of their own.
 
-Oleaph prevents this with four rules. The model is [`tenure.qnt`](tenure.qnt).
+Oleaph prevents this with five rules. The model is [`tenure.qnt`](tenure.qnt).
 
 - **A key is for one epoch.** Members publish a new key for the next one.
 - **A committee signs its own end.** After the change of committee, each member signs one last
@@ -16,7 +16,11 @@ Oleaph prevents this with four rules. The model is [`tenure.qnt`](tenure.qnt).
 - **A client asks a quorum again from time to time.** Between two checks, `f + 1` members are
   enough. What it learned a long time ago does not count.
 
-The code is `Keyring`, `Closing` and `Succession` in `crates/replication/bft`, and
+- **A member asks a quorum too.** The same keys could forge blocks for a member that was cut off
+  while the others moved on. It takes in blocks only while a quorum of its committee said lately
+  that it is still there.
+
+The code is `Keyring`, `Closing`, `Succession` and `Stay` in `crates/replication/bft`, and
 `client/anchor.rs` in `crates/access/client`.
 
 ## What it checks
@@ -28,6 +32,7 @@ The code is `Keyring`, `Closing` and `Succession` in `crates/replication/bft`, a
 | `provable` | the way to any epoch a member is in can be shown to everybody else |
 | `closes` | once every honest member moved on, `f + 1` old keys are gone |
 | `vouched` | the `f + 1` members a client believes include an honest one |
+| `guarded` | while a member takes in blocks, a thief holds at most `f` keys of its epoch |
 | `lasting` | a thief never holds a quorum of any epoch's keys, however old |
 
 `lasting` is why another shard's ledger, which has no clock to ask again by, accepts only a quorum's

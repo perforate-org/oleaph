@@ -49,7 +49,7 @@ use super::picture::Picture;
 use super::sync::{Asked, Holders, Namer, Stash, Supply, Taken, Transfer};
 use super::{
     Applied, Attested, Base, Block, Closing, Config, Core, Event, Given, Handover, Journal, Lane,
-    Laned, Lean, Message, Presence, Reach, Reply, Round, Standing, Step, Subdag, Wait, Waits,
+    Laned, Lean, Message, Presence, Reach, Reply, Round, Standing, Stay, Step, Subdag, Wait, Waits,
     Weight, Words, asks,
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
@@ -75,6 +75,8 @@ pub use self::holding::Holding;
 pub use self::keyring::{Keyring, Voter};
 pub use self::replica::{Foreseen, Host, Parting, Replica, Txn};
 use self::runner::{Due, Leap, Load, Naming, Reached, Runner, Went};
+pub use self::staying::CHECKED_FOR;
+use self::staying::Staying;
 
 mod ahead;
 mod apart;
@@ -86,6 +88,7 @@ mod holding;
 mod keyring;
 mod replica;
 mod runner;
+mod staying;
 
 /// Where a member keeps the blocks it writes down, in its directory.
 const BLOCKS: &str = "blocks";
@@ -359,6 +362,8 @@ pub struct Member {
     /// What it said last of the epoch it sits in, to whoever asked
     /// whether it does.
     said: Option<(Epoch, Presence)>,
+    /// Whether its committee decides its epoch still.
+    staying: Staying,
     /// The keys it votes with, now and next.
     keyring: Keyring,
     /// How the epochs it sat in began.
@@ -474,6 +479,7 @@ impl Member {
             ahead: Ahead::default(),
             closing,
             said: None,
+            staying: Staying::default(),
             keyring,
             eras,
             tracks: Tracks::default(),
@@ -784,8 +790,13 @@ impl Member {
                     | Message::Twigs(..)
                     | Message::Leaves(..)
                     | Message::Succeeded(_)
+                    | Message::Asks(..)
+                    | Message::Stays(_)
             )
         );
+        if matches!(told, Told::Start) {
+            self.inquire(&mut done)?;
+        }
         if self.awaits() && !taking {
             return Ok(done);
         }
@@ -844,24 +855,7 @@ impl Member {
                 | Message::Twigs(..)
                 | Message::Leaves(..)),
             ) => {
-                // The state it takes goes on from the last height it
-                // committed.
-                let learned = self.gather(Until::All, &mut done)?.events();
-                self.due.extend(learned);
-                let naming = self.naming();
-                let transfer = &mut self.transfer;
-                let asks = self.holding.look(|runner| {
-                    let ledger = runner.ledger();
-                    let own = (
-                        |hash: &ChunkHash| runner.archive().held(hash),
-                        |twig: &Twig| ledger.holds(twig),
-                    );
-                    // Once its epoch ended, the committee of the next names
-                    // the state to take, and holds it.
-                    transfer.hear(heard, (ledger.height(), &*naming), own)
-                });
-                done.sends.extend(asks);
-                self.take(now, &mut done)?;
+                self.hand_over(heard, now, &mut done)?;
             }
             Told::Heard(from, Message::Awaits) => {
                 let state = self.shown();
@@ -873,8 +867,36 @@ impl Member {
             Told::Heard(from, Message::Succeeded(succession)) => {
                 self.learn(from, &succession, &mut done)?;
             }
+            Told::Heard(from, Message::Asks(epoch, nonce)) => {
+                self.staying.asked(from, epoch, nonce);
+                done.sends.extend(self.staying.answers(&self.config));
+            }
+            Told::Heard(from, Message::Stays(stay)) => self.assured(from, &stay, &mut done)?,
         }
         Ok(done)
+    }
+
+    /// Learns `heard`, of a state that another holds, at `now`: asks for what
+    /// it lacks of that, or moves on to it.
+    fn hand_over(&mut self, heard: Message, now: Time, done: &mut Done) -> oleaph_wal::Result<()> {
+        // The state it takes goes on from the last height it
+        // committed.
+        let learned = self.gather(Until::All, done)?.events();
+        self.due.extend(learned);
+        let naming = self.naming();
+        let transfer = &mut self.transfer;
+        let asks = self.holding.look(|runner| {
+            let ledger = runner.ledger();
+            let own = (
+                |hash: &ChunkHash| runner.archive().held(hash),
+                |twig: &Twig| ledger.holds(twig),
+            );
+            // Once its epoch ended, the committee of the next names
+            // the state to take, and holds it.
+            transfer.hear(heard, (ledger.height(), &*naming), own)
+        });
+        done.sends.extend(asks);
+        self.take(now, done)
     }
 
     /// What a retired member does about `told`: it shows who decides now, and
@@ -927,12 +949,51 @@ impl Member {
         self.offered.as_ref().map(|offered| offered.shown().clone())
     }
 
-    /// Learns of all that was `brought`, each by the member it is with.
+    /// Asks the others of its committee whether they went on, and answers
+    /// what they asked.
+    ///
+    /// # Errors
+    ///
+    /// When there is no randomness to ask with.
+    fn inquire(&mut self, done: &mut Done) -> io::Result<()> {
+        if self.staying.is_due(self.now) {
+            let nonce = self.keyring.nonce()?;
+            self.staying.ask(&self.config, nonce, self.now);
+        }
+        let asks = self.staying.asking(self.epoch(), &self.others);
+        done.sends.extend(asks);
+        done.sends.extend(self.staying.answers(&self.config));
+        Ok(())
+    }
+
+    /// Learns that `from` said `stay`. Once it knows that its committee
+    /// decides still, it takes in what it held back until then, and says how
+    /// far it holds blocks: what it dropped comes again.
+    fn assured(&mut self, from: NodeId, stay: &Stay, done: &mut Done) -> oleaph_wal::Result<()> {
+        let checked = self.staying.is_checked(self.now);
+        self.staying.hear(&self.config, from, stay);
+        if checked || !self.staying.is_checked(self.now) {
+            return Ok(());
+        }
+        let held = self.staying.release();
+        if self.closing.is_none() && !self.awaits() {
+            self.take_in(held, done)?;
+            done.sends.extend(self.says());
+        }
+        Ok(())
+    }
+
+    /// Learns of all that was `brought`, each by the member it is with: once
+    /// it knows that its committee decides still.
     fn take_in(
         &mut self,
         brought: Vec<(NodeId, Supply)>,
         done: &mut Done,
     ) -> oleaph_wal::Result<()> {
+        if !self.staying.is_checked(self.now) {
+            self.staying.hold(brought);
+            return Ok(());
+        }
         let mut holders = Holders::default();
         let mut shown = Vec::new();
         for (from, load) in brought {
@@ -1279,6 +1340,8 @@ impl Member {
             self.beaten = None;
             return Ok(done);
         }
+        self.staying.beat();
+        self.inquire(&mut done)?;
         if self.awaits() {
             let parts = self.transfer.beat(self.handed.0);
             done.sends.extend(parts);
@@ -1321,8 +1384,10 @@ impl Member {
         // It asks how the last epoch it knows of ended.
         let sits = Message::Sits(ahead.unwrap_or(&self.vouchers).epoch());
         // One that closed its epoch lacks no block of it, and one that
-        // awaits its state takes none.
-        let blocks = self.closing.is_none() && !self.awaits();
+        // awaits its state, or the word that its committee decides still,
+        // takes none.
+        let checked = self.staying.is_checked(self.now);
+        let blocks = self.closing.is_none() && !self.awaits() && checked;
         let holds =
             (blocks && !self.waits.takes_in(&self.core)).then(|| Message::holds(&self.core));
         let awaits = self.awaits() || ahead.is_some();
@@ -1610,7 +1675,9 @@ impl Member {
         done.timer = None;
         done.succeeded = Some(epoch);
         self.due.clear();
+        self.staying.enter();
         if seated {
+            self.inquire(done)?;
             let said = Event::Applied(Attested::new(self.applied(), Applied::NONE));
             self.due.extend([said, Event::Start]);
         } else {

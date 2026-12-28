@@ -31,9 +31,13 @@ curl -X POST 'http://127.0.0.1:8080/default/_sql' \
   --data '{"query": "SELECT name FROM person WHERE age > $1 ORDER BY name", "parameters": [30]}'
 ```
 
-Pass values as parameters, never inside the text of the query. A query that is wrong, not supported
-or that would change something answers `400`. One that cannot compute with the values it found
-answers `422`.
+Pass values as parameters, never inside the text of the query. A query that is wrong or not
+supported answers `400`. One that cannot compute with the values it found, or that would break a
+constraint, answers `422`.
+
+A [signed](apps.md) request may also [change what its signer was granted](#changing-the-graph), in
+a `cft` space. Such a request takes effect once, however often it arrives. What nobody granted
+answers `403`.
 
 GQL does not find shortest paths yet.
 
@@ -86,11 +90,18 @@ GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Doc FOR (d:Doc)
 GRANT TRAVERSE ON GRAPH CURRENT_GRAPH EDGES KNOWS FOR ()-[k:KNOWS]->()
   WHERE k.open = true TO PUBLIC
 
+GRANT CREATE ON GRAPH CURRENT_GRAPH NODES Post {text, owner} FOR (p:Post)
+  WHERE p.owner = MSG_CALLER() TO PUBLIC
+GRANT UPDATE ON GRAPH CURRENT_GRAPH NODES Post {text} FOR (p:Post)
+  WHERE p.owner = MSG_CALLER() TO PUBLIC
+GRANT DELETE ON GRAPH CURRENT_GRAPH NODES Post FOR (p:Post)
+  WHERE p.owner = MSG_CALLER() TO PUBLIC
+
 REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
 ```
 
 - `MATCH`, or `TRAVERSE` for edges, shows that a node or an edge exists. `READ` shows properties,
-  and has no effect without `MATCH`.
+  and shows none of a node that is not seen.
 - A node is seen by anyone who may see one of its labels, and shows only those labels. An edge is
   seen when its label and both of its ends are.
 - `FOR … WHERE` limits a permission to what meets a condition. `MSG_CALLER()` is the principal of
@@ -108,8 +119,32 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
 - A query that starts after a `REVOKE` returned answers under the new permissions
   ([`specs/grants`](../specs/grants/README.md)).
 - An app chooses whose permissions a query has. `query.for_caller().gql(…)` in Rust and
-  `db.forCaller.gql(…)` in JavaScript read what the caller may see. Plain `gql` reads all that the
-  space granted the app.
+  `db.forCaller.gql(…)` in JavaScript do what the caller may. Plain `gql` reads and writes all that
+  the space granted the app.
 
-Permissions do not limit those who may write: the TypeScript and Python clients, and
-`--postgres-writer`. How long an answer takes may also hint that something is hidden.
+Permissions do not limit the TypeScript and Python clients and `--postgres-writer`, which own the
+space: they alone declare tables and indexes and grant. How long an answer takes may also hint
+that something is hidden.
+
+### Changing the graph
+
+| Permission | What it lets them do | When its condition must hold |
+| --- | --- | --- |
+| `CREATE` | make a node or an edge, with the properties it names | after the statement |
+| `UPDATE` | set or remove the properties it names | before and after the statement |
+| `DELETE` | delete a node or an edge, take a label from a node | before the statement |
+
+- A statement changes nothing at all if any part of it was not granted. Before the first `GRANT`,
+  only the owner changes anything.
+- One finds only what one may see, so changing something takes `MATCH` too, and `READ` for the
+  properties that the statement reads.
+- As `UPDATE` holds before and after, nobody can give their post away or take one from someone else.
+  Setting a property to the value it already has needs the permission as well.
+- Giving a label to a node that exists takes `CREATE` on that label without a condition.
+- A statement that replaces all properties leaves the hidden ones as they are. Deleting a node
+  deletes its edges, hidden ones included, and never tells that there were any.
+- A value that must be unique or that refers to another row can only be written by someone who may
+  read that column of every row: the error would tell which values exist. `GRANT READ … NODES
+  Person {name}` without a condition is enough, and does not show the nodes themselves.
+- In a `bft` space callers change the graph through an app only, so that no member has to
+  believe the node that took the request.
