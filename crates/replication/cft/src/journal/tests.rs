@@ -3,7 +3,7 @@ use oleaph_wal::{Lsn, Options, Start, Tidy, Wal};
 
 use std::collections::BTreeSet;
 
-use super::{Journal, JournalError, Record, Recovered};
+use super::{Journal, JournalError, Left, Record, Recovered};
 use crate::core::{Hard, Keeping, Recall, Write, WriteId};
 use crate::log::{Base, Entry, Fast, FastId, Payload, Testimony};
 use crate::members::Members;
@@ -105,6 +105,40 @@ fn a_vote_survives_without_a_log() {
     let recovered = reopen(dir.path());
     assert_eq!(recovered.hard, hard, "term and vote");
     assert!(recovered.entries.is_empty(), "and no entries");
+}
+
+/// What a replica the members left out keeps, and what its journal tells
+/// of it before, then and once it holds a log again.
+#[test]
+fn a_replica_left_out_keeps_where_its_log_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let write_one = |record: Record<'_>| {
+        let (mut journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
+        journal.write([record]).unwrap();
+        journal.sync().unwrap();
+        drop(journal);
+        reopen(dir.path())
+    };
+    let first = write(0, vec![command(1, 1), command(1, 2)]);
+    let before = write_one(Record::Write(&first));
+    assert_eq!(before.left(), Left::Never);
+    let hard = Hard::new(Term::new(3), Some(NodeId::new(2)))
+        .incarnated(Incarnation::new(4))
+        .dropped(Position::new(Index::new(2), Term::new(1)));
+    let dropped = write_one(Record::Restart {
+        hard,
+        base: &Base::default(),
+        entries: &[],
+        testimony: &[],
+    });
+    assert_eq!(dropped.hard, hard, "all it must not forget");
+    assert!(dropped.entries.is_empty(), "and no entries");
+    assert_eq!(dropped.left(), Left::Now);
+    let mut again = write_one(Record::Write(&first));
+    assert_eq!(again.left(), Left::Before, "with entries");
+    again.entries.clear();
+    again.base = base(2);
+    assert_eq!(again.left(), Left::Before, "or with a snapshot");
 }
 
 #[test]

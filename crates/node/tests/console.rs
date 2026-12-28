@@ -721,7 +721,8 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     let stranger = stranger_dir.path().to_str().unwrap();
     let (refused, said) = client(&["--dir", stranger, "--peer", &peer, "get", "a"]);
     assert!(!refused, "a stranger is not served");
-    assert_eq!(said, "oleaph: no node answered", "and is told so");
+    let told = format!("oleaph: node 1 at {addr} does not let this client's key in");
+    assert_eq!(said, told, "and is told so");
     redis_clients_read_and_write(dir, &peer);
     daemon::a_program_lives_as_long_as_its_runner(dir, &peer);
     search::clients_search_across_shards(&mut console, dir, &peer);

@@ -39,6 +39,15 @@ covers spaces kept in memory, where a write counts once a majority has it in mem
   without being able to stand itself.
 - **A leader forgets a replica once it is removed.** If that replica comes back, the leader starts
   over with it.
+- **A removed replica asks before it drops its log, and the leader answers.** The leader lets it go
+  only once the change that removed it is committed. A replica cannot tell that by itself: the
+  change it sees in its own log may never commit.
+- **It keeps its term, its vote and where its log ended.** With no log at all it would vote for any
+  candidate, and an old member that never heard of the change could win with its vote and lose
+  committed writes. So it refuses every candidate whose log ends before its own did, and does not
+  stand itself until it holds that much again.
+- **It comes back in a new incarnation**, which the leader named as it let it go. An
+  acknowledgement from before it dropped its log then counts for nothing.
 
 ## What it leaves out
 
@@ -51,7 +60,8 @@ covers spaces kept in memory, where a write counts once a majority has it in mem
 
 Plain random runs rarely get as far as a commit. So the simulations use `progress`, a part of `step`
 in which crashes, timeouts and proposals are rare. Instance `m4`, about changes of members, starts
-from `ledInit`, where a leader has already committed its first entry.
+from `ledInit`, where a leader has already committed its first entry, and also from `leftInit`,
+where a change has just removed two replicas and one of them has not heard of it.
 
 Some witnesses take minutes to find at random. `check.sh` therefore tries a seed that is known to
 reach each one. If a change to the model makes a seed useless, the check searches at random and
@@ -70,6 +80,7 @@ prints the new seed to put into `check.sh`.
 | `m4-changed-voters` | a change of voters commits | `changedVoters` |
 | `m4-handed` | a leader hands the lead to another voter | `ledByHandover` |
 | `m4-took-back` | a leader takes back a voter it had removed | `tookBackAVoter` |
+| `m4-dropped` | a removed replica drops its log, and takes part again | `droppedAndCameBack` |
 
 If a change to the model makes one of them impossible, record it again from this directory:
 
@@ -79,4 +90,5 @@ quint run --backend typescript --main n3 --step progress --invariant committedIn
 ```
 
 For another run, change the witness and the file. The runs of `m4` also need
-`--main m4 --init ledInit`, and `m4-took-back` needs `--max-samples 6000`.
+`--main m4 --init ledInit` (`m4-dropped` needs `leftInit`), and `m4-took-back` needs
+`--max-samples 50000`.

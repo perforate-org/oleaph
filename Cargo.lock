@@ -3289,11 +3289,14 @@ dependencies = [
  "oleaph-meta",
  "oleaph-net",
  "oleaph-query",
+ "oleaph-raft",
  "oleaph-sdk",
  "oleaph-shard",
  "oleaph-storage",
  "parking_lot",
  "proptest",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

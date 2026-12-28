@@ -1,7 +1,9 @@
 //! One replica of a shard: Raft as a deterministic state machine, which
 //! `specs/raft/raft.qnt` models.
 
+mod config;
 mod disk;
+mod refusal;
 mod step;
 #[cfg(test)]
 mod tests;
@@ -14,8 +16,10 @@ use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
 
+pub use self::config::{Config, Patience};
 use self::disk::Disk;
 pub use self::disk::WriteId;
+pub use self::refusal::{ChangeError, CompactError, FoundError, HandError, NotLeader, ReadError};
 pub use self::step::{Hard, Keeping, Outgoing, Parts, Recall, Snapshot, Step, Write};
 pub use self::witness::Witnessed;
 use self::witness::{Gathered, Pool};
@@ -25,85 +29,6 @@ use crate::members::Members;
 use crate::message::{Answer, Append, Message, Plea, Verdict};
 pub use crate::position::Time;
 use crate::position::{Incarnation, Index, Position, Term};
-
-/// How long a follower waits for its leader before it stands for
-/// election: a time drawn anew each wait between `min` and `max`
-/// milliseconds, so that two followers seldom stand at once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Patience {
-    min: u64,
-    max: u64,
-}
-
-impl Patience {
-    /// Between `min` and `max` milliseconds; `max` below `min` counts as
-    /// `min`.
-    #[must_use]
-    pub fn new(min: u64, max: u64) -> Self {
-        Self {
-            min,
-            max: max.max(min),
-        }
-    }
-}
-
-/// What a replica needs to know to start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Config {
-    me: NodeId,
-    patience: Patience,
-    heartbeat: u64,
-    seed: u64,
-}
-
-impl Config {
-    /// The replica `me` of a shard, which waits as `patience` says for
-    /// its leader and, as a leader, sends a heartbeat every `heartbeat`
-    /// milliseconds. `seed` draws its waits: a simulation that gives each
-    /// replica its own seed runs the same way each time. Its members are
-    /// those its log names: one replica founds a new shard
-    /// ([`Core::found`]), and every other one takes them from a leader.
-    #[must_use]
-    pub const fn new(me: NodeId, patience: Patience, heartbeat: u64, seed: u64) -> Self {
-        Self {
-            me,
-            patience,
-            heartbeat,
-            seed,
-        }
-    }
-
-    /// How often a driver tells the core the time: twice a heartbeat, so
-    /// that a leader's heartbeat is never more than half a heartbeat late.
-    #[must_use]
-    pub fn pulse(&self) -> std::time::Duration {
-        std::time::Duration::from_millis(self.heartbeat.div_ceil(2).max(1))
-    }
-
-    /// How long after a stamp a leader may count on the follower that
-    /// echoed it to vote for nobody else: the least patience, less a
-    /// heartbeat, since either core may read its clock up to a pulse late,
-    /// and an eighth for clocks that run at different rates.
-    /// How long a witness holds a record of a write its log does not hold
-    /// before it tells the leader, which drops it: four times the most
-    /// patience, long after its writer gave up on it.
-    const fn unheard(&self) -> u64 {
-        self.patience.max.saturating_mul(4)
-    }
-
-    /// How long a replica knows of no leader before it answers the
-    /// proposals it has not settled: 32 times the most patience, long
-    /// after an election that has a quorum to elect anyone.
-    const fn forsaken(&self) -> u64 {
-        self.patience.max.saturating_mul(32)
-    }
-
-    const fn lease(&self) -> u64 {
-        let min = self.patience.min;
-        // An eighth.
-        min.saturating_sub(self.heartbeat).saturating_sub(min >> 3)
-    }
-}
 
 /// What happens to a replica.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,98 +115,6 @@ pub enum Request {
     Fast(Fast),
 }
 
-/// Why a replica took no command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum NotLeader {
-    /// It follows this leader.
-    #[error("not the leader; {0} is")]
-    Follows(NodeId),
-    /// It knows no leader of its term.
-    #[error("not the leader, and no leader is known")]
-    Unknown,
-    /// It hands its lead to this replica, which leads the next term once
-    /// elected.
-    #[error("hands the lead to {0}")]
-    Handing(NodeId),
-}
-
-/// Why a leader hands its lead to no one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum HandError {
-    /// It does not lead its term, or hands its lead over already.
-    #[error(transparent)]
-    NotLeader(#[from] NotLeader),
-    /// The replica is itself, or no voter.
-    #[error("{0} is no other voter")]
-    NoVoter(NodeId),
-    /// Its last change, or an entry of its own term, is not committed
-    /// yet.
-    #[error("the last change of members, or an entry of this term, is not committed yet")]
-    Unsettled,
-}
-
-/// Why a replica cannot answer a read from its own state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum ReadError {
-    /// It does not lead its term.
-    #[error(transparent)]
-    NotLeader(#[from] NotLeader),
-    /// It leads, but has not committed an entry of its term yet, or has
-    /// not heard lately from a quorum that waits for it: another leader
-    /// may have committed what it does not know.
-    #[error("the leader is not sure yet that it is the only one")]
-    Unsure,
-}
-
-/// Why a leader started no change of members.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum ChangeError {
-    /// It does not lead its term.
-    #[error(transparent)]
-    NotLeader(#[from] NotLeader),
-    /// Its last change, or an entry of its own term, is not committed
-    /// yet.
-    #[error("the last change of members, or an entry of this term, is not committed yet")]
-    Unsettled,
-    /// The change leaves no voter.
-    #[error("a change of members must leave a voter")]
-    NoVoters,
-    /// The members would stay as they are.
-    #[error("the members would stay as they are")]
-    Unchanged,
-}
-
-/// Why a replica founded no shard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum FoundError {
-    /// Its log holds entries, or a snapshot, already.
-    #[error("the replica's log holds a shard already")]
-    Founded,
-    /// The shard would have no voter.
-    #[error("a shard must have a voter")]
-    NoVoters,
-}
-
-/// Why a replica put no snapshot in place of its first entries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum CompactError {
-    /// A snapshot holds the entries up to there already.
-    #[error("a snapshot holds the log up to there already")]
-    Held,
-    /// The log is not known committed up to there.
-    #[error("the log is not known committed up to there")]
-    Uncommitted,
-    /// Its disk does not hold the log up to there yet.
-    #[error("the disk does not hold the log up to there yet")]
-    Undurable,
-}
-
 /// What a leader knows of one follower.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Progress {
@@ -290,7 +123,8 @@ struct Progress {
     /// How much of the leader's log the follower holds, as its latest
     /// incarnation the leader heard from told.
     matched: Index,
-    /// The follower's latest incarnation the leader heard from.
+    /// The follower's latest incarnation the leader heard from, or the one
+    /// it named to the follower as it dismissed it.
     incarnation: Option<Incarnation>,
     /// The latest stamp it echoed: since the leader's clock read it, the
     /// follower has waited for the leader and voted for nobody.
@@ -385,6 +219,9 @@ enum Role {
         /// Whom it hands its lead to, if it does: meanwhile it takes no
         /// write and answers no read.
         handing: Option<Handing>,
+        /// The incarnation it named to each replica it dismissed that has
+        /// not joined since.
+        dismissed: BTreeMap<NodeId, Incarnation>,
     },
 }
 
@@ -437,6 +274,13 @@ impl Role {
 ///   follower that lacks entries its leader no longer holds gets the
 ///   leader's snapshot instead, unless its disk holds the snapshot's last
 ///   entry, when it learns only that it is committed.
+///
+/// - **Leaving.** A replica that the members left out asks whether they
+///   did ([`Core::inquire`]), and once the leader of a committed change
+///   says so, drops its log ([`Snapshot::Dropped`]). It keeps its term, its
+///   vote and where its log ended, by which it votes on: without them it
+///   would vote for a replica that never heard of the change, and the old
+///   voters could elect a leader that lacks what is committed since.
 ///
 /// - **The fast path (CURP).** A replica witnesses a write that touches
 ///   no key of another write it holds ([`Core::witness`]); the leader
@@ -497,7 +341,7 @@ impl Core {
         };
         let log = Log::new(base, entries);
         let disk = Disk::new(log.last_index());
-        let draws = config.seed;
+        let draws = config.seed();
         let members = Members::none();
         let commit = log.start();
         let mut core = Self {
@@ -557,7 +401,7 @@ impl Core {
         match self.role {
             Role::Follower { leader, .. } => leader,
             Role::PreCandidate { .. } | Role::Candidate { .. } => None,
-            Role::Leader { .. } => Some(self.config.me),
+            Role::Leader { .. } => Some(self.config.me()),
         }
     }
 
@@ -651,7 +495,7 @@ impl Core {
     /// Which replica it is.
     #[must_use]
     pub const fn me(&self) -> NodeId {
-        self.config.me
+        self.config.me()
     }
 
     /// Whether it stepped down, or never led, and is none of the members
@@ -772,7 +616,7 @@ impl Core {
         match event {
             Event::Tick(now) => self.tick(now, &mut step),
             Event::Received { from, message } => {
-                if from != self.config.me
+                if from != self.config.me()
                     && let Some(snapshot) = self.receive(from, message, &mut step)
                 {
                     step.put(snapshot);
@@ -843,7 +687,7 @@ impl Core {
         if matches!(self.role, Role::Leader { .. }) {
             return Witnessed::Leads;
         }
-        if !self.members.votes(self.config.me) {
+        if !self.members.votes(self.config.me()) {
             return Witnessed::Outside;
         }
         self.pool.witness(fast, self.hard.term(), self.now)
@@ -1003,7 +847,7 @@ impl Core {
         if voters.is_empty() {
             return Err(FoundError::NoVoters);
         }
-        if self.log.last_index() != Index::ZERO {
+        if self.log.last_index() != Index::ZERO || self.hard.ended() != Position::ORIGIN {
             return Err(FoundError::Founded);
         }
         let before = (self.hard, self.commit);
@@ -1074,6 +918,76 @@ impl Core {
         step.close(before, self.hard, self.commit)
     }
 
+    /// Asks each of `members` whether they still name it: the leader among
+    /// them answers if they do not, and lets it drop its log. Does nothing
+    /// while it leads or holds no log.
+    pub fn inquire(&self, members: impl IntoIterator<Item = NodeId>) -> Step {
+        let mut step = Step::default();
+        if matches!(self.role, Role::Leader { .. }) || self.log.last_index() == Index::ZERO {
+            return step;
+        }
+        for member in members {
+            if member != self.config.me() {
+                step.send(
+                    member,
+                    Message::Inquiry {
+                        term: self.hard.term(),
+                        incarnation: self.hard.incarnation(),
+                    },
+                );
+            }
+        }
+        step
+    }
+
+    /// As the leader, tells `from` that it may drop its log, if the
+    /// committed members leave it out. From now on it reads no
+    /// acknowledgement of the incarnation `from` is in, should it join
+    /// again.
+    fn inquired(&mut self, from: NodeId, incarnation: Incarnation, step: &mut Step) {
+        if !self.settled() || self.members.includes(from) {
+            return;
+        }
+        let Role::Leader { dismissed, .. } = &mut self.role else {
+            return;
+        };
+        let named = dismissed.entry(from).or_default();
+        *named = (*named).max(incarnation.next());
+        step.send(
+            from,
+            Message::Dismiss {
+                term: self.hard.term(),
+                incarnation: *named,
+            },
+        );
+    }
+
+    /// Drops its log, which the leader of `term` says the members left
+    /// out, and starts `incarnation`. An answer to an incarnation before
+    /// its own, or of a leader before the latest it heard of, may come
+    /// after it joined again: it drops nothing then.
+    fn dismissed(&mut self, term: Term, incarnation: Incarnation) -> Option<Snapshot> {
+        if term != self.hard.term() || incarnation <= self.hard.incarnation() {
+            return None;
+        }
+        let last = self.log.last();
+        if last.covers(self.hard.ended()) {
+            self.hard = self.hard.dropped(last);
+        }
+        self.hard = self.hard.incarnated(incarnation);
+        let wait = match self.role {
+            Role::Follower { wait, .. } => wait,
+            Role::PreCandidate { .. } | Role::Candidate { .. } | Role::Leader { .. } => Wait::Over,
+        };
+        self.role = Role::follower(None, wait);
+        self.commit = Index::ZERO;
+        self.pool = Pool::default();
+        self.log.reset(Base::default());
+        self.disk.reset(Index::ZERO);
+        self.rebase();
+        Some(Snapshot::Dropped)
+    }
+
     /// As the leader, hands its lead to the voter `to`: it takes no write
     /// and answers no read from now on, and once `to`'s log holds all of
     /// its own, tells `to` to stand in the next term at once and steps
@@ -1087,7 +1001,7 @@ impl Core {
     /// its term is not committed yet.
     pub fn hand_over(&mut self, to: NodeId) -> Result<Step, HandError> {
         self.leads()?;
-        if to == self.config.me || !self.members.votes(to) {
+        if to == self.config.me() || !self.members.votes(to) {
             return Err(HandError::NoVoter(to));
         }
         if !self.settled() || self.members.is_joint() {
@@ -1095,7 +1009,7 @@ impl Core {
         }
         let before = (self.hard, self.commit);
         let mut step = Step::default();
-        let until = self.now.after(self.config.patience.max);
+        let until = self.now.after(self.config.patience().most());
         if let Role::Leader { handing, .. } = &mut self.role {
             *handing = Some(Handing { to, until });
         }
@@ -1191,7 +1105,7 @@ impl Core {
             })
             .map(|(peer, _)| *peer)
             .collect();
-        let _me = fresh.insert(self.config.me);
+        let _me = fresh.insert(self.config.me());
         self.members.quorum(&fresh)
     }
 
@@ -1222,15 +1136,24 @@ impl Core {
     /// one before. Without the second, a replica that holds a change that
     /// leaves it out, and that no voter of the change holds, could keep
     /// every leader out: it would not stand, and it would refuse its vote
-    /// to every voter, whose logs are behind its own.
+    /// to every voter, whose logs are behind its own. One that dropped its
+    /// log does not stand before it holds as much again: its own vote
+    /// would stand for entries it lacks.
     fn eligible(&self) -> bool {
-        let me = self.config.me;
-        self.members.votes(me)
+        let me = self.config.me();
+        let votes = self.members.votes(me)
             || (self.changed > self.commit
                 && self
                     .log
                     .last_change(self.changed.prev())
-                    .is_some_and(|(_, m)| m.votes(me)))
+                    .is_some_and(|(_, m)| m.votes(me)));
+        votes && self.log.last().covers(self.hard.ended())
+    }
+
+    /// Whether a log that ends at `last` is at least as up to date as its
+    /// own, and as the one it dropped.
+    fn reached(&self, last: Position) -> bool {
+        last.covers(self.log.last()) && last.covers(self.hard.ended())
     }
 
     /// Takes the members of the log's last change, once the log is a
@@ -1269,21 +1192,25 @@ impl Core {
     }
 
     /// As the leader, keeps track of every member but itself, and only
-    /// of them: one that joins is sent the log from its last entry on.
+    /// of them: one that joins is sent the log from its last entry on, and
+    /// answers in the incarnation it was dismissed into, if it was.
     fn track(&mut self) {
-        let me = self.config.me;
+        let me = self.config.me();
         let next = self.log.last_index().max(Index::new(1));
         let everyone = self.members.everyone();
-        let Role::Leader { peers, .. } = &mut self.role else {
+        let Role::Leader {
+            peers, dismissed, ..
+        } = &mut self.role
+        else {
             return;
         };
         peers.retain(|peer, _| everyone.contains(peer));
         for peer in everyone {
             if peer != me {
-                let _progress = peers.entry(peer).or_insert(Progress {
+                let _progress = peers.entry(peer).or_insert_with(|| Progress {
                     next,
                     matched: Index::ZERO,
-                    incarnation: None,
+                    incarnation: dismissed.remove(&peer),
                     stamp: None,
                 });
             }
@@ -1311,14 +1238,14 @@ impl Core {
             let since = *since;
             // A leader no quorum heard from for as long as a follower may
             // wait steps down: the others may have elected another.
-            let max = self.config.patience.max;
+            let max = self.config.patience().most();
             if self.now >= since.after(max) && !self.heard_within(max) {
                 self.role = Role::follower(None, Wait::Over);
                 self.wait();
                 return;
             }
             self.replicate_all(step);
-            self.deadline = self.now.after(self.config.heartbeat);
+            self.deadline = self.now.after(self.config.heartbeat());
         } else if self.eligible() {
             self.ask(step);
         } else {
@@ -1343,7 +1270,8 @@ impl Core {
     fn wait(&mut self) {
         let x = xorshift(self.draws.max(1));
         self.draws = x;
-        let Patience { min, max } = self.config.patience;
+        let patience = self.config.patience();
+        let (min, max) = (patience.least(), patience.most());
         let spread = max.saturating_sub(min).saturating_add(1);
         let jitter = x.checked_rem(spread).unwrap_or(0);
         self.deadline = self.now.after(min.saturating_add(jitter));
@@ -1359,7 +1287,7 @@ impl Core {
         let Some(term) = self.hard.term().next() else {
             return;
         };
-        let itself = BTreeSet::from([self.config.me]);
+        let itself = BTreeSet::from([self.config.me()]);
         self.role = match self.hard.recall() {
             Recall::Whole => Role::PreCandidate {
                 granted: itself,
@@ -1372,7 +1300,7 @@ impl Core {
         };
         self.wait();
         let last = self.log.last();
-        let me = self.config.me;
+        let me = self.config.me();
         for voter in self.members.voters().filter(|voter| *voter != me) {
             step.send(voter, Message::PreVote { term, last });
         }
@@ -1408,7 +1336,7 @@ impl Core {
     /// replica that forgot says so, in `term`, if its log is no more up to
     /// date.
     fn pre_vote(&self, from: NodeId, term: Term, last: Position, step: &mut Step) {
-        let behind = last.covers(self.log.last()) && term > self.hard.term();
+        let behind = self.reached(last) && term > self.hard.term();
         let answer = match self.hard.recall() {
             Recall::Whole if self.free() && behind => Message::PreVoted {
                 term,
@@ -1462,17 +1390,17 @@ impl Core {
         let Some(term) = self.hard.term().next() else {
             return;
         };
-        self.hard = self.hard.voted(term, Some(self.config.me));
+        self.hard = self.hard.voted(term, Some(self.config.me()));
         let mut gathered = Gathered::default();
-        gathered.take(self.config.me, self.pool.testimony());
+        gathered.take(self.config.me(), self.pool.testimony());
         self.role = Role::Candidate {
-            granted: BTreeSet::from([self.config.me]),
+            granted: BTreeSet::from([self.config.me()]),
             plea,
             gathered,
         };
         self.wait();
         let last = self.log.last();
-        let me = self.config.me;
+        let me = self.config.me();
         for voter in self.members.voters().filter(|voter| *voter != me) {
             step.send(voter, Message::RequestVote { term, last, plea });
         }
@@ -1502,6 +1430,7 @@ impl Core {
                 first,
                 taken: first,
                 handing: None,
+                dismissed: BTreeMap::new(),
             },
         );
         let back = match role {
@@ -1522,7 +1451,7 @@ impl Core {
         }
         self.track();
         self.replicate_all(step);
-        self.deadline = self.now.after(self.config.heartbeat);
+        self.deadline = self.now.after(self.config.heartbeat());
         self.advance();
     }
 
@@ -1556,7 +1485,7 @@ impl Core {
             (Recall::Whole, _) | (Recall::Forgetful, Plea::Revive) => true,
             (Recall::Forgetful, Plea::Vote | Plea::Handed) => false,
         };
-        let grant = term == self.hard.term() && free && pleads && last.covers(self.log.last());
+        let grant = term == self.hard.term() && free && pleads && self.reached(last);
         let (verdict, testimony) = if grant {
             if self.hard.vote().is_none() {
                 self.hard = self.hard.voted(term, Some(from));
@@ -1620,12 +1549,15 @@ impl Core {
                 ) && plea != Plea::Handed
                     && (plea, self.hard.recall()) != (Plea::Revive, Recall::Forgetful) => {}
             Message::Handover { term } => self.handed(from, term, step),
+            // Its term says nothing: a replica left out deposes nobody.
+            Message::Inquiry { incarnation, .. } => self.inquired(from, incarnation, step),
             message @ (Message::RequestVote { .. }
             | Message::Vote { .. }
             | Message::Append(_)
             | Message::Ack { .. }
             | Message::Unheard { .. }
-            | Message::Snapshot { .. }) => {
+            | Message::Snapshot { .. }
+            | Message::Dismiss { .. }) => {
                 self.observe(message.term());
                 return self.heed(from, message, step);
             }
@@ -1662,7 +1594,11 @@ impl Core {
             ),
             Message::Unheard { term, writes } => self.drop_unheard(term, writes, step),
             Message::Snapshot { term, base } => return self.install(from, term, base, step),
-            Message::PreVote { .. } | Message::PreVoted { .. } | Message::Handover { .. } => {}
+            Message::Dismiss { term, incarnation } => return self.dismissed(term, incarnation),
+            Message::PreVote { .. }
+            | Message::PreVoted { .. }
+            | Message::Handover { .. }
+            | Message::Inquiry { .. } => {}
         }
         None
     }
@@ -1786,6 +1722,14 @@ impl Core {
         if self.follow(from, term, Some(append.stamp()), step) == Heard::Stale {
             return;
         }
+        // The leader sent this once it heard from this incarnation, or
+        // named a later one as it dismissed this replica, which never
+        // heard: it answers in that one from now on.
+        let known = append.incarnation() == Some(self.hard.incarnation());
+        if let Some(named) = append.incarnation() {
+            let latest = self.hard.incarnation().max(named);
+            self.hard = self.hard.incarnated(latest);
+        }
         if !self.log.holds(prev) {
             let hint = self.log.last_index().min(prev.index().prev());
             step.send(
@@ -1810,10 +1754,10 @@ impl Core {
             return;
         };
         *verified = (*verified).max(last);
-        // The leader sent this once it heard from this incarnation, and
-        // it runs to the end of the leader's log, which holds every entry
-        // the leader counted this replica for.
-        if append.incarnation() == Some(self.hard.incarnation()) {
+        // An append of a leader that heard from this incarnation runs to
+        // the end of the leader's log, which holds every entry the leader
+        // counted this replica for.
+        if known {
             self.hard = self.hard.kept(self.hard.keeping(), Recall::Whole);
         }
         self.commit_to(append.commit().min(last));
@@ -1952,7 +1896,7 @@ impl Core {
         let Role::Leader { peers, .. } = &self.role else {
             return;
         };
-        let me = self.config.me;
+        let me = self.config.me();
         let quorum = self.members.agreed(|node| {
             if node == me {
                 held

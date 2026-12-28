@@ -5,7 +5,7 @@ use oleaph_consensus::NodeId;
 use super::disk::WriteId;
 use crate::log::{Base, Entry, Testimony};
 use crate::message::Message;
-use crate::position::{Incarnation, Index, Term};
+use crate::position::{Incarnation, Index, Position, Term};
 
 /// How a replica keeps its log: in step with its disk, or loose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -34,9 +34,10 @@ pub enum Recall {
     Forgetful,
 }
 
-/// What a replica must not forget across a crash, besides its log: its
-/// term, whom it voted for in it, how it keeps its log, whether it forgot,
-/// and its incarnation.
+/// What a replica must not forget across a crash, besides its log.
+///
+/// That is its term, whom it voted for in it, how it keeps its log, whether it forgot,
+/// its incarnation, and where its log ended when it last dropped it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Hard {
     term: Term,
@@ -44,6 +45,7 @@ pub struct Hard {
     keeping: Keeping,
     recall: Recall,
     incarnation: Incarnation,
+    ended: Position,
 }
 
 impl Hard {
@@ -56,6 +58,7 @@ impl Hard {
             keeping: Keeping::Synced,
             recall: Recall::Whole,
             incarnation: Incarnation::new(0),
+            ended: Position::ORIGIN,
         }
     }
 
@@ -77,6 +80,12 @@ impl Hard {
             incarnation,
             ..self
         }
+    }
+
+    /// As it is, but having dropped a log that ended at `ended`.
+    #[must_use]
+    pub const fn dropped(self, ended: Position) -> Self {
+        Self { ended, ..self }
     }
 
     /// As it is, but in `term` having voted for `vote`.
@@ -108,10 +117,17 @@ impl Hard {
         self.recall
     }
 
-    /// How many times it crashed while loose.
+    /// How many times it crashed while loose, or dropped its log.
     #[must_use]
     pub const fn incarnation(self) -> Incarnation {
         self.incarnation
+    }
+
+    /// Where its log ended when it last dropped it, [`Position::ORIGIN`]
+    /// if it never did: it votes as if it still held that log.
+    #[must_use]
+    pub const fn ended(self) -> Position {
+        self.ended
     }
 }
 
@@ -183,23 +199,20 @@ pub enum Snapshot {
     /// The leader's: the machine takes the state the leader sent with
     /// it, and the log on disk drops every entry.
     Received(Base),
+    /// None: the members left the replica out, and it drops its log and
+    /// its machine's state, and keeps its [`Hard`] state alone.
+    Dropped,
 }
 
 impl Snapshot {
-    /// Where it ends.
+    /// Takes it apart: where it ends, and the entries the log keeps after
+    /// it.
     #[must_use]
-    pub const fn base(&self) -> &Base {
+    pub fn into_parts(self) -> (Base, Vec<Entry>) {
         match self {
-            Self::Taken { base, .. } | Self::Received(base) => base,
-        }
-    }
-
-    /// The entries the log keeps after it.
-    #[must_use]
-    pub fn tail(&self) -> &[Entry] {
-        match self {
-            Self::Taken { tail, .. } => tail,
-            Self::Received(_) => &[],
+            Self::Taken { base, tail } => (base, tail),
+            Self::Received(base) => (base, Vec::new()),
+            Self::Dropped => (Base::default(), Vec::new()),
         }
     }
 }

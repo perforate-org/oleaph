@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! hard:    0 | term u64 | vote | keeping u8 | recall u8 | incarnation u64
+//!            | ended u64 u64                  (an index and its term)
 //! vote:    0                                  (no vote)
 //!          1 | voter u64
 //! keeping: 0 synced, 1 loose
@@ -58,7 +59,7 @@ use oleaph_wal::{
 
 use crate::core::{Hard, Keeping, Recall, Write};
 use crate::log::{Base, Entry, Testimony};
-use crate::position::{Incarnation, Index, Term};
+use crate::position::{Incarnation, Index, Position, Term};
 
 use self::pieces::{Pieces, Read};
 
@@ -125,6 +126,19 @@ pub struct Recovered {
     /// The records it held as a witness, some of which may be of writes
     /// it committed.
     pub testimony: Vec<Testimony>,
+}
+
+/// Whether the members ever left a replica out, and it dropped its log,
+/// as its journal tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Left {
+    /// They never did.
+    Never,
+    /// They did, and it holds a log again.
+    Before,
+    /// They did, and it holds no log since.
+    Now,
 }
 
 /// One thing to journal.
@@ -344,7 +358,14 @@ fn put_hard(out: &mut Vec<u8>, hard: Hard) {
         Recall::Whole => WHOLE,
         Recall::Forgetful => FORGETFUL,
     });
-    out.extend_from_slice(&hard.incarnation().get().to_le_bytes());
+    let ended = hard.ended();
+    for number in [
+        hard.incarnation().get(),
+        ended.index().get(),
+        ended.term().get(),
+    ] {
+        out.extend_from_slice(&number.to_le_bytes());
+    }
 }
 
 /// A journal as it is read back, record by record.
@@ -403,6 +424,18 @@ impl Replay {
 }
 
 impl Recovered {
+    /// Whether the members left the replica out, and it dropped its log.
+    #[must_use]
+    pub fn left(&self) -> Left {
+        if self.hard.ended() == Position::ORIGIN {
+            Left::Never
+        } else if self.base == Base::default() && self.entries.is_empty() {
+            Left::Now
+        } else {
+            Left::Before
+        }
+    }
+
     /// Takes in `record`, the last piece of which is the record `lsn` of
     /// the write-ahead log.
     fn take(&mut self, lsn: Lsn, record: &[u8]) -> Result<(), JournalError> {
@@ -459,9 +492,11 @@ fn read_hard(reader: &mut Reader<'_>) -> Result<Hard, DecodeError> {
         other => return Err(DecodeError::Tag(other)),
     };
     let incarnation = Incarnation::new(reader.read()?);
+    let ended = Position::new(Index::new(reader.read()?), Term::new(reader.read()?));
     Ok(Hard::new(term, vote)
         .kept(keeping, recall)
-        .incarnated(incarnation))
+        .incarnated(incarnation)
+        .dropped(ended))
 }
 
 fn read_entries(reader: &mut Reader<'_>, entries: &mut Vec<Entry>) -> Result<(), DecodeError> {
