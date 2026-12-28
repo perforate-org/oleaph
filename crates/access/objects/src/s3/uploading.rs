@@ -41,7 +41,8 @@ pub(crate) enum Named {
     Part(UploadId, NonZeroU16),
 }
 
-/// What of an upload in parts `query` names.
+/// What of an upload in parts `query` names. Whatever else it names is not
+/// the object itself, such as its `?tagging`, and must not be taken for it.
 pub(crate) fn named(query: &str) -> Result<Named, Fault> {
     let (mut uploads, mut id, mut number) = (None, None, None);
     for (name, value) in query_pairs(query).ok_or(Fault::InvalidArgument)? {
@@ -54,7 +55,9 @@ pub(crate) fn named(query: &str) -> Result<Named, Fault> {
                 let within = parsed.filter(|parsed_number| parsed_number.get() <= MOST_PARTS);
                 number = Some(within.ok_or(Fault::InvalidArgument)?);
             }
-            _ => {}
+            // The AWS SDKs repeat here what the request does.
+            "x-id" => {}
+            _ => return Err(Fault::NotImplemented),
         }
     }
     match (uploads, id, number) {
