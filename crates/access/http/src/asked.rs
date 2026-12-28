@@ -24,7 +24,6 @@ pub use self::domains::LISTED;
 pub(crate) use self::domains::{Domain, Domains, FORWARDED};
 pub use self::hosted::{Hosting, NotHosting};
 pub use self::names::Names;
-pub use self::visitor::PERSON;
 use self::visitor::Visitor;
 pub(crate) use self::visitor::{Greeting, person};
 use crate::answer::Answer;
@@ -246,7 +245,7 @@ impl Visit {
         if self.tries() {
             return (self, faced, None);
         }
-        let (visitor, greeting) = Visitor::of(apps, (space, self.app()), headers, signer);
+        let (visitor, greeting) = Visitor::of(apps, (space, self.app()), headers, signer).await;
         let faced = match visitor.given() {
             Some(edition) => apps.face(space, &self.beside(edition).shown).await,
             None => faced,

@@ -1,7 +1,7 @@
 use futures_util::FutureExt as _;
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
-use oleaph_storage::{Debut, Failing, Install};
+use oleaph_storage::{Cohort, Debut, Failing, Install, Told, WriteBatch};
 use proptest::prelude::*;
 
 use super::*;
@@ -13,7 +13,8 @@ use crate::apps::history::Entry;
 use crate::client::{
     deliver, history, install, sight as sighted, steer as steered, widen as widened,
 };
-use crate::{Answer, Call, answer_client, control};
+use crate::registry::space_key;
+use crate::{Answer, Assurance, Call, answer_client, control};
 
 /// When the tests begin, in seconds since 1970.
 const NOW: u64 = 1_800_000_000;
@@ -197,10 +198,9 @@ fn a_version_goes_to_more_and_more_and_then_to_everybody() {
     };
     assert_eq!(rollout.version(), version(b"two"));
     assert_eq!(rollout.live(), version(b"one"));
-    let left = rollout
-        .underway()
-        .left(moment(&Act::new(Author::Operator, NOW + 20)));
-    assert_eq!(left, Some(std::time::Duration::from_secs(40)));
+    let later = moment(&Act::new(Author::Operator, NOW + 20));
+    let told = rollout.underway().told(later);
+    assert_eq!(told, format!("the next step in 40s, by {PLAN}"));
     let second = Digest::component(b"two");
     let candidate = Candidate::new(second, Cohort::new(2, "5%".parse().unwrap()));
     assert_eq!(kept(&meta).candidate(), Some(candidate));
@@ -354,6 +354,21 @@ fn those_who_control_a_space_steer_its_apps() {
     assert_eq!(asks(nowhere, "tell", &controller), unknown);
 }
 
+#[test]
+fn a_space_that_a_committee_keeps_has_nothing_on_its_way_here() {
+    let ledger: SpaceName = "ledger".parse().unwrap();
+    let space = Space::new(SpaceId::new(7), Assurance::Bft);
+    let mut record = Vec::new();
+    space.encode(&mut record).unwrap();
+    let meta = Alone::holding(WriteBatch::new().put(space_key(&ledger), record));
+    for text in ["tell", &begins(b"two")] {
+        let steering = text.parse().unwrap();
+        let by = (Installer::Operator, 0);
+        let rolling = steered(&meta, (&ledger, &shop()), &steering, by).now_or_never();
+        assert_eq!(rolling.unwrap().unwrap(), Rolling::Unrecorded(space));
+    }
+}
+
 /// What the shard `shard` tells, or a replica that does not lead it, of the
 /// version of `turn`: whom it failed since `50%` got it, and how the others
 /// fare.
@@ -435,6 +450,34 @@ fn last_author(meta: &Alone) -> String {
     let read = history(meta, (&space(), &shop()), Installer::Operator).now_or_never();
     let told = read.unwrap().unwrap().unwrap();
     told.iter().next().unwrap().by().to_string()
+}
+
+#[test]
+fn a_leader_tells_what_it_goes_by_too() {
+    let cohort = Cohort::new(2, Share::NOBODY);
+    let candidate = Candidate::new(Digest::component(b"two"), cohort);
+    let of = (Space::founding().id(), shop());
+    let told = Sighting::new(of, &candidate, &Told::default());
+    assert_eq!(told, sighting(2, &[], Others::AsBefore, None));
+    let leads = told.leading(ShardId::new(7), "5%".parse().unwrap());
+    let written = sighting(2, &[], Others::AsBefore, Some((7, "5%")));
+    assert_eq!(leads, written);
+}
+
+#[test]
+fn what_was_seen_is_kept_for_each_app_until_it_is_forgotten() {
+    let meta = Alone::empty();
+    let mut txn = meta.begin().now_or_never().unwrap().unwrap();
+    let (space, mine, other) = (Space::founding().id(), shop(), "other".parse().unwrap());
+    let nothing = seen::seen(&mut txn, (space, &mine), 2).unwrap();
+    let mut some = nothing.clone();
+    some.join(&sighting(2, &[1], Others::Worse, Some((7, "5%"))));
+    assert_ne!(some, nothing);
+    seen::put(&mut txn, (space, &mine), &some);
+    let mut read = |app| seen::seen(&mut txn, (space, app), 2).unwrap();
+    assert_eq!((read(&mine), read(&other)), (some, nothing.clone()));
+    seen::forget(&mut txn, space, &mine);
+    assert_eq!(seen::seen(&mut txn, (space, &mine), 2).unwrap(), nothing);
 }
 
 #[test]

@@ -949,17 +949,22 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// keep it now; whether it found it again.
     #[cfg(feature = "bft")]
     async fn found_again(&self, held: &Shard) -> bool {
-        let name = self
-            .known
-            .lock()
-            .spaces
-            .iter()
-            .find(|(_, known)| known.id() == held.space() && known.assurance() == Assurance::Bft)
-            .map(|(name, _)| name.clone());
+        let name = self.name_of(held.space());
         match name {
             Some(name) => self.learn_named(&name).await.is_some(),
             None => false,
         }
+    }
+
+    /// The name this client found `space` by, if a committee keeps it.
+    #[cfg(feature = "bft")]
+    fn name_of(&self, space: SpaceId) -> Option<SpaceName> {
+        let its = |held: &Space| held.id() == space && held.assurance() == Assurance::Bft;
+        self.known
+            .lock()
+            .spaces
+            .iter()
+            .find_map(|(name, held)| its(held).then(|| name.clone()))
     }
 
     /// Where the Byzantine fault tolerant shard `shard` stands, followed on
@@ -1806,6 +1811,25 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     async fn refresh(&self) -> Vec<Shard> {
         let _learned: bool = self.learn().await;
         self.shards()
+    }
+
+    /// The nodes tell nothing of a Byzantine fault tolerant space that this
+    /// client takes their word for: the global meta shard does, if it finds
+    /// in one. Without that, it knows the shards of the space's charters.
+    async fn spanning(&self, space: SpaceId) -> Option<Vec<Shard>> {
+        #[cfg(feature = "bft")]
+        if self.global.is_some()
+            && let Some(name) = self.name_of(space)
+        {
+            let found = self.learn_named(&name).await;
+            let _same = found.filter(|found| *found == space)?;
+        } else {
+            let _learned: bool = self.learn().await;
+        }
+        #[cfg(not(feature = "bft"))]
+        let _learned: bool = self.learn().await;
+        let map = self.known.lock().maps.get(&space).cloned();
+        map.map(|map| map.iter().cloned().collect())
     }
 
     /// A reply that the shard does not hold the key makes the client

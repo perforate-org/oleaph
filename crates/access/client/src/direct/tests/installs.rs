@@ -427,3 +427,5 @@ fn a_controller_learns_which_versions_of_an_app_are_kept() {
         Err(Error::Refused(Abort::Uninstalled))
     );
 }
+
+mod steering;

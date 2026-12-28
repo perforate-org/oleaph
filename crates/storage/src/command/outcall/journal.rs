@@ -425,6 +425,15 @@ impl Told {
     pub fn others(&self) -> Others {
         self.others.unwrap_or_default()
     }
+
+    /// Whom it failed in the rollout of `turn`, and how those fared who did not
+    /// get the new version then: `None` while that failed nobody here, when the
+    /// other two tell of the one before.
+    #[must_use]
+    pub fn of_turn(&self, turn: u64) -> Option<(&Failing, Others)> {
+        let failing = self.failing().filter(|failing| failing.turn() == turn)?;
+        Some((failing, self.others()))
+    }
 }
 
 /// A kind of failure of an app to answer a request.

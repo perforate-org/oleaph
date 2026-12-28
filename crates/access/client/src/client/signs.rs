@@ -83,6 +83,7 @@ pub(super) fn proposed(call: Call) -> Option<(Command, Option<Grounds>)> {
         | Call::Query(_)
         | Call::Face(_)
         | Call::Editions(_)
+        | Call::Rollout(_)
         | Call::Readiness(_)
         | Call::Parting(_)
         | Call::Run(_)

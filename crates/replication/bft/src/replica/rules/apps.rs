@@ -33,8 +33,8 @@ use self::letters::Letters;
 pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, replied};
 pub use self::posts::Posted;
 use self::posts::Posts;
-use self::rollouts::Rollouts;
-pub use self::rollouts::{Elsewhere, Finding, Phase, Report, Rollout};
+pub(crate) use self::rollouts::Rollouts;
+pub use self::rollouts::{Finding, Report};
 pub(crate) use self::sitting::Sitting;
 
 mod answers;
@@ -325,19 +325,9 @@ impl Apps {
         self.bodies.read(command, now)
     }
 
-    /// The last version of `app` that some people got first.
-    pub(crate) fn rollout(&self, app: &AppName) -> Option<&Rollout> {
-        self.rollouts.of(app)
-    }
-
-    /// The last such version of each app that had one.
-    pub(crate) fn rollouts(&self) -> impl Iterator<Item = (&AppName, &Rollout)> {
-        self.rollouts.iter()
-    }
-
-    /// As [`Rollouts::knows`].
-    pub(crate) fn knows(&self, member: NodeId, report: &Report) -> bool {
-        self.rollouts.knows(member, report)
+    /// The last version of each app that some people got first.
+    pub(crate) const fn rollouts(&self) -> &Rollouts {
+        &self.rollouts
     }
 
     /// As [`Rollouts::hear`].

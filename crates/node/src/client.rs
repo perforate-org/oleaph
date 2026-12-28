@@ -64,7 +64,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use self::faces::{Faces, Named};
+use self::faces::{Lately, Named};
 use self::names::Names;
 use self::publishing::Records;
 use crate::NodeError;
@@ -505,7 +505,9 @@ struct Apps {
     /// changes, so neither does its face.
     faces: Mutex<BTreeMap<Digest, Face>>,
     /// How the apps meet the web whose digests the registry does not tell.
-    told: Faces,
+    told: Lately<Faced>,
+    /// Which version of an app some people get first.
+    first: Lately<Option<Candidate>>,
 }
 
 /// Runs the queries that clients send this node, near the shards it leads.
@@ -544,7 +546,8 @@ impl Apps {
             serving,
             known: Arc::new(Known::nothing()),
             faces: Mutex::new(BTreeMap::new()),
-            told: Faces::default(),
+            told: Lately::default(),
+            first: Lately::default(),
         }
     }
 
@@ -560,6 +563,17 @@ impl Apps {
         let (_digest, faced) = told.ok()?;
         self.told.tell(app, faced, now);
         Some(faced)
+    }
+
+    /// The version of `app` that some people get before everybody does, if any,
+    /// which its shards tell of.
+    async fn ask_candidate(&self, app: Named) -> Option<Candidate> {
+        let now = Wall::default().now();
+        let shards = Controller::new(&self.client);
+        let kept = shards.versions(app.0, app.1.app()).await.ok()?;
+        let candidate = kept.candidate();
+        self.first.tell(app, candidate, now);
+        candidate
     }
 
     /// How the body of `digest` meets the web, read with `allowance`: by its
@@ -595,15 +609,19 @@ impl Apps {
         face
     }
 
-    /// Asks the shards of the apps requests come for how they meet the web
-    /// again, every [`LOOK_EVERY`], for good.
+    /// Asks the shards of the apps requests come for how they meet the web,
+    /// and which version some people get first, again, every [`LOOK_EVERY`], for good.
     async fn keep_faces(&self) {
         let mut every = tokio::time::interval(LOOK_EVERY);
         loop {
             let _at = every.tick().await;
-            let wanted = self.told.wanted(Wall::default().now()).into_iter();
+            let now = Wall::default().now();
             // What was told of one whose shards do not answer lapses.
-            let _faces = join_all(wanted.map(|app| self.ask_face(app))).await;
+            let faces = self.told.wanted(now).into_iter();
+            let faces = join_all(faces.map(|app| self.ask_face(app)));
+            let candidates = self.first.wanted(now).into_iter();
+            let candidates = join_all(candidates.map(|app| self.ask_candidate(app)));
+            let _told = futures_util::join!(faces, candidates);
         }
     }
 }
@@ -682,11 +700,16 @@ impl oleaph_http::Apps for Apps {
         Faced::new(face, allowance.bodies())
     }
 
-    fn candidate(&self, space: SpaceId, app: &AppName) -> Option<Candidate> {
-        // Byzantine fault tolerant spaces, of whose apps this knows nothing,
-        // give everybody one version.
-        let (kept, _) = self.client.installed(space, app)?;
-        kept.candidate()
+    async fn candidate(&self, space: SpaceId, app: &AppName) -> Option<Candidate> {
+        if let Some((kept, _)) = self.client.installed(space, app) {
+            return kept.candidate();
+        }
+        // The shards of Byzantine fault tolerant spaces tell of theirs.
+        let app = (space, app.clone().into());
+        match self.first.get(&app, Wall::default().now()) {
+            Some(told) => told,
+            None => self.ask_candidate(app).await,
+        }
     }
 
     async fn earlier(&self, space: SpaceId, app: &AppName) -> Vec<Edition> {

@@ -3133,6 +3133,7 @@ dependencies = [
  "oleaph-graph",
  "oleaph-meta",
  "oleaph-pieces",
+ "oleaph-rollout",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-web",

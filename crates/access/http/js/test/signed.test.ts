@@ -188,3 +188,26 @@ test("at a domain of the app's own, a request is signed for the app's origin", a
     Reflect.deleteProperty(globalThis, "location");
   }
 });
+
+test("a page's requests say which version of its app the page is of", async () => {
+  const sees = { document: { cookie: "a=1; oleaph-person=ann" }, location: new URL(url) };
+  Object.assign(globalThis, sees);
+  const asked = mock.method(globalThis, "fetch", async () => new Response(request.host));
+  try {
+    const said = async (to: string, headers: Record<string, string> = {}): Promise<unknown> => {
+      const sent = await signer.request(to, { headers });
+      return [sent.headers.get("oleaph-person"), sent.headers.get("oleaph-headers")];
+    };
+    const at = new URL(url);
+    assert.deepEqual(await said(url), ["ann", "oleaph-person"]);
+    assert.deepEqual(await said(url, { "oleaph-person": "bob" }), ["bob", "oleaph-person"]);
+    const elsewhere = `${at.protocol}//elsewhere.${at.host}/`;
+    assert.deepEqual(await said(elsewhere), [null, null], "another origin has its own");
+    globalThis.document.cookie = "a=1";
+    assert.deepEqual(await said(url), [null, null], "all get the same version");
+  } finally {
+    asked.mock.restore();
+    Reflect.deleteProperty(globalThis, "document");
+    Reflect.deleteProperty(globalThis, "location");
+  }
+});

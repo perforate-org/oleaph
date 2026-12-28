@@ -23,7 +23,8 @@
 /// - `Elsewhere`: that another shard stopped it. The ledger stops it even once
 ///   everybody has it, and goes back to the version of before.
 /// - A member believes of another shard what that shard's committee certified,
-///   however old that is.
+///   however old that is. Asking its members until `FAULTS + 1` say alike does
+///   as well: one of them is honest, so the ledger was so once.
 /// - A member looks at the other shards until it saw each of them give the
 ///   version to everybody. None can stop it after that.
 ///

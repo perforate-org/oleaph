@@ -1,7 +1,7 @@
 //! The scenarios of `specs/rollout/ledgers.qnt`, on a ledger.
 
 use oleaph_shard::Applied;
-use oleaph_storage::{Command, Debut, Manifest, Outcome, Packed};
+use oleaph_storage::{Command, Debut, Digest, Manifest, Outcome, Packed};
 
 use super::super::super::fixture::{controlled, shop};
 use super::*;
@@ -24,7 +24,7 @@ struct Space {
 }
 
 fn at(second: u64) -> Time {
-    Time::new(second * 1_000_000_000)
+    Time::new(second.checked_mul(1_000_000_000).unwrap())
 }
 
 fn digest(body: &[u8]) -> Digest {
@@ -40,8 +40,10 @@ impl Space {
             nonce: 0,
         };
         let app = shop();
-        let body = LIVE.to_vec();
-        space.installs(Install::App { app, body });
+        space.installs(Install::App {
+            app,
+            body: LIVE.to_vec(),
+        });
         for body in [NEXT, OTHER] {
             space.installs(Install::Part(Packed::plain(body)));
             space.installs(Install::Assembly {
@@ -61,7 +63,7 @@ impl Space {
 
     /// Passes a height without a command, `seconds` later.
     fn passes(&mut self, seconds: u64) {
-        self.second += seconds;
+        self.second = self.second.checked_add(seconds).unwrap();
         let _none = self
             .ledger
             .apply(&Tick::at(at(self.second), Vec::new()), &vouchers());
@@ -69,9 +71,9 @@ impl Space {
 
     /// The controller says `install`.
     fn asks(&mut self, install: Install) -> Settled {
-        self.nonce += 1;
+        self.nonce = self.nonce.checked_add(1).unwrap();
         let command = Command::Install(install).encode().unwrap();
-        let expiry = at(self.second + 60).get();
+        let expiry = at(self.second.checked_add(60).unwrap()).get();
         let signed = ingress(expiry, self.nonce, command.payload().to_vec());
         self.applies(order(&signed))
     }
@@ -118,7 +120,7 @@ impl Space {
     }
 
     fn rollout(&self) -> Option<Rollout> {
-        self.ledger.rollout(&shop()).cloned()
+        self.ledger.rollouts().of(&shop()).cloned()
     }
 
     fn phase(&self) -> Phase {
@@ -236,14 +238,14 @@ fn one_that_everybody_has_goes_back_only_for_what_another_shard_did() {
     assert_eq!(space.phase(), Phase::Stopped);
     assert!(space.runs(LIVE));
 
-    let mut space = through();
+    let mut switched = through();
     let app = shop();
     let digest = digest(OTHER);
-    space.installs(Install::Switch { app, digest });
-    assert_eq!(space.phase(), Phase::Through);
-    space.agrees(Finding::Stopped);
-    assert_eq!(space.phase(), Phase::Stopped);
-    assert!(space.runs(OTHER), "a controller chose it since");
+    switched.installs(Install::Switch { app, digest });
+    assert_eq!(switched.phase(), Phase::Through);
+    switched.agrees(Finding::Stopped);
+    assert_eq!(switched.phase(), Phase::Stopped);
+    assert!(switched.runs(OTHER), "a controller chose it since");
 }
 
 #[test]
@@ -316,12 +318,12 @@ fn a_member_signs_what_it_reports() {
     assert!(matches!(forged, Settled::Refused(_)), "{forged:?}");
     let garbled = space.applies(signed(1, 1, b"report"));
     assert!(matches!(garbled, Settled::Disallowed(_)), "{garbled:?}");
-    assert!(!space.ledger.knows(NodeId::new(1), &report));
+    assert!(!space.ledger.rollouts().knows(NodeId::new(1), &report));
     assert_eq!(space.reports(1, Finding::Failing), Settled::Reported);
-    assert!(space.ledger.knows(NodeId::new(1), &report));
-    assert!(!space.ledger.knows(NodeId::new(2), &report));
+    assert!(space.ledger.rollouts().knows(NodeId::new(1), &report));
+    assert!(!space.ledger.rollouts().knows(NodeId::new(2), &report));
     let another = Report::new(shop(), 2, Finding::Failing);
-    assert!(!space.ledger.knows(NodeId::new(1), &another));
+    assert!(!space.ledger.rollouts().knows(NodeId::new(1), &another));
 }
 
 #[test]
@@ -338,49 +340,7 @@ fn a_shard_split_off_goes_on_with_it() {
     let mut space = Space::new();
     space.begins(1);
     let apps = space.ledger.apps().split_off();
-    assert_eq!(apps.rollout(&shop()), space.rollout().as_ref());
-}
-
-#[test]
-fn members_compare_how_far_the_shards_are() {
-    let underway = |nth| {
-        let mut underway =
-            Underway::new("5% 10s, 25% 10s, 50% 10s".parse().unwrap(), Deadline::ZERO).unwrap();
-        for nth in 0..nth {
-            let _next = underway.go_on(nth, Deadline::ZERO).unwrap();
-        }
-        Phase::Underway(underway)
-    };
-    let of = |turn, body: &[u8], phase| Rollout {
-        turn,
-        version: digest(body),
-        phase,
-    };
-    let here = of(1, NEXT, underway(1));
-    let there = |other: Rollout| here.compared(&[Some(other)]);
-    let as_far = Some(Elsewhere::There);
-    assert_eq!(here.compared(&[]), as_far, "there is no other shard");
-    assert_eq!(there(of(1, NEXT, underway(0))), None);
-    assert_eq!(there(of(1, NEXT, underway(1))), as_far);
-    assert_eq!(there(of(1, NEXT, underway(2))), as_far);
-    assert_eq!(there(of(1, NEXT, Phase::Through)), as_far);
-    assert_eq!(there(of(1, NEXT, Phase::Stopped)), Some(Elsewhere::Stopped));
-    assert_eq!(here.compared(&[None]), None, "nobody told it");
-    for phase in [underway(1), Phase::Through, Phase::Stopped] {
-        assert_eq!(there(of(2, NEXT, phase.clone())), None, "of another turn");
-        assert_eq!(there(of(1, OTHER, phase)), None, "another version");
-    }
-    let one = Some(of(1, NEXT, underway(1)));
-    assert_eq!(here.compared(&[one.clone(), None]), None, "one of two");
-    let stopped = Some(of(1, NEXT, Phase::Stopped));
-    let either = here.compared(&[one, None, stopped]);
-    assert_eq!(either, Some(Elsewhere::Stopped));
-
-    let here = of(1, NEXT, Phase::Through);
-    let there = |phase| here.compared(&[Some(of(1, NEXT, phase))]);
-    assert_eq!(there(underway(2)), None, "that one may stop it yet");
-    assert_eq!(there(Phase::Through), as_far);
-    assert_eq!(there(Phase::Stopped), Some(Elsewhere::Stopped));
+    assert_eq!(apps.rollouts().of(&shop()), space.rollout().as_ref());
 }
 
 #[test]
@@ -391,8 +351,7 @@ fn rollouts_and_reports_read_as_they_are_written() {
     let _failing = space.reports(2, Finding::Failing);
     let _stopped = space.reports(3, Finding::Stopped);
     let mut rollouts = space.ledger.apps().rollouts.clone();
-    let mut check = |phase: Phase| {
-        rollouts.0.get_mut(&shop()).unwrap().rollout.phase = phase;
+    for _phase in 0..2 {
         let mut out = Vec::new();
         rollouts.encode(&mut out).unwrap();
         let mut reader = Reader::new(&out);
@@ -401,9 +360,7 @@ fn rollouts_and_reports_read_as_they_are_written() {
         for short in 0..out.len() {
             assert!(Rollouts::decode(&mut Reader::new(&out[..short])).is_err());
         }
-    };
-    for phase in [space.phase(), Phase::Through, Phase::Stopped] {
-        check(phase);
+        let _was = rollouts.0.get_mut(&shop()).unwrap().rollout.stop();
     }
     for finding in [Finding::Onward(3), Finding::Failing, Finding::Stopped] {
         let report = Report::new(shop(), 7, finding);

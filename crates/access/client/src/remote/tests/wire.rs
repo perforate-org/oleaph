@@ -7,6 +7,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::Registry;
+use oleaph_rollout::{Plan, Rollout, Underway};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Limit, Order, Outcome,
@@ -265,6 +266,7 @@ fn of_apps() -> impl Strategy<Value = Call> {
             Edition::of(Digest::component(b"tried")),
         ))),
         Just(Call::Editions(crate::fixture::shop())),
+        Just(Call::Rollout(crate::fixture::shop())),
     ]
 }
 
@@ -505,6 +507,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         bytes().prop_map(Reply::Reshaped),
         any::<[u8; 20]>()
             .prop_map(|digest| Reply::Editions(Box::new(Editions::new(Digest::new(digest))))),
+        rolled(),
         (any::<[u8; 20]>(), faced())
             .prop_map(|(digest, faced)| Reply::Face(Digest::new(digest), faced)),
         proptest::option::of(prop_oneof![
@@ -843,4 +846,15 @@ fn parted() -> impl Strategy<Value = Reply> {
             .prop_map(|part| Parted::Held(part.map(|part| oleaph_storage::Packed::kept(&part)))),
     ]
     .prop_map(Reply::Parted)
+}
+
+/// How far a version is that just set out, if one did.
+fn rolled() -> impl Strategy<Value = Reply> {
+    let rollout = |turn: Option<u64>| {
+        let turn = turn?;
+        let underway = Underway::new(Plan::default(), Deadline::from_nanos(turn))?;
+        let rollout = Rollout::new(turn, Digest::component(b"new"), underway);
+        Some(Box::new(rollout))
+    };
+    any::<Option<u64>>().prop_map(move |turn| Reply::Rollout(rollout(turn)))
 }

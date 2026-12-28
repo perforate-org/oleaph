@@ -54,6 +54,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
+use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
@@ -141,6 +142,7 @@ const RUN: u8 = 38;
 const FATE: u8 = 39;
 const PARTING: u8 = 41;
 const EDITIONS: u8 = 42;
+const ROLLOUT: u8 = 43;
 pub(in crate::remote) const LOCKED: u8 = 40;
 
 const MAPPED: u8 = 1;
@@ -190,6 +192,7 @@ const PROOF: u8 = 45;
 const PARTED: u8 = 46;
 const KEPT: u8 = 47;
 const TOO_LARGE: u8 = 48;
+const ROLLED: u8 = 49;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -452,6 +455,10 @@ pub enum Call {
     Face(Shown),
     /// Which versions of an app the shard keeps: a [`Reply::Editions`].
     Editions(AppName),
+    /// How far the last version of an app is that some people got first: a
+    /// [`Reply::Rollout`]. A member of a Byzantine fault tolerant shard
+    /// answers, by its state; of another space, the meta shard keeps it.
+    Rollout(AppName),
     /// How ready the node is to run the app's body of a digest, which a
     /// controller asks each member of a Byzantine fault tolerant shard
     /// before it switches the app to it: a [`Reply::Readiness`]. Any
@@ -629,6 +636,8 @@ pub enum Reply {
     Face(Digest, Faced),
     /// The answer to [`Call::Editions`].
     Editions(Box<Editions>),
+    /// The answer to [`Call::Rollout`]: `None` when the app had none.
+    Rollout(Option<Box<Rollout>>),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
@@ -826,6 +835,7 @@ impl Call {
             | Self::Query(_)
             | Self::Face(_)
             | Self::Editions(_)
+            | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parting(_)
             | Self::Run(_)
@@ -895,6 +905,7 @@ impl Call {
             Self::Query(query) => query.encode(out)?,
             Self::Rehearse(asked) => asked.encode(out)?,
             Self::Editions(app) => put_tagged(out, EDITIONS, app.as_str().as_bytes())?,
+            Self::Rollout(app) => put_tagged(out, ROLLOUT, app.as_str().as_bytes())?,
             Self::Face(app) => put_tagged(out, FACE, app.to_string().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
             Self::Parting(asked) => asked.encode(out)?,
@@ -1000,6 +1011,7 @@ impl Call {
             | Self::Query(_)
             | Self::Face(_)
             | Self::Editions(_)
+            | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parting(_)
             | Self::Run(_)
@@ -1037,10 +1049,8 @@ impl Call {
             CARDS => Ok(Self::Procedures),
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
-            EDITIONS => procedure::utf8(reader)?
-                .parse()
-                .map(Self::Editions)
-                .map_err(|_| DecodeError::Invalid),
+            EDITIONS => procedure::spelled(reader).map(Self::Editions),
+            ROLLOUT => procedure::spelled(reader).map(Self::Rollout),
             FACE => query::read_shown(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
             PARTING => Parting::decode(reader).map(Self::Parting),
@@ -1153,6 +1163,7 @@ impl Reply {
             | Self::Procedures(_)
             | Self::Face(..)
             | Self::Editions(_)
+            | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parted(_)
             | Self::Ran(_)
@@ -1268,6 +1279,7 @@ impl Reply {
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
             Self::Editions(editions) => query::put_editions(&mut out, KEPT, editions),
+            Self::Rollout(rollout) => query::put_rollout(&mut out, rollout.as_deref()),
             Self::Face(digest, face) => query::put_face(&mut out, *digest, *face),
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Parted(told) => told.encode(&mut out)?,
@@ -1362,6 +1374,7 @@ impl Reply {
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
             REHEARSED => Self::Rehearsed(Box::new(Rehearsed::decode(&mut reader)?)),
             KEPT => Self::Editions(Box::new(Editions::decode(&mut reader)?)),
+            ROLLED => Self::Rollout(query::read_rollout(&mut reader)?),
             FACED => {
                 let (digest, face) = query::read_face(&mut reader)?;
                 Self::Face(digest, face)

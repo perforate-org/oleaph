@@ -1574,7 +1574,7 @@ fn a_controller_installs_on_a_bft_space() {
 /// through, where the key of `keeps.1` controls the apps: its console, where
 /// it answers HTTP, and the files, in `keeps.0`, of the registry's charter
 /// and of what the console registers.
-fn registered_committee(
+pub(super) fn registered_committee(
     keeps: (&std::path::Path, &std::path::Path),
 ) -> (Console, String, [String; 2]) {
     registered_committee_with(keeps, &[])

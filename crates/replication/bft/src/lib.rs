@@ -74,8 +74,7 @@ pub use replica::{
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
 pub use replica::{
-    Disallowed, Due, Elsewhere, Finding, Handler, Letter, Phase, Posted, Proofs, Reaps, Report,
-    Rollout, Rules, Sight, Turn,
+    Disallowed, Due, Finding, Handler, Letter, Posted, Proofs, Reaps, Report, Rules, Sight, Turn,
 };
 pub use replica::{KeysIn, Slack};
 pub use view::{Epoch, Pace, Rank, Time};

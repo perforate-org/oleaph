@@ -16,6 +16,7 @@ use crate::shards::{Error, Shards};
 
 mod readying;
 mod shipment;
+mod steering;
 
 use self::shipment::Shipment;
 
@@ -70,15 +71,12 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         let mut told = BTreeSet::new();
         // A shard that split meanwhile may have done so before it was told:
         // the shards are learned until none is new.
-        while let Some(shard) = self.untold(space, &told).await {
+        while let Some(shard) = self.untold(space, &told).await? {
             match &mut shipment {
                 Some((version, shipment)) => self.ship(shard, *version, shipment).await?,
                 None => self.tell(shard, install).await?,
             }
             let _first = told.insert(shard);
-        }
-        if told.is_empty() {
-            return Err(Error::Unmapped(space));
         }
         Ok(())
     }
@@ -103,14 +101,22 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     }
 
     /// A shard of `space` that is not among `told`, as learned afresh.
-    async fn untold(&self, space: SpaceId, told: &BTreeSet<ShardId>) -> Option<ShardId> {
-        self.shards
-            .refresh()
-            .await
+    async fn untold(
+        &self,
+        space: SpaceId,
+        told: &BTreeSet<ShardId>,
+    ) -> Result<Option<ShardId>, Error> {
+        let shards = self.shards_of(space).await?;
+        Ok(shards
             .iter()
-            .filter(|shard| shard.space() == space)
             .map(Shard::id)
-            .find(|shard| !told.contains(shard))
+            .find(|shard| !told.contains(shard)))
+    }
+
+    /// Every shard of `space`, as learned afresh.
+    async fn shards_of(&self, space: SpaceId) -> Result<Vec<Shard>, Error> {
+        let shards = self.shards.spanning(space).await;
+        shards.ok_or(Error::Unmapped(space))
     }
 
     /// Has `shard` apply `install`, again when the client did not learn

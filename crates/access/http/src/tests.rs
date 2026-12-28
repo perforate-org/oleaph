@@ -184,7 +184,7 @@ impl Apps for Echo {
         }
     }
 
-    fn candidate(&self, _space: SpaceId, app: &AppName) -> Option<Candidate> {
+    async fn candidate(&self, _space: SpaceId, app: &AppName) -> Option<Candidate> {
         let (of, candidate) = self.candidate.get()?;
         (of == app).then_some(*candidate)
     }
