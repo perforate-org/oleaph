@@ -60,7 +60,7 @@ use crate::charter::{Committees, Kin, Seat};
 use crate::chores::committees::{self, errand, follow};
 use crate::chores::install::Unrecorded;
 use crate::chores::{
-    Chore, Turns, archive, balance, index, install, outcall, reap, report, split, sweep,
+    Chore, Rounds, Turns, archive, balance, index, install, outcall, reap, report, split, sweep,
 };
 use crate::console::{Reply, execute};
 use crate::shown::fare::Witness;
@@ -521,28 +521,28 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     for line in restored {
         say(&mut out, &line).await?;
     }
-    let mut beats = rounds(report::EVERY);
+    let mut beats = Rounds::new(Chore::Beat, report::EVERY);
     let mut told = report::Beats::new(announcements(&settings, &server));
-    let mut sweeps = rounds(sweep::EVERY);
-    let mut checks = rounds(split::EVERY);
-    let mut records = rounds(report::EVERY);
-    let mut follows = rounds(follow::EVERY);
-    let mut keeps = rounds(space::KEPT_EVERY);
-    let mut replaces = rounds(committees::endorse::EVERY);
-    let mut errands = rounds(errand::EVERY);
+    let mut sweeps = Rounds::new(Chore::Sweep, sweep::EVERY);
+    let mut checks = Rounds::new(Chore::Check, split::EVERY);
+    let mut records = Rounds::new(Chore::Record, report::EVERY);
+    let mut follows = Rounds::new(Chore::Follow, follow::EVERY);
+    let mut keeps = Rounds::new(Chore::Keep, space::KEPT_EVERY);
+    let mut replaces = Rounds::new(Chore::Endorse, committees::endorse::EVERY);
+    let mut errands = Rounds::new(Chore::Errand, errand::EVERY);
     let starts = Starts::new(&anchors, &credentials);
     let mover = within(&settings, me.clone(), (&store, &server), starts)?;
     let mover = mover.signing(oleaph_client::Signer::key(credentials.caller().clone()));
     let mut movers = errand::Movers::new(mover);
     let mut looks = rounds(errand::MOVES_EVERY);
-    let mut reaps = rounds(reap::EVERY);
+    let mut reaps = Rounds::new(Chore::Reap, reap::EVERY);
     let sending = outcall::Sending::new(
         oleaph_http::Sender::new(outcall::PATIENCE)?,
         // A message or an answer may be handled across shards.
         within(&settings, me.clone(), (&store, &server), starts)?,
     );
     let mut sends = outcall::rounds::Rounds::start(sending, store.inbox(), replicas.clone());
-    let mut archives = rounds(archive::LOOKS);
+    let mut archives = Rounds::new(Chore::Archive, archive::LOOKS);
     let mut archiving = settings
         .archive()
         .map(|kept| {
@@ -567,7 +567,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     server.search_with(&indexes);
     server.judge_with(judge(&settings).await?);
     server.route_with(router);
-    let mut indexings = rounds(index::EVERY);
+    let mut indexings = Rounds::new(Chore::Index, index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     let mut tidying = index::Tidying::new(indexes.clone());
     let engine = engine
@@ -598,13 +598,13 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             // A shard founded since the last round is among them.
             let shared = lineage.shared();
             tokio::select! {
-                _ = beats.tick() => {
+                () = beats.next(&turns) => {
                     turns.begin(Chore::Beat);
                     // A beat that failed is made again on the next one.
                     drop(report::heartbeat(&store, &quic, &mut told).await);
                     turns.end(Chore::Beat);
                 }
-                _ = keeps.tick() => {
+                () = keeps.next(&turns) => {
                     turns.begin(Chore::Keep);
                     keep_spaces(&store, &quic).await;
                     placing.next(&store);
@@ -617,16 +617,21 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     turns.end(Chore::Send);
                     turns.begin(Chore::Send);
                 }
-                _ = reaps.tick() => {
+                () = reaps.next(&turns) => {
                     turns.begin(Chore::Reap);
                     // A value left unreaped is found again on the next pass.
                     reaping.attend(&replicas.all());
                     let _proposed = reaping.next(&store).await;
                     turns.end(Chore::Reap);
                 }
-                _ = archives.tick(), if archiving.is_some() => {
+                () = archives.next(&turns), if archiving.is_some() => {
                     let looked = match &mut archiving {
-                        Some(archiving) => archiving.next(&store, &replicas.all()).await,
+                        Some(archiving) => {
+                            if turns.is_wanted(Chore::Archive) {
+                                archiving.hurry();
+                            }
+                            archiving.next(&store, &replicas.all()).await
+                        }
                         None => archive::Looked::Busy,
                     };
                     if let archive::Looked::Began(said) = looked {
@@ -637,7 +642,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                         turns.begin(Chore::Archive);
                     }
                 }
-                _ = sweeps.tick() => {
+                () = sweeps.next(&turns) => {
                     turns.begin(Chore::Sweep);
                     // A sweep that did not finish is made again on the next one.
                     let _swept: Option<oleaph_client::Collected> = sweep::sweep(&store, &quic, &anchors).await;
@@ -651,7 +656,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                         drop(shown::metrics::answer(&store, beside, stream).await);
                     }
                 }
-                _ = checks.tick() => {
+                () = checks.next(&turns) => {
                     turns.begin(Chore::Check);
                     // A shard left too large is split on the next check.
                     drop(split::grow(&store, &quic, settings.ceilings()).await);
@@ -663,7 +668,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 Some(birth) = born.recv() => {
                     tell((UNSTARTED, lineage.bear(&birth, &replicas))).await?;
                 }
-                _ = follows.tick() => {
+                () = follows.next(&turns) => {
                     turns.begin(Chore::Follow);
                     // A shard left behind its registry follows on the next round.
                     let missed = follow_all((&store, &quic, &anchors), &replicas, settings.id()).await;
@@ -677,7 +682,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     }
                     turns.end(Chore::Follow);
                 }
-                _ = replaces.tick() => {
+                () = replaces.next(&turns) => {
                     turns.begin(Chore::Endorse);
                     let kept = replicas.all();
                     let divided = divisible(kept.keys(), &shared);
@@ -696,7 +701,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     tell(("a shard's files stay", lineage.clear())).await?;
                     turns.end(Chore::Endorse);
                 }
-                _ = errands.tick(), if !shared.is_empty() => {
+                () = errands.next(&turns), if !shared.is_empty() => {
                     turns.begin(Chore::Errand);
                     carry_all((&store, &quic, &anchors), &replicas, &shared).await;
                     turns.end(Chore::Errand);
@@ -706,7 +711,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     movers.look(&kept, shared.keys());
                     follow::follow_awaiting((&store, &quic, &anchors), &kept, shared.keys()).await;
                 }
-                _ = indexings.tick() => {
+                () = indexings.next(&turns) => {
                     // One round at a time: embedding may take longer than a tick.
                     if indexing.as_ref().is_none_or(tokio::task::JoinHandle::is_finished) {
                         turns.end(Chore::Index);
@@ -718,7 +723,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     // Merging takes longer still, so the rounds go on beside it.
                     tidying.next();
                 }
-                _ = records.tick(), if !unrecorded.is_empty() => {
+                () = records.next(&turns), if !unrecorded.is_empty() => {
                     turns.begin(Chore::Record);
                     unrecorded = Box::pin(record(&store, &quic, unrecorded)).await?;
                     turns.end(Chore::Record);
@@ -755,8 +760,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     Ok(())
 }
 
-/// The rounds of a chore, `every` so often. Those missed while another chore
-/// took long do not come all at once after it.
+/// Looks `every` so often that no one waits for, as one does for the
+/// [`Rounds`] of a chore. Those missed while a chore took long do not come all
+/// at once after it.
 fn rounds(every: Duration) -> tokio::time::Interval {
     let mut rounds = tokio::time::interval(every);
     rounds.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1175,7 +1181,7 @@ async fn desk(
     settings: &Settings,
     (me, serving): (&Peer, &Serving),
     (store, committees, quic): (&Store, &Replicas, &Quic),
-) -> io::Result<Option<Desk>> {
+) -> Result<Option<Desk>, NodeError> {
     let witness = Witness::new(
         (settings.id(), settings.dir()),
         store.inbox(),
@@ -1187,13 +1193,15 @@ async fn desk(
     let Some(addr) = settings.console() else {
         return Ok(None);
     };
+    let vouching = settings.http().and_then(|http| http.services());
     let listener = TcpListener::bind(addr).await?;
     let view = View::new(
         (settings.id(), me),
         serving.doors(),
         (witness, quic.clone()),
+        client::installing::linking::authorities(vouching)?,
     );
-    Desk::start(listener, settings.dir(), view).map(Some)
+    Ok(Some(Desk::start(listener, settings.dir(), view)?))
 }
 
 /// Has each shard follow its registry, and finds the shards node `me`

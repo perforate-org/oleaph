@@ -60,6 +60,7 @@ use crate::rejection::Rejection;
 use crate::replica::{
     Course as Checkpoints, Depot, Helping, Ledger, Posted, Settled, moment, start,
 };
+use crate::vertex::Section;
 use crate::view::{Epoch, Time};
 
 use self::ahead::Ahead;
@@ -1375,7 +1376,9 @@ impl Member {
         // takes; else it asks again for the parts that did not come.
         let parts = self.transfer.beat(self.handed.0);
         done.sends.extend(parts);
+        self.send_ahead(step.laden(), &mut done);
         let applied = self.absorb(&step, &mut done)?;
+        self.send_ahead(step.sealed(), &mut done);
         self.due.extend(applied);
         self.catch_up(&Holders::default(), &mut done)?;
         done.sends.extend(self.says());
@@ -1442,11 +1445,7 @@ impl Member {
             }
             let step = self.core.handle_all(learned);
             self.journal.keep(&self.core, &step)?;
-            for section in step.sealed() {
-                let ahead = self.others.iter().copied();
-                let ahead = ahead.map(|other| (other, Message::Section(section.clone())));
-                done.sends.extend(ahead);
-            }
+            self.send_ahead(step.laden(), done);
             let (held, rest) = holders.of(&self.waits.to_ask(&self.core, step.wanted()));
             let other = rest.first().and_then(|_| self.next());
             for (holder, names) in held.into_iter().chain(other.zip(Some(rest))) {
@@ -1454,10 +1453,20 @@ impl Member {
                 done.sends.extend(iter::repeat(holder).zip(asks));
             }
             events.extend(self.absorb(&step, done)?);
+            self.send_ahead(step.sealed(), done);
             events.append(&mut self.due);
         }
         self.foretell();
         Ok(())
+    }
+
+    /// Adds `sections` to what `done` sends, each to every other member.
+    fn send_ahead(&self, sections: &[Section], done: &mut Done) {
+        for section in sections {
+            let whom = self.others.iter().copied();
+            let sent = whom.map(|other| (other, Message::Section(section.clone())));
+            done.sends.extend(sent);
+        }
     }
 
     /// Learns what became of the heights it handed over, waiting for them as

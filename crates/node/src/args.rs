@@ -11,7 +11,7 @@
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
 //! oleaph recover <archive> --recovery <file>... --to <file> [--archive-keys <file>]
 //! oleaph reseal <archive> --archive-seal <file> [--archive-keys <file>]
-//! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
+//! oleaph rewind <archive>... --charter <charter> [--shard <id>] --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
 //! oleaph deploy <app> [--preview] [--from <folder>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
@@ -19,6 +19,8 @@
 //! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
+//! oleaph mcp --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
+//! oleaph operator (key <file> | sign <file> <statement>)
 //! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --archive <archive> --as <name> [--archive-keys <file>] [--archive-seal <file>]
@@ -321,7 +323,8 @@
 //! no other and founds what it needs in `<dir>`, and that puts, removes and
 //! finds documents over HTTP at `--listen`, `127.0.0.1:7700` unless given
 //! ([`oleaph_search`]). It asks nobody who they are, so it takes an address of
-//! the machine's own only. `--embedder` and `--reranker` are as above, and a
+//! the machine's own only, unless `--admin-key` names the file of the key that
+//! may do everything: then everyone shows one. `--embedder` and `--reranker` are as above, and a
 //! reranker reads the best of what every search finds. It has no console, and
 //! runs until it is told to end.
 //!
@@ -364,7 +367,9 @@
 //! and prints the `restored` line that has a new charter start from it
 //! ([`charter`](crate::charter)). When the space lay in several shards by
 //! then, the state is that of them all; those whose committees no one member
-//! was in all of take the archives of several.
+//! was in all of take the archives of several. A shard that spaces share is
+//! taken back alone, and `--shard` takes back one that was founded beside it,
+//! which has no charter, instead.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -493,6 +498,7 @@ pub enum Invocation {
 pub struct Rewinding {
     from: Vec<Place>,
     charter: PathBuf,
+    shard: Option<ShardId>,
     at: Moment,
     to: PathBuf,
 }
@@ -508,6 +514,12 @@ impl Rewinding {
     #[must_use]
     pub fn charter(&self) -> &Path {
         &self.charter
+    }
+
+    /// The shard, if it is another than the charter's.
+    #[must_use]
+    pub const fn shard(&self) -> Option<ShardId> {
+        self.shard
     }
 
     /// The moment.
@@ -1398,12 +1410,16 @@ fn alone(
 fn rewind(mut args: impl Iterator<Item = String>) -> Result<Rewinding, UsageError> {
     let mut from = Vec::new();
     let mut opening = Opening::default();
-    let (mut charter, mut at, mut to) = (None, None, None);
+    let (mut charter, mut shard, mut at, mut to) = (None, None, None, None);
     while let Some(option) = args.next() {
         let mut value = |of| args.next().ok_or(UsageError::Missing(of));
         match option.as_str() {
             "--archive-keys" | "--archive-seal" => opening.note(&option, value)?,
             "--charter" => charter = Some(value("--charter")?.into()),
+            "--shard" => {
+                let id = |id: &str| id.parse().ok().map(ShardId::new);
+                shard = Some(read("--shard", &value("--shard")?, id)?);
+            }
             "--at" => at = Some(read("--at", &value("--at")?, |text| text.parse().ok())?),
             "--to" => to = Some(value("--to")?.into()),
             _ if !option.starts_with("--") => from.push(option),
@@ -1417,6 +1433,7 @@ fn rewind(mut args: impl Iterator<Item = String>) -> Result<Rewinding, UsageErro
     Ok(Rewinding {
         from: from.into_iter().map(place).collect::<Result<_, _>>()?,
         charter: charter.ok_or(UsageError::Missing("--charter"))?,
+        shard,
         at: at.ok_or(UsageError::Missing("--at"))?,
         to: to.ok_or(UsageError::Missing("--to"))?,
     })
