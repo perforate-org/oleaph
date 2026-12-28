@@ -55,6 +55,12 @@ impl Digest {
         )))
     }
 
+    /// The digest whose [bytes](Self::bytes) `hash` is, of a component.
+    #[must_use]
+    pub const fn of_component(hash: [u8; 32]) -> Self {
+        Self(Hashed::Component(hash))
+    }
+
     /// Whether it is the digest of the component `body`: a script's never
     /// is.
     #[must_use]

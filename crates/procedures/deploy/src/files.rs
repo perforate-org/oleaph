@@ -11,6 +11,7 @@ use oleaph_storage::{AppName, Edition};
 use crate::Destination;
 use crate::built::Built;
 use crate::name::FileName;
+use crate::off::off;
 use crate::shape::Shape;
 
 /// How many files are on their way at once.
@@ -123,10 +124,4 @@ async fn since<D: Destination>(
     let body = body.to_vec();
     let since = off(move || Since::of(&there, &body)).await;
     Ok(since.map(Since::into_coded))
-}
-
-/// What `work` makes, off the threads that wait for the network; `None` if it
-/// failed, too.
-async fn off<T: Send + 'static>(work: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
-    tokio::task::spawn_blocking(work).await.ok().flatten()
 }

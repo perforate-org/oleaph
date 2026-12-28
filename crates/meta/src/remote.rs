@@ -1279,7 +1279,7 @@ where
             let asked = ask(Call::Part(name.clone(), digest));
             async move { asked.await.and_then(parted) }
         };
-        return Consignment::send(version, send, fetch).await;
+        return Consignment::deliver(version, send, fetch).await;
     }
     ask(Call::Install(name, install)).await.and_then(installing)
 }
