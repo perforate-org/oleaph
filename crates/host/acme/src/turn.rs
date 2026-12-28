@@ -122,7 +122,7 @@ fn after(now: SystemTime, long: Duration) -> SystemTime {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use super::{HELD, LONGEST_PAUSE, PAUSE, Turn, Wanted};
+    use super::{HELD, Turn, Wanted};
 
     fn at(seconds: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH
@@ -156,12 +156,14 @@ mod tests {
         assert!(!had(Some(ahead), 2, at(0)).is_of(first));
     }
 
+    //= docs/https.md#certificates-from-an-authority
+    //# the node asks it again in 5 minutes, and then after ever longer, up to
+    //# an hour
     #[test]
     fn each_refusal_makes_the_next_turn_wait_longer() {
         let mut now = at(0);
         let mut turn = had(None, 1, now);
-        let paused = |times: u32| PAUSE.saturating_mul(times);
-        for pause in [paused(1), paused(2), paused(4), paused(8)] {
+        for pause in [5, 10, 20, 40, 60, 60].map(|minutes| Duration::from_secs(minutes * 60)) {
             let refused = turn.refused(now);
             let nearly = now + pause - Duration::from_secs(1);
             assert_eq!(Turn::after(Some(refused), 1, nearly), Wanted::Refused);
@@ -171,7 +173,7 @@ mod tests {
         }
         turn.refused = 40;
         let refused = turn.refused(now);
-        assert_eq!(refused.until, now + LONGEST_PAUSE);
+        assert_eq!(refused.until, now + Duration::from_secs(60 * 60));
         assert_eq!(Turn::after(Some(refused), 1, now), Wanted::Refused);
     }
 
