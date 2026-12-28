@@ -14,8 +14,8 @@ use crate::command::script::Holding as _;
 use crate::command::txn::{KeyRange, WriteBatch};
 use crate::state::medium::leading;
 use crate::state::{
-    Fielded, Footprint, History, Keys, KvStateOn, Medium, Memory, Paged, Record, Sure as _,
-    Versions,
+    AnyMedium, Fielded, Footprint, History, Keys, KvStateOn, Medium, Memory, Paged, Record,
+    Sure as _, Versions,
 };
 use crate::version::Version;
 
@@ -59,11 +59,14 @@ fn the_first_keys_are_found_past_those_removed() {
         (0..60).filter(|key| key % 20 != 9).collect(),
         BTreeSet::new(),
     ] {
-        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
         check(Memory::default(), &gone);
         check(Fielded::default(), &gone);
         check(Fielded::new(dirs[0].path()).unwrap(), &gone);
         check(Paged::open(dirs[1].path()).unwrap(), &gone);
+        check(AnyMedium::default(), &gone);
+        let pages = Paged::open(dirs[2].path()).unwrap();
+        check(AnyMedium::from(pages), &gone);
     }
 }
 
