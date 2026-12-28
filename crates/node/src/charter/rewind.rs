@@ -23,7 +23,7 @@ use oleaph_shard::{ShardId, SpaceId};
 
 use crate::NodeError;
 use crate::args::Rewinding;
-use crate::bodies::Uncarried;
+use crate::charter::bodies::Uncarried;
 use crate::charter::chronicle::{Chronicle, Told, Untold};
 use crate::charter::founding;
 

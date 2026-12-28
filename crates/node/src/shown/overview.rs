@@ -19,8 +19,8 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 use super::cluster::Cluster;
-use super::fare::{Fare, Witness, now};
 use super::others::{Other, Others};
+use crate::chores::balance::fare::{Fare, Witness, now};
 
 /// The console a node serves. It stops when dropped.
 #[derive(Debug)]
@@ -92,7 +92,7 @@ impl Watched for View {
             node: self.node.clone(),
             fare: self.witness.look(),
             others: self.others.all(),
-            cluster: self.witness.cluster(),
+            cluster: self.witness.registry().as_ref().map(Cluster::of),
         }
     }
 

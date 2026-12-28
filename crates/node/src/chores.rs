@@ -16,8 +16,13 @@ pub mod sweep;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use tokio::sync::watch;
+
+/// How often the node looks at how the meta shard records that its spaces are
+/// kept, and keeps its replicas so.
+pub const KEPT_EVERY: Duration = Duration::from_secs(5);
 
 /// One of the chores a node does on its own, each on its own interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

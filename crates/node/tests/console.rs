@@ -32,6 +32,8 @@ mod jobs;
 mod lasting;
 #[path = "console/ledger.rs"]
 mod ledger;
+#[path = "console/nodes.rs"]
+mod nodes;
 #[path = "console/objects.rs"]
 mod objects;
 #[path = "console/doors/postgres.rs"]

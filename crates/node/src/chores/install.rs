@@ -30,7 +30,7 @@ use oleaph_storage::{
     Readiness, Searchable, Unadmitted, Writers,
 };
 
-use crate::space::KEPT_EVERY;
+use crate::chores::KEPT_EVERY;
 
 /// The meta shard recorded nothing to install in a space.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

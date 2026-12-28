@@ -1,8 +1,6 @@
 //! The cluster, as a node's replica of the meta shard knows it.
 
 use oleaph_meta::Registry;
-use oleaph_net::Inbox;
-use oleaph_shard::ShardId;
 use oleaph_storage::{End, Span};
 use serde::Serialize;
 
@@ -53,11 +51,8 @@ impl From<Span> for Stretch {
 }
 
 impl Cluster {
-    /// What the replica of the meta shard that `inbox` reaches knows, if
-    /// there is one that holds a state.
-    pub(super) fn seen(inbox: &Inbox) -> Option<Self> {
-        let meta = inbox.replica(ShardId::META)?;
-        let registry = meta.read_local(|state| Registry::read(state.kv())).ok()?;
+    /// What `registry` tells.
+    pub(super) fn of(registry: &Registry) -> Self {
         let named = registry.spaces().map(|(name, space)| Named {
             id: space.id().get().to_string(),
             name: name.to_string(),
@@ -73,9 +68,9 @@ impl Cluster {
                 .map(|node| node.get().to_string())
                 .collect(),
         });
-        Some(Self {
+        Self {
             spaces: named.collect(),
             shards: placed.collect(),
-        })
+        }
     }
 }
