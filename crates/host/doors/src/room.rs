@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use oleaph_shares::Taken;
 use parking_lot::Mutex;
 
-use crate::network::{Network, Taken};
+use crate::network::Network;
 
 /// The share of a room that those from one network may take: one place in so
 /// many.
@@ -35,7 +36,7 @@ struct Places {
     /// How many are left of those that each door keeps, by its number.
     doors: BTreeMap<u64, usize>,
     /// How many those from each network took.
-    taken: Taken,
+    taken: Taken<Option<Network>>,
     /// How many doors there ever were.
     ever: u64,
 }
@@ -90,7 +91,7 @@ impl Ward {
     /// those from there. Those from this machine have no bound of their own.
     pub(crate) fn place(&self, network: Option<Network>) -> Option<Place> {
         let mut places = self.room.0.lock();
-        if network.is_some() && places.taken.by(network) >= places.each {
+        if network.is_some() && places.taken.by(&network) >= places.each {
             return None;
         }
         let of = places.take(self.door)?;

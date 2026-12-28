@@ -34,6 +34,18 @@ share 512 MiB for that; change it with `--unanswered <MiB>`.
 - **What the head of an HTTP request shows to be in vain is refused without its body**: one that says
   it is too long, one to a space that is not there, and one whose signature expired.
 
+## Writes that wait for a committee
+
+A write to a space of consistency `bft` waits until its committee runs it. A node holds 256 MiB of
+those that wait, for all the shards it is a member of.
+
+- **Who holds much leaves as much again.** Those who write to one space hold at most as much as they
+  leave to others, and so do all whom no space knows, together. What the committee decides about
+  itself has a part of its own.
+- **A write that finds no room is refused at once.** A client hands it to another member of the
+  committee, or tries again until its own deadline.
+- **A write that expired as it waited is dropped**, and takes no room in a block.
+
 ## Around the node
 
 - Do not open the Redis port to the internet: it has no passwords and no encryption. Clients that

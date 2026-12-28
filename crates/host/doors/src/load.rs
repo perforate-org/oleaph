@@ -2,12 +2,13 @@
 //! the rest.
 
 use std::num::NonZeroUsize;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::Duration;
 
-use parking_lot::Mutex;
+pub use oleaph_shares::Full;
+use oleaph_shares::Portion;
 
-use crate::network::{Network, Taken};
+use crate::network::Network;
 
 /// How many bytes a process holds at once of requests it has not answered.
 const MOST: usize = 512 << 20;
@@ -18,76 +19,25 @@ static HERE: LazyLock<Store> = LazyLock::new(|| Store::of(MOST));
 /// Lets this process hold `most` bytes at once of requests that it has not
 /// answered.
 pub fn allow_unanswered(most: NonZeroUsize) {
-    HERE.0.lock().most = most.get();
+    HERE.0.allow(most.get());
 }
 
-/// Room for what clients sent, of which whoever holds much leaves as much
-/// again to others.
-///
-/// What those from one network hold is at most half of what is left. So one
-/// network alone gets a third of the store, and each that comes after it a
-/// third of the rest: "dynamic thresholds", as switches share their buffers
-/// among their ports (Choudhury and Hahne, IEEE/ACM Transactions on
-/// Networking 6(2), 1998). A bound that did not depend on what is left would
-/// be too small for one alone, or soon used up by a few.
+/// Room for what clients sent, of which those from one network hold at most
+/// half of what is left, however many they are.
 #[derive(Debug, Clone)]
-pub struct Store(Arc<Mutex<Stored>>);
-
-#[derive(Debug)]
-struct Stored {
-    most: usize,
-    held: usize,
-    taken: Taken,
-}
-
-/// The store has no room for more from where it came.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Full;
+pub struct Store(oleaph_shares::Store<Option<Network>>);
 
 impl Store {
     /// Room for `most` bytes.
     #[must_use]
     pub fn of(most: usize) -> Self {
-        Self(Arc::new(Mutex::new(Stored {
-            most,
-            held: 0,
-            taken: Taken::default(),
-        })))
-    }
-}
-
-impl Stored {
-    /// Takes `more` bytes from `network` in. Those from this machine, which
-    /// may be everyone's, may hold as much as is left, not half.
-    fn take(&mut self, network: Option<Network>, more: usize) -> Result<(), Full> {
-        let held = self.held.saturating_add(more);
-        let left = self.most.checked_sub(held).ok_or(Full)?;
-        let share = match network {
-            Some(_) => left.checked_div(2).unwrap_or(0),
-            None => left,
-        };
-        if self.taken.by(network).saturating_add(more) > share {
-            return Err(Full);
-        }
-        self.held = held;
-        self.taken.add(network, more);
-        Ok(())
-    }
-
-    fn give_back(&mut self, network: Option<Network>, less: usize) {
-        self.held = self.held.saturating_sub(less);
-        self.taken.remove(network, less);
+        Self(oleaph_shares::Store::of(most))
     }
 }
 
 /// What a [`Store`] holds of one request, until it is dropped.
 #[derive(Debug)]
-pub struct Load {
-    store: Store,
-    network: Option<Network>,
-    held: usize,
-}
+pub struct Load(oleaph_shares::Load<Option<Network>>);
 
 impl Load {
     /// Nothing yet, from `network`, in the store of this process.
@@ -96,14 +46,12 @@ impl Load {
         Self::within(&HERE, network)
     }
 
-    /// Nothing yet, from `network`, in `store`.
+    /// Nothing yet, from `network`, in `store`. Those from this machine, which
+    /// may be everyone's, may hold as much as is left, not half.
     #[must_use]
     pub fn within(store: &Store, network: Option<Network>) -> Self {
-        Self {
-            store: store.clone(),
-            network,
-            held: 0,
-        }
+        let portion = network.map_or(Portion::Same, |_| Portion::Half);
+        Self(store.0.load(network, portion))
     }
 
     /// Holds `bytes` from now on, instead of what it held.
@@ -112,22 +60,7 @@ impl Load {
     ///
     /// When the store has no room for that: it holds what it held.
     pub fn hold(&mut self, bytes: usize) -> Result<(), Full> {
-        match bytes.checked_sub(self.held) {
-            Some(0) => return Ok(()),
-            Some(more) => self.store.0.lock().take(self.network, more)?,
-            None => {
-                let less = self.held.saturating_sub(bytes);
-                self.store.0.lock().give_back(self.network, less);
-            }
-        }
-        self.held = bytes;
-        Ok(())
-    }
-}
-
-impl Drop for Load {
-    fn drop(&mut self) {
-        let _less = self.hold(0);
+        self.0.hold(bytes)
     }
 }
 
@@ -174,49 +107,26 @@ impl Default for Patience {
 mod tests {
     use std::time::Duration;
 
-    use super::{Full, Load, Patience, Store};
+    use super::{Load, Patience, Store};
     use crate::network::Network;
 
-    fn network(last: u8) -> Option<Network> {
-        Network::of([192, 0, 2, last].into())
-    }
-
-    /// The most that `load` can hold.
-    fn most(load: &mut Load) -> usize {
-        let more = (0..=10_000).take_while(|bytes| load.hold(*bytes).is_ok());
-        more.last().unwrap()
-    }
-
     #[test]
-    fn whoever_holds_much_leaves_as_much_again() {
+    fn those_from_one_network_leave_more_than_this_machine() {
         let store = Store::of(900);
-        let mut first = Load::within(&store, network(1));
-        assert_eq!(most(&mut first), 300, "a third");
-        assert_eq!(first.hold(301), Err(Full));
-        let mut again = Load::within(&store, network(1));
-        assert_eq!(again.hold(1), Err(Full), "by all its connections");
-        assert_eq!(first.held, 300, "which hold what they held");
-
-        let mut others: Vec<_> = (2..=10)
-            .map(|last| Load::within(&store, network(last)))
-            .collect();
-        for other in &mut others {
-            assert!(most(other) > 0, "some is left to each");
-        }
-        drop(others);
-        first.hold(100).unwrap();
-        again.hold(200).unwrap();
-        drop((first, again));
-        assert_eq!(store.0.lock().held, 0, "all is given back");
-        assert!(store.0.lock().taken.is_empty());
-    }
-
-    #[test]
-    fn this_machine_may_hold_half() {
-        let store = Store::of(900);
+        let network = Network::of([192, 0, 2, 1].into());
+        let mut load = Load::within(&store, network);
+        assert!(load.hold(301).is_err());
+        load.hold(300).unwrap();
+        drop(load);
         let mut local = Load::within(&store, None);
-        assert_eq!(most(&mut local), 450);
-        assert_eq!(most(&mut Load::within(&store, network(1))), 150);
+        assert!(local.hold(451).is_err());
+        local.hold(450).unwrap();
+    }
+
+    #[test]
+    fn how_much_this_process_holds_can_be_said() {
+        super::allow_unanswered(std::num::NonZeroUsize::new(900).unwrap());
+        assert!(Load::from(None).hold(451).is_err());
     }
 
     #[test]

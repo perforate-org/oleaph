@@ -14,13 +14,18 @@
 //! one, by the same turns: it goes to the others at once, and its commands
 //! with the next block that carries any ([`Lanes::seal`]).
 //!
+//! A command may wait for so long that nobody would apply it any more. It
+//! goes with no block then, which has room for others, whenever its turn
+//! comes ([`Lanes::seal`] tells of it).
+//!
 //! Which lane a command waits in decides only when a member's block
 //! carries it, never what it does, so members need not agree on it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::batch::{Batch, Command, Section, fitting};
+use super::batch::{Batch, Command, Section};
 use super::parcel::{Given, Parcel};
+use crate::view::Time;
 
 /// Whose commands wait together: those of one lane go in the order they
 /// came, but for a [`Parcel`], which later commands may pass.
@@ -44,6 +49,7 @@ pub enum Lane {
 pub struct Laned {
     lane: Lane,
     given: Given,
+    until: Option<Time>,
 }
 
 impl Laned {
@@ -52,7 +58,14 @@ impl Laned {
         Self {
             lane,
             given: given.into(),
+            until: None,
         }
+    }
+
+    /// As it is, but of no use to anyone after `until`, if that is a time.
+    #[must_use]
+    pub fn until(self, until: Option<Time>) -> Self {
+        Self { until, ..self }
     }
 }
 
@@ -86,12 +99,16 @@ pub(crate) struct Lanes {
     /// Of those and of the last block's, the ones sealed since the others
     /// were last sent any.
     fresh: Vec<Section>,
+    /// The time, as of the last block.
+    now: Time,
+    /// What waited for too long, that nobody was told of yet.
+    late: Vec<Given>,
 }
 
 impl Lanes {
     /// Takes `laned`, which goes after all given before in its lane.
     pub(crate) fn give(&mut self, laned: Laned) {
-        let Laned { lane, given } = laned;
+        let Laned { lane, given, until } = laned;
         if let Given::Short(command) = &given {
             self.loose = self.loose.saturating_add(command.framed());
         }
@@ -100,7 +117,7 @@ impl Lanes {
             backlog.taken = backlog.taken.max(self.level);
             let _new = self.turns.insert((backlog.taken, lane));
         }
-        backlog.queue.push(given);
+        backlog.queue.push(given, until);
     }
 
     /// Takes back what one of the member's blocks carried, which never
@@ -136,8 +153,9 @@ impl Lanes {
     ///
     /// Gives the sections sealed since the last such call, in order, those
     /// of the block laden in between included: to send to the others before
-    /// the blocks that carry them.
-    pub(crate) fn seal(&mut self) -> Vec<Section> {
+    /// the blocks that carry them. With them come the commands that waited for
+    /// too long, found since then, which no block carries.
+    pub(crate) fn seal(&mut self) -> (Vec<Section>, Vec<Given>) {
         for _ in 0..Batch::SECTIONS {
             let ready = self.loose >= Section::FULL
                 && self.sealed.room() >= Section::LIMIT
@@ -146,18 +164,25 @@ impl Lanes {
                 break;
             }
         }
-        std::mem::take(&mut self.fresh)
+        (
+            std::mem::take(&mut self.fresh),
+            std::mem::take(&mut self.late),
+        )
     }
 
-    /// What goes with a block with room for `room` bytes: a parcel, when it
-    /// is the turn of one no longer than that, and else as many commands as
-    /// a block carries, if there is room for a whole batch, whatever they
-    /// come to.
+    /// What goes with a block made at `now`, with room for `room` bytes: a
+    /// parcel, when it is the turn of one no longer than that, and else as
+    /// many commands as a block carries, if there is room for a whole batch,
+    /// whatever they come to.
     ///
     /// While others' commands go, there may never be room for a long
     /// parcel. So once they took as many bytes as it is long since its
     /// turn came, nothing goes until there is.
-    pub(crate) fn lade(&mut self, room: u64) -> Load {
+    pub(crate) fn lade(&mut self, room: u64, now: Time) -> Load {
+        self.now = now;
+        for (taken, lane) in std::mem::take(&mut self.turns) {
+            self.queue_up(lane, taken);
+        }
         let turn = self.turn(room);
         let load = if self.sealed == Batch::EMPTY {
             match turn {
@@ -261,10 +286,22 @@ impl Lanes {
         let _turn = self.turns.remove(&(backlog.taken, lane));
         self.level = self.level.max(backlog.taken);
         backlog.taken = backlog.taken.saturating_add(bytes);
-        if !backlog.queue.is_empty() {
-            let _next = self.turns.insert((backlog.taken, lane));
-        }
+        let taken = backlog.taken;
+        self.queue_up(lane, taken);
         Some(load)
+    }
+
+    /// Has `lane`, which took `taken` bytes, wait for its turn, if anything
+    /// waits in it once what waited for too long is gone.
+    fn queue_up(&mut self, lane: Lane, taken: u64) {
+        let Some(Backlog { queue, .. }) = self.queues.get_mut(&lane) else {
+            return;
+        };
+        let gone = queue.shed(self.now, &mut self.late);
+        self.loose = self.loose.saturating_sub(gone);
+        if !queue.is_empty() {
+            let _new = self.turns.insert((taken, lane));
+        }
     }
 
     /// Lets go of the lanes in which nothing waits that would start level
@@ -305,39 +342,82 @@ struct Backlog {
     taken: u64,
 }
 
+/// What waits, and until when it is of use to anyone, if not for ever.
+#[derive(Debug)]
+struct Dated<T> {
+    what: T,
+    until: Option<Time>,
+}
+
+impl<T> Dated<T> {
+    fn is_late(&self, now: Time) -> bool {
+        self.until.is_some_and(|until| until < now)
+    }
+}
+
 /// Commands that wait, in order.
 #[derive(Debug, Default)]
 struct Queue {
     /// Those that travel with a block.
-    short: VecDeque<Command>,
+    short: VecDeque<Dated<Command>>,
     /// Those that travel apart, each with how many of the others go
     /// before it.
-    long: VecDeque<(usize, Parcel)>,
+    long: VecDeque<(usize, Dated<Parcel>)>,
 }
 
 impl Queue {
-    fn push(&mut self, given: Given) {
+    fn push(&mut self, given: Given, until: Option<Time>) {
         match given {
-            Given::Short(command) => self.short.push_back(command),
-            Given::Long(parcel) => self.long.push_back((self.short.len(), parcel)),
+            Given::Short(what) => self.short.push_back(Dated { what, until }),
+            Given::Long(what) => {
+                let ahead = self.short.len();
+                self.long.push_back((ahead, Dated { what, until }));
+            }
+        }
+    }
+
+    /// Moves the first commands to `late`, as many as nobody applies any
+    /// more at `now`: how many bytes those take that travel with a block.
+    fn shed(&mut self, now: Time, late: &mut Vec<Given>) -> usize {
+        let short = self.short.iter().take_while(|each| each.is_late(now));
+        let short = short.count();
+        self.go(short);
+        let mut bytes = 0_usize;
+        for Dated { what, .. } in self.short.drain(..short) {
+            bytes = bytes.saturating_add(what.framed());
+            late.push(what.into());
+        }
+        let long = self.long.iter().take_while(|(_, each)| each.is_late(now));
+        let long = long.count();
+        late.extend(self.long.drain(..long).map(|(_, each)| each.what.into()));
+        bytes
+    }
+
+    /// The first `count` that travel with a block no longer go before the
+    /// others.
+    fn go(&mut self, count: usize) {
+        for (ahead, _) in &mut self.long {
+            *ahead = ahead.saturating_sub(count);
         }
     }
 
     /// Puts `commands`, and `parcel` after them, before all others: how many
-    /// bytes the commands take.
+    /// bytes the commands take. Those were in a block already, whose author
+    /// told others of them: they go again, however late it is.
     fn restore<'c>(
         &mut self,
         commands: impl IntoIterator<Item = &'c Command, IntoIter: DoubleEndedIterator>,
         parcel: Option<Parcel>,
     ) -> usize {
-        if let Some(parcel) = parcel {
-            self.long.push_front((0, parcel));
+        if let Some(what) = parcel {
+            self.long.push_front((0, Dated { what, until: None }));
         }
         let before = self.short.len();
         let mut bytes = 0_usize;
         for command in commands.into_iter().rev() {
             bytes = bytes.saturating_add(command.framed());
-            self.short.push_front(command.clone());
+            let what = command.clone();
+            self.short.push_front(Dated { what, until: None });
         }
         let restored = self.short.len().saturating_sub(before);
         for (ahead, _) in &mut self.long {
@@ -357,22 +437,21 @@ impl Queue {
     /// How long the first parcel is, if no command goes before it.
     fn due(&self) -> Option<u64> {
         let (ahead, parcel) = self.long.front()?;
-        ahead.eq(&0).then(|| u64::from(parcel.named().size()))
+        ahead.eq(&0).then(|| u64::from(parcel.what.named().size()))
     }
 
     /// Takes the first parcel.
     fn parcel(&mut self) -> Option<Parcel> {
-        self.long.pop_front().map(|(_, parcel)| parcel)
+        self.long.pop_front().map(|(_, parcel)| parcel.what)
     }
 
     /// Takes the first command that travels with a block, if it fits in a
     /// batch with `room` bytes left.
     fn command(&mut self, room: usize) -> Option<Command> {
-        let command = fitting(&mut self.short, room)?;
-        for (ahead, _) in &mut self.long {
-            *ahead = ahead.saturating_sub(1);
-        }
-        Some(command)
+        let first = self.short.front();
+        let _fits = first.filter(|command| command.what.framed() <= room)?;
+        self.go(1);
+        self.short.pop_front().map(|command| command.what)
     }
 }
 
@@ -382,6 +461,7 @@ mod tests {
 
     use super::{Lane, Laned, Lanes, Load};
     use crate::vertex::{Batch, Command, Given, Parcel, Section};
+    use crate::view::Time;
 
     const SHOP: Lane = Lane::Tenant(7);
     const GAME: Lane = Lane::Tenant(8);
@@ -408,9 +488,14 @@ mod tests {
         lanes.give(Laned::new(lane, given));
     }
 
+    /// What goes with the next block, before anything is late.
+    fn lade(lanes: &mut Lanes, room: u64) -> Load {
+        lanes.lade(room, Time::ZERO)
+    }
+
     /// The tags of the commands that go with the next block, in order.
     fn along(lanes: &mut Lanes, room: u64) -> Vec<u8> {
-        match lanes.lade(room) {
+        match lade(lanes, room) {
             Load::Along(batch) => batch
                 .commands()
                 .map(|command| command.as_bytes()[0])
@@ -489,13 +574,13 @@ mod tests {
             give(&mut lanes, GAME, command(2, PART));
         }
         give(&mut lanes, SHOP, long.clone());
-        assert_eq!(lanes.lade(u64::MAX), Load::Apart(long.clone()));
+        assert_eq!(lade(&mut lanes, u64::MAX), Load::Apart(long.clone()));
         // It gives its next only now: the other goes first, for as many
         // bytes.
         give(&mut lanes, SHOP, long.clone());
         assert_eq!(count(&along(&mut lanes, u64::MAX), 2), 256);
         assert_eq!(count(&along(&mut lanes, u64::MAX), 2), 256);
-        assert_eq!(lanes.lade(u64::MAX), Load::Apart(long));
+        assert_eq!(lade(&mut lanes, u64::MAX), Load::Apart(long));
     }
 
     #[test]
@@ -503,7 +588,7 @@ mod tests {
         let mut lanes = Lanes::default();
         let long = parcel(1, 1);
         give(&mut lanes, SHOP, long.clone());
-        assert_eq!(lanes.lade(u64::MAX), Load::Apart(long));
+        assert_eq!(lade(&mut lanes, u64::MAX), Load::Apart(long));
         assert!(lanes.queues.is_empty(), "none is kept");
         for _ in 0..256 {
             give(&mut lanes, SHOP, command(1, PART));
@@ -542,11 +627,11 @@ mod tests {
         // for that alone.
         assert_eq!(along(&mut lanes, size(&first).saturating_sub(1)), [2]);
         give(&mut lanes, Lane::Node, command(3, 9));
-        assert_eq!(lanes.lade(size(&first)), Load::Apart(first.clone()));
+        assert_eq!(lade(&mut lanes, size(&first)), Load::Apart(first.clone()));
         assert!(lanes.holds(Lane::Node), "the last command");
         assert_eq!(along(&mut lanes, size(&first)), [3], "a byte longer");
         assert!(!lanes.is_empty() && !lanes.holds(Lane::Node));
-        assert_eq!(lanes.lade(size(&second)), Load::Apart(second));
+        assert_eq!(lade(&mut lanes, size(&second)), Load::Apart(second));
         assert!(lanes.is_empty());
     }
 
@@ -556,7 +641,7 @@ mod tests {
         let (long, less) = (parcel(8, 9), parcel(9, 1));
         give(&mut lanes, SHOP, long);
         give(&mut lanes, GAME, less.clone());
-        assert_eq!(lanes.lade(size(&less)), Load::Apart(less));
+        assert_eq!(lade(&mut lanes, size(&less)), Load::Apart(less));
     }
 
     #[test]
@@ -572,7 +657,7 @@ mod tests {
             .map(|_| count(&along(&mut lanes, size(&long).saturating_sub(1)), 2))
             .collect();
         assert_eq!(went, [256, 256, 256, 0, 0]);
-        assert_eq!(lanes.lade(size(&long)), Load::Apart(long));
+        assert_eq!(lade(&mut lanes, size(&long)), Load::Apart(long));
         assert_eq!(count(&along(&mut lanes, u64::MAX), 2), 256);
     }
 
@@ -590,9 +675,9 @@ mod tests {
         assert!(lanes.holds(GAME), "whichever lane it was of");
         assert_eq!(along(&mut lanes, u64::MAX), [1, 2, 2, 2]);
         assert_eq!(along(&mut lanes, u64::MAX), [2, 3, 5]);
-        assert_eq!(lanes.lade(u64::MAX), Load::Apart(long));
+        assert_eq!(lade(&mut lanes, u64::MAX), Load::Apart(long));
         assert!(!lanes.is_empty() && !lanes.holds(SHOP));
-        assert_eq!(lanes.lade(u64::MAX), Load::Apart(other));
+        assert_eq!(lade(&mut lanes, u64::MAX), Load::Apart(other));
         lanes.restore(&[command(1, 9)], None);
         assert!(!lanes.is_empty());
     }
@@ -600,7 +685,7 @@ mod tests {
     /// The tags of the commands sealed since the last such call, a section
     /// each.
     fn sealed(lanes: &mut Lanes) -> Vec<Vec<u8>> {
-        let sealed = lanes.seal();
+        let (sealed, _late) = lanes.seal();
         let tags = |section: &Section| {
             let commands = section.commands().iter();
             commands.map(|command| command.as_bytes()[0]).collect()
@@ -648,7 +733,7 @@ mod tests {
         give(&mut lanes, SHOP, command(2, Section::FULL));
         assert_eq!(sealed(&mut lanes), [[1]], "it was given before");
         assert_eq!(along(&mut lanes, u64::MAX), [1], "a block carries one kind");
-        assert_eq!(lanes.lade(u64::MAX), Load::Apart(long));
+        assert_eq!(lade(&mut lanes, u64::MAX), Load::Apart(long));
         assert_eq!(sealed(&mut lanes), [[2]]);
     }
 
@@ -662,6 +747,53 @@ mod tests {
         assert_eq!(sealed(&mut lanes), [[1, 2, 3]]);
         assert_eq!(along(&mut lanes, u64::MAX), [1, 2, 3, 4]);
         assert_eq!(lanes.loose, 0);
+    }
+
+    /// Has `given` wait in `lane` until `until`.
+    fn give_until(lanes: &mut Lanes, lane: Lane, given: impl Into<Given>, until: u64) {
+        lanes.give(Laned::new(lane, given).until(Some(Time::new(until))));
+    }
+
+    #[test]
+    fn what_waited_for_too_long_goes_with_no_block() {
+        let mut lanes = Lanes::default();
+        give_until(&mut lanes, SHOP, command(1, 9), 4);
+        give_until(&mut lanes, SHOP, command(2, 9), 5);
+        // Behind another, it is late as its turn comes.
+        give_until(&mut lanes, SHOP, command(3, 9), 4);
+        give(&mut lanes, SHOP, command(4, 9));
+        give_until(&mut lanes, GAME, command(5, 9), 4);
+        let Load::Along(batch) = lanes.lade(u64::MAX, Time::new(5)) else {
+            panic!("no parcel waits");
+        };
+        let went: Vec<u8> = batch.commands().map(|each| each.as_bytes()[0]).collect();
+        assert_eq!(went, [2, 4]);
+        let late = [1, 5, 3].map(|tag| Given::from(command(tag, 9)));
+        assert_eq!(lanes.seal().1, late);
+        assert_eq!(lanes.seal().1, [], "it tells of each once");
+        assert!(lanes.is_empty() && !lanes.holds(GAME));
+        assert_eq!(lanes.loose, 0);
+        assert!(lanes.queues.is_empty(), "none is kept");
+    }
+
+    #[test]
+    fn a_parcel_that_waited_for_too_long_holds_nothing_up() {
+        let mut lanes = Lanes::default();
+        let (gone, long) = (parcel(8, 9), parcel(9, 1));
+        give_until(&mut lanes, SHOP, command(1, 9), 4);
+        give_until(&mut lanes, SHOP, gone.clone(), 4);
+        give(&mut lanes, SHOP, long.clone());
+        assert_eq!(lanes.lade(size(&long), Time::new(5)), Load::Apart(long));
+        assert_eq!(lanes.seal().1, [command(1, 9).into(), gone.into()]);
+        assert!(lanes.is_empty());
+    }
+
+    #[test]
+    fn what_a_block_carried_goes_again_however_late_it_is() {
+        let mut lanes = Lanes::default();
+        lanes.restore(&[command(1, 9)], None);
+        let load = lanes.lade(u64::MAX, Time::new(u64::MAX));
+        assert_ne!(load, Load::Along(Batch::EMPTY));
     }
 
     proptest! {

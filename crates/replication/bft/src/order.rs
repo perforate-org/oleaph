@@ -156,6 +156,11 @@ impl Order {
         self.signed().map_or_else(|| [].iter(), Signed::ingresses)
     }
 
+    /// When the last of its ingresses expires, if it carries any.
+    pub(crate) fn expiry(&self) -> Option<Time> {
+        self.ingresses().map(Ingress::expiry).max()
+    }
+
     /// The chain of keys its ingresses came with, as it encodes, if it
     /// carries any.
     pub(crate) fn keys(&self) -> Option<Vec<u8>> {
