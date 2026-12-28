@@ -12,7 +12,6 @@
 //! It is no part of the state replicas agree on: a replica that starts
 //! from a snapshot knows nothing older than it.
 
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
@@ -369,31 +368,75 @@ impl Past {
     /// What `roster` finds in `graph`, whose past this is, as it was once the
     /// changes of the versions `sees` holds of had applied, and no others.
     ///
-    /// It holds of the versions [`Past::read`] does.
+    /// It holds of the versions [`Past::read`] does, and of each up to the one
+    /// beside it: what was done by those is not looked at.
     #[must_use]
     pub fn list(
         &self,
         graph: &Partitions,
         roster: &Roster,
-        sees: impl Fn(u64) -> bool,
+        seen: (u64, impl Fn(u64) -> bool),
     ) -> Vec<GlobalVertexId> {
-        let mut differs: BTreeMap<GlobalVertexId, Standing> = BTreeMap::new();
-        for (place, (version, done)) in self.done.range(&Place::at(&roster.vertices())) {
-            // The first that tells says what the vertex was before it,
-            // whatever came after.
-            if let Entry::Vacant(untold) = differs.entry(place.vertex)
-                && !sees(*version)
-                && let Some(standing) = stood(done, roster.label())
-            {
-                let _told = untold.insert(standing);
-            }
-        }
+        let differs = self.differing(roster, seen);
         let mut listed = graph.list(roster, |vertex| !differs.contains_key(&vertex));
         let then = |(vertex, standing)| (standing == Standing::Listed).then_some(vertex);
         listed.extend(differs.into_iter().filter_map(then));
         listed.sort_unstable();
         listed.truncate(roster.most());
         listed
+    }
+
+    /// How many vertices `roster`, which begins with a partition, finds as
+    /// [`Past::list`] does, were it to want them all. It looks at none but
+    /// those that were changed since.
+    #[must_use]
+    pub fn count(
+        &self,
+        graph: &Partitions,
+        roster: &Roster,
+        seen: (u64, impl Fn(u64) -> bool),
+    ) -> u64 {
+        let differs = self.differing(roster, seen);
+        let now = differs.keys();
+        let now = now.filter(|vertex| graph.carries(**vertex, roster.label()));
+        let then = differs.values();
+        let then = then.filter(|standing| **standing == Standing::Listed);
+        let counts = [now.count(), then.count()];
+        let [lost, found] = counts.map(|count| u64::try_from(count).unwrap_or(u64::MAX));
+        graph
+            .count(roster)
+            .saturating_sub(lost)
+            .saturating_add(found)
+    }
+
+    /// The vertices of which the changes of the versions that `sees` does not
+    /// hold of tell whether `roster` found them before. It looks at none of
+    /// those up to the version `until`, all of which `sees` holds of.
+    fn differing(
+        &self,
+        roster: &Roster,
+        (until, sees): (u64, impl Fn(u64) -> bool),
+    ) -> BTreeMap<GlobalVertexId, Standing> {
+        let within = roster.vertices();
+        let mut differs = BTreeMap::new();
+        for turn in (self.first_turn()..self.next.0).rev().map(Turn) {
+            let Some(&(version, vertex)) = self.order.get(&turn) else {
+                break;
+            };
+            if version <= until {
+                break;
+            }
+            if sees(version) || !within.contains(&vertex) {
+                continue;
+            }
+            // The first that tells says what the vertex was before it,
+            // whatever came after: it is met last.
+            let done = self.done.get(&Place { vertex, turn });
+            if let Some(standing) = done.and_then(|(_, done)| stood(done, roster.label())) {
+                let _later = differs.insert(vertex, standing);
+            }
+        }
+        differs
     }
 
     /// What was done at `vertex` by the versions `sees` does not hold of,

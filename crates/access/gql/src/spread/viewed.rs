@@ -38,7 +38,7 @@ use crate::run::Broken;
 use crate::run::facts::changed::is_new;
 use crate::run::facts::{Facts, number};
 use crate::run::fault::Fault;
-use crate::run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf};
+use crate::run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf, counted};
 use crate::spread::apart::Apart;
 
 /// What someone sees of a graph.
@@ -1030,6 +1030,21 @@ impl<G: Graph> Graph for Viewed<'_, G> {
         let listed = labels.map(|seen| self.carrying(seen));
         let listed: BTreeSet<_> = try_join_all(listed).await?.into_iter().flatten().collect();
         Ok(listed.into_iter().collect())
+    }
+
+    async fn count(&self, label: Option<NodeLabel>) -> Result<u64, G::Error> {
+        let is_seen = label.map_or_else(
+            || self.visible.has_all_nodes(),
+            |label| self.visible.always_has_nodes(label),
+        );
+        if is_seen {
+            return self.graph.count(label).await;
+        }
+        Ok(counted(&self.vertices(label).await?))
+    }
+
+    fn sees_every_end(&self) -> bool {
+        self.visible.has_all_nodes()
     }
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, G::Error> {

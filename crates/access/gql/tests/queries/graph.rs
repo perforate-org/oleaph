@@ -23,8 +23,8 @@ use oleaph_gql::{
     Text, Undeclared, Unfit, Unindexed, Unkept, Uuids, Value, View, Viewed,
 };
 use oleaph_graph::{
-    AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors,
-    NodeLabels, Partitions, PropertiesOf, PropertyValue, Refusal, SharedMemory, Vgp,
+    AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, Found, GlobalVertexId, GraphRead,
+    Neighbors, NodeLabels, Partitions, PropertiesOf, PropertyValue, Refusal, SharedMemory, Vgp,
 };
 
 /// The partitions of the nodes, one after another.
@@ -111,6 +111,8 @@ pub(crate) struct Held {
     draws: AtomicUsize,
     /// How often edges of a vertex were, whatever they lead to.
     sides: AtomicUsize,
+    /// How many ends of edges it told of, one by one.
+    ends: AtomicUsize,
     /// Why it tells of no edge between two vertices.
     refusal: Option<Refusal>,
 }
@@ -139,6 +141,7 @@ impl Held {
             scans: AtomicUsize::new(0),
             draws: AtomicUsize::new(0),
             sides: AtomicUsize::new(0),
+            ends: AtomicUsize::new(0),
             refusal: None,
         };
         for vgp in PARTITIONS {
@@ -225,6 +228,24 @@ impl Held {
         self.sides.load(Ordering::Relaxed)
     }
 
+    /// How many ends of edges were told of, one by one.
+    pub(crate) fn ends(&self) -> usize {
+        self.ends.load(Ordering::Relaxed)
+    }
+
+    /// The vertices that carry `label`, or all of them without one, in order.
+    fn carrying(&self, label: Option<NodeLabel>) -> Vec<GlobalVertexId> {
+        let carries = |vertex: &GlobalVertexId| {
+            label.is_none_or(|label| {
+                let labels = self.partitions.node_labels(*vertex).unwrap();
+                labels.contains(&label)
+            })
+        };
+        let mut listed: Vec<_> = self.nodes.iter().copied().filter(carries).collect();
+        listed.sort_unstable();
+        listed
+    }
+
     /// What there is of each of `asks`.
     fn found<A: Ask>(&self, asks: &[A]) -> Vec<Result<A::Found, Refusal>> {
         let found = asks.iter().map(|ask| {
@@ -238,6 +259,14 @@ impl Held {
                 return Err(refusal);
             }
             let found = self.partitions.read(&read)?;
+            let ends = if let Found::Neighbors(ends) = &found {
+                ends.len()
+            } else if let Found::Edges(edges) = &found {
+                edges.len()
+            } else {
+                0
+            };
+            let _told = self.ends.fetch_add(ends, Ordering::Relaxed);
             Ok(A::found(found).unwrap())
         });
         found.collect()
@@ -708,15 +737,11 @@ impl Graph for Held {
 
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Infallible> {
         let _before = self.scans.fetch_add(1, Ordering::Relaxed);
-        let carries = |vertex: &GlobalVertexId| {
-            label.is_none_or(|label| {
-                let labels = self.partitions.node_labels(*vertex).unwrap();
-                labels.contains(&label)
-            })
-        };
-        let mut listed: Vec<_> = self.nodes.iter().copied().filter(carries).collect();
-        listed.sort_unstable();
-        Ok(listed)
+        Ok(self.carrying(label))
+    }
+
+    async fn count(&self, label: Option<NodeLabel>) -> Result<u64, Infallible> {
+        Ok(u64::try_from(self.carrying(label).len()).unwrap())
     }
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Infallible> {

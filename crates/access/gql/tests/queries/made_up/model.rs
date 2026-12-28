@@ -83,6 +83,10 @@ pub(crate) enum Wanted {
     /// By the `x` of the first node, how many matches there are and the sum,
     /// the least and the count of different ones of the last node's `x`.
     Grouped,
+    /// How many matches there are, told by the rows and by the last node.
+    Counted,
+    /// As `Counted`, by the `x` of the first node.
+    CountedBy,
 }
 
 /// A query made up of a chain of nodes and hops.
@@ -192,6 +196,11 @@ impl Display for Asked {
                 f,
                 " RETURN a.x, count(*) AS n, sum({last}.x) AS s, min({last}.x) AS m, \
                  count(DISTINCT {last}.x) AS d GROUP BY a.x"
+            ),
+            Wanted::Counted => write!(f, " RETURN count(*) AS n, count({last}) AS l"),
+            Wanted::CountedBy => write!(
+                f,
+                " RETURN a.x, count(*) AS n, count({last}) AS l GROUP BY a.x"
             ),
         }
     }
@@ -449,6 +458,15 @@ impl Wanted {
                     vec![x, id(group.len()), sum, least, id(different.len())]
                 });
                 groups.collect()
+            }
+            Self::Counted => vec![vec![id(rows.len()); 2]],
+            Self::CountedBy => {
+                let mut counts: BTreeMap<_, usize> = BTreeMap::new();
+                for (row, _) in rows {
+                    *counts.entry(row[0]).or_default() += 1;
+                }
+                let counts = counts.into_iter();
+                counts.map(|(x, n)| vec![x, id(n), id(n)]).collect()
             }
         }
     }
