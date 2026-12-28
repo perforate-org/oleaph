@@ -15,6 +15,10 @@ quote = "Every member of the committee compiles the new version ahead of time"
 
 [[spec]]
 target = "docs/apps.md#install-an-app"
+quote = "all switch at the same height"
+
+[[spec]]
+target = "docs/apps.md#install-an-app"
 quote = "Apps built on the same engine, as all JavaScript apps are, share the parts that hold it: they are kept once"
 
 [[spec]]

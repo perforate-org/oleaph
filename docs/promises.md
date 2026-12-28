@@ -21,6 +21,7 @@ below are covered so far.
 | A call that writes runs on every replica alike, as part of applying the write. | Test: [`a_call_draws_the_same_for_whoever_runs_it_and_nothing_twice`](../crates/procedures/wasm/src/tests/edits.rs); Test: [`a_handlers_randomness_is_the_same_on_every_replica_and_new_for_each_moment`](../crates/procedures/wasm/src/tests/web.rs); Test: [`each_call_burns_the_same_fuel`](../crates/procedures/wasm/tests/js.rs) |
 | Clients whose keys the console's `controllers <name> <key>…` lists can do the same from elsewhere, with `oleaph apps`. | Test: [`a_controller_installs_the_apps_of_a_cft_space_from_afar`](../crates/node/tests/console/apps.rs) |
 | Every member of the committee compiles the new version ahead of time | Test: [`a_body_is_made_ready_before_it_is_put_together`](../crates/replication/bft/src/replica/rules/apps/bodies/tests.rs) |
+| all switch at the same height | Proof: [`agreement`](../lean/Dag/Theorems.lean) |
 | Apps built on the same engine, as all JavaScript apps are, share the parts that hold it: they are kept once | Test: [`apps_of_one_engine_share_its_parts_wherever_it_lies`](../crates/storage/src/command/install/parts/tests.rs) |
 | only the parts that the space does not have yet are sent | Test: [`a_body_is_sent_in_the_parts_said_to_be_lacking`](../crates/meta/src/apps/bodies/tests.rs) |
 | Where the version before has another part in the same place, the new one is packed over it | Test: [`a_version_goes_over_the_one_before`](../crates/meta/src/apps/bodies/tests.rs); Test: [`a_part_packs_over_the_one_it_replaces`](../crates/storage/src/command/install/parts/tests.rs) |
@@ -150,6 +151,7 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | A link works once, within ten minutes. | Test: [`a_browser_signs_in_with_a_link_and_then_with_its_key`](../crates/host/console/src/tests.rs); Test: [`an_invitation_lasts_ten_minutes`](../crates/host/console/src/tests.rs) |
+| One that does not answer within three seconds | **Nothing yet.** No test has a node answer late. |
 | is shown as "No response", with what it said last and when | Test: [`what_a_node_said_last_is_kept_once_it_is_silent`](../crates/node/src/shown/others.rs) |
 | Each node writes down its own, in `console/history` in its directory, and removes it after a day. | Test: [`a_day_is_kept_and_no_more`](../crates/host/console/src/history.rs) |
 | Remove the file to shut the browser out at once. | Test: [`an_operator_whose_file_is_removed_is_none`](../crates/host/console/src/tests.rs) |
@@ -213,6 +215,7 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | one of them runs the program and the others wait | Test: [`a_lease_has_one_holder_at_a_time`](../crates/access/lenticel/tests/plot/main.rs) |
+| When that machine dies, another continues from the same point within seconds. | **Nothing yet.** A trial that is run by hand measures how long it takes (crates/access/lenticel/trials/discord), and no test does. |
 | another continues from the same point | Test: [`only_the_holder_of_the_lease_claims`](../crates/access/lenticel/tests/plot/main.rs) |
 | What it writes while it handles one message is stored once, when it is done, so a counter does not count twice after a crash. | Test: [`a_turn_reaches_the_shard_as_it_ends`](../crates/access/lenticel/tests/plot/redis.rs); Test: [`a_turn_that_runs_again_gets_the_same_replies`](../crates/access/lenticel/tests/plot/redis.rs) |
 

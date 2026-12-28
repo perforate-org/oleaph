@@ -305,11 +305,13 @@ fn keys_written_other_ways_are_no_redis_keys() {
         .put(b"a".to_vec(), b"raw".to_vec())
         .put(oleaph_storage::group::key(b"a", b"x"), b"part".to_vec());
     memory.write(raw).now_or_never().unwrap().unwrap();
-    let replies = session(&memory, &["GET a", "SET b 1", "KEYS *", "SCAN 0"]);
+    let asked = ["GET a", "SET b 1", "KEYS *", "SCAN 0", "SCAN 1"];
+    let replies = session(&memory, &asked);
     assert_eq!(replies[0], "$-1\r\n", "not the raw key");
     assert_eq!(replies[2], "*1\r\n$1\r\nb\r\n", "only b");
-    let scanned = "*2\r\n$1\r\n0\r\n*1\r\n$1\r\nb\r\n";
+    let scanned = "*2\r\n$1\r\n1\r\n*1\r\n$1\r\nb\r\n";
     assert_eq!(replies[3], scanned, "only b");
+    assert_eq!(replies[4], "*2\r\n$1\r\n0\r\n*0\r\n", "and no other");
 }
 
 #[test]

@@ -12,3 +12,14 @@ quote = "another continues from the same point"
 [[spec]]
 target = "docs/daemons.md#the-program-s-own-data"
 quote = "What it writes while it handles one message is stored once, when it is done, so a counter does not count twice after a crash."
+
+[[spec]]
+target = "docs/daemons.md#oleaph-daemons"
+quote = "When that machine dies, another continues from the same point within seconds."
+
+# Not backed yet.
+
+[[todo]]
+target = "docs/daemons.md#oleaph-daemons"
+quote = "When that machine dies, another continues from the same point within seconds."
+reason = "A trial that is run by hand measures how long it takes (crates/access/lenticel/trials/discord), and no test does."

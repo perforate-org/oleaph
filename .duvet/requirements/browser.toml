@@ -24,3 +24,14 @@ quote = "The page therefore opens on any node that runs, even when the others ar
 [[spec]]
 target = "docs/browser.md#from-another-machine"
 quote = "Browsers sign only on `localhost` or over HTTPS."
+
+[[spec]]
+target = "docs/browser.md#what-it-shows"
+quote = "One that does not answer within three seconds"
+
+# Not backed yet.
+
+[[todo]]
+target = "docs/browser.md#what-it-shows"
+quote = "One that does not answer within three seconds"
+reason = "No test has a node answer late."
