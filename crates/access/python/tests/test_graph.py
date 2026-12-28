@@ -96,6 +96,16 @@ async def test_edges_lead_where_they_were_added(node: Node, name: str) -> None:
         assert not await graph.has_edge(alice, bob, "KNOWS")
         assert await graph.remove_edges(alice, bob, "FOLLOWS") == 2
         assert await graph.remove_edges(alice, bob, "FOLLOWS") == 0
+        await graph.add_edge(alice, bob, "LEADS", {"since": 1}, acyclic=True)
+        await graph.add_edge(bob, carol, "LEADS", acyclic=True)
+        for led in (alice, carol):
+            with pytest.raises(errors.ConstraintViolationError):
+                await graph.add_edge(carol, led, "LEADS", acyclic=True)
+        assert await graph.neighbors(carol, "LEADS") == []
+        [led] = await graph.edges(alice, "LEADS")
+        assert led.properties == {"since": 1}
+        assert await graph.remove_edges(alice, bob, "LEADS") == 1
+
         again = await graph.add_node(["Twin"], {"nick": "Al", "nth": 9})
         await graph.add_edge(carol, again, "KNOWS", {"since": 3})
         assert await graph.merge_nodes(alice, again)

@@ -27,6 +27,7 @@ export type {
   Edge,
   EdgeOptions,
   JsonValue,
+  NewEdgeOptions,
   NewNode,
   Node,
   Path,

@@ -11,7 +11,16 @@
  * `"node-not-found"`.
  */
 
-import type { Edge, EdgeOptions, NewNode, Node, NodeId, Path, QueryParameter } from "@oleaph/data";
+import type {
+  Edge,
+  EdgeOptions,
+  NewEdgeOptions,
+  NewNode,
+  Node,
+  NodeId,
+  Path,
+  QueryParameter,
+} from "@oleaph/data";
 import { asks } from "@oleaph/data/wire";
 
 import { answered } from "./gql.ts";
@@ -133,9 +142,24 @@ export function removeLabels(id: NodeId, labels: readonly string[]): void {
   answered(asks.removeLabels(id, labels));
 }
 
-/** Adds an edge from `from` to `to`, beside any there are already. */
-export function addEdge(from: NodeId, to: NodeId, label: string, properties: Properties = {}): void {
-  answered(asks.addEdge(from, to, label, properties));
+/**
+ * Adds an edge from `from` to `to`, beside any there are already.
+ *
+ * With `acyclic`, only where that closes no cycle of edges of `label`:
+ * otherwise it fails as `"constraint-violation"`.
+ *
+ * ```js
+ * db.graph.addEdge(folder, inner, "CONTAINS", {}, { acyclic: true });
+ * ```
+ */
+export function addEdge(
+  from: NodeId,
+  to: NodeId,
+  label: string,
+  properties: Properties = {},
+  options: NewEdgeOptions = {},
+): void {
+  answered(asks.addEdge(from, to, label, properties, options));
 }
 
 /** Removes every edge of `label` from `from` to `to`, returning how many there were. */

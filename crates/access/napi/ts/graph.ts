@@ -3,6 +3,7 @@
 import type {
   Edge,
   EdgeOptions,
+  NewEdgeOptions,
   NewNode,
   Node,
   NodeId,
@@ -174,9 +175,24 @@ export class Graph extends GraphReads {
     return this.ask(asks.removeLabels(id, labels));
   }
 
-  /** Adds an edge from `from` to `to`, beside any there are already. */
-  addEdge(from: NodeId, to: NodeId, label: string, properties: Properties = {}): Promise<void> {
-    return this.ask(asks.addEdge(from, to, label, properties));
+  /**
+   * Adds an edge from `from` to `to`, beside any there are already.
+   *
+   * With `acyclic`, only where that closes no cycle of edges of `label`:
+   * otherwise it fails as `"constraint-violation"`.
+   *
+   * ```js
+   * await graph.addEdge(folder, inner, "CONTAINS", {}, { acyclic: true });
+   * ```
+   */
+  addEdge(
+    from: NodeId,
+    to: NodeId,
+    label: string,
+    properties: Properties = {},
+    options: NewEdgeOptions = {},
+  ): Promise<void> {
+    return this.ask(asks.addEdge(from, to, label, properties, options));
   }
 
   /** Removes every edge of `label` from `from` to `to`, returning how many there were. */

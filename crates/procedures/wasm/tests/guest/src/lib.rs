@@ -65,6 +65,7 @@ fn said(error: Error) -> Vec<u8> {
         Error::Refused(Refusal::Crowded) => "crowded",
         Error::Refused(Refusal::Declined) => "declined",
         Error::OutOfBounds => "out of bounds",
+        Error::Cycle => "a cycle",
         Error::Refused(_) | Error::Malformed(_) | _ => "malformed",
     };
     format!("refused: {why}").into_bytes()
@@ -782,6 +783,13 @@ impl Procedures for Guest {
                     );
                     Ok(format!("{seen:?}").into_bytes())
                 })())
+            }
+            // Has the first player the arguments name lead the second, whom
+            // nobody that the second one leads may lead.
+            "lead" => {
+                let (a, b) = (node(&call, 0)?, node(&call, 1)?);
+                let led = call.update().graph().add_edge_acyclic(a, b, FRIEND);
+                replied(led.map(|()| b"led".to_vec()))
             }
             // Removes the player the first argument names.
             "retire" => {

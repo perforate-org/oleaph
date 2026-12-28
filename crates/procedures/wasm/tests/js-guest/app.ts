@@ -287,7 +287,15 @@ export const { call, catalog } = procedures(
       const { graph } = db;
       const gone = graph.addNode();
       graph.removeNode(gone);
-      const failures = [() => graph.addLabels(gone, ["A"]), () => db.gql("MATCH")].map((fail) => {
+      const [outer, inner] = [graph.addNode(), graph.addNode()];
+      const within = (a: NodeId, b: NodeId) => graph.addEdge(a, b, "HAS", {}, { acyclic: true });
+      within(outer, inner);
+      const fails = [
+        () => graph.addLabels(gone, ["A"]),
+        () => db.gql("MATCH"),
+        () => within(inner, outer),
+      ];
+      const failures = fails.map((fail) => {
         try {
           return fail();
         } catch (error) {

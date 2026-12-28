@@ -188,6 +188,7 @@ app.get("/following/:name", (c) => {
   db.graph.neighbors(me, { label: "FOLLOWS" }); // [market]
   db.graph.shortestPath(me, market)?.nodes.length; // 2
   db.graph.mergeNodes(market, sameMarket); // one of the two, with the edges of both
+  db.graph.addEdge(hall, market, "CONTAINS", {}, { acyclic: true }); // no market contains itself
   ```
 
 - Dates, times and durations are JavaScript's own `Temporal`, as

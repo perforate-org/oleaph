@@ -316,6 +316,32 @@ impl GraphMut<'_> {
         Ok(host::add_edge(bits(a), bits(b), label.id(), None).map_err(Refusal::from)?)
     }
 
+    /// Adds an edge from `a` to `b` as [`GraphMut::add_edge`] does, unless
+    /// that closes a cycle of edges of `label`. So no folder is within
+    /// itself, however many are between:
+    ///
+    /// ```ignore
+    /// update.graph().add_edge_acyclic(folder, inner, CONTAINS)?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Cycle`] when it closes one, and when the database refuses it.
+    pub fn add_edge_acyclic(
+        &mut self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel,
+    ) -> Result<(), Error> {
+        if self
+            .shortest_path(b, a, label, Direction::Outgoing)?
+            .is_some()
+        {
+            return Err(Error::Cycle);
+        }
+        self.add_edge(a, b, label)
+    }
+
     /// Adds an edge from `a` to `b` that carries `value`.
     ///
     /// The edges of a label all carry values of one type, or all none, as

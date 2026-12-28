@@ -20,6 +20,6 @@ export type { TemporalValue } from "./query/named.ts";
 export { Temporal } from "temporal-polyfill";
 export { Uuid } from "./query/uuid.ts";
 export { ZonedTime } from "./query/zoned-time.ts";
-export type { Direction, EdgeOptions, NewNode } from "./query/ask.ts";
+export type { Direction, EdgeOptions, NewEdgeOptions, NewNode } from "./query/ask.ts";
 export type { ColumnType, Edge, Node, Path, Row, Shape } from "./query/column.ts";
 export type { QueryParameter, QueryValue } from "./query/value.ts";

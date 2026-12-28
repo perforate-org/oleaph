@@ -214,9 +214,20 @@ class Graph(GraphReads):
         to: NodeId,
         label: str,
         properties: Properties | None = None,
+        *,
+        acyclic: bool = False,
     ) -> None:
-        """Adds an edge from ``from_`` to ``to``, beside any there are already."""
-        await self._query(_ask.add_edge(from_, to, label, properties or {}))
+        """Adds an edge from ``from_`` to ``to``, beside any there are already.
+
+        With ``acyclic``, only where that closes no cycle of edges of
+        ``label``: otherwise it fails with ``ConstraintViolationError``.
+
+        ::
+
+            await graph.add_edge(folder, inner, "CONTAINS", acyclic=True)
+        """
+        ask = _ask.add_edge(from_, to, label, properties or {}, acyclic=acyclic)
+        await self._query(ask)
 
     async def remove_edges(self, from_: NodeId, to: NodeId, label: str) -> int:
         """Removes every edge of ``label`` from ``from_`` to ``to``: how many."""

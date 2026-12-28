@@ -50,6 +50,7 @@ class _Tag(IntEnum):
     SQL = 14
     SHORTEST = 15
     MERGE_NODES = 16
+    ADD_EDGE_ACYCLIC = 17
 
 
 def _asking(tag: _Tag, *parts: bytes) -> bytes:
@@ -111,10 +112,13 @@ def merge_nodes(keep: NodeId, other: NodeId) -> bytes:
     return _asking(_Tag.MERGE_NODES, NODE.pack(keep), NODE.pack(other))
 
 
-def add_edge(from_: NodeId, to: NodeId, label: str, properties: Properties) -> bytes:
-    """Adds an edge."""
+def add_edge(
+    from_: NodeId, to: NodeId, label: str, properties: Properties, *, acyclic: bool
+) -> bytes:
+    """Adds an edge, if ``acyclic`` only where it closes no cycle."""
     ends = NODE.pack(from_) + NODE.pack(to)
-    return _asking(_Tag.ADD_EDGE, ends, _name(label), encode_record(properties))
+    tag = _Tag.ADD_EDGE_ACYCLIC if acyclic else _Tag.ADD_EDGE
+    return _asking(tag, ends, _name(label), encode_record(properties))
 
 
 def remove_edges(from_: NodeId, to: NodeId, label: str) -> bytes:

@@ -336,6 +336,42 @@ fn a_node_with_too_many_edges_goes_too() {
     });
 }
 
+/// Of edges that close a cycle together, one is refused, whoever adds them.
+#[test]
+fn edges_that_are_to_close_no_cycle_close_none() {
+    SimRuntime::with_seed(89).block_on(async {
+        let cluster = cluster(89).await;
+        let (has, none) = (name("HAS"), BTreeMap::new());
+        let mut nodes = Vec::new();
+        for _ in 0..4 {
+            nodes.push(add(&cluster, &[], &none, &[]).await);
+        }
+        let queries = Queries::new(&cluster);
+        let added = async |from: usize, to: usize| {
+            let ends = [nodes[from], nodes[to]];
+            let statement = Statement::add_edge_acyclic(ends, &has, &none);
+            let ask = async |text, parameters| queries.ask(HERE, text, parameters).await;
+            statement.answered(ask).await.map(|_added| ())
+        };
+        added(0, 1).await.unwrap();
+        for [from, to] in [[1, 0], [2, 2]] {
+            let refused = added(from, to).await.unwrap_err();
+            assert_eq!(refused.to_string(), "the edge would close a cycle");
+        }
+        for _ in 0..8 {
+            let (there, back) = tokio::join!(added(1, 2), added(2, 0));
+            assert!(there.is_ok() != back.is_ok(), "{there:?} {back:?}");
+            let [from, to] = if there.is_ok() { [1, 2] } else { [2, 0] };
+            let gone = Statement::remove_edges([nodes[from], nodes[to]], &has);
+            assert_eq!(count(&cluster, &gone).await, 1);
+        }
+        let gone = Statement::remove_node(nodes[3]);
+        assert_eq!(count(&cluster, &gone).await, 1);
+        let missing = added(3, 0).await.unwrap_err();
+        assert!(matches!(missing, Unanswered::Missing(_)), "{missing}");
+    });
+}
+
 /// What no query sees goes along with what it does see: what edges carry under
 /// labels that a program numbered, and its properties of nodes.
 #[test]
