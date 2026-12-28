@@ -3,6 +3,9 @@
 Start with the [quick start](../README.md#quick-start), then
 [Running a cluster](cluster.md), which explains spaces and clients.
 
+In a command, `…` stands for the options that you already start the node with. The
+[quick start](../README.md#quick-start) has a whole one.
+
 ## Use the database
 
 | Page | About |

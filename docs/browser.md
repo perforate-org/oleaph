@@ -15,11 +15,17 @@ crates/host/console/web/build.sh
 cargo build -p oleaph-node
 ```
 
-Start the node with `--console`, then ask for a link in another terminal of the same machine:
+Start a node with `--console`. This one is a cluster of its own, to try it with. Add the option to
+the command of a node that you already have:
 
 ```sh
-oleaph run … --dir n1 --console 127.0.0.1:7600
-oleaph console n1        # prints http://localhost:7600/#invite=…
+target/debug/oleaph run --id 1 --dir n1 --listen 127.0.0.1:7001 --found --console 127.0.0.1:7600
+```
+
+Once it says `ready`, ask for a link in another terminal, in the same directory:
+
+```sh
+target/debug/oleaph console n1        # prints http://localhost:7600/#invite=…
 ```
 
 The first browser that opens the link becomes an operator of that node. A link works once, within
