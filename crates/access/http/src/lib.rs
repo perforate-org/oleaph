@@ -61,6 +61,13 @@
 //! `WebSocket`, is refused (`403`). `x-robots-tag: noindex` goes with each
 //! answer, and the node keeps none of its pages.
 //!
+//! While a space gives some people another version of an app before everybody
+//! gets it ([`Apps::candidate`]), whoever visits the app gets the same one of
+//! the two each time. They are told apart by the cookie [`PERSON`], which a
+//! browser without one is given then, or by the header of that name, for a
+//! client that keeps no cookies, or else by the principal who signed the
+//! request. The two versions' pages are kept apart.
+//!
 //! Such a server may serve apps at domains of their owners' own too
 //! ([`Apps::texts`]). The domain names its app, `<app>.<space>`, in the
 //! one `TXT` record of `_oleaph.<domain>`, and the app names the domain on a
@@ -161,7 +168,7 @@
 //! is still served as another is drawn, for `stale-while-revalidate` more.
 //! The second names keys of the app's area and the values they are to hold,
 //! or none, both in unpadded base64url, at most 128: the node looks at them,
-//! and at which version of the app is installed, each time before it serves
+//! and at which version of the app the visitor gets, each time before it serves
 //! the page, so whoever asks after a change was answered gets a page that
 //! shows it. Either will do alone. What the node keeps is drawn from a
 //! request that carries no header of the visitor's but its hosts, so nothing
@@ -329,7 +336,7 @@ use std::time::SystemTime;
 
 use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
-use hyper::header::HeaderValue;
+use hyper::header::{HeaderMap, HeaderValue};
 use hyper::http::request::Parts;
 use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Response};
@@ -342,7 +349,9 @@ use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
 pub use oleaph_storage::MOST_AHEAD;
-use oleaph_storage::{AppName, Bodies, Call, Deadline, Digest, Edition, Face, Interpreted, Shown};
+use oleaph_storage::{
+    AppName, Bodies, Call, Candidate, Deadline, Digest, Edition, Face, Interpreted, Person, Shown,
+};
 pub use oleaph_web::MOUNTED;
 
 use crate::answer::Answer;
@@ -354,7 +363,7 @@ use crate::signed::Signing;
 use crate::socket::Opening;
 
 pub use answer::{EARLIER, PACKED, POINTER};
-pub use asked::{Hosting, LISTED, Names, NotHosting};
+pub use asked::{Hosting, LISTED, Names, NotHosting, PERSON};
 pub use outcall::{Sender, Unmade, is_public};
 pub use pages::{Viewed, Views};
 pub use signed::{Forged, Signer, Witness, caller};
@@ -475,9 +484,15 @@ pub trait Apps: Send + Sync + 'static {
         async { Faced::new(Face::Procedures, Bodies::DEFAULT) }
     }
 
-    /// The versions of `app` that `space` keeps besides the one it runs, those
-    /// that ran before first, the last of them first: none, unless the server
-    /// learns otherwise.
+    /// The version of `app` that some people get on `space` before everybody
+    /// does, as far as the server knows: none, unless it learns otherwise.
+    fn candidate(&self, _space: SpaceId, _app: &AppName) -> Option<Candidate> {
+        None
+    }
+
+    /// The versions of `app` that `space` keeps: the one it runs, one that
+    /// some people get, then those that ran before, the last of them first.
+    /// None, unless the server learns otherwise.
     fn earlier(
         &self,
         _space: SpaceId,
@@ -493,11 +508,12 @@ pub trait Apps: Send + Sync + 'static {
     }
 
     /// The digest of the body of `shown` that `space` keeps now, if it
-    /// keeps that, and what each of `keys` holds now, in their order: a page kept is
-    /// checked against them.
+    /// keeps that, and what each of `keys` holds now, in their order: a page
+    /// kept is checked against them. Where `shown` names no version, it is the
+    /// one that the person gets, if one is told.
     fn standing(
         &self,
-        space: SpaceId,
+        of: (SpaceId, Option<Person>),
         shown: &Shown,
         keys: Vec<Vec<u8>>,
     ) -> impl Future<Output = Result<Standing, Error>> + Send;
@@ -676,6 +692,15 @@ async fn answered<A: Apps>(
         };
         return Ok(answer.into_response());
     }
+    let signer = signing.as_ref().map(Signing::sender);
+    let (visit, met, greeting) = match (visit, met) {
+        (Some(visit), Some((space, faced))) => {
+            let by = (&parts.headers, signer);
+            let (visit, faced, greeting) = visit.come(apps, (space, faced), by).await;
+            (Some(visit), Some((space, faced)), greeting)
+        }
+        (visit, met) => (visit, met, None),
+    };
     let handled = met
         .filter(|(_, faced)| faced.face() == Face::Handler)
         .map(|(space, _)| space);
@@ -683,56 +708,73 @@ async fn answered<A: Apps>(
         return Ok(Answer::untried().into_response());
     }
     if let (Some(visit), Some(space)) = (visit, handled) {
-        if socket::claims_events(&parts.headers) {
-            return Ok(Answer::claimed_events().into_response());
+        let on = (&shared, &kept);
+        let mut response = visited(on, (space, visit), (parts, body), signing).await;
+        if let Some(greeting) = greeting {
+            greeting.give(response.headers_mut());
         }
-        if let Some(moved) = moving(apps.hosting(), &visit, &parts) {
-            return Ok(Answer::moved(&moved).into_response());
-        }
-        let opening = parts.extensions.remove::<OnUpgrade>().and_then(|upgrade| {
-            Opening::of(
-                (&parts.method, &parts.uri, &parts.headers),
-                (space, &visit),
-                upgrade,
-            )
-        });
-        if let Some(opening) = opening {
-            if visit.tries() {
-                // What comes over it would be the app's to write.
-                return Ok(Answer::refused_socket().into_response());
-            }
-            return Ok(opening.open(shared, &kept.channels).await);
-        }
-        // Pages are kept of the version that runs alone.
-        let keeps = signing.is_none() && !visit.tries();
-        let address = keeps
-            .then(|| Address::of((space, &visit), &parts.method, &parts.headers))
-            .flatten()
-            .map(|address| address.at(parts.extensions.get()));
-        let head = (&parts.method, &parts.headers);
-        let told = (signing, apps.witness(space));
-        let own = async {
-            match visit.clone().signed(head, body, told) {
-                Ok(call) => Answer::visited(apps.call(space, call).await),
-                Err(unasked) => Answer::unasked(unasked),
-            }
-        };
-        let answer = match address {
-            Some(address) => {
-                kept.pages
-                    .answer(&shared, (address, &parts.headers), own)
-                    .await
-            }
-            None => own.await,
-        };
-        let answer = earlier::sent(&visit, (apps, space), head, answer).await;
-        return Ok(answer.into_response());
+        return Ok(response);
     }
     let answer = match Asked::new(&parts.method, &parts.uri, body) {
-        Ok(asked) => called(apps, asked, signing).await,
+        Ok(asked) => called(apps, (asked, &parts.headers), signing).await,
         Err(unasked) => Answer::unasked(unasked),
     };
     Ok(answer.into_response())
+}
+
+/// The response of the app's handler that `visit`, on `space`, is to, to the
+/// request of `parts` with `body`, which `signing` says who signed, if anyone.
+async fn visited<A: Apps>(
+    (shared, kept): (&Arc<A>, &Kept),
+    (space, visit): (SpaceId, Visit),
+    (mut parts, body): (Parts, Vec<u8>),
+    signing: Option<Signing>,
+) -> Response<Full<Bytes>> {
+    let apps = shared.as_ref();
+    if socket::claims_events(&parts.headers) {
+        return Answer::claimed_events().into_response();
+    }
+    if let Some(moved) = moving(apps.hosting(), &visit, &parts) {
+        return Answer::moved(&moved).into_response();
+    }
+    let opening = parts.extensions.remove::<OnUpgrade>().and_then(|upgrade| {
+        Opening::of(
+            (&parts.method, &parts.uri, &parts.headers),
+            (space, &visit),
+            upgrade,
+        )
+    });
+    if let Some(opening) = opening {
+        if visit.tries() {
+            // What comes over it would be the app's to write.
+            return Answer::refused_socket().into_response();
+        }
+        return opening.open(Arc::clone(shared), &kept.channels).await;
+    }
+    // Pages are kept of the version that runs alone.
+    let keeps = signing.is_none() && !visit.tries();
+    let address = keeps
+        .then(|| Address::of((space, &visit), &parts.method, &parts.headers))
+        .flatten()
+        .map(|address| address.at(parts.extensions.get()));
+    let head = (&parts.method, &parts.headers);
+    let told = (signing, apps.witness(space));
+    let own = async {
+        match visit.clone().signed(head, body, told) {
+            Ok(call) => Answer::visited(apps.call(space, call).await),
+            Err(unasked) => Answer::unasked(unasked),
+        }
+    };
+    let answer = match address {
+        Some(address) => {
+            kept.pages
+                .answer(shared, (address, &parts.headers), own)
+                .await
+        }
+        None => own.await,
+    };
+    let answer = earlier::sent(&visit, (apps, space), head, answer).await;
+    answer.into_response()
 }
 
 /// Where a browser that visits an app's handler at
@@ -750,13 +792,18 @@ fn moving(hosting: Option<&Hosting>, visit: &Visit, parts: &Parts) -> Option<Str
     Some(visit.moved(hosting))
 }
 
-/// The answer to `asked` that `apps` gives: a call is made by whoever
-/// `signing` says signed the request, if anyone.
-async fn called(apps: &impl Apps, asked: Asked, signing: Option<Signing>) -> Answer {
+/// The answer to `asked` that `apps` gives, by a request with `headers`: a
+/// call is made by whoever `signing` says signed the request, if anyone.
+async fn called(
+    apps: &impl Apps,
+    (asked, headers): (Asked, &HeaderMap),
+    signing: Option<Signing>,
+) -> Answer {
     match asked {
         Asked::Call { space, call } => match apps.space(&space).await {
             Some(id) => {
                 let on = (space.as_str(), Face::Procedures);
+                let call = call.of_person(asked::person(apps, id, headers));
                 let call = match signing {
                     Some(signing) => signing.sign(call, on, apps.witness(id)),
                     None => Ok(call),

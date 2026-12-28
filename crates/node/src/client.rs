@@ -58,7 +58,8 @@ use oleaph_resp::{Cluster, Databases, OneSpace, Relay, Server, Topology, serve};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Body, Deadline, Digest, Edition, Face, Language, Published, Shown,
+    Allowance, AppName, Bodies, Body, Candidate, Deadline, Digest, Edition, Face, Language, Person,
+    Published, Shown,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -682,6 +683,13 @@ impl oleaph_http::Apps for Apps {
         Faced::new(face, allowance.bodies())
     }
 
+    fn candidate(&self, space: SpaceId, app: &AppName) -> Option<Candidate> {
+        // Byzantine fault tolerant spaces, of whose apps this knows nothing,
+        // give everybody one version.
+        let (kept, _) = self.client.installed(space, app)?;
+        kept.candidate()
+    }
+
     async fn earlier(&self, space: SpaceId, app: &AppName) -> Vec<Edition> {
         let kept = match self.client.installed(space, app) {
             Some((kept, _)) => kept,
@@ -691,8 +699,7 @@ impl oleaph_http::Apps for Apps {
                 Err(_) => return Vec::new(),
             },
         };
-        // The one it runs, which has it not, is the first.
-        kept.all().skip(1).map(Edition::of).collect()
+        kept.all().map(Edition::of).collect()
     }
 
     fn witness(&self, space: SpaceId) -> oleaph_http::Witness {
@@ -705,14 +712,21 @@ impl oleaph_http::Apps for Apps {
 
     async fn standing(
         &self,
-        space: SpaceId,
+        (space, person): (SpaceId, Option<Person>),
         shown: &Shown,
         keys: Vec<Vec<u8>>,
     ) -> Result<oleaph_http::Standing, oleaph_client::Error> {
         let direct = Direct::new(&self.client);
-        let installed = direct.face(space, shown);
-        let ((digest, _face), values) =
-            futures_util::try_join!(installed, direct.get_all(space, &keys))?;
+        let installed = async {
+            if let (None, Some(person)) = (shown.edition(), person) {
+                let shards = Controller::new(&self.client);
+                let kept = shards.versions(space, shown.app()).await?;
+                return Ok(kept.given(|| person));
+            }
+            let (digest, _face) = direct.face(space, shown).await?;
+            Ok(digest)
+        };
+        let (digest, values) = futures_util::try_join!(installed, direct.get_all(space, &keys))?;
         Ok(oleaph_http::Standing::new(digest, values))
     }
 

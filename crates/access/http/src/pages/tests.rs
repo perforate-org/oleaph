@@ -16,8 +16,8 @@ use oleaph_crypto::Principal;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    CDN_CACHE_CONTROL, Call, DRAWN_BY, Digest, Header, Incoming, Interpreted, KEPT_WHILE, Response,
-    drawn_by,
+    AppName, Bodies, CDN_CACHE_CONTROL, Call, Candidate, DRAWN_BY, Digest, Face, Header, Incoming,
+    Interpreted, KEPT_WHILE, Person, Response, drawn_by,
 };
 use parking_lot::Mutex;
 use tempfile::TempDir;
@@ -51,6 +51,8 @@ struct Shop {
 struct State {
     keys: BTreeMap<Vec<u8>, Vec<u8>>,
     version: u8,
+    /// The version that some people get, if any.
+    candidate: Option<Candidate>,
     /// What it says of how its page may be kept.
     says: Vec<(&'static str, String)>,
     status: u16,
@@ -77,6 +79,7 @@ impl Shop {
             state: Mutex::new(State {
                 keys: BTreeMap::from([(b"app/shop/price".to_vec(), b"5".to_vec())]),
                 version: 1,
+                candidate: None,
                 says: vec![while_price("5")],
                 status: 200,
                 more: String::new(),
@@ -112,6 +115,13 @@ impl Shop {
         self.state.lock().version = version;
     }
 
+    /// `share` of the people get the version `version` too, or nobody does.
+    fn widen(&self, version: Option<(u8, &str)>) {
+        self.state.lock().candidate = version.map(|(version, share)| {
+            Candidate::new(Digest::component(&[version]), 1, share.parse().unwrap())
+        });
+    }
+
     fn respond(&self, status: u16) {
         self.state.lock().status = status;
     }
@@ -136,18 +146,33 @@ impl Shop {
 }
 
 impl State {
-    fn digest(&self) -> Digest {
-        Digest::component(&[self.version])
+    fn digest(&self, person: Option<Person>) -> Digest {
+        let candidate = self.candidate.zip(person);
+        candidate
+            .filter(|(candidate, of)| candidate.is_for(*of))
+            .map_or_else(
+                || Digest::component(&[self.version]),
+                |(candidate, _)| candidate.digest(),
+            )
+    }
+
+    /// The version that draws for `person`.
+    fn drawer(&self, person: Person) -> u8 {
+        let digest = self.digest(Some(person));
+        (0..=9)
+            .find(|version| Digest::component(&[*version]) == digest)
+            .unwrap()
     }
 
     /// The price, and which version drew it for whom.
-    fn page(&self) -> String {
+    fn page(&self, person: Person) -> String {
         let price = self.keys.get(b"app/shop/price".as_slice());
         let price = String::from_utf8(price.cloned().unwrap_or_default()).unwrap();
         let asked = self.asked.last();
         let who = asked.and_then(|asked| asked.get("cookie")).cloned();
         let who = who.unwrap_or_else(|| "all".to_owned());
-        format!("{price} by {} for {who}{}", self.version, self.more)
+        let by = self.drawer(person);
+        format!("{price} by {by} for {who}{}", self.more)
     }
 }
 
@@ -170,9 +195,13 @@ impl Apps for Shop {
         Some(GAMES)
     }
 
+    fn candidate(&self, _space: SpaceId, _app: &AppName) -> Option<Candidate> {
+        self.state.lock().candidate
+    }
+
     async fn standing(
         &self,
-        space: SpaceId,
+        (space, person): (SpaceId, Option<Person>),
         shown: &oleaph_storage::Shown,
         keys: Vec<Vec<u8>>,
     ) -> Result<Standing, Error> {
@@ -181,7 +210,7 @@ impl Apps for Shop {
             let mut state = self.state.lock();
             state.checked = state.checked.saturating_add(1);
             let values = keys.iter().map(|key| state.keys.get(key).cloned());
-            Standing::new(state.digest(), values.collect())
+            Standing::new(state.digest(person), values.collect())
         };
         self.checks.acquire().await.unwrap().forget();
         Ok(told)
@@ -206,9 +235,12 @@ impl Apps for Shop {
                 .iter()
                 .map(|(name, value)| ((*name).into(), value.as_bytes().to_vec()))
                 .collect();
-            says.push((DRAWN_BY.into(), drawn_by(state.digest()).into_bytes()));
+            says.push((
+                DRAWN_BY.into(),
+                drawn_by(state.digest(Some(call.person()))).into_bytes(),
+            ));
             says.push(("content-type".into(), b"text/html".to_vec()));
-            Response::new(state.status, says, state.page().into_bytes())
+            Response::new(state.status, says, state.page(call.person()).into_bytes())
         };
         self.draws.acquire().await.unwrap().forget();
         Ok(Interpreted::Replied(Vec::try_from(&response).unwrap()))
@@ -1214,4 +1246,53 @@ fn a_page_stays_that_fills_all_the_room() {
         shelf.weigh(&name, &slot, Some(page));
         assert_eq!(Arc::ptr_eq(&shelf.place(&name), &slot), stays);
     }
+}
+
+/// The page that the visitor called `name` gets, and the version that drew it.
+async fn get_as(pages: &Arc<Pages>, shop: &Arc<Shop>, name: &str) -> (String, String) {
+    let sent = headers(&[("oleaph-person", name)]);
+    let faced = oleaph_client::Faced::new(Face::Handler, Bodies::DEFAULT);
+    let (visit, _, greeting) = visit()
+        .come(shop.as_ref(), (GAMES, faced), (&sent, None))
+        .await;
+    assert_eq!(greeting, None);
+    let address = Address::of((GAMES, &visit), &Method::GET, &sent).unwrap();
+    let own = async {
+        let call = visit.call(&Method::GET, &sent, Vec::new()).unwrap();
+        Answer::visited(shop.call(GAMES, call).await)
+    };
+    let (_, headers, body) = parts(pages.answer(shop, (address, &sent), own).await);
+    settle().await;
+    (headers["cache-status"].clone(), body)
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_gets_pages_of_the_version_they_get() {
+    let (pages, shop) = (Arc::new(Pages::new(Keeping::default())), Shop::new());
+    shop.widen(Some((2, "50%")));
+    let candidate = shop.state.lock().candidate.unwrap();
+    let names: Vec<String> = (0..32).map(|name| name.to_string()).collect();
+    let gets = |name: &&str| candidate.is_for(Person::named(name.as_bytes()));
+    let (new, old): (Vec<&str>, Vec<&str>) = names.iter().map(String::as_str).partition(gets);
+    let ([new, also_new, ..], [old, also_old, ..]) = (new.as_slice(), old.as_slice()) else {
+        panic!("two of each: {new:?} {old:?}");
+    };
+    let of = |version: u8| format!(" by {version} for all");
+    for (name, version) in [(new, 2), (old, 1)] {
+        let (_, body) = get_as(&pages, &shop, name).await;
+        assert!(body.contains(&format!("by {version} ")), "{name}: {body}");
+    }
+    let drawn = shop.counts().0;
+    for (name, version) in [(also_new, 2), (also_old, 1), (new, 2), (old, 1)] {
+        let (served, body) = get_as(&pages, &shop, name).await;
+        assert_eq!(served, HIT, "{name}");
+        assert!(body.ends_with(&of(version)), "{name}: {body}");
+    }
+    assert_eq!(shop.counts().0, drawn, "neither is drawn in turn");
+
+    // Once nobody gets it, those who did get the page of the others.
+    shop.widen(None);
+    let (served, body) = get_as(&pages, &shop, new).await;
+    assert_eq!(served, HIT);
+    assert!(body.ends_with(&of(1)), "{body}");
 }

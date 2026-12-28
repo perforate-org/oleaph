@@ -1,6 +1,6 @@
 //! Which page a request asks for.
 
-use std::hash::{Hash, Hasher};
+use std::hash::{Hash as _, Hasher};
 
 use hyper::Method;
 use hyper::header::{AUTHORIZATION, HOST, HeaderMap, HeaderName, HeaderValue};
@@ -68,8 +68,9 @@ impl Hasher for Naming {
     }
 }
 
-/// The address of a page: all that the request it is drawn from says.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// The address of a page: all that the request it is drawn from says, and of
+/// which version of the app it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Address {
     space: SpaceId,
     visit: Visit,
@@ -111,14 +112,19 @@ impl Address {
         self
     }
 
-    /// What the page is kept under.
+    /// What the page is kept under. Whoever asked is no part of it: they had
+    /// the version drawn that all of its pages are of.
     pub(super) fn name(&self) -> Name {
         Name {
             app: Naming::of(|naming| {
                 self.space.hash(naming);
                 self.visit.hash_app(naming);
             }),
-            page: Naming::of(|naming| self.hash(naming)),
+            page: Naming::of(|naming| {
+                self.space.hash(naming);
+                self.visit.hash_page(naming);
+                self.origin.hash(naming);
+            }),
         }
     }
 

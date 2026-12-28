@@ -41,6 +41,11 @@
 /// - The app's shards may go back to what they were: a space need not
 ///   outlast a crash of all its members. A page on disk may then show what is
 ///   not so any more, or never will be.
+/// - Some people may get another version of the app before everybody does
+///   (`specs/rollout`). The node keeps the pages of each version apart, by
+///   which version it takes a visitor to get. It may be late to learn of
+///   that, so a call that draws a page, and a check, may find either version
+///   running; but none finds one that nobody gets any more.
 /// - If drawing fails, those who wait for it are answered with the page
 ///   kept, if any, old as it is. This is the one way to be answered with a
 ///   page out of date, and `safety` leaves it out.
@@ -101,6 +106,8 @@ module pages {
   var saved: { changed: str -> int, numbers: str -> int }
   /// How many versions were installed after the first.
   var installs: int
+  /// The version that some people get beside the one installed, if any.
+  var beside: Set[int]
 
   var kept: Kept
   /// What is on the node's disk.
@@ -117,6 +124,9 @@ module pages {
   /// The digest of what was installed: the first version comes back.
   pure def digest(n: int): int = n % 2
 
+  /// The versions that calls run.
+  val running: Set[int] = beside.union(Set(digest(installs)))
+
   val present: Set[str] = Views.filter(v => stage.get(v) == Come or stage.get(v) == Checks or stage.get(v) == Waits)
   val come: Set[str] = Views.filter(v => stage.get(v) == Come)
 
@@ -124,11 +134,11 @@ module pages {
   def moved(group: Set[str], there: Stage): str -> Stage =
     Views.mapBy(v => if (group.contains(v)) there else stage.get(v))
 
-  /// The page a call of the app draws now, naming `tags`.
-  def draws(tags: Set[str], audience: Audience): Page = {
+  /// The page a call of the app draws now, run by `version`, naming `tags`.
+  def draws(version: int, tags: Set[str], audience: Audience): Page = {
     shows: tags.mapBy(t => changed.get(t)),
     carries: tags.mapBy(t => numbers.get(t)),
-    version: digest(installs),
+    version: version,
     audience: audience,
   }
 
@@ -138,6 +148,7 @@ module pages {
     numbers' = Tags.mapBy(_ => 0),
     saved' = { changed: Tags.mapBy(_ => 0), numbers: Tags.mapBy(_ => 0) },
     installs' = 0,
+    beside' = Set(),
     kept' = Nothing,
     disk' = Nothing,
     check' = Set(),
@@ -157,6 +168,7 @@ module pages {
   action dataSame = all {
     tagsSame,
     installs' = installs,
+    beside' = beside,
     seen' = seen,
     since' = since,
   }
@@ -186,6 +198,7 @@ module pages {
     saved' = saved,
     seen' = sees(changed.set(t, changes + 1)),
     installs' = installs,
+    beside' = beside,
     since' = since,
     nodeSame,
   }
@@ -199,6 +212,7 @@ module pages {
     numbers' = numbers,
     seen' = seen,
     installs' = installs,
+    beside' = beside,
     since' = since,
     nodeSame,
   }
@@ -212,15 +226,41 @@ module pages {
     changes' = changes,
     saved' = saved,
     installs' = installs,
+    beside' = beside,
     since' = since,
     nodeSame,
   }
 
-  /// Another version of the app is installed.
+  /// Another version of the app is installed, the one that some people got
+  /// or not.
   action install: bool = all {
     installs < Installs,
     installs' = installs + 1,
+    beside' = Set(),
     since' = since.keys().mapBy(v => since.get(v).union(Set(digest(installs + 1)))),
+    tagsSame,
+    seen' = seen,
+    nodeSame,
+  }
+
+  /// Some people get the next version of the app.
+  action widen: bool = all {
+    installs < Installs,
+    beside == Set(),
+    beside' = Set(digest(installs + 1)),
+    since' = since.keys().mapBy(v => since.get(v).union(Set(digest(installs + 1)))),
+    installs' = installs,
+    tagsSame,
+    seen' = seen,
+    nodeSame,
+  }
+
+  /// Nobody gets it any more.
+  action stop: bool = all {
+    beside != Set(),
+    beside' = Set(),
+    since' = since,
+    installs' = installs,
     tagsSame,
     seen' = seen,
     nodeSame,
@@ -234,9 +274,10 @@ module pages {
     stage.get(v) == Away,
     stage' = stage.set(v, Come),
     seen' = seen.set(v, Tags.mapBy(t => Set(changed.get(t)))),
-    since' = since.set(v, Set(digest(installs))),
+    since' = since.set(v, running),
     tagsSame,
     installs' = installs,
+    beside' = beside,
     kept' = kept,
     disk' = disk,
     check' = check,
@@ -287,9 +328,13 @@ module pages {
   }
 
   /// Which version is installed is read.
-  action readVersion: bool = all {
+  action readVersion: bool = readVersionOf(digest(installs))
+
+  /// Which version a visitor gets is read: `version`.
+  action readVersionOf(version: int): bool = all {
+    running.contains(version),
     check.exists(c => c.versions == Set()),
-    check' = check.map(c => { ...c, versions: Set(digest(installs)) }),
+    check' = check.map(c => { ...c, versions: Set(version) }),
     kept' = kept,
     disk' = disk,
     drawing' = drawing,
@@ -327,9 +372,13 @@ module pages {
   /// has looked often enough. If the app says that it may be kept, it is
   /// drawn to keep, unless a drawing is on. How often is enough is left open,
   /// as any view may take this.
-  action drawOwn(v: str, tags: Set[str], may: bool): bool = all {
+  action drawOwn(v: str, tags: Set[str], may: bool): bool = drawOwnBy(digest(installs), v, tags, may)
+
+  /// So it is by `version`, which `v` gets.
+  action drawOwnBy(version: int, v: str, tags: Set[str], may: bool): bool = all {
+    running.contains(version),
     stage.get(v) == Come,
-    stage' = stage.set(v, Answered(draws(tags, Only(v)))),
+    stage' = stage.set(v, Answered(draws(version, tags, Only(v)))),
     kept' = kept,
     disk' = disk,
     drawing' = if (may and drawing == Set()) Set({ present: present, drawn: Set() }) else drawing,
@@ -378,9 +427,13 @@ module pages {
   }
 
   /// The call that draws runs.
-  action draw(tags: Set[str]): bool = all {
+  action draw(tags: Set[str]): bool = drawBy(digest(installs), tags)
+
+  /// It runs by `version`, which the visitor it is drawn for gets.
+  action drawBy(version: int, tags: Set[str]): bool = all {
+    running.contains(version),
     drawing.exists(d => d.drawn == Set()),
-    drawing' = drawing.map(d => { ...d, drawn: Set(draws(tags, Everyone)) }),
+    drawing' = drawing.map(d => { ...d, drawn: Set(draws(version, tags, Everyone)) }),
     kept' = kept,
     disk' = disk,
     check' = check,
@@ -481,8 +534,9 @@ module pages {
 
   action step = any {
     install,
+    widen,
+    stop,
     beginCheck,
-    readVersion,
     endCheck,
     refresh,
     keep,
@@ -499,13 +553,15 @@ module pages {
     nondet tags = Tags.powerset().oneOf()
     nondet v = Views.oneOf()
     nondet may = Set(true, false).oneOf()
+    nondet version = running.oneOf()
     any {
+      readVersionOf(version),
       come_(v),
       leave(v),
       awaitDrawing(v),
       drawFirst(v),
-      draw(tags),
-      drawOwn(v, tags, may),
+      drawBy(version, tags),
+      drawOwnBy(version, v, tags, may),
     },
   }
 
@@ -524,7 +580,7 @@ module pages {
   val current = Views.forall(v =>
     answers(v, page => page.shows.keys().forall(t => seen.get(v).get(t).contains(page.shows.get(t)))))
 
-  /// A page was drawn by a version installed when the view came or since.
+  /// A page was drawn by a version that calls ran when the view came or since.
   val ofVersion = Views.forall(v => answers(v, page => since.get(v).contains(page.version)))
 
   /// A page that is not for everyone is the view's own.
@@ -565,6 +621,14 @@ module pages {
     changed == saved.changed,
     Tags.exists(t => changed.get(t) > 0),
     Tags.forall(t => changed.get(t) < changes),
+  }))
+  /// A page of the version that only some get is kept and answers a view.
+  val neverForSome = not(Views.exists(v => and {
+    beside != Set(),
+    match kept {
+      | Holds(page) => stage.get(v) == Answered(page) and beside.contains(page.version)
+      | _ => false
+    },
   }))
   /// A view waits for a drawing that began before it came.
   val neverBehind = not(drawing.exists(d =>
@@ -650,6 +714,47 @@ module two {
       .then(readVersion)
       .then(endCheck)
       .expect(safety and stage.get("w") == Waits)
+
+  /// A page of a version that some people got answers nobody once that
+  /// stopped, nor does one that a check found while it ran.
+  run aStoppedVersionIsNotShownTest =
+    init
+      .then(widen)
+      .then(come_("v"))
+      .then(drawFirst("v"))
+      .then(drawBy(1, Set("a")))
+      .then(keep)
+      .expect(safety and answers("v", page => page.version == 1))
+      .then(leave("v"))
+      .then(come_("v"))
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersionOf(1))
+      .then(stop)
+      .then(come_("w"))
+      .then(endCheck)
+      .expect(safety and stage.get("w") == Come and stage.get("v") != Waits)
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersion)
+      .then(endCheck)
+      .expect(safety and stage.get("w") == Waits)
+
+  /// It answers all once it is installed.
+  run aVersionForAllKeepsItsPagesTest =
+    init
+      .then(widen)
+      .then(come_("v"))
+      .then(drawFirst("v"))
+      .then(drawBy(1, Set("a")))
+      .then(keep)
+      .then(install)
+      .then(come_("w"))
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersion)
+      .then(endCheck)
+      .expect(safety and drawing == Set() and stage.get("w") != Waits)
 
   /// A view that comes during a check waits for one of its own, as what the
   /// first read changed since.
