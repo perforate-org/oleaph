@@ -245,7 +245,7 @@ fn what_nodes_share_is_sealed_by_a_new_key_as_a_node_starts() {
     let new = both.strip_prefix(&old).unwrap();
     fs::write(&seal, format!("{new}{old}")).unwrap();
     let (mut again, _) = nodes.started(Stdio::inherit());
-    let sealed = again.rounds_until("index", |again| {
+    let sealed = again.rounds_until("keep index", |again| {
         let kept = nodes.kept(again);
         kept.starts_with("OLSE") && kept != before
     });

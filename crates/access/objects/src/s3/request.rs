@@ -3,12 +3,12 @@
 
 use std::fmt::Write as _;
 
-use hyper::header::{CONTENT_TYPE, HeaderMap, IF_NONE_MATCH, RANGE};
+use hyper::header::{CONTENT_TYPE, HeaderMap, HeaderName, IF_MATCH, IF_NONE_MATCH, RANGE};
 use hyper::{Method, Uri};
 use oleaph_storage::BucketName;
 
 use crate::catalog::{Listing, Resume};
-use crate::entry::Upload;
+use crate::entry::{ETag, Upload};
 use crate::name::ObjectKey;
 use crate::s3::fault::Fault;
 use crate::s3::text::{base64_decode, percent_decode, query_pairs, xml};
@@ -17,6 +17,12 @@ use crate::store::When;
 
 /// The header that names the object a `PUT` copies.
 const COPY_SOURCE: &str = "x-amz-copy-source";
+
+/// Where the headers start that say of which source a copy is made.
+const COPY_CONDITIONS: &str = "x-amz-copy-source-if-";
+
+/// The header that says whether a copy keeps the metadata of its source.
+const METADATA_DIRECTIVE: &str = "x-amz-metadata-directive";
 
 /// Where the user's metadata headers start.
 const METADATA: &str = "x-amz-meta-";
@@ -57,6 +63,43 @@ impl Range {
     }
 }
 
+/// Which object a read is of, as `If-Match` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Expected {
+    /// Whichever is there.
+    Any,
+    /// One that has one of these tags.
+    Tagged(Vec<ETag>),
+}
+
+impl Expected {
+    /// What `headers` expect. A tag that no object here has is left out, and
+    /// so met by none.
+    fn of(headers: &HeaderMap) -> Result<Self, Fault> {
+        let mut tags = Vec::new();
+        for value in headers.get_all(IF_MATCH) {
+            let value = value.to_str().map_err(|_| Fault::InvalidArgument)?;
+            if value.trim() == "*" {
+                return Ok(Self::Any);
+            }
+            tags.extend(value.split(',').filter_map(|tag| tag.parse::<ETag>().ok()));
+        }
+        Ok(if headers.contains_key(IF_MATCH) {
+            Self::Tagged(tags)
+        } else {
+            Self::Any
+        })
+    }
+
+    /// Whether an object tagged `tag` is one of them.
+    pub(crate) fn takes(&self, tag: &ETag) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Tagged(tags) => tags.contains(tag),
+        }
+    }
+}
+
 /// What a request asks of the space its key opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Asked {
@@ -75,7 +118,7 @@ pub(crate) enum Asked {
     /// `PUT /<bucket>/<key>` with `x-amz-copy-source`.
     CopyObject(At, At),
     /// `GET` or `HEAD /<bucket>/<key>`.
-    GetObject(At, Read, Option<Range>),
+    GetObject(At, Read, Option<Range>, Expected),
     /// `DELETE /<bucket>/<key>`.
     DeleteObject(At),
     /// A request about an upload in parts to an object.
@@ -149,19 +192,36 @@ impl Asked {
             return Ok(Self::Upload(at, uploading));
         }
         match *method {
-            Method::GET => Ok(Self::GetObject(at, Read::Get, range(headers)?)),
-            Method::HEAD => Ok(Self::GetObject(at, Read::Head, range(headers)?)),
-            Method::DELETE => Ok(Self::DeleteObject(at)),
+            Method::GET => Self::read(at, Read::Get, headers),
+            Method::HEAD => Self::read(at, Read::Head, headers),
+            Method::DELETE => match when(headers)? {
+                When::Always => Ok(Self::DeleteObject(at)),
+                When::Absent => Err(Fault::NotImplemented),
+            },
             Method::PUT => match headers.get(COPY_SOURCE) {
-                Some(source) => Ok(Self::CopyObject(source_of(source.as_bytes())?, at)),
+                Some(source) => {
+                    plain_copy(headers)?;
+                    Ok(Self::CopyObject(source_of(source.as_bytes())?, at))
+                }
                 None => Ok(Self::PutObject(at, upload(headers)?, when(headers)?)),
             },
             _ => Err(Fault::MethodNotAllowed),
         }
     }
 
+    /// The `read` of the object `at` that `headers` tell of.
+    fn read(at: At, read: Read, headers: &HeaderMap) -> Result<Self, Fault> {
+        let expected = Expected::of(headers)?;
+        Ok(Self::GetObject(at, read, range(headers)?, expected))
+    }
+
     /// What a request of `method` to `uri` asks of `bucket` itself.
     fn of_bucket(method: &Method, uri: &Uri, bucket: BucketName) -> Result<Self, Fault> {
+        // Only a listing reads its query. `?policy` and its like name a part
+        // of the bucket, which must not be taken for the bucket.
+        if *method != Method::GET && named(uri.query().unwrap_or_default())? != Named::Nothing {
+            return Err(Fault::NotImplemented);
+        }
         match *method {
             Method::PUT => Ok(Self::CreateBucket(bucket)),
             Method::DELETE => Ok(Self::DeleteBucket(bucket)),
@@ -291,9 +351,25 @@ fn upload(headers: &HeaderMap) -> Result<Upload, Fault> {
     Ok(upload)
 }
 
-/// When a `PUT` writes: only over nothing when it says
+/// Takes a copy that keeps the metadata of its source and is made whatever
+/// the source and the target hold. No other is made yet.
+fn plain_copy(headers: &HeaderMap) -> Result<(), Fault> {
+    let mut names = headers.keys().map(HeaderName::as_str);
+    let source_bound = names.any(|name| name.starts_with(COPY_CONDITIONS));
+    let directive = headers.get(METADATA_DIRECTIVE);
+    let keeps = directive.is_none_or(|directive| directive.as_bytes() == b"COPY");
+    match when(headers)? {
+        When::Always if keeps && !source_bound => Ok(()),
+        When::Always | When::Absent => Err(Fault::NotImplemented),
+    }
+}
+
+/// When a change is made: only over nothing when it says
 /// `If-None-Match: *`. Any other condition is not one it keeps yet.
 fn when(headers: &HeaderMap) -> Result<When, Fault> {
+    if headers.contains_key(IF_MATCH) {
+        return Err(Fault::NotImplemented);
+    }
     match headers.get(IF_NONE_MATCH) {
         Some(value) if value.as_bytes() == b"*" => Ok(When::Absent),
         Some(_) => Err(Fault::NotImplemented),

@@ -124,15 +124,20 @@ mod tests {
 
     use super::Posts;
     use crate::committee::Endorsement;
-    use crate::dag::Config;
     use crate::dag::member::consents::Consents;
+    use crate::dag::{Config, Given};
     use crate::fixture::{DOMAIN, change_to, key, vouchers};
     use crate::order::Order;
 
     /// Node 2's endorsement of a change that starts `epoch`.
     fn endorsed(epoch: u64) -> Vec<u8> {
+        endorsed_by(2, epoch)
+    }
+
+    /// Node `node`'s endorsement of a change that starts `epoch`.
+    fn endorsed_by(node: u64, epoch: u64) -> Vec<u8> {
         let change = change_to(epoch, &[1, 2, 3]).change().clone();
-        let by = Endorsement::sign(&key(2), DOMAIN, NodeId::new(2), &change);
+        let by = Endorsement::sign(&key(node), DOMAIN, NodeId::new(node), &change);
         Order::Endorse(change, by).encode()
     }
 
@@ -148,5 +153,38 @@ mod tests {
         assert_eq!(hears(2, &endorsed(2)), (false, true), "of a later epoch");
         assert_eq!(hears(3, &endorsed(1)), (false, true), "another's");
         assert_eq!(hears(2, &endorsed(1)), (true, false));
+    }
+
+    #[test]
+    fn an_order_stays_open_until_a_height_holds_it() {
+        let config = Config::new(NodeId::new(1), key(1), vouchers());
+        let mut consents = Consents::default();
+        let mut posts = Posts::default();
+        let sent = endorsed(1);
+        let hear = |at: &mut Posts, of: &Consents| at.hear(NodeId::new(2), &sent, of.of(&config));
+        assert!(posts.is_empty());
+        assert!(!posts.settle(consents.of(&config)), "none to settle");
+        assert!(hear(&mut posts, &consents));
+        assert!(!hear(&mut posts, &consents), "known");
+        assert!(!posts.settle(consents.of(&config)), "no height holds it");
+        assert!(!posts.is_empty());
+        consents.note(&config, &sent);
+        assert!(posts.settle(consents.of(&config)));
+        assert!(posts.is_empty());
+        assert!(!hear(&mut posts, &consents), "a height holds it");
+    }
+
+    #[test]
+    fn a_member_s_own_go_to_the_others_once_they_waited_a_beat() {
+        let own = NodeId::new(1);
+        let config = Config::new(own, key(1), vouchers());
+        let consents = Consents::default();
+        let mut posts = Posts::default();
+        let sent = endorsed_by(1, 1);
+        posts.give(&Given::new(sent.clone()).unwrap(), consents.of(&config));
+        assert!(posts.hear(NodeId::new(2), &endorsed(1), consents.of(&config)));
+        assert_eq!(posts.beat(own), Vec::<Vec<u8>>::new(), "the first");
+        assert_eq!(posts.beat(own), std::slice::from_ref(&sent));
+        assert_eq!(posts.beat(own), [sent], "until a height holds it");
     }
 }
