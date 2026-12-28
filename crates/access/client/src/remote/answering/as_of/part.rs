@@ -4,13 +4,13 @@ use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
 use oleaph_gql::{Page, Stretch};
-use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
+use oleaph_graph::{Ask, Common, Finding, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
 use oleaph_shard::{Reading, Shard};
 use oleaph_storage::group::{holds_partition, holds_partitions};
 use oleaph_storage::{Deadline, End, KeyValue, Keys, Limit, Span, Unsettled, Version, Window};
 
 use super::sweep::sweep;
-use crate::remote::Swept;
+use crate::remote::{Reached, Swept};
 
 /// Why a shard cannot tell what it held.
 #[derive(Debug, thiserror::Error)]
@@ -96,6 +96,11 @@ impl<'s, M: Keys> Part<'s, M> {
             Err(refusal) => Ok(Err(refusal)),
         });
         found.collect()
+    }
+
+    /// The vertices that `common` finds.
+    pub(super) fn common(&self, common: &Common) -> Result<Reached, Unread<M::Error>> {
+        Ok(self.state.common_as_of(self.moment, common)?)
     }
 
     /// The vertices that `roster` lists.

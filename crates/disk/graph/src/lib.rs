@@ -73,7 +73,7 @@ pub use partitions::past::Past;
 #[cfg(feature = "replica")]
 pub use partitions::stored::{REGION_PAGES, Stored, StoredError};
 pub use partitions::{Applied, Effect, Error, GHOST, Labeled, Partitions, Removed};
-pub use read::{GraphRead, Neighbors, Roster};
+pub use read::{Common, GraphRead, Neighbors, Roster};
 pub use refusal::{Failure, Refusal};
 pub use removal::{MOST_EDGES, Removal};
 #[cfg(feature = "replica")]

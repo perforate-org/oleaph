@@ -38,7 +38,7 @@ use crate::partitions::reads::{Ghost, Unread};
 use crate::partitions::removal::{Lost, Side, Vanished};
 use crate::partitions::room::Endings;
 use crate::read::Roster;
-use crate::read::{GraphRead, Neighbors};
+use crate::read::{Common, GraphRead, Neighbors};
 use crate::refusal::Refusal;
 use crate::removal::{MOST_EDGES, Removal};
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};
@@ -879,6 +879,20 @@ impl<M: Memory> Partitions<M> {
             }
         }
         found
+    }
+
+    /// What `common` finds: each vertex once, ascending.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::neighbors`], of either vertex.
+    pub fn common(&self, common: &Common) -> Result<Vec<GlobalVertexId>, Error> {
+        let of = |vertex: GlobalVertexId| {
+            let vgp = vertex.vgp();
+            self.held.get(&vgp).ok_or(Error::Unheld(vgp))
+        };
+        let [one, other] = common.of().map(of);
+        reads::shared([one?, other?], common)
     }
 
     /// The first vertices `roster` asks for that `keeps` holds of, ascending.

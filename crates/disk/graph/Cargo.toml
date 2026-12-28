@@ -30,6 +30,10 @@ tempfile.workspace = true
 name = "neighbors"
 harness = false
 
+[[bench]]
+name = "common"
+harness = false
+
 [features]
 default = ["replica"]
 # What a replica keeps beside the graph itself: its pages on disk, and the
