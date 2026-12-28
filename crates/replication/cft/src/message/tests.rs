@@ -91,8 +91,16 @@ fn message() -> impl Strategy<Value = Message> {
         term.clone().prop_map(|term| Message::Handover { term }),
         (term.clone(), incarnation())
             .prop_map(|(term, incarnation)| Message::Inquiry { term, incarnation }),
-        (term.clone(), incarnation())
-            .prop_map(|(term, incarnation)| Message::Dismiss { term, incarnation }),
+        (
+            term.clone(),
+            incarnation(),
+            any::<u64>().prop_map(Index::new)
+        )
+            .prop_map(|(term, incarnation, left)| Message::Dismiss {
+                term,
+                incarnation,
+                left
+            }),
         (
             term.clone(),
             prop::collection::vec(

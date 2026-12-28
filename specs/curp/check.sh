@@ -50,10 +50,7 @@ fi
 if runs simulate; then
   simulate "$spec" n3 n5
 
-  # Witnesses: each state worth checking is reached. Each first runs from
-  # a seed known to reach it, so that it takes seconds; only if that run
-  # no longer does, after a change to the model, does it look at random,
-  # and prints the seed to put here.
+  # Witnesses: each state worth checking is reached.
   witnesses=(
     "n3 doneFast 0x1c2e97527a32"
     "n3 takenBack 0xb94ccf84cacb6"
@@ -67,17 +64,7 @@ if runs simulate; then
   for witnessed in "${witnesses[@]}"; do
     read -r main witness seed <<< "$witnessed"
     step "simulation of $main reaches: not $witness"
-    run=(quint run "${backend[@]}" --main "$main" --invariant "$witness" --max-steps "$steps")
-    if ! "${run[@]}" --seed "$seed" --max-samples 1 "$spec" > /dev/null 2>&1; then
-      echo "the run from seed $seed reaches it"
-      continue
-    fi
-    echo "the run from seed $seed no longer reaches it: looking at random"
-    if found="$("${run[@]}" --max-samples "$((samples * 3))" "$spec" 2>&1)"; then
-      echo "no run reached it"
-      exit 1
-    fi
-    grep -- --seed <<< "$found"
+    reaches "$witness" "$seed" "$((samples * 3))" --main "$main" --max-steps "$steps" "$spec"
   done
 fi
 

@@ -59,13 +59,13 @@ impl ShardMap {
 
     /// The map of `space` made of those of `shards` that belong to it,
     /// or `None` unless they hold every key of it exactly once and their
-    /// ids differ. Shards of other spaces are passed over; the meta
-    /// shard is in no map.
+    /// ids differ. Shards of other spaces are passed over, and so is the
+    /// meta shard, which is in no map.
     #[must_use]
     pub fn from_shards(space: SpaceId, shards: impl IntoIterator<Item = Shard>) -> Option<Self> {
         let own: Vec<Shard> = shards
             .into_iter()
-            .filter(|shard| shard.space() == space)
+            .filter(|shard| shard.space() == space && shard.id() != ShardId::META)
             .collect();
         let ids: BTreeSet<ShardId> = own.iter().map(Shard::id).collect();
         let mut spans: Vec<(Span, &Shard)> = own.iter().flat_map(spans).collect();
@@ -76,7 +76,7 @@ impl ShardMap {
             .iter()
             .zip(starts.chain([None]))
             .all(|((span, _), next)| span.end().bound() == bound_before(next));
-        if !tiles || ids.len() != own.len() || ids.contains(&ShardId::META) {
+        if !tiles || ids.len() != own.len() {
             return None;
         }
         let mut rest: BTreeMap<_, _> = spans
@@ -367,6 +367,13 @@ mod tests {
             ShardMap::from_shards(SpaceId::DEFAULT, with_meta),
             None,
             "the meta shard inside"
+        );
+        let mut besides = shards.clone();
+        besides.push(Shard::whole(SpaceId::DEFAULT, ShardId::META));
+        assert_eq!(
+            ShardMap::from_shards(SpaceId::DEFAULT, besides),
+            ShardMap::from_shards(SpaceId::DEFAULT, shards.clone()),
+            "the meta shard beside them"
         );
         let other = SpaceId::new(2);
         let mut mixed = shards.clone();

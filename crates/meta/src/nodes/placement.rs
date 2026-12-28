@@ -15,6 +15,8 @@ use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 pub struct Placement {
     shard: Shard,
     replicas: BTreeSet<NodeId>,
+    /// Those of the replicas that do not vote.
+    learners: BTreeSet<NodeId>,
     membership: u64,
 }
 
@@ -30,13 +32,14 @@ pub enum Reported {
 }
 
 impl Placement {
-    /// `shard` on `replicas`, whose membership is the entry at index
+    /// `shard` on `replicas`, voters all, whose membership is the entry at index
     /// `membership` of the shard's log.
     #[must_use]
     pub const fn new(shard: Shard, replicas: BTreeSet<NodeId>, membership: u64) -> Self {
         Self {
             shard,
             replicas,
+            learners: BTreeSet::new(),
             membership,
         }
     }
@@ -45,8 +48,17 @@ impl Placement {
     #[must_use]
     pub fn of(replica: &impl Replicated) -> Self {
         let members = replica.members();
-        let replicas = members.peers().map(|(id, _)| id).collect();
-        Self::new(replica.shard(), replicas, members.position())
+        let ids = members.peers().map(|(id, _)| id);
+        let (voters, learners) = ids.partition(|id| members.votes(*id));
+        Self::new(replica.shard(), voters, members.position()).with_learners(learners)
+    }
+
+    /// The same, with replicas on `learners` too, which do not vote.
+    #[must_use]
+    pub fn with_learners(mut self, learners: BTreeSet<NodeId>) -> Self {
+        self.replicas.extend(&learners);
+        self.learners = learners;
+        self
     }
 
     /// The shard.
@@ -72,6 +84,25 @@ impl Placement {
         &self.replicas
     }
 
+    /// The nodes whose replicas vote: those that can lead it.
+    #[must_use]
+    pub fn voters(&self) -> BTreeSet<NodeId> {
+        self.replicas.difference(&self.learners).copied().collect()
+    }
+
+    /// The nodes that hold a replica that does not vote.
+    #[must_use]
+    pub const fn learners(&self) -> &BTreeSet<NodeId> {
+        &self.learners
+    }
+
+    /// The index of the shard's log at which the replicas became these: zero
+    /// until a change of them is reported.
+    #[must_use]
+    pub const fn membership(&self) -> u64 {
+        self.membership
+    }
+
     /// Whether this placement is newer than `other`, a placement of the
     /// same shard: a later epoch, or the same epoch and a later membership.
     #[must_use]
@@ -84,7 +115,8 @@ impl Placement {
     }
 
     /// Writes the placement as `shard | membership u64 | count u32 | id
-    /// u64 ...`, the shard as [`Shard::encode`] writes it.
+    /// u64 ... | count u32 | id u64 ...`, the shard as [`Shard::encode`]
+    /// writes it, and of the ids those that do not vote again.
     ///
     /// # Errors
     ///
@@ -93,12 +125,8 @@ impl Placement {
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         self.shard.encode(out)?;
         out.write_all(&self.membership.to_le_bytes())?;
-        let count = u32::try_from(self.replicas.len()).map_err(io::Error::other)?;
-        out.write_all(&count.to_le_bytes())?;
-        for id in &self.replicas {
-            out.write_all(&id.get().to_le_bytes())?;
-        }
-        Ok(())
+        put_ids(out, &self.replicas)?;
+        put_ids(out, &self.learners)
     }
 
     /// Decodes what [`Placement::encode`] wrote, all of `bytes`.
@@ -106,24 +134,47 @@ impl Placement {
     /// # Errors
     ///
     /// When `bytes` is not one whole placement, or names a replica twice
-    /// or out of order.
+    /// or out of order, or a learner that is no replica.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let shard = Shard::decode(&mut reader)?;
         let membership = reader.read()?;
-        let count: u32 = reader.read()?;
-        let mut replicas = BTreeSet::new();
-        for _ in 0..count {
-            let id = NodeId::new(reader.read()?);
-            // Strictly ascending, so no id comes twice.
-            if replicas.last().is_some_and(|last| *last >= id) {
-                return Err(DecodeError::Invalid);
-            }
-            let _new: bool = replicas.insert(id);
-        }
+        let replicas = read_ids(&mut reader)?;
+        let learners = read_ids(&mut reader)?;
         reader.finish()?;
-        Ok(Self::new(shard, replicas, membership))
+        if !learners.is_subset(&replicas) {
+            return Err(DecodeError::Invalid);
+        }
+        Ok(Self {
+            shard,
+            replicas,
+            learners,
+            membership,
+        })
     }
+}
+
+/// Writes `ids` as `count u32 | id u64 ...`.
+fn put_ids(out: &mut (impl Write + ?Sized), ids: &BTreeSet<NodeId>) -> io::Result<()> {
+    let count = u32::try_from(ids.len()).map_err(io::Error::other)?;
+    out.write_all(&count.to_le_bytes())?;
+    ids.iter()
+        .try_for_each(|id| out.write_all(&id.get().to_le_bytes()))
+}
+
+/// Reads what [`put_ids`] wrote off the front of `reader`.
+fn read_ids(reader: &mut Reader<'_>) -> Result<BTreeSet<NodeId>, DecodeError> {
+    let count: u32 = reader.read()?;
+    let mut ids = BTreeSet::new();
+    for _ in 0..count {
+        let id = NodeId::new(reader.read()?);
+        // Strictly ascending, so no id comes twice.
+        if ids.last().is_some_and(|last| *last >= id) {
+            return Err(DecodeError::Invalid);
+        }
+        let _new: bool = ids.insert(id);
+    }
+    Ok(ids)
 }
 
 /// The shard, then `on` and its replicas: `s1 [, m) at e1 on n1 n2`.
@@ -167,11 +218,13 @@ pub(crate) mod tests {
         (
             shards(),
             proptest::collection::btree_set(any::<u64>(), 0..6),
+            proptest::collection::btree_set(any::<u64>(), 0..3),
             any::<u64>(),
         )
-            .prop_map(|(shard, replicas, membership)| {
-                let replicas = replicas.into_iter().map(NodeId::new).collect();
-                Placement::new(shard, replicas, membership)
+            .prop_map(|(shard, voters, learners, membership)| {
+                let voters = voters.into_iter().map(NodeId::new).collect();
+                let learners = learners.into_iter().map(NodeId::new).collect();
+                Placement::new(shard, voters, membership).with_learners(learners)
             })
     }
 
@@ -189,6 +242,7 @@ pub(crate) mod tests {
     #[test]
     fn later_epochs_then_later_memberships_supersede() {
         let base = placement(1, 5);
+        assert_eq!(base.membership(), 5);
         assert!(placement(2, 0).supersedes(&base), "a later epoch");
         assert!(placement(1, 6).supersedes(&base), "a later membership");
         assert!(!base.supersedes(&base), "not itself");
@@ -212,19 +266,27 @@ pub(crate) mod tests {
     fn replicas_out_of_order_or_twice_are_rejected() {
         let mut out = Vec::new();
         placement(1, 5).encode(&mut out).unwrap();
-        let (head, ids) = out.split_at(out.len().checked_sub(16).unwrap());
+        // Two ids, then no learners.
+        let (head, rest) = out.split_at(out.len().checked_sub(20).unwrap());
+        let (ids, none) = rest.split_at(16);
         let (one, two) = ids.split_at(8);
-        let swapped = [head, two, one].concat();
+        let swapped = [head, two, one, none].concat();
         assert_eq!(
             Placement::decode(&swapped),
             Err(DecodeError::Invalid),
             "out of order"
         );
-        let twice = [head, one, one].concat();
+        let twice = [head, one, one, none].concat();
         assert_eq!(
             Placement::decode(&twice),
             Err(DecodeError::Invalid),
             "twice"
+        );
+        let stranger = [head, ids, &1_u32.to_le_bytes(), &3_u64.to_le_bytes()].concat();
+        assert_eq!(
+            Placement::decode(&stranger),
+            Err(DecodeError::Invalid),
+            "a learner that is no replica"
         );
         let longer = [out.as_slice(), &[0]].concat();
         assert_eq!(
@@ -232,6 +294,15 @@ pub(crate) mod tests {
             Err(DecodeError::Trailing),
             "trailing"
         );
+    }
+
+    #[test]
+    fn a_learner_holds_a_replica_but_does_not_vote() {
+        let learner = BTreeSet::from([NodeId::new(3)]);
+        let placement = placement(1, 5).with_learners(learner.clone());
+        assert_eq!(placement.replicas().len(), 3);
+        assert_eq!(placement.voters(), [1, 2].map(NodeId::new).into());
+        assert_eq!(placement.learners(), &learner);
     }
 
     proptest! {

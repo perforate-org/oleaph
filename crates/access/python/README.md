@@ -5,7 +5,51 @@ Rust client the `oleaph` commands use, so a read takes one round trip to the
 leader that holds the key, and what a Byzantine fault tolerant shard answers
 is checked against its committee before it is handed over.
 
-Programs to run and change are in [`examples`](https://github.com/perforate-org/oleaph/tree/main/examples).
+**Warning:** this is an alpha of a database in early development. The API changes
+between versions, the database's file formats change without a migration, and
+nobody outside the project has audited it. Do not keep data in it that you cannot
+lose.
+
+## Start
+
+You need Python 3.12 or later, and a node of Oleaph DB of the same version as
+this package: [Getting a node](https://github.com/perforate-org/oleaph/blob/main/docs/install.md)
+says where from. With `oleaph` on your `PATH`, give the node a key, and your program another:
+
+```sh
+pip install oleaph
+NODE=$(oleaph key data/node)
+CLIENT=$(oleaph key data/client)
+echo "1=127.0.0.1:7001,$NODE" > data/peer  # what to connect to
+oleaph run --id 1 --dir data/node --listen 127.0.0.1:7001 --client "$CLIENT" --found
+```
+
+Once it says `ready`, run this in the same directory:
+
+```python
+import asyncio
+from pathlib import Path
+
+import oleaph
+from oleaph import Map, t
+
+greetings = Map("greetings", t.text, t.text)
+
+
+async def main() -> None:
+    peer = Path("data/peer").read_text().strip()
+    async with oleaph.connect(key_dir="data/client", peers=[peer]) as cluster:
+        db = await cluster.space("default")
+        await db.put(greetings, "en", "Hello")
+        print(await db.get(greetings, "en"))  # Hello
+
+
+asyncio.run(main())
+```
+
+Larger programs are in [`examples`](https://github.com/perforate-org/oleaph/tree/main/examples).
+
+## Keys and values
 
 ```python
 import asyncio
@@ -48,6 +92,8 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+## Graph
+
 A space has a graph as well: nodes with labels and properties, and edges
 between them, each with a label and properties of its own.
 
@@ -74,6 +120,8 @@ await now.get_node(alice), await now.degree(alice)
 
 A node's id is a plain integer, and `t.node_id` makes it the key of a `Map`:
 what a program keeps about its nodes.
+
+## Queries
 
 Queries in GQL ask the same graph, by the same names:
 
@@ -117,6 +165,8 @@ The same graph answers SQL, in which each label is a table. The parameters are
 await db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", "Dan", 41)
 older = await db.sql("SELECT name FROM person WHERE age > $1", 30)
 ```
+
+## Good to know
 
 - `t` holds the types of keys and values: `text`, `bytes`, `bool`, the integers
   `u8` to `u128` and `i8` to `i128`, `json` for values, and `tuple`, `node_id`
