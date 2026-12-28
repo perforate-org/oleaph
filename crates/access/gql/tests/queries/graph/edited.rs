@@ -36,6 +36,7 @@ impl Clone for Held {
             draws: AtomicUsize::new(self.draws.load(Ordering::Relaxed)),
             refusal: self.refusal,
             sides: AtomicUsize::new(self.sides()),
+            ends: AtomicUsize::new(self.ends()),
         }
     }
 }
