@@ -126,9 +126,8 @@ impl<'shards, S: Shards> Controller<'shards, S> {
 
     /// The shards of `space`, as learned afresh.
     async fn listed(&self, space: SpaceId) -> Vec<ShardId> {
-        let shards = self.shards.refresh().await;
-        let own = shards.iter().filter(|shard| shard.space() == space);
-        own.map(Shard::id).collect()
+        let shards = self.shards.refresh_of(space).await;
+        shards.iter().map(Shard::id).collect()
     }
 
     /// Has `shard` apply `install`, again when the client did not learn
