@@ -253,7 +253,7 @@ impl Carried {
     ///
     /// # Errors
     ///
-    /// As [`Fragment::encode`].
+    /// As [`Fragment::encode`](crate::Fragment::encode).
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         // Many rows that wait for the others may be alike by now.
         let mut entries: Vec<(Standing, u32, Vec<u8>)> = Vec::new();

@@ -901,7 +901,7 @@ impl<M: Memory + Clone> Partitions<M> {
     }
 
     /// How many edges of `label` go in `direction` from each of `vertices`:
-    /// what [`Degree`] finds of each, read as by [`Self::fans`].
+    /// what [`GraphRead::Degree`] finds of each, read as by [`Self::fans`].
     ///
     /// # Errors
     ///
