@@ -177,6 +177,16 @@ mod tests {
     }
 
     #[test]
+    fn bytes_count_as_many_as_they_are() {
+        let mut kept = Halves::new();
+        let [most, more] = [MOST, MOST + 1].map(|length| vec![0_u8; length]);
+        kept.keep(most.as_slice(), 1);
+        kept.keep(more.as_slice(), 2);
+        assert_eq!(kept.young(most.as_slice()), Some(1), "that just fits");
+        assert_eq!(kept.young(more.as_slice()), None, "that does not");
+    }
+
+    #[test]
     fn a_thing_is_made_once_while_it_is_kept() {
         let kept = Kept::new();
         let by = |name, thing: u8| kept.by(&quarter(name), || Ok::<_, &str>(thing));

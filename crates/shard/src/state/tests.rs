@@ -506,6 +506,12 @@ fn a_graph_reads_as_of_a_moment_while_its_replica_held_it() {
     assert_eq!(as_of(&state, 19, out), found(vec![]), "before the edge");
     assert_eq!(as_of(&state, 20, out), found(vec![high]), "with it");
     assert_eq!(as_of(&state, 30, out), found(vec![]), "once removed");
+    let degrees = Reading::from(&state).degrees_as_of(
+        Deadline::from_millis(20),
+        &[low, high],
+        (follows, Direction::Outgoing),
+    );
+    assert_eq!(degrees, Ok(Ok(vec![1, 0])), "of both at once");
     let closed = Deadline::from_millis(40).before();
     assert_eq!(as_of(&state, 40, out), Err(Unsettled::Open { closed }));
 
