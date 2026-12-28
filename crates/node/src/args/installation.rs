@@ -9,14 +9,7 @@ use oleaph_storage::{
     ReadFuel, Searchable, Sizes, Writers,
 };
 
-use self::publishing::Publishing;
-pub use self::settings::Unsettled;
-
-pub mod deploying;
-pub mod job;
-pub mod linking;
-pub mod publishing;
-pub(crate) mod settings;
+use crate::args::project::publishing::Publishing;
 
 /// What to install could not be told from what an installation says.
 #[derive(Debug, thiserror::Error)]
