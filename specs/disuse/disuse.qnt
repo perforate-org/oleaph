@@ -26,6 +26,9 @@
 ///   still has an older log of that shard. No other change of members starts
 ///   before.
 ///
+/// A new version may go to some people first (`specs/rollout`). Then the app
+/// runs two versions at once, and a call may run either.
+///
 /// The model is of one space with one app, whose shard may split once. That
 /// the replicas agree on the log is `specs/raft`, so there is one log for
 /// each shard here, of which each replica has a prefix. Reports may be late,
@@ -48,11 +51,11 @@ module disuse {
   pure val Counts: Set[int] = 0.to(LONGEST)
 
   /// What a shard's state says that matters here.
-  type State = { stamp: int, runs: str, span: Set[str] }
+  type State = { stamp: int, runs: Set[str], span: Set[str] }
 
   type Entry =
-    // The version the app runs, by the records of a stamp.
-    | Runs({ stamp: int, runs: str })
+    // The versions the app runs, by the records of a stamp.
+    | Runs({ stamp: int, runs: Set[str] })
     // The upper half of the keys goes to the second shard.
     | Splits
     // The members from here on.
@@ -68,10 +71,11 @@ module disuse {
   /// for the founders.
   type Report = { shard: str, node: str, seats: int, stamp: int, span: Set[str] }
 
-  /// The meta shard's records: the version the app runs, the stamp of the
-  /// last change, and the stamp at which each body was last left.
+  /// The meta shard's records: the version the app runs, or the two while
+  /// some people get a new one first, the stamp of the last change, and the
+  /// stamp at which each body was last left.
   var stamp: int
-  var runs: str
+  var runs: Set[str]
   var left: str -> int
   /// The bodies recorded, each with those it is packed over.
   var bodies: str -> Set[str]
@@ -85,7 +89,7 @@ module disuse {
   /// The members that started from an image since they were taken in.
   var started: str -> Set[str]
   /// Entries leaders read from the records and have yet to log.
-  var proposals: Set[{ stamp: int, runs: str }]
+  var proposals: Set[{ stamp: int, runs: Set[str] }]
   /// Reports on their way, for ever.
   var mail: Set[Report]
   /// How many bodies were deleted (for the witnesses).
@@ -131,7 +135,7 @@ module disuse {
   /// run.
   pure def needs(shard: Shard, start: int): Set[str] =
     Counts.filter(i => start <= i and i <= shard.log.length())
-      .map(i => stateAt(shard, i).runs)
+      .map(i => stateAt(shard, i).runs).flatten()
 
   // ------------------------------------------------------------------
   // When a body may go
@@ -151,7 +155,7 @@ module disuse {
 
   /// Whether nothing needs `body` any more.
   def disused(body: str): bool = and {
-    body != runs,
+    not(runs.contains(body)),
     Keys.subseteq(covered(left.get(body))),
     bodies.keys().forall(other => not(bodies.get(other).contains(body))),
   }
@@ -175,10 +179,10 @@ module disuse {
 
   /// The app runs `body` from the start.
   action begin(body: str): bool = {
-    val state = { stamp: 0, runs: body, span: Keys }
+    val state = { stamp: 0, runs: Set(body), span: Keys }
     all {
       stamp' = 0,
-      runs' = body,
+      runs' = Set(body),
       left' = Bodies.mapBy(_ => 0),
       bodies' = Map(body -> Set()),
       told' = Map(),
@@ -196,20 +200,42 @@ module disuse {
     begin(body)
   }
 
-  /// The records say that the app runs `body`, packed over the body it ran
-  /// if `packed`: whoever sends it sends what is not recorded.
-  action install(body: str, packed: bool): bool = all {
+  /// The records say that the app runs `now`.
+  action names(now: Set[str]): bool = all {
     stamp < CHANGES,
-    body != runs,
+    now != runs,
     stamp' = stamp + 1,
-    runs' = body,
-    left' = left.set(runs, stamp + 1),
-    // One that is recorded whole is not sent again. One is packed over a
-    // whole body only.
-    val over = if (packed and bodies.get(runs) == Set()) Set(runs) else Set()
-    bodies' = if (recorded(body)) bodies else bodies.put(body, over),
+    runs' = now,
+    left' = runs.exclude(now).fold(left, (known, body) => known.set(body, stamp + 1)),
     deleted' = deleted, told' = told,
     shardsSame, proposals' = proposals, mail' = mail,
+  }
+
+  /// The body of `body` is there, packed over the body the app ran if
+  /// `packed`: whoever sends it sends what is not recorded.
+  action sent(body: str, packed: bool): bool = {
+    // One is packed over a whole body only, and while the app runs two, the
+    // next one is sent whole.
+    val over =
+      if (packed and runs.size() == 1 and runs.forall(old => bodies.get(old) == Set())) runs
+      else Set()
+    // One that is recorded whole is not sent again.
+    bodies' = if (recorded(body)) bodies else bodies.put(body, over)
+  }
+
+  /// Everybody gets `body` from now on: at once, or as the last of those
+  /// who had the other.
+  action install(body: str, packed: bool): bool = all {
+    names(Set(body)),
+    sent(body, packed),
+  }
+
+  /// Some people get `body` first. One that some got before it goes.
+  action widen(live: str, body: str, packed: bool): bool = all {
+    runs.contains(live),
+    not(runs.contains(body)),
+    names(Set(live, body)),
+    sent(body, packed),
   }
 
   /// A leader reads the records, and is slow to log what they say.
@@ -226,7 +252,7 @@ module disuse {
   }
 
   /// A leader logs what it read.
-  action log(s: str, read: { stamp: int, runs: str }): bool = all {
+  action log(s: str, read: { stamp: int, runs: Set[str] }): bool = all {
     proposals.contains(read),
     logged(s, Runs(read)),
     replicas' = replicas, started' = started,
@@ -362,6 +388,7 @@ module disuse {
     nondet count = Counts.oneOf()
     any {
       install(body, packed),
+      { nondet live = runs.oneOf() widen(live, body, packed) },
       propose,
       { nondet read = proposals.oneOf() log(s, read) },
       split,
@@ -389,6 +416,7 @@ module disuse {
     val here = replicas.keys().contains((s, n))
     any {
       install(body, packed),
+      { nondet live = runs.oneOf() widen(live, body, packed) },
       all { not(proposals.exists(read => read.stamp == stamp)), propose },
       all { stateAt(shard, shard.log.length()).stamp < stamp, log(s, { stamp: stamp, runs: runs }) },
       split,
@@ -417,14 +445,15 @@ module disuse {
       needs(shards.get(s), replicas.get((s, n)).start).forall(recorded)))
 
   /// What the records name can be had.
-  val installable: bool = recorded(runs)
+  val installable: bool = runs.forall(recorded)
 
   /// There is always a member for a new one to start from.
   val joinable: bool = shards.keys().forall(s => started.get(s) != Set())
 
   val safety: bool = and { runnable, installable, joinable }
 
-  // Witnesses: a simulation finds a state where each is false.
+  // Witnesses: a simulation finds a state where each is false, or, where
+  // chance seldom does, a scenario.
 
   /// No body is deleted.
   val neverDeleted: bool = deleted == 0
@@ -436,6 +465,8 @@ module disuse {
   })
   /// No body comes back after it was deleted.
   val neverBack: bool = not(deleted > 0 and bodies.keys() == Bodies)
+  /// None is deleted while the app runs two versions.
+  val neverDeletedBeside: bool = not(deleted > 0 and runs.size() == 2)
   /// No replica that was left out needs a body that is gone.
   val neverStranded: bool = replicas.keys().forall(r => or {
     started.get(r._1).contains(r._2),
@@ -508,9 +539,9 @@ module two {
       .then(pass("first", "A"))
       .then(pass("first", "B"))
       .then(delete("y"))
-      .then(log("first", { stamp: 1, runs: "y" }))
+      .then(log("first", { stamp: 1, runs: Set("y") }))
       .then(follow("first", "A"))
-      .expect(safety and stateAt(shards.get("first"), 2).runs == "z")
+      .expect(safety and stateAt(shards.get("first"), 2).runs == Set("z"))
 
   /// A shard that split off, of which the meta shard has yet to hear, holds
   /// the body back.
@@ -589,9 +620,75 @@ module two {
     begin("x")
       .then(install("y", true))
       .then(propose)
-      .then(log("first", { stamp: 1, runs: "y" }))
+      .then(log("first", { stamp: 1, runs: Set("y") }))
       .then(pass("first", "A"))
       .then(pass("first", "B"))
       .then(delete("x"))
       .fail()
+
+  /// `s` logs the versions the app runs now, and both members' images are of
+  /// after that.
+  run settled(s: str): bool =
+    propose.then(log(s, { stamp: stamp, runs: runs })).then(pass(s, "A")).then(pass(s, "B"))
+
+  /// While some people get a new version first, both bodies stay.
+  run bothBodiesStayTest =
+    begin("x")
+      .then(widen("x", "y", false))
+      .then(settled("first"))
+      .then(all { assert(safety and not(disused("x"))), delete("y") })
+      .fail()
+
+  /// Once everybody gets it, the one before goes like any other.
+  run theOneBeforeGoesOnceItIsOutTest =
+    begin("x")
+      .then(widen("x", "y", false))
+      .then(settled("first"))
+      .then(install("y", false))
+      .then(settled("first"))
+      .then(delete("x"))
+      .expect(safety and bodies.keys() == Set("y"))
+
+  /// One that was stopped stays for whoever may still run a call that some
+  /// person made of it.
+  run aStoppedOneStaysForTheLogTest =
+    begin("x")
+      .then(widen("x", "y", false))
+      .then(settled("first"))
+      .then(runsNow("first", "x"))
+      .then(pass("first", "A"))
+      .then(follow("first", "B"))
+      .then(delete("y"))
+      .fail()
+  run aStoppedOneGoesTest =
+    begin("x")
+      .then(widen("x", "y", false))
+      .then(settled("first"))
+      .then(install("x", false))
+      .then(settled("first"))
+      .then(delete("y"))
+      .expect(safety and bodies.keys() == Set("x"))
+
+  /// So does one that made room for another.
+  run oneThatMadeRoomStaysForTheLogTest =
+    begin("x")
+      .then(widen("x", "y", false))
+      .then(settled("first"))
+      .then(widen("x", "z", false))
+      .then(propose)
+      .then(log("first", { stamp: stamp, runs: runs }))
+      .then(pass("first", "A"))
+      .then(delete("y"))
+      .fail()
+
+  /// The body of a version that is neither goes while some people get a new
+  /// one first, and can come back.
+  run anOlderBodyGoesMeanwhileTest =
+    begin("x")
+      .then(install("y", false))
+      .then(widen("y", "z", false))
+      .then(settled("first"))
+      .then(delete("x"))
+      .then(all { assert(safety and not(neverDeletedBeside)), install("x", false) })
+      .expect(safety and not(neverBack))
 }
