@@ -44,6 +44,7 @@ oleaph-codec = { path = "crates/codec" }
 oleaph-metrics = { path = "crates/host/metrics" }
 oleaph-seal = { path = "crates/disk/seal" }
 oleaph-deploy = { path = "crates/procedures/deploy" }
+oleaph-link = { path = "crates/procedures/link" }
 oleaph-keeper = { path = "crates/replication/keeper" }
 oleaph-vault = { path = "crates/disk/vault" }
 oleaph-storage = { path = "crates/storage" }
@@ -77,6 +78,7 @@ oleaph-gql = { path = "crates/access/gql" }
 oleaph-query = { path = "crates/access/query" }
 oleaph-system = { path = "crates/access/system" }
 oleaph-objects = { path = "crates/access/objects" }
+oleaph-follow = { path = "crates/search/follow" }
 oleaph-publish = { path = "crates/host/publish" }
 oleaph-fetch = { path = "crates/host/fetch" }
 oleaph-filecoin = { path = "crates/disk/filecoin" }
@@ -186,6 +188,10 @@ parking_lot = "0.12"
 hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio"] }
 # The HTTP server of `oleaph-http`, and its clients.
 hyper = { version = "1.8", default-features = false, features = ["client", "http1", "http2", "server"] }
+# What PostgreSQL and its clients say, for `oleaph-follow`.
+bytes = "1.11"
+postgres-protocol = "0.6.13"
+fallible-iterator = "0.2"
 # Pooled connections to an S3 server elsewhere, over TLS.
 # Certificates: asked of an authority by ACME (RFC 8555), read, and made, for
 # the proofs that an authority asks for and for tests.

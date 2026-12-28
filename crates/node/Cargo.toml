@@ -41,6 +41,7 @@ oleaph-net = { workspace = true, features = ["bft"] }
 oleaph-filecoin.workspace = true
 oleaph-keeper.workspace = true
 oleaph-lenticel.workspace = true
+oleaph-link.workspace = true
 oleaph-lua = { workspace = true, optional = true }
 oleaph-wasm = { workspace = true, optional = true }
 oleaph-query = { workspace = true, features = ["json"] }
@@ -54,6 +55,7 @@ oleaph-mcp.workspace = true
 oleaph-index.workspace = true
 oleaph-infer.workspace = true
 oleaph-judge.workspace = true
+oleaph-follow.workspace = true
 oleaph-route.workspace = true
 oleaph-seal.workspace = true
 oleaph-search.workspace = true

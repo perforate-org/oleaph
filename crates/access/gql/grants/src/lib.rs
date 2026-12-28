@@ -90,6 +90,15 @@ impl Grants {
         Ok(Some(out))
     }
 
+    /// What was granted to whom, first to everyone; `None` when nobody ever
+    /// said.
+    #[must_use]
+    pub fn each(&self) -> Option<impl Iterator<Item = (Option<&Principal>, &Allowed)>> {
+        let Said { everyone, each } = self.0.as_ref()?;
+        let each = each.iter().map(|(principal, own)| (Some(principal), own));
+        Some(std::iter::once((None, everyone)).chain(each))
+    }
+
     /// What `reader`, who signed, sees, or whoever did not: `None` when that
     /// is all there is. What is for whoever a property says is for `reader`
     /// where that says who they are, as text or in bytes; nobody who did not
@@ -124,6 +133,13 @@ impl Grants {
             mut each,
         } = self.0.clone().unwrap_or_default();
         match granting {
+            Granting::Clear { from, permits } => match principal(from)? {
+                None => clear(&mut everyone, permits),
+                Some(principal) => {
+                    let own = each.entry(principal).or_default();
+                    clear(own, permits);
+                }
+            },
             Granting::Grant { to, permits } => {
                 let to = principal(to)?;
                 let allowed = to.map_or(&mut everyone, |to| each.entry(to).or_default());
@@ -134,13 +150,18 @@ impl Grants {
                 Some(principal) => {
                     let allowed = each.get_mut(&principal).ok_or(Mistaken::Unheld)?;
                     withdraw(allowed, permits)?;
-                    if allowed.is_empty() {
-                        let _none = each.remove(&principal);
-                    }
                 }
             },
         }
+        each.retain(|_principal, allowed| !allowed.is_empty());
         Ok(Self(Some(Said { everyone, each })))
+    }
+}
+
+/// Takes back from `allowed` all that `permits` cover, if it is anything.
+fn clear(allowed: &mut Allowed, permits: &[Permit]) {
+    for permit in permits {
+        allowed.clear(permit);
     }
 }
 
@@ -225,6 +246,10 @@ mod tests {
         assert_eq!(sees(&grants, Some(1)), Some(allowed(vec![see(), read()])));
         assert_eq!(sees(&grants, Some(2)), Some(allowed(vec![see()])));
         assert_eq!(sees(&grants, None), Some(allowed(vec![see()])));
+        assert!(Grants::default().each().is_none(), "nobody ever said");
+        let each: Vec<_> = grants.each().unwrap().collect();
+        let (everyone, own) = (allowed(vec![see()]), allowed(vec![read()]));
+        assert_eq!(each, [(None, &everyone), (Some(&someone(1)), &own)]);
     }
 
     #[test]
@@ -287,6 +312,29 @@ mod tests {
             let error = grants.after(&revoke).unwrap_err();
             assert!(matches!(error, Mistaken::Unheld), "{revoke:?}: {error}");
         }
+    }
+
+    #[test]
+    fn what_is_cleared_need_not_be_there() {
+        let clear = |from, permits| Granting::Clear { from, permits };
+        let given = after(&[
+            grant(Whom::Everyone, vec![see(), read()]),
+            grant(whom(1), vec![read()]),
+        ]);
+        let none = given.after(&clear(whom(2), vec![read()])).unwrap();
+        assert_eq!(none, given);
+        let all = given.after(&clear(Whom::Everyone, vec![read()])).unwrap();
+        assert_eq!(sees(&all, None), Some(allowed(vec![see()])));
+        assert_eq!(sees(&all, Some(1)), Some(allowed(vec![see(), read()])));
+        let own = given.after(&clear(whom(1), vec![read()])).unwrap();
+        assert_eq!(
+            own,
+            after(&[grant(Whom::Everyone, vec![see(), read()])]),
+            "nobody is left with nothing"
+        );
+        // Whoever takes something back means that not all is for everyone.
+        let first = Grants::default().after(&clear(Whom::Everyone, vec![read()]));
+        assert_eq!(sees(&first.unwrap(), Some(1)), Some(allowed(vec![])));
     }
 
     #[test]

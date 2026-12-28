@@ -1,0 +1,94 @@
+# What docs/bft.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` as well.
+
+[[spec]]
+target = "docs/bft.md#byzantine-fault-tolerant-spaces"
+quote = "With `3f + 1` members, the data stays correct"
+
+[[spec]]
+target = "docs/bft.md#byzantine-fault-tolerant-spaces"
+quote = "available even if up to `f` of them stop, lie or sign two different things"
+
+[[spec]]
+target = "docs/bft.md#start-a-committee"
+quote = "The last word of a `member` line is the operator, who can have only one seat."
+
+[[spec]]
+target = "docs/bft.md#start-a-committee"
+quote = "The ids of the shard and of the space must be new to the meta shard"
+
+[[spec]]
+target = "docs/bft.md#start-a-committee"
+quote = "A node makes a new vote key for each epoch of each shard and deletes the last one, so that whoever breaks into it later cannot sign a false history in the name of an earlier committee."
+
+[[spec]]
+target = "docs/bft.md#start-a-committee"
+quote = "A member that was away takes part again once a quorum of its committee has confirmed that it still decides."
+
+[[spec]]
+target = "docs/bft.md#start-a-committee"
+quote = "If the committee changed meanwhile, the member follows it to the new one first."
+
+[[spec]]
+target = "docs/bft.md#other-lines"
+quote = "A node that would keep its [archive](backup.md) longer than this does not start."
+
+[[spec]]
+target = "docs/bft.md#other-lines"
+quote = "Once there is such a line, only the principals these lines name may write."
+
+[[spec]]
+target = "docs/bft.md#read-and-write"
+quote = "It starts from the first committee in the charter, and follows the changes that each committee signed over to the next."
+
+[[spec]]
+target = "docs/bft.md#read-and-write"
+quote = "Without a charter, reads and writes of the space fail."
+
+[[spec]]
+target = "docs/bft.md#read-and-write"
+quote = "hands it to `f + 1` members, so that no single one can change it or make up the answer"
+
+[[spec]]
+target = "docs/bft.md#read-and-write"
+quote = "When a member stops, the writes it held go to another"
+
+[[spec]]
+target = "docs/bft.md#change-the-committee"
+quote = "No more members than the faults it survives may keep their old vote key."
+
+[[spec]]
+target = "docs/bft.md#change-the-committee"
+quote = "A new member starts with the same charter and catches up from the others."
+
+[[spec]]
+target = "docs/bft.md#the-registry"
+quote = "It checks each record it reads by one member's proof, or by `f + 1` members that agree."
+
+[[spec]]
+target = "docs/bft.md#record-something"
+quote = "A record with a serial replaces the last one only if its serial is higher."
+
+[[spec]]
+target = "docs/bft.md#record-something"
+quote = "Only recorded nodes can sit on a committee, one for each operator."
+
+[[spec]]
+target = "docs/bft.md#requirements"
+quote = "A committee that does not meet it is not recorded, except when the same members only change their keys."
+
+[[spec]]
+target = "docs/bft.md#replacing-members-automatically"
+quote = "They draw the successor from the standby nodes that meet the requirements"
+
+[[spec]]
+target = "docs/bft.md#replacing-members-automatically"
+quote = "endorse the change, and carry it out once a quorum agrees"
+
+[[spec]]
+target = "docs/bft.md#replacing-members-automatically"
+quote = "the members renew their keys when the key period ends"
+
+[[spec]]
+target = "docs/bft.md#replacing-members-automatically"
+quote = "A member that lost its vote key gets its seat back through the key it posted to the registry."

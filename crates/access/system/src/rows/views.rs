@@ -3,21 +3,25 @@
 
 use oleaph_gql::{Sheet, Value};
 
-use super::OWNER;
 use super::system::company;
 use crate::cell::Cell as _;
+use crate::roles::{OWNER, Roles};
 use crate::schema::index::{Index, Naming};
 use crate::schema::relation::{Relation, Shape};
 use crate::schema::{Home, Schema};
 use crate::session::Session;
 
 /// The rows of `view`, if it is one of these.
-pub(super) fn rows(view: &str, schema: &Schema, session: &Session) -> Option<Sheet> {
+pub(super) fn rows(
+    view: &str,
+    schema: &Schema,
+    (roles, session): (&Roles, &Session),
+) -> Option<Sheet> {
     Some(match view {
         "pg_tables" => {
             let tables = schema.relations();
             let tables = tables.filter(|table| matches!(table.shape(), Shape::Table(..)));
-            tables.map(|table| tabled(table, schema, session)).collect()
+            tables.map(|table| tabled(table, schema, roles)).collect()
         }
         "pg_indexes" => {
             let indexes = indexes(schema);
@@ -56,11 +60,23 @@ pub(super) fn rows(view: &str, schema: &Schema, session: &Session) -> Option<She
                     let names = [
                         ("schemaname", Home::Public.name().cell()),
                         ("sequencename", relation.name().cell()),
-                        ("sequenceowner", session.user().cell()),
+                        ("sequenceowner", roles.owner().cell()),
                     ];
                     Some(names.into_iter().chain(sequence.told()))
                 }
                 Shape::Table(..) | Shape::View | Shape::Index(_) => None,
+            });
+            rows.collect()
+        }
+        "pg_policies" => {
+            let policies = schema.privileges().policies();
+            let rows = policies.map(|(table, policy)| {
+                let table = schema.relation(table).map(Relation::name);
+                let place = [
+                    ("schemaname", Home::Public.name().cell()),
+                    ("tablename", table.cell()),
+                ];
+                place.into_iter().chain(policy.told())
             });
             rows.collect()
         }
@@ -82,7 +98,7 @@ fn indexes(schema: &Schema) -> impl Iterator<Item = (&Relation, &Index, &str)> {
 }
 
 /// The row of `pg_tables` for `table`.
-fn tabled(table: &Relation, schema: &Schema, session: &Session) -> [(&'static str, Value); 7] {
+fn tabled(table: &Relation, schema: &Schema, roles: &Roles) -> [(&'static str, Value); 7] {
     let (indexes, among) = company(table, schema);
     let row = table.row(OWNER, indexes, among);
     let of = |name: &str| {
@@ -93,11 +109,14 @@ fn tabled(table: &Relation, schema: &Schema, session: &Session) -> [(&'static st
     [
         ("schemaname", table.home().name().cell()),
         ("tablename", table.name().cell()),
-        ("tableowner", session.user().cell()),
+        ("tableowner", roles.owner().cell()),
         ("hasindexes", of("relhasindex")),
         ("hasrules", of("relhasrules")),
         ("hastriggers", of("relhastriggers")),
-        ("rowsecurity", of("relrowsecurity")),
+        (
+            "rowsecurity",
+            schema.privileges().is_secured(table.id()).cell(),
+        ),
     ]
 }
 

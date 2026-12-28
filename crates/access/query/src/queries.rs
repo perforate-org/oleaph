@@ -9,13 +9,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::{OptionFuture, join3};
+use futures_util::future::{OptionFuture, join4};
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
-    Answer, Answered, Catalog, Defining, Fault, Found, Graph, IndexChange, Pace, Parsed, Query,
-    Sequence, Shape, Statement, Text, Unfit, Value, Viewed, numbered,
+    Answer, Answered, Catalog, Defining, Fault, Found, Graph, IndexChange, Pace, Parsed,
+    Permission, Permitting, Query, Sequence, Shape, Statement, Text, Unfit, Value, Viewed,
+    numbered,
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, Delivery};
@@ -204,8 +205,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 let _newer = newer?;
                 return Ok(Answer::default());
             }
-            Err(Unfit::Granting(granting)) => {
-                Box::pin(grants::grant(self.access.shards(), space, &granting)).await?;
+            Err(Unfit::Granting(permitting)) => {
+                Box::pin(self.grant(space, &permitting)).await?;
                 return Ok(Answer::default());
             }
             parsed => parsed?,
@@ -218,6 +219,13 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         } else {
             Box::pin(self.look(space, (&parsed, parameters), When::Now)).await
         }
+    }
+
+    /// Does as `permitting` says in `space`.
+    async fn grant(&self, space: SpaceId, permitting: &Permitting) -> Result<(), Unanswered> {
+        let catalog = self.access.catalog(space).await?;
+        let permission = Permission::of(permitting, &catalog)?;
+        Ok(grants::grant(self.access.shards(), space, &permission).await?)
     }
 
     /// The answers of `space` to several queries, each a text and its
@@ -425,12 +433,20 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             let is_caller = !self.access.is_trusted();
             let granted = is_caller.then(|| self.access.granted_when(space, (when, moment)));
             let newer = is_behind.then(|| self.access.catalog(space));
-            let (answer, granted, newer) = join3(
+            // Whoever sees all may do so whatever is granted to others, and is
+            // told of that by the system alone.
+            let is_told = !is_caller && matches!(query, Err(Unfit::System(_)));
+            let others = is_told.then(|| self.access.granted_now(space));
+            let (answer, granted, newer, others) = join4(
                 OptionFuture::from(answer),
                 OptionFuture::from(granted),
                 OptionFuture::from(newer),
+                OptionFuture::from(others),
             )
             .await;
+            if let Some(others) = others.transpose()? {
+                grants = others;
+            }
             let mut is_outdated = false;
             if let Some(newer) = newer.transpose()? {
                 is_newest = true;
@@ -453,10 +469,12 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             if is_outdated {
                 continue;
             }
+            if let Err(Unfit::System(query)) = &query {
+                let told = self.access.told((&grants, catalog), query, parameters);
+                return told.await;
+            }
             let Some(answer) = answer else {
-                let seen = Sight::of(self.access.asker(), &grants, catalog);
                 return match query {
-                    Err(Unfit::System(query)) => told(seen.names(), &query, parameters).await,
                     Err(unfit) => Err(unfit.into()),
                     Ok(_) => break,
                 };

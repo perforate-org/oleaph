@@ -134,6 +134,8 @@ fn missed(table: &Table) -> Vec<(NodeId, Message)> {
     lost.filter(|sent| shown(sent).is_some()).collect()
 }
 
+//= docs/bft.md#start-a-committee
+//# If the committee changed meanwhile, the member follows it to the new one first.
 #[test]
 fn a_member_that_lags_takes_no_block_once_its_committee_went_on() {
     let mut table = Table::new();
@@ -180,6 +182,9 @@ fn a_member_that_lags_takes_no_block_once_its_committee_went_on() {
     assert_eq!(table.ledger(3), table.ledger(0));
 }
 
+//= docs/bft.md#start-a-committee
+//# A member that was away takes part again once a quorum of its committee has
+//# confirmed that it still decides.
 #[test]
 fn a_member_takes_the_blocks_it_was_sent_once_its_committee_says_it_stayed() {
     let mut table = Table::new();
