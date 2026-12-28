@@ -12,6 +12,7 @@
 //! that takes nothing of what it is sent, loses its place.
 
 mod files;
+pub mod listening;
 mod room;
 
 use std::io;

@@ -31,6 +31,9 @@ exclude_re = [
     # crates/access/python, run these against a node.
     "access/(napi|python)/src/",
     "access/driver/src/(cluster|link|space).rs",
+    # Only what turns the rows of a table into others looks at a graph so, and
+    # no such change reads how far a sequence has counted.
+    "replace <impl Graph for Looked<'_, G>>::reached",
     # Built for Windows alone, where packages.yml runs the crate's tests, and
     # what a daemon is refused by there.
     "disk/wal/src/at/windows.rs",

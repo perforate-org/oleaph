@@ -3,6 +3,7 @@
 use oleaph_gql::Value;
 
 use crate::cell::Cell as _;
+use crate::home::Home;
 use crate::object::Oid;
 
 /// The tables of the system that tell of what is known by a number.
@@ -16,6 +17,10 @@ pub(crate) enum Shelf {
     Rules,
     /// `pg_type`
     Types,
+    /// `pg_namespace`
+    Homes,
+    /// `pg_attrdef`
+    Fillings,
 }
 
 impl Shelf {
@@ -26,6 +31,8 @@ impl Shelf {
             Self::Constraints => "pg_constraint",
             Self::Rules => "pg_rewrite",
             Self::Types => "pg_type",
+            Self::Homes => "pg_namespace",
+            Self::Fillings => "pg_attrdef",
         }
     }
 
@@ -36,6 +43,8 @@ impl Shelf {
             Self::Constraints => 2606,
             Self::Rules => 2618,
             Self::Types => 1247,
+            Self::Homes => 2615,
+            Self::Fillings => 2604,
         })
     }
 }
@@ -50,6 +59,12 @@ pub(crate) struct Comment {
 }
 
 impl Comment {
+    /// The one that `PostgreSQL` has on the schema `public` of itself.
+    pub(crate) fn standing() -> Self {
+        let on = (Home::Public.oid(), 0);
+        Self::new(Shelf::Homes, on, "standard public schema")
+    }
+
     /// The one that says `text` of the column of this number, or 0, of what is
     /// known by this number in `shelf`.
     pub(crate) fn new(shelf: Shelf, on: (Oid, i16), text: &str) -> Self {

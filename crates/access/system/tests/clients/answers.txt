@@ -62,7 +62,7 @@ public | person_id_seq | sequence | ann
 public | person_k_seq | sequence | ann
 -- psql, 20
 -- psql, 21
-public | ann
+public | pg_database_owner
 -- psql, 22
 shop | ann | UTF8 | libc | C.UTF-8 | C.UTF-8 | - | - | -
 -- psql, 23
@@ -402,6 +402,7 @@ public | person_a_seq | 1 | 1 | 32767 | 1 | false | 1
 -- drizzle-kit, 104
 -- drizzle-kit, 105
 ann | true | false | false
+pg_database_owner | true | false | false
 -- drizzle-kit, 106
 -- drizzle-kit, 107
 -- drizzle-kit, 108
@@ -590,8 +591,8 @@ default_table_access_method | heap | - | - | - | - | user | string | default | -
 4084 | regnamespacein | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | regnamespacein | - | - | - | -
 -- whole, 143
 1259 | pg_class | 11 | 0 | 0 | 10 | 2 | 1259 | 0 | 0 | -1 | 0 | 0 | false | false | p | r | 33 | 0 | false | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
-12098 | pg_views | 11 | 0 | 0 | 10 | 0 | 12098 | 0 | 0 | -1 | 0 | 0 | false | false | p | v | 4 | 0 | true | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
-12104 | columns | 13256 | 0 | 0 | 10 | 0 | 12104 | 0 | 0 | -1 | 0 | 0 | false | false | p | v | 44 | 0 | true | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
+12099 | pg_views | 11 | 0 | 0 | 10 | 0 | 12099 | 0 | 0 | -1 | 0 | 0 | false | false | p | v | 4 | 0 | true | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
+12105 | columns | 13256 | 0 | 0 | 10 | 0 | 12105 | 0 | 0 | -1 | 0 | 0 | false | false | p | v | 44 | 0 | true | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
 335544320 | person | 2200 | 603979776 | 0 | 10 | 2 | 335544320 | 0 | 0 | -1 | 0 | 0 | true | false | p | r | 14 | 0 | false | true | false | false | false | true | d | false | 0 | 0 | 0 | - | - | -
 469762048 | knows | 2200 | 738197504 | 0 | 10 | 2 | 469762048 | 0 | 0 | -1 | 0 | 0 | true | false | p | r | 4 | 0 | false | true | false | false | false | true | d | false | 0 | 0 | 0 | - | - | -
 805306368 | person_pkey | 2200 | 0 | 0 | 10 | 403 | 805306368 | 0 | 0 | -1 | 0 | 0 | false | false | p | i | 1 | 0 | false | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
@@ -759,3 +760,274 @@ ann | ann | shop | public | person | UPDATE | YES | NO
 ann
 -- whole, 164
 - | - | UTF8 | UCS | UTF8 | shop | - | -
+-- pg_dump, 165
+10 | ann
+6171 | pg_database_owner
+-- pg_dump, 166
+-- pg_dump, 167
+-- pg_dump, 168
+2615 | 2200 | public | 6171 | {pg_database_owner=UC/pg_database_owner,=U/pg_database_owner} | {pg_database_owner=UC/pg_database_owner}
+2615 | 11 | pg_catalog | 10 | - | {ann=UC/ann}
+2615 | 13256 | information_schema | 10 | - | {ann=UC/ann}
+2615 | 99 | pg_toast | 10 | - | {ann=UC/ann}
+-- pg_dump, 169
+1259 | 12100 | applicable_roles | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12101 | character_sets | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12102 | check_constraints | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12103 | collations | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12104 | column_privileges | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12105 | columns | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12106 | constraint_column_usage | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12107 | constraint_table_usage | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12108 | domains | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12109 | element_types | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12110 | enabled_roles | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12111 | key_column_usage | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12112 | parameters | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12113 | referential_constraints | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12114 | routines | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12115 | schemata | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12116 | sequences | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12117 | table_constraints | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12118 | table_privileges | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12119 | tables | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12120 | triggers | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12121 | user_defined_types | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 12122 | views | 13256 | v | 0 | 10 | 0 | false | true | 0 | false | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 335544320 | person | 2200 | r | 603979776 | 10 | 0 | true | false | 0 | true | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | d | false | false | 0 | - | - | - | heap | false | false
+1259 | 469762048 | knows | 2200 | r | 738197504 | 10 | 0 | true | false | 0 | true | p | 0 | - | {ann=arwdDxt/ann} | 0 | 0 | - | - | - | - | - | - | - | false | true | d | false | false | 0 | - | - | - | heap | false | false
+1259 | 1677721600 | person_id_seq | 2200 | S | 0 | 10 | 0 | false | false | 0 | false | p | 0 | - | {ann=rwU/ann} | 0 | 0 | - | - | - | - | 335544320 | 1 | - | false | true | n | false | false | 0 | - | - | - | - | false | false
+1259 | 1677721612 | person_k_seq | 2200 | S | 0 | 10 | 0 | false | false | 0 | false | p | 0 | - | {ann=rwU/ann} | 0 | 0 | - | - | - | - | 335544320 | 13 | - | false | true | n | false | false | 0 | - | - | - | - | true | false
+1259 | 1677721613 | person_a_seq | 2200 | S | 0 | 10 | 0 | false | false | 0 | false | p | 0 | - | {ann=rwU/ann} | 0 | 0 | - | - | - | - | 335544320 | 14 | - | false | true | n | false | false | 0 | - | - | - | - | true | false
+-- pg_dump, 170
+-- pg_dump, 171
+1247 | 16 | bool | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1000 | _bool | 11 | - | {=U/ann,ann=U/ann} | 10 | 16 | 0 |   | b | true | true
+1247 | 17 | bytea | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1001 | _bytea | 11 | - | {=U/ann,ann=U/ann} | 10 | 17 | 0 |   | b | true | true
+1247 | 18 | char | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1002 | _char | 11 | - | {=U/ann,ann=U/ann} | 10 | 18 | 0 |   | b | true | true
+1247 | 19 | name | 11 | - | {=U/ann,ann=U/ann} | 10 | 18 | 0 |   | b | true | false
+1247 | 1003 | _name | 11 | - | {=U/ann,ann=U/ann} | 10 | 19 | 0 |   | b | true | true
+1247 | 20 | int8 | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1016 | _int8 | 11 | - | {=U/ann,ann=U/ann} | 10 | 20 | 0 |   | b | true | true
+1247 | 21 | int2 | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1005 | _int2 | 11 | - | {=U/ann,ann=U/ann} | 10 | 21 | 0 |   | b | true | true
+1247 | 22 | int2vector | 11 | - | {=U/ann,ann=U/ann} | 10 | 21 | 0 |   | b | true | false
+1247 | 1006 | _int2vector | 11 | - | {=U/ann,ann=U/ann} | 10 | 22 | 0 |   | b | true | true
+1247 | 23 | int4 | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1007 | _int4 | 11 | - | {=U/ann,ann=U/ann} | 10 | 23 | 0 |   | b | true | true
+1247 | 24 | regproc | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1008 | _regproc | 11 | - | {=U/ann,ann=U/ann} | 10 | 24 | 0 |   | b | true | true
+1247 | 25 | text | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1009 | _text | 11 | - | {=U/ann,ann=U/ann} | 10 | 25 | 0 |   | b | true | true
+1247 | 26 | oid | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1028 | _oid | 11 | - | {=U/ann,ann=U/ann} | 10 | 26 | 0 |   | b | true | true
+1247 | 30 | oidvector | 11 | - | {=U/ann,ann=U/ann} | 10 | 26 | 0 |   | b | true | false
+1247 | 1013 | _oidvector | 11 | - | {=U/ann,ann=U/ann} | 10 | 30 | 0 |   | b | true | true
+1247 | 114 | json | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 199 | _json | 11 | - | {=U/ann,ann=U/ann} | 10 | 114 | 0 |   | b | true | true
+1247 | 700 | float4 | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1021 | _float4 | 11 | - | {=U/ann,ann=U/ann} | 10 | 700 | 0 |   | b | true | true
+1247 | 701 | float8 | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1022 | _float8 | 11 | - | {=U/ann,ann=U/ann} | 10 | 701 | 0 |   | b | true | true
+1247 | 1042 | bpchar | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1014 | _bpchar | 11 | - | {=U/ann,ann=U/ann} | 10 | 1042 | 0 |   | b | true | true
+1247 | 1043 | varchar | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1015 | _varchar | 11 | - | {=U/ann,ann=U/ann} | 10 | 1043 | 0 |   | b | true | true
+1247 | 1082 | date | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1182 | _date | 11 | - | {=U/ann,ann=U/ann} | 10 | 1082 | 0 |   | b | true | true
+1247 | 1083 | time | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1183 | _time | 11 | - | {=U/ann,ann=U/ann} | 10 | 1083 | 0 |   | b | true | true
+1247 | 1114 | timestamp | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1115 | _timestamp | 11 | - | {=U/ann,ann=U/ann} | 10 | 1114 | 0 |   | b | true | true
+1247 | 1184 | timestamptz | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1185 | _timestamptz | 11 | - | {=U/ann,ann=U/ann} | 10 | 1184 | 0 |   | b | true | true
+1247 | 1186 | interval | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1187 | _interval | 11 | - | {=U/ann,ann=U/ann} | 10 | 1186 | 0 |   | b | true | true
+1247 | 1266 | timetz | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1270 | _timetz | 11 | - | {=U/ann,ann=U/ann} | 10 | 1266 | 0 |   | b | true | true
+1247 | 1700 | numeric | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1231 | _numeric | 11 | - | {=U/ann,ann=U/ann} | 10 | 1700 | 0 |   | b | true | true
+1247 | 2205 | regclass | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 2210 | _regclass | 11 | - | {=U/ann,ann=U/ann} | 10 | 2205 | 0 |   | b | true | true
+1247 | 2206 | regtype | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 2211 | _regtype | 11 | - | {=U/ann,ann=U/ann} | 10 | 2206 | 0 |   | b | true | true
+1247 | 2950 | uuid | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 2951 | _uuid | 11 | - | {=U/ann,ann=U/ann} | 10 | 2950 | 0 |   | b | true | true
+1247 | 3802 | jsonb | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 3807 | _jsonb | 11 | - | {=U/ann,ann=U/ann} | 10 | 3802 | 0 |   | b | true | true
+1247 | 4089 | regnamespace | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 4090 | _regnamespace | 11 | - | {=U/ann,ann=U/ann} | 10 | 4089 | 0 |   | b | true | true
+1247 | 603979776 | person | 2200 | - | {=U/ann,ann=U/ann} | 10 | 0 | 335544320 | r | c | true | false
+1247 | 603979777 | _person | 2200 | - | {=U/ann,ann=U/ann} | 10 | 603979776 | 0 |   | b | true | true
+1247 | 738197504 | knows | 2200 | - | {=U/ann,ann=U/ann} | 10 | 0 | 469762048 | r | c | true | false
+1247 | 738197505 | _knows | 2200 | - | {=U/ann,ann=U/ann} | 10 | 738197504 | 0 |   | b | true | true
+-- pg_dump, 172
+-- pg_dump, 173
+-- pg_dump, 174
+-- pg_dump, 175
+2601 | 2 | heap | t | -
+2601 | 403 | btree | i | -
+-- pg_dump, 176
+2616 | 10003 | 403 | bool_ops | 11 | 10
+2616 | 10006 | 403 | bytea_ops | 11 | 10
+2616 | 10028 | 403 | name_ops | 11 | 10
+2616 | 3124 | 403 | int8_ops | 11 | 10
+2616 | 1979 | 403 | int2_ops | 11 | 10
+2616 | 1978 | 403 | int4_ops | 11 | 10
+2616 | 1981 | 403 | oid_ops | 11 | 10
+2616 | 10012 | 403 | float4_ops | 11 | 10
+2616 | 3123 | 403 | float8_ops | 11 | 10
+2616 | 10004 | 403 | bpchar_ops | 11 | 10
+2616 | 3122 | 403 | date_ops | 11 | 10
+2616 | 10038 | 403 | time_ops | 11 | 10
+2616 | 3128 | 403 | timestamp_ops | 11 | 10
+2616 | 3127 | 403 | timestamptz_ops | 11 | 10
+2616 | 10022 | 403 | interval_ops | 11 | 10
+2616 | 10041 | 403 | timetz_ops | 11 | 10
+2616 | 3125 | 403 | numeric_ops | 11 | 10
+2616 | 10065 | 403 | uuid_ops | 11 | 10
+2616 | 10000 | 403 | array_ops | 11 | 10
+2616 | 3126 | 403 | text_ops | 11 | 10
+2616 | 10088 | 403 | jsonb_ops | 11 | 10
+-- pg_dump, 177
+-- pg_dump, 178
+-- pg_dump, 179
+-- pg_dump, 180
+-- pg_dump, 181
+-- pg_dump, 182
+-- pg_dump, 183
+-- pg_dump, 184
+-- pg_dump, 185
+3456 | 100 | default | 11 | 10 | -1
+3456 | 950 | C | 11 | 10 | -1
+3456 | 951 | POSIX | 11 | 10 | -1
+-- pg_dump, 186
+-- pg_dump, 187
+-- pg_dump, 188
+-- pg_dump, 189
+-- pg_dump, 190
+-- pg_dump, 191
+-- pg_dump, 192
+335544320 | 1 | id | -1 | p | p | true | true | false | 8 | d | true | bigint |  | - | 0 |  |  |  | - |
+335544320 | 2 | email | -1 | x | x | true | false | false | -1 | i | true | text |  | - | 0 |  |  |  | - |
+335544320 | 3 | name | -1 | x | x | false | true | false | -1 | i | true | character varying(40) |  | - | 0 |  |  |  | - |
+335544320 | 4 | score | -1 | m | m | false | false | false | -1 | i | true | numeric(10,2) |  | - | 0 |  |  |  | - |
+335544320 | 5 | born | -1 | p | p | false | false | false | 4 | i | true | date |  | - | 0 |  |  |  | - |
+335544320 | 6 | seen | -1 | p | p | true | true | false | 8 | d | true | timestamp with time zone |  | - | 0 |  |  |  | - |
+335544320 | 7 | ok | -1 | p | p | false | true | false | 1 | c | true | boolean |  | - | 0 |  |  |  | - |
+335544320 | 8 | n | -1 | p | p | false | true | false | 4 | i | true | integer |  | - | 0 |  |  |  | - |
+335544320 | 9 | u | -1 | p | p | false | true | false | 16 | c | true | uuid |  | - | 0 |  |  |  | - |
+335544320 | 10 | j | -1 | x | x | false | false | false | -1 | i | true | jsonb |  | - | 0 |  |  |  | - |
+335544320 | 11 | tags | -1 | x | x | false | false | false | -1 | i | true | text[] |  | - | 0 |  |  |  | - |
+335544320 | 12 | r | -1 | p | p | false | false | false | 4 | i | true | real |  | - | 0 |  |  |  | - |
+335544320 | 13 | k | -1 | p | p | true | false | false | 4 | i | true | integer |  | - | 0 |  |  | d | - |
+335544320 | 14 | a | -1 | p | p | true | false | false | 2 | s | true | smallint |  | - | 0 |  |  | a | - |
+469762048 | 1 | src | -1 | p | p | true | false | false | 8 | d | true | bigint |  | - | 0 |  |  |  | - |
+469762048 | 2 | dst | -1 | p | p | true | false | false | 8 | d | true | bigint |  | - | 0 |  |  |  | - |
+469762048 | 3 | since | -1 | p | p | false | false | false | 4 | i | true | date |  | - | 0 |  |  |  | - |
+469762048 | 4 | w | -1 | p | p | false | false | false | 8 | d | true | double precision |  | - | 0 |  |  |  | - |
+-- pg_dump, 193
+2604 | 1409286144 | 335544320 | 1 | nextval('person_id_seq'::regclass)
+2604 | 1409286146 | 335544320 | 3 | 'x'::character varying
+2604 | 1409286149 | 335544320 | 6 | now()
+2604 | 1409286150 | 335544320 | 7 | true
+2604 | 1409286151 | 335544320 | 8 | 5
+2604 | 1409286152 | 335544320 | 9 | gen_random_uuid()
+-- pg_dump, 194
+-- pg_dump, 195
+-- pg_dump, 196
+1259 | 805306369 | 335544320 | person_email_key | CREATE UNIQUE INDEX person_email_key ON public.person USING btree (email) | {2} | false | u | person_email_key | false | false | 2606 | 1140850689 | UNIQUE (email) | - | - | false | - | 1 | 1 | - | - | false
+1259 | 805306371 | 335544320 | person_name | CREATE INDEX person_name ON public.person USING btree (name) | {3} | false | - | - | - | - | - | - | - | - | - | false | - | 1 | 1 | - | - | false
+1259 | 805306368 | 335544320 | person_pkey | CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id) | {1} | false | p | person_pkey | false | false | 2606 | 1140850688 | PRIMARY KEY (id) | - | - | false | - | 1 | 1 | - | - | false
+1259 | 805306370 | 469762048 | knows_w_key | CREATE UNIQUE INDEX knows_w_key ON public.knows USING btree (w) | {4} | false | u | knows_w_key | false | false | 2606 | 1275068416 | UNIQUE (w) | - | - | false | - | 1 | 1 | - | - | false
+-- pg_dump, 197
+-- pg_dump, 198
+2606 | 2080374785 | 469762048 | knows_dst_fkey | 335544320 | 805306368 | FOREIGN KEY (dst) REFERENCES person(id)
+2606 | 2080374784 | 469762048 | knows_src_fkey | 335544320 | 805306368 | FOREIGN KEY (src) REFERENCES person(id)
+-- pg_dump, 199
+-- pg_dump, 200
+2618 | 12008 | _RETURN | 12008 | 1 | true | O
+2618 | 12009 | _RETURN | 12009 | 1 | true | O
+2618 | 12015 | _RETURN | 12015 | 1 | true | O
+2618 | 12027 | _RETURN | 12027 | 1 | true | O
+2618 | 12029 | _RETURN | 12029 | 1 | true | O
+2618 | 12035 | _RETURN | 12035 | 1 | true | O
+2618 | 12036 | _RETURN | 12036 | 1 | true | O
+2618 | 12043 | _RETURN | 12043 | 1 | true | O
+2618 | 12045 | _RETURN | 12045 | 1 | true | O
+2618 | 12046 | _RETURN | 12046 | 1 | true | O
+2618 | 12051 | _RETURN | 12051 | 1 | true | O
+2618 | 12054 | _RETURN | 12054 | 1 | true | O
+2618 | 12056 | _RETURN | 12056 | 1 | true | O
+2618 | 12057 | _RETURN | 12057 | 1 | true | O
+2618 | 12059 | _RETURN | 12059 | 1 | true | O
+2618 | 12061 | _RETURN | 12061 | 1 | true | O
+2618 | 12062 | _RETURN | 12062 | 1 | true | O
+2618 | 12063 | _RETURN | 12063 | 1 | true | O
+2618 | 12067 | _RETURN | 12067 | 1 | true | O
+2618 | 12068 | _RETURN | 12068 | 1 | true | O
+2618 | 12069 | _RETURN | 12069 | 1 | true | O
+2618 | 12070 | _RETURN | 12070 | 1 | true | O
+2618 | 12071 | _RETURN | 12071 | 1 | true | O
+2618 | 12072 | _RETURN | 12072 | 1 | true | O
+2618 | 12073 | _RETURN | 12073 | 1 | true | O
+2618 | 12074 | _RETURN | 12074 | 1 | true | O
+2618 | 12075 | _RETURN | 12075 | 1 | true | O
+2618 | 12076 | _RETURN | 12076 | 1 | true | O
+2618 | 12077 | _RETURN | 12077 | 1 | true | O
+2618 | 12081 | _RETURN | 12081 | 1 | true | O
+2618 | 12084 | _RETURN | 12084 | 1 | true | O
+2618 | 12086 | _RETURN | 12086 | 1 | true | O
+2618 | 12087 | _RETURN | 12087 | 1 | true | O
+2618 | 12096 | _RETURN | 12096 | 1 | true | O
+2618 | 12098 | _RETURN | 12098 | 1 | true | O
+2618 | 12099 | _RETURN | 12099 | 1 | true | O
+2618 | 12100 | _RETURN | 12100 | 1 | true | O
+2618 | 12101 | _RETURN | 12101 | 1 | true | O
+2618 | 12102 | _RETURN | 12102 | 1 | true | O
+2618 | 12103 | _RETURN | 12103 | 1 | true | O
+2618 | 12104 | _RETURN | 12104 | 1 | true | O
+2618 | 12105 | _RETURN | 12105 | 1 | true | O
+2618 | 12106 | _RETURN | 12106 | 1 | true | O
+2618 | 12107 | _RETURN | 12107 | 1 | true | O
+2618 | 12108 | _RETURN | 12108 | 1 | true | O
+2618 | 12109 | _RETURN | 12109 | 1 | true | O
+2618 | 12110 | _RETURN | 12110 | 1 | true | O
+2618 | 12111 | _RETURN | 12111 | 1 | true | O
+2618 | 12112 | _RETURN | 12112 | 1 | true | O
+2618 | 12113 | _RETURN | 12113 | 1 | true | O
+2618 | 12114 | _RETURN | 12114 | 1 | true | O
+2618 | 12115 | _RETURN | 12115 | 1 | true | O
+2618 | 12116 | _RETURN | 12116 | 1 | true | O
+2618 | 12117 | _RETURN | 12117 | 1 | true | O
+2618 | 12118 | _RETURN | 12118 | 1 | true | O
+2618 | 12119 | _RETURN | 12119 | 1 | true | O
+2618 | 12120 | _RETURN | 12120 | 1 | true | O
+2618 | 12121 | _RETURN | 12121 | 1 | true | O
+2618 | 12122 | _RETURN | 12122 | 1 | true | O
+-- pg_dump, 201
+-- pg_dump, 202
+-- pg_dump, 203
+-- pg_dump, 204
+-- pg_dump, 205
+-- pg_dump, 206
+-- pg_dump, 207
+-- pg_dump, 208
+1259 | 1677721600 | 1259 | 335544320 | a
+1259 | 1677721612 | 1259 | 335544320 | i
+1259 | 1677721613 | 1259 | 335544320 | i
+2604 | 1409286144 | 1259 | 335544320 | a
+2604 | 1409286144 | 1259 | 1677721600 | n
+2604 | 1409286146 | 1259 | 335544320 | a
+2604 | 1409286149 | 1259 | 335544320 | a
+2604 | 1409286150 | 1259 | 335544320 | a
+2604 | 1409286151 | 1259 | 335544320 | a
+2604 | 1409286152 | 1259 | 335544320 | a
+-- pg_dump, 209
+-- pg_dump, 210
+2200 | 2615 | 0 | i | {pg_database_owner=UC/pg_database_owner,=U/pg_database_owner}
+-- pg_dump, 211
+standard public schema | 2615 | 2200 | 0
+-- pg_dump, 212

@@ -15,6 +15,7 @@ use crate::catalog::mark::Mark;
 use crate::catalog::table::Rows;
 use crate::catalog::table::sequence::Sequence;
 use crate::parsed::{Parsed, Unfit};
+use crate::plan::change::Drawing;
 use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Ending, Lowered, Purpose};
 use crate::run::change::within::{self, Whereabouts};
@@ -74,6 +75,14 @@ impl Edit {
             Ending::Result | Ending::Counted => true,
             Ending::Silent => false,
         }
+    }
+
+    /// Whether it may have [others told](crate::Answer::notices) of something.
+    #[must_use]
+    pub fn notifies(&self) -> bool {
+        let is_notice = |drawing: &Drawing| matches!(drawing, Drawing::Notice(_));
+        let mut steps = self.lowered.plan.steps.iter();
+        steps.any(|step| step.draws_any(is_notice))
     }
 
     /// The first vertex that it finds by its id, as far as that is known

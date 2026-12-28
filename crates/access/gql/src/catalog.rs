@@ -41,6 +41,7 @@ use self::table::comment::{Comments, Subject};
 use self::table::condition::Condition;
 use self::table::enumeration::Enumerated;
 use self::table::key::Key;
+use self::table::preset::Occasion;
 use self::table::reference::Reference;
 use self::table::sequence::{Owner, Separate, Sequence, Unsequenced};
 use self::table::view::{Instead, Virtual, Virtuals};
@@ -930,7 +931,12 @@ impl Catalog {
     /// [`Undeclared::Missing`], [`Undeclared::ColumnExists`],
     /// [`Undeclared::KeyExists`], [`Undeclared::Unreferred`],
     /// [`Undeclared::Laid`] and [`Undeclared::Busy`].
-    pub fn widen(&self, rows: Rows, column: &Column, more: &More) -> Result<Self, Undeclared> {
+    pub fn widen(
+        &self,
+        rows: Rows,
+        (column, at): (&Column, &Occasion),
+        more: &More,
+    ) -> Result<Self, Undeclared> {
         if let (Storage::Inline, Rows::Edges(label)) = (column.storage(), rows)
             && let Some(layout) = self.layouts.get(label)
             && !column.lies().is_some_and(|column| layout.has(column))
@@ -939,7 +945,7 @@ impl Catalog {
         }
         let name = self.property_called(column.property());
         self.is_uncalled(rows, [column])?;
-        let tables = self.after(rows, Step::Widen(column, more, &name))?;
+        let tables = self.after(rows, Step::Widen((column, at), more, &name))?;
         Ok(self.tabled(tables, &self.indexes))
     }
 

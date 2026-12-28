@@ -38,7 +38,9 @@ use crate::run::Broken;
 use crate::run::facts::changed::is_new;
 use crate::run::facts::{Facts, number};
 use crate::run::fault::Fault;
-use crate::run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf, counted};
+use crate::run::graph::{
+    Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf, counted,
+};
 use crate::spread::apart::Apart;
 
 /// What someone sees of a graph.
@@ -1071,6 +1073,10 @@ impl<G: Graph> Graph for Viewed<'_, G> {
         Ok(Counted::Gone)
     }
 
+    async fn reached(&self, sequence: Sequence) -> Result<Option<i64>, G::Error> {
+        self.graph.reached(sequence).await
+    }
+
     async fn resume(&self, _: Sequence, _: i64, _: Resume) -> Result<Counted<()>, G::Error> {
         // It would change what numbers others get, so no permit is enough.
         self.unsure(Broken::Fault(Fault::Forbidden(Act::Update)))?;
@@ -1079,6 +1085,10 @@ impl<G: Graph> Graph for Viewed<'_, G> {
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, G::Error> {
         self.graph.uuids(uuids, count)
+    }
+
+    fn notify(&self, notices: Vec<Notice>) -> Heeded {
+        self.graph.notify(notices)
     }
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, G::Error> {

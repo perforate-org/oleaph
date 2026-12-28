@@ -3,7 +3,7 @@
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{
-    Carried, Fragment, Graph, Listing, Page, Paged, Parted, RecordOf, Stretch, Uuids,
+    Carried, Fragment, Graph, Listing, Page, Paged, Parted, RecordOf, Sequence, Stretch, Uuids,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::SpaceId;
@@ -59,6 +59,10 @@ impl<S: Shards> Graph for Moment<'_, S> {
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Error> {
         self.0.paged(pages).await?.paged(pages)
+    }
+
+    async fn reached(&self, sequence: Sequence) -> Result<Option<i64>, Error> {
+        self.0.reached(sequence).await
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {

@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{
-    Carrying, Changes, Graph, Listing, Newcomers, Numbers, Page, Paged, RecordOf, Settled, Stretch,
-    Uuids,
+    Carrying, Changes, Graph, Listing, Newcomers, Numbers, Page, Paged, RecordOf, Sequence,
+    Settled, Stretch, Uuids,
 };
 use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster};
 use oleaph_shard::{Shard, SpaceId};
@@ -396,6 +396,11 @@ impl<S: Shards> Graph for Basis<'_, S> {
         let entries = self.graph.paged(pages).await?;
         self.noted.lock().entries(&entries)?;
         entries.paged(pages)
+    }
+
+    /// As anybody may change it any time, nothing goes by it.
+    async fn reached(&self, sequence: Sequence) -> Result<Option<i64>, Error> {
+        self.graph.reached(sequence).await
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {

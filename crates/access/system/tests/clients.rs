@@ -1,8 +1,8 @@
 //! What `PostgreSQL`'s clients ask of its catalog, and what they are answered.
 //!
-//! The questions are those that nine of them were heard to ask: `psql`,
+//! The questions are those that ten of them were heard to ask: `psql`,
 //! `SQLAlchemy` with `Alembic`, `Django`, `TypeORM`, `Sequelize`, `Knex`,
-//! `Kysely` and `Drizzle`. The answers were held against those of
+//! `Kysely`, `Drizzle` and `pg_dump`. The answers were held against those of
 //! `PostgreSQL` 16 for the same two tables. Those of `any` ask of what no
 //! client was heard to, and `whole` reads all the columns of a table.
 

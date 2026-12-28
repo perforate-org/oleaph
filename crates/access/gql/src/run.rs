@@ -87,6 +87,9 @@ pub enum Broken<E> {
     /// It asks for something random where there is nothing of the kind.
     #[error("nothing random is to be had here")]
     Certain,
+    /// It has others told of something where nobody can listen.
+    #[error("nobody can be notified from here")]
+    Unheard,
 }
 
 /// `rows`, or what is to become them, unless they are too many.
