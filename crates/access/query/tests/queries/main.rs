@@ -12,14 +12,13 @@
 #[cfg(feature = "gql-guest")]
 mod app;
 mod declared;
+mod documented;
 mod edits;
 mod granted;
 mod graph;
 mod indexes;
 mod late;
-mod led;
 mod moved;
-mod sought;
 mod statements;
 mod tables;
 mod transaction;

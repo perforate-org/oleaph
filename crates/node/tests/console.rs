@@ -97,13 +97,11 @@ fn until_ok(ask: &mut impl FnMut(&str, usize) -> String, line: &str, never: &str
     assert!(answer.starts_with("ok at"), "{never}: {answer}");
 }
 
-/// How many rounds of a chore a test waits through for what it expects.
-const ROUNDS: usize = 50;
-
-/// How many rounds of a chore that comes every ten seconds a test waits
-/// through: a minute, so a node that never gets there fails the test
-/// well before a mutation test's clock runs out.
-const SLOW_ROUNDS: usize = 6;
+/// How many rounds of a chore, a tenth of a second apart while somebody waits
+/// for them, a test waits through for what it expects: a minute at least, so
+/// that a node that never gets there fails the test well before a mutation
+/// test's clock runs out.
+const LONG: usize = 600;
 
 /// A running node, driven through its console.
 struct Console {
@@ -177,8 +175,9 @@ impl Console {
         self.lines.iter().collect()
     }
 
-    /// Waits until the node's next round of `chore` is done, or hears
-    /// that no round comes because nothing is left to do.
+    /// Waits until the node's next round of `chore` is done, which comes soon
+    /// as this waits for it, or hears that no round comes because nothing is
+    /// left to do.
     fn after(&mut self, chore: &str) {
         let answer = self.ask(&format!("after {chore}"), 1);
         assert!(
@@ -191,24 +190,25 @@ impl Console {
         );
     }
 
-    /// Waits through rounds of `chore` until `done` holds, at most
-    /// [`ROUNDS`] of them, and says whether it came to hold.
-    fn rounds_until(&mut self, chore: &str, done: impl FnMut(&mut Self) -> bool) -> bool {
-        self.rounds_within(chore, ROUNDS, done)
+    /// Waits through rounds of `chores`, one of each in turn, as each may go
+    /// on from what the one before did, until `done` holds, at most [`LONG`]
+    /// times, and says whether it came to hold.
+    fn rounds_until(&mut self, chores: &str, done: impl FnMut(&mut Self) -> bool) -> bool {
+        self.rounds_within(chores, LONG, done)
     }
 
-    /// As [`Console::rounds_until`], but at most `rounds` rounds.
+    /// As [`Console::rounds_until`], but at most `limit` times.
     fn rounds_within(
         &mut self,
-        chore: &str,
-        rounds: usize,
+        chores: &str,
+        limit: usize,
         mut done: impl FnMut(&mut Self) -> bool,
     ) -> bool {
-        for _ in 0..rounds {
+        for _ in 0..limit {
             if done(self) {
                 return true;
             }
-            self.after(chore);
+            chores.split(' ').for_each(|chore| self.after(chore));
         }
         done(self)
     }
@@ -816,7 +816,7 @@ fn a_node_splits_a_shard_that_outgrows_its_ceiling() {
     // next check, and the halves are under the ceiling.
     let mut shards = String::new();
     assert!(
-        console.rounds_within("check", SLOW_ROUNDS, |console| {
+        console.rounds_until("check", |console| {
             shards = console.ask("shards", 1);
             shards.starts_with("s1 [, d) at e1 in sp0")
         }),
@@ -1408,16 +1408,15 @@ fn amend(console: &mut Console, dir: &Path, serial: u64, amendment: &str) {
 }
 
 /// What `console` shows for `command`, `lines` long, once it is `done`,
-/// or after [`SLOW_ROUNDS`] rounds of `chore`, which comes every ten
-/// seconds.
+/// or after [`LONG`] rounds of `chores`.
 fn awaited(
     console: &mut Console,
-    chore: &str,
+    chores: &str,
     (command, lines): (&str, usize),
     done: impl Fn(&str) -> bool,
 ) -> String {
     let mut shown = String::new();
-    let _done = console.rounds_within(chore, SLOW_ROUNDS, |console| {
+    let _done = console.rounds_until(chores, |console| {
         shown = console.ask(command, lines);
         done(&shown)
     });
@@ -1748,7 +1747,7 @@ fn apart(one: (&Path, u64, &str), two: (&Path, u64, &str)) -> [Console; 2] {
 /// `console` runs let a handover pass.
 fn conveying(console: &mut Console, shards: usize) {
     let count = |terms: &str| terms.matches(", convey ").count();
-    let shown = awaited(console, "follow", ("terms", 3), |terms| {
+    let shown = awaited(console, "endorse follow", ("terms", 3), |terms| {
         count(terms) == shards
     });
     assert_eq!(count(&shown), shards, "{shown}");
