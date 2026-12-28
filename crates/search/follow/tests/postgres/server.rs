@@ -5,7 +5,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, chown};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
 
 use tempfile::TempDir;
@@ -16,11 +16,16 @@ const OWNER: &str = "/var/lib/postgresql";
 /// Keeps the ports of the servers of one process apart.
 static SERVERS: AtomicU16 = AtomicU16::new(0);
 
-/// A server, which stops as it drops.
+/// Stops the server of the directory `$2`, by the program `$1`, and removes it,
+/// once the test is done with it or was killed: only then the input ends.
+const KEEPER: &str = "read -r _; \"$1\" -D \"$2/data\" -m immediate stop; rm -rf \"$2\"";
+
+/// A server, which stops as it drops, and as the test is killed.
 pub(crate) struct Server {
     dir: TempDir,
     bin: PathBuf,
     port: u16,
+    keeper: Option<Child>,
 }
 
 /// Where the programs of the newest `PostgreSQL` are, if it is installed.
@@ -63,10 +68,16 @@ impl Server {
             .saturating_mul(10)
             .saturating_add(count % 10)
             .saturating_add(12_000);
-        let server = Self { dir, bin, port };
+        let mut server = Self {
+            dir,
+            bin,
+            port,
+            keeper: None,
+        };
         if let Some(owner) = Self::owner() {
             chown(server.dir.path(), Some(owner), None).unwrap();
         }
+        server.keeper = Some(server.kept());
         server.run(
             "initdb",
             [
@@ -87,6 +98,23 @@ impl Server {
         server.write("data/postgresql.auto.conf", &settings);
         server.resume();
         Some(server)
+    }
+
+    /// What stops it in the end. Whoever kills the test kills its group, which
+    /// this is not of.
+    fn kept(&self) -> Child {
+        let mut command = Command::new("sh");
+        let _same = command
+            .args(["-c", KEEPER, "keeper"])
+            .args([self.bin.join("pg_ctl").as_path(), self.dir.path()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        if let Some(owner) = Self::owner() {
+            let _owned = command.uid(owner).current_dir("/tmp");
+        }
+        command.spawn().unwrap()
     }
 
     /// Whom to run the server as: nobody else unless this is root.
@@ -214,7 +242,9 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let args = ["-D", &self.data(), "-m", "immediate", "stop"];
-        let _stopped = self.command("pg_ctl", args).output();
+        if let Some(mut keeper) = self.keeper.take() {
+            drop(keeper.stdin.take());
+            let _ended = keeper.wait();
+        }
     }
 }

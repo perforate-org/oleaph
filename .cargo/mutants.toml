@@ -59,6 +59,9 @@ exclude_re = [
     # A position in a log is two halves, the high one shifted past the low
     # one's 32 bits, so or-ing and xor-ing them are the same.
     "replace \\| with \\^ in <impl FromStr for Lsn>::from_str",
+    # A table is looked at once LOOK passed; whether at that very instant, no
+    # clock tells.
+    "replace < with <= in Follower<.*>::look",
     # When the index merges its segments changes what it costs, not what
     # it finds: merging at the limit or one past it finds the same.
     "replace > with (==|>=) in Lexical::push",

@@ -90,13 +90,27 @@ fn only(rows: Rows) -> Option<Vec<Option<String>>> {
 async fn version(connection: &mut Connection) -> Result<u32, Trouble> {
     let rows = connection.rows("SHOW server_version_num").await?;
     let version = only(rows).and_then(|row| row.into_iter().next()??.parse().ok());
-    let version = version.ok_or(Trouble::Unexpected("no version"))?;
+    recent(version.ok_or(Trouble::Unexpected("no version"))?)
+}
+
+/// `version`, unless what is needed was not there in it.
+fn recent(version: u32) -> Result<u32, Trouble> {
     if version < OLDEST {
         return Err(Trouble::Unfit(
             "the database is older than PostgreSQL 14".to_owned(),
         ));
     }
     Ok(version)
+}
+
+/// Which columns `a` a publication `p` shows in `version`, and which rows.
+/// Before version 15, it is every one.
+const fn shown_of(version: u32) -> (&'static str, &'static str) {
+    if version < COLUMNS {
+        ("a.attgenerated = ''", "NULL")
+    } else {
+        ("a.attname = ANY (p.attnames)", "p.rowfilter")
+    }
 }
 
 impl Found {
@@ -205,12 +219,7 @@ impl Found {
         view: &View,
     ) -> Result<Table, Trouble> {
         let key = self.key(connection).await?;
-        // Before version 15, a publication shows every column and row.
-        let (shown, condition) = if version(connection).await? < COLUMNS {
-            ("a.attgenerated = ''", "NULL")
-        } else {
-            ("a.attname = ANY (p.attnames)", "p.rowfilter")
-        };
+        let (shown, condition) = shown_of(version(connection).await?);
         let rows = connection
             .rows(&format!(
                 "WITH RECURSIVE based(id, base) AS ( \
@@ -449,7 +458,7 @@ impl Table {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, Column, Key, Kind, Layout, Table, Telling};
+    use super::{Cell, Column, Key, Kind, Layout, Table, Telling, recent, shown_of};
 
     fn table(key: &[(&str, &str)], conditions: &[&str]) -> Table {
         let column = |name: &str, type_id, kind| Column {
@@ -478,6 +487,14 @@ mod tests {
 
     fn key(values: &[&str]) -> Key {
         Key::new(values.iter().map(|&value| value.to_owned()).collect())
+    }
+
+    #[test]
+    fn versions_from_14_are_followed_and_from_15_leave_out() {
+        assert!(recent(130_022).is_err());
+        assert_eq!(recent(140_000).ok(), Some(140_000));
+        assert_eq!(shown_of(140_019).1, "NULL");
+        assert_eq!(shown_of(150_000).1, "p.rowfilter");
     }
 
     #[test]
