@@ -15,7 +15,8 @@
 //!
 //! A run of `m4` starts where `ledInit` does, with a leader that has
 //! committed its blank entry; the replay brings the code there first by
-//! the same steps.
+//! the same steps. One that starts where `leftInit` does goes on by the
+//! steps of `twoCommitted`, which leave out two of the three voters.
 //!
 //! The traces are `specs/raft/traces/*.itf.json`, or those in the
 //! directory `OLEAPH_CFT_TRACES` names. `specs/check.sh` makes new ones.
@@ -109,6 +110,7 @@ struct Model {
     keeping: Keeping,
     recall: Recall,
     incarnation: Incarnation,
+    ended: Position,
     base: u64,
     log: Vec<Entry>,
     role: String,
@@ -142,6 +144,13 @@ impl Model {
                 Recall::Whole
             },
             incarnation: Incarnation::new(term.field("incarnation")?.nat()?),
+            ended: {
+                let ended = term.field("ended")?;
+                Position::new(
+                    Index::new(ended.field("index")?.nat()?),
+                    Term::new(ended.field("term")?.nat()?),
+                )
+            },
             base: term.field("base")?.nat()?,
             log: entries(term.field("log")?)?,
             role: term.field("role")?.variant()?.0.to_owned(),
@@ -226,12 +235,48 @@ fn snapshot_state(step: ItfStep<'_>) -> Result<Option<Vec<Entry>>> {
     }
 }
 
+/// What a replica of the model answered a candidate, a message of kind
+/// `tag` in `term`.
+fn verdict(tag: &str, body: ItfTerm<'_>, term: Term) -> Result<Message, Fault> {
+    let forgot = tag == "PreVoted" && body.field("forgot")?.boolean()?;
+    let verdict = match body.field("verdict")?.variant()?.0 {
+        "Granted" => Verdict::Granted,
+        _ if forgot => Verdict::Forgot,
+        _ => Verdict::Refused,
+    };
+    Ok(if tag == "PreVoted" {
+        Message::PreVoted { term, verdict }
+    } else {
+        Message::Vote {
+            term,
+            verdict,
+            testimony: Vec::new(),
+        }
+    })
+}
+
 /// A message of the model, and who reads it.
 fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
     let (tag, body) = step.pick("m")?.variant()?;
-    let term = Term::new(body.field("term")?.nat()?);
     let from = id(body.field("from")?.text()?);
+    if tag == "Inquiry" {
+        // The code's carries a term, which its reader does not look at.
+        let message = Message::Inquiry {
+            term: Term::ZERO,
+            incarnation: Incarnation::new(body.field("incarnation")?.nat()?),
+        };
+        return Ok((from, id(step.pick("voter")?.text()?), message));
+    }
+    let term = Term::new(body.field("term")?.nat()?);
     Ok(match tag {
+        "Dismiss" => (
+            from,
+            id(body.field("to")?.text()?),
+            Message::Dismiss {
+                term,
+                incarnation: Incarnation::new(body.field("incarnation")?.nat()?),
+            },
+        ),
         "RequestVote" | "PreVote" => {
             let last = Position::new(
                 Index::new(body.field("lastIndex")?.nat()?),
@@ -257,21 +302,7 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
             (from, id(step.pick("voter")?.text()?), message)
         }
         "Vote" | "PreVoted" => {
-            let forgot = tag == "PreVoted" && body.field("forgot")?.boolean()?;
-            let verdict = match body.field("verdict")?.variant()?.0 {
-                "Granted" => Verdict::Granted,
-                _ if forgot => Verdict::Forgot,
-                _ => Verdict::Refused,
-            };
-            let message = if tag == "PreVoted" {
-                Message::PreVoted { term, verdict }
-            } else {
-                Message::Vote {
-                    term,
-                    verdict,
-                    testimony: Vec::new(),
-                }
-            };
+            let message = verdict(tag, body, term)?;
             (from, id(body.field("to")?.text()?), message)
         }
         "Append" => {
@@ -361,6 +392,13 @@ impl Driven {
                 self.disk = self.state.clone().unwrap_or_default();
                 self.base = base;
             }
+            Some(Snapshot::Dropped) => {
+                self.unsynced.clear();
+                self.disk.clear();
+                self.base = Base::default();
+                // It knows nothing committed again, as if it started.
+                self.pace = Pace::Even;
+            }
             _ => {}
         }
         self.unsynced.extend(writes);
@@ -382,6 +420,13 @@ impl Driven {
     fn keep(&mut self, keeping: Keeping) {
         let step = self.core.keep(keeping);
         self.carry(step);
+    }
+
+    /// Carries out what `change` has the leader do, and syncs it.
+    fn lead(&mut self, change: impl FnOnce(&mut Core) -> super::Step) {
+        let step = change(&mut self.core);
+        self.carry(step);
+        self.sync();
     }
 
     fn sync(&mut self) {
@@ -470,6 +515,11 @@ impl Driven {
             format!("{:?}", model.incarnation),
         );
         check(
+            "ended",
+            core.hard().ended().to_string(),
+            model.ended.to_string(),
+        );
+        check(
             "durable",
             core.durable().get().to_string(),
             common(&model.log, &model.disk).to_string(),
@@ -543,7 +593,9 @@ fn roles(core: &Core, model: &Model, pace: Pace, found: &mut Vec<String>) {
             );
             commits(found, pace, core.commit(), model.commit);
         }
-        Role::Leader { peers, .. } => {
+        Role::Leader {
+            peers, dismissed, ..
+        } => {
             check("role", "Leader".to_owned(), model.role.clone());
             // Every replica of the model, so that it knows no more than
             // the code of one that is no member.
@@ -556,7 +608,13 @@ fn roles(core: &Core, model: &Model, pace: Pace, found: &mut Vec<String>) {
                 );
                 check(
                     &format!("incarnation of {peer}"),
-                    format!("{:?}", progress.and_then(|known| known.incarnation)),
+                    format!(
+                        "{:?}",
+                        progress.map_or_else(
+                            || dismissed.get(peer).copied(),
+                            |known| known.incarnation
+                        )
+                    ),
                     format!("{:?}", model.incarnations.get(peer).copied().flatten()),
                 );
                 check(
@@ -635,6 +693,9 @@ fn start(path: &Path, first: ItfStep<'_>) -> Result<Start, Fault> {
     let start = models(first)?;
     if start.values().any(|model| model.role == "Leader") {
         now = lead_first(&mut driven, voters.clone());
+    }
+    if start.values().any(|model| model.commit > 2) {
+        leave_two(&mut driven);
     }
     for (name, model) in start {
         if let Some(difference) = driven.get_mut(&id(&name)).unwrap().differs(&model) {
@@ -753,7 +814,7 @@ fn replay(path: &Path) -> Result<(), Fault> {
             // compared below check what they rest on.
             // The code's clock is its own, which the replayer moves on only
             // when a model's replica stops waiting, past any deadline.
-            "sendAppend" | "sendSnapshot" | "ack" | "pass" => {}
+            "sendAppend" | "sendSnapshot" | "ack" | "inquire" | "pass" => {}
             "advanceCommit" => {
                 // `progress` commits as far as it may, without a choice
                 // to record: what the model commits is its new commit.
@@ -862,6 +923,52 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>, voters: BTreeSet<NodeId>) -
         },
     });
     now
+}
+
+/// Has n1 send `to` what follows `after` in its log, in the incarnation
+/// it knows of, and hear that `to` has it on its disk.
+fn replicate(
+    driven: &mut BTreeMap<NodeId, Driven>,
+    to: NodeId,
+    after: u64,
+    incarnation: Option<Incarnation>,
+) {
+    let n1 = NodeId::new(1);
+    let core = &driven[&n1].core;
+    let term = core.term();
+    let prev = core.log.position(Index::new(after)).unwrap();
+    let entries = core.log.after(prev.index()).to_vec();
+    let append = Append::new(term, prev, entries, core.commit()).addressed(incarnation);
+    let holds = append.last();
+    let follower = driven.get_mut(&to).unwrap();
+    follower.handle(Event::Received {
+        from: n1,
+        message: Message::Append(append),
+    });
+    follower.sync();
+    driven.get_mut(&n1).unwrap().handle(Event::Received {
+        from: to,
+        message: Message::Ack {
+            term,
+            answer: Answer::Holds(holds),
+            stamp: Some(Time::from_millis(0)),
+            incarnation: Incarnation::new(0),
+        },
+    });
+}
+
+/// Brings the code from where `ledInit` starts to where `leftInit` does,
+/// by the steps of `twoCommitted`: n1, n3 and n4 commit the joint entry
+/// of n1 and n4 as the voters, and n1 and n4 the entry of the two alone.
+fn leave_two(driven: &mut BTreeMap<NodeId, Driven>) {
+    let (n1, n3, n4) = (NodeId::new(1), NodeId::new(3), NodeId::new(4));
+    let two = BTreeSet::from([n1, n4]);
+    let change = |core: &mut Core| core.change(two, BTreeSet::new()).unwrap().1;
+    driven.get_mut(&n1).unwrap().lead(change);
+    replicate(driven, n3, 0, None);
+    replicate(driven, n4, 0, None);
+    driven.get_mut(&n1).unwrap().lead(Core::settle);
+    replicate(driven, n4, 3, Some(Incarnation::new(0)));
 }
 
 #[test]

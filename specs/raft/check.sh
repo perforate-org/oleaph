@@ -83,6 +83,16 @@ if runs mutants; then
     "a leader that hands its lead keeps leading|s/      replicas' = replicas\.set\(r, \{ \.\.\.s, role: Follower, leader: Nobody \}\),\n      messages' = messages\.union\(Set\(Handover/      replicas' = replicas,\n      messages' = messages.union(Set(Handover/"
     "a follower stands for any handover|s/      s\.leader == m\.from,\n//"
     "a waiting follower ignores the replica handed the lead|s/ or m\.handed,/,/"
+    "a replica that dropped its log votes as if it never had one|s/    covers\(endTerm, endIndex, s\.ended\.term, s\.ended\.index\),\n//"
+    "a replica that dropped its log stands on less|s/and \{\n    regained\(s\),/and {/"
+    "a replica drops its log and forgets where it ended|s/ended: if \(regained\(s\)\) last else s\.ended/ended: s.ended/"
+    "dismisses before the change commits|s/      settled\(s\),\n      m\.from != r,/      m.from != r,/"
+    "dismisses a member|s/      not\(followed\(membersOf\(s\.log\)\)\.contains\(m\.from\)\),\n      replicas'/      replicas'/"
+    "counts what a dismissed replica told before|s/\{ \.\.\.s, incarnations: s\.incarnations\.set\(m\.from, named\) \}/s/"
+    "a leader forgets whom it dismissed|s/followed\(m\)\.contains\(p\) or not\(followed\(membersOf\(s\.log\)\)\.contains\(p\)\)/followed(m).contains(p)/"
+    "a member stays in the incarnation it was dismissed from|s/        incarnation: max\(s\.incarnation, m\.incarnation\),\n//"
+    "a late dismissal drops the log|s/      m\.term == s\.term,\n      m\.incarnation > s\.incarnation,/      m.term == s.term,/"
+    "a dismissal of an earlier term drops the log|s/      m\.term == s\.term,\n      m\.incarnation > s\.incarnation,/      m.incarnation > s.incarnation,/"
     "a crash forgets the vote|s/    log: s\.disk,\n    role: Follower,/    log: s.disk,\n    voted: Nobody,\n    role: Follower,/"
   )
   check_mutants "$spec" n3 m4
@@ -93,9 +103,12 @@ if runs simulate; then
   # simulations take `progress`, whose runs are runs of `step`.
   # m4's runs start at `ledInit`, with a leader that has committed an entry
   # of its term, and take twice the steps: from `init`, random runs seldom
-  # get as far as a committed change of voters.
+  # get as far as a committed change of voters. Those of `left` start at
+  # `leftInit`, where a change left two replicas out, one of which never
+  # heard of it: at random, a replica seldom drops its log otherwise.
   n3=(--main n3 --max-steps "$steps")
   m4=(--main m4 --init ledInit --max-steps "$((steps * 2))")
+  left=(--main m4 --init leftInit --max-steps "$((steps * 2))")
   # A later term takes a pre-vote and an election, and a follower that
   # takes the leader's snapshot a leader that compacted while it lagged:
   # twice the steps.
@@ -115,6 +128,7 @@ if runs simulate; then
     case "${instance:-$name}" in
       n3) options=("${n3[@]}") ;;
       m4) options=("${m4[@]}") ;;
+      left) options=("${left[@]}") ;;
       n3long) options=("${n3long[@]}") ;;
     esac
     if [ "$kind" = safety ]; then
@@ -146,19 +160,20 @@ if runs simulate; then
   cores="$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)"
   share="$(((samples + cores - 1) / cores))"
   simulations=()
-  for instance in n3 m4; do
+  for instance in n3 m4 left; do
     for ((index = 0; index < cores; index++)); do
       simulations+=("safety $instance")
     done
   done
   side_by_side simulation "${simulations[@]}" \
-    "witness installedSnapshot n3long 0x1c842a234f9819" \
-    "witness committedInALaterTerm n3long 0x1777113db0f030" \
-    "witness heldLease n3 0x5b06a4b0a1d94" \
-    "witness committedSomething n3 0xdb0ff2210de1b" \
-    "witness changedVoters m4 0x1cf32768b45489" \
-    "witness ledByHandover m4 0x1462060da1ea63" \
-    "witness tookBackAVoter m4 0x1b634efce2d5b9"
+    "witness installedSnapshot n3long 0x15" \
+    "witness committedInALaterTerm n3long 0x35935d4" \
+    "witness heldLease n3 0x44ce435" \
+    "witness committedSomething n3 0x987" \
+    "witness changedVoters m4 0x1ea4b" \
+    "witness ledByHandover m4 0x399c" \
+    "witness tookBackAVoter m4 0x372eea" \
+    "witness droppedAndCameBack left 0xc946d912f4702"
 fi
 
 if runs replay; then
@@ -171,14 +186,16 @@ if runs replay; then
   # (`installedSnapshot`) a follower takes the leader's snapshot in place
   # of its log, in m4-handed.itf.json (`ledByHandover`) a leader hands its
   # lead to a voter, which the others elect, in m4-took-back.itf.json
-  # (`tookBackAVoter`) a leader takes back a voter it left out. A change to
-  # the model that they no longer follow needs new ones, made the same way:
-  # `quint run --mbt --out-itf` with the witness as the invariant, and m4's
-  # options above.
+  # (`tookBackAVoter`) a leader takes back a voter it left out, in
+  # m4-dropped.itf.json (`droppedAndCameBack`) a replica left out drops
+  # its log and takes part again. A change to the model that they no longer
+  # follow needs new ones, made the same way: `quint run --mbt --out-itf`
+  # with the witness as the invariant, and the options above.
   record_step=progress record_traces "$spec" n3
   record_step=progress record_init=ledInit record_traces "$spec" m4
+  record_step=progress record_init=leftInit record_name=m4-left record_traces "$spec" m4
   cp traces/*.itf.json "$replayed/"
-  step "trace validation: $traces runs of $trace_steps steps of n3 and of m4, and the fixed ones, replayed against crates/replication/cft"
+  step "trace validation: $traces runs of $trace_steps steps of n3, of m4 and of m4-left, and the fixed ones, replayed against crates/replication/cft"
   OLEAPH_CFT_TRACES="$replayed" cargo test --locked -q -p oleaph-cft --lib core::trace
 fi
 

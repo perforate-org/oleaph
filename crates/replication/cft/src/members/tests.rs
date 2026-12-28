@@ -127,6 +127,16 @@ fn an_edit_changes_one_member_of_the_members_a_change_leaves() {
         members.edited(Edit::Leave(NodeId::new(2))),
         (nodes(&[1, 3]), nodes(&[4]))
     );
+    let (gone, by) = (NodeId::new(2), NodeId::new(4));
+    assert_eq!(
+        members.edited(Edit::Replace { gone, by }),
+        (nodes(&[1, 3, 4]), nodes(&[]))
+    );
+    assert_eq!(
+        members.edited(Edit::Replace { gone: by, by: gone }),
+        (nodes(&[1, 2, 3]), nodes(&[])),
+        "a learner may leave for a voter, which votes on"
+    );
     // Under way from 1, 2, 3 to 2, 3, 4: an edit starts from 2, 3, 4.
     assert_eq!(
         joint().edited(Edit::Leave(NodeId::new(3))),
