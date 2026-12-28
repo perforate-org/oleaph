@@ -81,6 +81,14 @@ quote = "It should be the same for all."
 target = "docs/backup.md#restore-a-bft-space"
 quote = "If the space had split and one member's archive does not cover all of it, pass the archives of several."
 
+[[spec]]
+target = "docs/backup.md#restore-a-bft-space"
+quote = "Shards that [spaces share](shared-shards.md) are taken out one by one."
+
+[[spec]]
+target = "docs/backup.md#restore-a-bft-space"
+quote = "It works for any moment at which that shard already knew the other."
+
 # Not backed yet.
 
 [[todo]]

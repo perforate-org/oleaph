@@ -874,6 +874,10 @@ fn renew(console: &mut Console, dir: &Path, shard: u64) {
     assert_eq!(changed, on, "changed");
 }
 
+//= docs/backup.md#restore-a-bft-space
+//# Shards that [spaces share](shared-shards.md) are taken out one by one.
+//= docs/backup.md#restore-a-bft-space
+//# It works for any moment at which that shard already knew the other.
 #[test]
 fn shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one() {
     let [node, states] = [(); 2].map(|()| tempfile::tempdir().unwrap());
