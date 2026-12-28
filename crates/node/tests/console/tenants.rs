@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
-use std::time::{Duration, Instant};
 
 use super::archive::{rewind, shard_past, tells};
 use super::{
@@ -917,10 +916,6 @@ fn sets_off(console: &mut Console, step: &str) {
     assert!(has_begun, "{step}: {answer}");
 }
 
-/// How long the directory may take to have a restored shard erase what had left
-/// before, which it sees to about once a second.
-const CLEARS_IN: Duration = Duration::from_secs(120);
-
 #[test]
 fn spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs() {
     let [node, states] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -1010,11 +1005,10 @@ fn spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs() {
     let shown = later.ask("tenant 90 shards", 2);
     assert_eq!(shown, "s92 epoch 0 shared\ns93 epoch 0 shared");
     // The directory had it erase what it held of the one that left.
-    let mut until = String::new();
-    let began = Instant::now();
-    let mut looks = (0..).take_while(|_| began.elapsed() < CLEARS_IN);
-    let is_cleared = looks.any(|round| {
-        until = shard_past(&mut later, &[archive], ("s90", &until));
+    let (mut round, mut until) = (0, String::new());
+    let is_cleared = later.rounds_until("errand", |later| {
+        round += 1;
+        until = shard_past(later, &[archive], ("s90", &until));
         let to = states.path().join(format!("directory-{round}"));
         let (was_taken, said) = rewind(&[archive], &charters[0], (&until, &to), &[]);
         assert!(was_taken, "{said}");
