@@ -7,7 +7,7 @@ use super::class;
 use super::column::Column;
 use crate::cell::Cell as _;
 use crate::object::Oid;
-use crate::said::quoted;
+use crate::said::{Naming, quoted};
 
 /// An index.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,14 +31,6 @@ pub(crate) enum Role {
     Primary,
     /// It is of anything else.
     Other,
-}
-
-/// How a statement names a table that is found without its schema.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Naming {
-    /// With it all the same.
-    Whole,
-    Short,
 }
 
 impl Index {
@@ -88,10 +80,7 @@ impl Index {
             Sharing::One => "UNIQUE ",
             Sharing::Many => "",
         };
-        let home = match naming {
-            Naming::Whole => "public.",
-            Naming::Short => "",
-        };
+        let home = naming.home();
         let columns: Vec<_> = self.columns.iter().map(said).collect();
         let beside: Vec<_> = self.beside.iter().map(|one| quoted(one.name())).collect();
         let beside = if beside.is_empty() {

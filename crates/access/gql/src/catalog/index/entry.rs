@@ -167,7 +167,7 @@ impl Place {
     #[must_use]
     pub fn entry(&self, vertex: GlobalVertexId) -> (Vec<u8>, Vec<u8>) {
         if self.layout == Layout::Words {
-            let (index, node) = (self.id.0, node_of(vertex));
+            let (index, node) = (self.id.get(), node_of(vertex));
             return (Worded { index, node }.key(), self.value.clone());
         }
         let mut key = Shelf::whole(self.id).key(&self.value);
@@ -234,12 +234,12 @@ pub(crate) struct Shelf(
 impl Shelf {
     /// All of index `id`.
     pub(super) fn whole(id: IndexId) -> Self {
-        Self([&INDEXED[..], &id.0.to_be_bytes()].concat())
+        Self([&INDEXED[..], &id.get().to_be_bytes()].concat())
     }
 
     /// What index `id` has of the edges of `vertex`.
     pub(super) fn at(id: IndexId, vertex: GlobalVertexId) -> Self {
-        Self(edge_index_prefix(node_of(vertex), id.0))
+        Self(edge_index_prefix(node_of(vertex), id.get()))
     }
 
     /// The key of `value`.
@@ -545,7 +545,7 @@ fn after(begun: &[u8]) -> Option<Vec<u8>> {
 pub(super) fn stretches(id: IndexId, layout: Layout) -> Vec<(Vgp, Stretch)> {
     let beside = |of: fn(u16, u32) -> Vec<u8>| {
         let stretches = (0..Vgp::COUNT).filter_map(|partition| {
-            let begun = of(partition, id.0);
+            let begun = of(partition, id.get());
             Some((Vgp::new(partition), beginning(&begun)?))
         });
         stretches.collect()
@@ -865,7 +865,7 @@ mod tests {
     fn rows_with_a_null_in_a_key_are_as_many_as_there_are() {
         let two = Value::Int64(2).to_binary_bytes().unwrap();
         let of = |kept: [Option<&[u8]>; 2]| {
-            let place = Place::of(IndexId(0), Layout::Whole(Sharing::One), &kept);
+            let place = Place::of(IndexId::new(0), Layout::Whole(Sharing::One), &kept);
             place.unwrap().map(|place| place.sharing())
         };
         assert_eq!(of([Some(&two), Some(&two)]), Some(Sharing::One));

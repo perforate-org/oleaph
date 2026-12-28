@@ -14,48 +14,23 @@
 //! rules, and checks that an index is trusted only while it is whole.
 
 pub(crate) mod entry;
+mod id;
 pub(crate) mod readable;
-
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 use oleaph_graph::{GlobalVertexId, Vgp};
+use std::collections::{BTreeMap, BTreeSet};
 
 use self::entry::{Layout, Place, Seen, Stretch, Unordered, Upkeep};
+pub use self::id::IndexId;
 use self::readable::Readable;
 use super::by::By;
 use super::mark::Mark;
 use super::name::Name;
 use super::permit::visible::Visible;
 use crate::catalog::bond::Numbered;
-
-/// The number of an index: none has it again, for the entries of one that
-/// is gone may still be there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct IndexId(u32);
-
-impl IndexId {
-    /// The one that is `number`.
-    #[must_use]
-    pub const fn new(number: u32) -> Self {
-        Self(number)
-    }
-
-    /// It as a number.
-    #[must_use]
-    pub const fn get(self) -> u32 {
-        self.0
-    }
-}
-
-impl fmt::Display for IndexId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
 
 /// How many vertices an index lets have one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -781,7 +756,7 @@ impl Indexes {
                 }
             };
         }
-        let id = IndexId(self.next);
+        let id = IndexId::new(self.next);
         let mut with = self.clone();
         with.next = self.next.checked_add(1).ok_or(Unindexed::Full)?;
         with.mark = self.mark.next();
@@ -842,7 +817,7 @@ impl Indexes {
         out.extend_from_slice(&self.next.to_le_bytes());
         put_count(out, self.held.len())?;
         for (id, index) in self.iter() {
-            out.extend_from_slice(&id.0.to_le_bytes());
+            out.extend_from_slice(&id.get().to_le_bytes());
             index.encode(out)?;
         }
         Ok(())
@@ -856,11 +831,11 @@ impl Indexes {
             held: BTreeMap::new(),
         };
         for _ in 0..reader.read::<u32>()? {
-            let id = IndexId(reader.read()?);
+            let id = IndexId::decode(reader)?;
             let index = Index::decode(reader)?;
             let last = indexes.held.last_key_value();
             let ascends = last.is_none_or(|(last, _)| *last < id);
-            let was = id.0 < indexes.next && index.since <= indexes.mark;
+            let was = id.get() < indexes.next && index.since <= indexes.mark;
             let is_named = index.purpose == Purpose::Asked && indexes.named(&index.name).is_some();
             if !ascends || !was || is_named {
                 return Err(DecodeError::Invalid);
@@ -1092,7 +1067,7 @@ mod tests {
         fn indexes_are_kept_as_bytes(changes in vec(change(), 0..24)) {
             let mut indexes = Indexes::default();
             for (what, of, id) in changes {
-                let id = IndexId(id);
+                let id = IndexId::new(id);
                 let next = match what {
                     0..=2 => {
                         let finds = [Sharing::Many.into(), Sharing::One.into(), Finds::Words];
@@ -1133,7 +1108,7 @@ mod tests {
         let invalid = Err(DecodeError::Invalid);
         let late = |at: &mut Indexes| at.held.get_mut(&id).unwrap().since = two.mark().next();
         assert_eq!(broken(&late), invalid);
-        assert_eq!(broken(&|at| at.next = second.0), invalid);
+        assert_eq!(broken(&|at| at.next = second.get()), invalid);
         let alike = |at: &mut Indexes| at.held.get_mut(&id).unwrap().name = name("j");
         assert_eq!(broken(&alike), invalid);
         // The bytes of one index, after the 16 of what all have.

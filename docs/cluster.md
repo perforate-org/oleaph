@@ -9,6 +9,8 @@ A node keeps a secret, `node.secret`, in its directory, and derives its other ke
 `oleaph key` makes the secret, or reads the one that is there, and prints the public key that other
 nodes know the node by.
 
+These commands build the node. With one that you [got otherwise](install.md), set `K` to it.
+
 ```sh
 cargo build -p oleaph-node
 K=target/debug/oleaph
