@@ -1,4 +1,6 @@
-//! Who sees what of the graph, as it is granted and revoked.
+//! Who sees and changes what of the graph, as it is granted and revoked.
+
+pub(crate) mod written;
 
 use std::collections::BTreeMap;
 use std::pin::pin;
@@ -10,7 +12,9 @@ use oleaph_client::Error::Contended;
 use oleaph_client::Shards as _;
 use oleaph_crypto::Principal;
 use oleaph_gql::Parsed;
-use oleaph_query::{Mistaken, Queries, Reads, Text, Unanswered, Unfit, Ungranted, Value};
+use oleaph_query::{
+    Denial, Mistaken, Queries, Text, Transaction, Unanswered, Unfit, Ungranted, Value,
+};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use oleaph_storage::Deadline;
@@ -38,8 +42,8 @@ async fn say(cluster: &Cluster, text: &str) -> Result<(), Unanswered> {
 async fn counted(queries: &Queries<'_, Cluster>, reader: Option<u8>, text: Text) -> Vec<Value> {
     let reader = reader.map(someone);
     let parameters = BTreeMap::new();
-    let answer = queries.read_as(HERE, reader.as_ref(), text.clone(), &parameters);
-    let answer = answer.await;
+    let queries = queries.by(reader);
+    let answer = queries.ask(HERE, text.clone(), &parameters).await;
     let answer = answer.unwrap_or_else(|error| panic!("{text:?}: {error}"));
     answer.rows()[0].clone()
 }
@@ -212,7 +216,11 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
             let answer = answer.unwrap_or_else(|error| panic!("{error}"));
             format!("{:?}", answer.rows())
         };
-        let seen = told(queries.read_as(HERE, None, Text::sql(columns), &none).await);
+        let public = queries.by(None);
+        let seen = told(public.ask(HERE, Text::sql(columns), &none).await);
+        let mut within = Transaction::new(&public, HERE);
+        let seen_within = told(within.ask(Text::sql(columns), &none).await);
+        assert_eq!(seen_within, seen);
         let all = told(queries.read(HERE, Text::sql(columns), &none).await);
         for (name, there) in [("person", "is"), ("ill", "is not"), ("doctor", "is not")] {
             assert!(all.contains(name), "{all}");
@@ -230,11 +238,12 @@ fn who_sees_what_is_for_one_who_may_write_to_say() {
         let queries = Queries::new(&cluster);
         let none = BTreeMap::new();
         let read = queries.read(HERE, Text::gql(grant), &none).await;
-        let read_as = queries.read_as(HERE, None, Text::gql(grant), &none);
-        for refused in [read, read_as.await] {
-            let is_refused = matches!(refused, Err(Unanswered::Unfit(Unfit::Granting(_))));
-            assert!(is_refused, "{refused:?}");
-        }
+        let is_refused = matches!(read, Err(Unanswered::Unfit(Unfit::Granting(_))));
+        assert!(is_refused, "{read:?}");
+        let public = queries.by(None);
+        let theirs = public.ask(HERE, Text::gql(grant), &none).await;
+        let is_denied = matches!(theirs, Err(Unanswered::Denied(Denial::Declaring)));
+        assert!(is_denied, "{theirs:?}");
         let unheld = |said| {
             matches!(
                 said,
@@ -262,7 +271,7 @@ fn who_sees_what_is_for_one_who_may_write_to_say() {
 
 /// What someone counts by `text` of the graph as it was at `moment`.
 async fn counted_at(
-    reads: &Reads<'_, Cluster>,
+    reads: &Queries<'_, Cluster>,
     moment: Deadline,
     text: &Text,
 ) -> Result<Vec<Value>, Unanswered> {
@@ -277,8 +286,7 @@ fn a_moment_is_told_while_who_sees_it_stays() {
         let cluster = cluster(68).await;
         say(&cluster, PEOPLE).await.unwrap();
         let queries = Queries::new(&cluster);
-        let [mine, public] =
-            [Some(someone(1)), None].map(|who| Reads::new(Queries::new(&cluster), who));
+        let [mine, public] = [Some(someone(1)), None].map(|who| Queries::new(&cluster).by(who));
         let nodes = &Text::gql("MATCH (n) RETURN count(*) AS n, count(n.ill) AS ill");
         let counts = |some: [i64; 2]| some.map(Value::Int64).to_vec();
         let is_changed = |told: &Result<_, _>| {
@@ -338,8 +346,7 @@ fn what_a_query_gives_is_told_as_far_as_it_is_seen() {
     SimRuntime::with_seed(69).block_on(async {
         let cluster = cluster(69).await;
         let queries = Queries::new(&cluster);
-        let [mine, public] =
-            [Some(someone(1)), None].map(|who| Reads::new(Queries::new(&cluster), who));
+        let [mine, public] = [Some(someone(1)), None].map(|who| Queries::new(&cluster).by(who));
         let none = BTreeMap::new();
         let table = "CREATE TABLE t (k INT PRIMARY KEY, name TEXT, ill INT)";
         let _made = queries.ask(HERE, Text::sql(table), &none).await.unwrap();
@@ -403,7 +410,7 @@ async fn listen(queries: &Queries<'_, Cluster>, told: &mut BTreeMap<String, u32>
     loop {
         SimRuntime::sleep(Duration::from_millis(3)).await;
         let text = Text::gql("MATCH (n:N) RETURN n.says AS says");
-        let answer = queries.read_as(HERE, None, text, &BTreeMap::new()).await;
+        let answer = queries.by(None).ask(HERE, text, &BTreeMap::new()).await;
         let says = match answer {
             Ok(answer) => format!("{:?}", answer.rows()),
             Err(Unanswered::Broken(_) | Unanswered::Ungranted(_)) => continue,
