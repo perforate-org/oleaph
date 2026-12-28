@@ -3,6 +3,7 @@ use oleaph_graph::EdgeIntents;
 use proptest::prelude::*;
 
 use super::Procedures;
+use super::bucket::BucketName;
 use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::body::Digest;
@@ -496,5 +497,28 @@ fn an_app_writes_beside_the_graph_as_far_as_it_writes_the_graph() {
     ] {
         let written = writes(grants, key);
         assert_eq!(written, Err(Abort::Ungranted), "{grants}");
+    }
+}
+
+#[test]
+fn a_bucket_is_named_as_s3_names_one() {
+    for good in ["abc", "my-notes.2026", "a1b", &"a".repeat(63)] {
+        assert_eq!(
+            good.parse::<BucketName>().map(|name| name.to_string()),
+            Ok(good.to_owned())
+        );
+    }
+    for bad in [
+        "ab",
+        &"a".repeat(64),
+        "Notes",
+        "my_notes",
+        "-notes",
+        "notes.",
+        "my..notes",
+        "192.168.1.1",
+        "a/b",
+    ] {
+        assert!(bad.parse::<BucketName>().is_err(), "{bad}");
     }
 }

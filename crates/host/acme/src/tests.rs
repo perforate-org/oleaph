@@ -4,10 +4,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use oleaph_fetch::Authorities;
 use oleaph_tls::{Certificates, Spoken, Tls};
 use parking_lot::Mutex;
 use rustls::pki_types::CertificateDer;
-use rustls::pki_types::pem::PemObject as _;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Duration, timeout};
 
@@ -78,9 +78,9 @@ impl Server {
         names: Names,
     ) -> Self {
         let certificates = Certificates::default();
-        let root = CertificateDer::from_pem_slice(authority.root().as_bytes()).unwrap();
+        let vouching = Authorities::default().and(authority.root().as_bytes());
         let authority: Authority = authority.directory().parse().unwrap();
-        let authority = authority.vouched_for_by(vec![root]);
+        let authority = authority.vouched_for_by(vouching.unwrap());
         let issuer = Issuer::new(authority, records, certificates.clone(), names).unwrap();
         let tls = Tls::showing(certificates, &[Spoken::Http1]).unwrap();
         let tls = tls.certified_by(Arc::new(issuer.clone()));

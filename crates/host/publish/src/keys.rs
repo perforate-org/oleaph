@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use hyper::body::Bytes;
 use hyper::{Request, StatusCode};
-use oleaph_fetch::Fetcher;
+use oleaph_fetch::{Authorities, Fetcher};
 use oleaph_jobs::{InvalidConfiguration, InvalidKeys, Issuer, Keyring, ServiceKey};
 use tokio::time::Instant;
 
@@ -43,7 +43,24 @@ impl Web {
     ///
     /// As [`Fetcher::new`].
     pub fn new() -> io::Result<Self> {
-        let fetcher = Fetcher::new("oleaph-issuers")?.reading(MOST);
+        Self::vouched_by(Authorities::default())
+    }
+
+    /// It trusts the servers of [`new`](Self::new), and those that the
+    /// certificates in `pem` vouch for, such as that of the authority of a
+    /// GitLab of one's own.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Fetcher::new`], and when `pem` holds no such certificate.
+    pub fn trusting(pem: &[u8]) -> io::Result<Self> {
+        let authorities = Authorities::default().and(pem);
+        let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+        Self::vouched_by(authorities.map_err(invalid)?)
+    }
+
+    fn vouched_by(authorities: Authorities) -> io::Result<Self> {
+        let fetcher = Fetcher::trusting("oleaph-issuers", authorities)?.reading(MOST);
         Ok(Self(Arc::new(fetcher)))
     }
 }

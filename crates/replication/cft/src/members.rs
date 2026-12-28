@@ -20,6 +20,14 @@ pub enum Edit {
     Learn(NodeId),
     /// The node, a learner or not, joins the voters.
     Vote(NodeId),
+    /// `by` votes in place of `gone`, which is no member any more: one
+    /// change, so that the shard never waits on more voters than it needs.
+    Replace {
+        /// Who leaves.
+        gone: NodeId,
+        /// Who votes in its place.
+        by: NodeId,
+    },
     /// The node leaves, voter or learner.
     Leave(NodeId),
 }
@@ -135,6 +143,12 @@ impl Members {
             Edit::Vote(node) => {
                 let _was = learners.remove(&node);
                 let _new = voters.insert(node);
+            }
+            Edit::Replace { gone, by } => {
+                let _was_voter = voters.remove(&gone);
+                let _was_learner = learners.remove(&gone);
+                let _learned = learners.remove(&by);
+                let _new = voters.insert(by);
             }
             Edit::Leave(node) => {
                 let _was_voter = voters.remove(&node);

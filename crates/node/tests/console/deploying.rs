@@ -14,7 +14,7 @@ use super::{Console, ask_for, key_of, once};
 
 /// Waits, through rounds of the node's `chore`, until the app under the path
 /// `site.1` at `site.0` answers the path `asked.0` with `asked.1`.
-fn answers(console: &mut Console, chore: &str, site: (&str, &str), asked: (&str, &str)) {
+pub(super) fn answers(console: &mut Console, chore: &str, site: (&str, &str), asked: (&str, &str)) {
     let target = format!("{}/{}", site.1, asked.0);
     let mut shown = String::new();
     let answered = console.rounds_within(chore, 100, |_| {
@@ -27,7 +27,7 @@ fn answers(console: &mut Console, chore: &str, site: (&str, &str), asked: (&str,
 /// Leaves in `folder` what a build would: the app in the file `app`, and a
 /// script of 4,000 lines which starts with `first`, for the bucket `pages`:
 /// the script's name.
-fn built(folder: &Path, app: &str, first: &str) -> String {
+pub(super) fn built(folder: &Path, app: &str, first: &str) -> String {
     let mut script = format!("{first}\n");
     for line in 0..4000_u32 {
         writeln!(
@@ -194,6 +194,50 @@ fn a_controller_deploys_on_a_bft_space() {
         },
     );
     assert!(console.into_inner().quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_job_of_a_publisher_asks_the_node_over_http() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, web, _) = controlled_from(dir.path(), afar.path());
+    let folder = tempfile::tempdir().unwrap();
+    let _script = built(folder.path(), GUEST, "// one");
+    let job = "github https://token.actions.githubusercontent.com 12 3 deploy.yml live branch:main";
+    let mut enrol = |of: &str, lines| {
+        // It lists them all.
+        let listed = console.ask(&format!("publishers default add {of} {job}"), lines);
+        let mut numbered = listed.lines().filter_map(|line| line.split_once(' '));
+        let its = numbered.find(|(_, said)| said.starts_with(&format!("{of} github ")));
+        its.unwrap_or_else(|| panic!("{listed}")).0.to_owned()
+    };
+    let given = enrol("site bucket:pages", 1);
+    let without = enrol("site", 2);
+    let node = format!("http://{web}");
+    let from = folder.path().to_str().unwrap();
+    let deploy = |(app, publisher): (&str, &str), rest: &[&str]| {
+        let to = [app, "--to", &node, "--publisher", publisher, "--from", from];
+        once("deploy", &[to.as_slice(), rest].concat())
+    };
+    // The audience is of all that the job asks for, and nothing else is told.
+    let (told, live) = deploy(("site", &given), &["--audience"]);
+    let audience = live.trim().strip_prefix("oleaph:").unwrap_or_default();
+    assert!(told && audience.len() == 43, "{live}");
+    let (_, tried) = deploy(("site", &given), &["--audience", "--preview"]);
+    assert_ne!(live, tried, "another right");
+    for (whose, rest, why) in [
+        (
+            ("site", given.as_str()),
+            [].as_slice(),
+            "the job has no token",
+        ),
+        (("shop", &given), &["--audience"], "of the app site"),
+        (("site", &without), &["--audience"], "for the bucket pages"),
+        (("site", &"0".repeat(32)), &["--audience"], "answered 404"),
+    ] {
+        let (done, said) = deploy(whose, rest);
+        assert!(!done && said.contains(why), "{said}");
+    }
+    assert!(console.quit().is_empty(), "nothing more");
 }
 
 #[test]

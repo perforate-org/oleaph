@@ -1,4 +1,5 @@
-use std::fmt::Write as _;
+mod files;
+
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 use std::sync::{Arc, LazyLock};
@@ -13,6 +14,7 @@ use hyper::header::CONTENT_TYPE;
 use oleaph_codec::put_bytes;
 use oleaph_jobs::{Grant, Issuer, Publisher, Source};
 use oleaph_meta::{Enrolment, Installing, Space};
+use oleaph_objects::Memory;
 use oleaph_storage::{Digest, Lacked, Manifest, Unadmitted};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -58,11 +60,15 @@ impl Pages for Arc<Site> {
 }
 
 /// The publisher [`ID`] of the space `games`, what publishing is to come to,
-/// and what was published.
+/// at first and then, and what was published.
 #[derive(Debug)]
 struct Book {
     comes: Mutex<Result<Published, MetaError>>,
+    then: Mutex<Option<Published>>,
     published: Mutex<Vec<Publication>>,
+    /// What the space keeps, and the versions of the shop.
+    objects: Memory,
+    kept: Mutex<Option<Editions>>,
 }
 
 const ID: PublisherId = PublisherId::new([7; 16]);
@@ -89,7 +95,11 @@ impl Ledger for Arc<Book> {
             "broken" => return Err(MetaError::NoLeader),
             _ => return Ok(None),
         };
-        Ok((id == ID).then(|| Standing::new(enrolment(grant), 3)))
+        let mut enrolment = enrolment(grant);
+        if space.as_str() == "games" {
+            enrolment = enrolment.with_files("site".parse().unwrap());
+        }
+        Ok((id == ID).then(|| Standing::new(enrolment, 3)))
     }
 
     async fn publish(
@@ -98,7 +108,16 @@ impl Ledger for Arc<Book> {
         publication: Publication,
     ) -> Result<Published, MetaError> {
         self.published.lock().push(publication);
-        std::mem::replace(&mut *self.comes.lock(), Err(MetaError::Contended))
+        let then = self.then.lock().take().ok_or(MetaError::Contended);
+        std::mem::replace(&mut *self.comes.lock(), then)
+    }
+
+    fn catalog(&self, _: &SpaceName) -> Option<Catalog<impl Store>> {
+        Some(Catalog::new(self.objects.clone()))
+    }
+
+    fn editions(&self, _: &SpaceName, _: &AppName) -> Option<Editions> {
+        self.kept.lock().clone()
     }
 }
 
@@ -113,13 +132,18 @@ fn modulus() -> Vec<u8> {
 /// The token of a job for a push to `branch`, signed with the key called
 /// `key`, whose audience is that of `ask`.
 fn token(key: &str, branch: &str, ask: &Ask) -> String {
+    signed(key, branch, (&ask.audience(), 0))
+}
+
+/// The same for `audience`, signed at `at`, in seconds since 1970.
+fn signed(key: &str, branch: &str, (audience, at): (&str, u64)) -> String {
     let claims = json!({
-        "jti": "a", "aud": ask.audience(), "iss": ISSUER,
+        "jti": "a", "aud": audience, "iss": ISSUER,
         "ref": format!("refs/heads/{branch}"), "ref_type": "branch", "event_name": "push",
         "sha": "a", "run_id": "9", "actor_id": "1",
         "repository": "octo/shop", "repository_id": "74", "repository_owner_id": "65",
         "workflow_ref": format!("octo/shop/.github/workflows/deploy.yml@refs/heads/{branch}"),
-        "nbf": 0, "iat": 0, "exp": 1,
+        "nbf": at, "iat": at, "exp": at.saturating_add(300),
     });
     let header = json!({"alg": "RS256", "kid": key});
     let [header, claims] = [header, claims].map(|part| URL_SAFE_NO_PAD.encode(part.to_string()));
@@ -162,7 +186,10 @@ fn entrance() -> Entrance {
     site.keys.lock().push("one");
     let book = Arc::new(Book {
         comes: Mutex::new(Ok(placed())),
+        then: Mutex::default(),
         published: Mutex::default(),
+        objects: Memory::default(),
+        kept: Mutex::default(),
     });
     Entrance {
         intake: Intake::new(Arc::clone(&book), Arc::clone(&site)),
@@ -205,7 +232,7 @@ impl Entrance {
 
 fn path(space: &str, right: &str) -> String {
     let files = "ab".repeat(32);
-    let body = hex(Digest::component(b"one"));
+    let body = Digest::component(b"one").hex();
     format!("/_publish/{space}/{ID}?right={right}&turn=3&body={body}&files={files}")
 }
 
@@ -220,7 +247,11 @@ async fn a_publisher_is_told_what_it_is_for() {
         .answers(get(&format!("/_publish/games/{ID}")))
         .await;
     let told: Value = serde_json::from_str(&told).unwrap();
-    assert_eq!((status, told), (200, json!({"app": "shop", "turn": 3})));
+    let stands = json!({"app": "shop", "turn": 3, "bucket": "site"});
+    assert_eq!((status, told), (200, stands));
+    let waits = get(&format!("/_publish/waits/{ID}"));
+    let (_, without) = entrance.answers(waits).await;
+    assert!(without.contains(r#""bucket":null"#), "{without}");
     let other = PublisherId::new([8; 16]);
     for (path, answer) in [
         (format!("/_publish/games/{other}"), 404),
@@ -320,7 +351,7 @@ async fn a_job_learns_what_came_of_its_version() {
         assert_eq!(answered, status, "{told}");
         assert!(told.contains(says), "{told}");
         if status == 202 {
-            assert_eq!(told, format!(r#"{{"lacking":["{}"]}}"#, hex(part)));
+            assert_eq!(told, format!(r#"{{"lacking":["{}"]}}"#, part.hex()));
         }
     }
     let entrance = entrance();
@@ -373,13 +404,6 @@ async fn a_service_out_of_reach_vouches_for_none() {
     assert_eq!(entrance.put("two").await.0, 502);
     *entrance.book.comes.lock() = Ok(placed());
     assert_eq!(entrance.put("one").await.0, 200);
-}
-
-fn hex(digest: Digest) -> String {
-    digest.bytes().iter().fold(String::new(), |mut hex, byte| {
-        write!(hex, "{byte:02x}").unwrap();
-        hex
-    })
 }
 
 /// A body of `left` pieces of a mebibyte, after which it stalls if `stalls`.
