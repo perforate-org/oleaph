@@ -1,52 +1,10 @@
 //! The keys of a daemon.
 
-use std::fmt;
-use std::str::FromStr;
-
 use oleaph_storage::group::{self, Slot};
-use oleaph_storage::{End, Span};
+use oleaph_storage::{DaemonName, End, Span};
 
 /// What the rest of a key that holds one value is, as for a Redis string.
 const VALUE: &[u8] = b"s";
-
-/// The name of a daemon, which tells its Plot from others in a space.
-///
-/// ```
-/// use oleaph_lenticel::DaemonName;
-///
-/// assert!("support-bot".parse::<DaemonName>().is_ok());
-/// assert!("a}b".parse::<DaemonName>().is_err(), "a hash tag ends there");
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DaemonName(String);
-
-/// A name that is not 1 to 100 letters, digits, `-`, `_` or `.`.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("a daemon's name is 1 to 100 letters, digits, '-', '_' or '.', unlike {0:?}")]
-pub struct InvalidName(String);
-
-impl DaemonName {
-    const LONGEST: usize = 100;
-}
-
-impl FromStr for DaemonName {
-    type Err = InvalidName;
-
-    fn from_str(name: &str) -> Result<Self, InvalidName> {
-        let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
-        if (1..=Self::LONGEST).contains(&name.len()) && name.bytes().all(plain) {
-            Ok(Self(name.to_owned()))
-        } else {
-            Err(InvalidName(name.to_owned()))
-        }
-    }
-}
-
-impl fmt::Display for DaemonName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
 
 /// A part of a Plot that one key holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,10 +18,12 @@ pub(crate) enum Single {
     Lease,
     /// When the open turn first ran.
     Began,
+    /// When the first runner claimed the Plot.
+    Birth,
 }
 
 impl Single {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Format,
         Self::Generation,
         Self::Position,
@@ -72,6 +32,7 @@ impl Single {
         Self::Session,
         Self::Lease,
         Self::Began,
+        Self::Birth,
     ];
 
     const fn label(self) -> &'static str {
@@ -84,6 +45,7 @@ impl Single {
             Self::Session => "sess",
             Self::Lease => "lease",
             Self::Began => "began",
+            Self::Birth => "birth",
         }
     }
 }
@@ -126,6 +88,10 @@ impl Names {
             board: format!("{{{daemon}}}:__board:"),
             data: format!("{{{daemon}}}:kv:").into_bytes(),
         }
+    }
+
+    pub(crate) const fn daemon(&self) -> &DaemonName {
+        &self.daemon
     }
 
     pub(crate) fn single(&self, part: Single) -> Vec<u8> {
@@ -226,7 +192,9 @@ impl Names {
 mod tests {
     use oleaph_storage::group;
 
-    use super::{DaemonName, Names, Part, Single};
+    use oleaph_storage::DaemonName;
+
+    use super::{Names, Part, Single};
 
     fn names(daemon: &str) -> Names {
         Names::of(&daemon.parse::<DaemonName>().unwrap())
