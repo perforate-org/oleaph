@@ -23,7 +23,7 @@
 ///   records it has then.
 /// - Whoever moves a candidate on names its turn and its stage, and whoever
 ///   stops it names its turn. The meta shard refuses what is not so any more.
-/// - A candidate moves on by itself only once the leader of each shard told the
+/// - A candidate moves on by itself only once a replica of each shard told the
 ///   meta shard, which records it, that the shard has this stage; and not while
 ///   a person holds it.
 ///
@@ -73,7 +73,7 @@ module rollout {
     // A person or the counts of failures want it gone.
     | Abort(int)
 
-  /// The stage that a shard has, as its leader tells it.
+  /// The stage that a shard has, as its replicas tell it.
   type Say = { shard: str, turn: int, stage: int }
 
   /// A call of a person, with what the node that sends it knew then.
@@ -100,7 +100,7 @@ module rollout {
   var reads: Set[Record]
   /// Orders on their way, for ever.
   var orders: Set[Order]
-  /// What leaders of shards tell of the stage that theirs has, on its way.
+  /// What replicas of shards tell of the stage that theirs has, on its way.
   var says: Set[Say]
   /// The last stage that each shard is known to have, as the meta shard
   /// records it.
@@ -237,7 +237,7 @@ module rollout {
     recordsSame, shards' = shards, reads' = reads, told' = told, says' = says, calls' = calls, ran' = ran,
   }
 
-  /// The leader of `s` tells which stage the shard has.
+  /// A replica of `s` tells which stage the shard has.
   action tell(s: str): bool = {
     val here = shards.get(s).rollout
     val say = { shard: s, turn: turnOf(here), stage: stageOf(here) }

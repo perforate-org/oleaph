@@ -90,17 +90,19 @@ impl Ledger for Arc<Book> {
         id: PublisherId,
     ) -> Result<Option<Standing>, MetaError> {
         let grant = match space.as_str() {
-            "games" => Grant::Live(main()),
+            "games" | "starts" => Grant::Live(main()),
             "waits" => Grant::Candidates(main()),
             "pulls" => Grant::PullRequests,
             "broken" => return Err(MetaError::NoLeader),
             _ => return Ok(None),
         };
         let mut enrolment = enrolment(grant);
-        if matches!(space.as_str(), "games" | "pulls") {
+        if matches!(space.as_str(), "games" | "starts" | "pulls") {
             enrolment = enrolment.with_files("site".parse().unwrap());
         }
-        Ok((id == ID).then(|| Standing::new(enrolment, 3)))
+        // Nothing was installed on one yet.
+        let turn = if space.as_str() == "starts" { 0 } else { 3 };
+        Ok((id == ID).then(|| Standing::new(enrolment, turn)))
     }
 
     async fn publish(

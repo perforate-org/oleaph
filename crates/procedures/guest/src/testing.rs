@@ -1,0 +1,75 @@
+//! A database in memory, for the tests of an app: they run as any test
+//! does, with no node and no Wasm.
+//!
+//! Turn on the feature `testing` for the tests alone, in
+//! `[dev-dependencies]`: with it, the crate asks this database and never a
+//! node.
+//!
+//! ```
+//! use oleaph_procedure::testing::TestDb;
+//! use oleaph_procedure::{Error, Set};
+//!
+//! # fn main() -> Result<(), Error> {
+//! let likes = Set::<String>::named("likes").of(&7);
+//! let mut db = TestDb::new();
+//! let ann = "ann".to_owned();
+//! assert!(db.update(|update| likes.insert(update, &ann))?);
+//! assert!(db.query(|query| likes.contains(query, &ann))?);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! It holds keys and values, so maps, sets, cells and what is made of them
+//! work. The graph, search, files and what an app sends are not there.
+
+use std::time::Duration;
+
+use crate::area::memory::Held;
+use crate::call::{Query, Update, handling};
+
+/// The database of a test, with a clock that stands until
+/// [`Self::advance`].
+#[derive(Debug, Default)]
+pub struct TestDb {
+    held: Held,
+}
+
+impl TestDb {
+    /// An empty database, whose clock is at 0.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// What `run` does as a procedure that writes: none of its writes apply
+    /// when it fails.
+    ///
+    /// # Errors
+    ///
+    /// What `run` fails with.
+    pub fn update<T, E>(
+        &mut self,
+        run: impl FnOnce(&mut Update<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let (ran, held) = self.held.clone().run(|| run(&mut handling()));
+        if ran.is_ok() {
+            self.held = held;
+        }
+        ran
+    }
+
+    /// What `run` does as a procedure that only reads: one that writes
+    /// nevertheless, through [`handling`], is refused.
+    pub fn query<T>(&self, run: impl FnOnce(&Query<'_>) -> T) -> T {
+        let held = self.held.clone().read_only();
+        held.run(|| run(&handling())).0
+    }
+
+    /// Has `length` pass: [`Query::now`] says so, and values expire.
+    pub fn advance(&mut self, length: Duration) {
+        self.held.advance(length);
+    }
+}
+
+#[cfg(test)]
+mod tests;

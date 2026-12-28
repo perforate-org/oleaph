@@ -813,6 +813,20 @@ proptest! {
         prop_assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
     }
 
+    // One call in some forty is of these, and one of these in seven a walk:
+    // too few of the calls above to tell each time that it reads back.
+    #[test]
+    fn looks_roundtrip(asked in looking()) {
+        let request = Request::Shard(ShardId::new(2), Call::AsOf(asked));
+        prop_assert_eq!(Request::decode(&request.encode().unwrap()), Ok(request));
+    }
+
+    #[test]
+    fn sights_roundtrip(found in proptest::collection::vec(sight(), 0..4)) {
+        let reply = Reply::AsOf(found);
+        prop_assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
+    }
+
     #[test]
     fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
         drop(Request::decode(&bytes));

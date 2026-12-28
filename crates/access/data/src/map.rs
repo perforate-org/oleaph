@@ -53,6 +53,17 @@ impl<K: Key, V: Value> Map<K, V> {
         }
     }
 
+    /// The keys that begin with `prefix`, for what lays out keys of its own.
+    /// It ends with a byte that can be raised, and no key of another map
+    /// begins with it.
+    #[must_use]
+    pub const fn under(prefix: Vec<u8>) -> Self {
+        Self {
+            prefix,
+            types: PhantomData,
+        }
+    }
+
     /// Every key, under no prefix: with [`Raw`](crate::Raw) keys, what
     /// Redis commands see.
     #[must_use]

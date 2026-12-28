@@ -126,3 +126,23 @@ fn compare<M: Medium>(
         Compared::NoWorse
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Shadows;
+
+    #[tokio::test]
+    async fn the_trials_stop_with_what_holds_them() {
+        let (held, ended) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _held = held;
+            std::future::pending::<()>().await;
+        });
+        let mut shadows = Some(Shadows { task });
+        tokio::task::yield_now().await;
+        drop(shadows.take());
+        let within = std::time::Duration::from_secs(10);
+        let ended = tokio::time::timeout(within, ended).await;
+        assert!(ended.is_ok_and(|told| told.is_err()), "it went on");
+    }
+}

@@ -9,10 +9,10 @@
 //!
 //! A [`Field`] is a file of the plots of a range of keys, written once and
 //! never again. To read a key, one opens the [`Page`] of its plot. To
-//! change some, one asks the page what the plot [becomes](Page::becomes)
-//! with the digests of what they hold now, which the plot notes, and keeps
-//! what they hold elsewhere, until a new field takes the place of the old
-//! one with all the changes to it since.
+//! change some, one [tends](tend) the tree with the digests of what they
+//! hold now, which their plots note, and keeps what they hold elsewhere,
+//! until a new field takes the place of the old one with all the changes to
+//! it since.
 //!
 //! [`Fields`] are those of a whole state, side by side. Taking changes in
 //! [merges](Fields::merging) some of them at a time, away from the thread
@@ -22,19 +22,22 @@
 //! that write theirs at different times name the same state alike.
 //!
 //! ```
-//! use oleaph_crypto::merkle::{Digest, Stand, Tree};
-//! use oleaph_field::{Bounds, Field, FieldId, Naming};
+//! use std::num::NonZeroUsize;
+//!
+//! use oleaph_crypto::merkle::{Digest, Tree};
+//! use oleaph_field::{Bounds, Fields, Naming, tend};
 //!
 //! let dir = tempfile::tempdir()?;
 //! let leaves = [("apple", "red"), ("grape", "blue"), ("lemon", "yellow")];
-//! let path = dir.path().join("0");
-//! let id = FieldId::new(0);
-//! let (field, plots) = Field::write(&path, id, &Bounds::ALL, &leaves, Naming::WHOLE)?;
+//! let mut fields = Fields::open(dir.path(), Bounds::ALL, &[], Naming::WHOLE)?;
+//! let new = leaves.map(|(key, content)| (key.into(), Some(content.into())));
+//! let merged = fields.merging(0..0).write(new)?;
+//! fields.install(&merged)?;
 //!
-//! // The tree over the field is the tree over its leaves.
+//! // The tree over the fields is the tree over their leaves.
 //! let mut tree = Tree::new();
-//! for plot in plots {
-//!     assert!(tree.batch().plant(plot));
+//! for plot in merged.plots() {
+//!     assert!(tree.batch().plant(plot.clone()));
 //! }
 //! let mut whole = Tree::new();
 //! for (key, content) in leaves {
@@ -43,25 +46,25 @@
 //! assert_eq!(tree.root(), whole.root());
 //!
 //! // A read opens the plot of its key.
-//! assert_eq!(field.get(b"grape")?.as_deref(), Some(&b"blue"[..]));
+//! assert_eq!(fields.get(b"grape")?.as_deref(), Some(&b"blue"[..]));
 //!
 //! // So does a write, for the hash of the plot after it.
 //! let green = Digest::of(b"green");
-//! let page = field.read(tree.plot(b"apple").unwrap().place())?;
-//! let becomes = page.becomes(&[(b"apple", Some(green))]).unwrap();
+//! let written = [(b"apple".to_vec(), Some(green))];
+//! tend(&mut tree, &written, &fields, NonZeroUsize::MIN)?;
 //! whole.insert(b"apple", green);
-//! assert_eq!(becomes.hash(), whole.root());
+//! assert_eq!(tree.root(), whole.root());
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
 //! [`Plot`]: oleaph_crypto::merkle::Plot
 
 mod bounds;
+mod drawing;
 mod error;
 mod field;
 mod fields;
 mod leaves;
-mod len;
 mod merge;
 mod naming;
 mod nursery;
