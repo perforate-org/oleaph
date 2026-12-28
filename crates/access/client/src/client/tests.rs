@@ -412,10 +412,17 @@ pub(super) struct Stopped {
     moved: Mutex<u64>,
     /// Waits longer than this last for good, if a test says so.
     longest: Mutex<Option<Duration>>,
+    /// How many waits ended in vain.
+    vain: Mutex<u32>,
 }
 
 #[cfg(feature = "bft")]
 impl Stopped {
+    /// How many times someone paused.
+    pub(super) fn paused(&self) -> u32 {
+        *self.pauses.lock()
+    }
+
     /// Moves the clock on by `length`.
     fn move_on(&self, length: Duration) {
         let mut moved = self.moved.lock();
@@ -424,6 +431,9 @@ impl Stopped {
             .unwrap();
     }
 }
+
+/// More waits than any test here makes in vain.
+const MOST_VAIN: u32 = 10_000;
 
 impl Time for Stopped {
     fn now(&self) -> Deadline {
@@ -447,6 +457,17 @@ impl Time for Stopped {
         let lasts = self.longest.lock().is_some_and(|longest| limit > longest);
         if done.is_none() && lasts {
             return Some(future.await);
+        }
+        if done.is_none() {
+            let vain = {
+                let mut vain = self.vain.lock();
+                *vain = vain.checked_add(1).unwrap();
+                *vain
+            };
+            // One who waits over and over fails its test instead of hanging it.
+            if vain > MOST_VAIN {
+                std::future::pending::<()>().await;
+            }
         }
         done
     }
