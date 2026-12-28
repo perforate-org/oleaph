@@ -114,7 +114,14 @@ impl Procedures {
             return Err(Abort::Ungranted);
         }
         let kept = Kept::installed(modules::body(digest), self.allowance(), digest);
-        Ok(kept.reaching(grants.graph()).noted(self.journal.of(app)))
+        let noting = self.journal.of(app);
+        // One that names its version is of nobody who gets either.
+        let editions = self.apps.get(app).filter(|_| call.edition().is_none());
+        let noting = match editions.and_then(Editions::candidate) {
+            Some(candidate) => noting.comparing(candidate, call.person()),
+            None => noting,
+        };
+        Ok(kept.reaching(grants.graph()).noted(noting))
     }
 
     /// What `app` answered HTTP requests in this process.

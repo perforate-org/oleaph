@@ -5,7 +5,7 @@
     reason = "evidence is a product of ratios, and a rounding error hardly changes it"
 )]
 
-use oleaph_storage::Share;
+use oleaph_storage::{Failing, Share};
 
 /// How many times as likely as others whoever gets the new version may be to
 /// fail, if it is worse. The last stands for a version before that fails
@@ -43,6 +43,13 @@ impl Evidence {
     pub const NONE: Self = Self {
         each: [0.0; WORSE.len()],
     };
+
+    /// That of everyone whom `failing` counts.
+    #[must_use]
+    pub fn of(failing: &Failing) -> Self {
+        let counts = failing.counts().into_iter();
+        counts.fold(Self::NONE, |all, (share, failed)| all.and(share, failed))
+    }
 
     /// The evidence with that of more people who failed for the first time,
     /// while `share` of all got the new version: `new` who got it, and `old`
@@ -88,6 +95,8 @@ fn times(count: u32, of: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_codec::Reader;
+
     use super::*;
 
     fn share(text: &str) -> Share {
@@ -134,6 +143,27 @@ mod tests {
             last.map(|(_, failed)| failed)
         };
         (1..=runs).map(run).collect()
+    }
+
+    #[test]
+    fn whoever_was_failed_is_evidence_at_the_share_of_then() {
+        // One person at a share of 5%, and three of 50%, whoever of
+        // them got the new version.
+        let mut out = 1_u64.to_le_bytes().to_vec();
+        out.extend_from_slice(&4_u32.to_le_bytes());
+        for (name, at) in [(1_u8, "5%"), (2, "50%"), (3, "50%"), (4, "50%")] {
+            out.extend_from_slice(&[name; 16]);
+            share(at).encode(&mut out);
+        }
+        let failing = Failing::decode(&mut Reader::new(&out)).unwrap();
+        let counts: Vec<_> = failing.counts().into_iter().collect();
+        let [(few, one), (half, three)] = counts.as_slice() else {
+            panic!("two shares: {counts:?}");
+        };
+        let expected = Evidence::NONE.and(*few, *one).and(*half, *three);
+        assert_eq!(Evidence::of(&failing), expected);
+        assert_ne!(expected, Evidence::NONE);
+        assert_eq!(Evidence::of(&Failing::new(1)), Evidence::NONE);
     }
 
     #[test]

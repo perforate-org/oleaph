@@ -64,9 +64,9 @@ pub use command::install::{
     Allowance, AppName, Backed, BadAppName, BadBodies, BadCurb, BadDestination, BadEdition,
     BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShare, BadShown, BadSizes,
     BadWriters, Bodies, Caller, Candidate, Curb, Debut, Destination, Destinations, Edition,
-    Editions, Exceeds, Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Manifest, Measure,
-    Packed, Person, ReadFuel, Role, Searchable, Share, Shown, Sizes, Unmade, Unpacked, Writers,
-    is_label,
+    Editions, Exceeds, Failing, Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Manifest,
+    Measure, Packed, Person, ReadFuel, Role, Searchable, Share, Shown, Sizes, Unmade, Unpacked,
+    Writers, is_label,
 };
 pub use command::kept::bucket::{BadBucketName, BucketName};
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};

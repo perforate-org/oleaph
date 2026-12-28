@@ -4,7 +4,6 @@ use oleaph_crypto::Principal;
 
 use super::apps::{in_shop, install, of_shop, prepare, shop, version};
 use super::{apply, called, interpreting};
-use crate::Editions;
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::body::Digest;
@@ -17,6 +16,7 @@ use crate::group;
 use crate::outcome::Outcome;
 use crate::state::KvState;
 use crate::version::Version;
+use crate::{Edition, Editions, Incoming, Method, Shown};
 
 /// Has `share` of the people get the version of `body` of `shop`, which runs
 /// that of `live`, once the shard has both.
@@ -119,4 +119,36 @@ fn a_call_says_whom_it_is_of_and_round_trips() {
     assert_eq!(of_shop().of_person(Some(person)).of_person(None), of_shop());
     let by_digest = Call::new(Digest::component(b"x"), Vec::new(), Vec::new());
     assert_eq!(by_digest.clone().of_person(Some(person)), by_digest);
+}
+
+#[test]
+fn whom_either_version_fails_is_told_once() {
+    interpreting();
+    let mut state = KvState::default();
+    let _old = install(&mut state, 1, version("fail"));
+    let _new = install(&mut state, 2, version("echo"));
+    let incoming = Incoming::new(Method::Get, "/", Vec::new(), Vec::new());
+    let asked = |name: u8| {
+        let call = Call::web(shop(), &incoming).unwrap();
+        call.of_person(Some(Person::named(&[name])))
+    };
+    let _before = apply(&mut state, 3, asked(0));
+    assert_eq!(state.told(&shop()).failing(), None, "there is one version");
+    widen(&mut state, 4, ("fail", "echo"), "50%");
+    let mut at = 4;
+    for name in (0..20).chain(0..20) {
+        at += 1;
+        let _answered = apply(&mut state, at, asked(name));
+    }
+    let tried = Shown::beside(shop(), Edition::of(Digest::component(b"fail")));
+    let _tried = apply(&mut state, 50, Call::web(tried, &incoming).unwrap());
+
+    let told = state.told(&shop());
+    let failing = told.failing().unwrap();
+    assert_eq!(failing.turn(), 1);
+    let counts: Vec<_> = failing.counts().into_values().collect();
+    let [(0, old)] = counts.as_slice() else {
+        panic!("only the old one fails: {counts:?}");
+    };
+    assert!((4..16).contains(old), "about half of 20: {old}");
 }
