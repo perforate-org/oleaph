@@ -14,8 +14,8 @@
 //! it. A subtree that its own tree holds just so it does not ask for, and
 //! of one that it asks for it tells which small ones it has within: the
 //! leaves of those are not sent. So it takes about what changed, however
-//! the changes lie. This
-//! is how Merkle trees are reconciled since Demers et al. (PODC 1987), and
+//! the changes lie, and finds which of its own keys go as it does. This is
+//! how Merkle trees are reconciled since Demers et al. (PODC 1987), and
 //! how Ethereum's nodes heal their state.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +26,7 @@ use oleaph_crypto::merkle::{Digest, Path, Twig, cut};
 use oleaph_storage::{Fielded, StateLeaves};
 
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Part, Tips};
-use crate::replica::{Haul, Load, Owns, Portion, Spool, Spooled};
+use crate::replica::{Between, Haul, Load, Near, Owns, Placed, Portion, Spool, Spooled};
 
 /// How many parts it asks for at once.
 const WINDOW: usize = 8;
@@ -78,17 +78,28 @@ impl Spare {
 #[derive(Debug)]
 enum Found {
     /// The replica's own tree has it.
-    Own(Twig),
+    Own(Twig, Between),
     /// It took it.
-    Taken(Twig, Spooled),
+    Taken(Twig, Spooled, Between),
+}
+
+impl Found {
+    /// Has the replica look again for what goes before it.
+    const fn doubt(&mut self) {
+        match self {
+            Self::Own(_, between) | Self::Taken(_, _, between) => *between = Between::Unsought,
+        }
+    }
 }
 
 /// A subtree to ask for.
 #[derive(Debug)]
 struct Wanted {
     hash: Digest,
-    /// What it has where that lies.
-    tips: Tips,
+    /// Where it lies, but for the whole tree.
+    at: Option<Twig>,
+    /// The keys the replica has there, from when it asks for it on.
+    near: Option<Near>,
 }
 
 /// The keys of the state, as far as the replica took them in.
@@ -100,38 +111,77 @@ struct Keys {
     found: BTreeMap<Path, Found>,
     /// What it took for a state it gave up for this one.
     spare: Spare,
+    /// The height of the replica when it had what it was found to have, if it
+    /// was sure then.
+    by: Option<Height>,
 }
 
 impl Keys {
     /// Wants all of the tree of hash `hash`.
     fn start(&mut self, hash: Digest) {
-        let tips = Tips::default();
-        let _new = self.wanted.insert(Path::TOP, Wanted { hash, tips });
+        let (at, near) = (None, None);
+        let _new = self.wanted.insert(Path::TOP, Wanted { hash, at, near });
     }
 
     /// Has the subtree `twig` at `way` as `own` does, or as what it took
     /// before, or else wants it.
     fn want(&mut self, way: Path, twig: Twig, own: &impl Owns) {
         if own.holds(&twig) {
-            let _new = self.found.insert(way, Found::Own(twig));
+            let own = Found::Own(twig, Between::Unsought);
+            let _new = self.found.insert(way, own);
         } else if let Some(taken) = self.spare.take(&twig) {
             let (twigs, leaves): (Vec<_>, Vec<_>) = taken.into_iter().unzip();
             let ways = below(&twigs);
             for ((part, held), on) in twigs.into_iter().zip(leaves).zip(&ways) {
-                let _new = self.found.insert(way.then(on), Found::Taken(part, held));
+                let taken = Found::Taken(part, held, Between::Unsought);
+                let _new = self.found.insert(way.then(on), taken);
             }
         } else {
-            let spare = self.spare.within(&twig).map(Twig::hash);
-            let tips = Tips::of(own.tips(&twig).into_iter().chain(spare));
             let hash = twig.hash();
-            let _new = self.wanted.insert(way, Wanted { hash, tips });
+            let (at, near) = (Some(twig), None);
+            let _new = self.wanted.insert(way, Wanted { hash, at, near });
         }
     }
 
-    /// The ways to the subtrees to ask for, and what it has of each.
-    fn lacking(&self) -> impl Iterator<Item = (Path, Tips)> + '_ {
-        let wanted = self.wanted.iter();
-        wanted.map(|(way, wanted)| (way.clone(), wanted.tips.clone()))
+    /// The ways to the subtrees to ask for.
+    fn lacking(&self) -> impl Iterator<Item = &Path> {
+        self.wanted.keys()
+    }
+
+    /// Looks for what it has of the subtree it asks for at `way`, as `own`
+    /// says.
+    fn tips(&mut self, way: &Path, own: &impl Owns) -> Tips {
+        self.follow(own);
+        let is_sure = self.by.is_some();
+        let Some(wanted) = self.wanted.get_mut(way) else {
+            return Tips::default();
+        };
+        let Some(twig) = &wanted.at else {
+            return Tips::default();
+        };
+        wanted.near = is_sure.then(|| own.near(twig)).flatten();
+        let spare = self.spare.within(twig).map(Twig::hash);
+        match &wanted.near {
+            Some(near) => Tips::of(near.tips().chain(spare)),
+            None => Tips::of(own.tips(twig).into_iter().chain(spare)),
+        }
+    }
+
+    /// Goes by what `own` has now: once that went on, what it was found to have
+    /// is to be looked at again.
+    fn follow(&mut self, own: &impl Owns) {
+        let now = own.at();
+        if now == self.by {
+            return;
+        }
+        self.by = now;
+        self.found.values_mut().for_each(Found::doubt);
+        for wanted in self.wanted.values_mut() {
+            wanted.near = None;
+        }
+        if now.is_some() {
+            self.check(own);
+        }
     }
 
     /// Takes in `portions`, if they make the one wanted at `way`, of which
@@ -149,15 +199,36 @@ impl Keys {
         if hash.is_none() || self.wanted.get(way).map(|wanted| wanted.hash) != hash {
             return false;
         }
-        let _found = self.wanted.remove(way);
+        self.follow(own);
+        let near = self.wanted.remove(way).and_then(|wanted| wanted.near);
+        // The last label of the part before, if that is sure to be there.
+        let mut before: Option<Vec<u8>> = None;
         for ((twig, leaves), below) in pieces.into_iter().zip(&below(&twigs)) {
             let way = way.then(below);
-            if let Some(leaves) = leaves {
-                let taken = Found::Taken(twig, self.spare.spool.keep(leaves));
-                let _new = self.found.insert(way, taken);
+            let last = twig.last().to_vec();
+            let between = |is_in: &dyn Fn(&[u8]) -> bool| {
+                let known = near.as_ref().zip(before.as_deref());
+                known.map_or(Between::Unsought, |(near, before)| {
+                    near.between(before, &last, is_in)
+                })
+            };
+            let found = if let Some(leaves) = leaves {
+                let has = |label: &[u8]| {
+                    let at = leaves.binary_search_by(|(held, _)| held.as_slice().cmp(label));
+                    at.is_ok()
+                };
+                let between = between(&has);
+                Found::Taken(twig, self.spare.spool.keep(leaves), between)
+            } else if near.as_ref().is_some_and(|near| near.holds(&twig)) {
+                let between = between(&|label| label >= twig.first());
+                Found::Own(twig, between)
             } else {
                 self.want(way, twig, own);
-            }
+                before = None;
+                continue;
+            };
+            let _new = self.found.insert(way, found);
+            before = Some(last);
         }
         true
     }
@@ -166,8 +237,8 @@ impl Keys {
     /// it went on meanwhile.
     fn check(&mut self, own: &impl Owns) {
         let gone = self.found.iter().filter_map(|(way, found)| match found {
-            Found::Own(twig) if !own.holds(twig) => Some((way.clone(), twig.clone())),
-            Found::Own(_) | Found::Taken(..) => None,
+            Found::Own(twig, _) if !own.holds(twig) => Some((way.clone(), twig.clone())),
+            Found::Own(..) | Found::Taken(..) => None,
         });
         for (way, twig) in gone.collect::<Vec<_>>() {
             let _stale = self.found.remove(&way);
@@ -175,20 +246,20 @@ impl Keys {
         }
     }
 
-    /// What makes the replica's own keys these.
-    fn loads(self) -> Vec<Load> {
+    /// What makes the replica's own keys these, and the height it was at.
+    fn loads(self) -> (Option<Height>, Vec<Placed>) {
         let loads = self.found.into_values().map(|found| match found {
-            Found::Own(twig) => Load::Own(twig),
-            Found::Taken(_, leaves) => Load::Taken(leaves),
+            Found::Own(twig, between) => (between, Load::Own(twig)),
+            Found::Taken(_, leaves, between) => (between, Load::Taken(leaves)),
         });
-        loads.collect()
+        (self.by, loads.collect())
     }
 
     /// What it took.
     fn into_spare(mut self) -> Spare {
         let taken = self.found.into_values().filter_map(|found| match found {
-            Found::Taken(twig, leaves) => Some((twig.first().to_vec(), (twig, leaves))),
-            Found::Own(_) => None,
+            Found::Taken(twig, leaves, _) => Some((twig.first().to_vec(), (twig, leaves))),
+            Found::Own(..) => None,
         });
         self.spare.held.extend(taken);
         self.spare
@@ -219,6 +290,14 @@ fn pieces(portions: Vec<Portion>) -> Option<Vec<(Twig, Option<StateLeaves>)>> {
     Some(pieces)
 }
 
+/// A part it lacks.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Lacked {
+    Manifest,
+    Chunk(u32),
+    Keys(Path),
+}
+
 /// How the parts of a state come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pace {
@@ -239,7 +318,7 @@ pub(crate) struct Catchup<C> {
     chunks: BTreeMap<u32, Vec<u8>>,
     keys: Keys,
     /// The parts asked for and not yet taken in.
-    asked: BTreeSet<Part>,
+    asked: BTreeSet<Lacked>,
     pace: Pace,
     /// The heights of the newer states it was shown and passed over for this
     /// one: the last, and how many.
@@ -323,28 +402,29 @@ impl<C> Catchup<C> {
         outlasts
     }
 
-    /// Notes that the part `is_it` tells came.
-    fn came(&mut self, is_it: impl Fn(&Part) -> bool) {
+    /// Notes that `part` came.
+    fn came(&mut self, part: &Lacked) {
         let before = match self.pace {
             Pace::Coming(before) => before,
             Pace::Stalled => 0,
         };
         self.pace = Pace::Coming(before.saturating_add(1));
-        self.asked.retain(|part| !is_it(part));
+        let _asked = self.asked.remove(part);
     }
 
     /// The parts it lacks, in the order it asks for them.
-    fn parts(&self) -> impl Iterator<Item = Part> + '_ {
-        let first = self.manifest.is_none().then_some(Part::Manifest);
-        let chunks = self.lacking().map(|(index, _)| Part::Chunk(index));
-        let keys = self.keys.lacking().map(|(way, tips)| Part::Keys(way, tips));
+    fn parts(&self) -> impl Iterator<Item = Lacked> + '_ {
+        let first = self.manifest.is_none().then_some(Lacked::Manifest);
+        let chunks = self.lacking().map(|(index, _)| Lacked::Chunk(index));
+        let keys = self.keys.lacking().cloned().map(Lacked::Keys);
         first.into_iter().chain(chunks).chain(keys)
     }
 
-    /// The parts to ask `members` for next, each in turn.
-    pub(crate) fn asks(&mut self, members: &[NodeId]) -> Vec<(NodeId, Part)> {
+    /// The parts to ask `members` for next, each in turn: `own` has what its own
+    /// tree does.
+    pub(crate) fn asks(&mut self, members: &[NodeId], own: &impl Owns) -> Vec<(NodeId, Part)> {
         let room = WINDOW.saturating_sub(self.asked.len());
-        let parts: Vec<Part> = self
+        let parts: Vec<Lacked> = self
             .parts()
             .filter(|part| !self.asked.contains(part))
             .take(room)
@@ -355,6 +435,14 @@ impl<C> Catchup<C> {
             .filter_map(|part| {
                 let member = *members.get(self.turn.checked_rem(members.len())?)?;
                 self.turn = self.turn.wrapping_add(1);
+                let part = match part {
+                    Lacked::Manifest => Part::Manifest,
+                    Lacked::Chunk(index) => Part::Chunk(index),
+                    Lacked::Keys(way) => {
+                        let tips = self.keys.tips(&way, own);
+                        Part::Keys(way, tips)
+                    }
+                };
                 Some((member, part))
             })
             .collect()
@@ -367,7 +455,7 @@ impl<C> Catchup<C> {
             && height == self.height()
             && manifest.root() == self.state.root();
         if named {
-            self.came(|part| *part == Part::Manifest);
+            self.came(&Lacked::Manifest);
             // A tree of no keys has no subtree to ask for.
             if Twig::root(&[]) != Some(manifest.keys()) {
                 self.keys.start(manifest.keys());
@@ -395,7 +483,7 @@ impl<C> Catchup<C> {
                 .as_ref()
                 .is_some_and(|manifest| manifest.holds(index, &bytes));
         if named {
-            self.came(|part| *part == Part::Chunk(index));
+            self.came(&Lacked::Chunk(index));
             drop(self.chunks.insert(index, bytes));
         }
         named
@@ -412,7 +500,7 @@ impl<C> Catchup<C> {
     ) -> bool {
         let named = height == self.height() && self.keys.portions(&way, portions, own);
         if named {
-            self.came(|part| matches!(part, Part::Keys(at, _) if *at == way));
+            self.came(&Lacked::Keys(way));
         }
         named
     }
@@ -423,7 +511,10 @@ impl<C> Catchup<C> {
         if self.parts().next().is_some() {
             return Err(Box::new(self));
         }
-        self.keys.check(own);
+        self.keys.follow(own);
+        if self.keys.by.is_none() {
+            self.keys.check(own);
+        }
         if self.parts().next().is_some() {
             return Err(Box::new(self));
         }
@@ -432,7 +523,8 @@ impl<C> Catchup<C> {
         // A manifest counts its chunks in a u32, so they always frame.
         match (Framed::frame(&chunks), keys) {
             (Ok(framed), Some(keys)) => {
-                Ok((self.certificate, Haul::new(framed, keys, self.keys.loads())))
+                let (by, loads) = self.keys.loads();
+                Ok((self.certificate, Haul::placed((framed, keys), by, loads)))
             }
             (Err(_), _) | (_, None) => {
                 let spare = self.keys.into_spare();
@@ -446,14 +538,17 @@ impl<C> Catchup<C> {
 mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_crypto::merkle::{Digest, Path, Tree, Twig};
+    use oleaph_shard::ShardState;
     use oleaph_storage::{
         Command, Fielded, FieldedState, Housing as _, Mend, Retention, StateLeaves, Stock, Version,
         WriteBatch,
     };
+    use proptest::prelude::*;
 
     use super::{Catchup, RUN, Spare, TERM, WINDOW};
     use crate::checkpoint::{Framed, Height, Manifest, Milestone, Part};
-    use crate::replica::{Haul, Larder, Owns, Portion};
+    use crate::fixture::{Tick, ingress, order, vouchers};
+    use crate::replica::{Haul, KeysIn, Larder, Ledger, Owns, Portion, Slack};
 
     /// The manifest of `chunks`.
     fn manifest(chunks: &[Vec<u8>]) -> Manifest {
@@ -478,12 +573,12 @@ mod tests {
         let members = [NodeId::new(1), NodeId::new(2), NodeId::new(3)];
         let mut catchup = Catchup::new(certificate, named, Spare::default());
         assert_eq!(catchup.height(), Height::new(9), "its height");
-        let first = catchup.asks(&members);
+        let first = catchup.asks(&members, &none);
         assert_eq!(wanted(&first), vec![Part::Manifest], "the manifest first");
-        assert!(catchup.asks(&members).is_empty(), "asked once");
+        assert!(catchup.asks(&members, &none).is_empty(), "asked once");
         catchup.again();
         assert_eq!(
-            wanted(&catchup.asks(&members)),
+            wanted(&catchup.asks(&members, &none)),
             vec![Part::Manifest],
             "again"
         );
@@ -500,7 +595,7 @@ mod tests {
         );
         assert!(!catchup.manifest(Height::new(9), manifest), "only once");
 
-        let asks = catchup.asks(&members);
+        let asks = catchup.asks(&members, &none);
         let parts = wanted(&asks);
         assert_eq!(parts.len(), WINDOW, "a window of chunks");
         let askees: Vec<NodeId> = asks.iter().map(|(to, _)| *to).collect();
@@ -508,7 +603,10 @@ mod tests {
             members.iter().all(|member| askees.contains(member)),
             "each in turn"
         );
-        assert!(catchup.asks(&members).is_empty(), "the window is full");
+        assert!(
+            catchup.asks(&members, &none).is_empty(),
+            "the window is full"
+        );
 
         assert!(
             !catchup.chunk(Height::new(9), 0, b"garbage".to_vec()),
@@ -523,7 +621,7 @@ mod tests {
                 catchup.chunk(Height::new(9), index, chunk.clone()),
                 "{index}"
             );
-            let more = catchup.asks(&members);
+            let more = catchup.asks(&members, &none);
             assert!(
                 wanted(&more)
                     .iter()
@@ -544,14 +642,14 @@ mod tests {
         let mut catchup = Catchup::new(certificate, named, Spare::default());
         assert!(catchup.manifest(Height::new(9), manifest(&chunks)));
         catchup.again();
-        let first = wanted(&catchup.asks(&[NodeId::new(1)]));
+        let first = wanted(&catchup.asks(&[NodeId::new(1)], &none));
         assert_eq!(first.len(), WINDOW);
         assert!(catchup.chunk(Height::new(9), 1, chunks[1].clone()));
         catchup.again();
-        let next = wanted(&catchup.asks(&[NodeId::new(1)]));
+        let next = wanted(&catchup.asks(&[NodeId::new(1)], &none));
         assert_eq!(next, [Part::Chunk(8)], "the others may be on their way");
         catchup.again();
-        let lost = wanted(&catchup.asks(&[NodeId::new(1)]));
+        let lost = wanted(&catchup.asks(&[NodeId::new(1)], &none));
         assert_eq!(lost.len(), WINDOW, "none came");
         assert_eq!(lost[..2], [Part::Chunk(0), Part::Chunk(2)]);
     }
@@ -565,7 +663,7 @@ mod tests {
         let newer = |more: u64| Height::new(named.height().get() + more);
         assert!(!catchup.outlasts(newer(1)), "nothing came yet");
         assert_eq!(catchup.passes(), named.height());
-        assert_eq!(wanted(&catchup.asks(&members)), vec![Part::Manifest]);
+        assert_eq!(wanted(&catchup.asks(&members, &none)), vec![Part::Manifest]);
         assert!(catchup.manifest(named.height(), manifest(&chunks)));
         assert!(catchup.outlasts(newer(1)), "some came");
         assert_eq!(catchup.passes(), newer(1), "that one it knows");
@@ -651,7 +749,7 @@ mod tests {
 
     /// The ways to the subtrees it asks for.
     fn ways<C>(catchup: &mut Catchup<C>) -> Vec<Path> {
-        let asks = catchup.asks(&[NodeId::new(1)]);
+        let asks = catchup.asks(&[NodeId::new(1)], &none);
         let ways = asks.into_iter().map(|(_, part)| match part {
             Part::Keys(way, _) => way,
             Part::Manifest | Part::Chunk(_) => panic!("it has the rest"),
@@ -791,7 +889,7 @@ mod tests {
         let mut came = Vec::new();
         let mut asks = Vec::new();
         while let Some((_, part)) = {
-            asks.extend(catchup.asks(&[NodeId::new(1)]));
+            asks.extend(catchup.asks(&[NodeId::new(1)], own));
             asks.pop()
         } {
             let Part::Keys(way, tips) = part else {
@@ -845,7 +943,7 @@ mod tests {
         let mut same = taking(&last, Spare::default());
         assert_eq!(take(&mut same, &later, &none), last.len());
         let mut top = taking(&last, same.into_spare());
-        assert_eq!(top.asks(&[NodeId::new(1)]).len(), 1, "the top alone");
+        assert_eq!(top.asks(&[NodeId::new(1)], &none).len(), 1, "the top alone");
         top.again();
         assert_eq!(take(&mut top, &later, &none), 0);
         // One without any keys takes them all.
@@ -863,5 +961,107 @@ mod tests {
         assert!(!catchup.portions((HEIGHT, Path::TOP), by_hash(&[root]), &none));
         assert!(catchup.portions((HEIGHT, Path::TOP), whole_of(whole), &none));
         assert!(ways(&mut catchup).is_empty(), "all of it");
+    }
+
+    /// Applies a block that writes the keys `writes` say, or deletes them.
+    fn apply(ledger: &mut Ledger, writes: &[(u16, Option<u8>)]) {
+        let batch = writes
+            .iter()
+            .fold(WriteBatch::new(), |batch, (key, value)| {
+                let key = key.to_be_bytes();
+                match value {
+                    Some(value) => batch.put(key, vec![*value; 40]),
+                    None => batch.delete(key),
+                }
+            });
+        // One that writes nothing is no command.
+        let command = Command::Kv(batch).encode().ok();
+        let orders = command.map(|command| order(&ingress(1, 0, command.payload().to_vec())));
+        let block = Tick::untimed(orders.into_iter().collect());
+        let _settled = ledger.apply(&block, &vouchers());
+    }
+
+    /// Those writes, of keys below 600.
+    fn writes(most: usize) -> impl Strategy<Value = Vec<(u16, Option<u8>)>> {
+        let value = proptest::option::weighted(0.7, any::<u8>());
+        proptest::collection::vec((0_u16..600, value), 0..most)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        /// A ledger that lags takes little but what differs, wherever that is
+        /// and whatever goes, also if it goes on meanwhile.
+        #[test]
+        fn a_ledger_takes_what_differs(
+            theirs in writes(12),
+            own in writes(4),
+            later in proptest::option::of(writes(4)),
+            turn in 0_usize..6,
+            in_files in any::<bool>(),
+        ) {
+            let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+            let base: Vec<_> = (0..600).step_by(2).map(|key| (key, Some(1))).collect();
+            let [mut whole, mut behind] = dirs.each_ref().map(|dir| {
+                let ledger = Ledger::new(ShardState::default()).housed(dir.path());
+                let mut ledger = ledger.unwrap();
+                apply(&mut ledger, &base);
+                ledger
+            });
+            if in_files {
+                behind = behind.keeping_in(KeysIn::Files(Slack::DEFAULT));
+                while let Some(gathering) = behind.gathering().unwrap() {
+                    behind.gathered(&gathering.write().unwrap()).unwrap();
+                }
+            }
+            apply(&mut behind, &own);
+            for writes in [&theirs[..], &[], &[], &[]] {
+                apply(&mut whole, writes);
+            }
+            let shelved = whole.state().kv().clone().shelving().unwrap().write().unwrap();
+            let stock = Stock::of(&shelved);
+            let all = stock.leaves(b"k", b"l").unwrap();
+            let each: Vec<Twig> = all.chunks(1)
+                .map(|leaf| Twig::over(leaf, Fielded::named).unwrap()).collect();
+            let larder = Larder::new(Twig::bundle(&each, 8), stock);
+            let encoded = whole.encoded();
+            let manifest = encoded.manifest().unwrap();
+            let state = Milestone::new(whole.height(), manifest.root());
+            let mut catchup = Catchup::new((), state, Spare::default());
+            prop_assert!(catchup.manifest(state.height(), manifest));
+            for (index, chunk) in (0..).zip(Framed::read(encoded.framed()).unwrap().chunks()) {
+                prop_assert!(catchup.chunk(state.height(), index, chunk.to_vec()));
+            }
+            let (mut came, mut answers) = (0, 0);
+            let mut later = later;
+            let haul = loop {
+                let asks = catchup.asks(&[NodeId::new(1)], &behind);
+                for (_, part) in asks {
+                    if answers == turn && let Some(writes) = later.take() {
+                        apply(&mut behind, &writes);
+                    }
+                    answers += 1;
+                    let Part::Keys(way, tips) = part else {
+                        panic!("it has the rest");
+                    };
+                    let portions = larder.help(&way, &tips).unwrap().unwrap();
+                    came += portions.iter().map(|portion| match portion {
+                        Portion::Twig(_) => 0,
+                        Portion::Leaves(leaves) => leaves.len(),
+                    }).sum::<usize>();
+                    let _taken = catchup.portions((state.height(), way), portions, &behind);
+                }
+                catchup = match catchup.finish(&behind) {
+                    Ok(((), haul)) => break haul,
+                    Err(catchup) => *catchup,
+                };
+                prop_assert!(answers < 100, "it comes to an end");
+            };
+            prop_assert!(came <= (theirs.len() + own.len()) * 6 + 12, "{came}");
+            let _kept = behind.leap(state, &haul).unwrap();
+            prop_assert_eq!(behind.state().kv(), whole.state().kv());
+            prop_assert_eq!(behind.attested(), behind.afresh());
+            prop_assert_eq!(behind.encoded().keys(), encoded.keys());
+        }
     }
 }

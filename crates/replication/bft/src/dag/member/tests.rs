@@ -1214,7 +1214,10 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
         hear(&mut transfer, unsaid, none).is_empty(),
         "not what it says"
     );
-    assert!(transfer.beat(none).is_empty(), "it takes none");
+    assert!(
+        transfer.beat(none, &|_: &_| false).is_empty(),
+        "it takes none"
+    );
     // The state at six it takes, and asks for the manifest: again
     // when no answer comes.
     let ask = vec![Message::Part(written, Part::Manifest)];
@@ -1223,10 +1226,14 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
     let again = hear(&mut transfer, (*shown).clone(), none);
     assert!(again.is_empty(), "it takes it already");
     assert!(transfer.taken(&|_: &_| false).is_none(), "no part yet");
-    assert_eq!(asked(transfer.beat(before)), ask, "it goes on");
+    assert_eq!(
+        asked(transfer.beat(before, &|_: &_| false)),
+        ask,
+        "it goes on"
+    );
     // Its own blocks bring it as far: it takes the state no more.
-    assert!(transfer.beat(written).is_empty());
-    assert!(transfer.beat(before).is_empty());
+    assert!(transfer.beat(written, &|_: &_| false).is_empty());
+    assert!(transfer.beat(before, &|_: &_| false).is_empty());
 }
 
 #[test]

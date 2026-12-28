@@ -18,6 +18,7 @@ use self::layers::Layers;
 pub use self::layers::{Shelf, Shelved, Shelving};
 pub use self::mending::{Mend, Mending};
 pub use self::range::FieldedRange;
+use self::stock::digests;
 pub use self::stock::{StateLeaves, Stock};
 use self::tallies::{Crowded, Cutting, Tallies, Tally};
 use super::paged::decode;
@@ -206,6 +207,27 @@ impl Fielded {
         written
             .map(|(key, versions)| (label(key), digest(&versions.into())))
             .collect()
+    }
+
+    /// The labels from `first` to `last` of the keys, in order, each with the
+    /// digest that the tree has for its leaf.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read.
+    pub fn digests(&self, first: &[u8], last: &[u8]) -> Result<Vec<(Vec<u8>, Digest)>, PagedError> {
+        let held = self.fields().map(|fields| digests(fields, first, last));
+        let mut held = held.transpose()?.unwrap_or_default();
+        // No label is between one and that with a 0 after it.
+        let end = [last, &[0]].concat();
+        let within = Bounds::new(first.to_vec(), Some(end));
+        for (label, digest) in self.written(&within) {
+            let _older = match digest {
+                Some(digest) => held.insert(label, digest),
+                None => held.remove(&label),
+            };
+        }
+        Ok(held.into_iter().collect())
     }
 
     /// The keys that `shelf` names in the directory `dir`, no version newer

@@ -28,7 +28,7 @@ use oleaph_storage::{
 pub use self::allowance::{Allowance, Share};
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group};
-pub(crate) use self::haul::{Haul, Load, Owns, Spool, Spooled};
+pub(crate) use self::haul::{Between, Haul, Load, Near, Owns, Placed, Spool, Spooled};
 pub use self::parted::Parted;
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
@@ -876,7 +876,7 @@ impl Ledger {
             let bytes = in_memory(mending.keys().changed(), mending.keys().waiting());
             self.keeping_in != KeysIn::Memory || self.share.owes(bytes)
         };
-        let (keys, mut tree) = haul.given(keys, &self.tree, is_due)?;
+        let (keys, mut tree) = haul.given(keys, self, is_due)?;
         let ((shard, receipts, imports, apps, terms, _annals, callers), kept) =
             decode(haul.framed(), keys).map_err(undecodable)?;
         let held = (&receipts, &imports);

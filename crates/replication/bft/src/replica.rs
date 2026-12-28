@@ -18,7 +18,7 @@ pub(crate) use self::ledger::Course;
 pub use self::ledger::{
     Allowance, KeysIn, Ledger, Parted, Settled, Share, Slack, Unwhole, reunite,
 };
-pub(crate) use self::ledger::{Haul, Load, Owns, Spool, Spooled};
+pub(crate) use self::ledger::{Between, Haul, Load, Near, Owns, Placed, Spool, Spooled};
 pub(crate) use self::ledger::{Rehearsed, Rehearsing};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub(crate) use self::pieces::{Larder, Portion, read_leaves, write_leaves};

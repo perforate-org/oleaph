@@ -74,12 +74,7 @@ impl Stock {
     ///
     /// When a file cannot be read.
     pub fn digests(&self, first: &[u8], last: &[u8]) -> Result<Vec<(Vec<u8>, Digest)>, PagedError> {
-        let mut held = BTreeMap::new();
-        let leaves = self.fields.digests(Bound::Included(first));
-        for leaf in leaves.take_while(|leaf| is_up_to(leaf, last)) {
-            let (label, digest) = leaf?;
-            let _older = held.insert(label, digest);
-        }
+        let mut held = digests(&self.fields, first, last)?;
         for layer in &self.layers {
             let changed = layer.leaves(Bound::Included(first));
             for leaf in changed.take_while(|leaf| is_up_to(leaf, last)) {
@@ -93,6 +88,18 @@ impl Stock {
         }
         Ok(held.into_iter().collect())
     }
+}
+
+/// The labels from `first` to `last` of the leaves in `fields`, each with the
+/// digest of its content.
+pub(super) fn digests(
+    fields: &Fields,
+    first: &[u8],
+    last: &[u8],
+) -> Result<BTreeMap<Vec<u8>, Digest>, PagedError> {
+    let leaves = fields.digests(Bound::Included(first));
+    let leaves = leaves.take_while(|leaf| is_up_to(leaf, last));
+    Ok(leaves.collect::<Result<_, _>>()?)
 }
 
 /// Whether `leaf` is no further than `last`, or could not be read.

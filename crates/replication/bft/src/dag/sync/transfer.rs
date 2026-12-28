@@ -247,14 +247,14 @@ impl Transfer {
         &mut self,
         next: Namer,
         succession: &Succession,
-        own: Height,
+        (own, own_keys): (Height, &impl Owns),
     ) -> Vec<(NodeId, Message)> {
         if succession.state().height() <= self.reaches(own) {
             return Vec::new();
         }
         let shown = Message::Succeeded(Box::new(succession.clone()));
         self.begin(Named { by: next, shown }, succession.state());
-        self.asks()
+        self.asks(own_keys)
     }
 
     /// How far the state it takes brings a member whose ledger is at `own`.
@@ -315,14 +315,15 @@ impl Transfer {
     }
 
     /// What to ask the others of the committee that named the state it
-    /// takes for next, each in turn.
-    fn asks(&mut self) -> Vec<(NodeId, Message)> {
+    /// takes for next, each in turn: its own keys its ledger has, as
+    /// `own_keys` says.
+    fn asks(&mut self, own_keys: &impl Owns) -> Vec<(NodeId, Message)> {
         let Some(taking) = self.taking.as_mut() else {
             return Vec::new();
         };
         let height = taking.height();
         let others = taking.certificate().by.others.clone();
-        let asks = taking.asks(&others).into_iter();
+        let asks = taking.asks(&others, own_keys).into_iter();
         asks.map(|(other, part)| (other, Message::Part(height, part)))
             .collect()
     }
@@ -400,18 +401,22 @@ impl Transfer {
             | Message::Succeeded(_)
             | Message::Awaits => {}
         }
-        self.asks()
+        self.asks(own_keys)
     }
 
     /// What to ask for again of the state it takes, a beat after it
     /// asked: nothing once the member's own blocks brought its ledger,
-    /// at `own`, as far as that state.
-    pub(in crate::dag) fn beat(&mut self, own: Height) -> Vec<(NodeId, Message)> {
+    /// at `own`, which has the keys that `own_keys` says, as far as that state.
+    pub(in crate::dag) fn beat(
+        &mut self,
+        own: Height,
+        own_keys: &impl Owns,
+    ) -> Vec<(NodeId, Message)> {
         if self.taking().is_some_and(|taking| taking <= own) {
             self.stop();
         }
         self.again();
-        self.asks()
+        self.asks(own_keys)
     }
 
     /// The state it took, once it has every part. The keys it was to take
