@@ -58,5 +58,6 @@ Each list says yes or no with an example, and tests compare it with the code.
 | [Architecture](architecture.md) | consensus, transactions, guarantees, checks, and where the code is |
 | [Specifications](../specs/README.md) | models of the protocols, in Quint |
 | [Proofs](../verus/README.md) | what Verus proves |
+| [What backs the promises](promises.md) | which of these pages' promises are proved, checked or tested |
 | [Proof of the consensus](../lean/README.md) | what Lean proves of the `bft` consensus |
 | [Breaking real nodes](../outside/README.md) | tests from outside |
