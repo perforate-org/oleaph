@@ -213,6 +213,9 @@ mod tests {
         (0..most).map_while(|_| ward.place(address)).collect()
     }
 
+    //= docs/protection.md#connections
+    //# An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of
+    //# those connections: 32 at least and 1,024 at most.
     #[test]
     fn those_of_one_network_are_from_one_place() {
         let network = |address: &str| Network::of(address.parse().unwrap());
@@ -222,6 +225,9 @@ mod tests {
         assert_ne!(network("2001:db8:0:1::1"), network("2001:db8:0:2::1"));
     }
 
+    //= docs/protection.md#connections
+    //# An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of
+    //# those connections: 32 at least and 1,024 at most.
     #[test]
     fn those_from_one_network_leave_places_to_others() {
         let room = Room::of(768);
@@ -248,6 +254,9 @@ mod tests {
         assert_eq!(places(&crate::HERE.ward(), from(1), 1000).len(), 3);
     }
 
+    //= docs/protection.md#connections
+    //# An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of
+    //# those connections: 32 at least and 1,024 at most.
     #[test]
     fn how_many_one_network_may_take_is_bounded_both_ways() {
         for (most, each) in [(40, 32), (1 << 20, 1024), (usize::MAX, 1024)] {
@@ -256,6 +265,9 @@ mod tests {
         }
     }
 
+    //= docs/protection.md#connections
+    //# **A proxy on the same machine has no such limit,** nor has any other
+    //# connection from there.
     #[test]
     fn those_from_this_machine_may_come_from_anywhere() {
         let ward = Room::of(768).ward();
@@ -265,6 +277,8 @@ mod tests {
         }
     }
 
+    //= docs/protection.md#connections
+    //# **Every port keeps some connections for its own clients**, 64 at most
     #[test]
     fn a_crowd_at_one_door_leaves_places_at_another() {
         let room = Room::of(320);
@@ -288,6 +302,8 @@ mod tests {
         assert_eq!(room.0.lock().open, 320);
     }
 
+    //= docs/protection.md#connections
+    //# **Every port keeps some connections for its own clients**, 64 at most
     #[test]
     fn a_large_room_keeps_no_more_than_enough_for_a_door() {
         let room = Room::of(1 << 20);

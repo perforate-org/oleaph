@@ -18,6 +18,8 @@ fn there() -> Asked {
     asked
 }
 
+//= docs/tables.md#enumerated-types
+//# they compare and sort in the order that the type says
 #[test]
 fn labels_are_in_the_order_that_their_type_says() {
     there().agrees(&[
@@ -87,6 +89,9 @@ fn a_type_may_have_more_labels() {
     asked.sql_fails("ALTER TYPE other ADD VALUE 'x'", "other");
 }
 
+//= docs/tables.md#enumerated-types
+//# `RENAME VALUE` writes the rows that have the label anew, and is refused
+//# while a condition or a view says the label
 #[test]
 fn a_label_may_be_another() {
     let mut asked = there();
@@ -107,6 +112,9 @@ fn a_label_may_be_another() {
     asked.sql_fails("ALTER TYPE mood RENAME VALUE 'fine' TO 'happy'", "happy");
 }
 
+//= docs/tables.md#enumerated-types
+//# `RENAME VALUE` writes the rows that have the label anew, and is refused
+//# while a condition or a view says the label
 #[test]
 fn a_label_stays_that_a_condition_or_a_view_says() {
     let mut asked = there();
@@ -136,6 +144,8 @@ fn a_type_may_have_another_name() {
     assert_eq!(types, ["feeling", "other"]);
 }
 
+//= docs/tables.md#enumerated-types
+//# A type that a condition or a view names keeps its name.
 #[test]
 fn a_type_keeps_the_name_that_a_condition_says() {
     let mut asked = there();
@@ -145,6 +155,9 @@ fn a_type_keeps_the_name_that_a_condition_says() {
     asked.does("ALTER TYPE mood RENAME TO feeling");
 }
 
+//= docs/tables.md#enumerated-types
+//# A type with columns of it cannot be dropped, unless the statement says
+//# `CASCADE`, which drops the columns.
 #[test]
 fn a_type_stays_as_long_as_what_is_of_it() {
     let mut asked = there();
@@ -160,6 +173,8 @@ fn a_type_stays_as_long_as_what_is_of_it() {
     asked.does("DROP TYPE mood");
 }
 
+//= docs/tables.md#enumerated-types
+//# A type that a condition or a view names keeps its name.
 #[test]
 fn a_type_that_only_an_expression_names_stays_too() {
     let mut asked = there();
@@ -188,6 +203,8 @@ fn a_column_may_become_one_of_labels() {
     asked.sql_fails("CREATE TABLE u (m nothing)", "of this type");
 }
 
+//= docs/tables.md#enumerated-types
+//# A row with a label that the other lacks has it refused.
 #[test]
 fn a_type_is_made_anew_with_fewer_labels() {
     // What Prisma's migrations say, within one transaction.

@@ -254,6 +254,9 @@ fn run(seed: u64) -> (Checked, u64) {
     })
 }
 
+//= docs/architecture.md#consensus
+//# With `3f + 1` members, the shard stays correct even if `f` of them fail or
+//# lie.
 #[test]
 fn a_lying_member_cannot_break_serializability() {
     let seeds = seeds();
