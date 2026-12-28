@@ -108,14 +108,17 @@ Oleaph DB is the base. The services keep their state in its spaces.
 ## Not there yet
 
 - Packages: the clients are not on npm or PyPI, and there are no binaries to download.
-- Shortest paths in GQL, and `COPY` and `LISTEN` for PostgreSQL clients.
+- Shortest paths in GQL, `LISTEN` and views for PostgreSQL clients, and streams for Redis clients.
+  What works is listed for [SQL](docs/support/sql.md), [GQL](docs/support/gql.md),
+  [Redis](docs/support/redis.md) and [S3](docs/support/s3.md).
 - Independent operators for `bft`, and an audit.
 
 ## Documentation
 
 - **Use it**: [getting a node](docs/install.md) · [cluster](docs/cluster.md) ·
   [Redis](docs/redis.md) · [GQL and SQL](docs/queries.md) · [tables](docs/tables.md) ·
-  [PostgreSQL](docs/postgresql.md) · [search](docs/search.md)
+  [PostgreSQL](docs/postgresql.md) · [search](docs/search.md) ·
+  [AI assistants](docs/assistants.md) · [every command and option](docs/commands.md)
 - **Operate it**: [HTTPS](docs/https.md) · [backup and restore](docs/backup.md) ·
   [copies elsewhere](docs/copies.md) · [`bft` committees](docs/bft.md) ·
   [sharing a shard](docs/shared-shards.md)
