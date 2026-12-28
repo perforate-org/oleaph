@@ -345,7 +345,7 @@ impl<'k> Sketch<'k> {
         let hash_of = |at: usize| Some(parts.get(at)?.part().hash());
         // What it shows nothing of, below a branch over something it shows,
         // is a part of it, and a branch over some on both sides has a hash.
-        let shown = forks.iter().filter(|fork| fork.marked() > 0);
+        let shown = forks.iter().filter(|fork| fork.marked() != 0);
         let rests = shown.flat_map(|fork| &fork.sides);
         let rests = rests.filter(|side| side.marked == 0);
         let mut hashes = Hashes::of(&forks);
@@ -498,7 +498,7 @@ impl<'k> Sketch<'k> {
             };
             let byte = usize::try_from(at.byte()).map_err(std::io::Error::other)?;
             put_len(out, byte)?;
-            out.push(at.bit() | hash.map_or(0, |_| HASHED));
+            out.push(at.bit().saturating_add(hash.map_or(0, |_| HASHED)));
             out.extend(hash.iter().flat_map(Digest::as_bytes));
         }
         Ok(())
@@ -512,7 +512,7 @@ impl<'k> Sketch<'k> {
     pub fn read(reader: &mut Reader<'k>) -> Result<Self, DecodeError> {
         let count = read_len(reader)?;
         // None takes less than a hash.
-        let most = count.min(reader.remaining() >> 5);
+        let most = count.min(reader.remaining().div_euclid(32));
         let (mut parts, mut seams) = (Vec::with_capacity(most), Vec::with_capacity(most));
         for place in 0..count {
             if place > 0 {
