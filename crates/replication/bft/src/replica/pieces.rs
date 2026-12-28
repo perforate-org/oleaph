@@ -143,18 +143,29 @@ impl Roll {
     }
 }
 
-/// How many bytes of keys a twig of a checkpoint holds, about, at most, unless
-/// there are [many](grain): few enough that a member behind takes little that
-/// it has, and enough that the twigs are few beside the keys.
-const GRAIN: u64 = 262_144;
+/// How many bytes of keys a twig of a checkpoint holds, about, at most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Grain(u64);
 
-/// Into how many twigs, about, keys of any size go at least before one holds
-/// more than [`GRAIN`]: a member stands still while it finds them.
-const TWIGS: u64 = 1024;
+impl Grain {
+    /// Few enough that a member behind takes little that it has, and enough
+    /// that the twigs are few beside the keys.
+    const LEAST: u64 = 262_144;
 
-/// How many bytes a twig holds, about, at most, of keys that take `held`.
-pub(crate) fn grain(held: u64) -> u64 {
-    held.div_euclid(TWIGS).max(GRAIN)
+    /// Into how many twigs, about, keys of any size go at least before one
+    /// holds more than [`Grain::LEAST`]: a member stands still while it finds
+    /// them.
+    const TWIGS: u64 = 1024;
+
+    /// That of keys that take `held` bytes.
+    pub(crate) fn of(held: u64) -> Self {
+        Self(held.div_euclid(Self::TWIGS).max(Self::LEAST))
+    }
+
+    /// Whether keys that take `bytes` are too many for one twig.
+    pub(crate) const fn is_less_than(self, bytes: u64) -> bool {
+        self.0 < bytes
+    }
 }
 
 /// How many twigs one message names at most.
@@ -241,7 +252,7 @@ mod tests {
         Command, Fielded, FieldedState, Housing as _, Retention, Stock, Version, WriteBatch,
     };
 
-    use super::{FAN, GRAIN, Helping, LOAD, Larder, Piece, Roll, grain};
+    use super::{FAN, Grain, Helping, LOAD, Larder, Piece, Roll};
 
     /// Keys, each with a value of so many bytes, kept in `dir`.
     fn larder(dir: &std::path::Path, sizes: &[usize], every: usize) -> Larder {
@@ -308,9 +319,13 @@ mod tests {
 
     #[test]
     fn the_twigs_of_many_keys_are_larger_not_more() {
-        assert_eq!(grain(0), GRAIN);
-        assert_eq!(grain(GRAIN * 1024), GRAIN);
-        assert_eq!(grain(GRAIN * 4096), GRAIN * 4);
+        const LEAST: u64 = Grain::LEAST;
+        assert_eq!(Grain::of(0), Grain(LEAST));
+        assert_eq!(Grain::of(LEAST * 1024), Grain(LEAST));
+        assert_eq!(Grain::of(LEAST * 4096), Grain(LEAST * 4));
+        let grain = Grain(LEAST);
+        assert!(!grain.is_less_than(LEAST), "as many as it holds");
+        assert!(grain.is_less_than(LEAST + 1));
     }
 
     #[test]

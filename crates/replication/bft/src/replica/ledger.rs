@@ -43,8 +43,8 @@ use super::haul::Haul;
 use super::haul::{Load, Spooled};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Issue, Listed, Unlisted};
+use super::pieces::Grain;
 use super::pieces::Piece;
-use super::pieces::grain;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
     self, Apps, Brought, Handler, Incoming, Letter, Posted, Shown, Sitting, Turn, Unbrought,
@@ -783,10 +783,10 @@ impl Ledger {
     /// When a key cannot be read.
     fn keeps(&mut self) -> Result<Keeps, Fault> {
         let state = &self.state;
-        let most = grain(state.kv().footprint()?.bytes());
+        let grain = Grain::of(state.kv().footprint()?.bytes());
         let twigs = self
             .tree
-            .keys(|first, last| state.extent(first, last) > most);
+            .keys(|first, last| grain.is_less_than(state.extent(first, last)));
         Ok(Keeps::new(twigs, self.state.shelving()))
     }
 
