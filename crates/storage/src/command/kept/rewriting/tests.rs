@@ -1,4 +1,4 @@
-use oleaph_codec::Reader;
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::Format;
 
 use super::{FIRST, MOST, Rewriting, Rewritings, Snag, Stopped};
@@ -162,4 +162,23 @@ fn what_is_left_round_trips() {
         .values_mut()
         .for_each(|kept| kept.left = Spans::EMPTY);
     assert!(read(&empty).is_err(), "one with none left is not there");
+}
+
+#[test]
+fn an_app_is_read_once_and_in_order() {
+    let entry = |name: &str| {
+        let mut all = Rewritings::default();
+        all.begin(&app(name));
+        let mut encoded = Vec::new();
+        all.encode(&mut encoded).unwrap();
+        encoded.split_off(size_of::<u32>())
+    };
+    let read = |names: [&str; 2]| {
+        let entries = names.map(entry).concat();
+        let encoded = [2_u32.to_le_bytes().as_slice(), &entries].concat();
+        Rewritings::decode(&mut Reader::new(&encoded)).map(|all| all.iter().count())
+    };
+    assert_eq!(read(["cart", "shop"]), Ok(2));
+    assert_eq!(read(["shop", "cart"]), Err(DecodeError::Invalid));
+    assert_eq!(read(["shop", "shop"]), Err(DecodeError::Invalid));
 }
