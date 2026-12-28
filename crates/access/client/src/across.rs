@@ -55,8 +55,9 @@ use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
     Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KeyValue,
-    KvOp, Leaving, Lifetime, Limit, Lock, Missing, Outcome, Outline, Part as Piece, PartDigest,
-    Prepare, Primary, Scout, Span, TxnId, Version, Whole, Window, WriteBatch, run_apart,
+    KvOp, Leaving, Lifetime, Limit, Lock, LogEntry, Missing, Outcome, Outline, Part as Piece,
+    PartDigest, Prepare, Primary, Scout, Span, TxnId, Version, Whole, Window, WriteBatch,
+    run_apart,
 };
 
 use self::ahead::too_many;
@@ -166,6 +167,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             mixes: BTreeSet::new(),
             parts: BTreeMap::new(),
             by: None,
+            logged: None,
             waits: Waits::ForAll,
         }
     }
@@ -421,6 +423,8 @@ pub struct Across<'shards, S> {
     /// Whose call ran ahead in it, if one did. Boxed, as the transaction
     /// lives in futures that grow with it.
     by: Option<Box<Author>>,
+    /// What is to be logged of that call, once the transaction commits.
+    logged: Option<Box<LogEntry>>,
     waits: Waits,
 }
 
@@ -719,6 +723,13 @@ impl<S: Shards> Across<'_, S> {
         self.run_on(Scout::default(), (space, call), kept).await
     }
 
+    /// Takes out what is to be logged of the call that ran ahead in it, and
+    /// the first of the shards it touched.
+    fn take_logged(&mut self) -> Option<(ShardId, LogEntry)> {
+        let shard = *self.parts.first_key_value()?.0;
+        Some((shard, *self.logged.take()?))
+    }
+
     /// Runs `call` as [`Across::run_in`] does, on what `scout` holds.
     async fn run_on(
         &mut self,
@@ -737,6 +748,7 @@ impl<S: Shards> Across<'_, S> {
                     continue;
                 }
             };
+            self.logged = ran.logged().cloned().map(Box::new);
             let (reply, writes, asked, stopped) = ran.into_parts();
             if let Some(abort) = stopped {
                 return Ok(Err(abort));

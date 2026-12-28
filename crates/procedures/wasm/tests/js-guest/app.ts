@@ -53,6 +53,12 @@ const built = [
 
 const app = new Hono();
 app.get("/", (c) => c.text("hello"));
+app.get("/print", (c) => {
+  console.log("out", { of: 1 });
+  console.warn("two\nlines");
+  console.error("err");
+  return c.text("printed");
+});
 app.get("/empty", (c) => c.body(null, 204));
 app.post("/room", (c) => room(c.req.raw));
 app.get("/count", (c) => c.text(String(db.get(counts, "count") ?? 0n)));

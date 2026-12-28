@@ -4,8 +4,8 @@
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Noted, Published};
+use oleaph_shard::{ShardId, SpaceId};
+use oleaph_storage::{AppName, LogEntry, Noted, Published, log};
 
 /// Who passes on what the apps of a node's shards publish.
 pub trait Herald: Send + Sync + fmt::Debug {
@@ -28,12 +28,13 @@ impl Heralds {
     }
 }
 
-/// What the command a replica applied last published, until the replica
+/// What the command a replica applied last published and logged, until the replica
 /// learns whether it is the one to pass it on.
 #[derive(Debug)]
 pub(super) struct Announcing {
     heralds: Heralds,
     published: Vec<(AppName, Published)>,
+    logged: Vec<(AppName, LogEntry)>,
 }
 
 impl Announcing {
@@ -42,29 +43,47 @@ impl Announcing {
         Self {
             heralds,
             published: Vec::new(),
+            logged: Vec::new(),
         }
     }
 
-    /// Forgets what the command before published: another replica passed
+    /// Forgets what the command before published and logged: another replica passed
     /// it on.
     pub(super) fn begin(&mut self) {
         self.published.clear();
+        self.logged.clear();
     }
 
-    /// Notes what applying a command told: the messages it published.
+    /// Notes what applying a command told: the messages it published, and
+    /// what it logged.
     pub(super) fn noted(&mut self, noted: Noted<'_>) {
-        if let Noted::Published(app, published) = noted {
-            self.published.push((app.clone(), published.clone()));
+        match noted {
+            Noted::Published(app, published) => {
+                self.published.push((app.clone(), published.clone()));
+            }
+            Noted::Logged(app, entry) => self.logged.push((app.clone(), entry.clone())),
+            Noted::Key(..)
+            | Noted::Txn(_)
+            | Noted::Took(..)
+            | Noted::Moment(_)
+            | Noted::Partition(_)
+            | Noted::Handed(_)
+            | Noted::Burned(_)
+            | _ => {}
         }
     }
 
-    /// Passes on what the command published, as apps of `space`.
-    pub(super) fn announce(&mut self, space: SpaceId) {
+    /// Passes on what the command published and logged, as apps of `space` on
+    /// `shard`.
+    pub(super) fn announce(&mut self, space: SpaceId, shard: ShardId) {
         let herald = self.heralds.0.get();
         for (app, published) in self.published.drain(..) {
             if let Some(herald) = herald {
                 herald.herald(space, &app, &published);
             }
+        }
+        for (app, entry) in self.logged.drain(..) {
+            log(space, shard.get(), &app, entry);
         }
     }
 }
@@ -72,12 +91,12 @@ impl Announcing {
 /// An app that publishes, and a herald that notes what it is told.
 #[cfg(test)]
 pub(crate) mod testing {
-    use std::sync::Arc;
+    use std::sync::{Arc, LazyLock};
 
     use oleaph_shard::SpaceId;
     use oleaph_storage::{
-        AppName, Body, Call, Calling, Command, Install, Interpret, Interpreted, Language, Library,
-        Published, Said, interpret_with,
+        AppName, Body, Call, Calling, Command, Install, Interpret, Interpreted, Language, Level,
+        Library, Lines, LogEntry, Published, Said, Scribe, interpret_with, log_with,
     };
     use parking_lot::Mutex;
 
@@ -95,6 +114,9 @@ pub(crate) mod testing {
             session: &mut Calling<'_, '_>,
         ) -> Interpreted {
             let name = String::from_utf8_lossy(call.procedure_name().unwrap());
+            let mut lines = Lines::NONE;
+            lines.push(Level::Info, &name);
+            session.ran(0, lines);
             session.publish(Published::new("room", Said::Text(name.into())));
             Interpreted::Replied(Vec::new())
         }
@@ -108,8 +130,32 @@ pub(crate) mod testing {
         "chat".parse().unwrap()
     }
 
+    /// Keeps what the replicas of this process log.
+    #[derive(Debug)]
+    struct Notebook;
+
+    /// What they logged: the shard, and what was said.
+    static LOGGED: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+
+    impl Scribe for Notebook {
+        fn log(&self, space: SpaceId, app: &AppName, entry: LogEntry) {
+            assert_eq!((space, app), (SpaceId::DEFAULT, &chat()));
+            let said = entry.lines().iter().map(|line| line.text().to_owned());
+            LOGGED.lock().push((entry.shard(), said.collect()));
+        }
+    }
+
+    /// The shards that logged `said` so far, once for each time.
+    pub(crate) fn logged(said: &str) -> Vec<u64> {
+        let logged = LOGGED.lock().clone();
+        let of_it = logged.into_iter().filter(|(_, line)| line == said);
+        of_it.map(|(shard, _)| shard).collect()
+    }
+
     /// Installs the app that says what it is called.
     pub(crate) fn install() -> Command {
+        static NOTEBOOK: LazyLock<Arc<dyn Scribe>> = LazyLock::new(|| Arc::new(Notebook));
+        let _kept = log_with(Arc::downgrade(&NOTEBOOK));
         let _given = interpret_with(Language::Wasm, Arc::new(Saying));
         Command::Install(Install::App {
             app: chat(),

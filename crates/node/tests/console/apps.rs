@@ -3,8 +3,9 @@
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 
+use oleaph_logs::{Limits, Logs, Owner, Query, Trigger};
 use oleaph_node::chores::outcall::{EVERY, PATIENCE};
-use oleaph_storage::{Digest, Edition};
+use oleaph_storage::{Digest, Edition, Level, SpaceId};
 
 use super::{
     ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, principal_of,
@@ -828,7 +829,25 @@ fn an_operator_reads_why_an_app_failed_and_how_long_its_pages_took() {
         "{page}"
     );
     assert!(page.contains("oleaph_app_views_total{space="), "{page}");
-    drop(console);
+    drop(console.quit());
+
+    // What it printed is on the disk of the node, with what was asked.
+    let logs = dir.path().join("logs").join("apps");
+    let logs = Logs::open(logs, Limits::default()).unwrap();
+    let site = Owner::new(SpaceId::DEFAULT.get().into(), "site").unwrap();
+    let found = logs.find(&site, &Query::last(10)).unwrap();
+    let [entry] = found.entries() else {
+        panic!("one call failed: {found:?}");
+    };
+    let work = entry.work();
+    assert_eq!((work.trigger(), work.asked()), (Trigger::Http, "/panic"));
+    assert_eq!(entry.shard(), 1);
+    assert!(entry.outcome().reason().is_some(), "{entry:?}");
+    let mut lines = entry.lines().iter();
+    assert!(
+        lines.any(|line| line.level() == Level::Error && line.text().contains("panicked")),
+        "{entry:?}"
+    );
 }
 
 /// The handler, with a custom section of `more` bytes after it, which

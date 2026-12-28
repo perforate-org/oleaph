@@ -1,0 +1,362 @@
+//! The files of a node's logs, and which are removed.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs::{self, DirEntry, OpenOptions};
+use std::io::{self, ErrorKind, Write as _};
+use std::path::{Path, PathBuf};
+
+use crate::moment::Hour;
+use crate::{Limits, Moment, Owner};
+
+/// The name of a file: the hour in which the calls in it began, and which
+/// of the files of that hour it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Name {
+    hour: Hour,
+    turn: u32,
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{}", self.hour.get(), self.turn)
+    }
+}
+
+impl Name {
+    /// The hour in which the calls in it began.
+    pub(crate) const fn hour(self) -> Hour {
+        self.hour
+    }
+
+    /// The file named `text`, if a file of ours is named so.
+    fn read(text: &str) -> Option<Self> {
+        let (hour, turn) = text.split_once('-')?;
+        let name = Self {
+            hour: Hour::new(hour.parse().ok()?),
+            turn: turn.parse().ok()?,
+        };
+        // Only one text names each.
+        (name.to_string() == text).then_some(name)
+    }
+}
+
+/// What lies in `dir`: nothing, if there is no such folder.
+fn listed(dir: &Path) -> io::Result<Vec<DirEntry>> {
+    match fs::read_dir(dir) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        entries => entries?.collect(),
+    }
+}
+
+/// The files in `folder`, the oldest first.
+pub(crate) fn files(folder: &Path) -> io::Result<BTreeMap<Name, PathBuf>> {
+    let entries = listed(folder)?.into_iter();
+    let files = entries.filter_map(|entry| {
+        let name = Name::read(entry.file_name().to_str()?)?;
+        Some((name, entry.path()))
+    });
+    Ok(files.collect())
+}
+
+/// Removes what `remove` removes: there is nothing to do if it is gone.
+fn gone(removed: io::Result<()>) -> io::Result<()> {
+    match removed {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
+/// The apps that have a folder in `dir`.
+fn owners(dir: &Path) -> io::Result<Vec<Owner>> {
+    let mut owners = Vec::new();
+    for space in listed(dir)? {
+        let id = space.file_name().to_str().and_then(|id| id.parse().ok());
+        let Some(id) = id else { continue };
+        let apps = listed(&space.path())?.into_iter();
+        owners.extend(apps.filter_map(|app| Owner::new(id, app.file_name().to_str()?)));
+    }
+    Ok(owners)
+}
+
+/// The files of an app.
+#[derive(Debug, Default)]
+struct Shelf {
+    /// How many bytes each has.
+    sizes: BTreeMap<Name, u64>,
+    /// The one that this process appends to, if any.
+    open: Option<Name>,
+}
+
+impl Shelf {
+    /// The files that lie in `folder`.
+    fn read(folder: &Path) -> io::Result<Self> {
+        let mut sizes = BTreeMap::new();
+        for (name, path) in files(folder)? {
+            let _new = sizes.insert(name, fs::metadata(path)?.len());
+        }
+        Ok(Self { sizes, open: None })
+    }
+
+    /// Takes out the oldest file, if it is of an
+    /// hour before `since`, or all have too many bytes for `limits`.
+    fn outlived(&mut self, since: Hour, limits: &Limits) -> Option<Name> {
+        let size = self.size();
+        let oldest = self.sizes.first_entry()?;
+        let is_old = oldest.key().hour < since;
+        (is_old || limits.is_much_of_one(size)).then(|| oldest.remove_entry().0)
+    }
+
+    fn size(&self) -> u64 {
+        self.sizes
+            .values()
+            .fold(0, |sum, size| sum.saturating_add(*size))
+    }
+
+    /// The file that calls of `hour` are to be appended to, which may be new.
+    fn at(&mut self, hour: Hour, limits: &Limits) -> Name {
+        let open = self.open.filter(|open| {
+            let size = self.sizes.get(open);
+            open.hour == hour && size.is_some_and(|size| !limits.is_full(*size))
+        });
+        let name = open.unwrap_or_else(|| {
+            let mut names = self.sizes.keys().rev();
+            let last = names.find(|name| name.hour == hour);
+            Name {
+                hour,
+                turn: last.map_or(0, |last| last.turn.saturating_add(1)),
+            }
+        });
+        self.open = Some(name);
+        name
+    }
+}
+
+/// The files of all the apps of a node, which one thread alone changes.
+#[derive(Debug)]
+pub(crate) struct Shelves {
+    dir: PathBuf,
+    limits: Limits,
+    of: BTreeMap<Owner, Shelf>,
+}
+
+impl Shelves {
+    /// The files that lie in `dir`.
+    pub(crate) fn open(dir: PathBuf, limits: Limits) -> io::Result<Self> {
+        let owners = owners(&dir)?.into_iter();
+        let shelves = owners.map(|owner| {
+            let shelf = Shelf::read(&owner.folder(&dir))?;
+            Ok((owner, shelf))
+        });
+        let of = shelves.collect::<io::Result<_>>()?;
+        Ok(Self { dir, limits, of })
+    }
+
+    /// Appends `block`, of calls of `owner` that began in the hour of `at`.
+    pub(crate) fn append(&mut self, owner: &Owner, at: Moment, block: &[u8]) -> io::Result<()> {
+        let folder = owner.folder(&self.dir);
+        let files = self.of.entry(owner.clone()).or_default();
+        let name = files.at(at.hour(), &self.limits);
+        let path = folder.join(name.to_string());
+        let mut options = OpenOptions::new();
+        let written = if files.sizes.contains_key(&name) {
+            options.append(true)
+        } else {
+            fs::create_dir_all(&folder)?;
+            options.write(true).create_new(true)
+        }
+        .open(path)
+        .and_then(|mut file| file.write_all(block));
+        let size = files.sizes.entry(name).or_default();
+        *size = size.saturating_add(u64::try_from(block.len()).unwrap_or(u64::MAX));
+        if written.is_err() {
+            // What is behind a torn block is not read.
+            files.open = None;
+        }
+        written
+    }
+
+    /// Removes the files that are too old at `now`, and the oldest of those
+    /// that take too much room.
+    pub(crate) fn prune(&mut self, now: Moment) -> io::Result<()> {
+        let since = self.limits.since(now).hour();
+        let mut removed = Vec::new();
+        for (owner, shelf) in &mut self.of {
+            while let Some(name) = shelf.outlived(since, &self.limits) {
+                removed.push((owner.clone(), name));
+            }
+        }
+        let sizes = self.of.values().map(Shelf::size);
+        let mut total = sizes.fold(0_u64, u64::saturating_add);
+        while self.limits.is_much_of_all(total) {
+            let shelves = self.of.iter_mut();
+            let oldest = shelves
+                .filter_map(|(owner, shelf)| Some((owner, shelf.sizes.first_entry()?)))
+                .min_by_key(|(_, file)| *file.key());
+            let Some((owner, file)) = oldest else { break };
+            let (name, bytes) = file.remove_entry();
+            total = total.saturating_sub(bytes);
+            removed.push((owner.clone(), name));
+        }
+        let mut done = Ok(());
+        for (owner, name) in removed {
+            let path = owner.folder(&self.dir).join(name.to_string());
+            // One that cannot be removed holds none of the others back.
+            let this = gone(fs::remove_file(path));
+            done = done.and(this);
+        }
+        done
+    }
+
+    /// Removes all the files of `owner`.
+    pub(crate) fn forget(&mut self, owner: &Owner) -> io::Result<()> {
+        let _shelf = self.of.remove(owner);
+        gone(fs::remove_dir_all(owner.folder(&self.dir)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::{Name, Shelves, files};
+    use crate::limits::tests::SMALL;
+    use crate::{Moment, Owner};
+
+    const HOUR: u64 = 3_600_000;
+
+    fn owner(app: &str) -> Owner {
+        Owner::new(1, app).unwrap()
+    }
+
+    fn names(dir: &Path, owner: &Owner) -> Vec<String> {
+        let files = files(&owner.folder(dir)).unwrap();
+        files.keys().map(ToString::to_string).collect()
+    }
+
+    fn at(hour: u64) -> Moment {
+        Moment::from_millis(hour.saturating_mul(HOUR)).after(1)
+    }
+
+    #[test]
+    fn only_files_of_ours_have_names() {
+        let name = Name::read("12-3").unwrap();
+        assert_eq!((name.hour().get(), name.to_string().as_str()), (12, "12-3"));
+        for other in ["12", "12-", "-3", "012-3", "12-+3", "a-b", "12-3.tmp"] {
+            assert_eq!(Name::read(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_of_an_hour_and_of_one_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = owner("shop");
+        let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
+        shelves.append(&app, at(5), &[1; 15]).unwrap();
+        shelves.append(&app, at(5), &[2; 15]).unwrap();
+        assert_eq!(names(dir.path(), &app), ["5-0"]);
+        shelves.append(&app, at(5), &[3; 5]).unwrap();
+        shelves.append(&app, at(6), &[4; 5]).unwrap();
+        shelves.append(&app, at(5), &[5; 5]).unwrap();
+        assert_eq!(names(dir.path(), &app), ["5-0", "5-1", "5-2", "6-0"]);
+        let first = fs::read(app.folder(dir.path()).join("5-0")).unwrap();
+        assert_eq!(first, [[1; 15], [2; 15]].concat());
+        let mut again = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
+        again.append(&app, at(6), &[6; 5]).unwrap();
+        assert_eq!(names(dir.path(), &app), ["5-0", "5-1", "5-2", "6-0", "6-1"]);
+    }
+
+    #[test]
+    fn what_is_too_old_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = owner("shop");
+        let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
+        for hour in [9, 10, 20] {
+            shelves.append(&app, at(hour), &[1; 5]).unwrap();
+        }
+        shelves.prune(at(19)).unwrap();
+        assert_eq!(names(dir.path(), &app), ["9-0", "10-0", "20-0"]);
+        shelves.prune(at(20)).unwrap();
+        assert_eq!(
+            names(dir.path(), &app),
+            ["10-0", "20-0"],
+            "a part of it is young"
+        );
+    }
+
+    #[test]
+    fn the_oldest_makes_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (owner("one"), owner("two"));
+        let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
+        for hour in 11..=15 {
+            shelves.append(&one, at(hour), &[1; 20]).unwrap();
+        }
+        for hour in 12..=13 {
+            shelves.append(&two, at(hour), &[1; 25]).unwrap();
+        }
+        shelves.prune(at(15)).unwrap();
+        assert_eq!(names(dir.path(), &one).len(), 5, "as much as there may be");
+        assert_eq!(names(dir.path(), &two).len(), 2);
+        // Another process counts what it finds.
+        shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
+        shelves.append(&one, at(15), &[1; 1]).unwrap();
+        shelves.prune(at(15)).unwrap();
+        assert_eq!(
+            names(dir.path(), &one)[0],
+            "12-0",
+            "over what one app may have"
+        );
+        assert_eq!(names(dir.path(), &two).len(), 2);
+        shelves.append(&two, at(14), &[1; 20]).unwrap();
+        shelves.prune(at(15)).unwrap();
+        assert_eq!(names(dir.path(), &one)[0], "13-0", "over what all may have");
+        assert_eq!(names(dir.path(), &two), ["12-0", "13-0", "14-0"]);
+    }
+
+    #[test]
+    fn an_app_that_is_gone_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (owner("one"), owner("two"));
+        let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
+        shelves.append(&one, at(1), &[1; 5]).unwrap();
+        shelves.append(&two, at(1), &[1; 5]).unwrap();
+        shelves.forget(&one).unwrap();
+        shelves.forget(&one).unwrap();
+        assert_eq!(names(dir.path(), &one), [""; 0]);
+        assert_eq!(names(dir.path(), &two), ["1-0"]);
+        shelves.append(&one, at(1), &[1; 5]).unwrap();
+        assert_eq!(names(dir.path(), &one), ["1-0"], "installed again");
+    }
+
+    #[test]
+    fn what_is_not_ours_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("x/shop")).unwrap();
+        fs::create_dir_all(dir.path().join("1/shop")).unwrap();
+        fs::create_dir_all(dir.path().join("1/Shop")).unwrap();
+        fs::write(dir.path().join("1/shop/notes"), [1; 500]).unwrap();
+        let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
+        assert_eq!(shelves.of.len(), 1);
+        shelves.prune(at(1000)).unwrap();
+        assert!(dir.path().join("1/shop/notes").exists());
+        fs::write(dir.path().join("2"), "").unwrap();
+        assert!(Shelves::open(dir.path().to_owned(), SMALL).is_err());
+    }
+
+    #[test]
+    fn a_block_that_was_not_written_is_followed_by_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = owner("shop");
+        let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
+        shelves.append(&app, at(5), &[1; 5]).unwrap();
+        fs::remove_dir_all(dir.path().join("1")).unwrap();
+        assert!(shelves.append(&app, at(5), &[1; 5]).is_err());
+        shelves.append(&app, at(5), &[1; 5]).unwrap();
+        assert_eq!(names(dir.path(), &app), ["5-1"]);
+        // One that is gone already is as good as removed.
+        shelves.prune(at(100)).unwrap();
+        assert_eq!(names(dir.path(), &app), [""; 0]);
+    }
+}
