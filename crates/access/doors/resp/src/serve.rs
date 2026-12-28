@@ -6,19 +6,25 @@
 
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
-use oleaph_doors::Guest;
+use oleaph_doors::{Door, Guest};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::time::sleep;
 
 use crate::connection::{After, Connection, Databases, Server};
-use crate::frame::{self, Malformed, Parsed, Request};
+use crate::frame::{Malformed, Reader, Request};
 use crate::keyspace::Keyspace;
 use crate::refusal::Refusal;
 use crate::reply::Reply;
 
 /// How much a connection reads at once, at most.
 const READ_SIZE: usize = 16 << 10;
+
+/// How long nothing may come of a request that began to arrive. Between
+/// requests a client may say nothing for as long as it likes.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Answers each client that connects to `listener` with the keys of
 /// `databases`, as a connection of `server`, until the task that runs it
@@ -29,8 +35,9 @@ pub async fn serve<K: Keyspace + Send + 'static>(
     server: Arc<Server>,
 ) {
     let mut last = 0_u64;
+    let door = Door::new(listener);
     loop {
-        let stream = oleaph_doors::next(&listener).await;
+        let stream = door.next().await;
         last = last.wrapping_add(1);
         let id = last;
         let databases = Arc::clone(&databases);
@@ -50,12 +57,11 @@ async fn answer<K: Keyspace>(
     id: u64,
 ) -> io::Result<()> {
     let mut connection = databases.connect(server, id);
-    let mut arrived: Vec<u8> = Vec::new();
+    let mut arrived = Reader::default();
     let mut read = [0_u8; READ_SIZE];
     let mut replies = Vec::new();
     loop {
-        let (taken, after) = run(&mut connection, &arrived, &mut replies).await;
-        drop(arrived.drain(..taken));
+        let after = run(&mut connection, &mut arrived, &mut replies).await;
         stream.write_all(&replies).await?;
         replies.clear();
         if after == After::Close {
@@ -64,6 +70,7 @@ async fn answer<K: Keyspace>(
         let length = loop {
             tokio::select! {
                 length = stream.read(&mut read) => break length?,
+                () = sleep(PATIENCE), if arrived.is_amid() => return Ok(()),
                 heard = connection.heard(&mut replies) => {
                     stream.write_all(&replies).await?;
                     replies.clear();
@@ -76,62 +83,46 @@ async fn answer<K: Keyspace>(
         let Some(bytes) = read.get(..length).filter(|bytes| !bytes.is_empty()) else {
             return Ok(());
         };
-        arrived.extend_from_slice(bytes);
+        arrived.push(bytes);
     }
 }
 
-/// Runs each whole request at the start of `arrived` on `connection`,
-/// those that touch keys together as [`Connection::run_all`] runs them,
-/// appending their replies to `replies`: how many bytes they took, and
-/// whether the connection goes on.
+/// Runs each whole request that `arrived` on `connection`, those that touch
+/// keys together as [`Connection::run_all`] runs them, appending their
+/// replies to `replies`: whether the connection goes on.
 async fn run<K: Keyspace>(
     connection: &mut Connection<'_, K>,
-    arrived: &[u8],
+    arrived: &mut Reader,
     replies: &mut Vec<u8>,
-) -> (usize, After) {
-    let (taken, requests, malformed) = requests(arrived);
-    let ends: Vec<usize> = requests.iter().map(|(_, end)| *end).collect();
-    let commands = requests
-        .into_iter()
-        .map(|(request, _)| crate::read(request))
-        .collect();
-    let ran = connection.run_all(commands).await;
-    let count = ran.len();
-    for (reply, after) in ran {
+) -> After {
+    let (requests, malformed) = requests(arrived);
+    let commands = requests.into_iter().map(crate::read).collect();
+    for (reply, after) in connection.run_all(commands).await {
         reply.encode(connection.protocol(), replies);
         if after == After::Close {
-            // What came after the request that closed it is left.
-            let end = count.checked_sub(1).and_then(|last| ends.get(last));
-            return (end.copied().unwrap_or(taken), after);
+            return after;
         }
     }
-    malformed.map_or((taken, After::Open), |malformed| {
+    malformed.map_or(After::Open, |malformed| {
         Reply::from(Refusal::from(malformed)).encode(connection.protocol(), replies);
-        (taken, After::Close)
+        After::Close
     })
 }
 
-/// The whole requests at the start of `arrived`, up to a malformed one if
-/// any: how many bytes they took, the requests each with where it ends,
-/// and what was malformed.
-fn requests(arrived: &[u8]) -> (usize, Vec<(Request, usize)>, Option<Malformed>) {
-    let mut taken = 0_usize;
+/// The whole requests that `arrived`, up to a malformed one if any, and
+/// what was malformed.
+fn requests(arrived: &mut Reader) -> (Vec<Request>, Option<Malformed>) {
     let mut requests = Vec::new();
     // Each request takes at least a byte, so the loop ends by its count.
-    for _ in 0..=arrived.len() {
-        let rest = arrived.get(taken..).unwrap_or_default();
-        match frame::parse(rest) {
-            Ok(Parsed::Request(request, length)) => {
-                taken = taken.saturating_add(length);
-                if !request.args().is_empty() {
-                    requests.push((request, taken));
-                }
-            }
-            Ok(Parsed::Partial) => return (taken, requests, None),
-            Err(malformed) => return (taken, requests, Some(malformed)),
+    for _ in 0..=arrived.unread() {
+        match arrived.read() {
+            Ok(Some(request)) if request.args().is_empty() => {}
+            Ok(Some(request)) => requests.push(request),
+            Ok(None) => return (requests, None),
+            Err(malformed) => return (requests, Some(malformed)),
         }
     }
-    (taken, requests, None)
+    (requests, None)
 }
 
 #[cfg(test)]

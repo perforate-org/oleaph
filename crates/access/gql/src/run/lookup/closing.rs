@@ -7,10 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_graph::{Degree, GlobalVertexId, Neighbors};
+use oleaph_graph::GlobalVertexId;
 
-use crate::catalog::numbers::held_under;
-use crate::plan::{Closing, Hop, Slot, Taken};
+use crate::plan::{Along, Hop, Slot, Taken};
 use crate::row::Row;
 use crate::row::element::Edge;
 use crate::run::Broken;
@@ -52,8 +51,8 @@ impl Closed {
             let places = rows
                 .clone()
                 .filter_map(|(row, places)| Some((row.held(closing.with).vertex()?, places)));
-            let worth = worth(graph, *closing, places).await;
             let taken = Taken::Of(closing.label);
+            let worth = worth(graph, (closing.along, &taken), places).await;
             let edges = facts.edges(graph, &worth, closing.along, &taken).await?;
             let neighbors = edges
                 .into_iter()
@@ -95,41 +94,28 @@ fn others(vertex: GlobalVertexId, edges: &[Edge]) -> Vec<GlobalVertexId> {
     others
 }
 
-/// Those of the vertices in `places` whose edges that `closing` wants are few
-/// for the places that each is there with.
+/// Those of the vertices in `places` that have few edges, of those `taken`
+/// `along`, for the places that each is there with.
 async fn worth<G: Graph>(
     graph: &G,
-    closing: Closing,
+    (along, taken): (Along, &Taken),
     places: impl Iterator<Item = (GlobalVertexId, usize)>,
 ) -> BTreeSet<GlobalVertexId> {
-    // How many more edges each may have.
-    let mut left: BTreeMap<_, usize> = BTreeMap::new();
+    let mut most: BTreeMap<_, usize> = BTreeMap::new();
     for (vertex, count) in places.filter(|(vertex, _)| is_read(graph, *vertex)) {
-        let most = left.entry(vertex).or_default();
-        *most = most.saturating_add(count.saturating_mul(MOST_FOR_EACH));
+        let all = most.entry(vertex).or_default();
+        *all = all.saturating_add(count.saturating_mul(MOST_FOR_EACH));
     }
-    let sides = held_under(closing.label).flat_map(|label| {
-        let directions = closing.along.directions().iter();
-        directions.map(move |direction| (label, *direction))
-    });
-    let asks = sides.flat_map(|(label, direction)| {
-        let of = move |vertex: &_| (*vertex, Neighbors::new(*vertex, label, direction));
-        left.keys().map(of)
-    });
-    let (vertices, asks): (Vec<_>, Vec<_>) =
-        asks.map(|(vertex, of)| (vertex, Degree::new(of))).unzip();
+    let vertices = most.keys().copied().collect();
     // The rows are right without it: the hop that wants the edges looks for
     // them itself, and says what is wrong, if it still is.
-    let Ok(degrees) = graph.read(&asks).await else {
-        return BTreeSet::new();
-    };
-    for (vertex, found) in vertices.into_iter().zip(degrees) {
-        let degree = found.ok().and_then(|degree| usize::try_from(degree).ok());
-        let most = left.remove(&vertex);
-        let rest = most.zip(degree).and_then(|(most, of)| most.checked_sub(of));
-        left.extend(rest.map(|rest| (vertex, rest)));
-    }
-    left.into_keys().collect()
+    let degrees = Facts::degrees(graph, &vertices, along, taken).await;
+    let degrees = degrees.unwrap_or_default().into_iter();
+    let few = degrees.filter(|(vertex, degree)| {
+        let most = most.get(vertex).copied().unwrap_or_default();
+        usize::try_from(*degree).is_ok_and(|degree| degree <= most)
+    });
+    few.map(|(vertex, _)| vertex).collect()
 }
 
 /// Whether the edges of `vertex` can be read from `graph`, as far as that is

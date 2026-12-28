@@ -40,7 +40,7 @@ use crate::catalog::{Catalog, Named};
 use crate::plan::beside::beside;
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
-use crate::plan::narrow::narrow;
+use crate::plan::narrow::{counting_rows, narrow};
 use crate::plan::ranked::ranked;
 use crate::plan::seek::seek;
 use crate::plan::{
@@ -167,7 +167,8 @@ pub(crate) fn lower(
             steps: match purpose {
                 Purpose::Read => {
                     let slots: Vec<_> = columns.iter().map(|(_, slot)| *slot).collect();
-                    closing(ranked(narrow(early(steps, &slots)), catalog))
+                    let steps = early(counting_rows(steps), &slots);
+                    closing(ranked(narrow(steps), catalog))
                 }
                 // They would keep for later what a change makes untrue.
                 Purpose::Change(_) => steps,

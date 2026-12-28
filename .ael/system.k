@@ -33,7 +33,7 @@ ael.Component("metrics") {
 
 ael.Component("doors") {
     title = "Doors for clients"
-    statement = "Takes the clients that connect over TCP, and no more at once than leave the process the files it needs open for itself."
+    statement = "Takes the clients that connect over TCP, and no more at once than leave the process the files it needs open for itself. Those from one network never take all of that room, and each door keeps some of it for those who come by it."
 }
 
 ael.Component("tls") {
@@ -243,6 +243,11 @@ ael.Component("route") {
     statement = "A question in words goes to the procedure that only reads whose card is nearest it by the node's embedding model, or that glev's routing hybrid ranks first on a node without one, with arguments taken from the question, or to none, when search answers it. A route grants nothing: the call is checked as any call of the app."
 }
 
+ael.Component("follow") {
+    title = "Following a table elsewhere"
+    statement = "The rows of a PostgreSQL table are kept as JSON documents: copied in parts without a lock while changes are taken from the log by a replication slot of its own. Every document is what the last thing said of its row, and a row that was read is passed over when the log told of a change that its snapshot does not see. The slot is told that a change is done only once it is stored and readers see it, so either side may stop at any time and the documents end as the rows."
+}
+
 ael.Component("judge") {
     title = "Judging passages"
     statement = "A decision model the node serves beside it reads a search's best passages in one context and orders them by how likely each answers the question, then chooses among the best: what it answers is untrusted. A search is judged when it asks to be, or when it does not say and its space is declared searchable as judged; the client gathers the best of every shard and asks a node that announces a judge in the registry to order them all together, so a node with no data may judge any space; a judged search fails when no judge answers, rather than answer unjudged."
@@ -379,6 +384,12 @@ ael.Component("outside") {
     statement = "Go program that runs a few real nodes, crash or Byzantine fault tolerant, breaks them, has one lie, and has judges by other authors check what clients saw against the README. It knows no crate."
 }
 
+ael.Component("promises") {
+    parent = ref.component("checks")
+    title = "What the docs promise"
+    statement = "Holds each promise listed from `docs/` against the proof, model or test that quotes it, with Duvet: fails when either says something else than when they were last read side by side, and lists for readers what every promise rests on. It judges no promise itself."
+}
+
 # AEL resolves imports inside one crate only: an import of another workspace
 # crate counts as external. To state a boundary between crates, the crate is
 # named again as an external package.
@@ -415,6 +426,7 @@ impl.Bind(ref.component("disk")) { owns = [impl.glob("crates/disk/**")] }
 impl.Bind(ref.component("replication")) { owns = [impl.glob("crates/replication/**")] }
 impl.Bind(ref.component("checks")) { owns = [impl.glob("crates/checks/**")] }
 impl.Bind(ref.component("outside")) { owns = [impl.glob("outside/**")] }
+impl.Bind(ref.component("promises")) { owns = [impl.glob(".duvet/**")] }
 impl.Bind(ref.component("codec")) { owns = [impl.glob("crates/codec/**")] }
 impl.Bind(ref.component("jobs")) { owns = [impl.glob("crates/crypto/jobs/**")] }
 impl.Bind(ref.component("crypto")) {
@@ -460,6 +472,7 @@ impl.Bind(ref.component("web")) { owns = [impl.glob("crates/procedures/web/**")]
 impl.Bind(ref.component("infer")) { owns = [impl.glob("crates/search/infer/**")] }
 impl.Bind(ref.component("index")) { owns = [impl.glob("crates/search/index/**")] }
 impl.Bind(ref.component("route")) { owns = [impl.glob("crates/search/route/**")] }
+impl.Bind(ref.component("follow")) { owns = [impl.glob("crates/search/follow/**")] }
 impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")] }
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**"), impl.glob("crates/procedures/engine/**")] }
 impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }

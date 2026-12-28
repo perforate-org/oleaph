@@ -2,6 +2,7 @@
 //! and what it shows them that it is who they mean.
 
 mod certified;
+mod engine;
 mod sealed;
 mod sql;
 
@@ -23,6 +24,7 @@ use super::Apps;
 use crate::args::{Entrances, Identity, Issued, Kept};
 
 use self::certified::Certified;
+pub use self::engine::{Engine, Indexed};
 pub(super) use self::sealed::Sealed;
 pub use self::sql::Sql;
 
@@ -134,7 +136,7 @@ impl Doors {
         let changing = async move {
             tokio::select! {
                 () = renewing => {}
-                Some(()) = OptionFuture::from(moving) => {}
+                Some(never) = OptionFuture::from(moving) => match never {},
             }
         };
         Ok((Entrance::edge(self.listener, tls), Box::pin(changing)))

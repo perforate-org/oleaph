@@ -14,6 +14,7 @@ use crate::row::{Held, Row};
 use crate::run::facts::Facts;
 use crate::run::facts::changed::is_nowhere;
 use crate::run::graph::{Graph, Page};
+use crate::run::group::multiplied;
 use crate::run::known::Known;
 use crate::run::lookup::closing::Closed;
 use crate::run::{Broken, within_bounds};
@@ -57,11 +58,54 @@ pub(in crate::run) async fn hop<G: Graph>(
             landed.collect()
         }
     };
-    if landed.is_empty() && facts.may_go_by_another(&hop.taken) {
+    if landed.is_empty() {
+        look_for_another(known, hop, near).await?;
+    }
+    Ok(landed)
+}
+
+/// Those of `rows` that `hop` leads anywhere, of a graph that nothing changes.
+/// Each stands for so many times as many rows, with how many that is in
+/// `times`; or there is a row for each place, where the graph may not know
+/// that those are all seen.
+pub(in crate::run) async fn tally<G: Graph>(
+    known: &mut Known<'_, G>,
+    (hop, times): (&Hop, Slot),
+    rows: &[Row],
+) -> Result<Vec<Row>, Broken<G::Error>> {
+    let (graph, _) = known.parts();
+    if !graph.sees_every_end() {
+        return self::hop(known, hop, rows).await;
+    }
+    let starts = rows
+        .iter()
+        .filter_map(|row| Some((row, row.held(hop.from).vertex()?)));
+    let starts: Vec<_> = starts.collect();
+    let from = starts.iter().map(|(_, start)| *start).collect();
+    let degrees = Facts::degrees(graph, &from, hop.along, &hop.taken).await?;
+    let degree = |start| degrees.get(&start).copied().unwrap_or_default();
+    let counted = starts.iter().map(|(row, start)| (*row, degree(*start)));
+    let landed = multiplied(times, counted);
+    if landed.is_empty() {
+        let near = from.iter().map(|start| start.vgp()).collect();
+        look_for_another(known, hop, near).await?;
+    }
+    Ok(landed)
+}
+
+/// Learns of newer names from the partitions `near`, where `hop` led nowhere
+/// from them, if its edges may go by another number there.
+async fn look_for_another<G: Graph>(
+    known: &mut Known<'_, G>,
+    hop: &Hop,
+    near: BTreeSet<Vgp>,
+) -> Result<(), Broken<G::Error>> {
+    let (graph, facts) = known.parts();
+    if facts.may_go_by_another(&hop.taken) {
         let marks = marks(graph, near).await?;
         known.meet(marks);
     }
-    Ok(landed)
+    Ok(())
 }
 
 /// The newest mark of `partitions`, of those that are there.

@@ -2,10 +2,11 @@
 
 use oleaph_gql::{Sheet, Value};
 
+use super::DATABASE;
 use super::system::{ARRAY_INPUT, ROW_INPUT};
-use super::{DATABASE, OWNER};
 use crate::cell::Cell as _;
 use crate::object::Oid;
+use crate::roles::{OWNER, Roles};
 use crate::scalar::Scalar;
 use crate::schema::{Home, Method, class};
 use crate::session::Session;
@@ -26,7 +27,7 @@ pub(crate) fn functions() -> impl Iterator<Item = (&'static str, Oid)> {
 }
 
 /// The rows of `table`, if there are always the same.
-pub(super) fn rows(table: &str, session: &Session) -> Option<Sheet> {
+pub(super) fn rows(table: &str, roles: &Roles, session: &Session) -> Option<Sheet> {
     Some(match table {
         "pg_namespace" => namespaces(),
         "pg_am" => methods(),
@@ -35,8 +36,8 @@ pub(super) fn rows(table: &str, session: &Session) -> Option<Sheet> {
         "pg_database" => Sheet::from_iter([database(session.database())]),
         "pg_tablespace" => tablespaces(),
         "pg_proc" => functions().map(|(name, id)| function(name, id)).collect(),
-        "pg_authid" | "pg_roles" => Sheet::from_iter([role(session.user())]),
-        "pg_user" => Sheet::from_iter([user(session.user())]),
+        "pg_authid" | "pg_roles" => roles.all().map(role).collect(),
+        "pg_user" => roles.all().map(user).collect(),
         "pg_timezone_names" => Sheet::from_iter([[
             ("name", "UTC".cell()),
             ("abbrev", "UTC".cell()),
@@ -140,9 +141,9 @@ fn function(name: &str, id: Oid) -> [(&'static str, Value); 12] {
     ]
 }
 
-fn role(name: &str) -> [(&'static str, Value); 11] {
+fn role((id, name): (Oid, &str)) -> [(&'static str, Value); 11] {
     [
-        ("oid", OWNER.cell()),
+        ("oid", id.cell()),
         ("rolname", name.cell()),
         ("rolsuper", false.cell()),
         ("rolinherit", true.cell()),
@@ -156,10 +157,10 @@ fn role(name: &str) -> [(&'static str, Value); 11] {
     ]
 }
 
-fn user(name: &str) -> [(&'static str, Value); 7] {
+fn user((id, name): (Oid, &str)) -> [(&'static str, Value); 7] {
     [
         ("usename", name.cell()),
-        ("usesysid", OWNER.cell()),
+        ("usesysid", id.cell()),
         ("usecreatedb", false.cell()),
         ("usesuper", false.cell()),
         ("userepl", false.cell()),

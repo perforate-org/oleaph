@@ -21,7 +21,7 @@ pub(crate) mod window;
 
 use std::collections::BTreeSet;
 
-use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::{CmpOp, SetOp};
 
 use self::change::{Change, Drawing, Merge};
@@ -121,6 +121,16 @@ pub(crate) enum Listed {
     None,
 }
 
+impl Listed {
+    /// The label that it wants of vertices, if any does not do.
+    pub(crate) const fn label(self) -> Option<NodeLabel> {
+        match self {
+            Self::With(label) => Some(label),
+            Self::Every | Self::None => None,
+        }
+    }
+}
+
 /// What a step does with the place of a variable it finds a value for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Landing {
@@ -154,16 +164,6 @@ pub(crate) enum Along {
 }
 
 impl Along {
-    /// The sides of a vertex that the edges are on.
-    pub(crate) const fn directions(self) -> &'static [Direction] {
-        match self {
-            Self::Out => &[Direction::Outgoing],
-            Self::In => &[Direction::Incoming],
-            Self::Either => &[Direction::Outgoing, Direction::Incoming],
-            Self::Neither => &[],
-        }
-    }
-
     /// The way to take the same edges from their other ends.
     pub(crate) const fn back(self) -> Self {
         match self {
@@ -409,6 +409,12 @@ pub(crate) enum Step {
     Lookup(Slot, NodeLabel, Lookup),
     /// A row for each place a hop leads.
     Hop(Hop),
+    /// As [`Self::Scan`], where no later step reads which vertex it is: a row
+    /// may stand for all of them, with how many rows it is in this slot.
+    Census(Listed, Slot),
+    /// As [`Self::Hop`], where no later step reads what the hop leads to or
+    /// by: a row may stand for all these places likewise.
+    Tally(Hop, Slot),
     /// A row for each place a hop leads by an edge that an index tells of,
     /// from every vertex, for each row. It puts the vertex where the hop
     /// sets out from.
@@ -528,9 +534,11 @@ impl Step {
     pub(crate) fn is_by_row(&self) -> bool {
         match self {
             Self::Scan(..)
+            | Self::Census(..)
             | Self::Seek(..)
             | Self::Lookup(..)
             | Self::Hop(_)
+            | Self::Tally(..)
             | Self::Along(..)
             | Self::Near(..)
             | Self::Page(..)
@@ -573,9 +581,11 @@ impl Step {
             Self::Aside(aside) => any(&aside.steps),
             Self::Leading(leading) => any(&leading.more) || any(&leading.steps),
             Self::Scan(..)
+            | Self::Census(..)
             | Self::Seek(..)
             | Self::Lookup(..)
             | Self::Hop(_)
+            | Self::Tally(..)
             | Self::Along(..)
             | Self::Near(..)
             | Self::Page(..)
@@ -634,7 +644,9 @@ impl Step {
             Self::Leading(leading) => leading.by.iter_mut().map(|(key, _)| key).collect(),
             Self::Slice { skip, most } => [skip, most].into_iter().flatten().collect(),
             Self::Scan(..)
+            | Self::Census(..)
             | Self::Hop(_)
+            | Self::Tally(..)
             | Self::DistinctEdges(_)
             | Self::Optional(_)
             | Self::Pair { .. }
@@ -668,9 +680,11 @@ impl Step {
             Self::Combine { with, .. } => vec![with],
             Self::Merge(matcher, _) => vec![&mut matcher.steps],
             Self::Scan(..)
+            | Self::Census(..)
             | Self::Seek(..)
             | Self::Lookup(..)
             | Self::Hop(_)
+            | Self::Tally(..)
             | Self::Along(..)
             | Self::Near(..)
             | Self::Page(..)
@@ -712,9 +726,14 @@ impl Step {
             Self::Scan(slot, _)
             | Self::Seek(slot, _)
             | Self::Lookup(slot, ..)
+            | Self::Census(_, slot)
             | Self::Let(slot, _)
             | Self::Draw(slot, _) => vec![*slot],
-            Self::Hop(hop) | Self::Along(hop, _) | Self::Near(hop, _) | Self::Page(hop, ..) => {
+            Self::Hop(hop)
+            | Self::Tally(hop, _)
+            | Self::Along(hop, _)
+            | Self::Near(hop, _)
+            | Self::Page(hop, ..) => {
                 let mut places = vec![hop.from, landed(hop.to)];
                 places.extend(hop.edge.map(landed));
                 if let Reach::Many(walks) = &hop.reach {
@@ -722,6 +741,8 @@ impl Step {
                 }
                 if let Self::Page(.., paging) = self {
                     places.push(paging.rest);
+                } else if let Self::Tally(_, times) = self {
+                    places.push(*times);
                 }
                 places
             }

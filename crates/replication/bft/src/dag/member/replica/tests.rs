@@ -222,11 +222,15 @@ impl Cluster {
             .zip(&dirs)
             .map(|(node, dir)| open(dir, node, &net, shape));
         let replicas = replicas.collect();
-        Self {
+        let cluster = Self {
             dirs,
             replicas,
             net,
-        }
+        };
+        // They ask one another whether they went on.
+        cluster.carry();
+        cluster.net.sent.lock().clear();
+        cluster
     }
 
     /// The cluster after every member stopped and started again from
@@ -459,7 +463,13 @@ fn a_client_learns_what_became_of_the_command_it_gave_once_a_height_ran_it() {
             assert_eq!(replica.epoch(), Epoch::FIRST);
         }
         assert!(cluster.replica(1).height().get() > 0);
-        // Each member's votes count, and no stranger's.
+        // Each member's votes count, once a leader's block that is
+        // committed reaches them, and no stranger's.
+        for nonce in 2..=5 {
+            let mut waited = cluster.put(1, put(nonce, "b", b"1"));
+            let settled = cluster.settle(&mut waited, &[]);
+            assert!(matches!(settled, Settled::Applied(_)));
+        }
         let replica = cluster.replica(1);
         let votes = |member: u64| replica.votes(NodeId::new(member));
         assert!((1..=4).all(|member| votes(member) > 0));
@@ -749,8 +759,8 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
     };
     let (author, id) = (lean.header().author(), lean.header().id());
     let made = cluster.replica(author.get());
-    assert!(made.inner.lock().member.knows(id), "its author's");
-    assert!(!made.inner.lock().member.knows(BlockId::new([7; 32])));
+    assert!(made.inner.lock().member.core.knows(id), "its author's");
+    assert!(!made.inner.lock().member.core.knows(BlockId::new([7; 32])));
     let whole = made.inner.lock().member.core.block(id).cloned().unwrap();
     let (lean, message) = (Message::Lean(lean), Message::Blocks(vec![whole]));
     let mut checked = BTreeSet::new();
@@ -773,15 +783,15 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
     );
     assert_eq!(fresh(&message, &mut checked), 0, "none again");
     assert_eq!(fresh(&Message::Awaits, &mut checked), 0);
-    assert_eq!(Foresight::named([&message]), checked, "the blocks it names");
+    assert_eq!(Foresight::whole([&message]), checked, "the blocks it names");
     assert_eq!(
-        Foresight::named([&lean]),
-        checked,
-        "and without its commands"
+        Foresight::whole([&lean]),
+        BTreeSet::new(),
+        "not one without its commands"
     );
-    assert!(Foresight::named([&ahead]).is_empty());
+    assert!(Foresight::whole([&ahead]).is_empty());
     assert!(!Foresight::signed(&Message::Awaits));
-    assert!(Foresight::named([&Message::Awaits]).is_empty());
+    assert!(Foresight::whole([&Message::Awaits]).is_empty());
 }
 
 #[test]
@@ -901,17 +911,26 @@ fn a_replica_waits_for_the_leaders_of_a_round_no_longer_than_its_host_lets_it() 
 fn a_timer_that_runs_for_a_round_runs_on_while_the_replica_waits_for_it() {
     let cluster = Cluster::new();
     cluster.cut(&[4]);
-    let mut waited = cluster.put(1, put(1, "a", b"1"));
-    // Whatever the first hears while it waits, and each beat, has the
-    // member name the round again.
-    for _ in 0..4 {
-        cluster.beat();
-    }
     let armed = || {
         let armed = cluster.net.armed.lock().clone();
         let own = armed.into_iter().filter(|(node, _)| node.get() == 1);
         own.map(|(_, round)| round).collect::<Vec<Round>>()
     };
+    // The three commit without a wait until it is the fourth's turn.
+    let mut nonces = 1..;
+    let mut waited = loop {
+        let nonce = nonces.next().unwrap();
+        let mut waited = cluster.put(1, put(nonce, &nonce.to_string(), b"1"));
+        cluster.carry();
+        if poll(&mut waited).is_none() {
+            break waited;
+        }
+    };
+    // Whatever the first hears while it waits, and each beat, has the
+    // member name the round again.
+    for _ in 0..4 {
+        cluster.beat();
+    }
     let first = armed();
     let mut once = first.clone();
     once.dedup();
@@ -920,7 +939,7 @@ fn a_timer_that_runs_for_a_round_runs_on_while_the_replica_waits_for_it() {
     // Once it ran out, the next wait is a timer of its own.
     let settled = cluster.settle(&mut waited, &[1, 2, 3]);
     assert!(matches!(settled, Settled::Applied(_)));
-    without_the_fourth(&cluster, 2, 3);
+    without_the_fourth(&cluster, nonces.next().unwrap(), 9);
     for _ in 0..4 {
         cluster.beat();
     }
@@ -1186,7 +1205,8 @@ fn a_replica_that_awaits_the_state_of_its_shard_takes_what_the_others_kept() {
     drop(issued);
     let sent = cluster.net.flights.lock().clone();
     let asks = |(from, _, message): &(NodeId, NodeId, Message)| {
-        from.get() == 4 && !matches!(message, Message::Awaits)
+        let checks = matches!(message, Message::Asks(..) | Message::Stays(_));
+        from.get() == 4 && !checks && !matches!(message, Message::Awaits)
     };
     assert!(!sent.iter().any(asks), "it makes no block and names none");
     cluster.replicas[3] = awaiting;
@@ -1546,13 +1566,46 @@ fn a_replica_takes_in_what_its_transport_gathered_as_it_does_each_alone() {
         for node in 1..=4 {
             let gathered = flights.iter().filter(|(_, to, _)| to.get() == node);
             let gathered = gathered.map(|(from, _, message)| (*from, message.clone()));
-            cluster.replica(node).receive_all(gathered);
+            cluster
+                .replica(node)
+                .receive_all([cluster.replica(node).foresee(gathered)]);
         }
     }
     assert!(applied(&mut waited));
     for node in 1..=4 {
         assert_eq!(cluster.read(node, "a").as_deref(), Some(b"1".as_slice()));
     }
+}
+
+#[test]
+fn a_replica_checks_ahead_while_its_state_is_held_and_no_block_twice() {
+    let cluster = Cluster::new();
+    let _given = cluster.put(1, put(1, "a", b"1"));
+    let replica = cluster.replica(2);
+    let before = replica.intake.foresight();
+    let block = loop {
+        let next = cluster.net.flights.lock().pop_front();
+        let (from, to, message) = next.expect("a block is made");
+        if let Message::Lean(lean) = &message {
+            let author = cluster.replica(from.get()).inner.lock();
+            break author.member.core.block(lean.header().id()).cloned();
+        }
+        cluster.replica(to.get()).receive(from, message);
+    };
+    let block = block.expect("its author has it");
+    let id = BTreeSet::from([block.header().id()]);
+    let author = block.header().author();
+    let held = replica.inner.lock();
+    let foreseen = replica.foresee([(author, Message::Blocks(vec![block]))]);
+    assert_eq!(replica.sighted.lock().among(&id), id, "not again");
+    drop(held);
+    replica.receive_all([foreseen]);
+    assert!(
+        id.iter()
+            .all(|id| replica.inner.lock().member.core.knows(*id))
+    );
+    let after = replica.intake.foresight();
+    assert!(!Arc::ptr_eq(&before, &after), "as the member does now");
 }
 
 /// A host with the clock every host has unless it brings its own.
