@@ -53,15 +53,19 @@
 //! then takes all, or one space alone, and is [removed](removing) once it holds
 //! none.
 
+mod adopting;
 mod door;
 pub mod emptying;
+mod entry;
 pub mod founding;
+pub mod heirs;
 pub(crate) mod listing;
+mod load;
 pub mod removing;
 pub mod standings;
 
 use std::collections::BTreeSet;
-use std::io::{self, Write};
+use std::io;
 use std::ops::Bound;
 
 use oleaph_bft::{
@@ -75,17 +79,17 @@ use oleaph_storage::{Command, Deadline, FieldedState, PagedError, Span, WriteBat
 
 use self::door::Door;
 pub use self::door::Taking;
+pub use self::entry::{Asking, Listed, Moving, Phase};
 use self::founding::Purpose;
+use self::load::{Asked, Load, unasking};
 use crate::SpaceName;
 use crate::nodes::standing::Standing;
 use crate::whole;
 
 const OPENED: &[u8] = b"tenants/opened";
 const MOVED: &[u8] = b"tenants/moved";
-const ENTRIES: &[u8] = b"tenants/entry/";
 const NAMES: &[u8] = b"tenants/name/";
 const SHARED: &[u8] = b"tenants/shared/";
-const PENDING: &[u8] = b"tenants/pending/";
 
 const SHARE: u8 = 1;
 const OPEN: u8 = 2;
@@ -105,6 +109,9 @@ const BEAR: u8 = 15;
 const START: u8 = 16;
 const REMOVE: u8 = 17;
 const EMPTY: u8 = 18;
+const REPLACE: u8 = 19;
+const ADOPT: u8 = 20;
+const CLEAR: u8 = 21;
 
 /// From which percent of what its spaces may hold on a shard none is
 /// opened there or moved there to relieve another: those on it are to have
@@ -202,15 +209,27 @@ pub enum Ask {
     /// are there to others: a steward's to ask, of one that no space has to
     /// itself.
     Empty(ShardId),
+    /// To have another shard go on in place of this one, whose [heir](heirs) that is,
+    /// on a proof of it: anyone's to ask, once a quorum of the directory's own
+    /// committee said so.
+    Replace(ShardId),
+    /// To lead this space on from a shard in place of which another goes on, on
+    /// a proof of what that one has of it: anyone's to ask.
+    Adopt(Tenant),
+    /// To have this shard erase what it has of this space, which is not to be
+    /// there, on a proof that it has it: anyone's to ask, of a shard that
+    /// goes on in place of another.
+    Clear(ShardId, Tenant),
 }
 
 impl Ask {
     /// The command that asks it: a tag, 1 share, 2 open, 3 erase, 4 learn,
     /// 5 move, 6 relieve, 7 lapse, 8 weigh, 9 unload, 10 open for another,
-    /// 11 reserve, 12 stand, 13 succeed, 14 found, 15 bear, 16 start, 17 remove or 18 empty, then
-    /// the shard's id, `u64`, the name with its length, or the number, `u64`, and of a move, a
-    /// relief, an unloading or a reservation the id of the shard it is to, and of an opening for
-    /// another who that is, with their length.
+    /// 11 reserve, 12 stand, 13 succeed, 14 found, 15 bear, 16 start, 17 remove, 18 empty,
+    /// 19 replace, 20 adopt or 21 clear, then the shard's id, `u64`, the name with its length, or
+    /// the number, `u64`, and of a move, a relief, an unloading or a reservation the id of the
+    /// shard it is to, of an opening for another who that is, with their length, and of a clearing
+    /// the number, `u64`.
     ///
     /// # Errors
     ///
@@ -300,6 +319,19 @@ impl Ask {
                 out.push(REMOVE);
                 out.extend_from_slice(&shard.get().to_le_bytes());
             }
+            Self::Replace(shard) => {
+                out.push(REPLACE);
+                out.extend_from_slice(&shard.get().to_le_bytes());
+            }
+            Self::Adopt(tenant) => {
+                out.push(ADOPT);
+                out.extend_from_slice(&tenant.get().to_le_bytes());
+            }
+            Self::Clear(shard, tenant) => {
+                out.push(CLEAR);
+                out.extend_from_slice(&shard.get().to_le_bytes());
+                out.extend_from_slice(&tenant.get().to_le_bytes());
+            }
         }
         Ok(out)
     }
@@ -350,347 +382,14 @@ impl Ask {
             START => Ok(Self::Start(ShardId::new(reader.read()?))),
             EMPTY => Ok(Self::Empty(ShardId::new(reader.read()?))),
             REMOVE => Ok(Self::Remove(ShardId::new(reader.read()?))),
+            REPLACE => Ok(Self::Replace(ShardId::new(reader.read()?))),
+            ADOPT => tenant(reader).map(Self::Adopt),
+            CLEAR => {
+                let shard = ShardId::new(reader.read()?);
+                Ok(Self::Clear(shard, tenant(reader)?))
+            }
             tag => Err(DecodeError::Tag(tag)),
         }
-    }
-}
-
-/// How far a space that shares a shard is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Phase {
-    /// Its shard holds it, or is to open it.
-    Open,
-    /// Its shard is to give it to another, or did, and it is not known here
-    /// yet that it arrived.
-    Moving(Moving),
-    /// Its shard is to erase it, by its errand at this place.
-    Erasing(u64),
-}
-
-/// A move of a space that is under way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Moving {
-    /// Its number, and the shard it is to.
-    to: Move,
-    /// The place of the errand to give it.
-    given: u64,
-    /// The place, on the shard it is to, of the errand to expect it.
-    expected: u64,
-}
-
-impl Moving {
-    /// The shard that is to hold the space.
-    #[must_use]
-    pub const fn to(self) -> ShardId {
-        self.to.other()
-    }
-
-    /// The place of the errand of the shard it is on to give it.
-    #[must_use]
-    pub const fn given(self) -> u64 {
-        self.given
-    }
-
-    /// The place of the errand of the shard it is to to expect it.
-    #[must_use]
-    pub const fn expected(self) -> u64 {
-        self.expected
-    }
-
-    /// Writes the move, then the places, `u64` each.
-    fn encode(self, out: &mut dyn Write) -> io::Result<()> {
-        self.to.encode(out)?;
-        out.write_all(&self.given.to_le_bytes())?;
-        out.write_all(&self.expected.to_le_bytes())
-    }
-
-    /// Reads what [`Moving::encode`] wrote.
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            to: Move::decode(reader)?,
-            given: reader.read()?,
-            expected: reader.read()?,
-        })
-    }
-}
-
-/// The copy of a space that the shard it moved from is to erase.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Left {
-    shard: ShardId,
-    /// The place of the errand to erase it.
-    place: u64,
-}
-
-/// A space that shares a shard, as the directory records it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Listed {
-    name: SpaceName,
-    owner: Principal,
-    shard: ShardId,
-    /// The place of the errand that opened it.
-    opened: u64,
-    phase: Phase,
-    left: Option<Left>,
-}
-
-impl Listed {
-    /// The name it goes by.
-    #[must_use]
-    pub const fn name(&self) -> &SpaceName {
-        &self.name
-    }
-
-    /// Whose it is.
-    #[must_use]
-    pub const fn owner(&self) -> Principal {
-        self.owner
-    }
-
-    /// The shard that holds it.
-    #[must_use]
-    pub const fn shard(&self) -> ShardId {
-        self.shard
-    }
-
-    /// The place of the errand by which its shard opened it, or expected it
-    /// when it moved there: it is there once the shard ran more.
-    #[must_use]
-    pub const fn opened(&self) -> u64 {
-        self.opened
-    }
-
-    /// Reads the value under [`Tenants::entry_key`].
-    ///
-    /// # Errors
-    ///
-    /// When `bytes` hold anything else.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
-        whole(bytes, Self::decode)
-    }
-
-    /// That it, which this is of, is neither moving nor being erased.
-    const fn stays(&self, tenant: Tenant) -> Result<(), Unlistable> {
-        match self.phase {
-            Phase::Open => Ok(()),
-            Phase::Moving(_) => Err(Unlistable::Moving(tenant)),
-            Phase::Erasing(_) => Err(Unlistable::Erasing(tenant)),
-        }
-    }
-
-    /// How far it is.
-    #[must_use]
-    pub const fn phase(&self) -> Phase {
-        self.phase
-    }
-
-    /// What the directory waits for of `tenant`, which this is of: a proof of
-    /// what this shard holds under this key, for an [`Ask::Learn`] to bring.
-    /// `None` when it waits for nothing.
-    #[must_use]
-    pub fn awaits(&self, tenant: Tenant) -> Option<(ShardId, Vec<u8>)> {
-        let count = Errand::COUNT.to_vec();
-        match (self.left, self.phase) {
-            (Some(left), _) => Some((left.shard, count)),
-            (None, Phase::Moving(moving)) => Some((moving.to(), tenant.record())),
-            (None, Phase::Erasing(_)) => Some((self.shard, count)),
-            (None, Phase::Open) => None,
-        }
-    }
-
-    /// The name and the owner with their lengths, the shard and the place of
-    /// the errand that opened it, `u64` each, the phase: 0 open, 1 erasing
-    /// and the place of that errand, `u64`, or 2 moving and the move; then 0,
-    /// or 1, the shard it moved from and the place of the errand to erase it
-    /// there, `u64` each.
-    fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        put_bytes(out, self.name.as_str().as_bytes())?;
-        put_bytes(out, self.owner.as_bytes())?;
-        out.write_all(&self.shard.get().to_le_bytes())?;
-        out.write_all(&self.opened.to_le_bytes())?;
-        match self.phase {
-            Phase::Open => out.write_all(&[0]),
-            Phase::Erasing(place) => {
-                out.write_all(&[1])?;
-                out.write_all(&place.to_le_bytes())
-            }
-            Phase::Moving(moving) => {
-                out.write_all(&[2])?;
-                moving.encode(out)
-            }
-        }?;
-        let Some(left) = self.left else {
-            return out.write_all(&[0]);
-        };
-        out.write_all(&[1])?;
-        out.write_all(&left.shard.get().to_le_bytes())?;
-        out.write_all(&left.place.to_le_bytes())
-    }
-
-    /// Reads what [`Listed::encode`] wrote.
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            name: SpaceName::from_bytes(reader.bytes()?)?,
-            owner: Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?,
-            shard: ShardId::new(reader.read()?),
-            opened: reader.read()?,
-            phase: match reader.read::<u8>()? {
-                0 => Phase::Open,
-                1 => Phase::Erasing(reader.read()?),
-                2 => Phase::Moving(Moving::decode(reader)?),
-                tag => return Err(DecodeError::Tag(tag)),
-            },
-            left: match reader.read::<u8>()? {
-                0 => None,
-                1 => Some(Left {
-                    shard: ShardId::new(reader.read()?),
-                    place: reader.read()?,
-                }),
-                tag => return Err(DecodeError::Tag(tag)),
-            },
-        })
-    }
-}
-
-/// A shard that takes spaces: how many errands it was asked, how many
-/// spaces it has, the last minute that says nothing of how busy it is
-/// with those, as one came or went, how many bytes of its room are
-/// [pledged](emptying) by then, and whether it is busy or full, as it
-/// proved of the minute `weighed`, is to be empty, or whose alone it is.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Load {
-    asked: u64,
-    held: u64,
-    settles: u64,
-    pledged: u64,
-    weighed: u64,
-    door: Door,
-}
-
-impl Load {
-    /// How loaded `shard` is, if it takes spaces.
-    fn of(kv: &FieldedState, shard: ShardId) -> Result<Option<Self>, Unlistable> {
-        held(kv, &numbered(SHARED, shard.get()), Self::decode)
-    }
-
-    fn to_bytes(self) -> Vec<u8> {
-        let counts = [
-            self.asked,
-            self.held,
-            self.settles,
-            self.pledged,
-            self.weighed,
-        ];
-        let mut bytes = counts.map(u64::to_le_bytes).concat();
-        self.door.put(&mut bytes);
-        bytes
-    }
-
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            asked: reader.read()?,
-            held: reader.read()?,
-            settles: reader.read()?,
-            pledged: reader.read()?,
-            weighed: reader.read()?,
-            door: Door::decode(reader)?,
-        })
-    }
-
-    /// The same, once it proved to carry `burden`; `None` when that says
-    /// nothing new, or is of before what it proved last.
-    fn carrying(self, burden: Burden) -> Option<Self> {
-        let door = self.door.after(burden);
-        let is_news = door != self.door && burden.minute() > self.weighed;
-        is_news.then_some(Self {
-            weighed: burden.minute(),
-            door,
-            ..self
-        })
-    }
-
-    /// The same, which no word of a minute up to `minute` relieves.
-    const fn settling(self, minute: u64) -> Self {
-        Self {
-            settles: minute,
-            pledged: 0,
-            ..self
-        }
-    }
-
-    /// Whose spaces the shard takes.
-    const fn taking(self) -> Taking {
-        self.door.taking()
-    }
-
-    /// The same, of a shard that carries `roomy`, once room on it is pledged
-    /// to a space that holds `bytes` on a shard that carries `giver`. `None`
-    /// when there is not ample room, or `roomy` may not tell of all that went
-    /// there before, or the shard does not take any space.
-    fn pledging(self, roomy: Burden, (bytes, giver): (u64, Burden)) -> Option<Self> {
-        let until = roomy.minute().saturating_add(SETTLES);
-        let before = if roomy.minute() > self.settles {
-            0
-        } else if self.pledged > 0 && until >= self.settles {
-            self.pledged
-        } else {
-            return None;
-        };
-        let pledged = before.saturating_add(bytes.max(1));
-        let is_ample = !roomy.with(pledged, giver).is_filled(ROOMY);
-        (is_ample && self.taking() == Taking::Any).then_some(Self {
-            settles: until,
-            pledged,
-            ..self
-        })
-    }
-
-    /// The one the shard is reserved for, if it is.
-    const fn only(self) -> Option<Tenant> {
-        match self.taking() {
-            Taking::Only(tenant) => Some(tenant),
-            Taking::Any | Taking::Nothing => None,
-        }
-    }
-
-    /// The same, of a shard whose `door` that is.
-    const fn behind(self, door: Door) -> Self {
-        Self { door, ..self }
-    }
-
-    /// The same, with a space less.
-    const fn less(self) -> Self {
-        Self {
-            held: self.held.saturating_sub(1),
-            ..self
-        }
-    }
-
-    /// `batch`, which also asks the errand after those `shard` was asked.
-    fn ask(
-        self,
-        batch: WriteBatch,
-        shard: ShardId,
-        errand: &Errand,
-    ) -> Result<WriteBatch, Unlistable> {
-        let held = if matches!(errand, Errand::Open(..) | Errand::Expect(..)) {
-            next(self.held)?
-        } else {
-            self.held
-        };
-        let after = Self {
-            asked: next(self.asked)?,
-            held,
-            ..self
-        };
-        let mut bytes = Vec::new();
-        errand
-            .encode(&mut bytes)
-            .map_err(|_| Unlistable::Exhausted)?;
-        Ok(batch
-            .put(numbered(SHARED, shard.get()), after.to_bytes())
-            .put(Errand::key(shard, self.asked), bytes))
     }
 }
 
@@ -764,6 +463,34 @@ pub enum Unlistable {
     /// that it erased them.
     #[error("{0} holds spaces, or is yet to erase some")]
     Inhabited(ShardId),
+    /// A shard in place of which another goes on.
+    #[error("another shard goes on in place of {0}")]
+    Replaced(ShardId),
+    /// A shard that the directory's own committee named no heir of.
+    #[error("the directory's operators named no shard to go on in place of {0}")]
+    Heirless(ShardId),
+    /// A shard that was named to go on in place of another, and stands otherwise
+    /// than it was named, or was not shown to run.
+    #[error(
+        "{0} does not stand as the directory's operators named it, or no proof shows that it runs"
+    )]
+    Misnamed(ShardId),
+    /// A space on a shard in place of which another goes on, or on its way there.
+    #[error("{0} is yet to be led to the shard that goes on in place of its own")]
+    Behind(Tenant),
+    /// A space that is not on such a shard, or of which nothing proves what the
+    /// other has.
+    #[error(
+        "nothing is to be led on of {0}, or no proof shows what the shard that goes on has of it"
+    )]
+    Ahead(Tenant),
+    /// A space that is no more: it was on a shard that is gone, and came there
+    /// after the moment that shard was taken back to.
+    #[error("{0} was lost with its shard, and can only be erased")]
+    Lost(Tenant),
+    /// A shard of which nothing proves that it holds what it should not.
+    #[error("no proof shows that {0} holds anything of {1} that is not to be there")]
+    Clean(ShardId, Tenant),
     /// An id that a shard had which is no more.
     #[error("{0} was removed, and its id is not used again")]
     Removed(ShardId),
@@ -866,7 +593,7 @@ impl Tenants {
     ///
     /// When what `kv` holds of it does not read.
     pub fn listed(kv: &FieldedState, tenant: Tenant) -> Result<Option<Listed>, Unlistable> {
-        held(kv, &Self::entry_key(tenant), Listed::decode)
+        Listed::of(kv, tenant)
     }
 
     /// The first `most` spaces `kv` lists, by their numbers.
@@ -875,7 +602,7 @@ impl Tenants {
     ///
     /// When what `kv` holds of them does not read.
     pub fn first(kv: &FieldedState, most: usize) -> Result<Vec<(Tenant, Listed)>, Unlistable> {
-        Self::under(kv, ENTRIES, most)
+        Self::under(kv, entry::ENTRIES, most)
     }
 
     /// The first `most` of those of which the directory [waits
@@ -885,7 +612,7 @@ impl Tenants {
     ///
     /// As [`Tenants::first`].
     pub fn pending(kv: &FieldedState, most: usize) -> Result<Vec<(Tenant, Listed)>, Unlistable> {
-        Self::under(kv, PENDING, most)
+        Self::under(kv, entry::PENDING, most)
     }
 
     /// The spaces of the first `most` numbers under `prefix`.
@@ -926,7 +653,7 @@ impl Tenants {
         shard: ShardId,
         place: u64,
     ) -> Result<Option<Errand>, Unlistable> {
-        held(kv, &Errand::key(shard, place), Errand::decode)
+        load::errand(kv, (shard, place))
     }
 
     /// The key of the number of the space that goes by `name`, which
@@ -950,7 +677,7 @@ impl Tenants {
     /// [`Listed::from_bytes`] reads.
     #[must_use]
     pub fn entry_key(tenant: Tenant) -> Vec<u8> {
-        numbered(ENTRIES, tenant.get())
+        entry::key(tenant)
     }
 
     /// The shards that hold spaces, by their ids, each with whose it takes.
@@ -1025,7 +752,7 @@ impl Tenants {
         (turn, most): (u64, usize),
     ) -> Result<Vec<Tenant>, Unlistable> {
         let mut on = Self::first(kv, usize::MAX)?;
-        on.retain(|(_, listed)| listed.shard == shard && listed.phase == Phase::Open);
+        on.retain(|(_, listed)| listed.shard() == shard && listed.phase() == Phase::Open);
         let slices = u64::try_from(on.chunks(most.max(1)).len()).unwrap_or(u64::MAX);
         let nth = turn.checked_rem(slices).unwrap_or(0);
         let nth = usize::try_from(nth).unwrap_or(usize::MAX);
@@ -1059,9 +786,9 @@ impl Tenants {
         };
         let roomy = loads
             .into_iter()
-            .filter(|(_, load)| load.door != Door::Full);
+            .filter(|(_, load)| load.door() != Door::Full);
         roomy
-            .min_by_key(|(_, load)| (load.door, load.held))
+            .min_by_key(|(_, load)| (load.door(), load.held()))
             .ok_or(none)
     }
 
@@ -1125,6 +852,9 @@ impl Tenants {
             Ask::Lapse(tenant) => Err(Unlistable::Unended(tenant)),
             Ask::Weigh(shard) => Err(Unlistable::Unweighed(shard)),
             Ask::Unload(tenant, _) => Err(Unlistable::Unladen(tenant)),
+            Ask::Replace(shard) => Err(Unlistable::Heirless(shard)),
+            Ask::Adopt(tenant) => Err(Unlistable::Ahead(tenant)),
+            Ask::Clear(shard, tenant) => Err(Unlistable::Clean(shard, tenant)),
         }
     }
 
@@ -1148,7 +878,7 @@ impl Tenants {
         let load = match Load::of(kv, shard)? {
             None => Load::default(),
             Some(load) => match load.taking() {
-                Taking::Only(tenant) if load.held > 0 => {
+                Taking::Only(tenant) if load.held() > 0 => {
                     return Err(Unlistable::Reserved(shard, tenant));
                 }
                 Taking::Only(_) | Taking::Nothing => load.behind(Door::Open),
@@ -1166,7 +896,8 @@ impl Tenants {
         (shard, standing): (ShardId, &Standing),
     ) -> Result<WriteBatch, Unlistable> {
         self.entrusted(sender)?;
-        if Load::of(kv, shard)?.is_some_and(|load| load.held > 0) {
+        let is_heir = heirs::before(kv, shard)?.is_some();
+        if is_heir || Load::of(kv, shard)?.is_some_and(|load| load.held() > 0) {
             return Err(Unlistable::Standing(shard));
         }
         removing::unused(kv, shard)?;
@@ -1200,18 +931,18 @@ impl Tenants {
         kv: &FieldedState,
         (tenant, to): (Tenant, ShardId),
     ) -> Result<WriteBatch, Unlistable> {
-        let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
+        let entry = heirs::settled(kv, tenant)?;
         entry.stays(tenant)?;
         let load = Load::of(kv, to)?.unwrap_or_default();
-        let is_there = entry.shard == to;
-        if load.held != u64::from(is_there) {
+        let is_there = entry.shard() == to;
+        if load.held() != u64::from(is_there) {
             return Err(Unlistable::Occupied(to));
         }
         let own = load.behind(Door::Only(tenant));
         if is_there {
             return Ok(WriteBatch::new().put(numbered(SHARED, to.get()), own.to_bytes()));
         }
-        let giver = Self::sharing(kv, entry.shard)?;
+        let giver = Load::holding(kv, entry.shard())?;
         Self::rehouse(kv, (tenant, entry), giver, (to, own))
     }
 
@@ -1226,7 +957,7 @@ impl Tenants {
         self.entrusted(sender)?;
         Self::placed(kv, beside)?;
         if let Purpose::Only(tenant) = purpose {
-            let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
+            let entry = heirs::settled(kv, tenant)?;
             entry.stays(tenant)?;
         }
         removing::unused(kv, shard)?;
@@ -1298,16 +1029,8 @@ impl Tenants {
             .ask(WriteBatch::new(), shard, &errand)?
             .put(OPENED, number)
             .put(Self::name_key(&name), number);
-        let phase = Phase::Open;
-        let entry = Listed {
-            name,
-            owner,
-            shard,
-            opened: load.asked,
-            phase,
-            left: None,
-        };
-        listing(batch, tenant, &entry)
+        let entry = Listed::opening(name, owner, (shard, load.asked()));
+        entry.list(batch, tenant)
     }
 
     fn erase(
@@ -1315,8 +1038,8 @@ impl Tenants {
         sender: Principal,
         tenant: Tenant,
     ) -> Result<WriteBatch, Unlistable> {
-        let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
-        if entry.owner != sender {
+        let entry = heirs::settled(kv, tenant)?;
+        if entry.owner() != sender {
             return Err(Unlistable::Foreign(sender));
         }
         Self::erasing(kv, tenant, entry)
@@ -1329,8 +1052,8 @@ impl Tenants {
         proofs: &Proofs<'_>,
         tenant: Tenant,
     ) -> Result<WriteBatch, Unlistable> {
-        let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
-        if Residence::shown_ended(proofs, entry.shard, tenant) {
+        let entry = heirs::settled(kv, tenant)?;
+        if Residence::shown_ended(proofs, entry.shard(), tenant) {
             Self::erasing(kv, tenant, entry)
         } else {
             Err(Unlistable::Unended(tenant))
@@ -1339,12 +1062,13 @@ impl Tenants {
 
     /// Has the shard of `tenant`, of `entry`, erase it.
     fn erasing(kv: &FieldedState, tenant: Tenant, entry: Listed) -> Result<WriteBatch, Unlistable> {
-        entry.stays(tenant)?;
-        let load = Self::sharing(kv, entry.shard)?;
-        let batch = load.ask(WriteBatch::new(), entry.shard, &Errand::Erase(tenant))?;
-        let phase = Phase::Erasing(load.asked);
-        let batch = batch.put(numbered(PENDING, tenant.get()), Vec::new());
-        listing(batch, tenant, &Listed { phase, ..entry })
+        if entry.phase() != Phase::Lost {
+            entry.stays(tenant)?;
+        }
+        let load = Load::holding(kv, entry.shard())?;
+        let batch = load.ask(WriteBatch::new(), entry.shard(), &Errand::Erase(tenant))?;
+        let phase = Phase::Erasing(load.asked());
+        entry.in_phase(phase).list(batch, tenant)
     }
 
     /// Has the shard of `tenant` give it to the shard `to`, and that one
@@ -1356,8 +1080,8 @@ impl Tenants {
         (tenant, to): (Tenant, ShardId),
     ) -> Result<WriteBatch, Unlistable> {
         self.entrusted(sender)?;
-        let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
-        if entry.shard == to {
+        let entry = heirs::settled(kv, tenant)?;
+        if entry.shard() == to {
             return Err(Unlistable::Settled(tenant, to));
         }
         let taker = Load::of(kv, to)?.ok_or(Unlistable::Unshared(to))?;
@@ -1366,7 +1090,7 @@ impl Tenants {
             Taking::Nothing => return Err(Unlistable::Shut(to)),
             Taking::Only(_) | Taking::Any => {}
         }
-        let giver = Self::sharing(kv, entry.shard)?;
+        let giver = Load::holding(kv, entry.shard())?;
         Self::rehouse(kv, (tenant, entry), giver, (to, taker))
     }
 
@@ -1379,24 +1103,19 @@ impl Tenants {
         (to, taker): (ShardId, Load),
     ) -> Result<WriteBatch, Unlistable> {
         entry.stays(tenant)?;
-        if entry.left.is_some() {
+        if entry.copy().is_some() {
             return Err(Unlistable::Moving(tenant));
         }
         let number = next(held(kv, MOVED, count)?.unwrap_or(0))?;
-        let moving = Moving {
-            to: Move::new(number, to),
-            given: giver.asked,
-            expected: taker.asked,
-        };
-        let expect = Errand::Expect(tenant, Move::new(number, entry.shard));
-        let give = Errand::Give(tenant, moving.to);
-        let batch = giver.ask(WriteBatch::new(), entry.shard, &give)?;
+        let going = Move::new(number, to);
+        let moving = Moving::new(going, giver.asked(), taker.asked());
+        let expect = Errand::Expect(tenant, Move::new(number, entry.shard()));
+        let give = Errand::Give(tenant, going);
+        let batch = giver.ask(WriteBatch::new(), entry.shard(), &give)?;
         let batch = taker
             .ask(batch, to, &expect)?
-            .put(MOVED, number.to_le_bytes())
-            .put(numbered(PENDING, tenant.get()), Vec::new());
-        let phase = Phase::Moving(moving);
-        listing(batch, tenant, &Listed { phase, ..entry })
+            .put(MOVED, number.to_le_bytes());
+        entry.in_phase(Phase::Moving(moving)).list(batch, tenant)
     }
 
     /// Moves the busiest space of `from` to `to`, if `proofs` show that
@@ -1418,7 +1137,7 @@ impl Tenants {
         if idler.is_filled(FULL) || !relieves(burden, idler) {
             return Err(unshown());
         }
-        let entry = Self::listed(kv, tenant)?.filter(|entry| entry.shard == from);
+        let entry = Self::listed(kv, tenant)?.filter(|entry| entry.shard() == from);
         let entry = entry.ok_or(Unlistable::Unlisted(tenant))?;
         Self::rehouse(kv, (tenant, entry), giver, (to, taker))
     }
@@ -1432,16 +1151,16 @@ impl Tenants {
         (tenant, to): (Tenant, ShardId),
     ) -> Result<WriteBatch, Unlistable> {
         let unshown = || Unlistable::Unladen(tenant);
-        let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
-        let left = Self::sharing(kv, entry.shard)?;
+        let entry = heirs::settled(kv, tenant)?;
+        let left = Load::holding(kv, entry.shard())?;
         if left.taking() == Taking::Nothing {
-            let taker = emptying::taking(kv, proofs, (tenant, entry.shard, to))?;
+            let taker = emptying::taking(kv, proofs, (tenant, entry.shard(), to))?;
             return Self::rehouse(kv, (tenant, entry), left, (to, taker));
         }
         let ((giver, burden), (taker, idler)) =
-            Self::settled(kv, proofs, (entry.shard, to))?.ok_or_else(unshown)?;
-        let stored = Residence::shown_holding(proofs, entry.shard, tenant).ok_or_else(unshown)?;
-        if entry.shard == to || !unloads((burden, idler), stored.bytes()) {
+            Self::settled(kv, proofs, (entry.shard(), to))?.ok_or_else(unshown)?;
+        let stored = Residence::shown_holding(proofs, entry.shard(), tenant).ok_or_else(unshown)?;
+        if entry.shard() == to || !unloads((burden, idler), stored.bytes()) {
             return Err(unshown());
         }
         Self::rehouse(kv, (tenant, entry), giver, (to, taker))
@@ -1461,7 +1180,7 @@ impl Tenants {
         let shown = Burden::shown(proofs, from).zip(Burden::shown(proofs, to));
         let are_of_now = |(burden, idler): &(Burden, Burden)| {
             let (minute, then) = (burden.minute(), idler.minute());
-            minute.abs_diff(then) <= 1 && giver.settles < minute && taker.settles < then
+            minute.abs_diff(then) <= 1 && giver.settles() < minute && taker.settles() < then
         };
         if [giver, taker].map(Load::taking) != [Taking::Any; 2] {
             return Ok(None);
@@ -1476,11 +1195,6 @@ impl Tenants {
         }))
     }
 
-    /// How loaded `shard` is, which holds a space and so takes some.
-    fn sharing(kv: &FieldedState, shard: ShardId) -> Result<Load, Unlistable> {
-        Load::of(kv, shard)?.ok_or(Unlistable::Unreadable(DecodeError::Invalid))
-    }
-
     /// Notes what the directory [waits for](Listed::awaits) of `tenant`, if
     /// `proofs` show it. What they show stays so, so that an old proof is as
     /// good as a new one.
@@ -1489,66 +1203,41 @@ impl Tenants {
         proofs: &Proofs<'_>,
         tenant: Tenant,
     ) -> Result<WriteBatch, Unlistable> {
-        let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
-        let has_run = |shard, place| Errand::shown_run(proofs, shard) > Some(place);
-        match (entry.left, entry.phase) {
-            (Some(left), _) if has_run(left.shard, left.place) => {
-                Self::cleared(tenant, entry, left)
-            }
-            (None, Phase::Moving(moving))
-                if Residence::shown_landed(proofs, (moving.to(), moving.to.number()), tenant) =>
+        let entry = heirs::settled(kv, tenant)?;
+        let has_run = |(shard, place): Asked| Errand::shown_run(proofs, shard) > Some(place);
+        if let Some(erase) = entry.copy() {
+            return if has_run(erase) {
+                Self::cleared(tenant, entry, erase)
+            } else {
+                Err(Unlistable::Unproved(tenant))
+            };
+        }
+        match entry.phase() {
+            Phase::Moving(moving)
+                if Residence::shown_landed(proofs, (moving.to(), moving.number()), tenant) =>
             {
-                Self::landed(kv, tenant, (entry, moving))
+                entry.land(kv, WriteBatch::new(), (tenant, moving), Phase::Open)
             }
-            (None, Phase::Erasing(place)) if has_run(entry.shard, place) => {
-                Self::buried(kv, tenant, (&entry, place))
+            Phase::Asking(asking) => adopting::answered(kv, proofs, tenant, (entry, asking)),
+            Phase::Erasing(place) if has_run((entry.shard(), place)) => {
+                Self::buried(kv, tenant, (entry, place))
             }
-            (Some(_) | None, _) => Err(Unlistable::Unproved(tenant)),
+            Phase::Open | Phase::Lost | Phase::Moving(_) | Phase::Erasing(_) => {
+                Err(Unlistable::Unproved(tenant))
+            }
         }
     }
 
-    /// Lists `tenant`, of `entry`, without the copy that is erased.
-    fn cleared(tenant: Tenant, entry: Listed, left: Left) -> Result<WriteBatch, Unlistable> {
-        let batch = WriteBatch::new().delete(Errand::key(left.shard, left.place));
-        let batch = match entry.phase {
-            Phase::Open => batch.delete(numbered(PENDING, tenant.get())),
-            Phase::Moving(_) | Phase::Erasing(_) => batch,
-        };
-        listing(
-            batch,
-            tenant,
-            &Listed {
-                left: None,
-                ..entry
-            },
-        )
-    }
-
-    /// Lists `tenant`, of `entry`, where it came by `moving`, and has the
-    /// shard it came from erase what it kept, and do so before it could be to
-    /// expect it again.
-    fn landed(
-        kv: &FieldedState,
+    /// Lists `tenant`, of `entry`, without the copy that is erased, and all that
+    /// the shard it was on was asked of it before.
+    fn cleared(
         tenant: Tenant,
-        (entry, moving): (Listed, Moving),
+        entry: Listed,
+        (shard, place): Asked,
     ) -> Result<WriteBatch, Unlistable> {
-        let from = entry.shard;
-        let load = Self::sharing(kv, from)?.less();
-        let batch = load
-            .ask(WriteBatch::new(), from, &Errand::Erase(tenant))?
-            .delete(Errand::key(from, entry.opened))
-            .delete(Errand::key(from, moving.given));
-        let entry = Listed {
-            shard: moving.to(),
-            opened: moving.expected,
-            phase: Phase::Open,
-            left: Some(Left {
-                shard: from,
-                place: load.asked,
-            }),
-            ..entry
-        };
-        listing(batch, tenant, &entry)
+        let (entry, spent) = entry.unspent(shard);
+        let batch = WriteBatch::new().delete(Errand::key(shard, place));
+        entry.copied(None).list(unasking(batch, &spent), tenant)
     }
 
     /// Forgets `tenant`, of `entry`, with the errands about it: its shard
@@ -1556,17 +1245,18 @@ impl Tenants {
     fn buried(
         kv: &FieldedState,
         tenant: Tenant,
-        (entry, place): (&Listed, u64),
+        (entry, place): (Listed, u64),
     ) -> Result<WriteBatch, Unlistable> {
-        let shard = entry.shard;
-        let load = Self::sharing(kv, shard)?.less();
-        Ok(WriteBatch::new()
+        let shard = entry.shard();
+        let load = Load::holding(kv, shard)?.less();
+        let batch = WriteBatch::new()
             .put(numbered(SHARED, shard.get()), load.to_bytes())
             .delete(Self::entry_key(tenant))
-            .delete(numbered(PENDING, tenant.get()))
-            .delete(Self::name_key(&entry.name))
-            .delete(Errand::key(shard, entry.opened))
-            .delete(Errand::key(shard, place)))
+            .delete(entry::pending(tenant))
+            .delete(Self::name_key(entry.name()))
+            .delete(Errand::key(shard, entry.opened()))
+            .delete(Errand::key(shard, place));
+        Ok(unasking(batch, &entry.unspent(shard).1))
     }
 }
 
@@ -1587,15 +1277,6 @@ fn relieves(burden: Burden, idler: Burden) -> bool {
     let busiest = burden.strain().most().map_or(0, |(_, most)| most);
     let after = u128::from(idler.strain().units()).saturating_add(busiest.into());
     burden.is_strained(BUSY) && after.saturating_mul(4) <= units.saturating_mul(3)
-}
-
-/// `batch`, which also records `entry` of `tenant`.
-fn listing(batch: WriteBatch, tenant: Tenant, entry: &Listed) -> Result<WriteBatch, Unlistable> {
-    let mut bytes = Vec::new();
-    entry
-        .encode(&mut bytes)
-        .map_err(|_| Unlistable::Exhausted)?;
-    Ok(batch.put(Tenants::entry_key(tenant), bytes))
 }
 
 /// Reads a space's number, `u64`.
@@ -1659,7 +1340,8 @@ impl Rules for Tenants {
     }
 
     /// What `command`, an [`Ask::Learn`], [`Ask::Relieve`], [`Ask::Lapse`],
-    /// [`Ask::Weigh`], [`Ask::Unload`] or [`Ask::Start`], changes on `proofs` of what shards
+    /// [`Ask::Weigh`], [`Ask::Unload`], [`Ask::Start`], [`Ask::Replace`],
+    /// [`Ask::Adopt`] or [`Ask::Clear`], changes on `proofs` of what shards
     /// hold. Nothing else is asked on proofs.
     fn shown(
         &self,
@@ -1674,6 +1356,9 @@ impl Rules for Tenants {
             Ask::Weigh(shard) => Self::weigh(kv, proofs, shard),
             Ask::Unload(tenant, to) => Self::unload(kv, proofs, (tenant, to)),
             Ask::Start(beside) => Self::start(kv, proofs, beside),
+            Ask::Replace(shard) => adopting::replace(kv, proofs, shard),
+            Ask::Adopt(tenant) => adopting::adopt(kv, proofs, tenant),
+            Ask::Clear(shard, tenant) => adopting::clear(kv, proofs, (shard, tenant)),
             Ask::Share(_)
             | Ask::Open(_)
             | Ask::OpenFor(..)
