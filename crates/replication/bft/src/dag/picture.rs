@@ -166,6 +166,8 @@ impl Picture {
             return self.states.held(name).ok().flatten();
         };
         let held = Twig::over(&leaves, Fielded::named).is_some_and(|twig| twig.hash() == hash);
-        held.then(|| write_leaves(&leaves).ok()).flatten()
+        let mut part = Vec::new();
+        let written = held.then(|| write_leaves(&leaves, &mut part))?;
+        written.is_ok().then_some(part)
     }
 }

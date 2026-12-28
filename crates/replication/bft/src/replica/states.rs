@@ -39,11 +39,11 @@ use oleaph_storage::{Fielded, Gathered, Gathering, Shelf, Shelved, Shelving, Sto
 use oleaph_wal::{disk, sync_dir};
 
 use super::imports::Imports;
-use super::pieces::{Helping, Larder, Piece};
+use super::pieces::{Larder, Piece, Portion};
 use super::receipts::Receipts;
 use super::rules::apps::Apps;
 use super::terms::Terms;
-use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone};
+use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Tips};
 use crate::order::callers::Callers;
 use crate::replica::Annals;
 use crate::wire::{put_count, read_count};
@@ -698,8 +698,8 @@ impl Whole {
 
     /// What the subtree `way` leads to is made of, in the tree over its
     /// keys, if it is the state kept at `height`.
-    pub(crate) fn help(&self, height: Height, way: &Way) -> Option<Helping> {
-        let helping = (self.height == height).then(|| self.larder.help(way))?;
+    pub(crate) fn help(&self, height: Height, way: &Way, tips: &Tips) -> Option<Vec<Portion>> {
+        let helping = (self.height == height).then(|| self.larder.help(way, tips))?;
         helping.ok().flatten()
     }
 
@@ -1131,13 +1131,14 @@ mod tests {
     use oleaph_storage::{Command, Fielded, Gathers as _, Housing as _, Version, WriteBatch};
 
     use super::super::imports::Imports;
-    use super::super::pieces::{Grain, Helping};
+    use super::super::pieces::{Grain, Portion};
     use super::super::receipts::Receipts;
     use super::super::rules::apps::Apps;
     use super::{
         BTreeSet, Depot, Height, Keeps, Piece, SUFFIX, Snapshot, States, Whole, Writing, leading,
         leaves, name, parse,
     };
+    use crate::checkpoint::Tips;
     use crate::checkpoint::{ChunkHash, Milestone, cut};
     use crate::order::callers::Callers;
     use crate::replica::terms::Terms;
@@ -1255,15 +1256,19 @@ mod tests {
         assert_eq!((depot.unsettled(), settled(&depot)), (None, Some(two)));
         held.shelved(&first);
         held.tidy(&depot.shelves()).unwrap();
-        let before = Helping::Leaves(leaves(&held));
+        let before = vec![Portion::Leaves(leaves(&held))];
         write(&mut held, 2, "new");
         depot.keep(snapshot(4, &mut held)).unwrap();
         // That at four may not be whole yet: it gives no part of it.
         let whole = depot.settled().unwrap();
         assert_eq!(whole.manifest(four), None);
         assert_eq!(whole.chunk(four, 0), None);
-        assert_eq!(whole.help(four, &Way::TOP), None);
-        assert_eq!(whole.help(two, &Way::TOP), Some(before), "as it was");
+        assert_eq!(whole.help(four, &Way::TOP, &Tips::default()), None);
+        assert_eq!(
+            whole.help(two, &Way::TOP, &Tips::default()),
+            Some(before),
+            "as it was"
+        );
         let manifest = whole.manifest(two).unwrap();
         for index in 0..u32::try_from(manifest.count()).unwrap() {
             let chunk = whole.chunk(two, index).unwrap();
@@ -1283,7 +1288,10 @@ mod tests {
         );
         let offered = depot.settled().unwrap();
         assert_eq!(offered.manifest(four), None);
-        assert!(offered.manifest(two).is_some() && offered.help(two, &Way::TOP).is_some());
+        assert!(
+            offered.manifest(two).is_some()
+                && offered.help(two, &Way::TOP, &Tips::default()).is_some()
+        );
         drop(depot);
         depot = Depot::open(dir.path().join("states")).unwrap();
         let found = depot.find(|_, _| true).unwrap().unwrap();
@@ -1293,7 +1301,13 @@ mod tests {
             (depot.unsettled(), settled(&depot)),
             (Some(four), Some(two))
         );
-        assert!(depot.settled().unwrap().help(two, &Way::TOP).is_some());
+        assert!(
+            depot
+                .settled()
+                .unwrap()
+                .help(two, &Way::TOP, &Tips::default())
+                .is_some()
+        );
         // A state taken from the others is the last it holds whole.
         write(&mut held, 3, "newer");
         let taken = snapshot(6, &mut held);
@@ -1314,9 +1328,12 @@ mod tests {
         assert_eq!(settled(&again), Some(six));
         let ((loaded, ..), _, _) = newest.decode().unwrap();
         assert_eq!(leaves(&loaded), leaves(&held), "with its keys");
-        let now = Helping::Leaves(leaves(&held));
+        let now = vec![Portion::Leaves(leaves(&held))];
         assert_eq!(
-            again.settled().unwrap().help(six, &Way::TOP),
+            again
+                .settled()
+                .unwrap()
+                .help(six, &Way::TOP, &Tips::default()),
             Some(now),
             "to hand over"
         );

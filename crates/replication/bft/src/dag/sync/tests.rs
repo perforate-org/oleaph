@@ -7,13 +7,13 @@ use oleaph_consensus::NodeId;
 use proptest::prelude::*;
 
 use super::{AUTHORS, BURST, Held, Message, Reach, Reply, Waits, asks};
-use crate::checkpoint::{Height, Manifest, Part};
+use crate::checkpoint::{Height, Manifest, Part, Tips};
 use crate::dag::{
     Applied, Batch, Block, BlockId, Carried, Certificate, Command, Config, Core, Event, Lean,
     Nonce, Parcel, Payload, Round, Stated,
 };
 use crate::fixture::{closed_to, key, vouchers};
-use crate::replica::Ledger;
+use crate::replica::{Ledger, Portion};
 use crate::view::{Epoch, Time};
 use oleaph_crypto::merkle::{Digest, Path, Twig};
 use oleaph_shard::ShardState;
@@ -156,8 +156,7 @@ impl Table {
             | Message::Part(..)
             | Message::Manifest(..)
             | Message::Chunk(..)
-            | Message::Twigs(..)
-            | Message::Leaves(..)
+            | Message::Portions(..)
             | Message::Sits(_)
             | Message::Asks(..)
             | Message::Stays(_)
@@ -536,6 +535,9 @@ fn a_message_reads_as_it_was_written() {
     let twigs: Vec<_> = leaves.chunks(1).filter_map(whole).collect();
     let (_, ways) = Twig::unfold(&twigs).unwrap();
     let way = ways[8].clone();
+    let hashes: Vec<_> = twigs.iter().map(Twig::hash).collect();
+    let mut portions: Vec<_> = twigs.into_iter().map(Portion::Twig).collect();
+    portions.push(Portion::Leaves(leaves[..2].to_vec()));
     let height = Height::new(u64::MAX);
     let commands = [vec![1; 9], Vec::new()].map(|bytes| Command::new(bytes).unwrap());
     let batch = Batch::fill(&mut commands.into());
@@ -548,10 +550,11 @@ fn a_message_reads_as_it_was_written() {
         Message::State(Box::new(Stated::new(certificate, outline))),
         Message::Part(height, Part::Manifest),
         Message::Part(height, Part::Chunk(u32::MAX)),
-        Message::Part(height, Part::Keys(Path::TOP)),
-        Message::Part(height, Part::Keys(way.clone())),
-        Message::Twigs(height, Path::TOP, twigs),
-        Message::Leaves(height, way, leaves),
+        Message::Part(height, Part::Keys(Path::TOP, Tips::default())),
+        Message::Part(height, Part::Keys(way.clone(), Tips::of(hashes))),
+        Message::Portions(height, Path::TOP, portions),
+        Message::Portions(height, way.clone(), vec![Portion::Leaves(leaves)]),
+        Message::Portions(height, way, Vec::new()),
         Message::Manifest(height, manifest),
         Message::Chunk(height, 7, vec![3; 1000]),
         Message::Chunk(Height::ZERO, 0, Vec::new()),

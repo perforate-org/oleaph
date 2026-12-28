@@ -18,7 +18,7 @@ use oleaph_storage::{
     Span, Tried, TxnId, Version,
 };
 
-use oleaph_crypto::merkle::{Digest, Twig};
+use oleaph_crypto::merkle::Digest;
 use oleaph_field::FieldError;
 use oleaph_storage::{
     Altered, End, Gathered, Gathering, Gathers as _, Housing as _, Mending, PagedError, Shelf,
@@ -28,7 +28,7 @@ use oleaph_storage::{
 pub use self::allowance::{Allowance, Share};
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group};
-pub(crate) use self::haul::{Haul, Load, Spool, Spooled, read_leaves, write_leaves};
+pub(crate) use self::haul::{Haul, Load, Owns, Spool, Spooled};
 pub use self::parted::Parted;
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
@@ -848,12 +848,6 @@ impl Ledger {
         Ok(cleared.map_err(Fault::from)?)
     }
 
-    /// Whether it held just the keys of the subtree `twig` where that lies
-    /// when it last named its state: they need not be taken from the others.
-    pub(crate) fn holds(&self, twig: &Twig) -> bool {
-        self.tree.holds(twig)
-    }
-
     /// Moves on to `haul`, the state the shard kept at `state`, as
     /// if it had applied the heights up to it, and returns that state
     /// to keep.
@@ -1049,8 +1043,9 @@ impl Ledger {
         );
         let framed = super::states::encode(parts, start, self.kept).unwrap();
         let leaves = super::states::leaves(&self.state);
-        let keys = Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
-        let keys = keys.unwrap_or_else(|| Twig::root(&[]).unwrap());
+        let keys =
+            oleaph_crypto::merkle::Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
+        let keys = keys.unwrap_or_else(|| oleaph_crypto::merkle::Twig::root(&[]).unwrap());
         let all = (!leaves.is_empty()).then(|| Load::Taken(Spooled::Here(leaves)));
         Haul::new(framed, keys, all.into_iter().collect())
     }

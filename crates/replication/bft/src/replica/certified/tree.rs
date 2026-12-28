@@ -374,6 +374,12 @@ impl StateTree {
         self.twig(twig.first(), twig.last()).as_ref() == Some(twig)
     }
 
+    /// The hashes of the small subtrees it keeps apart among its labels from
+    /// `first` to `last`.
+    pub(crate) fn tips(&self, first: &[u8], last: &[u8]) -> Vec<Digest> {
+        self.tree.tips(first, last)
+    }
+
     /// Whether it is sure to have no label after `before` and before `first`,
     /// which it has.
     pub(crate) fn adjoins(&self, before: &[u8], first: &[u8]) -> bool {

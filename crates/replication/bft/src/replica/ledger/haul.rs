@@ -6,7 +6,7 @@ use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::DecodeError;
 use oleaph_crypto::merkle::{Digest, Twig};
 use oleaph_storage::{Altered, Fielded, Mend, Mending, StateLeaves, Version};
 use parking_lot::Mutex;
@@ -14,38 +14,38 @@ use parking_lot::Mutex;
 use crate::checkpoint::{Framed, Manifest};
 use crate::rejection::Fault;
 use crate::replica::certified::StateTree;
-use crate::wire::{put_count, read_count};
+use crate::replica::pieces::{read_leaves, write_leaves};
 
-/// `leaves` as a part of a state holds them: each its label, then its
-/// content, after their count, `u32`.
-///
-/// # Errors
-///
-/// When there are too many of them, or one is too long, for their count.
-pub(crate) fn write_leaves(leaves: &StateLeaves) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    put_count(&mut out, leaves.len())?;
-    for (label, content) in leaves {
-        put_bytes(&mut out, label)?;
-        put_bytes(&mut out, content)?;
-    }
-    Ok(out)
+/// The keys that a member which takes a state has already.
+pub(crate) trait Owns {
+    /// Whether it has just the keys of the subtree `twig` where that lies.
+    fn holds(&self, twig: &Twig) -> bool;
+
+    /// The hashes of small subtrees that it has where `twig` lies.
+    fn tips(&self, twig: &Twig) -> Vec<Digest>;
 }
 
-/// What [`write_leaves`] wrote.
-///
-/// # Errors
-///
-/// When the bytes end early or do not parse.
-pub(crate) fn read_leaves(bytes: &[u8]) -> Result<StateLeaves, DecodeError> {
-    let mut reader = Reader::new(bytes);
-    let leaves = (0..read_count(&mut reader)?).map(|_| {
-        let label = reader.bytes()?.to_vec();
-        Ok((label, reader.bytes()?.to_vec()))
-    });
-    let leaves = leaves.collect::<Result<_, _>>()?;
-    reader.finish()?;
-    Ok(leaves)
+/// One that has the subtrees it says, and names none.
+#[cfg(test)]
+impl<F: Fn(&Twig) -> bool> Owns for F {
+    fn holds(&self, twig: &Twig) -> bool {
+        self(twig)
+    }
+
+    fn tips(&self, _: &Twig) -> Vec<Digest> {
+        Vec::new()
+    }
+}
+
+/// As it was when it last named its state.
+impl Owns for super::Ledger {
+    fn holds(&self, twig: &Twig) -> bool {
+        self.tree.holds(twig)
+    }
+
+    fn tips(&self, twig: &Twig) -> Vec<Digest> {
+        self.tree.tips(twig.first(), twig.last())
+    }
 }
 
 /// Where the keys that a member took wait: the first in memory, and the rest
@@ -67,6 +67,14 @@ pub(crate) enum Spooled {
     There(Arc<Mutex<File>>, u64, usize),
 }
 
+/// How many bytes `leaves` are.
+fn weigh(leaves: &StateLeaves) -> usize {
+    let sizes = leaves.iter();
+    sizes
+        .map(|(label, content)| label.len().saturating_add(content.len()))
+        .sum()
+}
+
 impl Spool {
     /// How many bytes wait in memory.
     const ROOM: usize = 16 << 20;
@@ -82,10 +90,7 @@ impl Spool {
 
     /// Has `leaves` wait: in memory too when the file cannot be written.
     pub(crate) fn keep(&mut self, leaves: StateLeaves) -> Spooled {
-        let sizes = leaves
-            .iter()
-            .map(|(label, content)| label.len().saturating_add(content.len()));
-        let room = self.room.checked_sub(sizes.sum());
+        let room = self.room.checked_sub(weigh(&leaves));
         if let (Some(room), Some(_)) = (room, &self.dir) {
             self.room = room;
             return Spooled::Here(leaves);
@@ -103,7 +108,8 @@ impl Spool {
             Some(file) => Arc::clone(file),
             None => Arc::new(Mutex::new(tempfile::tempfile_in(dir)?)),
         };
-        let bytes = write_leaves(leaves)?;
+        let mut bytes = Vec::new();
+        write_leaves(leaves, &mut bytes)?;
         let mut end = file.lock();
         let at = end.seek(SeekFrom::End(0))?;
         end.write_all(&bytes)?;
@@ -128,8 +134,8 @@ impl Spooled {
                 let _at = file.seek(SeekFrom::Start(*at))?;
                 file.read_exact(&mut bytes)?;
                 drop(file);
-                let leaves = read_leaves(&bytes);
-                leaves.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+                read_leaves(&bytes)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
             }
         }
     }
@@ -179,6 +185,9 @@ pub(crate) struct Haul {
 }
 
 impl Haul {
+    /// How many bytes of the keys it took change those of a member at once.
+    const BULK: usize = 1 << 20;
+
     /// The state of the chunks `framed` holds, and of `loads`, the keys
     /// whose tree has the root `keys`.
     pub(crate) const fn new(framed: Vec<u8>, keys: Digest, loads: Vec<Load>) -> Self {
@@ -239,20 +248,38 @@ impl Haul {
     ) -> io::Result<(Fielded, Altered)> {
         let mut mending = Mending::new(keys, Version::new(u64::MAX));
         let mut twigs: Vec<Twig> = Vec::with_capacity(self.loads.len());
+        // What it took goes together: each time, the keys that are between
+        // are looked for.
+        let (mut taken, mut bytes) = (StateLeaves::new(), 0_usize);
         for load in &self.loads {
             let (twig, part) = load.part(|twig| own.holds(twig))?;
-            let adjoins = |before: &Twig| own.adjoins(before.last(), twig.first());
-            let part = if matches!(load, Load::Own(_)) && twigs.last().is_some_and(adjoins) {
-                // To look for keys between them would read a page or two.
-                Mend::Further(twig.last().to_vec())
+            let other = if let Mend::Are(leaves) = part {
+                bytes = bytes.saturating_add(weigh(&leaves));
+                taken.extend(leaves);
+                None
             } else {
-                part
+                let adjoins = |before: &Twig| own.adjoins(before.last(), twig.first());
+                let further = twigs.last().is_some_and(adjoins);
+                // To look for keys between them would read a page or two.
+                let further = further.then(|| Mend::Further(twig.last().to_vec()));
+                Some(further.unwrap_or(part))
             };
             twigs.push(twig);
-            mending.take(part).map_err(Fault::from)?;
+            if other.is_none() && bytes < Self::BULK {
+                continue;
+            }
+            bytes = 0;
+            let are = Mend::Are(std::mem::take(&mut taken));
+            for next in std::iter::once(are).chain(other) {
+                mending.take(next).map_err(Fault::from)?;
+            }
             if is_due(&mending) {
                 mending.relieve().map_err(Fault::from)?;
             }
+        }
+        mending.take(Mend::Are(taken)).map_err(Fault::from)?;
+        if is_due(&mending) {
+            mending.relieve().map_err(Fault::from)?;
         }
         if Twig::root(&twigs) != Some(self.keys) {
             return Err(Self::another());

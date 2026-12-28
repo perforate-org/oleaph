@@ -1202,7 +1202,7 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
     };
     let hear = |taking: &mut Transfer, stated: Stated, own: Height| {
         let heard = Message::State(Box::new(stated));
-        asked(taking.hear(heard, (own, &namers), (|_: &_| None, |_: &_| false)))
+        asked(taking.hear(heard, (own, &namers), (|_: &_| None, &|_: &_| false)))
     };
     let none = Height::ZERO;
     let refused = hear(&mut transfer, (*shown).clone(), written);
@@ -1222,7 +1222,7 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
     assert_eq!(hear(&mut transfer, (*shown).clone(), before), ask);
     let again = hear(&mut transfer, (*shown).clone(), none);
     assert!(again.is_empty(), "it takes it already");
-    assert!(transfer.taken(|_| false).is_none(), "no part yet");
+    assert!(transfer.taken(&|_: &_| false).is_none(), "no part yet");
     assert_eq!(asked(transfer.beat(before)), ask, "it goes on");
     // Its own blocks bring it as far: it takes the state no more.
     assert!(transfer.beat(written).is_empty());

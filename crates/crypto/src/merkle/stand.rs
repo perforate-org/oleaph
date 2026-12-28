@@ -201,6 +201,22 @@ pub fn parting<T>(leaves: &[T], key: impl Fn(&T) -> &[u8]) -> Option<usize> {
     halves(leaves, key).map(|(_, left)| left)
 }
 
+/// Cuts `leaves` into the fewest subtrees of the tree over it that `fits`
+/// says are small enough, or are one leaf, in the order of their keys.
+pub fn cut<T>(leaves: &[T], key: impl Fn(&T) -> &[u8], fits: impl Fn(&[T]) -> bool) -> Vec<&[T]> {
+    let mut parts = Vec::new();
+    let mut pending = vec![leaves];
+    while let Some(run) = pending.pop() {
+        let halves = parting(run, &key).filter(|_| !fits(run));
+        match halves.and_then(|left| run.split_at_checked(left)) {
+            Some((left, right)) => pending.extend([right, left]),
+            None if run.is_empty() => {}
+            None => parts.push(run),
+        }
+    }
+    parts
+}
+
 /// [`parting`], with the bit the branch splits.
 pub(super) fn halves<T>(leaves: &[T], key: impl Fn(&T) -> &[u8]) -> Option<(Position, usize)> {
     let at = split(key(leaves.first()?), key(leaves.last()?))?;

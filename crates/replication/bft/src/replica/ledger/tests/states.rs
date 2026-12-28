@@ -13,7 +13,7 @@ mod taken {
     use crate::fixture::{ingress, order, vouchers};
     use crate::replica::states::{decode, start};
     use crate::replica::{Allowance, KeysIn, Ledger, Outline, Slack};
-    use crate::replica::{Haul, Load, Spooled};
+    use crate::replica::{Haul, Load, Owns as _, Spooled};
 
     /// The command that writes `key`, as a block orders it.
     fn write(key: &str) -> Vec<u8> {
