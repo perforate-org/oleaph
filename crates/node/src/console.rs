@@ -405,7 +405,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> | tenants <id> \
-                    | tenant <id> shards|share <id> [like <id>]|stand <id>|open <name>|move <n> <id>|reserve <n> <id> [like <id>]|remove <id>|erase <n> \
+                    | tenant <id> shards|share <id> [like <id>]|stand <id>|open <name>|move <n> <id>|reserve <n> <id> [like <id>]|empty <id>|remove <id>|erase <n> \
                     | collect | reap | backup <dir> \
                     | after beat|keep|reap|sweep|check|follow|endorse|errand|index|record|send|archive | quit";
 
