@@ -349,6 +349,8 @@ exclude_re = [
     "replace <impl PropertySchema for Keyed<'_>>::(node|edge)_property_types",
     # Nor is a fold that comes in no order asked for keys to put it in one.
     "replace <impl Operands for Given>::sort_keys",
+    # So many rows or one more are as good to look at which of them is read later.
+    "gql/src/run/batch.rs.*replace > with >= in Taking",
     # A TCP stream holds nothing back to flush, and always takes several
     # slices at once: what a client's connection passes on of the two is
     # what these answer.

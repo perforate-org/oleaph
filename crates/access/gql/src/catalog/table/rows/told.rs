@@ -220,7 +220,8 @@ mod tests {
     #[test]
     fn a_primary_key_that_is_indexed_tells_vertices_apart() {
         let sql = "CREATE TABLE person (id INT PRIMARY KEY, mail TEXT NOT NULL UNIQUE, \
-                   price DECIMAL(5, 2), age INT NOT NULL)";
+                   price DECIMAL(5, 2), age INT NOT NULL, \
+                   boss TEXT REFERENCES person (mail))";
         let (catalog, rows) = done(&Catalog::default(), sql);
         let id = apart(&catalog, "person", "id");
         assert_eq!(id.since(&catalog), None, "no index is there yet");
@@ -239,7 +240,22 @@ mod tests {
         assert_eq!(id.since(&read), id.since(&all));
         // Only a change goes by what the others may hold.
         let columns = [&all, &read].map(|of| of.table(rows).unwrap().columns().len());
-        assert_eq!(columns, [4, 3], "but for the one that may be NULL");
+        assert_eq!(columns, [5, 3], "but for those that may be NULL");
+        let names = [&all, &read].map(|of| of.table(rows).unwrap().references().len());
+        assert_eq!(names, [1, 0]);
+
+        // Neither another index of theirs nor one of others tells them apart.
+        let (pets, pet) = done(&catalog, "CREATE TABLE pet (id INT PRIMARY KEY)");
+        let of = |rows: Rows| {
+            let key = pets.table(rows).unwrap().primary().unwrap();
+            (rows.carriers(), key.by().clone())
+        };
+        let (many, _) = pets.index(&name("many"), of(rows), Sharing::Many).unwrap();
+        let (theirs, _) = many.index(&name("theirs"), of(pet), Sharing::One).unwrap();
+        assert_eq!(id.since(&ready(&theirs)), None);
+        let (one, _) = theirs.index(&name("one"), of(rows), Sharing::One).unwrap();
+        assert_eq!(id.since(&one), None, "it does not know them all yet");
+        assert!(id.since(&ready(&one)).is_some());
 
         for (other, column) in [
             ("CREATE TABLE pairs (a INT, b INT, PRIMARY KEY (a, b))", "a"),

@@ -20,11 +20,11 @@ use super::{Blind, Sight};
 /// How many rows the steps of a query take and make, all counted together,
 /// while the shard does nothing else, and how many vertices or entries it
 /// lists at once: about a millisecond's worth.
-const MOST_AT_ONCE: usize = 1 << 13;
+const MOST_AT_ONCE: usize = 8_192;
 
 /// The same where a query has a thread of its own, but no copy of the state:
 /// the shard's writes wait for it.
-const MOST_IN_STATE: usize = 1 << 16;
+const MOST_IN_STATE: usize = 65_536;
 
 /// What became of a query in one turn.
 pub(super) enum Begun {
@@ -197,7 +197,7 @@ impl<M: Keys> Graph for Whole<'_, '_, M> {
 mod tests {
     use futures_util::FutureExt as _;
     use lara_graph::{Direction, EdgeLabel, NodeLabel};
-    use oleaph_gql::{Apart, Graph as _, Page, RecordOf, Stretch};
+    use oleaph_gql::{Apart, Graph as _, Mark, Page, RecordOf, Stretch};
     use oleaph_graph::{Answer, Applied as Changed, Change, Ends, GlobalVertexId, Vgp};
     use oleaph_shard::{Applied, ShardState};
     use oleaph_storage::{Command, Deadline, Order, Outcome, Sure as _, Version, WriteBatch};
@@ -207,6 +207,8 @@ mod tests {
 
     const LABEL: NodeLabel = NodeLabel::new(0);
     const LEADS: EdgeLabel = EdgeLabel::new(0);
+    /// What says which indexes there are.
+    const MARK: [u8; 8] = [3, 0, 0, 0, 0, 0, 0, 0];
     const THEN: Deadline = Deadline::from_millis(10);
 
     /// Three vertices, of which the first and the last carry [`LABEL`], and
@@ -237,6 +239,7 @@ mod tests {
             let _added = apply(THEN, Command::Graph(edge));
         }
         let kept = WriteBatch::new().put("a", "1").put("b", "2");
+        let kept = kept.put(Mark::read_key(), MARK);
         let kept = kept.put(RecordOf::vertex(last).key(), "record");
         let _kept = apply(THEN, Command::Kv(kept));
         let later = Deadline::from_millis(20);
@@ -280,6 +283,9 @@ mod tests {
         let listing = |most| {
             let whole = Whole { part: &part, most };
             let listing = whole.listing(&[stretch.clone()]).now_or_never().unwrap();
+            if let Ok(listing) = &listing {
+                assert_eq!(listing.mark, Mark::decode(Some(&MARK)).unwrap());
+            }
             listing.map(|listing| listing.entries)
         };
         let entry = |key: &str, value: &str| (key.into(), value.into());

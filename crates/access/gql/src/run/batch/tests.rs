@@ -16,6 +16,7 @@ use super::{Batch, Effort, Inner, Taking, batched};
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
+use crate::catalog::table::tests::done;
 use crate::catalog::{Catalog, Named};
 use crate::parsed::Parsed;
 use crate::plan::Step;
@@ -33,7 +34,7 @@ fn name(text: &str) -> Name {
 /// What a [`Small`] was asked for.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Asked {
-    /// Whose neighbors, how many together each time.
+    /// Whose neighbors, or how many these are, how many together each time.
     neighbors: Vec<usize>,
     /// How many records together each time.
     records: Vec<usize>,
@@ -45,6 +46,8 @@ struct Small {
     records: BTreeMap<RecordOf, Vec<u8>>,
     catalog: Catalog,
     asked: Mutex<Asked>,
+    /// What its partition was changed by last.
+    mark: Mark,
 }
 
 impl Small {
@@ -87,6 +90,7 @@ impl Small {
             records,
             catalog,
             asked: Mutex::default(),
+            mark: Mark::default(),
         }
     }
 
@@ -139,7 +143,8 @@ impl Graph for Small {
         &self,
         asks: &[A],
     ) -> Result<Vec<Result<A::Found, Refusal>>, Infallible> {
-        if let Some(GraphRead::Neighbors(_)) = asks.first().map(|ask| ask.read()) {
+        let first = asks.first().map(|ask| ask.read());
+        if let Some(GraphRead::Neighbors(_) | GraphRead::Degree(_)) = first {
             self.asked.lock().unwrap().neighbors.push(asks.len());
         }
         let found = asks.iter().map(|ask| {
@@ -175,7 +180,7 @@ impl Graph for Small {
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Infallible> {
         let nothing = pages.iter().map(|_| Paged {
-            mark: Mark::default(),
+            mark: self.mark,
             entries: Vec::new(),
         });
         Ok(nothing.collect())
@@ -282,9 +287,54 @@ fn what_is_of_a_vertex_is_read_once_for_all_its_rows() {
             [vec![6; 3], vec![5; 3]].concat(),
             vec![],
         ),
+        // Few lead back to where they came from, which is looked at first.
+        (
+            "MATCH (a:P)-[:K]->(b)-[:K]->(c)-[:K]->(a) RETURN b",
+            vec![6, 5, 4, 4, 4, 4, 4, 4],
+            vec![],
+        ),
+        // Who knows nobody is not asked for them again, alone.
+        (
+            "MATCH (a:P)-[:K]->(b) WHERE a.x = 4 RETURN b",
+            vec![1; 3],
+            vec![6],
+        ),
+        (
+            "MATCH (a:P)-[e:K]->(b) WHERE a.x = 4 RETURN e",
+            vec![1],
+            vec![6],
+        ),
+        (
+            "MATCH (a:P)-[:K]->() WHERE a.x = 4 RETURN count(*) AS all",
+            vec![1; 3],
+            vec![6],
+        ),
     ] {
         let _before = small.told();
         let _rows = small.rows(text, &Effort::ANY).unwrap();
         assert_eq!(small.told(), Asked { neighbors, records }, "{text}");
+    }
+}
+
+#[test]
+fn who_is_led_nowhere_learns_of_newer_numbers() {
+    let mut small = Small::few();
+    let person = "CREATE TABLE person (id INTEGER)";
+    let met = "CREATE EDGE TABLE met (FROM person TO person, at BIGINT STORAGE INLINE)";
+    let (people, _) = done(&small.catalog, person);
+    (small.catalog, _) = done(&people, met);
+    small.mark = small.catalog.mark();
+    assert_ne!(small.mark, Mark::default());
+    for text in [
+        "MATCH (a)-[:met]->(b) RETURN b",
+        "MATCH (a)-[e:met]->(b) RETURN e",
+        "MATCH (a)-[:met]->() RETURN count(*) AS all",
+    ] {
+        let lowered = small.lowered(text);
+        let mut run = Run::new(&small, lowered.layouts.clone());
+        let began = vec![Row::default()];
+        let rows = batched(&mut run, &lowered.plan.steps, began, &Effort::ANY);
+        let _rows = rows.now_or_never().unwrap().unwrap();
+        assert_eq!(run.mark(), Some(small.mark), "{text}");
     }
 }

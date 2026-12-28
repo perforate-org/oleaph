@@ -199,3 +199,35 @@ impl Distinct {
         of.rows.iter().filter_map(value).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::NodeId;
+    use oleaph_graph::{GlobalVertexId, Vgp};
+
+    use super::Nodes;
+
+    fn nodes(each: &[u32]) -> Nodes {
+        let vertex = |id: &u32| GlobalVertexId::new(Vgp::new(1), NodeId::new(*id));
+        each.iter().map(vertex).collect::<Vec<_>>().into()
+    }
+
+    #[test]
+    fn vertices_that_several_rows_have_are_there_once() {
+        // The rows' vertices, those once each, and the first row with each.
+        for (each, once, firsts) in [
+            (vec![1, 2, 5], vec![1, 2, 5], None),
+            (vec![1, 1, 2], vec![1, 2], Some(vec![0, 2])),
+            (vec![5, 1, 5, 2], vec![1, 2, 5], Some(vec![1, 3, 0])),
+        ] {
+            let rows = nodes(&each);
+            let distinct = rows.distinct();
+            assert_eq!(distinct.nodes(), nodes(&once), "{each:?}");
+            assert_eq!(distinct.firsts(), firsts.as_deref(), "{each:?}");
+            assert_eq!(rows.repeated().is_some(), once.len() < each.len());
+            let places = (0..each.len()).map(|row| once[distinct.place(row)]);
+            assert_eq!(places.collect::<Vec<_>>(), each);
+        }
+        assert_ne!(nodes(&[1, 2]), nodes(&[2, 1]));
+    }
+}

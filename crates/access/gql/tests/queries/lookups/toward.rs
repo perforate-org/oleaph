@@ -132,6 +132,16 @@ fn a_hop_goes_anywhere_among_what_was_just_written() {
 }
 
 #[test]
+fn what_several_may_have_is_not_looked_for_before_a_hop() {
+    let text = "MATCH (a:Person {name: $one})-[:KNOWS]->(b:Person {name: $other}) RETURN b.age";
+    for ask in ASKS {
+        let held = tied().indexed(["Person", "name"], Sharing::Many).ready();
+        let _answer = ask(&held, text, &pairs().next().unwrap()).unwrap();
+        assert_eq!(held.looks(), 1, "for where it begins alone");
+    }
+}
+
+#[test]
 fn a_hop_to_the_node_that_an_index_tells_of_lists_no_others() {
     let text = "MATCH (a:Person {name: $one})-[:KNOWS]->(b:Person {name: $other}) RETURN b.age";
     for pair in pairs() {
