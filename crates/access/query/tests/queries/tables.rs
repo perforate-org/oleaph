@@ -23,6 +23,8 @@ fn text(text: &str) -> Value {
     Value::Text(text.to_owned())
 }
 
+//= docs/queries.md#gql-and-sql
+//# what one writes, the other reads
 #[test]
 fn the_same_graph_is_asked_in_both_languages() {
     SimRuntime::with_seed(91).block_on(async {
@@ -60,6 +62,8 @@ fn the_same_graph_is_asked_in_both_languages() {
     });
 }
 
+//= docs/queries.md#tables-and-labels
+//# Table names ignore case.
 #[test]
 fn a_table_keeps_its_name_whatever_the_case_it_is_written_in() {
     SimRuntime::with_seed(92).block_on(async {

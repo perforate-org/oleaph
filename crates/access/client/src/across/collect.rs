@@ -254,6 +254,9 @@ mod tests {
             .unwrap()
     }
 
+    //= docs/architecture.md#transactions
+    //# Once all shards refuse, they delete the decisions from before that
+    //# point.
     #[test]
     fn every_shard_is_fenced_before_any_forgets() {
         let shards = Split::new(1, None);

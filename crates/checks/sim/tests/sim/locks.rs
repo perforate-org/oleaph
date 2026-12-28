@@ -111,6 +111,8 @@ fn a_lock_left_behind_holds_a_split_back_until_settling_resolves_it() {
     });
 }
 
+//= docs/architecture.md#transactions
+//# If there is no decision yet, the primary aborts the transaction.
 #[test]
 fn whoever_runs_into_a_lock_past_its_deadline_resolves_it() {
     SimRuntime::with_seed(33).block_on(async {
@@ -196,6 +198,8 @@ fn decisions(cluster: &Cluster) -> usize {
         .sum()
 }
 
+//= docs/architecture.md#transactions
+//# Once all shards refuse, they delete the decisions from before that point.
 #[test]
 fn decisions_long_past_their_deadline_are_forgotten() {
     SimRuntime::with_seed(34).block_on(async {

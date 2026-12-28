@@ -516,6 +516,8 @@ mod tests {
 
     use super::{Answer, Body};
 
+    //= docs/apps.md#call-an-app-over-http
+    //# `422` when it fails, in which case nothing is written
     #[test]
     fn a_call_that_ended_well_or_failed_answers_its_reply() {
         assert_eq!(

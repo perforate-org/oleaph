@@ -29,7 +29,7 @@ pub enum Untraced {
 pub(super) struct Here;
 
 /// What git says to `args`, if it says anything.
-fn git(args: &[&str]) -> Option<String> {
+pub(super) fn git(args: &[&str]) -> Option<String> {
     let told = Command::new("git").args(args).output().ok()?;
     let said = String::from_utf8_lossy(&told.stdout);
     let said = said.trim();
