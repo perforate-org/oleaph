@@ -10,7 +10,10 @@ Either side may repeat any step. The mailbox recognises a mail by its number. Ea
 mails to a daemon 1, 2, 3 and so on. No clock is involved, so a mail can wait for any length of
 time.
 
-The model is [`mailbox.qnt`](mailbox.qnt). The code is still to be written.
+The model is [`mailbox.qnt`](mailbox.qnt). In the code, `Outbox` of
+[`oleaph-storage`](../../crates/storage/src/command/kept/outbox.rs) numbers and keeps the mails, and
+[`oleaph-lenticel`](../../crates/access/lenticel/src) has the mailbox (`OleaphMailbox`) and who carries
+between the two (`Courier`).
 
 ## What it checks
 

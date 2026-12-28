@@ -417,3 +417,23 @@ names. All replicas see the same response.
   app gets the response that `f + 1` of them agree on, or `Disagreed` after 30 seconds. Only the
   status, the body and `content-type` are compared, so a response that holds the time or a random
   number never agrees. It may have 1 MiB. Every member sees the request: put no secret in it.
+
+## Ask a daemon
+
+An app can also ask something of the program of a [daemon](daemons.md#taking-requests-from-apps) in
+its space. The program may take minutes, use any library and keep files, none of which an app can.
+
+```ts
+db.callDaemon("mailer", { method: "post", path: "/welcome", body, handler: "sent" });
+```
+
+The request is stored together with what the call writes, so it is lost only if the call is. The
+program gets it as an HTTP request, and its response is handed to the procedure `sent`. In Rust it is
+`Update::call_daemon`.
+
+- The program handles each request once, and the handler runs once, whatever machine dies meanwhile.
+- The daemon need not run yet. A request waits for four days, and then the handler gets `expired`.
+- A request may take 128 KiB with its headers, and a response 1 MiB.
+- A shard keeps 10,000 unanswered requests, or 64 MiB of them. A call that would add more fails with
+  `429` and writes nothing.
+- Only in `cft` spaces so far. In a `bft` space the handler gets `refused`.

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use futures_util::future::join;
 use lenticel_conformance::{
     answers_like_memory, calls, claim_and_keep, keeps_a_lease, passes_on_offers,
 };
@@ -288,7 +289,7 @@ fn the_first_runner_makes_the_secret_that_all_runners_have() {
     let plots = [cluster.plot("new"), cluster.plot("new")];
     let both = async {
         let [one, two] = plots.each_ref();
-        futures_util::join!(one.secret([4; 32]), two.secret([5; 32]))
+        join(one.secret([4; 32]), two.secret([5; 32])).await
     };
     let (made, found) = cluster.runtime.block_on(both);
     assert_eq!(made.unwrap(), found.unwrap(), "the same");
