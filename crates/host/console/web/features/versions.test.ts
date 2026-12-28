@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 
 import type { App, Change, Code, Job, Publisher } from "./api";
-import { ago, authorOf, codeOf, commitUrl, listed, repositoriesOf, standing, versionsOf } from "./versions";
+import { ago, authorOf, codeOf, commitUrl, listed, suppliersOf, standing, versionsOf } from "./versions";
 
 const OPERATOR = { kind: "operator" } as const;
 
@@ -65,9 +65,19 @@ test("a repository has the name that its last job told, and its number until the
     change(2, "live", "bb", job({ issuer: "https://gitlab.com", repository: "8", name: "other/shop" })),
     change(1, "live", "aa", job()),
   ];
-  const told = repositoriesOf(app({ publishers, history }));
+  const told = suppliersOf(app({ publishers, history }));
   expect(told.map(({ name }) => name)).toEqual(["octocat/renamed", "Repository 8"]);
   expect(told.map((one) => one.publishers.map(({ id }) => id))).toEqual([["1", "3"], ["2"]]);
+});
+
+test("a machine is told of by its key, whatever it says of the code", () => {
+  const key = { service: "key", issuer: "2vxsx-fae-aaaaa", repository: null } as const;
+  const said = job({ ...key, name: "https://git.example/shop", run: null });
+  const publishers = [publisher("1", { ...key, workflow: null })];
+  const [machine] = suppliersOf(app({ publishers, history: [change(1, "live", "aa", said)] }));
+  expect(machine?.name).toBe("2vxsx-fae…");
+  expect(authorOf(said)).toBe("Key 2vxsx-fae…");
+  expect(commitUrl(said)).toBe(null);
 });
 
 test("a commit is found where its repository is, unless that is not known", () => {

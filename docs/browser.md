@@ -39,8 +39,8 @@ it, so there is no password. Signing out has the browser forget the key.
 - **Committee**: for a BFT space, its members, whether each responds, and how many votes each gave
   in this epoch. How many of them may fail stands above.
 - **Apps**: for a CFT space, its apps. Each has the version that is live, those kept to try or to go
-  back to, the repositories whose CI jobs put its versions, and its history: what was published, when,
-  by whom, and from which commit.
+  back to, its [publishers](apps.md#let-a-ci-service-publish-an-app), and its history: what was
+  published, when, by whom, and from which commit.
 - **Nodes**: every node, the shards it holds and leads, how many entries it lacks, and how full its
   disk is.
 - **Shards**: which keys each shard holds, on which nodes, who leads it, and how busy and large it is.
