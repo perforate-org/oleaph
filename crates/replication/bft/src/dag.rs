@@ -48,8 +48,8 @@ pub use self::core::{
 pub use self::decide::{Decider, Decision};
 pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};
 pub use self::member::{
-    Applying, Attesting, CHECKED_FOR, Consent, Course, Done, Holding, Host, Keyring, Member,
-    OWN_TURNS, Parting, Ran, Replica, Settling, Told, Track, Txn, Voter,
+    Applying, Attesting, CHECKED_FOR, Consent, Course, Done, Foreseen, Holding, Host, Keyring,
+    Member, OWN_TURNS, Parting, Ran, Replica, Settling, Told, Track, Txn, Voter,
 };
 pub use self::past::{Lineage, Passed, Replay, Rewind, Stretch, Trailed, Unfounded};
 pub use self::picture::{Inventory, Picture};
@@ -241,6 +241,13 @@ impl Dag {
     #[must_use]
     pub const fn keeps(&self, round: Round) -> bool {
         self.depth.keeps(self.committed, round)
+    }
+
+    /// The round of the last leader block its holder committed: 0 before
+    /// the first.
+    #[must_use]
+    pub const fn committed(&self) -> Round {
+        self.committed
     }
 
     /// The first round the DAG's holder keeps blocks of

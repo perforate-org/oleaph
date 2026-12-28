@@ -17,7 +17,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 pub use self::score::Score;
 use super::{Head, Member, Members, Presence};
 use crate::across::Deadline;
-use crate::command::script::holding::{Holding, Overlay};
+use crate::command::script::{Holding, Overlay};
 use crate::command::script::{Left, When, read_when, when_tag};
 use crate::error::{Error, Result};
 use crate::outcome::{Answer, Failure};
