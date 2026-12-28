@@ -659,7 +659,8 @@ mod tests {
     use crate::command::Command;
     use crate::command::call::Call;
     use crate::command::install::{Fuel, Install};
-    use crate::command::outcall::daemon::{DaemonCall, DaemonName, DaemonTurn};
+    use crate::command::outcall::caller::DaemonName;
+    use crate::command::outcall::daemon::{DaemonCall, DaemonTurn};
     use crate::command::outcall::message::{Delivery, MessageId};
     use crate::command::script::asked::Asked;
     use crate::command::two_phase::{Contents, Decided, Record};
