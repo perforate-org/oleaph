@@ -60,6 +60,9 @@ async fn cluster(seed: u64, grants: &str) -> Cluster {
 /// As [`cluster`], on one shard.
 async fn whole(seed: u64, grants: &str) -> Cluster {
     let wasm = Wasm::new(Limits::default()).unwrap();
+    // Compiling the engine takes most of a minute, so the tests share what one
+    // of them compiled: each runs in a process of its own.
+    wasm.keep_compiled_in(concat!(env!("CARGO_TARGET_TMPDIR"), "/compiled"));
     let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(wasm));
     let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
     cluster.settle().await.unwrap();
