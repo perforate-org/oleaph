@@ -325,7 +325,7 @@ mod tests {
     use std::path::Path;
     use std::{fs, thread};
 
-    use super::{Instant, Logs, MOST_WAITING, PATIENCE, now};
+    use super::{Instant, Job, Logs, MOST_WAITING, PATIENCE, now, sync_channel, until};
     use crate::entry::tests::said;
     use crate::limits::tests::SMALL;
     use crate::{Entry, Level, Limits, Owner, Query};
@@ -372,6 +372,27 @@ mod tests {
         assert_eq!(next.trouble(), None);
         let all = next.find(&owner("shop"), &Query::last(9)).unwrap();
         assert_eq!(all.entries().len(), 3, "the quiet call is not there");
+    }
+
+    #[test]
+    fn a_job_that_waits_comes_first_unless_something_is_due() {
+        let (jobs, given) = sync_channel(1);
+        jobs.send(Job::Stop).unwrap();
+        let past = Some(Instant::now());
+        assert!(matches!(until(&given, past), Ok(None)));
+        assert!(matches!(until(&given, None), Ok(Some(Job::Stop))));
+        drop(jobs);
+        assert!(until(&given, None).is_err());
+    }
+
+    #[test]
+    fn nothing_is_written_of_an_app_that_logged_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = open(dir.path());
+        let _shop = logs.of(owner("shop"));
+        assert_eq!(found(&logs, "shop"), [""; 0]);
+        drop(logs);
+        assert!(!dir.path().join("1/shop").exists());
     }
 
     #[test]

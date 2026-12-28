@@ -324,6 +324,26 @@ mod tests {
     }
 
     #[test]
+    fn the_end_is_of_the_last_lines_that_matter() {
+        let mut lines = Lines::default();
+        assert_eq!(lines.end(Level::Debug, 9), "");
+        for (level, text) in [
+            (Level::Error, "one"),
+            (Level::Warn, "two"),
+            (Level::Debug, "not this"),
+            (Level::Error, "three"),
+        ] {
+            lines.push(level, text);
+        }
+        let end = |most| lines.end(Level::Warn, most);
+        assert_eq!(end(100), "one\ntwo\nthree");
+        assert_eq!(end(14), "one\ntwo\nthree", "each with its end of line");
+        assert_eq!(end(13), "two\nthree");
+        assert_eq!(end(9), "three");
+        assert_eq!(end(2), format!("th{CUT}"), "the last does not fit");
+    }
+
+    #[test]
     fn only_what_is_wanted_is_left() {
         let mut lines = Lines::default();
         for at in 0..300 {
