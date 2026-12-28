@@ -239,7 +239,7 @@ impl Message {
     /// the way to which subtree, and for a manifest or a chunk the height,
     /// then the manifest, or the index and the bytes with their count; for
     /// a subtree the height and the way to it, then the count of the
-    /// subtrees in it and each ([`Twig::encode`]), or of its leaves and
+    /// subtrees in it and each ([`Twig::encode`](oleaph_crypto::merkle::Twig::encode)), or of its leaves and
     /// each label and content with its length.
     ///
     /// # Errors
