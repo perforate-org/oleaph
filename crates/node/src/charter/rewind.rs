@@ -12,6 +12,11 @@
 //! the first of them, what that one believed at the moment shows the shards
 //! its splits made, and so on: the new shard starts from them all
 //! ([`oleaph_bft::reunite`]).
+//!
+//! Shards that spaces share do not split. Each is whole by itself and is taken
+//! back by itself, though it believes the others of its directory. One that was
+//! founded beside another has no charter: the shard beside it, once shown, tells
+//! who decided it.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -23,7 +28,7 @@ use oleaph_shard::{ShardId, SpaceId};
 
 use crate::NodeError;
 use crate::args::Rewinding;
-use crate::bodies::Uncarried;
+use crate::charter::bodies::Uncarried;
 use crate::charter::chronicle::{Chronicle, Told, Untold};
 use crate::charter::founding;
 
@@ -40,6 +45,12 @@ pub enum Unwound {
     /// The shards the archives show make no whole space.
     #[error("{0}{1}")]
     Unwhole(#[source] Unwhole, Gaps),
+    /// The shard with the charter does not show the one that was asked for.
+    #[error("the shard of the charter did not know {0} by then, or nothing shows it{1}")]
+    Unshown(ShardId, Gaps),
+    /// A shard was asked for of a space that is taken back whole.
+    #[error("only shards that spaces share are taken back one by one: leave out `--shard`")]
+    Whole,
     /// The bodies of its large objects do not come back.
     #[error("the large objects: {0}")]
     Bodies(#[from] Uncarried),
@@ -100,6 +111,15 @@ impl<'charter> Kindred<'charter> {
         reunite(shown).map_err(|why| Unwound::Unwhole(why, Gaps(self.gaps)))
     }
 
+    /// The shard `shard` alone, if `root` believed it at the moment.
+    fn beside(mut self, root: &Ledger, shard: ShardId) -> Result<Parted, Unwound> {
+        let mut peers = root.terms().peers();
+        let believed = peers.find_map(|(peer, believed)| (peer == shard).then_some(believed));
+        let shown = believed.and_then(|believed| self.find(shard, believed));
+        let ledger = shown.ok_or(Unwound::Unshown(shard, Gaps(self.gaps)))?;
+        alone(ledger)
+    }
+
     /// The shard `shard`, which a shard shown believes `believed` to decide,
     /// if a record shows it.
     fn find(&mut self, shard: ShardId, believed: &Vouchers) -> Option<Ledger> {
@@ -132,6 +152,11 @@ impl<'charter> Kindred<'charter> {
         let founding = founding.map_err(Broken::Io)?;
         chronicle.rewind(&founding, &lineage, self.to).map(Some)
     }
+}
+
+/// What the shard that goes on from `ledger` alone starts from.
+fn alone(ledger: Ledger) -> Result<Parted, Unwound> {
+    reunite([ledger]).map_err(|why| Unwound::Unwhole(why, Gaps(Vec::new())))
 }
 
 /// The space of `charter`.
@@ -173,9 +198,9 @@ fn root(
 pub async fn rewind(rewinding: &Rewinding) -> Result<String, NodeError> {
     let (path, at) = (rewinding.charter(), rewinding.at());
     let charter = Charter::read(path)?;
-    let shard = charter.shard();
+    let own = charter.shard();
     if *charter.keeps() == Keeps::Registry {
-        return Err(Unwound::Registry(shard).into());
+        return Err(Unwound::Registry(own).into());
     }
     let ledger = founding::ledger(&charter, founding::state(&charter, path)?)?;
     let mut archives = Vec::new();
@@ -184,7 +209,15 @@ pub async fn rewind(rewinding: &Rewinding) -> Result<String, NodeError> {
     }
     let root = root(&charter, &ledger, (&archives, at.time())).map_err(Unwound::from)?;
     let kindred = Kindred::of(&charter, &archives, at.time())?;
-    let parted = kindred.reunite(root)?;
+    let parted = match (charter.keeps(), rewinding.shard()) {
+        (Keeps::Shared(_), Some(shard)) if shard != own => kindred.beside(&root, shard)?,
+        (Keeps::Shared(_), _) | (Keeps::Directory(_), None) => alone(root)?,
+        (Keeps::Data | Keeps::Registry | _, None) => kindred.reunite(root)?,
+        (Keeps::Directory(_) | Keeps::Data | Keeps::Registry | _, Some(_)) => {
+            return Err(Unwound::Whole.into());
+        }
+    };
+    let shard = rewinding.shard().unwrap_or(own);
     let (hash, to) = founding::keep(&parted, rewinding.to())?;
     let mut lost = 0;
     for archive in archives {

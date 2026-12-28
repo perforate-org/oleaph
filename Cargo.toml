@@ -44,6 +44,7 @@ oleaph-codec = { path = "crates/codec" }
 oleaph-metrics = { path = "crates/host/metrics" }
 oleaph-seal = { path = "crates/disk/seal" }
 oleaph-deploy = { path = "crates/procedures/deploy" }
+oleaph-link = { path = "crates/procedures/link" }
 oleaph-keeper = { path = "crates/replication/keeper" }
 oleaph-vault = { path = "crates/disk/vault" }
 oleaph-storage = { path = "crates/storage" }
@@ -56,6 +57,7 @@ oleaph-data = { path = "crates/access/data" }
 oleaph-procedure = { path = "crates/procedures/guest" }
 oleaph-raft = { path = "crates/replication/raft" }
 oleaph-meta = { path = "crates/meta" }
+oleaph-support-pages = { path = "crates/checks/support-pages" }
 oleaph-history = { path = "crates/checks/history" }
 oleaph-itf = { path = "specs/itf" }
 oleaph-sim = { path = "crates/checks/sim" }
@@ -391,20 +393,24 @@ opt-level = 3
 opt-level = 3
 
 # What every simulated shard runs: a little of it makes the tests above several
-# times faster, and hardly slows down their builds.
+# times faster, and hardly slows down their builds. The crates that every write
+# goes through are worth all of it: a test of the queries takes half as long.
 [profile.dev.package]
+oleaph-bft.opt-level = 1
 oleaph-cft.opt-level = 1
 oleaph-client.opt-level = 1
 oleaph-codec.opt-level = 1
 oleaph-consensus.opt-level = 1
-oleaph-cow.opt-level = 1
+oleaph-cow.opt-level = 3
 oleaph-data.opt-level = 1
 oleaph-graph.opt-level = 1
+oleaph-meta.opt-level = 1
+oleaph-pages.opt-level = 3
 oleaph-raft.opt-level = 1
 oleaph-shard.opt-level = 1
 oleaph-sim.opt-level = 1
-oleaph-storage.opt-level = 1
-oleaph-tree.opt-level = 1
+oleaph-storage.opt-level = 3
+oleaph-tree.opt-level = 3
 
 # Mutation testing builds every mutant once: its tests only need to fail,
 # so they go without debug info, which makes each build and link faster.

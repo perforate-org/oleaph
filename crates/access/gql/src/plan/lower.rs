@@ -4,6 +4,7 @@
 //! never skipped: a query is answered as it is written or not at all.
 
 mod change;
+mod closing;
 mod drawing;
 mod expr;
 mod names;
@@ -26,6 +27,7 @@ use leaph_gql_planner::plan::{
     ProjectColumn, VarLenSpec, WcojEdge,
 };
 
+use self::closing::closing;
 use self::drawing::Draws;
 use self::expr::Terms;
 pub(crate) use self::expr::{Filler, clause, preset, unseen_presets};
@@ -165,7 +167,8 @@ pub(crate) fn lower(
             steps: match purpose {
                 Purpose::Read => {
                     let slots: Vec<_> = columns.iter().map(|(_, slot)| *slot).collect();
-                    ranked(narrow(early(counting_rows(steps), &slots)), catalog)
+                    let steps = early(counting_rows(steps), &slots);
+                    closing(ranked(narrow(steps), catalog))
                 }
                 // They would keep for later what a change makes untrue.
                 Purpose::Change(_) => steps,
@@ -660,6 +663,7 @@ impl<'q> Lower<'q> {
             along: along(expansion.direction),
             taken,
             reach,
+            closing: Vec::new(),
         })
     }
 
