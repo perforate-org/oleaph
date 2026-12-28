@@ -542,8 +542,8 @@ fn replicas_that_all_crashed_find_each_other_by_what_their_logs_hold() {
                 assert!(is_listed, "n{node} does not list n{other}");
             }
         }
-        let leader = cluster.leader().await;
-        assert!(leader.replicate(put("l")).await.is_ok(), "it goes on");
+        let next = cluster.leader().await;
+        assert!(next.replicate(put("l")).await.is_ok(), "it goes on");
     });
 }
 
