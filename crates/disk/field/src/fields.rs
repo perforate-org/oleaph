@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_codec::Order;
-use oleaph_crypto::merkle::Plot;
+use oleaph_crypto::merkle::{Digest, Plot};
 
 use crate::bounds::Bounds;
 use crate::field::{FieldId, Leaf};
@@ -181,7 +181,16 @@ impl Fields {
     /// them.
     #[must_use]
     pub fn walk(&self, order: Order, first: Bound<&[u8]>) -> Leaves {
-        Leaves::new(Arc::clone(&self.held), order, first)
+        Leaves::new(Arc::clone(&self.held), (order, first), Strip::leaves)
+    }
+
+    /// Every leaf from `first` on, in the order of their keys, each a key
+    /// with the digest by which the tree names what it holds: it reads no
+    /// long content.
+    #[must_use]
+    pub fn digests(&self, first: Bound<&[u8]>) -> Leaves<Digest> {
+        let from = (Order::Ascending, first);
+        Leaves::new(Arc::clone(&self.held), from, Strip::digests)
     }
 
     /// Those at `which`, counted in the order of their keys, to write anew

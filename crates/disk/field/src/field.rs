@@ -363,6 +363,17 @@ impl Field {
             .collect()
     }
 
+    /// The leaves of its plot `plot`, counted from 0, each a key with the
+    /// digest of what it holds.
+    pub(crate) fn digests(&self, plot: usize) -> Result<Vec<(Vec<u8>, Digest)>, FieldError> {
+        let plot = u32::try_from(plot).map_err(io::Error::other)?;
+        let page = self.read(self.id.place(plot))?;
+        let leaves = page.leaves();
+        Ok(leaves
+            .map(|(key, held)| (key.to_vec(), held.digest(self.naming)))
+            .collect())
+    }
+
     /// Whether `content` is the one that `long` names.
     fn is_named(&self, long: &Long, content: &[u8]) -> bool {
         self.naming.digest(content) == Some(long.digest())

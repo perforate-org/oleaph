@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_crypto::merkle::{Plot, Reach};
+use oleaph_crypto::merkle::{Digest, Plot, Reach};
 
 use crate::bounds::Bounds;
 use crate::field::{Field, FieldId, Leaf};
@@ -191,6 +191,12 @@ impl Strip {
     /// it holds.
     pub(crate) fn leaves(&self, plot: usize) -> Result<Vec<Leaf>, FieldError> {
         self.field.leaves(self.shown().start.saturating_add(plot))
+    }
+
+    /// The leaves of its plot `plot`, counted from 0, each a key with the
+    /// digest of what it holds.
+    pub(crate) fn digests(&self, plot: usize) -> Result<Vec<(Vec<u8>, Digest)>, FieldError> {
+        self.field.digests(self.shown().start.saturating_add(plot))
     }
 
     /// The last of its plots that does not start after `key`, counted from

@@ -679,6 +679,11 @@ proptest! {
                 prop_assert_eq!(&Stock::of(&shelved).leaves(ends.0, ends.1).unwrap(), &now);
                 let again = Stock::open(dir.path(), shelved.shelf()).unwrap();
                 prop_assert_eq!(&again.leaves(ends.0, ends.1).unwrap(), &now);
+                let named = now.iter().map(|(label, content)| {
+                    (label.clone(), Fielded::named(content).unwrap())
+                });
+                let named: Vec<_> = named.collect();
+                prop_assert_eq!(again.digests(ends.0, ends.1).unwrap(), named);
             }
             // None of the old between the part before and this one.
             let adjoins = before.replace(ends.1.to_vec()).is_some_and(|before| {
