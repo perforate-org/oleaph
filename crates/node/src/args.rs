@@ -28,7 +28,7 @@
 //! oleaph carry <places> from <place> to <place>
 //! oleaph check <places> [at <place>]... [--mend]
 //! oleaph prune <places> --seal <file> [at <place>]... [--days <n>]
-//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>] | --serve) [--serve] [--redis <addr>] [--app <app>]... -- <program> [<argument>]...
+//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>] | --serve) [--serve] [--redis <addr>] [--app <app>[.<space>]]... -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -151,7 +151,10 @@
 //! the port in `PORT`. A program that only does this needs no chat service.
 //! `--app` lets the program call an app of the same space, by requests to
 //! `http://<app>.oleaph.internal/`. What it changes there as it handles an
-//! event is changed once, however often it starts over.
+//! event is changed once, however often it starts over. `--app <app>.<space>`
+//! is an app of a BFT space, at `http://<app>.<space>.oleaph.internal/`. That
+//! space has to let the daemon in with `daemons`, by the principal that the
+//! daemon prints as it starts.
 //!
 //! `--charter` names the [charter](oleaph_charter) of a BFT space, or
 //! of the global registry. A client believes a BFT space's committee
@@ -391,7 +394,7 @@ use oleaph_meta::keepers::Keeper;
 use oleaph_raft::Rate;
 use oleaph_raft::{NodeId, Peer, Waiting};
 use oleaph_shard::{Ceiling, Reading, ShardId};
-use oleaph_storage::{AppName, End, Keeping, Medium, Span};
+use oleaph_storage::{End, Keeping, Medium, Span};
 
 use crate::args::archival::moment::Moment;
 use crate::args::archival::recovery::{Making, Recovering};
@@ -405,6 +408,7 @@ use crate::args::seating::Seating;
 use crate::args::tending::{Carrying, Checking, Pruning};
 
 pub mod archival;
+mod callee;
 mod doors;
 pub mod installation;
 mod inviting;
@@ -416,6 +420,7 @@ pub mod seating;
 mod standalone;
 pub mod tending;
 
+pub use callee::{BadCallee, Callee};
 pub use doors::{Certificate, Entrances, Http, Identity, Issued, Pages, Passing, Postgres};
 pub(crate) use doors::{Held, Kept};
 pub use inviting::Inviting;
@@ -767,7 +772,7 @@ pub struct Resident {
     daemon: DaemonName,
     work: Work,
     redis: Option<SocketAddr>,
-    apps: BTreeSet<AppName>,
+    apps: BTreeSet<Callee>,
     program: String,
     args: Vec<String>,
 }
@@ -798,9 +803,8 @@ impl Resident {
         self.redis
     }
 
-    /// The apps of its space that the program calls, each at a host of its
-    /// own.
-    pub fn apps(&self) -> impl Iterator<Item = &AppName> {
+    /// The apps that the program calls, each at a host of its own.
+    pub fn apps(&self) -> impl Iterator<Item = &Callee> {
         self.apps.iter()
     }
 

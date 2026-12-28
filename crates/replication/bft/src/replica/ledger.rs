@@ -1809,7 +1809,7 @@ impl Ledger {
         let sender = ingress.sender();
         let now = moment(self.receipts.now());
         let credence = self.credence(asked).owing(self.shard(), &self.apps);
-        let vouched = |asks: &Call| credence.vouches(self.state.kv(), asks, now);
+        let vouched = |asks: &Call| credence.takes(self.state.kv(), asks, (sender, now));
         self.writers.admit(sender) != Admit::Forbidden
             && self.fresh(ingress).is_ok()
             && may(call, sender, vouched).is_ok()

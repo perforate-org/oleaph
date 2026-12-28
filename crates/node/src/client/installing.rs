@@ -24,7 +24,7 @@ use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::{Inquiry, Untold, listed};
 use crate::args::{Installing, Joining};
 use crate::chores::install::asked::publishers;
-use crate::chores::install::{Unrecorded, enlisted, naming, recounted, told};
+use crate::chores::install::{Unrecorded, enlisted, naming, recordable, recounted, told};
 use crate::space::KEPT_EVERY;
 
 pub mod linking;
@@ -65,6 +65,7 @@ impl<'a> Joined<'a> {
         let named = naming(&install, "");
         if self.client.assurance(self.id) == Some(Assurance::Cft) {
             let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+            let install = recordable(self.name, install)?;
             let recorded = Outside::new(&nodes, &ask)
                 .install(self.name.clone(), install)
                 .await?;

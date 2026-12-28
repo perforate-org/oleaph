@@ -124,11 +124,27 @@ impl Entry {
         let (secret, _) = secret::load_or_create(&self.dir)?;
         let first = self.peers.first().map(|(_, peer)| peer.addr());
         let endpoint = Endpoint::bind(local(first), &secret, BTreeMap::new())?;
-        let entry = self.peers.iter().cloned().collect();
         // Writes to a Byzantine fault tolerant shard are signed with the
         // caller key, so that no node can change them or write as this
         // client.
         let caller = Signer::key(secret.signing_key(KeyPurpose::Caller));
+        let client = self.speaking_as(&endpoint, caller).await?;
+        Ok((endpoint, client))
+    }
+
+    /// A client that reaches the cluster through `endpoint`, as
+    /// [`Entry::join`] made it, but signs as `caller` what it writes to
+    /// Byzantine fault tolerant shards.
+    ///
+    /// # Errors
+    ///
+    /// As [`Entry::join`], but for the secret and the endpoint.
+    pub async fn speaking_as(
+        &self,
+        endpoint: &Endpoint,
+        caller: Signer,
+    ) -> Result<Client<Quic, Wall>, Error> {
+        let entry = self.peers.iter().cloned().collect();
         let anchors = Anchors::read(&self.dir, &self.charters, &[])?;
         let transport = endpoint.transport().introduced(&caller);
         let client = Client::new(transport, Wall::default(), entry, origin()?);
@@ -140,7 +156,7 @@ impl Entry {
             learned?;
         }
         anchors.follow(&client).await?;
-        Ok((endpoint, client))
+        Ok(client)
     }
 }
 

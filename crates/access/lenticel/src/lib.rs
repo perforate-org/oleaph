@@ -95,7 +95,7 @@ mod reached;
 mod redis;
 mod secret;
 
-pub use app::OleaphApp;
+pub use app::{Abroad, OleaphApp};
 pub use board::OleaphBoard;
 pub use courier::{Courier, Outbox, Round, Told};
 pub use lease::OleaphLease;

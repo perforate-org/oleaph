@@ -2,7 +2,6 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::args::Joining;
 use crate::args::archival::{Archival, Place};
 use crate::args::installation::deploying::{Deploying, Way};
 use crate::args::installation::job::{Doing, Job};
@@ -10,6 +9,7 @@ use crate::args::installation::{Inquiry, Installation};
 use crate::args::linking::Linking;
 use crate::args::platform::{Platform, Work};
 use crate::args::seating::Seating;
+use crate::args::{Callee, Joining};
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_jobs::{PublisherId, Right};
@@ -854,7 +854,7 @@ fn what_a_line_says_not_the_settings_do() {
 fn a_daemon_line_parses() {
     let line = "daemon bot --dir c --charter r --space bots --discord-token t";
     let run = format!(
-        "{line} --discord ws://g,http://a --redis 127.0.0.1:0 --app shop --app cart --app shop -- node --dir bot.js"
+        "{line} --discord ws://g,http://a --redis 127.0.0.1:0 --app shop --app cart --app shop.market --app shop -- node --dir bot.js"
     );
     let Ok(Invocation::Daemon(resident)) = parse(args(&run)) else {
         panic!("parses");
@@ -863,8 +863,9 @@ fn a_daemon_line_parses() {
     assert_eq!(resident.joining().space().as_str(), "bots", "space");
     let redis = Some("127.0.0.1:0".parse().unwrap());
     assert_eq!(resident.redis(), redis, "redis");
-    let apps: Vec<_> = resident.apps().map(ToString::to_string).collect();
-    assert_eq!(apps, ["cart", "shop"], "each once");
+    let apps: Vec<_> = resident.apps().map(Callee::host).collect();
+    let hosts = ["cart", "shop", "shop.market"].map(|app| format!("{app}.oleaph.internal"));
+    assert_eq!(apps, hosts, "each once");
     let Work::Events(Platform::Discord(discord)) = resident.work() else {
         panic!("a Discord bot");
     };

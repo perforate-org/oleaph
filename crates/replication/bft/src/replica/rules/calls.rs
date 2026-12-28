@@ -96,7 +96,8 @@ pub(super) fn install(install: Install) -> Result<Command, Disallowed> {
 /// signed the request it carries, as `vouched` checks: the app is told of
 /// no other caller, whom the sender would only name. A message is not one
 /// writer's to deliver, nor an answer, but for one `vouched` knows the shard
-/// owes its handler; a signed request says itself how it is. Of a
+/// owes its handler; a signed request says itself how it is. A daemon that
+/// the space lets in is known by whom its call is signed as. Of a
 /// WebSocket that has an owner, an app's handler is told by the owner alone.
 pub(super) fn call(
     call: Call,
@@ -116,7 +117,7 @@ pub(crate) fn may(
         "a call runs an app the shard has installed"
     } else if !call.is_its_to_tell() {
         NOT_OWNED
-    } else if call.proof().is_some() || call.cause().is_some() {
+    } else if claims(call) {
         return vouched(call);
     } else if !is_made_by(call, sender) {
         ANOTHER_S
@@ -137,7 +138,7 @@ pub(super) fn ahead(
 ) -> Result<Command, Disallowed> {
     if !ahead.call().is_its_to_tell() {
         Err(Disallowed::new(NOT_OWNED))
-    } else if ahead.call().proof().is_some() || ahead.call().cause().is_some() {
+    } else if claims(ahead.call()) {
         vouched(ahead.call()).map(|()| Command::Ahead(ahead))
     } else if is_made_by(ahead.call(), sender) {
         Ok(Command::Ahead(ahead))
@@ -152,6 +153,12 @@ const ANOTHER_S: &str = "a call is made by its sender or by no one";
 /// Why a call that tells of what another said on their `WebSocket` is
 /// refused.
 const NOT_OWNED: &str = "only its owner speaks on a WebSocket";
+
+/// Whether `call` says more of who makes it than that its sender does, or no
+/// one: who signed the request it carries, what brought it, or the daemon.
+fn claims(call: &Call) -> bool {
+    call.proof().is_some() || call.cause().is_some() || call.by_daemon().is_some()
+}
 
 /// Whether `call` names `sender` as its caller, or no one.
 fn is_made_by(call: &Call, sender: Principal) -> bool {

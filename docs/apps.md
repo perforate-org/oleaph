@@ -301,6 +301,7 @@ changes, keep it one that the version before can read.
 | `limit <name> <app> stores <bytes> burns <fuel>` | what one app stores, and burns a day | none | |
 | `writers <name> apps` | who writes the space: its apps alone, or `anyone` | `anyone` | |
 | `outcalls <name> <host>…` | where its apps may call out to | nowhere | |
+| `daemons <daemon>=<principal>…` | which daemons of other spaces may call its apps; only in a `bft` space, with `oleaph apps` | none | 64 |
 
 Reads that span shards, and reads of a `cft` shard that keeps its keys in pages, have the fuel of
 writes. A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for
@@ -381,7 +382,8 @@ nobody. [`@oleaph/signer`](../crates/access/http/js/README.md) signs requests an
 messages in a web page.
 
 A daemon of the same space needs no signature: the app sees the daemon's name. See
-[Calling an app](daemons.md#calling-an-app).
+[Calling an app](daemons.md#calling-an-app). In a `bft` space, a controller names the
+[daemons that it lets in](daemons.md#apps-of-a-bft-space), and the principal each signs as.
 
 In a `bft` space the signed request itself goes to the committee. Every member checks the
 signature and derives the call from the request, so the node in between can change neither the

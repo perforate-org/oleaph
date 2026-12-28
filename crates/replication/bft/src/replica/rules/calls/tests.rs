@@ -4,10 +4,10 @@
 use oleaph_crypto::{Chain, Principal};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Abort, Ahead, Barred, Bodies, Call, Caller, Claim, Command, Deadline, Delivery, Digest,
-    Editions, Face, Fuel, Incoming, Install, Interpreted, MessageId, Method, Outcall, OutcallId,
-    Outcalled, Outcome, Primary, Recipient, RequestHead, Scout, Sent, SpaceId, Span, Stamp, TxnId,
-    Version,
+    Abort, Access, Ahead, Barred, Bodies, Call, Caller, Claim, Command, DaemonCall, DaemonTurn,
+    Deadline, Delivery, Digest, Editions, Face, Fuel, Incoming, Install, Interpreted, MessageId,
+    Method, Outcall, OutcallId, Outcalled, Outcome, Primary, Recipient, RequestHead, Scout, Sent,
+    SpaceId, Span, Stamp, TxnId, Version,
 };
 
 use super::super::fixture::{called, installed, shop};
@@ -333,6 +333,83 @@ fn only_its_owner_speaks_on_a_websocket_whoever_hands_it_over() {
             assert_eq!(why.contains("only its owner"), !taken, "{why}");
         }
     }
+}
+
+/// The seed of the client that signs what the commands of a height come in.
+const MINE: u64 = 9;
+
+/// A ledger that lets the daemon `bot` in, which signs as the client of
+/// `seed`.
+fn letting_in(seed: u64) -> Ledger {
+    let mut ledger = installed().named("games");
+    let principal = Principal::of(&client(seed).verifying_key());
+    let daemons = format!("bot={principal}").parse().unwrap();
+    let let_in = Command::Install(Install::Daemons(daemons));
+    let ended = settled(&mut ledger, 1, vec![let_in]).remove(0);
+    assert!(matches!(ended, Settled::Applied(_)), "{ended:?}");
+    ledger
+}
+
+/// The call `place` that the daemon `named` makes in its first turn, which
+/// says that `numbered` does.
+fn from_daemon(named: &str, numbered: &str, place: u8) -> Call {
+    let turn = DaemonTurn::new(1, 1, 1);
+    let number = DaemonCall::new(numbered.parse().unwrap(), turn, [place; 32]);
+    burning(1)
+        .with_access(Access::Write)
+        .from_daemon(named.parse().unwrap(), Some(number))
+}
+
+#[test]
+fn a_daemon_calls_once_where_its_principal_is_let_in() {
+    let mut ledger = letting_in(MINE);
+    let bot = Caller::Daemon("bot".parse().unwrap());
+    let call = Command::Call(from_daemon("bot", "bot", 1));
+    let first = told(&bot, 3);
+    assert_eq!(
+        settled(&mut ledger, 2, vec![call.clone()]).first(),
+        Some(&first)
+    );
+    assert_eq!(settled(&mut ledger, 3, vec![call]), [first], "again");
+    let across = settled(&mut ledger, 4, vec![ahead(from_daemon("bot", "bot", 2))]).remove(0);
+    assert!(
+        matches!(
+            across,
+            Settled::Applied(Applied::Data(Outcome::Prepared(_)))
+        ),
+        "{across:?}"
+    );
+}
+
+#[test]
+fn no_one_else_calls_as_a_daemon() {
+    let refused = |mut ledger: Ledger, call: Call| {
+        for command in [Command::Call(call.clone()), ahead(call)] {
+            let ended = settled(&mut ledger, 2, vec![command]).remove(0);
+            assert!(matches!(ended, Settled::Disallowed(_)), "{ended:?}");
+        }
+    };
+    refused(installed(), from_daemon("bot", "bot", 1));
+    refused(letting_in(6), from_daemon("bot", "bot", 1));
+    let mine = || letting_in(MINE);
+    refused(mine(), from_daemon("other", "other", 1));
+    refused(mine(), from_daemon("bot", "other", 1));
+    refused(mine(), from_daemon("other", "bot", 1));
+}
+
+#[test]
+fn a_daemon_reads_by_the_requests_it_signs() {
+    let read = requested(5, "GET", 1).by(Caller::Daemon("bot".parse().unwrap()));
+    let vouched = |ledger: &Ledger, call: &Call| {
+        let asked = Asked::default();
+        let vouched = ledger.credence(&asked);
+        vouched.vouches(ledger.kv(), call, Deadline::ZERO).is_ok()
+    };
+    assert!(vouched(&letting_in(5), &read));
+    assert!(!vouched(&letting_in(6), &read), "another signs as it");
+    assert!(!vouched(&installed().named("games"), &read), "not let in");
+    let other = requested(5, "GET", 1).by(Caller::Daemon("other".parse().unwrap()));
+    assert!(!vouched(&letting_in(5), &other), "by another name");
 }
 
 #[test]

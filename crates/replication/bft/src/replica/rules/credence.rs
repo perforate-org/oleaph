@@ -1,9 +1,9 @@
 //! Whom a shard believes about who made a call.
 
-use oleaph_crypto::Trust;
+use oleaph_crypto::{Principal, Trust};
 use oleaph_shard::Shard;
-use oleaph_storage::{Call, Deadline, Face, FieldedState, Forged, Kept, Language, face};
-use oleaph_web::Unproven;
+use oleaph_storage::{Call, Caller, Deadline, Face, FieldedState, Forged, Kept, Language, face};
+use oleaph_web::{Unproven, vouched};
 
 use super::Disallowed;
 use super::apps::Apps;
@@ -60,7 +60,7 @@ impl<'ledger> Credence<'ledger> {
         self,
         kv: &FieldedState,
         call: &Call,
-        now: Deadline,
+        signed: (Principal, Deadline),
     ) -> Result<(), Disallowed> {
         let elsewhere = self
             .owing
@@ -68,7 +68,28 @@ impl<'ledger> Credence<'ledger> {
         if elsewhere && call.is_by_shard() {
             return Ok(());
         }
-        self.vouches(kv, call, now)
+        self.takes(kv, call, signed)
+    }
+
+    /// As [`Credence::vouches`], of a call that `sender` signed the ingress
+    /// of; and it is of the daemon it names, if `kv` lets one in that signs
+    /// as `sender`.
+    pub(crate) fn takes(
+        self,
+        kv: &FieldedState,
+        call: &Call,
+        (sender, now): (Principal, Deadline),
+    ) -> Result<(), Disallowed> {
+        match call.by_daemon() {
+            Some(daemon) if call.proof().is_none() => {
+                if kv.outsiders().principal(daemon) == Some(sender) {
+                    Ok(())
+                } else {
+                    Err(Disallowed::new(NOT_LET_IN))
+                }
+            }
+            Some(_) | None => self.vouches(kv, call, now),
+        }
     }
 
     /// Checks at `now` that the request `call` carries is its caller's, to
@@ -90,7 +111,16 @@ impl<'ledger> Credence<'ledger> {
             .name
             .ok_or_else(|| Disallowed::new("the shard's space has no name to sign for"))?;
         let (to, when) = ((name, met(kv, call)), (now, self.trust));
-        let by_user = self.asked.is_by_user(call, to, when);
+        let by_user = match call.by_daemon() {
+            Some(daemon) => {
+                let principal = kv.outsiders().principal(daemon);
+                let principal = principal.ok_or_else(|| Disallowed::new(NOT_LET_IN))?;
+                // Its request says who signed it, not what a space calls them.
+                let signers = call.clone().by(Caller::Principal(principal));
+                vouched(&signers, to, when)
+            }
+            None => self.asked.is_by_user(call, to, when),
+        };
         by_user.map_err(|unproven| match unproven {
             Unproven::Forged(Forged::Expiry) => Disallowed::expired(unproven),
             Unproven::Forged(_) | Unproven::Unsigned | Unproven::Another | _ => {
@@ -99,6 +129,9 @@ impl<'ledger> Credence<'ledger> {
         })
     }
 }
+
+/// Why a call that names a daemon is refused.
+const NOT_LET_IN: &str = "the space lets no daemon of that name in that signs as this one";
 
 /// How the app `call` runs in `kv` meets the web.
 fn met(kv: &FieldedState, call: &Call) -> Face {

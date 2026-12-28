@@ -21,6 +21,7 @@ use crate::error::{Error, Result};
 mod allowance;
 mod bodies;
 mod curb;
+mod daemons;
 mod destinations;
 mod editions;
 mod grants;
@@ -33,6 +34,7 @@ mod sizes;
 pub use allowance::{Allowance, BadHeap, Heap};
 pub use bodies::{BadBodies, Bodies};
 pub use curb::{BadCurb, Curb};
+pub use daemons::{BadDaemons, Daemons};
 pub use destinations::{BadDestination, Destination, Destinations};
 pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown};
 pub use grants::{BadGrant, Grant, Grants};
@@ -394,6 +396,8 @@ pub enum Install {
     Bodies(Bodies),
     /// Where the shard's apps may call out to from now on.
     Destinations(Destinations),
+    /// The daemons of other spaces that may call the shard's apps from now on.
+    Daemons(Daemons),
     /// Whether the shard's replicas index its values for search from now
     /// on.
     Searchable(Searchable),
@@ -521,6 +525,8 @@ const TRIAL: u8 = 17;
 const SWITCH: u8 = 18;
 /// The tag of [`Install::Erasure`].
 const ERASURE: u8 = 19;
+/// The tag of [`Install::Daemons`].
+const DAEMONS: u8 = 20;
 
 impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
@@ -537,7 +543,8 @@ impl Install {
     /// bodies of requests and responses may be, `15 | name | versions` for
     /// an app whose bodies the log does not carry, `16 | fuel u64` for how
     /// much a call that only reads may run, `17 | name | body` for a version
-    /// to try, or `18 | name | digest` for one to switch to, the name and the body length
+    /// to try, `18 | name | digest` for one to switch to, or `20 | daemons`
+    /// for which daemons may call apps, the name and the body length
     /// prefixed.
     ///
     /// # Errors
@@ -581,6 +588,10 @@ impl Install {
             Self::Destinations(destinations) => {
                 out.push(DESTINATIONS);
                 destinations.encode(out)?;
+            }
+            Self::Daemons(daemons) => {
+                out.push(DAEMONS);
+                daemons.encode(out)?;
             }
             Self::Searchable(searchable) => {
                 out.push(SEARCHABLE);
@@ -661,6 +672,7 @@ impl Install {
             HEAP => Ok(Self::Heap(Heap::decode(reader)?)),
             BODIES => Ok(Self::Bodies(Bodies::decode(reader)?)),
             DESTINATIONS => Ok(Self::Destinations(Destinations::decode(reader)?)),
+            DAEMONS => Ok(Self::Daemons(Daemons::decode(reader)?)),
             SEARCHABLE => Ok(Self::Searchable(Searchable::decode(reader)?)),
             GRANTS => Ok(Self::Grants {
                 app: AppName::decode(reader)?,

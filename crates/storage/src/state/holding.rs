@@ -17,7 +17,7 @@ use crate::command::ahead::Ahead;
 use crate::command::body::Digest;
 use crate::command::call::{Call, Kept, Ran};
 use crate::command::install::{Allowance, AppName, Grants, Writers};
-use crate::command::install::{Curb, Destinations, Editions, Searchable};
+use crate::command::install::{Curb, Daemons, Destinations, Editions, Searchable};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
 use crate::command::kept::usage::{Spent, Usage};
@@ -293,6 +293,12 @@ impl<M> KvStateOn<M> {
     #[must_use]
     pub const fn destinations(&self) -> &Destinations {
         self.procedures.destinations()
+    }
+
+    /// The daemons of other spaces that may call the shard's apps.
+    #[must_use]
+    pub const fn outsiders(&self) -> &Daemons {
+        self.procedures.outsiders()
     }
 
     /// Whether a call that `cause` brought may run now: `None` when it may,

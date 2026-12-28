@@ -12,7 +12,9 @@ use hyper::http::request::Parts;
 use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, Trust};
 use oleaph_edge::{host, target_of};
-use oleaph_storage::{Call, Clock, Deadline, Delivery, Face, Header, RequestHead, SignedRequest};
+use oleaph_storage::{
+    Call, Clock, Deadline, Delivery, Error, Face, Header, RequestHead, SignedRequest,
+};
 use oleaph_web::{Unasked, called_by, proven};
 
 /// The header that holds the caller's chain.
@@ -45,12 +47,15 @@ impl Signer {
         self.chain.sender()
     }
 
+    /// The request of `head` with `body`, as the caller makes it.
+    pub(crate) fn sign(&self, head: RequestHead, body: &[u8]) -> Result<SignedRequest, Error> {
+        head.sign(body, self.chain.clone(), &self.session)
+    }
+
     /// What proves that the caller asks for `head` with `body`: the chain and
     /// the signature, encoded.
     pub(crate) fn proof(&self, head: RequestHead, body: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)> {
-        let request = head
-            .sign(body, self.chain.clone(), &self.session)
-            .map_err(io::Error::other)?;
+        let request = self.sign(head, body).map_err(io::Error::other)?;
         let (chain, signature) = request.into_proof();
         let (mut chained, mut signed) = (Vec::new(), Vec::new());
         chain.encode(&mut chained)?;
@@ -114,7 +119,7 @@ impl Signer {
 }
 
 /// Each value `headers` holds of each of `names`, in turn.
-fn valued<'name>(
+pub(crate) fn valued<'name>(
     headers: &HeaderMap,
     names: impl IntoIterator<Item = &'name HeaderName>,
 ) -> Vec<Header> {
