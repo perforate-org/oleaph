@@ -231,6 +231,39 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
 }
 
 #[test]
+fn the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers() {
+    SimRuntime::with_seed(71).block_on(async {
+        let cluster = cluster(71).await;
+        let trusted = Queries::new(&cluster);
+        for text in [
+            "CREATE TABLE seen (id SERIAL, much INT)",
+            "CREATE TABLE unseen (id SERIAL)",
+            "CREATE SEQUENCE hidden OWNED BY seen.much",
+            "CREATE SEQUENCE alone",
+            "GRANT SELECT (id) ON seen TO PUBLIC",
+        ] {
+            drop(trusted.sql(HERE, text, &[]).await.unwrap());
+        }
+        for (from, name) in [
+            ("information_schema.sequences", "sequence_name"),
+            ("pg_sequences", "sequencename"),
+            ("pg_class WHERE relkind = 'S'", "relname"),
+            ("pg_sequence", "seqrelid::regclass::text"),
+        ] {
+            let text = format!("SELECT {name} AS name FROM {from} ORDER BY 1");
+            let ask = async |queries: &Queries<'_, Cluster>| {
+                let answer = queries.sql(HERE, &text, &[]).await.unwrap();
+                let names = answer.rows().iter().map(|row| told(&row[0]));
+                names.collect::<Vec<_>>()
+            };
+            let all = ["alone", "hidden", "seen_id_seq", "unseen_id_seq"];
+            assert_eq!(ask(&trusted).await, all, "{text}");
+            assert_eq!(ask(&trusted.by(None)).await, ["seen_id_seq"], "{text}");
+        }
+    });
+}
+
+#[test]
 fn the_system_tells_who_was_granted_what() {
     const WHO: &str = "SELECT grantee, privilege_type FROM information_schema.table_privileges \
                        WHERE table_name = 'note' ORDER BY 1, 2";

@@ -4,6 +4,7 @@ use oleaph_gql::{Untold, Value};
 
 use super::named::Asked;
 use super::{integer, object};
+use crate::object::Oid;
 use crate::roles::Roles;
 use crate::schema::column::Column;
 use crate::schema::privilege::{Part, Privilege};
@@ -39,23 +40,41 @@ pub(super) fn may(
         // It is a schema or the like, or nobody has any there.
         return Ok(privileges.all(|privilege| Privilege::named(privilege).is_none()));
     };
-    let table = Some(table)
-        .filter(|table| table.home() == Home::Public && matches!(table.shape(), Shape::Table(..)));
-    let Some(table) = table.filter(|_| who != roles.owner()) else {
+    if who == roles.owner() || table.home() != Home::Public {
         return Ok(true);
+    }
+    let holders = |id| {
+        let holders = schema.privileges().holders(id).iter();
+        holders.filter(|holder| holder.name().is_none_or(|name| name == who))
     };
+    match table.shape() {
+        Shape::Table(..) => {}
+        Shape::Sequence(sequence) => {
+            // To take its numbers is all that anyone else may do with it.
+            let counted = sequence.of().and_then(|at| numbered(schema, at));
+            let is_open =
+                counted.is_some_and(|(id, name)| holders(id).any(|holder| holder.may_count(name)));
+            return Ok(is_open && privileges.any(|one| one.eq_ignore_ascii_case("USAGE")));
+        }
+        Shape::View | Shape::Index(_) => return Ok(true),
+    }
     let part = match column {
         [] => Some(Part::Whole),
         [column, ..] => named(table, column)?.map(Part::Column),
     };
-    let holders = schema.privileges().holders(table.id()).iter();
-    let holders = holders.filter(|holder| holder.name().is_none_or(|name| name == who));
-    let holders: Vec<_> = holders.collect();
+    let holders: Vec<_> = holders(table.id()).collect();
     Ok(privileges.any(|privilege| {
         let asked = Privilege::named(privilege).zip(part);
         let may = |which: (_, _)| holders.iter().any(|holder| holder.may(which.0, which.1));
         asked.is_some_and(may)
     }))
+}
+
+/// The table and the name of the column which is the `nth` of it.
+fn numbered(schema: &Schema, (table, nth): (Oid, i16)) -> Option<(Oid, &str)> {
+    let mut columns = schema.relation(table)?.columns().iter();
+    let column = columns.find(|column| column.number() == nth)?;
+    Some((table, column.name()))
 }
 
 /// The name of the role that `value` names or is the number of.
