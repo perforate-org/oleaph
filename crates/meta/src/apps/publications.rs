@@ -27,11 +27,11 @@ use oleaph_jobs::{Ask, Origin, PublisherId, Refused, Right, Vouched};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Debut, Digest};
 
-use super::Installing;
 use super::bodies::Consignment;
 use super::history::{Act, Author};
 use super::publishers::{self, Enrolment};
 use super::stand_ins::{self, Room, Tenure, stand_in};
+use super::{Installing, named_key};
 use crate::{Result, Space};
 
 /// What the key of how often an app's live version changed begins with.
@@ -641,7 +641,7 @@ pub(crate) fn forget(txn: &mut impl Transaction, space: SpaceId, app: &AppName) 
 }
 
 fn turn_key(space: SpaceId, app: &AppName) -> Vec<u8> {
-    super::named_key(TURNS, space, app)
+    named_key(TURNS, space, app)
 }
 
 fn pass_key(space: SpaceId, token: &[u8]) -> Vec<u8> {

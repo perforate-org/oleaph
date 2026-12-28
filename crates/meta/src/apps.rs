@@ -233,10 +233,13 @@ impl Apps {
         failed.map(|(app, reason)| (app, reason.as_str()))
     }
 
-    /// The formats of the data of each app of `space` whose shards are to say
-    /// how far they are with a change of it, by name.
-    pub(crate) fn changing(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Data)> {
-        self.changing.get(&space).into_iter().flatten()
+    /// Each app of `space` whose shards are to say how far they are with a
+    /// change of the format of its data, by name.
+    pub(crate) fn changing(&self, space: SpaceId) -> impl Iterator<Item = &AppName> {
+        self.changing
+            .get(&space)
+            .into_iter()
+            .flat_map(BTreeMap::keys)
     }
 
     /// What each app of `space` that spent anything spent on all its
@@ -1218,6 +1221,17 @@ fn named_of<M: Medium, T>(
         let _earlier = apps.insert(app, value(&bytes)?);
     }
     Ok(named)
+}
+
+/// The most bytes that are kept of why an app could not do something.
+const MOST_TOLD: usize = 4096;
+
+/// As much of `reason`, why an app could not do something, as is kept.
+fn beginning(mut reason: String) -> String {
+    let ends = |at: &usize| reason.is_char_boundary(*at);
+    let end = (0..=MOST_TOLD).rev().find(ends);
+    reason.truncate(end.unwrap_or(0));
+    reason
 }
 
 /// What a record spells as text.

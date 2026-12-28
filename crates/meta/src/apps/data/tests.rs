@@ -117,7 +117,7 @@ impl Region {
     }
 
     fn present(&mut self) -> Vec<u32> {
-        self.told().data().present().map(Format::get).collect()
+        self.told().data.present().map(Format::get).collect()
     }
 
     /// The shard `which` says that it goes by `writing`, with `left`.
@@ -170,7 +170,7 @@ fn a_change_ends_once_all_is_rewritten_and_the_next_version_drops_the_old_format
     assert!(!region.hears("all", Left::Nothing), "nobody waits for that");
     assert_eq!(region.writing(), changed);
     assert_eq!(region.deploys(THREE), Turned::Made);
-    assert_eq!(region.told().data().goal(), Some(format(3)));
+    assert_eq!(region.told().data.goal(), Some(format(3)));
 }
 
 #[test]
@@ -222,7 +222,7 @@ fn before_the_change_the_last_version_runs_again_at_once() {
     let mut region = Region::with(ONE);
     assert_eq!(region.deploys(TWO), Turned::Made);
     assert_eq!(region.switches(ONE), Turned::Made);
-    assert_eq!(region.told().data().goal(), None);
+    assert_eq!(region.told().data.goal(), None);
     assert!(!region.hears("all", Left::Nothing));
     assert_eq!(region.writing().format(), format(1));
 }
@@ -232,7 +232,7 @@ fn after_it_the_last_version_runs_once_all_is_written_back() {
     let mut region = Region::changed();
     assert!(region.hears("all", Left::Some));
     assert_eq!(region.switches(ONE), Turned::Returning(format(1)));
-    let data = region.told().data().clone();
+    let data = region.told().data.clone();
     assert_eq!(data.back(), Some(Edition::of(digest(ONE))));
     assert_eq!(region.live(), digest(TWO), "it writes the data back");
     // Every shard runs it still, as this one said before: it says so again.
@@ -243,7 +243,7 @@ fn after_it_the_last_version_runs_once_all_is_written_back() {
     assert_eq!(region.live(), digest(TWO));
     assert!(region.hears("all", Left::Nothing));
     assert_eq!((region.live(), region.present()), (digest(ONE), vec![1]));
-    assert_eq!(region.told().data().goal(), None);
+    assert_eq!(region.told().data.goal(), None);
     let mut txn = Applying::new(&mut region.kv);
     let told = history::read(&mut txn, GAMES, &shop()).unwrap();
     let last = told.iter().next().unwrap();
@@ -260,13 +260,13 @@ fn going_back_is_given_up_for_the_version_that_runs() {
     let mut region = Region::rewritten();
     assert_eq!(region.switches(ONE), Turned::Returning(format(1)));
     assert_eq!(region.switches(TWO), Turned::Made);
-    assert_eq!(region.told().data().goal(), None);
+    assert_eq!(region.told().data.goal(), None);
     // Halfway back, it comes to its newest format again.
     assert_eq!(region.switches(ONE), Turned::Returning(format(1)));
     assert!(region.hears("all", Left::Nothing));
     assert_eq!(region.writing().format(), format(1));
     assert_eq!(region.switches(TWO), Turned::Made);
-    assert_eq!(region.told().data().goal(), Some(format(2)));
+    assert_eq!(region.told().data.goal(), Some(format(2)));
 }
 
 #[test]
@@ -289,7 +289,7 @@ fn one_tried_changes_no_format() {
     let before = region.writing();
     assert_eq!(region.puts(TWO, Debut::Trial), Turned::Made);
     assert_eq!(region.writing(), before);
-    assert_eq!(region.told().data().goal(), None);
+    assert_eq!(region.told().data.goal(), None);
     assert_eq!(region.puts(THREE, Debut::Trial), unread(1));
 }
 
@@ -299,7 +299,7 @@ fn an_app_begins_in_the_newest_format() {
     assert_eq!(region.writing().format(), format(2));
     assert_eq!(region.writing().changed(), 0);
     assert_eq!(region.present(), [2]);
-    assert_eq!(region.told().data().goal(), None);
+    assert_eq!(region.told().data.goal(), None);
 }
 
 #[test]

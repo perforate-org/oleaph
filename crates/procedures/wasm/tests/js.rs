@@ -425,11 +425,11 @@ fn a_hono_app_searches_where_the_node_keeps_an_index() {
     let kept = Kept::installed(Some(body.into()), Allowance::DEFAULT, digest);
     let found = |index| {
         let incoming = Incoming::new(Method::Get, "/find/tea", Vec::new(), Vec::new());
-        let ran = Call::web(js(), &incoming).unwrap().run(
-            Deadline::from_millis(1_000),
-            &mut &state,
-            &kept.clone().searching(index),
-        );
+        let call = Call::web(js(), &incoming).unwrap();
+        let ran =
+            kept.clone()
+                .searching(index)
+                .run(&call, Deadline::from_millis(1_000), &mut &state);
         let (reply, ..) = ran.unwrap().unwrap().into_parts();
         let Interpreted::Replied(bytes) = reply else {
             panic!("no response: {reply:?}");

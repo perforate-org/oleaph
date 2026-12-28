@@ -6,9 +6,10 @@ use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::Command;
 use crate::command::ahead::{Ahead, Claim};
 use crate::command::body::Digest;
-use crate::command::call::{Call, Kept};
+use crate::command::call::Call;
 use crate::command::install::Install;
 use crate::command::kept::leaving::Leaving;
+use crate::command::kept::running::Kept;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::message::{Delivery, MessageId};
 use crate::command::outcall::{OutcallId, Outcalled};
@@ -89,7 +90,7 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
     let mut scout = Scout::default();
     // Each run reads one key or span more than the one before.
     for _ in 0..64 {
-        match call().run(Deadline::ZERO, &mut scout, &kept) {
+        match kept.run(&call(), Deadline::ZERO, &mut scout) {
             Ok(ran) => {
                 assert!(ran.is_ok());
                 return scout;

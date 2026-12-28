@@ -75,8 +75,8 @@ mod space;
 
 pub use apps::bodies::{Consignment, Module, module};
 pub use apps::controllers::{BadControllers, Controllers, Controlling};
-pub use apps::data::looked::{Far, Left, Look, Looked};
-pub use apps::data::{Data, Migration, Unreadable};
+pub use apps::data::looked::{Left, Look, Looked};
+pub use apps::data::{Migration, Unreadable};
 pub use apps::history::{Author, BadEntry, Change, Entry, History};
 pub use apps::publications::{Admission, Inadmissible, Publication, Published, Standing};
 pub use apps::publishers::{BadEnrolment, Enrolled, Enrolling, Enrolment, Publishers};

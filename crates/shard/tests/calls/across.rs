@@ -191,7 +191,7 @@ impl Two {
             let keys = side.state.shard().keys().clone();
             (keys, side.state.kv().version())
         });
-        let ran = (Digest::component(b"doing"), Deadline::ZERO);
+        let ran = (Digest::component(b"doing").into(), Deadline::ZERO);
         Claim::new((SPACE, call.clone()), ran, read, shards.to_vec()).unwrap()
     }
 
@@ -711,7 +711,7 @@ fn a_claim_of_a_graph_on_no_shard_it_names_is_refused() {
     let read = two.run(&call).read;
     let left = &two.sides[0];
     let shards = vec![(left.state.shard().keys().clone(), left.state.kv().version())];
-    let ran = (Digest::component(b"doing"), Deadline::ZERO);
+    let ran = (Digest::component(b"doing").into(), Deadline::ZERO);
     let alone = Claim::new((SPACE, call), ran, read, shards).unwrap();
     let named = (TxnId::new(1), Primary::new(SPACE, Vec::new()), EXPIRES);
     let ahead = Ahead::new(named, alone, 0).unwrap();

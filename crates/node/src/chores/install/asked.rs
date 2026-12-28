@@ -8,7 +8,6 @@ use oleaph_meta::{Day, Enrolling, Meta, Publishers, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
 use oleaph_storage::{AppName, Curb, Digest, Edition, Editions, Grants, Limits, Spent, Start};
 
-use super::rewriting::rewritten;
 use super::{Unrecorded, enlisted, naming, publishers_told, recounted, told};
 use crate::NodeError;
 use crate::args::installation::Installation;
@@ -55,7 +54,7 @@ impl<'node> Operated<'node> {
     pub(crate) async fn migrations(self, app: AppName) -> Result<String, NodeError> {
         let found = self.meta.migration(self.space.clone(), app).await?;
         let found = found.ok_or(Unrecorded::Unkept(self.space))?;
-        Ok(rewritten(&found))
+        Ok(found.to_string())
     }
 }
 

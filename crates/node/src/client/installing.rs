@@ -24,7 +24,6 @@ use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::{Inquiry, Untold, listed};
 use crate::args::{Installing, Joining};
 use crate::chores::install::asked::publishers;
-use crate::chores::install::rewriting::{of_shard, rewritten};
 use crate::chores::install::{Unrecorded, enlisted, naming, recounted, told};
 use crate::space::KEPT_EVERY;
 
@@ -136,14 +135,14 @@ impl<'a> Joined<'a> {
             }
             let lines = kept
                 .iter()
-                .map(|(shard, _, left)| of_shard(*shard, left.far()));
+                .map(|(shard, _, left)| format!("{shard} {left}"));
             return Ok(lines.collect::<Vec<_>>().join("\n"));
         }
         let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
         let found = Outside::new(&nodes, &ask)
             .migration(self.name.clone(), app.clone())
             .await?;
-        Ok(rewritten(&found.ok_or(Untold::Uninstalled(app))?))
+        Ok(found.ok_or(Untold::Uninstalled(app))?.to_string())
     }
 
     /// Its buckets, which whoever joined writes as any key.

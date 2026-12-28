@@ -38,9 +38,10 @@ use oleaph_graph::{
 };
 
 use crate::across::{Deadline, Primary, TxnId};
-use crate::command::call::{Call, Kept, Ran};
-use crate::command::install::Release;
+use crate::command::body::Release;
+use crate::command::call::Call;
 use crate::command::kept::leaving::Leaving;
+use crate::command::kept::running::{Kept, Ran};
 use crate::command::script::Holding;
 use crate::command::script::graphing::{Graphing, MOST_LISTED};
 use crate::command::script::scout::{Missing, Scout, Settling, put_len};
@@ -210,7 +211,7 @@ impl Graphing for Afar<'_> {
     }
 }
 
-/// Runs `call` at `now` as [`Call::run_beside`] does, away from the shards
+/// Runs `call` at `now` as [`Kept::run_beside`] does, away from the shards
 /// its keys and vertices lie on.
 ///
 /// It runs on what the scout of `holding` read of them, and on what `near`
@@ -244,7 +245,7 @@ where
         lacks: Vec::new(),
         unlisted: None,
     };
-    let ran = call.run_beside(now, (holding, &mut afar), kept);
+    let ran = kept.run_beside(call, now, (holding, &mut afar));
     let Afar {
         gathered,
         apart,

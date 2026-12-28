@@ -20,7 +20,8 @@ use lara_graph::NodeLabel;
 use oleaph_graph::{Answer, Change, Finding, GlobalVertexId, GraphRead, Place, Touched};
 
 use crate::across::Deadline;
-use crate::command::call::{Call, Kept, Ran};
+use crate::command::call::Call;
+use crate::command::kept::running::{Kept, Ran};
 use crate::command::script::graphing::{Graphing, Graphless};
 use crate::command::script::{Held, Holding};
 use crate::command::txn::KvOp;
@@ -171,7 +172,7 @@ impl<H: Holding + Copy + Send> Trials<H> {
             found: Vec::new(),
         };
         let mut graph = Unmet::new(held);
-        let ran = call.run_beside(now, (&mut asking, &mut graph), &kept);
+        let ran = kept.run_beside(&call, now, (&mut asking, &mut graph));
         let found = asking.found;
         let ran = ran.ok()?.ok().filter(|_| graph.stopped.is_none())?;
         if let Some(writes) = ran.written().filter(|writes| !writes.is_empty()) {

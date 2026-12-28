@@ -232,7 +232,7 @@ impl Keyspace for Memory {
         let mut held = self.keys.lock().clone();
         // Its scripts are Lua: their bodies lie among the keys.
         let ran: Result<_, Infallible> =
-            call.run(self.now(), &mut held, &Kept::new(None, Allowance::DEFAULT));
+            Kept::new(None, Allowance::DEFAULT).run(&call, self.now(), &mut held);
         let Ok(ran) = ran;
         // Its scripts are Lua, which asks for no outcalls.
         let (reply, writes, _asked, stopped) = ran.map_err(Error::Refused)?.into_parts();

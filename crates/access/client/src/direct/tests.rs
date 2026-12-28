@@ -21,8 +21,8 @@ use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, Shard, ShardId, ShardMap, SpaceId, Split};
 use oleaph_storage::{
-    Abort, Answer, Command, Deadline, Failure, Hit, Install, Interpreted, Lifetime, Outcome,
-    Parcel, Primary, Script, Stamp, Stored, TxnId, Unsettled, Version, Watch, WriteBatch,
+    Abort, Answer, Command, Deadline, Failure, Hit, Interpreted, Lifetime, Outcome, Parcel,
+    Primary, Script, Stamp, Stored, TxnId, Unsettled, Version, Watch, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -78,40 +78,7 @@ struct Scripted {
     installed: Option<(oleaph_storage::Editions, oleaph_storage::Allowance)>,
     /// What the shards tell of an app's data, when that has a script of its
     /// own.
-    data: Option<Data>,
-}
-
-/// What shards tell of the data of an app, apart from the other calls.
-#[derive(Default)]
-struct Data {
-    /// What each call for the versions kept is answered in turn, the last for
-    /// good: that there are none without any.
-    kept: Mutex<VecDeque<Reply>>,
-    /// Those calls, and the changes of format, which apply.
-    calls: Mutex<Vec<(ShardId, Call)>>,
-}
-
-impl Data {
-    /// The answer to `call` on `shard`, if it is about the data of an app.
-    fn answer(&self, shard: ShardId, call: &Call) -> Option<Reply> {
-        let reply = match call {
-            Call::Editions(_) => {
-                let mut kept = self.kept.lock();
-                let next = if kept.len() > 1 {
-                    kept.pop_front()
-                } else {
-                    kept.front().cloned()
-                };
-                next.unwrap_or(Reply::Refused(Abort::Uninstalled))
-            }
-            Call::Propose(Command::Install(Install::Format { .. })) => {
-                Reply::Applied(Outcome::Committed(Version::new(1)))
-            }
-            Call::Begin | _ => return None,
-        };
-        self.calls.lock().push((shard, call.clone()));
-        Some(reply)
-    }
+    data: Option<installs::Data>,
 }
 
 impl Scripted {

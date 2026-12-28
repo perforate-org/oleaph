@@ -7,16 +7,19 @@ use oleaph_graph::{Change, Found, GraphRead, Vgp};
 use proptest::prelude::*;
 
 use super::{
-    Body, Call, Callee, Calling, Declared, Digest, Duty, Incoming, Interpret, Interpreted, Kept,
-    Language, Ran, Readiness, Response, Unadmitted, admit, interpret_with,
+    Body, Calling, Declared, Interpret, Kept, Ran, Readiness, Unadmitted, Unregistered, admit,
+    interpret_with, register,
 };
 use crate::Access;
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::run_apart;
+use crate::command::body::Digest;
+use crate::command::call::{Call, Callee, Duty, Language};
 use crate::command::install::{Allowance, AppName, Sizes};
+use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::message::Message;
-use crate::command::outcall::{Outcall, Recipient};
+use crate::command::outcall::{Outcall, Recipient, Response};
 use crate::command::script::asked::{Asked, Published, Said};
 use crate::command::script::graphing::Graphless;
 use crate::command::script::library::{Library, Registered, Writes};
@@ -25,7 +28,7 @@ use crate::command::script::seek::tests::{echo, tea};
 use crate::command::script::{Holding as _, Lives, Op, Session, When};
 use crate::command::txn::{KeyRange, ReadSet, WriteBatch};
 use crate::group::{self, Slot};
-use crate::outcome::{Abort, Answer, Outcome};
+use crate::outcome::{Abort, Answer, Interpreted, Outcome};
 use crate::span::{End, Span, Spans, Window};
 use crate::state::KvState;
 use crate::version::Version;
@@ -532,8 +535,8 @@ fn a_call_of_a_function_names_it() {
 fn a_process_with_lines_registers_no_library() {
     interpreting();
     assert_eq!(
-        super::register(b"code"),
-        Err(super::Unregistered::Refused("ERR no libraries".to_owned()))
+        register(b"code"),
+        Err(Unregistered::Refused("ERR no libraries".to_owned()))
     );
 }
 
@@ -711,7 +714,7 @@ fn a_run_tells_the_body_it_keeps() {
     let kept = |call: Call| {
         let state = KvState::default();
         let with = state.resolve(&call).unwrap();
-        let ran = call.run(Deadline::ZERO, &mut &state, &with);
+        let ran = with.run(&call, Deadline::ZERO, &mut &state);
         let ran = ran.unwrap_or_else(|never| match never {}).unwrap();
         ran.keeps().map(<[u8]>::to_vec)
     };

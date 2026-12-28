@@ -7,53 +7,35 @@
 //! body its slot does not hold aborts ([`Abort::Unscripted`]), and its
 //! gateway sends it again with the body.
 //!
-//! A script runs on a [`Session`] of the keys it names, and touches no
+//! A script runs on a [`Session`](crate::Session) of the keys it names, and touches no
 //! other key ([`Abort::Undeclared`]): the keys of each name it declares,
-//! as [`group`] lays them out. What runs it is the node's [`Interpret`]
-//! of the call's [`Language`].
+//! as [`group`] lays them out. What runs it is the node's
+//! [`Interpret`](crate::Interpret) of the call's [`Language`].
 //!
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
 
-use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::Arc;
-use std::time::Instant;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-
 use oleaph_data::Format;
 
-use super::body::{Access, Digest};
-use super::install::{AppName, Caller, Config, Edition, Editions, Release, Shown};
+use super::body::{Access, Digest, Release};
+use super::install::{AppName, Config, Edition, Editions, Shown};
+use super::outcall::caller::Caller;
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
 use super::outcall::inbound::Incoming;
-use super::outcall::journal;
-use super::outcall::keeping::given_by;
 use super::outcall::message::{Delivery, Took};
 use super::outcall::signed::SignedRequest;
-use super::outcall::{Method, Outcalled, Response, Sent};
-use super::script::asked::Asked;
-use super::script::graphing::{Graphing, Graphless};
-use super::script::{Entries, Holding, Session, Unread};
-use super::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
+use super::outcall::{Method, Outcalled, Sent};
+use super::txn::{KeyRange, ReadSet};
 use crate::across::Deadline;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
-use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
-use crate::span::{End, Reach, Span, Spans, Window};
-
-mod body;
-mod language;
-
-pub use body::{Awaited, Body, Kept};
-use language::interpreter;
-pub use language::{
-    Calling, Face, Interpret, Language, Readiness, Unadmitted, Uncatalogued, Unregistered, admit,
-    catalog, face, formats, interpret_with, prepare, readiness, register,
-};
+use crate::span::{End, Reach, Span, Spans};
 
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.
@@ -615,6 +597,11 @@ impl Call {
         self.access
     }
 
+    /// The language that its body is written in.
+    pub(crate) const fn language(&self) -> Language {
+        self.callee.language()
+    }
+
     /// Whether its body lies beside the shard's keys rather than among
     /// them: a Wasm component's does.
     pub(crate) const fn is_beside(&self) -> bool {
@@ -748,7 +735,8 @@ impl Call {
     /// What it reads, so that a transaction that holds its keys holds it
     /// back: every key of each name or prefix it declares, and a script's
     /// body. A call that the shard has an app make declares every key of the
-    /// app, and is held back by those that it [did](Ran::add_reads) read.
+    /// app, and is held back by those that it did read, as
+    /// [`Ran`](crate::Ran) adds.
     pub(crate) fn reads(&self) -> ReadSet {
         let mut reads = ReadSet::default();
         if self.duty().is_some() {
@@ -773,161 +761,6 @@ impl Call {
             && self
                 .groups()
                 .all(|(start, end)| held.holds(Bound::Included(&start), end.bound()))
-    }
-
-    /// Runs the call at `now` on the keys `holding` holds, with the
-    /// process's interpreter: what it replied, what it writes, its body
-    /// when it carries it, and why it comes to nothing, if it touched a key
-    /// of no name it declares; or why it could not run. A script that
-    /// failed writes only its body.
-    ///
-    /// A script's body lies among the keys, in [`Call::body_key`]; a Wasm
-    /// component's lies beside them, and `kept` holds the body of its
-    /// digest the shard keeps there, if it keeps one: what it ran to then
-    /// keeps a body the call carries, and writes none. It runs within the
-    /// fuel `kept` holds. It reaches no graph: see [`Call::run_beside`].
-    ///
-    /// # Errors
-    ///
-    /// When `holding` fails.
-    pub fn run<H>(
-        &self,
-        now: Deadline,
-        holding: &mut H,
-        kept: &Kept,
-    ) -> Result<Result<Ran, Abort>, H::Error>
-    where
-        H: Holding + Send,
-        H::Error: Send,
-    {
-        self.run_beside(now, (holding, &mut Graphless), kept)
-    }
-
-    /// What the app's HTTP handler, `running` in `language`, answers the
-    /// request it is called with `now`, or why it does not. The journal that
-    /// `kept` has of the app notes it, as the version `digest`'s.
-    fn visited(
-        &self,
-        (language, running): (&'static dyn Interpret, Body<'_>),
-        (now, digest): (Deadline, Digest),
-        kept: &Kept,
-        session: &mut Calling<'_, '_>,
-    ) -> Result<Response, Vec<u8>> {
-        let sent = self.args.first();
-        let incoming = sent.and_then(|bytes| Incoming::try_from(bytes.as_slice()).ok());
-        let incoming = incoming.ok_or_else(|| b"ERR the call holds no HTTP request".to_vec())?;
-        let target = incoming.target().to_owned();
-        let began = Instant::now();
-        let mut visited = language.visit(running, self, incoming, session);
-        let asked = journal::Asked::new(&target, digest, now);
-        kept.note(asked, began.elapsed(), (&mut visited, session.printed()));
-        visited
-    }
-
-    /// Runs the call as [`Call::run`] does, with `graph` beside its keys, as
-    /// far as `kept` says it may reach it. What it changes there is for the
-    /// caller to keep, or not: a call that failed or stopped changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// When `holding` fails.
-    pub fn run_beside<H>(
-        &self,
-        now: Deadline,
-        (holding, graph): (&mut H, &mut (dyn Graphing + Send)),
-        kept: &Kept,
-    ) -> Result<Result<Ran, Abort>, H::Error>
-    where
-        H: Holding + Send,
-        H::Error: Send,
-    {
-        let Some(language) = interpreter(self.callee.language()) else {
-            return Ok(Err(Abort::Uninterpreted));
-        };
-        let Some(digest) = self.digest().or_else(|| kept.digest()) else {
-            return Ok(Err(Abort::Uninstalled));
-        };
-        let beside = self.is_beside();
-        if beside
-            && self
-                .body()
-                .is_some_and(|body| !digest.names_component(body))
-        {
-            return Ok(Err(Abort::Misdigested));
-        }
-        let script = match (self.body(), beside) {
-            // Lent and not copied: an app's body is megabytes.
-            (Some(carried), _) => Cow::Borrowed(carried),
-            (None, true) => match kept.script() {
-                Ok(kept) => Cow::Borrowed(kept),
-                Err(abort) => return Ok(Err(abort)),
-            },
-            (None, false) => match holding.held(&self.body_key())? {
-                Some((held, _lasting)) => Cow::Owned(held),
-                None => return Ok(Err(Abort::Unscripted)),
-            },
-        };
-        let here = self.duty().and_then(|_| graph.keys().cloned());
-        let mut declared = Declared::new(self, here.clone(), holding);
-        let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
-        let mut session = kept.open(Session::new(now, keys), graph, self.access);
-        let running = kept.body_of(digest, &script);
-        let (interpreted, effect) = match self.callee {
-            Callee::Web => {
-                let visited = self.visited((language, running), (now, digest), kept, &mut session);
-                replied(visited.map(|response| given_by(response, digest)))
-            }
-            Callee::Script | Callee::Function(_) | Callee::Wasm(_) => {
-                let interpreted = language.interpret(running, self, &mut session);
-                (interpreted, Effect::Applied)
-            }
-            Callee::Own(duty) => {
-                let done = language.own(duty, running, self, &mut session);
-                let none = || Interpreted::Replied(Vec::new());
-                (done.unwrap_or_else(none), Effect::Applied)
-            }
-        };
-        let burned = session.burned();
-        let (batch, mut asked, mut by_graph, stopped) = session.into_parts();
-        let (failed, strayed, mut read) = declared.into_parts();
-        if let Some(error) = failed {
-            return Err(error);
-        }
-        let mut written = batch.ops().iter().map(KvOp::key);
-        let undeclared = written
-            .find(|key| !is_here(here.as_ref(), key) || !self.declares(key))
-            .map(<[u8]>::to_vec);
-        // One it does declare is on another shard.
-        let astray = |key: Vec<u8>| {
-            if self.declares(&key) {
-                Abort::Ungraphed
-            } else {
-                Abort::Undeclared(key)
-            }
-        };
-        let mut writes = match (&interpreted, effect) {
-            (Interpreted::Replied(_), Effect::Applied) => by_graph.written_with(batch),
-            (Interpreted::Failed(_), _) | (_, Effect::Dropped) => {
-                asked = Asked::default();
-                WriteBatch::new()
-            }
-        };
-        read.add(&by_graph.into_read());
-        let mut keeps = None;
-        match (self.body(), beside) {
-            (Some(body), true) => keeps = Some(body.into()),
-            (Some(body), false) => writes = writes.put(self.body_key(), body.to_vec()),
-            (None, _) => {}
-        }
-        Ok(Ok(Ran {
-            reply: interpreted,
-            writes,
-            keeps,
-            stopped: strayed.or(undeclared).map(astray).or(stopped),
-            asked,
-            burned,
-            read,
-        }))
     }
 
     /// What the call and the moment `now` that it runs at draw: whoever runs
@@ -1094,62 +927,6 @@ impl Call {
     }
 }
 
-/// What a call that ran came to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ran {
-    reply: Interpreted,
-    writes: WriteBatch,
-    keeps: Option<Box<[u8]>>,
-    stopped: Option<Abort>,
-    asked: Asked,
-    burned: u64,
-    /// What it read of the keys that lie beside the graph, and all that a call
-    /// which the shard has an app make read.
-    read: ReadSet,
-}
-
-impl Ran {
-    /// The fuel the interpreter burned running it.
-    #[must_use]
-    pub const fn burned(&self) -> u64 {
-        self.burned
-    }
-
-    /// Adds to `reads`, those of its call, what it read beside the graph or
-    /// is only known to have read since it ran: a transaction that holds any
-    /// of it holds the call back.
-    pub(crate) fn add_reads(&self, reads: &mut ReadSet) {
-        reads.add(&self.read);
-    }
-
-    /// What it writes, unless it stopped.
-    pub(crate) fn written(&self) -> Option<&WriteBatch> {
-        self.stopped.is_none().then_some(&self.writes)
-    }
-
-    /// Whether what it did is done: one that failed changes nothing.
-    pub(crate) const fn is_done(&self) -> bool {
-        matches!(self.reply, Interpreted::Replied(_))
-    }
-
-    /// What it replied, what it writes, what else it asked for, nothing
-    /// when it failed, and why it comes to nothing, if it reached for what
-    /// it may not: a key of no name it declares ([`Abort::Undeclared`]), or
-    /// a graph that is not granted it or not held where it ran. Then it may
-    /// write, ask for and keep nothing.
-    #[must_use]
-    pub fn into_parts(self) -> (Interpreted, WriteBatch, Asked, Option<Abort>) {
-        (self.reply, self.writes, self.asked, self.stopped)
-    }
-
-    /// The Wasm component's body it keeps beside the keys, if it carried
-    /// one.
-    #[must_use]
-    pub fn keeps(&self) -> Option<&[u8]> {
-        self.keeps.as_deref()
-    }
-}
-
 const BY_DIGEST: u8 = 0;
 const BY_APP: u8 = 1;
 /// The tag of a call of the version of an app that is installed.
@@ -1202,6 +979,16 @@ pub enum Duty {
     Change,
 }
 
+/// The language of a call's body: each has its own [`Interpret`](crate::Interpret).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Language {
+    /// Lua scripts and libraries, as Redis runs them.
+    Lua,
+    /// Wasm components, the procedures of applications.
+    Wasm,
+}
+
 impl Callee {
     /// The language its body is written in.
     #[must_use]
@@ -1212,185 +999,3 @@ impl Callee {
         }
     }
 }
-
-/// What becomes of what a call wrote and asked for once it replied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Effect {
-    /// All of it applies.
-    Applied,
-    /// None of it does.
-    Dropped,
-}
-
-impl Effect {
-    /// Of a call of an HTTP handler that answered `status`: a server error
-    /// says that it could not do what it was asked, and frameworks answer
-    /// one for an error that nothing caught, halfway through its writes.
-    const fn of(status: u16) -> Self {
-        match status {
-            500..=599 => Self::Dropped,
-            _ => Self::Applied,
-        }
-    }
-}
-
-/// What a call of an HTTP handler replies, as the handler `visited`:
-/// the response it gave, as `Response::try_from` reads it, or why it
-/// gave none; and what becomes of what it did.
-fn replied(visited: Result<Response, Vec<u8>>) -> (Interpreted, Effect) {
-    let (status, headers, body) = match visited {
-        Ok(response) => response.into_parts(),
-        Err(reason) => return (Interpreted::Failed(reason), Effect::Dropped),
-    };
-    let reply = Vec::try_from(&Response::new(status, headers, body)).map_or_else(
-        |_| Interpreted::Failed(b"ERR the handler's response is too large".to_vec()),
-        Interpreted::Replied,
-    );
-    (reply, Effect::of(status))
-}
-
-/// The keys a call may touch, of a holding: a read of any other fails
-/// ([`Unread::Undeclared`]), as does a read the holding fails, whose error
-/// it keeps.
-struct Declared<'call, 'held, H: Holding> {
-    call: &'call Call,
-    /// The keys that are here, for a call that may declare others: one that
-    /// the shard has an app make, which runs though the app's area goes on to
-    /// another shard.
-    here: Option<Spans>,
-    /// What such a call read.
-    read: Option<ReadSet>,
-    holding: &'held mut H,
-    failed: Option<H::Error>,
-    /// The first key it read that it does not declare, or where the
-    /// first such range began.
-    strayed: Option<Vec<u8>>,
-}
-
-impl<'call, 'held, H: Holding> Declared<'call, 'held, H> {
-    fn new(call: &'call Call, here: Option<Spans>, holding: &'held mut H) -> Self {
-        Self {
-            call,
-            here,
-            read: call.duty().map(|_| ReadSet::default()),
-            holding,
-            failed: None,
-            strayed: None,
-        }
-    }
-
-    /// The error a read failed with, if one did, the first key a read
-    /// strayed to, if one did, and what a call that a shard has an app make
-    /// read.
-    fn into_parts(self) -> (Option<H::Error>, Option<Vec<u8>>, ReadSet) {
-        (self.failed, self.strayed, self.read.unwrap_or_default())
-    }
-
-    /// Whether the call may touch the keys from `start` to `end`, which it is
-    /// about to read.
-    fn may_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
-        if let Some(read) = &mut self.read {
-            read.add_range(KeyRange::new(start, end));
-        }
-        let are_here = self.here.as_ref().is_none_or(|here| here.holds(start, end));
-        are_here && self.call.declares_between(start, end)
-    }
-
-    fn stray<T>(&mut self, key: Bound<&[u8]>) -> Result<T, Unread> {
-        let key = match key {
-            Bound::Included(key) | Bound::Excluded(key) => key.to_vec(),
-            Bound::Unbounded => Vec::new(),
-        };
-        let _first = self.strayed.get_or_insert(key);
-        Err(Unread::Undeclared)
-    }
-
-    fn kept<T>(&mut self, read: Result<T, H::Error>) -> Result<T, Unread> {
-        read.map_err(|error| {
-            let _first = self.failed.get_or_insert(error);
-            Unread::Failed
-        })
-    }
-}
-
-impl<H: Holding> Holding for Declared<'_, '_, H> {
-    type Error = Unread;
-
-    fn held(&mut self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, Unread> {
-        if !is_here(self.here.as_ref(), key) || !self.call.declares(key) {
-            return self.stray(Bound::Included(key));
-        }
-        if let Some(read) = &mut self.read {
-            read.add_key(key);
-        }
-        let read = self.holding.held(key);
-        self.kept(read)
-    }
-
-    /// The session let the call at them.
-    fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<(Vec<u8>, Lifetime)>>, Unread> {
-        let read = self.holding.beside(keys);
-        self.kept(read)
-    }
-
-    /// The session let the call at them.
-    fn windows(&mut self, windows: &[Window], most: usize) -> Result<Option<Vec<Entries>>, Unread> {
-        let read = self.holding.windows(windows, most);
-        self.kept(read)
-    }
-
-    fn keys_between(
-        &mut self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
-    ) -> Result<Vec<Vec<u8>>, Unread> {
-        if !self.may_between(start, end) {
-            return self.stray(start);
-        }
-        let read = self.holding.keys_between(start, end);
-        self.kept(read)
-    }
-
-    fn nth_between(
-        &mut self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
-        index: u64,
-    ) -> Result<Option<Vec<u8>>, Unread> {
-        if !self.may_between(start, end) {
-            return self.stray(start);
-        }
-        let read = self.holding.nth_between(start, end, index);
-        self.kept(read)
-    }
-
-    fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, Unread> {
-        if !self.may_between(start, end) {
-            return self.stray(start);
-        }
-        let read = self.holding.count_between(start, end);
-        self.kept(read)
-    }
-
-    fn some_between(
-        &mut self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
-        skip: u64,
-        take: u64,
-    ) -> Result<Vec<Vec<u8>>, Unread> {
-        if !self.may_between(start, end) {
-            return self.stray(start);
-        }
-        let read = self.holding.some_between(start, end, skip, take);
-        self.kept(read)
-    }
-}
-
-/// Whether `key` is among the keys that are `here`, if only some are.
-fn is_here(here: Option<&Spans>, key: &[u8]) -> bool {
-    here.is_none_or(|here| here.contains(key))
-}
-
-#[cfg(test)]
-mod tests;

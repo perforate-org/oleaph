@@ -1,6 +1,8 @@
 //! What a controller tells the shards of a Byzantine fault tolerant
 //! space, against shards that answer from a script.
 
+use std::collections::VecDeque;
+
 use futures_util::FutureExt as _;
 use oleaph_consensus::NodeId;
 use oleaph_data::Format;
@@ -12,10 +14,43 @@ use oleaph_storage::{
 };
 use parking_lot::Mutex;
 
-use super::{Data, Scripted, TRIES};
+use super::{Scripted, TRIES};
 use crate::direct::installs::Controller;
 use crate::remote::{Call, Parted, Reply};
 use crate::shards::Error;
+
+/// What shards tell of the data of an app, apart from the other calls.
+#[derive(Default)]
+pub(super) struct Data {
+    /// What each call for the versions kept is answered in turn, the last for
+    /// good: that there are none without any.
+    kept: Mutex<VecDeque<Reply>>,
+    /// Those calls, and the changes of format, which apply.
+    calls: Mutex<Vec<(ShardId, Call)>>,
+}
+
+impl Data {
+    /// The answer to `call` on `shard`, if it is about the data of an app.
+    pub(super) fn answer(&self, shard: ShardId, call: &Call) -> Option<Reply> {
+        let reply = match call {
+            Call::Editions(_) => {
+                let mut kept = self.kept.lock();
+                let next = if kept.len() > 1 {
+                    kept.pop_front()
+                } else {
+                    kept.front().cloned()
+                };
+                next.unwrap_or(Reply::Refused(Abort::Uninstalled))
+            }
+            Call::Propose(Command::Install(Install::Format { .. })) => {
+                Reply::Applied(Outcome::Committed(Version::new(1)))
+            }
+            Call::Begin | _ => return None,
+        };
+        self.calls.lock().push((shard, call.clone()));
+        Some(reply)
+    }
+}
 
 /// A shard that applied an install.
 fn applied() -> Reply {
