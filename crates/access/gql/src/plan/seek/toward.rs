@@ -112,3 +112,64 @@ fn soonest(steps: &[Step], mut lookup: Step) -> usize {
     }
     soonest
 }
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::EdgeLabel;
+
+    use super::soonest;
+    use crate::plan::expr::Expr;
+    use crate::plan::{Along, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken, Walks};
+
+    /// The place `at`.
+    fn slot(at: usize) -> Slot {
+        std::iter::successors(Some(Slot::FIRST), |slot| Some(slot.next()))
+            .nth(at)
+            .unwrap()
+    }
+
+    /// What reads the place `at`.
+    fn reading(at: usize) -> Step {
+        Step::Filter(vec![Expr::Bound(slot(at))])
+    }
+
+    /// A hop from `from` to `to`, by an edge in the place after the ninth
+    /// from there.
+    fn hop(from: usize, to: usize, reach: Reach) -> Step {
+        Step::Hop(Hop {
+            from: slot(from),
+            to: Landing::Fill(slot(to)),
+            edge: Some(Landing::Fill(slot(to + 10))),
+            along: Along::Out,
+            taken: Taken::Of(EdgeLabel::new(3)),
+            reach,
+            closing: Vec::new(),
+            toward: None,
+        })
+    }
+
+    #[test]
+    fn what_a_hop_leads_toward_is_looked_up_before_all_that_do_not_tell_of_it() {
+        let scan = |at| Step::Scan(slot(at), Listed::Every);
+        let one = |from, to| hop(from, to, Reach::One);
+        let many = Reach::Many(Walks {
+            least: 1,
+            most: Some(2),
+            edges: Repeats::Kept,
+            near: None,
+            far: None,
+            walk: None,
+        });
+        let hops = [scan(8), scan(0), one(0, 1), one(1, 2)];
+        assert_eq!(soonest(&hops, reading(9)), 2, "nothing tells of it");
+        assert_eq!(soonest(&hops, reading(1)), 3, "the first hop finds it");
+        assert_eq!(soonest(&hops, reading(11)), 3, "or its edge");
+        assert_eq!(soonest(&hops, reading(2)), 4, "the last hop finds it");
+        let filtered = [scan(8), scan(0), one(0, 1), reading(1), one(1, 2)];
+        assert_eq!(soonest(&filtered, reading(9)), 2, "a condition is passed");
+        let walked = [scan(8), scan(0), hop(0, 1, many), one(1, 2)];
+        assert_eq!(soonest(&walked, reading(9)), 3, "a walk may make few rows");
+        let scanned = [scan(8), one(8, 0), scan(0), one(0, 1)];
+        assert_eq!(soonest(&scanned, reading(9)), 3, "so may a scan");
+    }
+}
