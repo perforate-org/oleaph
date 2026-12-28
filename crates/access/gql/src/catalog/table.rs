@@ -44,6 +44,7 @@ use super::layout::{Layout, Unlaid};
 use super::mark::Mark;
 use super::name::Name;
 use super::permit::visible::Visible;
+use super::permit::writable::Writable;
 
 /// What the rows of a table are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -112,6 +113,31 @@ impl Rows {
         }
     }
 
+    /// Whether a permit to change them names them.
+    fn are_named(self, writable: &Writable) -> bool {
+        match self {
+            Self::Nodes(label) => writable.names_nodes(label),
+            Self::Edges(label) => writable.names_edges(label),
+        }
+    }
+
+    /// Whether some of them may be made with `property` or get another.
+    fn may_be_written(self, writable: &Writable, property: PropertyId) -> bool {
+        self.are_named(writable)
+            && match self {
+                Self::Nodes(label) => writable.may_write_nodes(label, property),
+                Self::Edges(label) => writable.may_write_edges(label, property),
+            }
+    }
+
+    /// Whether some of them may be made.
+    fn may_be_made(self, writable: &Writable) -> bool {
+        match self {
+            Self::Nodes(label) => writable.may_make_nodes(label),
+            Self::Edges(label) => writable.may_make_edges(label),
+        }
+    }
+
     /// Whether what all of them have under each property of `by` is `visible`.
     fn show(self, visible: &Visible, by: &By) -> bool {
         by.properties()
@@ -125,6 +151,13 @@ impl Rows {
             Self::Nodes(label) => visible.nodes_show(label, property),
             Self::Edges(label) => visible.edge_shows(label, property),
         }
+    }
+
+    /// Whether whoever sees what is `visible` knows of them, and what some of them
+    /// have under `property` if that is asked.
+    pub(super) fn are_told(self, visible: &Visible, property: Option<PropertyId>) -> bool {
+        self.are_seen(visible)
+            && property.is_none_or(|property| self.may_be_shown(visible, property))
     }
 
     /// Whether what some of them have there may be.
@@ -288,6 +321,15 @@ impl Column {
             ..self.clone()
         };
         rows.may_be_shown(visible, self.property).then(seen)
+    }
+
+    /// It to whoever writes to it and never reads it: nothing tells them what a
+    /// row has that says nothing of it, or that it is to say something.
+    fn unseen(&self) -> Self {
+        Self {
+            need: Need::Optional,
+            ..self.clone().preset_to(None)
+        }
     }
 
     /// What a row has that says nothing of it.
@@ -484,12 +526,18 @@ impl Table {
         }
     }
 
-    /// It, a table of `rows`, as it is to whoever sees what is `visible`.
-    fn seen(&self, rows: Rows, visible: &Visible) -> Self {
+    /// It, a table of `rows`, as it is to whoever sees what is `visible`, and may
+    /// change what is `writable`.
+    fn seen(&self, rows: Rows, visible: &Visible, writable: Option<&Writable>) -> Self {
         let mut seen = self.clone();
         let columns = self.columns.iter();
         seen.columns = columns
-            .filter_map(|column| column.seen(rows, visible))
+            .filter_map(|column| {
+                let is_written = |to| rows.may_be_written(to, column.property);
+                let written = writable.is_some_and(is_written);
+                let unseen = || written.then(|| column.unseen());
+                column.seen(rows, visible).or_else(unseen)
+            })
             .collect();
         seen.keys.retain(|key| rows.show(visible, key.by()));
         seen.references.retain(|reference| {
@@ -1012,6 +1060,27 @@ impl Tables {
                 .iter()
                 .map(|(_, separate)| separate.sequence()),
         )
+    }
+
+    /// Those that number a column of which a row may be made, or which may be
+    /// written, where that is `writable`.
+    pub(super) fn countable(&self, writable: &Writable) -> BTreeSet<Sequence> {
+        let is_open = |(rows, property): Owner| {
+            rows.may_be_made(writable) || rows.may_be_written(writable, property)
+        };
+        let numbered = self.iter().flat_map(|(rows, table)| {
+            let columns = table.columns.iter();
+            let columns = columns.filter(move |column| is_open((rows, column.property)));
+            columns.filter_map(move |column| match column.mint(rows) {
+                Some(Mint::Number(sequence)) => Some(sequence),
+                Some(Mint::Uuid(_)) | None => None,
+            })
+        });
+        let owned = self.sequences.iter();
+        let owned = owned.filter(|(_, separate)| separate.owner().is_some_and(is_open));
+        numbered
+            .chain(owned.map(|(_, separate)| separate.sequence()))
+            .collect()
     }
 
     /// These and `separate`, called `name`, of the catalog of `version`.
@@ -1697,12 +1766,15 @@ impl Tables {
         .naming(std::iter::empty(), self)
     }
 
-    /// These, as they are to whoever sees what is `visible`.
-    pub(super) fn seen(&self, visible: &Visible) -> Self {
-        let held = self.iter().filter(|(rows, _)| rows.are_seen(visible));
+    /// These, as they are to whoever sees what is `visible`, and may change what
+    /// is `writable`.
+    pub(super) fn seen(&self, visible: &Visible, writable: Option<&Writable>) -> Self {
+        let held = self.iter().filter(|(rows, _)| {
+            rows.are_seen(visible) || writable.is_some_and(|writable| rows.are_named(writable))
+        });
         let seen = Self {
             held: held
-                .map(|(rows, table)| (rows, table.seen(rows, visible)))
+                .map(|(rows, table)| (rows, table.seen(rows, visible, writable)))
                 .collect(),
             sequences: self.sequences.seen(visible),
             types: Enumerations::default(),

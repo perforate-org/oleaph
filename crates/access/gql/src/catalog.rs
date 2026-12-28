@@ -35,6 +35,7 @@ use self::name::Name;
 use self::numbers::{Form, Kind, Numbers, as_named, is_given};
 use self::permit::Allowed;
 use self::permit::visible::Visible;
+use self::permit::writable::{Heard, Writable};
 use self::table::alteration::Alteration;
 use self::table::comment::{Comments, Subject};
 use self::table::condition::Condition;
@@ -384,6 +385,11 @@ impl Catalog {
         &self.tables
     }
 
+    /// All the tables, those on their way in or out too.
+    pub(crate) fn each_table(&self) -> impl Iterator<Item = (Rows, &Table)> {
+        self.tables.iter()
+    }
+
     /// The tables that there are, but for those on their way in or out.
     pub fn standing(&self) -> impl Iterator<Item = (Rows, &Table)> {
         self.tables.standing()
@@ -584,7 +590,7 @@ impl Catalog {
             tables: Arc::new(tables),
             ..self.clone()
         }
-        .remarked()
+        .remarked(|_| true)
     }
 
     /// The next catalog, in which `text` is said of `subject`, or nothing without
@@ -629,9 +635,11 @@ impl Catalog {
         }
     }
 
-    /// It, without what is said of what is not there any more.
-    fn remarked(self) -> Self {
-        let left = self.comments.only(|subject| self.is_there(subject));
+    /// It, without what is said of what is not there any more, or not `told`.
+    fn remarked(self, told: impl Fn(&Subject) -> bool) -> Self {
+        let left = self
+            .comments
+            .only(|subject| self.is_there(subject) && told(subject));
         match left {
             Some(left) => Self {
                 comments: Arc::new(left),
@@ -845,7 +853,7 @@ impl Catalog {
             indexes: indexes.unwrap_or_else(|| Arc::clone(&self.indexes)),
             ..self.clone()
         }
-        .remarked()
+        .remarked(|_| true)
     }
 
     /// Nothing, unless a view reads `column` of what is called `name`, or that at
@@ -1166,6 +1174,15 @@ impl Catalog {
         })
     }
 
+    /// The same as [`Self::unique`], as any index sees to it, whole or not: those
+    /// by which something of `rows` may be refused.
+    pub(crate) fn unique_by_any(&self, rows: Rows) -> impl Iterator<Item = &By> {
+        self.indexes.iter().filter_map(move |(_, index)| {
+            let is_one = index.sharing() == Sharing::One && rows.are(index.carriers());
+            is_one.then(|| index.by())
+        })
+    }
+
     /// The indexes on their way out of `carriers` that were made for references.
     #[must_use]
     pub fn spared(&self, carriers: Carriers) -> Vec<IndexId> {
@@ -1319,7 +1336,7 @@ impl Catalog {
             tables: Arc::new(tables),
             ..self.clone()
         }
-        .remarked()
+        .remarked(|_| true)
     }
 
     /// The next catalog, with `indexes`: this one, when it has them.
@@ -1332,7 +1349,7 @@ impl Catalog {
             indexes: Arc::new(indexes),
             ..self.clone()
         }
-        .remarked()
+        .remarked(|_| true)
     }
 
     /// This catalog after `change`, a version later if that says it
@@ -1365,16 +1382,51 @@ impl Catalog {
         Visible::new(allowed, names, || self.layouts())
     }
 
+    /// What `allowed` lets change of a graph whose names are these, by whoever
+    /// wrote by those of `heard`.
+    pub(crate) fn writable(&self, allowed: &Allowed, heard: &[Named]) -> Writable {
+        let names = [&self.node_labels, &self.edge_labels, &self.properties];
+        let mut told = Heard::default();
+        for named in heard.iter().filter(|named| allowed.names(named)) {
+            match named {
+                Named::NodeLabel(name) => told.nodes.extend(self.node_label(name)),
+                Named::EdgeLabel(name) => {
+                    told.edges.extend(self.edge_label(name));
+                }
+                Named::Property(name) => told.properties.extend(self.property(name)),
+            }
+        }
+        Writable::new((allowed, told), names.map(AsRef::as_ref), || self.layouts())
+    }
+
+    /// The sequences that number columns for whoever may change what is
+    /// `writable`: by making a row that has one, or writing it.
+    pub(crate) fn countable(&self, writable: &Writable) -> BTreeSet<Sequence> {
+        self.tables.countable(writable)
+    }
+
     /// What it says of what is `visible`: nothing tells the names of the rest
-    /// from those that nobody ever wrote.
-    pub(crate) fn seen(&self, visible: &Visible) -> Self {
-        let nodes = self.node_labels();
-        let nodes = nodes.filter(|(label, _)| visible.has_nodes(*label));
-        let edges = self.edge_labels();
-        let edges = edges.filter(|(label, _)| visible.has_edges(*label));
-        let properties = self.properties.iter();
-        let properties =
-            properties.filter(|(number, _)| visible.shows_somewhere(PropertyId::new(*number)));
+    /// from those that nobody ever wrote. Whoever may change what is `writable`
+    /// knows the names of that too, though not what goes by them.
+    pub(crate) fn seen(&self, visible: &Visible, writable: Option<&Writable>) -> Self {
+        let tables = self.tables.seen(visible, writable);
+        let mut told = writable.map(Writable::named).unwrap_or_default();
+        if writable.is_some() {
+            let columns = tables.iter().flat_map(|(_, table)| table.columns());
+            told.extend(columns.map(Column::property));
+        }
+        let nodes = self.node_labels().filter(|(label, _)| {
+            let names = |by: &Writable| by.names_nodes(*label);
+            visible.has_nodes(*label) || writable.is_some_and(names)
+        });
+        let edges = self.edge_labels().filter(|(label, _)| {
+            let names = |by: &Writable| by.names_edges(*label);
+            visible.has_edges(*label) || writable.is_some_and(names)
+        });
+        let properties = self.properties.iter().filter(|(number, _)| {
+            let property = PropertyId::new(*number);
+            visible.shows_somewhere(property) || told.contains(&property)
+        });
         let names = |(_, name): (_, &Name)| name.clone();
         let seen = Self {
             version: self.version,
@@ -1392,18 +1444,30 @@ impl Catalog {
                 |label| visible.has_edges(label),
                 |label, property| visible.edge_shows(label, property),
             )),
-            tables: Arc::new(self.tables.seen(visible)),
+            tables: Arc::new(tables),
             comments: Arc::clone(&self.comments),
             views: Arc::clone(&self.views),
         };
-        // One of whose rows something is hidden is nobody's to know of.
+        // One of whose rows something is hidden is nobody's to know of, whoever may
+        // change them.
         let is_there = |table: &Name, column: Option<&Name>| {
-            let whole = || seen.rows_called(table).is_some();
-            column.map_or_else(whole, |column| seen.column_called(table, column).is_some())
+            let whole = || Some((seen.rows_called(table)?, None));
+            let of = |(rows, property)| (rows, Some(property));
+            let read =
+                column.map_or_else(whole, |column| seen.column_called(table, column).map(of));
+            read.is_some_and(|(rows, property)| rows.are_told(visible, property))
         };
         let is_type = |name: &Name| seen.enumerated(name).is_some();
         let views = Arc::new(seen.views.only(is_there, is_type));
-        Self { views, ..seen }.remarked()
+        Self { views, ..seen }.remarked(|subject| match subject {
+            Subject::Table(rows) => rows.are_told(visible, None),
+            Subject::Column(rows, property) => rows.are_told(visible, Some(*property)),
+            Subject::Rule(..)
+            | Subject::Index(_)
+            | Subject::Sequence(_)
+            | Subject::View(_)
+            | Subject::Type(_) => true,
+        })
     }
 
     /// What it says of `names` and of the tables they name, those that edges
@@ -1714,7 +1778,7 @@ mod tests {
         let read = nodes(Right::Read(Extent::All));
         for (permits, is_there) in [(vec![see.clone(), read], true), (vec![see], false)] {
             let allowed: Allowed = permits.into_iter().collect();
-            let seen = catalog.seen(&catalog.visible(&allowed));
+            let seen = catalog.seen(&catalog.visible(&allowed), None);
             assert_eq!(
                 seen.indexes().of(&stretch).is_some(),
                 is_there,

@@ -59,6 +59,11 @@ impl Breach {
         Self { rows, why }
     }
 
+    /// The table.
+    pub(crate) const fn rows(&self) -> Rows {
+        self.rows
+    }
+
     /// Why it is one.
     #[must_use]
     pub const fn why(&self) -> Why {

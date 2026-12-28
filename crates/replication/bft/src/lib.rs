@@ -51,7 +51,7 @@ pub use committee::{
     Change, ChangeCertificate, Committee, Domain, Endorsement, InvalidDomain, NextKey, Signatures,
     Tenure, Unfit, Vouchers,
 };
-pub use dag::{Attesting, Onward, Presence};
+pub use dag::{Attesting, CHECKED_FOR, Onward, Presence};
 pub use order::{
     Addressee, Consented, Conveyance, Division, Docket, Forgery, Founding, Ingress, IngressId,
     LINGER, Nonce, Order, Reshaping, SignedBatch, SignedIngress,
@@ -158,7 +158,14 @@ mod fixture {
     pub(crate) fn keyring(dir: &Path, node: u64) -> Keyring {
         let count = dir.join("drawn");
         let new = !count.exists();
-        let source = move |bytes: &mut [u8; 32]| {
+        let mut asked = 0_u8;
+        let source = move |bytes: &mut [u8]| {
+            let Ok(bytes) = <&mut [u8; 32]>::try_from(&mut *bytes) else {
+                // What it asks others with, and no key.
+                asked = asked.wrapping_add(1);
+                bytes.fill(asked);
+                return Ok(());
+            };
             let drawn = std::fs::read(&count).map_or(0, |count| count.len());
             *bytes = secret(node, u64::try_from(drawn).unwrap());
             std::fs::write(&count, vec![0; drawn.saturating_add(1)])

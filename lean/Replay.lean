@@ -177,7 +177,7 @@ def follow (K : Committee) (of : Instance) (states : List Snapshot) : Read Tally
   let faulty (v : Fin K.n) : Bool := !honest.contains v
   unless count faulty ≤ K.f do throw "too many liars"
   let genesis := initial.blocks.map Prod.fst
-  let mut sim : Sim K Name := ⟨genesis, fun _ => ⟨genesis, [], [], 0⟩⟩
+  let mut sim : Sim K Name := ⟨genesis, fun _ => { dag := genesis }⟩
   let mut tally : Tally := {}
   let last := final.blocks.foldl (fun r (b, _) => max r b.round) 0
   for (state, number) in states.zipIdx do
@@ -186,7 +186,7 @@ def follow (K : Committee) (of : Instance) (states : List Snapshot) : Read Tally
       let some next := sim.act content faulty a | throw s!"{at'}: {what}"
       -- The members as a table, not as functions of functions.
       let table := (List.finRange K.n).map fun v => (v, next.members v)
-      let idle : Member Name := ⟨[], [], [], 0⟩
+      let idle : Member Name := { dag := [] }
       return { next with members := fun v => (table.lookup v).getD idle }
     for b in sorted (state.blocks.map Prod.fst) do
       unless sim.made.contains b do

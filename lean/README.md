@@ -18,6 +18,14 @@ together, as Oleaph runs them.
 | `votes_bind` | once `n - p` members' blocks vote for a leader block, no member decides its slot otherwise | `votesBind` |
 | `stands` | a member never takes back what it decided | (not stated there) |
 
+These are about one epoch. Three more are about the shard, whose committees follow one another:
+
+| Theorem | Meaning | In the Quint models |
+| --- | --- | --- |
+| `one_ledger` | of what two nodes say was committed since the shard began, one list begins with the other, whatever epochs they are in | (not stated there) |
+| `ledger_stands` | a node never takes that back, also when it copies the state from others | (not stated there) |
+| `one_end` | nobody can be shown two ends of an epoch, whoever has its keys by now | `oneLine` in `tenure.qnt` |
+
 They hold for:
 
 - every committee of `n` members with `n ≥ 3f + 1` and `p ≤ f`
@@ -26,6 +34,9 @@ They hold for:
 - anything `f` liars do, including any number of different blocks for one round
 - a network that loses, delays and reorders blocks
 - members that delete old blocks, or start again after a pause
+- any number of epochs, with other members and another size in each
+- members that are any number of epochs behind, and copy the state from others
+- a thief who takes every key of an old epoch that is still on a disk
 
 ## What it takes for granted
 
@@ -33,8 +44,12 @@ They hold for:
   makes blocks in its name.
 - **An honest member keeps its word over a crash**: one block a round, each after its last, and its
   decisions. The code writes its own block to disk before it sends it.
-- **One epoch.** How one committee follows another is not covered, nor is the state copied to a
-  member that is far behind.
+- **At most `f` seats of a committee are in the wrong hands while it decides.** The others get hold
+  of more only once `f + 1` honest members have left the epoch and erased their keys, and so much
+  later that no member relies any more on what it was told before. The code allows ten minutes for
+  that (`CHECKED_FOR`). [`specs/tenure`](../specs/tenure/README.md) has the clock.
+- **An epoch is named by all that was committed before it.** The code names it by a hash of the
+  changes, and signs the state it began with.
 - **The rules here are the rules of the code.** Nothing proves this. Two replays test it: the rules
   here follow recorded runs of the Quint model ([`Replay.lean`](Replay.lean)), and so does the Rust
   code ([`trace.rs`](../crates/replication/bft/src/dag/trace.rs)).
@@ -52,6 +67,12 @@ left out: they only make a member refuse more blocks.
   blocks that arrive late.
 - **An author's own last block must be there**, even under the floor, until a later leader block has
   committed. Without that rule the proof fails, where the model finds two members that disagree.
+- **A member that lags must ask whether its committee still decides.** It did not, which came to
+  light when the rules for many epochs were written down. Once `f + 1` members had gone on to the
+  next epoch, a thief with the keys that the others still held could make up votes, and a member
+  that was cut off would commit what nobody else did. With four members, its own old key and a
+  liar's were enough. Now it takes in blocks only while a quorum says that it has not gone on
+  (`Staying` in the code).
 
 ## How it goes
 
@@ -59,14 +80,16 @@ left out: they only make a member refuse more blocks.
 | --- | --- |
 | [`Dag/Protocol.lean`](Dag/Protocol.lean) | the rules: which blocks a member takes in, and what they decide |
 | [`Dag/Run.lean`](Dag/Run.lean) | what members, liars and the network may do |
+| [`Dag/Epochs.lean`](Dag/Epochs.lean) | how one committee follows another, and what a thief may do |
 | [`Dag/Theorems.lean`](Dag/Theorems.lean) | the theorems |
 | `Dag/Count.lean` | two quorums share an honest member |
 | `Dag/History.lean` | what an anchor reaches |
 | `Dag/View.lean` | two sets of blocks that members may hold decide a slot alike |
 | `Dag/Held.lean` | what a member holds in a run is such a set |
-| `Dag/Sim.lean`, `Dag/Examples.lean` | runs that a computer follows, and one in which a liar makes two blocks and one commits |
+| `Dag/Line.lean` | all nodes go through the same epochs |
+| `Dag/Sim.lean`, `Dag/Examples.lean` | runs that a computer follows: a liar makes two blocks and one commits; a member lags while the others go on and old keys are stolen |
 
-To trust the result, read the first three. Lean checks the others.
+To trust the result, read the first four. Lean checks the others.
 
 The heart of it is in `View.lean`. What decides a slot without an anchor (votes, or claims) binds
 everybody: an anchor three rounds later refers to blocks of a quorum, one of those is by an honest
@@ -102,6 +125,6 @@ It does four things:
 
 ## Changing a rule
 
-Change `Protocol.lean` with `dag.qnt` and the code. If the proofs still pass, add a variant to
-`check.sh` that breaks the new rule. If they fail, the change may be unsafe: look for a run in which
-two members disagree before you repair the proof.
+Change `Protocol.lean` with `dag.qnt` and the code, and `Epochs.lean` with `tenure.qnt`. If the
+proofs still pass, add a variant to `check.sh` that breaks the new rule. If they fail, the change
+may be unsafe: look for a run in which two members disagree before you repair the proof.

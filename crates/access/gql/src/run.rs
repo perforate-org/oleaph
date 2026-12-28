@@ -181,6 +181,11 @@ impl<'run, G: Graph> Run<'run, G> {
         self.known.into_facts()
     }
 
+    /// The graph that it reads, and what is known of it and was changed.
+    pub(crate) fn into_parts(self) -> (&'run G, Facts) {
+        (self.graph(), self.into_facts())
+    }
+
     /// Nothing, unless what was changed since the last time does not keep to
     /// the tables: edges go that are to go with an end that left its own, and
     /// what names rows that changed follows.
