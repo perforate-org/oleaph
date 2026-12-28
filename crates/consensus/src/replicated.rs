@@ -151,6 +151,10 @@ pub trait Replicated: FastPath + Send + Sync {
     /// The shard, as this replica holds it now.
     fn shard(&self) -> Shard;
 
+    /// The moment now on the clock that this replica stamps commands with, and
+    /// so the one to judge the deadlines of values by.
+    fn moment(&self) -> Deadline;
+
     /// What [`Replicated::read`] and [`Replicated::begin`] see.
     const READS: Reads;
 
@@ -281,6 +285,10 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
         T::shard(self)
     }
 
+    fn moment(&self) -> Deadline {
+        T::moment(self)
+    }
+
     const READS: Reads = T::READS;
 
     fn route(&self) -> Route {
@@ -383,6 +391,10 @@ mod tests {
 
         fn node(&self) -> NodeId {
             NodeId::new(3)
+        }
+
+        fn moment(&self) -> Deadline {
+            Deadline::ZERO
         }
 
         fn shard(&self) -> Shard {

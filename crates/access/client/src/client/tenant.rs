@@ -345,6 +345,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::NotLeader(_)
         | Reply::Discarded(_)
         | Reply::NoReplica
+        | Reply::TooLarge
         | Reply::Failed(_)
         | Reply::Status(_)) => same,
         Reply::Begun { .. }

@@ -112,7 +112,12 @@ impl Guest for Engine {
             }
             b'q' => {
                 let (count, sequence) = rest.split_first().expect("how many");
-                host::numbers(sequence, u32::from(*count)).map(|first| first.to_string())
+                host::numbers(sequence, u32::from(*count)).map(|last| last.to_string())
+            }
+            b's' => {
+                let (number, sequence) = rest.split_first().expect("which number");
+                let set = host::resume(sequence, i64::from(*number), host::Resuming::After);
+                set.map(|()| "set".to_owned())
             }
             b'd' => host::draw().map(|drawn| format!("{drawn:?}")),
             b'w' => Ok(host::now().to_string()),

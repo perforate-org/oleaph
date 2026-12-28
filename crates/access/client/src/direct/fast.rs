@@ -198,6 +198,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Discarded(_)
         | Reply::Refused(_)
         | Reply::NoReplica
+        | Reply::TooLarge
         | Reply::Failed(_)
         | Reply::Status(_)
         | Reply::Statuses(_)

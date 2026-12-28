@@ -15,8 +15,8 @@ use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Snapshot, Tri
 use oleaph_crypto::Principal;
 use oleaph_gql::{
     Answer, Answered, Catalog, Changes, Defining, Draft, Edit, Edited, Fault, Found, Graph,
-    IndexChange, Mark, Named, Pace, Parsed, Query, Refused, Shape, Statement, SystemQuery, Text,
-    Unfit, Unplaced, Value, Viewed, numbered, tell,
+    IndexChange, Mark, Named, Pace, Parsed, Query, Refused, Sequence, Shape, Statement,
+    SystemQuery, Text, Unfit, Unplaced, Value, Viewed, numbered, tell,
 };
 use oleaph_grants::Grants;
 use oleaph_graph::GlobalVertexId;
@@ -306,6 +306,25 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// are.
     pub async fn shape(&self, space: SpaceId, parsed: &Parsed) -> Result<Shape, Unanswered> {
         self.shape_for(space, parsed, Reader::Trusted).await
+    }
+
+    /// The sequence that `names` name, as [`Catalog::sequence_by`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::gql`], and when there is none.
+    pub async fn sequence<N: AsRef<str> + Sync>(
+        &self,
+        space: SpaceId,
+        names: &[N],
+    ) -> Result<Option<Sequence>, Unanswered> {
+        let known = self.known.get(space).sequence_by(names);
+        if let Ok(found) = known {
+            return Ok(found);
+        }
+        let newest = self.catalog(space).await?;
+        let found = newest.sequence_by(names).map_err(Refused::NoSequence);
+        Ok(found.map_err(Unfit::from)?)
     }
 
     /// The same, as far as `reader` sees what is declared.
@@ -788,7 +807,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 Ok(done) => done,
                 Err(unmade) => return Ok(Err(unmade)),
             };
-            answers.push(answer);
+            answers.push(answer.recalling(graph.recalled()));
             draft = edited.into_draft();
         }
         let concluded = self.conclude(basis.space(), draft, &catalog).await?;

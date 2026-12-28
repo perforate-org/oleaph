@@ -52,7 +52,11 @@ index that starts with `src` or `dst` keeps the edges of each node in order.
 
 - `SERIAL` and `GENERATED … AS IDENTITY` number the rows that come without a value. No number
   repeats, but writers take them in batches, so there are gaps, and the order need not be that of
-  the writes. A `GENERATED ALWAYS` column cannot be written.
+  the writes. A `GENERATED ALWAYS` column takes a value only from `COPY` and from
+  `INSERT … OVERRIDING SYSTEM VALUE`, as in PostgreSQL, so that a dump can be read back.
+- `CREATE SEQUENCE` counts by itself, and `nextval`, `setval`, `currval` and `lastval` work as in
+  PostgreSQL. A rollback gives no number back and takes no `setval` back. Writers may use numbers
+  that they took before for up to a second after a `setval` or a `RESTART`.
 - `UUID` takes 16 bytes. As a default, `gen_random_uuid()` (or `uuidv4()`) spreads new rows over
   the shards, which suits the primary key of a table with many writes. `uuidv7()` puts them in
   order of time. In GQL write `CAST('…' AS UUID)`.
@@ -111,7 +115,8 @@ changed, and no column can be named `_id`.
 | `p.id` in GQL | that column | the property `id`, if there is one |
 | `ELEMENT_ID(p)` in GQL | the database's id | the database's id |
 
-- `src` and `dst` of an edge table read the primary key of the table at that end if it is a column
-  named `id`, and the database's id otherwise. So `person.id = knows.src` joins either way. `_src`
-  and `_dst` always read the database's ids.
+- `src` and `dst` of an edge table read the primary key of the table at that end, as `INSERT` takes
+  it: `person.email = knows.src` where `email` is the key. They read the database's id if the table
+  has no primary key, or if the end may be of several tables. `_src` and `_dst` always read the
+  database's ids.
 - For a node label that no table declares, `id` in SQL reads the same property as `p.id` in GQL.

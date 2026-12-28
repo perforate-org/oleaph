@@ -37,6 +37,9 @@ fn one(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             (Err(Failed::Undeclared(Undeclared::Referred(rows, name))), Dependents::Go) => {
                 unbind(held, rows, &name)?;
             }
+            (Err(Failed::Undeclared(Undeclared::Numbering(name))), Dependents::Go) => {
+                held.catalog = held.catalog.unnumber(&name);
+            }
             (done, _) => return done,
         }
     }
@@ -76,6 +79,19 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             sharing,
             otherwise,
         }) => (drop_index(held, name, *sharing), *otherwise),
+        TableChange::Count(name, separate, otherwise) => (
+            turn(held, |catalog| catalog.count(name, separate)),
+            *otherwise,
+        ),
+        TableChange::Own(name, owner) => {
+            let next = turn(held, |catalog| catalog.own(name, *owner));
+            (next, Otherwise::Fails)
+        }
+        // It keeps no numbers.
+        TableChange::Restart(..) => (Ok(()), Otherwise::Fails),
+        TableChange::Uncount(name, _, otherwise) => {
+            (turn(held, |catalog| catalog.uncount(name)), *otherwise)
+        }
         TableChange::Astray(error, otherwise) => (Err(error.clone().into()), *otherwise),
     };
     match (done, otherwise) {
@@ -86,7 +102,9 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
                     | Undeclared::Missing(_)
                     | Undeclared::ColumnExists(_)
                     | Undeclared::NoColumn(_)
-                    | Undeclared::NoKey(_),
+                    | Undeclared::NoKey(_)
+                    | Undeclared::SequenceExists(_)
+                    | Undeclared::NoSequence(_),
                 )
                 | Failed::Unindexed(Unindexed::Named(_) | Unindexed::Unknown(_)),
             ),
@@ -103,6 +121,15 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
 pub(super) fn numbered(catalog: &Catalog, of: &Labeled, by: &[Wanted]) -> (Carriers, By) {
     let by = by.iter().map(|one| one.sorted(catalog).unwrap());
     (of.carriers(catalog).unwrap(), By::new(by).unwrap())
+}
+
+/// Has the catalog of `held` be the `next` one.
+fn turn(
+    held: &mut Held,
+    next: impl FnOnce(&Catalog) -> Result<Catalog, Undeclared>,
+) -> Result<(), Failed> {
+    held.catalog = next(&held.catalog)?;
+    Ok(())
 }
 
 fn make(held: &mut Held, rows: Rows, table: &Table) -> Result<(), Failed> {
