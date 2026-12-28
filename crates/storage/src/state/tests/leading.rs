@@ -122,10 +122,7 @@ fn removed_keys_are_passed_at_once() {
     for key in 0..200_u8 {
         let holds = key < 2 || key == 12 || key >= 190;
         let put = |kept: &mut Versions| {
-            *kept = Versions::holding(vec![(
-                Version::new(1),
-                holds.then(|| b"1".as_slice().into()),
-            )]);
+            kept.write(Version::new(1), holds.then(|| b"1".as_slice().into()));
         };
         keys.write(&[key], Version::new(1), put).sure();
     }

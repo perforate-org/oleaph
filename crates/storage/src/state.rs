@@ -33,11 +33,11 @@ use self::clock::{Clock, Stamped};
 pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
-    AnyMedium, AnyRange, Budget, Checkpoints, Earlier, Fielded, FieldedRange, Forgotten, Freezing,
-    Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys, Lanes, Layering,
-    Medium, Memory, MemoryRange, Mend, Merged, Merging, Older, Paged, PagedCheckpoint, PagedError,
-    PagedRange, Past, Record, Restrata, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata,
-    StrataRange, Stratified, Sure, Swept, Unshown, Written,
+    AnyMedium, AnyRange, Budget, Checkpoints, Earlier, Fielded, FieldedRange, Footprint, Forgotten,
+    Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys, Lanes,
+    Layering, Medium, Memory, MemoryRange, Mend, Merged, Merging, Older, Paged, PagedCheckpoint,
+    PagedError, PagedRange, Past, Record, Restrata, Shelf, Shelved, Shelving, StateLeaves, Stock,
+    Strata, StrataRange, Stratified, Sure, Swept, Unshown, Versions, Written,
 };
 use self::medium::{Due, Forgetting};
 pub use self::parcel::Export;
@@ -45,7 +45,6 @@ pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
 pub use self::trial::{Trials, Tried};
-pub use self::versions::{Footprint, Versions};
 pub use self::view::{Entry, View};
 
 mod chunks;
@@ -58,7 +57,6 @@ mod parcel;
 mod standing;
 mod transit;
 mod trial;
-mod versions;
 mod view;
 
 /// The most keys that one command erases of an app.
@@ -873,7 +871,7 @@ impl<M: Keys> KvStateOn<M> {
             let (due, procedures) = (&mut self.due, &mut self.procedures);
             self.keys.write(&key, version, |history| {
                 let before = history.due();
-                let held = history.at(history.newest());
+                let held = history.value();
                 let over = held.map_or(0, <[u8]>::len);
                 superseded = superseded.saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
                 procedures.wrote(&key, held, value.as_deref());
@@ -905,7 +903,7 @@ impl<M: Keys> KvStateOn<M> {
             } => Ok(Some((key, Some(Stored::new(&value, lifetime).encode())))),
             KvOp::Delete { key } => {
                 let history = self.keys.versions(&key, self.version)?;
-                let holds = history.is_some_and(|history| history.at(history.newest()).is_some());
+                let holds = history.is_some_and(|history| history.value().is_some());
                 Ok(holds.then_some((key, None)))
             }
         }
@@ -918,7 +916,7 @@ impl<M: Keys> KvStateOn<M> {
             return Ok(None);
         };
         Ok(history
-            .at(self.version)
+            .value()
             .and_then(Stored::read)
             .map(|stored| (stored.value().to_vec(), stored.lifetime())))
     }
@@ -1205,7 +1203,7 @@ impl<M: Keys> KvStateOn<M> {
         let reads = transaction.reads();
         for key in reads.keys() {
             let history = self.keys.versions(key, self.version)?;
-            if history.is_some_and(|history| history.at(self.version).is_some_and(expires)) {
+            if history.is_some_and(|history| history.value().is_some_and(expires)) {
                 return Ok(Some(key.clone()));
             }
         }
@@ -1258,10 +1256,8 @@ impl<M: Keys> KvStateOn<M> {
         let (then, now) = (self.clock.at(read_at), self.clock.now());
         let written_since = |key: &[u8], history: &History<'_>| {
             let newest = history.newest();
-            let lifetime = history
-                .at(read_at)
-                .and_then(Stored::read)
-                .map(Stored::lifetime);
+            let read = history.at(read_at);
+            let lifetime = read.as_deref().and_then(Stored::read).map(Stored::lifetime);
             let expired =
                 lifetime.is_some_and(|lifetime| lifetime.lives_at(then) && !lifetime.lives_at(now));
             if newest > read_at {
@@ -1627,9 +1623,10 @@ impl<M: Keys> KvStateOn<M> {
     /// locks | procedures | transit
     /// ```
     ///
-    /// keys in order and each key's versions oldest first; tag 1 carries a
+    /// keys in order and each key's versions newest first; tag 1 carries a
     /// length prefixed value as the state stores it, with its lifetime,
-    /// tag 0 marks a removal. The clock is the moment the last command
+    /// tag 2 a patch that makes the value out of the one after it, and tag 0
+    /// marks a removal. The clock is the moment the last command
     /// applied at, `u64`, then the marked versions and their moments,
     /// `count u32 | (version u64 | moment u64)*`. The lookback is
     /// the retention, the [`HistoryLimit`], the oldest version it lets read

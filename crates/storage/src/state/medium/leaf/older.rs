@@ -7,7 +7,7 @@ use oleaph_crypto::merkle::{Digest, Tree, Witness};
 
 use super::row::{digest, label};
 use crate::state::Version;
-use crate::state::versions::{Entry, Row, row};
+use crate::state::medium::versions::{Before, Row};
 
 /// A version of a key that a state forgot: what it wrote, by its digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,12 +69,6 @@ impl Seeing {
     }
 }
 
-/// The first and the last of `rows`.
-fn ends(rows: &[Entry]) -> Option<(Version, Version)> {
-    let ((first, _), (last, _)) = rows.first().zip(rows.last())?;
-    Some((*first, *last))
-}
-
 /// The tree over the versions of a key before the newest: what a state keeps
 /// for a key written often, so that a write hashes only what it changes.
 #[derive(Debug, Clone, Default)]
@@ -91,10 +85,10 @@ impl Older {
     pub(in crate::state::medium) fn then<'k>(
         known: Option<&'k Self>,
         forgotten: &[Forgotten],
-        rows: &[Entry],
+        rows: Before<'_>,
     ) -> Cow<'k, Self> {
         let mut older = known.map_or_else(Cow::default, Cow::Borrowed);
-        if older.ends != ends(rows) {
+        if older.ends != rows.ends() {
             older.to_mut().fit(rows);
         }
         if !forgotten.is_empty() {
@@ -133,8 +127,8 @@ impl Older {
     /// Makes them those of `rows`, of the same key at another time: what a
     /// version wrote never changes once another came after it. Hashes only
     /// those it had not.
-    pub(in crate::state::medium) fn fit(&mut self, rows: &[Entry]) {
-        let first = rows.first().map(|(version, _)| *version);
+    pub(in crate::state::medium) fn fit(&mut self, rows: Before<'_>) {
+        let (first, last) = rows.ends().unzip();
         while let Some((oldest, _)) = self.ends
             && first.is_none_or(|first| oldest < first)
         {
@@ -143,7 +137,6 @@ impl Older {
             };
             self.ends = self.found();
         }
-        let last = rows.last().map(|(version, _)| *version);
         while let Some((_, newest)) = self.ends
             && last.max(Some(newest)) != last
         {
@@ -153,10 +146,9 @@ impl Older {
             self.ends = self.found();
         }
         let held = self.ends.map(|(_, newest)| newest);
-        let known = rows.partition_point(|(version, _)| Some(*version) <= held);
         let mut batch = self.tree.batch();
-        for (version, value) in rows.iter().skip(known).map(row) {
-            let _new = batch.insert(&label(version), digest(value));
+        for (version, value) in rows.after(held) {
+            let _new = batch.insert(&label(version), digest(value.as_deref()));
         }
         drop(batch);
         let oldest = self.ends.map(|(oldest, _)| oldest);

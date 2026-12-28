@@ -9,10 +9,11 @@ use oleaph_codec::{DecodeError, Order, Reader};
 use oleaph_field::FieldError;
 use oleaph_graph::{Partitions, Stored as StoredGraph, StoredError};
 use oleaph_pages::Pages;
-use oleaph_tree::{Checkpointed, Removed, Stored, Tally, Tree, TreeError};
+use oleaph_tree::{Checkpointed, Removed, Stored as Kept, Tally, Tree, TreeError};
 
 use super::sweeping::sweep_in_batches;
 use super::{Checkpoints, History, Keeping, Keys, Medium, Record, Swept, split};
+use crate::state::medium::versions::Stored;
 use crate::state::{Footprint, Version, Versions};
 
 /// Keys kept in pages: each key's [`Versions`] as
@@ -65,8 +66,8 @@ impl Paged {
     ) -> Result<Shift, PagedError> {
         Ok(match versions {
             Some(versions) => match self.tree.insert(key, &encode(versions)?)? {
-                Stored::Added => Shift::Came,
-                Stored::Replaced | _ => Shift::Stayed,
+                Kept::Added => Shift::Came,
+                Kept::Replaced | _ => Shift::Stayed,
             },
             None => match self.tree.remove(key)? {
                 Removed::Removed => Shift::Went,
@@ -118,12 +119,20 @@ pub(super) fn encode(versions: &Versions) -> Result<Vec<u8>, PagedError> {
     Ok(bytes)
 }
 
-/// The versions in `bytes`, none newer than `newest`.
+/// The versions in `bytes`, wherever they come from, none newer than
+/// `newest`.
 pub(super) fn decode(bytes: &[u8], newest: Version) -> Result<Versions, PagedError> {
     let mut reader = Reader::new(bytes);
     let versions = Versions::decode(&mut reader, newest).map_err(PagedError::Damaged)?;
     reader.finish().map_err(PagedError::Damaged)?;
     Ok(versions)
+}
+
+/// The versions this program wrote as `bytes`, none newer than `newest`, to read as far as they
+/// are asked for.
+pub(super) fn read(bytes: Vec<u8>, newest: Version) -> Result<History<'static>, PagedError> {
+    let stored = Stored::new(bytes, newest).map_err(PagedError::Damaged)?;
+    Ok(History::from(stored))
 }
 
 /// The versions a tree keeps as `bytes`, if it keeps any, none newer than
@@ -132,9 +141,7 @@ fn versions_in(
     bytes: Option<Vec<u8>>,
     newest: Version,
 ) -> Result<Option<History<'static>>, PagedError> {
-    bytes
-        .map(|bytes| decode(&bytes, newest).map(History::from))
-        .transpose()
+    bytes.map(|bytes| read(bytes, newest)).transpose()
 }
 
 impl Keys for Paged {
@@ -234,7 +241,7 @@ impl Medium for Paged {
     ) -> Result<(), PagedError> {
         let _stored = self.tree.update(key, |bytes| {
             let mut versions = match bytes {
-                Some(bytes) => decode(bytes, newest)?,
+                Some(bytes) => read(bytes.to_vec(), newest)?.into_owned(),
                 None => Versions::default(),
             };
             change(&mut versions);
@@ -346,9 +353,9 @@ impl<'a> Iterator for PagedRange<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         let entry = self.entries.as_mut()?.next()?;
         Some(
-            entry.map_err(PagedError::from).and_then(|(key, bytes)| {
-                Ok((Cow::Owned(key), decode(&bytes, self.newest)?.into()))
-            }),
+            entry
+                .map_err(PagedError::from)
+                .and_then(|(key, bytes)| Ok((Cow::Owned(key), read(bytes, self.newest)?))),
         )
     }
 }

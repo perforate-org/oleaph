@@ -634,7 +634,7 @@ pub(super) fn areas_held<M: Medium>(keys: &M, newest: Version) -> Result<Usage, 
         let past = End::past_prefix(prefix);
         for record in keys.range(Bound::Included(prefix), past.bound(), newest) {
             let (key, history) = record?;
-            usage.wrote(&key, None, history.at(history.newest()));
+            usage.wrote(&key, None, history.value());
         }
     }
     Ok(usage)

@@ -11,7 +11,7 @@ use oleaph_cow::Range;
 use oleaph_field::Leaves;
 
 use super::label::key_of;
-use crate::state::medium::paged::decode;
+use crate::state::medium::paged::read;
 use crate::state::medium::{History, PagedError, Record};
 use crate::state::{Version, Versions};
 
@@ -91,7 +91,7 @@ impl<'a> Both<'a> {
                 && let Some((label, content)) = self.gathered.next().transpose()?
                 && which.is_gt()
             {
-                return self.record(&label, &content);
+                return self.record(&label, content);
             }
             let changed = self.changed.next();
             let changed = changed.map(|(key, versions)| (key, History::from(versions)));
@@ -104,13 +104,13 @@ impl<'a> Both<'a> {
 
     /// The key of the leaf `label` that holds `content`, unless it is past
     /// the last: then none is left, as none changed is past it.
-    fn record(&self, label: &[u8], content: &[u8]) -> Result<Option<Record<'a>>, PagedError> {
+    fn record(&self, label: &[u8], content: Vec<u8>) -> Result<Option<Record<'a>>, PagedError> {
         let last = self.last.as_ref().map(Vec::as_slice);
         let inside = |key: &&[u8]| !self.order.is_past(key, last);
         let Some(key) = key_of(label).filter(inside) else {
             return Ok(None);
         };
-        let versions = decode(content, self.newest)?;
-        Ok(Some((Cow::Owned(key.to_vec()), versions.into())))
+        let versions = read(content, self.newest)?;
+        Ok(Some((Cow::Owned(key.to_vec()), versions)))
     }
 }
