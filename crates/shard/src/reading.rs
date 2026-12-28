@@ -172,7 +172,7 @@ impl<'s, M> Reading<'s, M> {
     {
         let view = self.graph_view(moment)?;
         let sees = |version| view.sees(Version::new(version));
-        Ok(self.past.read(self.graph, read, sees))
+        Ok(self.past.read(self.graph, read, &(view.at().get(), sees)))
     }
 
     /// Runs each of `reads` in the graph as of `moment`, as
@@ -191,7 +191,8 @@ impl<'s, M> Reading<'s, M> {
     {
         let view = self.graph_view(moment)?;
         let sees = |version| view.sees(Version::new(version));
-        Ok(self.past.read_each(self.graph, reads, sees))
+        let shown = (view.at().get(), sees);
+        Ok(self.past.read_each(self.graph, reads, &shown))
     }
 
     /// The vertices `roster` finds in the graph as of `moment`, as

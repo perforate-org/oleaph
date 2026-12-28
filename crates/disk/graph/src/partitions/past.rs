@@ -42,7 +42,7 @@ const MOST_KEPT: usize = 1 << 20;
 pub struct Past {
     /// It holds every change past this version.
     since: u64,
-    /// What was done at each vertex, oldest first, with the version.
+    /// What was done at each vertex, newest first, with the version.
     done: Sharing<Place, (u64, Done)>,
     /// The vertex of each of those, by their turns, with the version.
     order: Sharing<Turn, (u64, GlobalVertexId)>,
@@ -65,7 +65,9 @@ impl Id for Turn {
     }
 }
 
-/// Where a thing done is kept: with the others of its vertex, by its turn.
+/// Where a thing done is kept: with the others of its vertex, the newest
+/// first, so that a read finds what it does not see without going through
+/// what it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Place {
     vertex: GlobalVertexId,
@@ -73,17 +75,17 @@ struct Place {
 }
 
 impl Place {
-    /// Those of all that was done at `vertices`.
-    const fn at(vertices: &RangeInclusive<GlobalVertexId>) -> RangeInclusive<Self> {
-        let first = Self {
-            vertex: *vertices.start(),
-            turn: Turn(0),
-        };
-        let last = Self {
-            vertex: *vertices.end(),
+    /// Those of all that was done at `vertex`.
+    const fn at(vertex: GlobalVertexId) -> RangeInclusive<Self> {
+        let newest = Self {
+            vertex,
             turn: Turn(u64::MAX),
         };
-        first..=last
+        let oldest = Self {
+            vertex,
+            turn: Turn(0),
+        };
+        newest..=oldest
     }
 }
 
@@ -93,7 +95,7 @@ impl Id for Place {
         let mut key = [0; 16];
         for (at, byte) in key
             .iter_mut()
-            .zip(vertex.into_iter().chain(self.turn.0.to_be_bytes()))
+            .zip(vertex.into_iter().chain((!self.turn.0).to_be_bytes()))
         {
             *at = byte;
         }
@@ -104,7 +106,7 @@ impl Id for Place {
         let (vertex, turn) = key.split_first_chunk()?;
         Some(Self {
             vertex: GlobalVertexId::from_bits(u64::from_be_bytes(*vertex))?,
-            turn: Turn::of(turn)?,
+            turn: Turn(!Turn::of(turn)?.0),
         })
     }
 }
@@ -318,8 +320,8 @@ impl Past {
     /// of the versions `sees` holds of had applied, and no others: what it
     /// finds in the graph's order, then the edges gone since.
     ///
-    /// It holds of a version past which this reaches ([`Past::reaches`])
-    /// and of every one before it.
+    /// It holds of each version up to the one beside it, past which this
+    /// reaches ([`Past::reaches`]): what was done by those is not looked at.
     ///
     /// # Errors
     ///
@@ -329,9 +331,9 @@ impl Past {
         &self,
         graph: &Partitions,
         read: &GraphRead,
-        sees: impl Fn(u64) -> bool,
+        seen: &(u64, impl Fn(u64) -> bool),
     ) -> Finding {
-        self.then(read, graph.read(&whole(read)), sees)
+        self.then(read, graph.read(&whole(read)), seen)
     }
 
     /// Runs each of `reads` as [`Past::read`] does: what each finds, in their
@@ -341,23 +343,23 @@ impl Past {
         &self,
         graph: &Partitions,
         reads: &[GraphRead],
-        sees: impl Fn(u64) -> bool,
+        seen: &(u64, impl Fn(u64) -> bool),
     ) -> Vec<Finding> {
         let whole: Vec<_> = reads.iter().map(whole).collect();
         let found = reads.iter().zip(graph.read_each(&whole));
         found
-            .map(|(read, now)| self.then(read, now, &sees))
+            .map(|(read, now)| self.then(read, now, seen))
             .collect()
     }
 
-    /// What `read` found once the changes of the versions `sees` holds of had
+    /// What `read` found once the changes of the versions that are `seen` had
     /// applied, and no others, where the [`whole`] of it finds `now`.
-    fn then(&self, read: &GraphRead, now: Finding, sees: impl Fn(u64) -> bool) -> Finding {
+    fn then(&self, read: &GraphRead, now: Finding, seen: &(u64, impl Fn(u64) -> bool)) -> Finding {
         // How large a partition is, is told of now alone.
         let Some(vertex) = read.vertex() else {
             return now;
         };
-        let unseen = self.unseen(vertex, sees)?;
+        let unseen = self.unseen(vertex, seen)?;
         // One gone since has nothing now, and all it had to undo.
         let gone = matches!(unseen.clone().next_back(), Some(Done::Gone));
         let mut found = if gone { Found::nothing(read) } else { now? };
@@ -440,7 +442,8 @@ impl Past {
     }
 
     /// What was done at `vertex` by the versions `sees` does not hold of,
-    /// oldest first.
+    /// oldest first. It looks at none of those up to the version `until`, all
+    /// of which `sees` holds of.
     ///
     /// # Errors
     ///
@@ -448,20 +451,22 @@ impl Past {
     fn unseen(
         &self,
         vertex: GlobalVertexId,
-        sees: impl Fn(u64) -> bool,
+        (until, sees): &(u64, impl Fn(u64) -> bool),
     ) -> Result<impl DoubleEndedIterator<Item = &Done> + Clone, Refusal> {
-        let since = self.done.range(&Place::at(&(vertex..=vertex)));
+        let since = self.done.range(&Place::at(vertex));
         let unseen: Vec<&Done> = since
-            .filter(|(_, (version, _))| !sees(*version))
-            .map(|(_, (_, done))| done)
+            .map(|(_, done)| done)
+            .take_while(|(version, _)| version > until)
+            .filter(|(version, _)| !sees(*version))
+            .map(|(_, done)| done)
             .collect();
-        if matches!(unseen.first(), Some(Done::Vertex)) {
+        if matches!(unseen.last(), Some(Done::Vertex)) {
             return Err(Refusal::Failed {
                 vgp: vertex.vgp(),
                 failure: Failure::Missing,
             });
         }
-        Ok(unseen.into_iter())
+        Ok(unseen.into_iter().rev())
     }
 }
 
