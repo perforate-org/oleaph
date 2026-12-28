@@ -226,6 +226,21 @@ mod tests {
         assert_eq!(longer, Unread::TooLong(8), "though it did not say so");
     }
 
+    #[test]
+    fn a_body_says_whether_more_of_it_comes() {
+        let store = Store::of(1000);
+        assert!(arriving(full(0), &store).is_end_stream(), "it is empty");
+        let body = arriving(full(8), &store);
+        assert!(!body.is_end_stream(), "all of it");
+        assert!(format!("{body:?}").contains("patience"), "{body:?}");
+    }
+
+    #[test]
+    fn why_a_body_was_not_read_is_said() {
+        let unread = Unread::TooLong(8).to_string();
+        assert_eq!(unread, "a body holds at most 8 bytes");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_body_that_stops_or_drips_is_given_up() {
         let store = Store::of(4 << 20);
