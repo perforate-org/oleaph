@@ -22,7 +22,7 @@ use oleaph_raft::Held;
 use oleaph_shard::{Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::KvState;
 
-use crate::bodies::{CHUNKS, Source, Uncarried, carried};
+use crate::charter::bodies::{CHUNKS, Source, Uncarried, carried};
 
 /// Why a shard does not start from the state its charter names.
 #[derive(Debug, thiserror::Error)]
@@ -304,7 +304,7 @@ mod tests {
     use oleaph_shard::{Shard, ShardId, ShardState, SpaceId};
 
     use super::{Unfounded, keep, ledger, stash, state, state_of, unstash, without};
-    use crate::bodies::shelf::Shelf;
+    use crate::charter::bodies::shelf::Shelf;
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])

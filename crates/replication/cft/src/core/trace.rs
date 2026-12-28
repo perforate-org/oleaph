@@ -111,6 +111,7 @@ struct Model {
     recall: Recall,
     incarnation: Incarnation,
     ended: Position,
+    left: Index,
     base: u64,
     log: Vec<Entry>,
     role: String,
@@ -151,6 +152,7 @@ impl Model {
                     Term::new(ended.field("term")?.nat()?),
                 )
             },
+            left: Index::new(term.field("left")?.nat()?),
             base: term.field("base")?.nat()?,
             log: entries(term.field("log")?)?,
             role: term.field("role")?.variant()?.0.to_owned(),
@@ -275,6 +277,7 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
             Message::Dismiss {
                 term,
                 incarnation: Incarnation::new(body.field("incarnation")?.nat()?),
+                left: Index::new(body.field("left")?.nat()?),
             },
         ),
         "RequestVote" | "PreVote" => {
@@ -518,6 +521,11 @@ impl Driven {
             "ended",
             core.hard().ended().to_string(),
             model.ended.to_string(),
+        );
+        check(
+            "left",
+            core.hard().left().to_string(),
+            model.left.to_string(),
         );
         check(
             "durable",

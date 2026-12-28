@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! hard:    0 | term u64 | vote | keeping u8 | recall u8 | incarnation u64
-//!            | ended u64 u64                  (an index and its term)
+//!            | ended u64 u64 | left u64       (an index and its term, an index)
 //! vote:    0                                  (no vote)
 //!          1 | voter u64
 //! keeping: 0 synced, 1 loose
@@ -363,6 +363,7 @@ fn put_hard(out: &mut Vec<u8>, hard: Hard) {
         hard.incarnation().get(),
         ended.index().get(),
         ended.term().get(),
+        hard.left().get(),
     ] {
         out.extend_from_slice(&number.to_le_bytes());
     }
@@ -496,7 +497,7 @@ fn read_hard(reader: &mut Reader<'_>) -> Result<Hard, DecodeError> {
     Ok(Hard::new(term, vote)
         .kept(keeping, recall)
         .incarnated(incarnation)
-        .dropped(ended))
+        .dropped(ended, Index::new(reader.read()?)))
 }
 
 fn read_entries(reader: &mut Reader<'_>, entries: &mut Vec<Entry>) -> Result<(), DecodeError> {

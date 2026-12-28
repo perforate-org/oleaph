@@ -7,15 +7,15 @@ use std::path::Path;
 
 use sha2::{Digest as _, Sha256};
 
-use super::apps::{
+use super::{
     GUEST, WEB_GUEST, committee_of_one, controlled_from, edition_of, http, on_ledger, peer_of,
 };
-use super::objects::{SECRET, keeping, s3};
-use super::{Console, ask_for, key_of, once};
+use crate::objects::{SECRET, keeping, s3};
+use crate::{Console, ask_for, key_of, once};
 
 /// Waits, through rounds of the node's `chore`, until the app under the path
 /// `site.1` at `site.0` answers the path `asked.0` with `asked.1`.
-pub(super) fn answers(console: &mut Console, chore: &str, site: (&str, &str), asked: (&str, &str)) {
+pub(crate) fn answers(console: &mut Console, chore: &str, site: (&str, &str), asked: (&str, &str)) {
     let target = format!("{}/{}", site.1, asked.0);
     let mut shown = String::new();
     let answered = console.rounds_until(chore, |_| {
@@ -27,7 +27,7 @@ pub(super) fn answers(console: &mut Console, chore: &str, site: (&str, &str), as
 
 /// Writes [`WEB_GUEST`] to `to` with `new` over the first `old` in it, which
 /// is as long: another version of it.
-pub(super) fn patched(old: &[u8], new: &[u8], to: &Path) {
+pub(crate) fn patched(old: &[u8], new: &[u8], to: &Path) {
     assert_eq!(old.len(), new.len(), "in its place");
     let mut app = std::fs::read(WEB_GUEST).unwrap();
     let at = app.windows(old.len()).position(|part| part == old).unwrap();
@@ -39,7 +39,7 @@ pub(super) fn patched(old: &[u8], new: &[u8], to: &Path) {
 /// Leaves in `folder` what a build would: the app in the file `app`, and a
 /// script of 4,000 lines which starts with `first`, for the bucket `pages`:
 /// the script's name.
-pub(super) fn built(folder: &Path, app: &str, first: &str) -> String {
+pub(crate) fn built(folder: &Path, app: &str, first: &str) -> String {
     let mut script = format!("{first}\n");
     for line in 0..4000_u32 {
         writeln!(

@@ -4,13 +4,13 @@ use std::io::{Read as _, Write as _};
 
 use oleaph_storage::Edition;
 
-use super::apps::{
+use super::deploying::{built, patched};
+use super::{
     GUEST, WEB_GUEST, committee_of_one, controlled_from, edition_of, on_ledger,
     registered_committee,
 };
-use super::deploying::{built, patched};
-use super::ledger::split_ledger;
-use super::{ANSWER_TIMEOUT, Console, ask_for, key_of, once};
+use crate::ledger::split_ledger;
+use crate::{ANSWER_TIMEOUT, Console, ask_for, key_of, once};
 
 /// Those who use the app.
 const PEOPLE: usize = 24;

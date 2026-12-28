@@ -4,7 +4,7 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
@@ -318,6 +318,12 @@
 //! hash to `<sha256>`. The node starts it again whenever it stops, and
 //! stops it as the node stops. Unless given, the node judges no search.
 //!
+//! `--lost-after` says how many seconds a node of a cluster of more than
+//! three may be silent before others take over its shards: half an hour,
+//! unless given. The node that leads the meta shard goes by its own.
+//! `--keep-free` says how much of its disk this node keeps free, in percent:
+//! it takes in no replica that would leave it less. A fifth, unless given.
+//!
 //! `--awake` keeps a task that awaits a CFT replica's answer awake for
 //! up to that many microseconds, while no other task awaits one, before
 //! it sleeps (see [`Waiting::Awake`]). It saves a lone client's write a
@@ -400,23 +406,24 @@ use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Inquiry;
 use crate::args::installation::deploying::Deploying;
+use crate::args::installation::linking::Linking;
 use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
-use crate::args::linking::Linking;
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
 use crate::args::tending::{Carrying, Checking, Pruning};
+use crate::args::upkeep::Upkeep;
 
 pub mod archival;
 mod doors;
 pub mod installation;
 mod inviting;
 pub mod keeping;
-pub mod linking;
 mod offer;
 pub mod platform;
 pub mod seating;
 mod standalone;
 pub mod tending;
+pub mod upkeep;
 
 pub use doors::{Certificate, Entrances, Http, Identity, Issued, Pages, Passing, Postgres};
 pub(crate) use doors::{Held, Kept};
@@ -832,6 +839,7 @@ pub struct Settings {
     charters: Vec<PathBuf>,
     trusted: Vec<PathBuf>,
     ceilings: Ceilings,
+    upkeep: Upkeep,
     shown: Shown,
     redis: Option<Redis>,
     http: Option<Http>,
@@ -1144,6 +1152,12 @@ impl Settings {
         self.judge.as_ref()
     }
 
+    /// When it moves replicas, and takes them in.
+    #[must_use]
+    pub const fn upkeep(&self) -> Upkeep {
+        self.upkeep
+    }
+
     /// How a task that awaits a CFT replica's answer waits.
     #[must_use]
     pub const fn waiting(&self) -> Waiting {
@@ -1294,8 +1308,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut peers = Vec::new();
     let mut callers = Callers::default();
     let mut founding = 0;
-    let mut charters = Vec::new();
-    let mut trusted = Vec::new();
+    let (mut charters, mut trusted) = (Vec::new(), Vec::new());
     let mut ceilings = Ceilings::DEFAULT;
     let mut shown = Shown::default();
     let mut redis = None;
@@ -1307,6 +1320,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let (mut judge, mut judge_server) = (None, None);
     let mut numbered = Numbered::default();
     let mut waiting = Waiting::Asleep;
+    let mut upkeep = Upkeep::DEFAULT;
     let mut archive = Told::default();
     let mut moment = None;
     let mut start = Start::Wait;
@@ -1324,6 +1338,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--split-above" | "--split-above-in-pages" | "--split-busier" => {
                 ceilings.note(&arg, value)?;
             }
+            "--lost-after" | "--keep-free" => upkeep.note(&arg, value)?,
             "--metrics" | "--console" => shown.note(&arg, value)?,
             "--redis" => {
                 let at = read("--redis", &value("--redis")?, addr)?;
@@ -1372,6 +1387,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         charters,
         trusted,
         ceilings,
+        upkeep,
         shown,
         redis: databases(redis, numbered)?,
         http: http.settled()?,
@@ -1683,7 +1699,6 @@ pub(crate) fn addr(text: &str) -> Option<SocketAddr> {
     text.parse().ok()
 }
 
-/// A ceiling: a positive number of bytes.
 /// Microseconds to stay awake for.
 fn awake(text: &str) -> Option<Waiting> {
     text.parse()
@@ -1697,6 +1712,7 @@ fn busier(text: &str) -> Option<Heat> {
     Some(Heat::new(writes.parse().ok()?, reads.parse().ok()?))
 }
 
+/// A ceiling: a positive number of bytes.
 fn bytes(text: &str) -> Option<Ceiling> {
     text.parse().ok().map(Ceiling::new)
 }

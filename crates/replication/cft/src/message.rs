@@ -176,6 +176,8 @@ pub enum Message {
         /// The incarnation the replica starts as it drops its log: what an
         /// earlier one acknowledged counts for nothing from now on.
         incarnation: Incarnation,
+        /// The last change of members, which is committed.
+        left: Index,
     },
 }
 
@@ -231,25 +233,7 @@ impl Message {
             Self::PreVoted { term, verdict } => put_verdict(out, PRE_VOTED, *term, *verdict),
             Self::Append(append) => {
                 out.push(APPEND);
-                let prev = append.prev();
-                put_u64s(
-                    out,
-                    [
-                        append.term().get(),
-                        prev.index().get(),
-                        prev.term().get(),
-                        append.commit().get(),
-                        append.stamp().as_millis(),
-                    ],
-                );
-                match append.incarnation() {
-                    Some(incarnation) => {
-                        out.push(KNOWN);
-                        put_u64s(out, [incarnation.get()]);
-                    }
-                    None => out.push(UNKNOWN),
-                }
-                Entry::encode_all(append.entries(), out)?;
+                append.encode(out)?;
             }
             Self::Ack {
                 term,
@@ -296,9 +280,13 @@ impl Message {
                 out.push(INQUIRY);
                 put_u64s(out, [term.get(), incarnation.get()]);
             }
-            Self::Dismiss { term, incarnation } => {
+            Self::Dismiss {
+                term,
+                incarnation,
+                left,
+            } => {
                 out.push(DISMISS);
-                put_u64s(out, [term.get(), incarnation.get()]);
+                put_u64s(out, [term.get(), incarnation.get(), left.get()]);
             }
         }
         Ok(())
@@ -404,6 +392,7 @@ impl Message {
             DISMISS => Self::Dismiss {
                 term,
                 incarnation: Incarnation::new(reader.read()?),
+                left: Index::new(reader.read()?),
             },
             other => return Err(DecodeError::Tag(other)),
         };
@@ -426,6 +415,28 @@ pub struct Append {
 }
 
 impl Append {
+    /// Appends its fields to `out`.
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_u64s(
+            out,
+            [
+                self.term.get(),
+                self.prev.index().get(),
+                self.prev.term().get(),
+                self.commit.get(),
+                self.stamp.as_millis(),
+            ],
+        );
+        match self.incarnation {
+            Some(incarnation) => {
+                out.push(KNOWN);
+                put_u64s(out, [incarnation.get()]);
+            }
+            None => out.push(UNKNOWN),
+        }
+        Entry::encode_all(&self.entries, out)
+    }
+
     /// `entries` after `prev`, from the leader of `term`, which knows the
     /// log committed up to `commit`, stamped at the origin, to a follower
     /// it heard from in no incarnation.
