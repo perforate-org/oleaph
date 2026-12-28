@@ -11,7 +11,7 @@ from ._frame import Reader
 from ._shape import integer
 from ._value import QueryParameter
 from .nodes import NodeId
-from .query import Edge, Node, QueryResult, decode_result
+from .query import Edge, Node, Path, QueryResult, decode_result
 
 if TYPE_CHECKING:
     from . import _native
@@ -25,6 +25,11 @@ class _FoundNode:
 @dataclass
 class _FoundEdge:
     edge: Edge
+
+
+@dataclass
+class _FoundPath:
+    path: Path
 
 
 class GraphReads(ABC):
@@ -97,6 +102,26 @@ class GraphReads(ABC):
         """
         result = await self._result(_ask.follow(starts, steps))
         return [NodeId(integer(row["reached"])) for row in result.rows]
+
+    async def shortest_path(
+        self,
+        from_: NodeId,
+        to: NodeId,
+        label: str | None = None,
+        *,
+        direction: Direction = "out",
+    ) -> Path | None:
+        """One of the shortest paths from one node to another.
+
+        It has its nodes, both ends among them, and the edges between them; it
+        is ``None`` if none leads there. It takes edges of any label unless
+        ``label`` is one::
+
+            path = await graph.shortest_path(alice, bob, "KNOWS", direction="both")
+            [node.properties["name"] for node in path.nodes]  # Alice, Carol, Bob
+        """
+        result = await self._result(_ask.shortest(from_, to, Step(label, direction)))
+        return next((row.path for row in result.into(_FoundPath)), None)
 
 
 class Graph(GraphReads):

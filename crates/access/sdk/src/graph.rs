@@ -9,6 +9,7 @@ use oleaph_graph::{
     EdgesDirected, Ends, Failure, GlobalVertexId, Labeled, Neighbors, NodeLabels, PropertyOf,
     PropertyType, PropertyValue, Refusal, Removed, Vgp, is_named,
 };
+use oleaph_paths::Route;
 use oleaph_query::{Catalog, Catalogs, Queries, Statement, Unanswered};
 use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
@@ -744,6 +745,30 @@ impl<S: Shards> Snapshot<'_, S> {
         let step = Step::new(plain(label), direction);
         let common = Common::new([vertex(a), vertex(b)], step);
         Ok(nodes(self.reads.common(common).await??))
+    }
+
+    /// One of the shortest ways from `a` to `b` by edges of `label` in
+    /// `direction`: the nodes on it, `a` first and `b` last. There is none if
+    /// no edges lead there.
+    ///
+    /// It searches from both ends, so that it reads a part only of what is
+    /// near either.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::neighbors_each`].
+    pub async fn shortest_path<V>(
+        &self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Result<Option<Vec<NodeId>>, Error> {
+        let mut route = Route::between(a, b, direction);
+        while let Some((taken, nodes)) = route.wanted() {
+            route.found(self.neighbors_each(&nodes, label, taken).await?);
+        }
+        Ok(route.vertices())
     }
 
     /// The nodes that `steps` lead to from `starts`, hop by hop, each

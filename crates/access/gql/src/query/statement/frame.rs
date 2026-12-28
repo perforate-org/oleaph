@@ -13,6 +13,7 @@
 //!        | 12 id id text                  whether there is an edge
 //!        | 13 ids count u32 hop*          follow
 //!        | 14 text list                  a query in SQL and its parameters
+//!        | 15 id id hop                  one of the shortest paths
 //! text   = len u32 UTF-8
 //! names  = count u32 text*
 //! ids    = count u32 id*
@@ -62,6 +63,7 @@ const DEGREES: u8 = 11;
 const LINKED: u8 = 12;
 const FOLLOW: u8 = 13;
 const SQL: u8 = 14;
+const SHORTEST: u8 = 15;
 
 /// The statement that `frame` asks for.
 pub(super) fn decode(frame: &[u8]) -> Result<Statement, Misread> {
@@ -90,6 +92,7 @@ pub(super) fn decode(frame: &[u8]) -> Result<Statement, Misread> {
         DEGREES => Statement::degrees(&many(&mut reader, id)?, &hop(&mut reader)?),
         LINKED => Statement::linked(pair(&mut reader)?, &name(&mut reader)?),
         FOLLOW => Statement::follow(&many(&mut reader, id)?, &many(&mut reader, hop)?),
+        SHORTEST => Statement::shortest(pair(&mut reader)?, &hop(&mut reader)?),
         other => return Err(DecodeError::Tag(other).into()),
     };
     reader.finish()?;
@@ -265,6 +268,11 @@ mod tests {
                     BTreeMap::from([("1".to_owned(), Value::Int64(7))]),
                 ),
             ),
+            (
+                15,
+                vec![id(7), id(8), hop(2, "KNOWS")],
+                Statement::shortest([node(7), node(8)], &along(Way::Either, "KNOWS")),
+            ),
         ] {
             let mut frame = vec![tag];
             frame.extend(rest.concat());
@@ -279,7 +287,7 @@ mod tests {
         let null = Value::Null.to_binary_bytes().unwrap();
         for (frame, why) in [
             (vec![], DecodeError::Truncated.into()),
-            (vec![15], DecodeError::Tag(15).into()),
+            (vec![16], DecodeError::Tag(16).into()),
             (vec![2, 0], DecodeError::Truncated.into()),
             (
                 [vec![0], text("RETURN 1"), null.clone()].concat(),

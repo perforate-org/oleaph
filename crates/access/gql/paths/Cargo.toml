@@ -1,0 +1,20 @@
+[package]
+name = "oleaph-paths"
+description = "Shortest paths between the nodes of a graph that is read step by step, as Oleaph DB's queries and its typed graphs find them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+lara-graph.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

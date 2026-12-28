@@ -58,6 +58,9 @@ await graph.edges(bob, { direction: "in" }); // [{ label: "FOLLOWS", from: alice
 // Two hops from Alice.
 await graph.traverse([alice], [{ label: "FOLLOWS" }, { label: "FOLLOWS" }]);
 
+// Through whom Alice reaches Bob: { nodes, edges }, or undefined.
+await graph.shortestPath(alice, bob, { label: "FOLLOWS" });
+
 // Reads that agree with each other.
 const now = graph.snapshot();
 await Promise.all([now.getNode(alice), now.degree(alice)]);

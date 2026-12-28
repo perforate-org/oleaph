@@ -1,0 +1,235 @@
+use std::collections::{BTreeSet, HashMap};
+
+use lara_graph::Direction;
+use proptest::collection::vec;
+use proptest::prelude::{Just, Strategy, any, prop_oneof};
+use proptest::{prop_assert, prop_assert_eq, proptest};
+
+use super::{Kept, Ring, Route, Shortest, Side, Taking};
+
+/// An edge: its number, and the vertices it leads from and to.
+type Edge = (usize, u8, u8);
+
+type Lead = super::Lead<u8, usize>;
+
+const VERTICES: u8 = 7;
+
+/// How `edges` lead on, for searches that take them as `taking` says and
+/// begin or end where they are read.
+fn lead(edges: &[Edge], taking: Taking, side: Side) -> Lead {
+    let mut lead = Lead::new();
+    let mut add = |from, step| lead.entry(from).or_default().push(step);
+    for (edge, from, to) in edges.iter().copied() {
+        let (from, to) = match side {
+            Side::Begin => (from, to),
+            Side::End => (to, from),
+        };
+        add(from, (edge, to));
+        if taking == Taking::EitherWay && from != to {
+            add(to, (edge, from));
+        }
+    }
+    lead
+}
+
+/// Those of `lead` that lead from `wanted`.
+fn told(lead: &Lead, wanted: &BTreeSet<u8>) -> Lead {
+    let told = lead.iter().filter(|(vertex, _)| wanted.contains(vertex));
+    told.map(|(vertex, steps)| (*vertex, steps.clone()))
+        .collect()
+}
+
+/// Every way of the fewest edges, at least `least` and at most `most`, from
+/// `begin` to `end`, that takes none twice.
+fn all(lead: &Lead, (begin, end): (u8, u8), least: usize, most: usize) -> BTreeSet<Vec<usize>> {
+    let mut ahead = vec![(Vec::new(), begin)];
+    for length in 0..=most {
+        let there = ahead.iter().filter(|(_, at)| *at == end);
+        let found: BTreeSet<_> = there.map(|(way, _)| way.clone()).collect();
+        if length >= least && !found.is_empty() {
+            return found;
+        }
+        let longer = ahead.iter().flat_map(|(way, at)| {
+            let steps = lead.get(at).into_iter().flatten();
+            let new = steps.filter(|(edge, _)| !way.contains(edge));
+            new.map(|(edge, far)| ([way.as_slice(), &[*edge]].concat(), *far))
+        });
+        ahead = longer.collect();
+    }
+    BTreeSet::new()
+}
+
+/// `search` once it wants no more of `edges`.
+fn over(mut search: Shortest<u8, usize>, edges: &[Edge], taking: Taking) -> Shortest<u8, usize> {
+    let leads = [Side::Begin, Side::End].map(|side| lead(edges, taking, side));
+    while !search.is_over() {
+        let begin = told(&leads[0], &search.wanted(Side::Begin));
+        let end = told(&leads[1], &search.wanted(Side::End));
+        search.found(&begin, &end);
+    }
+    search
+}
+
+fn edges() -> impl Strategy<Value = Vec<Edge>> {
+    vec((0..VERTICES, 0..VERTICES), 0..12).prop_map(|ends| {
+        let numbered = ends.into_iter().enumerate();
+        numbered.map(|(nth, (from, to))| (nth, from, to)).collect()
+    })
+}
+
+fn taking() -> impl Strategy<Value = Taking> {
+    prop_oneof![Just(Taking::OneWay), Just(Taking::EitherWay)]
+}
+
+fn most() -> impl Strategy<Value = Option<usize>> {
+    prop_oneof![Just(None), (0..5_usize).prop_map(Some)]
+}
+
+proptest! {
+    #[test]
+    fn the_shortest_ways_are_all_found(
+        edges in edges(),
+        taking in taking(),
+        most in most(),
+        ends in vec((0..VERTICES, 0..VERTICES), 1..6),
+    ) {
+        let lead = lead(&edges, taking, Side::Begin);
+        let search = |kept| Shortest::new(ends.iter().copied(), kept, most);
+        let (every, one) = (search(Kept::All), search(Kept::One));
+        let (every, one) = (over(every, &edges, taking), over(one, &edges, taking));
+        for asked in &ends {
+            let expected = all(&lead, *asked, 0, most.unwrap_or(edges.len()));
+            let ways = every.ways(*asked, usize::MAX);
+            prop_assert_eq!(ways.len(), expected.len());
+            prop_assert_eq!(ways.into_iter().collect::<BTreeSet<_>>(), expected.clone());
+            let way = one.ways(*asked, usize::MAX);
+            prop_assert_eq!(way.len(), expected.len().min(1));
+            prop_assert!(way.iter().all(|way| expected.contains(way)));
+            prop_assert_eq!(every.ways(*asked, 2).len(), expected.len().min(2));
+        }
+    }
+
+    #[test]
+    fn ways_to_every_vertex_are_found_at_once(
+        edges in edges(),
+        taking in taking(),
+        most in most(),
+        starts in vec(0..VERTICES, 1..4),
+    ) {
+        let lead = lead(&edges, taking, Side::Begin);
+        let search = Shortest::around(starts.iter().copied(), Kept::All, most);
+        let search = over(search, &edges, taking);
+        for start in starts {
+            let reached = search.reached(start);
+            for end in 0..VERTICES {
+                let expected = all(&lead, (start, end), 0, most.unwrap_or(edges.len()));
+                prop_assert_eq!(reached.contains(&end), !expected.is_empty());
+                let ways = search.ways((start, end), usize::MAX);
+                prop_assert_eq!(ways.into_iter().collect::<BTreeSet<_>>(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_route_is_a_shortest_way(
+        edges in edges(),
+        taking in taking(),
+        is_along in any::<bool>(),
+        (begin, end) in (0..VERTICES, 0..VERTICES),
+    ) {
+        let direction = match (taking, is_along) {
+            (Taking::OneWay, true) => Direction::Outgoing,
+            (Taking::OneWay, false) => Direction::Incoming,
+            (Taking::EitherWay, _) => Direction::Undirected,
+        };
+        let next = |taken, near: &u8| -> Vec<u8> {
+            let side = if taken == Direction::Incoming { Side::End } else { Side::Begin };
+            let steps = lead(&edges, taking, side).remove(near).unwrap_or_default();
+            steps.into_iter().map(|(_, far)| far).collect()
+        };
+        let mut route = Route::between(begin, end, direction);
+        while let Some((taken, wanted)) = route.wanted() {
+            route.found(wanted.iter().map(|near| next(taken, near)));
+        }
+        let whole = if direction == Direction::Incoming { (end, begin) } else { (begin, end) };
+        let shortest = all(&lead(&edges, taking, Side::Begin), whole, 0, edges.len());
+        let shortest = shortest.first().map(|way| way.len().saturating_add(1));
+        let vertices = route.vertices();
+        prop_assert_eq!(vertices.as_ref().map(Vec::len), shortest);
+        if let Some(vertices) = vertices {
+            prop_assert_eq!((vertices.first(), vertices.last()), (Some(&begin), Some(&end)));
+            let mut steps = vertices.windows(2);
+            prop_assert!(steps.all(|step| next(direction, &step[0]).contains(&step[1])));
+        }
+    }
+
+    #[test]
+    fn the_shortest_rings_are_all_found(
+        edges in edges(),
+        taking in taking(),
+        most in most(),
+        root in 0..VERTICES,
+    ) {
+        let lead = lead(&edges, taking, Side::Begin);
+        let expected = all(&lead, (root, root), 1, most.unwrap_or(edges.len()));
+        for (kept, times) in [(Kept::All, expected.len()), (Kept::One, expected.len().min(1))] {
+            let mut ring = Ring::new(root, taking, kept, most);
+            loop {
+                let wanted: BTreeSet<_> = ring.wanted().collect();
+                if wanted.is_empty() {
+                    break;
+                }
+                ring.found(&told(&lead, &wanted));
+            }
+            let ways = ring.ways(usize::MAX);
+            prop_assert_eq!(ways.len(), times);
+            prop_assert!(ways.iter().all(|way| expected.contains(way)));
+        }
+    }
+}
+
+/// How many vertices are read between the two ends of a path of four edges,
+/// with `beside` more leaves at every vertex on it.
+fn read(beside: usize) -> usize {
+    let path = (0..4_u8).map(|at| (at, at.saturating_add(1)));
+    let mut next = 5..;
+    let leaves = (0..=4_u8).flat_map(|at| {
+        next.by_ref()
+            .take(beside)
+            .map(move |leaf| (at, leaf))
+            .collect::<Vec<_>>()
+    });
+    let edges = path.chain(leaves).enumerate();
+    let edges: Vec<_> = edges.map(|(nth, (from, to))| (nth, from, to)).collect();
+    let lead = lead(&edges, Taking::EitherWay, Side::Begin);
+    let mut search = Shortest::new([(0, 4)], Kept::One, None);
+    let mut read = Vec::new();
+    while !search.is_over() {
+        let [begin, end] = [Side::Begin, Side::End].map(|side| {
+            let wanted = search.wanted(side);
+            read.push(wanted.len());
+            told(&lead, &wanted)
+        });
+        search.found(&begin, &end);
+    }
+    assert_eq!(search.ways((0, 4), 9), [[0, 1, 2, 3]]);
+    read.into_iter().sum()
+}
+
+#[test]
+fn both_ends_are_read_from_by_turns() {
+    // The leaves of the last vertex on either side are not read.
+    assert_eq!(read(0), 4);
+    assert_eq!(read(10), 24);
+}
+
+#[test]
+fn a_tree_grows_for_all_that_begin_there() {
+    let mut search = Shortest::<u32, ()>::new((1..100).map(|end| (0, end)), Kept::One, None);
+    assert_eq!(search.wanted(Side::Begin), BTreeSet::from([0]));
+    assert!(search.wanted(Side::End).is_empty());
+    let all = (1..100).map(|end| ((), end)).collect();
+    search.found(&HashMap::from([(0, all)]), &HashMap::new());
+    assert!(search.is_over());
+    assert_eq!(search.held(), 199);
+}

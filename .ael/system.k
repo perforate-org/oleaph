@@ -308,6 +308,11 @@ ael.Component("grants") {
     statement = "Who sees what of a space's graph. Without a word of it all is seen; from the first grant on, only what is granted, wherever a query runs."
 }
 
+ael.Component("paths") {
+    title = "Shortest paths"
+    statement = "How the shortest paths between nodes are found, for queries and for the typed graph alike. It reads nothing itself: it says which nodes' edges it wants next, and whoever asks reads them, many at once."
+}
+
 ael.Component("query") {
     title = "Query layer"
     statement = "Queries over a space's graph and keys. A space keeps its own catalog, which gives each name of a label or a property one number for good."
@@ -485,6 +490,7 @@ impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }
 impl.Bind(ref.component("gql")) { owns = [impl.glob("crates/access/gql/**")] }
 impl.Bind(ref.component("system")) { owns = [impl.glob("crates/access/system/**")] }
 impl.Bind(ref.component("grants")) { owns = [impl.glob("crates/access/gql/grants/**")] }
+impl.Bind(ref.component("paths")) { owns = [impl.glob("crates/access/gql/paths/**")] }
 impl.Bind(ref.component("query")) { owns = [impl.glob("crates/access/query/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("charter")) { owns = [impl.glob("crates/access/charter/**")] }

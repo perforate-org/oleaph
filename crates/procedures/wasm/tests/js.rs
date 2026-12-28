@@ -907,7 +907,8 @@ fn a_js_app_changes_the_graph_by_its_names_without_a_query() {
     let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
     let seen = concat!(
         r#"{"labels":["Keeper"],"follows":["Moss"],"followers":["ann"],"#,
-        r#""edges":[["FOLLOWS",{"since":"2026n"}]],"degree":1,"back":["ann"],"#,
+        r#""edges":[["FOLLOWS",{"since":"2026n"}]],"degree":1,"#,
+        r#""path":["ann","Moss"],"none":true,"back":["ann"],"#,
         r#""has":[true,false],"asked":[{"k":"ann","m":"Moss"}],"#,
         r#""removed":[1,true,false],"gone":[null,"ann"]}"#,
     );

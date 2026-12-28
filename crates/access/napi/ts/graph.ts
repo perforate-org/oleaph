@@ -1,6 +1,15 @@
 /** A space's graph, read and changed by the names queries use. */
 
-import type { Edge, EdgeOptions, NewNode, Node, NodeId, QueryParameter, QueryResult } from "@oleaph/data";
+import type {
+  Edge,
+  EdgeOptions,
+  NewNode,
+  Node,
+  NodeId,
+  Path,
+  QueryParameter,
+  QueryResult,
+} from "@oleaph/data";
 import { type Ask, asks } from "@oleaph/data/wire";
 
 import type * as native from "../native/binding.cjs";
@@ -61,6 +70,21 @@ export abstract class GraphReads {
    */
   traverse(starts: readonly NodeId[], steps: readonly EdgeOptions[]): Promise<NodeId[]> {
     return this.ask(asks.traverse(starts, steps));
+  }
+
+  /**
+   * One of the shortest paths from one node to another: its nodes, both ends
+   * among them, and the edges between them. `undefined` if none leads there.
+   *
+   * It takes edges of any label, along them, unless `options` say otherwise:
+   *
+   * ```ts
+   * const path = await graph.shortestPath(alice, bob, { label: "KNOWS", direction: "both" });
+   * path?.nodes.map((node) => node.properties.name); // ["Alice", "Carol", "Bob"]
+   * ```
+   */
+  shortestPath(from: NodeId, to: NodeId, options: EdgeOptions = {}): Promise<Path | undefined> {
+    return this.ask(asks.shortestPath(from, to, options));
   }
 }
 

@@ -5,6 +5,7 @@ use std::ops::Deref;
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value, ValueKind};
 use oleaph_data::NodeId;
+use oleaph_paths::Route;
 
 use crate::__bindings::oleaph::db::graph as host;
 use crate::error::{Error, Refusal};
@@ -94,6 +95,30 @@ impl Graph<'_> {
             .into_iter()
             .map(each)
             .collect())
+    }
+
+    /// One of the shortest ways from `a` to `b` by edges of `label` in
+    /// `direction`: the nodes on it, `a` first and `b` last. There is none if
+    /// no edges lead there.
+    ///
+    /// It searches from both ends, so that it reads a part only of what is
+    /// near either.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graph::neighbors_directed`].
+    pub fn shortest_path<V>(
+        &self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Result<Option<Vec<NodeId>>, Error> {
+        let mut route = Route::between(a, b, direction);
+        while let Some((taken, nodes)) = route.wanted() {
+            route.found(self.neighbors_each(&nodes, label, taken)?);
+        }
+        Ok(route.vertices())
     }
 
     /// The nodes [`Graph::neighbors_directed`] finds, each with what its

@@ -146,6 +146,55 @@ fn a_node_goes_near_those_a_program_says() {
     });
 }
 
+/// How many nodes the path of each of `rows` has.
+fn sizes(rows: &[Vec<Value>]) -> Vec<usize> {
+    let sizes = rows.iter().filter_map(|row| {
+        let Some(Value::Record(path)) = row.first() else {
+            return None;
+        };
+        let (_, nodes) = path.iter().find(|(name, _)| name == "nodes")?;
+        let Value::List(nodes) = nodes else {
+            return None;
+        };
+        Some(nodes.len())
+    });
+    sizes.collect()
+}
+
+#[test]
+fn a_shortest_path_is_found_by_the_edges_a_program_says() {
+    SimRuntime::with_seed(86).block_on(async {
+        let cluster = cluster(86).await;
+        let mut nodes = Vec::new();
+        for _ in 0..3 {
+            nodes.push(add(&cluster, &[], &record([]), &[]).await);
+        }
+        let [a, b, c] = nodes.as_slice() else {
+            panic!("{nodes:?}")
+        };
+        let [a, b, c] = [*a, *b, *c];
+        let [knows, likes] = ["KNOWS", "li`kes"].map(name);
+        for (ends, label) in [([a, b], &knows), ([b, c], &likes), ([c, a], &knows)] {
+            let add = Statement::add_edge(ends, label, &record([]));
+            assert_eq!(count(&cluster, &add).await, 1);
+        }
+        let hop = |way, labels: &[&Name]| Hop {
+            labels: labels.iter().copied().cloned().collect(),
+            way,
+        };
+        for (pair, along, wanted) in [
+            ([a, c], hop(Way::Out, &[]), vec![3]),
+            ([a, c], hop(Way::Out, &[&knows]), vec![]),
+            ([a, c], hop(Way::Either, &[]), vec![2]),
+            ([b, b], hop(Way::Out, &[&knows]), vec![1]),
+            ([b, a], hop(Way::In, &[&knows]), vec![2]),
+        ] {
+            let paths = rows(&cluster, &Statement::shortest(pair, &along)).await;
+            assert_eq!(sizes(&paths), wanted, "{pair:?} {along:?}");
+        }
+    });
+}
+
 #[test]
 fn edges_are_what_a_program_makes_of_them() {
     SimRuntime::with_seed(83).block_on(async {

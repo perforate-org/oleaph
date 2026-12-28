@@ -40,6 +40,27 @@ A [signed](apps.md) request may also [change what its signer was granted](#chang
 a `cft` space. Such a request takes effect once, however often it arrives. What nobody granted
 answers `403`.
 
+## Shortest paths
+
+`ANY SHORTEST` finds one shortest path between two nodes, and `ALL SHORTEST` every path of that
+length. How are Alice and Bob connected, and through whom?
+
+```text
+MATCH p = ANY SHORTEST (a:Person {name: 'Alice'})-[:KNOWS]-*(b:Person {name: 'Bob'})
+RETURN p, path_length(p)
+```
+
+- `-*` takes any number of edges, `-+` at least one, and `-{1,6}` one to six. With an arrow, as in
+  `->*`, a path follows the direction of the edges.
+- No path is no row. A node is zero edges away from itself with `*`.
+- `SHORTEST 3` finds the three shortest paths to each node, and `SHORTEST 2 GROUP` all paths of
+  the two shortest lengths. They try every path up to the length you allow, so they need an upper
+  bound such as `{1,6}`, and a small one: people who know 100 others each have a million paths of
+  three edges.
+- Edges count alike. There are no weights yet, and a condition on the edges of the path, as
+  `[e:KNOWS WHERE e.since > 2020]`, is not supported.
+- Name both ends where you can. Oleaph then searches from both, and reads far fewer nodes.
+
 ## Tables and labels
 
 In SQL the columns of a node label are its properties. An edge label also has `id`, `src` and

@@ -7,6 +7,7 @@ members = [
     "crates/access/doors/resp",
     "crates/access/doors/search",
     "crates/access/gql/grants",
+    "crates/access/gql/paths",
     "crates/codec",
     "crates/consensus",
     "crates/crypto",
@@ -54,6 +55,7 @@ oleaph-bft = { path = "crates/replication/bft" }
 oleaph-cft = { path = "crates/replication/cft" }
 oleaph-client = { path = "crates/access/client" }
 oleaph-data = { path = "crates/access/data" }
+oleaph-paths = { path = "crates/access/gql/paths" }
 oleaph-procedure = { path = "crates/procedures/guest" }
 oleaph-raft = { path = "crates/replication/raft" }
 oleaph-meta = { path = "crates/meta" }
@@ -405,6 +407,7 @@ oleaph-data.opt-level = 1
 oleaph-graph.opt-level = 1
 oleaph-meta.opt-level = 1
 oleaph-pages.opt-level = 3
+oleaph-paths.opt-level = 1
 oleaph-raft.opt-level = 1
 oleaph-shard.opt-level = 1
 oleaph-sim.opt-level = 1

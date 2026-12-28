@@ -48,6 +48,7 @@ class _Tag(IntEnum):
     LINKED = 12
     FOLLOW = 13
     SQL = 14
+    SHORTEST = 15
 
 
 def _asking(tag: _Tag, *parts: bytes) -> bytes:
@@ -153,6 +154,11 @@ def degree(id: NodeId, step: Step) -> bytes:
 def linked(from_: NodeId, to: NodeId, label: str) -> bytes:
     """Looks for an edge: a row where there is one."""
     return _asking(_Tag.LINKED, NODE.pack(from_), NODE.pack(to), _name(label))
+
+
+def shortest(from_: NodeId, to: NodeId, step: Step) -> bytes:
+    """Looks for a shortest path: a row with the ``path`` where there is one."""
+    return _asking(_Tag.SHORTEST, NODE.pack(from_), NODE.pack(to), _hop(step))
 
 
 def follow(starts: Iterable[NodeId], steps: Iterable[Step]) -> bytes:

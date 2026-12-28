@@ -396,6 +396,18 @@ impl Statement {
         ))
     }
 
+    /// One of the shortest ways from the first node to the second by edges that
+    /// `hop` takes: one row, the `path`, if there is a way.
+    #[must_use]
+    pub fn shortest([from, to]: [GlobalVertexId; 2], hop: &Hop) -> Self {
+        let parameters = Parameters::default().with("a", from).with("b", to);
+        let taken = hop.taking("");
+        parameters.of(format!(
+            "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b) WHERE ELEMENT_ID(b) = $b \
+             MATCH p = ANY SHORTEST (a){taken}*(b) RETURN p AS `path`"
+        ))
+    }
+
     /// Where `hops` lead from `nodes`, one after another: the id of each node
     /// `reached`, once.
     #[must_use]

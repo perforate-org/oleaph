@@ -139,6 +139,20 @@ impl Walk {
         }
     }
 
+    /// The walk from `start` along `edges`, each of which goes on from where
+    /// the one before led.
+    pub(crate) fn through(start: GlobalVertexId, edges: Vec<Edge>) -> Self {
+        let mut end = start;
+        let hops = edges.into_iter().map(|edge| {
+            end = edge.across(end);
+            (edge, end)
+        });
+        Self {
+            start,
+            hops: hops.collect(),
+        }
+    }
+
     /// This walk and then `edge`.
     pub(crate) fn along(&self, edge: Edge) -> Self {
         let mut hops = self.hops.clone();

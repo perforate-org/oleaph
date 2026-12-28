@@ -111,6 +111,20 @@ async fn at_once(seen: &Snapshot<'_, Cluster>, [alice, bob, carol]: [NodeId; 3])
         [carol],
         "two hops"
     );
+    for (ends, direction, nodes) in [
+        (
+            [alice, carol],
+            Direction::Outgoing,
+            Some(vec![alice, carol]),
+        ),
+        ([carol, bob], Direction::Incoming, Some(vec![carol, bob])),
+        ([carol, alice], Direction::Outgoing, None),
+        ([bob, bob], Direction::Outgoing, Some(vec![bob])),
+    ] {
+        let [a, b] = ends;
+        let found = seen.shortest_path(a, b, FOLLOWS, direction).await;
+        assert_eq!(found.unwrap(), nodes, "{ends:?} {direction:?}");
+    }
 }
 
 /// The graph as it is now, once its moment has passed: no later change is

@@ -183,6 +183,18 @@ fn many_nodes_are_read_at_once() {
     assert_eq!(each(12, &[]), "[]");
 }
 
+/// The shortest path is found along the edges only.
+#[test]
+fn a_procedure_finds_how_far_nodes_are_apart() {
+    let mut state = ShardState::default();
+    let (a, b, _) = befriend(&mut state, 1);
+    let mut apart =
+        |version, players: &[&str]| text(&apply(&mut state, version, call("apart", &[], players)));
+    assert_eq!(apart(2, &[&a, &b]), "Some(2)");
+    assert_eq!(apart(3, &[&b, &a]), "None");
+    assert_eq!(apart(4, &[&a, &a]), "Some(1)");
+}
+
 /// A call that reaches for a node another shard holds comes to nothing.
 #[test]
 fn a_procedure_that_reaches_past_its_shard_stops() {
