@@ -687,6 +687,16 @@ fn a_client_learns_the_shards_from_any_node() {
 }
 
 #[test]
+fn a_client_learns_the_shards_of_a_space_from_its_region() {
+    let nodes = Nodes::new(&[(1, Node::Leads)], registry(&halves()));
+    let client = client(nodes, &[1]);
+    assert_eq!(client.shards(), [Shard::first()], "the founding map");
+    let of = |space| client.refresh_of(space).now_or_never().unwrap();
+    assert_eq!(of(SpaceId::DEFAULT), halves(), "both halves");
+    assert_eq!(of(SpaceId::new(9)), [], "none of the others");
+}
+
+#[test]
 fn a_client_keeps_its_map_when_no_node_answers() {
     let nodes = Nodes::new(&[(1, Node::Down)], registry(&halves()));
     let client = client(nodes, &[1]);
