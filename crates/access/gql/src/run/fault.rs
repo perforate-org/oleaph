@@ -11,6 +11,7 @@ use crate::catalog::permit::writable::Act;
 use crate::catalog::system::Untold;
 use crate::catalog::table::rules::Breach;
 use crate::catalog::table::sequence::Sequence;
+use crate::run::graph::Untellable;
 
 /// Why something could not be computed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -102,6 +103,9 @@ pub enum Fault {
         .0.steps().most()
     )]
     Beyond(Sequence, i64),
+    /// A notice that nobody can be told of.
+    #[error(transparent)]
+    Untellable(Untellable),
     /// What the system has nothing to tell of.
     #[error("{0}")]
     Untold(Untold),

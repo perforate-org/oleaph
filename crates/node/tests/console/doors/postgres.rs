@@ -6,6 +6,7 @@ use std::net::TcpStream;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::client::Resumption;
@@ -25,13 +26,8 @@ struct Asks<'a> {
 }
 
 impl Asks<'_> {
-    /// What the server on `stream` sends it, up to where it closes the
-    /// connection.
-    fn over(self, mut stream: impl Read + Write) -> String {
-        let framed = |body: &str| {
-            let length = u32::try_from(body.len().saturating_add(4)).unwrap();
-            [&length.to_be_bytes(), body.as_bytes()].concat()
-        };
+    /// What it says to the server.
+    fn said(self) -> Vec<u8> {
         let (user, database) = (self.user, self.database);
         let start = format!("\0\x03\0\0user\0{user}\0database\0{database}\0\0");
         let mut said = framed(&start);
@@ -41,6 +37,13 @@ impl Asks<'_> {
                 said.extend(framed(&format!("{text}\0")));
             }
         }
+        said
+    }
+
+    /// What the server on `stream` sends it, up to where it closes the
+    /// connection.
+    fn over(self, mut stream: impl Read + Write) -> String {
+        let mut said = self.said();
         said.push(b'X');
         said.extend(framed(""));
         stream.write_all(&said).unwrap();
@@ -57,6 +60,12 @@ impl Asks<'_> {
     }
 }
 
+/// The body of a message, after its length.
+fn framed(body: &str) -> Vec<u8> {
+    let length = u32::try_from(body.len().saturating_add(4)).unwrap();
+    [&length.to_be_bytes(), body.as_bytes()].concat()
+}
+
 fn connected(addr: &str) -> TcpStream {
     let stream = TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
@@ -70,13 +79,18 @@ fn answering(dir: &Path, options: &[&str]) -> (Console, String) {
     args.extend(["--postgres", "127.0.0.1:0", "--found"]);
     args.extend(options);
     let console = Console::start(&args, dir);
+    let addr = served(&console);
+    (console, addr)
+}
+
+/// Where the node that `console` started answers the clients of `PostgreSQL`.
+fn served(console: &Console) -> String {
     let answering = console.read(1);
-    let addr = answering
+    answering
         .strip_prefix("answering SQL at postgres://")
         .and_then(|rest| rest.strip_suffix("/default"))
         .unwrap_or_else(|| panic!("answering: {answering:?}"))
-        .to_owned();
-    (console, addr)
+        .to_owned()
 }
 
 /// Has the client of `asks` ask until it is told `sign`, which it is once the
@@ -116,6 +130,45 @@ fn a_node_answers_the_clients_of_postgresql_itself() {
     let lost = asked("other", "SELECT 1");
     assert!(lost.contains("3D000"), "{lost}");
     drop(console.quit());
+}
+
+#[test]
+fn what_is_notified_at_one_node_is_heard_at_the_others() {
+    let dirs = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let options = ["--postgres", "127.0.0.1:0", "--postgres-anyone"];
+    let [mut first, second] = super::redis::cluster(&dirs, &options);
+    let [here, there] = [&first, &second].map(served);
+    let asks = |sql| Asks {
+        user: "me",
+        pass: None,
+        database: "default",
+        sql,
+    };
+    let mut listener = None;
+    let mut heard = Vec::new();
+    // A node spreads to the others once it learned of them.
+    let is_heard = first.rounds_until("keep", |_| {
+        let stream = listener.get_or_insert_with(|| {
+            let mut stream = connected(&there);
+            stream.write_all(&asks("LISTEN news").said()).unwrap();
+            let soon = Some(Duration::from_millis(200));
+            stream.set_read_timeout(soon).unwrap();
+            stream
+        });
+        let _told = asks("NOTIFY news, 'hi'").of(&here);
+        let mut buffer = [0_u8; 1024];
+        match stream.read(&mut buffer) {
+            // There was no such database yet.
+            Ok(0) => listener = None,
+            Ok(length) => heard.extend_from_slice(&buffer[..length]),
+            Err(_) => {}
+        }
+        String::from_utf8_lossy(&heard).contains("news\0hi\0")
+    });
+    assert!(is_heard, "{}", String::from_utf8_lossy(&heard));
+    for console in [first, second] {
+        drop(console.quit());
+    }
 }
 
 /// Writes a new certificate and its key where a node looks for them, and is

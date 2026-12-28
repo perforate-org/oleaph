@@ -5,10 +5,12 @@ use oleaph_gql::{Sheet, Value};
 use super::DATABASE;
 use super::system::{ARRAY_INPUT, LABEL_INPUT, ROW_INPUT};
 use crate::cell::Cell as _;
+use crate::home::Home;
 use crate::object::Oid;
-use crate::roles::{OWNER, Roles};
 use crate::scalar::Scalar;
-use crate::schema::{Home, Method, class};
+use crate::schema::comment::Shelf;
+use crate::schema::roles::{KEEPER, KEEPER_NAME, OWNER, Roles};
+use crate::schema::{Method, class};
 use crate::session::Session;
 
 /// Where tables are that do not say.
@@ -36,7 +38,15 @@ pub(super) fn rows(table: &str, roles: &Roles, session: &Session) -> Option<Shee
         "pg_database" => Sheet::from_iter([database(session.database())]),
         "pg_tablespace" => tablespaces(),
         "pg_proc" => functions().map(|(name, id)| function(name, id)).collect(),
-        "pg_authid" | "pg_roles" => roles.all().map(role).collect(),
+        "pg_authid" | "pg_roles" => roles.all().map(role).chain([keeper()]).collect(),
+        // It is as it was at first.
+        "pg_init_privs" => Sheet::from_iter([[
+            ("objoid", Home::Public.oid().cell()),
+            ("classoid", Shelf::Homes.oid().cell()),
+            ("objsubid", 0_i32.cell()),
+            ("privtype", 'i'.cell()),
+            ("initprivs", public()),
+        ]]),
         "pg_user" => roles.all().map(user).collect(),
         "pg_timezone_names" => Sheet::from_iter([[
             ("name", "UTC".cell()),
@@ -48,12 +58,24 @@ pub(super) fn rows(table: &str, roles: &Roles, session: &Session) -> Option<Shee
     })
 }
 
+/// What may be done in the schema `public`: all may see it.
+fn public() -> Value {
+    let whom = [format!("{KEEPER_NAME}=UC"), "=U".to_owned()];
+    let granted = whom.map(|whom| Value::Text(format!("{whom}/{KEEPER_NAME}")));
+    Value::List(granted.into())
+}
+
 fn namespaces() -> Sheet {
     let homes = Home::ALL.into_iter().map(|home| {
+        let (owner, granted) = match home {
+            Home::Public => (KEEPER, public()),
+            Home::System | Home::Information | Home::Toast => (OWNER, Value::Null),
+        };
         [
             ("oid", home.oid().cell()),
             ("nspname", home.name().cell()),
-            ("nspowner", OWNER.cell()),
+            ("nspowner", owner.cell()),
+            ("nspacl", granted),
         ]
     });
     homes.collect()
@@ -155,6 +177,14 @@ fn role((id, name): (Oid, &str)) -> [(&'static str, Value); 11] {
         ("rolconnlimit", (-1_i32).cell()),
         ("rolpassword", "********".cell()),
     ]
+}
+
+/// The role that the schema `public` belongs to, which nobody is.
+fn keeper() -> [(&'static str, Value); 11] {
+    role((KEEPER, KEEPER_NAME)).map(|(column, value)| {
+        let is_open = column == "rolcanlogin";
+        (column, if is_open { false.cell() } else { value })
+    })
 }
 
 fn user((id, name): (Oid, &str)) -> [(&'static str, Value); 7] {

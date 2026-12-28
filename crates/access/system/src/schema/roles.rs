@@ -11,6 +11,13 @@ use crate::session::{SOMEONE, text};
 /// What the owner of all there is is known by.
 pub(crate) const OWNER: Oid = Oid::new(10);
 
+/// What the schema `public` belongs to, as `PostgreSQL` has it: whoever the
+/// database belongs to is one of it.
+pub(crate) const KEEPER: Oid = Oid::new(6171);
+
+/// What that is called.
+pub(crate) const KEEPER_NAME: &str = "pg_database_owner";
+
 /// What whoever has no name is called.
 const PUBLIC: &str = "public";
 
@@ -132,7 +139,7 @@ impl Roles {
 
     /// The name of the one known by `id`.
     pub(crate) fn known(&self, id: Oid) -> Option<&str> {
-        let mut all = self.all();
+        let mut all = self.all().chain([(KEEPER, KEEPER_NAME)]);
         all.find_map(|(known, name)| (known == id).then_some(name))
     }
 

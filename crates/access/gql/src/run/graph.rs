@@ -2,10 +2,11 @@
 
 use std::error::Error;
 use std::future::{Future, ready};
+use std::io;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::value::uuid::Uuid;
-use oleaph_codec::Order;
+use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_data::{Beside, edge_record_key};
 use oleaph_graph::{Ask, Ends, GlobalVertexId, Refusal, Vgp};
 
@@ -15,6 +16,92 @@ use crate::catalog::mark::Mark;
 use crate::catalog::numbers::as_named;
 use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
+
+/// How many bytes the name of a channel has at most, as names have in
+/// `PostgreSQL`.
+const LONGEST_CHANNEL: usize = 63;
+
+/// The same of a payload: those who want to say more keep it in a table and
+/// say where.
+const LONGEST_PAYLOAD: usize = 7999;
+
+/// What `pg_notify` has those told who listen on a channel, once the change
+/// that it is a part of is made.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Notice {
+    channel: String,
+    payload: String,
+}
+
+/// Why a [`Notice`] is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Untellable {
+    /// Its channel has no name.
+    #[error("channel name cannot be empty")]
+    Nameless,
+    /// That is too long.
+    #[error("channel name too long")]
+    Channel,
+    /// What it says is.
+    #[error("payload string too long")]
+    Payload,
+}
+
+impl Notice {
+    /// `payload` for those who listen on `channel`.
+    ///
+    /// # Errors
+    ///
+    /// When either cannot be what it is to be.
+    pub fn new(channel: String, payload: String) -> Result<Self, Untellable> {
+        if channel.is_empty() {
+            Err(Untellable::Nameless)
+        } else if channel.len() > LONGEST_CHANNEL {
+            Err(Untellable::Channel)
+        } else if payload.len() > LONGEST_PAYLOAD {
+            Err(Untellable::Payload)
+        } else {
+            Ok(Self { channel, payload })
+        }
+    }
+
+    /// Where it is told.
+    #[must_use]
+    pub fn channel(&self) -> &str {
+        &self.channel
+    }
+
+    /// What is told.
+    #[must_use]
+    pub fn payload(&self) -> &str {
+        &self.payload
+    }
+
+    /// Appends it to `out`.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_bytes(out, self.channel.as_bytes())?;
+        put_bytes(out, self.payload.as_bytes())
+    }
+
+    /// Takes what [`Self::encode`] appended off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut text =
+            || String::from_utf8(reader.bytes()?.to_vec()).map_err(|_| DecodeError::Invalid);
+        let (channel, payload) = (text()?, text()?);
+        Self::new(channel, payload).map_err(|_| DecodeError::Invalid)
+    }
+}
+
+/// Who hears of the notices that a graph takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is nobody else")]
+pub enum Heeded {
+    /// Whoever listens where they are told.
+    Whoever,
+    /// Nobody can.
+    Nobody,
+}
 
 /// What a sequence was asked came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,6 +340,15 @@ pub trait Graph: Sync {
         ready(Ok(given.unwrap_or(Counted::Spent)))
     }
 
+    /// How far `sequence` came, as it is kept; `None` where nothing is. One
+    /// that nothing is written to gave none.
+    fn reached(
+        &self,
+        _sequence: Sequence,
+    ) -> impl Future<Output = Result<Option<i64>, Self::Error>> + Send {
+        ready(Ok(Some(0)))
+    }
+
     /// Has `sequence` go on with `number`, or after it, as `resume` says.
     fn resume(
         &self,
@@ -272,6 +368,12 @@ pub trait Graph: Sync {
     fn uuids(&self, _uuids: Uuids, _count: usize) -> Result<Vec<Uuid>, Self::Error> {
         Ok(vec![])
     }
+
+    /// Takes `notices` for those who listen, to be told once what is changed is
+    /// so. Whether they will be.
+    fn notify(&self, _notices: Vec<Notice>) -> Heeded {
+        Heeded::Nobody
+    }
 }
 
 #[cfg(test)]
@@ -280,7 +382,7 @@ mod tests {
     use oleaph_data::{Beside, NodeId, edge_record_key};
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
-    use super::RecordOf;
+    use super::{LONGEST_CHANNEL, LONGEST_PAYLOAD, Notice, RecordOf, Untellable};
 
     #[test]
     fn a_record_is_where_its_node_keeps_one() {
@@ -294,5 +396,19 @@ mod tests {
         assert_eq!([own.vgp(), edge.vgp()], [vertex.vgp(); 2]);
         assert_eq!(own.parts(), (vertex.to_bits(), None));
         assert_eq!(edge.parts(), (vertex.to_bits(), Some(9)));
+    }
+
+    #[test]
+    fn a_notice_is_no_longer_than_it_may_be() {
+        let of =
+            |channel: usize, payload: usize| Notice::new("c".repeat(channel), "p".repeat(payload));
+        for (channel, payload) in [(1, 0), (LONGEST_CHANNEL, LONGEST_PAYLOAD)] {
+            let notice = of(channel, payload).unwrap();
+            assert_eq!(notice.channel().len(), channel);
+            assert_eq!(notice.payload().len(), payload);
+        }
+        assert_eq!(of(0, 1), Err(Untellable::Nameless));
+        assert_eq!(of(LONGEST_CHANNEL + 1, 1), Err(Untellable::Channel));
+        assert_eq!(of(1, LONGEST_PAYLOAD + 1), Err(Untellable::Payload));
     }
 }

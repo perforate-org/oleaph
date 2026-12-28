@@ -1,10 +1,12 @@
 //! Statements that have the values of their parameters, and what is left to
 //! send of their rows.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
-use leaph_sql::Verb;
+use leaph_sql::{Held, Motion, Passed, Verb};
 use oleaph_gql::{Answer, ResultColumn, numbered};
 use oleaph_query::Value;
 
@@ -25,6 +27,31 @@ pub(super) struct Portal {
     /// What the client is told of its columns, once it is.
     columns: Option<Vec<Column>>,
     outcome: Option<Outcome>,
+    life: Life,
+}
+
+/// How long a portal is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Life {
+    /// Until the transaction ends that it is bound in.
+    Bound,
+    /// It is a cursor, declared where there were so many savepoints.
+    Declared(Held, usize),
+    /// Until it is closed.
+    Lasting,
+}
+
+/// What becomes of a transaction that portals are in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Turned {
+    /// It is over, and what it did is done.
+    Done,
+    /// It is over, and it did nothing.
+    Lost,
+    /// It went back to a savepoint, and there are so many now.
+    Back(usize),
+    /// It forgot savepoints, and there are so many now.
+    Joined(usize),
 }
 
 /// Whether a statement gives rows.
@@ -39,16 +66,18 @@ pub(super) enum Rows {
 pub(super) struct Outcome {
     done: Done,
     answer: Answer,
+    /// How many of its rows are behind: one more than there are where it was
+    /// asked for those past the last.
     sent: usize,
 }
 
 /// What a client is told once a statement is done.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Done {
     /// This, and of how many rows.
     Data(Verb),
     /// This.
-    Said(&'static str),
+    Said(Cow<'static, str>),
 }
 
 impl Outcome {
@@ -62,9 +91,9 @@ impl Outcome {
     }
 
     /// That of one about the connection: `said` says what was done.
-    pub(super) fn said(said: &'static str) -> Self {
+    pub(super) fn said(said: impl Into<Cow<'static, str>>) -> Self {
         Self {
-            done: Done::Said(said),
+            done: Done::Said(said.into()),
             answer: Answer::default(),
             sent: 0,
         }
@@ -76,6 +105,100 @@ impl Outcome {
         Self {
             answer: Answer::new(vec![ResultColumn::new(name.to_owned())], vec![row]),
             ..Self::said("SHOW")
+        }
+    }
+
+    /// Goes as `motion` says, and tells of the rows on the way as `passed`
+    /// says.
+    fn fetch(&mut self, motion: Motion, passed: Passed) -> Self {
+        let rows = self.answer.rows();
+        let (places, to) = way(motion, self.sent, rows.len());
+        self.sent = to;
+        let count = places.len();
+        match passed {
+            Passed::Sent => {
+                let rows = places.filter_map(|place| rows.get(place).cloned());
+                Self {
+                    answer: Answer::new(self.answer.columns().to_vec(), rows.collect()),
+                    ..Self::said(format!("FETCH {count}"))
+                }
+            }
+            Passed::Counted => Self::said(format!("MOVE {count}")),
+        }
+    }
+}
+
+/// The places of the rows, of which there are `count`, that are passed where
+/// `behind` are behind and it is gone as `motion` says, in that order; and how
+/// many are behind then.
+fn way(motion: Motion, behind: usize, count: usize) -> (Way, usize) {
+    let past = count.saturating_add(1);
+    // The row it is at, or would be if there were more on both sides.
+    let at = |further: i64| {
+        let steps = usize::try_from(further.unsigned_abs()).unwrap_or(usize::MAX);
+        if further.is_negative() {
+            behind.saturating_sub(steps)
+        } else {
+            behind.saturating_add(steps).min(past)
+        }
+    };
+    let single = |row: usize| {
+        let place = row.checked_sub(1).filter(|place| *place < count);
+        let places = place.map_or(0..0, |place| place..row);
+        (Way::On(places), row)
+    };
+    match motion {
+        Motion::Rows(0) => single(behind),
+        Motion::By(further) => single(at(further)),
+        Motion::To(row) => {
+            let row = usize::try_from(row).unwrap_or_else(|_| {
+                let from_last = usize::try_from(row.unsigned_abs()).unwrap_or(usize::MAX);
+                past.saturating_sub(from_last)
+            });
+            single(row.min(past))
+        }
+        Motion::Rows(further) if further.is_negative() => back(at(further), behind),
+        Motion::Beginning => back(0, behind),
+        Motion::Rows(further) => on(behind, at(further), count),
+        Motion::End => on(behind, past, count),
+    }
+}
+
+/// On from where `behind` rows are behind, of `count`, to where `to` are.
+fn on(behind: usize, to: usize, count: usize) -> (Way, usize) {
+    let end = to.min(count);
+    (Way::On(behind.min(end)..end), to)
+}
+
+/// Back from where `behind` rows are behind to where `to` are, the last of
+/// which is passed too.
+fn back(to: usize, behind: usize) -> (Way, usize) {
+    let end = behind.saturating_sub(1);
+    (Way::Back(to.saturating_sub(1).min(end)..end), to)
+}
+
+/// Places of rows, one after another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Way {
+    On(Range<usize>),
+    Back(Range<usize>),
+}
+
+impl Way {
+    /// How many there are.
+    fn len(&self) -> usize {
+        let (Self::On(places) | Self::Back(places)) = self;
+        places.len()
+    }
+}
+
+impl Iterator for Way {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        match self {
+            Self::On(places) => places.next(),
+            Self::Back(places) => places.next_back(),
         }
     }
 }
@@ -90,6 +213,47 @@ impl Portal {
             results,
             columns: None,
             outcome: None,
+            life: Life::Bound,
+        }
+    }
+
+    /// The cursor over the rows that `query` came to, which is `held` so
+    /// long, declared where there are so many savepoints.
+    pub(super) fn declared(query: Arc<Prepared>, answer: Answer, of: (Held, usize)) -> Self {
+        let (held, saves) = of;
+        let mut cursor = Self::new(query, Vec::new(), Formats::TEXT);
+        cursor.columns = Some(cursor.prepared.columns_of(kind_in(answer.rows())));
+        cursor.outcome = Some(Outcome::new(Verb::Select, answer));
+        cursor.life = Life::Declared(held, saves);
+        cursor
+    }
+
+    /// What the client is told of its columns, once that is known.
+    pub(super) fn columns(&self) -> Option<&[Column]> {
+        self.columns.as_deref()
+    }
+
+    /// Goes over its rows as `motion` says, and tells of those on the way as
+    /// `passed` says; `None` if it has not run.
+    pub(super) fn fetch(&mut self, motion: Motion, passed: Passed) -> Option<Outcome> {
+        let outcome = self.outcome.as_mut()?;
+        Some(outcome.fetch(motion, passed))
+    }
+
+    /// Whether it is still there once its transaction `turned` so.
+    pub(super) fn outlasts(&mut self, turned: Turned) -> bool {
+        match (self.life, turned) {
+            (Life::Lasting, _) | (Life::Bound, Turned::Back(_) | Turned::Joined(_)) => true,
+            (Life::Declared(Held::Beyond, _), Turned::Done) => {
+                self.life = Life::Lasting;
+                true
+            }
+            (Life::Declared(_, saves), Turned::Back(left)) => saves < left,
+            (Life::Declared(held, saves), Turned::Joined(left)) => {
+                self.life = Life::Declared(held, saves.min(left));
+                true
+            }
+            (Life::Bound | Life::Declared(..), Turned::Done | Turned::Lost) => false,
         }
     }
 
@@ -133,8 +297,7 @@ impl Portal {
     pub(super) fn announce(&mut self, replies: &mut Replies) -> Rows {
         let rows = self.outcome.as_ref().map(|outcome| outcome.answer.rows());
         let rows = rows.unwrap_or_default();
-        let kind = |place| Kind::of_values(rows.iter().filter_map(|row| row.get(place)));
-        let columns = self.prepared.columns_of(kind);
+        let columns = self.prepared.columns_of(kind_in(rows));
         let announced = if columns.is_empty() {
             Rows::None
         } else {
@@ -186,8 +349,8 @@ impl Portal {
         } else {
             count
         };
-        replies.done(&match outcome.done {
-            Done::Said(said) => said.to_owned(),
+        replies.done(&match &outcome.done {
+            Done::Said(said) => said.clone().into_owned(),
             Done::Data(Verb::Insert) => format!("INSERT 0 {count}"),
             Done::Data(verb @ (Verb::Select | Verb::Update | Verb::Delete)) => {
                 format!("{verb} {count}")
@@ -196,4 +359,9 @@ impl Portal {
         });
         Ok(())
     }
+}
+
+/// Of what kind the values at a place are in `rows`.
+fn kind_in(rows: &[Vec<Value>]) -> impl Fn(usize) -> Kind {
+    |place| Kind::of_values(rows.iter().filter_map(|row| row.get(place)))
 }

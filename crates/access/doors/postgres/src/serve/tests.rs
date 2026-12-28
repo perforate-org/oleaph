@@ -3,11 +3,14 @@
 mod client;
 mod comments;
 mod copying;
+mod cursors;
 mod documented;
 mod enums;
 mod guarded;
 mod locks;
+mod notices;
 mod numbers;
+mod prepared;
 
 use self::client::{Asks, Client, over};
 
@@ -199,6 +202,7 @@ fn a_column_says_how_long_its_values_are() {
 fn a_query_sets_what_the_connection_is_set_to() {
     over(2, async |server| {
         let mut client = Client::of(server).await;
+        fill(&mut client).await;
         follow(
             &mut client,
             &[
@@ -222,7 +226,18 @@ fn a_query_sets_what_the_connection_is_set_to() {
                     "SELECT set_config('search_path', NULL, false)",
                     "gives [set_config:25], (-), SELECT 1, idle",
                 ),
-                ("SHOW search_path", "gives [search_path:25], (), SHOW, idle"),
+                (
+                    "SHOW search_path",
+                    "gives [search_path:25], (\"$user\", public), SHOW, idle",
+                ),
+                (
+                    "SELECT set_config('search_path', '', false), current_schema()",
+                    "gives [set_config:25 current_schema:25], ( public), SELECT 1, idle",
+                ),
+                (
+                    "SELECT 't'::regclass, current_schema()",
+                    "gives [regclass:25 current_schema:25], (public.t -), SELECT 1, idle",
+                ),
                 (
                     "SET TIME ZONE INTERVAL '+00:00' HOUR TO MINUTE",
                     "TimeZone = <+00>-00, SET, idle",
@@ -634,7 +649,24 @@ fn a_statement_may_ask_of_the_connection_and_the_time() {
             ),
             (
                 "ALTER TABLE noted ADD COLUMN seen timestamptz DEFAULT now()",
-                "error 0A000, idle",
+                "ALTER TABLE, idle",
+            ),
+            (
+                "SELECT count(DISTINCT seen) AS times, bool_and(seen > at) AS later FROM noted",
+                "gives [times:20 later:16], (1 t), SELECT 1, idle",
+            ),
+            (
+                "ALTER TABLE noted ADD COLUMN who text NOT NULL DEFAULT CURRENT_USER",
+                "ALTER TABLE, idle",
+            ),
+            ("INSERT INTO noted (k) VALUES (4)", "INSERT 0 1, idle"),
+            (
+                "UPDATE noted SET who = DEFAULT WHERE k = 1",
+                "UPDATE 1, idle",
+            ),
+            (
+                "SELECT DISTINCT who FROM noted",
+                "gives [who:25], (me), SELECT 1, idle",
             ),
         ];
         follow(&mut client, &said).await;

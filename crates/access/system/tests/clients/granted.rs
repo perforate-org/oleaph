@@ -259,8 +259,8 @@ fn another_is_told_what_is_theirs_and_not_that_something_is_hidden() {
         ),
         (
             "SELECT rolname FROM pg_roles ORDER BY 1",
-            &["bob", "oleaph"],
-            &["oleaph", "public"],
+            &["bob", "oleaph", "pg_database_owner"],
+            &["oleaph", "pg_database_owner", "public"],
         ),
         (
             "SELECT role_name FROM information_schema.enabled_roles",

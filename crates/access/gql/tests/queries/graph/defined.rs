@@ -1,15 +1,23 @@
 //! Tables of a graph held in memory, one step after another as whoever
 //! keeps a graph on shards takes them.
 
+use std::time::Duration;
+
 use oleaph_gql::{
     Alteration, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents,
-    IndexChange, IndexId, Key, Labeled, Mark, More, Name, Otherwise, Parsed, Part, Phase,
+    IndexChange, IndexId, Key, Labeled, Mark, More, Name, Occasion, Otherwise, Parsed, Part, Phase,
     Reference, Relabelling, Rows, Sharing, Table, TableChange, Text, Undeclared, Unfit, Unindexed,
-    Wanted, adapt, ends_from, fill, fill_edges, numbered_edges,
+    Value, Wanted, adapt, ends_from, fill, fill_edges, numbered_edges,
 };
 
 use super::edited::{changed, learn, now};
 use super::{Failed, Held};
+
+/// When a table is changed, and by whom.
+pub(super) fn occasion() -> Occasion {
+    let by = Value::Text("ann".to_owned());
+    Occasion::new(Duration::from_secs(1_767_225_600), Some(&by))
+}
 
 /// Declares, changes or drops the table that the SQL `text` says. When it
 /// comes to nothing, the graph is as it was, and only the names are learnt.
@@ -199,7 +207,7 @@ fn make(held: &mut Held, rows: Rows, table: &Table) -> Result<(), Failed> {
 }
 
 fn widen(held: &mut Held, rows: Rows, (column, more): (&Column, &More)) -> Result<(), Failed> {
-    held.catalog = held.catalog.widen(rows, column, more)?;
+    held.catalog = held.catalog.widen(rows, (column, &occasion()), more)?;
     settle(held, rows, &more.keys)
 }
 

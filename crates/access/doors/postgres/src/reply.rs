@@ -1,5 +1,6 @@
 //! What the server sends, as version 3 of the protocol lays it out.
 
+use crate::connection::Gathered;
 use crate::frame::{Format, Key};
 use crate::kind::Kind;
 use crate::refusal::Refusal;
@@ -217,6 +218,17 @@ impl Replies {
     /// Something was done, and there is this to say of it.
     pub(crate) fn noted(&mut self, note: &Refusal) {
         self.report(b'N', note);
+    }
+
+    /// Other connections, or this one, said what it `heard` where it listens.
+    pub(crate) fn told(&mut self, heard: &Gathered) {
+        for said in heard.each() {
+            self.message(b'A', |body| {
+                body.extend_from_slice(&said.process.to_be_bytes());
+                text(body, said.notice.channel());
+                text(body, said.notice.payload());
+            });
+        }
     }
 
     fn report(&mut self, tag: u8, refusal: &Refusal) {

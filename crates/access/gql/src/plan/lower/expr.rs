@@ -658,14 +658,22 @@ pub(crate) fn unseen_presets(
 }
 
 /// What `preset`, the default of a column, is for any row, by the names in
-/// `catalog`. It may ask what of `parameters` is not the query's.
+/// `catalog`. It may ask what of `parameters` is not the query's, and who asks is
+/// nobody if they do not say.
 pub(crate) fn preset(
     preset: &ast::Expr,
     catalog: &Catalog,
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Expr, Refused> {
-    let mut terms = Terms::new(catalog, parameters)?;
-    terms.expr(preset, &mut Scope::default())
+    let by = |given| Terms::new(catalog, given)?.expr(preset, &mut Scope::default());
+    match by(parameters) {
+        Err(Refused::Parameter(name)) if name == USER => {
+            let mut by_nobody = parameters.clone();
+            let _none = by_nobody.insert(name, Value::Null);
+            by(&by_nobody)
+        }
+        lowered => lowered,
+    }
 }
 
 /// What `clause` says of a row that has the value of each of its columns in

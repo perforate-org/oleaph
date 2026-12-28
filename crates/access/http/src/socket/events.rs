@@ -10,6 +10,7 @@
 //! \x03\xe8\r\n
 //! ```
 
+use oleaph_doors::listening::Message;
 use oleaph_storage::Said;
 
 /// The media type of a body of events.
@@ -34,6 +35,12 @@ pub(crate) enum Event {
     Disconnect,
 }
 
+impl Message for Event {
+    fn size(&self) -> usize {
+        self.parts().1.map_or(0, <[u8]>::len)
+    }
+}
+
 /// Why a body of events does not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Malformed;
@@ -50,11 +57,6 @@ impl From<&Said> for Event {
 }
 
 impl Event {
-    /// How many bytes of content it holds.
-    pub(crate) fn size(&self) -> usize {
-        self.parts().1.map_or(0, <[u8]>::len)
-    }
-
     /// The message, as nodes hand it to each other when it is published:
     /// a byte that says text (`0`) or bytes (`1`), then the content. Only
     /// messages are published.
