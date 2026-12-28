@@ -46,7 +46,7 @@ use wasmtime::{Engine, Store, Trap};
 use crate::components::{Components, Procedural};
 use crate::host::printed::Printed;
 use crate::host::{Host, ProceduresPre};
-use crate::mailbox::Mailbox;
+use crate::mailbox::{Errand, Mailbox};
 use crate::slots::Slots;
 use crate::web::Visitor;
 
@@ -145,12 +145,12 @@ impl Wasm {
         let errands = (&mailbox, &mut *session);
         let metered = match procedures {
             Procedural::Plain(procedures) => metered(self.store(host), fuel, |store| {
-                drive(store, (procedures, name, call), errands)
+                drive(store, (procedures, name, call), errands, fuel)
             }),
             Procedural::Visited(procedures) => {
                 let visitor = Visitor::new(host, call.args(), Printed::default());
                 metered(self.store_visited(visitor), fuel, |store| {
-                    drive(store, (procedures, name, call), errands)
+                    drive(store, (procedures, name, call), errands, fuel)
                 })
             }
         };
@@ -158,7 +158,7 @@ impl Wasm {
             Ok((ran, burned)) => {
                 // What ran burned, whatever it came to.
                 session.burn(burned);
-                ran
+                within(session.burned(), fuel).map_or_else(|out| out, |()| ran)
             }
             Err(refused) => Ran::Refused(refused),
         }
@@ -189,14 +189,15 @@ impl Wasm {
         let printed = Printed::default();
         let visitor = Visitor::new(host, call.args(), printed.clone());
         let errands = (&mailbox, call, &mut *session);
-        let (served, burned) = metered(self.store_visited(visitor), body.fuel().get(), |store| {
-            web::serve(store, handler, (request, body.bodies()), errands)
+        let fuel = body.fuel().get();
+        let (served, burned) = metered(self.store_visited(visitor), fuel, |store| {
+            web::serve(store, handler, (request, body.bodies()), errands, fuel)
         })
         .map_err(Ran::Refused)?;
         session.print(&printed.text());
         // What ran burned, whatever it came to.
         session.burn(burned);
-        served
+        within(session.burned(), fuel).and(served)
     }
 
     /// A store of procedures that import the host alone.
@@ -227,6 +228,27 @@ fn metered<T, R>(
     Ok((done, fuel.saturating_sub(left)))
 }
 
+/// Whether a call that burned `burned` is within its `fuel`: it ran out of
+/// it if not, as one whose instructions alone burn it all does.
+fn within(burned: u64, fuel: u64) -> Result<(), Ran> {
+    if burned > fuel {
+        return Err(Ran::Trapped(Trap::OutOfFuel.into()));
+    }
+    Ok(())
+}
+
+/// Does `errand` on `session`, as `call` asks. A call whose errands alone
+/// moved more than its `fuel` goes no further: the engine does not see what
+/// they cost.
+fn done(
+    errand: Errand,
+    (session, call): (&mut Calling<'_, '_>, &Call),
+    fuel: u64,
+) -> Result<(), Ran> {
+    errand(session, call).map_err(|_| Ran::Refused(Refused::Unread))?;
+    within(session.toll(), fuel)
+}
+
 /// The cards `procedures` say in `store`.
 fn say<T: Send + 'static>(
     store: &mut Store<T>,
@@ -244,11 +266,13 @@ fn say<T: Send + 'static>(
 }
 
 /// Runs the procedure `name` of `procedures`, as `call` asks, in
-/// `store`, doing each errand the host leaves in `mailbox` on `session`.
+/// `store`, doing each errand the host leaves in `mailbox` on `session`
+/// while they are within `fuel`.
 fn drive<T: Send + 'static>(
     store: &mut Store<T>,
     (procedures, name, call): (&ProceduresPre<T>, &str, &Call),
     (mailbox, session): (&Mailbox, &mut Calling<'_, '_>),
+    fuel: u64,
 ) -> Ran {
     let running = async {
         let instance = procedures.instantiate_async(&mut *store).await?;
@@ -271,8 +295,8 @@ fn drive<T: Send + 'static>(
         let Some(errand) = mailbox.asked() else {
             return Ran::Refused(Refused::Stalled);
         };
-        if errand(session, call).is_err() {
-            return Ran::Refused(Refused::Unread);
+        if let Err(stopped) = done(errand, (session, call), fuel) {
+            return stopped;
         }
     }
 }

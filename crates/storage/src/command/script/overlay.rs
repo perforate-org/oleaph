@@ -13,6 +13,11 @@ use super::holding::{Entries, Held, Holding, some};
 use crate::command::txn::{KeyRange, WriteBatch};
 use crate::span::Window;
 
+/// The value that `held` is, without its lifetime.
+fn value(held: Option<&Held>) -> Option<&[u8]> {
+    held.map(|(value, _)| value.as_slice())
+}
+
 /// What a script left keys holding, in key order: a value, or nothing.
 type Writes<'written> =
     iter::Flatten<option::IntoIter<btree_map::Range<'written, Vec<u8>, Option<Held>>>>;
@@ -35,6 +40,30 @@ pub(super) struct Overlay<'held, H: ?Sized> {
     /// While writes may yet be undone, what each key written since held
     /// in `written` before, oldest first.
     undo: Option<Vec<Undo>>,
+    toll: Toll,
+}
+
+/// What a script moved, as the instructions that would take as long.
+#[derive(Debug, Clone, Copy, Default)]
+struct Toll(u64);
+
+impl Toll {
+    /// What coming to one key counts as. A byte of a value counts as one.
+    const KEY: u64 = 100;
+
+    /// Counts a value read or written, if there was one.
+    fn value(&mut self, value: Option<&[u8]>) {
+        let bytes = value.map_or(0, <[u8]>::len);
+        self.0 = self
+            .0
+            .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+    }
+
+    /// Counts a key it came to in a range, whether it is one of those it
+    /// found or not.
+    const fn key(&mut self) {
+        self.0 = self.0.saturating_add(Self::KEY);
+    }
 }
 
 /// A key a script wrote, and what `written` held for it before: nothing
@@ -47,20 +76,33 @@ impl<'held, H: Holding + ?Sized> Overlay<'held, H> {
             holding,
             written: BTreeMap::new(),
             undo: None,
+            toll: Toll(0),
         }
+    }
+
+    /// What the script moved so far, in instructions: each byte of the values
+    /// it read or wrote, and each key it came to in a range.
+    pub(super) const fn toll(&self) -> u64 {
+        self.toll.0
     }
 
     /// What `key` holds now.
     pub(super) fn held(&mut self, key: &[u8]) -> Result<Option<Held>, H::Error> {
-        match self.written.get(key) {
-            Some(written) => Ok(written.clone()),
-            None => self.holding.held(key),
-        }
+        let held = match self.written.get(key) {
+            Some(written) => written.clone(),
+            None => self.holding.held(key)?,
+        };
+        self.toll.value(value(held.as_ref()));
+        Ok(held)
     }
 
     /// What each of `keys`, which lie beside the graph, holds.
     pub(super) fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<Held>>, H::Error> {
-        self.holding.beside(keys)
+        let found = self.holding.beside(keys)?;
+        for held in &found {
+            self.toll.value(value(held.as_ref()));
+        }
+        Ok(found)
     }
 
     /// The entries that each of `windows`, which lie beside the graph, asks
@@ -70,7 +112,12 @@ impl<'held, H: Holding + ?Sized> Overlay<'held, H> {
         windows: &[Window],
         most: usize,
     ) -> Result<Option<Vec<Entries>>, H::Error> {
-        self.holding.windows(windows, most)
+        let found = self.holding.windows(windows, most)?;
+        for (_, value) in found.iter().flatten().flatten() {
+            self.toll.key();
+            self.toll.value(Some(value));
+        }
+        Ok(found)
     }
 
     /// Leaves `key` as `left` says.
@@ -85,6 +132,7 @@ impl<'held, H: Holding + ?Sized> Overlay<'held, H> {
 
     /// Leaves `key` holding `now`, as a write that may be undone.
     pub(super) fn write(&mut self, key: Vec<u8>, now: Option<Held>) {
+        self.toll.value(value(now.as_ref()));
         match &mut self.undo {
             Some(undo) => {
                 let before = self.written.insert(key.clone(), now);
@@ -164,8 +212,8 @@ impl<'held, H: Holding + ?Sized> Overlay<'held, H> {
         let asked = (order, range, take);
         let writes = among(&self.written, range);
         match order {
-            Order::Ascending => first(&mut *self.holding, asked, writes),
-            Order::Descending => first(&mut *self.holding, asked, writes.rev()),
+            Order::Ascending => first((&mut *self.holding, &mut self.toll), asked, writes),
+            Order::Descending => first((&mut *self.holding, &mut self.toll), asked, writes.rev()),
         }
     }
 
@@ -272,10 +320,12 @@ impl<H: Holding + ?Sized> Walk<'_, H> {
 /// has in `range`, once `writes`, which come in that order too, left
 /// each of theirs a value or nothing.
 ///
+/// Each key it comes to counts in `toll`, those the script removed too.
+///
 /// It reads of `holding` the keys it takes, those of `writes` that come before
 /// the last of them, and at most about as many again.
 fn first<'written, H: Holding + ?Sized>(
-    holding: &mut H,
+    (holding, toll): (&mut H, &mut Toll),
     (order, range, take): (Order, &KeyRange, u64),
     mut writes: impl Iterator<Item = (&'written Vec<u8>, &'written Option<Held>)>,
 ) -> Result<Vec<Vec<u8>>, H::Error> {
@@ -303,6 +353,7 @@ fn first<'written, H: Holding + ?Sized>(
                 Order::Descending => written.cmp(key),
             },
         };
+        toll.key();
         match first {
             Ordering::Less => {
                 found.extend(held.take().map(|Met(key)| key));
@@ -455,5 +506,31 @@ mod tests {
         let unwritten = KeyRange::new(Bound::Unbounded, Bound::Excluded(&[100]));
         assert_eq!(sure(overlay.count(&unwritten)), 100);
         assert_eq!(counted.1, 1 + 14 + 3);
+    }
+
+    /// Each byte of a value counts, and each key a read came to, also one
+    /// that the script removed.
+    #[test]
+    fn what_a_script_moves_is_counted() {
+        let all = KeyRange::new(Bound::Unbounded, Bound::Unbounded);
+        let mut counted = Counted::holding(0..5);
+        let mut overlay = Overlay::new(&mut counted);
+        assert_eq!(overlay.toll(), 0);
+        overlay.write(vec![5], Some((vec![0; 30], Lifetime::Lasting)));
+        assert_eq!(overlay.toll(), 30, "written");
+        assert!(sure(overlay.held(&[5])).is_some());
+        assert_eq!(overlay.toll(), 60, "read back");
+        assert!(sure(overlay.held(&[0])).is_some());
+        assert_eq!(overlay.toll(), 61, "read of what was held");
+        assert!(sure(overlay.held(&[9])).is_none());
+        overlay.write(vec![0], None);
+        assert_eq!(overlay.toll(), 61, "nothing moved");
+        assert_eq!(
+            sure(overlay.first_in(Order::Ascending, &all, 2)),
+            [[1], [2]]
+        );
+        assert_eq!(overlay.toll(), 361, "one removed and two found");
+        assert_eq!(sure(overlay.first_in(Order::Descending, &all, 1)), [[5]]);
+        assert_eq!(overlay.toll(), 461);
     }
 }
