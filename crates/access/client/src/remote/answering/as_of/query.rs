@@ -122,8 +122,8 @@ impl<M: Keys> Graph for Whole<'_, '_, M> {
 
     const DISTANCE: Distance = Distance::Near;
 
-    fn has(&self, vgp: Vgp) -> bool {
-        self.part.holds(vgp)
+    fn has(&self, _vgp: Vgp) -> bool {
+        true
     }
 
     async fn read<A: Ask + Send + Sync>(
@@ -190,5 +190,49 @@ impl<M: Keys> Graph for Whole<'_, '_, M> {
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Self::Error> {
         self.part.paged(pages).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::FutureExt as _;
+    use lara_graph::NodeLabel;
+    use oleaph_gql::Graph as _;
+    use oleaph_graph::{Answer, Applied as Changed, Change, Vgp};
+    use oleaph_shard::{Applied, ShardState};
+    use oleaph_storage::{Command, Deadline, Outcome, Sure as _, Version};
+
+    use super::super::part::Part;
+    use super::Whole;
+
+    #[test]
+    fn the_whole_graph_tells_of_many_vertices_at_once_which_carry_a_label() {
+        let mut state = ShardState::default();
+        let now = Deadline::from_millis(10);
+        let label = NodeLabel::new(0);
+        let vertices = [(1, vec![label]), (2, Vec::new()), (3, vec![label])].map(|(at, labels)| {
+            let vgp = Vgp::new(7);
+            let command = Command::Graph(Change::AddNode { vgp, labels });
+            let applied = state.apply_noting(Version::new(at), now, command, |_| {});
+            match applied.sure() {
+                Applied::Data(Outcome::Graphed {
+                    answer: Answer::Applied(Changed::Added(vertex)),
+                    ..
+                }) => vertex,
+                applied => panic!("a vertex is added: {applied:?}"),
+            }
+        });
+        let later = Command::Kv(oleaph_storage::WriteBatch::new());
+        let after = Deadline::from_millis(20);
+        let _later = state
+            .apply_noting(Version::new(4), after, later, |_| {})
+            .sure();
+        let part = Part::new((&state).into(), now);
+        let whole = Whole {
+            part: &part,
+            most: 9,
+        };
+        let carry = whole.labeled(&vertices, label).now_or_never().unwrap();
+        assert_eq!(carry.unwrap(), Some(vec![true, false, true]));
     }
 }

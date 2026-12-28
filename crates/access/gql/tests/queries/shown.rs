@@ -77,6 +77,17 @@ fn what_an_answer_shows_takes_no_trip_of_its_own() {
     }
 }
 
+/// What the graph has is read for all rows into places beside theirs, of which
+/// none is that of a name within an expression.
+#[test]
+fn a_name_within_an_expression_keeps_out_of_what_is_read_beside_it() {
+    let held = chain(4, "far");
+    let text = "MATCH (a:N) RETURN LET y = 7 IN a.note END AS note, a.x AS x ORDER BY x";
+    let found = held.gql(text, &BTreeMap::new()).unwrap();
+    let wanted = (0..4).map(|x| [Value::Text("far".to_owned()), Value::Int64(x)]);
+    assert_eq!(found.rows(), wanted.collect::<Vec<_>>());
+}
+
 #[test]
 fn what_a_walk_or_another_query_brings_is_shown_likewise() {
     let held = chain(8, "");

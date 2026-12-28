@@ -97,3 +97,20 @@ pub(super) fn picked<T: Clone>(from: &[T], places: &[u32]) -> Vec<T> {
     picked.extend(places.iter().filter_map(at));
     picked
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::hash::BuildHasher as _;
+
+    use super::Spread;
+
+    #[test]
+    fn numbers_that_differ_in_any_bit_are_spread_apart() {
+        let spread = Spread::default();
+        let long = (0..64).map(|bit| spread.hash_one(1_u64.rotate_left(bit)));
+        assert_eq!(long.collect::<HashSet<_>>().len(), 64);
+        let short = (0..32).map(|bit| spread.hash_one(1_u32.rotate_left(bit)));
+        assert_eq!(short.collect::<HashSet<_>>().len(), 32);
+    }
+}

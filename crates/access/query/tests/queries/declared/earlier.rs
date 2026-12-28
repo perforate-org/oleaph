@@ -3,8 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_client::Snapshot;
-use oleaph_query::{Queries, Text, Value};
+use oleaph_client::{Moment, Snapshot};
+use oleaph_gql::{Parsed, Query};
+use oleaph_query::{Catalogs, Queries, Text, Value};
 
 use super::{Asked, over};
 use crate::graph::HERE;
@@ -48,5 +49,29 @@ fn a_table_says_nothing_of_the_moments_before_it() {
         }
         let none = "MATCH (:person)-[:knows]->(b) WHERE NOT b IS LABELED person RETURN count(*)";
         assert_eq!(asked.gql(none).await, [[Value::Int64(0)]]);
+    });
+}
+
+#[test]
+fn a_query_goes_by_a_table_once_it_is_declared() {
+    over(406, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .writes("INSERT (:person {no: 1})-[:knows]->(:person {no: 2})")
+            .await;
+        for table in [
+            "CREATE TABLE person (no INTEGER PRIMARY KEY)",
+            "CREATE EDGE TABLE knows (FROM person TO person)",
+        ] {
+            asked.does(table).await;
+        }
+        let catalog = Catalogs::new(cluster).read(HERE).await.unwrap();
+        let text = Text::gql("MATCH (:person)-[:knows]->(b:person) RETURN count(*)".to_owned());
+        let parsed = Parsed::of(&text).unwrap();
+        let query = Query::new(&parsed, &catalog, &BTreeMap::new()).unwrap();
+        assert!(query.heeds(), "every edge leads to a person");
+        let graph = Moment::at(cluster, HERE, Snapshot::now(cluster, HERE).moment());
+        let found = query.spread(&graph).await.unwrap();
+        assert!(query.is_sure(found.mark()), "the graph says so");
     });
 }

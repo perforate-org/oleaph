@@ -295,3 +295,27 @@ pub(super) async fn columns_of<G: Graph>(
     }
     Ok(Some(columns))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use leaph_gql::Value;
+
+    use super::inner;
+    use crate::plan::Slot;
+    use crate::plan::expr::Expr;
+
+    #[test]
+    fn the_places_within_an_expression_are_those_of_its_own_names() {
+        let outer = Slot::FIRST;
+        let first = outer.next();
+        let second = first.next();
+        let one = || Expr::Constant(Value::Int64(1));
+        let deep = Expr::Let(second, Box::new([Expr::Bound(outer), Expr::Bound(second)]));
+        let mut expr = Expr::Let(first, Box::new([one(), deep]));
+        let mut places = BTreeSet::new();
+        inner(&mut expr, &mut places);
+        assert_eq!(places, BTreeSet::from([first, second]));
+    }
+}
