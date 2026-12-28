@@ -251,6 +251,7 @@ mod tests {
             part: &part,
             most: 9,
         };
+        assert!(whole.has(Vgp::new(7)));
         let carry = whole.labeled(&vertices, LABEL).now_or_never().unwrap();
         assert_eq!(carry.unwrap(), Some(vec![true, false, true]));
         let degrees = whole.degrees(&vertices, LEADS, Direction::Outgoing);
