@@ -747,8 +747,8 @@ fn who_signed_a_request_to_what_is_no_app_is_told() {
     let now = oleaph_storage::Deadline::from_millis(NOW);
     let (signer, principal) = signer_of(1);
     let mut asked = Request::get("/seen").header("host", "x").body(());
-    let who = |asked: &Request<()>, body: &[u8]| {
-        let (parts, ()) = asked.clone().into_parts();
+    let who = |request: &Request<()>, body: &[u8]| {
+        let (parts, ()) = request.clone().into_parts();
         crate::caller(&parts, body, (now, &oleaph_crypto::Trust::keys_only()))
     };
     let asked = asked.as_mut().unwrap();
