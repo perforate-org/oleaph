@@ -225,6 +225,9 @@ fn what_is_granted_of_some_rows_is_told_as_policies() {
     }
 }
 
+//= docs/queries.md#seeing-what-is-granted
+//# Others see their own and those of `PUBLIC`, and are not told that there is
+//# a condition, since that would tell them that something is hidden.
 #[test]
 fn another_is_told_what_is_theirs_and_not_that_something_is_hidden() {
     let grants = [
@@ -378,6 +381,10 @@ fn counting(catalog: &Catalog, text: &str) -> Catalog {
     counting
 }
 
+//= docs/queries.md#seeing-what-is-granted
+//# A sequence is listed only to those who see the column that it belongs to,
+//# and `has_sequence_privilege(…, 'USAGE')` says whether they may take its
+//# numbers.
 #[test]
 fn numbers_are_for_whoever_may_make_or_write_what_has_them() {
     let mut catalog = Catalog::default();

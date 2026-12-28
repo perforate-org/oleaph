@@ -192,3 +192,7 @@ quote = "or `Disagreed` after 30 seconds"
 [[spec]]
 target = "docs/apps.md#call-out-over-http"
 quote = "Only the status, the body and `content-type` are compared"
+
+[[spec]]
+target = "docs/apps.md#link-a-repository"
+quote = "No file is written over, and a publisher that is there already is not added again."

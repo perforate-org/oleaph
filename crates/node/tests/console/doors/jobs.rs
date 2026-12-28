@@ -267,6 +267,9 @@ fn a_gitlab_of_ones_own_publishes_an_app_and_shows_its_merge_requests() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/apps.md#link-a-repository
+//# No file is written over, and a publisher that is there already is not added
+//# again.
 #[test]
 fn a_linked_repository_deploys_with_no_more_said() {
     let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

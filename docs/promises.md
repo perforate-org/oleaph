@@ -34,6 +34,7 @@ below are covered so far.
 | put a version next to the live one, for a controller to make live | Model: [`approved`](../specs/publish/publish.qnt) |
 | Uninstalling an app removes its publishers. | Test: [`an_app_that_is_uninstalled_loses_its_publishers`](../crates/meta/src/apps/publishers/tests.rs) |
 | The last 100 are kept, until the app is uninstalled. | Test: [`the_newest_changes_of_an_app_stay`](../crates/meta/src/apps/history/tests.rs) |
+| No file is written over, and a publisher that is there already is not added again. | Test: [`what_a_project_has_is_not_written_over`](../crates/node/src/client/installing/linking.rs); Test: [`a_linked_repository_deploys_with_no_more_said`](../crates/node/tests/console/doors/jobs.rs) |
 | The app is removed 14 days after its last version if no job closes it. | Test: [`an_app_has_so_many_stand_ins_at_once_and_each_for_so_long`](../crates/meta/src/apps/publications/tests.rs) |
 | An app has at most 10 of these at a time. | Test: [`an_app_has_so_many_stand_ins_at_once_and_each_for_so_long`](../crates/meta/src/apps/publications/tests.rs) |
 | An app of your own gets such a name two days after the app for the pull request went, at the earliest. | Test: [`an_app_in_its_own_right_never_goes_with_a_pull_request`](../crates/meta/src/apps/publications/tests.rs) |
@@ -263,6 +264,15 @@ below are covered so far.
 | The error for a bad row names its line and column. | Test: [`a_row_that_is_none_is_told_of_with_its_place`](../crates/access/doors/postgres/src/serve/tests/copying.rs) |
 | `src` and `dst` of an edge table are given as the primary keys of the rows at the ends. | Test: [`edges_come_between_the_rows_that_they_name`](../crates/access/doors/postgres/src/serve/tests/copying.rs) |
 
+## [Protect a node from crowds and attacks](protection.md)
+
+| Promise | Backed by |
+| --- | --- |
+| An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of those connections: 32 at least and 1,024 at most. | Test: [`how_many_one_network_may_take_is_bounded_both_ways`](../crates/host/doors/src/room.rs); Test: [`those_from_one_network_leave_places_to_others`](../crates/host/doors/src/room.rs); Test: [`those_of_one_network_are_from_one_place`](../crates/host/doors/src/room.rs) |
+| **A proxy on the same machine has no such limit,** nor has any other connection from there. | Test: [`those_from_this_machine_may_come_from_anywhere`](../crates/host/doors/src/room.rs) |
+| **Every port keeps some connections for its own clients**, 64 at most | Test: [`a_crowd_at_one_door_leaves_places_at_another`](../crates/host/doors/src/room.rs); Test: [`a_large_room_keeps_no_more_than_enough_for_a_door`](../crates/host/doors/src/room.rs) |
+| **Clients that stand still are let go.** | Test: [`a_client_that_sends_half_a_request_is_let_go_and_a_quiet_one_is_not`](../crates/access/doors/resp/src/serve/tests.rs); Test: [`a_guest_that_takes_nothing_of_what_it_is_sent_is_given_up`](../crates/host/doors/src/tests.rs); Test: [`a_client_without_tls_that_never_ends_what_it_asks_is_let_go`](../crates/host/edge/src/tests/clients.rs) |
+
 ## [GQL and SQL](queries.md)
 
 | Promise | Backed by |
@@ -297,6 +307,8 @@ below are covered so far.
 | `REVOKE` takes back everything that it covers | Test: [`what_is_revoked_is_all_that_it_covers`](../crates/access/query/tests/queries/granted/tabled.rs) |
 | `ON ALL TABLES` grants on the tables there are now, not on later ones. | Test: [`all_tables_are_those_that_there_are`](../crates/access/gql/src/parsed/permitting/tests.rs) |
 | `GRANT` and `REVOKE`, in either language, can be part of a transaction. | Test: [`a_transaction_grants_with_all_else_that_it_does`](../crates/access/query/tests/queries/granted/tabled.rs) |
+| A sequence is listed only to those who see the column that it belongs to, and `has_sequence_privilege(…, 'USAGE')` says whether they may take its numbers. | Test: [`the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers`](../crates/access/query/tests/queries/granted.rs); Test: [`numbers_are_for_whoever_may_make_or_write_what_has_them`](../crates/access/system/tests/clients/granted.rs) |
+| Others see their own and those of `PUBLIC`, and are not told that there is a condition, since that would tell them that something is hidden. | Test: [`another_is_told_what_is_theirs_and_not_that_something_is_hidden`](../crates/access/system/tests/clients/granted.rs) |
 
 ## [Redis clients](redis.md)
 

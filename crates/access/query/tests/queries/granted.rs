@@ -234,6 +234,10 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
     });
 }
 
+//= docs/queries.md#seeing-what-is-granted
+//# A sequence is listed only to those who see the column that it belongs to,
+//# and `has_sequence_privilege(…, 'USAGE')` says whether they may take its
+//# numbers.
 #[test]
 fn the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers() {
     SimRuntime::with_seed(71).block_on(async {

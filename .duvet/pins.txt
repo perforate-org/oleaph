@@ -41,12 +41,13 @@ eec32d1a76db973e crates/access/doors/resp/src/connection/tests.rs a_failing_comm
 41de0b50766e668d crates/access/doors/resp/src/connection/tests.rs an_add_within_bounds_spends_only_what_is_there
 1fc744229dd59cec crates/access/doors/resp/src/connection/tests.rs del_removes_keys_on_several_shards_one_by_one
 97f8a2ef6062fb95 crates/access/doors/resp/src/connection/tests.rs keys_watched_or_queued_on_several_shards_are_refused
-c9104a1239ed05ae crates/access/doors/resp/src/connection/tests.rs keys_written_other_ways_are_no_redis_keys
+b44ab966efce100f crates/access/doors/resp/src/connection/tests.rs keys_written_other_ways_are_no_redis_keys
 4bc0494bb753f079 crates/access/doors/resp/src/connection/tests/cluster.rs a_key_of_another_gateway_s_slot_is_moved
 f78e76b2c6ae8d8b crates/access/doors/resp/src/connection/tests/hash.rs a_key_holds_a_string_or_a_hash
 724cb0414e8cea32 crates/access/doors/resp/src/frame.rs a_request_past_the_limit_is_refused_before_it_arrives
 248a7e3e577539b7 crates/access/doors/resp/src/keyspace/cluster/tests.rs a_gateway_sends_a_client_to_the_slot_s_leader
 2e3f535bfcf697d4 crates/access/doors/resp/src/keyspace/cluster/tests.rs slots_without_a_leader_with_a_gateway_are_the_gateway_s_own
+1d6ddb59d8f456af crates/access/doors/resp/src/serve/tests.rs a_client_that_sends_half_a_request_is_let_go_and_a_quiet_one_is_not
 487ac6bfdc0503f3 crates/access/doors/search/src/grant.rs a_grant_is_kept_without_its_key
 4e46e400ed11f564 crates/access/doors/search/src/tests.rs a_search_asks_for_so_much_and_no_more
 c27abf31cab735d1 crates/access/doors/search/src/tests.rs documents_are_put_and_found
@@ -123,6 +124,7 @@ c58f75bb507ad807 crates/access/query/tests/queries/app/granted.rs an_app_tells_i
 e220fef355d2a80a crates/access/query/tests/queries/edits.rs what_queries_at_once_insert_conflicts_with_what_the_others_did
 10248866e500d790 crates/access/query/tests/queries/granted.rs nobody_reads_a_secret_that_was_written_once_they_may_not
 48e1b18cc25a6793 crates/access/query/tests/queries/granted.rs one_is_answered_as_if_there_were_what_they_may_see
+8e58a295cf70e1f8 crates/access/query/tests/queries/granted.rs the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers
 86574322ad1bef47 crates/access/query/tests/queries/granted.rs the_system_tells_of_the_tables_that_one_may_see
 eeac0941b85beba7 crates/access/query/tests/queries/granted/tabled.rs a_transaction_grants_with_all_else_that_it_does
 8712029fd44d3225 crates/access/query/tests/queries/granted/tabled.rs what_is_revoked_is_all_that_it_covers
@@ -134,6 +136,8 @@ b32ad454fb19c6c6 crates/access/query/tests/queries/indexes.rs an_index_is_made_a
 4be49fdca3f8af57 crates/access/query/tests/queries/moved.rs an_answer_is_of_one_moment_while_partitions_move
 742b6757687fe3d7 crates/access/query/tests/queries/tables.rs a_table_keeps_its_name_whatever_the_case_it_is_written_in
 d83460dc4029b606 crates/access/query/tests/queries/tables.rs the_same_graph_is_asked_in_both_languages
+2dc077a96dbae80c crates/access/system/tests/clients/granted.rs another_is_told_what_is_theirs_and_not_that_something_is_hidden
+c60debc3b5661947 crates/access/system/tests/clients/granted.rs numbers_are_for_whoever_may_make_or_write_what_has_them
 46587fb27c0a4197 crates/checks/sim/tests/sim/byzantine.rs a_lying_member_cannot_break_serializability
 3f010c9120729abe crates/checks/sim/tests/sim/direct.rs an_mset_over_two_shards_sets_all_or_none
 4788b453a74bbbce crates/checks/sim/tests/sim/direct.rs concurrent_increments_apply_once_each
@@ -171,7 +175,15 @@ daee2ce2eb2665dd crates/host/console/src/origin.rs a_console_is_opened_where_a_b
 32607024906964b3 crates/host/console/src/tests.rs a_browser_signs_in_with_a_link_and_then_with_its_key
 78a7225cfe541a47 crates/host/console/src/tests.rs an_invitation_lasts_ten_minutes
 72e078c615348051 crates/host/console/src/tests.rs an_operator_whose_file_is_removed_is_none
+6aeeae3f8e937186 crates/host/doors/src/room.rs a_crowd_at_one_door_leaves_places_at_another
+57570e6c43ad2018 crates/host/doors/src/room.rs a_large_room_keeps_no_more_than_enough_for_a_door
+981c1a06d8790df8 crates/host/doors/src/room.rs how_many_one_network_may_take_is_bounded_both_ways
+ce65e1f9c8a14c25 crates/host/doors/src/room.rs those_from_one_network_leave_places_to_others
+90ffa81762c8caec crates/host/doors/src/room.rs those_from_this_machine_may_come_from_anywhere
+8e741c5bfa493a52 crates/host/doors/src/room.rs those_of_one_network_are_from_one_place
+e213e0df7f53f00d crates/host/doors/src/tests.rs a_guest_that_takes_nothing_of_what_it_is_sent_is_given_up
 ba956eb4b4a7aa8d crates/host/edge/src/tests.rs a_request_says_whom_it_comes_from_as_the_server_saw_and_not_as_it_claims
+d1a365f821b19530 crates/host/edge/src/tests/clients.rs a_client_without_tls_that_never_ends_what_it_asks_is_let_go
 d8495d17dde4ebca crates/host/edge/src/tests/clients.rs a_request_is_told_alike_in_either_version_of_http
 162198e28da65166 crates/host/edge/src/tests/clients.rs whoever_comes_without_tls_is_sent_to_the_edge
 ebbd809533327f9a crates/host/publish/src/tests.rs a_pull_request_s_job_puts_an_app_of_its_own_and_removes_it
@@ -251,6 +263,7 @@ e5f95de1737f3096 crates/node/src/chores/archive.rs old_files_are_removed_every_h
 13982716d119c88d crates/node/src/client.rs a_balance_says_when_what_nobody_pays_for_is_erased
 940d728e7272a731 crates/node/src/client/doors/certified.rs a_certificate_of_no_use_is_told_once
 457fa6b52acbd7a2 crates/node/src/client/doors/engine/origins.rs what_is_told_of_a_source_has_no_password
+88994a6cd73c6e85 crates/node/src/client/installing/linking.rs what_a_project_has_is_not_written_over
 23add74b9543b04d crates/node/src/client/keeping.rs a_round_tells_of_a_place_that_is_not_paid_for
 be316a181fc05ebe crates/node/src/client/keeping.rs an_operator_is_told_in_time_to_pay
 f8ca2d4518e8c771 crates/node/src/shown/others.rs what_a_node_said_last_is_kept_once_it_is_silent
@@ -273,6 +286,7 @@ c749f29e49ce6fc9 crates/node/tests/console/doors/edge.rs a_node_has_certificates
 a4cc6f546e9faf08 crates/node/tests/console/doors/edge.rs what_nodes_share_is_sealed_by_a_new_key_as_a_node_starts
 8e929aa3d86f220c crates/node/tests/console/doors/engine.rs an_index_is_filled_from_a_table_and_follows_it
 4cef07dffe6c84c9 crates/node/tests/console/doors/engine.rs what_is_put_is_found_at_once_and_after_the_engine_starts_again
+d41dedbad7765807 crates/node/tests/console/doors/jobs.rs a_linked_repository_deploys_with_no_more_said
 c84aa051728a0dfe crates/node/tests/console/doors/redis.rs a_redis_client_selects_a_space_by_its_number
 9beab1b4595fc01a crates/node/tests/console/lasting.rs a_bft_space_comes_back_from_copies_of_its_archive
 11e401190c15298c crates/node/tests/console/lasting.rs a_cluster_comes_back_from_copies_of_its_archive

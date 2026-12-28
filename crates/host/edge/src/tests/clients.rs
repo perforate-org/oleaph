@@ -162,6 +162,8 @@ async fn a_client_that_begins_the_handshake_alone_is_let_go() {
     assert!(is_closed(&mut begun, Duration::from_secs(9)).await);
 }
 
+//= docs/protection.md#connections
+//# **Clients that stand still are let go.**
 #[tokio::test(start_paused = true)]
 async fn a_client_without_tls_that_never_ends_what_it_asks_is_let_go() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
