@@ -11,6 +11,7 @@ use hyper::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use oleaph_shard::SpaceId;
+use oleaph_support_pages::{Page, Works};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -523,6 +524,26 @@ async fn a_part_of_an_object_or_of_a_bucket_is_not_taken_for_it() {
     )
     .await;
     assert_eq!(named.status, StatusCode::NO_CONTENT);
+}
+
+#[test]
+fn the_page_of_s3_tells_what_works() {
+    let page = Page::read(include_str!("../../../../../docs/support/s3.md"));
+    assert!(page.rows().len() > 20, "{}", page.rows().len());
+    for works in [Works::Yes, Works::No] {
+        for example in page.examples(works) {
+            let (method, rest) = example.split_once(' ').unwrap_or_default();
+            let (target, header) = rest.split_once(' ').unwrap_or((rest, ""));
+            let header: Vec<_> = header.split_once(": ").into_iter().collect();
+            let method = method.parse().unwrap_or_default();
+            let read = asked(&method, target, &header);
+            let right = match works {
+                Works::Yes => read.is_ok(),
+                Works::No => read == Err(Fault::NotImplemented),
+            };
+            assert!(right, "{works:?}: {example}: {read:?}");
+        }
+    }
 }
 
 #[test]
