@@ -53,7 +53,9 @@ shard what its image says, in an [`ImageReport`](../../crates/meta/src/nodes/ima
   if it has not by then.
 - Restoring a space to a past moment. The archive has old images too, and a restore runs the log
   from one of them. The bodies come from the archive's copy of the meta shard, so a body stays
-  there until the archive has an image of every shard from after the last replica was past it.
+  there until the archive has an image of every shard from after the last replica was past it, and
+  for some twenty minutes more: a restore to just before that image reads the meta shard a little
+  later than it.
 - An app's kept versions are only those it runs. The rule is the same for those before it.
 - A space has one app. With more, a leader may lack the compiled version of one, and then logs the
   others at once with that app marked as left alone. The shard keeps its old stamp then, since it

@@ -322,16 +322,27 @@ impl Archive {
         Library::new(move || archive.recorded(at).ok().flatten(), find)
     }
 
-    /// The moment, by any node's clock, that the last image of each of
-    /// `shards` was taken after: `None` when one has none.
+    /// The moment, by any node's clock, that an image of each of `shards` was
+    /// taken after, if the meta shard may lose at `now` what they need no
+    /// more: `None` when one has none.
+    ///
+    /// A restore to just before an image plays the log from the one before it,
+    /// and reads the meta shard as of ten minutes after that moment
+    /// ([`Archive::recorded`]). So an image counts once those are over, and as
+    /// long again for what the clocks of nodes differ by.
     ///
     /// # Errors
     ///
     /// When it cannot be read.
-    pub fn grounded(&self, shards: impl IntoIterator<Item = ShardId>) -> Result<Option<Deadline>> {
+    pub fn grounded(
+        &self,
+        shards: impl IntoIterator<Item = ShardId>,
+        now: Deadline,
+    ) -> Result<Option<Deadline>> {
+        let settled = now.ago(APART).ago(APART);
         let mut oldest = Deadline::MAX;
         for shard in shards {
-            let Some(last) = self.last_base(shard, Deadline::MAX)? else {
+            let Some(last) = self.last_base(shard, settled)? else {
                 return Ok(None);
             };
             oldest = oldest.min(last.clock);

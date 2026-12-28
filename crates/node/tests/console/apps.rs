@@ -5,6 +5,9 @@ use std::io::{Read as _, Write as _};
 
 use oleaph_storage::{Digest, Edition};
 
+#[path = "apps/disuse.rs"]
+mod disuse;
+
 use super::{
     ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, principal_of,
     split_ledger,

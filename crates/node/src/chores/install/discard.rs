@@ -122,25 +122,32 @@ async fn discard(store: &Store, look: Look<'_>) -> Option<usize> {
     if !some.ok()? {
         return Some(0);
     }
+    let now = Deadline::of(SystemTime::now());
     let archived = match look {
         Look::Nowhere => Archived::Nowhere,
         Look::Later => Archived::Since(None),
-        Look::Into(archive) => Archived::Since(grounded(archive.clone(), &registry.ok()?).await?),
+        Look::Into(archive) => {
+            Archived::Since(grounded(archive.clone(), &registry.ok()?, now).await?)
+        }
     };
-    let now = Deadline::of(SystemTime::now());
     oleaph_meta::discard(&meta, now, archived).await.ok()
 }
 
 /// The moment that `archive` has an image of every shard from after which
-/// runs apps by the records of `registry`: `None` when it cannot be read.
-async fn grounded(archive: Archive, registry: &Registry) -> Option<Option<Deadline>> {
+/// runs apps by the records of `registry`, as [`Archive::grounded`] tells at
+/// `now`: `None` when it cannot be read.
+async fn grounded(
+    archive: Archive,
+    registry: &Registry,
+    now: Deadline,
+) -> Option<Option<Deadline>> {
     let spaces = registry.spaces().map(|(_, space)| space);
     let spaces = spaces.filter(|space| space.assurance() == Assurance::Cft);
     let spaces: Vec<SpaceId> = spaces.map(Space::id).collect();
     let shards = registry.placements().map(Placement::shard);
     let shards = shards.filter(|shard| spaces.contains(&shard.space()));
     let shards: Vec<ShardId> = shards.map(Shard::id).collect();
-    let looking = tokio::task::spawn_blocking(move || archive.grounded(shards));
+    let looking = tokio::task::spawn_blocking(move || archive.grounded(shards, now));
     looking.await.ok()?.ok()
 }
 
@@ -156,7 +163,10 @@ pub(crate) mod tests {
     use oleaph_raft::{Member, NodeId, Role, Settings};
     use oleaph_storage::{Command, Install, Lineup, WriteBatch};
 
-    use super::{Archive, Deadline, Discarding, LOOKS, Look, PATIENCE, Revision, ShardId, Store};
+    use super::{
+        Archive, Deadline, Discarding, LOOKS, Look, PATIENCE, Registry, Revision, ShardId, Store,
+        grounded,
+    };
 
     const START: Deadline = Deadline::from_millis(1_000);
 
@@ -205,6 +215,22 @@ pub(crate) mod tests {
             let _put = first.propose(put).await.unwrap();
         }
         assert_eq!(revision(), Revision::new(4));
+    }
+
+    #[tokio::test]
+    async fn an_archive_is_grounded_once_it_has_every_shard_that_runs_apps() {
+        let [node, kept] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let (store, _server) = founded(node.path());
+        let first = leading(&store, ShardId::FIRST).await;
+        let meta = leading(&store, ShardId::META).await;
+        let registry = meta.read_local(|state| Registry::read(state.kv()));
+        let registry = registry.unwrap();
+        let archive = Archive::new(kept.path().to_owned());
+        let grounded = |now| grounded(archive.clone(), &registry, now);
+        assert_eq!(grounded(START).await, Some(None));
+        // Its clock is where it began, as nobody wrote to it.
+        let _sent = archive.round(store.id(), &[first], || START).unwrap();
+        assert_eq!(grounded(START).await, Some(Some(Deadline::ZERO)));
     }
 
     #[test]
