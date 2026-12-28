@@ -1,7 +1,8 @@
 # GQL and SQL
 
-A space holds one graph of nodes and edges, with labels and properties. GQL and SQL ask the
-same graph: what one writes, the other reads. In SQL each label is a table.
+A space holds one graph of nodes and edges, with labels and properties. GQL and SQL ask the same
+graph: what one writes, the other reads. In SQL each label is a table. What of each language works
+is listed for [GQL](support/gql.md) and for [SQL](support/sql.md).
 
 ## Where to ask from
 
@@ -34,8 +35,6 @@ curl -X POST 'http://127.0.0.1:8080/default/_sql' \
 Pass values as parameters, never inside the text of the query. A query that is wrong, not supported
 or that would change something answers `400`. One that cannot compute with the values it found
 answers `422`.
-
-GQL does not find shortest paths yet.
 
 ## Tables and labels
 
