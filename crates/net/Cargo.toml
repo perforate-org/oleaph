@@ -47,7 +47,7 @@ oleaph-wal.workspace = true
 oleaph-web.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [[bench]]
 name = "durability"

@@ -55,6 +55,8 @@ fn hash_fields_add_within_their_bounds() {
     ]);
 }
 
+//= docs/redis.md#what-differs-from-redis
+//# `GET` of a hash answers nil. `SET NX` over a hash answers `WRONGTYPE`.
 #[test]
 fn a_key_holds_a_string_or_a_hash() {
     let wrong = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
