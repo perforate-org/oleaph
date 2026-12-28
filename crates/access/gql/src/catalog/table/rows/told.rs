@@ -246,14 +246,20 @@ mod tests {
 
         // Neither another index of theirs nor one of others tells them apart.
         let (pets, pet) = done(&catalog, "CREATE TABLE pet (id INT PRIMARY KEY)");
-        let of = |rows: Rows| {
-            let key = pets.table(rows).unwrap().primary().unwrap();
-            (rows.carriers(), key.by().clone())
+        let by_key = |keyed: Rows| {
+            let key = pets.table(keyed).unwrap().primary().unwrap();
+            (keyed.carriers(), key.by().clone())
         };
-        let (many, _) = pets.index(&name("many"), of(rows), Sharing::Many).unwrap();
-        let (theirs, _) = many.index(&name("theirs"), of(pet), Sharing::One).unwrap();
+        let (many, _) = pets
+            .index(&name("many"), by_key(rows), Sharing::Many)
+            .unwrap();
+        let (theirs, _) = many
+            .index(&name("theirs"), by_key(pet), Sharing::One)
+            .unwrap();
         assert_eq!(id.since(&ready(&theirs)), None);
-        let (one, _) = theirs.index(&name("one"), of(rows), Sharing::One).unwrap();
+        let (one, _) = theirs
+            .index(&name("one"), by_key(rows), Sharing::One)
+            .unwrap();
         assert_eq!(id.since(&one), None, "it does not know them all yet");
         assert!(id.since(&ready(&one)).is_some());
 
@@ -261,8 +267,8 @@ mod tests {
             ("CREATE TABLE pairs (a INT, b INT, PRIMARY KEY (a, b))", "a"),
             ("CREATE TABLE sums (no DECIMAL(5, 2) PRIMARY KEY)", "no"),
         ] {
-            let (declared, of) = done(&Catalog::default(), other);
-            let keyed = keyed(&declared, of);
+            let (declared, its) = done(&Catalog::default(), other);
+            let keyed = keyed(&declared, its);
             let table = other.split(' ').nth(2).unwrap();
             assert_eq!(apart(&keyed, table, column).since(&keyed), None, "{other}");
         }

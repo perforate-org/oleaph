@@ -172,10 +172,10 @@ mod tests {
         let (catalog, rows) = done(&Catalog::default(), people);
         let key = catalog.table(rows).unwrap().primary().unwrap().clone();
         let of = (rows.carriers(), key.by().clone());
-        let (catalog, id) = catalog.index(key.name(), of, Sharing::One).unwrap();
-        let catalog = catalog.advance(id, Phase::Ready).unwrap();
-        let knows = "CREATE EDGE TABLE knows (FROM person TO person)";
-        let (catalog, edges) = done(&catalog, knows);
+        let (catalog, index) = catalog.index(key.name(), of, Sharing::One).unwrap();
+        let catalog = catalog.advance(index, Phase::Ready).unwrap();
+        let links = "CREATE EDGE TABLE knows (FROM person TO person)";
+        let (catalog, edges) = done(&catalog, links);
         let (Rows::Nodes(person), Rows::Edges(knows)) = (rows, edges) else {
             panic!("vertices, and edges between them");
         };
