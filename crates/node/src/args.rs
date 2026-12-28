@@ -17,6 +17,7 @@
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
 //! oleaph deploy <app> [--preview] [--from <folder>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph deploy <app> [--preview | --pr <number> [--close]] [--from <folder>] [--audience | --key <dir> [--repository <name>] [--branch <name>]] [--to <https url> --publisher <number> [--space <name>]]
+//! oleaph radicle <app> --key <dir> --settings <file> [--branch <name>] [--preview] [--storage <dir>] -- <adapter>...
 //! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
@@ -415,6 +416,7 @@ use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::platform::Platform;
 use crate::args::project::deploying::Deploying;
 use crate::args::project::linking::Linking;
+use crate::args::project::radicle::Radicle;
 use crate::args::seating::Seating;
 use crate::args::tending::{Carrying, Checking, Pruning};
 use crate::args::upkeep::Upkeep;
@@ -488,6 +490,9 @@ pub enum Invocation {
     /// Put an app and its files in place, as one of the controllers of its
     /// space or as a CI job.
     Deploy(Deploying),
+    /// Put an app in place each time a Radicle node's CI broker tells of new
+    /// code: this is run by the broker.
+    Radicle(Radicle),
     /// Have the CI jobs of a repository deploy an app.
     Link(Box<(Joining, Linking)>),
     /// Open or erase a space that shares its shard with others.
@@ -1338,6 +1343,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
         Some("deploy") => Deploying::parse(args).map(Invocation::Deploy),
+        Some("radicle") => Radicle::parse(args).map(Invocation::Radicle),
         Some("link") => Linking::parse(args).map(|asked| Invocation::Link(Box::new(asked))),
         Some("space") => lodger(args).map(Invocation::Space),
         Some("redis") => redis(args).map(Invocation::Redis),
