@@ -3317,6 +3317,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "rustls",
+ "thiserror",
  "tokio",
  "webpki-roots 1.0.12",
 ]
@@ -3685,6 +3686,7 @@ dependencies = [
 name = "oleaph-node"
 version = "0.0.1"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.22.1",
  "blake3",
  "futures-util",
@@ -3708,6 +3710,7 @@ dependencies = [
  "oleaph-deploy",
  "oleaph-doors",
  "oleaph-edge",
+ "oleaph-fetch",
  "oleaph-filecoin",
  "oleaph-http",
  "oleaph-index",
@@ -3864,12 +3867,17 @@ dependencies = [
  "hyper",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-deploy",
  "oleaph-fetch",
  "oleaph-jobs",
  "oleaph-meta",
+ "oleaph-objects",
  "oleaph-storage",
  "parking_lot",
+ "serde",
  "serde_json",
+ "sha2 0.11.2",
+ "tempfile",
  "thiserror",
  "tokio",
 ]

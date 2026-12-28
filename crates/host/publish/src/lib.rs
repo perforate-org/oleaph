@@ -6,18 +6,41 @@
 //!
 //! ```text
 //! GET  /_publish/<space>/<publisher>
-//! POST /_publish/<space>/<publisher>?right=<live|candidate>&turn=<turn>&body=<hash>&files=<hash>
+//! POST /_publish/<space>/<publisher>?<ask>
+//! POST /_publish/<space>/<publisher>/files?<ask>
+//! GET  /_publish/<space>/<publisher>/files/<name>?<ask>
+//! PUT  /_publish/<space>/<publisher>/files/<key>?<ask>
 //! ```
 //!
-//! The `GET` answers `{"app": "shop", "turn": 3}`: the app whose versions the
-//! publisher puts, and how often its live version has changed. The job then
-//! has its service sign a token whose audience is the hash of all it is to
-//! ask for ([`oleaph_jobs::Ask::audience`]), which is what the `POST` says:
-//! the publisher, whether the version goes live or waits to be tried, the
-//! turn it follows, the hash of the app (`body`), and that of the list of its
-//! files (`files`), 64 hexadecimal digits each. It sends the token as
-//! `authorization: Bearer <token>`, and as the body the version
-//! ([`Consignment::to_bytes`]). The answer is JSON:
+//! The first answers `{"app": "shop", "turn": 3, "bucket": "site"}`: the app
+//! whose versions the publisher puts, how often its live version has changed,
+//! and the bucket that its files go to, or `null`. The job then has its
+//! service sign a token whose audience is the hash of all it is to ask for
+//! ([`oleaph_jobs::Ask::audience`]), and all else that it sends says the same
+//! after the question mark, and brings the token as `authorization: Bearer
+//! <token>`:
+//!
+//! ```text
+//! right=<live|candidate>&turn=<turn>&body=<hash>&files=<hash>
+//! ```
+//!
+//! That is whether the version goes live or waits to be tried, the turn it
+//! follows, the hash of the app, and that of the list of its files, 64
+//! hexadecimal digits each.
+//!
+//! If the version has files, they go first:
+//!
+//! 1. The `POST` to `files` brings their list, [`oleaph_deploy::Contents`] as
+//!    JSON, of just the bytes that the hash is of. The bucket notes that they are the
+//!    version's, and the answer is `{"there": ["<key>", ...], "before":
+//!    [...]}`: which of them are there, in which forms, and what files the
+//!    versions before have.
+//! 2. A `PUT` brings one that is not, or a smaller form of one that is there.
+//!    Nothing else is taken than what its key says. The `GET` gives one back,
+//!    for the job to tell what changed since.
+//!
+//! The `POST` of the version brings [`Consignment::to_bytes`]. Its answer is
+//! JSON:
 //!
 //! ```text
 //! 200 {"placed": "live"} or {"placed": "candidate"}
@@ -34,12 +57,12 @@
 //! | 400 | the request is not of the form above |
 //! | 401 | there is no token, it is not believed, or it holds no more |
 //! | 403 | the publisher may not do that, or the token is for something else |
-//! | 404 | the space has no such publisher, or its apps are its own shards' to install |
+//! | 404 | the space has no such publisher, or its apps are its own shards' to install; or there is no such file |
 //! | 405 | another method |
 //! | 408 | the body stopped coming |
-//! | 409 | the live version changed since the turn that the job named, or there is no app yet to try a version of |
+//! | 409 | the live version changed since the turn that the job named, or there is no app yet to try a version of; or the file that a form is of is not there |
 //! | 413 | the body is longer than any version |
-//! | 422 | the space takes no such version |
+//! | 422 | the space takes no such version, or the file is not what its key says |
 //! | 502 | the CI service does not list its keys |
 //! | 503 | the cluster could not be asked |
 //!
@@ -48,22 +71,27 @@
 //! for that, as the nodes of a crash fault tolerant space are one operator's.
 
 mod answer;
+mod courier;
+mod files;
 mod keys;
 
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::{Body, Bytes};
 use hyper::header::AUTHORIZATION;
 use hyper::http::request::Parts;
 use hyper::{Method, Request, Response, StatusCode};
-use oleaph_crypto::from_hex;
+use oleaph_crypto::{from_hex, to_hex};
 use oleaph_jobs::{Ask, Contents, PublisherId, Right, Token, Unvouched};
 use oleaph_meta::{Admission, Consignment, MetaError, Publication, Published, SpaceName, Standing};
-use oleaph_storage::Debut;
+use oleaph_objects::{Catalog, Store};
+use oleaph_storage::{AppName, Debut, Editions};
 
 use crate::answer::Answer;
+pub use crate::courier::{Courier, Line, Pass, Unsent};
+use crate::files::Files;
 use crate::keys::Keys;
 pub use crate::keys::{Pages, Web};
 
@@ -93,6 +121,13 @@ pub trait Ledger: Send + Sync + 'static {
         space: SpaceName,
         publication: Publication,
     ) -> impl Future<Output = Result<Published, MetaError>> + Send;
+
+    /// The buckets of the space called `space`, if it is known.
+    fn catalog(&self, space: &SpaceName) -> Option<Catalog<impl Store>>;
+
+    /// The versions of `app` that the space called `space` keeps, as far as is
+    /// known.
+    fn editions(&self, space: &SpaceName, app: &AppName) -> Option<Editions>;
 }
 
 /// Answers the jobs that ask to put versions of apps.
@@ -129,19 +164,15 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
     where
         B: Body<Data = Bytes, Error: Into<Box<dyn std::error::Error + Send + Sync>>> + Send + Unpin,
     {
-        let (space, id) = addressed(parts.uri.path()).ok_or_else(Answer::elsewhere)?;
-        if parts.method != Method::GET && parts.method != Method::POST {
-            return Err(Answer::why(
-                StatusCode::METHOD_NOT_ALLOWED,
-                "ask with GET or POST",
-            ));
-        }
+        let (space, id, asked) = addressed(parts).ok_or_else(Answer::elsewhere)??;
         let standing = self.ledger.standing(space.clone(), id).await;
         let standing = standing.map_err(|error| Answer::unasked(&error))?;
         let standing = standing.ok_or_else(Answer::elsewhere)?;
-        if parts.method == Method::GET {
-            return Ok(Answer::standing(&standing));
-        }
+        let asked = match asked {
+            Asked::Standing => return Ok(Answer::standing(&standing)),
+            Asked::Version => None,
+            Asked::Files(asked) => Some(asked),
+        };
         let wish = Wish::of(parts.uri.query().unwrap_or_default());
         let wish = wish.ok_or_else(|| {
             let form = "ask with ?right=<live|candidate>&turn=<turn>&body=<hash>&files=<hash>";
@@ -149,6 +180,14 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
         })?;
         // Before what may be a hundred megabytes are read for nothing.
         let admission = self.admitted(parts, &standing, &wish.ask(id)).await?;
+        if let Some(asked) = asked {
+            if !admission.holds_at(SystemTime::now()) {
+                return Err(Answer::expired());
+            }
+            let of = (&space, standing.enrolment());
+            let files = Files::new(&self.ledger, of, (wish.contents, wish.debut));
+            return files.answered(asked, body).await;
+        }
         let consignment = Consignment::from_bytes(&whole(body).await?).map_err(|_| {
             Answer::why(StatusCode::BAD_REQUEST, "the body is no version of an app")
         })?;
@@ -181,10 +220,39 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
     }
 }
 
-/// The space and the publisher that `path` names.
-fn addressed(path: &str) -> Option<(SpaceName, PublisherId)> {
-    let (space, id) = path.strip_prefix(PATH)?.split_once('/')?;
-    Some((space.parse().ok()?, id.parse().ok()?))
+/// What a request asks a publisher's path for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Asked {
+    /// How the publisher stands.
+    Standing,
+    /// To put a version.
+    Version,
+    /// Something of the version's files.
+    Files(files::Asked),
+}
+
+/// The space and the publisher that the path of a request with `parts` names,
+/// if it names any, and what it asks for, or the answer to one that asks for
+/// nothing there.
+fn addressed(parts: &Parts) -> Option<Result<(SpaceName, PublisherId, Asked), Answer>> {
+    let path = parts.uri.path().strip_prefix(PATH)?;
+    let mut steps = path.splitn(4, '/');
+    let space = steps.next()?.parse().ok()?;
+    let id = steps.next()?.parse().ok()?;
+    let asked = match (steps.next(), steps.next()) {
+        (None, _) => match parts.method {
+            Method::GET => Some(Asked::Standing),
+            Method::POST => Some(Asked::Version),
+            _ => None,
+        },
+        (Some("files"), key) => {
+            let key = key.map(str::parse).transpose().ok()?;
+            files::Asked::of(&parts.method, key).map(Asked::Files)
+        }
+        (Some(_), _) => return None,
+    };
+    let refused = || Answer::why(StatusCode::METHOD_NOT_ALLOWED, "ask with another method");
+    Some(asked.ok_or_else(refused).map(|asked| (space, id, asked)))
 }
 
 /// The token that a request brings.
@@ -234,6 +302,16 @@ impl Wish {
             Debut::Live => Right::Live,
             Debut::Trial => Right::Candidate,
         }
+    }
+
+    /// As the query of a request says it.
+    fn query(self) -> String {
+        let right = match self.debut {
+            Debut::Live => "live",
+            Debut::Trial => "candidate",
+        };
+        let [body, files] = [self.contents.body(), self.contents.files()].map(|hash| to_hex(hash));
+        format!("right={right}&turn={}&body={body}&files={files}", self.turn)
     }
 
     /// All that the publisher `id` asks for by this.

@@ -16,6 +16,10 @@
 //! <root>/seeds/<id>/pages.new/   those pages, until they are checkpointed
 //! ```
 //!
+//! A replica that the members left out keeps its log's directory: its term,
+//! its vote and where its log ended, which it must not forget. An empty
+//! `<root>/shards/<id>/left/` beside it says that its state is gone.
+//!
 //! A split writes its seed, durably, before it finishes applying, so a
 //! crash either replays the split or finds the seed. The store plants each
 //! seed as the new shard's snapshot, unless the shard already holds one,
@@ -45,6 +49,7 @@ const SHARDS: &str = "shards";
 const SEEDS: &str = "seeds";
 const LOG: &str = "log";
 const SNAPSHOT: &str = "snapshot";
+const LEFT: &str = "left";
 const PAGES: &str = "pages";
 /// Pages a snapshot is received into, until they take the place of
 /// [`PAGES`].
@@ -287,6 +292,47 @@ impl Home {
         disk::create_dir_all(&pages)?;
         sync_dir(&self.dir)?;
         Ok(pages)
+    }
+
+    /// Removes the state of the replica, which dropped its log and does not
+    /// run: its log's directory stays, with what it must not forget. One
+    /// that kept its keys in pages will again, should it join again.
+    pub(crate) fn clear(&self) -> Result<()> {
+        let paged = self.pages().is_dir();
+        for state in [
+            self.incoming(),
+            self.dir.join(OUTGOING),
+            self.pages(),
+            self.snapshot(),
+        ] {
+            remove(&state)?;
+        }
+        if paged {
+            disk::create_dir_all(&self.pages())?;
+        }
+        sync_dir(&self.dir)?;
+        disk::create_dir_all(&self.left())?;
+        sync_dir(&self.dir)?;
+        Ok(())
+    }
+
+    /// Whether the replica's state was cleared, and nothing opened it
+    /// since.
+    pub(crate) fn is_cleared(&self) -> bool {
+        self.left().is_dir()
+    }
+
+    /// Has the replica hold a state again, once it was cleared.
+    pub(crate) fn enter(&self) -> Result<()> {
+        if self.is_cleared() {
+            remove(&self.left())?;
+            sync_dir(&self.dir)?;
+        }
+        Ok(())
+    }
+
+    fn left(&self) -> PathBuf {
+        self.dir.join(LEFT)
     }
 
     /// Where pages a snapshot sent to the replica is put in go, until they

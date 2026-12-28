@@ -5,11 +5,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use oleaph_acme::{Authority, Files};
+use oleaph_fetch::Authorities;
 use oleaph_meta::SpaceName;
 use oleaph_seal::Keyring;
 use oleaph_tls::{Spoken, Tls};
-use rustls::pki_types::CertificateDer;
-use rustls::pki_types::pem::PemObject as _;
 use zeroize::Zeroizing;
 
 use crate::args::UsageError;
@@ -140,9 +139,9 @@ impl Issued {
         };
         let told = |error: &dyn Display| io::Error::other(format!("{}: {error}", root.display()));
         let pem = std::fs::read(root).map_err(|error| told(&error))?;
-        let roots = CertificateDer::pem_slice_iter(&pem).collect::<Result<Vec<_>, _>>();
-        let roots = roots.map_err(|error| told(&error))?;
-        Ok(self.authority.clone().vouched_for_by(roots))
+        let vouching = Authorities::default().and(&pem);
+        let vouching = vouching.map_err(|error| told(&error))?;
+        Ok(self.authority.clone().vouched_for_by(vouching))
     }
 }
 

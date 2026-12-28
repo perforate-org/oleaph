@@ -1,4 +1,4 @@
-//! Changing what a space installs, as one of its controllers.
+//! Changing what a space installs, as one of its controllers or as a CI job.
 
 use std::collections::BTreeSet;
 use std::time::SystemTime;
@@ -11,12 +11,14 @@ use oleaph_join::resolve;
 use oleaph_meta::{Assurance, Outside, SpaceName};
 use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
+use oleaph_publish::{Courier, Pass};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, AppName, Debut, Digest, Edition, Editions, Install};
 
 use crate::NodeError;
+use crate::args::installation::deploying::{Deploying, Doing, Job, Way};
 use crate::args::installation::publishing::Publishing;
-use crate::args::installation::{Deploying, Inquiry, Untold, listed, naming};
+use crate::args::installation::{Inquiry, Untold, listed, naming};
 use crate::args::{Installing, Joining};
 use crate::chores::install::{enlisted, told};
 use crate::space::KEPT_EVERY;
@@ -123,15 +125,20 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
 }
 
 /// Puts the app that `deploying` names in place with its files, as one of the
-/// space's controllers, and says what it did.
+/// space's controllers or as a CI job, and says what it did.
 ///
 /// # Errors
 ///
-/// Those of [`install`], and when the folder is not one that a build left, or
-/// its bucket does not take the files.
+/// Those of [`install`], when the folder is not one that a build left or its
+/// bucket does not take the files, and when a job has no token or the node
+/// refuses it.
 pub async fn deploy(deploying: &Deploying) -> Result<String, NodeError> {
     let built = Built::open(deploying.folder())?;
-    let joined = Joined::to(deploying.joining()).await?;
+    let joining = match deploying.way() {
+        Way::Joining(joining) => joining,
+        Way::Job(job) => return put(job, &built, deploying).await,
+    };
+    let joined = Joined::to(joining).await?;
     let (app, debut) = (deploying.app(), deploying.debut());
     let before = joined.editions(app).await?;
     if before.is_none() && debut == Debut::Trial {
@@ -145,6 +152,19 @@ pub async fn deploy(deploying: &Deploying) -> Result<String, NodeError> {
     };
     let deployed = oleaph_deploy::deploy(&built, &to, (app, debut)).await?;
     Ok(said(&deployed, (app, debut), joined.name))
+}
+
+/// Puts `built` in place as `job` asks a node to, or tells the audience of
+/// the token that it needs for that.
+async fn put(job: &Job, built: &Built, deploying: &Deploying) -> Result<String, NodeError> {
+    let courier = Courier::new(job.node(), job.space(), job.publisher())?;
+    let (app, debut) = (deploying.app(), deploying.debut());
+    if job.doing() == Doing::Telling {
+        return Ok(courier.ask(built, app, debut).await?.audience());
+    }
+    let pass = Pass::told(|name| std::env::var(name).ok()).ok_or(NodeError::Passless)?;
+    let deployed = courier.put(built, (app, debut), pass).await?;
+    Ok(said(&deployed, (app, debut), job.space()))
 }
 
 /// What `deployed` did, for whoever asked for it.

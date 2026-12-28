@@ -310,7 +310,7 @@ pub(crate) async fn install_as(
     if let Some(version) = Consignment::version(install) {
         let send = |sent| async move { deliver(meta, name, &sent, installer).await };
         let fetch = |digest| part(meta, name, digest, installer);
-        return Consignment::send(version, send, fetch).await;
+        return Consignment::deliver(version, send, fetch).await;
     }
     retried(|| try_install(meta, name, install, installer)).await
 }
