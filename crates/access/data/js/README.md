@@ -3,6 +3,9 @@
 What an app (`@oleaph/app`) and a client (`@oleaph/client`) share: the types
 of keys and values, the maps they make, and the values and results of queries.
 
+**Warning:** this is an alpha. The API, and how values are laid out, change between
+versions.
+
 Keys and values lie as the crate `oleaph-data` lays them out:
 `../tests/layout.json` holds the bytes both check.
 

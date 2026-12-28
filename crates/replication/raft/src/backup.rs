@@ -45,6 +45,7 @@ use crate::config::Config;
 use crate::error::{Error, Result, SnapshotDamage};
 use crate::layout::Layout;
 use crate::network::Transport;
+use crate::replica::cft::Replica;
 use crate::replica::cft::machine::Held as Seed;
 use crate::replica::cft::store::Store;
 use crate::snapshot::codec::{cut, put_state, state};
@@ -105,6 +106,22 @@ impl Writing {
 }
 
 impl Held {
+    /// The state of `replica`'s shard as it last applied it.
+    fn of<C: Config>(replica: &Replica<C>) -> Result<Self> {
+        let state = replica.copied()?;
+        // Applied after the state was read, so at least as far.
+        let applied = replica.status().applied().unwrap_or_default();
+        Ok(Self { state, applied })
+    }
+
+    /// As the file of a shard in a backup.
+    fn framed(&self) -> io::Result<Vec<u8>> {
+        FORMAT.write(Vec::new(), |out| {
+            out.write_all(&self.applied.to_le_bytes())?;
+            put_state(out, cut(&self.state)).map(drop)
+        })
+    }
+
     /// Where the shard's new log starts: after every entry of the old one,
     /// and after every version.
     fn last(&self) -> Index {
@@ -136,14 +153,32 @@ impl Backup {
             .replicas()
             .into_iter()
             .filter(|replica| replica.is_initialized())
-            .map(|replica| {
-                let state = replica.copied()?;
-                // Applied after the state was read, so at least as far.
-                let applied = replica.status().applied().unwrap_or_default();
-                Ok((state, applied))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self::new(shards))
+            .map(|replica| Ok((replica.shard_id(), Held::of(&replica)?)))
+            .collect::<Result<_>>()?;
+        Ok(Self { shards })
+    }
+
+    /// The shard of `replica` as it last applied it, for a node that holds
+    /// none of it to add to a backup of its own ([`Backup::add`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Medium`] when the replica's state cannot be read, and
+    /// [`Error::Io`] when it does not encode.
+    pub fn copy<C: Config>(replica: &Replica<C>) -> Result<Vec<u8>> {
+        Ok(Held::of(replica)?.framed()?)
+    }
+
+    /// Adds the shard that another node copied ([`Backup::copy`]), in the
+    /// place of what it held of it.
+    ///
+    /// # Errors
+    ///
+    /// When `copy` is damaged.
+    pub fn add(&mut self, copy: &[u8]) -> Result<(), DecodeError> {
+        let held = decode(copy)?;
+        drop(self.shards.insert(held.state.shard().id(), held));
+        Ok(())
     }
 
     /// Every shard's state, by id.
@@ -239,12 +274,8 @@ impl Backup {
             .prefix(TEMP_PREFIX)
             .tempdir_in(parent)?;
         for (id, held) in &self.shards {
-            let framed = FORMAT.write(Vec::new(), |out| {
-                out.write_all(&held.applied.to_le_bytes())?;
-                put_state(out, cut(&held.state)).map(drop)
-            })?;
             let mut file = fs::File::create(temp.path().join(id.get().to_string()))?;
-            file.write_all(&framed)?;
+            file.write_all(&held.framed()?)?;
             file.sync_all()?;
         }
         Ok(Writing { temp, to })
