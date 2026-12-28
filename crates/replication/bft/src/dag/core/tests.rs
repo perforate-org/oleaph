@@ -12,8 +12,8 @@ use crate::Docket;
 use crate::checkpoint::Height;
 use crate::committee::Vouchers;
 use crate::dag::{
-    Applied, Attested, Base, Batch, Block, BlockId, Certificate, Command, Decision, Depth, Parcel,
-    Payload, Quota, Round, Scores, Slot, Subdag, Weight,
+    Applied, Attested, Base, Batch, Block, BlockId, Certificate, Cited, Command, Decision, Depth,
+    Parcel, Payload, Quota, Round, Scores, Slot, Subdag, Weight,
 };
 use crate::fixture::{DOMAIN, committee, key, vouchers};
 use crate::view::{Epoch, Time};
@@ -27,6 +27,11 @@ fn config(node: u64) -> Config {
 /// A member that rests when it wants nothing more, as a shard's do.
 fn resting(node: u64) -> Config {
     Config::new(NodeId::new(node), key(node), vouchers())
+}
+
+/// Whether `step` names the block `id` as one to ask for.
+fn wants(step: &Step, id: BlockId) -> bool {
+    step.wanted().iter().any(|cited| cited.id() == id)
 }
 
 /// What a network does with the blocks it carries.
@@ -133,8 +138,9 @@ impl Network {
         }
         // What it lacks, any member that holds it sends: never lost, as a
         // member asks again until it has it.
-        for id in step.wanted() {
-            let held = self.seats.iter().find_map(|other| other.core.block(*id));
+        let wanted: BTreeSet<BlockId> = step.wanted().iter().map(|cited| cited.id()).collect();
+        for id in wanted {
+            let held = self.seats.iter().find_map(|other| other.core.block(id));
             self.sent.extend(held.cloned().map(|block| (from, block)));
         }
         // And so the parcels it lacks, at once.
@@ -732,12 +738,12 @@ fn a_member_asks_for_every_block_it_lacks_that_a_new_one_refers_to() {
     let first = made(&network, 1, 1);
     let second = made(&network, 3, 2);
     let third = made(&network, 3, 3);
-    let lacked = |block: &Block, held: &[&Block]| -> BTreeSet<BlockId> {
+    let lacked = |block: &Block, held: &[&Block]| -> BTreeSet<Cited> {
         block
             .cited()
             .iter()
-            .map(|cited| cited.id())
-            .filter(|to| held.iter().all(|other| other.header().id() != *to))
+            .copied()
+            .filter(|to| held.iter().all(|other| other.header().id() != to.id()))
             .collect()
     };
     // A member that comes late is sent the leader's block of round 1,
@@ -811,7 +817,7 @@ fn waits_twice_for(blocks: &[Block], held: &Block, last: &Block) -> bool {
     }
     let first = late.handle(Event::Received(Box::new(last.clone())));
     let votes = (last.header().author(), held.header().round());
-    let lacks = first.wanted().contains(&named.header().id()) && first.unshown().is_empty();
+    let lacks = wants(&first, named.header().id()) && first.unshown().is_empty();
     let second = late.handle(Event::Received(Box::new(named.clone())));
     let waits = second.unshown().contains(&votes) && late.block(last.header().id()).is_none();
     let _step = late.handle(Event::Received(Box::new(held.clone())));
@@ -1469,13 +1475,11 @@ fn a_member_told_of_blocks_at_once_asks_for_none_that_came_with_them() {
     let all = Core::new(config(4)).handle_all(held.iter().map(told));
     assert_eq!(all.wanted(), &BTreeSet::new(), "they came, if later");
     // One that does not come it asks for.
-    let gone = held
-        .iter()
-        .find(|block| first.wanted().contains(&block.header().id()));
+    let gone = held.iter().find(|block| wants(&first, block.header().id()));
     let gone = gone.unwrap().header().id();
     let rest = held.iter().filter(|block| block.header().id() != gone);
     let lacks = Core::new(config(4)).handle_all(rest.map(told));
-    assert!(lacks.wanted().contains(&gone));
+    assert!(wants(&lacks, gone));
 }
 
 #[test]
@@ -1517,7 +1521,7 @@ fn a_block_waits_for_its_authors_last_until_a_later_leader_block_is_committed() 
     let mut new = Core::new(shallow(1));
     let asked = new.handle(Event::Received(Box::new(again.clone())));
     assert_eq!(asked.unfit(), None);
-    assert!(asked.wanted().contains(&early.header().id()));
+    assert!(wants(&asked, early.header().id()));
     // Past the leader blocks it then commits, it needs that block no
     // more, and takes the one after it in without.
     let _step = receive(&mut new, &all);

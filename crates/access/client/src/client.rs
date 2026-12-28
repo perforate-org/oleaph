@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
+#[cfg(feature = "bft")]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -35,7 +37,7 @@ use self::batch::{Batching, Joined, Taken, Turn, yielded};
 use self::carry::Lands as _;
 use self::fast::Fasts;
 #[cfg(feature = "bft")]
-use self::hand::{Absent, Budget, Hearing, Write, settle};
+use self::hand::{Absent, Budget, Hearing, Keepers, Write, hand_on, settle};
 #[cfg(feature = "bft")]
 use self::tenant::{Home, Homes, Lodging};
 use crate::across::Mixed;
@@ -129,7 +131,7 @@ pub struct Client<R, T> {
     /// each goes to the members from the next one on, so that every
     /// member carries writes in its blocks, not the first ones alone.
     #[cfg(feature = "bft")]
-    turns: AtomicU64,
+    turns: AtomicUsize,
     /// How often it may still hand a write that did not settle to one
     /// more member.
     #[cfg(feature = "bft")]
@@ -385,7 +387,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             #[cfg(feature = "bft")]
             signer: None,
             #[cfg(feature = "bft")]
-            turns: AtomicU64::new(0),
+            turns: AtomicUsize::new(0),
             #[cfg(feature = "bft")]
             hands: Budget::default(),
             #[cfg(feature = "bft")]
@@ -669,6 +671,24 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     pub async fn reserve(&self, name: &SpaceName, to: ShardId) -> Result<(), Unopened> {
         Lodging::new(self).reserve(name, to).await
+    }
+
+    /// Has the directory ask the committee of the shard `beside` to found the
+    /// shard `new` on its nodes, for the space named `name` alone, as this
+    /// client's signer, a steward of the directory. The space moves there
+    /// once the nodes, whose operators have to let them, founded it, which this
+    /// does not wait for.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`].
+    #[cfg(feature = "bft")]
+    pub async fn found_for(
+        &self,
+        name: &SpaceName,
+        (new, beside): (ShardId, ShardId),
+    ) -> Result<(), Unopened> {
+        Lodging::new(self).found_for(name, (new, beside)).await
     }
 
     /// Brings `tenant`, which `directory` is moving, to where it goes, with
@@ -1504,17 +1524,13 @@ impl<R: Reach, T: Time> Client<R, T> {
         // must agree with it watch for what became of it meanwhile. Each
         // write is handed to the next member in turn.
         let turn = self.turns.fetch_add(1, Ordering::Relaxed);
-        let first = usize::try_from(turn)
-            .unwrap_or_default()
-            .checked_rem(committee.len())
-            .unwrap_or_default();
         let (Some(hearing), Some(tally)) = (
             Hearing::new(committee.len(), asks.len()),
             Tally::new(committee.len()),
         ) else {
             return vec![None; asks.len()];
         };
-        let write = Write::new(shard, &submit, &asks, first, tally.wanted(&submit));
+        let write = Write::new(shard, &submit, &asks, turn, tally.wanted(&submit));
         settle((self, &self.time), committee, write, hearing).await
     }
 
@@ -1564,7 +1580,11 @@ impl<R: Reach, T: Time> Client<R, T> {
             let reply = if self.signer.is_some() {
                 self.write(&committee, shard, call).await
             } else {
-                self.call_nodes(shard, call).await
+                let turn = self.turns.fetch_add(1, Ordering::Relaxed);
+                let keepers = Keepers::new(shard, &committee, self.beside, turn);
+                let limit = whole(&call);
+                let handed = hand_on((self, &self.time), keepers, call);
+                self.time.within(limit, handed).await.flatten()
             };
             if reply.is_none() {
                 let _next = self.succeeded(shard, &committee).await;

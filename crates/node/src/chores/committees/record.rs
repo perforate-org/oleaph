@@ -172,14 +172,7 @@ pub(super) async fn reshape(
             enter(replica, shard, &Mutation::Settle(Box::new(proof))).await?;
             changed.push(shard);
         }
-        let reshaped = match own {
-            Some(own) => own
-                .reshaped()
-                .into_iter()
-                .filter_map(|each| each.open(shard, standing.vouchers()))
-                .collect(),
-            None => client.reshaped(shard, &standing).await,
-        };
+        let reshaped = reshaped(committees, &client, (shard, &standing)).await;
         for (reshaping, signatures) in reshaped {
             match reshaping {
                 Reshaping::Split(division) => {
@@ -187,7 +180,7 @@ pub(super) async fn reshape(
                     changed.extend(split.await?);
                 }
                 Reshaping::Convey(conveyance) => sides.push((shard, conveyance, signatures)),
-                _ => {}
+                Reshaping::Found(_) | _ => {}
             }
         }
     }
@@ -211,6 +204,25 @@ pub(super) async fn reshape(
         }
     }
     Ok(changed)
+}
+
+/// What a quorum of the committee of `shard`, which stands as `standing` says,
+/// endorsed of its span or beside it, each with their signatures: as this
+/// node's own replica of it among `committees` tells, or else as its members
+/// tell `client`.
+pub(super) async fn reshaped(
+    committees: &Committees,
+    client: &Client<Quic, Wall>,
+    (shard, standing): (ShardId, &Standing),
+) -> Vec<(Reshaping, Signatures)> {
+    match committees.get(&shard) {
+        Some(own) => own
+            .reshaped()
+            .into_iter()
+            .filter_map(|each| each.open(shard, standing.vouchers()))
+            .collect(),
+        None => client.reshaped(shard, standing).await,
+    }
 }
 
 /// Has `registry` record the split of `shard` that `division` is, which

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Chain;
-use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, Split};
+use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, ShardId};
 use oleaph_storage::{
     AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, OutcallId, Packed, Request, Span,
 };
@@ -192,14 +192,14 @@ impl Holding {
         self.ledger().listing(listed)
     }
 
-    /// The splits of the shard's span that `listed` proves its registry
-    /// records, earliest first.
+    /// The shards that `listed` proves its registry records splits of this
+    /// one to have made, or founded beside it.
     ///
     /// # Errors
     ///
     /// Why the proofs prove nothing of the registry.
-    pub fn splits(&self, listed: &Listed) -> Result<Vec<Split>, Unlisted> {
-        self.ledger().splits(listed)
+    pub fn issue_of(&self, listed: &Listed) -> Result<Vec<ShardId>, Unlisted> {
+        self.ledger().issue_of(listed)
     }
 
     /// The key to split the shard at, and the shard, as its ledger has it,

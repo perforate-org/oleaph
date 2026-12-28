@@ -32,6 +32,9 @@ thiserror.workspace = true
 [dev-dependencies]
 # Itself, so that the tests of this crate alone are those of its `bft` too.
 oleaph-meta = { path = ".", features = ["bft"] }
+aws-lc-rs.workspace = true
+base64.workspace = true
+futures-util.workspace = true
 oleaph-itf.workspace = true
 parking_lot.workspace = true
 proptest.workspace = true

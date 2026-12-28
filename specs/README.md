@@ -56,6 +56,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`import`](import/README.md) | Does an import into a `bft` shard land whole or not at all? |
 | [`registry`](registry/README.md) | Can the record of who runs each shard be changed only by those allowed to? |
 | [`tenants`](tenants/README.md) | Can many spaces share a shard without affecting each other? |
+| [`founding`](founding/README.md) | Can a `bft` shard have another started on its nodes, with a committee that is its own? |
 
 ### Apps
 

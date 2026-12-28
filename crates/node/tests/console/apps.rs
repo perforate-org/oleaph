@@ -435,6 +435,7 @@ fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
         console.ask("publishers default", 1).trim(),
         format!("{number} {publisher}")
     );
+    a_job_puts_nothing_without_a_token(web, number);
     let removal = format!("publishers default remove {number}");
     let none = "ok: default has no publishers";
     assert_eq!(console.ask(&removal, 1).trim(), none);
@@ -444,6 +445,22 @@ fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
     let (removed, past) = installs(&["uninstall", "shop"]);
     assert!(!removed, "a controller no more: {past}");
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// The publisher `number` of the shop may ask the node over HTTP, which
+/// believes only who brings a token.
+fn a_job_puts_nothing_without_a_token(web: &str, number: &str) {
+    let path = format!("/_publish/default/{number}");
+    let told = http(web, "GET", &path, "");
+    assert!(told.starts_with("HTTP/1.1 200 "), "{told}");
+    // The shop was installed once.
+    assert!(told.ends_with(r#"{"app":"shop","turn":1}"#), "{told}");
+    let zeros = "0".repeat(64);
+    let wish = format!("{path}?right=live&turn=1&body={zeros}&files={zeros}");
+    let refused = http(web, "POST", &wish, "");
+    assert!(refused.starts_with("HTTP/1.1 401 "), "{refused}");
+    let other = http(web, "GET", &format!("{path}0"), "");
+    assert!(other.starts_with("HTTP/1.1 404 "), "{other}");
 }
 
 /// A server on this machine that answers one request with `price`, and
