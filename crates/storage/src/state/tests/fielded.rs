@@ -683,7 +683,8 @@ proptest! {
                     (label.clone(), Fielded::named(content).unwrap())
                 });
                 let named: Vec<_> = named.collect();
-                prop_assert_eq!(again.digests(ends.0, ends.1).unwrap(), named);
+                prop_assert_eq!(&again.digests(ends.0, ends.1).unwrap(), &named);
+                prop_assert_eq!(pair.fielded.keys.digests(ends.0, ends.1).unwrap(), named);
             }
             // None of the old between the part before and this one.
             let adjoins = before.replace(ends.1.to_vec()).is_some_and(|before| {
@@ -696,6 +697,11 @@ proptest! {
                 } else {
                     Mend::Stay(ends.0.to_vec(), ends.1.to_vec())
                 }
+            } else if adjoins && {
+                let old = leaves_of(&old_memory, ends);
+                old.iter().all(|(label, _)| now.iter().any(|(held, _)| held == label))
+            } {
+                Mend::Hold(now)
             } else {
                 Mend::Are(now)
             });
@@ -725,7 +731,9 @@ proptest! {
             let label = Fielded::label(&key);
             let mut of_key = told.iter().filter(|(told, _)| *told == label);
             let digest = now.map(|now| now.digest());
-            prop_assert_eq!(of_key.next().map(|(_, told)| *told), changed.then_some(digest));
+            // One held whether it changed or not may be told as it was.
+            let told = of_key.next().map(|(_, told)| *told);
+            prop_assert!(told == Some(digest) || !changed && told.is_none());
             prop_assert_eq!(of_key.next(), None, "told once");
         }
     }
@@ -756,7 +764,10 @@ fn the_keys_of_a_state_are_mended_in_order() {
     assert!(!after(one(1), further(1)) && !after(one(1), further(0)));
     let mut backwards = all.clone();
     backwards.swap(1, 2);
-    assert!(mending().take(Mend::Are(backwards)).is_err());
+    assert!(mending().take(Mend::Are(backwards.clone())).is_err());
+    assert!(mending().take(Mend::Hold(backwards)).is_err());
+    let hold = |at: usize| Mend::Hold(vec![all[at].clone()]);
+    assert!(after(hold(0), hold(1)) && !after(hold(1), hold(1)));
     assert!(mending().take(stay(2, 1)).is_err(), "ends before it starts");
     assert!(mending().take(Mend::Are(all)).is_ok());
 }

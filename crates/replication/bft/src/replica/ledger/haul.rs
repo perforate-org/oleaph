@@ -13,8 +13,13 @@ use parking_lot::Mutex;
 
 use crate::checkpoint::{Framed, Manifest};
 use crate::rejection::Fault;
-use crate::replica::certified::StateTree;
+use crate::replica::certified::{StateTree, Touched};
 use crate::replica::pieces::{read_leaves, write_leaves};
+use crate::view::Height;
+
+mod near;
+
+pub(crate) use self::near::{Between, Near};
 
 /// The keys that a member which takes a state has already.
 pub(crate) trait Owns {
@@ -23,6 +28,18 @@ pub(crate) trait Owns {
 
     /// The hashes of small subtrees that it has where `twig` lies.
     fn tips(&self, twig: &Twig) -> Vec<Digest>;
+
+    /// Each key it has where `twig` lies, if they are few.
+    fn near(&self, _twig: &Twig) -> Option<Near> {
+        None
+    }
+
+    /// The height it has them as of, unless it may not know what changed
+    /// since it last looked: what it said at one height is so for as long as
+    /// it is at that.
+    fn at(&self) -> Option<Height> {
+        None
+    }
 }
 
 /// One that has the subtrees it says, and names none.
@@ -37,14 +54,38 @@ impl<F: Fn(&Twig) -> bool> Owns for F {
     }
 }
 
-/// As it was when it last named its state.
+/// How many of the subtrees that its tree keeps apart a ledger looks into at
+/// most: a part of a state that is asked for by itself has fewer.
+const FEW: usize = 128;
+
+/// Of the subtrees that its tree keeps apart, as it was when it last named its
+/// state.
 impl Owns for super::Ledger {
     fn holds(&self, twig: &Twig) -> bool {
-        self.tree.holds(twig)
+        self.tree.holds(twig) || {
+            // It may be within one of those the tree keeps apart.
+            let is_within = self.tips(twig).is_empty();
+            let near = is_within.then(|| self.near(twig)).flatten();
+            near.is_some_and(|near| near.holds(twig))
+        }
     }
 
     fn tips(&self, twig: &Twig) -> Vec<Digest> {
         self.tree.tips(twig.first(), twig.last())
+    }
+
+    fn near(&self, twig: &Twig) -> Option<Near> {
+        if self.tips(twig).len() > FEW {
+            return None;
+        }
+        let keys = self.state.kv().medium();
+        let leaves = keys.digests(twig.first(), twig.last());
+        // One that cannot be read it does not have.
+        leaves.ok().map(Near::of)
+    }
+
+    fn at(&self) -> Option<Height> {
+        (self.touched == Touched::default()).then_some(self.height)
     }
 }
 
@@ -150,6 +191,10 @@ pub(crate) enum Load {
     Taken(Spooled),
 }
 
+/// A [`Load`], with whether anything goes between it and the one before, for
+/// one that has the keys it had.
+pub(crate) type Placed = (Between, Load);
+
 impl Load {
     /// The subtree of the keys, and what makes those of the one that takes
     /// them these, where it has just those of a subtree that `holds` says.
@@ -181,7 +226,10 @@ pub(crate) struct Haul {
     /// The root of the tree over the keys.
     keys: Digest,
     /// The keys, in their order.
-    loads: Vec<Load>,
+    loads: Vec<Placed>,
+    /// The height of the one that takes it when that had what these say it
+    /// has.
+    by: Option<Height>,
 }
 
 impl Haul {
@@ -190,11 +238,23 @@ impl Haul {
 
     /// The state of the chunks `framed` holds, and of `loads`, the keys
     /// whose tree has the root `keys`.
-    pub(crate) const fn new(framed: Vec<u8>, keys: Digest, loads: Vec<Load>) -> Self {
+    pub(crate) fn new(framed: Vec<u8>, keys: Digest, loads: Vec<Load>) -> Self {
+        let loads = loads.into_iter().map(|load| (Between::Unsought, load));
+        Self::placed((framed, keys), None, loads.collect())
+    }
+
+    /// The same, of `loads` that say what one that takes it has at the height
+    /// `by`.
+    pub(crate) fn placed(
+        (framed, keys): (Vec<u8>, Digest),
+        by: Option<Height>,
+        loads: Vec<Placed>,
+    ) -> Self {
         Self {
             framed,
             keys,
             loads,
+            by,
         }
     }
 
@@ -211,14 +271,15 @@ impl Haul {
 
     /// The keys, in their order.
     #[cfg(test)]
-    pub(crate) fn loads(&self) -> &[Load] {
-        &self.loads
+    pub(crate) fn loads(&self) -> Vec<Load> {
+        let loads = self.loads.iter();
+        loads.map(|(_, load)| load.clone()).collect()
     }
 
     /// What makes the keys of one that has its own these.
     #[cfg(test)]
     pub(crate) fn parts(&self) -> impl Iterator<Item = io::Result<Mend>> + '_ {
-        let parts = self.loads.iter().map(|load| load.part(|_| true));
+        let parts = self.loads.iter().map(|(_, load)| load.part(|_| true));
         parts.map(|part| Ok(part?.1))
     }
 
@@ -226,12 +287,12 @@ impl Haul {
     #[cfg(test)]
     pub(crate) fn all(&self) -> Fielded {
         let own = super::Ledger::new(oleaph_shard::ShardState::default());
-        let given = self.given(Fielded::default(), &own.tree, |_| false);
+        let given = self.given(Fielded::default(), &own, |_| false);
         given.unwrap().0
     }
 
-    /// `keys`, those of the one that takes it, made its own, and the tree over
-    /// them: `own` is that over them as they are.
+    /// `keys`, those of `own`, which takes it, made its own, and the tree over
+    /// them: that of `own` is up to date.
     ///
     /// They are written into files on the way, some at a time, whenever
     /// `is_due` says so: all of them may be more than its memory.
@@ -243,24 +304,31 @@ impl Haul {
     pub(crate) fn given(
         &self,
         keys: Fielded,
-        own: &StateTree,
+        own: &super::Ledger,
         is_due: impl Fn(&Mending) -> bool,
     ) -> io::Result<(Fielded, StateTree)> {
         let mut mending = Mending::new(keys, Version::new(u64::MAX));
-        let mut tree = own.clone();
+        let mut tree = own.tree.clone();
+        // What it says that `own` has is so, or to be looked at again.
+        let is_so = self.by == Some(own.height());
         let mut twigs: Vec<Twig> = Vec::with_capacity(self.loads.len());
         // What it took goes together: each time, the keys that are between
         // are looked for.
         let (mut taken, mut bytes) = (StateLeaves::new(), 0_usize);
-        for load in &self.loads {
-            let (twig, part) = load.part(|twig| own.holds(twig))?;
+        let mut together = Between::Nothing;
+        for (between, load) in &self.loads {
+            let is_clear = is_so && *between == Between::Nothing;
+            let (twig, part) = load.part(|twig| is_so || own.holds(twig))?;
             let other = if let Mend::Are(leaves) = part {
                 bytes = bytes.saturating_add(weigh(&leaves));
                 taken.extend(leaves);
+                if !is_clear {
+                    together = Between::Unsought;
+                }
                 None
             } else {
-                let adjoins = |before: &Twig| own.adjoins(before.last(), twig.first());
-                let further = twigs.last().is_some_and(adjoins);
+                let adjoins = |before: &Twig| own.tree.adjoins(before.last(), twig.first());
+                let further = is_clear || twigs.last().is_some_and(adjoins);
                 // To look for keys between them would read a page or two.
                 let further = further.then(|| Mend::Further(twig.last().to_vec()));
                 Some(further.unwrap_or(part))
@@ -270,7 +338,8 @@ impl Haul {
                 continue;
             }
             bytes = 0;
-            let are = Mend::Are(std::mem::take(&mut taken));
+            let are = together.mend(std::mem::take(&mut taken));
+            together = Between::Nothing;
             for next in std::iter::once(are).chain(other) {
                 mending.take(next).map_err(Fault::from)?;
             }
@@ -278,11 +347,12 @@ impl Haul {
                 relieve(&mut mending, &mut tree).map_err(Fault::from)?;
             }
         }
-        mending.take(Mend::Are(taken)).map_err(Fault::from)?;
+        mending.take(together.mend(taken)).map_err(Fault::from)?;
         mending.end().map_err(Fault::from)?;
         tree.write(&mending.written(), mending.keys())
             .map_err(Fault::from)?;
-        if Twig::root(&twigs) != Some(self.keys) {
+        let whole = [Twig::root(&twigs), tree.whole()];
+        if whole != [Some(self.keys); 2] {
             return Err(Self::another());
         }
         Ok((mending.finish(), tree))

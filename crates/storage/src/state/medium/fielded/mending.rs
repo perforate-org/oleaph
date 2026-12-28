@@ -24,6 +24,9 @@ pub enum Mend {
     Further(Vec<u8>),
     /// These take the place of any there.
     Are(StateLeaves),
+    /// These take the place of any there, all of which are among them: it need
+    /// not look for others.
+    Hold(StateLeaves),
 }
 
 /// About how many bytes it changed wait in memory before some are written into
@@ -109,28 +112,49 @@ impl Mending {
                 self.after = Some(last.to_vec());
             }
             Mend::Are(leaves) => {
-                let newest = self.newest;
-                let set = leaves
-                    .iter()
-                    .map(|(label, content)| Ok((key(label)?.to_vec(), decode(content, newest)?)));
-                let set = set.collect::<Result<Vec<_>, PagedError>>()?;
-                let ends = set.first().zip(set.last());
-                let Some(((first, _), (last, _))) = ends else {
-                    return Ok(());
-                };
-                self.follows(first)?;
-                if !set.is_sorted_by(|(one, _), (next, _)| one < next) {
-                    return Err(FieldError::Order.into());
-                }
-                let last = last.clone();
-                let same = self.clear(Bound::Included(&last), &set)?;
-                self.after = Some(last);
-                for (_, (key, versions)) in (0..).zip(set).filter(|(at, _)| !same.contains(at)) {
-                    self.written
-                        .push((label(&key), digest(&(&versions).into())));
-                    self.keys.set(&key, newest, Some(versions))?;
+                let set = self.read(&leaves)?;
+                if let Some((last, _)) = set.last() {
+                    let same = self.clear(Bound::Included(last), &set)?;
+                    self.set(set, &same)?;
                 }
             }
+            Mend::Hold(leaves) => {
+                let set = self.read(&leaves)?;
+                self.set(set, &BTreeSet::new())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The keys that `leaves` are, with what they hold: those after the ones
+    /// so far, in order.
+    fn read(&self, leaves: &StateLeaves) -> Result<Vec<(Vec<u8>, Versions)>, PagedError> {
+        let set = leaves
+            .iter()
+            .map(|(label, content)| Ok((key(label)?.to_vec(), decode(content, self.newest)?)));
+        let set = set.collect::<Result<Vec<_>, PagedError>>()?;
+        if let Some((first, _)) = set.first() {
+            self.follows(first)?;
+        }
+        let is_sorted = set.is_sorted_by(|(one, _), (next, _)| one < next);
+        is_sorted.then_some(set).ok_or(FieldError::Order.into())
+    }
+
+    /// Has the keys of `set` hold what it says, but for those that are the
+    /// `same` already, and goes on after them.
+    fn set(
+        &mut self,
+        set: Vec<(Vec<u8>, Versions)>,
+        same: &BTreeSet<usize>,
+    ) -> Result<(), PagedError> {
+        self.after = set
+            .last()
+            .map(|(last, _)| last.clone())
+            .or(self.after.take());
+        for (_, (key, versions)) in (0..).zip(set).filter(|(at, _)| !same.contains(at)) {
+            self.written
+                .push((label(&key), digest(&(&versions).into())));
+            self.keys.set(&key, self.newest, Some(versions))?;
         }
         Ok(())
     }

@@ -1076,7 +1076,8 @@ impl Member {
         let Some(closing) = &mut self.closing else {
             if let Some(next) = self.ahead.learn(&self.config, succession) {
                 let next = Namer::after(succession, next, self.core.node());
-                let own = self.handed.0;
+                let ledger = self.holding.ledger();
+                let own = (self.handed.0, &*ledger);
                 done.sends
                     .extend(self.transfer.follow(next, succession, own));
             }
@@ -1204,6 +1205,12 @@ impl Member {
             return None;
         }
         self.shown()
+    }
+
+    /// What to ask for again of the state it takes, if it takes one.
+    fn take_on(&mut self) -> Vec<(NodeId, Message)> {
+        let ledger = self.holding.ledger();
+        self.transfer.beat(self.handed.0, &*ledger)
     }
 
     /// Moves on to the state it takes from the others, once it has
@@ -1346,7 +1353,7 @@ impl Member {
         self.staying.beat();
         self.inquire(&mut done)?;
         if self.awaits() {
-            let parts = self.transfer.beat(self.handed.0);
+            let parts = self.take_on();
             done.sends.extend(parts);
             done.sends.extend(self.says());
             return Ok(done);
@@ -1377,7 +1384,7 @@ impl Member {
         done.sends.extend(late);
         // Its own blocks may have brought it as far as the state it
         // takes; else it asks again for the parts that did not come.
-        let parts = self.transfer.beat(self.handed.0);
+        let parts = self.take_on();
         done.sends.extend(parts);
         self.send_ahead(step.laden(), &mut done);
         let applied = self.absorb(&step, &mut done)?;

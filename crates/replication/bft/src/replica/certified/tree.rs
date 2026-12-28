@@ -355,6 +355,11 @@ impl StateTree {
             .unwrap_or_default()
     }
 
+    /// The root of the tree over the keys alone.
+    pub(crate) fn whole(&self) -> Option<Digest> {
+        Twig::root(&self.keys(|_, _| false))
+    }
+
     /// The subtree of all its labels from `first` to `last`, if they make
     /// one.
     pub(crate) fn twig(&self, first: &[u8], last: &[u8]) -> Option<Twig> {
