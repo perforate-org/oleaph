@@ -9,12 +9,13 @@ use crate::error::Malformed;
 use crate::format::Format;
 use crate::history::History;
 use crate::key::{Key, put_escaped};
+use crate::steps::Steps;
 use crate::value::Value;
 
 /// The first byte of the keys of a plot, within an app's area: the
 /// storage keeps every key from there through the plot key's end on one
 /// shard (`oleaph_storage::group::PLOT`).
-const PLOT: u8 = 0xFF;
+pub(crate) const PLOT: u8 = 0xFF;
 
 /// The keys under one prefix, with the types of their keys and values:
 /// `Map<UserId, Profile>`.
@@ -137,6 +138,11 @@ impl<K: Key, V: Value> Map<K, V> {
         self.history.is_changed()
     }
 
+    /// The formats its values were in, if any changed them.
+    pub(crate) fn steps(&self) -> Option<Steps> {
+        self.history.steps().cloned()
+    }
+
     /// The bytes every key of the map begins with: what a procedure that
     /// reaches the map declares.
     #[must_use]
@@ -231,6 +237,19 @@ impl<K: Key, V: Value + 'static> Map<K, V> {
     #[must_use]
     pub fn change_for_good<W: Value + 'static>(self, number: u32, up: fn(V) -> W) -> Map<K, W> {
         self.changed(number, up, None)
+    }
+
+    /// The same keys and values, each of which the change `number` of the app
+    /// does something with: it writes a key of another map for it, say.
+    ///
+    /// A value says whether that was done, as one says its format. One that the
+    /// app writes itself counts as done.
+    #[must_use]
+    pub fn revisit(self, number: u32) -> Self {
+        Self {
+            history: self.history.revisited(Format::new(number)),
+            ..self
+        }
     }
 
     fn changed<W: Value + 'static>(

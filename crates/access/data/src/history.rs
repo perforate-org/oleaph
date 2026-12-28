@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::error::Malformed;
 use crate::format::Format;
 use crate::mark::{marked, unmarked};
+use crate::steps::{Steps, Way};
 use crate::value::Value;
 
 type Up<V> = dyn Fn(Format, &[u8]) -> Result<V, Malformed> + Send + Sync;
@@ -14,8 +15,8 @@ type Down<V> = dyn Fn(&V, Format) -> Result<Vec<u8>, Malformed> + Send + Sync;
 
 /// The last change of a map's values.
 pub(crate) struct Changed<V> {
-    /// The format that it made.
-    format: Format,
+    /// It, and those before it that are known.
+    steps: Steps,
     /// Reads a value of a format from before it.
     up: Option<Box<Up<V>>>,
     /// Keeps a value in a format from before it, as an app's area does.
@@ -54,8 +55,24 @@ impl<V> History<V> {
     pub(crate) fn newest(&self) -> Format {
         match self {
             Self::Whole | Self::First => Format::FIRST,
-            Self::Changed(last) => last.format,
+            Self::Changed(last) => last.steps.newest(),
         }
+    }
+
+    /// The changes that made them, if any did.
+    pub(crate) fn steps(&self) -> Option<&Steps> {
+        match self {
+            Self::Whole | Self::First => None,
+            Self::Changed(last) => Some(&last.steps),
+        }
+    }
+
+    /// The steps of these and a change more, which made `format`.
+    fn stepping(&self, format: Format, way: Way) -> Steps {
+        let known = self.steps().cloned();
+        known
+            .unwrap_or_else(|| Steps::since(Format::FIRST))
+            .and(format, way)
     }
 
     /// Whether a change made them.
@@ -73,15 +90,33 @@ impl<V: Value + 'static> History<V> {
         up: fn(V) -> W,
         down: Option<fn(&W) -> V>,
     ) -> History<W> {
+        let way = if down.is_some() {
+            Way::Back
+        } else {
+            Way::Forth
+        };
+        let steps = self.stepping(format, way);
         let before = self.clone();
         let down = down.map(|down| -> Box<Down<W>> {
             Box::new(move |value, older| before.write(&down(value), older))
         });
         let up = move |older, value: &[u8]| self.read_in(older, value).map(up);
         History::Changed(Arc::new(Changed {
-            format,
+            steps,
             up: Some(Box::new(up)),
             down,
+        }))
+    }
+
+    /// The same values, which are in `format` once something was done with
+    /// them.
+    pub(crate) fn revisited(self, format: Format) -> Self {
+        let steps = self.stepping(format, Way::Back);
+        let before = self.clone();
+        Self::Changed(Arc::new(Changed {
+            steps,
+            up: Some(Box::new(move |older, value| self.read_in(older, value))),
+            down: Some(Box::new(move |value, older| before.write(value, older))),
         }))
     }
 }
@@ -91,7 +126,7 @@ impl<V: Value> History<V> {
     /// changed is not known any more.
     pub(crate) fn settled(format: Format) -> Self {
         Self::Changed(Arc::new(Changed {
-            format,
+            steps: Steps::since(format),
             up: None,
             down: None,
         }))
@@ -122,7 +157,7 @@ impl<V: Value> History<V> {
     /// the value in the newest of its formats up to that one.
     pub(crate) fn write(&self, value: &V, format: Format) -> Result<Vec<u8>, Malformed> {
         match self {
-            Self::Changed(last) if format < last.format => {
+            Self::Changed(last) if format < last.steps.newest() => {
                 last.down.as_ref().ok_or(Malformed::Format(format))?(value, format)
             }
             Self::Whole => Ok(value.to_bytes()),
