@@ -39,8 +39,8 @@ use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Issue, Listed, Unlisted};
-use super::pieces::GRAIN;
 use super::pieces::Piece;
+use super::pieces::grain;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
     self, Apps, Brought, Handler, Incoming, Letter, Posted, Shown, Sitting, Turn, Unbrought,
@@ -767,18 +767,23 @@ impl Ledger {
             pieces.push(Piece::fresh(chunk?));
         }
         self.grow()?;
-        let snapshot = Snapshot::of(self.height, pieces, self.keeps())?;
+        let snapshot = Snapshot::of(self.height, pieces, self.keeps()?)?;
         self.keeping = Some(snapshot.milestone());
         Ok(snapshot)
     }
 
     /// Its keys as they are now, to be kept.
-    fn keeps(&mut self) -> Keeps {
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    fn keeps(&mut self) -> Result<Keeps, Fault> {
         let state = &self.state;
+        let most = grain(state.kv().footprint()?.bytes());
         let twigs = self
             .tree
-            .keys(|first, last| !(0..=GRAIN).contains(&state.extent(first, last)));
-        Keeps::new(twigs, self.state.shelving())
+            .keys(|first, last| state.extent(first, last) > most);
+        Ok(Keeps::new(twigs, self.state.shelving()))
     }
 
     /// Learns that the keys of a state it kept were written, as `shelved`
@@ -914,7 +919,7 @@ impl Ledger {
         self.course = self.course.taken();
         let chunks = Framed::read(haul.framed()).map_err(undecodable)?.chunks();
         let pieces: Vec<_> = chunks.map(|chunk| Piece::fresh(chunk.to_vec())).collect();
-        Snapshot::of(height, pieces, self.keeps())
+        Snapshot::of(height, pieces, self.keeps()?)
     }
 
     /// The root of the tree over the keys that `parts` are, with its own
