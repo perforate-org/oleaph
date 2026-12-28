@@ -104,7 +104,6 @@ impl Labels {
     #[expect(clippy::wildcard_enum_match_arm, reason = "nothing else is of labels")]
     pub(super) fn of_type(known: &Type, types: &[Enumerated]) -> Option<Self> {
         match known {
-            Type::NonNull(inner) => Self::of_type(inner, types),
             Type::Scalar(declared) => Self::of(declared, types),
             Type::TypedList(entry) => {
                 let one = Self::of_type(entry, types)?;
@@ -150,7 +149,6 @@ impl Labels {
 #[expect(clippy::wildcard_enum_match_arm, reason = "nothing else is of labels")]
 fn labels(declared: &ValueType) -> Option<&Enumeration> {
     match declared {
-        ValueType::NotNull(inner) => labels(inner),
         ValueType::List { element_type, .. } => labels(element_type),
         ValueType::Enumerated(of) => Some(of),
         _ => None,
