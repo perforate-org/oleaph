@@ -176,6 +176,7 @@ may be larger than memory, or move a range to another space:
 | `install`, `try`, `switch`, `rollback`, `uninstall` | change the version that an app runs |
 | `apps` | lists the apps of every space, their limits and what they used |
 | `errors <name> <app>`, `pages <name> <app>` | show [why it failed, and how its pages were answered](apps.md#watch-an-app) |
+| `history <name> <app>` | tells [who published which version, and when](apps.md#see-who-published-what) |
 | `controllers <name>` | lists or sets the keys that may change the apps from elsewhere |
 | `publishers <name>` | lists, adds or removes the [CI jobs](apps.md#let-a-ci-service-publish-an-app) that may |
 | `grant <name> <app> <grant>…` | what an app may reach beside its own keys: `read:<prefix>`, `write:<prefix>`, `read-graph`, `write-graph` or `none` |

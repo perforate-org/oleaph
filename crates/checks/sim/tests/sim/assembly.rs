@@ -593,27 +593,30 @@ mod dag {
     }
 
     #[test]
-    fn the_second_silent_leader_in_a_row_is_waited_for_twice_as_long() {
+    fn each_round_of_silent_leaders_on_end_is_waited_for_twice_as_long() {
         let ticks = |silent: [u64; 2]| {
             let mut assembly = Assembly::new(0, 7, Weather::default()).unwrap();
             for member in silent {
                 assembly.isolate(NodeId::new(member));
             }
-            // Seven rounds, each member's turn to lead once, and one
-            // more to be past the last of them.
+            // Twenty-one rounds, each member's turn to lead three once, and
+            // one more to be past the last of them.
             let mut ticks = 0_u64;
-            while assembly.round(NodeId::new(1)).unwrap() < Round::new(8) {
+            while assembly.round(NodeId::new(1)).unwrap() < Round::new(22) {
                 assembly.run(1).unwrap();
                 ticks += 1;
             }
             ticks
         };
-        // Between two silent leaders apart a slot commits, and the wait
-        // for each is the first, four ticks. Two in a row: no slot
-        // commits between, and the second wait is eight.
+        // Each leads three rounds on end: the first is waited for four
+        // ticks, the next eight and then sixteen, as no slot commits
+        // between. One does between two silent leaders apart, and the waits
+        // for the second begin again. Two in a row go on to 32 ticks, the
+        // longest, for each round of the second.
         let apart = ticks([3, 6]);
         let together = ticks([3, 4]);
-        assert_eq!(together, apart + 4, "{together} and {apart} ticks");
+        assert_eq!(apart, 21 + 2 * (4 + 8 + 16));
+        assert_eq!(together, 21 + (4 + 8 + 16) + 3 * 32);
     }
 
     #[test]
@@ -806,10 +809,10 @@ mod dag {
         let mut assembly = Assembly::new(0, 4, Weather::default()).unwrap();
         assembly.isolate(NodeId::new(3));
         assembly.run(200).unwrap();
-        // Three rounds take a tick each, and the fourth the four ticks of
-        // the timer besides.
+        // Nine rounds of twelve take a tick each, and the three that it
+        // leads the ticks of the timer besides: four, eight and sixteen.
         let decided = commits(&assembly);
-        assert!(decided >= 60, "{decided} blocks committed in 200 ticks");
+        assert!(decided >= 40, "{decided} blocks committed in 200 ticks");
         // The silent member's slots are skipped, one in four.
         let slots = assembly.decided().len();
         assert!(slots > decided);
@@ -818,7 +821,7 @@ mod dag {
         let most = (1..=4).filter_map(|member| assembly.given(NodeId::new(member)));
         assert_eq!(most.max(), Some(slots));
         assert_eq!(
-            assembly.given(NodeId::new(4)).map(|given| given > 50),
+            assembly.given(NodeId::new(4)).map(|given| given > 40),
             Some(true)
         );
     }
@@ -838,7 +841,7 @@ mod dag {
         assert_eq!(scores.of(silent), 0);
         for member in [1, 2, 4] {
             let votes = scores.of(NodeId::new(member));
-            assert!(votes > 30, "member {member} scores {votes}");
+            assert!(votes > 20, "member {member} scores {votes}");
         }
         // The epoch after has the other three lead, and commits the
         // block of every slot though the member is silent still: no
