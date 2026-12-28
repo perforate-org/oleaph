@@ -22,6 +22,8 @@ mod daemon;
 mod deploying;
 #[path = "console/doors/edge.rs"]
 mod edge;
+#[path = "../../search/follow/tests/postgres/server.rs"]
+mod elsewhere;
 #[path = "console/doors/engine.rs"]
 mod engine;
 #[path = "console/gql.rs"]

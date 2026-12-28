@@ -17,7 +17,7 @@ use super::Named;
 use super::name::Name;
 
 /// What is added to the byte that says a right, where there is a condition.
-const WHEN: u8 = 8;
+const WHEN: u8 = 16;
 
 /// What a permit is of.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -58,6 +58,9 @@ pub enum Right {
     Update(Extent),
     /// Have it be gone, or take the label off it.
     Delete,
+    /// See that it is there, and read these of its properties: one permit, so
+    /// that nobody is left with half of it.
+    Select(Extent),
 }
 
 impl Right {
@@ -72,6 +75,8 @@ impl Right {
             Self::Update(Extent::All) => (5, None),
             Self::Update(Extent::Property(name)) => (6, Some(name)),
             Self::Delete => (7, None),
+            Self::Select(Extent::All) => (8, None),
+            Self::Select(Extent::Property(name)) => (9, Some(name)),
         };
         match one {
             None => out.push(tag.saturating_add(more)),
@@ -93,8 +98,33 @@ impl Right {
             5 => Self::Update(Extent::All),
             6 => Self::Update(one()?),
             7 => Self::Delete,
+            8 => Self::Select(Extent::All),
+            9 => Self::Select(one()?),
             other => return Err(DecodeError::Tag(other)),
         })
+    }
+
+    /// Whether `other` is some of it: to select is to see and to read, and all
+    /// properties are each of them.
+    fn covers(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Select(Extent::All) | Self::See, Self::See) | (Self::Delete, Self::Delete) => {
+                true
+            }
+            (Self::Select(all), Self::Select(some) | Self::Read(some))
+            | (Self::Read(all), Self::Read(some))
+            | (Self::Create(all), Self::Create(some))
+            | (Self::Update(all), Self::Update(some)) => *all == Extent::All || all == some,
+            (
+                Self::See
+                | Self::Read(_)
+                | Self::Create(_)
+                | Self::Update(_)
+                | Self::Delete
+                | Self::Select(_),
+                _,
+            ) => false,
+        }
     }
 }
 
@@ -121,20 +151,19 @@ impl Permit {
     /// # Errors
     ///
     /// [`Unconditional::Misplaced`], for what is not of one label alone, for
-    /// the properties of edges, where edges are to lead on from an edge, and
-    /// where the ends of an edge are to be something for it to be seen.
+    /// some of the properties of edges, where edges are to lead on from an edge,
+    /// and where the ends of an edge are to be something for it to be seen.
     pub fn when(self, condition: Proviso) -> Result<Self, Unconditional> {
         let is_apt = match (&self.of, &self.right) {
             (Selected::Nodes(_), _) => !condition.is_of_ends(),
-            (Selected::Edges(_), Right::See) => {
+            (Selected::Edges(_), Right::See | Right::Select(Extent::All)) => {
                 condition.trail().is_none() && !condition.is_of_ends()
             }
             (Selected::Edges(_), Right::Create(_) | Right::Update(_) | Right::Delete) => {
                 condition.trail().is_none()
             }
-            (Selected::Edges(_), Right::Read(_)) | (Selected::AllNodes | Selected::AllEdges, _) => {
-                false
-            }
+            (Selected::Edges(_), Right::Read(_) | Right::Select(Extent::Property(_)))
+            | (Selected::AllNodes | Selected::AllEdges, _) => false,
         };
         if !is_apt {
             return Err(Unconditional::Misplaced);
@@ -161,25 +190,12 @@ impl Permit {
         self.when.as_ref()
     }
 
-    /// The names that whoever has it writes by, which nothing may go by yet:
-    /// its label, and its property.
-    pub(crate) fn written(&self) -> impl Iterator<Item = Named> {
-        let extent = match &self.right {
-            Right::See | Right::Read(_) => None,
-            Right::Create(extent) | Right::Update(extent) => Some(extent),
-            Right::Delete => Some(&Extent::All),
-        };
-        let label = match &self.of {
-            Selected::AllNodes | Selected::AllEdges => None,
-            Selected::Nodes(name) => Some(Named::NodeLabel(name.clone())),
-            Selected::Edges(name) => Some(Named::EdgeLabel(name.clone())),
-        };
-        let property = match extent {
-            Some(Extent::Property(name)) => Some(Named::Property(name.clone())),
-            Some(Extent::All) | None => None,
-        };
-        let names = extent.map(|_| label.into_iter().chain(property));
-        names.into_iter().flatten()
+    /// Whether `other` is of the same, some of its right, and on its condition,
+    /// if that has one.
+    fn covers(&self, other: &Self) -> bool {
+        self.of == other.of
+            && self.right.covers(&other.right)
+            && (self.when.is_none() || self.when == other.when)
     }
 
     /// Whether whoever has it may write by `named`, be it that nothing goes by
@@ -187,7 +203,7 @@ impl Permit {
     fn names(&self, named: &Named) -> bool {
         let extent = match &self.right {
             Right::Create(extent) | Right::Update(extent) => extent,
-            Right::See | Right::Read(_) | Right::Delete => return false,
+            Right::See | Right::Read(_) | Right::Delete | Right::Select(_) => return false,
         };
         match named {
             Named::Property(name) => match extent {
@@ -237,6 +253,12 @@ impl Allowed {
         self.0.remove(permit)
     }
 
+    /// Takes back what `permit` covers, if anything: of the same, some of its
+    /// right, on whichever condition where `permit` has none.
+    pub fn clear(&mut self, permit: &Permit) {
+        self.0.retain(|held| !permit.covers(held));
+    }
+
     /// Whether nothing is allowed.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -263,7 +285,7 @@ impl Allowed {
     #[must_use]
     pub fn may_write(&self) -> bool {
         self.iter().any(|permit| match permit.right() {
-            Right::See | Right::Read(_) => false,
+            Right::See | Right::Read(_) | Right::Select(_) => false,
             Right::Create(_) | Right::Update(_) | Right::Delete => true,
         })
     }
@@ -395,6 +417,7 @@ mod tests {
             extents().prop_map(Right::Create),
             extents().prop_map(Right::Update),
             Just(Right::Delete),
+            extents().prop_map(Right::Select),
         ];
         let when = prop::option::of(conditions());
         (of, right, when).prop_map(|(of, right, when)| {
@@ -416,7 +439,7 @@ mod tests {
         }
 
         #[test]
-        fn any_bytes_are_permits_or_none(bytes in vec(0_u8..16, 0..48)) {
+        fn any_bytes_are_permits_or_none(bytes in vec(0_u8..32, 0..48)) {
             let mut reader = Reader::new(&bytes);
             if let Ok(allowed) = Allowed::decode(&mut reader) {
                 let mut again = Vec::new();
@@ -439,6 +462,65 @@ mod tests {
         assert_eq!(allowed, Allowed::default());
         allowed.extend([see.clone(), see.clone()]);
         assert_eq!(allowed, Allowed::from_iter([see]));
+    }
+
+    #[test]
+    fn what_a_right_covers_is_cleared_with_it() {
+        let name = |text| Name::new(text).unwrap();
+        let some = |text| Extent::Property(name(text));
+        let all = || Extent::All;
+        let rights = [
+            Right::See,
+            Right::Read(all()),
+            Right::Read(some("a")),
+            Right::Create(all()),
+            Right::Create(some("a")),
+            Right::Update(all()),
+            Right::Update(some("a")),
+            Right::Delete,
+            Right::Select(all()),
+            Right::Select(some("a")),
+            Right::Select(some("b")),
+        ];
+        let of = || Selected::Nodes(name("a"));
+        for (cleared, covered) in [
+            (Right::See, vec![0]),
+            (Right::Read(all()), vec![1, 2]),
+            (Right::Create(all()), vec![3, 4]),
+            (Right::Create(some("a")), vec![4]),
+            (Right::Create(some("b")), vec![]),
+            (Right::Update(all()), vec![5, 6]),
+            (Right::Delete, vec![7]),
+            (Right::Select(all()), vec![0, 1, 2, 8, 9, 10]),
+            (Right::Select(some("a")), vec![2, 9]),
+        ] {
+            let held = rights.iter().map(|right| Permit::new(of(), right.clone()));
+            let mut allowed: Allowed = held.collect();
+            allowed.clear(&Permit::new(of(), cleared.clone()));
+            let left = rights.iter().enumerate();
+            let left = left.filter(|(place, _)| !covered.contains(place));
+            let left = left.map(|(_, right)| Permit::new(of(), right.clone()));
+            assert_eq!(allowed, left.collect(), "{cleared:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_cleared_is_of_the_same_and_on_its_condition() {
+        let name = |text| Name::new(text).unwrap();
+        let of = |label| Permit::new(Selected::Nodes(name(label)), Right::Delete);
+        let when = |property| {
+            let mine = Proviso::new(vec![Test::asker(name(property))], None);
+            of("a").when(mine.unwrap()).unwrap()
+        };
+        let held = || Allowed::from_iter([of("a"), when("a"), when("b"), of("b")]);
+        let after = |permit| {
+            let mut allowed = held();
+            allowed.clear(&permit);
+            allowed
+        };
+        assert_eq!(after(of("a")), Allowed::from_iter([of("b")]));
+        let left = Allowed::from_iter([of("a"), when("b"), of("b")]);
+        assert_eq!(after(when("a")), left);
     }
 
     #[test]
@@ -503,7 +585,13 @@ mod tests {
             (nodes.clone(), Right::See, [true, true]),
             (nodes, read(), [true, true]),
             (edges.clone(), Right::See, [true, false]),
-            (edges, read(), [false, false]),
+            (edges.clone(), read(), [false, false]),
+            (edges.clone(), Right::Select(Extent::All), [true, false]),
+            (
+                edges,
+                Right::Select(Extent::Property(name("a"))),
+                [false, false],
+            ),
             (Selected::AllNodes, Right::See, [false, false]),
             (Selected::AllEdges, Right::See, [false, false]),
         ] {
