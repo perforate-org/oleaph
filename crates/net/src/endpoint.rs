@@ -26,7 +26,8 @@ use crate::bft::{Replicas, Share};
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
 use crate::given::{
-    Holding, Judges, Offer, Routing, Running, Searching, Telling, Unsearched, ran, shared,
+    Holding, Judges, Offer, Routing, Running, Scoring, Searching, Telling, Told, Unsearched, ran,
+    shared,
 };
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster, Strangers};
@@ -77,6 +78,22 @@ const FIRST_RTT: Duration = Duration::from_millis(100);
 /// and the connection slows down, as after any loss.
 const FIRST_WINDOW: u64 = 1_048_576;
 
+/// How much of one stream may be under way before its reader took any of it:
+/// 16 MiB, the longest burst of blocks a member sends another. QUIC's usual,
+/// 1.25 MB, is what a path of 100 ms there and back carries at 100 Mbit/s: a
+/// member sends its blocks, of up to 1 MiB each, to another on one stream,
+/// and members on two continents would wait for each other's word with the
+/// path all but empty.
+const STREAM_WINDOW: quinn::VarInt = quinn::VarInt::from_u32(16 << 20);
+
+/// How much of all streams of a connection may be: four streams' worth. The
+/// node holds no more of a member or a client that it did not read yet.
+const WINDOW: quinn::VarInt = quinn::VarInt::from_u32(64 << 20);
+
+/// How much of what it sent on a connection the node holds until its peer
+/// says it came: two streams' worth.
+const UNHEARD: u64 = 32 << 20;
+
 /// How its connections are kept, in either direction.
 fn tuned() -> io::Result<quinn::TransportConfig> {
     let mut window = quinn::congestion::CubicConfig::default();
@@ -86,6 +103,9 @@ fn tuned() -> io::Result<quinn::TransportConfig> {
         .congestion_controller_factory(Arc::new(window))
         .keep_alive_interval(Some(KEEP_ALIVE))
         .initial_rtt(FIRST_RTT)
+        .stream_receive_window(STREAM_WINDOW)
+        .receive_window(WINDOW)
+        .send_window(UNHEARD)
         .max_idle_timeout(Some(
             quinn::IdleTimeout::try_from(IDLE_TIMEOUT).map_err(io::Error::other)?,
         ));
@@ -217,7 +237,9 @@ impl Endpoint {
         #[cfg(feature = "bft")]
         let (strangers, transport) = if self.guests.is_some() {
             let mut unknown = tuned()?;
-            let _least = unknown.receive_window(guests::UNREAD);
+            let _least = unknown
+                .receive_window(guests::UNREAD)
+                .send_window(guests::UNHEARD);
             (Strangers::Guests, Arc::new(unknown))
         } else {
             (Strangers::TurnedAway, self.transport)
@@ -240,6 +262,7 @@ impl Endpoint {
             quic,
             hearing: Arc::default(),
             searching: Arc::default(),
+            scoring: Arc::default(),
             holding: Arc::default(),
             judges: Arc::default(),
             routing: Arc::default(),
@@ -274,6 +297,12 @@ impl Server {
     /// published on a channel reaches those who listen then, if any.
     pub fn hear_with(&self, hearing: Arc<dyn Hearing>) {
         let _taken = self.serving.hearing.set(hearing);
+    }
+
+    /// Has `scoring` tell clients how well texts go with words. Until it does,
+    /// and after the first, no text is read here.
+    pub fn score_with(&self, scoring: Arc<dyn Scoring>) {
+        let _taken = self.serving.scoring.set(scoring);
     }
 
     /// Has `searching` answer the searches clients ask of this node.
@@ -384,6 +413,8 @@ struct Serving {
     hearing: Arc<OnceLock<Arc<dyn Hearing>>>,
     /// What answers searches, once set.
     searching: Arc<OnceLock<Arc<dyn Searching>>>,
+    /// What tells how well texts go with words, once set.
+    scoring: Arc<OnceLock<Arc<dyn Scoring>>>,
     /// What keeps chunks, once set.
     holding: Arc<OnceLock<Arc<dyn Holding>>>,
     /// What orders the passages of judged searches, once set.
@@ -453,7 +484,7 @@ async fn connection<Knock>(
     let guest = match (&serving.guests, roster.identify(&key)) {
         (Some(guests), Some(Caller::Guest)) => guests.seat(&connection, Arc::clone(&key)),
         (Some(_), Some(Caller::Node(_) | Caller::Member(_) | Caller::Client)) => {
-            connection.set_receive_window(quinn::VarInt::MAX);
+            connection.set_receive_window(WINDOW);
             None
         }
         (None, _) | (_, None) => None,
@@ -819,6 +850,9 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
         Request::Shard(shard, oleaph_client::Call::Search(search)) => {
             searched(shard, search, serving).await
         }
+        Request::Shard(shard, oleaph_client::Call::Words(wording)) => {
+            worded(shard, wording, serving).await
+        }
         Request::Shard(shard, oleaph_client::Call::Share(sharing)) => match space(shard, serving) {
             Some(space) => kept(space, serving, sharing).await,
             None => Reply::NoReplica,
@@ -890,6 +924,28 @@ async fn searched(shard: ShardId, search: oleaph_client::Search, serving: &Servi
         Ok(Err(Unsearched::Failed(why))) => Reply::Failed(why),
         Err(error) => Reply::Failed(format!("the search failed: {error}")),
     }
+}
+
+/// The answer to [`oleaph_client::Call::Words`] on `shard`, which this node
+/// leads, off the runtime's threads: it may read many texts.
+async fn worded(shard: ShardId, wording: oleaph_client::Wording, serving: &Serving) -> Reply {
+    let (Some(replica), Some(scoring)) =
+        (serving.inbox.replica(shard), serving.scoring.get().cloned())
+    else {
+        return Reply::NoReplica;
+    };
+    // It leads, and has applied every write that ended before.
+    if let Err(error) = replica.read(|_| ()).await {
+        return error.into();
+    }
+    let score = move || match scoring.score(&replica, &wording) {
+        Ok(Told::Fits(fits)) => Reply::Worded(Some(fits)),
+        Ok(Told::Unread) => Reply::Worded(None),
+        Ok(Told::Elsewhere(held)) => Reply::Misrouted(held),
+        Err(why) => Reply::Failed(why),
+    };
+    let scored = tokio::task::spawn_blocking(score).await;
+    scored.unwrap_or_else(|error| Reply::Failed(format!("the texts were not read: {error}")))
 }
 
 /// The answer to [`oleaph_client::Request::Share`] of `sharing`, about a chunk

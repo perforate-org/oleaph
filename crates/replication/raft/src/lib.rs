@@ -82,7 +82,7 @@ pub use oleaph_wal::Protection;
 pub use openraft_rt as rt;
 pub use proposal::Proposal;
 pub use replica::cft::Replica;
-pub use replica::cft::machine::{Followed, Footing, Herald};
+pub use replica::cft::machine::{Followed, Following, Footing, Herald, Looked};
 pub use replica::cft::store::{Inbox, Memberships, Store};
 pub use replica::load::{Busy, Rate};
 pub use replica::txn::{Holder, Txn};

@@ -80,9 +80,12 @@ const HOLDERS: &[u8] = b"holder";
 
 /// What the keys that a partition's slot keeps beside the graph begin with
 /// past it, as `oleaph-data` lays them out: the records of nodes and of
-/// edges, the mark of the indexes, and the entries of those of each node's
-/// edges.
-const BESIDE: [u8; 4] = *b"REIX";
+/// edges, the mark of the indexes, the entries of those of each node's
+/// edges, and which nodes they have the words of.
+const BESIDE: [u8; 5] = [b'R', b'E', b'I', b'X', WORDED];
+
+/// What tells that a node has a text whose words an index has.
+const WORDED: u8 = b'W';
 
 /// What the entries of indexes begin with, past the last slot.
 const INDEXED: [u8; 3] = [MARK, 0xFF, b'X'];
@@ -425,6 +428,36 @@ pub fn is_beside_graph(key: &[u8]) -> bool {
         || is_numbers(key)
 }
 
+/// Whether `key` tells that a node has a text whose words an index has.
+#[must_use]
+pub const fn tells_words(key: &[u8]) -> bool {
+    matches!(key, [MARK, _, _, ZERO, OWN, WORDED, ..])
+}
+
+/// Where to look on, from `key`, for the next that [tells of
+/// words](tells_words): `key` itself among those of its slot, or before the
+/// first of its slot or of the next. `None` when there is no other slot.
+#[must_use]
+pub fn toward_words(key: &[u8]) -> Option<Vec<u8>> {
+    let words = |slot| reserved(slot, &[WORDED]);
+    let [MARK, own @ ..] = key else {
+        return Some(words(Slot::FIRST));
+    };
+    let mut number = [0; 2];
+    for (to, from) in number.iter_mut().zip(own) {
+        *to = *from;
+    }
+    let slot = Slot::new(u16::from_be_bytes(number))?;
+    let begun = words(slot);
+    if key <= begun.as_slice() {
+        Some(begun)
+    } else if key.starts_with(&begun) {
+        Some(key.to_vec())
+    } else {
+        Slot::new(slot.get().checked_add(1)?).map(words)
+    }
+}
+
 /// Whether `key` tells of a space's graph.
 ///
 /// It lies [beside
@@ -591,7 +624,7 @@ mod tests {
     #[test]
     fn only_records_marks_names_and_indexes_lie_beside_the_graph() {
         let own = |rest: &[u8]| super::reserved(Slot::new(7).unwrap(), rest);
-        for rest in [b"R\0".as_slice(), b"E\0", b"I", b"X\0"] {
+        for rest in [b"R\0".as_slice(), b"E\0", b"I", b"X\0", b"W\0"] {
             assert!(super::is_beside_graph(&own(rest)), "{rest:?}");
             assert!(super::tells_of_graph(&own(rest)), "{rest:?}");
         }
@@ -813,5 +846,32 @@ mod tests {
                 prop_assert!(key(&one, &rest) < key(&other, &rest));
             }
         }
+    }
+
+    #[test]
+    fn what_tells_of_words_is_looked_for_slot_by_slot() {
+        let words = |slot: u16, rest: &[u8]| {
+            let [high, low] = slot.to_be_bytes();
+            [&[MARK, high, low, 0, 0, b'W'], rest].concat()
+        };
+        let toward = |key: &[u8]| super::toward_words(key);
+        assert_eq!(toward(b""), Some(words(0, b"")));
+        assert_eq!(toward(b"z"), Some(words(0, b"")));
+        assert_eq!(toward(&[MARK]), Some(words(0, b"")));
+        assert_eq!(toward(&[MARK, 1]), Some(words(0x100, b"")));
+        assert_eq!(toward(&[MARK, 0, 3, 0, 0, b'R', 9]), Some(words(3, b"")));
+        for among in [words(3, b""), words(3, b"\x01"), words(3, &[0xFF; 9])] {
+            assert!(super::tells_words(&among), "{among:?}");
+            assert_eq!(toward(&among), Some(among));
+        }
+        let past = [MARK, 0, 3, 0, 0, b'X'];
+        assert!(!super::tells_words(&past));
+        assert_eq!(toward(&past), Some(words(4, b"")));
+        assert_eq!(toward(&[MARK, 0, 3, b'a']), Some(words(4, b"")));
+        let last = words(Slot::LAST.get(), b"a");
+        assert_eq!(toward(&last), Some(last.clone()));
+        let [high, low] = Slot::LAST.get().to_be_bytes();
+        assert_eq!(toward(&[MARK, high, low, 0, 0, b'X']), None);
+        assert_eq!(toward(&[MARK, 0xFF, b'X']), None, "past every slot");
     }
 }
