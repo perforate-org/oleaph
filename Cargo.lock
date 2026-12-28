@@ -3496,6 +3496,7 @@ dependencies = [
  "crc32c",
  "leaph-gql",
  "oleaph-codec",
+ "oleaph-data",
  "oleaph-infer",
  "oleaph-storage",
  "oleaph-wal",
