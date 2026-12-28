@@ -147,14 +147,32 @@ impl Adoption<'_> {
     }
 
     /// `batch`, in which the errand of the shard that is gone at `place` is one
-    /// of the shard that goes on, which ran it too, and holds the space by it.
-    fn ran(&self, batch: WriteBatch, place: u64) -> Result<WriteBatch, Unlistable> {
+    /// of the shard that goes on, which holds the space by it, and its place there.
+    ///
+    /// That shard may not have run it, though it holds the space: a taker is asked
+    /// for it again when its giver is gone. Then it is asked so too.
+    fn keeping(&self, batch: WriteBatch, place: u64) -> Result<(WriteBatch, u64), Unlistable> {
         let errand = self.errand(place)?;
+        if place >= self.heir.ran() {
+            let batch = self.anew(batch, (place, &errand))?;
+            return Ok((batch, self.load.asked()));
+        }
         let batch = batch.delete(Errand::key(self.from, place)).put(
             numbered(SHARED, self.heir.shard().get()),
             self.load.more()?.to_bytes(),
         );
-        asking(batch, (self.heir.shard(), place), &errand)
+        let batch = asking(batch, (self.heir.shard(), place), &errand)?;
+        Ok((batch, place))
+    }
+
+    /// Whether the shard that goes on went through what brought the space of
+    /// `entry` to where it is: if not, whatever it has of that is of before.
+    fn is_now(&self, entry: &Listed) -> Result<bool, Unlistable> {
+        if entry.opened() < self.heir.ran() {
+            return Ok(true);
+        }
+        let errand = self.errand(entry.opened())?;
+        Ok(matches!(errand, Errand::Expect(_, by) if self.has == Has::Here(by.number())))
     }
 
     /// `batch`, in which the shard that goes on is asked `errand` in place of the one
@@ -204,7 +222,7 @@ impl Adoption<'_> {
         let (number, expected) = (moving.number(), moving.expected());
         let by = Move::new(number, entry.shard());
         let (batch, place) = if [Has::Here(number), Has::Awaits(by)].contains(&self.has) {
-            (self.ran(batch, expected)?, expected)
+            self.keeping(batch, expected)?
         } else {
             let expect = Errand::Expect(self.tenant, by);
             (self.anew(batch, (expected, &expect))?, self.load.asked())
@@ -250,10 +268,7 @@ impl Adoption<'_> {
     /// Leads the space of `entry` on, which the shard that is gone was to hold.
     fn staying(self, batch: WriteBatch, entry: Listed) -> Result<WriteBatch, Unlistable> {
         let opened = entry.opened();
-        let ran = (self.heir.shard(), opened);
-        // Whether the shard that goes on ran what brought the space there: if
-        // not, whatever it has is of before.
-        let is_now = opened < self.heir.ran();
+        let is_now = self.is_now(&entry)?;
         let is_here = is_now && matches!(self.has, Has::Here(_));
         let is_left = is_here || is_now && self.has == Has::Leaving;
         let erase = Errand::Erase(self.tenant);
@@ -279,7 +294,10 @@ impl Adoption<'_> {
                     entry.on(self.asked()).in_phase(phase),
                 )
             }
-            Phase::Open if is_here => (self.ran(batch, opened)?, entry.on(ran)),
+            Phase::Open if is_here => {
+                let (batch, place) = self.keeping(batch, opened)?;
+                (batch, entry.on((self.heir.shard(), place)))
+            }
             Phase::Open | Phase::Lost => {
                 let first = self.errand(opened)?;
                 let is_anew = !is_now && matches!(first, Errand::Open(..));
@@ -305,7 +323,7 @@ impl Adoption<'_> {
     ) -> Result<WriteBatch, Unlistable> {
         let (moving, opened) = (asking.moving(), entry.opened());
         let (batch, place) = match asking.giver() {
-            Giver::Has => (self.ran(batch, opened)?, opened),
+            Giver::Has => self.keeping(batch, opened)?,
             Giver::Lacks => {
                 let erase = Errand::Erase(self.tenant);
                 (self.anew(batch, (opened, &erase))?, self.load.asked())

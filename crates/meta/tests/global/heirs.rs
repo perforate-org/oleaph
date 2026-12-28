@@ -611,6 +611,99 @@ fn a_space_that_was_leaving_is_asked_for_where_it_goes_first() {
     assert_eq!(residence(world.side(NEAR), SHOP), None, "erased");
 }
 
+/// A world where `SHOP` came to `WEST` from `EAST`, in place of which `NEAR` goes
+/// on, so that `WEST`, which has `GAME`, is asked to take it from there, and did
+/// not run that.
+fn twice_expected() -> World {
+    let mut world = World::of(&[EAST, WEST, NORTH]);
+    done(&world.asks(&Ask::Open("shop".parse().unwrap())));
+    assert!(world.run(EAST), "opened");
+    done(&world.asks(&Ask::Open("game".parse().unwrap())));
+    assert!(world.run(WEST), "opened");
+    assert!(world.write((SHOP, EAST), "kept"), "it is there");
+    let past = world.side(EAST).clone();
+    done(&world.asks(&Ask::Move(SHOP, WEST)));
+    assert!(world.run(WEST) && world.run(EAST), "expected and given");
+    while world.bring(SHOP, WEST) {}
+    done(&world.replace(EAST, NEAR, &past));
+    done(&world.adopt(SHOP, Told::Now));
+    let (_, phase) = stage(&world);
+    assert!(matches!(phase, Phase::Asking(_)), "{phase:?}");
+    let next = world.errand(WEST);
+    assert!(
+        matches!(next, Some((2, Errand::Expect(SHOP, _)))),
+        "{next:?}"
+    );
+    world
+}
+
+/// Has `FAR` go on in place of `WEST` as that is in `world`, and leads `SHOP` on.
+fn west_is_gone(world: &mut World) {
+    let past = world.side(WEST).clone();
+    done(&world.replace(WEST, FAR, &past));
+    done(&world.adopt(SHOP, Told::Now));
+}
+
+/// That `SHOP` is whole on `FAR`, and goes on from there.
+fn is_kept_and_leaves(mut world: World) {
+    world.settle();
+    assert_eq!(stage(&world), (FAR, Phase::Open), "kept");
+    done(&world.asks(&Ask::Move(SHOP, NORTH)));
+    goes_to_north(world);
+}
+
+/// That `SHOP` comes to `NORTH`, whole, and leaves nothing behind.
+fn goes_to_north(mut world: World) {
+    world.settle();
+    assert_eq!(stage(&world), (NORTH, Phase::Open), "it came");
+    let kept = world.side(NORTH).ledger.kv().get(&SHOP.key(b"kept"));
+    assert!(kept.unwrap().is_some(), "whole");
+    // `GAME` is there by the first.
+    for (shard, errands) in [(NEAR, 0), (FAR, 1)] {
+        assert_eq!(residence(world.side(shard), SHOP), None, "{shard}");
+        assert_eq!(world.errands(shard), errands, "{shard}");
+    }
+    let first = Tenants::errand(world.directory.ledger.kv(), FAR, 0).unwrap();
+    assert!(matches!(first, Some(Errand::Open(GAME, ..))), "{first:?}");
+}
+
+#[test]
+fn a_space_is_kept_though_its_shard_is_gone_before_the_directory_learns_that_it_came() {
+    let mut world = twice_expected();
+    west_is_gone(&mut world);
+    is_kept_and_leaves(world);
+}
+
+#[test]
+fn a_space_is_kept_though_its_shard_is_gone_before_it_ran_what_it_has_it_by() {
+    let mut world = twice_expected();
+    assert!(world.learn(SHOP), "it came");
+    assert_eq!(stage(&world), (WEST, Phase::Open));
+    west_is_gone(&mut world);
+    assert_eq!(stage(&world), (FAR, Phase::Open), "not lost");
+    is_kept_and_leaves(world);
+}
+
+#[test]
+fn a_space_leaves_though_its_shard_is_gone_before_it_ran_what_it_has_it_by() {
+    let mut world = twice_expected();
+    assert!(world.learn(SHOP), "it came");
+    while world.run(NEAR) {}
+    assert!(world.learn(SHOP), "erased where it was");
+    done(&world.asks(&Ask::Move(SHOP, NORTH)));
+    west_is_gone(&mut world);
+    goes_to_north(world);
+}
+
+#[test]
+fn a_space_is_kept_though_its_shard_is_gone_after_it_was_asked_for_it_twice() {
+    let mut world = twice_expected();
+    assert!(world.run(WEST), "asked again");
+    assert!(world.learn(SHOP), "it came");
+    west_is_gone(&mut world);
+    is_kept_and_leaves(world);
+}
+
 #[test]
 fn another_goes_on_only_as_the_operators_of_the_directory_said() {
     let (mut world, _) = shop();
