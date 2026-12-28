@@ -4,7 +4,7 @@ name: quint model checking
 # long at depth 3, so it runs when the specs change, once a night, and on
 # demand. The rest
 # of the Quint checks, trace validation against the code among them, run
-# in ci.yml, on a pull request those its change concerns; each night,
+# in quint-specs.yml, on a pull request those its change concerns; each night,
 # trace validation runs again here with many more and longer runs.
 on:
   # Pull requests run this from ci.yml, when their change concerns it, so
@@ -35,34 +35,45 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      specs: ${{ steps.list.outputs.specs }}
+      jobs: ${{ steps.list.outputs.jobs }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
       # A pull request checks the specs it changes; a change to what they
-      # share, or to this workflow, checks them all.
+      # share, or to this workflow, checks them all. With 2 steps, most take
+      # half a minute, less than setting up a runner and far less than waiting
+      # for one: they run eight to a job, but for those whose check.sh names
+      # `verify` in `own_jobs="PART..."`. With 3 steps, each has a job.
       - id: list
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then
             specs="$(specs/list.sh "origin/${{ github.base_ref }}" .github/workflows/quint-verify.yml)"
+            batch=8
           else
             specs="$(specs/list.sh)"
+            batch=1
           fi
-          echo "specs=$specs" >> "$GITHUB_OUTPUT"
+          own="$({ grep -lE '^own_jobs=".*\bverify\b' specs/*/check.sh || true; } | cut -d/ -f2 | jq -R . | jq -sc .)"
+          jobs="$(jq -c --argjson own "$own" --argjson batch "$batch" '
+            (. - $own) as $rest
+            | [(. - $rest)[] | [.]] + [range(0; $rest | length; $batch) as $i | $rest[$i:$i + $batch]]
+            | map({name: (if length == 1 then .[0] else "\(.[0]) to \(.[-1])" end), specs: join(" ")})
+          ' <<< "$specs")"
+          echo "jobs=$jobs" | tee -a "$GITHUB_OUTPUT"
 
-  # Each spec in a job of its own, side by side.
+  # Side by side, and one after the other within a job.
   quint-verify:
-    name: quint model checking (${{ matrix.spec }})
+    name: quint model checking (${{ matrix.name }})
     needs: quint-specs
-    if: needs.quint-specs.outputs.specs != '[]'
+    if: needs.quint-specs.outputs.jobs != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        spec: ${{ fromJSON(needs.quint-specs.outputs.specs) }}
+        include: ${{ fromJSON(needs.quint-specs.outputs.jobs) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,14 +97,26 @@ jobs:
       # the nightly run explore every run of 3, so a violation that needs 3
       # turns up within the hour after the merge.
       # Random simulations of 40
-      # steps run on every pull request that changes the spec, in ci.yml.
-      - run: specs/${{ matrix.spec }}/check.sh verify
+      # steps run on every pull request that changes the spec, in quint-specs.yml.
+      - name: Check them
+        run: |
+          failed=()
+          for spec in $SPECS; do
+            echo "::group::$spec"
+            "specs/$spec/check.sh" verify || failed+=("$spec")
+            echo "::endgroup::"
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            printf 'failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
         env:
+          SPECS: ${{ matrix.specs }}
           QUINT_DEPTH: ${{ github.event_name == 'pull_request' && 2 || 3 }}
           # Apalache's default of 4 GiB runs out on the larger specs; the runner has 16.
           JVM_ARGS: -Xmx12g
 
-  # Trace validation runs in ci.yml, with 100 runs of 40
+  # Trace validation runs in quint-specs.yml, with 100 runs of 40
   # steps of each instance. Each night, and on demand, it replays ten times
   # as many runs, twice as long, against the code, for each spec that has
   # traces to replay (a `traces` directory).
