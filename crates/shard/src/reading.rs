@@ -210,7 +210,22 @@ impl<'s, M> Reading<'s, M> {
     {
         let view = self.graph_view(moment)?;
         let sees = |version| view.sees(Version::new(version));
-        Ok(self.past.list(self.graph, roster, sees))
+        Ok(self.past.list(self.graph, roster, (view.at().get(), sees)))
+    }
+
+    /// How many vertices `roster`, which begins with a partition, finds as
+    /// [`Self::vertices_as_of`] does, were it to want them all.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::graph_as_of`]'s outer error.
+    pub fn count_as_of(self, moment: Deadline, roster: &Roster) -> Result<u64, Unsettled>
+    where
+        M: Keys,
+    {
+        let view = self.graph_view(moment)?;
+        let sees = |version| view.sees(Version::new(version));
+        Ok(self.past.count(self.graph, roster, (view.at().get(), sees)))
     }
 
     /// The keys as of `moment`, whose versions the graph's past reaches.

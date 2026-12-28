@@ -19,6 +19,8 @@ c2e8eb2a7fbf163b crates/node/tests/console/archive.rs a_node_archives_a_bft_shar
 d14ea7545cea2989 crates/replication/bft/src/dag/member/tests/settle.rs a_member_that_lags_takes_no_block_once_its_committee_went_on
 14078837ec1a281a crates/replication/bft/src/replica/ledger/tests.rs only_a_writer_writes_and_a_forgery_leaves_no_trace
 7ce6fdf484f50f60 lean/Dag/Theorems.lean agreement
+b05423c92caa2365 lean/Dag/Theorems.lean commits_never_end
+9018f80dea832ee4 lean/Dag/Theorems.lean every_slot_is_decided
 9c44afc56a66c2b2 lean/Dag/Theorems.lean one_ledger
 d6c53fa7aeb334ba specs/attest/attest.qnt clientsBelieveOnlyTheTruth
 bd5437629581b646 specs/registry/registry.qnt advancing

@@ -242,6 +242,31 @@ const ANSWERS: &[(&str, &str)] = &[
         "MATCH (n:Person) RETURN count(*) AS all, count(n.age) AS aged, sum(n.age) AS sum, min(n.age) AS min, max(n.age) AS max",
         "4, 3, 96, 25, 40",
     ),
+    ("MATCH (n) RETURN count(*) AS all, count(n) AS n", "6, 6"),
+    ("MATCH (n:Person) RETURN count(n) AS n", "4"),
+    ("MATCH (n:Ghost) RETURN count(n) AS n", "0"),
+    ("MATCH ()-[e:KNOWS]->() RETURN count(e) AS n", "5"),
+    ("MATCH ()-[:GHOST]->() RETURN count(*) AS n", "0"),
+    (
+        "MATCH (:Person), ()-[:KNOWS]->() RETURN count(*) AS n",
+        "20",
+    ),
+    (
+        "MATCH (a)-[:KNOWS]->(b) RETURN a.name, count(b) AS n GROUP BY a.name",
+        "Ada, 2; Bob, 1; Cyd, 2",
+    ),
+    (
+        "MATCH (a)<-[:KNOWS]-(b) RETURN a.name, count(*) AS n GROUP BY a.name",
+        "Ada, 1; Bob, 1; Cyd, 2; Dan, 1",
+    ),
+    (
+        "MATCH (a:Person) OPTIONAL MATCH (a)-[:KNOWS]->(b) RETURN a.name, count(b) AS n, count(*) AS all GROUP BY a.name",
+        "Ada, 2, 2; Bob, 1, 1; Cyd, 2, 2; Dan, 0, 1",
+    ),
+    (
+        "MATCH (a)-[:KNOWS]->()-[:KNOWS]->() RETURN a.name, count(*) AS n, sum(a.age) AS sum GROUP BY a.name",
+        "Ada, 3, 93; Bob, 2, 50; Cyd, 2, 80",
+    ),
     (
         "MATCH (n:Ghost) RETURN count(*) AS all, sum(n.age) AS sum",
         "0, -",
@@ -754,6 +779,23 @@ fn paths_that_meet_go_on_as_one() {
         let ends = held.spread(&distinct, &BTreeMap::new()).unwrap();
         assert_eq!(ends.rows().len(), (LONG - hops) * WIDE);
     }
+}
+
+#[test]
+fn what_is_only_counted_is_not_looked_at_one_by_one() {
+    let (held, _) = people();
+    let count = |text: &str| {
+        let answer = held.gql(text, &BTreeMap::new()).unwrap();
+        assert_eq!(answer.rows().len(), 1, "{text}");
+        answer.rows()[0][0].clone()
+    };
+    assert_eq!(count("MATCH (n) RETURN count(*) AS n"), Value::Int64(6));
+    let of_label = "MATCH (n:Person) RETURN count(n) AS n";
+    assert_eq!(count(of_label), Value::Int64(4));
+    assert_eq!(held.scans(), 0, "none is listed");
+    let edges = "MATCH ()-[:KNOWS]->() RETURN count(*) AS n";
+    assert_eq!(count(edges), Value::Int64(5));
+    assert_eq!(held.ends(), 0, "nor any edge");
 }
 
 #[test]
