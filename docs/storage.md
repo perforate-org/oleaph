@@ -10,7 +10,8 @@ oleaph run … --s3 127.0.0.1:9000 --s3-keys s3.keys
 ```
 
 Each line of the file is an access key: its id, the space whose buckets it reaches, and the
-secret. The node reads the file when it starts.
+secret. The node reads the file when it starts. [What works in the S3 protocol](support/s3.md) lists
+the requests that it answers.
 
 Objects of up to 16 KiB are kept in the space itself. The bodies of larger ones are cut into
 chunks of 1 MiB, which are stored separately, as described below. To copy buckets elsewhere, see
