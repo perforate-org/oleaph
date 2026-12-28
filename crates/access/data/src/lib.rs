@@ -10,6 +10,10 @@
 //! node, on the shard that holds it, and a [`Record`] is what a node has
 //! under its properties.
 //!
+//! In an app's own area a value may also say which [`Format`] it is in, so
+//! that an app may change the format of its data as it runs
+//! ([`Map::change`]).
+//!
 //! The layout is the same wherever a map is read: through a client
 //! (`oleaph-sdk`) or inside a Wasm procedure (`oleaph-procedure`), so a
 //! procedure sees what a client wrote. This crate depends on nothing of
@@ -26,6 +30,8 @@
 
 mod beside;
 mod error;
+mod format;
+mod history;
 mod key;
 mod map;
 mod node;
@@ -36,6 +42,7 @@ pub use beside::{
     Beside, edge_index_partition, edge_index_prefix, edge_record_key, index_mark_key,
 };
 pub use error::{Malformed, TooLarge};
+pub use format::Format;
 pub use key::{Key, KeyPart, KeyReader, Raw};
 pub use map::{Map, Range};
 pub use node::NodeId;

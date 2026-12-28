@@ -73,6 +73,17 @@ interface shared {
   entries-back: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
 }
 
+/// The formats of the data in the app's area.
+///
+/// An app that changes the format of its data numbers the changes. Until its
+/// new version runs everywhere, that one writes the format from before too, so
+/// that the version from before can read what it wrote.
+interface formats {
+  /// The number of the format that the app is to write: none where it writes
+  /// its newest.
+  writing: func() -> option<u32>;
+}
+
 /// The space's graph: nodes, and labeled edges between them, under the
 /// names `lara-graph` gives the same operations.
 ///
@@ -732,6 +743,7 @@ world procedures {
   import objects;
   import clock;
   import caller;
+  import formats;
   import outcalls;
   import channels;
   use cards.{card};
@@ -766,6 +778,7 @@ world handler {
   import objects;
   import clock;
   import caller;
+  import formats;
   import outcalls;
   import channels;
 }

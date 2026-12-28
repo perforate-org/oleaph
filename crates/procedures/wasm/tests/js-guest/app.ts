@@ -3,12 +3,18 @@
 // tests/js-guest.wasm by build.sh.
 
 import { Hono } from "hono";
-import { Card, db, defineMap, every, Failed, fired, GraphError, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
+import { Card, change, db, defineData, defineMap, every, Failed, fired, GraphError, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
 import { cached, invalidate } from "@oleaph/app/cache";
 import { serve } from "@oleaph/app/hono";
 
 /** The count, under the key `count` of the app's area. */
 const counts = defineMap("counts", t.text, t.i64);
+
+/** How long each waits, once in seconds and now in milliseconds. */
+const waits = defineMap("waits", t.text, t.u64);
+defineData({
+  migrations: { 2: change(waits, { up: (seconds: bigint) => seconds * 1000n, down: (ms) => ms / 1000n }) },
+});
 
 /** A job that adds the moment it was due to the count, every second. */
 const ticking = every("tick", 1_000, ({ at }) => {
@@ -64,6 +70,18 @@ app.post("/list", (c) => {
   const options = c.req.query("reverse") === undefined ? {} : { reverse: true };
   const names = db.range(counts, { ...options, limit: 2 }).map(([name]) => name);
   return c.text(names.join(" "));
+});
+/** Doubles how long `ann` waits: how long that was before, and is. */
+app.post("/waits", (c) => {
+  const was = db.put(waits, "ann", (db.get(waits, "ann") ?? 0n) * 2n);
+  return c.text(`${was} ${db.range(waits).map(([, is]) => is)}`);
+});
+app.post("/waits/more", (c) => {
+  try {
+    return c.text(String(db.add(waits, "ann", 1n)));
+  } catch (error) {
+    return c.text(String(error), 409);
+  }
 });
 app.get("/find/:query", (c) => {
   try {

@@ -334,6 +334,13 @@ impl oleaph::db::clock::Host for Host {
     }
 }
 
+impl oleaph::db::formats::Host for Host {
+    async fn writing(&mut self) -> Option<u32> {
+        // The records of an app keep no format yet: each writes its newest.
+        None
+    }
+}
+
 impl oleaph::db::caller::Host for Host {
     async fn get(&mut self) -> oleaph::db::caller::Caller {
         use oleaph::db::caller::Caller as Told;

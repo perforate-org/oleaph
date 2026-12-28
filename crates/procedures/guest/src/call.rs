@@ -135,7 +135,7 @@ impl Query<'_> {
             .__place()
             .get(&map.__map().key(key))
             .map_err(Refusal::from)?;
-        Ok(held.map(M::Value::from_bytes).transpose()?)
+        Ok(held.map(|kept| map.__read(&kept)).transpose()?)
     }
 
     /// The first `limit` entries of `map` in `bounds`, in key order.
@@ -391,9 +391,9 @@ impl Update<'_> {
     ) -> Result<Option<M::Value>, Error> {
         let held = map
             .__place()
-            .put(&map.__map().key(key), &value.to_bytes())
+            .put(&map.__map().key(key), &map.__write(value)?)
             .map_err(Refusal::from)?;
-        Ok(held.map(M::Value::from_bytes).transpose()?)
+        Ok(held.map(|kept| map.__read(&kept)).transpose()?)
     }
 
     /// Removes `key` of `map`: the value it held.
@@ -406,7 +406,7 @@ impl Update<'_> {
             .__place()
             .take(&map.__map().key(key))
             .map_err(Refusal::from)?;
-        Ok(held.map(M::Value::from_bytes).transpose()?)
+        Ok(held.map(|kept| map.__read(&kept)).transpose()?)
     }
 
     /// Adds `by` to the counter `key` of `map`, none being zero: the sum.
@@ -414,12 +414,17 @@ impl Update<'_> {
     /// # Errors
     ///
     /// When the database refuses it: the key holds no integer, or the sum
-    /// would overflow.
+    /// would overflow. A map that a [`change`](oleaph_data::Map::change) made
+    /// is not added to.
     pub fn add<M>(&mut self, map: &M, key: &M::Key, by: i64) -> Result<i64, Error>
     where
         M: Placed,
         M::Value: Counter,
     {
+        if map.__map().is_changed() {
+            // The host adds to an integer that says no format.
+            return Err(Refusal::NotAnInteger.into());
+        }
         Ok(map
             .__place()
             .add(&map.__map().key(key), by)
@@ -545,7 +550,7 @@ fn read<M: Placed>(
     let entries = answered.map_err(Refusal::from)?;
     entries
         .into_iter()
-        .map(|(key, value)| Ok((map.__map().read_key(&key)?, M::Value::from_bytes(value)?)))
+        .map(|(key, value)| Ok((map.__map().read_key(&key)?, map.__read(&value)?)))
         .collect()
 }
 
