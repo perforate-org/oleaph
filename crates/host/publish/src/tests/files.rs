@@ -177,6 +177,20 @@ async fn a_job_puts_a_version_with_its_files() {
     assert!(plans.iter().rev().skip(1).all(Option::is_none), "{plans:?}");
 }
 
+#[tokio::test]
+async fn everybody_gets_the_first_version_a_job_puts_at_once() {
+    let entrance = entrance();
+    let wire = Wire::of(&entrance);
+    let gradually = Wanted::by("5% 1h, 50% 1h".parse().unwrap());
+    let first = build("one", &script("let a = 1"), "site");
+    let (app, courier) = (shop(), job(&wire, "starts"));
+    let put = courier.put(&first.1, (&app, gradually), errand());
+    let _done = put.await.unwrap();
+    let published = std::mem::take(&mut *entrance.book.published.lock());
+    let plans: Vec<_> = published.iter().map(Publication::plan).collect();
+    assert_eq!(plans, [None], "none before it is there for the others");
+}
+
 /// The bucket that the versions have their files in.
 async fn bucket_of(entrance: &Entrance) -> Bucket<impl Store> {
     let catalog = Catalog::new(entrance.book.objects.clone());
