@@ -4,11 +4,54 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use oleaph_meta::{Rolling, Rollout, SpaceName};
+use oleaph_meta::{Rolling, Rollout, SpaceName, Steering};
 use oleaph_rollout::{Evidence, Underway};
 use oleaph_storage::{AppName, Deadline, Digest, Edition, Editions, Install, Others, Share};
 
 use super::Unrecorded;
+use crate::args::installation::steering::Steer;
+
+/// Asks through `send` what `steer` says of the version of `app` in `space`
+/// that is on its way to everybody, and tells what became of it.
+///
+/// # Errors
+///
+/// Those of `send`, and when it did not do what it was asked, as
+/// [`Unrecorded`] says.
+pub(crate) async fn steered<E: From<Unrecorded>>(
+    of: (&SpaceName, &AppName),
+    steer: Steer,
+    send: impl AsyncFn(Steering) -> Result<Rolling, E>,
+) -> Result<String, E> {
+    Ok(rolled(of, asked(steer, send).await?)?)
+}
+
+/// What the meta shard, asked through `send` what `steer` says, answers: it is
+/// asked of the version that is on its way and the step that this is at just
+/// now, where it is of one. None when none is.
+async fn asked<E>(
+    steer: Steer,
+    send: impl AsyncFn(Steering) -> Result<Rolling, E>,
+) -> Result<Option<Rolling>, E> {
+    match steer {
+        Steer::Tell => return send(Steering::Tell).await.map(Some),
+        Steer::Begin(version, plan) => {
+            return send(Steering::Begin(version, plan)).await.map(Some);
+        }
+        Steer::Next | Steer::Pace(_) | Steer::Abort => {}
+    }
+    let told = send(Steering::Tell).await?;
+    let Rolling::Underway(_, rollout) = told else {
+        return Ok((!matches!(told, Rolling::Settled(..))).then_some(told));
+    };
+    let turn = rollout.turn();
+    let steering = match steer {
+        Steer::Pace(pace) => Steering::Pace(turn, pace),
+        Steer::Abort => Steering::Stop(turn),
+        Steer::Next | _ => Steering::Next(turn, rollout.underway().nth()),
+    };
+    send(steering).await.map(Some)
+}
 
 /// What became of the version of `app` in `space`, `rolling` being what the
 /// meta shard says: nothing when there is none that could be moved.
@@ -16,7 +59,7 @@ use super::Unrecorded;
 /// # Errors
 ///
 /// When it did not do what it was asked, as [`Unrecorded`] says.
-pub(crate) fn rolled(
+fn rolled(
     (space, app): (&SpaceName, &AppName),
     rolling: Option<Rolling>,
 ) -> Result<String, Unrecorded> {

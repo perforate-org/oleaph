@@ -1,6 +1,5 @@
 //! What is to become of the version of an app that is on its way to everybody.
 
-use oleaph_meta::{Rolling, Steering};
 use oleaph_rollout::{Pace, Plan};
 use oleaph_storage::Edition;
 
@@ -37,35 +36,5 @@ impl Steer {
             ["abort"] => Self::Abort,
             _ => return None,
         })
-    }
-
-    /// Asks it through `send`: of the version that is on its way and the step
-    /// it is at just now, where it is of one. None when none is.
-    ///
-    /// # Errors
-    ///
-    /// Those of `send`.
-    pub async fn ask<E>(
-        self,
-        send: impl AsyncFn(Steering) -> Result<Rolling, E>,
-    ) -> Result<Option<Rolling>, E> {
-        match self {
-            Self::Tell => return send(Steering::Tell).await.map(Some),
-            Self::Begin(version, plan) => {
-                return send(Steering::Begin(version, plan)).await.map(Some);
-            }
-            Self::Next | Self::Pace(_) | Self::Abort => {}
-        }
-        let told = send(Steering::Tell).await?;
-        let Rolling::Underway(_, rollout) = told else {
-            return Ok((!matches!(told, Rolling::Settled(..))).then_some(told));
-        };
-        let turn = rollout.turn();
-        let steering = match self {
-            Self::Pace(pace) => Steering::Pace(turn, pace),
-            Self::Abort => Steering::Stop(turn),
-            Self::Next | _ => Steering::Next(turn, rollout.underway().nth()),
-        };
-        send(steering).await.map(Some)
     }
 }
