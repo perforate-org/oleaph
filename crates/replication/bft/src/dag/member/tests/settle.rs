@@ -381,3 +381,50 @@ fn a_state_goes_after_so_many_others_though_someone_takes_it() {
     }
     assert_eq!(lasted, 64);
 }
+
+#[test]
+fn the_blocks_after_a_state_someone_takes_stay_for_a_while() {
+    let mut table = Table::shaped(keeping, shedding);
+    // It knows of a height for as long as it holds the blocks up to that.
+    let holds = |table_of: &Table, height| table_of.members[0].core.base(height).is_some();
+    let (first, _) = another(&mut table);
+    assert!(!holds(&table, first));
+    let (second, began) = another(&mut table);
+    assert!(!holds(&table, second), "nobody took the one before");
+    let lending = &mut table.members[0].lending;
+    assert!(lending.part(second, Part::Manifest, began).is_some());
+    let (third, _) = another(&mut table);
+    let (last, at) = another(&mut table);
+    for height in [third, last] {
+        assert!(holds(&table, height), "whoever took it goes on");
+    }
+    let late = at.after(Duration::from_secs(60));
+    let _done = table.members[0].beat(late).unwrap();
+    for height in [third, last] {
+        assert!(!holds(&table, height), "nobody takes it");
+    }
+}
+
+#[test]
+fn the_blocks_after_a_state_someone_takes_go_after_so_many_others() {
+    let mut table = Table::shaped(keeping, shedding);
+    let (height, _) = another(&mut table);
+    let mut lending = Lending::new(table.members[0].lending.offered().cloned());
+    assert_eq!(
+        lending.passes(Some(height)),
+        Some(height),
+        "nobody takes it"
+    );
+    assert_eq!(lending.passes(None), None, "it said so");
+    assert!(lending.part(height, Part::Manifest, Time::ZERO).is_some());
+    let mut kept = 0;
+    let passed = loop {
+        lending.settle(None, Time::ZERO);
+        let next = Height::new(height.get() + kept + 1);
+        if let Some(passed) = lending.passes(Some(next)) {
+            break passed;
+        }
+        kept += 1;
+    };
+    assert_eq!((kept, passed.get()), (7, height.get() + 8));
+}
