@@ -64,6 +64,7 @@ mod system {
             assert_eq!(total(meminfo), Some(16_316_412 * 1024));
             assert_eq!(total("MemFree: 1000 kB\n"), None);
             assert!(usable().is_some_and(|bytes| bytes > 1 << 20));
+            assert_eq!(super::super::usable(), usable());
         }
 
         #[test]
@@ -93,11 +94,13 @@ mod system {
 /// Elsewhere, what the machine has.
 #[cfg(not(target_os = "linux"))]
 mod system {
+    use std::num::NonZeroU64;
+
     use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 
     pub(super) fn usable() -> Option<u64> {
         let memory = MemoryRefreshKind::nothing().with_ram();
         let system = System::new_with_specifics(RefreshKind::nothing().with_memory(memory));
-        Some(system.total_memory()).filter(|bytes| *bytes > 0)
+        NonZeroU64::new(system.total_memory()).map(NonZeroU64::get)
     }
 }
