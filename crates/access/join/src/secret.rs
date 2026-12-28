@@ -4,9 +4,10 @@
 
 use std::fs;
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use oleaph_crypto::{DualSecret, NodeSecret};
+use oleaph_wal::disk::create_dir_all;
 
 const FILE: &str = "node.secret";
 
@@ -20,44 +21,79 @@ pub enum Origin {
     Created,
 }
 
-/// The secret in `dir`, created when there is none.
-///
-/// # Errors
-///
-/// When the file cannot be read or written, has the wrong length, or the
-/// system has no randomness.
-pub fn load_or_create(dir: &Path) -> io::Result<(NodeSecret, Origin)> {
-    oleaph_wal::disk::create_dir_all(dir)?;
-    let (seed, origin) = seed_at(dir, &dir.join(FILE))?;
-    Ok((NodeSecret::from_seed(seed), origin))
+/// The file of a secret `S`.
+#[derive(Debug, Clone)]
+pub struct SecretFile<S> {
+    path: PathBuf,
+    of_seed: fn([u8; 32]) -> S,
 }
 
-/// The operator's secret in the file `path`, created when there is none.
-///
-/// # Errors
-///
-/// As [`load_or_create`].
-pub fn operator(path: &Path) -> io::Result<(DualSecret, Origin)> {
-    // A path such as `operator.key` names a file in the working directory,
-    // whose entry is synced as the parent of its absolute path.
-    let path = std::path::absolute(path)?;
-    let dir = path.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{} names no file", path.display()),
-        )
-    })?;
-    let (seed, origin) = seed_at(dir, &path)?;
-    Ok((DualSecret::from_seed(seed), origin))
+impl SecretFile<NodeSecret> {
+    /// The one of the node whose directory is `dir`.
+    #[must_use]
+    pub fn of_node(dir: &Path) -> Self {
+        Self {
+            path: dir.join(FILE),
+            of_seed: NodeSecret::from_seed,
+        }
+    }
+
+    /// The secret, created when there is none, as is the directory.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read or written, has the wrong length, or the
+    /// system has no randomness.
+    pub fn load_or_create(&self) -> io::Result<(NodeSecret, Origin)> {
+        self.path.parent().map_or(Ok(()), create_dir_all)?;
+        self.load_or_draw()
+    }
 }
 
-/// The operator's secret in the file `path`, which must be there.
-///
-/// # Errors
-///
-/// When the file cannot be read or has the wrong length.
-pub fn existing_operator(path: &Path) -> io::Result<DualSecret> {
-    seed(path, fs::read(path)?).map(DualSecret::from_seed)
+impl SecretFile<DualSecret> {
+    /// An operator's, at `path`.
+    #[must_use]
+    pub fn of_operator(path: &Path) -> Self {
+        Self {
+            path: path.to_owned(),
+            of_seed: DualSecret::from_seed,
+        }
+    }
+
+    /// The secret, created when there is none, in a directory that is there.
+    ///
+    /// # Errors
+    ///
+    /// As for a node's.
+    pub fn load_or_create(&self) -> io::Result<(DualSecret, Origin)> {
+        self.load_or_draw()
+    }
+}
+
+impl<S> SecretFile<S> {
+    /// The secret, which must be there.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read or has the wrong length.
+    pub fn load(&self) -> io::Result<S> {
+        seed(&self.path, fs::read(&self.path)?).map(self.of_seed)
+    }
+
+    /// The secret, drawn and written when there is none.
+    fn load_or_draw(&self) -> io::Result<(S, Origin)> {
+        // A path such as `operator.key` names a file in the working directory,
+        // whose entry is synced as the parent of its absolute path.
+        let path = std::path::absolute(&self.path)?;
+        let dir = path.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} names no file", path.display()),
+            )
+        })?;
+        let (seed, origin) = seed_at(dir, &path)?;
+        Ok(((self.of_seed)(seed), origin))
+    }
 }
 
 /// `bytes`, read from `path`, as a seed.
@@ -103,17 +139,20 @@ fn owner_only() -> fs::OpenOptions {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILE, Origin, existing_operator, load_or_create, operator};
+    use super::{FILE, Origin, SecretFile};
 
     #[test]
     fn a_secret_is_created_once_and_then_loaded() {
         let dir = tempfile::tempdir().unwrap();
-        let (created, first) = load_or_create(&dir.path().join("n1")).unwrap();
+        let node = |name| SecretFile::of_node(&dir.path().join(name));
+        let (created, first) = node("n1").load_or_create().unwrap();
         assert_eq!(first, Origin::Created, "created");
-        let (loaded, second) = load_or_create(&dir.path().join("n1")).unwrap();
+        let (loaded, second) = node("n1").load_or_create().unwrap();
         assert_eq!(second, Origin::Loaded, "loaded");
         assert_eq!(loaded, created, "the same secret");
-        let (other, _) = load_or_create(&dir.path().join("n2")).unwrap();
+        assert_eq!(node("n1").load().unwrap(), created, "there");
+        assert!(node("n2").load().is_err(), "not made");
+        let (other, _) = node("n2").load_or_create().unwrap();
         assert_ne!(other, created, "random");
         #[cfg(unix)]
         {
@@ -125,27 +164,27 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600, "owner only");
         }
         std::fs::write(dir.path().join("n2").join(FILE), b"short").unwrap();
-        assert!(
-            load_or_create(&dir.path().join("n2")).is_err(),
-            "bad length"
-        );
+        assert!(node("n2").load_or_create().is_err(), "bad length");
     }
 
     #[test]
     fn an_operator_s_secret_is_a_file_of_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("operator.secret");
-        let (created, first) = operator(&path).unwrap();
+        let file = SecretFile::of_operator(&path);
+        let (created, first) = file.load_or_create().unwrap();
         assert_eq!(first, Origin::Created, "created");
-        let (loaded, second) = operator(&path).unwrap();
+        let (loaded, second) = file.load_or_create().unwrap();
         assert_eq!(
             (loaded, second),
             (created.clone(), Origin::Loaded),
             "loaded"
         );
-        assert_eq!(existing_operator(&path).unwrap(), created, "existing");
+        assert_eq!(file.load().unwrap(), created, "existing");
         assert!(
-            existing_operator(&dir.path().join("none")).is_err(),
+            SecretFile::of_operator(&dir.path().join("none"))
+                .load()
+                .is_err(),
             "no file"
         );
         assert_eq!(

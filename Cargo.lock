@@ -2405,7 +2405,7 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 [[package]]
 name = "lenticel-conformance"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=2980eaf5ed654c78ef48b2decce4af2f7221d11a#2980eaf5ed654c78ef48b2decce4af2f7221d11a"
+source = "git+https://github.com/wiyota/lenticel?rev=a9c00a6b6a025e5c86c946d6c9ef7b9da5921013#a9c00a6b6a025e5c86c946d6c9ef7b9da5921013"
 dependencies = [
  "lenticel-core",
  "proptest",
@@ -2414,7 +2414,7 @@ dependencies = [
 [[package]]
 name = "lenticel-core"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=2980eaf5ed654c78ef48b2decce4af2f7221d11a#2980eaf5ed654c78ef48b2decce4af2f7221d11a"
+source = "git+https://github.com/wiyota/lenticel?rev=a9c00a6b6a025e5c86c946d6c9ef7b9da5921013#a9c00a6b6a025e5c86c946d6c9ef7b9da5921013"
 dependencies = [
  "jiff",
  "serde",
@@ -2423,7 +2423,7 @@ dependencies = [
 [[package]]
 name = "lenticel-http"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=2980eaf5ed654c78ef48b2decce4af2f7221d11a#2980eaf5ed654c78ef48b2decce4af2f7221d11a"
+source = "git+https://github.com/wiyota/lenticel?rev=a9c00a6b6a025e5c86c946d6c9ef7b9da5921013#a9c00a6b6a025e5c86c946d6c9ef7b9da5921013"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -2442,7 +2442,7 @@ dependencies = [
 [[package]]
 name = "lenticel-runner"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=2980eaf5ed654c78ef48b2decce4af2f7221d11a#2980eaf5ed654c78ef48b2decce4af2f7221d11a"
+source = "git+https://github.com/wiyota/lenticel?rev=a9c00a6b6a025e5c86c946d6c9ef7b9da5921013#a9c00a6b6a025e5c86c946d6c9ef7b9da5921013"
 dependencies = [
  "jiff",
  "lenticel-core",
@@ -2459,7 +2459,7 @@ dependencies = [
 [[package]]
 name = "lenticel-tls"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=2980eaf5ed654c78ef48b2decce4af2f7221d11a#2980eaf5ed654c78ef48b2decce4af2f7221d11a"
+source = "git+https://github.com/wiyota/lenticel?rev=a9c00a6b6a025e5c86c946d6c9ef7b9da5921013#a9c00a6b6a025e5c86c946d6c9ef7b9da5921013"
 dependencies = [
  "rustls",
  "webpki-roots 1.0.12",
@@ -2468,7 +2468,7 @@ dependencies = [
 [[package]]
 name = "lenticel-ws"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=2980eaf5ed654c78ef48b2decce4af2f7221d11a#2980eaf5ed654c78ef48b2decce4af2f7221d11a"
+source = "git+https://github.com/wiyota/lenticel?rev=a9c00a6b6a025e5c86c946d6c9ef7b9da5921013#a9c00a6b6a025e5c86c946d6c9ef7b9da5921013"
 dependencies = [
  "fastrand",
  "futures-util",
@@ -3469,6 +3469,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-edge",
  "oleaph-fetch",
+ "oleaph-meta",
  "oleaph-objects",
  "oleaph-query",
  "oleaph-shard",
@@ -3607,19 +3608,22 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "futures-util",
+ "hyper",
  "lenticel-conformance",
  "lenticel-core",
+ "lenticel-http",
  "oleaph-client",
+ "oleaph-http",
  "oleaph-lua",
  "oleaph-meta",
  "oleaph-resp",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-wasm",
  "parking_lot",
  "postcard",
  "proptest",
  "serde",
- "thiserror",
  "tokio",
 ]
 
@@ -3751,6 +3755,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "lenticel-core",
+ "lenticel-http",
  "lenticel-runner",
  "mimalloc",
  "oleaph-acme",
@@ -3924,6 +3929,7 @@ version = "0.0.1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
+ "getrandom 0.4.3",
  "http-body-util",
  "hyper",
  "oleaph-codec",
