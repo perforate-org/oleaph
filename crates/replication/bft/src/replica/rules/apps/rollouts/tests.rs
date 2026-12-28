@@ -327,6 +327,21 @@ fn a_member_signs_what_it_reports() {
 }
 
 #[test]
+fn what_a_member_signed_says_nothing_else() {
+    let mut space = Space::new();
+    space.begins(1);
+    let report = |finding| Report::new(shop(), 1, finding).encode();
+    let signature = key(1).sign(&Report::statement(&report(Finding::Onward(0)), DOMAIN));
+    let by = Endorsement::new(NodeId::new(1), signature);
+    let forged = Order::Report(report(Finding::Failing), by).encode();
+    assert!(matches!(space.applies(forged), Settled::Refused(_)));
+    // Nor is it a statement of anything else that members sign.
+    let statement = Report::statement(&report(Finding::Failing), DOMAIN);
+    assert!(statement.starts_with(DOMAIN.as_bytes()));
+    assert!(statement.ends_with(&report(Finding::Failing)));
+}
+
+#[test]
 fn the_word_of_a_member_that_left_counts_no_more() {
     let said = Said {
         failing: [1, 9].map(NodeId::new).into(),
