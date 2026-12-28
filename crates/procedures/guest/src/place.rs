@@ -1,9 +1,9 @@
 //! Where a map lies: in the app's area, as a procedure names keys, or
 //! outside it, among the keys the space grants the app.
 
-use oleaph_data::{Key, Map, Value};
+use oleaph_data::{Format, Key, Malformed, Map, Value};
 
-use crate::__bindings::oleaph::db::{keys, shared};
+use crate::__bindings::oleaph::db::{formats, keys, shared};
 
 /// A map a procedure reads and writes: a [`Map`] lies in its app's
 /// area; a [`Shared`] one lies outside it, among the keys the space
@@ -19,6 +19,14 @@ pub trait Placed {
 
     #[doc(hidden)]
     fn __place(&self) -> Place;
+
+    /// The value that the map keeps as `kept`.
+    #[doc(hidden)]
+    fn __read(&self, kept: &[u8]) -> Result<Self::Value, Malformed>;
+
+    /// What the map keeps of `value`.
+    #[doc(hidden)]
+    fn __write(&self, value: &Self::Value) -> Result<Vec<u8>, Malformed>;
 }
 
 #[doc(hidden)]
@@ -38,6 +46,16 @@ impl<K: Key, V: Value> Placed for Map<K, V> {
 
     fn __place(&self) -> Place {
         Place::Own
+    }
+
+    fn __read(&self, kept: &[u8]) -> Result<V, Malformed> {
+        self.read(kept)
+    }
+
+    fn __write(&self, value: &V) -> Result<Vec<u8>, Malformed> {
+        // Only a map that changed has more than one format to choose from.
+        let asked = self.is_changed().then(formats::writing).flatten();
+        self.write(value, asked.map_or_else(|| self.newest(), Format::new))
     }
 }
 
@@ -65,6 +83,24 @@ impl<K: Key, V: Value> Placed for Shared<'_, K, V> {
 
     fn __place(&self) -> Place {
         Place::Shared
+    }
+
+    // Others write these keys too, clients and Redis among them: a value says
+    // its format only in a map whose changes are known.
+    fn __read(&self, kept: &[u8]) -> Result<V, Malformed> {
+        if self.0.is_changed() {
+            self.0.read(kept)
+        } else {
+            V::from_bytes(kept.to_vec())
+        }
+    }
+
+    fn __write(&self, value: &V) -> Result<Vec<u8>, Malformed> {
+        if self.0.is_changed() {
+            self.0.write(value, self.0.newest())
+        } else {
+            Ok(value.to_bytes())
+        }
     }
 }
 

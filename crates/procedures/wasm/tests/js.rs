@@ -129,6 +129,26 @@ fn get(state: &mut KvState, version: u64, target: &str) -> (u16, String) {
 }
 
 #[test]
+fn an_app_reads_the_format_from_before_and_writes_its_newest() {
+    let mut state = installed();
+    let waits = oleaph_data::Map::<String, u64>::named("waits");
+    let key = [js().area(), waits.key(&"ann".to_owned())].concat();
+    let before = Command::Kv(WriteBatch::new().put(key.clone(), b"3".to_vec()));
+    let written = state
+        .apply(Version::new(2), before)
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(written, Outcome::Committed(Version::new(2)));
+    for (version, said) in [(3, "3000 6000"), (4, "6000 12000")] {
+        let told = visit(&mut state, (version, 1_000), (Method::Post, "/waits", ""));
+        assert_eq!(told, (200, said.to_owned()));
+    }
+    let told = visit(&mut state, (5, 1_000), (Method::Post, "/waits/more", ""));
+    assert_eq!(told, (409, "Refused: refused: not-an-integer".to_owned()));
+    let held = state.get(&key).unwrap_or_else(|never| match never {});
+    assert_eq!(held.as_deref(), Some(b"\xC1\x0212000".as_slice()));
+}
+
+#[test]
 fn a_hono_app_answers_its_routes() {
     let mut state = installed();
     assert_eq!(get(&mut state, 2, "/"), (200, "hello".to_owned()));

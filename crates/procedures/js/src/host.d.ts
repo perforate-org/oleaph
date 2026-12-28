@@ -104,6 +104,10 @@ declare module "oleaph:db/clock@0.1.0" {
   export function now(): bigint;
 }
 
+declare module "oleaph:db/formats@0.1.0" {
+  export function writing(): number | undefined;
+}
+
 declare module "oleaph:db/caller@0.1.0" {
   export type Caller =
     | { tag: "anonymous" }

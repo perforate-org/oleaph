@@ -8,7 +8,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_data::{Key as _, KeyPart, Map, NodeId, Raw, Value};
+use oleaph_data::{Format, Key as _, KeyPart, Malformed, Map, NodeId, Raw, Value};
 use serde_json::Value as Json;
 
 fn layout() -> Json {
@@ -164,5 +164,21 @@ fn malformed_keys_do_not_read() {
             other => panic!("no key kind {other}"),
         };
         assert!(read.is_err(), "{each}");
+    }
+}
+
+#[test]
+fn values_say_their_formats_as_the_layout_says() {
+    let layout = layout();
+    for each in layout["formats"].as_array().unwrap() {
+        let format = Format::new(each["format"].as_u64().unwrap().try_into().unwrap());
+        let value = unhex(each["value"].as_str().unwrap());
+        let kept = each["hex"].as_str().unwrap();
+        assert_eq!(hex(&format.mark(value.clone())), kept);
+        assert_eq!(Format::split(&unhex(kept)), Ok((format, value.as_slice())));
+    }
+    for each in layout["marks"].as_array().unwrap() {
+        let kept = unhex(each.as_str().unwrap());
+        assert_eq!(Format::split(&kept), Err(Malformed::Mark), "{each}");
     }
 }

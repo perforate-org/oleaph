@@ -31,6 +31,11 @@ fn stamina() -> Map<String, i64> {
     Map::named("stamina")
 }
 
+/// How long each player waits, once in seconds and now in milliseconds.
+fn waits() -> Map<String, u64> {
+    Map::<String, u32>::named("waits").change(2, |seconds| u64::from(seconds) * 1000, |ms| (ms / 1000) as u32)
+}
+
 /// Where the keys under `prefix` end: just before the least key past
 /// them, or past every key when `prefix` is empty or all `0xFF`.
 fn past(prefix: &[u8]) -> Bound<Raw> {
@@ -157,6 +162,22 @@ impl Procedures for Guest {
                     return Err(Failed::with("not enough stamina"));
                 }
                 Ok(update.add(&stamina(), &player, -cost)?.to_string().into_bytes())
+            }
+            // Doubles how long the player the first argument names waits: how
+            // long that was before, and is.
+            "wait-twice" => {
+                let player = call.text(0)?;
+                let mut update = call.update();
+                let was = update.get(&waits(), &player)?.unwrap_or(1000);
+                let put = update.put(&waits(), &player, &(was * 2))?.unwrap_or_default();
+                let is = update.range(&waits(), &.., 1)?.pop().map(|(_, is)| is).unwrap_or_default();
+                Ok(format!("{put} {is}").into_bytes())
+            }
+            // Adds to a map whose values changed, which is not done.
+            "wait-more" => {
+                let waits = Map::<String, i64>::named("waits").change(2, |seconds| seconds, |ms| *ms);
+                let player = call.text(0)?;
+                replied(call.update().add(&waits, &player, 1).map(|sum| sum.to_string().into_bytes()))
             }
             // Takes the prefix's key, and says what it held.
             "take" => {

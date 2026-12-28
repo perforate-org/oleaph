@@ -80,12 +80,14 @@ function past(start: Uint8Array): Uint8Array | undefined {
  */
 export class TypedMap<K, V> {
   readonly #prefix: Uint8Array;
+  readonly #name: Uint8Array;
   readonly #key: KeyLayout<K>;
   /** How its values lie as bytes. */
   readonly value: ValueLayout<V>;
 
-  constructor(prefix: Uint8Array, key: KeyLayout<K>, value: ValueLayout<V>) {
+  constructor(prefix: Uint8Array, key: KeyLayout<K>, value: ValueLayout<V>, name = prefix) {
     this.#prefix = prefix;
+    this.#name = name;
     this.#key = key;
     this.value = value;
   }
@@ -96,12 +98,17 @@ export class TypedMap<K, V> {
     type.key.encode(plot, key);
     const prefix = new Writer().byte(PLOT);
     putEscaped(key.frame, prefix);
-    return new TypedMap(prefix.raw(this.#prefix).frame.slice(), this.#key, this.value);
+    return new TypedMap(prefix.raw(this.#prefix).frame.slice(), this.#key, this.value, this.#name);
   }
 
   /** The prefix of its keys. */
   get prefix(): Uint8Array {
     return this.#prefix.slice();
+  }
+
+  /** The prefix of its keys outside of every plot: the same in each. */
+  get name(): Uint8Array {
+    return this.#name.slice();
   }
 
   /** The bytes of `key` in this map. */
