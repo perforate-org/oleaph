@@ -42,6 +42,9 @@ export type Changes<Before, After> = {
   from?: ValueType<Before>;
 };
 
+/** What keeps values that may change: a map, or a cell. */
+export type Changing<K, V> = TypedMap<K, V> | { readonly held: TypedMap<true, V> };
+
 /** A change of the values of a map, and the format that it made. */
 export type Step = {
   readonly format: number;

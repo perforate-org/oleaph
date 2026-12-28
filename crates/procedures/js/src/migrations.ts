@@ -19,11 +19,12 @@
  * `oleaph_procedure::Migrations`.
  */
 
-import { type JsonValue, type KeyType, split, splitPlot, type TypedMap } from "@oleaph/data";
+import { type JsonValue, type KeyType, split, type TypedMap } from "@oleaph/data";
+import { locate } from "@oleaph/data/wire";
 
 import { Failed } from "./call.ts";
 import { Card } from "./cards.ts";
-import { type Changes, FIRST, keptOf, type Step, stepsOf } from "./formats.ts";
+import { type Changes, type Changing, FIRST, keptOf, type Step, stepsOf } from "./formats.ts";
 import { answering } from "./procedures.ts";
 import { type Setup, setUpBy } from "./setup.ts";
 
@@ -43,6 +44,11 @@ export type Place = {
    * none: what is written there (`map.inPlot`) is on the same shard.
    */
   plot<P>(type: KeyType<P>): P | undefined;
+  /**
+   * The keys that its map is split by with `of`, in order: for a map of each
+   * room, which room's it is. An integer is a `bigint`.
+   */
+  readonly of: readonly (string | bigint | Uint8Array)[];
 };
 
 /** Does something with the value under a key. */
@@ -57,9 +63,19 @@ export type Migration =
 
 type AnyMap = TypedMap<never, unknown>;
 
-/** Gives the values of `map` another format. */
-export function change<K, V, Before, After = V>(map: TypedMap<K, V>, how: Changes<Before, After>): Migration {
-  return { kind: "change", map: map as AnyMap, how: how as Changes<unknown, unknown> };
+/** The map that keeps the values of `changing`. */
+function mapOf<K, V>(changing: Changing<K, V>): AnyMap {
+  return ("held" in changing ? changing.held : changing) as AnyMap;
+}
+
+/**
+ * Gives the values of `map` another format, or that of a cell.
+ *
+ * As every migration, it is of the map in every plot, and for every key that it
+ * is split by with `of`.
+ */
+export function change<K, V, Before, After = V>(map: Changing<K, V>, how: Changes<Before, After>): Migration {
+  return { kind: "change", map: mapOf(map), how: how as Changes<unknown, unknown> };
 }
 
 /**
@@ -70,8 +86,8 @@ export function change<K, V, Before, After = V>(map: TypedMap<K, V>, how: Change
  * too: keys of the same plot always are. Where it throws, the value stays as it
  * is, and the migration goes on once another version of the app is there.
  */
-export function each<K, V>(map: TypedMap<K, V>, visit: Visit<K, V>): Migration {
-  return { kind: "each", map: map as AnyMap, visit: visit as Visit<unknown, unknown> };
+export function each<K, V>(map: Changing<K, V>, visit: Visit<K, V>): Migration {
+  return { kind: "each", map: mapOf(map), visit: visit as Visit<unknown, unknown> };
 }
 
 /**
@@ -87,8 +103,8 @@ export function once(run: () => void): Migration {
  * and the number stays. It names the map, unless the app has that no more or
  * the migration was of none.
  */
-export function settled<K, V>(map?: TypedMap<K, V>): Migration {
-  return { kind: "settled", map: map as AnyMap | undefined };
+export function settled<K, V>(map?: Changing<K, V>): Migration {
+  return { kind: "settled", map: map === undefined ? undefined : mapOf(map) };
 }
 
 /** What an app says of its data. */
@@ -192,10 +208,7 @@ class Migrations {
     if (name === "") {
       throw new Error("defineData: the map of every key has no migrations");
     }
-    if (name.length !== map.prefix.length) {
-      throw new Error("defineData: a migration is of a map in every plot, not in one");
-    }
-    const known = this.#maps.get(name) ?? { map, steps: [], visits: [] };
+    const known = this.#maps.get(name) ?? { map: map.unsplit, steps: [], visits: [] };
     this.#maps.set(name, known);
     return known;
   }
@@ -232,8 +245,8 @@ class Migrations {
     const writing = host.writing();
     for (let at = 0; at + 1 < entries.length; at += 2) {
       const [key, kept] = entries.slice(at, at + 2) as [Uint8Array, Uint8Array];
-      const [plot, rest] = splitPlot(key);
-      const text = String.fromCharCode(...rest);
+      const { plot, parts, key: unsplit } = locate(key);
+      const text = String.fromCharCode(...unsplit);
       const own = [...this.#maps].find(([name]) => text.startsWith(name))?.[1];
       if (own === undefined) {
         continue;
@@ -241,10 +254,10 @@ class Migrations {
       const [before] = split(kept);
       const values = keptOf(own.map, () => writing);
       const value = values.fromBytes(kept);
-      const place: Place = { plot: (type) => (plot === undefined ? undefined : type.key.decode(plot)) };
+      const place: Place = { plot: (type) => (plot === undefined ? undefined : type.key.decode(plot)), of: parts };
       for (const { format, visit } of own.visits) {
         if (before < format && format <= writing) {
-          now(`migration ${format}`, () => visit(own.map.readKey(rest), value, place));
+          now(`migration ${format}`, () => visit(own.map.readKey(unsplit), value, place));
         }
       }
       host.put(key, values.toBytes(value));

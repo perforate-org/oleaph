@@ -16,13 +16,27 @@ In a command, `…` stands for the options that you already start the node with.
 | [Tables](tables.md) | declaring in SQL what a label holds |
 | [PostgreSQL clients](postgresql.md) | connecting `psql` and drivers, and what is supported |
 | [Search](search.md) | finding text by words and meaning |
+| [AI assistants](assistants.md) | a space as an MCP server |
 | [Examples](../examples/README.md) | programs in TypeScript and Python |
+
+## Look up what works
+
+Each list says yes or no with an example, and tests compare it with the code.
+
+| Page | About |
+| --- | --- |
+| [SQL](support/sql.md) | statements, functions and types of PostgreSQL |
+| [GQL](support/gql.md) | patterns, statements and functions |
+| [Redis](support/redis.md) | commands and their options |
+| [S3](support/s3.md) | operations of the S3 protocol |
+| [Commands and options](commands.md) | `oleaph`, `oleaph run` and the console |
 
 ## Use the services
 
 | Page | About |
 | --- | --- |
 | [Oleaph Apps](apps.md) | backends that run inside the database |
+| [What an app keeps](app-data.md) | maps, sets, cells and types of your own, and testing them |
 | [Oleaph Daemons](daemons.md) | bots and other programs that stay up |
 | [Oleaph Storage](storage.md) | files over the S3 protocol |
 | [Oleaph Search](search-engine.md) | a search engine for JSON documents, on its own |

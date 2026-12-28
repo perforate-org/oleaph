@@ -76,6 +76,7 @@ const fn hop(way: Way, heading: Heading, (from, to): (Slot, Slot)) -> Step {
         },
         taken: Taken::Of(way.edge),
         reach: Reach::One,
+        closing: Vec::new(),
     })
 }
 

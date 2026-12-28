@@ -3,7 +3,7 @@
 An app is a Wasm component, written in [JavaScript](../crates/procedures/js/README.md) or in Rust
 with [`oleaph-procedure`](../crates/procedures/guest), that a space holds. Its procedures run
 inside the database, next to the data. A call that writes runs on every replica alike, as part of
-applying the write.
+applying the write. [What an app keeps](app-data.md) shows the types it keeps its data in.
 
 ## Install an app
 
@@ -53,7 +53,7 @@ defineData<{ currency: string }>({
 });
 ```
 
-In Rust it is [`Procedures::setup`](../crates/procedures/guest/src/setup.rs).
+In Rust it is [`Procedures::setup`](../crates/procedures/guest/src/kept/setup.rs).
 
 What differs from one space to another goes in a config, as JSON of up to 64 KiB. Say it before the
 app is installed: with `config default shop shop.json` on the console, with
@@ -112,12 +112,12 @@ You install the new version like any other. The app keeps running, and Oleaph do
 
 | Migration | What it does |
 | --- | --- |
-| `change(map, { up, down })` | gives the values of a map another format |
-| `each(map, (key, value) => …)` | runs for each value that was there before, for example to fill a second map |
+| `change(map, { up, down })` | gives the values of a map, or that of a cell, another format |
+| `each(map, (key, value, place) => …)` | runs for each value that was there before, for example to fill a second map |
 | `once(() => …)` | runs once for the space, on the shard that holds the app's first key |
 | `settled(map)` | takes the place of a migration whose code you removed, once no old value is left |
 
-In Rust it is [`Procedures::migrations`](../crates/procedures/guest/src/migrations.rs).
+In Rust it is [`Procedures::migrations`](../crates/procedures/guest/src/kept/migrations.rs).
 
 `migrations <space> <app>` at the console, or `oleaph apps … migrations <app>` as a controller, tells
 how far the shards are. Here one of two is done:
@@ -137,6 +137,9 @@ s4 rewrites
 - **A version that cannot read all the data is refused**, for example one that lacks a migration. Remove
   the code of a migration only after `migrations` tells that no older format is left, and put
   `settled` in its place.
+- **A map or a cell split with `of`** ([as a set is](app-data.md#set)) needs one migration for all its
+  parts, as does one in plots. Name any of them: `change(views.of("any"), …)` is of every page's.
+  `place.of` tells `each` which part a value is of, for example `["lobby"]`.
 - What `each` writes must be on the shard of the value, as keys of the same plot are.
 - Migrations change the app's own keys, not the vertices and edges of a graph.
 

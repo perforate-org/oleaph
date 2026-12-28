@@ -7,7 +7,7 @@
 
 export * as t from "./query/column.ts";
 export type { DataType, KeyPartType, KeyType, ValueType } from "./type.ts";
-export { defineMap, TypedMap, readLimit, splitPlot, wholeMap, type Bounds, type RangeOptions, type Span } from "./map.ts";
+export { defineMap, TypedMap, readLimit, wholeMap, type Bounds, type RangeOptions, type Span } from "./map.ts";
 export { mark, split } from "./format.ts";
 export { DecodeError } from "./decode-error.ts";
 export { whole } from "./integer.ts";

@@ -2,9 +2,12 @@
 
 use std::fmt;
 
-use oleaph_data::{Format, Formats, Key, Malformed, Map, Value, in_a_plot, unmarked};
+use oleaph_data::{Format, Formats, Key, Located, Malformed, Map, ScopePart, Value, unmarked};
 
+#[cfg(not(any(test, feature = "testing")))]
 use crate::__bindings::oleaph::db::{formats, keys};
+#[cfg(any(test, feature = "testing"))]
+use crate::area::memory::{formats, keys};
 use crate::call::{Call, Update};
 use crate::card::Card;
 use crate::error::{Error, Failed, Refusal};
@@ -90,13 +93,13 @@ pub struct Migrations {
 
 /// A value that a change does something with.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Visited<K, V> {
+pub struct Visited<'kept, K, V> {
     key: K,
     value: V,
-    plot: Option<Vec<u8>>,
+    located: Located<'kept>,
 }
 
-impl<K, V> Visited<K, V> {
+impl<K, V> Visited<'_, K, V> {
     /// Its key.
     pub const fn key(&self) -> &K {
         &self.key
@@ -114,8 +117,15 @@ impl<K, V> Visited<K, V> {
     ///
     /// When it is of another type.
     pub fn plot<P: Key>(&self) -> Result<Option<P>, Error> {
-        let plot = self.plot.as_deref().map(P::decode);
+        let plot = self.located.plot().map(P::decode);
         Ok(plot.transpose()?)
+    }
+
+    /// The keys that the scope of its map is split by, in order: for a map of
+    /// each room, which room's it is.
+    #[must_use]
+    pub fn parts(&self) -> Vec<ScopePart<'_>> {
+        self.located.parts()
     }
 }
 
@@ -157,7 +167,7 @@ impl Migrations {
         self,
         number: u32,
         map: &Map<K, V>,
-        visit: fn(&mut Update<'_>, &Visited<K, V>) -> Result<(), Failed>,
+        visit: fn(&mut Update<'_>, &Visited<'_, K, V>) -> Result<(), Failed>,
     ) -> Self
     where
         K: Key + 'static,
@@ -170,13 +180,12 @@ impl Migrations {
         }
         let (name, kept) = (named(map), map.clone());
         let run = move |update: &mut Update<'_>, key: &[u8], value: &[u8]| {
-            let (plot, rest) =
-                in_a_plot(key).map_or((None, key), |(plot, rest)| (Some(plot), rest));
-            let encoded = rest.strip_prefix(name.as_slice());
+            let located = Located::of(key);
+            let encoded = located.key().strip_prefix(name.as_slice());
             let visited = Visited {
                 key: K::decode(encoded.ok_or(Malformed::Outside)?)?,
                 value: kept.read(value)?,
-                plot,
+                located,
             };
             visit(update, &visited)
         };
@@ -237,13 +246,16 @@ impl Migrations {
         for entry in entries.chunks_exact(2) {
             let [key, value] = entry else { continue };
             let (before, _) = unmarked(value)?;
-            let due = self.each.iter().filter(|(name, number, _)| {
-                is_of(name, key) && before < *number && *number <= writing
-            });
+            let located = Located::of(key);
+            let is_of = |name: &[u8]| located.key().starts_with(name);
+            let due = self
+                .each
+                .iter()
+                .filter(|(name, number, _)| is_of(name) && before < *number && *number <= writing);
             for (_, _, visit) in due {
                 visit(update, key, value)?;
             }
-            let map = self.maps.iter().filter(|(name, _)| is_of(name, key));
+            let map = self.maps.iter().filter(|(name, _)| is_of(name));
             // The map of every key has the shortest name.
             let map = map.max_by_key(|(name, _)| name.len());
             if let Some((_, rewrite)) = map {
@@ -267,17 +279,10 @@ impl Migrations {
     }
 }
 
-/// What the keys of `map` begin with, past the plot that they lie in.
+/// What the keys of `map` begin with, in no plot and in a scope that nothing
+/// splits.
 fn named<K: Key, V: Value>(map: &Map<K, V>) -> Vec<u8> {
-    let prefix = map.prefix();
-    let name = in_a_plot(prefix).map_or(prefix, |(_, name)| name);
-    name.to_vec()
-}
-
-/// Whether `key` is one of the map whose keys begin with `name`.
-fn is_of(name: &[u8], key: &[u8]) -> bool {
-    let key = in_a_plot(key).map_or(key, |(_, key)| key);
-    key.starts_with(name)
+    Located::of(map.prefix()).key().to_vec()
 }
 
 impl fmt::Debug for Migrations {
@@ -293,10 +298,11 @@ impl fmt::Debug for Migrations {
 mod tests {
     use oleaph_data::{Formats, Map};
 
-    use super::{Migrations, Visited, is_of, named};
+    use super::{Migrations, Visited};
     use crate::call::{Call, Update};
     use crate::card::Card;
     use crate::error::Failed;
+    use crate::{Cell, Scope};
 
     fn waits() -> Map<String, u64> {
         let first = Map::<String, u32>::named("waits");
@@ -307,12 +313,10 @@ mod tests {
         Map::named("orders").revisit(3)
     }
 
-    fn fails(_update: &mut Update<'_>, order: &Visited<u64, String>) -> Result<(), Failed> {
+    fn fails(_update: &mut Update<'_>, order: &Visited<'_, u64, String>) -> Result<(), Failed> {
         let plot = order.plot::<String>()?;
-        Err(Failed::with(format!(
-            "{} {} {plot:?}",
-            order.key, order.value
-        )))
+        let (key, value, parts) = (order.key(), order.value(), order.parts());
+        Err(Failed::with(format!("{key} {value} {plot:?} {parts:?}")))
     }
 
     fn said(migrations: Migrations) -> Vec<(String, String)> {
@@ -376,18 +380,26 @@ mod tests {
             let failed = visit(&mut call.update(), key, b"tea").unwrap_err();
             String::from_utf8(failed.into_bytes()).unwrap()
         };
-        assert_eq!(told(&orders().key(&7)), "7 tea None");
+        assert_eq!(told(&orders().key(&7)), "7 tea None []");
         let plotted = orders().in_plot(&"ann".to_owned()).key(&7);
-        assert_eq!(told(&plotted), "7 tea Some(\"ann\")");
+        assert_eq!(told(&plotted), "7 tea Some(\"ann\") []");
         assert!(told(&waits().key(&"ann".to_owned())).starts_with("malformed"));
     }
 
     #[test]
-    fn a_key_is_of_a_map_in_any_plot() {
-        let plotted = orders().in_plot(&7_u32);
-        assert_eq!(named(&plotted), named(&orders()));
-        assert!(is_of(&named(&orders()), &plotted.key(&1)));
-        assert!(is_of(&named(&orders()), &orders().key(&1)));
-        assert!(!is_of(&named(&waits()), &plotted.key(&1)));
+    fn a_change_is_of_a_map_for_each_key_that_its_scope_is_split_by() {
+        let orders = |room: &str| {
+            let map = Scope::named("shop").of(&(room, 7_u8)).map("orders");
+            Map::<u64, String>::revisit(map, 3)
+        };
+        let changes = Migrations::new()
+            .each(3, &orders("hall"), fails)
+            .of(Cell::<u32>::named("open").of("hall").revisit(3).as_map());
+        assert_eq!(changes.maps.len(), 2);
+        let mut call = Call::__new(String::new(), Vec::new(), Vec::new());
+        let entries = [orders("bar").key(&1), b"tea".to_vec()];
+        let failed = changes.rewrite(&mut call.update(), &entries).unwrap_err();
+        let failed = String::from_utf8(failed.into_bytes()).unwrap();
+        assert_eq!(failed, "1 tea None [Text(\"bar\"), Integer(7)]");
     }
 }
