@@ -2,7 +2,9 @@
 
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
 use crate::apps::http_to;
 use crate::elsewhere::Server;
@@ -11,12 +13,16 @@ use crate::{Console, OLEAPH, ask_for};
 /// The arguments of a node on the directory of an engine.
 const NODE: [&str; 4] = ["--id", "1", "--listen", "127.0.0.1:0"];
 
+/// The longest that it may take to say what it does next.
+const LONG: Duration = Duration::from_secs(60);
+
 /// A running `oleaph search`.
 struct Engine {
     dir: PathBuf,
     process: Child,
     addr: String,
-    said: BufReader<ChildStdout>,
+    /// The lines it says, from the second on.
+    said: Receiver<String>,
 }
 
 impl Engine {
@@ -35,11 +41,18 @@ impl Engine {
         let _length = said.read_line(&mut first).unwrap();
         let addr = first.trim_end().strip_prefix("searching at http://");
         let addr = addr.unwrap_or_else(|| panic!("{first}")).to_owned();
+        let (say, lines) = channel();
+        let _saying = std::thread::spawn(move || {
+            for line in said.lines() {
+                // Nobody has to listen.
+                let _heard = say.send(line.unwrap());
+            }
+        });
         Self {
             dir: dir.to_owned(),
             process,
             addr,
-            said,
+            said: lines,
         }
     }
 
@@ -80,12 +93,8 @@ impl Engine {
     }
 
     /// Waits until it says a line that starts with `start`.
-    fn says(&mut self, start: &str) {
-        let mut line = String::new();
-        while !line.starts_with(start) {
-            line.clear();
-            assert!(self.said.read_line(&mut line).unwrap() > 0, "it goes on");
-        }
+    fn says(&self, start: &str) {
+        while !self.said.recv_timeout(LONG).unwrap().starts_with(start) {}
     }
 
     /// Kills it.
