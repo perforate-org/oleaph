@@ -7,8 +7,8 @@ use oleaph_link::{Branch, Publishing, Repository, Wish};
 use oleaph_meta::SpaceName;
 use oleaph_storage::{AppName, BucketName};
 
-use crate::args::installation::job::Origin;
-use crate::args::installation::settings::Settings;
+use crate::args::project::job::Origin;
+use crate::args::project::settings::Settings;
 use crate::args::{Joining, Joins, Taken, UsageError, read};
 
 /// A repository whose CI jobs are to deploy an app.

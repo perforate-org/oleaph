@@ -36,6 +36,11 @@ impl<S: Shards + Send + 'static> Reached<S> {
         }
     }
 
+    /// The shards, the space, and the runtime whose tasks reach them.
+    pub(crate) fn into_parts(self) -> (Arc<S>, SpaceId, Handle) {
+        (self.shards, self.space, self.runtime)
+    }
+
     pub(crate) fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {
         let (shards, space) = (Arc::clone(&self.shards), self.space);
         self.wait(async move { Direct::new(&*shards).run(space, script).await })
